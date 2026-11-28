@@ -1782,7 +1782,9 @@ to check a PR against before asking for a review.
    `Closes #N` with a plain hash, never `Closes cleat#N`. A PR that closes
    nothing says so in its body, in words `scripts/check-closing-reference-declared.py`
    accepts (`Closes nothing.` and `Does not close it.` do; `Closes none.` does
-   not, so run its `--self-test` before relying on a new phrasing). Check
+   not; to try another phrasing run
+   `PR_BODY='<text>' CLOSING_ISSUES='[]' python3 scripts/check-closing-reference-declared.py`,
+   because its `--self-test` only runs its own fixtures). Check
    `closingIssuesReferences` after opening it, because "does not close #N"
    still closes it.
 4. **Public-repo wording.** The repository is public. A PR, an issue, a comment
