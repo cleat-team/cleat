@@ -1700,12 +1700,20 @@ stream does.** After the 2026-09-16 reboot every `session_…` mapping recorded 
 that no longer existed, three PRs could not be attributed at all, and one session merged two PRs it
 had not authored on the strength of a dead id. The new form:
 
-    Claude-Stream: WS-1        # closed set, enumerated ONCE in VALID in
+    Claude-Stream: WS-1        # was a closed set, enumerated ONCE in VALID in
                                # .github/workflows/stream-trailer-check.yml:
                                # WS-1, WS-2, WS-3, WS-4, WS-cleat, WS-cleat-2,
                                # WS-cleat-3, WS-clew, coordinator, cleat-review
-                               # (as of 2026-10-26)
+                               # (as of 2026-10-26; removed 2026-11-28, below)
                                # anchor greps at ^Claude-Stream: , as before
+
+**SUPERSEDED 2026-11-28: the set above was removed, and the trailer is no longer required.**
+`Stream Trailer Check` stopped requiring a `Claude-Stream:` trailer and stopped checking its value
+(owner decision, cleat#4557); a commit with none, or with any value, passes. What it still fails is a
+`Claude-Stream:` line that git does not read as a trailer, because the blank line that causes it also
+voids the `Signed-off-by:` after it. The paragraphs below about the enumerated set describe how the
+check was written, and are kept for the measurements in them. Re-derive the current behaviour with
+`bash scripts/test-stream-trailer-check.sh`.
 
 `WS-4` is a fourth delivery stream, added 2026-09-23 by owner decision to shorten the 0.3.0 critical path. Its IMPROVEMENT-PLAN block is `3.500–599` (`scripts/section-blocks.sh`).
 
@@ -1717,9 +1725,9 @@ ABI on that basis, which was the correct call and cost a round trip to establish
 class as the dead-id incident above, reached from the other direction: there, a session merged what
 it had not authored; here, a session nearly debugged what it had not written.
 
-**Adding a value is a CI change, and the new participant cannot land it under its own name.** That
-is the price of an enumerated set and it is worth paying — the check exists to catch a typo, and an
-open set catches nothing.
+**Adding a value was a CI change, and the new participant could not land it under its own name.** That
+was the price of an enumerated set, and it was paid until 2026-11-28 — the check existed to catch a
+typo, and an open set catches nothing. The set was removed that day (see the note above).
 
 It is still a **claim, not a record** — any session can type any stream name, exactly as any session
 could type any id. The gain is stability under restart, and the fact that each session can assert
