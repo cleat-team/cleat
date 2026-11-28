@@ -1798,10 +1798,11 @@ to check a PR against before asking for a review.
    for changes*, has the detail.
 7. **No two concurrent test runs share one database instance.** Two `go test`
    processes on one instance wipe each other's tables, and `-p 1` does not help
-   across processes (see *Is this result real?*). The simplest way to keep that
-   true is a test container on an ephemeral host port (`-p 127.0.0.1::5432`,
-   then read the port back) with a fresh database per run. The fixed-port
-   sandbox matrix in `WORKSTREAM.md` is for one occupant at a time.
+   across processes (see *Is this result real?*). A named stream uses the ports
+   assigned to it in the sandbox matrix in `WORKSTREAM.md`. A session with no
+   assigned ports (a clew implementer task, for one) uses ephemeral host ports
+   only (`-p 127.0.0.1::5432`, then read the port back), a fresh database per
+   run, and never a `ws-cleat-*` container name, which belongs to a stream.
 
 ---
 
