@@ -5,7 +5,8 @@
 # without anyone having to remember either.
 #
 #   Signed-off-by:  the DCO, enforced by .github/workflows/dco-check.yml
-#   Claude-Stream:  who worked, enforced by .github/workflows/stream-trailer-check.yml
+#   Claude-Stream:  who worked; .github/workflows/stream-trailer-check.yml enforced its
+#                   presence and value until 2026-11-28 and now only fails one git cannot parse
 #
 # Install once per clone:
 #
@@ -141,8 +142,11 @@ STREAM=$(git config cleat.stream || true)
 # Per CHECKOUT rather than global, because a stream is a working tree here.
 # `git config --local` in a worktree writes the shared repository config, which
 # is what you want: every worktree of one checkout belongs to one stream.
-# The valid set is READ FROM THE CHECK rather than repeated here -- including
-# in the messages below, which is why it is extracted before they are printed.
+# Until 2026-11-28 the valid set was READ FROM THE CHECK rather than repeated
+# here -- including in the messages below, which is why it was extracted before
+# they were printed. The check no longer has a set, so VALID below comes back
+# empty and no value is refused; the extraction stays so that a set returning
+# to the check is honoured by the hook without a second copy.
 #
 # Two lists would drift, and the drift is silent in the direction that matters:
 # a hook with a stale set refuses a value CI would have accepted, or stamps one
@@ -168,7 +172,7 @@ if [ -z "$STREAM" ]; then
 	if [ -n "$VALID" ]; then
 		echo "where <stream> matches: $VALID" >&2
 	else
-		echo "for one of the values .github/workflows/stream-trailer-check.yml accepts." >&2
+		echo "(any value: .github/workflows/stream-trailer-check.yml does not restrict it)." >&2
 	fi
 	echo "" >&2
 	echo "There is no default worth falling back to: a wrong value is not" >&2
