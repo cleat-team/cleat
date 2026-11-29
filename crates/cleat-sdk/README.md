@@ -176,11 +176,11 @@ The `HostCalls` struct wraps all WASM imports from the `"env"` module.
 | `resolve_promise` / `reject_promise` | Promise resolution |
 | `register_update_handler` | Register bi-directional update handler |
 | `acquire_lock` / `release_lock` | Concurrency lock management |
-
-Published state is how an app finds a run: see [Find a run by a value it published](../../docs/how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 | `continue_as_new` / `continue_as_new_versioned` | Workflow history compaction |
 | `run_detached` | Execute detached from cancellation |
 | `cleat_defer` | Register cleanup action on exit |
+
+Published state is how an app finds a run: see [Find a run by a value it published](../../docs/how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 
 ### Virtual Objects (Entity Workflows)
 

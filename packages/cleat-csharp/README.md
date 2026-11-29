@@ -153,8 +153,8 @@ only runs on x64 Linux or Windows. Do not run these on a natively installed `dot
 `HostCalls` and the generated exports need the real bindings, so the unit tests cover everything else and the fixture
 covers the rest on the engine: compile the fixture, stamp it with `cleat.metadata` language `csharp`, and run each entry
 point on the wasmtime backend with a 256 MiB memory limit (a .NET guest needs at least 52 MiB to start; the engine's
-default is 32 MiB, which is a separate change in cleat#4080). Until that engine change lands, the engine run is done
-by hand and its output is recorded in the pull request, not enforced by CI.
+default has been 256 MiB since cleat#4171). CI runs the engine side: `./tests/csharp/...` is in `tiers.yaml`
+`tier2.packages` and in `.github/workflows/csharp-tier2.yml`.
 
 `dotnet msbuild -getProperty:CleatEntryPointsFile` prints the path of the entry-point list
 (`obj/cleat-entry-points.txt`: UTF-8, LF, one name per line, no blank lines) that the build chain reads into

@@ -435,14 +435,18 @@ authenticated:
 
 | request | `user_id` | who vouches for it |
 |---|---|---|
-| tenant API key | `key:<key id>`: the key's row id, never the secret | cleat resolved the key |
-| operator key on the admin routes | `operator:<key id>`, the id shown by `cleatctl operator-key list` | cleat resolved the key |
+| tenant API key, only with `--require-auth=true` (the default) | `key:<key id>`: the key's row id, never the secret | cleat resolved the key |
+| operator key on the admin routes, only with `--require-auth=true` | `operator:<key id>`, the id shown by `cleatctl operator-key list` | cleat resolved the key |
 | OAuth session, only with `--require-auth=false` (PostgreSQL only) | the signed-in user's email | the OAuth plugin resolved the session |
-| a route that needs no credential (webhook ingest, the OAuth login and callback routes) | empty | nobody |
+| a route that needs no credential (`POST /ingest/{source_id}`, `GET /oauth/{provider}/login`, `GET /oauth/{provider}/callback`, `POST /slack/interactive`) | empty | nobody |
 | `record_event` from a workflow | the calling workflow's id | cleat (it is the workflow making the call) |
 
-Under the default `--require-auth=true`, a request with no valid credential is answered `401` before the
-audit middleware runs, so it writes no row at all.
+Under the default `--require-auth=true`, a request with no valid credential **on a route that requires one**
+is answered `401` before the audit middleware runs, so it writes no row at all.
+
+Under `--require-auth=false` the worker installs no authentication chain, so a tenant API key or operator
+key is never resolved and no `key:<id>` or `operator:<id>` is recorded: `user_id` is empty on every row
+except one an OAuth session identified. (Derived from the code, not run.)
 
 **When an app calls cleat for its users**, the log says which key made a call, not which person behind
 the app asked for it:

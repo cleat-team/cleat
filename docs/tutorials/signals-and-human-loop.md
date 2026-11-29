@@ -24,10 +24,10 @@ more signals, with a timeout.
 
 > **Signal or update?** A signal is fire-and-forget: the send answers `200` with
 > a `status`, and the workflow reads the signal when it waits; the caller gets
-> nothing back from the workflow. An update gets an answer: `POST
+> nothing back from the workflow. An update usually gets an answer: `POST
 > /api/workflows/<id>/update/<name>` returns `202` with a `promise_id`, and the
 > promise ends `resolved` with the handler's result, or `rejected` with an
-> `error_msg` giving the reason. See [Call an update from your
+> `error_msg` giving the reason, or it can stay `pending`, so poll with a bound. See [Call an update from your
 > app](../how-to/call-an-update.md).
 
 ## Signal mechanics
