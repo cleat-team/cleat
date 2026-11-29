@@ -944,7 +944,11 @@ func vetSnippet(t *testing.T, src, support string) string {
 	// -mod=mod so a snippet whose import set is a SUBSET of the seed's does not
 	// fail on a go.mod it would otherwise want to rewrite. It cannot reach the
 	// network for a version: the module is already required and summed.
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	//
+	// GOTOOLCHAIN=go1.27.3: a snippet is type-checked as a reader's own project, outside any checkout, so it links the libwasmtime.a the wasmtime-go module
+	// ships, which Go 1.27.4 and newer refuse ("disallowed LTO section", wasmtime-go#299). Only a checkout gets the prepared library. The repository itself
+	// builds with go1.27.4 (cleat#3701); a reader is told to use 1.27.3 for exactly this.
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOTOOLCHAIN=go1.27.3")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return ""

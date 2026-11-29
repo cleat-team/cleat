@@ -246,6 +246,10 @@ func TestFullstackTemplateRunStartsAWorkflow(t *testing.T) {
 	// runs. One of them once hung on a durable sleep it never advanced the clock for.
 	unit := exec.Command("go", "test", "./...", "-count=1", "-timeout", "120s")
 	unit.Dir = proj
+	// GOTOOLCHAIN=go1.27.3: the scaffold is a NEWCOMER's project, outside any checkout, so it links the libwasmtime.a the wasmtime-go module ships, and Go 1.27.4
+	// and newer refuse that library ("disallowed LTO section", wasmtime-go#299). Only a checkout gets the prepared one (scripts/wasmtime-archive.sh). So this
+	// runs on the Go a newcomer is told to use for it; the repository itself builds with go1.27.4 (cleat#3701).
+	unit.Env = append(os.Environ(), "GOTOOLCHAIN=go1.27.3")
 	if out, err := unit.CombinedOutput(); err != nil {
 		t.Fatalf("the scaffold's own `go test ./...` fails: %v\n%s", err, out)
 	}

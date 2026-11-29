@@ -18,7 +18,7 @@ module github.com/cleat-team/cleat/tests/plugin-harness
 
 go 1.27.0
 
-toolchain go1.27.3
+toolchain go1.27.4
 
 require (
 	github.com/cleat-team/cleat v0.6.0
