@@ -28,6 +28,7 @@ import (
 	"github.com/cleat-team/cleat/cleat/agentworkflow"
 )
 
+// Agent runs the agent loop on the input and returns its result.
 func Agent(h cleat.HostCalls, inputJSON string) (string, error) {
 	return agentworkflow.Run(h, inputJSON)
 }
