@@ -17,8 +17,8 @@ bindings that toolchain generates and the code a workflow author writes.
 | `src/Bindings/` | `HostCalls`, the workflow's handle on the durable host calls, a `partial class` split over `HostCalls.cs` and one file per binding group (see "What `HostCalls` binds"). It sits on the generated bindings, so it only compiles inside a wasm build. |
 | `generator/` | A Roslyn source generator. It emits `CleatWorkflowWorldExportsImpl` (the class the bindings require) with the dispatch table and the `run` / `run-deferred` exports, and it writes `obj/cleat-entry-points.txt`. |
 | `build/Cleat.Sdk.props`, `build/Cleat.Sdk.targets` | What a workflow project imports: adds the SDK sources, points the toolchain at the WIT file, tells the generator where to write the entry-point list. |
-| `fixture/`, `fixture-typed/` | Workflows written against the SDK and built to real components. Not examples to copy: each entry covers one path the engine must handle. As of this writing their `.csproj` files name `runtime.linux-x64.microsoft.dotnet.ilcompiler.llvm`, so a copy built by `cleat build --target csharp` on an arm64 host fails; their own scripts build under `linux/amd64`. A project to copy from is `examples/csharp-workflow/Cleat.Example.csproj`, which uses `runtime.$(NETCoreSdkPortableRuntimeIdentifier).microsoft.dotnet.ilcompiler.llvm`. |
-| `conformance/` | One component per binding group, driven through the real engine and wasmtime backend by `tests/csharp/`. |
+| `fixture/`, `fixture-typed/` | Workflows written against the SDK and built to real components. Not examples to copy: each entry covers one path the engine must handle. As of 2026-11-29 their `.csproj` files name `runtime.linux-x64.microsoft.dotnet.ilcompiler.llvm`, so a copy built by `cleat build --target csharp` on an arm64 host fails; their own scripts build under `linux/amd64`. A project to copy from is `examples/csharp-workflow/Cleat.Example.csproj`, which uses `runtime.$(NETCoreSdkPortableRuntimeIdentifier).microsoft.dotnet.ilcompiler.llvm`. |
+| `conformance/` | One component that every binding group adds entry points to, driven through the real engine and wasmtime backend by `tests/csharp/`. |
 | `probe/` | One entry point per API the determinism vet has a rule about, run to see what happens (`probe/Probe.cs`). |
 | `build.sh` | What `cleat build --target csharp` runs. |
 | `tests/` | The managed unit tests and `test.sh`. |
@@ -177,7 +177,7 @@ always run `--platform linux/amd64`. Do not run these on a natively installed `d
     packages/cleat-csharp/build-fixture.sh fixture      # builds out/fixture.wasm
 
 `HostCalls` and the generated exports need the real bindings, so the unit tests cover everything else and the engine runs cover the
-rest: `tests/csharp/` compiles the fixtures and the conformance components, stamps them with `cleat.metadata` language `csharp`, and
+rest: `tests/csharp/` compiles the conformance component, the determinism probe and the `tests/csharp/testdata/` projects (the fixtures are built only by hand, with `build-fixture.sh`, and no test or workflow runs it), stamps them with `cleat.metadata` language `csharp`, and
 runs each entry point on the wasmtime backend with the engine's default memory limit (256 MiB: `DefaultWasmtimeMemoryLimitBytes` in
 `engine/wasmtime_options.go`; a .NET guest needs at least 52 MiB to start). Those tests run in the Tier 2 Gate and in
 `.github/workflows/csharp-tier2.yml`.
@@ -206,7 +206,7 @@ Every function in `python-sdk/wit/cleat.wit` is bound except `durable-register-q
 | Updates and query state | `SetQueryState`, `RegisterUpdateHandler`, `DispatchUpdates`, `PollUpdate`, `CompleteUpdate` | `HostCalls.Updates.cs` |
 
 The table lists methods only; the types they take or return (`RetryPolicy`, `ChildWorkflowOptions`, `ChildResult`, `FetchResponse`,
-`CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`) are public too. Re-derive the method set with
+`CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`, the `ParentClosePolicy` enum and the `WaitForeverMs` constant) are public too. Re-derive the method set with
 `grep -nE '^\s+public [^=()]*\(' packages/cleat-csharp/src/Bindings/*.cs`.
 
 **Not bound, on purpose:** `durable-register-query-handler`. Publish queryable state with `SetQueryState` instead; see
@@ -220,6 +220,8 @@ not the instant they arrive. `DispatchUpdates()` is called by `SleepMs`, `AwaitC
 wait, and a workflow can call it itself to serve updates at more points. An illustrative handler (no test builds README snippets):
 
 ```csharp
+using System.Text.Json.Nodes;
+
 h.RegisterUpdateHandler("set_qty", payload =>
 {
     var node = JsonNode.Parse(payload)!;
@@ -230,7 +232,7 @@ h.RegisterUpdateHandler("set_qty", payload =>
 
 ## What is still missing
 
-Each item is an open item on `tiers.yaml` entry `sdk-csharp`, which is the authority:
+These are open items on `tiers.yaml` entry `sdk-csharp`, which is the authority, except the last, which is read from the code and is not listed there:
 
 - no NuGet package: the SDK is a source package (see "Where a project can be built");
 - a prerelease toolchain, pinned in `toolchain.env` and `toolchain.packages.tsv`;
@@ -240,7 +242,7 @@ Each item is an open item on `tiers.yaml` entry `sdk-csharp`, which is the autho
 
 ## Where a project can be built
 
-As of this writing (read from `cmd/cleat/build_csharp.go`, `build.sh` and `build/Cleat.Sdk.props`; not reproduced here):
+As of 2026-11-29 (read from `cmd/cleat/build_csharp.go`, `build.sh` and `build/Cleat.Sdk.props`; not reproduced here):
 
 1. `cleat build --target csharp <project>` finds `packages/cleat-csharp/build.sh` in the nearest ancestor of the working directory,
    then of the `cleat` executable (`findCSharpToolchain`). `CLEAT_CSHARP_DIR=<path to packages/cleat-csharp>` replaces that search.
@@ -248,7 +250,7 @@ As of this writing (read from `cmd/cleat/build_csharp.go`, `build.sh` and `build
    file counts), or the project directory itself if there is none (`csharpMountRoot`). The project imports
    `build/Cleat.Sdk.props` and `Cleat.Sdk.targets` by relative path, and they reach the SDK sources and the WIT file by relative
    path too (`CleatSdkDir`, `CleatWitFile`). Everything the project reaches by relative path must be inside that mounted directory.
-3. So the project must sit inside a git checkout that contains `packages/cleat-csharp/` and `python-sdk/wit/cleat.wit` (a checkout
+3. So the project must sit inside the nearest enclosing git checkout (a nested repository or submodule inside a cleat checkout mounts only the inner one and fails), and that checkout must contain `packages/cleat-csharp/` and `python-sdk/wit/cleat.wit` (a checkout
    of cleat, or your own repository that vendors them), and import the props by a relative path inside it, as
    `examples/csharp-workflow/Cleat.Example.csproj` does. **`CLEAT_CSHARP_DIR` does not lift this**: it only says where `build.sh` is.
    A project outside such a checkout is reported (cleat#4528, observed on 0.6.0) to fail in the container with `MSB4019`, the

@@ -21,7 +21,7 @@ workflows. A small SDK (`packages/cleat-csharp`) gives the code its durable call
 
 ## 1. Prerequisites
 
-A git checkout of cleat (the project must be inside it; see [where a project can be built](../../packages/cleat-csharp/README.md#where-a-project-can-be-built)), Go, and Docker. The compiler runs in a pinned
+A git checkout of cleat, or your own repository that vendors the SDK (the project must be inside it; see [where a project can be built](../../packages/cleat-csharp/README.md#where-a-project-can-be-built)), Go, and Docker. The compiler runs in a pinned
 Linux container (linux/amd64, or linux/arm64 natively on an arm64 host), so no host's own `dotnet` builds a workflow. There is no native macOS build.
 `CLEAT_CSHARP_DIR` names the directory holding `build.sh` if `cleat` cannot find it; it does not lift the requirement that the project sit inside a git checkout.
 
