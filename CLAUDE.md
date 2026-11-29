@@ -1813,6 +1813,13 @@ to check a PR against before asking for a review.
    assigned ports (a clew implementer task, for one) uses ephemeral host ports
    only (`-p 127.0.0.1::5432`, then read the port back), a fresh database per
    run, and never a `ws-cleat-*` container name, which belongs to a stream.
+8. **Every checkout and worktree that builds Go needs the prepared wasmtime
+   library.** Run `make wasmtime-archive` once per clone or worktree
+   (`.wasmtime/` is gitignored and not carried by `git worktree add`). A CI job
+   that runs `go build|test|vet|run|list|generate` or `go mod download|graph|verify`
+   on the checkout prepares it first, and `scripts/check-workflow-guards.py`
+   fails a job that does not. A command that only lists packages can use
+   `GOWORK=off`.
 
 ---
 
