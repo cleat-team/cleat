@@ -370,9 +370,9 @@ interface to scalar types only (i32, i64).
 ### Rust (`--target rust`)
 
 - Uses the `cleat-sdk` crate with `#[cleat_entry]` proc-macro.
-- Entry points are annotated with the macro instead of accepting `HostCalls`.
-- Compiles to WASM via `cargo build --target wasm32-wasi`.
-- See [plugin-developer-guide.md](../../docs/plugin-developer-guide.md).
+- Entry points are `#[cleat_entry]` functions whose first parameter is `&HostCalls` (named `h`; the macro rewrites it).
+- `cleat build --target rust` runs `cargo build --target wasm32-unknown-unknown --release` and then injects `cleat.metadata` (`cmd/cleat/build_rust.go`).
+- See [the Rust SDK README](../../crates/cleat-sdk/README.md).
 
 ## WASI Support
 

@@ -1,7 +1,8 @@
 // Rust workflow example for cleat durable execution.
 // Uses the cleat-sdk crate and #[cleat_entry] proc-macro.
 //
-// Compiled to WASM with: cargo build --target wasm32-wasip1 --release
+// Built with `cleat build --target rust` (wasm32-unknown-unknown). The engine's
+// tests build it with `cargo build --target wasm32-wasip1 --release`.
 
 use cleat_sdk::HostCalls;
 use cleat_macro::cleat_entry;

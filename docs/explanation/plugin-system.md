@@ -68,7 +68,7 @@ Plugins can implement additional interfaces for extended functionality:
 |-----------|-----------|---------|
 | `Stoppable` | `Stop(ctx)` | Cleanup on worker shutdown |
 | `HasMigrations` | `Migrations()` | Plugin-specific database tables |
-| `HasRoutes` | `RegisterRoutes(mux)` | HTTP endpoints under plugin namespace |
+| `HasRoutes` | `RegisterRoutes(mux)` | HTTP endpoints on the worker's root mux (one namespace shared with the core API) |
 | `HasMiddleware` | `Middleware(next)` | Wrap the HTTP handler chain |
 | `HasBackground` | `Run(ctx)` | Long-running background goroutine |
 | `HasHostFunctions` | `RegisterHostFunctions(registry)` | Functions callable from workflows |
@@ -262,15 +262,24 @@ runs recorded before the change.
 
 ## Plugin HTTP Routes
 
-Plugins implementing `HasRoutes` can add HTTP endpoints under the worker's
+Plugins implementing `HasRoutes` can add HTTP endpoints to the worker's
 HTTP server:
 
 ```go
-func (p *WebhookPlugin) RegisterRoutes(mux *http.ServeMux) error {
-    mux.HandleFunc("/api/plugins/webhook/receive", p.handleWebhook)
+func (p *WebhookPlugin) RegisterRoutes(mux plugin.Router) error {
+    mux.HandleFunc("POST /myplugin/receive", p.handleWebhook)
     return nil
 }
 ```
+
+Routes are mounted on the worker's root mux, the same namespace as the core API
+and every other plugin; see [Plugin HTTP
+routes](../how-to/use-plugins.md#plugin-http-routes). A pattern that conflicts
+with another plugin's or a core route makes `http.ServeMux` panic at
+registration, and the worker does not start. `plugin.MaxBody(n, h)` only
+tightens a route's request-body limit, to `min(n, --plugin-max-body-size)`;
+`plugin.MaxBodyFromConfig(n, knob, h)` sets a ceiling from the plugin's own
+config, and is refused on an auth-exempt route.
 
 Plugin routes are registered before the built-in API routes. The middleware
 chain (from `HasMiddleware` plugins) wraps all handlers.

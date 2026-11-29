@@ -22,6 +22,13 @@ Use cases include:
 Cleat exposes the `cleat.HostCalls.AwaitSignals` method to wait for one or
 more signals, with a timeout.
 
+A signal carries no reply. When the person acting needs an answer (for
+example "approved", or "you cannot, it is claimed by someone else"), use an
+update instead ([Call an update](../how-to/call-an-update.md); updates exist in
+Go too, see the [SDK reference](../reference/sdk-api.md)). For a whole entity
+that people act on over days, see
+[Model a long-lived entity](../how-to/model-a-long-lived-entity.md).
+
 ## Signal mechanics
 
 - Signals are **durable**: if the workflow is mid-execution and the worker
@@ -361,3 +368,5 @@ reads one key, by design.
 - [Common patterns](../how-to/common-patterns.md) -- Saga, fan-out, child
   workflows, retry policies
 - [Quick start](quick-start.md) -- get a workflow running in 5 minutes
+- [Model a long-lived entity with human actions](../how-to/model-a-long-lived-entity.md) --
+  one run per order, with updates, queues and webhooks

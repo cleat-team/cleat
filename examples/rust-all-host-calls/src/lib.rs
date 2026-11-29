@@ -19,7 +19,8 @@
 //! When adding a host call, add it here. `scripts/sdk-host-call-coverage.py`
 //! reports the gap and fails when it grows.
 //!
-//! Compiled to WASM with: cargo build --target wasm32-wasip1 --release
+//! Built with `cleat build --target rust` (wasm32-unknown-unknown). The engine's
+//! tests build it with `cargo build --target wasm32-wasip1 --release`.
 
 use cleat_macro::cleat_entry;
 use cleat_sdk::{ChildWorkflowOptions, HostCalls};
