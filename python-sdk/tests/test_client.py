@@ -113,8 +113,9 @@ def test_a_name_with_a_question_mark_stays_one_path_segment(worker):
 
 
 def test_a_name_with_a_slash_is_refused_not_sent_to_another_route(worker):
-    # The worker decodes %2F to "/" before it splits the path, so "a/b" would be read as two segments (measured on a
-    # real worker: 404). It cannot be addressed, and is refused before any request.
+    # The worker decodes %2F to "/" before it splits the path, so "a/b" would be read as two segments and answer 404 (measured
+    # on the real worker, by the control in a_python_client_works_against_a_real_worker_test.go). It cannot be addressed, and is
+    # refused before any request.
     with pytest.raises(ValueError):
         CleatClient(worker.url).start_workflow("a/b", {})
     assert worker.requests == []

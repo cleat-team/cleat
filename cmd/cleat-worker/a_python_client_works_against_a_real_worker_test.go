@@ -179,6 +179,12 @@ func TestAPythonClientWorksAgainstARealWorker(t *testing.T) {
 		t.Errorf("CONTROL: POST .../signal/{name} = %d, want 404 (the route is POST .../signal with the name in the body)", status)
 	}
 
+	// A "/" in a name cannot be addressed: net/http decodes %2F before handleWorkflows splits the path, so "a%2Fb" is read as the segments a, b. The client refuses such a
+	// name (CleatClient._seg) because of this, and its comment claims it; this is that claim measured on the real worker.
+	if status, _ := do("POST", "/api/workflows/a%2Fb/start", `{"input":{}}`); status != http.StatusNotFound {
+		t.Errorf("CONTROL: POST /api/workflows/a%%2Fb/start = %d, want 404 (a %%2F is decoded to a path separator before routing)", status)
+	}
+
 	drive := exec.Command(python, "-I", filepath.Join(repoRoot, "python-sdk", "tests", "live", "drive_client.py"))
 	drive.Env = append(os.Environ(),
 		"CLEAT_URL="+base,

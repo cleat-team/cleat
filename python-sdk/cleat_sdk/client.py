@@ -192,8 +192,8 @@ class CleatClient:
 
         ``?`` and ``#`` are percent-encoded, so a name carrying them stays one segment. ``/`` cannot be
         addressed at all: the worker decodes ``%2F`` back to ``/`` before it splits the path, so a name with
-        one reaches a different route (measured: ``a%2Fb`` is read as the segments ``a``, ``b``, and answers
-        404). It is refused here with a ``ValueError`` rather than sent to a route it was not meant for.
+        one reaches a different route (measured on the real worker by the control in
+        ``a_python_client_works_against_a_real_worker_test.go``: ``a%2Fb`` answers 404). It is refused here with a ``ValueError`` rather than sent to a route it was not meant for.
         """
         if "/" in value:
             raise ValueError(f"{value!r} contains '/', which the worker cannot address in a URL path segment")
