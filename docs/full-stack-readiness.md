@@ -262,8 +262,8 @@ That is a reasonable default and it is not a storage solution.
 `query_state` is a **JSONB column on `workflow_instances`**, written by the finalize procedure
 (`migrations/postgres/003_procedures.sql:52`, `:65`, and redefined in later migrations), and read
 one key at a time by `GetQueryState(ctx, id, key)` behind
-`GET /api/workflows/{id}/query?key=` (`cmd/cleat-worker/server.go:1909`). Listing keys is refused
-deliberately (cleat#1119).
+`GET /api/workflows/{id}/query?key=` (`handleGetQueryState` in `cmd/cleat-worker/server.go`). Omitting
+`key` lists every published key (cleat#1571; this reversed cleat#1119).
 
 So "show me this tenant's open orders" — which every playbook needs — has no answer except scanning
 `workflow_instances` and extracting JSONB yourself. Every adopter writes the same projection glue.
