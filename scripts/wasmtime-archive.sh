@@ -230,14 +230,19 @@ headers_agree() {
 # --- prepare --------------------------------------------------------------------------------------------------------------------------------------------
 
 module_dir() {
-  if [ -n "${WASMTIME_ARCHIVE_MODULE_DIR:-}" ]; then echo "$WASMTIME_ARCHIVE_MODULE_DIR"; return 0; fi
   local d
+  if [ -n "${WASMTIME_ARCHIVE_MODULE_DIR:-}" ]; then d=$WASMTIME_ARCHIVE_MODULE_DIR
+  else
   # GOWORK=off: this runs BEFORE go.work's replace has anything to point at, and `go list -m` under it would fail on the missing directory.
   d=$(cd "$root" && GOWORK=off go list -m -f '{{.Dir}}' github.com/bytecodealliance/wasmtime-go/v48 2>/dev/null) || d=""
   if [ -z "$d" ] || [ ! -d "$d" ]; then
     (cd "$root" && GOWORK=off go mod download github.com/bytecodealliance/wasmtime-go/v48) >&2 || unmeasured "the wasmtime-go module is not in the module cache and could not be downloaded"
     d=$(cd "$root" && GOWORK=off go list -m -f '{{.Dir}}' github.com/bytecodealliance/wasmtime-go/v48)
   fi
+  fi
+  # A directory that is not the wasmtime-go module must stop here, before prepare touches anything: a `go` that is not the real one (a test's stand-in, a
+  # wrapper that prints a banner) answers `go list` with some text, and copying from "some text" after the old directory had been removed left no directory at all.
+  [ -f "$d/go.mod" ] && [ -f "$d/ffi.go" ] && [ -d "$d/build" ] || unmeasured "'$d' is not the wasmtime-go module (no go.mod, ffi.go and build/ in it), so there is nothing to copy the Go sources from"
   echo "$d"
 }
 
@@ -278,19 +283,24 @@ prepare() {
   local work
   work=$(mktemp -d "${TMPDIR:-/tmp}/wasmtime-archive.XXXXXX")
   # expanded NOW: the EXIT trap runs after this function has returned, when a local `work` no longer exists and `set -u` would turn that into exit 1.
-  # shellcheck disable=SC2064
-  trap "rm -rf '$work'" EXIT
   # Go sources, headers' directory skeleton and the empty.go package stubs from the module, but none of its libraries: every build/<platform>/ directory is a Go
   # package that `cleat build` loads whatever the platform, so all five directories stay, and a platform not requested here simply has no library in it.
   # An earlier run that was interrupted can leave read-only directories (copied from the module cache, which is read-only), and rm -rf cannot remove those.
-  [ -e "$dest" ] && chmod -R u+w "$dest"
-  rm -rf "$dest"; mkdir -p "$dest"
+  # Built in a staging directory beside $dest and swapped in at the end, so that a run that fails anywhere (a download that does not match its pin, no network,
+  # a missing tool) leaves the previous, working $dest exactly as it was. The first version removed $dest first and built in place: a test that runs `make` with a
+  # stand-in `go` made it fail after the removal, and every build that followed in that run died on "reading .wasmtime/wasmtime-go/go.mod".
+  local stage="$dest.staging"
+  [ -e "$stage" ] && chmod -R u+w "$stage"
+  rm -rf "$stage"; mkdir -p "$stage"
+  # Also removes the staging directory, so a failed run leaves nothing but the previous $dest. Read-only directories (copied from the module cache) need u+w first.
+  # shellcheck disable=SC2064
+  trap "rm -rf '$work'; chmod -R u+w '$stage' 2>/dev/null || true; rm -rf '$stage'" EXIT
   # Not `tar cf - | tar xf -`: the module cache's directories are read-only (0555), GNU tar creates each with that mode BEFORE writing into it, and the copy
   # then dies with "Cannot mkdir: Permission denied" (measured on Linux 2026-11-29; macOS tolerated it). Directories are made first, then the files copied.
-  (cd "$mod" && find . -type d) | while IFS= read -r d; do mkdir -p "$dest/$d"; done
-  (cd "$mod" && find . -type f ! -name '*.a' ! -name '*_test.go') | while IFS= read -r f; do cp "$mod/$f" "$dest/$f"; done
-  chmod -R u+w "$dest"
-  find "$dest/build/include" -name '*.h' -type f -delete
+  (cd "$mod" && find . -type d) | while IFS= read -r d; do mkdir -p "$stage/$d"; done
+  (cd "$mod" && find . -type f ! -name '*.a' ! -name '*_test.go') | while IFS= read -r f; do cp "$mod/$f" "$stage/$f"; done
+  chmod -R u+w "$stage"
+  find "$stage/build/include" -name '*.h' -type f -delete
 
   local first="" tarball name dir
   for p in $platforms; do
@@ -301,19 +311,23 @@ prepare() {
     [ -f "$inner/lib/libwasmtime.a" ] && [ -d "$inner/include" ] || finding "$p: $name does not contain lib/libwasmtime.a and include/"
     if [ -z "$first" ]; then
       first="$inner/include"
-      (cd "$first" && find . -name '*.h' -type f) | while IFS= read -r f; do mkdir -p "$dest/build/include/$(dirname "$f")"; cp "$first/$f" "$dest/build/include/$f"; done
+      (cd "$first" && find . -name '*.h' -type f) | while IFS= read -r f; do mkdir -p "$stage/build/include/$(dirname "$f")"; cp "$first/$f" "$stage/build/include/$f"; done
     else
       headers_agree "$first" "$inner/include" || finding "the C headers in $name differ from those of the first platform's archive; one release is expected to carry one set"
     fi
-    mkdir -p "$dest/build/$p"
-    strip_archive "$p" "$inner/lib/libwasmtime.a" "$dest/build/$p/libwasmtime.a"
+    mkdir -p "$stage/build/$p"
+    strip_archive "$p" "$inner/lib/libwasmtime.a" "$stage/build/$p/libwasmtime.a"
   done
 
   {
     echo "wasmtime $version  (module wasmtime-go $modver, platforms: $platforms)"
-    for p in $platforms; do echo "$(sha256_of "$dest/build/$p/libwasmtime.a")  build/$p/libwasmtime.a"; done
-  } > "$dest/.wasmtime-archive.manifest"
-  echo "$stamp" > "$dest/.wasmtime-archive.stamp"
+    for p in $platforms; do echo "$(sha256_of "$stage/build/$p/libwasmtime.a")  build/$p/libwasmtime.a"; done
+  } > "$stage/.wasmtime-archive.manifest"
+  echo "$stamp" > "$stage/.wasmtime-archive.stamp"
+  # Swap. Everything above has succeeded; only now is the previous directory replaced.
+  [ -e "$dest" ] && chmod -R u+w "$dest"
+  rm -rf "$dest"
+  mv "$stage" "$dest"
   echo "wasmtime-archive: prepared $dest (wasmtime $version, module $modver, $platforms)"
 }
 
@@ -415,6 +429,21 @@ self_test() {
   rm -rf "$d" "$work/cache2"; mkdir -p "$work/bad/v9.9.9"; printf 'wrong bytes' > "$work/bad/v9.9.9/$tarname"
   rc=0; out=$(run env WASMTIME_ARCHIVE_BASE_URL="file://$work/bad" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache2" 2>&1) || rc=$?
   expect "a download that does not match its pin is exit 1 and says so (rc=$rc)" "$([ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'does not match the pinned sha256' && [ ! -e "$d/build/$plat/libwasmtime.a" ] && echo 0 || echo 1)"
+
+  # 8b. a prepare that FAILS does not take the previous, working directory with it. Make the directory good, force a re-prepare (drop the stamp), then fail
+  # the re-prepare with wrong bytes: exit 1, and the library and the Go sources of the previous directory must still be there. Before staging, this was a
+  # removal followed by a failure, and left nothing.
+  rm -rf "$d"
+  rc=0; out=$(run env WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache" 2>&1) || rc=$?
+  rm -f "$d/.wasmtime-archive.stamp"; before=$(cat "$d/build/$plat/libwasmtime.a" | wc -c | tr -d ' ')
+  rc=0; out=$(run env WASMTIME_ARCHIVE_BASE_URL="file://$work/bad" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache2c" 2>&1) || rc=$?
+  expect "a failed prepare leaves the previous directory intact (rc=$rc)" "$([ "$rc" = 1 ] && [ -f "$d/ffi.go" ] && [ "$(wc -c < "$d/build/$plat/libwasmtime.a" | tr -d ' ')" = "$before" ] && [ ! -e "$d.staging" ] && echo 0 || echo 1)"
+
+  # 8c. a module directory that is not wasmtime-go is UNMEASURED before anything is touched, and the previous directory survives.
+  mkdir -p "$work/notamodule"
+  rm -f "$d/.wasmtime-archive.stamp"
+  rc=0; out=$(run env WASMTIME_ARCHIVE_MODULE_DIR="$work/notamodule" WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache" 2>&1) || rc=$?
+  expect "a module directory that is not wasmtime-go is exit 2 and touches nothing (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'is not the wasmtime-go module' && [ -f "$d/ffi.go" ] && [ -f "$d/build/$plat/libwasmtime.a" ] && echo 0 || echo 1)"
 
   # 9. no network and nothing cached is UNMEASURED (2), with a retry budget short enough to test.
   rm -rf "$d" "$work/cache3"
