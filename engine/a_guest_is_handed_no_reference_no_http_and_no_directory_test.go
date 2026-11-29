@@ -62,11 +62,11 @@ func wasmtimeSurface(t *testing.T, file, src string) (names, strs []string) {
 	return names, strs
 }
 
-// wasmtimeUsers returns the non-test Go sources, tracked or new and not ignored (a violation in a file that is not yet staged must fail locally too, not only in CI), that import wasmtime-go or carry a cgo preamble, read from the repository root. The set comes from
+// goSources returns every non-test Go source, tracked or new and not ignored (a violation in a file that is not yet staged must fail locally too, not only in CI), read from the repository root. The set comes from
 // `git ls-files`, not from a walk and not from a list of directories: the repository root also holds other checkouts' worktrees, which a walk descends into and
 // reports another tree's code as this one's, and a list of directories misses code in a directory nobody thought to add. git failing is a failure here, not a
 // skip, because a scan with nothing to read would hold every fact below vacuously.
-func wasmtimeUsers(t *testing.T) map[string]string {
+func goSources(t *testing.T) map[string]string {
 	t.Helper()
 	out, err := exec.Command("git", "-C", "..", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.go").Output()
 	if err != nil {
@@ -93,9 +93,18 @@ func wasmtimeUsers(t *testing.T) map[string]string {
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
-		s := string(raw)
+		srcs["../"+rel] = string(raw)
+	}
+	return srcs
+}
+
+// wasmtimeUsers is the part of goSources that imports wasmtime-go or carries a cgo preamble: the files whose identifiers and C can name wasmtime.
+func wasmtimeUsers(t *testing.T) map[string]string {
+	t.Helper()
+	srcs := map[string]string{}
+	for file, s := range goSources(t) {
 		if strings.Contains(s, "bytecodealliance/wasmtime-go") || strings.Contains(s, `import "C"`) {
-			srcs["../"+rel] = s
+			srcs[file] = s
 		}
 	}
 	return srcs
@@ -308,9 +317,9 @@ func hostFuncSignatureProblems(t *testing.T, srcs map[string]string) (problems [
 }
 
 func TestEveryHostFunctionSignatureIsNumeric(t *testing.T) {
-	srcs := wasmtimeUsers(t)
-	theSurfaceScanCanSee(t, srcs)
-	problems, literals := hostFuncSignatureProblems(t, srcs)
+	// Every Go source, not only the ones that import wasmtime-go: a hostFunc call needs no import of its own, since hostFunc is a method of a type declared elsewhere in the package.
+	theSurfaceScanCanSee(t, wasmtimeUsers(t))
+	problems, literals := hostFuncSignatureProblems(t, goSources(t))
 	if literals < 20 {
 		t.Fatalf("the scan read only %d host function literals; it is reading the wrong files or hostFunc is no longer how they are registered", literals)
 	}
