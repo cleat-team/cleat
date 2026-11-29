@@ -52,7 +52,19 @@ secret in the same file. `auth/` and `plugins/` keep full coverage; only these
 exact strings are exempt. Seven were present on 2026-09-05; re-derive the count
 with `gitleaks dir . --config .gitleaks.toml --no-banner --verbose` rather than
 trusting this sentence -- it is a census of a growing population and will drift.
+
+ONE PATH IS EXCLUDED, and it is the exception the paragraph above argues against, for
+a reason that does not apply to `auth/` or `plugins/`: `.wasmtime/` is a GENERATED,
+gitignored copy of the wasmtime-go module (scripts/wasmtime-archive.sh builds it from the
+module cache and the official release), so nothing in it is cleat's to fix and no cleat
+secret can land in it. Without the exclusion a local `gitleaks dir .` after
+`make wasmtime-archive` reports two generic-api-key hits in that module's own files
+(BUILD.bazel:39, ffi.go:5; measured 2026-11-29, found in review of cleat#4600). CI never saw
+them only because its gitleaks step runs before the prepare step.
 """
+paths = [
+  '''(^|/)\.wasmtime/''',
+]
 regexes = [
   # auth/middleware_test.go -- a fixture key whose value says what it is.
   '''cleat_sk_testvalidkey123''',
