@@ -275,9 +275,11 @@ curl -X POST http://localhost:8080/api/workflows/<id>/signal \
     -H "Content-Type: application/json" \
     -d '{
         "signal_name": "payment_received",
-        "payload": {"transaction_id": "txn_456"}
+        "payload": "{\"transaction_id\": \"txn_456\"}"
     }'
 ```
+
+`payload` is a string; JSON-encode structured data into it.
 
 ### Awaiting multiple signals
 

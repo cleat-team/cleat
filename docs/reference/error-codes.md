@@ -166,27 +166,35 @@ and response timing differ across replays.
 event history and return cached results during replay.
 
 **What "a registered service name" means, because it is not a database row.**
-`h.DurableFetch()` and the built-in `http.fetch` service need no registration at
-all — use them for ordinary outbound HTTP and nothing else is required. A
-*named* service is different: the worker resolves `service.operation` in
-`dbServiceCaller.call`, which handles `http.fetch`, then an optional
-`--bench-svc-url`, and otherwise fails permanently with
+`h.DurableFetch()` and the built-in `http.fetch` service need no service
+registration, but they do go through the egress policy: an empty tenant list
+permits nothing, and private addresses are refused. A *named* service is
+resolved in `dbServiceCaller.call`, which handles `http.fetch`, then the
+worker's `--service-endpoints` entry for that name, then `--bench-svc-url` (a
+benchmarking flag that forwards every unregistered name to one URL). E005's
+"not configured" error is raised only when none of those applies:
 
 ```
-service orders.GetOrder not configured: no endpoint registered
+service orders.GetOrder not configured: no endpoint registered. Register one with --service-endpoints orders=https://your-service, or implement it as a plugin
 ```
 
-There is **no endpoint table and no service registry**. If you see that error,
-adding a row somewhere will not fix it: the service has to be provided by a Go
-plugin compiled into the worker, which means a worker rebuild and redeploy.
-Prefer `h.DurableFetch()` unless you specifically need a plugin's capabilities.
+The guest sees this text prefixed with `call: `. The fix is a
+`--service-endpoints orders=https://...` entry on the worker (a restart with
+the flag, no rebuild), or a plugin. The worker POSTs the request JSON to
+`{base}/call/{service}/{operation}`. A `200` body is returned, and is cut at
+1 MiB without an error. Any other status makes the call raise in the
+workflow. A plain `h.DurableCall()` makes one attempt. `h.DurableCallWithRetry()`
+retries 408, 429 and 5xx, and stops at any other 4xx. The registered host may
+be on a private address, see
+[A registered service on a private address](../operations/egress-policy.md#a-registered-service-on-a-private-address).
 
 **Example:**
 ```go
 // BAD -- direct network call:
 resp, err := http.Get("https://api.example.com/orders/123")
 
-// GOOD -- durable call through host:
+// GOOD -- durable call through host
+// (with --service-endpoints orders=https://... on the worker):
 result, err := h.DurableCall("orders", "GetOrder", `{"id":"123"}`)
 
 // ALSO GOOD -- durable HTTP fetch:
@@ -206,16 +214,19 @@ body, status, err := h.FetchGet("https://api.example.com/orders/123")
 queries produce non-replayable side effects because the database state
 may have changed between the original execution and replay.
 
-**Fix:** Replace direct database calls with `h.DurableCall()` to a
-registered backend service that performs the database operation.
+**Fix:** Move the query into a service that owns the database, register it on
+the worker with `--service-endpoints`, and call it with `h.DurableCall()`. Or
+pass the data in (start input, a signal, an update), or have the workflow
+publish it out with `h.SetQueryState()`.
 
 **Example:**
 ```go
 // BAD -- direct database access:
 row := db.QueryRow("SELECT status FROM orders WHERE id = $1", orderID)
 
-// GOOD -- durable call to a service:
-result, err := h.DurableCall("db-service", "query", `{"sql":"SELECT status FROM orders WHERE id = 123"}`)
+// GOOD -- durable call to a service that owns the database:
+// worker: --service-endpoints orders=https://orders.internal
+result, err := h.DurableCall("orders", "GetOrderStatus", `{"id":"123"}`)
 ```
 
 ---

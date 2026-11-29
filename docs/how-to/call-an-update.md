@@ -1,0 +1,211 @@
+# Call an update from your app
+
+An update is a request and a reply into a running workflow. Your app sends the request,
+gets a promise id back at once, and reads the workflow's answer from that promise. The
+workflow side (registering the handler) is in
+[the SDK reference](../reference/sdk-api.md); this page is the
+caller's side.
+
+The examples assume:
+
+```bash
+CLEAT=http://localhost:8080        # your worker's API address
+CLEAT_API_KEY=...                  # an API key for the run's tenant
+RUN=<run id>
+```
+
+## Send the request
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $CLEAT_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"approved":true,"reason":"ok"}' \
+  "$CLEAT/api/workflows/$RUN/update/approve"
+# {"promise_id":"…"}      (HTTP 202)
+```
+
+To keep the id for the next step:
+
+```bash
+PROMISE=$(curl -s -X POST -H "Authorization: Bearer $CLEAT_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data '{"approved":true,"reason":"ok"}' \
+  "$CLEAT/api/workflows/$RUN/update/approve" | jq -r .promise_id)
+```
+
+The body is the payload. There is no envelope, and the server does not parse it. An
+empty body becomes `{}`. A `202` means the request was stored, not that it was handled.
+
+**What the handler receives is the body's JSON value, not always the same bytes:**
+
+| you send | the handler gets |
+|---|---|
+| `{"a": 1, "b": 2}` | `{"a":1,"b":2}` (compacted; on PostgreSQL the key order may change) |
+| `"approve"` (a JSON string) | `approve`, without the quotes |
+| `null` | `""` |
+| `approve` (not JSON) | `approve`, byte for byte |
+
+So send an object, and do not verify a signature over the raw body inside the handler.
+The string row is an open decision in
+[cleat#3822](https://github.com/cleat-team/cleat/issues/3822); it is the same on all three
+databases.
+
+## Get the answer
+
+The answer is the promise's outcome. There is no single-promise endpoint, so list the
+run's promises and pick yours:
+
+```bash
+curl -s -H "Authorization: Bearer $CLEAT_API_KEY" "$CLEAT/api/workflows/$RUN/promises" |
+  jq --arg id "$PROMISE" '.[] | select(.promise_id == $id)'
+```
+
+The list is a bare JSON array holding **every** promise of the run. Each element has:
+
+| field | |
+|---|---|
+| `promise_id` | the id from the `202` |
+| `promise_name` | `update:<name>` |
+| `status` | `pending`, then `resolved` or `rejected` |
+| `result` | a **string** holding the handler's JSON; omitted when empty |
+| `error_msg` | the rejection text; omitted when empty |
+| `created_at`, `resolved_at` | `resolved_at` is omitted until settled |
+
+Poll with a bound, and stop when it is no longer `pending`:
+
+```bash
+for i in $(seq 60); do
+  P=$(curl -s -H "Authorization: Bearer $CLEAT_API_KEY" "$CLEAT/api/workflows/$RUN/promises" |
+      jq -c --arg id "$PROMISE" '.[] | select(.promise_id == $id)')
+  [ -n "$P" ] && [ "$(jq -r .status <<<"$P")" != pending ] && break
+  sleep 1
+done
+jq -r '.status, (.error_msg // empty)' <<<"$P"
+jq -r '.result // empty | fromjson' <<<"$P"     # the handler's answer
+```
+
+**Read the answer from `result`.** Do not send an update and then read the run's query
+state, or list runs by state, to see its effect. The promise is settled in the middle of
+the segment and the state is written when the segment ends, so that read can return the
+state from before the handler ran
+([cleat#4546](https://github.com/cleat-team/cleat/issues/4546), open).
+
+**When the loop runs out**, there are three cases:
+
+- **Your `promise_id` is not in the list.** The server creates the promise after it
+  stores the request, and only logs a warning if that fails; the `202` is still sent. The
+  outcome is unknown: stop polling.
+- **It is in the list, still `pending`.** The run may not have reached a dispatch point
+  yet (see [How soon it is handled](#how-soon-it-is-handled)). Or the handler returned
+  something that is not JSON (see below). Or, rarely, the run handled the update in the
+  milliseconds between the request being stored and the promise being created, and the
+  promise is then never settled (derived from the code, not measured). The worker log
+  carries `complete_update: settling the caller's promise` for a failed settle.
+- Otherwise, report it and stop. Do not poll forever.
+
+## Return an answer the caller can use
+
+These apply in every SDK unless a line says otherwise.
+
+- **Return JSON text.** In Python, `return json.dumps({...})`. The promise's result is
+  stored as JSON, so a bare string such as `"ok"`, or an empty result, is refused by the
+  database. The refusal is only logged, so the caller's promise stays `pending` and
+  nothing in the API says why, and the SDK's next poll delivers the same request again.
+  To return nothing, return the text `null`. (Derived from the code; not measured on a
+  database for this page.)
+- **Know what the payload looks like** (the table above). A string body arrives unquoted,
+  so `json.loads` on it fails or reads something else. The example below expects an object.
+- **To reject, raise.** In Python the exception text becomes the promise's `error_msg`
+  and `status` is `rejected`:
+
+  ```python
+  def handle_approve(payload: str) -> str:
+      data = json.loads(payload)
+      if not data.get("approved") and not data.get("reason"):
+          raise ValueError("reason is required when approved is false")
+      ...
+  ```
+
+  An exception whose message is empty counts as a success with an empty result, so give
+  every exception a message.
+- **The validator returns only a `bool`**, so its refusal always reads
+  `update '<name>' failed validation`. A validator that **raises** rejects with the
+  exception text instead, so catch parse errors inside it. Use the validator for a cheap
+  shape check that needs no explanation, and raise in the handler when the caller needs to
+  know what to fix. The validator runs first and does no durable work.
+- **Go:** the validator returns `error` and the handler returns `(resultJSON string, err
+  error)`; either error's text becomes `error_msg`.
+
+## When the server refuses
+
+In the order the server checks:
+
+| status | body | means | what to do |
+|---|---|---|---|
+| `401` | `invalid or revoked API key`, or `authentication required` | no valid key, or no tenant on the request | fix the key. A run in another tenant reads as the `404` below |
+| `404` | `workflow not found` | no such run (an internal run reads the same) | check the id |
+| `503` with `Retry-After` | `… retry shortly` | the run, or the store, could not be read just now | retry after the `Retry-After` interval |
+| `500` | `the server could not complete this request`, with a `request_id` | any other store error | **do not retry in a loop**; give the `request_id` to an operator |
+| `409` | `workflow is <status> and cannot accept updates; it has no future segment to deliver one in` | the run is `done`, `failed`, `terminated`, `dead_lettered`, `cancelled` or `terminating`. Checked before the body is read | stop |
+| `413` | body too large | the body exceeds the signal body limit | send less |
+| `409` | `update already pending with name: <name>`, `"detail":"update_already_pending"` | one request per name may be in flight | wait for it, or recover its promise (below) |
+
+Branch on `detail`, not on the text. The pending check is a check, not a constraint, so
+two racing requests can both be accepted, each with its own promise.
+
+**If you lost the `promise_id`** (a client timeout on the POST), find it in the list by
+`promise_name == "update:<name>"`, without filtering on `status`, and take the newest
+`created_at`. A name is reusable over a run's life. If that promise is already `resolved`
+or `rejected`, it is your answer. A re-sent request that finds nothing pending gets a
+new `202`, not a `409`, so check the list before you re-send. The newest promise under a
+name can belong to another client that sent the same name, which is one more reason for
+your own key (below).
+
+**After the 202**, the run can end before it handles the update. The promise is then
+rejected, not refused: `workflow <id> reached terminal status "<s>" with this update still
+pending, so it can never be handled`.
+
+### Updates are not idempotent
+
+A retry after a timeout is a second update. For at-most-once, put your own request key in
+the payload and have the handler skip a key it has already applied. That key also protects
+you if an update is ever handled twice, which is an open question in
+[cleat#4546](https://github.com/cleat-team/cleat/issues/4546).
+
+## How soon it is handled
+
+An update is handled at the run's next **dispatch point**: a durable call that checks for
+pending updates before it suspends.
+
+| SDK | dispatch points |
+|---|---|
+| Python | `sleep`/`sleep_ms`, `await_signals`/`await_signals_ms`, `await_child`, `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` |
+| Go | `DurableSleep`, `AwaitSignals`, `AwaitPromise`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild` |
+
+A tight loop of durable calls that never suspends handles no updates. In Python,
+`await_all_children` and `await_any_child` are not dispatch points. Calling
+`h.dispatch_updates()` before them handles only updates **already pending**; one that
+arrives during the wait still waits for the run's next dispatch point.
+
+A run already suspended in a dispatching wait is woken, handles the update, and keeps the
+wait's original deadline. A wait that is being held in memory (due within
+`--resident-window-floor`, 10 s by default, up to `--resident-window-cap`, 5 min) handles
+the update when it ends. A durable sleep is a dispatch point, and it was not affected by
+cleat#4511 below.
+
+## Known issues
+
+- **`WaitForEvent`** does not handle an update until it returns
+  ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539), open).
+- **cleat#4546** (above): a state read right after the promise settles can be stale.
+- **On 0.6.0**, [cleat#4511](https://github.com/cleat-team/cleat/issues/4511): an update
+  that arrives while the run is suspended in one long wait is not handled until that wait
+  ends. It is fixed in the next release. Until then, wait in short slices, for example
+  a loop of 30-second `await_signals`; the cost is one wake per slice per waiting run
+  (see the 0.6.0 entry in [CHANGELOG](../../CHANGELOG.md)). Read
+  [Upgrading](../operations/upgrading.md) before you upgrade.
+
+## A complete workflow
+
+[`python-sdk/examples/update_handler_workflow.py`](../../python-sdk/examples/update_handler_workflow.py)
+registers a handler and then waits in short slices, so it is alive to handle the update.

@@ -428,8 +428,10 @@ Record the `id` from the response.
 > one that is retained. To see a **successful** run, give the worker endpoints:
 > `--service-endpoints catalog=...,inventory=...,payments=...,shipping=...,notifications=...`,
 > each pointing at something that answers. A loopback or cluster-internal
-> destination additionally needs `--plugin-egress-allow-private`, because
-> private addresses are refused by default.
+> destination works as it is. The worker exempts each registered
+> endpoint's host from the private-address part of the egress floor, and
+> `--plugin-egress-allow-private` is not needed for it (see
+> [A registered service on a private address](../operations/egress-policy.md#a-registered-service-on-a-private-address)).
 
 ## Step 9: Inspect event history
 
