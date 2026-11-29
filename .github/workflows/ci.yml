@@ -2995,10 +2995,12 @@ jobs:
       #
       # The loop fails if it finds no modules at all, because a scan that
       # silently covers nothing is what this whole job exists to not be.
-      # cleat#3701 (owner decision D69): ONE advisory, GO-2026-6859, is waived
-      # through 2026-12-11 by scripts/govulncheck-gate.sh, because go1.27.4 --
-      # the release that fixes it -- cannot build cleat (wasmtime-go issue 299).
-      # Every other finding fails, and so does the waiver once it expires.
+      # scripts/govulncheck-gate.sh maps govulncheck's exit status to 0 pass, 1 a
+      # reachable finding, 2 could not look. It used to waive ONE advisory,
+      # GO-2026-6859, through 2026-12-11 (cleat#3701, owner decision D69), because
+      # go1.27.4 -- the release that fixes it -- could not build cleat; the
+      # repository builds with go1.27.4 now and the waiver is gone, so every
+      # reachable finding fails.
       # --self-test first, same reason as the guards above: a gate that has
       # lost its refusal reads green on the tree it was written to catch.
       - name: govulncheck gate self-test
