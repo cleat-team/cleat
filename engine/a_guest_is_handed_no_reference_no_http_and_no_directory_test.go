@@ -3,9 +3,10 @@ package engine
 import (
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
-	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -61,38 +62,40 @@ func wasmtimeSurface(t *testing.T, file, src string) (names, strs []string) {
 	return names, strs
 }
 
-// wasmtimeUsers returns the non-test Go sources, read from the production directories, that import wasmtime-go or carry a cgo preamble. Directories are named rather than found by walking the repository root: that root also holds other checkouts' worktrees, and a scan
-// that descends into them reports another tree's code as this one's.
+// wasmtimeUsers returns the non-test Go sources, tracked or new and not ignored (a violation in a file that is not yet staged must fail locally too, not only in CI), that import wasmtime-go or carry a cgo preamble, read from the repository root. The set comes from
+// `git ls-files`, not from a walk and not from a list of directories: the repository root also holds other checkouts' worktrees, which a walk descends into and
+// reports another tree's code as this one's, and a list of directories misses code in a directory nobody thought to add. git failing is a failure here, not a
+// skip, because a scan with nothing to read would hold every fact below vacuously.
 func wasmtimeUsers(t *testing.T) map[string]string {
 	t.Helper()
+	out, err := exec.Command("git", "-C", "..", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.go").Output()
+	if err != nil {
+		t.Fatalf("listing the tracked Go files with git (needed to scan them): %v", err)
+	}
 	srcs := map[string]string{}
-	for _, root := range []string{"../engine", "../plugin", "../plugins", "../pluginapi", "../wasm", "../cmd", "../cleat", "../internal"} {
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if rel == "" || strings.HasSuffix(rel, "_test.go") {
+			continue
+		}
+		skip := false
+		for _, seg := range strings.Split(rel, "/") {
+			if seg == "testdata" || seg == "node_modules" || seg == "wasmtimeinc" {
+				skip = true
 			}
-			if d.IsDir() {
-				switch d.Name() {
-				case "testdata", "node_modules", "wasmtimeinc", ".wasmtime":
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			s := string(raw)
-			if strings.Contains(s, "bytecodealliance/wasmtime-go") || strings.Contains(s, `import "C"`) {
-				srcs[filepath.ToSlash(path)] = s
-			}
-			return nil
-		})
+		}
+		if skip {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(rel)))
+		if os.IsNotExist(err) {
+			continue // tracked but deleted in this working tree: there is no code to read
+		}
 		if err != nil {
-			t.Fatalf("walk %s: %v", root, err)
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		s := string(raw)
+		if strings.Contains(s, "bytecodealliance/wasmtime-go") || strings.Contains(s, `import "C"`) {
+			srcs["../"+rel] = s
 		}
 	}
 	return srcs
@@ -136,7 +139,7 @@ func (f surfaceFact) problems(t *testing.T, srcs map[string]string) []string {
 var (
 	noReferenceTypes = surfaceFact{
 		what:  "a host function that takes or returns a reference type is no longer ruled out",
-		names: regexp.MustCompile(`(?i)(externref|anyref|eqref|structref|arrayref|exnref|i31ref)`),
+		names: regexp.MustCompile(`(?i)(externref|funcref|anyref|eqref|structref|arrayref|exnref|i31ref)`),
 	}
 	noWasiHTTP = surfaceFact{
 		what:  "wasi:http is no longer left unlinked",
@@ -189,6 +192,160 @@ func TestCleatPreopensNoDirectoryAndOpensNoNetwork(t *testing.T) {
 	theSurfaceScanCanSee(t, srcs)
 	for _, p := range noPreopenOrNetwork.problems(t, srcs) {
 		t.Error(p)
+	}
+}
+
+// wasmtime-go derives a host function's WebAssembly type from its Go type by reflection (typeToValType in func.go): int32, int64, float32 and float64 become the
+// numeric types, a *wasmtime.Func becomes funcref, and EVERY OTHER Go type becomes externref -- a uint32, a bool, a string, a struct, and a named type whose
+// underlying type is int32 alike. So "no host function takes or returns a reference type" is not a statement about wasmtime.Kind constants, which cleat never
+// writes: it is a statement about the Go types in the signatures handed to hostFunc, and a single uint32 parameter would break it with nothing in the source
+// naming a reference. The first parameter may be a *wasmtime.Caller, which FuncWrap strips and does not turn into a WebAssembly parameter.
+var numericGoTypes = map[string]bool{"int32": true, "int64": true, "float32": true, "float64": true}
+
+func isCallerParam(e ast.Expr) bool {
+	star, ok := e.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == "wasmtime" && sel.Sel.Name == "Caller"
+}
+
+// hostFuncSignatureProblems reports every host function registration in srcs whose WebAssembly type is not numeric, and every registration whose type it
+// cannot read. It also reports a FuncWrap or WrapFunc call outside hostFunc, because that is a second way to register a function whose signature this does not look at.
+func hostFuncSignatureProblems(t *testing.T, srcs map[string]string) (problems []string, literals int) {
+	t.Helper()
+	files := make([]string, 0, len(srcs))
+	for n := range srcs {
+		files = append(files, n)
+	}
+	sort.Strings(files)
+	for _, file := range files {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, file, srcs[file], 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		var enclosing []string
+		var visit func(n ast.Node) bool
+		visit = func(n ast.Node) bool {
+			if fd, ok := n.(*ast.FuncDecl); ok {
+				enclosing = append(enclosing, fd.Name.Name)
+				if fd.Body != nil {
+					ast.Inspect(fd.Body, visit)
+				}
+				enclosing = enclosing[:len(enclosing)-1]
+				return false
+			}
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			where := file + ":" + strconv.Itoa(fset.Position(call.Pos()).Line)
+			switch sel.Sel.Name {
+			case "FuncWrap", "WrapFunc":
+				if len(enclosing) == 0 || enclosing[len(enclosing)-1] != "hostFunc" {
+					problems = append(problems, where+": "+sel.Sel.Name+" is called outside hostFunc, so the signature it registers is not checked here")
+				}
+			case "hostFunc":
+				if len(call.Args) == 0 {
+					return true
+				}
+				lit, ok := call.Args[len(call.Args)-1].(*ast.FuncLit)
+				if !ok {
+					problems = append(problems, where+": hostFunc is given something other than a function literal, so its WebAssembly type cannot be read from here")
+					return true
+				}
+				literals++
+				check := func(fl *ast.FieldList, allowCaller bool, what string) {
+					if fl == nil {
+						return
+					}
+					first := true
+					for _, fld := range fl.List {
+						n := len(fld.Names)
+						if n == 0 {
+							n = 1
+						}
+						if id, ok := fld.Type.(*ast.Ident); ok && numericGoTypes[id.Name] {
+							first = false
+							continue
+						}
+						if allowCaller && first && isCallerParam(fld.Type) {
+							first = false
+							if n > 1 {
+								problems = append(problems, where+": more than one leading *wasmtime.Caller")
+							}
+							continue
+						}
+						first = false
+						var b strings.Builder
+						_ = printer.Fprint(&b, fset, fld.Type)
+						problems = append(problems, where+": a host function "+what+" of Go type "+b.String()+", which wasmtime-go registers as a reference type (only int32, int64, float32 and float64 are numeric)")
+					}
+				}
+				check(lit.Type.Params, true, "takes a parameter")
+				check(lit.Type.Results, false, "returns a result")
+			}
+			return true
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if _, ok := n.(*ast.FuncDecl); ok {
+				return visit(n)
+			}
+			return true
+		})
+	}
+	return problems, literals
+}
+
+func TestEveryHostFunctionSignatureIsNumeric(t *testing.T) {
+	srcs := wasmtimeUsers(t)
+	theSurfaceScanCanSee(t, srcs)
+	problems, literals := hostFuncSignatureProblems(t, srcs)
+	if literals < 20 {
+		t.Fatalf("the scan read only %d host function literals; it is reading the wrong files or hostFunc is no longer how they are registered", literals)
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+}
+
+func TestTheSignatureFactReportsItsOwnViolations(t *testing.T) {
+	wrap := func(call string) string {
+		return "package x\n\nfunc (b *B) reg() {\n\t" + call + "\n}\n"
+	}
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"a caller, int32 parameters and an int32 result", wrap(`b.hostFunc(l, "env", "f", func(c *wasmtime.Caller, a, b int32) int32 { return 0 })`), 0},
+		{"int64, float32 and float64", wrap(`b.hostFunc(l, "env", "f", func(a int64, b float32) float64 { return 0 })`), 0},
+		{"no parameters and no result", wrap(`b.hostFunc(l, "env", "f", func() {})`), 0},
+		{"a uint32 parameter, which wasmtime-go registers as externref", wrap(`b.hostFunc(l, "env", "f", func(c *wasmtime.Caller, a uint32) int32 { return 0 })`), 1},
+		{"a uint32 result", wrap(`b.hostFunc(l, "env", "f", func(a int32) uint32 { return 0 })`), 1},
+		{"a *wasmtime.Func parameter, which is funcref", wrap(`b.hostFunc(l, "env", "f", func(a *wasmtime.Func) int32 { return 0 })`), 1},
+		{"a bool and a string", wrap(`b.hostFunc(l, "env", "f", func(a bool, s string) {})`), 2},
+		{"a named type over int32, which reflect.TypeOf does not equal int32", wrap(`b.hostFunc(l, "env", "f", func(a Handle) {})`), 1},
+		{"a *wasmtime.Caller that is not first", wrap(`b.hostFunc(l, "env", "f", func(a int32, c *wasmtime.Caller) {})`), 1},
+		{"a function that is not a literal", wrap(`b.hostFunc(l, "env", "f", someFunc)`), 1},
+		{"a raw FuncWrap outside hostFunc", wrap(`l.FuncWrap("env", "f", func(a uint32) {})`), 1},
+		{"FuncWrap inside hostFunc itself", "package x\n\nfunc (b *B) hostFunc(l *L, m, n string, f any) error {\n\treturn l.FuncWrap(m, n, f)\n}\n", 0},
+	}
+	for _, c := range cases {
+		got, _ := hostFuncSignatureProblems(t, map[string]string{"x.go": c.src})
+		if len(got) != c.want {
+			t.Errorf("%s: want %d problem(s), got %d: %v", c.name, c.want, len(got), got)
+		}
 	}
 }
 
