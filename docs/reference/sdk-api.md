@@ -593,7 +593,8 @@ a value to the caller:
 | **update** | both | yes | yes |
 
 A caller posts `POST /api/workflows/:id/update/:name`, gets `202` with a
-`promise_id`, and waits on that promise for the handler's return value.
+`promise_id`, and waits on that promise for the handler's return value. How to do that from an app is in
+[Call an update from your app](../how-to/call-an-update.md).
 
 > **What a workflow result may contain** is a cross-backend contract, not a
 > cleat rule: the intersection of what PostgreSQL, MySQL and SQL Server accept.
@@ -619,7 +620,9 @@ That refusal is a **check, not a constraint** — the server reads the pending s
 and then inserts, and the two are not atomic. Two requests racing under one name
 may therefore both be accepted, and each gets its own `promise_id` and its own
 answer. Do not build on the 409 firing; build on each request being answered,
-which is guaranteed.
+which is guaranteed once the handler returns JSON text; see
+[Call an update from your app](../how-to/call-an-update.md#return-an-answer-the-caller-can-use)
+for the cases where it is not.
 
 `update_name_used` is gone. It was the other half of this table until
 [cleat#1416](https://github.com/cleat-team/cleat/issues/1416), when the primary
