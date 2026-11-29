@@ -44,8 +44,10 @@ var goFixtureExpectations = map[string]string{
 	// reported by the usage scan, not refused by analysis.
 	"childnames":     "",
 	"clew-lifecycle": "",
-	"crashcall":      "",
-	"crosslang":      "",
+	// cleat#4544: the guest of the Python client's real-worker test -- update handlers, query state, a signal wait and a promise wait. Must verify cleanly.
+	"clientroundtrip": "",
+	"crashcall":       "",
+	"crosslang":       "",
 	// cleat#3408: one entry point, one string input, one DurableFetch. Must verify cleanly.
 	"fetchprobe": "",
 	// cleat#1617: its only host-call route is cleat/dagrun, whose needs are
