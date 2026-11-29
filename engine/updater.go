@@ -3,9 +3,11 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tetratelabs/wazero/api"
 )
@@ -271,68 +273,78 @@ func notJSONUpdateResult(result string) string {
 	return fmt.Sprintf("an update handler's result must be a JSON document; got %q", truncateRunes(result, maxUpdateReasonRunes))
 }
 
+// updateOutcomeBackoff are the waits between attempts to write an update's outcome: len+1 attempts. A transient store error (a deadlock, a serialization failure, a dropped
+// connection) is retried on the WRITE, never on the handler, which has already run and must not run again (cleat#4611). A variable so the tests do not sleep.
+var updateOutcomeBackoff = []time.Duration{25 * time.Millisecond, 100 * time.Millisecond}
+
+// retryTransientStoreWrite runs write, and again after each backoff while it fails with an error isTransientStoreError recognises. Anything else is returned at once.
+func retryTransientStoreWrite(ctx context.Context, write func() error) error {
+	err := write()
+	for _, wait := range updateOutcomeBackoff {
+		if err == nil || !isTransientStoreError(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		err = write()
+	}
+	return err
+}
+
+// settleUpdate stores one outcome: the request row and the caller's promise. With a store that can (UpdateOutcomeStore) it is ONE transaction, so the two cannot disagree; with any
+// other the row is written first, then the promise, each retried, and a promise that cannot be settled after the row was written leaves the two disagreeing (the caller reads the
+// promise, so the failure below rejects it). A request with no promise has nobody waiting, so only the row is written.
+func (s *execSession) settleUpdate(ctx context.Context, rowID, promiseID, result, errMsg string) error {
+	st := s.engine.updateStore
+	wf := s.engine.workflowID
+	if o, ok := st.(UpdateOutcomeStore); ok {
+		err := retryTransientStoreWrite(ctx, func() error { return o.SettleUpdateOutcome(ctx, wf, rowID, promiseID, result, errMsg) })
+		if !errors.Is(err, errNoCombinedOutcome) {
+			return err
+		}
+	}
+	if err := retryTransientStoreWrite(ctx, func() error { return st.CompleteUpdateRequest(ctx, wf, rowID, result, errMsg) }); err != nil {
+		return err
+	}
+	if promiseID == "" {
+		return nil
+	}
+	return retryTransientStoreWrite(ctx, func() error {
+		if errMsg != "" {
+			return st.RejectPromise(ctx, promiseID, errMsg)
+		}
+		// An empty result is an outcome, not a missing one (the update feature's own rule, pinned by TestAFailedUpdateRejectsRatherThanResolving): the request row takes it as NULL,
+		// but a promise's result is a JSON column and cannot take "", which used to leave the caller's promise pending forever. The caller is answered with the JSON text null.
+		return st.ResolvePromise(ctx, promiseID, promiseValueForResult(result))
+	})
+}
+
 // writeUpdateOutcome stores an update's outcome and settles the caller's promise, and answers the guest.
 //
 // A write that fails does NOT leave the update pending. The request stays pending in the store, the poll finds it again and runs its handler again, once per loop, with the caller
 // never answered (cleat#4611, measured: about 88 handler runs a second on PostgreSQL for a handler that returned plain text, the promise pending throughout). So the update is FAILED
 // instead, with the store's reason: the request completed with an error and the promise rejected, both text columns, so the second write cannot meet the constraint the first did.
+// A transient store error is first retried (settleUpdate), so a deadlock does not reject an update whose handler succeeded.
 //
 // What the guest is told: 0 when the update was settled, as a result or as that failure (the outcome IS recorded, and a replay, which answers 0 for every recorded completion, matches
 // the original run); a non-zero errCode only when even the failure could not be written, which is the store being down. A Python guest raises on a non-zero answer, so that run's
 // segment fails and retries later, which is the right outcome for a store that is down.
 func (s *execSession) writeUpdateOutcome(ctx context.Context, name, rowID, promiseID, result, errMsg string) int64 {
 	log := s.engine.log()
-	st := s.engine.updateStore
-
-	recErr := st.CompleteUpdateRequest(ctx, s.engine.workflowID, rowID, result, errMsg)
-	if recErr != nil {
-		log.ErrorContext(ctx, "complete_update: recording the outcome on the request row",
-			"workflow_id", s.engine.workflowID, "update_name", name, "error", recErr)
-	}
-	// A request with no promise has no caller blocked on it -- the promise_id column is nullable and the HTTP API is not the only way a request can be made.
-	var settleErr error
-	if promiseID != "" {
-		if errMsg != "" {
-			settleErr = st.RejectPromise(ctx, promiseID, errMsg)
-		} else {
-			// An empty result is an outcome, not a missing one (the update feature's own rule, pinned by TestAFailedUpdateRejectsRatherThanResolving): the request row takes it as NULL,
-			// but a promise's result is a JSON column and cannot take "", which used to leave the caller's promise pending forever. The caller is answered with the JSON text `null`.
-			value := result
-			if value == "" {
-				value = "null"
-			}
-			settleErr = st.ResolvePromise(ctx, promiseID, value)
-		}
-		if settleErr != nil {
-			log.ErrorContext(ctx, "complete_update: settling the caller's promise",
-				"workflow_id", s.engine.workflowID, "update_name", name, "promise_id", promiseID, "error", settleErr)
-		}
-	}
-	if recErr == nil && settleErr == nil {
+	err := s.settleUpdate(ctx, rowID, promiseID, result, errMsg)
+	if err == nil {
 		return 0
 	}
+	log.ErrorContext(ctx, "complete_update: storing the outcome",
+		"workflow_id", s.engine.workflowID, "update_name", name, "promise_id", promiseID, "error", err)
 
-	reason := recErr
-	if reason == nil {
-		reason = settleErr
-	}
-	failure := "the update ran but its outcome could not be stored: " + truncateRunes(reason.Error(), maxUpdateReasonRunes)
-	settled := true
-	if recErr != nil {
-		if err := st.CompleteUpdateRequest(ctx, s.engine.workflowID, rowID, "", failure); err != nil {
-			log.ErrorContext(ctx, "complete_update: failing the request row after its outcome could not be stored",
-				"workflow_id", s.engine.workflowID, "update_name", name, "error", err)
-			settled = false
-		}
-	}
-	if settleErr != nil && promiseID != "" {
-		if err := st.RejectPromise(ctx, promiseID, failure); err != nil {
-			log.ErrorContext(ctx, "complete_update: rejecting the caller's promise after its outcome could not be stored",
-				"workflow_id", s.engine.workflowID, "update_name", name, "promise_id", promiseID, "error", err)
-			settled = false
-		}
-	}
-	if !settled {
+	failure := "the update ran but its outcome could not be stored: " + truncateRunes(err.Error(), maxUpdateReasonRunes)
+	if ferr := s.settleUpdate(ctx, rowID, promiseID, "", failure); ferr != nil {
+		log.ErrorContext(ctx, "complete_update: failing the update after its outcome could not be stored",
+			"workflow_id", s.engine.workflowID, "update_name", name, "promise_id", promiseID, "error", ferr)
 		return packSimpleResult(1)
 	}
 	return 0

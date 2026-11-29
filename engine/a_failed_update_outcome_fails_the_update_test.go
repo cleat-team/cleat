@@ -10,6 +10,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/lib/pq"
 )
 
 // cleat#4611. An update handler that returned plain text (not a JSON document) made the host's write of the outcome fail on every dialect's result column, the host
@@ -114,6 +117,13 @@ func notJSONColumn(result string) error {
 // runUpdateResults runs the updateresults guest once with one pending request for the named handler, and returns what the guest reported and the store.
 func runUpdateResults(t *testing.T, handler string, mutate func(*failingUpdateStore)) (runs int, store *failingUpdateStore) {
 	t.Helper()
+	return runUpdateResultsAs(t, handler, mutate, nil)
+}
+
+// runUpdateResultsAs is runUpdateResults with the store the ENGINE sees chosen by wrap (nil: the failingUpdateStore itself), so a test can hand the engine a store that also
+// implements UpdateOutcomeStore while still reading the same underlying state.
+func runUpdateResultsAs(t *testing.T, handler string, mutate func(*failingUpdateStore), wrap func(*failingUpdateStore) UpdateStore) (runs int, store *failingUpdateStore) {
+	t.Helper()
 	wasmBytes, err := os.ReadFile(buildFixtureWasm(t, "updateresults"))
 	if err != nil {
 		t.Fatalf("read wasm: %v", err)
@@ -137,7 +147,11 @@ func runUpdateResults(t *testing.T, handler string, mutate func(*failingUpdateSt
 		t.Fatalf("NewWasmtimeBackend: %v", err)
 	}
 	t.Cleanup(func() { wt.Close(ctx) })
-	eng := NewEngine(rt, &mockCaller{}, WithBackends(WasmtimeLanguages, wt), WithWorkflowID("wf-4611"), WithUpdateStore(store))
+	var engineStore UpdateStore = store
+	if wrap != nil {
+		engineStore = wrap(store)
+	}
+	eng := NewEngine(rt, &mockCaller{}, WithBackends(WasmtimeLanguages, wt), WithWorkflowID("wf-4611"), WithUpdateStore(engineStore))
 	result, _, susp, _, _, err := eng.Execute(ctx, wasmBytes, "UpdateResults", json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -360,5 +374,179 @@ func TestAStoreThatKeepsFailingCostsOneDeliveryPerExecutionNotALoop(t *testing.T
 		if fresh := received(history) - before; fresh != 1 {
 			t.Errorf("execution %d made %d FRESH deliveries of the request against a store that keeps failing; want exactly 1 (the frontier poll's), not a loop", exec, fresh)
 		}
+	}
+}
+
+// ---- cleat#4611, review round: a transient store error is retried (the write, never the handler), and the pair is one transaction where the store can ----
+
+// noBackoff makes the retries instant for the test and restores the production waits after it.
+func noBackoff(t *testing.T) {
+	t.Helper()
+	old := updateOutcomeBackoff
+	updateOutcomeBackoff = []time.Duration{0, 0}
+	t.Cleanup(func() { updateOutcomeBackoff = old })
+}
+
+// transientOnOutcome fails the OUTCOME write (a non-empty result) with a deadlock the first n times, then lets it through; n < 0 means always. The failure write (empty result) is
+// never refused, so what the caller ends up with after the retries is visible.
+func transientOnOutcome(n int) (func(result, errMsg string) error, *int) {
+	calls := 0
+	return func(result, _ string) error {
+		if result == "" {
+			return nil
+		}
+		calls++
+		if n < 0 || calls <= n {
+			return &pq.Error{Code: "40P01", Message: "deadlock detected"}
+		}
+		return nil
+	}, &calls
+}
+
+func TestATransientStoreErrorIsRetriedAndTheHandlerResultSurvives(t *testing.T) {
+	noBackoff(t)
+	fail, calls := transientOnOutcome(2) // fails twice, the third attempt takes
+	runs, st := runUpdateResults(t, "json", func(s *failingUpdateStore) { s.completeErr = fail })
+	if runs != 1 {
+		t.Errorf("the handler ran %d times; a store retry must never re-run it (want 1)", runs)
+	}
+	if *calls != 3 {
+		t.Errorf("the outcome write was attempted %d times; want 3 (two deadlocks, then the write that took)", *calls)
+	}
+	if st.resolved["prom-1"] != `{"ok":true}` || len(st.rejected) != 0 || len(st.pending) != 0 {
+		t.Errorf("resolved=%v rejected=%v pending=%v; want the promise resolved with the handler's result after the retries", st.resolved, st.rejected, st.pending)
+	}
+}
+
+func TestATransientStoreErrorThatKeepsHappeningFailsTheUpdateOnceAfterThreeAttempts(t *testing.T) {
+	noBackoff(t)
+	fail, calls := transientOnOutcome(-1)
+	runs, st := runUpdateResults(t, "json", func(s *failingUpdateStore) { s.completeErr = fail })
+	if runs != 1 {
+		t.Errorf("the handler ran %d times (want 1)", runs)
+	}
+	if *calls != 3 {
+		t.Errorf("the outcome write was attempted %d times; want exactly 3 (bounded)", *calls)
+	}
+	if msg := st.rejected["prom-1"]; !strings.Contains(msg, "the update ran but its outcome could not be stored") || len(st.rejected) != 1 || len(st.resolved) != 0 {
+		t.Errorf("rejected=%v resolved=%v; want the promise rejected ONCE with the could-not-be-stored message", st.rejected, st.resolved)
+	}
+}
+
+func TestAnErrorThatIsNotTransientIsNotRetried(t *testing.T) {
+	noBackoff(t)
+	calls := 0
+	runs, st := runUpdateResults(t, "json", func(s *failingUpdateStore) {
+		s.completeErr = func(result, _ string) error {
+			if result != "" {
+				calls++
+				return errors.New(`pq: duplicate key value violates unique constraint`)
+			}
+			return nil
+		}
+	})
+	if runs != 1 || calls != 1 {
+		t.Errorf("runs=%d outcome attempts=%d; want 1 and 1: a constraint violation fails identically, so it is not retried", runs, calls)
+	}
+	if len(st.rejected) != 1 {
+		t.Errorf("rejected=%v; want the update failed with the reason", st.rejected)
+	}
+}
+
+// combinedFailingStore is a failingUpdateStore that can also settle in one transaction. settleErr, when it returns an error, makes the call apply NOTHING (as a rolled-back
+// transaction would); otherwise it applies both halves at once.
+type combinedFailingStore struct {
+	*failingUpdateStore
+	settleErr func(result, errMsg string) error
+	settles   []probeOutcome // every SettleUpdateOutcome call
+	rows      []probeOutcome // committed request rows
+}
+
+func (c *combinedFailingStore) SettleUpdateOutcome(_ context.Context, _, requestID, promiseID, result, errMsg string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.settles = append(c.settles, probeOutcome{requestID, result, errMsg})
+	if c.settleErr != nil {
+		if err := c.settleErr(result, errMsg); err != nil {
+			return err
+		}
+	}
+	c.rows = append(c.rows, probeOutcome{requestID, result, errMsg})
+	kept := c.pending[:0]
+	for _, p := range c.pending {
+		if p.RequestID != requestID {
+			kept = append(kept, p)
+		}
+	}
+	c.pending = kept
+	if promiseID != "" {
+		if errMsg != "" {
+			if c.rejected == nil {
+				c.rejected = map[string]string{}
+			}
+			c.rejected[promiseID] = errMsg
+		} else {
+			if c.resolved == nil {
+				c.resolved = map[string]string{}
+			}
+			c.resolved[promiseID] = promiseValueForResult(result)
+		}
+	}
+	return nil
+}
+
+func TestTheRowAndThePromiseAreSettledInOneCallWhenTheStoreCan(t *testing.T) {
+	var cs *combinedFailingStore
+	runs, st := runUpdateResultsAs(t, "json", nil, func(s *failingUpdateStore) UpdateStore { cs = &combinedFailingStore{failingUpdateStore: s}; return cs })
+	if runs != 1 || len(cs.settles) != 1 {
+		t.Fatalf("runs=%d settle calls=%d; want one handler run and one combined settle", runs, len(cs.settles))
+	}
+	if len(st.completes) != 0 {
+		t.Errorf("the separate CompleteUpdateRequest was called %d times although the store can settle in one transaction: %+v", len(st.completes), st.completes)
+	}
+	if st.resolved["prom-1"] != `{"ok":true}` || len(cs.rows) != 1 {
+		t.Errorf("resolved=%v rows=%+v; want both halves applied", st.resolved, cs.rows)
+	}
+}
+
+func TestAFailedSettleAfterTheRowWriteLeavesNeitherOrBoth(t *testing.T) {
+	// The outcome settle fails (the promise half, say). In one transaction that applies NOTHING; the failure settle that follows then applies BOTH, so the row and the promise agree.
+	var cs *combinedFailingStore
+	runs, st := runUpdateResultsAs(t, "json", nil, func(s *failingUpdateStore) UpdateStore {
+		cs = &combinedFailingStore{failingUpdateStore: s, settleErr: func(result, _ string) error {
+			if result != "" {
+				return errors.New("settle the promise: refused")
+			}
+			return nil
+		}}
+		return cs
+	})
+	if runs != 1 {
+		t.Errorf("the handler ran %d times (want 1)", runs)
+	}
+	if len(cs.rows) != 1 || cs.rows[0].Result != "" || !strings.Contains(cs.rows[0].ErrMsg, "settle the promise: refused") {
+		t.Fatalf("committed rows = %+v; want exactly one, the FAILURE (the refused outcome must not have been written beside it)", cs.rows)
+	}
+	if st.rejected["prom-1"] != cs.rows[0].ErrMsg || len(st.resolved) != 0 {
+		t.Errorf("row error %q vs promise rejected=%v resolved=%v; want the row and the promise to say the same thing", cs.rows[0].ErrMsg, st.rejected, st.resolved)
+	}
+}
+
+func TestATransientErrorOnTheCombinedSettleIsRetriedToo(t *testing.T) {
+	noBackoff(t)
+	n := 0
+	var cs *combinedFailingStore
+	runs, st := runUpdateResultsAs(t, "json", nil, func(s *failingUpdateStore) UpdateStore {
+		cs = &combinedFailingStore{failingUpdateStore: s, settleErr: func(result, _ string) error {
+			n++
+			if n <= 2 {
+				return &pq.Error{Code: "40001", Message: "could not serialize access"}
+			}
+			return nil
+		}}
+		return cs
+	})
+	if runs != 1 || len(cs.settles) != 3 || st.resolved["prom-1"] != `{"ok":true}` {
+		t.Errorf("runs=%d settles=%d resolved=%v; want one run, three attempts and the result delivered", runs, len(cs.settles), st.resolved)
 	}
 }
