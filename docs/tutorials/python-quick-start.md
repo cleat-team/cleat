@@ -184,7 +184,7 @@ a workflow that is sleeping is `ready`, not `running`.
 | `The virtual environment was not created successfully` | Debian/Ubuntu ship `venv` separately | `sudo apt install python3-venv` |
 | A file named `=0.12.0` appeared | `>=` was unquoted | Delete it and quote the requirement |
 | `finding repo root: go.mod not found` | `cleat-sdk` 0.5.0, which ships no build script | Upgrade `cleat-sdk`, or build from a clone |
-| `the cleat-sdk installed at … has no build script` | An older `cleat-sdk` is active | `pip install --upgrade cleat-sdk` |
+| `the cleat-sdk installed at … has no build script` | A `cleat-sdk` older than the build tooling is active, or the install carries no build script (an editable install of a source tree that has no `scripts/build_wasm.py` beside `cleat_sdk/`) | `pip install --upgrade cleat-sdk`, or install it without `-e` |
 | `the cleat-sdk package is not installed for the python3 on PATH` | The virtual environment is not active in this shell | `. .venv/bin/activate` |
 | `componentize-py not found` | Not installed in the active environment | `pip install componentize-py==0.25.1` |
 | `AttributeError: 'HostCalls' object has no attribute 'cleat_log'` | A workflow written from an old README | Use `h.log`, `h.call`, `h.sleep`, `h.fetch` |
