@@ -203,6 +203,11 @@ To build and test cleat you will need:
 > exists, a `go` command that imports wasmtime fails with `reading .wasmtime/wasmtime-go/go.mod`, and one that does
 > not import it still works. Every `make` target that builds or tests runs it for you, and it does nothing when the
 > directory is current. It needs `curl`, `tar`, `xz`, and `objcopy` or `rust-objcopy` (macOS: `brew install xz`).
+>
+> **Each checkout needs its own, and a new worktree does not inherit it.** `.wasmtime/` is gitignored, so `git clone` and
+> `git worktree add` do not carry it: run `make wasmtime-archive` once in every new clone or worktree. If you set
+> `core.hooksPath` (above), `.githooks/post-checkout` prints this reminder when you create one without it. A job that
+> only lists packages and builds nothing can use `GOWORK=off go list ...` instead.
 
 > **Go 1.27.4 and newer cannot build cleat yet.** Its cgo refuses the `libwasmtime.a`
 > that wasmtime-go ships (`disallowed LTO section ".llvmbc" in #cgo LDFLAGS` on
