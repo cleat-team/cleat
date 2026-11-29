@@ -732,7 +732,9 @@ h.LogKV("payment processed", "amount", 5000, "currency", "USD")
 SetQueryState(key, value string)
 ```
 
-Sets workflow state that is visible via the REST API (`GET /api/workflows/:id?key=X`).
+Sets workflow state that is visible via the REST API (`GET /api/workflows/:id/query?key=X`).
+
+Published state is how an app finds a run: see [Find a run by a value it published](../how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 
 ```go
 h.SetQueryState("order_status", "shipped")

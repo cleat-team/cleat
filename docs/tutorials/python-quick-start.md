@@ -156,6 +156,13 @@ Expected response:
 `{"input": "Ada"}` is refused with `type: want object, got string`: the input
 must be an object, because the build derived a schema from `name: str`.
 
+The key is the entry function's **parameter name, for every kind of parameter**,
+including a dataclass. For `def prior_auth(h, req: PriorAuthInput)` the start body is
+`{"input": {"req": {"member_id": "m-1", "procedure": "mri"}}}`, not the dataclass's
+fields placed directly under `input`. The unwrapped form is refused before any run
+exists, with `req (required): missing required field "req"`. The build writes the
+authoritative shape to `out/<name>.wasm.schema.json`; check it when unsure.
+
 ## 8. See the result
 
 Wait a couple of seconds for the `h.sleep(1)`, then, with the `id` from above:

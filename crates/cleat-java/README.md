@@ -169,7 +169,7 @@ failure; some return a plain value or `void`, as each line shows:
 - `CleatResult<String> awaitAllChildren(String[] runIds)` -- await multiple children concurrently
 
 ### State & Promises
-- `void setQueryState(String key, String value)` -- set externally queryable state
+- `void setQueryState(String key, String value)` -- set externally queryable state. Published state is how an app finds a run: see [Find a run by a value it published](../../docs/how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 - `CleatResult<String> createPromise(String name)` -- create a durable promise
 - `CleatResult<AwaitPromiseResult> awaitPromiseMs(String promiseId, long timeoutMs)` -- await a promise (`awaitPromise` takes seconds)
 
