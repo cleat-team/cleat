@@ -47,7 +47,7 @@ func serveCatchAll(mux *http.ServeMux, method, path string, headers map[string]s
 
 func TestAWrongPluginRouteIsA404AndNotTheWebUI(t *testing.T) {
 	mux := newCatchAllMux()
-	bearer := map[string]string{"Authorization": "Bearer cleat_sk_0123456789abcdef"}
+	bearer := map[string]string{"Authorization": "Bearer cleat_sk_testvalidkey123"}
 	cases := []struct {
 		name    string
 		method  string
@@ -57,7 +57,7 @@ func TestAWrongPluginRouteIsA404AndNotTheWebUI(t *testing.T) {
 		{"the issue's POST, with a key", http.MethodPost, "/plugins/notifications/webhooks", bearer},
 		{"the issue's GET, with a key", http.MethodGet, "/notifications/webhooks", bearer},
 		{"a GET with an operator key", http.MethodGet, "/notifications/webhooks", map[string]string{"Authorization": "bearer CLEAT_OP_0123456789abcdef"}},
-		{"a GET with the X-Cleat-API-Key header", http.MethodGet, "/notifications/webhooks", map[string]string{"X-Cleat-API-Key": "cleat_sk_0123456789abcdef"}},
+		{"a GET with the X-Cleat-API-Key header", http.MethodGet, "/notifications/webhooks", map[string]string{"X-Cleat-API-Key": "cleat_sk_testvalidkey123"}},
 		{"a POST with no key at all", http.MethodPost, "/plugins/notifications/webhooks", nil},
 		{"a PUT", http.MethodPut, "/notifications/webhooks", nil},
 		{"a DELETE", http.MethodDelete, "/notifications/webhooks", nil},
@@ -124,7 +124,7 @@ func TestTheWebUIStillLoadsForABrowser(t *testing.T) {
 // And the plugin's own route, claimed by a handler, still wins over the catch-all, with and without a key, so the 404 above is about the PATH.
 func TestARealPluginRouteStillReachesItsHandler(t *testing.T) {
 	mux := newCatchAllMux()
-	for _, headers := range []map[string]string{nil, {"Authorization": "Bearer cleat_sk_0123456789abcdef"}, {"Accept": "application/json"}} {
+	for _, headers := range []map[string]string{nil, {"Authorization": "Bearer cleat_sk_testvalidkey123"}, {"Accept": "application/json"}} {
 		rec := serveCatchAll(mux, http.MethodPost, "/webhooks", headers)
 		if rec.Code != http.StatusOK || rec.Body.String() != pluginRouteMarker {
 			t.Errorf("POST /webhooks with headers %v = %d %q, want the plugin's handler", headers, rec.Code, rec.Body.String())
