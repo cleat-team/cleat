@@ -1240,8 +1240,10 @@ def find_wasmtime_prepare_violations(path: str, doc: dict) -> list[str]:
 # `go build ./... && go install x@v1` read the build as a by-version install and hid it; it now stops at the next command separator (`[^;&|]*@`), so an `@` in a
 # LATER command no longer exempts this one. (2) An `env` or `sudo` word before the variable assignments hid the command (`env FOO=1 go build ./...` was not seen);
 # the prefix is now any run of `env`/`sudo` words (with their flags) and assignments, in any order, and all of it is the `env` group GOWORK=off is looked for in.
-# What it still does not model: a flag that takes a separate argument (`env -u FOO go build`), a command wrapped in `bash -c "..."`, and an `@` that is part of a
-# quoted flag value on the same command (that one still reads as a by-version install, which errs toward a missed violation, not a false one).
+# What it still does not model, measured with line_needs_prepared_library (each reads False): a command behind any other wrapper word (`timeout 20m go test`, `time go build`,
+# `nice go build`), a flag that takes a separate argument (`env -u FOO go build`), a command wrapped in `bash -c "..."`, and an `@` that is part of a quoted flag value on the
+# same command (that one still reads as a by-version install, which errs toward a missed violation, not a false one). None of the first four is on the tree today (0 in the
+# workflows); the self-test pins the first two as KNOWN LIMITS so a fix has to update this list.
 GO_BUILD_LINE_RE = re.compile(
     r"(?:^|&&|\|\||[;|(`])\s*(?P<env>(?:(?:env|sudo)\s+(?:-\S+\s+)*|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)go\s+"
     r"(?:build|install|test|vet|run|list|generate|mod\s+(?:download|graph|verify))\b(?![^;&|]*@)"
@@ -2056,6 +2058,8 @@ def self_test() -> int:
     unprep("KNOWN-NEGATIVE (cleat#4598): a by-version install behind env is still not a build of the checkout", [{"run": "env GOBIN=/tmp go install golang.org/x/vuln/cmd/govulncheck@v1.1.4"}], 0)
     unprep("KNOWN-NEGATIVE (cleat#4598): env GOWORK=off exempts its own command", [{"run": "env GOWORK=off go build ./..."}], 0)
     unprep("KNOWN-NEGATIVE (cleat#4598): sudo GOWORK=off exempts its own command", [{"run": "sudo GOWORK=off go list ./..."}], 0)
+    unprep("KNOWN LIMIT (cleat#4598): a timeout wrapper hides the command; listed in the comment above GO_BUILD_LINE_RE, flip this to 1 when it is modelled", [{"run": "timeout 20m go test ./engine/"}], 0)
+    unprep("KNOWN LIMIT (cleat#4598): a time wrapper hides the command; listed in the comment above GO_BUILD_LINE_RE, flip this to 1 when it is modelled", [{"run": "time go build ./..."}], 0)
     unprep("KNOWN-POSITIVE (cleat#4598): env GOWORK=off exempts only its own command, not a later build", [{"run": "env GOWORK=off go list ./a && env FOO=1 go build ./b"}], 1)
 
     # WIRING. Every case above calls the finder helpers directly, so deleting a
