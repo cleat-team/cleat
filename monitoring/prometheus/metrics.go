@@ -757,7 +757,7 @@ func New(cfg Config) (*Metrics, error) {
 
 	m.queueDepth, err = meter.Int64Gauge(
 		"cleat_queue_depth",
-		metric.WithDescription("Ready workflows waiting in task queues"),
+		metric.WithDescription("Ready workflows in task queues that are due to be claimed (runs parked on a timer or a wait are not counted)"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_queue_depth: %w", err)

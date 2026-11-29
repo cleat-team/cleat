@@ -1683,7 +1683,10 @@ func (s *PostgresStore) LoadMemoryStats(ctx context.Context) ([]WorkflowMemorySt
 	return stats, tx.Commit()
 }
 
-// QueueDepth returns the count of ready workflows in the store's task queues.
+// QueueDepth returns the count of ready workflows in the store's task queues that are DUE: next_wake_at has
+// passed, which is the claim's own predicate. A run suspended on a timer or a signal wait is written as
+// status 'ready' with a FUTURE next_wake_at (ReleaseWorkflow), cannot be claimed, and was counted until cleat#4510,
+// so a deployment whose runs mostly sleep read as having a backlog. 'terminating' is not counted, as before.
 func (s *PostgresStore) QueueDepth(ctx context.Context) (int64, error) {
 	tx, err := s.beginTxWithRLS(ctx)
 	if err != nil {
@@ -1693,7 +1696,7 @@ func (s *PostgresStore) QueueDepth(ctx context.Context) (int64, error) {
 
 	var count int64
 	err = tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM workflow_leases WHERE status = 'ready' AND task_queue = ANY($1)`,
+		`SELECT COUNT(*) FROM workflow_leases WHERE status = 'ready' AND next_wake_at <= now() AND task_queue = ANY($1)`,
 		pq.Array(s.taskQueues)).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("queue depth: %w", err)

@@ -583,7 +583,9 @@ type WorkflowStore interface {
 	// LoadMemoryStats returns full distribution statistics for all def_names.
 	LoadMemoryStats(ctx context.Context) ([]WorkflowMemoryStats, error)
 
-	// QueueDepth returns the count of ready workflows in the store's task queues.
+	// QueueDepth returns the count of ready workflows in the store's task queues that are DUE (next_wake_at has
+	// passed, the claim's own predicate). A run suspended on a timer or a signal wait is 'ready' with a future
+	// next_wake_at and is not counted (cleat#4510).
 	QueueDepth(ctx context.Context) (int64, error)
 
 	// CleanupMemorySamples deletes samples beyond maxSamplesPerDef per def_name.
