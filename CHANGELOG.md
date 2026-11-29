@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - YYYY-MM-DD
+
+### UPGRADE NOTES
+- **Stop every 0.6.0 worker before starting 0.6.1, and do not roll back to 0.6.0 once a run has taken an update while suspended in a wait (cleat#4511).** 0.6.1 records such an update with a marker that is part of the event's checksum, and a 0.6.0 worker does not know the marker. A 0.6.0 worker that claims a run carrying one fails the replay's checksum verification BEFORE any workflow code runs (`checksum verification failed: ... step 2: checksum mismatch`), and the run goes to `failed`. Only runs that received an update while suspended in a wait, after the upgrade to 0.6.1, are affected; every history written before it replays as it did. Running 0.6.0 and 0.6.1 workers side by side is what exposes a run to this, which is why every 0.6.0 worker is stopped first.
+
+  **Measured on one PostgreSQL, with real worker binaries (0.6.0 at 70e51029; the 0.6.1 worker was a build of this change's first version, before its review fixes). A run that failed this way:**
+
+  - **Does not come back when it is woken again on 0.6.1.** A `done` signal was already pending and the 0.6.1 worker claimed the run: it stayed `failed` (3 of 3 runs).
+  - **Did complete under the admin `re-replay` in ONE history shape, on 3 of 3 runs.** The shape: a Go workflow that handles two updates inside one `AwaitSignals` loop (`update_handler, await_signals, update_received, update_completed, await_signals, update_received, update_completed, await_signals`), whose next step after its last wait is the end of the workflow, with its `done` signal already pending. The run reached `done` each time; the result, read on the last two, was `{"n": 2}`, both updates replayed. The commands, on a worker started with `--enable-admin-api`: `POST /api/admin/instances/<run id>/re-replay`, headers `Authorization: Bearer <api key>` and `X-Confirm: re-replay`, body `{"generation": <the run's current lease generation>}`; the answer was `200 {"status":"queued_for_replay"}`.
+  - **Was NOT shown to complete in any other shape, and cleat#4535 shows two where `re-replay` fails.** There, on develop at 460bade1 (before this change, so the failure was produced by corrupting one stored checksum on a suspended run, not by a rollback), `re-replay` answered `200`, the run was claimed again and failed again with `replay divergence at step N: expected call, got admin_action`, in both histories tried: a call, an `await_signals` of one hour, then a second call; and a call, a four-second sleep, then a second call. What those two have that the recovered one does not is a guest call after the wait. That is an observation about the three histories, not an explanation: why one completes and two do not was not established.
+  - **Not measured at all:** `re-replay` of a rolled-back run in any other history shape, on MySQL or SQL Server, or with other updates still pending.
+
+  So treat a rollback as not survivable for the runs that took such an update: re-replay may recover a run and you cannot tell in advance which. Runs that did not take an update inside a wait are not affected.
+
+### Fixed
+- **An update sent to a run that is suspended in a wait is now handled when the run wakes for it (cleat#4511).** Before this fix, an update that arrived while a run was waiting in `AwaitSignals`, `AwaitPromise` or a child await was not handled until that wait ended. Measured on a real 0.6.0 worker with a guest in one 15-second `AwaitSignals`: the update's promise stayed `pending` until the wait ended. When it ended, a guest that went on to another wait handled the update there (about 12 seconds after it was sent), and a guest that returned right after the wait never handled it: the update was rejected as the run completed, with `reached terminal status "done" with this update still pending, so it can never be handled`. While the first update was pending, a second update of the same name was refused with `409 update_already_pending` (measured separately, with a one-hour wait). For a wait of hours or days, that is the whole wait. The update is now handled at the wait when the run wakes: the handler runs, the caller's promise resolves, and the run goes back to the same wait, which keeps its original deadline, so an update does not extend a timeout the workflow asked for once. Waiting in short slices was the workaround, and still works. Measured with a real guest and worker for `AwaitSignals`, and at the engine level for the four other waits (`AwaitPromise`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`); a durable `Sleep` was never affected. It is not new in 0.6.0: it reproduces on v0.5.0 for `AwaitSignals` and the three child waits (`AwaitPromise` was not run there). **Two exceptions, where an update is still handled only when the wait ends:** a wait the worker holds in memory (the worker holds a wait only if it is due within the residency window, which is on by default) is not woken by the update, so the update is handled when that wait ends (measured on a real worker with default flags: an update sent 2.0 seconds into an 8-second held wait was handled at 8.2 seconds); a wait too long to hold is not affected (a 20-second wait and a one-hour wait each handled an update within 0.3 seconds); and an update sent to a run waiting in `WaitForEvent` is not handled until the wait returns (cleat#4539).
+
+### Known issues
+- **Every 0.6.0 known issue still applies, except cleat#4511, which this release fixes for a wait that is suspended.** Two waits still handle an update only when the wait ends, as the Fixed entry above says: a wait the worker holds in memory (one due within the residency window; residency is on by default), and `WaitForEvent` (cleat#4539).
+
 ## [0.6.0] - 2026-11-28
 
 ### UPGRADE NOTES
@@ -3236,7 +3256,11 @@ and everything that changed in them is recorded here.
 - Tenant isolation with schema-per-tenant support
 - Workflow versioning with minimum version support
 
-[Unreleased]: https://github.com/cleat-team/cleat/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/cleat-team/cleat/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/cleat-team/cleat/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/cleat-team/cleat/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/cleat-team/cleat/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/cleat-team/cleat/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/cleat-team/cleat/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/cleat-team/cleat/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/cleat-team/cleat/releases/tag/v0.1.0
