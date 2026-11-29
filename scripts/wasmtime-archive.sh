@@ -49,6 +49,30 @@ PINS=${WASMTIME_ARCHIVE_PINS:-$here/wasmtime-archive.pins}
 BASE_URL=${WASMTIME_ARCHIVE_BASE_URL:-https://github.com/bytecodealliance/wasmtime/releases/download}
 ALL_PLATFORMS="linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64"
 
+# Exit statuses, INSIDE the script: 2 could not look, 64 a finding. on_exit maps them to the documented 0/1/2 and turns anything ELSE into 2, because a tool that
+# fails on its own (an objcopy that exists but errors, a copy that dies) exits with the status of that tool, usually 1, and 1 means "look at what I named" (the
+# first version let exactly that through: a failing objcopy read as a finding with no FINDING line, found in review of cleat#4567). A finding raised inside a
+# command substitution still arrives as 64 in the parent, which is why it is not simply `exit 1`.
+FINDING_STATUS=64
+CLEANUP=()
+on_exit() {
+  local rc=$? d
+  for d in ${CLEANUP[@]+"${CLEANUP[@]}"}; do
+    [ -n "$d" ] || continue
+    chmod -R u+w "$d" 2>/dev/null || true
+    rm -rf "$d" 2>/dev/null || true
+  done
+  case $rc in
+    0 | 2) exit "$rc" ;;
+    "$FINDING_STATUS") exit 1 ;;
+    *)
+      echo "UNMEASURED: wasmtime-archive.sh stopped with status $rc that it did not raise itself (a tool it ran failed). This is a failure of the check, not a finding about the archive." >&2
+      exit 2
+      ;;
+  esac
+}
+trap on_exit EXIT
+
 unmeasured() {
   echo "UNMEASURED: $*" >&2
   echo "  This is a failure of the check, not a finding about the archive." >&2
@@ -56,7 +80,7 @@ unmeasured() {
 }
 finding() {
   echo "FINDING: $*" >&2
-  exit 1
+  exit "$FINDING_STATUS"
 }
 
 # need_tools <tool>...: UNMEASURED naming every missing tool, with the package that usually carries it. xz is the one that is easy to be without: the official
@@ -97,6 +121,8 @@ sha256_of() {
 # architecture's own objcopy (or LLVM's, which reads any), so the plain objcopy is only a candidate when the host is the platform's own architecture.
 objcopy_for() {
   local plat=$1 host cand n
+  # For the self-test: a stand-in that fails, to prove a failing objcopy is "could not look" and not a finding.
+  if [ -n "${WASMTIME_ARCHIVE_OBJCOPY:-}" ]; then echo "$WASMTIME_ARCHIVE_OBJCOPY"; return 0; fi
   host=$(host_platform 2>/dev/null || true)
   local cands=()
   case $plat in
@@ -168,7 +194,7 @@ strip_archive() {
   elif [ "$before" -eq 0 ]; then
     unmeasured "the section count finds no LLVM section in the UNSTRIPPED $plat archive, so it cannot be trusted to find any in the stripped one (objdump beside $tool)"
   fi
-  "$tool" "${args[@]}" "$in" "$out"
+  "$tool" "${args[@]}" "$in" "$out" || unmeasured "$tool failed to remove the LLVM sections from the $plat archive (see its message above); the archive was not stripped"
   after=$(lto_sections_in "$tool" "$out")
   if [ "$after" != unverified ] && [ "$after" -ne 0 ]; then
     finding "$plat: $after LLVM section(s) remain in the stripped archive (before: $before) -- $tool did not remove them"
@@ -273,7 +299,7 @@ prepare() {
 
   local mod modver version stamp
   mod=$(module_dir); modver=$(module_version); version=$(pin_version)
-  stamp=$( { cat "$PINS"; echo "module $modver"; echo "platforms $platforms"; } | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | cut -d' ' -f1)
+  stamp=$( { cat "$PINS"; echo "module $modver"; echo "platforms $platforms"; cat "${BASH_SOURCE[0]}"; } | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | cut -d' ' -f1)
   if [ -f "$dest/.wasmtime-archive.stamp" ] && [ "$(cat "$dest/.wasmtime-archive.stamp")" = "$stamp" ]; then
     local ok=1
     for p in $platforms; do [ -f "$dest/build/$p/libwasmtime.a" ] || ok=0; done
@@ -282,19 +308,19 @@ prepare() {
 
   local work
   work=$(mktemp -d "${TMPDIR:-/tmp}/wasmtime-archive.XXXXXX")
-  # expanded NOW: the EXIT trap runs after this function has returned, when a local `work` no longer exists and `set -u` would turn that into exit 1.
+  CLEANUP+=("$work")
   # Go sources, headers' directory skeleton and the empty.go package stubs from the module, but none of its libraries: every build/<platform>/ directory is a Go
   # package that `cleat build` loads whatever the platform, so all five directories stay, and a platform not requested here simply has no library in it.
   # An earlier run that was interrupted can leave read-only directories (copied from the module cache, which is read-only), and rm -rf cannot remove those.
   # Built in a staging directory beside $dest and swapped in at the end, so that a run that fails anywhere (a download that does not match its pin, no network,
   # a missing tool) leaves the previous, working $dest exactly as it was. The first version removed $dest first and built in place: a test that runs `make` with a
   # stand-in `go` made it fail after the removal, and every build that followed in that run died on "reading .wasmtime/wasmtime-go/go.mod".
-  local stage="$dest.staging"
-  [ -e "$stage" ] && chmod -R u+w "$stage"
-  rm -rf "$stage"; mkdir -p "$stage"
-  # Also removes the staging directory, so a failed run leaves nothing but the previous $dest. Read-only directories (copied from the module cache) need u+w first.
-  # shellcheck disable=SC2064
-  trap "rm -rf '$work'; chmod -R u+w '$stage' 2>/dev/null || true; rm -rf '$stage'" EXIT
+  # A directory of its own per run (mktemp), so two prepares at once, or one beside a leftover of an interrupted one, never share a staging directory.
+  mkdir -p "$(dirname "$dest")"
+  local stage
+  stage=$(mktemp -d "$dest.staging.XXXXXX")
+  # on_exit removes it, so a failed run leaves nothing but the previous $dest.
+  CLEANUP+=("$stage")
   # Not `tar cf - | tar xf -`: the module cache's directories are read-only (0555), GNU tar creates each with that mode BEFORE writing into it, and the copy
   # then dies with "Cannot mkdir: Permission denied" (measured on Linux 2026-11-29; macOS tolerated it). Directories are made first, then the files copied.
   (cd "$mod" && find . -type d) | while IFS= read -r d; do mkdir -p "$stage/$d"; done
@@ -337,9 +363,7 @@ self_test() {
   local me=$here/wasmtime-archive.sh fails=0 work
   need_tools curl tar xz cc ar
   work=$(mktemp -d "${TMPDIR:-/tmp}/wasmtime-archive-selftest.XXXXXX")
-  # expanded NOW: the EXIT trap runs after this function has returned, when a local `work` no longer exists and `set -u` would turn that into exit 1.
-  # shellcheck disable=SC2064
-  trap "rm -rf '$work'" EXIT
+  CLEANUP+=("$work")
 
   expect() { # expect <name> <condition: 0 holds>
     if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; [ -n "${out:-}" ] && printf '%s\n' "$out" | sed 's/^/       | /' | head -12; fails=$((fails + 1)); fi
@@ -437,13 +461,20 @@ self_test() {
   rc=0; out=$(run env WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache" 2>&1) || rc=$?
   rm -f "$d/.wasmtime-archive.stamp"; before=$(cat "$d/build/$plat/libwasmtime.a" | wc -c | tr -d ' ')
   rc=0; out=$(run env WASMTIME_ARCHIVE_BASE_URL="file://$work/bad" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache2c" 2>&1) || rc=$?
-  expect "a failed prepare leaves the previous directory intact (rc=$rc)" "$([ "$rc" = 1 ] && [ -f "$d/ffi.go" ] && [ "$(wc -c < "$d/build/$plat/libwasmtime.a" | tr -d ' ')" = "$before" ] && [ ! -e "$d.staging" ] && echo 0 || echo 1)"
+  expect "a failed prepare leaves the previous directory intact (rc=$rc)" "$([ "$rc" = 1 ] && [ -f "$d/ffi.go" ] && [ "$(wc -c < "$d/build/$plat/libwasmtime.a" | tr -d ' ')" = "$before" ] && ! compgen -G "$d.staging.*" >/dev/null && echo 0 || echo 1)"
 
   # 8c. a module directory that is not wasmtime-go is UNMEASURED before anything is touched, and the previous directory survives.
   mkdir -p "$work/notamodule"
   rm -f "$d/.wasmtime-archive.stamp"
   rc=0; out=$(run env WASMTIME_ARCHIVE_MODULE_DIR="$work/notamodule" WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache" 2>&1) || rc=$?
   expect "a module directory that is not wasmtime-go is exit 2 and touches nothing (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'is not the wasmtime-go module' && [ -f "$d/ffi.go" ] && [ -f "$d/build/$plat/libwasmtime.a" ] && echo 0 || echo 1)"
+
+  # 8d. an objcopy that EXISTS and FAILS is "could not look" (2), not a finding (1): it has no FINDING line and says nothing about the archive. Before this
+  # case a failing objcopy exited with its own status, 1, and read as a finding (found in review of cleat#4567).
+  printf '#!/bin/sh\necho "stand-in objcopy: refusing" >&2\nexit 1\n' > "$work/failing-objcopy"; chmod +x "$work/failing-objcopy"
+  rm -rf "$d" "$work/cache4"
+  rc=0; out=$(run env WASMTIME_ARCHIVE_OBJCOPY="$work/failing-objcopy" WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache4" 2>&1) || rc=$?
+  expect "an objcopy that fails is exit 2 with UNMEASURED, not a finding (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'failed to remove the LLVM sections' && ! printf '%s' "$out" | grep -q '^FINDING' && [ ! -e "$d/build/$plat/libwasmtime.a" ] && echo 0 || echo 1)"
 
   # 9. no network and nothing cached is UNMEASURED (2), with a retry budget short enough to test.
   rm -rf "$d" "$work/cache3"
@@ -474,7 +505,7 @@ self_test() {
   printf 'z\n' > "$work/ha/b/extra.h"
   expect "headers_agree: an extra header disagrees" "$(headers_agree "$work/ha/a" "$work/ha/b" && echo 1 || echo 0)"
 
-  if [ "$fails" -ne 0 ]; then echo "wasmtime-archive self-test: $fails case(s) FAILED" >&2; exit 1; fi
+  if [ "$fails" -ne 0 ]; then echo "wasmtime-archive self-test: $fails case(s) FAILED" >&2; exit "$FINDING_STATUS"; fi
   echo "wasmtime-archive self-test: all cases passed"
 }
 
