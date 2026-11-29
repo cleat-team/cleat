@@ -267,3 +267,6 @@ specs/states/
 !crates/cleat-js-link/Cargo.lock
 packages/cleat-ts/.tools/
 packages/cleat-ts/.work/
+
+# scripts/wasmtime-archive.sh writes the prepared wasmtime-go module and its download cache here
+.wasmtime/
