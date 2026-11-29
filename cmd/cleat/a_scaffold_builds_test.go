@@ -1,10 +1,20 @@
 package main
 
 import (
+	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // cleat#1888. Every Go template produced a project that did not build, and
@@ -73,7 +83,21 @@ func TestEveryGoTemplateScaffoldsIntoAProjectThatBuilds(t *testing.T) {
 	// computed below rather than pinned here as a fixed string: a fixed
 	// string would silently stop testing the rule the moment any
 	// scaffold's own source layout changed.
-	for _, template := range []string{"basic", "agent", "agent-workflow", "workflow", "fullstack"} {
+	//
+	// wantEntry is the entry-point name each template's exported function gets
+	// (cleat#4531). It is written out by hand, from the rule the quick start
+	// states, and NOT computed with wasm.ToSnakeCase: the test would otherwise
+	// be the product checking itself. basic, agent-workflow and workflow come
+	// out the same under "lower-case the function name" as under snake case,
+	// so only agent and fullstack tell the two rules apart.
+	for _, tc := range []struct{ template, fn, wantEntry string }{
+		{"basic", "Hello", "hello"},
+		{"agent", "ResearchAgent", "research_agent"},
+		{"agent-workflow", "Agent", "agent"},
+		{"workflow", "Process", "process"},
+		{"fullstack", "SubmitOrder", "submit_order"},
+	} {
+		template := tc.template
 		t.Run(template, func(t *testing.T) {
 			root := t.TempDir()
 			name := "p_" + template
@@ -117,7 +141,136 @@ func TestEveryGoTemplateScaffoldsIntoAProjectThatBuilds(t *testing.T) {
 				}
 				t.Errorf("build succeeded but %s was not emitted; out/ contains %v", wantArtifact, names)
 			}
+
+			assertScaffoldNamesItsEntryPointAfterItsFunction(t, proj, art, tc.fn, tc.wantEntry)
+			if template == "basic" {
+				assertQuickStartShowsTheScaffold(t, proj, tc.fn, tc.wantEntry)
+			}
 		})
+	}
+}
+
+// assertScaffoldNamesItsEntryPointAfterItsFunction is cleat#4531. No comment
+// names a Go entry point: cleat build names it after the exported function
+// (cmd/cleat/main.go's checkEntryPointsManifest says so), yet the scaffolds
+// used to write `// @cleatEntry(name="...")` above it, which suggested
+// otherwise. Four checks, each of which can fail on its own.
+func assertScaffoldNamesItsEntryPointAfterItsFunction(t *testing.T, proj, artifact, fn, want string) {
+	t.Helper()
+
+	// 1. No unread comment anywhere in the scaffold.
+	_ = filepath.WalkDir(proj, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && (d.Name() == "node_modules" || d.Name() == "web" || d.Name() == "out") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		b, _ := os.ReadFile(path)
+		for i, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "@cleatEntry") {
+				t.Errorf("%s:%d writes a @cleatEntry comment, which cleat build does not read: "+
+					"the exported function name names the entry point (cleat#4531)", path, i+1)
+			}
+		}
+		return nil
+	})
+
+	// 2. The source declares exactly the function the table names. An empty
+	// set would make checks 3 and 4 vacuous, so it is a failure of the check.
+	fset := token.NewFileSet()
+	ents, err := os.ReadDir(proj)
+	if err != nil {
+		t.Fatalf("UNMEASURED: listing the scaffold: %v", err)
+	}
+	var found []string
+	for _, e := range ents {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") ||
+			strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "gen_") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(proj, name), nil, 0)
+		if err != nil {
+			t.Fatalf("UNMEASURED: parsing the scaffold's Go source: %v", err)
+		}
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Recv != nil || !fd.Name.IsExported() || len(fd.Type.Params.List) == 0 {
+				continue
+			}
+			if sel, ok := fd.Type.Params.List[0].Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "HostCalls" {
+				found = append(found, fd.Name.Name)
+			}
+		}
+	}
+	sort.Strings(found)
+	if len(found) == 0 {
+		t.Fatalf("UNMEASURED: no exported function taking cleat.HostCalls was found in %s", proj)
+	}
+	if strings.Join(found, ",") != fn {
+		t.Errorf("the scaffold declares entry-point functions %v, want only %q", found, fn)
+	}
+
+	// 3. cleat.yaml lists the name the docs give.
+	yb, err := os.ReadFile(filepath.Join(proj, "cleat.yaml"))
+	if err != nil {
+		t.Fatalf("UNMEASURED: reading cleat.yaml: %v", err)
+	}
+	var cfg struct {
+		EntryPoints []string `yaml:"entry_points"`
+	}
+	if err := yaml.Unmarshal(yb, &cfg); err != nil {
+		t.Fatalf("UNMEASURED: parsing cleat.yaml: %v", err)
+	}
+	if len(cfg.EntryPoints) != 1 || cfg.EntryPoints[0] != want {
+		t.Errorf("cleat.yaml entry_points = %v, want [%s] (the snake-case name of %s)", cfg.EntryPoints, want, fn)
+	}
+
+	// 4. The built module exports it under that name, which is the name a
+	// caller starting a run uses.
+	wb, err := os.ReadFile(artifact)
+	if err != nil {
+		t.Errorf("reading the built artifact: %v", err)
+		return
+	}
+	exports := wasmFuncExportNames(wb)
+	if !exports[want] {
+		var names []string
+		for n := range exports {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		t.Errorf("the built module does not export %q; it exports %v", want, names)
+	}
+}
+
+// assertQuickStartShowsTheScaffold ties docs/tutorials/quick-start.md to what
+// `cleat init` writes: the one Go block on the page equals main.go, and the
+// sentence naming the entry point carries the pair the build produced.
+func assertQuickStartShowsTheScaffold(t *testing.T, proj, fn, want string) {
+	t.Helper()
+	page, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "tutorials", "quick-start.md"))
+	if err != nil {
+		t.Fatalf("UNMEASURED: reading the quick start: %v", err)
+	}
+	blocks := regexp.MustCompile("(?s)```go\n(.*?)```").FindAllSubmatch(page, -1)
+	if len(blocks) != 1 {
+		t.Fatalf("UNMEASURED: the quick start has %d go blocks, want 1", len(blocks))
+	}
+	gen, err := os.ReadFile(filepath.Join(proj, "main.go"))
+	if err != nil {
+		t.Fatalf("UNMEASURED: reading main.go: %v", err)
+	}
+	if !bytes.Equal(bytes.TrimSpace(blocks[0][1]), bytes.TrimSpace(gen)) {
+		t.Errorf("the quick start's Go block differs from the main.go cleat init wrote.\nquick start:\n%s\ngenerated:\n%s", blocks[0][1], gen)
+	}
+	pair := "`" + fn + "` is `" + want + "`"
+	if !strings.Contains(string(page), pair) {
+		t.Errorf("the quick start does not say %s", pair)
 	}
 }
 

@@ -90,7 +90,6 @@ func scaffoldBasic(projectName string) *tidyFailure {
 
 import "github.com/cleat-team/cleat/cleat"
 
-// @cleatEntry(name="hello")
 func Hello(h cleat.HostCalls, input string) (string, error) {
 	h.DurableLog("hello: greeting")
 	return `+"`"+`{"greeting":"hello, world"}`+"`"+`, nil
@@ -246,9 +245,9 @@ func scaffoldAgentWorkflow(projectName string) *tidyFailure {
 	writeScaffoldTemplate(agentWorkflowTemplates, "templates/agent-workflow/README.md", dir, "README.md", projectName)
 	writeScaffoldTemplate(agentWorkflowTemplates, "templates/agent-workflow/Makefile", dir, "Makefile", projectName)
 
-	// Entry point "agent", not "{{entryPoint named after the project}}": the
-	// function is @cleatEntry(name="agent") in workflow.go, and cleat.yaml's
-	// entry_points must name what the module actually exports.
+	// Entry point "agent", not one named after the project: cleat build names an
+	// entry point after the exported function (Agent in workflow.go, so "agent"),
+	// and cleat.yaml's entry_points must name what the module actually exports.
 	writeYAML(dir, projectName, "agent")
 	failed := tidyScaffold(dir)
 	fmt.Printf("Created agent workflow project in %s/\n", dir)

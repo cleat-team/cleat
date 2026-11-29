@@ -136,8 +136,8 @@ cd my-workflow
 This generates:
 - `main.go` -- a simple "Hello, World" workflow
 - `cleat.yaml` -- project configuration
-- `go.mod` and `go.sum` -- module files that pin the SDK to the tree the CLI
-  was built from
+- `go.mod` and `go.sum` -- module files; `cleat init` runs `go mod tidy`, which
+  resolves the latest released SDK from the Go module proxy
 
 Preview the generated workflow:
 
@@ -145,22 +145,28 @@ Preview the generated workflow:
 cat main.go
 ```
 
-It should look similar to:
+It contains:
 
 ```go
 package main
 
 import "github.com/cleat-team/cleat/cleat"
 
-// @cleatEntry(name="hello")
 func Hello(h cleat.HostCalls, input string) (string, error) {
 	h.DurableLog("hello: greeting")
 	return `{"greeting":"hello, world"}`, nil
 }
 ```
 
+`cleat build` makes an entry point of each exported function whose first parameter is
+`cleat.HostCalls`, and names it after the function: every upper-case letter starts a new
+lower-case word (`wasm.ToSnakeCase`), so `Hello` is `hello` and `FetchURL` is `fetch_u_r_l`.
+No comment or annotation is read.
+
 A scaffolded project builds against the latest *released* SDK, not the tree the CLI was built
-from. There is nothing to run here: `cleat init` produces a buildable project.
+from. There is nothing to run here: `cleat init` produces a buildable project. To build against
+a cleat checkout or a release branch instead, see
+[Building against a checkout or a release branch](../reference/sdk-api.md#building-against-a-checkout-or-a-release-branch).
 
 ## 5. Build the workflow
 
