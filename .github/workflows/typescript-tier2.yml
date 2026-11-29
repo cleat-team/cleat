@@ -113,6 +113,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # wasm32-wasip1 is the target the Javy plugin and the linker's input are built for.
       - name: Setup Rust + wasm32-wasip1
@@ -348,6 +350,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Setup Rust + wasm32-wasip1
         uses: dtolnay/rust-toolchain@stable
@@ -458,6 +462,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Setup Rust + wasm32-wasip1
         uses: dtolnay/rust-toolchain@stable

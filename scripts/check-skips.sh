@@ -124,7 +124,7 @@ scan() {
 # copy of the repo makes an unpruned walk report someone else's tree.
     find . \( -name '*_test.go' -o \( -path '*/testutil/*' -name '*.go' \) \) \
       -not -path './node_modules/*' -not -path '*/node_modules/*' \
-      -not -path './.git/*' -not -path './.claude/*' -print0 |
+      -not -path './.git/*' -not -path './.claude/*' -not -path './.wasmtime/*' -print0 |
       LC_ALL=C sort -z |
       xargs -0 awk '
         FNR == 1 {

@@ -138,6 +138,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       # The flake log's parser has a known-positive (a real failing job log); a parser that silently found nothing would make the stability call
       # meaningless, so it is checked here on every run.
       - name: Failed-case parser and flake-log self-tests
@@ -268,6 +270,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       - name: Every fixed scenario, every boundary, every fault
         run: |
           set -euo pipefail

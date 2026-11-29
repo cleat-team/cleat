@@ -495,6 +495,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       - name: Sharding self-test (offline)
         run: scripts/tier-gate.sh --self-test
       - name: Verify the engine AND rest shards each union to their full test list
@@ -690,6 +692,9 @@ jobs:
         if: github.event_name != 'merge_group'
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: github.event_name != 'merge_group'
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -1035,6 +1040,9 @@ jobs:
         if: github.event_name != 'merge_group'
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: github.event_name != 'merge_group'
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Setup Python
         uses: actions/setup-python@v7
