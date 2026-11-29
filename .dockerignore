@@ -28,3 +28,7 @@ Dockerfile
 # does not contain it. This is the one in this repo.
 go.work
 go.work.sum
+
+# The prepared wasmtime library is per platform and is prepared inside the build (scripts/wasmtime-archive.sh). A copy from the host would be the host's
+# platform, and `COPY . .` would otherwise bring it into an image built for another one.
+.wasmtime
