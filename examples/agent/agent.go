@@ -41,7 +41,6 @@ import (
 	"github.com/cleat-team/cleat/cleat/agentworkflow"
 )
 
-// @cleatEntry(name="agent")
 func Agent(h cleat.HostCalls, inputJSON string) (string, error) {
 	return agentworkflow.Run(h, inputJSON)
 }

@@ -33,7 +33,6 @@ import (
 	"github.com/cleat-team/cleat/cleat"
 )
 
-// @cleatEntry(name="research_agent")
 func ResearchAgent(h cleat.HostCalls, inputJSON string) (string, error) {
 	runID, err := h.ChildWorkflow("agent", inputJSON)
 	if err != nil {
