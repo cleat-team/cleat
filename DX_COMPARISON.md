@@ -176,7 +176,7 @@ run, not just on disk.
 - External signal API (`signal_workflow`, `send_signal_and_wait`, `reply_to_signal`)
 - K/V state operations via `cleat_call("state", ...)` — removed 2026-09-05, see IMPROVEMENT-PLAN §3.216
 - `CleatTestHarness` with call recording and state persistence
-- REST client (`CleatClient`) with `send_update`, `resolve_promise`, `send_signal`
+- REST client (`CleatClient`) with `start_workflow`, `update`, `send_signal`, `resolve_promise`, `list` and `query`
 - Update handler support (`register_update_handler` with WIT import)
 - Promise support (create/await/resolve/reject with WIT imports)
 - `Plugins` class with typed wrappers for LLM, blobstore, webhooks, and other plugins
