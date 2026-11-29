@@ -1228,16 +1228,23 @@ def find_wasmtime_prepare_violations(path: str, doc: dict) -> list[str]:
     return violations
 
 
-# build|install|test|vet|run compile the checkout; list and generate only LOAD it, and loading is enough: with go.work in force go cannot load a package
-# that imports the replaced module while the prepared directory is missing. (`go list` in ci.yml's commands summary job was the one real instance, and the
-# rule did not see it until cleat-review ran it: it is `GOWORK=off go list` now.) `go mod` is not here: it ignores go.work.
-GO_BUILD_LINE_RE = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:sudo\s+)?go\s+(?:build|install|test|vet|run|list|generate)\b(?!.*@)")
+# build|install|test|vet|run compile the checkout; list, generate and `mod download|graph|verify` only LOAD it, and loading is enough: with go.work in force
+# go cannot load a package that imports the replaced module while the prepared directory is missing. (`go list` in ci.yml's commands summary job was the one real
+# instance, and the rule did not see it until cleat-review ran it: it is `GOWORK=off go list` now.) Measured 2026-11-29 in a clean checkout without .wasmtime, by
+# go subcommand: `mod tidy`, `mod why`, `mod edit`, `env` and `list -m` exit 0 and are NOT here; `mod download`, `mod graph`, `mod verify` and `list -m all`
+# exit 1 and are. This comment first said `go mod` as a whole ignores go.work, which was false for three of its subcommands.
+# The command may start the line or follow `&&`, `||`, `;`, `|`, `(` or a backtick, so `cd x && go build` and `v=$(go list ./...)` are seen; prose that merely
+# contains the words (`echo "go build"`) is not, because a quote does not precede them.
+GO_BUILD_LINE_RE = re.compile(
+    r"(?:^|&&|\|\||[;|(`])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:sudo\s+)?go\s+"
+    r"(?:build|install|test|vet|run|list|generate|mod\s+(?:download|graph|verify))\b(?!.*@)"
+)
 # A line that turns the workspace off does not need the prepared directory: it does not read go.work, so it never sees the replace.
 GOWORK_OFF_RE = re.compile(r"(?:^|\s)GOWORK=off\s")
 
 
 def find_unprepared_go_jobs(path: str, doc: dict) -> list[str]:
-    """A job that runs `go build|install|test|vet|run|list|generate` on the checkout must run
+    """A job that runs `go build|install|test|vet|run|list|generate|mod download|graph|verify` on the checkout must run
     `scripts/wasmtime-archive.sh prepare` somewhere, whether or not it has a
     setup-go step.
 
@@ -2006,7 +2013,16 @@ def self_test() -> int:
     unprep("KNOWN-POSITIVE: go generate of the checkout with no prepare", [{"run": "go generate ./..."}], 1)
     unprep("KNOWN-NEGATIVE: the same go list with the workspace off", [{"run": "set -euo pipefail\nGOWORK=off go list ./cmd/cleat/... | LC_ALL=C sort > x.txt"}], 0)
     unprep("KNOWN-NEGATIVE: go list with the prepare step", [{"run": "bash scripts/wasmtime-archive.sh prepare"}, {"run": "go list ./cmd/cleat/..."}], 0)
-    unprep("KNOWN-NEGATIVE: go mod tidy ignores go.work", [{"run": "go mod tidy"}], 0)
+    unprep("KNOWN-POSITIVE: go mod download loads the replaced module (exit 1 without the directory)", [{"run": "go mod download"}], 1)
+    unprep("KNOWN-POSITIVE: go mod graph", [{"run": "go mod graph | head"}], 1)
+    unprep("KNOWN-POSITIVE: go mod verify", [{"run": "go mod verify"}], 1)
+    unprep("KNOWN-POSITIVE: the command follows a cd and &&", [{"run": "cd x && go build ./..."}], 1)
+    unprep("KNOWN-POSITIVE: the command is inside $( )", [{"run": "pkgs=$(go list ./cmd/...)"}], 1)
+    unprep("KNOWN-POSITIVE: the command follows a pipe", [{"run": "echo x | go test ./engine/"}], 1)
+    unprep("KNOWN-NEGATIVE: the words inside an echo are prose", [{"run": 'echo "go build is slow"'}], 0)
+    unprep("KNOWN-NEGATIVE: go mod edit does not load packages", [{"run": "go mod edit -json"}], 0)
+    unprep("KNOWN-NEGATIVE: GOWORK=off go mod download", [{"run": "GOWORK=off go mod download"}], 0)
+    unprep("KNOWN-NEGATIVE: go mod tidy loads but does not read go.work (exit 0 measured)", [{"run": "go mod tidy"}], 0)
     unprep("KNOWN-NEGATIVE: no go at all", [{"run": "make tla"}], 0)
 
     # WIRING. Every case above calls the finder helpers directly, so deleting a
