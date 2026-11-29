@@ -1176,6 +1176,125 @@ def guard_lint_step_wrapper(errors: list[str]) -> None:
         errors.extend(find_lint_step_wrapper_violations(path, doc))
 
 
+SETUP_GO_USES_PREFIX = "actions/setup-go"
+
+
+def find_wasmtime_prepare_violations(path: str, doc: dict) -> list[str]:
+    """Every `actions/setup-go` step must be followed, as the very next step of
+    its job, by a step that runs `scripts/wasmtime-archive.sh prepare` under the
+    SAME `if:`.
+
+    The wasmtime library cleat links is not the one go.mod names: go.work
+    replaces the wasmtime-go module with `.wasmtime/wasmtime-go`, a copy that
+    scripts/wasmtime-archive.sh builds (cleat#3701). With that directory absent,
+    a go command that imports wasmtime fails, and one that does not import it
+    succeeds -- so a job that forgot the step fails only if it happens to build
+    the engine, which is the shape that survives review. Keying on setup-go
+    rather than on what the job builds is deliberate: a job that does not build
+    the engine today may start to, and the step costs seconds.
+
+    "The very next step" and "the same if:" are both load-bearing. A step that
+    comes later leaves the steps between them without the library; a different
+    `if:` runs the setup on a body edit the Go step skipped, or the reverse
+    (cleat#3958's edit gate reports a required context only if every step
+    follows the same condition).
+    """
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    violations: list[str] = []
+    for job_key, job in jobs.items():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            continue
+        for i, step in enumerate(steps):
+            uses = step.get("uses") if isinstance(step, dict) else None
+            if not (isinstance(uses, str) and uses.startswith(SETUP_GO_USES_PREFIX)):
+                continue
+            where = f"{path}: job '{job_key}' step {i} ({uses})"
+            nxt = steps[i + 1] if i + 1 < len(steps) else None
+            run = nxt.get("run") if isinstance(nxt, dict) else None
+            if not (isinstance(run, str) and re.search(r"wasmtime-archive\.sh[\"']?\s+prepare\b", run)):
+                violations.append(
+                    f"{where} is not followed by a step that runs `scripts/wasmtime-archive.sh prepare`. "
+                    f"go.work replaces the wasmtime-go module with a directory that script builds; without it "
+                    f"every go command that imports wasmtime fails in this job"
+                )
+            elif nxt.get("if") != step.get("if"):
+                violations.append(
+                    f"{where} and the prepare step after it have different `if:` conditions "
+                    f"({step.get('if')!r} against {nxt.get('if')!r}); they must match, or the setup runs where Go does not (or the reverse)"
+                )
+    return violations
+
+
+# build|install|test|vet|run compile the checkout; list, generate and `mod download|graph|verify` only LOAD it, and loading is enough: with go.work in force
+# go cannot load a package that imports the replaced module while the prepared directory is missing. (`go list` in ci.yml's commands summary job was the one real
+# instance, and the rule did not see it until cleat-review ran it: it is `GOWORK=off go list` now.) Measured 2026-11-29 in a clean checkout without .wasmtime, by
+# go subcommand: `mod tidy`, `mod why`, `mod edit`, `env` and `list -m` exit 0 and are NOT here; `mod download`, `mod graph`, `mod verify` and `list -m all`
+# exit 1 and are. This comment first said `go mod` as a whole ignores go.work, which was false for three of its subcommands.
+# The command may start the line or follow `&&`, `||`, `;`, `|`, `(` or a backtick, so `cd x && go build` and `v=$(go list ./...)` are seen; prose that merely
+# contains the words (`echo "go build"`) is not, because a quote does not precede them.
+GO_BUILD_LINE_RE = re.compile(
+    r"(?:^|&&|\|\||[;|(`])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:sudo\s+)?go\s+"
+    r"(?:build|install|test|vet|run|list|generate|mod\s+(?:download|graph|verify))\b(?!.*@)"
+)
+# A line that turns the workspace off does not need the prepared directory: it does not read go.work, so it never sees the replace.
+GOWORK_OFF_RE = re.compile(r"(?:^|\s)GOWORK=off\s")
+
+
+def find_unprepared_go_jobs(path: str, doc: dict) -> list[str]:
+    """A job that runs `go build|install|test|vet|run|list|generate|mod download|graph|verify` on the checkout must run
+    `scripts/wasmtime-archive.sh prepare` somewhere, whether or not it has a
+    setup-go step.
+
+    find_wasmtime_prepare_violations keys on setup-go, so a job that uses the
+    runner's own Go slips past it. Measured on this tree: ecosystem-ci.yml's
+    python-sdk job runs `CGO_ENABLED=0 go install ./cmd/cleat` with no setup-go,
+    and that command fails without the prepared directory EVEN WITH CGO OFF,
+    because go must load the wasmtime-go package's module to resolve the import
+    before the build tag removes it. A line that installs a tool by version
+    (`go install pkg@v1`) is not a build of the checkout and is skipped; comment
+    lines are skipped, so prose about `go build` is not read as an invocation.
+    """
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    violations: list[str] = []
+    for job_key, job in jobs.items():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            continue
+        hits = []
+        prepared = False
+        for step in steps:
+            run = step.get("run") if isinstance(step, dict) else None
+            if not isinstance(run, str):
+                continue
+            if re.search(r"wasmtime-archive\.sh[\"']?\s+prepare\b", run):
+                prepared = True
+            for line in run.split("\n"):
+                if not line.lstrip().startswith("#") and GO_BUILD_LINE_RE.search(line) and not GOWORK_OFF_RE.search(line):
+                    hits.append(line.strip())
+        if hits and not prepared:
+            violations.append(
+                f"{path}: job '{job_key}' runs `{hits[0][:80]}` but never runs `scripts/wasmtime-archive.sh prepare`. "
+                f"go.work replaces the wasmtime-go module with a directory that script builds, and go cannot load a "
+                f"package that imports it while the directory is missing, with or without CGO"
+            )
+    return violations
+
+
+def guard_wasmtime_prepare_follows_setup_go(errors: list[str]) -> None:
+    for path in workflow_files():
+        try:
+            doc = load(path)
+        except (Unexpandable, yaml.YAMLError):
+            continue  # already reported by collect_jobs
+        errors.extend(find_wasmtime_prepare_violations(path, doc))
+        errors.extend(find_unprepared_go_jobs(path, doc))
+
+
 def self_test() -> int:
     """Known-positive/known-negative pairs for guard 6 -- see CLAUDE.md's
     known-positive discipline: a check that has never been shown capable of
@@ -1857,6 +1976,55 @@ def self_test() -> int:
                 mysql_job("--health-start-period 60s",
                           image="mysql:8.4.11@sha256:" + "0" * 64), 0)
 
+    # WASMTIME PREPARE (cleat#3701). Known-positives first: each one is a way the real tree could lose the step and keep passing every other check.
+    def prep(label: str, steps: list, want: int, text: str = ""):
+        nonlocal cases
+        cases += 1
+        got = find_wasmtime_prepare_violations("w.yml", {"jobs": {"j": {"steps": steps}}})
+        if len(got) != want or (text and not any(text in g for g in got)):
+            failures.append(f"wasmtime prepare / {label}: want {want} violation(s) containing {text!r}, got {got}")
+
+    go = {"uses": "actions/setup-go@v7", "if": "always()"}
+    good = {"name": "Prepare", "if": "always()", "run": 'bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare'}
+    prep("KNOWN-NEGATIVE: setup-go then the prepare step with the same if", [go, good], 0)
+    prep("KNOWN-NEGATIVE: the Lint job's wrapped form", [go, {"if": "always()", "run": "bash -e <<'X' || echo n >> f\nbash scripts/wasmtime-archive.sh prepare\nX"}], 0)
+    prep("KNOWN-NEGATIVE: a job with no setup-go needs nothing", [{"run": "echo hi"}], 0)
+    prep("KNOWN-POSITIVE: setup-go is the last step", [go], 1, "is not followed")
+    prep("KNOWN-POSITIVE: the prepare step is two steps later", [go, {"run": "echo between"}, good], 1, "is not followed")
+    prep("KNOWN-POSITIVE: the next step runs the script but not `prepare`", [go, {"if": "always()", "run": "bash scripts/wasmtime-archive.sh self-test"}], 1, "is not followed")
+    prep("KNOWN-POSITIVE: the next step only mentions the script in a comment-free echo", [go, {"if": "always()", "run": "echo wasmtime-archive.sh"}], 1, "is not followed")
+    prep("KNOWN-POSITIVE: the if conditions differ", [go, dict(good, **{"if": "success()"})], 1, "different `if:`")
+    prep("KNOWN-POSITIVE: the prepare step has no if where setup-go has one", [go, {"run": good["run"]}], 1, "different `if:`")
+    prep("KNOWN-POSITIVE: two setup-go steps, only the first followed", [go, good, go], 1, "step 2")
+
+    def unprep(label: str, steps: list, want: int):
+        nonlocal cases
+        cases += 1
+        got = find_unprepared_go_jobs("w.yml", {"jobs": {"j": {"steps": steps}}})
+        if len(got) != want:
+            failures.append(f"unprepared go job / {label}: want {want}, got {got}")
+
+    unprep("KNOWN-POSITIVE: go install of the checkout with no setup-go and no prepare", [{"run": "CGO_ENABLED=0 go install ./cmd/cleat"}], 1)
+    unprep("KNOWN-POSITIVE: a go test on a continuation of a multi-line run", [{"run": "set -e\ncd x\ngo test ./engine/"}], 1)
+    unprep("KNOWN-NEGATIVE: the same job with the prepare step", [{"run": "bash scripts/wasmtime-archive.sh prepare"}, {"run": "CGO_ENABLED=0 go install ./cmd/cleat"}], 0)
+    unprep("KNOWN-NEGATIVE: a tool installed by version is not a build of the checkout", [{"run": "go install golang.org/x/vuln/cmd/govulncheck@v1.1.4"}], 0)
+    unprep("KNOWN-NEGATIVE: prose about go build in a comment", [{"run": "# we used to go build here\necho hi"}], 0)
+    unprep("KNOWN-POSITIVE: go list of the checkout with no prepare (the commands summary job's shape)", [{"run": "set -euo pipefail\ngo list ./cmd/cleat/... ./cmd/cleat-worker/... | LC_ALL=C sort > x.txt"}], 1)
+    unprep("KNOWN-POSITIVE: go generate of the checkout with no prepare", [{"run": "go generate ./..."}], 1)
+    unprep("KNOWN-NEGATIVE: the same go list with the workspace off", [{"run": "set -euo pipefail\nGOWORK=off go list ./cmd/cleat/... | LC_ALL=C sort > x.txt"}], 0)
+    unprep("KNOWN-NEGATIVE: go list with the prepare step", [{"run": "bash scripts/wasmtime-archive.sh prepare"}, {"run": "go list ./cmd/cleat/..."}], 0)
+    unprep("KNOWN-POSITIVE: go mod download loads the replaced module (exit 1 without the directory)", [{"run": "go mod download"}], 1)
+    unprep("KNOWN-POSITIVE: go mod graph", [{"run": "go mod graph | head"}], 1)
+    unprep("KNOWN-POSITIVE: go mod verify", [{"run": "go mod verify"}], 1)
+    unprep("KNOWN-POSITIVE: the command follows a cd and &&", [{"run": "cd x && go build ./..."}], 1)
+    unprep("KNOWN-POSITIVE: the command is inside $( )", [{"run": "pkgs=$(go list ./cmd/...)"}], 1)
+    unprep("KNOWN-POSITIVE: the command follows a pipe", [{"run": "echo x | go test ./engine/"}], 1)
+    unprep("KNOWN-NEGATIVE: the words inside an echo are prose", [{"run": 'echo "go build is slow"'}], 0)
+    unprep("KNOWN-NEGATIVE: go mod edit does not load packages", [{"run": "go mod edit -json"}], 0)
+    unprep("KNOWN-NEGATIVE: GOWORK=off go mod download", [{"run": "GOWORK=off go mod download"}], 0)
+    unprep("KNOWN-NEGATIVE: go mod tidy loads but does not read go.work (exit 0 measured)", [{"run": "go mod tidy"}], 0)
+    unprep("KNOWN-NEGATIVE: no go at all", [{"run": "make tla"}], 0)
+
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
     # clean with a violation planted -- "a mechanism wired to nothing reads as
@@ -2087,6 +2255,7 @@ def main() -> int:
     guard_image_labels_come_from_the_shared_script(errors)
     guard_mysql_health_start_period(errors)
     guard_edit_gate_dependents(errors)
+    guard_wasmtime_prepare_follows_setup_go(errors)
 
     for error in errors:
         print(f"::error title=Workflow integrity::{error}")

@@ -182,6 +182,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Setup Python
         uses: actions/setup-python@v7

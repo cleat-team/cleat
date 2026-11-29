@@ -31,7 +31,7 @@ ci: lint test bench build
 lint: lint-go lint-python lint-rust lint-sh
 
 .PHONY: lint-go
-lint-go:
+lint-go: wasmtime-archive
 	go vet ./...
 
 .PHONY: lint-python
@@ -53,7 +53,7 @@ lint-sh:
 test: test-go test-python test-java test-plugin-harness
 
 .PHONY: test-go
-test-go:
+test-go: wasmtime-archive
 	go test -race -count=1 $(GO_PACKAGES)
 
 # All three dialects in ONE invocation, with all three DSNs required: an unset
@@ -66,7 +66,7 @@ test-go:
 # such file or directory", and `scripts/test-all-dbs.sh --self-test` (run by the
 # lint-go job) now fails if a package pattern stops resolving.
 .PHONY: test-all-dbs
-test-all-dbs:
+test-all-dbs: wasmtime-archive
 	@scripts/test-all-dbs.sh
 
 .PHONY: test-python
@@ -116,11 +116,11 @@ test-cluster: build-go cluster-up
 # ---- plugin harness -------------------------------------------------------
 
 .PHONY: test-plugin-harness
-test-plugin-harness:
+test-plugin-harness: wasmtime-archive
 	go test -race -count=1 -timeout=300s ./tests/plugin-harness/...
 
 .PHONY: test-plugin-harness-all-dbs
-test-plugin-harness-all-dbs:
+test-plugin-harness-all-dbs: wasmtime-archive
 	@echo "=== Plugin harness - PostgreSQL ==="
 	@CLEAT_TEST_POSTGRES="$${CLEAT_TEST_POSTGRES:-postgres://localhost:5432/cleat?sslmode=disable}" \
 		go test -count=1 -timeout=300s ./tests/plugin-harness/ -run 'MultiDB' -v
@@ -132,7 +132,7 @@ test-plugin-harness-all-dbs:
 		go test -count=1 -timeout=300s ./tests/plugin-harness/ -run 'MultiDB' -v
 
 .PHONY: test-plugin-harness-check
-test-plugin-harness-check:
+test-plugin-harness-check: wasmtime-archive
 	@echo "Checking plugin harness..."
 	@go build ./tests/plugin-harness/...
 	@echo "OK"
@@ -164,7 +164,7 @@ test-plugin-harness-check:
 #
 # 30 of 62 packages failed on that alone, every failure the same, none of them
 # about coverage. One package at a time is what keeps the pool bounded.
-coverage-go:
+coverage-go: wasmtime-archive
 	-go test -p 1 -coverprofile=coverage.out -covermode=atomic -timeout 40m ./internal/... ./plugins/... ./cmd/... ./engine/... ./plugin/... ./wasm/... ./auth/...
 	cd cleat && go test -p 1 -coverprofile=../coverage_cleat.out -covermode=atomic -timeout 40m ./...
 
@@ -335,7 +335,7 @@ $(TLA_JAR):
 # ---- bench -----------------------------------------------------------------
 
 .PHONY: bench
-bench:
+bench: wasmtime-archive
 	go test -bench=. -benchmem -benchtime=$(GO_BENCHTIME) ./benchmarks/
 
 # Cross-framework comparison lives in cleat-team/cleat-bench, which has runners
@@ -343,13 +343,13 @@ bench:
 # This target used to call ./benchmarks/compare.sh, a weaker in-repo duplicate
 # that was removed with benchmarks/comparative/.
 .PHONY: bench-compare
-bench-compare:
+bench-compare: wasmtime-archive
 	@echo "Comparative benchmarks moved to https://github.com/cleat-team/cleat-bench"
 	@echo "  git clone git@github.com:cleat-team/cleat-bench.git && cd cleat-bench && make bench-quick"
 	@exit 1
 
 .PHONY: bench-save
-bench-save:
+bench-save: wasmtime-archive
 	@mkdir -p .benchmarks
 	@go test -bench=. -benchmem -benchtime=$(GO_BENCHTIME) ./benchmarks/ \
 		| tee .benchmarks/current-$$(uname -m)-go$$(go version | cut -d' ' -f3 | cut -d'.' -f1,2).txt
@@ -360,7 +360,7 @@ bench-save:
 build: build-go build-python build-java
 
 .PHONY: build-go
-build-go:
+build-go: wasmtime-archive
 	go build ./cmd/...
 
 .PHONY: build-python
@@ -374,7 +374,7 @@ build-java:
 # ---- cluster ---------------------------------------------------------------
 
 .PHONY: cluster-up
-cluster-up:
+cluster-up: wasmtime-archive
 	go build -o cleat-worker ./cmd/cleat-worker
 	docker build -t cleat-worker:latest .
 	docker compose -f docker-compose.cluster.yml up -d
@@ -409,7 +409,7 @@ fmt-rust:
 # ---- clew (Neon-backed durable dev) -----------------------------------------
 
 .PHONY: clew
-clew:
+clew: wasmtime-archive
 	@go build -o cleat-worker ./cmd/cleat-worker
 	@if [ -z "$${CLEW_DATABASE_URL:-}" ]; then \
 		echo "ERROR: CLEW_DATABASE_URL is not set."; \
@@ -525,6 +525,8 @@ tools-check:
 	@echo ""
 	@echo "=== Done ==="
 
+# Every target that runs go and may import wasmtime depends on this one: go.work replaces the wasmtime-go module with the directory it builds (cleat#3701),
+# and a go command that imports wasmtime fails while that directory is missing. It is a no-op when .wasmtime is already up to date.
 # The official wasmtime C API library, verified against the digests in scripts/wasmtime-archive.pins and with its LLVM bitcode sections removed, laid out as a
 # copy of the wasmtime-go module under .wasmtime/. See the header of scripts/wasmtime-archive.sh for why and what it needs.
 .PHONY: wasmtime-archive
@@ -536,6 +538,9 @@ setup:
 	@echo "=== Cleat Setup ==="
 	@echo ""
 	@$(MAKE) --no-print-directory tools-go
+	@# After the toolchain check, and only with a Go to run it: a checkout links the prepared wasmtime library, so setup prepares it (cleat#3701).
+	@# tools-go is a pure toolchain check and must not do this itself: it has to work, and refuse, with no Go or the wrong one.
+	@if command -v go >/dev/null 2>&1; then $(MAKE) --no-print-directory wasmtime-archive; fi
 	@echo ""
 	@echo "Next steps:"
 	@echo "  1. Start PostgreSQL:  docker compose -f docker-compose.partner.yml up -d postgres"

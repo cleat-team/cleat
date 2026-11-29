@@ -193,6 +193,13 @@ To build and test cleat you will need:
 | PostgreSQL | 14+ (16 recommended) | Yes | Or MySQL 8.0+, or SQL Server 2017+ |
 | Docker | Latest | No | Only if using Docker for the database |
 
+> **A checkout links a prepared copy of the wasmtime library.** `go.work` replaces the `wasmtime-go` module with
+> `.wasmtime/wasmtime-go`, which `make wasmtime-archive` (`scripts/wasmtime-archive.sh prepare`) creates: the pinned
+> official wasmtime release for your platform, its sha256 checked against `scripts/wasmtime-archive.pins`. Until it
+> exists, a `go` command that imports wasmtime fails with `reading .wasmtime/wasmtime-go/go.mod`, and one that does
+> not import it still works. Every `make` target that builds or tests runs it for you, and it does nothing when the
+> directory is current. It needs `curl`, `tar`, `xz`, and `objcopy` or `rust-objcopy` (macOS: `brew install xz`).
+
 > **Go 1.27.4 and newer cannot build cleat yet.** Its cgo refuses the `libwasmtime.a`
 > that wasmtime-go ships (`disallowed LTO section ".llvmbc" in #cgo LDFLAGS` on
 > Linux, `disallowed LTO section __LLVM,__bitcode in #cgo LDFLAGS` on macOS;

@@ -105,6 +105,20 @@ func TestREADMEsTryItSnippetCompletes(t *testing.T) {
 		t.Fatalf("git clone: %v\n%s", cloneErr, out)
 	}
 
+	// A clone holds tracked files only, and .wasmtime is not tracked: go.work replaces the wasmtime-go module with .wasmtime/wasmtime-go
+	// (cleat#3701), so the clone is given the prepared copy the tree under test already has. Not a skip and not a re-download: a tree
+	// that has not run `make wasmtime-archive` cannot build anything that imports wasmtime, and saying so is the useful failure.
+	preparedWasmtime := filepath.Join(repoRoot, ".wasmtime", "wasmtime-go")
+	if _, statErr := os.Stat(filepath.Join(preparedWasmtime, "go.mod")); statErr != nil {
+		t.Fatalf("%s is missing (%v): run `make wasmtime-archive` in the checkout under test", preparedWasmtime, statErr)
+	}
+	if err := os.MkdirAll(filepath.Join(cloneDir, ".wasmtime"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, cpErr := exec.Command("cp", "-R", preparedWasmtime, filepath.Join(cloneDir, ".wasmtime", "wasmtime-go")).CombinedOutput(); cpErr != nil {
+		t.Fatalf("copying the prepared wasmtime library into the clone: %v\n%s", cpErr, out)
+	}
+
 	binDir := t.TempDir()
 	build := exec.Command("go", "build", "-o", filepath.Join(binDir, "cleat"), "./cmd/cleat")
 	build.Dir = cloneDir
