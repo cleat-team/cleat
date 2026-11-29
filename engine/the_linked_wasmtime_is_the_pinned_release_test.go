@@ -152,6 +152,7 @@ func TestTheLinkedWasmtimeIsThePinnedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cannot read the linked wasmtime release (symbols readable: %v; the pinned release is %s): %v", haveSymbols, want, err)
 	}
+	t.Logf("linked wasmtime %s, read with the symbol table %s", got, map[bool]string{true: "readable", false: "absent (read from the version string)"}[haveSymbols])
 	if got != want {
 		t.Fatalf("the linked wasmtime is %s, and scripts/wasmtime-archive.pins pins %s. go.mod's v48.0.0 names the wasmtime-go module and says nothing about this: run scripts/wasmtime-archive.sh prepare (make wasmtime-archive), and check that go.work replaces the module with .wasmtime/wasmtime-go", got, want)
 	}
