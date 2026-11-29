@@ -332,6 +332,14 @@ func TestFormulaPreparesTheLibraryBeforeAnyGoCommand(t *testing.T) {
 	if line := body[prep:]; !strings.Contains(line[:strings.Index(line, "\n")], `"--cache"`) {
 		t.Error("the prepare step is not given --cache: without the pre-fetched archive the script downloads it itself, which a Homebrew build should not")
 	}
+	// Found in review (cleat#4603): llvm's bin directory first on PATH puts its clang ahead of the superenv shim for the cgo build of the worker. The script
+	// takes its objcopy from WASMTIME_ARCHIVE_OBJCOPY, so it is given for that one command instead.
+	if strings.Contains(body, "prepend_path") {
+		t.Error("install changes PATH (prepend_path): that puts llvm's clang ahead of Homebrew's compiler shim for the worker's cgo build; give the objcopy to the script with WASMTIME_ARCHIVE_OBJCOPY around the prepare command instead")
+	}
+	if !strings.Contains(body, `"WASMTIME_ARCHIVE_OBJCOPY"`) {
+		t.Error("install never sets WASMTIME_ARCHIVE_OBJCOPY, so on macOS, which has no objcopy of its own, the prepare step has none to strip with")
+	}
 	for _, want := range []string{`depends_on "xz" => :build`, `depends_on "llvm" => :build`, `depends_on "binutils" => :build`} {
 		if !strings.Contains(src, want) {
 			t.Errorf("the formula does not declare %s, which scripts/wasmtime-archive.sh needs on that platform", want)
