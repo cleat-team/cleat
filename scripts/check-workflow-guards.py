@@ -1228,11 +1228,16 @@ def find_wasmtime_prepare_violations(path: str, doc: dict) -> list[str]:
     return violations
 
 
-GO_BUILD_LINE_RE = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:sudo\s+)?go\s+(?:build|install|test|vet|run)\b(?!.*@)")
+# build|install|test|vet|run compile the checkout; list and generate only LOAD it, and loading is enough: with go.work in force go cannot load a package
+# that imports the replaced module while the prepared directory is missing. (`go list` in ci.yml's commands summary job was the one real instance, and the
+# rule did not see it until cleat-review ran it: it is `GOWORK=off go list` now.) `go mod` is not here: it ignores go.work.
+GO_BUILD_LINE_RE = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:sudo\s+)?go\s+(?:build|install|test|vet|run|list|generate)\b(?!.*@)")
+# A line that turns the workspace off does not need the prepared directory: it does not read go.work, so it never sees the replace.
+GOWORK_OFF_RE = re.compile(r"(?:^|\s)GOWORK=off\s")
 
 
 def find_unprepared_go_jobs(path: str, doc: dict) -> list[str]:
-    """A job that runs `go build|install|test|vet|run` on the checkout must run
+    """A job that runs `go build|install|test|vet|run|list|generate` on the checkout must run
     `scripts/wasmtime-archive.sh prepare` somewhere, whether or not it has a
     setup-go step.
 
@@ -1262,7 +1267,7 @@ def find_unprepared_go_jobs(path: str, doc: dict) -> list[str]:
             if re.search(r"wasmtime-archive\.sh[\"']?\s+prepare\b", run):
                 prepared = True
             for line in run.split("\n"):
-                if not line.lstrip().startswith("#") and GO_BUILD_LINE_RE.search(line):
+                if not line.lstrip().startswith("#") and GO_BUILD_LINE_RE.search(line) and not GOWORK_OFF_RE.search(line):
                     hits.append(line.strip())
         if hits and not prepared:
             violations.append(
@@ -1997,6 +2002,11 @@ def self_test() -> int:
     unprep("KNOWN-NEGATIVE: the same job with the prepare step", [{"run": "bash scripts/wasmtime-archive.sh prepare"}, {"run": "CGO_ENABLED=0 go install ./cmd/cleat"}], 0)
     unprep("KNOWN-NEGATIVE: a tool installed by version is not a build of the checkout", [{"run": "go install golang.org/x/vuln/cmd/govulncheck@v1.1.4"}], 0)
     unprep("KNOWN-NEGATIVE: prose about go build in a comment", [{"run": "# we used to go build here\necho hi"}], 0)
+    unprep("KNOWN-POSITIVE: go list of the checkout with no prepare (the commands summary job's shape)", [{"run": "set -euo pipefail\ngo list ./cmd/cleat/... ./cmd/cleat-worker/... | LC_ALL=C sort > x.txt"}], 1)
+    unprep("KNOWN-POSITIVE: go generate of the checkout with no prepare", [{"run": "go generate ./..."}], 1)
+    unprep("KNOWN-NEGATIVE: the same go list with the workspace off", [{"run": "set -euo pipefail\nGOWORK=off go list ./cmd/cleat/... | LC_ALL=C sort > x.txt"}], 0)
+    unprep("KNOWN-NEGATIVE: go list with the prepare step", [{"run": "bash scripts/wasmtime-archive.sh prepare"}, {"run": "go list ./cmd/cleat/..."}], 0)
+    unprep("KNOWN-NEGATIVE: go mod tidy ignores go.work", [{"run": "go mod tidy"}], 0)
     unprep("KNOWN-NEGATIVE: no go at all", [{"run": "make tla"}], 0)
 
     # WIRING. Every case above calls the finder helpers directly, so deleting a

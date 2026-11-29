@@ -3788,7 +3788,11 @@ jobs:
             exit 1
           fi
           find legs -name packages.txt -exec cat {} + | LC_ALL=C sort > covered.txt
-          go list ./cmd/cleat/... ./cmd/cleat-worker/... | LC_ALL=C sort > split-packages.txt
+          # GOWORK=off: this job has no setup-go and builds nothing, so it has no prepared wasmtime library, and with go.work in force go
+          # cannot load a package that imports the replaced module while .wasmtime/wasmtime-go is missing ("reading .wasmtime/wasmtime-go/go.mod: no
+          # such file or directory", exit 1; measured by cleat-review on #4569). The package SET is the same without the workspace: these patterns are
+          # all inside the root module. Downloading and stripping a library to list package names would be a cost with no reader.
+          GOWORK=off go list ./cmd/cleat/... ./cmd/cleat-worker/... | LC_ALL=C sort > split-packages.txt
           dupes=$(uniq -d covered.txt | grep -vxF -f split-packages.txt || true)
           if [ -n "$dupes" ]; then
             echo "::error::these packages are run by more than one shard and are not name-split, so -p 1 no longer protects them:" >&2
