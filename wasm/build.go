@@ -735,12 +735,39 @@ func locatePythonBuildScript(
 	}
 	candidate := filepath.Join(pkg, pythonBuildScriptRel)
 	if _, serr := os.Stat(candidate); serr != nil {
+		// An editable install (pip install -e <checkout>/python-sdk) points the package at the SDK's own source tree, and _build/ is made only when
+		// the package is BUILT (python-sdk/setup.py), so an editable install never has it (cleat#4516). The script it would have shipped is the
+		// source file beside the package, and it runs exactly as it does in a checkout: from the SDK root.
+		if script, root, ok := editablePythonBuildScript(pkg); ok {
+			return script, root, nil
+		}
 		return "", "", &pythonBuildScriptError{fmt.Sprintf("cannot build a Python workflow: %s, and the cleat-sdk installed at %s "+
-			"has no build script (%s). That package predates the build tooling it should ship: "+
-			"upgrade it with `pip install --upgrade cleat-sdk`, or build from a cleat checkout",
+			"has no build script (%s). A release install ships it, so this is a cleat-sdk older than the build tooling "+
+			"(upgrade it with `pip install --upgrade cleat-sdk`) or an install that does not carry it; install the SDK "+
+			"without -e (`pip install cleat-sdk`), or build from a cleat checkout",
 			checkoutNote, pkg, pythonBuildScriptRel)}
 	}
 	return candidate, "", nil
+}
+
+// editablePythonBuildScript reports the build script of an editable install: pkg is <root>/cleat_sdk, and <root> is a Python project (setup.py or
+// pyproject.toml) whose scripts/build_wasm.py is the source of the file a built package ships under _build/. Both conditions are asked, because a
+// directory that merely has a scripts/ folder beside a package called cleat_sdk is not evidence of an SDK source tree.
+func editablePythonBuildScript(pkg string) (script, root string, ok bool) {
+	if filepath.Base(pkg) != "cleat_sdk" {
+		return "", "", false
+	}
+	root = filepath.Dir(pkg)
+	script = filepath.Join(root, "scripts", "build_wasm.py")
+	if _, err := os.Stat(script); err != nil {
+		return "", "", false
+	}
+	for _, project := range []string{"setup.py", "pyproject.toml"} {
+		if _, err := os.Stat(filepath.Join(root, project)); err == nil {
+			return script, root, true
+		}
+	}
+	return "", "", false
 }
 
 // installedPythonSDKDir asks the python3 on PATH where cleat_sdk is installed.
