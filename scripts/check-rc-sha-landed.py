@@ -21,6 +21,18 @@ when EITHER
   pr         it is the merge commit of a MERGED pull request whose base is this
              release branch (a later fix) AND ITS FIRST PARENT HAS LANDED TOO.
 
+THE PR LOOKUP HAS A SECOND SOURCE (cleat#4562). GitHub's commit-to-pulls lookup
+(`commits/<sha>/pulls`) did not return the PR for a commit that IS that PR's merge
+commit: for 7d283ee2, the merge commit of #4468 into release/v0.6.0, it returned
+only #4559, a later PR into main, and every release push after 7d283ee2 walked
+through it and was refused. So when that lookup does not prove the commit, the
+check also asks the branch itself: the closed PRs whose base is this release branch,
+matched on merge_commit_sha. Only a MERGED one counts (a closed, unmerged PR also
+carries a merge_commit_sha, for its test merge), and the fallback cannot make a
+commit land that the PR arm alone would have refused: it answers the same question
+from the other side. If the fallback cannot be read and the first source did not
+prove the commit, the arm is unreadable (UNMEASURED), never "no".
+
 The second clause is the whole of the walk, and it was missing from the first
 version: a PR merged onto a branch that was created at an unreviewed commit X has a
 merge commit M that contains all of X, and M passes the "merged PR" test on its own.
@@ -133,7 +145,10 @@ def walk(branch, sha, ancestor_of, pulls_of, parent_of, max_walk=MAX_WALK):
     path = []
     cur = sha
     for _ in range(max_walk):
-        code, msg, arm = judge(branch, cur, ancestor_of(cur), pulls_of(cur))
+        anc = ancestor_of(cur)
+        # judge returns at the ancestor arm when it holds, so the PR lookup (now two
+        # API calls, cleat#4562) is not read for a commit that is already a develop ancestor.
+        code, msg, arm = judge(branch, cur, anc, [] if anc in ("identical", "behind") else pulls_of(cur))
         if code == UNMEASURED:
             return UNMEASURED, msg
         if code == REFUSED:
@@ -189,6 +204,60 @@ def read_pulls(repo, sha, call=gh):
     if not isinstance(pages, list) or not all(isinstance(pg, list) for pg in pages):
         return None
     return [p for pg in pages for p in pg]
+
+
+def read_branch_pulls(repo, branch, sha, call=gh):
+    """The closed PRs into `branch` whose merge_commit_sha is `sha`, or None when unreadable.
+
+    Reads the closed PRs of the branch rather than asking the commit, because the
+    commit-to-pulls lookup cannot see every merge commit (cleat#4562). A release
+    branch carries a handful of PRs, so paging through all of them is small. It
+    matches on the sha ONLY: whether the PR was merged is judge()'s question, and
+    there is one place that answers it (an unmerged PR carries a merge_commit_sha too).
+    """
+    try:
+        out = call(["--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&base={branch}&per_page=100"])
+        pages = json.loads(out)
+    except (Unreadable, ValueError):
+        return None
+    if not isinstance(pages, list) or not all(isinstance(pg, list) for pg in pages):
+        return None
+    return [p for pg in pages for p in pg if p.get("merge_commit_sha") == sha]
+
+
+def holds(branch, sha, pulls):
+    """True when `pulls` already proves sha as a merged PR's merge commit into branch."""
+    return any(
+        p.get("merged_at") and (p.get("base") or {}).get("ref") == branch and p.get("merge_commit_sha") == sha
+        for p in pulls
+    )
+
+
+def read_pulls_for(repo, branch, sha, call=gh):
+    """The PRs for sha: the commit-to-pulls answer, plus the branch's own when that did not prove it.
+
+    None when the commit-to-pulls answer could not be read, or when it did not prove
+    the commit and the branch's own answer could not be read either: an unreadable
+    source is not a "no" (judge reports it as UNMEASURED).
+    """
+    first = read_pulls(repo, sha, call)
+    if first is None:
+        return None
+    if holds(branch, sha, first):
+        return first
+    second = read_branch_pulls(repo, branch, sha, call)
+    if second is None:
+        return None
+    return first + second
+
+
+def make_readers(repo, branch, call=gh):
+    """The three readers the walk uses. One place, so a test can drive the wiring itself."""
+    return (
+        lambda c: read_ancestor(repo, c, call),
+        lambda c: read_pulls_for(repo, branch, c, call),
+        lambda c: read_parent(repo, c, call),
+    )
 
 
 def read_parent(repo, sha, call=gh):
@@ -292,6 +361,80 @@ def self_test():
     want("reader: a root commit has no parent", (UNMEASURED if read_parent("o/r", S, lambda _: "\n") is None else OK, "x"), UNMEASURED)
     want("reader: a parent sha is returned", (OK if read_parent("o/r", S, lambda _: h("c") + "\n") == h("c") else REFUSED, "x"), OK)
 
+    # --- cleat#4562: a merge commit the commit-to-pulls lookup cannot see -------------
+    # The real shape, through the wiring main() uses (make_readers) and a fake `gh`
+    # that routes on the endpoint. D is a develop ancestor (release/v0.6.0 was cut at
+    # e50063ab). M is #4468's merge commit into the branch, first parent D. The
+    # commit-to-pulls answer for M is ONLY #4559, a later PR into main, exactly as
+    # measured; #4468 is visible only in the branch's own closed-PR list. T is a later
+    # fix PR merged on top of M, which the commit lookup does see.
+    R, BR = "o/r", "release/v0.6.0"
+    D2, M3, T3 = h("d"), h("7"), h("9")
+
+    def prx(n, mc, base=BR, merged=True):
+        return {"number": n, "merged_at": "2026-11-25T19:14:16Z" if merged else None,
+                "base": {"ref": base}, "merge_commit_sha": mc}
+
+    def gh_fake(branch_list, commit_pulls=None, calls=None, fail=()):
+        cp = commit_pulls if commit_pulls is not None else {
+            M3: [prx(4559, h("5"), base="main")],
+            T3: [prx(4570, T3)],
+            D2: [],
+        }
+        status_of = {D2: "behind", M3: "diverged", T3: "diverged"}
+        parent_of = {M3: D2, T3: M3}
+
+        def call(args):
+            ep = next(x for x in args if x.startswith("repos/"))
+            if calls is not None:
+                calls.append(ep)
+            for f in fail:
+                if f in ep:
+                    raise Unreadable("HTTP 502")
+            if ep.startswith(f"repos/{R}/compare/develop..."):
+                return status_of[ep.rsplit("...", 1)[1]] + "\n"
+            if "/pulls?state=closed" in ep:
+                return json.dumps([branch_list])
+            if ep.endswith("/pulls"):
+                return json.dumps([cp[ep.split("/")[-2]]])
+            return parent_of[ep.rsplit("/", 1)[1]] + "\n"
+        return call
+
+    def wired(sha, call):
+        return walk(BR, sha, *make_readers(R, BR, call))
+
+    want("4562 KNOWN-POSITIVE: M, whose commit lookup returns only a PR into main, lands via the branch's own PR list",
+         wired(M3, gh_fake([prx(4468, M3)])), OK, "chain of 1 merged PR")
+    want("4562: the tip T on top of M lands (two merged PRs deep)",
+         wired(T3, gh_fake([prx(4468, M3)])), OK, "chain of 2 merged PR")
+    # Negative controls: the fallback must not manufacture a landing.
+    want("4562: nothing in the branch's PR list for M is refused",
+         wired(M3, gh_fake([])), REFUSED, "none of the pull requests for " + M3, "base main")
+    want("4562: a CLOSED, UNMERGED PR carrying M's sha is refused",
+         wired(M3, gh_fake([prx(4468, M3, merged=False)])), REFUSED, "none of the pull requests for " + M3)
+    want("4562: a merged PR into the branch with a DIFFERENT merge commit is refused",
+         wired(M3, gh_fake([prx(4468, h("8"))])), REFUSED, "none of the pull requests for " + M3)
+    want("4562: a PR into another base carrying M's sha is refused",
+         wired(M3, gh_fake([prx(4468, M3, base="develop")])), REFUSED, "none of the pull requests for " + M3)
+    want("4562: the branch's PR list unreadable is UNMEASURED, not a refusal",
+         wired(M3, gh_fake([prx(4468, M3)], fail=("/pulls?state=closed",))), UNMEASURED, "pr (could not read", "failure of the check")
+    want("4562: the commit lookup unreadable is UNMEASURED",
+         wired(M3, gh_fake([prx(4468, M3)], fail=("/pulls",))), UNMEASURED, "pr (could not read")
+    # When the commit lookup already proves the commit, the branch is not listed at all.
+    calls = []
+    wired(T3, gh_fake([prx(4468, M3)], calls=calls))
+    listed_for_T = [c for c in calls if "/pulls?state=closed" in c]
+    want("4562: the branch's PRs are listed once for T->M->D: for M only (T is proved by the lookup, D is a develop ancestor)",
+         (OK if len(listed_for_T) == 1 else REFUSED, f"listings: {listed_for_T}"), OK)
+    # The call site: main() must build its readers through make_readers, or a fixed
+    # helper that nothing calls would leave every release push refused again.
+    import inspect
+    main_src = inspect.getsource(main)
+    want("4562: main() walks with make_readers",
+         (OK if "make_readers(" in main_src and "read_pulls(a.repo" not in main_src else REFUSED, "x"), OK)
+    want("4562: main()'s --arm path reads the PRs through read_pulls_for",
+         (OK if "read_pulls_for(a.repo, a.branch, a.sha)" in main_src else REFUSED, "x"), OK)
+
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
@@ -320,17 +463,12 @@ def main(argv):
         code, msg, _ = judge(
             a.branch, a.sha,
             read_ancestor(a.repo, a.sha) if "ancestor" in arms else None,
-            read_pulls(a.repo, a.sha) if "pr" in arms else None,
+            read_pulls_for(a.repo, a.branch, a.sha) if "pr" in arms else None,
             arms,
         )
         msg = ("landed: " + msg) if code == OK else (("REFUSED: " + msg) if code == REFUSED else msg)
     else:
-        code, msg = walk(
-            a.branch, a.sha,
-            lambda c: read_ancestor(a.repo, c),
-            lambda c: read_pulls(a.repo, c),
-            lambda c: read_parent(a.repo, c),
-        )
+        code, msg = walk(a.branch, a.sha, *make_readers(a.repo, a.branch))
     print(msg, file=sys.stderr if code else sys.stdout)
     return code
 
