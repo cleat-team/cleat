@@ -445,8 +445,8 @@ Under the default `--require-auth=true`, a request with no valid credential **on
 is answered `401` before the audit middleware runs, so it writes no row at all.
 
 Under `--require-auth=false` the worker installs no authentication chain, so a tenant API key or operator
-key is never resolved and no `key:<id>` or `operator:<id>` is recorded: `user_id` is empty on every row
-except one an OAuth session identified. (Derived from the code, not run.)
+key is never resolved and no `key:<id>` or `operator:<id>` is recorded: `user_id` is empty on every request row
+except one an OAuth session identified (a `record_event` row still names its workflow). (Derived from the code, not run.)
 
 **When an app calls cleat for its users**, the log says which key made a call, not which person behind
 the app asked for it:

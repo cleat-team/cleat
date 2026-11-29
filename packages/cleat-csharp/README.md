@@ -211,6 +211,12 @@ The table lists methods only; the types they take or return (`RetryPolicy`, `Chi
 
 **Not bound, on purpose:** `durable-register-query-handler`. Publish queryable state with `SetQueryState` instead; see
 `docs/determinism.md`, "Why there is no `RegisterQueryHandler`".
+Published state is how an app finds a run: see
+[Find a run by a value it published](../../docs/how-to/find-a-run.md). On a PostgreSQL deployment that runs with
+`--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the
+`state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default
+5,000): a [window, not a full search](../../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window)
+([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 
 **Update handlers.** `RegisterUpdateHandler(string name, Func<string, string> handler, Func<string, bool>? validator = null)`:
 the handler gets the caller's payload as a string and returns the result as a string; an exception it throws rejects the update with

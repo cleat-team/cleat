@@ -29,6 +29,7 @@ more signals, with a timeout.
 > promise ends `resolved` with the handler's result, or `rejected` with an
 > `error_msg` giving the reason, or it can stay `pending`, so poll with a bound. See [Call an update from your
 > app](../how-to/call-an-update.md).
+> Updates exist in Go too: see the [SDK reference](../reference/sdk-api.md).
 > For a whole entity that people act on over days, see
 > [Model a long-lived entity](../how-to/model-a-long-lived-entity.md).
 
