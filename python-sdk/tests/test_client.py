@@ -106,9 +106,18 @@ def test_a_str_payload_is_sent_as_written_and_anything_else_as_json(worker):
     assert sent == ['{"approved": true}', '{"amount": 100}', "null"]
 
 
-def test_a_name_with_a_slash_does_not_change_the_route(worker):
-    worker.on("POST", "/api/workflows/a%2Fb/start", (201, {"id": "r"}))
-    assert CleatClient(worker.url).start_workflow("a/b", {}) == "r"
+def test_a_name_with_a_question_mark_stays_one_path_segment(worker):
+    worker.on("POST", "/api/workflows/a%3Fb/start", (201, {"id": "r"}))
+    assert CleatClient(worker.url).start_workflow("a?b", {}) == "r"
+    assert worker.requests[0][1] == "/api/workflows/a%3Fb/start"
+
+
+def test_a_name_with_a_slash_is_refused_not_sent_to_another_route(worker):
+    # The worker decodes %2F to "/" before it splits the path, so "a/b" would be read as two segments (measured on a
+    # real worker: 404). It cannot be addressed, and is refused before any request.
+    with pytest.raises(ValueError):
+        CleatClient(worker.url).start_workflow("a/b", {})
+    assert worker.requests == []
 
 
 def test_update_returns_the_handlers_result_not_the_202(worker):

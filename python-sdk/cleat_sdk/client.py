@@ -188,7 +188,15 @@ class CleatClient:
 
     @staticmethod
     def _seg(value: str) -> str:
-        """One URL path segment: a name with ``/`` or ``?`` in it must not change the route."""
+        """One URL path segment.
+
+        ``?`` and ``#`` are percent-encoded, so a name carrying them stays one segment. ``/`` cannot be
+        addressed at all: the worker decodes ``%2F`` back to ``/`` before it splits the path, so a name with
+        one reaches a different route (measured: ``a%2Fb`` is read as the segments ``a``, ``b``, and answers
+        404). It is refused here with a ``ValueError`` rather than sent to a route it was not meant for.
+        """
+        if "/" in value:
+            raise ValueError(f"{value!r} contains '/', which the worker cannot address in a URL path segment")
         return urllib.parse.quote(value, safe="")
 
     # ------------------------------------------------------------------
