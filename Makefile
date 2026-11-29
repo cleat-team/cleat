@@ -442,7 +442,7 @@ tools: tools-go tools-rust tools-python tools-java
 	@echo "=== All toolchains checked ==="
 
 .PHONY: tools-go
-tools-go: wasmtime-archive
+tools-go:
 	@if command -v go >/dev/null 2>&1; then \
 		VER=$$(go version | sed -E 's/^go version go([0-9]+\.[0-9]+).*/\1/'); \
 		MAJOR=$$(echo $$VER | cut -d. -f1); \
@@ -538,6 +538,9 @@ setup:
 	@echo "=== Cleat Setup ==="
 	@echo ""
 	@$(MAKE) --no-print-directory tools-go
+	@# After the toolchain check, and only with a Go to run it: a checkout links the prepared wasmtime library, so setup prepares it (cleat#3701).
+	@# tools-go is a pure toolchain check and must not do this itself: it has to work, and refuse, with no Go or the wrong one.
+	@if command -v go >/dev/null 2>&1; then $(MAKE) --no-print-directory wasmtime-archive; fi
 	@echo ""
 	@echo "Next steps:"
 	@echo "  1. Start PostgreSQL:  docker compose -f docker-compose.partner.yml up -d postgres"
