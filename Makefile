@@ -525,6 +525,12 @@ tools-check:
 	@echo ""
 	@echo "=== Done ==="
 
+# The official wasmtime C API library, verified against the digests in scripts/wasmtime-archive.pins and with its LLVM bitcode sections removed, laid out as a
+# copy of the wasmtime-go module under .wasmtime/. See the header of scripts/wasmtime-archive.sh for why and what it needs.
+.PHONY: wasmtime-archive
+wasmtime-archive:
+	@scripts/wasmtime-archive.sh prepare
+
 .PHONY: setup
 setup:
 	@echo "=== Cleat Setup ==="

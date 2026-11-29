@@ -1,0 +1,17 @@
+# The official wasmtime C API release that scripts/wasmtime-archive.sh fetches, and the sha256 of each platform's tarball.
+#
+# `version` is the wasmtime release (github.com/bytecodealliance/wasmtime/releases). It is NOT the version of the wasmtime-go module in go.mod: that module
+# publishes one tag per wasmtime major (v48.0.0) while wasmtime itself ships patch releases, so go.mod can say v48.0.0 while the library that is linked is
+# this one. The Go sources come from the module, the library and its C headers from here.
+#
+# `archive <platform> <sha256> <asset name>`. <platform> is wasmtime-go's own directory name under build/. The digests were read from the release's own
+# `digest` field (`gh release view v<version> --repo bytecodealliance/wasmtime --json assets`), which comes from the same GitHub that serves the file: it
+# detects a corrupted or replaced asset, not a compromised release. Upstream publishes no signature.
+#
+# To move to another release: change `version`, replace every sha256 and asset name, run `scripts/wasmtime-archive.sh self-test`, and re-run the whole suite.
+# A platform that is not listed cannot be prepared, and cleat does not ship Windows.
+version 48.0.10
+archive linux-x86_64 5fc9a0b8c825ae7e2730f41f6260ec38556236f28bcd34fbb9b76e15c9f56e27 wasmtime-v48.0.10-x86_64-linux-c-api.tar.xz
+archive linux-aarch64 7be1929dd01708212668696cf55b224b4c82bd562bc231596122563e2eb32a3d wasmtime-v48.0.10-aarch64-linux-c-api.tar.xz
+archive macos-aarch64 868e59b586157b2497d5cd3004a588dde85c8542b4ff2366acc069a7da5d6927 wasmtime-v48.0.10-aarch64-macos-c-api.tar.xz
+archive macos-x86_64 3bd16df4a8beedb510e8b92a9a3063da8b4187a6ebbc4f363b25397d436ef232 wasmtime-v48.0.10-x86_64-macos-c-api.tar.xz
