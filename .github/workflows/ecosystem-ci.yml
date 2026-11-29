@@ -65,6 +65,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      # Even with CGO off: go.work replaces the wasmtime-go module with a directory this script builds, and go cannot load a package that imports it
+      # while the directory is missing. This job uses the runner's own Go and has no setup-go step, so it is not covered by the guard on those.
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       - name: Install cleat
         run: CGO_ENABLED=0 go install ./cmd/cleat
       - name: Test Python SDK

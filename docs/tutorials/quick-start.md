@@ -51,8 +51,13 @@ it; see [Installation](../../README.md#installation).
 >
 > ```bash
 > git clone https://github.com/cleat-team/cleat && cd cleat
+> make wasmtime-archive
 > go install ./cmd/cleat ./cmd/cleat-worker
 > ```
+>
+> `make wasmtime-archive` downloads the pinned wasmtime library and checks its digest; a checkout links it
+> through `go.work`, so run it once before any `go build` or `go install` of the engine (every `make`
+> target that builds or tests does it for you). `go install ...@version` needs none of this.
 >
 > Both land in `$(go env GOPATH)/bin` (usually `~/go/bin`), which is already on
 > your `PATH`. Installing rather than building into the tree matters here: step
