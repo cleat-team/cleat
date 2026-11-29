@@ -513,7 +513,7 @@ if found:
 
 ### Update handler pattern (bi-directional RPC)
 
-Update handlers provide synchronous request-response for external clients:
+An external client sends an update and gets a promise id back at once; it reads the handler's return value from that promise once the run reaches its next dispatch point (see [Call an update from your app](../docs/how-to/call-an-update.md)):
 
 ```python
 @cleat_entry("approval_workflow")
@@ -545,7 +545,7 @@ def approval_workflow(h: HostCalls, input: str) -> str:
 | Update handler | `register_update_handler` | External client RPC with validation |
 
 **Key differences:**
-- Signals are recorded in event history and survive replay; update handlers execute during workflow init
+- Signals are recorded in event history and survive replay; update handlers are registered up front and run at the workflow's next dispatch point (`sleep`, `await_signals`, `await_child`, `await_promise`, or `dispatch_updates()`)
 - Update handlers support validators that run before the handler
 - Signals support non-blocking polling (`poll_signal`); update handlers are always registered upfront
 - Use signals for cross-workflow communication; use update handlers for external client interactions
