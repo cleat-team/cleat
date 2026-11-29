@@ -57,7 +57,7 @@ type MemoryController struct {
 
 	// now is the clock the squeeze log's rate limit reads, so a test can move time instead of sleeping through it. Nil means time.Now, which
 	// is what every controller built outside a test has. It reads nothing else: the recovery backoff below still uses the wall clock.
-	now func() time.Time
+	now               func() time.Time
 	scalingThreshold  int64 // queue depth that saturates scaling_pressure
 	recoveryAllowedAt time.Time
 	recoveryInterval  time.Duration
