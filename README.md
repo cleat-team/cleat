@@ -87,7 +87,9 @@ deploys `testdata/`, which is repo-relative. If you have not cloned yet:
 # 0. Verify your toolchain (one command)
 make setup
 
-# 1. Build the CLI from THIS checkout, into ./bin.
+# 1. Build the CLI from THIS checkout, into ./bin. (`make setup` above already ran
+#    `make wasmtime-archive`, which a checkout's `go build` needs; run it again
+#    yourself after a `git clean -xdf`.)
 #    In this walkthrough, build rather than `go install .../cmd/cleat@latest`:
 #    the tree tracks ahead of the last release, and this walkthrough deploys an
 #    in-tree fixture, so the two are not the same code and the interfaces can
@@ -376,7 +378,7 @@ not been measured. If it does, use the from-source commands above.
 a checkout tracks ahead of any release, so build from the checkout rather than
 `@latest` when you are working in one.
 
-Or build from a checkout: `git clone https://github.com/cleat-team/cleat.git && cd cleat && GOTOOLCHAIN=go1.27.3 go install ./cmd/...`
+Or build from a checkout: `git clone https://github.com/cleat-team/cleat.git && cd cleat && make wasmtime-archive && GOTOOLCHAIN=go1.27.3 go install ./cmd/...`
 
 > If you are working **inside** a checkout of this repository -- following the
 > [Quick Start](#quick-start) above, or building workflows against the SDK in

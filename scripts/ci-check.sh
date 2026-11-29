@@ -126,7 +126,7 @@ section "LINT"
 # still fails the push.
 # shellcheck disable=SC2016  # the $() must run inside the child shell, not here
 run_step "gofmt -l ." \
-    bash -c 'unformatted=$(gofmt -l . | grep -v "/testdata/" || true)
+    bash -c 'unformatted=$(gofmt -l . | grep -v "/testdata/" | grep -v "^\.wasmtime/" || true)
         if [ -n "$unformatted" ]; then
             echo "These files are not gofmt-clean:" >&2
             echo "$unformatted" >&2

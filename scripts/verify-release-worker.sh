@@ -95,4 +95,18 @@ if [ "$status" -ne 0 ]; then
 	exit "$status"
 fi
 
+# The backend starting says nothing about WHICH wasmtime release it is. A worker can start perfectly on the library the
+# wasmtime-go module ships and still not be the one scripts/wasmtime-archive.pins pins -- a release job that forgot to
+# prepare the library, or prepared the wrong architecture, ships exactly that and nothing above notices. So the release
+# the binary links is read back from it (its symbol table, or the library's own `version: x.y.z` string when goreleaser's -s left no symbol table) and must be the pin. Exit 1 is a mismatch; exit 2 is "could not
+# read it" (and aborts the release: a binary we cannot vouch for is not published). Cross-architecture binaries are read
+# by `go tool nm` without being executed.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+echo "verify-release-worker: checking the wasmtime release $bin links"
+"$here/linked-wasmtime-release.sh" --expect-pinned "$bin" || {
+	echo "verify-release-worker: FAILED for $arch: the wasmtime release linked into this worker is not the pinned one (or cannot be read)." >&2
+	echo "Check that the job ran scripts/wasmtime-archive.sh prepare for $arch BEFORE goreleaser (release.yml and the Release Dry Run job in ci.yml)." >&2
+	exit 1
+}
+
 echo "verify-release-worker: OK ($arch)"

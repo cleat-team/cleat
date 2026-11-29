@@ -103,6 +103,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Harness self-test
         run: python3 scripts/upgrade_from_v040.py --self-test
@@ -186,6 +188,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Names the service container, so the self-test's SQL Server cases run here and not only elsewhere.
       - name: Harness self-test
@@ -283,6 +287,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Names the service container, so the self-test's SQL Server cases run here and not only elsewhere.
       - name: Harness self-test
@@ -373,6 +379,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Harness self-test
         run: python3 scripts/upgrade_from_v040.py --self-test

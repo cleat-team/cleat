@@ -29,6 +29,8 @@ more signals, with a timeout.
 > promise ends `resolved` with the handler's result, or `rejected` with an
 > `error_msg` giving the reason, or it can stay `pending`, so poll with a bound. See [Call an update from your
 > app](../how-to/call-an-update.md).
+> For a whole entity that people act on over days, see
+> [Model a long-lived entity](../how-to/model-a-long-lived-entity.md).
 
 ## Signal mechanics
 
@@ -388,3 +390,5 @@ reads one key, by design.
 - [Common patterns](../how-to/common-patterns.md) -- Saga, fan-out, child
   workflows, retry policies
 - [Quick start](quick-start.md) -- get a workflow running in 5 minutes
+- [Model a long-lived entity with human actions](../how-to/model-a-long-lived-entity.md) --
+  one run per order, with updates, queues and webhooks
