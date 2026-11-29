@@ -26,7 +26,8 @@ of `tag`.
 The build cleat performs and supports is `wasm32-unknown-unknown`, through
 `cleat build --target rust` (see [WASM Compilation](#wasm-compilation)).
 
-Verified 2026-09-24 outside a checkout, pinned to a `develop` commit (`cargo
+Verified 2026-09-24 outside a checkout, pinned to a `develop` commit. This only
+checks that the crates resolve from git, not how a workflow is built (`cargo
 build` and `cargo build --target wasm32-wasip1 --release` both succeeded,
 resolving and compiling both crates from git):
 
@@ -237,6 +238,7 @@ where
 
 ```rust
 use cleat_macro::cleat_entry;
+use cleat_sdk::HostCalls;
 
 #[cleat_entry]
 fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
@@ -273,7 +275,10 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
 - Updates run only at a *dispatch point*: `cleat_sleep` / `cleat_sleep_ms`,
   `await_child`, `await_signals` / `await_signals_ms`, `wait_for_event` /
   `wait_for_event_ms`, `await_promise` / `await_promise_ms`, or an explicit
-  `h.dispatch_updates()`. `await_all_children`, `await_any_child`,
+  `h.dispatch_updates()`. Dispatch happens on entry to the wait, so an update
+  sent to a run already waiting in `wait_for_event` is handled only when the
+  wait returns (cleat#4539; see `docs/reference/sdk-api.md`).
+  `await_all_children`, `await_any_child`,
   `Plugins::await_event` and `Plugins::await_webhook` do **not** dispatch: a
   workflow waiting in one of them answers no update until its next dispatch
   point, so call `h.dispatch_updates()` before them if updates must be answered
@@ -408,8 +413,8 @@ fn workflow_with_plugins(h: &HostCalls) -> Result<String, String> {
 | Update handler without a validator | Needs `None::<fn(&str) -> Result<(), String>>` | A bare `None` is E0283 |
 | `await_all_children`, `await_any_child`, `Plugins::await_event`, `Plugins::await_webhook` | Not update dispatch points | See [Update handlers](#update-handlers) |
 | Threading | Single-threaded | WASM constraint; not needed for workflows |
-| `std::time::Instant` | Refused by `cleat build` (rule R005) | Use `h.now()` instead |
-| `std::time::SystemTime` | Refused by `cleat build` (rule R005) | Use `h.now()` instead |
+| `std::time::Instant` | `Instant::now()` is refused by `cleat build` (rule R005) | Use `h.now()` instead |
+| `std::time::SystemTime` | `SystemTime::now()` is refused by `cleat build` (rule R005) | Use `h.now()` instead |
 | File I/O | Unavailable in WASM | Use `h.cleat_fetch()` or plugin calls |
 | Networking | Unavailable in WASM | Use `h.cleat_call()` / `h.cleat_fetch()` |
 | `json_parse` / `json_stringify` | Host JSON normalization only available on WASM target | Native stubs return input unchanged |
