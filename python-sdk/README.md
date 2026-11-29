@@ -890,15 +890,20 @@ cases arrived as ordinary successful responses: a failure as the error text, and
 - `Saga.add_step_fn(name, action, compensate=None)` — register a step via callables that receive ``HostCalls`` (avoids closure-capture issues across WASM suspend/resume)
 - `Saga.execute(terminal_exceptions=None)` — run all steps, compensating on ``TerminalError`` or any type in *terminal_exceptions*
 
-### `CleatClient(base_url, timeout)`
+### `CleatClient(base_url, timeout, api_key=None)`
 
-External REST client for interacting with the Cleat host:
+External REST client for a Cleat worker, over the standard library. `api_key` (or the `CLEAT_API_KEY` environment variable) is sent as `Authorization: Bearer <key>`; a worker with authentication on, which is the default, answers 401 without one. An error status raises `CleatAPIError` (a `RuntimeError`) carrying `status`, `error` and, where the worker sends one, a machine-readable `detail` such as `update_already_pending` or `idempotency_key_input_mismatch`.
 
-- `start_workflow(name, input, idempotency_key=None) -> str` — start a workflow, returns run ID
-- `send_signal(run_id, signal_name, payload) -> None` — send a signal to a running workflow
-- `resolve_promise(promise_id, value) -> None` — resolve a durable promise
-- `get_query_state(run_id, key) -> Any` — read queryable workflow state
-- `get_workflow_status(run_id) -> dict` — get workflow status, result, and timestamps
+- `start_workflow(name, input, idempotency_key=None) -> str` — start a workflow, returns the run ID. The key travels in the `Idempotency-Key` header: a repeat with the same input returns the original run, the same key with another input is a 409
+- `send_signal(run_id, signal_name, payload=None) -> None` — signal a running workflow. A `str` payload is sent as written; anything else is serialised with `json.dumps`
+- `update(run_id, update_name, payload, timeout=30, retry_if_pending=False) -> Any` — send an update and **wait for the handler's result**. Raises `UpdateRejected` (with `error_msg`) when the handler or its validator refuses, and `TimeoutError` when nothing answers in time. It polls: the worker has no blocking wait yet (cleat#4513). A second update of the same name while one is in flight is a 409 `update_already_pending`; `retry_if_pending=True` waits for the slot
+- `send_update(run_id, update_name, payload) -> dict` — submit an update and return at once with `{"promise_id": ...}`, not a result
+- `resolve_promise(run_id, promise_id, value) -> None` — resolve a durable promise; the run id is the owning workflow's
+- `get_query_state(run_id, key) -> Any` and `query(run_id) -> dict` — read one published key (`None` when unset), or everything the run published
+- `list(def_name=None, state=None, status=None, limit=None, offset=None) -> (runs, total)` — list runs, optionally by what they published (`state={"order_id": '"ord-42"'}`, the value being the JSON text); `total` is the worker's `X-Total-Count` for the whole filter
+- `get_workflow_status(run_id) -> dict` — the run: status, result, error, generation and timestamps
+
+`resolve_promise` took `(promise_id, value)` until cleat#4544, which no worker route could serve; it takes the run id first.
 
 ### `CleatTestHarness()`
 
