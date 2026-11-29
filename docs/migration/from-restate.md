@@ -156,8 +156,8 @@ result = h.await_promise(promise_id, 60000)
 
 **Cleat — resolution (external):**
 ```python
-client = CleatClient("http://localhost:8080")
-client.resolve_promise(promise_id, "resolutionValue")
+client = CleatClient("http://localhost:8080", api_key="cleat_sk_...")
+client.resolve_promise(run_id, promise_id, '"resolutionValue"')
 ```
 
 ### State Management

@@ -1,0 +1,197 @@
+"""CleatClient's own logic, against a local stand-in for the worker (cleat#4544).
+
+THIS FILE IS NOT THE EVIDENCE THAT THE ROUTES ARE RIGHT. A stand-in answers whatever it is written to answer, which is the failure that left the client broken
+against the real worker. What proves the routes and bodies is
+``cmd/cleat-worker/a_python_client_works_against_a_real_worker_test.go``, which boots the real binary. What is tested here is what a worker cannot be made to do on
+demand: a handler that refuses, an update that is never answered, a 409 that clears, and how a payload becomes text.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from cleat_sdk.client import CleatAPIError, CleatClient, UpdateRejected
+
+
+class _Worker:
+    """Records requests; answers from a script of (status, body) per (method, path)."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, str, dict, str]] = []
+        self.script: dict[tuple[str, str], list[tuple[int, object]]] = {}
+        self.url = ""
+
+    def on(self, method: str, path: str, *answers: tuple[int, object]) -> None:
+        self.script[(method, path)] = list(answers)
+
+    def handler(self):
+        worker = self
+
+        class H(BaseHTTPRequestHandler):
+            def _answer(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n).decode() if n else ""
+                worker.requests.append((self.command, self.path, dict(self.headers), body))
+                answers = worker.script.get((self.command, self.path.split("?")[0]))
+                if not answers:
+                    status, payload = 404, {"error": "not found"}
+                else:
+                    # the last answer repeats, so a script of one answers every request the same way
+                    status, payload = answers[0] if len(answers) == 1 else answers.pop(0)
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *args) -> None:  # silence
+                pass
+
+        return H
+
+
+@pytest.fixture
+def worker():
+    w = _Worker()
+    srv = HTTPServer(("127.0.0.1", 0), w.handler())
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    w.url = f"http://127.0.0.1:{srv.server_address[1]}"
+    yield w
+    srv.shutdown()
+
+
+def _promises(*rows: dict) -> tuple[int, object]:
+    return 200, list(rows)
+
+
+def test_a_client_with_a_key_sends_it_and_one_without_sends_nothing(worker, monkeypatch):
+    monkeypatch.delenv("CLEAT_API_KEY", raising=False)
+    worker.on("GET", "/api/workflows/r1", (200, {"id": "r1"}))
+    CleatClient(worker.url, api_key="cleat_sk_x").get_workflow_status("r1")
+    CleatClient(worker.url).get_workflow_status("r1")
+    monkeypatch.setenv("CLEAT_API_KEY", "cleat_sk_env")
+    CleatClient(worker.url).get_workflow_status("r1")
+    got = [r[2].get("Authorization") for r in worker.requests]
+    assert got == ["Bearer cleat_sk_x", None, "Bearer cleat_sk_env"]
+
+
+def test_an_error_status_carries_its_status_and_detail(worker):
+    worker.on("POST", "/api/workflows/w/start", (409, {"error": "key reused", "detail": "idempotency_key_input_mismatch"}))
+    with pytest.raises(CleatAPIError) as e:
+        CleatClient(worker.url).start_workflow("w", {}, idempotency_key="k")
+    assert (e.value.status, e.value.detail, e.value.error) == (409, "idempotency_key_input_mismatch", "key reused")
+    assert isinstance(e.value, RuntimeError)  # what every method raised before, so existing handlers still catch it
+
+
+def test_an_unreachable_worker_is_a_cleat_api_error_with_no_status():
+    with pytest.raises(CleatAPIError) as e:
+        CleatClient("http://127.0.0.1:1", timeout=2).get_workflow_status("r")
+    assert e.value.status == 0
+
+
+def test_a_str_payload_is_sent_as_written_and_anything_else_as_json(worker):
+    worker.on("POST", "/api/workflows/r/signal", (200, {}))
+    c = CleatClient(worker.url)
+    c.send_signal("r", "s", '{"approved": true}')
+    c.send_signal("r", "s", {"amount": 100})
+    c.send_signal("r", "s")
+    sent = [json.loads(r[3])["payload"] for r in worker.requests]
+    assert sent == ['{"approved": true}', '{"amount": 100}', "null"]
+
+
+def test_a_name_with_a_slash_does_not_change_the_route(worker):
+    worker.on("POST", "/api/workflows/a%2Fb/start", (201, {"id": "r"}))
+    assert CleatClient(worker.url).start_workflow("a/b", {}) == "r"
+
+
+def test_update_returns_the_handlers_result_not_the_202(worker):
+    worker.on("POST", "/api/workflows/r/update/bump", (202, {"promise_id": "p1"}))
+    worker.on(
+        "GET",
+        "/api/workflows/r/promises",
+        _promises({"promise_id": "p1", "status": "pending"}),
+        _promises({"promise_id": "p1", "status": "resolved", "result": '{"n": 3}'}),
+    )
+    assert CleatClient(worker.url).update("r", "bump", {}, poll_interval=0.01) == {"n": 3}
+
+
+def test_a_refusing_handler_raises_with_its_reason(worker):
+    worker.on("POST", "/api/workflows/r/update/bump", (202, {"promise_id": "p1"}))
+    worker.on("GET", "/api/workflows/r/promises", _promises({"promise_id": "p1", "status": "rejected", "error_msg": "no stock"}))
+    with pytest.raises(UpdateRejected) as e:
+        CleatClient(worker.url).update("r", "bump", {}, poll_interval=0.01)
+    assert e.value.error_msg == "no stock"
+
+
+def test_an_update_nobody_answers_times_out(worker):
+    worker.on("POST", "/api/workflows/r/update/bump", (202, {"promise_id": "p1"}))
+    worker.on("GET", "/api/workflows/r/promises", _promises({"promise_id": "p1", "status": "pending"}))
+    with pytest.raises(TimeoutError):
+        CleatClient(worker.url).update("r", "bump", {}, timeout=0.3, poll_interval=0.05)
+
+
+def test_another_updates_promise_is_not_mistaken_for_this_ones(worker):
+    worker.on("POST", "/api/workflows/r/update/bump", (202, {"promise_id": "mine"}))
+    worker.on(
+        "GET",
+        "/api/workflows/r/promises",
+        _promises(
+            {"promise_id": "theirs", "status": "resolved", "result": '"wrong"'},
+            {"promise_id": "mine", "status": "resolved", "result": '"right"'},
+        ),
+    )
+    assert CleatClient(worker.url).update("r", "bump", {}, poll_interval=0.01) == "right"
+
+
+_PENDING = (409, {"error": "update already pending with name: bump", "detail": "update_already_pending"})
+
+
+def test_a_pending_conflict_is_raised_unless_the_caller_asks_to_wait(worker):
+    worker.on("POST", "/api/workflows/r/update/bump", _PENDING)
+    with pytest.raises(CleatAPIError) as e:
+        CleatClient(worker.url).update("r", "bump", {}, timeout=1)
+    assert e.value.detail == "update_already_pending"
+
+
+def test_retry_if_pending_waits_for_the_slot_and_then_answers(worker):
+    worker.on("POST", "/api/workflows/r/update/bump", _PENDING, _PENDING, (202, {"promise_id": "p2"}))
+    worker.on("GET", "/api/workflows/r/promises", _promises({"promise_id": "p2", "status": "resolved", "result": "7"}))
+    assert CleatClient(worker.url).update("r", "bump", {}, retry_if_pending=True, poll_interval=0.01) == 7
+    assert [r[0] for r in worker.requests].count("POST") == 3
+
+
+def test_retry_if_pending_gives_up_at_the_timeout(worker):
+    worker.on("POST", "/api/workflows/r/update/bump", _PENDING)
+    with pytest.raises(TimeoutError):
+        CleatClient(worker.url).update("r", "bump", {}, retry_if_pending=True, timeout=0.3, poll_interval=0.05)
+
+
+def test_a_terminal_conflict_is_not_retried_even_when_asked(worker):
+    worker.on("POST", "/api/workflows/r/update/bump", (409, {"error": "workflow is done and cannot accept updates"}))
+    with pytest.raises(CleatAPIError):
+        CleatClient(worker.url).update("r", "bump", {}, retry_if_pending=True, timeout=1)
+    assert len(worker.requests) == 1
+
+
+def test_list_sends_the_filters_and_falls_back_to_the_page_length_without_a_total(worker):
+    worker.on("GET", "/api/workflows", (200, [{"id": "a"}]))
+    runs, total = CleatClient(worker.url).list("order", state={"order_id": '"ord-42"'}, limit=1, offset=2)
+    path = worker.requests[0][1]
+    assert runs == [{"id": "a"}]
+    assert total == 1
+    for want in ("def_name=order", "limit=1", "offset=2", "state.order_id=%22ord-42%22"):
+        assert want in path, path
+
+
+def test_get_query_state_decodes_json_and_reads_unset_as_none(worker):
+    worker.on("GET", "/api/workflows/r/query", (200, {"key": "k", "value": '{"a": 1}'}))
+    assert CleatClient(worker.url).get_query_state("r", "k") == {"a": 1}
+    worker.on("GET", "/api/workflows/r/query", (200, {"key": "k", "value": ""}))
+    assert CleatClient(worker.url).get_query_state("r", "k") is None
