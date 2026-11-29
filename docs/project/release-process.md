@@ -881,10 +881,12 @@ Once CI completes:
    cached copy cannot make a broken release look installable:
 
 ```bash
-GOMODCACHE=$(mktemp -d) GOFLAGS=-mod=mod GOWORK=off \
+GOMODCACHE=$(mktemp -d) GOFLAGS=-mod=mod GOWORK=off GOTOOLCHAIN=go1.27.3 \
   go install github.com/cleat-team/cleat/cmd/cleat@vX.Y.Z
 cleat version  # should show vX.Y.Z
 ```
+
+`GOTOOLCHAIN=go1.27.3` matters too: an install by version links the library the wasmtime-go module ships, which Go 1.27.4 and newer refuse (README, "From source"). It is a statement about the install path, not the Go that built the release.
 
 `GOWORK=off` matters: this repo has a committed `go.work`, and with the
 workspace active `go install` resolves modules from the local tree rather than

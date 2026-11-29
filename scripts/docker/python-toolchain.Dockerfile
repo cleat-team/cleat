@@ -101,7 +101,7 @@
 # Why this is worth the lines: these are the only tests that exercise
 # componentCallRun and the Component Model callback path (engine/component_cgo.go).
 # Editing that file with them skipping means editing code nothing local covers.
-FROM golang:1.27.3-bookworm@sha256:972b4110ba0f47539a975c31e52c64765e1ff19f2d74469ae4a595c6676e80a5
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-pip python3-venv ca-certificates curl \
