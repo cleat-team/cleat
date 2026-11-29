@@ -2,7 +2,8 @@
 #
 # The cleat_scaling_pressure metric only rises when BOTH:
 #   1. The worker is under memory pressure (concurrency throttled).
-#   2. There is a backlog of ready workflows in the task queue.
+#   2. There is a backlog of ready workflows in the task queue: runs that are due to be claimed.
+#      Runs parked on a timer or a signal wait are not counted (cleat#4510).
 #
 # This catches cases that CPU-based auto-scalers miss.
 #
