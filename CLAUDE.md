@@ -1816,8 +1816,8 @@ to check a PR against before asking for a review.
 8. **Every checkout and worktree that builds Go needs the prepared wasmtime
    library.** Run `make wasmtime-archive` once per clone or worktree
    (`.wasmtime/` is gitignored and not carried by `git worktree add`). A CI job
-   that runs `go build|test|vet|run|list|generate` or `go mod download|graph|verify`
-   on the checkout prepares it first, and `scripts/check-workflow-guards.py`
+   that runs `go build|install|test|vet|run|list|generate` or
+   `go mod download|graph|verify` on the checkout prepares it first, and `scripts/check-workflow-guards.py`
    fails a job that does not. A command that only lists packages can use
    `GOWORK=off`.
 
