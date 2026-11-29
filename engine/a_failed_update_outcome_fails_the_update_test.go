@@ -310,3 +310,55 @@ func TestWhatTheGuestIsToldAfterAnOutcomeWriteFails(t *testing.T) {
 		})
 	}
 }
+
+// A store that keeps failing does not turn the replay of a run into a spin (the question the fresh-only redelivery bound raises). The bound counts only completions made by THIS
+// execution, so a replayed completion does not mark its request, and the poll at the replay's frontier finds the request still pending and offers it ONCE; that completion is
+// fresh and marks it. So a permanently failing store costs one extra handler run per execution (per segment), never a loop. Each execution below is driven poll-by-poll until a poll
+// finds nothing, and the deliveries are counted.
+func TestAStoreThatKeepsFailingCostsOneDeliveryPerExecutionNotALoop(t *testing.T) {
+	down := errors.New("connection refused")
+	st := &failingUpdateStore{maxPolls: 1000, pending: []UpdateRequestInfo{{RequestID: "req-1", UpdateName: "claim", Payload: `{}`, PromiseID: "prom-1", Status: "pending"}}}
+	st.completeErr = func(string, string) error { return down }
+	st.resolveErr = func(string) error { return down }
+	st.rejectErr = func(string) error { return down }
+
+	// drive runs one execution: poll, and complete what is delivered, until a poll finds nothing. It returns the deliveries, and the session so its history can seed the next.
+	drive := func(history []EventRecord) (int, *execSession) {
+		e := NewEngine(nil, &mockCaller{}, WithUpdateStore(st), WithWorkflowID("wf-1"))
+		s := &execSession{engine: e, history: history, isReplay: len(history) > 0}
+		buf := make([]byte, 4096)
+		ctx := ctxWithMem(context.Background(), buf)
+		delivered := 0
+		for i := 0; i < 20; i++ {
+			d, found := decodeDelivery(t, ctx, buf, s.DurablePollUpdate(ctx, nil, 0, uint32(len(buf))))
+			if !found {
+				return delivered, s
+			}
+			delivered++
+			s.DurableCompleteUpdate(ctx, nil, d.RequestID, `{"ok":true}`, "")
+		}
+		t.Fatalf("20 polls and the loop had not ended after %d deliveries: the spin", delivered)
+		return 0, nil
+	}
+
+	received := func(h []EventRecord) int {
+		n := 0
+		for _, r := range h {
+			if r.EventType == EventTypeUpdateReceived {
+				n++
+			}
+		}
+		return n
+	}
+	// A replayed delivery re-runs the guest's handler (replay re-executes the guest) but writes nothing and asks the store nothing; the cost that matters is the FRESH deliveries, which
+	// are the update_received events an execution adds to the history.
+	var history []EventRecord
+	for exec := 1; exec <= 3; exec++ {
+		before := received(history)
+		_, s := drive(history)
+		history = s.history
+		if fresh := received(history) - before; fresh != 1 {
+			t.Errorf("execution %d made %d FRESH deliveries of the request against a store that keeps failing; want exactly 1 (the frontier poll's), not a loop", exec, fresh)
+		}
+	}
+}
