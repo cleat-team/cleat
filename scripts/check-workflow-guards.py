@@ -1236,11 +1236,20 @@ def find_wasmtime_prepare_violations(path: str, doc: dict) -> list[str]:
 # The command may start the line or follow `&&`, `||`, `;`, `|`, `(` or a backtick, so `cd x && go build` and `v=$(go list ./...)` are seen; prose that merely
 # contains the words (`echo "go build"`) is not, because a quote does not precede them.
 GO_BUILD_LINE_RE = re.compile(
-    r"(?:^|&&|\|\||[;|(`])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:sudo\s+)?go\s+"
+    r"(?:^|&&|\|\||[;|(`])\s*(?P<env>(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)(?:sudo\s+)?go\s+"
     r"(?:build|install|test|vet|run|list|generate|mod\s+(?:download|graph|verify))\b(?!.*@)"
 )
-# A line that turns the workspace off does not need the prepared directory: it does not read go.work, so it never sees the replace.
+# A COMMAND that turns the workspace off does not need the prepared directory: it does not read go.work, so it never sees the replace. The exemption belongs to
+# the command whose own environment prefix says so, not to the line: `GOWORK=off go list ./a && go build ./b` is one line and the build is not exempt (cleat-review
+# measured the whole-line version as over-broad on #4569). A bare `export GOWORK=off` on an earlier line exempts nothing, which errs toward a violation.
 GOWORK_OFF_RE = re.compile(r"(?:^|\s)GOWORK=off\s")
+
+
+def line_needs_prepared_library(line: str) -> bool:
+    """True when some command on this line loads the checkout without turning the workspace off for itself."""
+    if line.lstrip().startswith("#"):
+        return False
+    return any(not GOWORK_OFF_RE.search(m.group("env")) for m in GO_BUILD_LINE_RE.finditer(line))
 
 
 def find_unprepared_go_jobs(path: str, doc: dict) -> list[str]:
@@ -1274,7 +1283,7 @@ def find_unprepared_go_jobs(path: str, doc: dict) -> list[str]:
             if re.search(r"wasmtime-archive\.sh[\"']?\s+prepare\b", run):
                 prepared = True
             for line in run.split("\n"):
-                if not line.lstrip().startswith("#") and GO_BUILD_LINE_RE.search(line) and not GOWORK_OFF_RE.search(line):
+                if line_needs_prepared_library(line):
                     hits.append(line.strip())
         if hits and not prepared:
             violations.append(
@@ -2019,6 +2028,10 @@ def self_test() -> int:
     unprep("KNOWN-POSITIVE: the command follows a cd and &&", [{"run": "cd x && go build ./..."}], 1)
     unprep("KNOWN-POSITIVE: the command is inside $( )", [{"run": "pkgs=$(go list ./cmd/...)"}], 1)
     unprep("KNOWN-POSITIVE: the command follows a pipe", [{"run": "echo x | go test ./engine/"}], 1)
+    unprep("KNOWN-POSITIVE: GOWORK=off covers its own command only, not a build later on the same line", [{"run": "GOWORK=off go list ./a && go build ./b"}], 1)
+    unprep("KNOWN-POSITIVE: GOWORK=off written elsewhere on the line exempts nothing", [{"run": "echo GOWORK=off ; go build ./b"}], 1)
+    unprep("KNOWN-NEGATIVE: GOWORK=off on the command itself, after a cd", [{"run": "cd x && GOWORK=off go list ./a"}], 0)
+    unprep("KNOWN-NEGATIVE: two GOWORK=off commands on one line", [{"run": "GOWORK=off go list ./a && GOWORK=off go mod download"}], 0)
     unprep("KNOWN-NEGATIVE: the words inside an echo are prose", [{"run": 'echo "go build is slow"'}], 0)
     unprep("KNOWN-NEGATIVE: go mod edit does not load packages", [{"run": "go mod edit -json"}], 0)
     unprep("KNOWN-NEGATIVE: GOWORK=off go mod download", [{"run": "GOWORK=off go mod download"}], 0)

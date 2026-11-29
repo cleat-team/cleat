@@ -98,7 +98,7 @@ fi
 # The backend starting says nothing about WHICH wasmtime release it is. A worker can start perfectly on the library the
 # wasmtime-go module ships and still not be the one scripts/wasmtime-archive.pins pins -- a release job that forgot to
 # prepare the library, or prepared the wrong architecture, ships exactly that and nothing above notices. So the release
-# the binary links is read back from its own symbol table and must be the pin. Exit 1 is a mismatch; exit 2 is "could not
+# the binary links is read back from it (its symbol table, or the library's own `version: x.y.z` string when goreleaser's -s left no symbol table) and must be the pin. Exit 1 is a mismatch; exit 2 is "could not
 # read it" (and aborts the release: a binary we cannot vouch for is not published). Cross-architecture binaries are read
 # by `go tool nm` without being executed.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
