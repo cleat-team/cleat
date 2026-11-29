@@ -1235,9 +1235,18 @@ def find_wasmtime_prepare_violations(path: str, doc: dict) -> list[str]:
 # exit 1 and are. This comment first said `go mod` as a whole ignores go.work, which was false for three of its subcommands.
 # The command may start the line or follow `&&`, `||`, `;`, `|`, `(` or a backtick, so `cd x && go build` and `v=$(go list ./...)` are seen; prose that merely
 # contains the words (`echo "go build"`) is not, because a quote does not precede them.
+#
+# cleat#4598 closed two permissive gaps in this pattern, both measured against the pre-fix regex: (1) `(?!.*@)` scanned to the END of the line, so
+# `go build ./... && go install x@v1` read the build as a by-version install and hid it; it now stops at the next command separator (`[^;&|]*@`), so an `@` in a
+# LATER command no longer exempts this one. (2) An `env` or `sudo` word before the variable assignments hid the command (`env FOO=1 go build ./...` was not seen);
+# the prefix is now any run of `env`/`sudo` words (with their flags) and assignments, in any order, and all of it is the `env` group GOWORK=off is looked for in.
+# What it still does not model, measured with line_needs_prepared_library (each reads False): a command behind any other wrapper word (`timeout 20m go test`, `time go build`,
+# `nice go build`), a flag that takes a separate argument (`env -u FOO go build`), a command wrapped in `bash -c "..."`, and an `@` that is part of a quoted flag value on the
+# same command (that one still reads as a by-version install, which errs toward a missed violation, not a false one). None of the first four is on the tree today (0 in the
+# workflows); the self-test pins the first two as KNOWN LIMITS so a fix has to update this list.
 GO_BUILD_LINE_RE = re.compile(
-    r"(?:^|&&|\|\||[;|(`])\s*(?P<env>(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)(?:sudo\s+)?go\s+"
-    r"(?:build|install|test|vet|run|list|generate|mod\s+(?:download|graph|verify))\b(?!.*@)"
+    r"(?:^|&&|\|\||[;|(`])\s*(?P<env>(?:(?:env|sudo)\s+(?:-\S+\s+)*|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)go\s+"
+    r"(?:build|install|test|vet|run|list|generate|mod\s+(?:download|graph|verify))\b(?![^;&|]*@)"
 )
 # A COMMAND that turns the workspace off does not need the prepared directory: it does not read go.work, so it never sees the replace. The exemption belongs to
 # the command whose own environment prefix says so, not to the line: `GOWORK=off go list ./a && go build ./b` is one line and the build is not exempt (cleat-review
@@ -2037,6 +2046,21 @@ def self_test() -> int:
     unprep("KNOWN-NEGATIVE: GOWORK=off go mod download", [{"run": "GOWORK=off go mod download"}], 0)
     unprep("KNOWN-NEGATIVE: go mod tidy loads but does not read go.work (exit 0 measured)", [{"run": "go mod tidy"}], 0)
     unprep("KNOWN-NEGATIVE: no go at all", [{"run": "make tla"}], 0)
+    # cleat#4598: two permissive gaps, each a command the rule is meant to see and did not. Every one of these was measured against the pre-fix regex
+    # first (it reported 0 for each positive) and then against the fixed one.
+    unprep("KNOWN-POSITIVE (cleat#4598): a build before an && is not hidden by a by-version install after it", [{"run": "go build ./... && go install golang.org/x/vuln/cmd/govulncheck@v1.1.4"}], 1)
+    unprep("KNOWN-POSITIVE (cleat#4598): a build before a ; is not hidden by an @ later on the line", [{"run": "go test ./engine/ ; echo done user@host"}], 1)
+    unprep("KNOWN-POSITIVE (cleat#4598): an env word before the assignments", [{"run": "env FOO=1 go build ./..."}], 1)
+    unprep("KNOWN-POSITIVE (cleat#4598): env with a flag and no assignment", [{"run": "env -i go build ./..."}], 1)
+    unprep("KNOWN-POSITIVE (cleat#4598): sudo before the assignments", [{"run": "sudo FOO=1 go build ./..."}], 1)
+    unprep("KNOWN-POSITIVE (cleat#4598): env after a cd and &&", [{"run": "cd x && env CGO_ENABLED=0 go install ./cmd/cleat"}], 1)
+    unprep("KNOWN-NEGATIVE (cleat#4598): two by-version installs on one line are both not builds of the checkout", [{"run": "go install a.example/x@v1 && go install b.example/y@v2"}], 0)
+    unprep("KNOWN-NEGATIVE (cleat#4598): a by-version install behind env is still not a build of the checkout", [{"run": "env GOBIN=/tmp go install golang.org/x/vuln/cmd/govulncheck@v1.1.4"}], 0)
+    unprep("KNOWN-NEGATIVE (cleat#4598): env GOWORK=off exempts its own command", [{"run": "env GOWORK=off go build ./..."}], 0)
+    unprep("KNOWN-NEGATIVE (cleat#4598): sudo GOWORK=off exempts its own command", [{"run": "sudo GOWORK=off go list ./..."}], 0)
+    unprep("KNOWN LIMIT (cleat#4598): a timeout wrapper hides the command; listed in the comment above GO_BUILD_LINE_RE, flip this to 1 when it is modelled", [{"run": "timeout 20m go test ./engine/"}], 0)
+    unprep("KNOWN LIMIT (cleat#4598): a time wrapper hides the command; listed in the comment above GO_BUILD_LINE_RE, flip this to 1 when it is modelled", [{"run": "time go build ./..."}], 0)
+    unprep("KNOWN-POSITIVE (cleat#4598): env GOWORK=off exempts only its own command, not a later build", [{"run": "env GOWORK=off go list ./a && env FOO=1 go build ./b"}], 1)
 
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
