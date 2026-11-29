@@ -36,10 +36,12 @@
 #   WASMTIME_ARCHIVE_BASE_URL     where releases are downloaded from (default the GitHub releases URL)
 #   WASMTIME_ARCHIVE_MODULE_DIR   use this directory as the wasmtime-go module instead of asking `go list`
 #   WASMTIME_ARCHIVE_BUDGET_S, WASMTIME_ARCHIVE_FIRST_DELAY_S   the 240 and 5 above
+#   WASMTIME_ARCHIVE_OBJCOPY, WASMTIME_ARCHIVE_NO_OBJDUMP   for the self-test only: a stand-in objcopy, and "no objdump exists"
 #
 # Needs: bash, curl, tar with xz, sha256sum or shasum, and an objcopy that can edit the platform's archives: for linux-* the binutils objcopy (or
 # aarch64-linux-gnu-objcopy for a cross build, which the release workflow already installs) or llvm-objcopy; for macos-* llvm-objcopy (`brew install llvm`,
-# or `rustup component add llvm-tools`, which provides rust-objcopy).
+# or `rustup component add llvm-tools`, which provides rust-objcopy). The sections are counted before and after with the objdump that matches
+# the objcopy (or llvm-objdump or the host's objdump); with none, the strip cannot be verified and the script exits 2 rather than carry on.
 
 set -euo pipefail
 
@@ -164,6 +166,8 @@ sections_to_remove() {
 # objdump_for <objcopy>: an objdump that can list sections of the archives that objcopy edits: the one beside it (llvm-objcopy-18 -> llvm-objdump-18,
 # aarch64-linux-gnu-objcopy -> aarch64-linux-gnu-objdump), then LLVM's, then the host's own, which reads its own platform's format (Apple's is LLVM's).
 objdump_for() {
+  # For the self-test: pretend no objdump exists, to prove that an unverifiable strip is "could not look" and not a pass.
+  if [ -n "${WASMTIME_ARCHIVE_NO_OBJDUMP:-}" ]; then return 1; fi
   local d=${1/objcopy/objdump} c n
   if [ -x "$d" ]; then echo "$d"; return 0; fi
   if command -v "$d" >/dev/null 2>&1; then command -v "$d"; return 0; fi
@@ -190,7 +194,9 @@ strip_archive() {
   while IFS= read -r s; do args+=("--remove-section=$s"); done < <(sections_to_remove "$plat")
   before=$(lto_sections_in "$tool" "$in")
   if [ "$before" = unverified ]; then
-    echo "wasmtime-archive: $plat: no objdump beside $tool, so the sections cannot be counted here; the go build is then the only check that they are gone" >&2
+    # Not a pass with a warning: a strip nobody could count is a strip nobody verified, and a 0 here would be an unmeasured green. The go build would catch a
+    # section that remained, but only on go1.27.4 and newer and only where the library sits under a directory go scans, so it is not this script's evidence.
+    unmeasured "no objdump was found beside $tool or on this machine, so the LLVM sections in the $plat archive cannot be counted before or after the strip (looked for the objdump that matches the objcopy, llvm-objdump[-N], objdump); install binutils or LLVM"
   elif [ "$before" -eq 0 ]; then
     unmeasured "the section count finds no LLVM section in the UNSTRIPPED $plat archive, so it cannot be trusted to find any in the stripped one (objdump beside $tool)"
   fi
@@ -475,6 +481,11 @@ self_test() {
   rm -rf "$d" "$work/cache4"
   rc=0; out=$(run env WASMTIME_ARCHIVE_OBJCOPY="$work/failing-objcopy" WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache4" 2>&1) || rc=$?
   expect "an objcopy that fails is exit 2 with UNMEASURED, not a finding (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'failed to remove the LLVM sections' && ! printf '%s' "$out" | grep -q '^FINDING' && [ ! -e "$d/build/$plat/libwasmtime.a" ] && echo 0 || echo 1)"
+
+  # 8e. no objdump means the strip cannot be counted, which is "could not look" (2), never a pass with a warning (the coordinator's ruling on cleat#4567).
+  rm -rf "$d" "$work/cache5"
+  rc=0; out=$(run env WASMTIME_ARCHIVE_NO_OBJDUMP=1 WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache5" 2>&1) || rc=$?
+  expect "no objdump is exit 2 with UNMEASURED and nothing installed (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'cannot be counted before or after the strip' && ! printf '%s' "$out" | grep -q '^FINDING' && [ ! -e "$d/build/$plat/libwasmtime.a" ] && echo 0 || echo 1)"
 
   # 9. no network and nothing cached is UNMEASURED (2), with a retry budget short enough to test.
   rm -rf "$d" "$work/cache3"
