@@ -99,7 +99,7 @@ self_test() {
     local name=$1 str=$2; shift 2
     {
       for s in "$@"; do echo "int $s(void){return 1;}"; done
-      if [ "$str" != "-" ]; then echo "const volatile char vs_$name[] = \"$str\";"; echo "int main(void){return vs_$name[0] == 0;}"; else echo "int main(void){return 0;}"; fi
+      if [ "$str" != "-" ]; then echo "const volatile char vs_${name}[] = \"$str\";"; echo "int main(void){return vs_${name}[0] == 0;}"; else echo "int main(void){return 0;}"; fi
     } > "$work/$name.c"
     cc -o "$work/$name" "$work/$name.c"
   }
