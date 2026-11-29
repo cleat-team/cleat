@@ -28,16 +28,18 @@ The system has three goals:
    *workflow definitions* — the business logic — and it is true of generic
    outbound HTTP, which `DurableFetch` and the built-in `http.fetch` service
    handle without any worker change. It is **not** true of a new *named*
-   service. `dbServiceCaller.call` (`cmd/cleat-worker/setup.go:200`) handles
-   `http.fetch`, then one optional `--bench-svc-url`, and otherwise returns a
-   permanent `service X.Y not configured: no endpoint registered`. There is no
-   endpoint table, no service registry, and no `RegisterService`. Integrating a
-   new CRM, payment processor or internal RPC service therefore means writing a
-   Go plugin and rebuilding the worker — the CI/CD pipeline this section says
-   you do not need.
+   service without configuration. `dbServiceCaller.call` handles `http.fetch`,
+   then the worker's `--service-endpoints` entry for the name, then one optional
+   `--bench-svc-url`, and otherwise returns a permanent
+   `service X.Y not configured: no endpoint registered`. A new named service
+   that speaks HTTP is a `--service-endpoints` entry: a worker restart with a
+   flag, not a rebuild. A capability that is not an HTTP service still means
+   writing a Go plugin and rebuilding the worker.
 
-   The honest split is still a good story, and it survives contact: **fully true
-   for business logic and generic HTTP, fully false for new named services.**
+   The honest split is still a good story, and it survives contact: **true for
+   business logic, generic HTTP and services registered with
+   `--service-endpoints`; a capability that is not an HTTP service still needs a
+   plugin.**
 
 3. **Built-in observability.** Because every external interaction must be recorded for durability (replay-after-crash), that same record serves as structured logging, distributed tracing, metrics, and business-level querying. The developer writes zero observability code.
 
