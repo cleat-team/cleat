@@ -413,6 +413,16 @@ jobs:
           scripts/wasmtime-archive.sh self-test
           LINT_GUARD_EOF
 
+      # scripts/linked-wasmtime-release.sh reads the wasmtime release a built binary links from its own symbol table, and the release hook
+      # (scripts/verify-release-worker.sh) refuses a worker that is not the pinned one. Its self-test builds small C binaries carrying the
+      # versioned symbols and asserts the exit codes: 0 the pinned release, 1 another release (or two), 2 could not read it.
+      - name: linked wasmtime release self-test
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "linked wasmtime release self-test" >> "$LINT_FAILURES_FILE"
+          scripts/linked-wasmtime-release.sh --self-test
+          LINT_GUARD_EOF
+
       # Three SDK stampers (Java, Python, Rust; AssemblyScript was a fourth until cleat#4023) each carry the
       # version in their own manifest and their own injection script, with no
       # single source of truth -- so a release bump that touches one site and
