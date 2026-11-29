@@ -15,14 +15,15 @@ workflows. A small SDK (`packages/cleat-csharp`) gives the code its durable call
 | A C# workflow built by `cleat build --target csharp` and run on the engine and wasmtime backend, in process, with a recording caller | **yes**: this page's example, and the conformance components under `packages/cleat-csharp/conformance/` |
 | A C# workflow on a real `cleat-worker` against a database | **no**: nothing tests it, and nothing here says it works |
 | MySQL and SQL Server | **no**: not measured for C# at all |
-| A NuGet package | **none**: the SDK is a source package imported by path from a cleat checkout, so a C# workflow is built inside a checkout |
+| A NuGet package | **none**: the SDK is a source package imported by path, so a C# workflow is built inside a git checkout that contains `packages/cleat-csharp/` (see [where a project can be built](../../packages/cleat-csharp/README.md#where-a-project-can-be-built)) |
 | The toolchain | **a prerelease**: a release-candidate ILCompiler.LLVM and a `0.8.0-preview` componentize-dotnet, pinned by digest and hash (`packages/cleat-csharp/toolchain.env`); a pin is not a support commitment from upstream, and builds are not byte-reproducible |
 | Typed plugin clients | **none**: `cleat-gen-plugin` has no C# target |
 
 ## 1. Prerequisites
 
-A cleat checkout, Go, and Docker. The compiler runs only on x64 Linux or Windows, so `cleat build --target csharp` runs it in a pinned
-Linux container (linux/amd64, or linux/arm64 natively on an arm64 host). There is no native macOS build.
+A git checkout of cleat, or your own repository that vendors the SDK (the project must be inside it; see [where a project can be built](../../packages/cleat-csharp/README.md#where-a-project-can-be-built)), Go, and Docker. The compiler runs in a pinned
+Linux container (linux/amd64, or linux/arm64 natively on an arm64 host), so no host's own `dotnet` builds a workflow. There is no native macOS build.
+`CLEAT_CSHARP_DIR` names the directory holding `build.sh` if `cleat` cannot find it; it does not lift the requirement that the project sit inside a git checkout.
 
 ## 2. Write a workflow
 
@@ -51,7 +52,7 @@ Three rules the example follows, and one the build enforces:
 - **To wait, call `HostCalls.Sleep`.** `Task.Delay`, `Task.Run`, a thread, and a blocking wait on an incomplete task throw
   `PlatformNotSupportedException` (`Task.Yield` returns). `async`/`await` over host calls works only because every awaited task is already complete.
 - **A suspension is an exception, and it can be caught.** A `catch (Exception)` that swallows `CleatSuspendException` does not change the
-  run's outcome, but the workflow keeps running past it; since cleat#4285 the host refuses the host calls it then makes, but the code around them still runs. Do not swallow it; the vet warns (`CV101`).
+  run's outcome, but the workflow keeps running past it; since cleat#4285 the host refuses the host calls it then makes, but the code around them still runs. Do not swallow it; the vet warns (`CV101`). The README has [an example of recording a failure without swallowing it](../../packages/cleat-csharp/README.md#what-a-workflow-author-must-know).
 - **The determinism vet** runs as part of the build (`cleat vet --lang csharp <project>` runs it alone). It is a text scan with no type
   information, so an alias declared in another file, reflection, or an extension method wrapping a refused API are invisible to it. It
   refuses what was measured to differ or fail on the real engine: `Environment.TickCount`, `Stopwatch`, `Thread.Sleep`, `Task.Run`,

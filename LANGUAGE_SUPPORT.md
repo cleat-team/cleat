@@ -296,8 +296,8 @@ first commit until the last of the seven PRs tracked in cleat#4080. The language
   feed, not from nuget.org, and `componentize-dotnet` is `0.8.0-preview`. Both are pinned by digest and hash (`packages/cleat-csharp/toolchain.env`,
   `toolchain.packages.tsv`) and a build refuses anything else, but a pin is not a support commitment from upstream. **Builds are not byte-reproducible**
   (same size, different bytes).
-- **There is no NuGet package.** The SDK is a source package a project imports by path from a cleat checkout, so a C# workflow is built inside a
-  checkout, in a pinned linux container (`cleat build --target csharp`; the compiler does not run on macOS), amd64 or arm64.
+- **There is no NuGet package.** The SDK is a source package a project imports by path, so a C# workflow is built inside a git checkout that
+  contains `packages/cleat-csharp/`, in a pinned linux container (`cleat build --target csharp`; the compiler does not run on macOS), amd64 or arm64.
 - **No C# workflow has been run on a real worker against a database.** The tests drive the engine in process; `tests/crash` has no C# client, and
   MySQL and SQL Server have not been measured for C# at all.
 - **A suspension is an exception and it can be caught.** A `catch (Exception)` that swallows `CleatSuspendException` lets the workflow keep running, though since cleat#4285 the host refuses the host calls it then makes (none reaches
