@@ -22,9 +22,24 @@ That is not an inconsistency. The floor sits underneath both, so "every public
 host" really is public; and an unconfigured deployment keeps working while an
 unconfigured tenant reaches nothing.
 
+The floor's "no" has two operator-configured exceptions: see
+[A plugin endpoint on a private address](#a-plugin-endpoint-on-a-private-address)
+and [A registered service on a private address](#a-registered-service-on-a-private-address).
+
 ### The floor
 
-Refused for every guest- and plugin-initiated request, whatever any list says:
+Refused for every guest- and plugin-initiated request, whatever any list says,
+except the host of an endpoint the operator configured. That means a plugin
+endpoint named in `--plugin-egress-allow-private` (below), or the endpoint the
+worker dials for a service you registered (`--service-endpoints`, also
+`--bench-svc-url`, below). The worker's own worker-to-worker address from
+`--worker-service-name` is exempted the same way. Those exemptions cover only
+loopback, RFC1918, CGNAT and IPv6 ULA. No operator exemption reaches
+link-local, which includes `169.254.169.254`, or the unspecified, multicast and
+reserved ranges. (The one client that does reach `169.254.169.254` does not go
+through this policy at all. See *What this is not*.)
+
+The ranges:
 
 - `127.0.0.0/8`, `::1` — your worker's own API and admin surface
 - `169.254.0.0/16`, `fe80::/10` — link-local, and `169.254.169.254` is cloud
@@ -216,6 +231,35 @@ does not help, the address behind it is on the floor.
 
 **A refusal is permanent, not transient.** A workflow will not retry against
 it, because the answer cannot change without a configuration change.
+
+## A registered service on a private address
+
+A workflow's own fetches (`h.fetch`, `DurableFetch`) cannot reach private
+address space. A **named service** is different: the operator registers it, and
+the workflow names the service, never a host.
+
+```
+cleat-worker --service-endpoints orders=http://orders.internal:8000
+```
+
+- The guest names a service, so an unregistered name is never dialled
+  (`TestAGuestCannotReachAHostTheOperatorDidNotRegister`).
+- The exemption is exactly the registered endpoint's host
+  (`TestAServiceEndpointIsExemptOnlyForTheHostItRegistered`), and it covers
+  loopback, RFC1918, CGNAT and IPv6 ULA
+  (`TestARegisteredEndpointOnLoopbackIsReachable`).
+- The same exemption covers `--bench-svc-url` (a benchmarking flag that sends
+  every unregistered service name to one URL), and the calls the worker makes to a
+  registered service for `--ambiguity-lookup` and `--idempotency-key-ops`.
+- The tenant's allowlist is not consulted, so any tenant on the worker may call
+  any registered service. A **non-empty** `--egress-allowlist` still applies, and
+  the host must be on it.
+- `--plugin-egress-allow-private` is not consulted and is not needed.
+- Link-local and metadata addresses are refused, with the "cannot be exempted"
+  wording (`TestARegisteredEndpointStillCannotReachInstanceMetadata`,
+  `TestARegisteredEndpointIsStillSubjectToTheEgressFloor`).
+- A `200` reply is read through a 1 MiB limit and cut there **without an
+  error**. `cleat_fetch`, by contrast, fails with an error that names its cap.
 
 ## What this is not
 
