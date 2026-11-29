@@ -1228,6 +1228,51 @@ def find_wasmtime_prepare_violations(path: str, doc: dict) -> list[str]:
     return violations
 
 
+GO_BUILD_LINE_RE = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:sudo\s+)?go\s+(?:build|install|test|vet|run)\b(?!.*@)")
+
+
+def find_unprepared_go_jobs(path: str, doc: dict) -> list[str]:
+    """A job that runs `go build|install|test|vet|run` on the checkout must run
+    `scripts/wasmtime-archive.sh prepare` somewhere, whether or not it has a
+    setup-go step.
+
+    find_wasmtime_prepare_violations keys on setup-go, so a job that uses the
+    runner's own Go slips past it. Measured on this tree: ecosystem-ci.yml's
+    python-sdk job runs `CGO_ENABLED=0 go install ./cmd/cleat` with no setup-go,
+    and that command fails without the prepared directory EVEN WITH CGO OFF,
+    because go must load the wasmtime-go package's module to resolve the import
+    before the build tag removes it. A line that installs a tool by version
+    (`go install pkg@v1`) is not a build of the checkout and is skipped; comment
+    lines are skipped, so prose about `go build` is not read as an invocation.
+    """
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    violations: list[str] = []
+    for job_key, job in jobs.items():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            continue
+        hits = []
+        prepared = False
+        for step in steps:
+            run = step.get("run") if isinstance(step, dict) else None
+            if not isinstance(run, str):
+                continue
+            if re.search(r"wasmtime-archive\.sh[\"']?\s+prepare\b", run):
+                prepared = True
+            for line in run.split("\n"):
+                if not line.lstrip().startswith("#") and GO_BUILD_LINE_RE.search(line):
+                    hits.append(line.strip())
+        if hits and not prepared:
+            violations.append(
+                f"{path}: job '{job_key}' runs `{hits[0][:80]}` but never runs `scripts/wasmtime-archive.sh prepare`. "
+                f"go.work replaces the wasmtime-go module with a directory that script builds, and go cannot load a "
+                f"package that imports it while the directory is missing, with or without CGO"
+            )
+    return violations
+
+
 def guard_wasmtime_prepare_follows_setup_go(errors: list[str]) -> None:
     for path in workflow_files():
         try:
@@ -1235,6 +1280,7 @@ def guard_wasmtime_prepare_follows_setup_go(errors: list[str]) -> None:
         except (Unexpandable, yaml.YAMLError):
             continue  # already reported by collect_jobs
         errors.extend(find_wasmtime_prepare_violations(path, doc))
+        errors.extend(find_unprepared_go_jobs(path, doc))
 
 
 def self_test() -> int:
@@ -1938,6 +1984,20 @@ def self_test() -> int:
     prep("KNOWN-POSITIVE: the if conditions differ", [go, dict(good, **{"if": "success()"})], 1, "different `if:`")
     prep("KNOWN-POSITIVE: the prepare step has no if where setup-go has one", [go, {"run": good["run"]}], 1, "different `if:`")
     prep("KNOWN-POSITIVE: two setup-go steps, only the first followed", [go, good, go], 1, "step 2")
+
+    def unprep(label: str, steps: list, want: int):
+        nonlocal cases
+        cases += 1
+        got = find_unprepared_go_jobs("w.yml", {"jobs": {"j": {"steps": steps}}})
+        if len(got) != want:
+            failures.append(f"unprepared go job / {label}: want {want}, got {got}")
+
+    unprep("KNOWN-POSITIVE: go install of the checkout with no setup-go and no prepare", [{"run": "CGO_ENABLED=0 go install ./cmd/cleat"}], 1)
+    unprep("KNOWN-POSITIVE: a go test on a continuation of a multi-line run", [{"run": "set -e\ncd x\ngo test ./engine/"}], 1)
+    unprep("KNOWN-NEGATIVE: the same job with the prepare step", [{"run": "bash scripts/wasmtime-archive.sh prepare"}, {"run": "CGO_ENABLED=0 go install ./cmd/cleat"}], 0)
+    unprep("KNOWN-NEGATIVE: a tool installed by version is not a build of the checkout", [{"run": "go install golang.org/x/vuln/cmd/govulncheck@v1.1.4"}], 0)
+    unprep("KNOWN-NEGATIVE: prose about go build in a comment", [{"run": "# we used to go build here\necho hi"}], 0)
+    unprep("KNOWN-NEGATIVE: no go at all", [{"run": "make tla"}], 0)
 
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
