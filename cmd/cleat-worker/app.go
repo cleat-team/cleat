@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/engine"
 )
 
@@ -164,17 +165,23 @@ func (s *apiServer) adminAPIOnly(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// apiAware404 wraps the SPA handler so that an unmatched path under /api/ is a
-// JSON 404 rather than the single-page app.
+// apiAware404 wraps the SPA handler so that a path no handler claims is a JSON 404 rather than the single-page
+// app whenever the request is not a browser loading the UI.
 //
-// Only UNMATCHED paths reach here: ServeMux prefers the longest matching
-// pattern, so every registered /api/ route above still wins. What falls through
-// is a path no handler claims -- a typo, a client built against a newer server,
-// or a route that was never registered at all, which is the case that hid seven
-// endpoints for the life of this file.
+// Only UNMATCHED paths reach here: ServeMux prefers the longest matching pattern, so every registered route
+// above, and every plugin route (they are mounted at the root of this same mux), still wins. What falls
+// through is a path no handler claims -- a typo, a client built against a newer server, or a route that was
+// never registered at all, which is the case that hid seven endpoints for the life of this file.
+//
+// Two kinds of request are answered 404:
+//
+//   - anything under /api/, as before;
+//   - any other request that is not a UI load (isUILoad). A plugin route is not under /api/, so
+//     `POST /plugins/notifications/webhooks` (the real route is `POST /webhooks`) used to get the web UI's
+//     index.html with 200, and a client that read only the status concluded the call had worked (cleat#4517).
 func apiAware404(spa http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || !isUILoad(r) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
@@ -182,6 +189,43 @@ func apiAware404(spa http.Handler) http.Handler {
 		}
 		spa.ServeHTTP(w, r)
 	})
+}
+
+// isUILoad reports whether a request that no route claimed could be a browser loading the web UI or one of its
+// assets, which is the only thing the SPA catch-all is for. It is false for a request a browser does not make:
+//
+//   - a method other than GET or HEAD (nothing is submitted to the UI's own paths);
+//   - one carrying a CLEAT API key (carriesCleatAPIKey): a browser never sends one on its own, and an API client
+//     that sets one and reaches this handler has the path wrong. NOT any Authorization header: behind a proxy
+//     that does basic auth, or that forwards a JWT (oauth2-proxy), the browser or the proxy sends Authorization
+//     on every navigation and every asset, and a 404 there would take the whole UI down;
+//   - one whose Accept header asks for JSON and does not also accept HTML.
+//
+// A bare GET with a browser-ish or empty Accept still gets the UI, so client-side routes and health probes on
+// "/" keep working. That is a limit, not a guarantee: an anonymous `curl` of a wrong path reads HTML.
+// carriesCleatAPIKey reports whether r presents a cleat API key the way the auth middleware reads one: `Authorization: Bearer cleat_sk_...` (a tenant
+// key), `Authorization: Bearer cleat_op_...` (an operator key), or an X-Cleat-API-Key header. Any other Authorization value (Basic, or a Bearer token
+// that is not a cleat key, such as a proxy's JWT) is not one.
+func carriesCleatAPIKey(r *http.Request) bool {
+	if r.Header.Get("X-Cleat-API-Key") != "" {
+		return true
+	}
+	hdr := strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization")))
+	return strings.HasPrefix(hdr, "bearer cleat_sk_") || strings.HasPrefix(hdr, "bearer "+strings.ToLower(auth.OperatorKeyPrefix))
+}
+
+func isUILoad(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if carriesCleatAPIKey(r) {
+		return false
+	}
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	if strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html") {
+		return false
+	}
+	return true
 }
 
 // ---- Dead Letter Queue handlers ----
