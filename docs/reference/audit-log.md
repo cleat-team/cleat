@@ -15,8 +15,10 @@ Every API request is recorded **except the infrastructure probes**: `/healthz`, 
 would be most of the log, and each row costs a chain append. The list is fixed and not configurable, and it is the
 same list that is exempt from authentication. `GET /api/admin/health` needs a credential and is recorded.
 
-`method`, `path`, `status_code`, `user_id` (the OAuth subject when the request carried one, else
-empty), `ip_address`, `user_agent`, `duration_ms` and `timestamp`, plus the chain columns
+`method`, `path`, `status_code`, `user_id` (on a request row, who authenticated the request: `key:<key id>`
+for a tenant API key, `operator:<key id>` for an operator key, the signed-in user's email for an OAuth
+session, and empty on a route that needs no credential; on a `record_event` row, the calling workflow's id.
+See *Attribution* below), `ip_address`, `user_agent`, `duration_ms` and `timestamp`, plus the chain columns
 `seq`, `prev_hash` and `row_hash`. `metadata` was always `{}` before cleat#2534; see
 *Recording from a workflow* below for the first thing that writes anything else there.
 
@@ -425,6 +427,52 @@ passed. See "What a clean result means" for what that does and does not catch.
 | `unreadable` | a row could not be hashed at all |
 | `rows_below_floor` | chained rows survive at or below the recorded floor. Retention deletes them in the same transaction that moves the floor, so the floor was moved by something else, and every row below it went unverified |
 | `floor_unexpired` | the floor covers a row younger than the retention window, or has no recorded timestamp. Only checked when the retention period is supplied; raising `retention_days` later reports floors set under the shorter value |
+
+## Attribution: who the log says made a request
+
+`user_id` is the only column that names a caller, and what it holds depends on how the request was
+authenticated:
+
+| request | `user_id` | who vouches for it |
+|---|---|---|
+| tenant API key | `key:<key id>`: the key's row id, never the secret | cleat resolved the key |
+| operator key on the admin routes | `operator:<key id>`, the id shown by `cleatctl operator-key list` | cleat resolved the key |
+| OAuth session, only with `--require-auth=false` (PostgreSQL only) | the signed-in user's email | the OAuth plugin resolved the session |
+| a route that needs no credential (webhook ingest, the OAuth login and callback routes) | empty | nobody |
+| `record_event` from a workflow | the calling workflow's id | cleat (it is the workflow making the call) |
+
+Under the default `--require-auth=true`, a request with no valid credential is answered `401` before the
+audit middleware runs, so it writes no row at all.
+
+**When an app calls cleat for its users**, the log says which key made a call, not which person behind
+the app asked for it:
+
+- An app acting with its own tenant API key makes every request row name **the app's** key,
+  `key:<id>`, the same for every end user.
+- A user who signs in through the OAuth plugin (PostgreSQL only; other backends answer `501`) gets a key
+  minted for that login, with the description `OAuth login as <provider>:<email>` (or
+  `<provider>:subject:<value>`). A row's `key:<id>` can be looked up in `GET /api/keys`, which lists the
+  newest 200 keys, so an old login's key may no longer be listed. The id names a login, not a stable user.
+  The description is the text the login path writes, but `POST /api/keys` accepts any description, and
+  the API does not return the `oauth_identity` column that marks a key as OAuth-minted. So the
+  description names a person only if you trust everyone who can mint keys on that tenant.
+- The request row for `POST /api/workflows/<id>/signal` or `.../update/<name>` carries the caller's
+  `user_id` and the run id in `path`. That links the caller's key to the run, and no further.
+- The `signal_received` and `update_received` history events carry no caller. A signal event records
+  `signal_name` and `signal_payload`; an update event records `update_handler_name`, `update_request_id`
+  and `update_payload`. The event record has no caller or subject field.
+
+**Verified and asserted.** Verified by cleat: the key id, the operator key id and the OAuth session's
+email. Asserted by the app: anything it puts in `record_event`'s `details`, which is checked to be a JSON
+object and recorded as given.
+
+**The pattern today** for an end user's identity: the app authenticates its user, passes a stable user id
+in the update (or signal) payload, and the workflow calls `record_event` with that id in `details`. The id
+is the app's assertion; the same log binds it to the app's key through the request row.
+See [Call an update from your app](../how-to/call-an-update.md) for the payload half.
+
+Carrying an end user's identity through to the log as a verified fact is a feature request, not
+something cleat does today: [cleat#4514](https://github.com/cleat-team/cleat/issues/4514).
 
 ## What a clean result means, and what it does not
 

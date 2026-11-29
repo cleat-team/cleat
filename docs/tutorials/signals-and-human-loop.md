@@ -22,6 +22,14 @@ Use cases include:
 Cleat exposes the `cleat.HostCalls.AwaitSignals` method to wait for one or
 more signals, with a timeout.
 
+> **Signal or update?** A signal is fire-and-forget: the send answers `200` with
+> a `status`, and the workflow reads the signal when it waits; the caller gets
+> nothing back from the workflow. An update gets an answer: `POST
+> /api/workflows/<id>/update/<name>` returns `202` with a `promise_id`, and the
+> promise ends `resolved` with the handler's result, or `rejected` with an
+> `error_msg` giving the reason. See [Call an update from your
+> app](../how-to/call-an-update.md).
+
 ## Signal mechanics
 
 - Signals are **durable**: if the workflow is mid-execution and the worker
@@ -205,6 +213,25 @@ curl -X POST "http://localhost:8080/api/workflows/$RUN_ID/signal" \
 
 A payload that is a JSON object rather than a string is refused with
 `400 invalid JSON: json: cannot unmarshal object into Go struct field .payload of type string`.
+
+The string is not read back byte for byte. The workflow gets the payload
+decoded and compacted, and a history event's `signal_payload` records that same
+decoded value (the history API also redacts values under credential-like keys
+such as `token` or `authorization`). So a caller that signs or hashes a payload
+should compare it semantically, after parsing, not as bytes:
+
+| `payload` string contains | the workflow gets |
+|---|---|
+| `{"a": 1, "b": 2}` | `{"a":1,"b":2}`: compacted, and on PostgreSQL without payload encryption the key order may change |
+| `"approve"` (a JSON string) | `approve`, without the quotes |
+| `null` | an empty string |
+| `approve` (not JSON) | `approve`, unchanged |
+
+Signals and updates share this behaviour; [Call an update from your
+app](../how-to/call-an-update.md) has the equivalent table for updates. The key reordering is the
+same JSONB behaviour [section 7.4 of the database backends
+reference](../reference/database-backends.md#74-what-a-workflow-result-may-contain)
+measures for a workflow result.
 
 To reject:
 

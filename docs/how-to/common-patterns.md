@@ -272,6 +272,7 @@ Send a signal from outside the workflow:
 
 ```bash
 curl -X POST http://localhost:8080/api/workflows/<id>/signal \
+    -H "Authorization: Bearer $CLEAT_API_KEY" \
     -H "Content-Type: application/json" \
     -d '{
         "signal_name": "payment_received",
@@ -279,7 +280,11 @@ curl -X POST http://localhost:8080/api/workflows/<id>/signal \
     }'
 ```
 
-`payload` is a string; JSON-encode structured data into it.
+`payload` is a string; JSON-encode structured data into it. The workflow reads it back
+decoded and compacted, not byte for byte; see
+[Sending signals](../tutorials/signals-and-human-loop.md#sending-signals).
+`$CLEAT_API_KEY` is a tenant API key, as in
+[the quick start](../tutorials/quick-start.md#8-run-the-workflow).
 
 ### Awaiting multiple signals
 

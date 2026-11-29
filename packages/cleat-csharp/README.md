@@ -162,8 +162,19 @@ by hand and its output is recorded in the pull request, not enforced by CI.
 
 ## What is not here yet
 
-`HostCalls` holds the calls an entry point needs first: `Call`, `Sleep`/`SleepMs`, `Now`, `Random`, `Log`, `WorkflowId`,
-`RunId`, `Version`, `Defer`, `PollCancellation`. Every other function in `python-sdk/wit/cleat.wit` (retries and
-heartbeats, signals, children, promises, handlers, messaging, plugin calls, locks, scopes, fetch, cron, continue-as-new)
-is not wrapped yet; that is the host-call coverage work in cleat#4080. The packed NuGet package, the
-`cleat build` target and the tier-2 gate are also later items in that issue.
+`HostCalls` wraps every host function in `python-sdk/wit/cleat.wit` except `durable-register-query-handler`, in
+the files under `src/Bindings/`. Each group is driven through the real engine by a conformance component in
+`conformance/` (see `sdk-csharp` in `tiers.yaml`).
+
+`durable-register-query-handler` is deliberately not bound, here or in any SDK. It is listed in
+`tests/csharp/unbound.d/e.txt`, and `tests/csharp/unbound_drift_test.go` fails if a host function is neither
+bound nor listed. See [Why there is no `RegisterQueryHandler`](../../docs/determinism.md#why-there-is-no-registerqueryhandler).
+Publish state with `HostCalls.SetQueryState(key, value)` instead. Published state is how an app finds a run: see
+[Find a run by a value it published](../../docs/how-to/find-a-run.md). On a PostgreSQL deployment that runs with
+`--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the
+`state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default
+5,000): a [window, not a full search](../../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window)
+([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
+
+There is no NuGet package yet: the SDK is a source package that a project imports by path from a cleat checkout.
+The other open items are in `tiers.yaml`, under `sdk-csharp`.
