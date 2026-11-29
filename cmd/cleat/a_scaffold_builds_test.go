@@ -182,23 +182,28 @@ func assertScaffoldNamesItsEntryPointAfterItsFunction(t *testing.T, proj, artifa
 	// 2. The source declares exactly the function the table names. An empty
 	// set would make checks 3 and 4 vacuous, so it is a failure of the check.
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, proj, func(fi fs.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go") && !strings.HasPrefix(fi.Name(), "gen_")
-	}, 0)
+	ents, err := os.ReadDir(proj)
 	if err != nil {
-		t.Fatalf("UNMEASURED: parsing the scaffold's Go source: %v", err)
+		t.Fatalf("UNMEASURED: listing the scaffold: %v", err)
 	}
 	var found []string
-	for _, pkg := range pkgs {
-		for _, f := range pkg.Files {
-			for _, decl := range f.Decls {
-				fd, ok := decl.(*ast.FuncDecl)
-				if !ok || fd.Recv != nil || !fd.Name.IsExported() || len(fd.Type.Params.List) == 0 {
-					continue
-				}
-				if sel, ok := fd.Type.Params.List[0].Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "HostCalls" {
-					found = append(found, fd.Name.Name)
-				}
+	for _, e := range ents {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") ||
+			strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "gen_") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(proj, name), nil, 0)
+		if err != nil {
+			t.Fatalf("UNMEASURED: parsing the scaffold's Go source: %v", err)
+		}
+		for _, decl := range f.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Recv != nil || !fd.Name.IsExported() || len(fd.Type.Params.List) == 0 {
+				continue
+			}
+			if sel, ok := fd.Type.Params.List[0].Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "HostCalls" {
+				found = append(found, fd.Name.Name)
 			}
 		}
 	}
