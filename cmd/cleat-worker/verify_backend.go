@@ -54,8 +54,11 @@ func backendFixText(err error) string {
 		"    the cleat-worker .deb or .tar.gz at https://github.com/cleat-team/cleat/releases\n\n" +
 		"or build one with a C toolchain and cgo on (Debian/Ubuntu: apt install\n" +
 		"build-essential -- gcc alone is not enough; macOS: xcode-select --install), on\n" +
-		"Go 1.27.3. Go 1.27.4 and newer cannot link wasmtime yet (cleat#3787, cleat#3701):\n" +
-		"    GOTOOLCHAIN=go1.27.3 CGO_ENABLED=1 go install github.com/cleat-team/cleat/cmd/cleat-worker@latest\n"
+		"Go 1.27.3 for an install by version, because Go 1.27.4 and newer cannot link the\n" +
+		"library that install fetches (cleat#3787, cleat#3701):\n" +
+		"    GOTOOLCHAIN=go1.27.3 CGO_ENABLED=1 go install github.com/cleat-team/cleat/cmd/cleat-worker@latest\n" +
+		"or, from a checkout, with any Go 1.27 (make wasmtime-archive prepares the library first):\n" +
+		"    make wasmtime-archive && CGO_ENABLED=1 go install ./cmd/cleat-worker\n"
 }
 
 // runVerifyBackend reports whether this binary can construct the wasmtime

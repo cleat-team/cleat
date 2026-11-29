@@ -17,8 +17,10 @@ cleat dev --entry-point Greet --input '{"name":"Ada"}' ./testdata/hello/
 
 > **No C compiler, or `go install` fails with `disallowed LTO section`?** Install the
 > prebuilt `cleat` from the release assets instead -- no Go and no compiler needed,
-> ten seconds -- see [Installation](#installation). Building from source needs Go
-> **1.27.3 exactly** for now (the `GOTOOLCHAIN` above) and a C toolchain.
+> ten seconds -- see [Installation](#installation). Building from source needs a C
+> toolchain. The `GOTOOLCHAIN` above is for `go install` by version, which links the
+> library the module ships and which Go 1.27.4 and newer reject; building from a
+> checkout takes any Go 1.27+ (`make wasmtime-archive` first).
 
 <!-- Corrected 2026-08-09: this previously read
        docker compose up -d postgres
@@ -105,9 +107,9 @@ make setup
 #    Build into ./bin deliberately: `-o cleat` writes *inside* ./cleat/, which
 #    is a directory in this repo, so ./cleat stays a directory and is not
 #    runnable.
-#    Use Go 1.27.3: `export GOTOOLCHAIN=go1.27.3` first. Go 1.27.4 and newer
-#    cannot link wasmtime, and both of these fail with `disallowed LTO section`
-#    (cleat#3787; `make setup` in step 0 now says so rather than printing [OK]).
+#    Any Go 1.27 release builds a checkout, 1.27.4 included: a checkout links the
+#    official wasmtime library that `make wasmtime-archive` prepared (cleat#3701),
+#    not the one `go install pkg@version` fetches, which Go 1.27.4 and newer reject.
 go build -o ./bin/cleat ./cmd/cleat
 go build -o ./bin/cleat-worker ./cmd/cleat-worker
 
@@ -294,9 +296,9 @@ Start at the [Documentation Home](docs/index.md) to find the right page for your
 
 **The quickest working install needs no Go and no compiler: the prebuilt release
 assets.** Building from source needs a C toolchain (the worker embeds the wasmtime
-runtime through cgo) and, until [cleat#3787](https://github.com/cleat-team/cleat/issues/3787)
-is resolved, **Go 1.27.3 -- not 1.27.4 or newer**. Both are explained below, because
-the failure for each is quiet.
+runtime through cgo). **`go install` by version needs Go 1.27.3** (not 1.27.4 or newer;
+see [cleat#3787](https://github.com/cleat-team/cleat/issues/3787)), while a checkout builds
+with any Go 1.27+. Both are explained below, because the failure for each is quiet.
 
 ### Prebuilt release assets (Linux, amd64 and arm64)
 
@@ -320,15 +322,18 @@ release instead. The `.deb` also installs a systemd unit -- see
 `cleat_${VER}_darwin_*.zip` for the CLI, but **no prebuilt worker**; see
 [macOS](#macos-cleat-worker-needs-a-from-source-install).
 
-### From source (Go 1.27.3 and a C toolchain)
+### From source (Go and a C toolchain)
 
-**Use Go 1.27.3.** Go 1.27.4 and newer cannot link cleat: their cgo rejects the
-`libwasmtime.a` that wasmtime-go ships (`disallowed LTO section ".llvmbc" in #cgo
-LDFLAGS`, bytecodealliance/wasmtime-go#299; tracked as
+**For `go install` by version, use Go 1.27.3.** Go 1.27.4 and newer cannot link the
+`libwasmtime.a` that the wasmtime-go module ships (`disallowed LTO section ".llvmbc" in
+#cgo LDFLAGS`, bytecodealliance/wasmtime-go#299; tracked as
 [cleat#3787](https://github.com/cleat-team/cleat/issues/3787) and
-[cleat#3701](https://github.com/cleat-team/cleat/issues/3701)). go.dev/dl serves the newest
-Go, so a fresh install of "Go 1.27+" is the broken one. Pin the toolchain for the
-command, and Go downloads 1.27.3 for you on first use:
+[cleat#3701](https://github.com/cleat-team/cleat/issues/3701)), and `go install pkg@version`
+builds against exactly that copy. go.dev/dl serves the newest Go, so a fresh install of
+"Go 1.27+" is the one that fails here. Pin the toolchain for the command, and Go
+downloads 1.27.3 for you on first use. **A checkout has no such limit**: it links the
+official library prepared by `make wasmtime-archive`, and any Go 1.27 release builds it
+(see [Building from a checkout](#building-from-a-checkout-any-go-127) below):
 
 ```bash
 export GOTOOLCHAIN=go1.27.3
@@ -345,9 +350,9 @@ in seconds and installs a worker that cannot run a workflow. `cleat-worker
 install. On Debian/Ubuntu install **`build-essential`** -- `gcc` alone fails on missing
 libc headers; on macOS, `xcode-select --install`.
 
-A worker built with Go 1.27.3 carries the standard-library advisory GO-2026-6859
-(`net/http`, fixed in 1.27.4), as do the release assets above; the hold on 1.27.4 is
-tracked in cleat#3701.
+A worker installed by version with Go 1.27.3 carries the standard-library advisory
+GO-2026-6859 (`net/http`, fixed in 1.27.4). The release assets are built with a Go that
+has the fix, and so is a worker built from a checkout with Go 1.27.4 or newer (below).
 
 ### Homebrew
 
@@ -368,7 +373,10 @@ not been measured. If it does, use the from-source commands above.
 a checkout tracks ahead of any release, so build from the checkout rather than
 `@latest` when you are working in one.
 
-Or build from a checkout: `git clone https://github.com/cleat-team/cleat.git && cd cleat && make wasmtime-archive && GOTOOLCHAIN=go1.27.3 go install ./cmd/...`
+<a id="building-from-a-checkout-any-go-127"></a>
+
+Or build from a checkout, with any Go 1.27 release (1.27.4 or newer carries the standard
+library's fixes): `git clone https://github.com/cleat-team/cleat.git && cd cleat && make wasmtime-archive && go install ./cmd/...`
 
 > If you are working **inside** a checkout of this repository -- following the
 > [Quick Start](#quick-start) above, or building workflows against the SDK in
@@ -427,8 +435,8 @@ for macOS as usual.
 .../cmd/cleat-worker@latest` both close that gap the same way: they compile
 the worker with CGO on your own machine, where the Xcode Command Line Tools
 that Homebrew and `go install` both already require guarantee a C toolchain.
-Use Go 1.27.3 for the `go install` form (`GOTOOLCHAIN=go1.27.3`; see
-[From source](#from-source-go-1273-and-a-c-toolchain) above).
+Use Go 1.27.3 for the `go install` by version form (`GOTOOLCHAIN=go1.27.3`; see
+[From source](#from-source-go-and-a-c-toolchain) above).
 The formula's test block additionally runs `cleat-worker --verify-backend`, so
 a worker that cannot construct the backend fails the `brew install` rather
 than being discovered later.
