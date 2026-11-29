@@ -1304,13 +1304,16 @@ func percentile(sorted []int64, p float64) int64 {
 // Maintenance
 // ---------------------------------------------------------------------------
 
-// QueueDepth returns the count of ready workflows in the store's task queues.
+// QueueDepth returns the count of ready workflows in the store's task queues that are DUE: next_wake_at has
+// passed, which is the claim's own predicate. A run suspended on a timer or a signal wait is written as
+// status 'ready' with a FUTURE next_wake_at (ReleaseWorkflow), cannot be claimed, and was counted until cleat#4510,
+// so a deployment whose runs mostly sleep read as having a backlog. 'terminating' is not counted, as before.
 func (s *MySQLStore) QueueDepth(ctx context.Context) (int64, error) {
 	clause, args := s.taskQueueClause()
 	// QueueDepth drives autoscaling and the dashboard's backlog figure.
 	// Unscoped it counted every tenant's ready workflows, so one tenant's
 	// burst read as everyone's. IMPROVEMENT-PLAN 3.11.
-	query := `SELECT COUNT(*) FROM workflow_instances WHERE status = 'ready' AND task_queue IN (` +
+	query := `SELECT COUNT(*) FROM workflow_instances WHERE status = 'ready' AND next_wake_at <= NOW(6) AND task_queue IN (` +
 		clause + `) AND tenant_id = ?`
 	args = append(args, s.tenantID)
 
