@@ -181,8 +181,16 @@ func TestAPythonClientWorksAgainstARealWorker(t *testing.T) {
 
 	// A "/" in a name cannot be addressed: net/http decodes %2F before handleWorkflows splits the path, so "a%2Fb" is read as the segments a, b. The client refuses such a
 	// name (CleatClient._seg) because of this, and its comment claims it; this is that claim measured on the real worker.
-	if status, _ := do("POST", "/api/workflows/a%2Fb/start", `{"input":{}}`); status != http.StatusNotFound {
-		t.Errorf("CONTROL: POST /api/workflows/a%%2Fb/start = %d, want 404 (a %%2F is decoded to a path separator before routing)", status)
+	//
+	// THE STATUS ALONE CANNOT SAY IT: both readings are 404. A worker that did NOT decode would reach handleStartWorkflow(..., "a/b") and answer 404 "workflow definition not
+	// found"; one that decodes matches no route and answers 404 "not found". So the body is the discriminator, and the known-positive for it is an unknown name that
+	// does reach the start handler, which must say "definition".
+	status, plain := do("POST", "/api/workflows/no-such-definition/start", `{"input":{}}`)
+	if status != http.StatusNotFound || !strings.Contains(plain, "definition") {
+		t.Fatalf("CONTROL: an unknown name that reaches the start handler = %d %q, want 404 naming the definition; the %%2F reading below cannot be told from it otherwise", status, plain)
+	}
+	if status, body := do("POST", "/api/workflows/a%2Fb/start", `{"input":{}}`); status != http.StatusNotFound || strings.Contains(body, "definition") || !strings.Contains(body, "not found") {
+		t.Errorf("POST /api/workflows/a%%2Fb/start = %d %q, want 404 from the router (\"not found\", no \"definition\"): a %%2F is decoded to a path separator before routing", status, body)
 	}
 
 	drive := exec.Command(python, "-I", filepath.Join(repoRoot, "python-sdk", "tests", "live", "drive_client.py"))
