@@ -40,6 +40,11 @@ buildscript {
 apply plugin: "org.teavm"
 ```
 
+*Corrected 2026-11-29 (cleat#4529):* the quoted error is the pre-0.10 `mainClass` property
+shape (#2 below), not plugin resolution. `id("org.teavm") version "0.10.2"` resolved and built
+with Gradle 7.6.4 and 9.6.0 in a project outside a checkout (see the Java SDK README's
+"Gradle and JDK versions").
+
 This applies to BOTH the SDK (`crates/durable-java/`) and any example project
 that uses the TeaVM plugin.
 
