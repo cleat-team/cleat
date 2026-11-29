@@ -61,7 +61,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 # build --target ts` needs Node, a pinned Javy and a wasm32-wasip1 Rust toolchain, and this job installs none of them. The
 # command IS run, on every pull request that touches the example, by examples/ts-workflow/workflow.test.ts in the
 # TypeScript tier-2 job (typescript-tier2.yml), which has the toolchain. Delete this entry if this job ever gains it.
-KNOWN_BROKEN="examples/ts-workflow\tBUILT ELSEWHERE, NOT BROKEN: the command works, and typescript-tier2.yml runs it via examples/ts-workflow/workflow.test.ts on every PR that touches the example. THIS JOB has no Node, Javy or wasm32-wasip1 toolchain and is deliberately not given one (it runs on many PRs)"
+KNOWN_BROKEN="examples/ts-workflow\tBUILT ELSEWHERE, NOT BROKEN: the command works, and typescript-tier2.yml runs it via examples/ts-workflow/workflow.test.ts on every PR that touches the example. THIS JOB has no Node, Javy or wasm32-wasip1 toolchain and is deliberately not given one (it runs on many PRs)\nexamples/rust-workflow\tBUILT ELSEWHERE, NOT BROKEN: the command works, and TestRustExampleEntryPointResolutionLive (cmd/cleat/rust_entry_point_resolution_live_test.go) builds this example in the test-go cleat leg of ci.yml, which installs the wasm32-unknown-unknown target. THIS JOB installs only Go, Python and Java, so cleat build --target rust fails here with the missing-target error. Delete this entry if this job ever gains that target (cleat#4527)"
 
 known_broken_reason() {
   printf '%b\n' "$KNOWN_BROKEN" | while IFS="$(printf '\t')" read -r d reason; do

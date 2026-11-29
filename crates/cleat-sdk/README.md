@@ -23,7 +23,11 @@ serde_json = "1"
 Before `v0.3.0` is tagged, pin a commit instead with `rev = "<sha>"` in place
 of `tag`.
 
-Verified 2026-09-24 outside a checkout, pinned to a `develop` commit (`cargo
+The build cleat performs and supports is `wasm32-unknown-unknown`, through
+`cleat build --target rust` (see [WASM Compilation](#wasm-compilation)).
+
+Verified 2026-09-24 outside a checkout, pinned to a `develop` commit. This only
+checks that the crates resolve from git, not how a workflow is built (`cargo
 build` and `cargo build --target wasm32-wasip1 --release` both succeeded,
 resolving and compiling both crates from git):
 
@@ -75,7 +79,12 @@ Transforms a function into a `#[no_mangle]` WASM export with the ABI signature
 `(args_ptr, args_len, out_ptr, max_out_len) -> i64`.
 
 **Requirements:**
-- First parameter must be `&HostCalls` (injected by the macro).
+- First parameter must be `&HostCalls`, and the body must refer to it as
+  **`h`**. The macro removes the parameter and generates the inner function
+  with a literal `h: &cleat_sdk::HostCalls`
+  (`crates/cleat-macro/src/entry.rs`), whatever you named yours. A different
+  name passes the macro's checks and then fails in rustc, for example with
+  `error[E0425]: cannot find value `host` in this scope`.
 - Exactly one additional parameter, deserialized from the workflow input JSON.
 - Return type must be `Result<T, E>` where `T: Serialize` and `E: Display`.
 - Function must **not** be `async` (WASM does not support futures).
@@ -91,8 +100,9 @@ Transforms a function into a `#[no_mangle]` WASM export with the ABI signature
   deterministic serialization.
 
 > This wrapper used to intercept a `SuspendSentinel` panic with
-> `std::panic::catch_unwind`. That could never work: `wasm32-wasip1` builds with
-> `panic=abort` (`rustc --print cfg --target wasm32-wasip1 | grep panic`), so
+> `std::panic::catch_unwind`. That could never work: the WASM targets build with
+> `panic=abort` (`rustc --print cfg --target wasm32-unknown-unknown | grep panic`;
+> `wasm32-wasip1` prints the same), so
 > there is no unwinding and the panic aborted — `unreachable`, a trap. Every
 > Rust suspension was a trapped guest, masked because the host records its own
 > suspension on those paths and lets it win over the error beside it. See
@@ -174,7 +184,9 @@ The `HostCalls` struct wraps all WASM imports from the `"env"` module.
 | `set_query_state` | Set externally-queryable state |
 | `create_promise` / `await_promise` | Durable promise creation and awaiting |
 | `resolve_promise` / `reject_promise` | Promise resolution |
-| `register_update_handler` | Register bi-directional update handler |
+| `register_update_handler_fn` | Register an update handler closure and optional validator ([Update handlers](#update-handlers)) |
+| `register_update_handler` | Announces the name to the host only. Attaches **no** handler: an update to it is refused (see [Update handlers](#update-handlers)) |
+| `dispatch_updates` | Run pending updates now. Also called automatically at five dispatch points (see [Update handlers](#update-handlers)) |
 | `acquire_lock` / `release_lock` | Concurrency lock management |
 | `continue_as_new` / `continue_as_new_versioned` | Workflow history compaction |
 | `run_detached` | Execute detached from cancellation |
@@ -213,20 +225,101 @@ let policy = RetryPolicy {
 };
 ```
 
-## WASM Compilation
+## Update handlers
 
-Compile using the `wasm32-wasip1` target:
+An update is a request/reply call into a running workflow (the caller's side is
+in [call an update](../../docs/how-to/call-an-update.md)). In Rust, register a
+handler with `register_update_handler_fn`:
 
-```bash
-rustup target add wasm32-wasip1
-cargo build --target wasm32-wasip1 --release
+```rust
+fn register_update_handler_fn<H, V>(&self, name: &str, handler: H, validator: Option<V>)
+where
+    H: Fn(&str) -> Result<String, String> + 'static,
+    V: Fn(&str) -> Result<(), String> + 'static;
 ```
 
-The output `.wasm` file is at `target/wasm32-wasip1/release/your_crate.wasm`.
+```rust
+use cleat_macro::cleat_entry;
+use cleat_sdk::HostCalls;
 
-The `#![no_std]` attribute is not required -- the `wasm32-wasip1` target
-provides std support. The SDK's WASM imports (`extern "C"` from the `"env"`
-module) are resolved at runtime by the cleat worker.
+#[cleat_entry]
+fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
+    // With a validator: it runs first, and an Err refuses the update with
+    // nothing changed.
+    h.register_update_handler_fn(
+        "set_priority",
+        |payload| Ok(format!("{{\"got\":{}}}", payload)),
+        Some(|payload: &str| {
+            if payload.is_empty() { Err("empty payload".to_string()) } else { Ok(()) }
+        }),
+    );
+
+    // Without a validator, `None` needs its type spelled out.
+    h.register_update_handler_fn(
+        "ping",
+        |_payload| Ok("\"pong\"".to_string()),
+        None::<fn(&str) -> Result<(), String>>,
+    );
+
+    Ok(input)
+}
+```
+
+- The handler's `Ok(s)` is the result JSON. Its `Err(msg)` reaches the caller
+  as the error message, verbatim.
+- A bare `None` does not compile (`error[E0283]: type annotations needed`),
+  because the validator's type cannot be inferred. Use the turbofish above.
+- `register_update_handler_fn` keeps the closure in the guest and also calls
+  `register_update_handler(name)`, which records the name in the event history.
+  Calling `h.register_update_handler(name)` on its own **announces the name and
+  attaches no closure**. It compiles, and every update to that name is then
+  refused with `cleat: no update handler registered for "<name>"`.
+- Updates run only at a *dispatch point*: `cleat_sleep` / `cleat_sleep_ms`,
+  `await_child`, `await_signals` / `await_signals_ms`, `wait_for_event` /
+  `wait_for_event_ms`, `await_promise` / `await_promise_ms`, or an explicit
+  `h.dispatch_updates()`. Dispatch happens on entry to the wait, so an update
+  sent to a run already waiting in `wait_for_event` is handled only when the
+  wait returns (cleat#4539; see `docs/reference/sdk-api.md`).
+  `await_all_children`, `await_any_child`,
+  `Plugins::await_event` and `Plugins::await_webhook` do **not** dispatch: a
+  workflow waiting in one of them answers no update until its next dispatch
+  point, so call `h.dispatch_updates()` before them if updates must be answered
+  while it waits.
+- Register in the entry function, before the first dispatch point, so that an
+  update that arrives early finds its handler.
+
+For the Go API and the dispatch-point model, see
+[the SDK API reference](../../docs/reference/sdk-api.md).
+
+## WASM Compilation
+
+Build with the `cleat` CLI:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cleat build --target rust -o ./out ./path/to/your_crate/
+```
+
+`cleat build --target rust` runs the determinism vet, builds for
+`wasm32-unknown-unknown`, checks the entry-point section and the exports,
+embeds `cleat.metadata`, and writes `./out/your_crate.wasm`
+(`cmd/cleat/build_rust.go`). Keep `crate-type = ["cdylib"]` in your
+`Cargo.toml`.
+
+Underneath, this runs `cargo build --target wasm32-unknown-unknown --release`
+in the crate directory. Running that yourself skips the vet, the entry-point
+check and the metadata, and without metadata the worker has to infer the
+module's language and can fall back to `go`. Deploy what `cleat build` writes.
+
+**Why not `wasm32-wasip1`.** A `wasm32-wasip1` build imports
+`wasi_snapshot_preview1` functions (`random_get`, `environ_get`,
+`environ_sizes_get`, `fd_write`, `proc_exit`), which are outside cleat's `env`
+ABI. `random_get` and `environ_get` are nondeterminism sources, so `cleat build`
+deliberately produces a module without them. The worker can link WASI imports,
+but `wasm32-wasip1` is not the target `cleat build` produces.
+
+The SDK's WASM imports (`extern "C"` from the `"env"` module) are resolved at
+runtime by the cleat worker.
 
 ## Testing with MockHostCalls
 
@@ -286,7 +379,7 @@ fn test_workflow_with_suspend() {
 Note these tests run on the **host** target, where unwinding exists. That is
 only safe because nothing in the suspension path relies on unwinding any more —
 before §3.87 it did, so the suspend mechanism tested green here and trapped in
-the shipped `wasm32-wasip1` build.
+the shipped `wasm32-unknown-unknown` build.
 
 ## Typed Plugins
 
@@ -317,10 +410,13 @@ fn workflow_with_plugins(h: &HostCalls) -> Result<String, String> {
 | Feature | Status | Workaround |
 |---------|--------|------------|
 | `async fn` | Not supported | Use synchronous code with host calls |
-| WASM target | `wasm32-wasip1` required | `wasm32-unknown-unknown` lacks std |
+| WASM target | `wasm32-unknown-unknown`, via `cleat build --target rust` | See [WASM Compilation](#wasm-compilation) |
+| `#[cleat_entry]` host parameter | Always named `h` in the body | The macro rewrites it; another name is rustc E0425 |
+| Update handler without a validator | Needs `None::<fn(&str) -> Result<(), String>>` | A bare `None` is E0283 |
+| `await_all_children`, `await_any_child`, `Plugins::await_event`, `Plugins::await_webhook` | Not update dispatch points | See [Update handlers](#update-handlers) |
 | Threading | Single-threaded | WASM constraint; not needed for workflows |
-| `std::time::Instant` | Non-deterministic on replay | Use `h.now()` instead |
-| `std::time::SystemTime` | Non-deterministic on replay | Use `h.now()` instead |
+| `std::time::Instant` | `Instant::now()` is refused by `cleat build` (rule R005) | Use `h.now()` instead |
+| `std::time::SystemTime` | `SystemTime::now()` is refused by `cleat build` (rule R005) | Use `h.now()` instead |
 | File I/O | Unavailable in WASM | Use `h.cleat_fetch()` or plugin calls |
 | Networking | Unavailable in WASM | Use `h.cleat_call()` / `h.cleat_fetch()` |
 | `json_parse` / `json_stringify` | Host JSON normalization only available on WASM target | Native stubs return input unchanged |

@@ -582,6 +582,15 @@ Registers a handler for the named workflow update. Called during workflow
 init, before durable operations. The validator runs first (read-only), so a
 request it refuses changes nothing and does no durable work.
 
+**Rust:** `h.register_update_handler_fn(name, handler, validator)`, where
+`handler: Fn(&str) -> Result<String, String>` and
+`validator: Option<impl Fn(&str) -> Result<(), String>>`. With no validator,
+pass `None::<fn(&str) -> Result<(), String>>`: a bare `None` does not compile.
+`h.register_update_handler(name)` only announces the name to the host and
+attaches no handler, so every update to it is refused with
+`cleat: no update handler registered for "<name>"`. See
+[Update handlers](../../crates/cleat-sdk/README.md#update-handlers).
+
 An update is a request/reply call into a *running* workflow. It is the only one
 of the three external interactions that both changes workflow state and returns
 a value to the caller:
@@ -657,6 +666,14 @@ That is what makes the handler's effect on workflow state reproducible.
 The consequence to know: **an update is handled at the next dispatch point, not
 the instant it arrives.** A workflow in a tight loop of durable calls with no
 suspension will not service updates until it suspends.
+
+**Rust:** `h.dispatch_updates()`. The Rust SDK dispatches at `cleat_sleep[_ms]`,
+`await_child`, `await_signals[_ms]`, `wait_for_event[_ms]` and
+`await_promise[_ms]` only. Unlike Go, `await_all_children` and
+`await_any_child` are not dispatch points. The plugin calls
+`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either (the
+Go SDK does not dispatch at its event or webhook waits). See
+[Update handlers](../../crates/cleat-sdk/README.md#update-handlers).
 
 A run that is already suspended in a wait (`AwaitSignals`, `AwaitPromise` or one
 of the child awaits) is woken by an update and handles it at that wait: the

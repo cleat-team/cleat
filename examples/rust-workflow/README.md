@@ -10,22 +10,23 @@ Demonstrates a durable order processing workflow written in Rust using the `clea
 - `HostCalls.poll_cancellation` for cancellation-aware workflows
 - `HostCalls.cleat_log` for structured audit logging
 - Serde for typed JSON serialization/deserialization
-- WASM target `wasm32-wasip1` with `cdylib` crate type
+- WASM target `wasm32-unknown-unknown` (what `cleat build --target rust` produces) with `cdylib` crate type
 
 ## Build
 
 ```bash
-cd examples/rust-workflow
-cargo build --target wasm32-wasip1 --release
+cleat build --target rust -o /tmp/out ./examples/rust-workflow/
 ```
 
 ## Run
 
 ```bash
-cleat deploy --name rust-workflow target/wasm32-wasip1/release/rust_workflow.wasm
-cleat run --wasm target/wasm32-wasip1/release/rust_workflow.wasm --entry-point place_order \
+cleat deploy --name rust-workflow /tmp/out/rust_workflow.wasm
+cleat run --wasm /tmp/out/rust_workflow.wasm --entry-point place_order \
   --input '{"user_id":"usr_001","cart":[{"sku":"SKU-1","quantity":2}]}'
 ```
+
+`cleat deploy` needs a database (`CLEAT_DATABASE_URL` or `--db`); `--dry-run` previews the deploy without one.
 
 ## Key files
 

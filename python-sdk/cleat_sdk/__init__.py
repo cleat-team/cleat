@@ -19,7 +19,7 @@ Quick start:
 # importing the workflow's module, and every workflow imports this package.
 from . import _stdlib_preload  # noqa: F401
 from .agent import AGENT_WORKFLOW_NAME, AgentConfig, Tool, run_agent
-from .client import CleatClient
+from .client import CleatAPIError, CleatClient, UpdateRejected
 from .entry import cleat_entry, virtual_object
 from .host_calls import (
     INFINITE_TIMEOUT_MS,
@@ -73,6 +73,7 @@ __all__ = [
     "ChildResult",
     "ChildWorkflow",
     "ChildWorkflowOptions",
+    "CleatAPIError",
     "CleatCallError",
     "CleatCallPermanentError",
     "CleatCallTimeoutError",
@@ -107,6 +108,7 @@ __all__ = [
     "TerminalError",
     "Tool",
     "TriggerIncidentResult",
+    "UpdateRejected",
     "cleat_entry",
     "run_agent",
     "virtual_object",
