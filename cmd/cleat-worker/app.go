@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/engine"
 )
 
@@ -194,17 +195,30 @@ func apiAware404(spa http.Handler) http.Handler {
 // assets, which is the only thing the SPA catch-all is for. It is false for a request a browser does not make:
 //
 //   - a method other than GET or HEAD (nothing is submitted to the UI's own paths);
-//   - one carrying an Authorization header: navigating to a URL, or loading a script or stylesheet, never sends
-//     one, and an API client that sets one and reaches this handler has the path wrong;
+//   - one carrying a CLEAT API key (carriesCleatAPIKey): a browser never sends one on its own, and an API client
+//     that sets one and reaches this handler has the path wrong. NOT any Authorization header: behind a proxy
+//     that does basic auth, or that forwards a JWT (oauth2-proxy), the browser or the proxy sends Authorization
+//     on every navigation and every asset, and a 404 there would take the whole UI down;
 //   - one whose Accept header asks for JSON and does not also accept HTML.
 //
 // A bare GET with a browser-ish or empty Accept still gets the UI, so client-side routes and health probes on
 // "/" keep working. That is a limit, not a guarantee: an anonymous `curl` of a wrong path reads HTML.
+// carriesCleatAPIKey reports whether r presents a cleat API key the way the auth middleware reads one: `Authorization: Bearer cleat_sk_...` (a tenant
+// key), `Authorization: Bearer cleat_op_...` (an operator key), or an X-Cleat-API-Key header. Any other Authorization value (Basic, or a Bearer token
+// that is not a cleat key, such as a proxy's JWT) is not one.
+func carriesCleatAPIKey(r *http.Request) bool {
+	if r.Header.Get("X-Cleat-API-Key") != "" {
+		return true
+	}
+	hdr := strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization")))
+	return strings.HasPrefix(hdr, "bearer cleat_sk_") || strings.HasPrefix(hdr, "bearer "+strings.ToLower(auth.OperatorKeyPrefix))
+}
+
 func isUILoad(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
-	if r.Header.Get("Authorization") != "" {
+	if carriesCleatAPIKey(r) {
 		return false
 	}
 	accept := strings.ToLower(r.Header.Get("Accept"))
