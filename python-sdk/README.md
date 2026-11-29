@@ -730,7 +730,7 @@ See the [Makefile](./Makefile) for details.
 | `componentize-py: command not found` | Not installed in the active environment | `pip install componentize-py==0.25.1` in the environment you build from |
 | `componentize-py 0.x.y is installed, but this SDK was tested and measured with componentize-py 0.25.1` / `Refusing to build` | The installed `componentize-py` is not the measured version, and `cleat build` stops before it compiles anything | `pip install componentize-py==0.25.1` in the environment you build from; to build with the version you have anyway, see below |
 | `finding repo root: go.mod not found` | `cleat-sdk` 0.5.0, which ships no build script | Upgrade `cleat-sdk`, or build from a checkout |
-| `has no build script` | An older `cleat-sdk` is active | `pip install --upgrade cleat-sdk` |
+| `has no build script` | A `cleat-sdk` older than the build tooling is active, or the install carries no build script (an editable install of a tree without `scripts/build_wasm.py` beside `cleat_sdk/`; an editable install of `python-sdk/` itself builds from that file) | `pip install --upgrade cleat-sdk`, or install it without `-e` |
 | `Error: unexpected argument '--wit-path' found` | A hand-written `componentize-py` command in the pre-0.13 form | Use `cleat build`, or the `-d … -w … componentize <module>` form above |
 | `ModuleNotFoundError: No module named 'cleat_sdk'` | The virtual environment is not active | `. .venv/bin/activate` |
 | `Error: Component model world 'cleat-workflow' not found` | WIT path does not contain the correct world | Verify WIT files; check the `world` name in `pyproject.toml` |
