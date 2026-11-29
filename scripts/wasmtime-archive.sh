@@ -51,11 +51,13 @@ PINS=${WASMTIME_ARCHIVE_PINS:-$here/wasmtime-archive.pins}
 BASE_URL=${WASMTIME_ARCHIVE_BASE_URL:-https://github.com/bytecodealliance/wasmtime/releases/download}
 ALL_PLATFORMS="linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64"
 
-# Exit statuses, INSIDE the script: 2 could not look, 64 a finding. on_exit maps them to the documented 0/1/2 and turns anything ELSE into 2, because a tool that
+# Exit statuses, INSIDE the script: 2 could not look, 97 a finding. on_exit maps them to the documented 0/1/2 and turns anything ELSE into 2, because a tool that
 # fails on its own (an objcopy that exists but errors, a copy that dies) exits with the status of that tool, usually 1, and 1 means "look at what I named" (the
 # first version let exactly that through: a failing objcopy read as a finding with no FINDING line, found in review of cleat#4567). A finding raised inside a
-# command substitution still arrives as 64 in the parent, which is why it is not simply `exit 1`.
-FINDING_STATUS=64
+# command substitution still arrives as 97 in the parent, which is why it is not simply `exit 1`.
+# 97, NOT 64: 64 is BSD's EX_USAGE, which a tool run here (cp with no arguments on macOS) exits with, so a tool's own usage error would have read as a finding.
+# 97 is not a status any tool the script runs is known to use; if one does, the explicit `|| unmeasured` after the call that matters (objcopy) still wins.
+FINDING_STATUS=97
 CLEANUP=()
 on_exit() {
   local rc=$? d
@@ -359,6 +361,9 @@ prepare() {
   # Swap. Everything above has succeeded; only now is the previous directory replaced.
   [ -e "$dest" ] && chmod -R u+w "$dest"
   rm -rf "$dest"
+  # mktemp -d makes the staging directory 0700, and a rename keeps the mode: the prepared directory would be readable by its owner only, so a build run as a
+  # different user (a container's build user, a CI step under sudo) could not read the module it replaces. A directory a `go mod download` made is 0755.
+  chmod 755 "$stage"
   mv "$stage" "$dest"
   echo "wasmtime-archive: prepared $dest (wasmtime $version, module $modver, $platforms)"
 }
@@ -436,6 +441,7 @@ self_test() {
   expect "the installed archive carries no LLVM section (got: $after)" "$([ "$after" = 0 ] && echo 0 || echo 1)"
   expect "the installed archive still holds the object" "$(ar t "$d/build/$plat/libwasmtime.a" 2>/dev/null | grep -q 'x.o' && echo 0 || echo 1)"
   expect "the headers are the release's, not the module's (and the module's old-only header is gone)" "$(grep -q 9.9.9 "$d/build/include/wasmtime.h" && [ ! -e "$d/build/include/wasmtime/old-only.h" ] && [ -f "$d/build/include/wasmtime/x.h" ] && echo 0 || echo 1)"
+  expect "the prepared directory is mode 755, not the 0700 that mktemp -d makes" "$(find "$d" -maxdepth 0 -perm 755 | grep -q . && echo 0 || echo 1)"
   expect "the C++ headers are not installed" "$([ ! -e "$d/build/include/wasm.hh" ] && echo 0 || echo 1)"
   expect "the module's own libraries are gone and its package stubs are kept for every platform" "$(
     ok=0; for q in $ALL_PLATFORMS; do [ -f "$d/build/$q/empty.go" ] || ok=1; [ "$q" = "$plat" ] || [ ! -e "$d/build/$q/libwasmtime.a" ] || ok=1; done; echo $ok)"
@@ -481,6 +487,15 @@ self_test() {
   rm -rf "$d" "$work/cache4"
   rc=0; out=$(run env WASMTIME_ARCHIVE_OBJCOPY="$work/failing-objcopy" WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache4" 2>&1) || rc=$?
   expect "an objcopy that fails is exit 2 with UNMEASURED, not a finding (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'failed to remove the LLVM sections' && ! printf '%s' "$out" | grep -q '^FINDING' && [ ! -e "$d/build/$plat/libwasmtime.a" ] && echo 0 || echo 1)"
+
+  # 8d2. a tool that exits with the old finding status (64, BSD's EX_USAGE) or the current one (97) is still "could not look": the status a tool uses is its own
+  # business and must never be read as ours. 97 is the case that goes red if the explicit `|| unmeasured` is removed; 64 is the one that went red when 64 was ours.
+  for st in 64 97; do
+    printf '#!/bin/sh\necho "stand-in objcopy: exiting %s" >&2\nexit %s\n' "$st" "$st" > "$work/status-objcopy"; chmod +x "$work/status-objcopy"
+    rm -rf "$d" "$work/cache4b"
+    rc=0; out=$(run env WASMTIME_ARCHIVE_OBJCOPY="$work/status-objcopy" WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$d" --cache "$work/cache4b" 2>&1) || rc=$?
+    expect "an objcopy that exits $st is exit 2 with UNMEASURED, not a finding (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'failed to remove the LLVM sections' && ! printf '%s' "$out" | grep -q '^FINDING' && echo 0 || echo 1)"
+  done
 
   # 8e. no objdump means the strip cannot be counted, which is "could not look" (2), never a pass with a warning (the coordinator's ruling on cleat#4567).
   rm -rf "$d" "$work/cache5"
