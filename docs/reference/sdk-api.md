@@ -281,8 +281,8 @@ the timeout elapses.
 The reply channel is a durable promise: `SendSignalAndWait` creates one, sends
 its ID to the target under the reserved envelope key `cleat_reply_to`, and
 awaits it. The receiver does not parse that envelope — `AwaitSignals` and
-`PollSignals` strip it, so `SignalResult.Payload` is the payload exactly as
-sent and `SignalResult.ReplyTo` carries the address to answer at.
+`PollSignals` strip it, so `SignalResult.Payload` is the payload as delivered
+(see [What text a payload arrives as](../how-to/common-patterns.md#what-text-a-payload-arrives-as)), with the envelope removed, and `SignalResult.ReplyTo` carries the address to answer at.
 
 Because the address is a promise ID, replying is resolving that promise, and a
 reply to an address that matches nothing is an error rather than a silent
