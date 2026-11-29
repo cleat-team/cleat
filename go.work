@@ -44,3 +44,5 @@ use (
 	./tests/cross-language
 	./tests/plugin-harness
 )
+
+replace github.com/bytecodealliance/wasmtime-go/v48 => ./.wasmtime/wasmtime-go

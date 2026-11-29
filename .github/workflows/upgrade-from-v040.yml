@@ -103,6 +103,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # CGO on: with it off there is no WASM backend and the worker exits 1
       # at startup (CLAUDE.md, "Build and test with CGO on"). --verify-backend

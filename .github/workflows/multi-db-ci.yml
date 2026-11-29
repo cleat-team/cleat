@@ -343,6 +343,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Java and Gradle on EVERY shard, because `./engine` is selected by test
       # name and TestJavaWorkflowExecute lands on whichever shard its position
@@ -667,6 +669,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # On EVERY shard, not just shard 1: `TestJavaExportsTheDeferRunner` is
       # one test out of 3994 and the modulo assignment puts it on whichever
@@ -1012,6 +1016,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # --self-test first: it needs no database, and it is the only thing that
       # exercises the floor's REFUSING case, which a passing real run never does.
@@ -1244,6 +1250,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # CGO stays at its default (on). The harness builds cleat-worker itself,
       # and CGO_ENABLED=0 would replace NewWasmtimeBackend with the stub and

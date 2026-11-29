@@ -79,6 +79,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # The SDK's managed unit tests, in the same digest-pinned image the build uses, never on a natively installed dotnet.
       - name: SDK unit tests (in the pinned container)
@@ -160,6 +162,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Not the whole package: the lock's arm64 row, and one real arm64 compile with its stamp read back. The rest runs on x86_64 and
       # costs the same here. `-skip` names the amd64 subtest, so that leg is not run (see the header for why it is not probed

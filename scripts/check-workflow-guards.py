@@ -1176,6 +1176,67 @@ def guard_lint_step_wrapper(errors: list[str]) -> None:
         errors.extend(find_lint_step_wrapper_violations(path, doc))
 
 
+SETUP_GO_USES_PREFIX = "actions/setup-go"
+
+
+def find_wasmtime_prepare_violations(path: str, doc: dict) -> list[str]:
+    """Every `actions/setup-go` step must be followed, as the very next step of
+    its job, by a step that runs `scripts/wasmtime-archive.sh prepare` under the
+    SAME `if:`.
+
+    The wasmtime library cleat links is not the one go.mod names: go.work
+    replaces the wasmtime-go module with `.wasmtime/wasmtime-go`, a copy that
+    scripts/wasmtime-archive.sh builds (cleat#3701). With that directory absent,
+    a go command that imports wasmtime fails, and one that does not import it
+    succeeds -- so a job that forgot the step fails only if it happens to build
+    the engine, which is the shape that survives review. Keying on setup-go
+    rather than on what the job builds is deliberate: a job that does not build
+    the engine today may start to, and the step costs seconds.
+
+    "The very next step" and "the same if:" are both load-bearing. A step that
+    comes later leaves the steps between them without the library; a different
+    `if:` runs the setup on a body edit the Go step skipped, or the reverse
+    (cleat#3958's edit gate reports a required context only if every step
+    follows the same condition).
+    """
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    violations: list[str] = []
+    for job_key, job in jobs.items():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        if not isinstance(steps, list):
+            continue
+        for i, step in enumerate(steps):
+            uses = step.get("uses") if isinstance(step, dict) else None
+            if not (isinstance(uses, str) and uses.startswith(SETUP_GO_USES_PREFIX)):
+                continue
+            where = f"{path}: job '{job_key}' step {i} ({uses})"
+            nxt = steps[i + 1] if i + 1 < len(steps) else None
+            run = nxt.get("run") if isinstance(nxt, dict) else None
+            if not (isinstance(run, str) and re.search(r"wasmtime-archive\.sh[\"']?\s+prepare\b", run)):
+                violations.append(
+                    f"{where} is not followed by a step that runs `scripts/wasmtime-archive.sh prepare`. "
+                    f"go.work replaces the wasmtime-go module with a directory that script builds; without it "
+                    f"every go command that imports wasmtime fails in this job"
+                )
+            elif nxt.get("if") != step.get("if"):
+                violations.append(
+                    f"{where} and the prepare step after it have different `if:` conditions "
+                    f"({step.get('if')!r} against {nxt.get('if')!r}); they must match, or the setup runs where Go does not (or the reverse)"
+                )
+    return violations
+
+
+def guard_wasmtime_prepare_follows_setup_go(errors: list[str]) -> None:
+    for path in workflow_files():
+        try:
+            doc = load(path)
+        except (Unexpandable, yaml.YAMLError):
+            continue  # already reported by collect_jobs
+        errors.extend(find_wasmtime_prepare_violations(path, doc))
+
+
 def self_test() -> int:
     """Known-positive/known-negative pairs for guard 6 -- see CLAUDE.md's
     known-positive discipline: a check that has never been shown capable of
@@ -1857,6 +1918,27 @@ def self_test() -> int:
                 mysql_job("--health-start-period 60s",
                           image="mysql:8.4.11@sha256:" + "0" * 64), 0)
 
+    # WASMTIME PREPARE (cleat#3701). Known-positives first: each one is a way the real tree could lose the step and keep passing every other check.
+    def prep(label: str, steps: list, want: int, text: str = ""):
+        nonlocal cases
+        cases += 1
+        got = find_wasmtime_prepare_violations("w.yml", {"jobs": {"j": {"steps": steps}}})
+        if len(got) != want or (text and not any(text in g for g in got)):
+            failures.append(f"wasmtime prepare / {label}: want {want} violation(s) containing {text!r}, got {got}")
+
+    go = {"uses": "actions/setup-go@v7", "if": "always()"}
+    good = {"name": "Prepare", "if": "always()", "run": 'bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare'}
+    prep("KNOWN-NEGATIVE: setup-go then the prepare step with the same if", [go, good], 0)
+    prep("KNOWN-NEGATIVE: the Lint job's wrapped form", [go, {"if": "always()", "run": "bash -e <<'X' || echo n >> f\nbash scripts/wasmtime-archive.sh prepare\nX"}], 0)
+    prep("KNOWN-NEGATIVE: a job with no setup-go needs nothing", [{"run": "echo hi"}], 0)
+    prep("KNOWN-POSITIVE: setup-go is the last step", [go], 1, "is not followed")
+    prep("KNOWN-POSITIVE: the prepare step is two steps later", [go, {"run": "echo between"}, good], 1, "is not followed")
+    prep("KNOWN-POSITIVE: the next step runs the script but not `prepare`", [go, {"if": "always()", "run": "bash scripts/wasmtime-archive.sh self-test"}], 1, "is not followed")
+    prep("KNOWN-POSITIVE: the next step only mentions the script in a comment-free echo", [go, {"if": "always()", "run": "echo wasmtime-archive.sh"}], 1, "is not followed")
+    prep("KNOWN-POSITIVE: the if conditions differ", [go, dict(good, **{"if": "success()"})], 1, "different `if:`")
+    prep("KNOWN-POSITIVE: the prepare step has no if where setup-go has one", [go, {"run": good["run"]}], 1, "different `if:`")
+    prep("KNOWN-POSITIVE: two setup-go steps, only the first followed", [go, good, go], 1, "step 2")
+
     # WIRING. Every case above calls the finder helpers directly, so deleting a
     # guard's call from main() leaves this self-test green AND the real-tree run
     # clean with a violation planted -- "a mechanism wired to nothing reads as
@@ -2087,6 +2169,7 @@ def main() -> int:
     guard_image_labels_come_from_the_shared_script(errors)
     guard_mysql_health_start_period(errors)
     guard_edit_gate_dependents(errors)
+    guard_wasmtime_prepare_follows_setup_go(errors)
 
     for error in errors:
         print(f"::error title=Workflow integrity::{error}")

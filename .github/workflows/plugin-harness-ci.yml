@@ -219,6 +219,9 @@ jobs:
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       - name: Check tools
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         run: make tools-go
@@ -284,6 +287,9 @@ jobs:
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       # wasm32-unknown-unknown, not wasm32-wasip1: `cleat build --target rust`
       # compiles for the former (cmd/cleat/build_rust.go). Without it
       # TestPluginCalls_Wasm_Rust skips, and it is the only test anywhere that
@@ -568,6 +574,9 @@ jobs:
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       # This job WAS vacuous, and the budget below is what said so.
       #
       # It provisions PostgreSQL, MySQL and SQL Server, sets all three DSNs, and
@@ -727,6 +736,9 @@ jobs:
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       # tests/plugin-harness is its own Go module since the
       # root<->cleat/ module cycle was broken (it imports cleat/cleattest and
       # cleat/wasmtest; the root module must not). `go test
