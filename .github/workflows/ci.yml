@@ -2055,7 +2055,7 @@ jobs:
       - name: gofmt
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         run: |
-          unformatted=$(gofmt -l . | grep -v '/testdata/' || true)
+          unformatted=$(gofmt -l . | grep -v '/testdata/' | grep -v '^\.wasmtime/' || true)
           if [ -n "$unformatted" ]; then
             echo "These files are not gofmt-clean:" >&2
             echo "$unformatted" >&2
@@ -2151,7 +2151,7 @@ jobs:
           cfg="$PWD/.golangci.yml"
           mods="$(find . -name go.mod \
                     -not -path './node_modules/*' -not -path '*/node_modules/*' \
-                    -not -path './.claude/*' |
+                    -not -path './.claude/*' -not -path './.wasmtime/*' |
                   sed 's|/go\.mod$||; s|^\./||; s|^$|.|' | sort)"
           if [ -z "$mods" ]; then
             echo "::error title=lint-go::found no go.mod at all -- this lint would pass vacuously" >&2
@@ -3014,7 +3014,7 @@ jobs:
           ROOT="$PWD"
           mods="$(find . -name go.mod \
                     -not -path './node_modules/*' -not -path '*/node_modules/*' \
-                    -not -path './.claude/*' |
+                    -not -path './.claude/*' -not -path './.wasmtime/*' |
                   sed 's|/go\.mod$||; s|^\./||; s|^$|.|' | sort)"
           if [ -z "$mods" ]; then
             echo "::error title=govulncheck::found no go.mod at all -- this scan would pass vacuously" >&2
