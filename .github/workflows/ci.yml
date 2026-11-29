@@ -402,6 +402,17 @@ jobs:
           scripts/fetch-wasm-tools.sh --self-test
           LINT_GUARD_EOF
 
+      # scripts/wasmtime-archive.sh is what puts the official wasmtime library, digest-checked and with its LLVM bitcode sections removed, where the Go build
+      # links it (cleat#3701). Its self-test serves it a synthetic release over file:// (a good one, a cached one, a corrupt cache entry, wrong bytes, no network
+      # and an archive with nothing to strip) and asserts the sha256 is checked on every path, the sections are counted before and after, and "could not look" is
+      # exit 2 rather than 0 or 1. It needs no network and takes a few seconds. Exit 2 is "could not run", and fails this step like exit 1.
+      - name: wasmtime archive self-test
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "wasmtime archive self-test" >> "$LINT_FAILURES_FILE"
+          scripts/wasmtime-archive.sh self-test
+          LINT_GUARD_EOF
+
       # Three SDK stampers (Java, Python, Rust; AssemblyScript was a fourth until cleat#4023) each carry the
       # version in their own manifest and their own injection script, with no
       # single source of truth -- so a release bump that touches one site and
