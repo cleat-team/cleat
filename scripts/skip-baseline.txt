@@ -200,6 +200,7 @@ engine	TestIntegrationWorkflowMaxDuration	1
 engine	TestJavaDeferSegmentRunsOnlyTheDefers	1
 engine	TestJavaExportsTheDeferRunner	1
 engine	TestJavaOrdinarySegmentRunsTheBody	1
+engine	TestJavaUpdateHandlerRoundTrip	1
 engine	TestJavaWorkflowExecute	1
 engine	TestMSSQLBlockPredicatesRejectCrossTenantWrites	1
 engine	TestMSSQLClaimStep4LockTimeoutBoundsAGenuinelyLockedRow	1
