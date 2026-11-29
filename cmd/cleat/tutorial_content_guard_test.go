@@ -307,6 +307,16 @@ var tutorialDocs = []tutorialDoc{
 				marker: "func AwaitWebhookEvent(",
 				header: "package main\n\nimport (\n\t\"encoding/json\"\n\t\"fmt\"\n\n\t\"github.com/cleat-team/cleat/cleat\"\n)",
 			},
+			{
+				// A bare statement whose results the prose never reads.
+				marker: `h.PluginCall("notifications", "send_webhook"`,
+				header: "package main\n\nimport (\n\t\"github.com/cleat-team/cleat/cleat\"\n)\n\nfunc _sendWebhookFragment(h cleat.HostCalls) error {",
+				footer: "_, _ = resp, err\n\treturn nil\n}",
+			},
+			{
+				marker: "func verify(secret string",
+				header: "package main\n\nimport (\n\t\"crypto/hmac\"\n\t\"crypto/sha256\"\n\t\"encoding/hex\"\n)",
+			},
 		},
 		// THE MODE'S OWN KNOWN-POSITIVE. A per-block walk that had stopped yielding
 		// snippets would report every block clean, so one block is replaced with
