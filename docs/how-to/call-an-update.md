@@ -108,11 +108,13 @@ state from before the handler ran
 These apply in every SDK unless a line says otherwise.
 
 - **Return JSON text.** In Python, `return json.dumps({...})`; in Java, `return JsonHelper.stringify(map);`. The promise's result is
-  stored as JSON, so a bare string such as `"ok"`, or an empty result, is refused by the
-  database. The refusal is only logged, so the caller's promise stays `pending` and
-  nothing in the API says why, and the SDK's next poll delivers the same request again.
-  To return nothing, return the text `null`. (Derived from the code; not measured on a
-  database for this page.)
+  stored as JSON, so a bare string such as `"ok"` is refused by the database. The refusal
+  is only logged, so the caller's promise stays `pending` and nothing in the API says why,
+  and the request stays `pending` too, so the SDK's next poll delivers it again (in Java
+  the dispatch loop re-polls it until the worker stops). An **empty** result is different:
+  the request is marked completed, only the caller's promise cannot take `""`, so it stays
+  `pending` forever and the request is not delivered again. To return nothing, return the
+  text `null`. (Derived from the code; not measured on a database for this page.)
 - **Know what the payload looks like** (the table above). A string body arrives unquoted,
   so `json.loads` on it fails or reads something else. The example below expects an object.
 - **To reject, raise.** In Python the exception text becomes the promise's `error_msg`
@@ -136,7 +138,8 @@ These apply in every SDK unless a line says otherwise.
 - **Java:** the validator returns `null` (or `""`) to accept, or a message, which becomes
   `error_msg` verbatim and stops the handler from running. The handler returns JSON text. A
   `RuntimeException`'s message becomes `error_msg`, and an exception with an empty message
-  is a success with an empty result.
+  is a success with an empty result, which strands the caller's promise as `pending`
+  forever and is never retried.
 - **Go:** the validator returns `error` and the handler returns `(resultJSON string, err
   error)`; either error's text becomes `error_msg`.
 
@@ -190,7 +193,7 @@ pending updates before it suspends.
 A tight loop of durable calls that never suspends handles no updates. In Python,
 `await_all_children` and `await_any_child` are not dispatch points, and in Java
 `awaitAllChildren` is not. Calling
-`h.dispatch_updates()` before them handles only updates **already pending**; one that
+`h.dispatch_updates()` (Python) or `dispatchUpdates()` (Java) before them handles only updates **already pending**; one that
 arrives during the wait still waits for the run's next dispatch point.
 
 A run already suspended in a dispatching wait is woken, handles the update, and keeps the

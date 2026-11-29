@@ -88,7 +88,7 @@ public class GreetingWorkflow {
             return result;
         }
         hc.cleatLog("Got response: " + response.getValue());
-        result.put("greeting", response.getValue());
+        result.put("greeting", JsonHelper.parse(response.getValue(), Object.class));
         return result;
     }
 }
@@ -229,20 +229,20 @@ public static Map<String, Object> approval(HostCalls hc, Map<String, Object> inp
 ```
 
 A caller sends it with `curl -X POST -H 'Content-Type: application/json' --data
-'{"decision":"approve"}' "$CLEAT/api/workflows/$RUN/update/decide"`. A shorter sleep slice
+'{"decision":"approve"}' -H "Authorization: Bearer $CLEAT_API_KEY" "$CLEAT/api/workflows/$RUN/update/decide"`. A shorter sleep slice
 answers the loop sooner and writes more history.
 
 **The handler contract**
 
 - The handler and the validator receive the request body as JSON text. Send an object and
-  read it with `JsonHelper.parseObject`, which throws on anything that is not an object.
+  read it with `JsonHelper.parseObject`, which throws on any other JSON (a `null` or empty body gives an empty map).
 - **The handler returns JSON text**: `JsonHelper.stringify(map)`, or the text `"null"` to
   return nothing. The caller's promise result is stored as JSON, and the database refuses
   anything else. Two cases. The first was measured (see below); the second is **derived from the code**
   and was not run:
   - a bare word such as `"approved"` fails both writes. The request stays `pending`, the
     caller's promise stays `pending`, the worker logs `complete_update: settling the
-    caller's promise`, the same request is delivered again at the next poll, and a new
+    caller's promise`, the same request is delivered again at the next poll (the Java dispatch loop re-polls it until the worker stops), and a new
     request with the same name is refused with `409 update_already_pending`;
   - an **empty** result (`""`, Java `null`, or an exception with an empty message) marks
     the request completed, but the caller's promise cannot take `""`, so it stays
@@ -257,7 +257,7 @@ answers the loop sooner and writes more history.
 
 **When it runs.** An update is handled at the next dispatch point, not when it arrives. In
 Java the dispatch points are `cleatSleep`/`cleatSleepMs`, `awaitSignals`/`awaitSignalsMs`,
-`awaitChild`, `awaitPromise`/`awaitPromiseMs`, `waitForEventMs`, and a hand call to
+`awaitChild`, `awaitPromise`/`awaitPromiseMs`, `waitForEvent`/`waitForEventMs`, and a hand call to
 `dispatchUpdates()`; each drains every pending update, in order, before it suspends.
 `awaitAllChildren` is **not** a dispatch point. `waitForEventMs` dispatches before it waits
 but does not handle an update that arrives during the wait
@@ -462,7 +462,7 @@ pattern ensures the plugin classpath is resolved only once, at the root level.
 `examples/java-workflow` ships a Gradle **7.6.4** wrapper (`gradlew`); `crates/cleat-java`
 and `examples/saga-java-port` ship none. `cleat build --target java` runs the project's
 `gradlew` if it has one, and otherwise `gradle` from `PATH`. CI builds the example on JDK
-17, because Gradle 7.6.4 fails on JDK 25 and 26
+17, because Gradle 7.6.4 failed on JDK 26.0.1 (measured in CI; JDK 25 is inferred)
 ([cleat#3499](https://github.com/cleat-team/cleat/issues/3499)).
 
 Measured 2026-11-29 on OpenJDK 17.0.19, in projects **outside** a cleat checkout that point
