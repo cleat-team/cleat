@@ -209,7 +209,7 @@ cleat#4511 below.
 - **cleat#4546** (above): a state read right after the promise settles can be stale.
 - **On 0.6.0**, [cleat#4511](https://github.com/cleat-team/cleat/issues/4511): an update
   that arrives while the run is suspended in one long wait is not handled until that wait
-  ends. It is fixed in the next release. Until then, wait in short slices, for example
+  ends. It is fixed in 0.6.1. Until then, wait in short slices, for example
   a loop of 30-second `await_signals`; the cost is one wake per slice per waiting run
   (see the 0.6.0 entry in [CHANGELOG](../../CHANGELOG.md)). Read
   [Upgrading](../operations/upgrading.md) before you upgrade.
