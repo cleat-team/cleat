@@ -59,6 +59,10 @@ const (
 	eventRecheckMaxMs = 300_000
 )
 
+// awaitDivergenceErrCode is the error byte the step dispatcher answers a replay divergence with (reportReplayDivergence packs a literal 1), in every result layout.
+// The await's other error bytes are about writing a delivery: callErrorOutputTruncated and callErrorOutputWriteFailed.
+const awaitDivergenceErrCode byte = 1
+
 // eventRecheckDelayMs is how long iteration `attempt` (0 for the first) waits
 // before re-claiming unprompted: eventRecheckMs doubled `attempt` times, capped at
 // eventRecheckMaxMs.
@@ -179,10 +183,12 @@ func (s *execSession) WaitForEvent(ctx context.Context, m api.Module,
 		}
 
 		written := uint32(uint64(res) >> 40)
-		if callErr := byte((res >> 8) & 0xFF); callErr != 0 {
-			// The plugin failed and the message is already in outPtr. Not a
-			// wait outcome: surfacing it is what the application loop did with
-			// the error it got back.
+		if callErr, errCode := byte((res>>8)&0xFF), byte(res); callErr != 0 || errCode != 0 {
+			// The call failed and the message is already in outPtr. Not a wait outcome: surfacing it is what the application loop did with the error it
+			// got back. TWO bytes say so, and testing only the call-error byte read the other as success (cleat#4368): a replay divergence answers with
+			// call-error 0 and errCode 1, so it was taken for the claim's OUTPUT and reported as "not claim-shaped", the divergence behind a first line
+			// that sent the reader to the plugin's output shape. A call that SUCCEEDED has both bytes zero. (An output too big for the guest's buffer sets
+			// BOTH, call-error 7 and errCode 7, so it was already a failure here; this is not about it.)
 			return res
 		}
 
@@ -197,14 +203,9 @@ func (s *execSession) WaitForEvent(ctx context.Context, m api.Module,
 					pluginName, functionName, written))
 		}
 
-		// What the message may show of `out` (cleat#4321). A call that SUCCEEDED returns what the awaited function produced, which can be a webhook's payload: named by
-		// its size and hash, never printed. A call that returned an error code (a replay divergence returns one, with a zero call-error byte, so it reaches this
-		// check) wrote its own message into the buffer; that is text the engine built, which redacts its own bodies, and it is the only thing that says what
-		// went wrong, so it is shown. Hiding it behind a hash would leave a divergence in a wait with no diagnosis.
+		// What the message may show of `out` (cleat#4321). The call SUCCEEDED, so what it returned is what the awaited function produced, which can be a webhook's
+		// payload: named by its size and hash, never printed. (A failure never gets here: its message is the engine's own and went back to the guest above.)
 		shownOut := redactedBody(out)
-		if byte(res) != 0 {
-			shownOut = out
-		}
 		found, wellFormed := waitForEventClaimFound(out)
 		if !wellFormed {
 			return s.waitForEventFailure(ctx, m, outPtr, outMaxLen,
@@ -229,17 +230,29 @@ func (s *execSession) WaitForEvent(ctx context.Context, m api.Module,
 			waitMs = remaining
 		}
 
-		// The signal-name and payload buffers are scratch: this loop does not
-		// read the wake, it only needs to know the segment may end. The await
+		// The wake's own name and payload are not wanted: this loop does not
+		// read the wake, it only needs to know the segment may end (the buffer
+		// passed is where a divergence message goes, nothing else). The await
 		// RECORDS its own timeout, so a replay of this iteration uses the
 		// recorded value rather than anything computed here.
-		aw := s.DurableAwaitSignals(ctx, m, signalNames, waitMs, 0, 0, 0, 0)
+		//
+		// outPtr serves as BOTH of the await's buffers, a divergence message's and a delivery's (cleat#4368): the claim's output has been read by now and is rewritten
+		// by the next claim, so nothing here needs it. Passing none meant a divergence message had nowhere to go, and the wake's own name (13 bytes) overflowed a
+		// buffer of none and logged "host call output truncated needed=13 capacity=0" once per replayed wake.
+		aw := s.DurableAwaitSignals(ctx, m, signalNames, waitMs, outPtr, outMaxLen, outPtr, outMaxLen)
 		if aw == callSuspendSentinel {
 			// DurableAwaitSignals refused the wait outright (a defer segment, or
 			// a session that has already suspended) or, since cleat#3378,
 			// suspended on it. Propagate the stop unchanged: the guest's
 			// suspend check decodes it as a stop.
 			return aw
+		}
+		if byte(aw) == awaitDivergenceErrCode {
+			// The await did not answer: a replay divergence, whose message the dispatcher wrote at outPtr (cleat#4368). It was read as "no suspension, no signal",
+			// an expired wait, and the loop went round and re-claimed, so a history that no longer matched the workflow was answered by whatever record came next.
+			// Return it as the claim's divergence is returned: call-error 0 and the error byte, the message in the buffer. Any OTHER code is the wake's own
+			// delivery not fitting the scratch buffer, which this loop does not read.
+			return packDurableCallResult(int((uint64(aw)>>32)&0xFFFF), callErrorUnknown, awaitDivergenceErrCode)
 		}
 		if s.suspendErr != nil {
 			// The await suspended the run, so this segment ends here -- and the
