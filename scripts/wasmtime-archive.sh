@@ -418,7 +418,15 @@ embed() {
     [ "$(sha256_of "$lib")" = "$want" ] || finding "$p: the library in $from no longer matches the digest prepare recorded; it was changed after it was verified"
     # A .part is removed by on_exit if a check below refuses the library, so a refusal leaves no tarball and no half of one for a release step to pick up.
     CLEANUP+=("$out/$p.tar.gz.part")
-    ( cd "$from" && { echo "build/$p/libwasmtime.a"; find build/include -name '*.h' -type f | sort; } | tar -cf - -T - ) | gzip -n -9 > "$out/$p.tar.gz.part"
+    # COPYFILE_DISABLE: on macOS, bsdtar writes a file's extended attributes (com.apple.provenance, which a sandboxed process puts on everything it creates) as an
+    # AppleDouble sibling entry, ._name, beside it. bsdtar HIDES those entries when it lists or extracts, so a listing looks clean; the Go that unpacks the tarball
+    # on a user's machine saw them as files, wrote build/<platform>/._libwasmtime.a, and the linker rejected it ("invalid linker input file"). Found by the
+    # end-to-end run (cleat#4609); the check just below looks at the raw bytes for the same reason.
+    ( cd "$from" && { echo "build/$p/libwasmtime.a"; find build/include -name '*.h' -type f | sort; } | COPYFILE_DISABLE=1 tar -cf - -T - ) | gzip -n -9 > "$out/$p.tar.gz.part"
+    # Raw bytes, not `tar -t`: a listing by the tar that made it is the thing that hides the entry. "/._" is how a name appears in a header.
+    if gzip -dc "$out/$p.tar.gz.part" | LC_ALL=C grep -aq '/\._'; then
+      finding "$p: the tarball carries an AppleDouble (._*) entry, which would be written into a user's project as a file the linker rejects"
+    fi
     x="$work/$p"; mkdir -p "$x"
     tar -xzf "$out/$p.tar.gz.part" -C "$x" || unmeasured "could not unpack the tarball just made for $p"
     # The round trip: what comes OUT of the tarball is what is counted below and what the manifest records. This guards a tar or gzip that mangles a file
@@ -629,6 +637,16 @@ self_test() {
   rc=0; out=$(run env WASMTIME_ARCHIVE_NO_OBJCOPY=1 "$me" embed --from "$e_dest" --out "$work/emb-noobjcopy" 2>&1) || rc=$?
   expect "embed with no objcopy is exit 2 and UNMEASURED, and wrote no tarball (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'UNMEASURED' && printf '%s' "$out" | grep -q 'no objcopy was found' && [ ! -e "$work/emb-noobjcopy/$plat.tar.gz" ] && echo 0 || echo 1)"
   expect "a refusal leaves no .part behind" "$([ -z "$(find "$work/emb-bad-out" "$work/emb-noobjdump" "$work/emb-noobjcopy" -name '*.part' 2>/dev/null)" ] && echo 0 || echo 1)"
+  # extended attributes: on macOS bsdtar would write each as a hidden ._ entry (see embed). The files get an attribute, embed must still pack only the library and
+  # headers, and the RAW bytes of the tarball must hold no ._ name. Only where bsdtar does this; GNU tar writes no AppleDouble entries and has nothing to test.
+  if [ "$(uname -s)" = Darwin ]; then
+    cp -R "$e_dest" "$work/emb-xattr"; chmod -R u+w "$work/emb-xattr"
+    xattr -w com.cleat.selftest 1 "$work/emb-xattr/build/$plat/libwasmtime.a" "$work/emb-xattr/build/include/wasmtime.h" 2>/dev/null || xattr -w com.cleat.selftest 1 "$work/emb-xattr/build/$plat/libwasmtime.a"
+    rc=0; out=$(run "$me" embed --from "$work/emb-xattr" --out "$work/emb-xattr-out" 2>&1) || rc=$?
+    expect "embed of files that carry extended attributes packs no AppleDouble entry (rc=$rc)" "$([ "$rc" = 0 ] && ! gzip -dc "$work/emb-xattr-out/$plat.tar.gz" | LC_ALL=C grep -aq '/\._' && echo 0 || echo 1)"
+  else
+    echo "ok   (not run: only bsdtar on macOS writes AppleDouble entries; this host is $(uname -s))"
+  fi
   mkdir -p "$work/emb-none"
   rc=0; out=$(run "$me" embed --from "$work/emb-none" --out "$work/emb-none-out" 2>&1) || rc=$?
   expect "embed on a directory that was never prepared is UNMEASURED, not a pass (rc=$rc, want 2)" "$([ "$rc" = 2 ] && echo 0 || echo 1)"
