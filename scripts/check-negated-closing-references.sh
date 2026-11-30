@@ -98,7 +98,12 @@ case "$1" in
     case "$json" in
       body)                    printf '%s' "${STUB_BODY-}" ;;
       closingIssuesReferences) printf '%s' "${STUB_CLOSING-}" ;;
-      baseRefOid,headRefOid)   printf '%s %s' "${STUB_BASE-}" "${STUB_HEAD-}" ;;
+      baseRefOid,headRefOid)
+        # STUB_OIDS, when SET (even to ""), is printed verbatim: the self-test's way to make gh
+        # answer with nothing (cleat#4460) or with a trailing newline. Unset: "<base> <head>",
+        # no newline, as before.
+        if [ -n "${STUB_OIDS+set}" ]; then printf '%s' "$STUB_OIDS"
+        else printf '%s %s' "${STUB_BASE-}" "${STUB_HEAD-}"; fi ;;
       commits)                 # the OLD route, capped like the real gh: the OLDEST 100, in order.
         # NOT `git log --reverse --max-count=100`: git applies the limit BEFORE reversing, which
         # returns the NEWEST 100 -- the ones holding the last commit -- and a stub that returns
@@ -148,7 +153,8 @@ STUB_GH
     check "$label" "$want_rc" "$want_text" "$rc" "$out"
   }
 
-  # 3a. A negated reference the field confirms -- the FINDING status, 1.
+  # 3a. A negated reference the field confirms -- the FINDING status, 1. (The oids reach the
+  # wrapper with no trailing newline here: one of three shapes, see 3h and 3i.)
   make_fixture "$stub_dir/small.git" 1 0 "" >/dev/null
   run_case "both set, a finding" 1 "NEGATED CLOSING REFERENCE" "$stub_dir/small.git" 1 \
       'This does not close #1980.' '[1980]'
@@ -194,6 +200,25 @@ STUB_GH
   chmod +x "$stub_dir/broken/gh"
   rc=0; out=$(PATH="$stub_dir/broken:$PATH" PR_NUMBER=1 REPO=owner/repo bash "$self_path" 2>&1) || rc=$?
   check "gh fails" 2 "UNMEASURED: could not read the PR's" "$rc" "$out"
+
+  # 3h. gh succeeds and prints NOTHING for the two oids (cleat#4460). `read` fails on an empty
+  # file; under `set -e` that used to exit 1 -- the FINDING status -- with no message, before
+  # the UNMEASURED check on the next line was reached.
+  STUB_OIDS="" run_case "gh prints no base and head commit" 2 \
+      "UNMEASURED: gh returned no base and head commit" "$stub_dir/small.git" 1 \
+      'Adds the audit.' '[]'
+
+  # 3i. The oids WITH a trailing newline, as real `gh --jq` prints them. 3a-3f cover the
+  # no-trailing-newline shape (the stub's default), 3h the empty one. All three must read.
+  small_base=$(git -C "$stub_dir/small.git" rev-parse refs/heads/base)
+  small_head=$(git -C "$stub_dir/small.git" rev-parse refs/pull/1/head)
+  STUB_OIDS="$small_base $small_head"$'\n' run_case "oids end in a newline, a finding" 1 \
+      "NEGATED CLOSING REFERENCE" "$stub_dir/small.git" 1 'This does not close #1980.' '[1980]'
+
+  # 3j. A whitespace-only answer: no oids either, so UNMEASURED, not a silent 1.
+  STUB_OIDS=" " run_case "gh prints only a space for the oids" 2 \
+      "UNMEASURED: gh returned no base and head commit" "$stub_dir/small.git" 1 \
+      'Adds the audit.' '[]'
 
   if [ "$failures" -ne 0 ]; then
     echo "self-test: $failures case(s) failed" >&2
@@ -289,8 +314,11 @@ fetch() {
 fetch "$work_dir/pr_body" "body" body '.body // ""'
 fetch "$work_dir/closing_issues" "closing references" closingIssuesReferences '[.closingIssuesReferences[].number]'
 fetch "$work_dir/oids" "base and head commits" baseRefOid,headRefOid '"\(.baseRefOid) \(.headRefOid)"'
-# `|| [ -n ... ]`: `read` fails on a last line with no newline although it has filled the variables.
-read -r base_oid head_oid < "$work_dir/oids" || [ -n "${head_oid-}" ]
+# `|| true`: `read` returns non-zero both on a last line with no newline (it has still filled the
+# variables) and on an EMPTY file (it has not). Either way the next line decides, so an empty
+# answer from gh reaches `unmeasured` (2) rather than `set -e` exiting with 1, the finding
+# status (cleat#4460).
+read -r base_oid head_oid < "$work_dir/oids" || true
 [ -n "${base_oid-}" ] && [ -n "${head_oid-}" ] || unmeasured "gh returned no base and head commit for PR $PR_NUMBER."
 expected=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .commits) \
   || unmeasured "could not read the PR's commit count with gh (PR $PR_NUMBER in $REPO)."
