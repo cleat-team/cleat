@@ -39,8 +39,8 @@ func atWait(t *testing.T, wait string, opts ...engine.EngineOption) {
 	if !done {
 		t.Fatalf("the update pending at the %s wait was not served: it is not a dispatch point", wait)
 	}
-	if result != "echo:via-"+wait || errMsg != "" {
-		t.Errorf("the update was settled as (%q, %q), want (echo:via-%s, no error)", result, errMsg, wait)
+	if result != `"echo:via-`+wait+`"` || errMsg != "" {
+		t.Errorf("the update was settled as (%q, %q), want (\"echo:via-%s\", no error)", result, errMsg, wait)
 	}
 	if _, ok := store.resolved[prom]; !ok {
 		t.Errorf("the caller's promise was not resolved (resolved=%v rejected=%v)", store.resolved, store.rejected)

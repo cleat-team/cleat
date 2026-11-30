@@ -107,14 +107,20 @@ state from before the handler ran
 
 These apply in every SDK unless a line says otherwise.
 
-- **Return JSON text.** In Python, `return json.dumps({...})`; in Java, `return JsonHelper.stringify(map);`. The promise's result is
-  stored as JSON, so a bare string such as `"ok"` is refused by the database. The refusal
-  is only logged, so the caller's promise stays `pending` and nothing in the API says why,
-  and the request stays `pending` too, so the SDK's next poll delivers it again (in Java
-  the dispatch loop re-polls it until the worker stops). An **empty** result is different:
-  the request is marked completed, only the caller's promise cannot take `""`, so it stays
-  `pending` forever and the request is not delivered again. To return nothing, return the
-  text `null`. (Derived from the code; not measured on a database for this page.)
+- **Return JSON text.** In Python, `return json.dumps({...})`; in Java, `return JsonHelper.stringify(map);`.
+  The result is stored as JSON, and **a handler's result must be a JSON document**: a bare
+  `done` is not one (the JSON text for that string is `"done"`, quotes included). A result that is not JSON fails the update at once, with the same message
+  on every database: the caller's promise is `rejected` with
+  `an update handler's result must be a JSON document; got "done"` and the request is
+  completed with that error; the handler is not run again. (Before 0.6.1 the database refused
+  it, the refusal was only logged, the caller's promise stayed `pending` and the SDK's next
+  poll delivered the same request again, running the handler again about 88 times a second
+  on PostgreSQL, measured: cleat#4611.) An **empty** result is an outcome and resolves the caller's
+  promise with `null` (before 0.6.1 the request was completed but the promise stayed `pending`
+  forever). To return nothing explicitly, return the text `null`. If the
+  outcome cannot be stored for another reason (a deadlock, a lost connection), the update
+  fails the same way with `the update ran but its outcome could not be stored: <the store's
+  error>`.
 - **Know what the payload looks like** (the table above). A string body arrives unquoted,
   so `json.loads` on it fails or reads something else. The example below expects an object.
 - **To reject, raise.** In Python the exception text becomes the promise's `error_msg`
@@ -138,8 +144,7 @@ These apply in every SDK unless a line says otherwise.
 - **Java:** the validator returns `null` (or `""`) to accept, or a message, which becomes
   `error_msg` verbatim and stops the handler from running. The handler returns JSON text. A
   `RuntimeException`'s message becomes `error_msg`, and an exception with an empty message
-  is a success with an empty result, which strands the caller's promise as `pending`
-  forever and is never retried.
+  is a success with an empty result, which resolves the caller's promise with `null`.
 - **Go:** the validator returns `error` and the handler returns `(resultJSON string, err
   error)`; either error's text becomes `error_msg`.
 
