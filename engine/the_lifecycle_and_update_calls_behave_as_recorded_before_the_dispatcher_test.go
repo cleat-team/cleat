@@ -13,6 +13,8 @@ package engine
 //   - poll_update with no update store answers 0 BEFORE any refusal, so a poll with nothing to poll is not newly refused in a stopping or a suspended session.
 //   - poll_update answers "nothing found" for another call's record WITHOUT consuming it, without reading the store and without leaving replay.
 //   - complete_update on a replay does not settle again (#818), and settles once on a fresh run, after recording.
+//     The result in those rows is the JSON document `"ok"`: a result that is not JSON is recorded as a failed update since cleat#4611 (its own tests are in
+//     a_failed_update_outcome_fails_the_update_test.go), so the rows use a result that was never affected.
 
 import (
 	"context"
@@ -221,17 +223,17 @@ func TestTheLifecycleAndUpdateCallsBehaveAsRecordedBeforeTheDispatcher(t *testin
 		{name: "complete_update replay: the recorded outcome is consumed and NOTHING is settled again (#818)", call: complete(key, "r", ""),
 			hist: []EventRecord{{Step: 0, EventType: EventTypeUpdateCompleted, UpdateHandlerName: "add", UpdateRequestID: key}}, want: lifecycleWant{word: 0, step: 1, replaying: true}},
 		{name: "complete_update replay: a record of another type is a divergence", call: complete(key, "r", ""), hist: []EventRecord{aCall}, want: lifecycleWant{word: divergence, step: 0, replaying: true}},
-		{name: "complete_update fresh: records the outcome, completes the row and resolves the caller's promise", call: complete(key, "ok", ""),
-			want: lifecycleWant{word: 0, recs: []string{fmt.Sprintf(`update_completed step=0 new_input="" version=0 handler="add" request=%q payload="" response="ok" err=""`, key)}, step: 1,
-				completed: []string{"add|ok|"}, resolved: []string{"prom-1|ok"}}},
+		{name: "complete_update fresh: records the outcome, completes the row and resolves the caller's promise", call: complete(key, `"ok"`, ""),
+			want: lifecycleWant{word: 0, recs: []string{fmt.Sprintf(`update_completed step=0 new_input="" version=0 handler="add" request=%q payload="" response="\"ok\"" err=""`, key)}, step: 1,
+				completed: []string{`add|"ok"|`}, resolved: []string{`prom-1|"ok"`}}},
 		{name: "complete_update fresh with an error: the caller's promise is REJECTED and not resolved", call: complete(key, "", "boom"),
 			want: lifecycleWant{word: 0, recs: []string{fmt.Sprintf(`update_completed step=0 new_input="" version=0 handler="add" request=%q payload="" response="" err="boom"`, key)}, step: 1,
 				completed: []string{"add||boom"}, rejected: []string{"prom-1|boom"}}},
-		{name: "complete_update fresh for a request with no promise: the row is completed and nothing is settled", call: complete(updateRequestKey(UpdateRequestInfo{UpdateName: "add"}), "ok", ""),
-			want: lifecycleWant{word: 0, recs: []string{fmt.Sprintf(`update_completed step=0 new_input="" version=0 handler="add" request=%q payload="" response="ok" err=""`, updateRequestKey(UpdateRequestInfo{UpdateName: "add"}))}, step: 1,
-				completed: []string{"add|ok|"}}},
-		{name: "complete_update fresh with NO update store: records the outcome and answers success", call: complete(key, "ok", ""), noStore: true,
-			want: lifecycleWant{word: 0, recs: []string{fmt.Sprintf(`update_completed step=0 new_input="" version=0 handler="add" request=%q payload="" response="ok" err=""`, key)}, step: 1}},
+		{name: "complete_update fresh for a request with no promise: the row is completed and nothing is settled", call: complete(updateRequestKey(UpdateRequestInfo{UpdateName: "add"}), `"ok"`, ""),
+			want: lifecycleWant{word: 0, recs: []string{fmt.Sprintf(`update_completed step=0 new_input="" version=0 handler="add" request=%q payload="" response="\"ok\"" err=""`, updateRequestKey(UpdateRequestInfo{UpdateName: "add"}))}, step: 1,
+				completed: []string{`add|"ok"|`}}},
+		{name: "complete_update fresh with NO update store: records the outcome and answers success", call: complete(key, `"ok"`, ""), noStore: true,
+			want: lifecycleWant{word: 0, recs: []string{fmt.Sprintf(`update_completed step=0 new_input="" version=0 handler="add" request=%q payload="" response="\"ok\"" err=""`, key)}, step: 1}},
 		{name: "complete_update fresh in a stopping state: refused with the stop word, nothing recorded or settled", call: complete(key, "ok", ""), mod: stopping, want: lifecycleWant{word: stopWord}},
 		{name: "complete_update fresh after a suspension: refused with the stop word, nothing recorded or settled", call: complete(key, "ok", ""), mod: suspended, want: lifecycleWant{word: stopWord, susp: "earlier||0"}},
 	}
