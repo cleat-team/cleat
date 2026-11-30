@@ -114,7 +114,7 @@ external query back to it -- it worked only inside each SDK's own
 in-process test harness, which called the registered closure directly. See
 `docs/determinism.md`, "Why there is no RegisterQueryHandler". A new SDK
 should expose `set_query_state` (queryable state any caller can read via
-`GET /api/workflows/:id/query?key=X`) instead.
+`GET /api/workflows/:id/query?key=X`) instead, and link [Find a run by a value it published](../how-to/find-a-run.md) from that README's `set_query_state` entry, with the note on the window search for deployments that seal payloads.
 
 ### Lifecycle
 
