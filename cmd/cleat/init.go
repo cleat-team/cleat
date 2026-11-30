@@ -69,15 +69,19 @@ func runInit(args []string) {
 		os.Exit(1)
 	}
 	// Before failed.report: a tidy failure stays the LAST thing init prints (cleat#3533), and this hint is not about it.
-	if hint := setupWasmtimeHint(projectName, goVersionOf()); hint != "" {
+	if hint := setupWasmtimeHint(projectName, goVersionOf(projectName)); hint != "" {
 		fmt.Print(hint)
 	}
 	failed.report(os.Stderr)
 }
 
-// goVersionOf is the running toolchain's version as `go env GOVERSION` reports it, "" if go cannot be asked.
-func goVersionOf() string {
-	out, err := exec.Command("go", "env", "GOVERSION").Output()
+// goVersionOf is the toolchain's version as `go env GOVERSION` reports it FROM THE PROJECT'S DIRECTORY, "" if go cannot be asked. In the project
+// because that is where `go test` will run: with GOTOOLCHAIN=auto its go.mod's go and toolchain lines can select a newer toolchain than the one running
+// init (found in review of #4633).
+func goVersionOf(dir string) string {
+	cmd := exec.Command("go", "env", "GOVERSION")
+	cmd.Dir = dir
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
