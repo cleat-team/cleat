@@ -239,7 +239,7 @@ func TestAFailedWakeInsideTheSettleTransactionIsReturnedAndRollsTheWritesBack(t 
 			}
 			t.Cleanup(func() { _, _ = ddl.Exec(d.drop) })
 
-			// Each way the wake runs inside a transaction on this dialect: the combined settle (both dialects) and, on SQL Server, the separate ResolvePromise.
+			// Each way the wake runs inside a transaction: the combined settle, and the separate ResolvePromise and RejectPromise.
 			type call struct {
 				name string
 				run  func() error
@@ -247,10 +247,10 @@ func TestAFailedWakeInsideTheSettleTransactionIsReturnedAndRollsTheWritesBack(t 
 			calls := []call{{"SettleUpdateOutcome", func() error {
 				return store.(UpdateOutcomeStore).SettleUpdateOutcome(ctx, wfID, rid, "prom-wake-"+d.name, `{"ok":true}`, "")
 			}}}
-			if d.dialect == testutil.DialectMSSQL {
-				calls = append(calls, call{"ResolvePromise", func() error { return store.ResolvePromise(ctx, "prom-wake-"+d.name, `{"ok":true}`) }},
-					call{"RejectPromise", func() error { return store.RejectPromise(ctx, "prom-wake-"+d.name, "x") }})
-			}
+			// The separate ResolvePromise and RejectPromise run the wake inside a transaction on both dialects (SQL Server's since #4614, MySQL's since cleat#4618, where they were
+			// two autocommit statements and a failed wake left a settled promise whose run was not woken: the API answered "resolved" and the run resumed only at its deadline).
+			calls = append(calls, call{"ResolvePromise", func() error { return store.ResolvePromise(ctx, "prom-wake-"+d.name, `{"ok":true}`) }},
+				call{"RejectPromise", func() error { return store.RejectPromise(ctx, "prom-wake-"+d.name, "x") }})
 			for _, c := range calls {
 				err := c.run()
 				t.Logf("%s on %s with the wake failing returned: %v (transient=%v)", c.name, d.name, err, isTransientStoreError(err))
