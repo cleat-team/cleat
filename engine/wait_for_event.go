@@ -54,14 +54,14 @@ type eventWaiter interface {
 // record, so a replay uses the recorded value and a change here cannot move an
 // existing history's deadline. engine/testdata/wait_for_event_history_pre3806.json
 // is a history recorded by the 6 s code and replayed by this one.
-// awaitDivergenceErrCode is the error byte the step dispatcher answers a replay divergence with (reportReplayDivergence packs a literal 1), in every result layout.
-// The await's other error bytes are about writing a delivery: callErrorOutputTruncated and callErrorOutputWriteFailed.
-const awaitDivergenceErrCode byte = 1
-
 const (
 	eventRecheckMs    = 6000
 	eventRecheckMaxMs = 300_000
 )
+
+// awaitDivergenceErrCode is the error byte the step dispatcher answers a replay divergence with (reportReplayDivergence packs a literal 1), in every result layout.
+// The await's other error bytes are about writing a delivery: callErrorOutputTruncated and callErrorOutputWriteFailed.
+const awaitDivergenceErrCode byte = 1
 
 // eventRecheckDelayMs is how long iteration `attempt` (0 for the first) waits
 // before re-claiming unprompted: eventRecheckMs doubled `attempt` times, capped at
