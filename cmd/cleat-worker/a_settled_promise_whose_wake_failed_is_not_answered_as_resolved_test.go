@@ -202,12 +202,15 @@ func TestASettledPromiseWhoseWakeFailedIsNotAnsweredAsResolvedOnMySQL(t *testing
 
 			// FAULT: a trigger in the tenant database fails exactly the wake statement.
 			b, pb := startParked()
+			// The tenant database is SERVER-WIDE ("cleat_" + the tenant id), not per scratch database, so an unscoped trigger would fail every default-tenant promise wake on this MySQL
+			// instance while it exists, other sessions' runs included, and a harness timeout would leak it. It fires for THIS run only (cleat-review, #4627), and is dropped first
+			// as well as last.
 			const trigger = "cleat_00000000_0000_0000_0000_000000000000.zz_4618_fail_wake"
 			if _, err := owner.Exec(`DROP TRIGGER IF EXISTS ` + trigger); err != nil {
 				t.Fatalf("dropping a stale trigger: %v", err)
 			}
 			if _, err := owner.Exec(`CREATE TRIGGER ` + trigger + ` BEFORE UPDATE ON cleat_00000000_0000_0000_0000_000000000000.workflow_instances FOR EACH ROW
-				BEGIN IF NEW.promise_seq <> OLD.promise_seq THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected wake failure'; END IF; END`); err != nil {
+				BEGIN IF NEW.id = '` + b + `' AND NEW.promise_seq <> OLD.promise_seq THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected wake failure'; END IF; END`); err != nil {
 				t.Fatalf("creating the failure trigger: %v", err)
 			}
 			defer owner.Exec(`DROP TRIGGER IF EXISTS ` + trigger)
