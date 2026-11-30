@@ -639,6 +639,9 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 	if err := s.queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if err := listOrderError(filter); err != nil {
+		return nil, err
+	}
 
 	tx, err := s.beginTxWithRLS(ctx)
 	if err != nil {
@@ -655,8 +658,11 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 	)
 
 	applyWorkflowFilters(qb, d, filter, "l.id")
-	if filter.HasQueryStateCondition() {
-		qb.AddCondition("p.tenant_id = %s", s.tenantID) // see CountWorkflows
+	if filter.HasQueryStateCondition() || filter.After != nil {
+		// A keyset position names no tenant, so a page after a position is scoped here as well as by row-level
+		// security: a cursor is a value a caller hands back, and it must not be able to reach a row the
+		// connection's policy did not already allow (cleat#4541; see CountWorkflows for the same on a state filter).
+		qb.AddCondition("p.tenant_id = %s", s.tenantID)
 	}
 	applyWorkflowListPaging(qb, d, filter, "l.id")
 

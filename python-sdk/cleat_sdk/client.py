@@ -46,7 +46,24 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class ListPage:
+    """One page of :meth:`CleatClient.list_page`.
+
+    ``runs`` is the page, ``total`` the worker's ``X-Total-Count`` for the whole
+    filter, and ``next_cursor`` the ``X-Next-Cursor`` to pass as ``cursor=`` for
+    the page after this one. ``next_cursor`` is ``None`` on a page shorter than
+    ``limit``, which is the last page; a page of exactly ``limit`` runs that is
+    also the last yields a cursor whose page is empty.
+    """
+
+    runs: list[dict]
+    total: int
+    next_cursor: str | None
 
 
 class CleatAPIError(RuntimeError):
@@ -421,6 +438,80 @@ class CleatClient:
             ``(runs, total)``, where ``total`` is the worker's ``X-Total-Count``
             for the whole filter, not the length of this page.
         """
+        page = self.list_page(
+            def_name,
+            state,
+            status,
+            limit,
+            offset,
+            state_ne=state_ne,
+            state_in=state_in,
+            state_not_in=state_not_in,
+            include_state=include_state,
+            state_keys=state_keys,
+        )
+        return page.runs, page.total
+
+    def list_page(
+        self,
+        def_name: str | None = None,
+        state: dict[str, str] | None = None,
+        status: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+        *,
+        state_ne: dict[str, str] | None = None,
+        state_in: dict[str, Sequence[str]] | None = None,
+        state_not_in: dict[str, Sequence[str]] | None = None,
+        include_state: bool = False,
+        state_keys: Sequence[str] | None = None,
+        order_by: str | None = None,
+        direction: str | None = None,
+        cursor: str | None = None,
+    ) -> ListPage:
+        """:meth:`list`, ordered and paged by a cursor, returning the cursor too.
+
+        ``GET /api/workflows``. Takes every argument :meth:`list` takes, and:
+
+        Parameters
+        ----------
+        order_by : str or None
+            ``"created_at"`` is the only order, and is the default. Anything else
+            is refused by the worker with a 400 naming it, including a published
+            state key: ordering by one scans every run and is not supported yet.
+            To order by a field the app published, fetch a filtered page and
+            order it yourself.
+        direction : str or None
+            ``"desc"`` (the default, newest first) or ``"asc"`` (oldest first).
+            Runs created at the same instant are ordered by id in the same
+            direction, so the order is total.
+        cursor : str or None
+            The ``next_cursor`` of the previous page: the page after it. A cursor
+            is a position in the listing and does not shift when a run arrives at
+            the front, which an ``offset`` does. It is for one listing: the same
+            filter and direction (a different ``limit`` is fine), and it cannot be
+            combined with ``offset``; the worker answers 400 for either.
+
+        A worker that encrypts published state answers a state filter by
+        searching a window of recent runs, newest first, and answers 422 for
+        ``direction="asc"`` and for ``cursor`` there.
+
+        Returns
+        -------
+        ListPage
+            ``runs``, ``total`` and ``next_cursor``. Loop until ``next_cursor``
+            is ``None``::
+
+                page = client.list_page(def_name="intake", order_by="created_at",
+                                        direction="asc", limit=100)
+                while True:
+                    handle(page.runs)
+                    if page.next_cursor is None:
+                        break
+                    page = client.list_page(def_name="intake", order_by="created_at",
+                                            direction="asc", limit=100,
+                                            cursor=page.next_cursor)
+        """
         params: list[tuple[str, str]] = []
         if def_name is not None:
             params.append(("def_name", def_name))
@@ -447,11 +538,21 @@ class CleatClient:
             params.append(("include", "state"))
         if state_keys:
             params.append(("state_keys", ",".join(state_keys)))
+        if order_by is not None:
+            params.append(("order_by", order_by))
+        if direction is not None:
+            params.append(("direction", direction))
+        if cursor is not None:
+            params.append(("cursor", cursor))
         qs = urllib.parse.urlencode(params)
         _status, response, headers = self._request_full("GET", "/api/workflows" + (f"?{qs}" if qs else ""))
         runs = json.loads(response)
         total = headers.get("X-Total-Count")
-        return runs, int(total) if total is not None else len(runs)
+        return ListPage(
+            runs=runs,
+            total=int(total) if total is not None else len(runs),
+            next_cursor=headers.get("X-Next-Cursor") or None,
+        )
 
     def send_update(
         self,

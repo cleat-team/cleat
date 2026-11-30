@@ -222,6 +222,7 @@ func TestAPythonClientWorksAgainstARealWorker(t *testing.T) {
 		"get_query_state and query",
 		"list",
 		"list with the state operators and include_state",
+		"list_page, oldest first, by cursor",
 		"update, and send_update",
 		"a handler's refusal raises UpdateRejected",
 		"retry_if_pending",

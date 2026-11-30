@@ -19,14 +19,14 @@ from cleat_sdk.client import CleatAPIError, CleatClient, UpdateRejected
 
 
 class _Worker:
-    """Records requests; answers from a script of (status, body) per (method, path)."""
+    """Records requests; answers from a script of (status, body[, headers]) per (method, path)."""
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, str, dict, str]] = []
-        self.script: dict[tuple[str, str], list[tuple[int, object]]] = {}
+        self.script: dict[tuple[str, str], list[tuple]] = {}
         self.url = ""
 
-    def on(self, method: str, path: str, *answers: tuple[int, object]) -> None:
+    def on(self, method: str, path: str, *answers: tuple) -> None:
         self.script[(method, path)] = list(answers)
 
     def handler(self):
@@ -39,12 +39,16 @@ class _Worker:
                 worker.requests.append((self.command, self.path, dict(self.headers), body))
                 answers = worker.script.get((self.command, self.path.split("?")[0]))
                 if not answers:
-                    status, payload = 404, {"error": "not found"}
+                    answer: tuple = (404, {"error": "not found"})
                 else:
                     # the last answer repeats, so a script of one answers every request the same way
-                    status, payload = answers[0] if len(answers) == 1 else answers.pop(0)
+                    answer = answers[0] if len(answers) == 1 else answers.pop(0)
+                status, payload = answer[0], answer[1]
+                extra = answer[2] if len(answer) > 2 else {}
                 raw = json.dumps(payload).encode()
                 self.send_response(status)
+                for name, value in extra.items():
+                    self.send_header(name, value)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
@@ -232,6 +236,48 @@ def test_list_sends_the_state_operators_and_the_request_for_state(worker):
 def test_list_asks_for_nothing_extra_by_default(worker):
     worker.on("GET", "/api/workflows", (200, []))
     CleatClient(worker.url).list("order")
+    assert worker.requests[0][1] == "/api/workflows?def_name=order"
+
+
+def test_list_page_returns_the_cursor_the_worker_sent_and_the_total(worker):
+    worker.on("GET", "/api/workflows", (200, [{"id": "a"}], {"X-Total-Count": "7", "X-Next-Cursor": "c2"}))
+    page = CleatClient(worker.url).list_page("order", limit=1, order_by="created_at", direction="asc")
+    assert (page.runs, page.total, page.next_cursor) == ([{"id": "a"}], 7, "c2")
+    got = urllib.parse.parse_qsl(worker.requests[0][1].split("?", 1)[1])
+    assert sorted(got) == sorted(
+        [("def_name", "order"), ("limit", "1"), ("order_by", "created_at"), ("direction", "asc")]
+    )
+
+
+def test_list_page_has_no_cursor_on_the_last_page(worker):
+    # No X-Next-Cursor header is None, so a loop ending on `next_cursor is None` ends on the worker's say-so.
+    worker.on("GET", "/api/workflows", (200, [{"id": "a"}], {"X-Total-Count": "1"}))
+    assert CleatClient(worker.url).list_page(order_by="created_at").next_cursor is None
+
+
+def test_list_page_sends_the_cursor_back_unchanged(worker):
+    worker.on("GET", "/api/workflows", (200, []))
+    CleatClient(worker.url).list_page("order", limit=50, cursor="eyJ2IjoxfQ+/=")
+    got = dict(urllib.parse.parse_qsl(worker.requests[0][1].split("?", 1)[1]))
+    assert got["cursor"] == "eyJ2IjoxfQ+/="
+
+
+def test_list_page_asks_for_no_order_unless_given_one(worker):
+    worker.on("GET", "/api/workflows", (200, []))
+    CleatClient(worker.url).list_page("order")
+    assert worker.requests[0][1] == "/api/workflows?def_name=order"
+
+
+def test_a_worker_refusal_of_an_order_is_raised_with_its_message(worker):
+    worker.on("GET", "/api/workflows", (400, {"error": "order_by supports only created_at (got \"state.status\")"}))
+    with pytest.raises(CleatAPIError, match="only created_at"):
+        CleatClient(worker.url).list_page(order_by="state.status")
+
+
+def test_list_keeps_returning_a_pair_and_sends_nothing_new(worker):
+    worker.on("GET", "/api/workflows", (200, [{"id": "a"}], {"X-Next-Cursor": "c2"}))
+    runs, total = CleatClient(worker.url).list("order")
+    assert (runs, total) == ([{"id": "a"}], 1)
     assert worker.requests[0][1] == "/api/workflows?def_name=order"
 
 

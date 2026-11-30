@@ -35,7 +35,7 @@ long segment is found by what it published at the segment before.
 | **A bare `state=`** | A `400`: the parameter needs a key, `state.<key>=<value>`. |
 | **Other filters** | They compose: `?state.order_id=123&status=ready&def_name=process-order`. |
 | **Scope** | Your tenant only. On PostgreSQL the statement names the tenant itself, so this holds even on a connection that bypasses row-level security; SQL Server applies its policy to every connection, and MySQL keeps each tenant in its own database. |
-| **Paging** | `limit` and `offset` work as on the plain listing, and `X-Total-Count` counts the filtered set. |
+| **Paging** | `limit` and `offset` work as on the plain listing, and `X-Total-Count` counts the filtered set. To walk a listing that is changing, [page by cursor](#order-oldest-first-and-page-by-cursor) instead. |
 
 The dashboard's **Workflows** page has a box for the same thing: type `order_id=123`,
 press Enter or **Search**, and **Clear** to go back. A value may contain `=`; spaces
@@ -131,6 +131,63 @@ fixed; it is not a flag.
 PostgreSQL, MySQL and SQL Server answer the same questions the same way. Only
 PostgreSQL has a documented index for it, below, and only PostgreSQL can seal the state
 (next section).
+
+### Order oldest first, and page by cursor
+
+A listing is newest first. Two parameters change that, and a third pages without the shift an
+`offset` has:
+
+| parameter | |
+|---|---|
+| `order_by=created_at` | The only order there is, and what you get without it. Naming it asks for a cursor in the response (below). |
+| `direction=asc` or `desc` | `desc` (newest first) is the default; `asc` is oldest first. Runs created at the same instant are ordered by id in the same direction, so the order is total and the second half of a tie is never skipped. Anything else is a `400`. |
+| `cursor=<X-Next-Cursor>` | The page after the one that sent it. |
+
+```bash
+# the oldest 100 runs of a definition, then the next 100, until there is no cursor
+curl -si "http://localhost:8080/api/workflows?def_name=order&order_by=created_at&direction=asc&limit=100"
+#   X-Next-Cursor: eyJ2IjoxLCJ0IjoiMjAyNi0xMS0z…
+curl -s  "http://localhost:8080/api/workflows?def_name=order&order_by=created_at&direction=asc&limit=100&cursor=eyJ2IjoxLCJ0Ijoi…"
+```
+
+- **A cursor is a position, not a count.** It is the creation time and id of the last run on the
+  page. A run that arrives at the front of the listing while you are paging does not move the page
+  after it, where an `offset` page would repeat a run or skip one. `X-Total-Count` is still the total
+  of the filter, not what is left.
+- **`X-Next-Cursor` is sent on a page as long as `limit`**, when the request named an order,
+  a direction or a cursor. A shorter page is the last one and carries none. A last page of exactly
+  `limit` runs carries a cursor whose page is empty; that is how it says there are no more.
+- **A cursor belongs to one listing.** Use it with the same filters and the same `direction`, as the
+  same caller. `limit`, `include`, `state_keys` and `redact` may change between pages. A cursor
+  with another filter or direction, or another tenant's, is a `400` that says so; so is a cursor
+  with an `offset`, and so is one the worker did not issue. Treat it as opaque: it is not a format to
+  build by hand or to keep across versions.
+- **A deployment that seals payloads** answers a state filter over a window of recent runs, newest
+  first, paged by `offset` ([next section](#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window)).
+  `direction=asc` and `cursor` are a `422` there, because "oldest first" and "after this run" would
+  only be true of the window.
+
+**Ordering by a published state key is not supported yet**, and `order_by=state.<key>` (or any
+value but `created_at`) is a `400` that says so. It is not an oversight: no database has an index
+for a published value, so the sort reads every run the other filters leave, and two of the three are
+slow at that. Measured 2026-11-30 on one laptop, 250,000 runs for one tenant, a page of 50, medians
+of 7 runs: PostgreSQL 46 ms, MySQL 580 ms, SQL Server 340 ms with about 100 bytes of state per run, and
+74 ms, 1.7 s and 1.5 s with 4 KB. The same sort is also wrong for a long value on two of them: MySQL
+orders by only the first 1,024 bytes of a value, and SQL Server reads nothing for a published value over
+4,000 characters, so such a run would sort as having none. The table, the statements that produce it, and the ways an indexed sort could be
+built are in [cleat#4647](https://github.com/cleat-team/cleat/issues/4647).
+
+If an app needs its own field as the order, order the filtered page it fetched:
+
+```python
+page = client.list_page(def_name="intake", state={"queue": "review"}, include_state=True, limit=100)
+runs = sorted(page.runs, key=lambda r: r["state"]["submitted_at"])   # ISO-8601 text sorts as time
+```
+
+That orders one page, not the whole filtered set. To order the whole set, page through it by cursor
+and sort what you collected, or use `created_at` if the run's own creation time is the order you want.
+In Python, `list_page` takes `order_by`, `direction` and `cursor` and returns `.runs`, `.total` and
+`.next_cursor`; `list` is unchanged.
 
 ### A deployment that seals payloads is searched in the worker, over a window
 

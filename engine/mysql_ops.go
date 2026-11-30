@@ -721,6 +721,9 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	if err := queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if err := listOrderError(filter); err != nil {
+		return nil, err
+	}
 	d := s.dialect
 	qb := NewQueryBuilder(d,
 		"SELECT "+d.workflowInstanceColumns()+listedStateColumn(filter.IncludeState, "")+" FROM workflow_instances WHERE tenant_id = ?",

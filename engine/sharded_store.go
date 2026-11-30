@@ -1077,7 +1077,7 @@ func (s *ShardedStore) ListWorkflows(ctx context.Context, filter WorkflowFilter)
 			if row == nil {
 				continue
 			}
-			if bestRow == nil || workflowListOrderLess(row, bestRow) {
+			if bestRow == nil || workflowListOrderLess(row, bestRow, filter.OrderAsc) {
 				best, bestRow = i, row
 			}
 		}
@@ -1093,16 +1093,22 @@ func (s *ShardedStore) ListWorkflows(ctx context.Context, filter WorkflowFilter)
 }
 
 // workflowListOrderLess reports whether a sorts before b under the listing's
-// order, `created_at DESC, id DESC`.
+// order: `created_at DESC, id DESC`, or ASC for both when asc is set.
 //
 // It has to agree with workflowListOrder exactly. A merge whose comparison
 // disagrees with the per-shard ORDER BY does not produce a differently-ordered
 // result -- it produces a WRONG one, because it will take a row from one shard
 // believing the others have nothing earlier when they do, and that row is then
 // lost from the page rather than misplaced.
-func workflowListOrderLess(a, b *WorkflowInstance) bool {
+func workflowListOrderLess(a, b *WorkflowInstance, asc bool) bool {
 	if !a.CreatedAt.Equal(b.CreatedAt) {
+		if asc {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
 		return a.CreatedAt.After(b.CreatedAt)
+	}
+	if asc {
+		return a.ID < b.ID
 	}
 	return a.ID > b.ID
 }
@@ -1150,6 +1156,11 @@ func (c *shardListCursor) peek(ctx context.Context) (*WorkflowInstance, error) {
 		f := c.filter
 		f.Limit = shardListChunk
 		f.Offset = c.off
+		// A listing that carries a keyset position (filter.After) never asks a shard for a second chunk: the
+		// position excludes an offset (ErrListCursorWithOffset), so the merge takes at most clampWorkflowListLimit
+		// rows, which is shardListChunk, and every shard's first chunk already holds as many as the merge can
+		// take. If that ever stopped being true the shard's own refusal would say so, loudly, rather than this
+		// walking a position it cannot name.
 		rows, err := c.store.ListWorkflows(ctx, f)
 		if err != nil {
 			return nil, err

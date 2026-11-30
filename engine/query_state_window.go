@@ -80,6 +80,9 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 	if err := queryStateFilterError(filter); err != nil { // the cap on pairs, shared with the SQL filter
 		return nil, err
 	}
+	if filter.OrderAsc || filter.After != nil {
+		return nil, ErrQueryStateWindowOrder
+	}
 	if (filter.InputContains != "" || filter.ErrorContains != "") && s.SealsQueryState() {
 		return nil, ErrSearchUnavailableUnderEncryption
 	}
@@ -108,7 +111,7 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 	// Named in the SQL, as the SQL filter does (part 1): the listing is scoped by row-level security alone,
 	// and a connection that bypasses it would otherwise put another tenant's runs in this window.
 	qb.AddCondition("p.tenant_id = %s", s.tenantID)
-	qb.AddRaw(workflowListOrder("l.id"))
+	qb.AddRaw(workflowListOrder("l.id", false))
 	qb.AddRaw(d.limitOffset(qb.NextPos(), 0, false))
 	qb.AddArgs(window + 1)
 
@@ -155,7 +158,7 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 		pq2.AddCondition("p.tenant_id = %s", s.tenantID)
 		pq2.AddRaw("AND l.id = ANY(" + d.placeholder(pq2.NextPos()) + ")")
 		pq2.AddArgs(pq.Array(page))
-		pq2.AddRaw(workflowListOrder("l.id"))
+		pq2.AddRaw(workflowListOrder("l.id", false))
 		pageSQL, pageArgs := pq2.SQL()
 		pageRows, err := tx.QueryContext(ctx, pageSQL, pageArgs...)
 		if err != nil {
