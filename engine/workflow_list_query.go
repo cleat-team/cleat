@@ -233,7 +233,7 @@ func sortedSetKeys(m map[string][]string) []string {
 }
 
 // applyQueryStateMembership appends "the run published key with one of values" (or, negated, "it did not").
-// An empty set is no condition, which the HTTP layer cannot produce and a Go caller might.
+// An empty set never reaches here: queryStateFilterError refuses it first (ErrQueryStateFilterEmptySet).
 func applyQueryStateMembership(qb *QueryBuilder, d Dialect, key string, values []string, negate bool) {
 	if len(values) == 0 {
 		return
@@ -290,6 +290,9 @@ func queryStateFilterError(filter WorkflowFilter) error {
 	}
 	for _, set := range []map[string][]string{filter.QueryStateIn, filter.QueryStateNotIn} {
 		for _, values := range set {
+			if len(values) == 0 {
+				return ErrQueryStateFilterEmptySet
+			}
 			if len(values) > MaxQueryStateFilterValues {
 				return ErrQueryStateFilterTooManyValues
 			}

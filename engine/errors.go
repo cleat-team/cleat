@@ -79,6 +79,12 @@ var ErrQueryStateFilterTooManyPairs = fmt.Errorf(
 // conditions are, and by a number a caller choosing among a handful of statuses never reaches.
 const MaxQueryStateFilterValues = 20
 
+// ErrQueryStateFilterEmptySet is returned for a state_in or state_not_in set with no value. HTTP cannot produce
+// one (a repeated parameter has at least one), but a Go caller building a set from a list can, and "in the empty
+// set" read as "no condition" is the WIDER answer: every run, for a caller who asked for none. It is refused
+// rather than given a meaning, so the caller's bug is a failure and not a listing.
+var ErrQueryStateFilterEmptySet = errors.New("a state_in or state_not_in set needs at least one value")
+
 // ErrQueryStateFilterTooManyValues is returned for a state_in or state_not_in set over MaxQueryStateFilterValues.
 var ErrQueryStateFilterTooManyValues = fmt.Errorf(
 	"a state_in or state_not_in set takes at most %d values", MaxQueryStateFilterValues)

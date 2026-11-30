@@ -62,7 +62,9 @@ curl "http://localhost:8080/api/workflows?def_name=order&state.status=open&state
 complement of `state.<key>` and `state_in.<key>`: a run is on one side or the other, so the
 `X-Total-Count` of `state.status=open` and of `state_ne.status=open` add up to every run the
 other filters select. That is the property to rely on, and it is why a run with no `status` at
-all is in the `state_ne.status=open` answer.
+all is in the `state_ne.status=open` answer. (On a deployment that seals payloads, a run whose
+state would not open is on neither side: it is counted in `X-Query-State-Unreadable` and never
+matched.)
 
 **"Published, and different"** (the key is there, with some other value) is not one parameter.
 Ask for the state and drop the runs without the key:
@@ -74,6 +76,8 @@ curl "http://localhost:8080/api/workflows?state_ne.status=open&include=state&sta
 
 or use `state_in.status=` over the values the key can hold.
 
+- **A set has at least one value.** The Python client refuses an empty one (`ValueError`), and so
+  does the store: an empty set read as "no condition" would be every run.
 - **A set is a repeated parameter.** A comma in a value is part of the value: `state_in.note=a,b`
   is one value, `a,b`. A set holds at most **20** values; a 21st is a `400`.
 - **`state_ne.<key>` takes one value.** Giving it twice is a `400` that says to use

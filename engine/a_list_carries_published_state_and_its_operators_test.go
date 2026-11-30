@@ -305,6 +305,17 @@ func TestAListingSelectsByStateOperators(t *testing.T) {
 				if _, err := store.ListWorkflows(ctx, WorkflowFilter{QueryStateNotIn: map[string][]string{"k": vals(MaxQueryStateFilterValues + 1)}}); !errors.Is(err, ErrQueryStateFilterTooManyValues) {
 					t.Errorf("a not_in set of %d values: err = %v, want ErrQueryStateFilterTooManyValues", MaxQueryStateFilterValues+1, err)
 				}
+				for name, f := range map[string]WorkflowFilter{
+					"state_in":     {QueryStateIn: map[string][]string{"k": {}}},
+					"state_not_in": {QueryStateNotIn: map[string][]string{"k": nil}},
+				} {
+					if _, err := store.ListWorkflows(ctx, f); !errors.Is(err, ErrQueryStateFilterEmptySet) {
+						t.Errorf("an empty %s set: ListWorkflows err = %v, want ErrQueryStateFilterEmptySet: it must not read as no condition, which is every run", name, err)
+					}
+					if _, err := store.CountWorkflows(ctx, f); !errors.Is(err, ErrQueryStateFilterEmptySet) {
+						t.Errorf("an empty %s set: CountWorkflows err = %v, want ErrQueryStateFilterEmptySet", name, err)
+					}
+				}
 				if _, err := store.ListWorkflows(ctx, WorkflowFilter{QueryStateIn: map[string][]string{"k": vals(MaxQueryStateFilterValues)}}); err != nil {
 					t.Errorf("a set at the cap of %d values: %v", MaxQueryStateFilterValues, err)
 				}

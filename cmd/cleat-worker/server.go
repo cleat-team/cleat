@@ -880,6 +880,8 @@ func (s *apiServer) writeListWorkflowsError(w http.ResponseWriter, r *http.Reque
 		s.writeError(w, http.StatusUnprocessableEntity, engine.ErrQueryStateFilterUnavailableUnderEncryption.Error())
 	case errors.As(err, new(*engine.ListedStateTooLargeError)):
 		s.writeError(w, http.StatusUnprocessableEntity, listedStateTooLargeMessage(err))
+	case errors.Is(err, engine.ErrQueryStateFilterTooManyValues), errors.Is(err, engine.ErrQueryStateFilterEmptySet):
+		s.writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, engine.ErrQueryStateFilterTooManyPairs):
 		s.writeError(w, http.StatusBadRequest, err.Error())
 	default:

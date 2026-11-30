@@ -248,6 +248,14 @@ def test_a_set_given_as_one_string_is_refused_before_it_is_sent(worker):
     assert worker.requests == []
 
 
+def test_an_empty_set_is_refused_before_it_is_sent(worker):
+    # Sent as nothing, it would be read as no condition: every run, for a caller who built the set from an empty list.
+    for kwargs in ({"state_in": {"status": []}}, {"state_not_in": {"status": ()}}):
+        with pytest.raises(ValueError, match="no values"):
+            CleatClient(worker.url).list(**kwargs)
+    assert worker.requests == []
+
+
 def test_get_query_state_decodes_json_and_reads_unset_as_none(worker):
     worker.on("GET", "/api/workflows/r/query", (200, {"key": "k", "value": '{"a": 1}'}))
     assert CleatClient(worker.url).get_query_state("r", "k") == {"a": 1}

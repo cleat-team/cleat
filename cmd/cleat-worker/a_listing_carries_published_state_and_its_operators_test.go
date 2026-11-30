@@ -295,3 +295,22 @@ func TestTheHandlerHandsTheStoreTheStateByteBudgetOnlyWhenStateIsWanted(t *testi
 		}
 	}
 }
+
+// The store's own refusals of a state filter are the caller's, so they are 400s and not 500s. The HTTP layer
+// cannot build an empty or an oversized set itself (it refuses those first), so this is the mapping, held for a
+// store that returns them.
+func TestAStoreRefusalOfAStateSetIsA400(t *testing.T) {
+	for name, storeErr := range map[string]error{
+		"too many values": engine.ErrQueryStateFilterTooManyValues,
+		"an empty set":    engine.ErrQueryStateFilterEmptySet,
+	} {
+		storeErr := storeErr
+		t.Run(name, func(t *testing.T) {
+			sp := newListSpy(nil, 0)
+			sp.store.countWorkflowsFn = func(context.Context, engine.WorkflowFilter) (int, error) { return 0, storeErr }
+			if resp := get(t, sp, "/api/workflows?state_in.k=a"); resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400: a refusal of the caller's filter is not a fault", resp.StatusCode)
+			}
+		})
+	}
+}
