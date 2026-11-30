@@ -15,10 +15,11 @@
 # calls into the host, so a workflow with a 2-second budget ran for 2m35s and
 # was reported as a success. See IMPROVEMENT-PLAN.md 2.28.
 #
-FROM mirror.gcr.io/library/golang:1.27.3-bookworm@sha256:972b4110ba0f47539a975c31e52c64765e1ff19f2d74469ae4a595c6676e80a5 AS builder
+FROM mirror.gcr.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
 
+# xz-utils and binutils (objcopy, which gcc brings) are for scripts/wasmtime-archive.sh below; curl is in the base image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git ca-certificates gcc libc6-dev \
+      git ca-certificates gcc libc6-dev xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -59,7 +60,21 @@ RUN attempt=1; \
 # Copy the full source tree (includes cmd/cleat-worker/web/dist/ for //go:embed)
 COPY . .
 
-RUN CGO_ENABLED=1 go build -o /cleat-worker ./cmd/cleat-worker
+# The wasmtime library this worker links is the pinned official release (scripts/wasmtime-archive.pins), digest-checked and prepared by
+# scripts/wasmtime-archive.sh, NOT the copy the wasmtime-go module ships: go.mod names the module version (v48.0.0) and says nothing about which wasmtime
+# a build contains (cleat#3701). The script prepares the architecture this stage is running on, so a multi-platform build prepares each in its own stage.
+#
+# This image builds WITHOUT go.work (see .dockerignore), so the module is replaced through a modfile for this build only: go.mod and go.sum are copied,
+# the copy gets the replace, and -modfile points the build at it. A replace in go.mod itself would be refused by `go install pkg@version` for everyone.
+RUN bash scripts/wasmtime-archive.sh prepare \
+    && cp go.mod go.wasmtime.mod && cp go.sum go.wasmtime.sum \
+    && go mod edit -modfile=go.wasmtime.mod -replace github.com/bytecodealliance/wasmtime-go/v48=./.wasmtime/wasmtime-go
+
+RUN CGO_ENABLED=1 go build -modfile=go.wasmtime.mod -o /cleat-worker ./cmd/cleat-worker
+
+# The release the worker actually links, read back from the binary and compared with the pin: the backend starting below says nothing about which release it
+# is, and a build that lost the replace above would start perfectly well on the module's own library. Fails the build (1: another release; 2: unreadable).
+RUN scripts/linked-wasmtime-release.sh --expect-pinned /cleat-worker
 
 # Fail the build here rather than ship an image that silently falls back. The
 # binary must actually contain the wasmtime backend -- if a future change turns

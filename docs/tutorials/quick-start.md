@@ -14,8 +14,9 @@ install the latest release, and step 1 gives both.
 ## 1. Prerequisites
 
 - **Go 1.27+** -- [Download](https://go.dev/dl/). Needed in step 5, which
-  compiles your workflow to WebAssembly. Any Go 1.27 release does that. (Only
-  *building cleat itself* is limited to Go 1.27.3 for now -- see the next item.)
+  compiles your workflow to WebAssembly. Any Go 1.27 release does that. (Installing
+  cleat with `go install` by version is limited to Go 1.27.3 -- see the next item;
+  building it from a checkout is not.)
 - **Docker** -- for running Postgres locally
 - **The `cleat` CLI and `cleat-worker`** -- on Linux, take the prebuilt release
   assets: no Go and no compiler needed, and it took ten seconds on a machine with
@@ -38,10 +39,11 @@ it; see [Installation](../../README.md#installation).
 > macOS: `xcode-select --install`): without one Go turns cgo off silently, the
 > install exits 0, and you get a worker that refuses to start, with a message saying
 > what to install (it stops at step 3, `--migrate-only`, before touching the
-> database). And it needs **Go 1.27.3, not 1.27.4 or newer**, whose cgo rejects the
-> wasmtime library (`disallowed LTO section`): `export GOTOOLCHAIN=go1.27.3` first.
+> database). And `go install` by version needs **Go 1.27.3, not 1.27.4 or newer**, whose cgo
+> rejects the wasmtime library that install fetches (`disallowed LTO section`):
+> `export GOTOOLCHAIN=go1.27.3` first. A checkout has no such limit.
 > Details and the reason are in the README's
-> [From source](../../README.md#from-source-go-1273-and-a-c-toolchain) section
+> [From source](../../README.md#from-source-go-and-a-c-toolchain) section
 > (cleat#3787).
 
 > **Alternatively, install from a checkout of this repository.** The tree
