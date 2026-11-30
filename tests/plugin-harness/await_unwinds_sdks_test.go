@@ -63,7 +63,7 @@ func assertAwaitCallsHonourTheSuspendSentinel(t *testing.T, wasmBytes []byte) {
 			if err != nil {
 				t.Fatalf("marshalling fixture input: %v", err)
 			}
-			result, _, suspended, _, _, err := wenv.H().Execute(ctx, wasmBytes, "exercise_host_call", input)
+			_, _, suspended, _, _, err := wenv.H().Execute(ctx, wasmBytes, "exercise_host_call", input)
 			if err != nil {
 				t.Fatalf("engine error: %v", err)
 			}
@@ -71,14 +71,15 @@ func assertAwaitCallsHonourTheSuspendSentinel(t *testing.T, wasmBytes []byte) {
 				t.Fatalf("the run did not suspend; the child cannot have completed, so this probe measured nothing")
 			}
 			// What the history below cannot say, this can, in part: the suspension is the host's own record of the await, so its reason names the
-			// call, and a guest that reported an error result did not stop cleanly. (A guest that died on some OTHER exception is not separable
-			// from one that threw SuspendSignal here, because the engine reports a suspension either way; the Java SDK's own unit tests are what
-			// pin the wrapper's catch.)
+			// call. (A guest that died on some OTHER exception is not separable from one that threw SuspendSignal here, because the engine reports a
+			// suspension either way; the Java SDK's own unit tests are what pin the wrapper's catch.)
+			//
+			// There is deliberately NO check on `result` here (cleat#4289). This test used to assert it held no "error", to catch a guest that
+			// reported an error result instead of stopping cleanly, and that assertion could never fire: once a session has suspended the engine
+			// drops the guest's result, so Execute returns an empty one whatever the wrapper wrote (measured by cleat-review2 with a wrapper that
+			// wrote error JSON with code 1: no error and no result). A check that cannot fail reads as a guard and guards nothing.
 			if !strings.Contains(suspended.Reason, c.reasonHas) {
 				t.Errorf("suspension reason = %q, want it to name %q", suspended.Reason, c.reasonHas)
-			}
-			if strings.Contains(result, "error") {
-				t.Errorf("the guest reported an error result %q: it did not stop cleanly at the await", result)
 			}
 			ran++
 
