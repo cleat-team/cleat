@@ -258,6 +258,9 @@ func (s *MySQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID 
 	// clock skew decides whether a lock is held, and it disagreed with the
 	// other two about whose clock owns the answer. IMPROVEMENT-PLAN 3.34.
 	ttlMicros := ttl.Microseconds()
+	// The expiry is capped at the end of the TIMESTAMP range (cleat#4621). A guest picks the TTL (engine/locking.go: any value, clamped to 100 years), and `INSERT IGNORE` turns the
+	// out-of-range value into a warning and stores 0000-00-00 00:00:00, an expiry in the past: the key is acquired and is already expired, so the next caller deletes it and acquires it
+	// too. Measured on MySQL 8.4. The mutual exclusion silently stops excluding.
 
 	// Step 1: delete any expired key for this hash (tenant-scoped).
 	_, err := s.db.ExecContext(ctx, `
@@ -271,8 +274,8 @@ func (s *MySQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID 
 	// including this same workflow -- INSERT IGNORE is a silent no-op.
 	res, err := s.db.ExecContext(ctx, `
 		INSERT IGNORE INTO concurrency_keys (key_hash, key_text, workflow_id, expires_at, tenant_id)
-		VALUES (?, ?, ?, DATE_ADD(NOW(6), INTERVAL ? MICROSECOND), ?)
-	`, keyHash, key, workflowID, ttlMicros, s.tenantID)
+		VALUES (?, ?, ?, LEAST(DATE_ADD(NOW(6), INTERVAL ? MICROSECOND), FROM_UNIXTIME(?)), ?)
+	`, keyHash, key, workflowID, ttlMicros, mysqlMaxWakeTime.Unix(), s.tenantID)
 	if err != nil {
 		return false, fmt.Errorf("AcquireConcurrencyKey: %w", err)
 	}
