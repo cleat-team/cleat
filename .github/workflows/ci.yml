@@ -413,6 +413,16 @@ jobs:
           scripts/wasmtime-archive.sh self-test
           LINT_GUARD_EOF
 
+      # scripts/verify-release-cleat.sh is the goreleaser hook that checks each release `cleat` artifact carries its own platform's library (cleat#4609). Its
+      # self-test builds text stand-ins for binaries and asserts every refusal: no manifest, another platform's, two platforms, a digest that is not the recorded
+      # one, a file that is not executable, and that "could not look" is exit 2. It needs no network and no Go.
+      - name: verify-release-cleat self-test
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "verify-release-cleat self-test" >> "$LINT_FAILURES_FILE"
+          scripts/verify-release-cleat.sh --self-test
+          LINT_GUARD_EOF
+
       # scripts/linked-wasmtime-release.sh reads the wasmtime release a built binary links from its own symbol table, and the release hook
       # (scripts/verify-release-worker.sh) refuses a worker that is not the pinned one. Its self-test builds small C binaries carrying the
       # versioned symbols and asserts the exit codes: 0 the pinned release, 1 another release (or two), 2 could not read it.
@@ -4604,6 +4614,50 @@ jobs:
   # Build all targets
   # -------------------------------------------------------------------------
   # -------------------------------------------------------------------------
+  # setup-wasmtime end to end (cleat#4609)
+  # -------------------------------------------------------------------------
+  #
+  # The owner's evidence for `cleat setup-wasmtime`: a fresh `cleat init` project, OUTSIDE any checkout, on the Go this repository builds with, whose
+  # `go test ./...` FAILS ("disallowed LTO section") before the command and PASSES after it. scripts/e2e-setup-wasmtime.sh runs that, plus: the failure
+  # is asserted FIRST and in the linker's words (a "before" that passes would make every later step measure nothing, and if upstream fixes
+  # wasmtime-go#299 this job goes red and says the helper can be deleted), `--check` before and after, a second run that changes nothing, and that the
+  # directory the command wrote equals the one `scripts/wasmtime-archive.sh prepare` makes, file for file. exit 2 is "could not run" (for one, a Go older than
+  # 1.27.4, where the "before" could not fail) and fails the job like exit 1.
+  #
+  # NOT A REQUIRED CHECK: setup-wasmtime end to end
+  # It needs the module proxy (cleat init runs `go mod tidy`), like the newcomer-project tests.
+  setup-wasmtime-e2e:
+    name: setup-wasmtime end to end
+    needs: [edit-gate]
+    # Not run on merge_group, so the queue never waits for it, and skipped on a body edit like the other jobs (cleat#3958).
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      # embed unpacks what it wrote and fails if an LLVM section remains in it: the same gate the release job runs, on this runner's own platform.
+      - name: Pack the library the cleat CLI carries
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" embed --out "$GITHUB_WORKSPACE/cmd/cleat/wasmtime_embedded"
+
+      - name: Build cleat with and without the embedded library
+        run: |
+          set -euo pipefail
+          go build -tags cleat_embed_wasmtime -o "$RUNNER_TEMP/cleat-embedded" ./cmd/cleat
+          go build -o "$RUNNER_TEMP/cleat-plain" ./cmd/cleat
+
+      - name: End to end
+        run: bash "$GITHUB_WORKSPACE/scripts/e2e-setup-wasmtime.sh" "$RUNNER_TEMP/cleat-embedded" "$RUNNER_TEMP/cleat-plain"
+
+  # -------------------------------------------------------------------------
   # Release Dry Run — exercise the release build on every PR, not first at a tag
   # -------------------------------------------------------------------------
   #
@@ -4642,7 +4696,7 @@ jobs:
       - name: Install the arm64 cross compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-arm64-cross
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-arm64-cross llvm
           aarch64-linux-gnu-gcc --version
           # libc6-arm64-cross supplies /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1.
           # gcc-aarch64-linux-gnu alone links the binary but does not install the
@@ -4656,11 +4710,18 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # Both Linux architectures, because this job builds both: cleat-worker is cross-compiled for arm64 on this amd64 runner, and a platform that
+      # Every platform, because this job builds them all: cleat-worker is cross-compiled for arm64 on this amd64 runner, the cleat CLI embeds all four, and a platform that
       # is not prepared links as an empty directory ("cannot find -lwasmtime"). The arm64 library is stripped with aarch64-linux-gnu-objcopy, which the
       # cross compiler package installed above brings with it, so that step comes before this one.
       - name: Prepare the official wasmtime library
-        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare --platforms linux-x86_64,linux-aarch64
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare --platforms linux-x86_64,linux-aarch64,macos-aarch64,macos-x86_64
+
+      # The release `cleat` is CGO-free and cross-built for four targets on this one runner, and `cleat setup-wasmtime` (cleat#4609) carries the stripped library
+      # of its own platform inside it. So all four are prepared above (the two macOS archives are stripped with llvm-objcopy, which reads Mach-O on Linux; the
+      # `llvm` package installed earlier supplies it and the matching llvm-objdump that counts the sections), and this packs them. embed unpacks what it just
+      # wrote and counts the LLVM sections in THOSE bytes: a library the strip did not clean fails the release here, not on a user's machine.
+      - name: Pack the libraries the cleat CLI carries
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" embed --out "$GITHUB_WORKSPACE/cmd/cleat/wasmtime_embedded"
 
       # scripts/verify-release-worker.sh executes every cleat-worker artifact
       # and has no skip branch, so the arm64 one needs binfmt to run at all.

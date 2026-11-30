@@ -23,12 +23,20 @@ builds:
     binary: cleat
     env:
       - CGO_ENABLED=0
+    # cleat#4609: the stripped wasmtime library `cleat setup-wasmtime` writes into a user's project is embedded here, one platform per binary (the per-platform
+    # files in cmd/cleat compile only for their own GOOS/GOARCH). The workflows pack cmd/cleat/wasmtime_embedded/ before this build runs; without the tag
+    # this builds and runs, and `setup-wasmtime` exits 2, which is why the hook below looks at the artifact.
+    tags:
+      - cleat_embed_wasmtime
     goos:
       - linux
       - darwin
     goarch:
       - amd64
       - arm64
+    hooks:
+      post:
+        - cmd: ./scripts/verify-release-cleat.sh "{{ .Path }}" "{{ .Os }}" "{{ .Arch }}"
     mod_timestamp: "{{ .CommitTimestamp }}"
 
   # CGO_ENABLED=1, and linux only. Both are forced by the same fact, and this
