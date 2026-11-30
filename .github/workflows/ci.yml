@@ -4624,11 +4624,12 @@ jobs:
   # directory the command wrote equals the one `scripts/wasmtime-archive.sh prepare` makes, file for file. exit 2 is "could not run" (for one, a Go older than
   # 1.27.4, where the "before" could not fail) and fails the job like exit 1.
   #
-  # NOT A REQUIRED CHECK: setup-wasmtime end to end. It needs the module proxy (cleat init runs `go mod tidy`), like the newcomer-project tests.
+  # NOT A REQUIRED CHECK: setup-wasmtime end to end
+  # It needs the module proxy (cleat init runs `go mod tidy`), like the newcomer-project tests.
   setup-wasmtime-e2e:
     name: setup-wasmtime end to end
     needs: [edit-gate]
-    # Not on merge_group (not a required check, so the queue does not wait for it), and skipped on a body edit like the other jobs (cleat#3958).
+    # Not run on merge_group, so the queue never waits for it, and skipped on a body edit like the other jobs (cleat#3958).
     if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.edit-gate.outputs.skip != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
