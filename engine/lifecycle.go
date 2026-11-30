@@ -472,14 +472,18 @@ func decodeRecordedSideEffect(c *stepCtx, rec *EventRecord) int64 {
 }
 
 var sideEffectStep = stepSpec{
-	Name:               "side_effect",
-	NoDivergenceDetail: "its old message was `expected side_effect event, got <type>`: the step and the event type only; " + divergenceSweepNote,
-	Result:             layoutSimple,
-	Effect:             effectEffect,
-	Records:            recordsOne,
-	Want:               EventTypeSideEffect,
-	NoIdentity:         "the value is the event: a side effect records the non-deterministic output itself, and the guest's own computation of it differs between a run and its replay by construction",
-	Decode:             decodeRecordedSideEffect,
+	Name: "side_effect",
+	// v0.5.0 printed TWO messages here, and this reason used to name only the first. The second, "SideEffect produced %q but history recorded %q" with a non-determinism hint,
+	// was for a value that differed from the recorded one; cleat#4113 removed it on purpose (the value of a side effect differs between a run and its replay by construction,
+	// see the comment above), so it is not a divergence and nothing here carries its detail.
+	NoDivergenceDetail: "its old message was `expected side_effect event, got <type>`: the step and the event type only (v0.5.0 had a second, `SideEffect produced %q but history recorded %q`, " +
+		"for a value that differed from the recorded one; cleat#4113 removed it on purpose, so a differing value is not a divergence); " + divergenceSweepNote,
+	Result:     layoutSimple,
+	Effect:     effectEffect,
+	Records:    recordsOne,
+	Want:       EventTypeSideEffect,
+	NoIdentity: "the value is the event: a side effect records the non-deterministic output itself, and the guest's own computation of it differs between a run and its replay by construction",
+	Decode:     decodeRecordedSideEffect,
 	Fresh: func(c *stepCtx) int64 {
 		c.Record(EventRecord{
 			Step:             c.s.stepCount,
