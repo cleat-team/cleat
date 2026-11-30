@@ -73,6 +73,24 @@ func execFormatError(out string) bool {
 	return strings.Contains(out, "exec format error")
 }
 
+// daemonHoldsOnePlatformPerDigest reports whether docker's output says the DAEMON would not store a second platform of one digest reference:
+// the image is a manifest list, the native pull had already stored that digest as one variant, and this daemon (its image store, not the
+// host's ability to execute anything) refuses the other. It is the failure cleat#4098's arm64 runner printed for the linux/amd64 probe:
+// `docker: cannot overwrite digest sha256:...` with exit 125. It says nothing about an emulator and nothing about the lock (cleat#4100).
+func daemonHoldsOnePlatformPerDigest(out string) bool {
+	return strings.Contains(out, "cannot overwrite digest")
+}
+
+// unmeasuredPlatformMessage is what a leg reports when the daemon cannot hold the platform the probe asked for. It FAILS rather than skips,
+// on purpose: the required Tier 2 Gate would otherwise go green on a leg that never ran, and a skip site here is a line in the skip
+// baseline that nobody would read. It says in the first word what kind of failure it is, so a red run is not read as a finding about the lock.
+func unmeasuredPlatformMessage(plat, out string) string {
+	return fmt.Sprintf("UNMEASURED: %s was not probed. The docker daemon on this host would not store a second platform of the pinned image's digest "+
+		"(its image store holds one variant per digest reference), so the leg did not run. This is a failure of the check, not a finding about the lock and "+
+		"not a missing emulator (cleat#4100). Run the leg on a daemon that keeps both platforms (the containerd image store does), or have the job select only the "+
+		"platform it is native for, as the arm64 job does.\n%s", plat, out)
+}
+
 // needPlatform skips a platform leg when this host cannot execute that platform's image, and FAILS when anything else is wrong or when
 // the job declared csharp-<arch> in CLEAT_REQUIRE_TOOLCHAINS (a job that promises the emulator cannot silently skip the leg).
 // Probing with `true` keeps "cannot run this architecture" apart from "the lock does not resolve": build.sh reports both as exit 2
@@ -97,6 +115,9 @@ func needPlatform(t *testing.T, root, plat string) {
 		return
 	}
 	arch := plat[strings.LastIndex(plat, "/")+1:]
+	if daemonHoldsOnePlatformPerDigest(string(out)) && !execFormatError(string(out)) {
+		t.Fatal(unmeasuredPlatformMessage(plat, string(out)))
+	}
 	if !execFormatError(string(out)) {
 		t.Fatalf("%s: could not even start the SDK image to probe it (%v), which is not a missing emulator:\n%s", plat, err, out)
 	}
@@ -122,6 +143,105 @@ func TestExecFormatErrorIsRecognisedAndNothingElseIs(t *testing.T) {
 		if execFormatError(other) {
 			t.Errorf("%q is read as a missing emulator; a leg would be skipped over a real failure", other)
 		}
+	}
+}
+
+// TestTheDaemonThatHoldsOnePlatformPerDigestIsNamedAndNothingElseIs is the known-positive and the negative control for the second string a
+// probe's failure is classified on (cleat#4100). The positive is the failure cleat#4098's arm64 runner printed; the negatives include the
+// exec format error, which must stay a MISSING EMULATOR and not become this, because that one skips and this one fails.
+func TestTheDaemonThatHoldsOnePlatformPerDigestIsNamedAndNothingElseIs(t *testing.T) {
+	const positive = "docker: cannot overwrite digest sha256:fe0fd4e9"
+	if !daemonHoldsOnePlatformPerDigest(positive) {
+		t.Errorf("the runner's actual message is not recognised, so the leg would fail with the generic text again: %q", positive)
+	}
+	if !daemonHoldsOnePlatformPerDigest("Unable to find image 'x' locally\n...\ndocker: cannot overwrite digest sha256:fe0fd4e9\nRun 'docker run --help'.") {
+		t.Error("the message is not recognised when other lines surround it")
+	}
+	for _, other := range []string{
+		"",
+		"exec /usr/bin/bash: exec format error",
+		"Unable to find image 'x' locally\ndocker: Error response from daemon: no matching manifest for linux/riscv64",
+		"UNMEASURED: the restored packages are not the pinned ones",
+		"Cannot connect to the Docker daemon",
+	} {
+		if daemonHoldsOnePlatformPerDigest(other) {
+			t.Errorf("%q is read as a daemon that holds one platform per digest; a real failure would be reported as a store limit", other)
+		}
+	}
+	msg := unmeasuredPlatformMessage("linux/amd64", positive)
+	for _, want := range []string{"UNMEASURED", "linux/amd64", "not a finding about the lock", "not a missing emulator", "cleat#4100", positive} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the message lacks %q:\n%s", want, msg)
+		}
+	}
+	if !strings.HasPrefix(msg, "UNMEASURED") {
+		t.Errorf("the first word must say what kind of failure this is: %q", msg)
+	}
+}
+
+// needPlatformHelperEnv makes TestNeedPlatformHelperProcess do its work: in an ordinary run the helper does nothing, so it is not a test of anything by itself.
+const needPlatformHelperEnv = "CLEAT_TEST_NEEDPLATFORM_HELPER"
+
+// TestNeedPlatformHelperProcess runs needPlatform for the test below, in a child process, because needPlatform ends the test it is handed (Skip or Fatal) and
+// the outcome IS what is measured. It returns without doing anything unless the parent asked, and does not skip: a skip site here would be a line in the
+// skip baseline for a function that is not a test.
+func TestNeedPlatformHelperProcess(t *testing.T) {
+	if os.Getenv(needPlatformHelperEnv) != "1" {
+		return
+	}
+	needPlatform(t, repoRoot(t), "linux/amd64")
+}
+
+// TestNeedPlatformReportsEachProbeFailureAsItsOwnOutcome is the wiring the classifier tests cannot reach (cleat#4100): needPlatform with a fake `docker` on PATH that fails the
+// way each real daemon failed. The three rows must come out three ways: a missing emulator SKIPS (the lock row is not verified here, and says so), a daemon that holds one platform
+// per digest FAILS and says UNMEASURED, and anything else FAILS with the generic text. Before this change the middle row was the third.
+func TestNeedPlatformReportsEachProbeFailureAsItsOwnOutcome(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Fatalf("PRECONDITION FAILED: no sh to build the fake docker with, so this test measures nothing: %v", err)
+	}
+	for _, tc := range []struct {
+		name, stderr string
+		wantFail     bool
+		wantIn       []string
+		wantNotIn    []string
+	}{
+		{"a missing emulator", "exec /usr/bin/true: exec format error", false, []string{"--- SKIP", "exec format error"}, []string{"UNMEASURED"}},
+		{"a daemon that holds one platform per digest", "docker: cannot overwrite digest sha256:fe0fd4e9", true, []string{"--- FAIL", "UNMEASURED: linux/amd64 was not probed", "cannot overwrite digest"}, []string{"could not even start the SDK image"}},
+		{"an unknown failure", "docker: something nobody has seen before", true, []string{"--- FAIL", "could not even start the SDK image to probe it"}, []string{"UNMEASURED"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			script := "#!/bin/sh\necho '" + tc.stderr + "' >&2\nexit 125\n"
+			if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestNeedPlatformHelperProcess$", "-test.v")
+			// HERMETIC: the child must not inherit the job's declaration of what it provides. needPlatform turns a missing emulator into a FAILURE when
+			// CLEAT_REQUIRE_TOOLCHAINS names csharp-<arch>, so a job that declared csharp-amd64 would make the "missing emulator" row fail here for a reason that is
+			// about the job and not about the code (found by cleat-review2, measured). The declaration is what this test is NOT about.
+			var env []string
+			for _, kv := range os.Environ() {
+				if !strings.HasPrefix(kv, requireToolchainEnv+"=") {
+					env = append(env, kv)
+				}
+			}
+			cmd.Env = append(env, needPlatformHelperEnv+"=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			failed := err != nil
+			if failed != tc.wantFail {
+				t.Errorf("the child %s (err=%v), want failed=%v:\n%s", map[bool]string{true: "failed", false: "did not fail"}[failed], err, tc.wantFail, out)
+			}
+			for _, w := range tc.wantIn {
+				if !strings.Contains(string(out), w) {
+					t.Errorf("the child's output lacks %q:\n%s", w, out)
+				}
+			}
+			for _, w := range tc.wantNotIn {
+				if strings.Contains(string(out), w) {
+					t.Errorf("the child's output has %q, which is the wrong outcome:\n%s", w, out)
+				}
+			}
+		})
 	}
 }
 
