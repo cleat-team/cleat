@@ -357,6 +357,26 @@ public class MoneyTransfer {
         return resultObject("status", "ok");
     }
 
+    /**
+     * Register an update handler and dispatch once.
+     *
+     * <p>The guest of {@code TestJavaUpdateHandlerRoundTrip} (cleat#4533). No other Java entry
+     * point registers an update handler, so nothing ran a Java guest's handler against the
+     * real engine, and cleat#4524 (the {@code completeUpdate} argument order) shipped with only
+     * a Java test of the ordering itself: the import cannot be called off a WASM guest.
+     *
+     * <p>The handler's answer is a fixed object so the test can read it back from the caller's
+     * promise. {@code dispatchUpdates()} is called by hand because this entry makes no other
+     * host call that is a dispatch point; a real workflow reaches one at its first call, sleep
+     * or wait.
+     */
+    @CleatEntry(name = "claim_update")
+    public static Map<String, Object> claimUpdate(HostCalls h, String input) {
+        h.registerUpdateHandler("claim", payload -> "{\"claimed\":true}", null);
+        h.dispatchUpdates();
+        return resultObject("status", "done");
+    }
+
     @CleatEntry(name = "get_transfer_status")
     public static Map<String, Object> getTransferStatus(HostCalls h, String input) {
         // This entry point demonstrates a read-only workflow.
