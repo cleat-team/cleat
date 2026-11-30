@@ -12,7 +12,8 @@ import (
 // at run time. With an opaque struct that line is a compile error, and the two honest spellings are below.
 //
 // There is deliberately no constructor that takes text and does not check it. RawJSON validates, and JSON encodes; nothing exported builds a JSONResult from text that is not
-// a document. (Code that must hand the host raw text, to test the host's refusal of it, uses the low-level PollUpdate and CompleteUpdate, which take strings and are unchanged.)
+// a document. The only code that hands the host raw text is the two test guests that test the host's refusal of it (testdata/updateresults and updateresultswait), and they
+// write this type's one field with a guarded unsafe cast, which Go allows against any struct and which no application reaches by accident.
 //
 //	return cleat.JSON(map[string]any{"approved": true})   // a value, encoded once
 //	return cleat.JSON("done")                              // the document "done"
