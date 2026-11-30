@@ -126,11 +126,11 @@ func runSetupWasmtime(args []string, stdout, stderr io.Writer) int {
 		return setupUnmeasured(stderr, "GOWORK=off is set in the environment, which disables go.work, the file this command edits; unset it")
 	}
 
-	modDir, modVer, status := wasmtimeModuleOf(proj, stderr)
+	modDir, modVer, status := wasmtimeModuleOf(proj, !*check, stderr)
 	if status != 0 {
 		return status
 	}
-	if modDir == "" {
+	if modVer == "" {
 		fmt.Fprintf(stdout, "%s does not depend on %s: nothing to set up.\n", proj, wasmtimeGoModule)
 		return 0
 	}
@@ -199,28 +199,44 @@ func goCmd(dir string, args ...string) (string, error) {
 }
 
 // wasmtimeModuleOf returns the directory in the module cache of the wasmtime-go module the project selects, and its
-// version, or "" if the project does not depend on it. GOWORK=off: an existing go.work whose replace points at a
-// directory that is not there yet would make `go list` fail on exactly the state this command exists to repair.
-func wasmtimeModuleOf(proj string, stderr io.Writer) (dir, ver string, status int) {
-	run := func(args ...string) (string, error) {
+// version. A project that does not depend on the module gets ("", "", 0): that is the one error that means "nothing to
+// do", recognised by go's own words, "not a known dependency". Every other failure of go (a go.mod that does not parse,
+// a go line newer than this toolchain, a module that cannot be found) is exit 2 with go's stderr, never a quiet
+// success: a command that reads "nothing to set up" off a broken project would report it set up. download is false for
+// --check, which must not fetch anything; the directory is then "" when the module is not in the cache yet.
+// GOWORK=off: an existing go.work whose replace points at a directory that is not there yet would make `go list` fail
+// on exactly the state this command exists to repair. -mod=readonly: a listing must not rewrite go.mod or go.sum.
+func wasmtimeModuleOf(proj string, download bool, stderr io.Writer) (dir, ver string, status int) {
+	run := func(args ...string) (string, string, error) {
 		c := exec.Command("go", args...)
 		c.Dir = proj
-		c.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
+		c.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=readonly")
+		var se bytes.Buffer
+		c.Stderr = &se
 		out, err := c.Output()
-		return strings.TrimSpace(string(out)), err
+		return strings.TrimSpace(string(out)), strings.TrimSpace(se.String()), err
 	}
-	v, err := run("list", "-m", "-f", "{{.Version}}", wasmtimeGoModule)
-	if err != nil || v == "" {
-		return "", "", 0
-	}
-	d, err := run("list", "-m", "-f", "{{.Dir}}", wasmtimeGoModule)
-	if err != nil || d == "" {
-		if _, derr := run("mod", "download", wasmtimeGoModule); derr != nil {
-			return "", "", setupUnmeasured(stderr, "%s %s is not in the module cache and could not be downloaded (%v)", wasmtimeGoModule, v, derr)
+	v, se, err := run("list", "-m", "-f", "{{.Version}}", wasmtimeGoModule)
+	if err != nil {
+		if strings.Contains(se, "not a known dependency") {
+			return "", "", 0
 		}
-		d, err = run("list", "-m", "-f", "{{.Dir}}", wasmtimeGoModule)
+		return "", "", setupUnmeasured(stderr, "go could not read this project's dependencies (go list -m %s: %v):\n%s", wasmtimeGoModule, err, se)
+	}
+	if v == "" {
+		return "", "", setupUnmeasured(stderr, "go list -m %s printed no version", wasmtimeGoModule)
+	}
+	d, se, err := run("list", "-m", "-f", "{{.Dir}}", wasmtimeGoModule)
+	if err != nil {
+		return "", "", setupUnmeasured(stderr, "go list -m %s failed: %v\n%s", wasmtimeGoModule, err, se)
+	}
+	if d == "" && download {
+		if _, se, derr := run("mod", "download", wasmtimeGoModule); derr != nil {
+			return "", "", setupUnmeasured(stderr, "%s %s is not in the module cache and could not be downloaded (%v):\n%s", wasmtimeGoModule, v, derr, se)
+		}
+		d, se, err = run("list", "-m", "-f", "{{.Dir}}", wasmtimeGoModule)
 		if err != nil || d == "" {
-			return "", "", setupUnmeasured(stderr, "go could not locate %s %s after downloading it", wasmtimeGoModule, v)
+			return "", "", setupUnmeasured(stderr, "go could not locate %s %s after downloading it (%v)\n%s", wasmtimeGoModule, v, err, se)
 		}
 	}
 	return d, v, 0

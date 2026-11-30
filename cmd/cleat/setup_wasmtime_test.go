@@ -77,6 +77,15 @@ func swProject(t *testing.T) (proj, mod string) {
 			t.Fatal(err)
 		}
 	}
+	// go makes the module cache read-only, and t.TempDir cannot remove a read-only tree.
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	t.Setenv("GOTOOLCHAIN", "local")
@@ -348,5 +357,56 @@ func TestSetupWasmtimeNeedsAProjectAndRejectsArguments(t *testing.T) {
 	}
 	if rc, _, e := swRun("--dir", proj, "surplus"); rc != 2 || !strings.Contains(e, "takes no arguments") {
 		t.Errorf("a positional argument: rc=%d %q, want exit 2", rc, e)
+	}
+}
+
+// Found in review of #4620: every error of `go list -m` was read as "this project does not depend on the module", so a
+// broken go.mod and a go line newer than the toolchain both exited 0 with "nothing to set up", under --check too.
+func TestSetupWasmtimeDoesNotReadABrokenProjectAsHavingNothingToDo(t *testing.T) {
+	swLib(t, swFiles())
+	for name, gomod := range map[string]string{
+		"an unterminated require":            "module example.com/p\n\ngo 1.21\n\nrequire (\n\t" + wasmtimeGoModule + " v48.0.0\n",
+		"a go line newer than the toolchain": "module example.com/p\n\ngo 1.99\n\nrequire " + wasmtimeGoModule + " v48.0.0\n",
+	} {
+		for _, args := range [][]string{{}, {"--check"}} {
+			proj, _ := swProject(t)
+			if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte(gomod), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rc, stdout, stderr := swRun(append([]string{"--dir", proj}, args...)...)
+			if rc != 2 || strings.Contains(stdout, "nothing to set up") || !strings.Contains(stderr, "UNMEASURED") || !strings.Contains(stderr, "go could not read") {
+				t.Errorf("%s %v: rc=%d stdout=%q stderr=%q, want exit 2 with go's own message", name, args, rc, stdout, stderr)
+			}
+		}
+	}
+}
+
+func TestSetupWasmtimeSaysNothingToDoOnlyForAProjectWithoutTheDependency(t *testing.T) {
+	swLib(t, swFiles())
+	for _, args := range [][]string{{}, {"--check"}} {
+		proj, _ := swProject(t)
+		if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.com/p\n\ngo 1.21\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc, stdout, stderr := swRun(append([]string{"--dir", proj}, args...)...)
+		if rc != 0 || !strings.Contains(stdout, "nothing to set up") {
+			t.Errorf("%v: rc=%d stdout=%q stderr=%q, want exit 0 and 'nothing to set up'", args, rc, stdout, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(proj, "go.work")); err == nil {
+			t.Errorf("%v: wrote go.work for a project that does not use the module", args)
+		}
+	}
+}
+
+func TestSetupWasmtimeCheckLeavesGoModAndGoSumAlone(t *testing.T) {
+	swLib(t, swFiles())
+	proj, _ := swProject(t)
+	if err := os.WriteFile(filepath.Join(proj, "go.sum"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mod0, sum0 := swRead(t, filepath.Join(proj, "go.mod")), swRead(t, filepath.Join(proj, "go.sum"))
+	swRun("--dir", proj, "--check")
+	if swRead(t, filepath.Join(proj, "go.mod")) != mod0 || swRead(t, filepath.Join(proj, "go.sum")) != sum0 {
+		t.Error("--check rewrote go.mod or go.sum")
 	}
 }
