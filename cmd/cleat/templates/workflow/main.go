@@ -6,13 +6,13 @@ import (
 	"github.com/cleat-team/cleat/cleat"
 )
 
-// @cleatEntry(name="process")
-//
-// The ANNOTATION, not a //go:wasmexport directive. cleat build reads this and
-// generates the export in gen_wasm_memory.go; writing //go:wasmexport here
-// too produced "symbol process redeclared", and Go's own toolchain rejects the
-// signature anyway ("unsupported parameter type cleat.HostCalls"). basic and
-// agent have always used the annotation. cleat#1888.
+// Process is the entry point: cleat build makes an entry point of every
+// exported function whose first parameter is cleat.HostCalls, named in snake
+// case (Process is "process", which is what cleat.yaml's entry_points lists).
+// No comment is read. Do not add a //go:wasmexport directive: cleat build
+// generates the export in gen_wasm_memory.go, a second one produced "symbol
+// process redeclared", and Go's own toolchain rejects the signature anyway
+// ("unsupported parameter type cleat.HostCalls"). cleat#1888.
 func Process(h cleat.HostCalls, input string) (string, error) {
 	h.LogKV("workflow_started", "input", input)
 

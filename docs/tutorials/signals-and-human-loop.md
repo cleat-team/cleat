@@ -76,7 +76,6 @@ type ApprovalStatus struct {
     Comment   string `json:"comment,omitempty"`
 }
 
-// @cleatEntry(name="submit_expense")
 func SubmitExpense(h cleat.HostCalls, input string) (string, error) {
     var report ReportInput
     if err := json.Unmarshal([]byte(input), &report); err != nil {
@@ -149,10 +148,9 @@ Three details of the entry point are not optional:
   `SubmitExpense` is `submit_expense`, which is what `cleat.yaml`'s
   `entry_points` must list. A lower-case name is not found at all
   (`no workflow entry points found`).
-- **The `// @cleatEntry(name="submit_expense")` comment is the scaffold's
-  convention, and the Go build does not read it.** Changing the `name=` does not
-  rename the entry point (cleat#3792), so keep it equal to the snake-case
-  function name or leave it out.
+- **No comment names the entry point.** Adding or changing a
+  `// @cleatEntry(name=...)` comment renames nothing (cleat#3792); the function
+  name, not a comment, names the entry point.
 - **The input is one `string`**, which receives the whole input JSON as written,
   and the function decodes it. A parameter of any other type binds by its Go
   *name* (a parameter called `input` would need the run started with

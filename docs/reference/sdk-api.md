@@ -18,6 +18,40 @@ outside a cleat checkout, live in each SDK's own README:
 The rest of this page documents the Go SDK's `HostCalls` interface and its
 generated plugin clients (`cleat/pluginclients`, below).
 
+### Building against a checkout or a release branch
+
+`cleat init` runs `go mod tidy`, which resolves the **latest released**
+`github.com/cleat-team/cleat/cleat` from the module proxy, not the tree the CLI was built from
+(`tidyScaffold` in `cmd/cleat/init.go`). To build a project against a checkout instead, for
+example a release candidate:
+
+- **A project outside the checkout.** Add two `replace` lines to the project's `go.mod`, with
+  the path of your checkout, and build as usual:
+
+  ```
+  replace github.com/cleat-team/cleat/cleat => /path/to/cleat/cleat
+  replace github.com/cleat-team/cleat => /path/to/cleat
+  ```
+
+  The second line is there because `cleat/go.mod` requires the engine module
+  (`github.com/cleat-team/cleat`) at a release version and resolves it with its own
+  `replace ../`; Go ignores a `replace` inside a dependency, so the project has to say it too.
+  On a branch whose `cleat/go.mod` names an engine version that is not tagged yet, the build
+  fails with `unknown revision` without it (`wasm/build.go`, the comment above
+  `modContent`). `cleat build` copies the project's `replace` lines into its build directory
+  (`propagateReplaces`). Measured 2026-11-29 on `develop` with the released `v0.6.0` already
+  in the `require` line `cleat init` wrote: `go mod tidy` left that line alone, `cleat build`
+  succeeded, and `go list -m github.com/cleat-team/cleat/cleat` printed `v0.6.0 => /path/to/cleat/cleat`.
+  Keep the `go list -m` check: it shows whether the checkout is the one in use.
+- **A project inside the checkout.** `cleat build` finds the checkout's `cleat/` itself
+  (`sdkReplaceDir` in `wasm/build.go`), so the project needs no `replace`. The checkout's
+  `go.work` does not list your project directory, so run with `GOWORK=off`; measured
+  2026-11-29, without it `cleat build` fails with `main module (github.com/cleat-team/cleat)
+  does not contain package`, and with it the build succeeds.
+
+The cost of the SDK module: `cleat/go.mod` requires the engine module, so a project's
+`go.sum` lists the engine's dependencies as well (read from `cleat/go.mod`).
+
 ---
 
 Package `cleat` defines the durable SDK -- the only import a workflow author

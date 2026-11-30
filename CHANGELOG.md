@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   So treat a rollback as not survivable for the runs that took such an update: re-replay may recover a run and you cannot tell in advance which. Runs that did not take an update inside a wait are not affected.
 
 ### Changed
+- **`cleat init`'s Go scaffolds no longer write a `// @cleatEntry(name=...)` comment (cleat#4531).** The comment was never read: `cleat build` names a Go entry point after its exported function (every upper-case letter starts a new word, so `SubmitOrder` is `submit_order`), so changing `name=` renamed nothing. The basic, agent, agent-workflow, workflow and fullstack templates, `examples/agent` and the quick start now show the function alone.
 - **The bundled wasmtime is updated from 48.0.0 to 48.0.10 (cleat#3701).** The container image and the release binaries now link the official wasmtime
   48.0.10 C library, whose digest is checked when the build fetches it, in place of the 48.0.0 library the `wasmtime-go` module ships. It includes the
   fixes for the wasmtime advisories published for the 48 series: GHSA-2674-w29h-wqvj, GHSA-32h6-97mm-8q3c, GHSA-3982-jqvv-277m, GHSA-3r89-v5mq-j5xf,
