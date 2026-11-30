@@ -270,3 +270,6 @@ packages/cleat-ts/.work/
 
 # scripts/wasmtime-archive.sh writes the prepared wasmtime-go module and its download cache here
 .wasmtime/
+
+# scripts/wasmtime-archive.sh embed writes the per-platform libraries the release cleat carries here (cleat#4609)
+/cmd/cleat/wasmtime_embedded/
