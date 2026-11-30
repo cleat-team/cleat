@@ -392,3 +392,30 @@ func TestFormulaEmbedsTheLibraryInCleat(t *testing.T) {
 		t.Error("the test block does not run cleat setup-wasmtime --check and assert on 'nothing to set up': a cleat built without the library would pass brew test")
 	}
 }
+
+// The install block must never call .fetch on a resource. Homebrew downloads and verifies resources BEFORE install runs; Resource#fetch takes a download lock under
+// HOMEBREW_LOCKS, and the macOS install sandbox denies that directory for read and write, so the lock code's mkpath raises Errno::EEXIST and the install dies before
+// its first build step. Found by the owner's macOS brew run of the 0.6.1 candidate; a Linux brew install has no such sandbox by default and passed, so nothing in CI
+// could show it. cached_download is the same file with no lock. A test over the formula's text is the guard that exists here: it cannot show the sandbox behaviour.
+func TestFormulaInstallNeverFetchesAResource(t *testing.T) {
+	src := formulaSource(t)
+	i := strings.Index(src, "  def install")
+	j := strings.Index(src, "  test do")
+	if i < 0 || j < i {
+		t.Fatal("the formula has no install method followed by a test block")
+	}
+	var code []string
+	for _, line := range strings.Split(src[i:j], "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue // comments may name .fetch to explain why it is absent
+		}
+		code = append(code, line)
+	}
+	body := strings.Join(code, "\n")
+	if loc := regexp.MustCompile(`\.fetch\b`).FindStringIndex(body); loc != nil {
+		t.Errorf("install calls .fetch (%q): Resource#fetch takes a lock under HOMEBREW_LOCKS, which the macOS install sandbox denies, so the install raises Errno::EEXIST; use .cached_download", strings.TrimSpace(body[loc[0]:min(len(body), loc[0]+40)]))
+	}
+	if !strings.Contains(body, `resource("wasmtime-c-api")`) || !strings.Contains(body, ".cached_download") {
+		t.Error("install no longer reads the pre-fetched wasmtime archive with .cached_download: the check above would pass because the use is gone, not because it is safe")
+	}
+}
