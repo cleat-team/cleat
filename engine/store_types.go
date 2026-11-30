@@ -900,6 +900,23 @@ type WorkflowFilter struct {
 	// IncludeState will read. The store stops scanning at the run that passes it and returns a
 	// *ListedStateTooLargeError, so a page of large state is not materialised before being refused. 0 is no bound.
 	MaxStateBytes int
+
+	// OrderBy is "" (the default order) or ListOrderCreatedAt; anything else is ErrListOrderUnsupported. OrderAsc
+	// lists oldest first; the default is newest first, as it always was. The run id breaks ties in the same
+	// direction, so the order is total (workflowListOrder says why that matters).
+	OrderBy  string
+	OrderAsc bool
+	// After, when set, keeps only the runs strictly after that position in the listing's order: a KEYSET, which
+	// pages without the shift an offset suffers when a run arrives at the front. It cannot be combined with
+	// Offset (ErrListCursorWithOffset). CountWorkflows ignores it, so the total stays the total of the filter.
+	After *WorkflowListPosition
+}
+
+// WorkflowListPosition is a place in the listing's order: the created_at and id of a run. The page after it is
+// the runs that sort after this pair, in whichever direction the listing runs.
+type WorkflowListPosition struct {
+	CreatedAt time.Time
+	ID        string
 }
 
 // queryStateConditionCount is how many conditions the published-state filter carries: one per key in each

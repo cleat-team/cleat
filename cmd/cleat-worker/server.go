@@ -805,6 +805,21 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 		filter.Offset = v
 	}
 
+	// cleat#4541 part b: the order, its direction, and a keyset position. Refused, not ignored, when it cannot be
+	// honoured; created_at is the only order, because a state-key sort scans (cleat#4647).
+	var tenantKey string
+	if tid, ok := auth.TenantIDFromContext(r.Context()); ok {
+		tenantKey = tid.String()
+	}
+	orderParams, orderErr := listOrderParamsFromQuery(q, tenantKey)
+	if orderErr != nil {
+		s.writeError(w, 400, orderErr.Error())
+		return
+	}
+	filter.OrderBy = engine.ListOrderCreatedAt
+	filter.OrderAsc = orderParams.Asc
+	filter.After = orderParams.After
+
 	// A malformed time is refused rather than ignored. Dropping it would widen
 	// the window silently, which for a time-bounded query means returning rows
 	// the caller asked not to see.
@@ -868,6 +883,9 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	if workflows == nil {
 		workflows = []engine.WorkflowInstance{}
 	}
+	if orderParams.Wanted && len(workflows) > 0 && len(workflows) >= filter.Limit {
+		w.Header().Set(hdrNextCursor, nextListCursor(q, tenantKey, orderParams.Asc, workflows[len(workflows)-1]))
+	}
 	s.writeWorkflows(w, r, workflows)
 }
 
@@ -880,6 +898,10 @@ func (s *apiServer) writeListWorkflowsError(w http.ResponseWriter, r *http.Reque
 		s.writeError(w, http.StatusUnprocessableEntity, engine.ErrQueryStateFilterUnavailableUnderEncryption.Error())
 	case errors.As(err, new(*engine.ListedStateTooLargeError)):
 		s.writeError(w, http.StatusUnprocessableEntity, listedStateTooLargeMessage(err))
+	case errors.Is(err, engine.ErrListOrderUnsupported), errors.Is(err, engine.ErrListCursorWithOffset):
+		s.writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, engine.ErrQueryStateWindowOrder):
+		s.writeError(w, http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, engine.ErrQueryStateFilterTooManyValues), errors.Is(err, engine.ErrQueryStateFilterEmptySet):
 		s.writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, engine.ErrQueryStateFilterTooManyPairs):

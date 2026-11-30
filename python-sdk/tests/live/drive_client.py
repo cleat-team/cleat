@@ -123,6 +123,27 @@ bare, _ = c.list(DEF, state={"tag": mine})
 expect("state" not in bare[0], "a listing that did not ask carries no state", bare)
 step("list with the state operators and include_state")
 
+# list_page, cleat#4541 part b: oldest first, and a walk by cursor that returns every run once and ends on the
+# worker's say-so. The newest-first listing is the oracle, and the oldest-first walk is its exact reverse.
+newest_first = [r["id"] for r in c.list(DEF, limit=1000)[0]]
+expect(len(newest_first) >= 2, "there are at least two runs of the definition to page over", newest_first)
+walked: list[str] = []
+page = c.list_page(DEF, limit=1, order_by="created_at", direction="asc")
+for _ in range(len(newest_first) + 2):
+    walked.extend(r["id"] for r in page.runs)
+    if page.next_cursor is None:
+        break
+    page = c.list_page(DEF, limit=1, order_by="created_at", direction="asc", cursor=page.next_cursor)
+else:
+    expect(False, "the cursor walk ended", walked)
+expect(walked == list(reversed(newest_first)), "a walk by cursor, oldest first, is the newest-first listing reversed", (walked, newest_first))
+try:
+    c.list_page(DEF, order_by="state.tag")
+    expect(False, "ordering by a published state key is refused", None)
+except CleatAPIError as e:
+    expect(e.status == 400 and "created_at" in str(e), "the refusal is a 400 that names created_at", (e.status, str(e)))
+step("list_page, oldest first, by cursor")
+
 # update: waits for the handler's answer, not the 202.
 r1 = c.update(run, "bump", {}, timeout=30)
 expect(r1 == {"n": 1}, "update returns the handler's result", r1)

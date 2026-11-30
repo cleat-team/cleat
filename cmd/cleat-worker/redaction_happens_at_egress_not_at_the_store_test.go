@@ -345,6 +345,7 @@ func TestNoHandlerSerialisesJSONAroundTheResponseWriter(t *testing.T) {
 		"server.go: json.NewEncoder(w).Encode(map[string]any{":                                 {1, "a fixed-shape response; read it before adding data to it"},
 		"setup.go: result, _ := json.Marshal(map[string]any{":                                  {1, "the durable fetch's result, handed back to the guest and recorded as the call's response; not an HTTP response"},
 		"setup.go: input, _ = json.Marshal(m)":                                                 {1, "a schedule's input with its entry point added, handed to the new workflow and stored as sent"},
+		"workflow_list_cursor.go: b, _ := json.Marshal(listCursor{":                            {1, "nextListCursor: the X-Next-Cursor header value, a position (a run's created_at and id) and a hash of the listing's parameters, base64-encoded; not a response body, and carries no event record or published value"},
 		"stream_sse.go: body, err := json.Marshal(payload)":                                    {1, "sseWriter.event, the SSE sink; content is redacted in emit before it reaches here"},
 	}
 	needles := []string{"json.NewEncoder(", "json.Marshal(", "json.MarshalIndent("}

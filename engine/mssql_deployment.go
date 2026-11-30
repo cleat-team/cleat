@@ -241,6 +241,9 @@ func (s *MSSQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	if err := queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if err := listOrderError(filter); err != nil {
+		return nil, err
+	}
 	// beginTxWithContext, not bare s.db -- cleat#2210, same reason as LoadWASM above.
 	tx, err := s.beginTxWithContext(ctx)
 	if err != nil {

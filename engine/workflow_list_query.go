@@ -335,8 +335,52 @@ func (s *PostgresStore) queryStateFilterError(filter WorkflowFilter) error {
 // does -- "id" is ambiguous in PostgresStore's leases/payloads join form.
 // created_at needs no such parameter: it exists only on workflow_leases, so
 // it stays unambiguous in that join.
-func workflowListOrder(idColumn string) string {
+func workflowListOrder(idColumn string, asc bool) string {
+	if asc {
+		return "ORDER BY created_at ASC, " + idColumn + " ASC"
+	}
 	return "ORDER BY created_at DESC, " + idColumn + " DESC"
+}
+
+// listOrderError is the check every store's ListWorkflows makes about the order and the position it was asked for.
+func listOrderError(filter WorkflowFilter) error {
+	if filter.OrderBy != "" && filter.OrderBy != ListOrderCreatedAt {
+		return ErrListOrderUnsupported
+	}
+	if filter.After != nil && filter.Offset > 0 {
+		return ErrListCursorWithOffset
+	}
+	return nil
+}
+
+// applyWorkflowListAfter appends the keyset predicate for WorkflowFilter.After: the runs strictly after the
+// position in the listing's order. It is applied with the paging and NOT with the filters, because the count that
+// accompanies a page must not shrink as the pages go by.
+//
+// PostgreSQL and MySQL take a row-value comparison, `(created_at, id) < (a, b)`, which both plan as one range over
+// an index on those two columns. SQL Server has no row constructors, so it is the expanded form. They mean the same
+// thing: the comparison on id is the table's own collation, the same one ORDER BY uses, so the predicate and the order
+// cannot disagree about which of two ids is later.
+func applyWorkflowListAfter(qb *QueryBuilder, d Dialect, filter WorkflowFilter, idColumn string) {
+	if filter.After == nil {
+		return
+	}
+	op := "<"
+	if filter.OrderAsc {
+		op = ">"
+	}
+	n := qb.NextPos()
+	switch d {
+	case DialectPostgres, DialectMySQL:
+		qb.AddRaw(fmt.Sprintf("AND (created_at, %s) %s (%s, %s)", idColumn, op, d.placeholder(n), d.placeholder(n+1)))
+		qb.AddArgs(filter.After.CreatedAt, filter.After.ID)
+	case DialectMSSQL:
+		qb.AddRaw(fmt.Sprintf("AND (created_at %s %s OR (created_at = %s AND %s %s %s))",
+			op, d.placeholder(n), d.placeholder(n), idColumn, op, d.placeholder(n+1)))
+		qb.AddArgs(filter.After.CreatedAt, filter.After.ID)
+	default:
+		panic("unknown dialect: " + string(d))
+	}
 }
 
 // clampWorkflowListLimit is the store's own ceiling, applied regardless of what
@@ -353,7 +397,8 @@ func clampWorkflowListLimit(limit int) int {
 
 // applyWorkflowListPaging appends the order and the limit/offset.
 func applyWorkflowListPaging(qb *QueryBuilder, d Dialect, filter WorkflowFilter, idColumn string) {
-	qb.AddRaw(workflowListOrder(idColumn))
+	applyWorkflowListAfter(qb, d, filter, idColumn)
+	qb.AddRaw(workflowListOrder(idColumn, filter.OrderAsc))
 	limit := clampWorkflowListLimit(filter.Limit)
 	if filter.Offset > 0 {
 		qb.AddRaw(d.limitOffset(qb.NextPos(), qb.NextPos()+1, true))
