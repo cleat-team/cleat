@@ -115,6 +115,10 @@ var goFixtureExpectations = map[string]string{
 	"updateresults": "",
 	// cleat#4611: the same handlers, waiting for a signal so an update can arrive through the API. Must verify cleanly.
 	"updateresultswait": "",
+	// cleat#4618: creates a promise and awaits it for five minutes, so a test can settle it through the API. Must verify cleanly.
+	"promisewait": "",
+	// cleat#4621: waits (promise, signal, sleep) for longer than MySQL's TIMESTAMP range. Must verify cleanly.
+	"longwait": "",
 	// cleat#3418: the one-call fixtures behind TestEachRewiredMethodWiresItsImport's
 	// SetScope, GetScope and RunDetached rows (wasm/hostcall_wiring_test.go).
 	// One entry point, one host call each, so they must verify cleanly. This

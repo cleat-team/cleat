@@ -48,59 +48,58 @@ func (s *MySQLStore) CreatePromise(ctx context.Context, workflowID, promiseName,
 // ResolvePromise marks a promise as resolved with the given result.
 // Also wakes the workflow instance so it can pick up the resolved promise
 // on the next poll cycle instead of waiting for the original timeout.
+//
+// The promise write and the wake are ONE transaction, and the wake's error is returned (cleat#4618). They used to be two autocommit statements with the
+// second's error discarded, so a wake that failed left a settled promise whose run was never woken: measured on MySQL 8.4, the API answered
+// {"status":"resolved"} and the run resumed only at the await's own deadline (150 s in the measurement), because the claim predicate is
+// `next_wake_at <= NOW(6)` and nothing else reads promise state. PostgreSQL and SQL Server already ran both statements in one transaction.
 func (s *MySQLStore) ResolvePromise(ctx context.Context, promiseID, result string) error {
-	res, err := s.db.ExecContext(ctx, `
+	return s.settlePromise(ctx, "resolve promise", promiseID, `
 		UPDATE workflow_promises SET status = ?, result = ?, resolved_at = NOW(6)
 		WHERE promise_id = ? AND tenant_id = ?
-	`, "resolved", result, promiseID, s.tenantID)
-	if err != nil {
-		return err
-	}
-	if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
-		return fmt.Errorf("resolve promise %s: %w", promiseID, ErrPromiseNotFound)
-	}
-	// promise_seq bump, the same shape DeliverSignal uses for signal_seq
-	// (cleat#953) -- see engine/store_promises.go's ResolvePromise for the
-	// full rationale (cleat#3171). The status filter stays `= 'ready'`
-	// rather than `IN ('ready', 'suspended')`: that is this dialect's
-	// existing predicate (matches MySQLStore.DeliverSignal, not the wider
-	// one PostgreSQL/SQL Server use), and no behavioural difference today --
-	// nothing writes 'suspended' here either.
-	_, _ = s.db.ExecContext(ctx, `
-		UPDATE workflow_instances
-		SET promise_seq = promise_seq + 1,
-		    next_wake_at = CASE WHEN status = 'ready' THEN NOW(6) ELSE next_wake_at END
-		WHERE id = (SELECT workflow_id FROM workflow_promises
-		            WHERE promise_id = ? AND tenant_id = ?)
-		  AND tenant_id = ?
-	`, promiseID, s.tenantID, s.tenantID)
-	return nil
+	`, "resolved", result)
 }
 
 // RejectPromise marks a promise as rejected with the given error message.
 // Also wakes the workflow instance so it can pick up the rejected promise
 // on the next poll cycle instead of waiting for the original timeout.
+// One transaction with the wake, as ResolvePromise (cleat#4618).
 func (s *MySQLStore) RejectPromise(ctx context.Context, promiseID, errMsg string) error {
-	res, err := s.db.ExecContext(ctx, `
+	return s.settlePromise(ctx, "reject promise", promiseID, `
 		UPDATE workflow_promises SET status = ?, error_msg = ?, resolved_at = NOW(6)
 		WHERE promise_id = ? AND tenant_id = ?
-	`, "rejected", errMsg, promiseID, s.tenantID)
+	`, "rejected", errMsg)
+}
+
+// settlePromise runs a promise UPDATE (status, value, promise id, tenant) and the promise_seq bump that wakes the run, in one transaction. The bump is the same
+// shape DeliverSignal uses for signal_seq (cleat#953) -- see engine/store_promises.go's ResolvePromise for the full rationale (cleat#3171). The status filter stays
+// `= 'ready'` rather than `IN ('ready', 'suspended')`: that is this dialect's existing predicate (matches MySQLStore.DeliverSignal, not the wider one PostgreSQL and
+// SQL Server use), and no behavioural difference today -- nothing writes 'suspended' here either.
+func (s *MySQLStore) settlePromise(ctx context.Context, what, promiseID, updateSQL, status, value string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%s %s: begin: %w", what, promiseID, err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, updateSQL, status, value, promiseID, s.tenantID)
 	if err != nil {
 		return err
 	}
 	if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
-		return fmt.Errorf("reject promise %s: %w", promiseID, ErrPromiseNotFound)
+		return fmt.Errorf("%s %s: %w", what, promiseID, ErrPromiseNotFound)
 	}
-	// promise_seq bump: see ResolvePromise's comment above (cleat#3171).
-	_, _ = s.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
 		SET promise_seq = promise_seq + 1,
 		    next_wake_at = CASE WHEN status = 'ready' THEN NOW(6) ELSE next_wake_at END
 		WHERE id = (SELECT workflow_id FROM workflow_promises
 		            WHERE promise_id = ? AND tenant_id = ?)
 		  AND tenant_id = ?
-	`, promiseID, s.tenantID, s.tenantID)
-	return nil
+	`, promiseID, s.tenantID, s.tenantID); err != nil {
+		return fmt.Errorf("%s %s: waking the workflow: %w", what, promiseID, err)
+	}
+	return tx.Commit()
 }
 
 // GetPromise returns the current status and result of a promise.
@@ -259,6 +258,9 @@ func (s *MySQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID 
 	// clock skew decides whether a lock is held, and it disagreed with the
 	// other two about whose clock owns the answer. IMPROVEMENT-PLAN 3.34.
 	ttlMicros := ttl.Microseconds()
+	// The expiry is capped at the end of the TIMESTAMP range (cleat#4621). A guest picks the TTL (engine/locking.go: any value, clamped to 100 years), and `INSERT IGNORE` turns the
+	// out-of-range value into a warning and stores 0000-00-00 00:00:00, an expiry in the past: the key is acquired and is already expired, so the next caller deletes it and acquires it
+	// too. Measured on MySQL 8.4. The mutual exclusion silently stops excluding.
 
 	// Step 1: delete any expired key for this hash (tenant-scoped).
 	_, err := s.db.ExecContext(ctx, `
@@ -272,8 +274,8 @@ func (s *MySQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID 
 	// including this same workflow -- INSERT IGNORE is a silent no-op.
 	res, err := s.db.ExecContext(ctx, `
 		INSERT IGNORE INTO concurrency_keys (key_hash, key_text, workflow_id, expires_at, tenant_id)
-		VALUES (?, ?, ?, DATE_ADD(NOW(6), INTERVAL ? MICROSECOND), ?)
-	`, keyHash, key, workflowID, ttlMicros, s.tenantID)
+		VALUES (?, ?, ?, LEAST(DATE_ADD(NOW(6), INTERVAL ? MICROSECOND), FROM_UNIXTIME(?)), ?)
+	`, keyHash, key, workflowID, ttlMicros, mysqlMaxWakeTime.Unix(), s.tenantID)
 	if err != nil {
 		return false, fmt.Errorf("AcquireConcurrencyKey: %w", err)
 	}
