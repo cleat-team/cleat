@@ -353,6 +353,18 @@ func writePrepared(dest, modDir, plat string, lib *embeddedLib, mf map[string]st
 	return os.Rename(stage, dest)
 }
 
+// embeddedEntryAllowed is the allowlist for what the tarball may hold: the library itself and the release's C headers,
+// nothing else. scripts/wasmtime-archive.sh embed writes exactly those. An allowlist rather than "anything under build/":
+// on macOS an AppleDouble entry (._libwasmtime.a, written for a file's extended attributes) is under build/, was written
+// into the user's project, and the linker rejected it (found by the end-to-end run, cleat#4609).
+func embeddedEntryAllowed(name, libPath string) bool {
+	if name == libPath {
+		return true
+	}
+	return strings.HasPrefix(name, "build/include/") && strings.HasSuffix(name, ".h") &&
+		!strings.HasPrefix(path.Base(name), "._") && !strings.Contains(name, "..")
+}
+
 // extractEmbedded unpacks the tarball under root. Only regular files under build/ are accepted, and the library must
 // be there with exactly the sha256 the manifest records.
 func extractEmbedded(tarball []byte, root, libPath, wantLibSHA string) error {
@@ -371,7 +383,7 @@ func extractEmbedded(tarball []byte, root, libPath, wantLibSHA string) error {
 			return fmt.Errorf("reading the embedded library: %w", err)
 		}
 		name := path.Clean(h.Name)
-		if h.Typeflag != tar.TypeReg || strings.HasPrefix(name, "/") || name == ".." || strings.HasPrefix(name, "../") || !strings.HasPrefix(name, "build/") {
+		if h.Typeflag != tar.TypeReg || !embeddedEntryAllowed(name, libPath) {
 			return fmt.Errorf("the embedded library holds an entry it should not: %q", h.Name)
 		}
 		b, err := io.ReadAll(tr)

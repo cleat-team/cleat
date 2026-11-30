@@ -70,7 +70,13 @@ func swLib(t *testing.T, files map[string]string) *embeddedLib {
 // directory, so `go list -m` finds a Dir without a network or a module cache.
 func swProject(t *testing.T) (proj, mod string) {
 	t.Helper()
-	root := t.TempDir()
+	// Not t.TempDir: go leaves a read-only module cache here, and on macOS the removal of a tree can race with the system adding
+	// metadata files, which makes t.TempDir's own cleanup fail ("directory not empty") one run in three. A test of this command
+	// must not fail on how its scratch directory is removed, so the removal is best-effort.
+	root, err := os.MkdirTemp("", "setup-wasmtime-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
 	home := filepath.Join(root, "home")
 	for _, d := range []string{home, filepath.Join(root, "proj"), filepath.Join(root, "mod", "build", "include", "wasmtime")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -85,6 +91,7 @@ func swProject(t *testing.T) (proj, mod string) {
 			}
 			return nil
 		})
+		_ = os.RemoveAll(root)
 	})
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
@@ -318,7 +325,8 @@ func TestSetupWasmtimeRefusesWhatItCannotTrust(t *testing.T) {
 
 func TestSetupWasmtimeRefusesATarballEntryOutsideBuild(t *testing.T) {
 	p := wasmtimePlatform()
-	for _, bad := range []string{"../escape", "/abs", "other/file", "build/../../escape"} {
+	// "._name" is the macOS AppleDouble entry that wrote build/<platform>/._libwasmtime.a into a project and broke its link.
+	for _, bad := range []string{"../escape", "/abs", "other/file", "build/../../escape", "build/" + p + "/._libwasmtime.a", "build/include/._wasmtime.h", "build/" + p + "/extra.a", "build/include/notes.txt", "build/go.mod"} {
 		files := swFiles()
 		files[bad] = "x"
 		swLib(t, files)
@@ -327,7 +335,6 @@ func TestSetupWasmtimeRefusesATarballEntryOutsideBuild(t *testing.T) {
 		if rc != 2 || !strings.Contains(stderr, "holds an entry it should not") {
 			t.Errorf("entry %q: rc=%d stderr=%q, want exit 2", bad, rc, stderr)
 		}
-		_ = p
 	}
 }
 
