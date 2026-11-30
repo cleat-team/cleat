@@ -58,6 +58,10 @@ WHAT IT DOES NOT CATCH, stated so nobody reads a pass as more than it is:
   * a comment that re-attaches while the original ALSO keeps a doc, which can
     happen if the block is split rather than jumped. Only total loss is checked,
     because "the doc got shorter" is not separable from ordinary editing.
+  * a grouped `var (` / `const (` / `type (` block whose FIRST named member is
+    renamed, removed or inserted-before in the same diff: its key changes, so
+    the block is untracked for that diff. That is a missed finding, never a
+    false report. A block with no member to key on (empty) is untracked too.
   * anything outside the diff. A defect already on the base branch is invisible
     here by construction; that is what found the `wasm/exports.go` one, run over
     history rather than over a PR.
@@ -93,8 +97,14 @@ import sys
 #     with var|const              1 finding -- #1824, the true positive
 #
 # So the whole of the difference is the defect. A name inside a grouped
-# `var (` / `const (` block is indented and still does not register, which is
-# the conservative direction: untracked, never misreported.
+# `var (` / `const (` / `type (` block is indented and does not register as a
+# declaration of its own. That used to be called "the conservative direction:
+# untracked, never misreported", which is true of FALSE POSITIVES only. For this
+# guard the expensive error is the false NEGATIVE: an untracked block is one
+# whose doc comment any declaration inserted above it can take, and the guard
+# printed `ok` (cleat#4645; 139 of 329 such blocks carried a `//` line directly
+# above them on 2026-11-30 at `6431126c`). The block has no name, so GROUP and
+# group_key() key it on its first member instead.
 #
 # A METHOD'S RECEIVER TYPE IS ALSO CAPTURED, separately from the receiver
 # VARIABLE, because a bare method name is not unique in Go -- `Unwrap` is
@@ -119,6 +129,12 @@ DECL = re.compile(
     r'|^(?:type|var|const)\s+(\w+)\b'
 )
 
+# A grouped block: `const (` / `var (` / `type (` at column 0, optionally
+# followed by a trailing comment. The block has no name of its own, so it is
+# keyed on its first member (see group_key()).
+GROUP = re.compile(r'^(var|const|type)\s*\(\s*(?://.*)?$')
+MEMBER = re.compile(r'^(\s+)(\w+)')
+
 
 # `_` and `init` are the two identifiers Go explicitly exempts from the
 # one-per-file rule: a blank-identifier `var _ = ...` is the standard
@@ -131,6 +147,46 @@ DECL = re.compile(
 #   | sort -rn | awk '$1>1' | wc -l`), and the tree is still accumulating them.
 REPEATABLE_BY_CONTENT = {'_'}   # disambiguated by the rest of the declaration line
 REPEATABLE_BY_ORDINAL = {'init'}  # `func init() {` carries no distinguishing text
+
+
+def group_key(lines, i, kw):
+    """Key the grouped block opened at lines[i] on its first named member.
+
+    Returns ('group', kw, name), or None when there is nothing to key on
+    (empty, or unterminated in this text); None means untracked, never reported.
+
+    Only lines at the first member's own indentation count as members, and the
+    block ends at a column-0 `)`, so a continuation line of a multi-line value
+    is not read as a member name. The scan does not track raw strings; a `_`
+    member whose raw-string value has a line starting with `)` can end an
+    all-`_` block's scan early, which at worst keys it on the wrong text.
+
+    Go's package scope is one flat namespace, so a non-`_` name occurs once.
+    A block of only `_` members is keyed on its first member line, whitespace
+    normalised (gofmt re-aligns `=`). Two such blocks with an identical first
+    line still share a key; none does today.
+    """
+    indent = None
+    first_blank = None
+    for line in lines[i + 1:]:
+        if line.startswith(')'):
+            break
+        if not line.strip() or line.lstrip().startswith('//'):
+            continue
+        m = MEMBER.match(line)
+        if not m:
+            continue
+        if indent is None:
+            indent = m.group(1)
+        elif m.group(1) != indent:
+            continue
+        if m.group(2) != '_':
+            return ('group', kw, m.group(2))
+        if first_blank is None:
+            first_blank = ' '.join(line.split())
+    if first_blank is not None:
+        return ('group', kw, first_blank)
+    return None
 
 
 def documented(src):
@@ -151,6 +207,8 @@ def documented(src):
     stable, content-based key -- and ordinal position is NOT stable across a
     reorder, which is exactly the kind of edit that would otherwise produce a
     spurious finding on an untouched assertion (cleat-review, cleat#2774 R1).
+    A GROUPED block (`const (` / `var (` / `type (`) is keyed on
+    `('group', keyword, first-named-member)`, see group_key().
     `init` has no such content to key on, so it falls back to occurrence
     order; reordering two adjacent `init` functions can still fool it, which
     is a narrower and much rarer edit and is recorded as a known limitation
@@ -190,6 +248,12 @@ def documented(src):
                     seen[name] = seen.get(name, 0) + 1
                     key = (name, seen[name])
                 out[key] = i > 0 and lines[i - 1].startswith('//')
+            else:
+                g = GROUP.match(line)
+                if g:
+                    key = group_key(lines, i, g.group(1))
+                    if key is not None:
+                        out[key] = i > 0 and lines[i - 1].startswith('//')
         if not is_comment and line.count('`') % 2 == 1:
             in_raw = not in_raw
     return out
@@ -197,6 +261,9 @@ def documented(src):
 
 def display_name(key):
     """Render a documented() key back into something a reader recognises."""
+    if isinstance(key, tuple) and len(key) == 3 and key[0] == 'group':
+        _, kw, name = key
+        return f'{kw} ({name.replace(chr(96), chr(39))} ...)'  # no backtick: the sweep script's sed parses this
     if isinstance(key, tuple):
         a, b = key
         if a in REPEATABLE_BY_CONTENT:
@@ -450,6 +517,69 @@ func init() { register(anotherThing) }
         print(f'SELF-TEST FAILED: a second init() was read as the first one losing its '
               f'doc comment: {[display_name(k) for k in init_collided]!r}')
         ok = False
+
+    # cleat#4645: a GROUPED block losing its doc comment. Each case is
+    # asserted by key, and prints which case failed.
+    def arm(label, got, want):
+        nonlocal ok
+        if got != want:
+            print(f'SELF-TEST FAILED: {label}: got {got!r}, want {want!r}')
+            ok = False
+
+    G_BLOCK = 'const (\n\trecheck = 6000\n\tmaxMs   = 300_000\n)\n'
+    G_DOC = '// recheck is the first re-claim wait.\n'
+    arm('G1 grouped const ( lost its doc to an inserted const',
+        lost_docs('package p\n\n' + G_DOC + G_BLOCK,
+                  'package p\n\n' + G_DOC + '// divergence is a code.\nconst divergence byte = 1\n\n' + G_BLOCK),
+        [('group', 'const', 'recheck')])
+    V_BLOCK = 'var (\n\ttable = []string{"a"}\n)\n'
+    V_DOC = '// table is the list.\n'
+    arm('G2 grouped var ( lost its doc to an inserted var',
+        lost_docs('package p\n\n' + V_DOC + V_BLOCK,
+                  'package p\n\n' + V_DOC + 'var other = 1\n\n' + V_BLOCK),
+        [('group', 'var', 'table')])
+    arm('G3 ungrouped const known-positive',
+        lost_docs('package p\n\n' + G_DOC + 'const recheck = 6000\n',
+                  'package p\n\n' + G_DOC + '// divergence is a code.\nconst divergence byte = 1\n\nconst recheck = 6000\n'),
+        ['recheck'])
+    T_BLOCK = 'type (\n\tAlpha int\n\tBeta  int\n)\n'
+    arm('G4 grouped type ( lost its doc to an inserted type',
+        lost_docs('package p\n\n// Alpha is a thing.\n' + T_BLOCK,
+                  'package p\n\n// Alpha is a thing.\ntype Other int\n\n' + T_BLOCK),
+        [('group', 'type', 'Alpha')])
+    arm('C1 control: declaration inserted ABOVE the comment',
+        lost_docs('package p\n\n' + G_DOC + G_BLOCK,
+                  'package p\n\nvar other = 1\n\n' + G_DOC + G_BLOCK), [])
+    arm('C2 control: new declaration placed before the comment, block keeps it',
+        lost_docs('package p\n\n' + G_DOC + G_BLOCK,
+                  'package p\n\nconst divergence byte = 1\n\n' + G_DOC + G_BLOCK), [])
+    arm('C3 control: member appended to a documented block',
+        lost_docs('package p\n\n' + G_DOC + G_BLOCK,
+                  'package p\n\n' + G_DOC + G_BLOCK.replace(')\n', '\textra   = 1\n)\n')), [])
+    arm('K1 control: a second `_`-led block does not read as the first losing its doc',
+        lost_docs('package p\n\n// assertions.\nvar (\n\t_ A = (*T)(nil)\n)\n',
+                  'package p\n\n// assertions.\nvar (\n\t_ A = (*T)(nil)\n)\n\nvar (\n\t_ B = (*T)(nil)\n)\n'), [])
+    arm('K1b all-`_` block, same text, loses its doc',
+        lost_docs('package p\n\n// assertions.\nvar (\n\t_ A = (*T)(nil)\n)\n',
+                  'package p\n\n// assertions.\nvar x = 1\n\nvar (\n\t_ A    = (*T)(nil)\n)\n'),
+        [('group', 'var', '_ A = (*T)(nil)')])
+    arm('K1c an all-`_` block followed by a named block keeps its own key',
+        sorted(map(str, documented('package p\n\n// a.\nvar (\n\t_ A = 1\n)\n\n// b.\nvar (\n\tNamed = 1\n)\n'))),
+        sorted(map(str, [('group', 'var', '_ A = 1'), ('group', 'var', 'Named')])))
+    arm('K2 iota block keyed on its first named member',
+        documented('package p\n\n// kinds.\nconst (\n\t_ = iota\n\tKindA\n)\n'),
+        {('group', 'const', 'KindA'): True})
+    arm('K2b a continuation line is not read as a member',
+        documented('package p\n\nvar (\n\t_ = f(\n\t\tsomeIdent,\n\t)\n)\n'),
+        {('group', 'var', '_ = f('): False})
+    arm('K3 a grouped block inside a raw string is not a declaration',
+        [k for k in documented('package p\n\nvar s = `\nconst (\n\tfake = 1\n)\n`\n') if isinstance(k, tuple)],
+        [])
+    try:
+        d = display_name(('group', 'const', 'recheck'))
+    except Exception as e:  # noqa: BLE001 -- the self-test reports it
+        d = f'raised {e!r}'
+    arm('D1 display_name renders a group key without a backtick', d, 'const (recheck ...)')
 
     # A `func` inside a string or indented must not register as a declaration.
     n = documented('package p\n\nvar s = `\nfunc notReal() {}\n`\n')
