@@ -18,6 +18,17 @@
 # "unset" into "empty", and the check then ran, found nothing, and reported OK.
 # Reading live removes the cross-step wiring entirely.
 #
+# THE BODY TRAVELS THROUGH A FILE (cleat#4459). It used to be exported as an
+# environment variable. Linux caps one environment string at 131,072 bytes and
+# GitHub allows a body of 65,536 characters, so a mostly-multibyte body could
+# exceed the cap, and then not even `dirname` or `python3` could be started:
+# "Argument list too long", exit 126, which is none of this guard's statuses.
+# Measured 2026-11-30 in a Linux container on a 150,016-byte body of 50,000
+# characters: exactly that, on both commands. The body and the closing
+# references are now written to files and named by PR_BODY_FILE and
+# CLOSING_ISSUES_FILE (the sibling's fix, cleat#4458), and anything the wrapper
+# cannot read or run is 2, never 0 or 1.
+#
 # --self-test asserts on the TEXT as well as the status, and it carries #3038's
 # shape as a fixture: a code span whose issue IS closed live elsewhere must
 # PASS, because flagging it would revoke the exemption its siblings rely on.
@@ -40,6 +51,9 @@ self_test() {
     fi
     if [ "$4" -ne "$2" ]; then
       echo "  FAIL $1: rc=$4 want=$2" >&2
+      # The output says WHY the status is wrong; "rc=2 want=1" alone cannot
+      # tell a wrapper that could not start from a missing file.
+      printf '%s\n' "$5" | sed 's/^/        /' >&2
       failures=$((failures + 1))
     elif ! printf '%s' "$5" | grep -qF -- "$3"; then
       echo "  FAIL $1: rc=$4 is right but the TEXT lacks '$3'" >&2
@@ -67,10 +81,17 @@ self_test() {
 json=""
 while [ $# -gt 0 ]; do case "$1" in --json) json="$2"; shift 2 ;; *) shift ;; esac; done
 case "$json" in
-  body)                    printf '%s' "${STUB_BODY-}" ;;
-  closingIssuesReferences) printf '%s' "${STUB_CLOSING-}" ;;
-  commits)                 printf '%s' "${STUB_COMMITS-}" ;;
+  body|closingIssuesReferences) ;;
+  commits) printf '%s' "${STUB_COMMITS-}"; exit 0 ;;
   *) echo "stub gh: unhandled --json '$json'" >&2; exit 9 ;;
+esac
+if [ "${STUB_FAIL-}" = "$json" ]; then echo "stub gh: failing" >&2; exit 7; fi
+if [ "${STUB_EMPTY-}" = "$json" ]; then exit 0; fi
+# Real gh ends every --jq result with a newline. A body above the environment's
+# per-string cap cannot come through STUB_BODY, so it arrives by path.
+case "$json" in
+  body) if [ -n "${STUB_BODY_FILE-}" ]; then cat "$STUB_BODY_FILE"; else printf '%s\n' "${STUB_BODY-}"; fi ;;
+  closingIssuesReferences) printf '%s\n' "${STUB_CLOSING-}" ;;
 esac
 STUB_GH
   chmod +x "$stub_dir/gh"
@@ -126,6 +147,70 @@ STUB_GH
   run 'A code-spanned `Closes #<n>` is inert, and so is `Closes cleat#N`.' '[]'
   check "the prescribed remedy passes" 0 "No closing keyword is trapped in a code span." "$rc" "$out"
 
+  # 8-9. A body above the environment's per-string cap (131,072 bytes on
+  #      Linux). 50,000 three-byte characters is 150,000 bytes, still under
+  #      GitHub's 65,536-character limit. The closer is at the END, so a
+  #      truncated read reports 0 and fails case 8. PLATFORM NOTE: these two
+  #      only discriminate the old environment route on Linux, where CI runs
+  #      them; macOS has no per-string cap and passes either way.
+  python3 -c "import sys; sys.stdout.write('\u4e2d' * 50000 + '\n')" > "$stub_dir/big_body"
+  size=$(wc -c < "$stub_dir/big_body" | tr -d ' ')
+  if [ "$size" -le 131072 ]; then
+    echo "  FAIL big fixture: $size bytes does not exceed 131072, so it cannot reproduce the limit" >&2
+    failures=$((failures + 1))
+  fi
+  # shellcheck disable=SC2016
+  { cat "$stub_dir/big_body"; printf '%s\n' '`Closes #3018`'; } > "$stub_dir/big_trapped"
+  { cat "$stub_dir/big_body"; printf '%s\n' 'Nothing trapped here.'; } > "$stub_dir/big_clean"
+  STUB_BODY_FILE="$stub_dir/big_trapped" run '' '[]'
+  check "big multibyte body, trapped closer" 1 "CODE-SPAN CLOSING KEYWORD" "$rc" "$out"
+  STUB_BODY_FILE="$stub_dir/big_clean" run '' '[]'
+  check "big multibyte body, clean" 0 "No closing keyword is trapped in a code span." "$rc" "$out"
+
+  # 10-12. gh fails, or prints nothing. Real gh prints at least a newline, so
+  #        zero bytes is "gh printed nothing", not "the PR said nothing".
+  STUB_FAIL=body run 'x' '[]'
+  check "gh fails reading the body" 2 "UNMEASURED: could not read the PR's body" "$rc" "$out"
+  STUB_EMPTY=body run 'x' '[]'
+  check "gh prints nothing for the body" 2 "UNMEASURED: gh printed nothing for the PR's body" "$rc" "$out"
+  # shellcheck disable=SC2016
+  STUB_EMPTY=closingIssuesReferences run 'A trapped `Closes #3018` here.' '[]'
+  check "gh prints nothing for the closing references" 2 "UNMEASURED: gh printed nothing" "$rc" "$out"
+
+  # 13. A closing read that is not a JSON list is not "nothing closed live".
+  # shellcheck disable=SC2016
+  run 'A trapped `Closes #3018` here.' 'oops'
+  check "closing references not a JSON list" 2 "is not a JSON list" "$rc" "$out"
+
+  # 14. An empty PR body is a measurement: nothing is trapped in it.
+  run '' '[]'
+  check "an empty PR body is measured, not unmeasured" 0 "No closing keyword is trapped" "$rc" "$out"
+
+  # 15. The .py exiting with a status that is none of 0/1/2 (the old failure
+  #     was 126) is 2, whatever platform this runs on.
+  mkdir -p "$stub_dir/shim"
+  printf '#!/bin/sh\nexit 126\n' > "$stub_dir/shim/python3"
+  chmod +x "$stub_dir/shim/python3"
+  rc=0
+  out=$(PATH="$stub_dir/shim:$stub_dir:$PATH" PR_NUMBER=1 REPO=owner/repo STUB_BODY=x STUB_CLOSING='[]' \
+      bash "$self_path" 2>&1) || rc=$?
+  check "python exits with a status that is none of its own" 2 "exited 126, which is none of its statuses" "$rc" "$out"
+
+  # 16-18. The .py driven directly.
+  py="$(cd "$(dirname "$0")" && pwd)/check-code-span-closing-keywords.py"
+  rc=0
+  out=$(PR_BODY_FILE="$stub_dir/missing" CLOSING_ISSUES='[]' python3 "$py" 2>&1) || rc=$?
+  check "PR_BODY_FILE names a missing file" 2 "UNMEASURED: PR_BODY_FILE=" "$rc" "$out"
+  printf '\377\376 not utf-8' > "$stub_dir/notutf8"
+  rc=0
+  out=$(PR_BODY_FILE="$stub_dir/notutf8" CLOSING_ISSUES='[]' python3 "$py" 2>&1) || rc=$?
+  check "PR_BODY_FILE is not UTF-8" 2 "could not be read" "$rc" "$out"
+  # shellcheck disable=SC2016
+  printf '%s\n' '`Closes #3018`' > "$stub_dir/span"
+  rc=0
+  out=$(PR_BODY=x PR_BODY_FILE="$stub_dir/span" CLOSING_ISSUES='[]' python3 "$py" 2>&1) || rc=$?
+  check "the file wins over the environment" 1 "CODE-SPAN CLOSING KEYWORD" "$rc" "$out"
+
   if [ "$failures" -ne 0 ]; then
     echo "self-test: $failures case(s) failed" >&2
     return 1
@@ -149,11 +234,32 @@ if [ -z "${PR_NUMBER-}" ] || [ -z "${REPO-}" ]; then
   exit 2
 fi
 
-pr_body=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json body --jq '.body // ""')
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+unmeasured() {
+  echo "UNMEASURED: $1" >&2
+  echo "            This is a failure of the check, not a finding about the PR." >&2
+  exit 2
+}
+work_dir="$(mktemp -d)" || unmeasured "could not create a scratch directory for the PR's text."
+# shellcheck disable=SC2329  # invoked by the trap below
+cleanup() { [ -n "${work_dir-}" ] && [ -d "$work_dir" ] && rm -rf -- "$work_dir"; return 0; }
+trap cleanup EXIT
 
-closing_issues=$(gh pr view "$PR_NUMBER" --repo "$REPO" \
-  --json closingIssuesReferences --jq '[.closingIssuesReferences[].number]')
+# fetch <outfile> <what> <--json field> <--jq program>
+fetch() {
+  gh pr view "$PR_NUMBER" --repo "$REPO" --json "$3" --jq "$4" > "$1" \
+    || unmeasured "could not read the PR's $2 with gh (PR $PR_NUMBER in $REPO)."
+  # gh ends every --jq result with a newline, an empty body included, so ZERO
+  # bytes means gh printed nothing, not that the PR said nothing.
+  [ -s "$1" ] || unmeasured "gh printed nothing for the PR's $2 (PR $PR_NUMBER in $REPO)."
+}
+fetch "$work_dir/pr_body" "body" body '.body // ""'
+fetch "$work_dir/closing_issues" "closing references" closingIssuesReferences '[.closingIssuesReferences[].number]'
 
-export PR_BODY="$pr_body"
-export CLOSING_ISSUES="$closing_issues"
-exec python3 "$(dirname "$0")/check-code-span-closing-keywords.py"
+rc=0
+PR_BODY_FILE="$work_dir/pr_body" CLOSING_ISSUES_FILE="$work_dir/closing_issues" \
+  python3 "$script_dir/check-code-span-closing-keywords.py" || rc=$?
+case "$rc" in
+  0|1|2) exit "$rc" ;;
+  *) unmeasured "check-code-span-closing-keywords.py exited $rc, which is none of its statuses (0 clean, 1 a finding, 2 unmeasured)." ;;
+esac

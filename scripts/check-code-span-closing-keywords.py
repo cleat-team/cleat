@@ -32,12 +32,39 @@ IS closed live elsewhere must pass).
 STATUSES. 0 nothing trapped, 1 a trapped closer, 2 could not establish what it
 measures -- the same three-way split `check-negated-closing-references.py`
 uses, and for the same reason: a guard that measures nothing agrees with every
-tree, so it must not report the finding's status.
+tree, so it must not report the finding's status. Status 2 also covers CLOSING_ISSUES (or
+CLOSING_ISSUES_FILE) not being a JSON list of integers, which is all `gh` ever emits for it: an empty
+or garbled read is not "nothing is closed live".
 """
 
+import json
 import os
 import re
 import sys
+
+
+class Unmeasured(Exception):
+    """An input was supplied and could not be read or understood: status 2, never 0 or 1."""
+
+
+def read_input(name):
+    """The value of <name>: the file <name>_FILE names if that is set, else the environment variable <name>.
+
+    A FILE, because Linux caps one environment string at 131,072 bytes and GitHub allows a body of 65,536
+    characters, which is more than that when most of them are multibyte (cleat#4459; the sibling guard hit the
+    same limit, cleat#4457). The environment form stays for a caller supplying small values by hand. Returns
+    None when neither is set, and raises Unmeasured when a file is named but cannot be read as UTF-8: a path
+    that was supplied and not read must never be treated as an empty value. Trailing newlines are dropped, as
+    `$(...)` dropped them.
+    """
+    path = os.environ.get(name + "_FILE")
+    if path is None:
+        return os.environ.get(name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().rstrip("\n")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Unmeasured(f"{name}_FILE={path!r} was supplied but could not be read: {e}")
 
 # Explicit alternations rather than `fix(?:e[sd])?`, which matches "fixe" in
 # "fixed" and reports it as the keyword "fixe".
@@ -67,13 +94,18 @@ def trapped(body, closed):
 
 
 def main():
-    body = os.environ.get("PR_BODY")
-    closing = os.environ.get("CLOSING_ISSUES")
+    try:
+        body = read_input("PR_BODY")
+        closing = read_input("CLOSING_ISSUES")
+    except Unmeasured as e:
+        print(f"UNMEASURED: {e}", file=sys.stderr)
+        print("            This is a failure of the check, not a finding about the PR.", file=sys.stderr)
+        return 2
     if body is None or closing is None:
         which = " and ".join(
             n for n, v in (("PR_BODY", body), ("CLOSING_ISSUES", closing)) if v is None
         )
-        print(f"UNMEASURED: {which} must be set.", file=sys.stderr)
+        print(f"UNMEASURED: {which} must be set (or the _FILE form).", file=sys.stderr)
         print(
             "            Without them this check cannot tell a code span from a live\n"
             "            reference, and would agree with every tree. (This is the check's\n"
@@ -82,7 +114,20 @@ def main():
         )
         return 2
 
-    closed = {int(n) for n in re.findall(r"\d+", closing)}
+    try:
+        parsed = json.loads(closing)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, list) or not all(
+        isinstance(n, int) and not isinstance(n, bool) for n in parsed
+    ):
+        print(
+            f"UNMEASURED: CLOSING_ISSUES is not a JSON list of issue numbers: {closing[:200]!r}",
+            file=sys.stderr,
+        )
+        print("            This is a failure of the check, not a finding about the PR.", file=sys.stderr)
+        return 2
+    closed = set(parsed)
     hits = trapped(body, closed)
     if not hits:
         print("No closing keyword is trapped in a code span.")
