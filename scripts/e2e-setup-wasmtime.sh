@@ -83,15 +83,19 @@ step 5 "AFTER: go test passes"
 rc=0; out=$(cd "$proj" && go test ./... 2>&1) || rc=$?
 [ "$rc" -eq 0 ] || { printf "%s\n" "$out" | tail -15 >&2; finding "go test still fails after setup-wasmtime (rc=$rc)"; }
 
+# GNU first: on GNU stat `-f` means "filesystem status", so BSD-first printed the library's filesystem report (free blocks and all) before the fallback ran,
+# and step 6 compared free-space counts (found in review of #4626). BSD stat prints nothing to stdout for `-c`.
+mtime_of() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+
 step 6 "idempotent: nothing changes on a second run"
 cp "$proj/go.work" "$work/go.work.1"
 lib=$(find "$dest/build" -name libwasmtime.a | head -1)
 [ -n "$lib" ] || finding "no libwasmtime.a under $dest/build"
-m1=$(stat -f %m "$lib" 2>/dev/null || stat -c %Y "$lib")
+m1=$(mtime_of "$lib")
 rc=0; (cd "$proj" && "$tagged" setup-wasmtime >/dev/null 2>&1) || rc=$?
 [ "$rc" -eq 0 ] || finding "the second setup-wasmtime exited $rc, wanted 0"
 cmp -s "$proj/go.work" "$work/go.work.1" || finding "the second run changed go.work"
-m2=$(stat -f %m "$lib" 2>/dev/null || stat -c %Y "$lib")
+m2=$(mtime_of "$lib")
 [ "$m1" = "$m2" ] || finding "the second run rewrote the library (mtime $m1 -> $m2)"
 rc=0; (cd "$proj" && "$tagged" setup-wasmtime --check >/dev/null 2>&1) || rc=$?
 [ "$rc" -eq 0 ] || finding "setup-wasmtime --check after setup exited $rc, wanted 0"
