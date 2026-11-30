@@ -442,8 +442,7 @@ class CleatClient:
                     # Nothing would be sent, which the worker reads as no condition: every run, for a caller who
                     # built an empty set by accident. A set with no value is a bug in the caller, so it fails here.
                     raise ValueError(f"{name}[{k!r}] has no values; an empty set would select every run, not none")
-                for v in values:
-                    params.append((f"{name}.{k}", v))
+                params.extend((f"{name}.{k}", v) for v in values)
         if include_state or state_keys:
             params.append(("include", "state"))
         if state_keys:
