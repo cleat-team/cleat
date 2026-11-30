@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"text/template"
@@ -67,7 +68,61 @@ func runInit(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: unknown template %q. Valid: basic, agent, agent-python, agent-workflow, workflow, fullstack\n", *templateName)
 		os.Exit(1)
 	}
+	// Before failed.report: a tidy failure stays the LAST thing init prints (cleat#3533), and this hint is not about it.
+	if hint := setupWasmtimeHint(projectName, goVersionOf()); hint != "" {
+		fmt.Print(hint)
+	}
 	failed.report(os.Stderr)
+}
+
+// goVersionOf is the running toolchain's version as `go env GOVERSION` reports it, "" if go cannot be asked.
+func goVersionOf() string {
+	out, err := exec.Command("go", "env", "GOVERSION").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// goRefusesTheBundledWasmtimeLibrary reports whether goVersion is 1.27.4 or newer, the releases whose cgo rejects the libwasmtime.a the
+// wasmtime-go module ships (wasmtime-go#299). An unparseable version is false: the hint is for a case known to fail, not a guess.
+func goRefusesTheBundledWasmtimeLibrary(goVersion string) bool {
+	v := strings.TrimPrefix(goVersion, "go")
+	if i := strings.IndexAny(v, " -+"); i >= 0 {
+		v = v[:i]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	patch := 0
+	if len(parts) > 2 {
+		var err3 error
+		if patch, err3 = strconv.Atoi(parts[2]); err3 != nil {
+			return false
+		}
+	}
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return major > 1 || (major == 1 && (minor > 27 || (minor == 27 && patch >= 4)))
+}
+
+// setupWasmtimeHint is the one line `cleat init` adds when the scaffold's tests link wasmtime (its go.mod, after tidy, names the wasmtime-go module)
+// and the Go that made it is 1.27.4 or newer: `go test` fails there until `cleat setup-wasmtime` has run (cleat#4609). It never runs the command, which
+// writes to the user's cache and go.work. "" when no hint applies.
+func setupWasmtimeHint(dir, goVersion string) string {
+	if !goRefusesTheBundledWasmtimeLibrary(goVersion) {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil || !strings.Contains(string(b), "github.com/bytecodealliance/wasmtime-go") {
+		return ""
+	}
+	return fmt.Sprintf("  %s: `go test` links wasmtime, which Go 1.27.4 or newer rejects until you run `cleat setup-wasmtime` once in %s/\n"+
+		"  (the command is in release builds of cleat, not in one built from source; see the quick start)\n", goVersion, dir)
 }
 
 func scaffoldBasic(projectName string) *tidyFailure {
