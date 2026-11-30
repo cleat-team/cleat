@@ -63,14 +63,47 @@ var ErrQueryStateFilterUnavailableUnderEncryption = errors.New(
 	"filtering by published state is not available with --encrypt-sensitive-payloads: " +
 		"query_state is ciphertext on disk, so the database cannot match a key and value in it")
 
-// MaxQueryStateFilterPairs bounds how many key/value pairs one query-state filter may carry. Each
-// pair is a predicate every row is tested against (on SQL Server, a subquery per pair), and a caller
+// MaxQueryStateFilterPairs bounds how many conditions one query-state filter may carry: the equalities
+// (`state.<k>=v`) and the operators (`state_ne.`, `state_in.`, `state_not_in.`) count together, one each.
+// Each is a predicate every row is tested against (on SQL Server, a subquery per condition), and a caller
 // who needs more than a few is looking for something this filter is not.
 const MaxQueryStateFilterPairs = 4
 
 // ErrQueryStateFilterTooManyPairs is returned for a query-state filter over MaxQueryStateFilterPairs.
 var ErrQueryStateFilterTooManyPairs = fmt.Errorf(
-	"a query-state filter takes at most %d key/value pairs", MaxQueryStateFilterPairs)
+	"a query-state filter takes at most %d conditions (state.<key>, state_ne.<key>, state_in.<key> and state_not_in.<key> count one each)",
+	MaxQueryStateFilterPairs)
+
+// MaxQueryStateFilterValues bounds how many values one `state_in.<key>` or `state_not_in.<key>` set may
+// carry. A set is one OR (or one IN) per value in the statement, so it is bounded for the same reason the
+// conditions are, and by a number a caller choosing among a handful of statuses never reaches.
+const MaxQueryStateFilterValues = 20
+
+// ErrQueryStateFilterEmptySet is returned for a state_in or state_not_in set with no value. HTTP cannot produce
+// one (a repeated parameter has at least one), but a Go caller building a set from a list can, and "in the empty
+// set" read as "no condition" is the WIDER answer: every run, for a caller who asked for none. It is refused
+// rather than given a meaning, so the caller's bug is a failure and not a listing.
+var ErrQueryStateFilterEmptySet = errors.New("a state_in or state_not_in set needs at least one value")
+
+// ErrQueryStateFilterTooManyValues is returned for a state_in or state_not_in set over MaxQueryStateFilterValues.
+var ErrQueryStateFilterTooManyValues = fmt.Errorf(
+	"a state_in or state_not_in set takes at most %d values", MaxQueryStateFilterValues)
+
+// ListedStateTooLargeError is returned by a listing that asked for published state (WorkflowFilter.IncludeState)
+// when the state of the runs scanned so far passed WorkflowFilter.MaxStateBytes (cleat#4541). The store stops
+// scanning at the run that crossed the line, so the rest of the page is never read into memory: Runs says how
+// many runs it had read, which is also how a test can tell the scan stopped early rather than finished and
+// counted afterwards.
+type ListedStateTooLargeError struct {
+	// Limit is the byte budget, summed over keys and values.
+	Limit int
+	// Runs is how many runs of the page had been read when the budget was passed, including the one that passed it.
+	Runs int
+}
+
+func (e *ListedStateTooLargeError) Error() string {
+	return fmt.Sprintf("the published state of the first %d runs of this page is over the %d-byte limit on one listing", e.Runs, e.Limit)
+}
 
 // ErrorCode classifies errors for retry decisions.
 type ErrorCode int

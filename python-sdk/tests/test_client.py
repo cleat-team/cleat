@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -198,6 +199,61 @@ def test_list_sends_the_filters_and_falls_back_to_the_page_length_without_a_tota
     assert total == 1
     for want in ("def_name=order", "limit=1", "offset=2", "state.order_id=%22ord-42%22"):
         assert want in path, path
+
+
+def test_list_sends_the_state_operators_and_the_request_for_state(worker):
+    worker.on("GET", "/api/workflows", (200, [{"id": "a", "state": {"status": "open"}}]))
+    runs, total = CleatClient(worker.url).list(
+        state={"order_id": "1"},
+        state_ne={"status": "closed"},
+        state_in={"kind": ["a", "b,c"]},
+        state_not_in={"owner": ["x", "y"]},
+        include_state=True,
+        state_keys=["status", "owner"],
+    )
+    assert runs == [{"id": "a", "state": {"status": "open"}}]
+    assert total == 1
+    query = worker.requests[0][1].split("?", 1)[1]
+    got = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    assert sorted(got) == sorted(
+        [
+            ("state.order_id", "1"),
+            ("state_ne.status", "closed"),
+            ("state_in.kind", "a"),
+            ("state_in.kind", "b,c"),  # a comma is part of a value, not a separator
+            ("state_not_in.owner", "x"),
+            ("state_not_in.owner", "y"),
+            ("include", "state"),
+            ("state_keys", "status,owner"),
+        ]
+    )
+
+
+def test_list_asks_for_nothing_extra_by_default(worker):
+    worker.on("GET", "/api/workflows", (200, []))
+    CleatClient(worker.url).list("order")
+    assert worker.requests[0][1] == "/api/workflows?def_name=order"
+
+
+def test_state_keys_alone_asks_for_state(worker):
+    worker.on("GET", "/api/workflows", (200, []))
+    CleatClient(worker.url).list(state_keys=["a"])
+    assert ("include", "state") in urllib.parse.parse_qsl(worker.requests[0][1].split("?", 1)[1])
+
+
+def test_a_set_given_as_one_string_is_refused_before_it_is_sent(worker):
+    # "open" would otherwise be sent as four one-letter values, which selects nothing and reads as "no such run".
+    with pytest.raises(TypeError, match="list of values"):
+        CleatClient(worker.url).list(state_in={"status": "open"})
+    assert worker.requests == []
+
+
+def test_an_empty_set_is_refused_before_it_is_sent(worker):
+    # Sent as nothing, it would be read as no condition: every run, for a caller who built the set from an empty list.
+    for kwargs in ({"state_in": {"status": []}}, {"state_not_in": {"status": ()}}):
+        with pytest.raises(ValueError, match="no values"):
+            CleatClient(worker.url).list(**kwargs)
+    assert worker.requests == []
 
 
 def test_get_query_state_decodes_json_and_reads_unset_as_none(worker):

@@ -45,6 +45,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
 from typing import Any
 
 
@@ -366,6 +367,12 @@ class CleatClient:
         status: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        *,
+        state_ne: dict[str, str] | None = None,
+        state_in: dict[str, Sequence[str]] | None = None,
+        state_not_in: dict[str, Sequence[str]] | None = None,
+        include_state: bool = False,
+        state_keys: Sequence[str] | None = None,
     ) -> tuple[list[dict], int]:
         """List runs, newest first, with the total that match.
 
@@ -378,11 +385,35 @@ class CleatClient:
         state : dict or None
             Only runs whose published state has every ``key: value`` given
             (``state.<key>=<value>`` on the wire). A worker that encrypts
-            published state answers 422 for this.
+            published state answers 422 for this unless it was started with a
+            search window.
         status : str or None
             Only runs in this status.
         limit, offset : int or None
             The page. The worker's default is 100 and its ceiling is 1000.
+        state_ne : dict or None
+            Only runs that did NOT publish ``key: value`` (``state_ne.<key>``).
+            This includes a run that never published the key at all.
+        state_in : dict or None
+            ``{key: [value, ...]}``: only runs that published the key with one of
+            the values (``state_in.<key>``, once per value). A run that never
+            published the key is not selected.
+        state_not_in : dict or None
+            ``{key: [value, ...]}``: only runs whose value for the key is none of
+            these, including a run that never published it (``state_not_in.<key>``).
+        include_state : bool
+            Return each run's published state in its ``state`` field, as the
+            strings the run published (decode JSON yourself, or use
+            :meth:`query` for one run). A run that published nothing has no
+            ``state`` field, and one whose stored state could not be read has
+            ``state_unreadable`` set instead. One request and one audit row for
+            the page, not one more per run.
+        state_keys : sequence of str or None
+            Only these keys in each run's ``state`` (implies ``include_state``).
+
+        The four state conditions (``state``, ``state_ne``, ``state_in``,
+        ``state_not_in``) count together, at most 4 keys across them, and a set
+        holds at most 20 values; the worker answers 400 for more.
 
         Returns
         -------
@@ -401,6 +432,21 @@ class CleatClient:
             params.append(("offset", str(offset)))
         for k, v in (state or {}).items():
             params.append((f"state.{k}", v))
+        for k, v in (state_ne or {}).items():
+            params.append((f"state_ne.{k}", v))
+        for name, sets in (("state_in", state_in), ("state_not_in", state_not_in)):
+            for k, values in (sets or {}).items():
+                if isinstance(values, str):
+                    raise TypeError(f"{name}[{k!r}] must be a list of values, not one string")
+                if not values:
+                    # Nothing would be sent, which the worker reads as no condition: every run, for a caller who
+                    # built an empty set by accident. A set with no value is a bug in the caller, so it fails here.
+                    raise ValueError(f"{name}[{k!r}] has no values; an empty set would select every run, not none")
+                params.extend((f"{name}.{k}", v) for v in values)
+        if include_state or state_keys:
+            params.append(("include", "state"))
+        if state_keys:
+            params.append(("state_keys", ",".join(state_keys)))
         qs = urllib.parse.urlencode(params)
         _status, response, headers = self._request_full("GET", "/api/workflows" + (f"?{qs}" if qs else ""))
         runs = json.loads(response)

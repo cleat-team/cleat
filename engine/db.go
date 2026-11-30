@@ -651,11 +651,11 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 	// not workflow_instances -- see postgresWorkflowListJoinColumns' doc
 	// comment for which column lives on which side.
 	qb := NewQueryBuilder(d,
-		"SELECT "+postgresWorkflowListJoinColumns()+" FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1",
+		"SELECT "+postgresWorkflowListJoinColumns()+listedStateColumn(filter.IncludeState, "p.")+" FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1",
 	)
 
 	applyWorkflowFilters(qb, d, filter, "l.id")
-	if len(filter.QueryState) > 0 {
+	if filter.HasQueryStateCondition() {
 		qb.AddCondition("p.tenant_id = %s", s.tenantID) // see CountWorkflows
 	}
 	applyWorkflowListPaging(qb, d, filter, "l.id")
@@ -667,7 +667,7 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 	}
 	defer rows.Close()
 
-	workflows, err := s.scanListedWorkflows(ctx, rows)
+	workflows, err := s.scanListedWorkflows(ctx, rows, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -677,16 +677,29 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 // scanListedWorkflows reads the rows of a postgresWorkflowListJoinColumns() query into instances, decrypting
 // what the listing displays. ListWorkflows and the query-state window search (cleat#3775) both read
 // through it, so a page found by searching shows exactly what the same page shows when listed.
-func (s *PostgresStore) scanListedWorkflows(ctx context.Context, rows *sql.Rows) ([]WorkflowInstance, error) {
+func (s *PostgresStore) scanListedWorkflows(ctx context.Context, rows *sql.Rows, filter WorkflowFilter) ([]WorkflowInstance, error) {
 	var workflows []WorkflowInstance
+	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
 		var wf WorkflowInstance
 		var nextWakeAt, createdAt sql.NullTime
-		var assignedTo, errorCode, errorOp, errorMsg sql.NullString
-		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
+		var assignedTo, errorCode, errorOp, errorMsg, stateRaw sql.NullString
+		dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 			&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &wf.TraceID, &wf.ReclaimCount,
-			&wf.CancellationRequested, &wf.CompletedBy); err != nil {
+			&wf.CancellationRequested, &wf.CompletedBy}
+		if filter.IncludeState {
+			dest = append(dest, &stateRaw)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan workflow: %w", err)
+		}
+		if filter.IncludeState {
+			// Opened with the store's own key, so a sealing deployment shows the state its caller could read
+			// from GET .../query one run at a time, and no more.
+			setListedState(&wf, stateRaw, s.openQueryState, filter.StateKeys)
+			if err := budget.charge(&wf); err != nil {
+				return nil, err
+			}
 		}
 		if nextWakeAt.Valid {
 			wf.NextWakeAt = nextWakeAt.Time

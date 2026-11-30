@@ -374,6 +374,14 @@ func (s *apiServer) writeWorkflow(w http.ResponseWriter, r *http.Request, wf *en
 
 // writeWorkflows is writeWorkflow for a list.
 func (s *apiServer) writeWorkflows(w http.ResponseWriter, r *http.Request, workflows []engine.WorkflowInstance) {
+	// cleat#4541: a listing that carries published state is bounded in bytes, not only in rows, because one
+	// run's state can be megabytes. Refused rather than cut short, so a short page never reads as the end.
+	if n := listedStateBytes(workflows); n > maxListedStateBytes {
+		s.writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf(
+			"this page carries %d bytes of published state, over the %d-byte limit on one response; ask for fewer runs with limit, or fewer keys with state_keys",
+			n, maxListedStateBytes))
+		return
+	}
 	if wantsRedaction(r) {
 		out := make([]engine.WorkflowInstance, len(workflows))
 		for i := range workflows {
@@ -760,12 +768,23 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// cleat#3775: find a run by what it published. Refused, not ignored, when it cannot be honoured.
-	state, stateErr := queryStateFilterFromParams(q)
+	stateParams, stateErr := stateListParamsFromQuery(q)
 	if stateErr != nil {
 		s.writeError(w, 400, stateErr.Error())
 		return
 	}
-	filter.QueryState = state
+	filter.QueryState = stateParams.Equal
+	// cleat#4541: the operators, and the state each item carries.
+	filter.QueryStateNe = stateParams.Ne
+	filter.QueryStateIn = stateParams.In
+	filter.QueryStateNotIn = stateParams.NotIn
+	filter.IncludeState = stateParams.IncludeState
+	filter.StateKeys = stateParams.StateKeys
+	if filter.IncludeState {
+		// The store stops scanning at the run that passes the bound, so the page is refused without being
+		// read into memory first (writeWorkflows keeps the same bound over the response as a second check).
+		filter.MaxStateBytes = maxListedStateBytes
+	}
 
 	// Paging, mirroring handleGetInstanceEvents: both parameters read from the
 	// query, a server ceiling applied rather than assumed, and the total sent
@@ -824,7 +843,7 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	filter.ExcludeDefNames = internalNames
 
 	// cleat#3775 part 2: where query_state is ciphertext the database cannot match it, so the worker does.
-	if len(filter.QueryState) > 0 && s.searchSealedQueryState(w, r, st, filter) {
+	if filter.HasQueryStateCondition() && s.searchSealedQueryState(w, r, st, filter) {
 		return
 	}
 
@@ -859,6 +878,10 @@ func (s *apiServer) writeListWorkflowsError(w http.ResponseWriter, r *http.Reque
 	switch {
 	case errors.Is(err, engine.ErrQueryStateFilterUnavailableUnderEncryption):
 		s.writeError(w, http.StatusUnprocessableEntity, engine.ErrQueryStateFilterUnavailableUnderEncryption.Error())
+	case errors.As(err, new(*engine.ListedStateTooLargeError)):
+		s.writeError(w, http.StatusUnprocessableEntity, listedStateTooLargeMessage(err))
+	case errors.Is(err, engine.ErrQueryStateFilterTooManyValues), errors.Is(err, engine.ErrQueryStateFilterEmptySet):
+		s.writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, engine.ErrQueryStateFilterTooManyPairs):
 		s.writeError(w, http.StatusBadRequest, err.Error())
 	default:

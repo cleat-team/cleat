@@ -221,6 +221,7 @@ func TestAPythonClientWorksAgainstARealWorker(t *testing.T) {
 		"get_workflow_status",
 		"get_query_state and query",
 		"list",
+		"list with the state operators and include_state",
 		"update, and send_update",
 		"a handler's refusal raises UpdateRejected",
 		"retry_if_pending",
