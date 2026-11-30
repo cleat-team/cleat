@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   So treat a rollback as not survivable for the runs that took such an update: re-replay may recover a run and you cannot tell in advance which. Runs that did not take an update inside a wait are not affected.
 
+### Added
+- **`cleat setup-wasmtime` (cleat#4609).** On Go 1.27.4 or newer, a project that imports cleat's test packages could not link the wasmtime library the wasmtime-go module ships. In a release `cleat`, `cleat setup-wasmtime` writes the library cleat itself builds against to a per-user cache and points the project's `go.work` at it; it downloads no library and needs no `objcopy` (it still fetches the wasmtime-go module's Go sources through `go` if they are not in the module cache), and `--check` reports whether a project is set up. A `cleat` built from source, or installed with `go install`, does not carry the library and says so; for `go install ...@version` keep using `GOTOOLCHAIN=go1.27.3`.
+
 ### Changed
 - **The Homebrew formula builds the worker against the official wasmtime release (cleat#4602).** It downloads the pinned wasmtime 48.0.10 c-api archive as a formula resource and prepares the library the same way a checkout does, then builds with Homebrew's Go.
 - **`cleat init`'s Go scaffolds no longer write a `// @cleatEntry(name=...)` comment (cleat#4531).** The comment was never read: `cleat build` names a Go entry point after its exported function (every upper-case letter starts a new word, so `SubmitOrder` is `submit_order`), so changing `name=` renamed nothing. The basic, agent, agent-workflow, workflow and fullstack templates, `examples/agent` and the quick start now show the function alone.
