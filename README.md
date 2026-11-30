@@ -322,6 +322,16 @@ release instead. The `.deb` also installs a systemd unit -- see
 `cleat_${VER}_darwin_*.zip` for the CLI, but **no prebuilt worker**; see
 [macOS](#macos-cleat-worker-needs-a-from-source-install).
 
+### Container image
+
+```bash
+docker pull ghcr.io/cleat-team/cleat-worker:v0.6.0   # one release
+docker pull ghcr.io/cleat-team/cleat-worker:0.6      # the newest 0.6.x
+```
+
+The `v` is part of a release tag (`:0.6.0` is not a tag). [Container images](docs/operations/container-images.md)
+lists every tag and what each promises.
+
 ### From source (Go and a C toolchain)
 
 **For `go install` by version, use Go 1.27.3.** Go 1.27.4 and newer cannot link the

@@ -27,8 +27,6 @@ type order struct {
 // payment provider is a durable sleep standing in for it: see "Replace the
 // placeholder" in README.md for what actually reaches one from this template
 // (not a plain DurableCall -- cleat#2517).
-//
-// @cleatEntry(name="submit_order")
 func SubmitOrder(h cleat.HostCalls, input string) (string, error) {
 	h.LogKV("order_received", "input", input)
 

@@ -18,6 +18,40 @@ outside a cleat checkout, live in each SDK's own README:
 The rest of this page documents the Go SDK's `HostCalls` interface and its
 generated plugin clients (`cleat/pluginclients`, below).
 
+### Building against a checkout or a release branch
+
+`cleat init` runs `go mod tidy`, which resolves the **latest released**
+`github.com/cleat-team/cleat/cleat` from the module proxy, not the tree the CLI was built from
+(`tidyScaffold` in `cmd/cleat/init.go`). To build a project against a checkout instead, for
+example a release candidate:
+
+- **A project outside the checkout.** Add two `replace` lines to the project's `go.mod`, with
+  the path of your checkout, and build as usual:
+
+  ```
+  replace github.com/cleat-team/cleat/cleat => /path/to/cleat/cleat
+  replace github.com/cleat-team/cleat => /path/to/cleat
+  ```
+
+  The second line is there because `cleat/go.mod` requires the engine module
+  (`github.com/cleat-team/cleat`) at a release version and resolves it with its own
+  `replace ../`; Go ignores a `replace` inside a dependency, so the project has to say it too.
+  On a branch whose `cleat/go.mod` names an engine version that is not tagged yet, the build
+  fails with `unknown revision` without it (`wasm/build.go`, the comment above
+  `modContent`). `cleat build` copies the project's `replace` lines into its build directory
+  (`propagateReplaces`). Measured 2026-11-29 on `develop` with the released `v0.6.0` already
+  in the `require` line `cleat init` wrote: `go mod tidy` left that line alone, `cleat build`
+  succeeded, and `go list -m github.com/cleat-team/cleat/cleat` printed `v0.6.0 => /path/to/cleat/cleat`.
+  Keep the `go list -m` check: it shows whether the checkout is the one in use.
+- **A project inside the checkout.** `cleat build` finds the checkout's `cleat/` itself
+  (`sdkReplaceDir` in `wasm/build.go`), so the project needs no `replace`. The checkout's
+  `go.work` does not list your project directory, so run with `GOWORK=off`; measured
+  2026-11-29, without it `cleat build` fails with `main module (github.com/cleat-team/cleat)
+  does not contain package`, and with it the build succeeds.
+
+The cost of the SDK module: `cleat/go.mod` requires the engine module, so a project's
+`go.sum` lists the engine's dependencies as well (read from `cleat/go.mod`).
+
 ---
 
 Package `cleat` defines the durable SDK -- the only import a workflow author
@@ -281,8 +315,8 @@ the timeout elapses.
 The reply channel is a durable promise: `SendSignalAndWait` creates one, sends
 its ID to the target under the reserved envelope key `cleat_reply_to`, and
 awaits it. The receiver does not parse that envelope — `AwaitSignals` and
-`PollSignals` strip it, so `SignalResult.Payload` is the payload exactly as
-sent and `SignalResult.ReplyTo` carries the address to answer at.
+`PollSignals` strip it, so `SignalResult.Payload` is the payload as delivered
+(see [What text a payload arrives as](../how-to/common-patterns.md#what-text-a-payload-arrives-as)), with the envelope removed, and `SignalResult.ReplyTo` carries the address to answer at.
 
 Because the address is a promise ID, replying is resolving that promise, and a
 reply to an address that matches nothing is an error rather than a silent
@@ -732,7 +766,9 @@ h.LogKV("payment processed", "amount", 5000, "currency", "USD")
 SetQueryState(key, value string)
 ```
 
-Sets workflow state that is visible via the REST API (`GET /api/workflows/:id?key=X`).
+Sets workflow state that is visible via the REST API (`GET /api/workflows/:id/query?key=X`).
+
+Published state is how an app finds a run: see [Find a run by a value it published](../how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 
 ```go
 h.SetQueryState("order_status", "shipped")

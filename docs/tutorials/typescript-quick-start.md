@@ -4,8 +4,11 @@
 > listed in `packages/cleat-ts/DIVERGENCES.md`, and the limits below are not a complete list.
 
 Cleat runs a TypeScript workflow as a WASM module: your code runs on QuickJS (through Javy, in static mode) inside the
-same engine that runs Go, Rust, Python and Java workflows. The module is about 1.45 MB, almost all of it
-the JavaScript engine (the example below built to 1,446,426 bytes on 2026-11-17; the Javy plugin it embeds is 1,296,266 of that).
+same engine that runs Go, Rust, Python and Java workflows. The module is about 2.0 MB, almost all of it
+the JavaScript engine and its shims. The example below built to 1,976,305 bytes on 2026-11-29 (macOS arm64), and the Javy plugin it
+embeds (`packages/cleat-ts/.work/cleat-plugin.wasm`) is 1,699,806 of that. Re-derive it with
+`cleat build --target ts -o <dir> examples/ts-workflow/workflow.ts:greet` and `wc -c` on the output. The figure grows as the shims
+do: it was 1,446,426 on 2026-11-17.
 
 ## What has and has not been run
 
@@ -52,6 +55,27 @@ export const greet = workflow(async (ctx, input: { name: string }) => {
 Everything durable goes through `ctx`: `ctx.call`, `ctx.sleep`, `ctx.waitForSignal`, `ctx.child`, `ctx.now()`, `ctx.random()`.
 The engine records each one, so a replay returns the recorded answer instead of repeating the effect.
 
+**Signal and update payloads arrive parsed.** `ctx.waitForSignal` gives `payload` as `JSON.parse` of the delivered text, or the text
+itself when it does not parse; `ctx.pollSignal` returns that value directly, and `undefined` when nothing is queued. An update
+handler's payload is parsed the same way, before `validate` runs (`packages/cleat-ts/index.ts` `waitForSignal` and `parseJSON`;
+`packages/cleat-ts/groups/updates.ts` `runOne`). A timeout, a delivered JSON `null` and a `signalWorkflow` with no payload all give
+`payload: ""`, so check `timedOut` to tell a timeout apart. The results of `ctx.call` and `ctx.child` are parsed too. Two consequences:
+
+1. `typeof payload` does not tell you what the sender meant. A JSON string whose content is JSON arrives as the parsed value: an HTTP
+   signal whose `payload` field is `"123"` arrives as the number `123`, and `signalWorkflow(id, name, '{"b":1}')` from TypeScript
+   arrives as an object.
+2. A workflow that stores, forwards, signs or hashes a payload cannot recover the text that was sent. `JSON.stringify` of the parsed
+   value can differ in key order, whitespace, escaping and number form.
+
+The delivered text is not the sender's bytes in any SDK: the engine's store unwraps and compacts JSON first, as
+[What text a payload arrives as](../how-to/common-patterns.md#what-text-a-payload-arrives-as) describes. The Go and Rust SDKs hand the
+guest that text; TypeScript parses it. There is no raw-text field yet: it is a follow-up on
+[cleat#4530](https://github.com/cleat-team/cleat/issues/4530). The difference is recorded in
+[`DIVERGENCES.md`](../../packages/cleat-ts/DIVERGENCES.md#where-the-guest-differs-from-the-other-cleat-sdks) (D3).
+
+**Return the value, not `JSON.stringify(value)`.** The result is JSON-encoded for you (`index.ts` `resultText`), so a string you
+encoded yourself arrives as a JSON string literal.
+
 The build refuses what would make a replay take a different path. A `setTimeout` is a build error naming the file, line and
 global, and nothing is written (`TestTypeScriptCleatBuildTargetTSProducesTheModuleTheScriptDoes`). Use the `ctx` calls instead.
 
@@ -62,7 +86,30 @@ cleat build --target ts -o /tmp/out examples/ts-workflow/workflow.ts:greet
 ```
 
 The argument is `file.ts:entry`; the entry is the exported name. The command prints that the target is tier 2 and not
-supported. Outside a checkout, point `CLEAT_TS_DIR` at `packages/cleat-ts`.
+supported. `cleat build` finds the toolchain by walking up from the working directory, or from the `cleat` executable, to
+`packages/cleat-ts/build.sh`. To build from elsewhere, set `CLEAT_TS_DIR` to the `packages/cleat-ts` directory **of a full checkout**,
+because `build.sh` builds Rust crates and a Go check from the checkout around it (`cmd/cleat/build_ts.go` `findTSToolchain`).
+
+**What `cleat build` controls.** `cleat build` sets the output directory from `-o` and the source root itself, and names the module
+after the source file. It **removes these nine variables from the environment before it runs `build.sh`, and prints nothing**:
+`OUT_NAME`, `JAVY_DETERMINISTIC`, `SOURCEMAP`, `NAN_POLICY`, `SUSPEND_MODE`, `RESULT_CANONICAL`, `PLUGIN`, `CLEAT_SHIMS_OFF` and
+`CLEAT_FAULT` (`tsScrubbedEnv` in `cmd/cleat/build_ts.go`; they are removed so that a variable left in your shell cannot change the
+module with nothing on the command line to show it). So `SOURCEMAP=0 cleat build --target ts ...` still embeds the source map, and
+`OUT_NAME` does not rename the output. `REBUILD_PLUGIN=1` is not on the list and reaches `build.sh`.
+
+- `OUT_NAME` and `SOURCEMAP=0` are `build.sh`'s development settings.
+- `JAVY_DETERMINISTIC` controls Javy's deterministic mode, which is **on** when it is unset.
+- `SUSPEND_MODE`, `RESULT_CANONICAL`, `NAN_POLICY`, `CLEAT_SHIMS_OFF` and `CLEAT_FAULT` are determinism-test red controls, empty in a
+  shipped build (the `build.sh` header). `CLEAT_SHIMS_OFF` and `CLEAT_FAULT` are compiled into the plugin, so a `build.sh` run with them
+  leaves that plugin in `.work/`, and later builds reuse it until one runs with `REBUILD_PLUGIN=1` (cleat#3897; `DIVERGENCES.md`).
+- `PLUGIN` replaces the embedded plugin.
+
+A non-default `--version` prints "`--version` is not stamped by the TypeScript target", and a `--channel` other than `latest` or
+`stable` prints "`--channel` has no meaning for the TypeScript target"; neither changes the build. A warning for a stripped variable
+that was set is a follow-up on cleat#4530.
+
+The toolchain's caches, `.tools/`, `node_modules/` and `.work/`, live inside that `packages/cleat-ts`, so every build from one
+checkout shares them.
 
 ## 4. Test it
 
@@ -82,7 +129,7 @@ build command above produced.
 **What the harness scripts.** Durable calls (`answers`), promises (`promises`, `promiseRejects`), signals (`signals`) and
 child workflows (`children`). A name your script does not cover is not invented: an unscripted promise stays pending, an
 unqueued signal is not found, and an unscripted child stays running, so a workflow waiting on any of them **suspends** instead of
-failing or quietly getting `{}`. Signals are delivered **before** the run starts; there is no mid-run delivery (`DIVERGENCES.md` H1).
+failing or quietly getting `{}`. Signals are delivered **before** the run starts; there is no mid-run delivery (`DIVERGENCES.md` H1). A signal queued this way reaches the workflow as written: it does not go through the store's unwrapping, so a queued string whose content is JSON stays a string in a test, while a delivered one is parsed (see the first paragraph of section 2).
 
 **Updates, locks, fetch.** Updates are scripted with `scripts: { updates: [{ name, payload? }] }` and are all pending before the run starts, so a test covers a handler's answer, not an update arriving while the workflow is parked. A lock call without a `locks` script answers `false` (there is no store at all), and a `fetch` without a `fetch` script is **refused**, which is also a worker's default: configure the script you mean to test. A plugin call is answered from a scripted registry (`scripts: { plugins: { "plugin/function": { result | error | chunks } } }`), and `extras.pluginCalls` says what reached it. See the table in `packages/cleat-ts/testing.ts` for each store's fixture and what it reports.
 

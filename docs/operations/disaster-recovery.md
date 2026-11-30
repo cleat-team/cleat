@@ -281,9 +281,14 @@ Result: the workflow hangs until the signal timeout, then fails.
 
 ```bash
 curl -X POST http://localhost:8080/api/workflows/<workflow_id>/signal \
+    -H "Authorization: Bearer $CLEAT_API_KEY" \
     -H "Content-Type: application/json" \
-    -d '{"signal_name": "payment_received", "payload": {...}}'
+    -d '{"signal_name": "payment_received", "payload": "{\"transaction_id\": \"txn_456\"}"}'
 ```
+
+`$CLEAT_API_KEY` is an API key of the tenant that owns the run, and `payload` is a string
+(an object is refused with a `400`); see
+[Sending signals](../tutorials/signals-and-human-loop.md#sending-signals).
 
 ### 5. Verify recovery
 
