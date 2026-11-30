@@ -3,6 +3,8 @@ package cleattest
 import (
 	"testing"
 	"time"
+
+	"github.com/cleat-team/cleat/cleat"
 )
 
 // TestAnUpdateRunsItsHandlerAndSettlesTheCallersPromise is the end-to-end
@@ -20,9 +22,9 @@ func TestAnUpdateRunsItsHandlerAndSettlesTheCallersPromise(t *testing.T) {
 
 	total := 0
 	h.RegisterUpdateHandler("add",
-		func(payload string) (string, error) {
+		func(payload string) (cleat.JSONResult, error) {
 			total += len(payload) // any state change; length keeps it payload-derived
-			return `{"ok":true}`, nil
+			return cleat.RawJSON(`{"ok":true}`)
 		},
 		nil,
 	)
@@ -72,7 +74,7 @@ func TestAValidatorRefusalNeverReachesTheHandler(t *testing.T) {
 
 	ran := false
 	h.RegisterUpdateHandler("approve",
-		func(payload string) (string, error) { ran = true; return "approved", nil },
+		func(payload string) (cleat.JSONResult, error) { ran = true; return cleat.JSON("approved") },
 		func(payload string) error { return errValidator },
 	)
 
@@ -132,7 +134,7 @@ func TestUpdatesAreNotDispatchedWithoutADispatchPoint(t *testing.T) {
 
 	ran := false
 	h.RegisterUpdateHandler("add",
-		func(payload string) (string, error) { ran = true; return "", nil }, nil)
+		func(payload string) (cleat.JSONResult, error) { ran = true; return cleat.JSONResult{}, nil }, nil)
 	env.EnqueueUpdate("add", "x", "")
 
 	// No suspension, no explicit DispatchUpdates.
@@ -221,7 +223,7 @@ func TestEachSuspensionPointIsADispatchPoint(t *testing.T) {
 
 			ran := false
 			h.RegisterUpdateHandler("ping",
-				func(payload string) (string, error) { ran = true; return "pong", nil }, nil)
+				func(payload string) (cleat.JSONResult, error) { ran = true; return cleat.JSON("pong") }, nil)
 			env.EnqueueUpdate("ping", "{}", "")
 
 			tc.suspend(t, env)

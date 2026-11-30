@@ -141,7 +141,7 @@ func (h *HostCallsImpl) runUpdate(d updateDelivery) {
 		h.completeOrLog(d, "", err.Error())
 		return
 	}
-	h.completeOrLog(d, result, "")
+	h.completeOrLog(d, result.String(), "")
 }
 
 // completeOrLog completes the request and says so when it cannot.

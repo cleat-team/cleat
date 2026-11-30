@@ -27,10 +27,10 @@ func ClientRoundTrip(h cleat.HostCalls, input string) (string, error) {
 	h.SetQueryState("applied", "0")
 
 	h.RegisterUpdateHandler("bump",
-		func(payload string) (string, error) {
+		func(payload string) (cleat.JSONResult, error) {
 			applied++
 			h.SetQueryState("applied", strconv.Itoa(applied))
-			return fmt.Sprintf(`{"n":%d}`, applied), nil
+			return cleat.RawJSON(fmt.Sprintf(`{"n":%d}`, applied))
 		},
 		func(payload string) error {
 			var p struct {
@@ -42,7 +42,9 @@ func ClientRoundTrip(h cleat.HostCalls, input string) (string, error) {
 			return nil
 		})
 	h.RegisterUpdateHandler("refuse",
-		func(payload string) (string, error) { return "", errors.New("the handler refuses this update") }, nil)
+		func(payload string) (cleat.JSONResult, error) {
+			return cleat.JSONResult{}, errors.New("the handler refuses this update")
+		}, nil)
 
 	var signalPayload string
 	for {

@@ -108,6 +108,9 @@ state from before the handler ran
 These apply in every SDK unless a line says otherwise.
 
 - **Return JSON text.** In Python, `return json.dumps({...})`; in Java, `return JsonHelper.stringify(map);`.
+  In Go the handler returns a `cleat.JSONResult` and a bare string does not compile:
+  `return cleat.JSON(value)` encodes a value once, and `return cleat.RawJSON(text)`
+  checks text you already have (the other SDKs follow in their own releases).
   The result is stored as JSON, and **a handler's result must be a JSON document**: a bare
   `done` is not one (the JSON text for that string is `"done"`, quotes included). A result that is not JSON fails the update at once, with the same message
   on every database: the caller's promise is `rejected` with
@@ -123,6 +126,9 @@ These apply in every SDK unless a line says otherwise.
   error>`.
 - **Know what the payload looks like** (the table above). A string body arrives unquoted,
   so `json.loads` on it fails or reads something else. The example below expects an object.
+  The same asymmetry bites a handler that echoes its payload back: the payload may be bare
+  text, and the result must be a JSON document, so echo it encoded (in Go,
+  `cleat.JSON(payload)`), not as it came.
 - **To reject, raise.** In Python the exception text becomes the promise's `error_msg`
   and `status` is `rejected`:
 
@@ -145,8 +151,8 @@ These apply in every SDK unless a line says otherwise.
   `error_msg` verbatim and stops the handler from running. The handler returns JSON text. A
   `RuntimeException`'s message becomes `error_msg`, and an exception with an empty message
   is a success with an empty result, which resolves the caller's promise with `null`.
-- **Go:** the validator returns `error` and the handler returns `(resultJSON string, err
-  error)`; either error's text becomes `error_msg`.
+- **Go:** the validator returns `error` and the handler returns `(cleat.JSONResult, error)`;
+  either error's text becomes `error_msg`.
 
 ## When the server refuses
 

@@ -353,9 +353,12 @@ type Lifecycle interface {
 	MinVersion() int
 
 	// RegisterUpdateHandler registers a handler for the named update.
-	// handler receives payload JSON and returns result JSON.
+	// handler receives the payload and returns its result as a JSONResult: a JSON
+	// document built with JSON(v) or RawJSON(text), or the zero value for no result.
+	// Returning bare text does not compile, because the host fails an update whose
+	// result is not a JSON document (cleat#4611, cleat#4615).
 	// validator runs first (read-only). Called during workflow init, before durable ops.
-	RegisterUpdateHandler(name string, handler func(payloadJSON string) (resultJSON string, err error), validator func(payloadJSON string) error)
+	RegisterUpdateHandler(name string, handler func(payloadJSON string) (JSONResult, error), validator func(payloadJSON string) error)
 
 	// ScheduleCron creates a recurring workflow trigger from a cron expression.
 	// cronExpr is a standard 5-field cron expression, timezone is an IANA timezone
@@ -392,7 +395,7 @@ type StateManager interface {
 // SetQueryState to publish state and GetQueryState (or
 // GET /api/workflows/:id/query?key=...) to read it instead.
 type UpdateHandlers interface {
-	RegisterUpdateHandler(name string, handler func(payloadJSON string) (resultJSON string, err error), validator func(payloadJSON string) error)
+	RegisterUpdateHandler(name string, handler func(payloadJSON string) (JSONResult, error), validator func(payloadJSON string) error)
 }
 
 // CronScheduler provides durable cron schedule operations.
