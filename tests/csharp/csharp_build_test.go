@@ -216,7 +216,16 @@ func TestNeedPlatformReportsEachProbeFailureAsItsOwnOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(os.Args[0], "-test.run=^TestNeedPlatformHelperProcess$", "-test.v")
-			cmd.Env = append(os.Environ(), needPlatformHelperEnv+"=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			// HERMETIC: the child must not inherit the job's declaration of what it provides. needPlatform turns a missing emulator into a FAILURE when
+			// CLEAT_REQUIRE_TOOLCHAINS names csharp-<arch>, so a job that declared csharp-amd64 would make the "missing emulator" row fail here for a reason that is
+			// about the job and not about the code (found by cleat-review2, measured). The declaration is what this test is NOT about.
+			var env []string
+			for _, kv := range os.Environ() {
+				if !strings.HasPrefix(kv, requireToolchainEnv+"=") {
+					env = append(env, kv)
+				}
+			}
+			cmd.Env = append(env, needPlatformHelperEnv+"=1", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			out, err := cmd.CombinedOutput()
 			failed := err != nil
 			if failed != tc.wantFail {
