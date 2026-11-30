@@ -70,14 +70,28 @@ func TestAHandlerThatReturnsBareTextDoesNotCompile(t *testing.T) {
 // It does not claim more than it can. `unsafe` and reflection can write the one field of any Go struct, JSONResult included, and two test guests do (testdata/updateresults and
 // updateresultswait, whose job is to test the host's refusal of a result that is not JSON). What this pins is that no EXPORTED path does it for an application by accident.
 func TestOnlyJSONAndRawJSONBuildAJSONResultInTheExportedAPI(t *testing.T) {
+	// One file at a time: parser.ParseDir is deprecated since Go 1.25 (staticcheck SA1019), and it would also read this directory's own test files unless filtered.
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	names, err := filepath.Glob("*.go")
 	if err != nil {
-		t.Fatalf("PRECONDITION FAILED: parsing the package: %v", err)
+		t.Fatalf("PRECONDITION FAILED: listing the package: %v", err)
 	}
-	pkg := pkgs["cleat"]
-	if pkg == nil || len(pkg.Files) < 5 {
-		t.Fatalf("PRECONDITION FAILED: found package cleat with %d files; the scan would read nothing", len(pkg.Files))
+	var files []*ast.File
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("PRECONDITION FAILED: parsing %s: %v", name, err)
+		}
+		if f.Name.Name != "cleat" {
+			t.Fatalf("PRECONDITION FAILED: %s is package %s, not cleat", name, f.Name.Name)
+		}
+		files = append(files, f)
+	}
+	if len(files) < 5 {
+		t.Fatalf("PRECONDITION FAILED: found %d non-test files in package cleat; the scan would read nothing", len(files))
 	}
 	returnsResult := func(ft *ast.FuncType) bool {
 		if ft.Results == nil {
@@ -91,7 +105,7 @@ func TestOnlyJSONAndRawJSONBuildAJSONResultInTheExportedAPI(t *testing.T) {
 		return false
 	}
 	var got []string
-	for _, f := range pkg.Files {
+	for _, f := range files {
 		for _, d := range f.Decls {
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || !fd.Name.IsExported() || !returnsResult(fd.Type) {
