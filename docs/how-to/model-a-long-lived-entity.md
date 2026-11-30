@@ -72,8 +72,8 @@ from cleat_sdk import HostCalls, Plugins, cleat_entry
 # Each timed-out await_signals records one event in the run's history, and the engine rolls a
 # run over at --max-quota-events (default 50,000), restarting it from its ORIGINAL input. So the
 # loop keeps its slice count under SLICE_BUDGET: 14 days -> 31 s slices, 30 days -> 65 s.
-# On 0.6.0 the slice is also how long an update can wait to be handled (cleat#4511); from the
-# next release it only bounds how soon the loop sees a decision. A deployment that sets
+# On 0.6.0 the slice is also how long an update can wait to be handled (cleat#4511); from
+# 0.6.1 it only bounds how soon the loop sees a decision. A deployment that sets
 # --max-quota-events below 50,000 must lower SLICE_BUDGET with it.
 WAIT_SECONDS = 30
 SLICE_BUDGET = 40_000
@@ -386,7 +386,7 @@ as new **with its original start input** (`triggerEventCapContinueAsNew`,
 Here that would mean: the claim, the assignee and the seen ids are gone, the new run publishes
 `pending_review` again, the id your app stored names a `done` run so every later update gets
 the `409`. At a fixed 30 s slice that comes after about 17 days of waiting (derived). This is
-why `slice_plan` derives the slice. On the next release, where a woken wait handles an update
+why `slice_plan` derives the slice. On 0.6.1, where a woken wait handles an update
 at once (#4511), a longer slice costs no update latency: at 300 s the cap is about 173 days
 away. An operator can also raise `--max-quota-events`.
 
@@ -394,7 +394,7 @@ away. An operator can also raise `--max-quota-events`.
 
 - [cleat#4511](https://github.com/cleat-team/cleat/issues/4511): on 0.6.0, an update that
   arrives during one long wait is not handled until that wait ends, so wait in short slices.
-  From the next release, a woken wait handles the update and keeps its deadline
+  From 0.6.1, a woken wait handles the update and keeps its deadline
   ([How soon it is handled](call-an-update.md#how-soon-it-is-handled)).
 - [cleat#4514](https://github.com/cleat-team/cleat/issues/4514) (open): the handler is not told
   who sent the update, so the actor in the payload is caller-asserted.
