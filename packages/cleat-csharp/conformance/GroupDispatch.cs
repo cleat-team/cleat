@@ -21,7 +21,7 @@ public static class GroupDispatch
     [CleatEntry("dispatch_at_wait")]
     public static JsonNode AtWait(HostCalls h, JsonElement input)
     {
-        h.RegisterUpdateHandler("echo", p => JsonSerializer.Serialize("echo:" + p)); // a handler's result is a JSON document (cleat#4611)
+        h.RegisterUpdateHandler("echo", p => JsonValue.Create("echo:" + p)!.ToJsonString()); // a handler's result is a JSON document (cleat#4611)
         switch (S(input, "wait"))
         {
             case "signals": h.AwaitSignalsMs(new[] { "never" }, 60_000); break;

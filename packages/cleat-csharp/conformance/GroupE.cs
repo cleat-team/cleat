@@ -23,14 +23,14 @@ public static class GroupE
     /// <summary>The handlers every dispatch entry registers, one per ending the dispatcher has.</summary>
     private static void RegisterAll(HostCalls h)
     {
-        h.RegisterUpdateHandler("echo", p => JsonSerializer.Serialize("echo:" + p)); // a handler's result is a JSON document (cleat#4611)
+        h.RegisterUpdateHandler("echo", p => JsonValue.Create("echo:" + p)!.ToJsonString()); // a handler's result is a JSON document (cleat#4611)
         h.RegisterUpdateHandler("empty", p => "");
         h.RegisterUpdateHandler("strict", p => p, p => p != "bad");
         h.RegisterUpdateHandler("boom", p => throw new InvalidOperationException("boom!"));
         // A handler that waits: its sleep suspends the run, which must NOT complete the update.
-        h.RegisterUpdateHandler("naps", p => { h.Sleep(TimeSpan.FromHours(1)); return JsonSerializer.Serialize("woke"); });
+        h.RegisterUpdateHandler("naps", p => { h.Sleep(TimeSpan.FromHours(1)); return JsonValue.Create("woke")!.ToJsonString(); });
         // A handler that calls the service: its call lands between the update's received and completed events.
-        h.RegisterUpdateHandler("calls", p => { h.Call("svc", "from_handler", "{}"); return JsonSerializer.Serialize("called"); });
+        h.RegisterUpdateHandler("calls", p => { h.Call("svc", "from_handler", "{}"); return JsonValue.Create("called")!.ToJsonString(); });
     }
 
     [CleatEntry("e_dispatch")]
