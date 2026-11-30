@@ -37,7 +37,7 @@
 #   WASMTIME_ARCHIVE_BASE_URL     where releases are downloaded from (default the GitHub releases URL)
 #   WASMTIME_ARCHIVE_MODULE_DIR   use this directory as the wasmtime-go module instead of asking `go list`
 #   WASMTIME_ARCHIVE_BUDGET_S, WASMTIME_ARCHIVE_FIRST_DELAY_S   the 240 and 5 above
-#   WASMTIME_ARCHIVE_OBJCOPY, WASMTIME_ARCHIVE_NO_OBJDUMP   for the self-test only: a stand-in objcopy, and "no objdump exists"
+#   WASMTIME_ARCHIVE_OBJCOPY, WASMTIME_ARCHIVE_NO_OBJDUMP, WASMTIME_ARCHIVE_NO_OBJCOPY   for the self-test only: a stand-in objcopy, "no objdump exists", "no objcopy exists"
 #
 # Needs: bash, curl, tar with xz, sha256sum or shasum, and an objcopy that can edit the platform's archives: for linux-* the binutils objcopy (or
 # aarch64-linux-gnu-objcopy for a cross build, which the release workflow already installs) or llvm-objcopy; for macos-* llvm-objcopy (`brew install llvm`,
@@ -128,6 +128,8 @@ objcopy_for() {
   local plat=$1 host cand n
   # For the self-test: a stand-in that fails, to prove a failing objcopy is "could not look" and not a finding.
   if [ -n "${WASMTIME_ARCHIVE_OBJCOPY:-}" ]; then echo "$WASMTIME_ARCHIVE_OBJCOPY"; return 0; fi
+  # For the self-test: "this machine has no objcopy", which no real machine reproduces reliably (rustup, Homebrew and cross toolchains each supply one).
+  if [ -n "${WASMTIME_ARCHIVE_NO_OBJCOPY:-}" ]; then return 1; fi
   host=$(host_platform 2>/dev/null || true)
   local cands=()
   case $plat in
@@ -412,9 +414,13 @@ embed() {
     want=$(awk -v f="build/$p/libwasmtime.a" '$2==f {print $1}' "$from/.wasmtime-archive.manifest")
     [ -n "$want" ] || unmeasured "$from/.wasmtime-archive.manifest records no digest for build/$p/libwasmtime.a"
     [ "$(sha256_of "$lib")" = "$want" ] || finding "$p: the library in $from no longer matches the digest prepare recorded; it was changed after it was verified"
+    # A .part is removed by on_exit if a check below refuses the library, so a refusal leaves no tarball and no half of one for a release step to pick up.
+    CLEANUP+=("$out/$p.tar.gz.part")
     ( cd "$from" && { echo "build/$p/libwasmtime.a"; find build/include -name '*.h' -type f | sort; } | tar -cf - -T - ) | gzip -n -9 > "$out/$p.tar.gz.part"
     x="$work/$p"; mkdir -p "$x"
     tar -xzf "$out/$p.tar.gz.part" -C "$x" || unmeasured "could not unpack the tarball just made for $p"
+    # The round trip: what comes OUT of the tarball is what is counted below and what the manifest records. This guards a tar or gzip that mangles a file
+    # silently; it has no self-test of its own (a mangling tar cannot be provoked), so it is read, not measured, that it refuses.
     got=$(sha256_of "$x/build/$p/libwasmtime.a")
     [ "$got" = "$want" ] || finding "$p: the library inside the tarball differs from the prepared one"
     tool=$(objcopy_for "$p") || unmeasured "no objcopy was found for $p, so the sections in the bytes to be embedded cannot be counted"
@@ -615,6 +621,12 @@ self_test() {
   cp -R "$e_dest" "$work/emb-edit"; chmod -R u+w "$work/emb-edit"; printf 'x' >> "$work/emb-edit/build/$plat/libwasmtime.a"
   rc=0; out=$(run "$me" embed --from "$work/emb-edit" --out "$work/emb-edit-out" 2>&1) || rc=$?
   expect "embed refuses a library changed since prepare recorded it (rc=$rc, want 1)" "$([ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'no longer matches' && echo 0 || echo 1)"
+  # the count cannot be made: no objdump, then no objcopy. UNMEASURED (exit 2) and no tarball, never a pass and never a finding (cleat-review on #4619).
+  rc=0; out=$(run env WASMTIME_ARCHIVE_NO_OBJDUMP=1 "$me" embed --from "$e_dest" --out "$work/emb-noobjdump" 2>&1) || rc=$?
+  expect "embed with no objdump is exit 2 and UNMEASURED, and wrote no tarball (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'UNMEASURED' && printf '%s' "$out" | grep -q 'cannot be counted' && [ ! -e "$work/emb-noobjdump/$plat.tar.gz" ] && echo 0 || echo 1)"
+  rc=0; out=$(run env WASMTIME_ARCHIVE_NO_OBJCOPY=1 "$me" embed --from "$e_dest" --out "$work/emb-noobjcopy" 2>&1) || rc=$?
+  expect "embed with no objcopy is exit 2 and UNMEASURED, and wrote no tarball (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'UNMEASURED' && printf '%s' "$out" | grep -q 'no objcopy was found' && [ ! -e "$work/emb-noobjcopy/$plat.tar.gz" ] && echo 0 || echo 1)"
+  expect "a refusal leaves no .part behind" "$([ -z "$(find "$work/emb-bad-out" "$work/emb-noobjdump" "$work/emb-noobjcopy" -name '*.part' 2>/dev/null)" ] && echo 0 || echo 1)"
   mkdir -p "$work/emb-none"
   rc=0; out=$(run "$me" embed --from "$work/emb-none" --out "$work/emb-none-out" 2>&1) || rc=$?
   expect "embed on a directory that was never prepared is UNMEASURED, not a pass (rc=$rc, want 2)" "$([ "$rc" = 2 ] && echo 0 || echo 1)"
