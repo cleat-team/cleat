@@ -250,7 +250,7 @@ func (s *MSSQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 
 	d := s.dialect
 	qb := NewQueryBuilder(d,
-		"SELECT "+d.workflowInstanceColumns()+" FROM workflow_instances WHERE tenant_id = @p1",
+		"SELECT "+d.workflowInstanceColumns()+listedStateColumn(filter.IncludeState, "")+" FROM workflow_instances WHERE tenant_id = @p1",
 	)
 	qb.AddArgs(s.tenantID)
 
@@ -280,16 +280,27 @@ func (s *MSSQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	defer rows.Close()
 
 	var workflows []WorkflowInstance
+	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
 		var wf WorkflowInstance
 		var nextWakeAt, createdAt sql.NullTime
 		var inputStr string
 		var assignedTo, errorCode, errorOp, errorMsg sql.NullString
-		var traceID sql.NullString
-		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputStr,
+		var traceID, stateRaw sql.NullString
+		dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputStr,
 			&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &traceID, &wf.ReclaimCount,
-			&wf.CancellationRequested, &wf.CompletedBy); err != nil {
+			&wf.CancellationRequested, &wf.CompletedBy}
+		if filter.IncludeState {
+			dest = append(dest, &stateRaw)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan workflow: %w", err)
+		}
+		if filter.IncludeState {
+			setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
+			if err := budget.charge(&wf); err != nil {
+				return nil, err
+			}
 		}
 		wf.TraceID = traceID.String
 		wf.Input = json.RawMessage(inputStr)

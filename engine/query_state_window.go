@@ -74,7 +74,7 @@ func (s *PostgresStore) SealsQueryState() bool {
 // It works on an unsealed store too (decryptPayloadJSON passes a plaintext object through), which is what
 // lets the SQL filter be the oracle for it in tests: the same data, searched both ways, must agree.
 func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter WorkflowFilter, window int) (*QueryStateWindowResult, error) {
-	if window <= 0 || len(filter.QueryState) == 0 {
+	if window <= 0 || !filter.HasQueryStateCondition() {
 		return nil, ErrQueryStateWindowInvalid
 	}
 	if err := queryStateFilterError(filter); err != nil { // the cap on pairs, shared with the SQL filter
@@ -96,7 +96,12 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 	// read, and only to learn whether anything older exists: it is never examined.
 	d := s.dialect
 	scanFilter := filter
+	// Every published-state condition comes off, the operators with the equalities: a negation sent to the
+	// database over ciphertext would be true of every run, and would read as "no run published that".
 	scanFilter.QueryState = nil
+	scanFilter.QueryStateNe = nil
+	scanFilter.QueryStateIn = nil
+	scanFilter.QueryStateNotIn = nil
 	qb := NewQueryBuilder(d,
 		"SELECT l.id, p.query_state FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1")
 	applyWorkflowFilters(qb, d, scanFilter, "l.id")
@@ -131,7 +136,7 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 			res.Unreadable++
 			continue
 		}
-		if holdsEveryPair(state, filter.QueryState) {
+		if holdsEveryCondition(state, filter) {
 			matched = append(matched, id)
 		}
 	}
@@ -146,7 +151,7 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 	page := matched[start:end]
 	if len(page) > 0 {
 		pq2 := NewQueryBuilder(d,
-			"SELECT "+postgresWorkflowListJoinColumns()+" FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1")
+			"SELECT "+postgresWorkflowListJoinColumns()+listedStateColumn(filter.IncludeState, "p.")+" FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1")
 		pq2.AddCondition("p.tenant_id = %s", s.tenantID)
 		pq2.AddRaw("AND l.id = ANY(" + d.placeholder(pq2.NextPos()) + ")")
 		pq2.AddArgs(pq.Array(page))
@@ -157,7 +162,7 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 			return nil, fmt.Errorf("query-state window search: page: %w", err)
 		}
 		defer pageRows.Close()
-		if res.Runs, err = s.scanListedWorkflows(ctx, pageRows); err != nil {
+		if res.Runs, err = s.scanListedWorkflows(ctx, pageRows, filter); err != nil {
 			return nil, err
 		}
 	}
@@ -189,6 +194,44 @@ func holdsEveryPair(state, pairs map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// holdsEveryCondition is the whole published-state filter in Go: the equalities (holdsEveryPair) and the
+// three operators, ANDed. It is the SQL's meaning, including the one that is easy to get backwards: a
+// negation (`!=`, not_in) holds for a run that never published the key, because it is the complement of the
+// positive form (applyQueryStateOperators says why).
+func holdsEveryCondition(state map[string]string, f WorkflowFilter) bool {
+	if !holdsEveryPair(state, f.QueryState) {
+		return false
+	}
+	for k, v := range f.QueryStateNe {
+		if got, ok := state[k]; ok && got == v {
+			return false
+		}
+	}
+	for k, vs := range f.QueryStateIn {
+		if len(vs) == 0 {
+			continue
+		}
+		if got, ok := state[k]; !ok || !containsString(vs, got) {
+			return false
+		}
+	}
+	for k, vs := range f.QueryStateNotIn {
+		if got, ok := state[k]; ok && containsString(vs, got) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsString(set []string, s string) bool {
+	for _, v := range set {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // pageBounds returns the slice bounds of a page over n items.

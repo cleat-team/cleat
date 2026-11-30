@@ -103,6 +103,26 @@ page, total_all = c.list(DEF, limit=1)
 expect(len(page) == 1 and total_all >= 2, "limit pages and the total counts the whole filter", (len(page), total_all))
 step("list")
 
+# list, cleat#4541: the state operators and the state a listing carries. The counts are what show the
+# operators are the complement of each other on the real worker (a run that never published the key counts on the
+# `!=` side), so they are asserted as a partition of the definition's runs and not as numbers.
+mine = json.dumps(TAG)
+_, total_def = c.list(DEF, limit=1)
+_, eq = c.list(DEF, state={"tag": mine}, limit=1)
+_, ne = c.list(DEF, state_ne={"tag": mine}, limit=1)
+expect(eq == 1 and eq + ne == total_def, "state= and state_ne= partition the definition's runs", (eq, ne, total_def))
+found, _ = c.list(DEF, state_in={"tag": [mine, json.dumps("nobody")]})
+expect([r["id"] for r in found] == [run], "state_in finds the run by one of its values", found)
+excluded, _ = c.list(DEF, state_not_in={"tag": [mine]})
+expect(run not in [r["id"] for r in excluded], "state_not_in leaves the run out", [r["id"] for r in excluded])
+withstate, _ = c.list(DEF, state={"tag": mine}, include_state=True)
+expect(len(withstate) == 1 and withstate[0]["state"]["tag"] == mine, "include_state returns what the run published", withstate)
+keyed, _ = c.list(DEF, state={"tag": mine}, state_keys=["tag", "never-published"])
+expect(keyed[0]["state"] == {"tag": mine}, "state_keys keeps only the keys asked for", keyed)
+bare, _ = c.list(DEF, state={"tag": mine})
+expect("state" not in bare[0], "a listing that did not ask carries no state", bare)
+step("list with the state operators and include_state")
+
 # update: waits for the handler's answer, not the 202.
 r1 = c.update(run, "bump", {}, timeout=30)
 expect(r1 == {"n": 1}, "update returns the handler's result", r1)

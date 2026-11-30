@@ -29,7 +29,7 @@ long segment is found by what it published at the segment before.
 | | |
 |---|---|
 | **Match** | Exact. Key and value are both compared as written, so `ORDER_ID` is not `order_id` and `Open` is not `open`, on every database. |
-| **Several pairs** | `?state.order_id=123&state.status=open` selects runs that published **both**. At most **4** pairs; a fifth is a `400`. |
+| **Several pairs** | `?state.order_id=123&state.status=open` selects runs that published **both**. At most **4** conditions in all, counting the operators below; a fifth is a `400`. |
 | **A repeated key** | `?state.a=1&state.a=2` is a `400`, because no run can satisfy both. |
 | **An empty value** | `?state.status=` selects runs that published an empty status. A run that published no `status` at all is not selected. |
 | **A bare `state=`** | A `400`: the parameter needs a key, `state.<key>=<value>`. |
@@ -41,6 +41,88 @@ The dashboard's **Workflows** page has a box for the same thing: type `order_id=
 press Enter or **Search**, and **Clear** to go back. A value may contain `=`; spaces
 around the key and value are trimmed (use the API for a value with leading or trailing
 spaces).
+
+### Not equal, one of, none of
+
+Three more forms select by what a run published, and they combine with `state.<key>` and
+with each other:
+
+| parameter | selects |
+|---|---|
+| `state_ne.<key>=<value>` | runs that did **not** publish that value for the key |
+| `state_in.<key>=a&state_in.<key>=b` | runs that published the key with **any** of the values |
+| `state_not_in.<key>=a&state_not_in.<key>=b` | runs whose value for the key is **none** of them |
+
+```bash
+# every open order that is not assigned to alice or bob
+curl "http://localhost:8080/api/workflows?def_name=order&state.status=open&state_not_in.assignee=alice&state_not_in.assignee=bob"
+```
+
+**`state_ne` and `state_not_in` include a run that never published the key.** They are the
+complement of `state.<key>` and `state_in.<key>`: a run is on one side or the other, so the
+`X-Total-Count` of `state.status=open` and of `state_ne.status=open` add up to every run the
+other filters select. That is the property to rely on, and it is why a run with no `status` at
+all is in the `state_ne.status=open` answer.
+
+**"Published, and different"** (the key is there, with some other value) is not one parameter.
+Ask for the state and drop the runs without the key:
+
+```bash
+curl "http://localhost:8080/api/workflows?state_ne.status=open&include=state&state_keys=status"
+# keep the items whose "state" has a "status"
+```
+
+or use `state_in.status=` over the values the key can hold.
+
+- **A set is a repeated parameter.** A comma in a value is part of the value: `state_in.note=a,b`
+  is one value, `a,b`. A set holds at most **20** values; a 21st is a `400`.
+- **`state_ne.<key>` takes one value.** Giving it twice is a `400` that says to use
+  `state_not_in.<key>`.
+- **A parameter that starts `state_` and is not one of these is a `400`**, not ignored
+  (`state_nee.status=open` would otherwise be a wider answer read as a narrow one).
+- **Exact, as `=` is.** Key and value are compared as written, case-sensitively, on every
+  database. `state_in.status=Open` does not select `open`.
+- **On PostgreSQL the index still helps `state_in`.** It is an OR of the containment test the
+  index serves. `state_ne` and `state_not_in` are negations and read the rows, as an unindexed
+  `state.<key>` does.
+- **On a deployment that seals payloads** the operators are answered in the worker, over the
+  same window and with the same headers as `state.<key>` (next sections). With the window off
+  they are a `422`, as `state.<key>` is.
+
+### Get each run's state in the same request
+
+`include=state` puts what each run published in its `state` field, so a page of a list is one
+request instead of one more per run:
+
+```bash
+curl "http://localhost:8080/api/workflows?def_name=order&include=state&limit=50"
+curl "http://localhost:8080/api/workflows?def_name=order&state_keys=status,assignee"   # only these keys
+```
+
+```json
+[{"id": "…", "status": "ready", "state": {"status": "open", "assignee": "alice"}, …}]
+```
+
+- It is the state the filters see: **what the run had published when its last segment ended**,
+  the same as `GET /api/workflows/{id}/query` answers for that run. A page of 50 is one request,
+  not 51.
+- `state_keys` takes a comma-separated list (a published key is only ever
+  `[a-zA-Z0-9._-]`, so a comma cannot be part of one) and can be given more than once; at most
+  50 keys. It implies `include=state`. A key the run did not publish is absent from its `state`,
+  not present and empty.
+- A run that published nothing has **no `state` field**. A run whose stored state could not be
+  read (a sealed value whose key is gone) has `"state_unreadable": true` instead, so "published
+  nothing" and "could not read" are told apart.
+- Without `include` or `state_keys` the response is exactly what it was: no `state` field.
+- `redact=true` redacts each value as `GET …/query?redact=true` does, and leaves the key alone.
+- **The count does not change.** `X-Total-Count` is over the same filter.
+
+**A page of state has a size limit: 16 MiB in all, keys and values.** Nothing bounds one run's
+state to less than a single value (2 MiB by default), so a page of 1,000 runs could be gigabytes.
+Over the limit the answer is a **`422`** that says how many runs it had read and to ask for fewer
+runs with `limit`, or fewer keys with `state_keys`. It is never a short page. The worker stops
+reading at the run that passes the limit, so the rest of the page is not loaded first. The limit is
+fixed; it is not a flag.
 
 PostgreSQL, MySQL and SQL Server answer the same questions the same way. Only
 PostgreSQL has a documented index for it, below, and only PostgreSQL can seal the state

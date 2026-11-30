@@ -290,27 +290,36 @@ type scanner interface {
 // Expects columns: id, def_name, def_version, status, input, assigned_to,
 // next_wake_at, error_code, error_op, error_msg, created_at, generation.
 func (d Dialect) scanWorkflowInstance(row scanner, wf *WorkflowInstance) error {
+	return d.scanWorkflowInstanceWith(row, wf)
+}
+
+// scanWorkflowInstanceWith is scanWorkflowInstance for a statement that selected more columns after the
+// fixed list, which are scanned into extra in the order given. The listing's published-state column is the
+// one caller of it (cleat#4541); with no extra it is exactly scanWorkflowInstance.
+func (d Dialect) scanWorkflowInstanceWith(row scanner, wf *WorkflowInstance, extra ...any) error {
 	var nextWakeAt, createdAt sql.NullTime
 	var errorCode, errorOp, errorMsg sql.NullString
 
 	if d == DialectMSSQL {
 		var inputStr string
-		if err := row.Scan(
+		dest := append([]any{
 			&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status,
 			&inputStr, &wf.AssignedTo, &nextWakeAt, &errorCode, &errorOp,
 			&errorMsg, &createdAt, &wf.Generation, &wf.Priority, &wf.TraceID,
 			&wf.ReclaimCount, &wf.CancellationRequested, &wf.CompletedBy,
-		); err != nil {
+		}, extra...)
+		if err := row.Scan(dest...); err != nil {
 			return err
 		}
 		wf.Input = json.RawMessage(inputStr)
 	} else {
-		if err := row.Scan(
+		dest := append([]any{
 			&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status,
 			&wf.Input, &wf.AssignedTo, &nextWakeAt, &errorCode, &errorOp,
 			&errorMsg, &createdAt, &wf.Generation, &wf.Priority, &wf.TraceID,
 			&wf.ReclaimCount, &wf.CancellationRequested, &wf.CompletedBy,
-		); err != nil {
+		}, extra...)
+		if err := row.Scan(dest...); err != nil {
 			return err
 		}
 	}

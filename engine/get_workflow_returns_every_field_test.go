@@ -39,6 +39,8 @@ func TestGetWorkflowByIDReturnsEveryFieldTheRowCanHold(t *testing.T) {
 	// Fields that are NOT columns of workflow_instances. Each is a fact about
 	// the schema, checkable against migrations/postgres/001_schema.sql.
 	exempt := map[string]string{
+		"state":            "set only by a listing that asks for it (WorkflowFilter.IncludeState, cleat#4541), which neither this read path nor a plain list does, so a zero here is the specified answer. It IS enforced where it is carried: TestAListingCarriesPublishedStateWhenAskedAndNotOtherwise.",
+		"state_unreadable": "set only when a listing that asked for State could not read a run's stored state, so a fixture that never fails to read it cannot make it non-zero. Pinned by TestAnOperatorOnASealedDeploymentIsRefusedByTheDatabaseAndAnsweredInTheWindow, which damages a sealed value and expects the flag.",
 		"min_version": "a column of workflow_defs, not of workflow_instances -- it " +
 			"describes the DEFINITION's compatibility floor and is populated on the " +
 			"paths that load a definition",

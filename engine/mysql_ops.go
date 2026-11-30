@@ -723,7 +723,7 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	}
 	d := s.dialect
 	qb := NewQueryBuilder(d,
-		"SELECT "+d.workflowInstanceColumns()+" FROM workflow_instances WHERE tenant_id = ?",
+		"SELECT "+d.workflowInstanceColumns()+listedStateColumn(filter.IncludeState, "")+" FROM workflow_instances WHERE tenant_id = ?",
 	)
 	qb.AddArgs(s.tenantID)
 
@@ -738,9 +738,20 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	defer rows.Close()
 
 	var workflows []WorkflowInstance
+	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
 		var wf WorkflowInstance
-		if err := d.scanWorkflowInstance(rows, &wf); err != nil {
+		var stateRaw sql.NullString
+		if filter.IncludeState {
+			// scanWorkflowInstance reads the fixed column list; the state column rides behind it.
+			if err := d.scanWorkflowInstanceWith(rows, &wf, &stateRaw); err != nil {
+				return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
+			}
+			setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
+			if err := budget.charge(&wf); err != nil {
+				return nil, err
+			}
+		} else if err := d.scanWorkflowInstance(rows, &wf); err != nil {
 			return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
 		}
 		workflows = append(workflows, wf)
