@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -137,6 +140,7 @@ func TestWhichStoreErrorsAreTransient(t *testing.T) {
 		{"mysql deadlock 1213", &mysql.MySQLError{Number: 1213}, true},
 		{"mysql lock wait timeout 1205", &mysql.MySQLError{Number: 1205}, true},
 		{"mysql server has gone away 2006", &mysql.MySQLError{Number: 2006}, true},
+		{"sql server commit of an aborted transaction", fmt.Errorf("mssql: The transaction was aborted by the server"), true},
 		{"sql server deadlock victim", fmt.Errorf("mssql: Transaction (Process ID 55) was deadlocked on lock resources with another process and has been chosen as the deadlock victim"), true},
 		{"connection done", sql.ErrConnDone, true},
 		{"connection reset", fmt.Errorf("write: %w", syscall.ECONNRESET), true},
@@ -154,5 +158,128 @@ func TestWhichStoreErrorsAreTransient(t *testing.T) {
 		if got := isTransientStoreError(c.err); got != c.want {
 			t.Errorf("%s: isTransientStoreError = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// cleat#4611, review round 3. The settle's WAKE statement (the promise_seq bump on workflow_instances) is inside the transaction, and its error used to be discarded. cleat-review2
+// measured the consequence on MySQL 8: a wake that loses a deadlock rolls the WHOLE transaction back and Commit returns nil, so the row and promise writes were lost silently.
+//
+// A deadlock cannot be summoned on demand, so the wake is made to fail with a trigger that raises an error when promise_seq changes: the same statement, the same place in the
+// transaction, a deterministic failure. What must hold on every dialect that runs the wake inside the transaction: the call RETURNS an error, and neither the request row nor the
+// promise is left written. With the error discarded, the call returns nil (and on MySQL the row and the promise stay committed beside the failed wake).
+func TestAFailedWakeInsideTheSettleTransactionIsReturnedAndRollsTheWritesBack(t *testing.T) {
+	for _, d := range []struct {
+		name    string
+		dialect testutil.Dialect
+		setup   func(*testing.T, *sql.DB)
+		create  string // the trigger that fails a promise_seq bump
+		drop    string
+	}{
+		{"mysql", testutil.DialectMySQL, testutil.SetupMySQLFullSchema,
+			`CREATE TRIGGER ws_inject_wake_failure BEFORE UPDATE ON workflow_instances FOR EACH ROW
+			 BEGIN IF NEW.promise_seq <> OLD.promise_seq THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected wake failure'; END IF; END`,
+			`DROP TRIGGER IF EXISTS ws_inject_wake_failure`},
+		{"mssql", testutil.DialectMSSQL, testutil.SetupMSSQLFullSchema,
+			`CREATE TRIGGER ws_inject_wake_failure ON workflow_instances AFTER UPDATE AS
+			 BEGIN IF UPDATE(promise_seq) THROW 51000, 'injected wake failure', 1; END`,
+			`DROP TRIGGER IF EXISTS ws_inject_wake_failure`},
+	} {
+		t.Run(d.name, func(t *testing.T) {
+			db := testutil.TestDB(t, d.dialect)
+			defer db.Close()
+			d.setup(t, db)
+			admin := testutil.AdminDB(t, db, d.dialect)
+			// DDL (a trigger) is beyond the SQL Server cleat_admin role, which can only read and delete across tenants; use the owner login against this test's own database.
+			ddl := admin
+			if d.dialect == testutil.DialectMSSQL {
+				var dbName string
+				if err := db.QueryRow(`SELECT DB_NAME()`).Scan(&dbName); err != nil {
+					t.Fatalf("reading the scratch database name: %v", err)
+				}
+				u, err := url.Parse(os.Getenv("CLEAT_TEST_MSSQL"))
+				if err != nil {
+					t.Fatalf("parsing CLEAT_TEST_MSSQL: %v", err)
+				}
+				q := u.Query()
+				q.Set("database", dbName)
+				u.RawQuery = q.Encode()
+				ddl, err = sql.Open("sqlserver", u.String())
+				if err != nil {
+					t.Fatalf("opening the owner connection: %v", err)
+				}
+				t.Cleanup(func() { ddl.Close() })
+			}
+			wfID := "wake-failure-" + d.name
+			seedWorkflowInstance(t, db, d.dialect, wfID)
+			ph := map[testutil.Dialect]string{testutil.DialectMySQL: `?`, testutil.DialectMSSQL: `@p1`}[d.dialect]
+			for _, table := range []string{"workflow_update_requests", "workflow_promises"} {
+				if _, err := admin.Exec(`DELETE FROM `+table+` WHERE workflow_id = `+ph, wfID); err != nil {
+					t.Fatalf("clearing %s: %v", table, err)
+				}
+			}
+			store := storeFor(t, d.dialect, db)
+			ctx := context.Background()
+			if err := store.CreatePromise(ctx, wfID, "update:w", "prom-wake-"+d.name); err != nil {
+				t.Fatalf("PRECONDITION FAILED: CreatePromise: %v", err)
+			}
+			if err := store.CreateUpdateRequest(ctx, wfID, "w", `{}`, "prom-wake-"+d.name); err != nil {
+				t.Fatalf("PRECONDITION FAILED: CreateUpdateRequest: %v", err)
+			}
+			pending, _ := store.GetPendingUpdateRequests(ctx, wfID)
+			if len(pending) != 1 {
+				t.Fatalf("PRECONDITION FAILED: %d pending requests, want 1", len(pending))
+			}
+			rid := pending[0].RequestID
+
+			if _, err := ddl.Exec(d.drop); err != nil {
+				t.Fatalf("dropping a stale trigger: %v", err)
+			}
+			if _, err := ddl.Exec(d.create); err != nil {
+				t.Fatalf("creating the failure trigger: %v", err)
+			}
+			t.Cleanup(func() { _, _ = ddl.Exec(d.drop) })
+
+			// Each way the wake runs inside a transaction on this dialect: the combined settle (both dialects) and, on SQL Server, the separate ResolvePromise.
+			type call struct {
+				name string
+				run  func() error
+			}
+			calls := []call{{"SettleUpdateOutcome", func() error {
+				return store.(UpdateOutcomeStore).SettleUpdateOutcome(ctx, wfID, rid, "prom-wake-"+d.name, `{"ok":true}`, "")
+			}}}
+			if d.dialect == testutil.DialectMSSQL {
+				calls = append(calls, call{"ResolvePromise", func() error { return store.ResolvePromise(ctx, "prom-wake-"+d.name, `{"ok":true}`) }},
+					call{"RejectPromise", func() error { return store.RejectPromise(ctx, "prom-wake-"+d.name, "x") }})
+			}
+			for _, c := range calls {
+				err := c.run()
+				t.Logf("%s on %s with the wake failing returned: %v (transient=%v)", c.name, d.name, err, isTransientStoreError(err))
+				if err == nil {
+					t.Errorf("%s: returned nil although the wake statement inside its transaction failed; the error was discarded", c.name)
+				} else if !strings.Contains(err.Error(), "injected wake failure") {
+					// On SQL Server a discarded error does not make the call return nil: Commit then fails with "the transaction was aborted by the server", which carries no error number
+					// (measured). The statement's OWN error is what carries 1205 for a deadlock, so it is the one that must reach the retry.
+					t.Errorf("%s: returned %q, not the wake statement's own error; the statement's error was discarded and Commit's generic one returned instead", c.name, err)
+				}
+				pend, _ := store.GetPendingUpdateRequests(ctx, wfID)
+				if len(pend) != 1 {
+					t.Errorf("%s: %d request(s) pending afterwards, want the 1 request still pending (its write rolled back with the failed wake)", c.name, len(pend))
+				}
+				if st, _, _, perr := store.GetPromise(ctx, wfID, "prom-wake-"+d.name); perr != nil || st != "pending" {
+					t.Errorf("%s: promise is %q (err=%v) after a failed wake; want it still pending (rolled back)", c.name, st, perr)
+				}
+			}
+
+			// The control: with the trigger gone the same call works, so the failures above were the injected wake and not something else about the call.
+			if _, err := ddl.Exec(d.drop); err != nil {
+				t.Fatalf("dropping the trigger: %v", err)
+			}
+			if err := store.(UpdateOutcomeStore).SettleUpdateOutcome(ctx, wfID, rid, "prom-wake-"+d.name, `{"ok":true}`, ""); err != nil {
+				t.Fatalf("CONTROL: the settle failed with the trigger removed: %v", err)
+			}
+			if st, _, _, _ := store.GetPromise(ctx, wfID, "prom-wake-"+d.name); st != "resolved" {
+				t.Errorf("CONTROL: promise is %q; want resolved", st)
+			}
+		})
 	}
 }

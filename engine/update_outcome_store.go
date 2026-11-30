@@ -67,7 +67,8 @@ func isTransientStoreError(err error) bool {
 	if errors.As(err, &myErr) {
 		return isDeadlockError(err) || isLockWaitTimeout(err) || myErr.Number == 2006 || myErr.Number == 2013
 	}
-	return isMSSQLDeadlock(err)
+	// SQL Server aborts a transaction whose statement was the deadlock victim and reports it again at Commit, in words that carry no error number.
+	return isMSSQLDeadlock(err) || containsAny(err.Error(), "transaction was aborted by the server")
 }
 
 // ---- PostgreSQL ----
@@ -175,14 +176,18 @@ func (s *MySQLStore) SettleUpdateOutcome(ctx context.Context, workflowID, reques
 		if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
 			return fmt.Errorf("settle update outcome, promise %s: %w", promiseID, ErrPromiseNotFound)
 		}
-		_, _ = tx.ExecContext(ctx, `
+		// The wake is part of the transaction and its error is RETURNED. Ignoring it was the defect cleat-review2 measured on MySQL 8: a wake that loses a deadlock (1213) rolls the WHOLE
+		// transaction back and Commit then returns nil, so the row and the promise were lost silently, the guest was told 0 and a later execution re-ran the handler.
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE workflow_instances
 			SET promise_seq = promise_seq + 1,
 			    next_wake_at = CASE WHEN status = 'ready' THEN NOW(6) ELSE next_wake_at END
 			WHERE id = (SELECT workflow_id FROM workflow_promises
 			            WHERE promise_id = ? AND tenant_id = ?)
 			  AND tenant_id = ?
-		`, promiseID, s.tenantID, s.tenantID)
+		`, promiseID, s.tenantID, s.tenantID); err != nil {
+			return fmt.Errorf("settle update outcome: waking the workflow: %w", err)
+		}
 	}
 	return tx.Commit()
 }
@@ -225,13 +230,17 @@ func (s *MSSQLStore) SettleUpdateOutcome(ctx context.Context, workflowID, reques
 		if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
 			return fmt.Errorf("settle update outcome, promise %s: %w", promiseID, ErrPromiseNotFound)
 		}
-		_, _ = tx.ExecContext(ctx, `
+		// Returned, not ignored: see the MySQL one above. SQL Server aborts the transaction on a deadlock, and Commit then says "the transaction was aborted by the server", which
+		// isTransientStoreError now recognises, but it is the statement's own error (1205) that should reach the retry.
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE workflow_instances
 			SET promise_seq = promise_seq + 1,
 			    next_wake_at = CASE WHEN status IN ('ready', 'suspended') THEN SYSUTCDATETIME() ELSE next_wake_at END
 			WHERE id = (SELECT workflow_id FROM workflow_promises
 			            WHERE promise_id = @p1 AND tenant_id = @p2)
-		`, promiseID, s.tenantID)
+		`, promiseID, s.tenantID); err != nil {
+			return fmt.Errorf("settle update outcome: waking the workflow: %w", err)
+		}
 	}
 	return tx.Commit()
 }

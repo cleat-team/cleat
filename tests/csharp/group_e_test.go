@@ -108,8 +108,8 @@ func TestCSharpGroupEDispatchServesEveryEndingAndSettlesEachCallersPromise(t *te
 		req, prom, result, errContains string
 	}
 	for _, w := range []want{
-		{okReq, okProm, "echo:hello", ""},
-		{emptyReq, emptyProm, "", ""}, // an empty result with no error RESOLVES: it is an outcome, not a missing one
+		{okReq, okProm, `"echo:hello"`, ""}, // the guest returns the JSON document "echo:hello" (a plain-text result fails the update since cleat#4611)
+		{emptyReq, emptyProm, "", ""},       // an empty result with no error RESOLVES: it is an outcome, not a missing one
 		{badReq, badProm, "", "failed validation"},
 		{boomReq, boomProm, "", "boom!"},
 		{ghostReq, ghostProm, "", "no update handler registered for 'ghost'"},
@@ -182,8 +182,8 @@ func TestCSharpGroupEAHandlersOwnServiceCallsAreMadeAndRecorded(t *testing.T) {
 	if ops := opsOf(res); len(ops) != 2 || ops[0] != "svc/from_handler" || ops[1] != "svc/after_dispatch" {
 		t.Errorf("operations = %v, want the handler's own call, then the entry's", ops)
 	}
-	if result, errMsg, done := store.outcome(req); !done || result != "called" || errMsg != "" {
-		t.Errorf("the update's outcome = (%q, %q, done=%v), want (called, , true)", result, errMsg, done)
+	if result, errMsg, done := store.outcome(req); !done || result != `"called"` || errMsg != "" {
+		t.Errorf("the update's outcome = (%q, %q, done=%v), want (\"called\", , true)", result, errMsg, done)
 	}
 }
 
@@ -204,7 +204,7 @@ func TestCSharpGroupESleepIsADispatchPoint(t *testing.T) {
 		t.Fatalf("the run failed: %v", res.Err)
 	}
 	result, errMsg, done := store.outcome(req)
-	if !done || result != "echo:via-sleep" || errMsg != "" {
+	if !done || result != `"echo:via-sleep"` || errMsg != "" {
 		t.Fatalf("the update pending at the sleep was not served: outcome=(%q, %q, done=%v) suspended=%v", result, errMsg, done, res.Suspended != nil)
 	}
 	if _, ok := store.resolved[prom]; !ok {
