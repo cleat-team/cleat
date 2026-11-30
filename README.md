@@ -447,6 +447,13 @@ the worker with CGO on your own machine, where the Xcode Command Line Tools
 that Homebrew and `go install` both already require guarantee a C toolchain.
 Use Go 1.27.3 for the `go install` by version form (`GOTOOLCHAIN=go1.27.3`; see
 [From source](#from-source-go-and-a-c-toolchain) above).
+
+**Your own project's `go test` on Go 1.27.4 or newer.** A project that imports cleat's
+test packages links the same wasmtime library, which those Go releases reject. Run
+`cleat setup-wasmtime` once in the project with a release `cleat` (the prebuilt download
+or Homebrew): it writes the library to a per-user cache and points the project's `go.work`
+at it. `go install ...@version` builds a `cleat` without the library; use
+`GOTOOLCHAIN=go1.27.3` for that one.
 The formula's test block additionally runs `cleat-worker --verify-backend`, so
 a worker that cannot construct the backend fails the `brew install` rather
 than being discovered later.
