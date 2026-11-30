@@ -62,6 +62,7 @@ cmd/cleat	findPipOnPathOrSkip	1
 cmd/cleat	needBinary	2
 cmd/cleat	runVetCmd	1
 cmd/cleat	skipIfNoCleatSDKPython	2
+cmd/cleat	swLib	1
 cmd/cleat-bench	TestHelperProcess	1
 cmd/cleat-gen-plugin	TestHelperProcess	1
 cmd/cleat-mcp	TestAModernMCPClientListsCallsAndCancelsARealWorkflow	2
