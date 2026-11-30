@@ -66,6 +66,28 @@ class ListPage:
     next_cursor: str | None
 
 
+@dataclass(frozen=True)
+class StartResult:
+    """What a start answers (:meth:`CleatClient.start_workflow_result`).
+
+    ``id`` is the run, and on a replay the ORIGINAL run's. ``idempotent_replay``
+    is ``False`` when this call created the run and ``True`` when an earlier call
+    under the same idempotency key did. ``status`` is the run's status when the
+    worker read it to answer: usually ``"ready"`` for a run just created, but a
+    worker may already have claimed it, and ``"unknown"`` means the worker could
+    not read the run back, which is "ask again" and never "finished". ``created_at``
+    is the run's creation time, the value the listing orders by, as the RFC 3339
+    string the worker sent (up to nanoseconds, which :func:`datetime.fromisoformat`
+    does not take); it is ``None`` when the worker sent none, because it is older
+    than cleat#4548 or could not read the run back. It is never made up here.
+    """
+
+    id: str
+    idempotent_replay: bool
+    status: str | None
+    created_at: str | None
+
+
 class CleatAPIError(RuntimeError):
     """The worker answered a request with an error status.
 
@@ -255,6 +277,32 @@ class CleatClient:
         CleatAPIError
             If the worker returns an error.
         """
+        return self.start_workflow_result(name, input, idempotency_key).id
+
+    def start_workflow_result(
+        self,
+        name: str,
+        input: Any,
+        idempotency_key: str | None = None,
+    ) -> StartResult:
+        """:meth:`start_workflow`, returning everything the worker answered.
+
+        Takes the same arguments and makes the same request. Use it when the run
+        is the app's record: ``created_at`` is the run's own creation time, the
+        value the listing orders by, so "created, here it is" needs no second
+        ``GET`` and no clock of the app's own (which can disagree with that order).
+
+        Returns
+        -------
+        StartResult
+            ``id``, ``idempotent_replay``, ``status`` and ``created_at``; see
+            :class:`StartResult` for what each means and when it is absent.
+
+        Raises
+        ------
+        CleatAPIError
+            If the worker returns an error, or its answer names no run.
+        """
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key is not None else None
         _status, response, _ = self._request_full(
             "POST",
@@ -266,7 +314,12 @@ class CleatClient:
         run_id = data.get("run_id") or data.get("id", "")
         if not run_id:
             raise CleatAPIError(f"start_workflow response missing the run id: {response}")
-        return run_id
+        return StartResult(
+            id=run_id,
+            idempotent_replay=bool(data.get("idempotent_replay", False)),
+            status=data.get("status"),
+            created_at=data.get("created_at"),
+        )
 
     def send_signal(
         self,

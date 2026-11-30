@@ -281,6 +281,46 @@ def test_list_keeps_returning_a_pair_and_sends_nothing_new(worker):
     assert worker.requests[0][1] == "/api/workflows?def_name=order"
 
 
+def test_start_workflow_result_returns_the_runs_created_at_and_status(worker):
+    # cleat#4548: an original carries the run's own creation time, so the app needs no second GET.
+    worker.on(
+        "POST",
+        "/api/workflows/w/start",
+        (201, {"id": "r1", "idempotent_replay": False, "status": "ready", "created_at": "2026-11-30T12:34:56.123456789Z"}),
+    )
+    got = CleatClient(worker.url).start_workflow_result("w", {"a": 1}, idempotency_key="k")
+    assert (got.id, got.idempotent_replay, got.status, got.created_at) == (
+        "r1",
+        False,
+        "ready",
+        "2026-11-30T12:34:56.123456789Z",  # kept as sent: nanoseconds do not survive datetime.fromisoformat
+    )
+    method, path, headers, body = worker.requests[0]
+    assert (method, path) == ("POST", "/api/workflows/w/start")
+    assert headers.get("Idempotency-Key") == "k" and json.loads(body) == {"input": {"a": 1}}
+
+
+def test_start_workflow_result_reads_a_replay_and_an_old_worker_without_inventing_fields(worker):
+    worker.on("POST", "/api/workflows/w/start", (201, {"id": "r1", "idempotent_replay": True, "status": "done"}))
+    replay = CleatClient(worker.url).start_workflow_result("w", {})
+    assert (replay.idempotent_replay, replay.status, replay.created_at) == (True, "done", None)
+    # A worker older than the change sends {"id": ...} and a flag; there is nothing to read, and nothing is made up.
+    worker.on("POST", "/api/workflows/w/start", (201, {"id": "r2", "idempotent_replay": False}))
+    old = CleatClient(worker.url).start_workflow_result("w", {})
+    assert (old.id, old.status, old.created_at) == ("r2", None, None)
+
+
+def test_start_workflow_still_returns_only_the_id(worker):
+    worker.on("POST", "/api/workflows/w/start", (201, {"id": "r1", "idempotent_replay": False, "status": "ready", "created_at": "x"}))
+    assert CleatClient(worker.url).start_workflow("w", {}) == "r1"
+
+
+def test_start_workflow_result_refuses_an_answer_that_names_no_run(worker):
+    worker.on("POST", "/api/workflows/w/start", (201, {"status": "ready"}))
+    with pytest.raises(CleatAPIError, match="missing the run id"):
+        CleatClient(worker.url).start_workflow_result("w", {})
+
+
 def test_state_keys_alone_asks_for_state(worker):
     worker.on("GET", "/api/workflows", (200, []))
     CleatClient(worker.url).list(state_keys=["a"])

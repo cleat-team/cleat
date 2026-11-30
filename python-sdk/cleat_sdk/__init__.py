@@ -19,7 +19,7 @@ Quick start:
 # importing the workflow's module, and every workflow imports this package.
 from . import _stdlib_preload  # noqa: F401
 from .agent import AGENT_WORKFLOW_NAME, AgentConfig, Tool, run_agent
-from .client import CleatAPIError, CleatClient, ListPage, UpdateRejected
+from .client import CleatAPIError, CleatClient, ListPage, StartResult, UpdateRejected
 from .entry import cleat_entry, virtual_object
 from .host_calls import (
     INFINITE_TIMEOUT_MS,
@@ -104,6 +104,7 @@ __all__ = [
     "SendMessageResult",
     "SendWebhookResult",
     "SignalResult",
+    "StartResult",
     "StreamEvent",
     "SuspendSentinel",
     "TerminalError",
