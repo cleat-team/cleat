@@ -32,12 +32,14 @@
 #   scripts/wasmtime-archive.sh self-test
 #
 # Platforms are wasmtime-go's directory names: linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64. The default is the host's.
-# Environment (the last three are test seams that nothing in CI or a build sets):
+# Environment (WASMTIME_ARCHIVE_OBJCOPY is a supported override; the two NO_* variables are test seams that nothing in CI or a build sets):
 #   WASMTIME_ARCHIVE_PINS         the pins file
 #   WASMTIME_ARCHIVE_BASE_URL     where releases are downloaded from (default the GitHub releases URL)
 #   WASMTIME_ARCHIVE_MODULE_DIR   use this directory as the wasmtime-go module instead of asking `go list`
 #   WASMTIME_ARCHIVE_BUDGET_S, WASMTIME_ARCHIVE_FIRST_DELAY_S   the 240 and 5 above
-#   WASMTIME_ARCHIVE_OBJCOPY, WASMTIME_ARCHIVE_NO_OBJDUMP, WASMTIME_ARCHIVE_NO_OBJCOPY   for the self-test only: a stand-in objcopy, "no objdump exists", "no objcopy exists"
+#   WASMTIME_ARCHIVE_OBJCOPY      a SUPPORTED override: the objcopy to strip with, used instead of looking for one. The Homebrew formula sets it to llvm's on macOS
+#                                 (packaging/homebrew/Formula/cleat.rb.tmpl), which is not on PATH there; the self-test sets it to a stand-in.
+#   WASMTIME_ARCHIVE_NO_OBJDUMP, WASMTIME_ARCHIVE_NO_OBJCOPY   self-test only: "no objdump exists", "no objcopy exists". Nothing in a build sets them.
 #
 # Needs: bash, curl, tar with xz, sha256sum or shasum, and an objcopy that can edit the platform's archives: for linux-* the binutils objcopy (or
 # aarch64-linux-gnu-objcopy for a cross build, which the release workflow already installs) or llvm-objcopy; for macos-* llvm-objcopy (`brew install llvm`,
