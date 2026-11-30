@@ -27,16 +27,19 @@
 #
 # Usage:
 #   scripts/wasmtime-archive.sh prepare [--platforms P1,P2] [--dest DIR] [--cache DIR]
+#   scripts/wasmtime-archive.sh embed --out DIR [--from DIR] [--platforms P1,P2]   pack the prepared libraries for the cleat CLI (cleat#4609)
 #   scripts/wasmtime-archive.sh version           the pinned wasmtime release
 #   scripts/wasmtime-archive.sh self-test
 #
 # Platforms are wasmtime-go's directory names: linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64. The default is the host's.
-# Environment (the last three are test seams that nothing in CI or a build sets):
+# Environment (WASMTIME_ARCHIVE_OBJCOPY is a supported override; the two NO_* variables are test seams that nothing in CI or a build sets):
 #   WASMTIME_ARCHIVE_PINS         the pins file
 #   WASMTIME_ARCHIVE_BASE_URL     where releases are downloaded from (default the GitHub releases URL)
 #   WASMTIME_ARCHIVE_MODULE_DIR   use this directory as the wasmtime-go module instead of asking `go list`
 #   WASMTIME_ARCHIVE_BUDGET_S, WASMTIME_ARCHIVE_FIRST_DELAY_S   the 240 and 5 above
-#   WASMTIME_ARCHIVE_OBJCOPY, WASMTIME_ARCHIVE_NO_OBJDUMP   for the self-test only: a stand-in objcopy, and "no objdump exists"
+#   WASMTIME_ARCHIVE_OBJCOPY      a SUPPORTED override: the objcopy to strip with, used instead of looking for one. The Homebrew formula sets it to llvm's on macOS
+#                                 (packaging/homebrew/Formula/cleat.rb.tmpl), which is not on PATH there; the self-test sets it to a stand-in.
+#   WASMTIME_ARCHIVE_NO_OBJDUMP, WASMTIME_ARCHIVE_NO_OBJCOPY   self-test only: "no objdump exists", "no objcopy exists". Nothing in a build sets them.
 #
 # Needs: bash, curl, tar with xz, sha256sum or shasum, and an objcopy that can edit the platform's archives: for linux-* the binutils objcopy (or
 # aarch64-linux-gnu-objcopy for a cross build, which the release workflow already installs) or llvm-objcopy; for macos-* llvm-objcopy (`brew install llvm`,
@@ -127,6 +130,8 @@ objcopy_for() {
   local plat=$1 host cand n
   # For the self-test: a stand-in that fails, to prove a failing objcopy is "could not look" and not a finding.
   if [ -n "${WASMTIME_ARCHIVE_OBJCOPY:-}" ]; then echo "$WASMTIME_ARCHIVE_OBJCOPY"; return 0; fi
+  # For the self-test: "this machine has no objcopy", which no real machine reproduces reliably (rustup, Homebrew and cross toolchains each supply one).
+  if [ -n "${WASMTIME_ARCHIVE_NO_OBJCOPY:-}" ]; then return 1; fi
   host=$(host_platform 2>/dev/null || true)
   local cands=()
   case $plat in
@@ -368,6 +373,81 @@ prepare() {
   echo "wasmtime-archive: prepared $dest (wasmtime $version, module $modver, $platforms)"
 }
 
+# --- embed ----------------------------------------------------------------------------------------------------------------------------------------------
+
+# embed [--from DIR] --out DIR [--platforms P1,P2]: packs what `cleat setup-wasmtime` carries inside the cleat CLI (cleat#4609): for each platform one
+# <platform>.tar.gz holding the prepared build/<platform>/libwasmtime.a and the release's C headers (build/include/**/*.h), and one <platform>.manifest.
+# THE EMBEDDED BYTES ARE THE ONES PREPARE VERIFIED. They are read out of the prepared directory (default .wasmtime/wasmtime-go), the same one a checkout links,
+# and the library's sha256 must still equal the one prepare recorded in .wasmtime-archive.manifest (a library edited since is a finding). Then the tarball
+# is unpacked again and THE BYTES THAT WILL BE EMBEDDED are counted for LLVM sections: not zero is a finding (exit 1) and a count that cannot be made is
+# UNMEASURED (exit 2), so a release cannot ship a library the strip did not clean.
+# Manifest, one `key value` per line: release, platform, library_sha256 (the stripped library: the strip is not byte-deterministic across objcopy versions,
+# so this cannot be pinned in the repository and is recorded instead), tarball_sha256.
+embed() {
+  local from="$root/.wasmtime/wasmtime-go" out="" platforms=""
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --from) from=${2:?--from needs a value}; shift ;;
+      --out) out=${2:?--out needs a value}; shift ;;
+      --platforms) platforms=${2:?--platforms needs a value}; shift ;;
+      *) unmeasured "unknown argument $1 (a usage error)" ;;
+    esac
+    shift
+  done
+  [ -n "$out" ] || unmeasured "embed needs --out DIR (a usage error)"
+  [ -f "$from/.wasmtime-archive.manifest" ] || unmeasured "$from is not a prepared directory (no .wasmtime-archive.manifest): run scripts/wasmtime-archive.sh prepare first"
+  need_tools tar gzip
+  local p
+  if [ -z "$platforms" ]; then
+    for p in $ALL_PLATFORMS; do [ -s "$from/build/$p/libwasmtime.a" ] && platforms="$platforms $p"; done
+    platforms=${platforms# }
+  fi
+  [ -n "$platforms" ] || unmeasured "$from holds no prepared library for any platform"
+  platforms=${platforms//,/ }
+  local version work x lib want got tool n
+  version=$(pin_version)
+  work=$(mktemp -d "${TMPDIR:-/tmp}/wasmtime-embed.XXXXXX")
+  CLEANUP+=("$work")
+  mkdir -p "$out"
+  for p in $platforms; do
+    case " $ALL_PLATFORMS " in *" $p "*) ;; *) unmeasured "unknown platform $p (usage error; known: $ALL_PLATFORMS)" ;; esac
+    lib="$from/build/$p/libwasmtime.a"
+    [ -s "$lib" ] || unmeasured "$from has no prepared library for $p"
+    want=$(awk -v f="build/$p/libwasmtime.a" '$2==f {print $1}' "$from/.wasmtime-archive.manifest")
+    [ -n "$want" ] || unmeasured "$from/.wasmtime-archive.manifest records no digest for build/$p/libwasmtime.a"
+    [ "$(sha256_of "$lib")" = "$want" ] || finding "$p: the library in $from no longer matches the digest prepare recorded; it was changed after it was verified"
+    # A .part is removed by on_exit if a check below refuses the library, so a refusal leaves no tarball and no half of one for a release step to pick up.
+    CLEANUP+=("$out/$p.tar.gz.part")
+    # COPYFILE_DISABLE: on macOS, bsdtar writes a file's extended attributes (com.apple.provenance, which a sandboxed process puts on everything it creates) as an
+    # AppleDouble sibling entry, ._name, beside it. bsdtar HIDES those entries when it lists or extracts, so a listing looks clean; the Go that unpacks the tarball
+    # on a user's machine saw them as files, wrote build/<platform>/._libwasmtime.a, and the linker rejected it ("invalid linker input file"). Found by the
+    # end-to-end run (cleat#4609); the check just below looks at the raw bytes for the same reason.
+    ( cd "$from" && { echo "build/$p/libwasmtime.a"; find build/include -name '*.h' -type f | sort; } | COPYFILE_DISABLE=1 tar -cf - -T - ) | gzip -n -9 > "$out/$p.tar.gz.part"
+    # Raw bytes, not `tar -t`: a listing by the tar that made it is the thing that hides the entry. "/._" is how a name appears in a header.
+    if gzip -dc "$out/$p.tar.gz.part" | LC_ALL=C grep -aq '/\._'; then
+      finding "$p: the tarball carries an AppleDouble (._*) entry, which would be written into a user's project as a file the linker rejects"
+    fi
+    x="$work/$p"; mkdir -p "$x"
+    tar -xzf "$out/$p.tar.gz.part" -C "$x" || unmeasured "could not unpack the tarball just made for $p"
+    # The round trip: what comes OUT of the tarball is what is counted below and what the manifest records. This guards a tar or gzip that mangles a file
+    # silently; it has no self-test of its own (a mangling tar cannot be provoked), so it is read, not measured, that it refuses.
+    got=$(sha256_of "$x/build/$p/libwasmtime.a")
+    [ "$got" = "$want" ] || finding "$p: the library inside the tarball differs from the prepared one"
+    tool=$(objcopy_for "$p") || unmeasured "no objcopy was found for $p, so the sections in the bytes to be embedded cannot be counted"
+    n=$(lto_sections_in "$tool" "$x/build/$p/libwasmtime.a")
+    [ "$n" != unverified ] || unmeasured "no objdump was found beside $tool, so the LLVM sections in the bytes to be embedded for $p cannot be counted"
+    [ "$n" -eq 0 ] || finding "$p: $n LLVM section(s) in the library about to be embedded; the release would ship what the strip did not clean"
+    mv "$out/$p.tar.gz.part" "$out/$p.tar.gz"
+    {
+      echo "release $version"
+      echo "platform $p"
+      echo "library_sha256 $got"
+      echo "tarball_sha256 $(sha256_of "$out/$p.tar.gz")"
+    } > "$out/$p.manifest"
+    echo "wasmtime-archive: embed: $p: $(wc -c < "$out/$p.tar.gz" | tr -d ' ') bytes, library $got, LLVM sections 0"
+  done
+}
+
 # --- self-test ------------------------------------------------------------------------------------------------------------------------------------------
 
 self_test() {
@@ -531,13 +611,54 @@ self_test() {
   printf 'z\n' > "$work/ha/b/extra.h"
   expect "headers_agree: an extra header disagrees" "$(headers_agree "$work/ha/a" "$work/ha/b" && echo 1 || echo 0)"
 
+  # 12. embed (cleat#4609), with its known-positives: a prepared directory embeds and its manifest records the library; a library still carrying sections is a
+  # finding (exit 1), a library edited since prepare is a finding, and a directory that was never prepared is UNMEASURED (exit 2), not a pass.
+  local e=$work/emb e_dest=$work/emb-dest
+  rc=0; out=$(run env WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$me" prepare --platforms "$plat" --dest "$e_dest" --cache "$work/cache" 2>&1) || rc=$?
+  rc=0; out=$(run "$me" embed --from "$e_dest" --out "$e" 2>&1) || rc=$?
+  expect "embed packs a prepared directory (rc=$rc)" "$rc"
+  expect "embed wrote a tarball and a manifest that names the release and the library digest" "$([ -s "$e/$plat.tar.gz" ] && grep -q '^release 9.9.9$' "$e/$plat.manifest" && grep -q "^library_sha256 $(sha256_of "$e_dest/build/$plat/libwasmtime.a")$" "$e/$plat.manifest" && echo 0 || echo 1)"
+  expect "the tarball holds the library and the release's headers and nothing else" "$([ "$(tar -tzf "$e/$plat.tar.gz" | grep -vc -e "^build/$plat/libwasmtime.a$" -e '^build/include/.*\.h$' || true)" = 0 ] && tar -tzf "$e/$plat.tar.gz" | grep -q "^build/include/wasmtime/x.h$" && echo 0 || echo 1)"
+  # a library that still carries the section, recorded as if prepared (the digest matches, so only the section count can refuse it)
+  mkdir -p "$work/emb-bad/build/$plat" "$work/emb-bad/build/include"
+  cp "$work/pkg/wasmtime-v9.9.9-$triple-c-api/lib/libwasmtime.a" "$work/emb-bad/build/$plat/libwasmtime.a"
+  printf '#define X 1\n' > "$work/emb-bad/build/include/wasmtime.h"
+  printf 'wasmtime 9.9.9\n%s  build/%s/libwasmtime.a\n' "$(sha256_of "$work/emb-bad/build/$plat/libwasmtime.a")" "$plat" > "$work/emb-bad/.wasmtime-archive.manifest"
+  rc=0; out=$(run "$me" embed --from "$work/emb-bad" --out "$work/emb-bad-out" 2>&1) || rc=$?
+  expect "embed refuses a library that still carries LLVM sections (rc=$rc, want 1)" "$([ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'LLVM section' && echo 0 || echo 1)"
+  expect "and wrote no tarball for it" "$([ ! -e "$work/emb-bad-out/$plat.tar.gz" ] && echo 0 || echo 1)"
+  # a library edited after prepare recorded its digest
+  cp -R "$e_dest" "$work/emb-edit"; chmod -R u+w "$work/emb-edit"; printf 'x' >> "$work/emb-edit/build/$plat/libwasmtime.a"
+  rc=0; out=$(run "$me" embed --from "$work/emb-edit" --out "$work/emb-edit-out" 2>&1) || rc=$?
+  expect "embed refuses a library changed since prepare recorded it (rc=$rc, want 1)" "$([ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'no longer matches' && echo 0 || echo 1)"
+  # the count cannot be made: no objdump, then no objcopy. UNMEASURED (exit 2) and no tarball, never a pass and never a finding (cleat-review on #4619).
+  rc=0; out=$(run env WASMTIME_ARCHIVE_NO_OBJDUMP=1 "$me" embed --from "$e_dest" --out "$work/emb-noobjdump" 2>&1) || rc=$?
+  expect "embed with no objdump is exit 2 and UNMEASURED, and wrote no tarball (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'UNMEASURED' && printf '%s' "$out" | grep -q 'cannot be counted' && [ ! -e "$work/emb-noobjdump/$plat.tar.gz" ] && echo 0 || echo 1)"
+  rc=0; out=$(run env WASMTIME_ARCHIVE_NO_OBJCOPY=1 "$me" embed --from "$e_dest" --out "$work/emb-noobjcopy" 2>&1) || rc=$?
+  expect "embed with no objcopy is exit 2 and UNMEASURED, and wrote no tarball (rc=$rc)" "$([ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'UNMEASURED' && printf '%s' "$out" | grep -q 'no objcopy was found' && [ ! -e "$work/emb-noobjcopy/$plat.tar.gz" ] && echo 0 || echo 1)"
+  expect "a refusal leaves no .part behind" "$([ -z "$(find "$work/emb-bad-out" "$work/emb-noobjdump" "$work/emb-noobjcopy" -name '*.part' 2>/dev/null)" ] && echo 0 || echo 1)"
+  # extended attributes: on macOS bsdtar would write each as a hidden ._ entry (see embed). The files get an attribute, embed must still pack only the library and
+  # headers, and the RAW bytes of the tarball must hold no ._ name. Only where bsdtar does this; GNU tar writes no AppleDouble entries and has nothing to test.
+  if [ "$(uname -s)" = Darwin ]; then
+    cp -R "$e_dest" "$work/emb-xattr"; chmod -R u+w "$work/emb-xattr"
+    xattr -w com.cleat.selftest 1 "$work/emb-xattr/build/$plat/libwasmtime.a" "$work/emb-xattr/build/include/wasmtime.h" 2>/dev/null || xattr -w com.cleat.selftest 1 "$work/emb-xattr/build/$plat/libwasmtime.a"
+    rc=0; out=$(run "$me" embed --from "$work/emb-xattr" --out "$work/emb-xattr-out" 2>&1) || rc=$?
+    expect "embed of files that carry extended attributes packs no AppleDouble entry (rc=$rc)" "$([ "$rc" = 0 ] && ! gzip -dc "$work/emb-xattr-out/$plat.tar.gz" | LC_ALL=C grep -aq '/\._' && echo 0 || echo 1)"
+  else
+    echo "ok   (not run: only bsdtar on macOS writes AppleDouble entries; this host is $(uname -s))"
+  fi
+  mkdir -p "$work/emb-none"
+  rc=0; out=$(run "$me" embed --from "$work/emb-none" --out "$work/emb-none-out" 2>&1) || rc=$?
+  expect "embed on a directory that was never prepared is UNMEASURED, not a pass (rc=$rc, want 2)" "$([ "$rc" = 2 ] && echo 0 || echo 1)"
+
   if [ "$fails" -ne 0 ]; then echo "wasmtime-archive self-test: $fails case(s) FAILED" >&2; exit "$FINDING_STATUS"; fi
   echo "wasmtime-archive self-test: all cases passed"
 }
 
 case "${1:-}" in
   prepare) shift; prepare "$@" ;;
+  embed) shift; embed "$@" ;;
   version) pin_version ;;
   self-test | --self-test) self_test ;;
-  *) echo "usage: $0 prepare [--platforms P1,P2] [--dest DIR] [--cache DIR] | version | self-test" >&2; exit 2 ;;
+  *) echo "usage: $0 prepare [--platforms P1,P2] [--dest DIR] [--cache DIR] | embed --out DIR [--from DIR] [--platforms P1,P2] | version | self-test" >&2; exit 2 ;;
 esac
