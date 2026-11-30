@@ -694,13 +694,17 @@ func (s *MSSQLStore) ResolvePromise(ctx context.Context, promiseID, result strin
 	// promise_seq bump, the same shape DeliverSignal uses for signal_seq
 	// (cleat#953) -- see engine/store_promises.go's ResolvePromise for the
 	// full rationale (cleat#3171).
-	_, _ = tx.ExecContext(ctx, `
+	// The wake's error is RETURNED, as PostgreSQL's is: ignoring it let a wake that lost a deadlock abort the transaction while this method went on to Commit (cleat#4611, found
+	// reviewing the same pattern in SettleUpdateOutcome).
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
 		SET promise_seq = promise_seq + 1,
 		    next_wake_at = CASE WHEN status IN ('ready', 'suspended') THEN SYSUTCDATETIME() ELSE next_wake_at END
 		WHERE id = (SELECT workflow_id FROM workflow_promises
 		            WHERE promise_id = @p1 AND tenant_id = @p2)
-	`, promiseID, s.tenantID)
+	`, promiseID, s.tenantID); err != nil {
+		return fmt.Errorf("waking the workflow after settling promise %s: %w", promiseID, err)
+	}
 	return tx.Commit()
 }
 
@@ -723,13 +727,17 @@ func (s *MSSQLStore) RejectPromise(ctx context.Context, promiseID, errMsg string
 		return fmt.Errorf("reject promise %s: %w", promiseID, ErrPromiseNotFound)
 	}
 	// promise_seq bump: see ResolvePromise's comment above (cleat#3171).
-	_, _ = tx.ExecContext(ctx, `
+	// The wake's error is RETURNED, as PostgreSQL's is: ignoring it let a wake that lost a deadlock abort the transaction while this method went on to Commit (cleat#4611, found
+	// reviewing the same pattern in SettleUpdateOutcome).
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
 		SET promise_seq = promise_seq + 1,
 		    next_wake_at = CASE WHEN status IN ('ready', 'suspended') THEN SYSUTCDATETIME() ELSE next_wake_at END
 		WHERE id = (SELECT workflow_id FROM workflow_promises
 		            WHERE promise_id = @p1 AND tenant_id = @p2)
-	`, promiseID, s.tenantID)
+	`, promiseID, s.tenantID); err != nil {
+		return fmt.Errorf("waking the workflow after settling promise %s: %w", promiseID, err)
+	}
 	return tx.Commit()
 }
 
