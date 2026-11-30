@@ -116,7 +116,10 @@ class Cleat < Formula
     archive = resource("wasmtime-c-api")
     cache = buildpath/".wasmtime-cache"
     cache.mkpath
-    cp archive.fetch, cache/File.basename(archive.url)
+    # cached_download, not fetch: Homebrew has already downloaded and verified the resource before install runs, and Resource#fetch takes a download lock under
+    # HOMEBREW_LOCKS, which the macOS install sandbox denies for read and write, so it raises Errno::EEXIST from mkpath before the first build step (found by the
+    # owner's macOS brew run of the 0.6.1 candidate; Linux Homebrew has no such sandbox by default, which is why a Linux install did not show it).
+    cp archive.cached_download, cache/File.basename(archive.url)
     # The objcopy is handed to the script by its own hook, for this one command. Putting llvm's bin first on PATH instead would put its clang ahead of
     # Homebrew's superenv shim for the rest of install, including the cgo build of the worker below.
     objcopy_env = OS.mac? ? { "WASMTIME_ARCHIVE_OBJCOPY" => (Formula["llvm"].opt_bin/"llvm-objcopy").to_s } : {}
