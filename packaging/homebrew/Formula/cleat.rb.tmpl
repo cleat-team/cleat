@@ -120,6 +120,9 @@ class Cleat < Formula
     objcopy_env = OS.mac? ? { "WASMTIME_ARCHIVE_OBJCOPY" => (Formula["llvm"].opt_bin/"llvm-objcopy").to_s } : {}
     with_env(objcopy_env) do
       system "bash", "scripts/wasmtime-archive.sh", "prepare", "--cache", cache
+      # And pack the library the cleat built below carries (`cleat setup-wasmtime`, cleat#4609): the prepared library of THIS platform, unpacked again and counted
+      # for LLVM sections before it is embedded. Same objcopy hook, since the count needs the objdump that sits beside it.
+      system "bash", "scripts/wasmtime-archive.sh", "embed", "--out", "cmd/cleat/wasmtime_embedded"
     end
 
     # cleat-worker: CGO on, deliberately. Without it the installed binary
@@ -132,7 +135,8 @@ class Cleat < Formula
     # cleat and cleat-gen link neither WASM runtime; built CGO-free to match
     # how .goreleaser.yml ships them.
     with_env(CGO_ENABLED: "0") do
-      system "go", "build", *std_go_args(output: bin/"cleat"), "./cmd/cleat"
+      # The tag embeds the library packed above, for this platform only, so `cleat setup-wasmtime` works from a brew-installed cleat (cleat#4609).
+      system "go", "build", *std_go_args(output: bin/"cleat"), "-tags", "cleat_embed_wasmtime", "./cmd/cleat"
       system "go", "build", *std_go_args(output: bin/"cleat-gen"), "./cmd/cleat-gen"
     end
   end
@@ -151,6 +155,11 @@ class Cleat < Formula
     # `version` is a subcommand, not a flag -- cmd/cleat/main.go:88. Go's flag
     # package rejects an unregistered --version before args are parsed.
     assert_match "cleat", shell_output("#{bin}/cleat version")
+
+    # The installed cleat carries the wasmtime library: `setup-wasmtime --check` in a directory that does not use wasmtime says so and exits 0. A cleat built without
+    # the library exits 2 before it reads the directory (cleat#4609), which is what this separates.
+    (testpath/"go.mod").write "module example.com/brewtest\n\ngo 1.21\n"
+    assert_match "nothing to set up", shell_output("#{bin}/cleat setup-wasmtime --check --dir #{testpath}")
 
     # cleat-gen has no --help and no zero-exit invocation: with no arguments it
     # prints usage and exits 1. `system bin/"cleat-gen", "--help"` therefore

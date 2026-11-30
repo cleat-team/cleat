@@ -346,3 +346,45 @@ func TestFormulaPreparesTheLibraryBeforeAnyGoCommand(t *testing.T) {
 		}
 	}
 }
+
+// cleat#4609. The brew-installed cleat has to carry the wasmtime library, or `cleat setup-wasmtime` exits 2 for every Homebrew user. That takes three things in
+// the formula, in order: the library packed AFTER prepare and BEFORE the cleat build, the build tag on the cleat build only (not the worker, which links the
+// library for real), and a test-block assertion that fails when the library is missing.
+func TestFormulaEmbedsTheLibraryInCleat(t *testing.T) {
+	src := formulaSource(t)
+	i := strings.Index(src, "  def install")
+	j := strings.Index(src, "  test do")
+	if i < 0 || j < i {
+		t.Fatal("the formula has no install method followed by a test block")
+	}
+	install, test := src[i:j], src[j:]
+	prep := strings.Index(install, `"scripts/wasmtime-archive.sh", "prepare"`)
+	embed := strings.Index(install, `"scripts/wasmtime-archive.sh", "embed"`)
+	cleatBuild := strings.Index(install, `output: bin/"cleat"), "-tags", "cleat_embed_wasmtime"`)
+	switch {
+	case embed < 0:
+		t.Error("install never packs the library (scripts/wasmtime-archive.sh embed): the tagged build below would fail to compile, or embed nothing")
+	case prep < 0 || embed < prep:
+		t.Errorf("embed (offset %d) does not come after prepare (offset %d): there is no prepared library to pack yet", embed, prep)
+	}
+	if cleatBuild < 0 {
+		t.Error(`the cleat build does not pass "-tags", "cleat_embed_wasmtime": the installed cleat would carry no library and setup-wasmtime would exit 2`)
+	} else if embed >= 0 && cleatBuild < embed {
+		t.Errorf("the tagged cleat build (offset %d) comes before the pack step (offset %d): the embedded files would not exist yet", cleatBuild, embed)
+	}
+	for _, other := range []string{`output: bin/"cleat-worker")`, `output: bin/"cleat-gen")`} {
+		k := strings.Index(install, other)
+		if k >= 0 && strings.Contains(install[k:k+strings.Index(install[k:], "\n")], "cleat_embed_wasmtime") {
+			t.Errorf("the tag is on the line building %s: only the cleat CLI embeds the library", other)
+		}
+	}
+	// the embed step needs the same objcopy hook as prepare: it counts sections with the objdump that sits beside it
+	if w := strings.Index(install, "with_env(objcopy_env) do"); w < 0 {
+		t.Error("install has no with_env(objcopy_env) block")
+	} else if end := strings.Index(install[w:], "\n    end\n"); end < 0 || !strings.Contains(install[w:w+end], `"embed"`) {
+		t.Error("the embed step is outside the with_env(objcopy_env) block that gives the script llvm's objcopy on macOS")
+	}
+	if !strings.Contains(test, `"#{bin}/cleat setup-wasmtime --check --dir #{testpath}"`) || !strings.Contains(test, `"nothing to set up"`) {
+		t.Error("the test block does not run cleat setup-wasmtime --check and assert on 'nothing to set up': a cleat built without the library would pass brew test")
+	}
+}
