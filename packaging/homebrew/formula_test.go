@@ -384,6 +384,10 @@ func TestFormulaEmbedsTheLibraryInCleat(t *testing.T) {
 	} else if end := strings.Index(install[w:], "\n    end\n"); end < 0 || !strings.Contains(install[w:w+end], `"embed"`) {
 		t.Error("the embed step is outside the with_env(objcopy_env) block that gives the script llvm's objcopy on macOS")
 	}
+	// `setup-wasmtime --check` runs `go list -m` even for a project that has nothing to set up, so the test block needs go at TEST time, not only build time.
+	if !strings.Contains(src, `depends_on "go" => [:build, :test]`) {
+		t.Error(`go is not a :test dependency: brew test runs cleat setup-wasmtime --check, which calls go list -m, so a bottled install tested on a machine without go would fail`)
+	}
 	if !strings.Contains(test, `"#{bin}/cleat setup-wasmtime --check --dir #{testpath}"`) || !strings.Contains(test, `"nothing to set up"`) {
 		t.Error("the test block does not run cleat setup-wasmtime --check and assert on 'nothing to set up': a cleat built without the library would pass brew test")
 	}

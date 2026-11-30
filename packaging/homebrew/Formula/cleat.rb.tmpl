@@ -64,7 +64,9 @@ class Cleat < Formula
   license "Apache-2.0"
   head "https://github.com/cleat-team/cleat.git", branch: "develop"
 
-  depends_on "go" => :build
+  # :test as well as :build: the test block runs `cleat setup-wasmtime --check`, which asks `go list -m` about the project even when it has nothing to do, so a
+  # `brew test` of a bottled install on a machine without go would fail with go missing (found in review of #4634).
+  depends_on "go" => [:build, :test]
   # For scripts/wasmtime-archive.sh below: xz unpacks the official archive, and an objcopy removes the LLVM sections from the library in it (llvm-objcopy on
   # macOS, which has none of its own; the binutils one on Linux).
   depends_on "xz" => :build
