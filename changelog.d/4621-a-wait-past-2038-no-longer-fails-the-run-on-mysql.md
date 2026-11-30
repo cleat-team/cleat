@@ -1,0 +1,4 @@
+---
+section: fixed
+---
+- **On MySQL, a wait that ends after 2038 no longer fails the run** (cleat#4621). `AwaitPromise` or `AwaitSignals` with `WaitForever` (which the engine clamps to 100 years), or a sleep of decades, made the suspension write a `next_wake_at` past the end of MySQL's `timestamp(6)` range, and the run failed with a permanent `Error 1292 (22007): Incorrect datetime value ... for column 'next_wake_at'`. The MySQL store now writes at most 2038-01-01 UTC (no migration). A run parked that way is woken at the cap, re-reads its wait, finds it still unsatisfied and parks again at the cap, and the wait still works afterwards (a promise resolved or a signal delivered completes the run); measured. PostgreSQL and SQL Server were never affected: they accepted 20- and 100-year wake times (measured).
