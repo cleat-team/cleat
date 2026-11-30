@@ -346,8 +346,8 @@ func TestResolvePromiseNoOpForMissing(t *testing.T) {
 func TestHandleUpdate(t *testing.T) {
 	env := NewTestEnv()
 
-	env.H().RegisterUpdateHandler("my_update", func(payload string) (string, error) {
-		return `{"result":"updated"}`, nil
+	env.H().RegisterUpdateHandler("my_update", func(payload string) (cleat.JSONResult, error) {
+		return cleat.RawJSON(`{"result":"updated"}`)
 	}, func(payload string) error {
 		return nil
 	})

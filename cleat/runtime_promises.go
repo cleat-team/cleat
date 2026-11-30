@@ -50,7 +50,7 @@ func NewPromiseTyped[T any](h HostCalls, name string) (*Promise[T], error) {
 
 // updateHandlerEntry stores a registered update handler and its validator.
 type updateHandlerEntry struct {
-	handler   func(payloadJSON string) (resultJSON string, err error)
+	handler   func(payloadJSON string) (JSONResult, error)
 	validator func(payloadJSON string) error
 }
 
@@ -113,7 +113,7 @@ func (h *HostCallsImpl) RejectPromise(id, errMsg string) error {
 	}
 	return h.rejectPromise(id, errMsg)
 }
-func (h *HostCallsImpl) RegisterUpdateHandler(name string, handler func(payloadJSON string) (resultJSON string, err error), validator func(payloadJSON string) error) {
+func (h *HostCallsImpl) RegisterUpdateHandler(name string, handler func(payloadJSON string) (JSONResult, error), validator func(payloadJSON string) error) {
 	if h.updateHandlers == nil {
 		h.updateHandlers = make(map[string]updateHandlerEntry)
 	}
@@ -141,20 +141,20 @@ func (h *HostCallsImpl) RegisterUpdateHandler(name string, handler func(payloadJ
 //	)
 func RegisterTypedUpdateHandler[TReq, TResp any](h HostCalls, name string, handler func(TReq) (TResp, error), validator func(TReq) error) {
 	h.RegisterUpdateHandler(name,
-		func(payloadJSON string) (string, error) {
+		func(payloadJSON string) (JSONResult, error) {
 			var req TReq
 			if err := json.Unmarshal([]byte(payloadJSON), &req); err != nil {
-				return "", fmt.Errorf("durable: unmarshal update payload for %q: %w", name, err)
+				return JSONResult{}, fmt.Errorf("durable: unmarshal update payload for %q: %w", name, err)
 			}
 			resp, err := handler(req)
 			if err != nil {
-				return "", err
+				return JSONResult{}, err
 			}
-			respBytes, err := json.Marshal(resp)
+			out, err := JSON(resp)
 			if err != nil {
-				return "", fmt.Errorf("durable: marshal update response for %q: %w", name, err)
+				return JSONResult{}, fmt.Errorf("durable: marshal update response for %q: %w", name, err)
 			}
-			return string(respBytes), nil
+			return out, nil
 		},
 		func(payloadJSON string) error {
 			var req TReq
@@ -174,5 +174,6 @@ func (h *HostCallsImpl) HandleUpdate(name, payload string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("cleat: no update handler registered for %q", name)
 	}
-	return entry.handler(payload)
+	r, err := entry.handler(payload)
+	return r.String(), err
 }

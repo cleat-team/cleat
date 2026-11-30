@@ -135,7 +135,7 @@ func Entry(h cleat.HostCalls, input string) (string, error) {
 	_, _ = h.DurableCallWithHeartbeat("svc", "op", "{}", time.Second)
 	_, _ = h.DurableDeferFunc(func() {})
 	h.RegisterUpdateHandler("upd",
-		func(payloadJSON string) (string, error) { return payloadJSON, nil },
+		func(payloadJSON string) (cleat.JSONResult, error) { return cleat.JSON(payloadJSON) },
 		func(payloadJSON string) error { return nil })
 
 	// ---- detached execution ----

@@ -25,9 +25,9 @@ var applied int
 //cleat:entry
 func Run(h cleat.HostCalls, input string) (string, error) {
 	h.RegisterUpdateHandler("bump",
-		func(payload string) (string, error) {
+		func(payload string) (cleat.JSONResult, error) {
 			applied++
-			return fmt.Sprintf(`{"applied":%d}`, applied), nil
+			return cleat.RawJSON(fmt.Sprintf(`{"applied":%d}`, applied))
 		}, nil)
 
 	for i := 0; i < 20; i++ {

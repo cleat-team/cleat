@@ -608,13 +608,22 @@ if cancelled, reason := h.PollCancellation(); cancelled {
 
 ```go
 RegisterUpdateHandler(name string,
-    handler func(payloadJSON string) (resultJSON string, err error),
+    handler func(payloadJSON string) (cleat.JSONResult, error),
     validator func(payloadJSON string) error)
 ```
 
 Registers a handler for the named workflow update. Called during workflow
 init, before durable operations. The validator runs first (read-only), so a
 request it refuses changes nothing and does no durable work.
+
+**Go:** the handler's result is a `cleat.JSONResult`, which is a JSON document by
+construction, so a handler that returns bare text does not compile (the host fails an
+update whose result is not a JSON document, cleat#4611). Build it with
+`cleat.JSON(v)`, which encodes a value once (`cleat.JSON("done")` is the document
+`"done"`), or `cleat.RawJSON(text)`, which checks JSON text you already have and does not
+encode it again. The zero `cleat.JSONResult{}` is no result, and resolves the caller's
+promise with `null`. `cleat.RegisterTypedUpdateHandler` already encodes a typed response
+and is unchanged.
 
 **Rust:** `h.register_update_handler_fn(name, handler, validator)`, where
 `handler: Fn(&str) -> Result<String, String>` and
