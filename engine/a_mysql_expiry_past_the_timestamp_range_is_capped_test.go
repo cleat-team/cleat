@@ -29,8 +29,9 @@ func TestAConcurrencyKeyHeldForDecadesStillExcludesAnotherHolder(t *testing.T) {
 			holder := seedWorkflowForLock(t, store)
 			intruder := seedWorkflowForLock(t, store)
 			key := fmt.Sprintf("decades-%s-%d", backend.Name(), time.Now().UnixNano())
-			// 20 years: past 2038 on a MySQL timestamp column, and inside what SQL Server's DATEADD takes (its seconds argument is an int, so a TTL past about 68 years is an error there:
-			// measured, "Arithmetic overflow error converting expression to data type int (8115)"; not this change).
+			// 20 years: past 2038 on a MySQL timestamp column. (SQL Server's DATEADD took its seconds as an int, so a TTL past about 68 years was an error there, measured as
+			// "Arithmetic overflow error converting expression to data type int (8115)", until cleat#4632; the 90- and 100-year cases are in
+			// a_concurrency_key_ttl_past_68_years_is_held_on_every_dialect_test.go.)
 			hundredYears := 20 * 365 * 24 * time.Hour
 			got, err := store.AcquireConcurrencyKey(ctx, key, holder, hundredYears)
 			if err != nil || !got {

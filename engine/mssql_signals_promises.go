@@ -887,8 +887,26 @@ func (s *MSSQLStore) CompleteUpdateRequest(ctx context.Context, workflowID, requ
 	return tx.Commit()
 }
 
+// splitTTLForDateAdd splits a TTL into whole days, whole seconds and microseconds, each of which fits the int argument of one DATEADD (cleat#4632).
+//
+// DATEADD's second argument is an int. The seconds-and-microseconds form this replaced overflowed past 2^31 seconds, about 68 years, with "Arithmetic overflow error
+// converting expression to data type int (8115)", and a guest can ask for a lock of up to 100 years (engine/locking.go clamps there, maxGuestWaitMs). Days reach about 5.8 million
+// before they overflow, and a time.Duration tops out near 292 years, which is about 106,000 days, so every TTL a caller can hold fits.
+//
+// Go's / and % truncate toward zero, so days*86400s + seconds + micros reconstructs the TTL exactly for either sign, and DATEADD takes a negative offset in all three calls: the
+// same property splitMillisecondOffset relies on.
+func splitTTLForDateAdd(ttl time.Duration) (days, seconds, micros int) {
+	const day = 24 * time.Hour
+	days = int(ttl / day)
+	rest := ttl % day
+	seconds = int(rest / time.Second)
+	micros = int((rest % time.Second).Microseconds())
+	return days, seconds, micros
+}
+
 func (s *MSSQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID string, ttl time.Duration) (bool, error) {
 	keyHash := sha256.Sum256([]byte(key))
+	ttlDays, ttlSeconds, ttlMicros := splitTTLForDateAdd(ttl)
 
 	tx, err := s.beginTxWithContext(ctx)
 	if err != nil {
@@ -929,14 +947,13 @@ func (s *MSSQLStore) AcquireConcurrencyKey(ctx context.Context, key, workflowID 
 	// own row count, exactly as before this change.
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO concurrency_keys (key_hash, key_text, workflow_id, acquired_at, expires_at, tenant_id)
-		SELECT @p1, @p2, @p3, n.now_val, DATEADD(MICROSECOND, @p6, DATEADD(SECOND, @p4, n.now_val)), @p5
+		SELECT @p1, @p2, @p3, n.now_val, DATEADD(MICROSECOND, @p6, DATEADD(SECOND, @p4, DATEADD(DAY, @p7, n.now_val))), @p5
 		FROM (SELECT SYSUTCDATETIME() AS now_val) AS n
 		WHERE NOT EXISTS (
 			SELECT 1 FROM concurrency_keys
 			 WHERE key_hash = @p1 AND tenant_id = @p5 AND expires_at > n.now_val
 		)
-	`, keyHash[:], key, workflowID, int(ttl/time.Second), s.tenantID,
-		int((ttl % time.Second).Microseconds()))
+	`, keyHash[:], key, workflowID, ttlSeconds, s.tenantID, ttlMicros, ttlDays)
 	if err != nil {
 		return false, fmt.Errorf("acquire concurrency key: %w", err)
 	}
