@@ -472,8 +472,8 @@ func (s *MySQLStore) acquireCandidateConcurrencyKey(ctx context.Context, tx *sql
 	if ql.rateLimit != nil {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO queue_rate_tokens (tenant_id, queue_name, workflow_id, expires_at)
-			VALUES (?, ?, ?, DATE_ADD(NOW(6), INTERVAL ? SECOND))
-		`, c.tenantID, *c.key, c.id, int64(*ql.ratePeriodSeconds)); err != nil {
+			VALUES (?, ?, ?, LEAST(DATE_ADD(NOW(6), INTERVAL ? SECOND), FROM_UNIXTIME(?)))
+		`, c.tenantID, *c.key, c.id, int64(*ql.ratePeriodSeconds), mysqlMaxWakeTime.Unix()); err != nil {
 			return false, fmt.Errorf("claim workflows: record rate token: %w", err)
 		}
 	}
@@ -706,6 +706,27 @@ func (s *MySQLStore) FailWorkflow(ctx context.Context, workflowID, workerID stri
 	return nil
 }
 
+// mysqlMaxWakeTime is the latest wake time the MySQL store writes (cleat#4621).
+//
+// workflow_instances.next_wake_at is a timestamp(6) column (migrations/mysql/001_schema.sql), and a TIMESTAMP ends at 2038-01-19 03:14:07 UTC. A wait that lands later, which a
+// guest asks for in a hundred ways (AwaitPromise or AwaitSignals with WaitForever, which the engine clamps to 100 years, or a sleep of decades), made the suspension's write fail,
+// and the RUN failed with a permanent error: `Error 1292 (22007): Incorrect datetime value: '2126-11-06 ...' for column 'next_wake_at'` (measured on MySQL 8.4). PostgreSQL's
+// timestamptz and SQL Server's datetime2 take such a time (measured, see the test), so this is a MySQL-only limit.
+//
+// The write is capped here instead of migrating the column: 2038-01-01 UTC, which leaves 18 days of margin for the connection's time zone and for the clamp itself. A capped run
+// is woken at the cap, which is EARLY with respect to the wait it is in, and the wait handles an early wake as it does any other: it re-reads its store, finds nothing settled and
+// not yet past its own recorded deadline, and suspends again, writing the cap again (measured in cmd/cleat-worker/a_wait_past_the_mysql_timestamp_range_parks_test.go). The cap is
+// applied to the VALUE WRITTEN and never to what a history records, as clampGuestMs is.
+var mysqlMaxWakeTime = time.Date(2038, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// capMySQLWakeTime bounds a wake time to what the MySQL column can hold. The zero time, which means "no wake time", is returned unchanged.
+func capMySQLWakeTime(t time.Time) time.Time {
+	if t.After(mysqlMaxWakeTime) {
+		return mysqlMaxWakeTime
+	}
+	return t
+}
+
 // ReleaseWorkflow returns a workflow to the ready queue with a next wake time.
 // Used when a workflow suspends (sleep/await signals).
 func (s *MySQLStore) ReleaseWorkflow(ctx context.Context, workflowID, workerID string, generation int64, nextWakeAt time.Time) error {
@@ -727,7 +748,7 @@ func (s *MySQLStore) ReleaseWorkflow(ctx context.Context, workflowID, workerID s
 		                  THEN 'terminating' ELSE 'ready' END,
 		    assigned_to = NULL, next_wake_at = ?
 		WHERE id = ? AND assigned_to = ? AND tenant_id = ? AND generation = ?
-	`, nextWakeAt, workflowID, workerID, s.tenantID, generation)
+	`, capMySQLWakeTime(nextWakeAt), workflowID, workerID, s.tenantID, generation)
 	if err != nil {
 		return err
 	}
@@ -1006,7 +1027,7 @@ func (s *MySQLStore) finalizeWorkflowSegmentInner(ctx context.Context, runID, wo
 	// Pass NULL instead when the caller didn't supply a real time.
 	var nextWakeParam interface{}
 	if !nextWakeAt.IsZero() {
-		nextWakeParam = nextWakeAt
+		nextWakeParam = capMySQLWakeTime(nextWakeAt)
 	}
 
 	var fenceHeld bool
