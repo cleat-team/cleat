@@ -1,0 +1,1 @@
+test-go/commands	1	^TestASettledPromiseWhoseWakeFailedIsNotAnsweredAsResolvedOnMySQL/mysql$	dialect-gated: the end-to-end test runs on MySQL only, so in this PostgreSQL-only job its one subtest skips (one). Measured by NAME with only CLEAT_TEST_POSTGRES set. cleat#4618.
