@@ -199,15 +199,37 @@ func distinctIndexes(held []heldRecordLock) []string {
 }
 
 // rowTToLock chooses the statement T uses to ask for something the enforcement holds. A PRIMARY row is asked for by its id (a point lookup that must wait for the enforcement's
-// lock on exactly that row). When the enforcement holds no PRIMARY row yet, it is asked for the first record of the secondary index the enforcement is scanning. If it holds
+// lock on exactly that row), and only a row that EXISTS is eligible (cleat#4655): the enforcement scans a secondary index and locks every record it passes, including a row an earlier
+// iteration or test deleted that InnoDB has not purged yet, and that record is listed in performance_schema.data_locks like any other. T asking for it still waits on the enforcement and
+// completes the cycle, but its SELECT ... FOR UPDATE then finds a delete-marked record and returns no rows, which this test reads as T having failed to lock. Which id came first
+// was an accident of LOCK_DATA order, so it failed in about one run in twelve, on both release/v0.6.1 and develop (cleat#4655). Existence is read with a plain consistent read, which takes no lock and
+// so cannot disturb the cycle; a purged or delete-marked record never becomes live again, and the live rows of this database do not change while the test runs.
+// When the enforcement holds no PRIMARY row that exists, it is asked for the first record of the secondary index the enforcement is scanning. If it holds
 // neither, the test cannot make a cycle and says so with what it did find, rather than guessing an index.
 func rowTToLock(ctx context.Context, t *testing.T, db *sql.DB, held []heldRecordLock) (query string, args []any, how string) {
 	t.Helper()
+	var notLive []string
 	for _, h := range held {
-		if h.index == "PRIMARY" {
-			id := strings.Trim(h.data, "'")
-			return `SELECT id FROM workflow_instances WHERE id = ? FOR UPDATE`, []any{id}, "its PRIMARY row " + id
+		if h.index != "PRIMARY" {
+			continue
 		}
+		id := strings.Trim(h.data, "'")
+		var one int
+		switch err := db.QueryRowContext(ctx, `SELECT 1 FROM workflow_instances WHERE id = ?`, id).Scan(&one); {
+		case err == nil:
+			how = "its PRIMARY row " + id
+			if len(notLive) > 0 {
+				how += fmt.Sprintf(" (skipped %d held PRIMARY id(s) that are not live rows: %v)", len(notLive), notLive)
+			}
+			return `SELECT id FROM workflow_instances WHERE id = ? FOR UPDATE`, []any{id}, how
+		case errors.Is(err, sql.ErrNoRows):
+			notLive = append(notLive, id)
+		default:
+			t.Fatalf("read whether the PRIMARY row %s the enforcement holds exists: %v", id, err)
+		}
+	}
+	if len(notLive) > 0 {
+		t.Logf("the enforcement holds PRIMARY record lock(s) on %d id(s) that are not live rows (%v) and none that is", len(notLive), notLive)
 	}
 	for _, h := range held {
 		if h.index == "" {
