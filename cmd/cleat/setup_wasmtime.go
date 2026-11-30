@@ -396,7 +396,18 @@ func extractEmbedded(tarball []byte, root, libPath, wantLibSHA string) error {
 			}
 			seenLib = true
 		}
+		// The allowlist above already refuses every name that could leave root; containment is also checked HERE, at the write, so
+		// that what is written is shown to be under root by the code that writes it (CodeQL's Zip Slip alert on this line, found in
+		// review of #4620). filepath.IsLocal rejects "..", absolute and empty paths; the Rel check is the same fact computed the
+		// other way. Neither can fire today behind the allowlist, so neither has a test of its own: a test would be passing through
+		// the allowlist's refusal and say nothing about these.
+		if !filepath.IsLocal(filepath.FromSlash(name)) {
+			return fmt.Errorf("the embedded library holds a path that is not local: %q", h.Name)
+		}
 		out := filepath.Join(root, filepath.FromSlash(name))
+		if rel, err := filepath.Rel(root, out); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("the embedded library would write outside %s: %q", root, h.Name)
+		}
 		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 			return err
 		}
