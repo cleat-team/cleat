@@ -472,8 +472,8 @@ func (s *MySQLStore) acquireCandidateConcurrencyKey(ctx context.Context, tx *sql
 	if ql.rateLimit != nil {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO queue_rate_tokens (tenant_id, queue_name, workflow_id, expires_at)
-			VALUES (?, ?, ?, DATE_ADD(NOW(6), INTERVAL ? SECOND))
-		`, c.tenantID, *c.key, c.id, int64(*ql.ratePeriodSeconds)); err != nil {
+			VALUES (?, ?, ?, LEAST(DATE_ADD(NOW(6), INTERVAL ? SECOND), FROM_UNIXTIME(?)))
+		`, c.tenantID, *c.key, c.id, int64(*ql.ratePeriodSeconds), mysqlMaxWakeTime.Unix()); err != nil {
 			return false, fmt.Errorf("claim workflows: record rate token: %w", err)
 		}
 	}
