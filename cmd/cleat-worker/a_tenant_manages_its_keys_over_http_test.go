@@ -164,6 +164,7 @@ func TestAMalformedKeyRequestNeverReachesTheStore(t *testing.T) {
 	for name, tc := range map[string]struct{ method, path, body string }{
 		"a past expiry":                {"POST", "/api/keys", `{"expires_at":"2001-01-01T00:00:00Z"}`},
 		"an expiry that is not a time": {"POST", "/api/keys", `{"expires_at":"tomorrow"}`},
+		"an expiry past the limit":     {"POST", "/api/keys", `{"expires_at":"2045-01-01T00:00:00Z"}`},
 		"a description too long":       {"POST", "/api/keys", `{"description":"` + strings.Repeat("a", maxKeyDescription+1) + `"}`},
 		"an unknown field":             {"POST", "/api/keys", `{"tenant_id":"` + tenantB + `"}`},
 		"trailing data":                {"POST", "/api/keys", `{} {}`},

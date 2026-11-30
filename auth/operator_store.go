@@ -150,6 +150,9 @@ type OperatorKeySpec struct {
 // so a narrowed key cannot be minted into a state that means something other than
 // what was asked.
 func (s *OperatorStore) CreateOperatorKey(ctx context.Context, rawKey string, spec OperatorKeySpec) (Operator, error) {
+	if err := CheckKeyExpiry(spec.ExpiresAt); err != nil {
+		return Operator{}, err
+	}
 	scopes, err := FormatOperatorScopes(spec.Scopes)
 	if err != nil {
 		return Operator{}, err

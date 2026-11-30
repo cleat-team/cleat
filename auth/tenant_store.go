@@ -201,6 +201,9 @@ func (s *TenantStore) CreateOAuthAPIKey(ctx context.Context, tenantID uuid.UUID,
 // for a nil pointer, which is what those columns hold for every row created
 // before they existed.
 func (s *TenantStore) createAPIKey(ctx context.Context, tenantID uuid.UUID, description, rawKey string, expiresAt *time.Time, oauthIdentity *string) error {
+	if err := CheckKeyExpiry(expiresAt); err != nil {
+		return err
+	}
 	keyHash := sha256.Sum256([]byte(rawKey))
 	stmt, needsKeyID := createAPIKeyStmt(s.dialect)
 	args := []any{tenantID, keyHash[:], description, expiresAt, oauthIdentity}

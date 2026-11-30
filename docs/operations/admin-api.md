@@ -153,12 +153,12 @@ refused with `403` here too: an operator has no tenant, so there is no key set f
 
 | Request | Result |
 |---|---|
-| `POST /api/keys` with `{"description"?, "expires_at"?}` | `201` with the key's metadata and its **`secret`, shown once**, `Cache-Control: no-store`. `expires_at` is RFC 3339 and must be in the future. The key is permanent from the start (there is no handshake). |
+| `POST /api/keys` with `{"description"?, "expires_at"?}` | `201` with the key's metadata and its **`secret`, shown once**, `Cache-Control: no-store`. `expires_at` is RFC 3339, must be in the future, and may not be later than **2038-01-01T00:00:00Z** (a `400` names the limit; one limit on every database, because MySQL's timestamp columns end in January 2038). The key is permanent from the start (there is no handshake). |
 | `GET /api/keys` | `200 {"keys": [...]}`, newest first: `key_id`, `description`, `created_at`, `expires_at`, `disabled_at`, `provisional` and a `status` of `active`, `provisional`, `expired` or `revoked`. Never a secret or a hash. |
 | `DELETE /api/keys/{key_id}` | `200 {"key_id", "revoked": true, "already_revoked"}`. A key id that is not this tenant's is `404`; revoking a revoked key is `200` with `already_revoked`. |
 | a revoke that would leave the tenant with **no live key** | `409 last_key`. Repeat with `?force=true` to do it anyway. |
 | a mint when the tenant holds 25 live keys | `409 key_limit`: revoke one first. |
-| a malformed body, an unknown field, trailing data, a past `expires_at`, a `key_id` that is not a UUID, a `force` that is not a boolean | `400`; a body over 16 KiB is `413`. |
+| a malformed body, an unknown field, trailing data, a past `expires_at`, an `expires_at` past 2038-01-01, a `key_id` that is not a UUID, a `force` that is not a boolean | `400`; a body over 16 KiB is `413`. |
 
 To rotate: mint the replacement **with the old key**, store it, check it works, then revoke the old key **with
 the new one**. The old key stops authenticating at once. The tenant is always the one the credential proves; there
