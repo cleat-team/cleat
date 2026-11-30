@@ -61,7 +61,7 @@ func main() {
 	flag.StringVar(&dbCredProviderName, "db-credential-provider", "env", "DB credential provider: env, vault, or aws-secrets-manager")
 	flag.StringVar(&dbCredPath, "db-credential-path", "", "Path/name for credential provider (vault path or AWS secret name)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: cleat <build|vet|deploy|versions|rollback|dev|schedule|run|dag|plugin|lock|init|version> [flags] <args>\n")
+		fmt.Fprintf(os.Stderr, "Usage: cleat <build|vet|deploy|versions|rollback|dev|schedule|run|dag|plugin|lock|init|setup-wasmtime|version> [flags] <args>\n")
 		fmt.Fprintf(os.Stderr, "  cleat build [-o <dir>] [--target <target>] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat vet [--lang go|rust|java|as|python] [--json] [--ci] [--channel <channel>] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat deploy [--db <conn>] [--name <name>] [--task-queue <queue>] <wasm-file>\n")
@@ -76,6 +76,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  cleat run [--wasm <file>] [--entry-point <name>] [--input <json>] [--api-addr <addr>] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat plugin <validate|install|list|update|uninstall> [flags]\n")
 		fmt.Fprintf(os.Stderr, "  cleat lock [--db <conn>] [--update] <package>\n")
+		fmt.Fprintf(os.Stderr, "  cleat setup-wasmtime [--dir <project>] [--check] [--force]   make `go test` link wasmtime on Go 1.27.4 or newer (release builds)\n")
 		fmt.Fprintf(os.Stderr, "  cleat version\n")
 		fmt.Fprintf(os.Stderr, "Common flags:\n")
 		fmt.Fprintf(os.Stderr, "  --db <connstr>  PostgreSQL connection string\n")
@@ -90,6 +91,10 @@ func main() {
 	if len(args) >= 1 && args[0] == "init" {
 		runInit(flag.Args()[1:])
 		return
+	}
+	// setup-wasmtime works on the project in the current directory, not on a package argument (cleat#4609).
+	if len(args) >= 1 && args[0] == "setup-wasmtime" {
+		os.Exit(runSetupWasmtime(args[1:], os.Stdout, os.Stderr))
 	}
 	// version doesn't take a package argument either. docs/tutorials/quick-start.md
 	// has documented `cleat version` since before this subcommand existed;
