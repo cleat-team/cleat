@@ -13,7 +13,7 @@ image:
 # -- Worker runtime configuration.
 # These map to CLI flags on the cleat-worker binary.
 worker:
-  # -- Max concurrent workflow executions (--concurrency).
+  # -- Max workflow executions running at once (--concurrency); a run held through a wait does not count.
   concurrency: 10
   # -- Task queue to claim work from (--task-queue). Comma-separated for several.
   taskQueues: "default"

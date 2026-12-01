@@ -395,6 +395,13 @@ type ResidentRunInfo struct {
 	// only one of the two set, means the run is held with no marker, which is the safe reading: it is reclaimed at the ordinary window.
 	MarkHeld  func(ctx context.Context) error
 	ClearHeld func(ctx context.Context) error
+	// HoldAdmitted and HoldEnded (cleat#4684) tell the worker when a run stops and starts counting against its executing limit. HoldAdmitted is called once, after the hold is
+	// admitted (the run is in the set). HoldEnded is then called EXACTLY once however the hold ends, after the run has left the set and BEFORE its limits restart. With woke=true
+	// (parkWoke or parkDeadline) it may block until the worker has an executing slot, and an error sends the run back: it suspends, at the cost of one replay. With woke=false
+	// (evicted, drained, cancelled, recheck failed) it does not block and its error is ignored. Set both or neither: a handle with only one of them set calls neither, so a count
+	// can never be raised without being lowered. Independent of MarkHeld/ClearHeld, which a worker with the fast path off leaves nil.
+	HoldAdmitted func()
+	HoldEnded    func(ctx context.Context, woke bool) error
 }
 
 // ResidentRun is one run's handle on the set: it is the engine's wakeSource for that run, and carries what Wait does not receive.
@@ -490,6 +497,21 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 		m.AddResidentRuns(ctx, 1)
 		m.AddResidentMemoryCharged(ctx, int64(cost))
 	}
+	gated := r.info.HoldAdmitted != nil && r.info.HoldEnded != nil
+	admitted, endedHold := false, false
+	if gated {
+		// A safety net, not the path: a panic between here and the HoldEnded call below (a signal wait's Recheck is store code) must not leave the worker's held count raised for
+		// the rest of the process, which would make it over-claim by one for ever. Installed BEFORE HoldAdmitted and armed only once it has returned, so a panic inside
+		// HoldAdmitted cannot lower a count it never raised.
+		defer func() {
+			if admitted && !endedHold {
+				endedHold = true
+				_ = r.info.HoldEnded(context.Background(), false)
+			}
+		}()
+		r.info.HoldAdmitted()
+		admitted = true
+	}
 
 	outcome, ended := parkRefused, residentEndedCancelled
 	if req.Kind == wakeSignal {
@@ -511,9 +533,8 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	s.bytes -= cost
 	reason := slot.reason
 	s.mu.Unlock()
-	// However the hold ended, the segment it was in is over: restart the limits (and the fence), so that the work after the wake, or the unwind of a run that
-	// was sent back, has a segment's worth of time and not what was left when the run was paused.
-	resume(true)
+	// The set's gauges and the hold's record come down WITH the set's own counts, before the gate (cleat#4684): a run waiting at the gate is no longer in the set and no longer
+	// charged to its budget. Its instance is still live, which is a risk the worker's docs name, not something these gauges say.
 	if m := s.cfg.Metrics; m != nil {
 		m.AddResidentRuns(ctx, -1)
 		m.AddResidentMemoryCharged(ctx, -int64(cost))
@@ -522,6 +543,18 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 			m.RecordResidentEviction(ctx, reason)
 		}
 	}
+	if gated {
+		// The wake gate (cleat#4684): a run whose wait ended with a wake blocks here until the worker has an executing slot for it. It is BEFORE resume(true), so the wait for a slot
+		// is not charged to the limits that restart there. An error, or a context that ended, sends the run back (parkRefused: it suspends, one replay), never a resume.
+		woke := outcome == parkWoke || outcome == parkDeadline
+		endedHold = true // BEFORE the call: a panic inside HoldEnded must not make the backstop lower the count a second time
+		if err := r.info.HoldEnded(ctx, woke); woke && err != nil {
+			outcome = parkRefused
+		}
+	}
+	// However the hold ended, the segment it was in is over: restart the limits (and the fence), so that the work after the wake, or the unwind of a run that
+	// was sent back, has a segment's worth of time and not what was left when the run was paused.
+	resume(true)
 	return outcome
 }
 

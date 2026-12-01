@@ -203,9 +203,12 @@ supported, and for 0.5.0 to 0.6.0 it is not (see
 
 | Type | Default | Description |
 |------|---------|-------------|
-| int | `10` | Maximum concurrent workflow executions per worker |
+| int | `10` | Maximum workflow executions running at once per worker; a run held through a wait does not count |
 
 Controls how many workflows a single worker process can execute in parallel.
+A run held on the worker through a sleep or signal wait (`--resident-max-runs`) is not executing, so it does not take a slot: a worker whose slots
+were all held still claims other work. When the wait of a held run ends, it waits for a free slot before it runs again, so executing runs stay at
+`--concurrency`; at the memory hard limit and while the worker is draining it is instead sent back and replayed, as a held run is.
 Used alongside memory-aware dynamic concurrency when `--memory-soft-limit` is
 configured.
 

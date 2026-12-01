@@ -155,13 +155,14 @@ queries per tenant. Optional per-tenant connection pools.
 
 ### How many workflows run concurrently?
 
-Each worker runs up to `--concurrency` (default: 10) workflows concurrently.
-The dispatch loop (`main.go:466-477`) counts in-flight workflows from
-`w.inflight` (a `sync.Map`), computes `free = concurrency - count`, and
-claims at most `min(free, 20)` workflows per poll cycle.
+Each worker executes up to `--concurrency` (default: 10) workflows at once; a
+run held through a wait does not count. The dispatch loop (`dispatchLoop` in
+`cmd/cleat-worker/setup.go`) counts in-flight workflows from `w.inflight` (a
+`sync.Map`), computes `free = concurrency - (count - held)`, and claims at most
+`min(free, 20)` workflows per poll cycle.
 
 Each claimed workflow runs in its own goroutine via `go w.executeWorkflow(wf)`
-(`main.go:564`).
+(`executeWorkflow` in the same file).
 
 ### Is this matched to available memory?
 

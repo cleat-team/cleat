@@ -1,0 +1,4 @@
+---
+section: fixed
+---
+- **A run held through a sleep or signal wait no longer takes a `--concurrency` slot (cleat#4684).** With residency on, a worker whose slots were all occupied by held runs claimed nothing, because the dispatch loop counted every in-flight run, held or not: with `--concurrency 10` and ten held runs, no other run started until a hold ended. A held run is still in flight (its lease is still renewed and a drain still waits for it) but is no longer counted against `--concurrency`, so the worker claims other work. A held run whose wait ends now waits for a free executing slot before it runs again, so executing runs stay within `--concurrency`; at the memory hard limit and while the worker is draining it is sent back and replayed instead, as a held run is. The known issue that the 0.6.1 release notes carry for cleat#4684 is fixed in this release.
