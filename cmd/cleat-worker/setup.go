@@ -8568,9 +8568,11 @@ func (w *Worker) failStrandedUpdates(wf *engine.WorkflowInstance, terminalStatus
 			continue
 		}
 		// RejectPromise is keyed by promise ID alone and reports not-found
-		// rather than silently succeeding (#818), so a promise already settled
-		// by some other path logs rather than being overwritten.
-		if rErr := st.RejectPromise(ctx, upd.PromiseID, reason); rErr != nil {
+		// rather than silently succeeding (#818). A promise already settled by
+		// some other path is not overwritten (cleat#4662): it answers
+		// ErrPromiseAlreadySettled, which is the expected no-op here and is not
+		// logged as an error.
+		if rErr := st.RejectPromise(ctx, upd.PromiseID, reason); rErr != nil && !errors.Is(rErr, engine.ErrPromiseAlreadySettled) {
 			w.logger.ErrorContext(ctx, "error rejecting stranded update promise",
 				"worker_id", w.id, "workflow_id", wf.ID, "update_name", upd.UpdateName,
 				"promise_id", upd.PromiseID, "error", rErr)
