@@ -289,6 +289,112 @@ func TestTheMigrationSetAppliesWithoutASuperuser(t *testing.T) {
 				"that cannot happen on a platform where no superuser could grant it", owner)
 		}
 	})
+
+	// cleat#4553. The only test of the change feed's functions whose owner is NOT a superuser, so the only one where FORCE row-level security applies to the function's own statements.
+	t.Run("the change feed's admin functions work under row-level security for a non-superuser owner", func(t *testing.T) {
+		const (
+			tenantA = "aaaaaaaa-0000-4000-8000-000000004553"
+			tenantB = "bbbbbbbb-0000-4000-8000-000000004553"
+		)
+		seed := func() {
+			t.Helper()
+			for _, tenant := range []string{tenantA, tenantB} {
+				for _, tbl := range changeFeedTables {
+					tx, err := db.Begin()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(`SELECT set_config('cleat.tenant_id', $1, true)`, tenant); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(changeFeedInsert[tbl], tenant); err != nil {
+						t.Fatalf("seeding %s as the owner: %v", tbl, err)
+					}
+					if err := tx.Commit(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		countAs := func(tenant, tbl string) int {
+			t.Helper()
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(`SELECT set_config('cleat.tenant_id', $1, true)`, tenant); err != nil {
+				t.Fatal(err)
+			}
+			return countRows(t, tx, tbl)
+		}
+		seed()
+
+		// KNOWN-POSITIVE that the owner really is subject to RLS: without it, the emptiness below could not tell "TRUNCATE ignores RLS" from "RLS did not apply".
+		if err := db.QueryRow(`SELECT count(*) FROM workflow_changes`).Scan(new(int)); err == nil || !strings.Contains(err.Error(), "cleat.tenant_id is not set") {
+			t.Fatalf("PRECONDITION FAILED: the owner read workflow_changes with no tenant set (err %v), so it is not subject to row-level security", err)
+		}
+		// And with tenant A set, an unqualified DELETE removes only A's row: B's stays.
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`SELECT set_config('cleat.tenant_id', $1, true)`, tenantA); err != nil {
+			t.Fatal(err)
+		}
+		res, err := tx.Exec(`DELETE FROM workflow_change_marks`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("PRECONDITION FAILED: an unqualified DELETE as tenant A removed %d row(s), want exactly A's 1", n)
+		}
+		_ = tx.Rollback()
+
+		epoch := func() string {
+			var e string
+			if err := db.QueryRow(`SELECT epoch::text FROM change_feed_meta`).Scan(&e); err != nil {
+				t.Fatal(err)
+			}
+			return e
+		}
+		e0 := epoch()
+		if _, err := db.Exec(`SELECT admin.change_feed_enable('public')`); err != nil {
+			t.Fatalf("admin.change_feed_enable as a non-superuser owner: %v", err)
+		}
+		for _, tenant := range []string{tenantA, tenantB} {
+			for _, tbl := range changeFeedTables {
+				if n := countAs(tenant, tbl); n != 0 {
+					t.Errorf("after enable, %s holds %d row(s) visible to %s, want 0 (TRUNCATE inside the function empties every tenant's rows)", tbl, n, tenant)
+				}
+			}
+		}
+		e1 := epoch()
+		if e1 == e0 {
+			t.Error("enable did not change the epoch")
+		}
+		if _, err := db.Exec(`SELECT admin.change_feed_disable('public')`); err != nil {
+			t.Fatalf("admin.change_feed_disable as a non-superuser owner: %v", err)
+		}
+		var enabled bool
+		_ = db.QueryRow(`SELECT enabled FROM change_feed_meta`).Scan(&enabled)
+		if enabled || epoch() == e1 {
+			t.Errorf("after disable: enabled = %v, epoch changed = %v; want off and a new epoch", enabled, epoch() != e1)
+		}
+
+		seed()
+		if _, err := db.Exec(`SELECT admin.drop_tenant($1, 'public')`, tenantA); err != nil {
+			t.Fatalf("admin.drop_tenant as a non-superuser owner: %v", err)
+		}
+		for _, tbl := range changeFeedTables {
+			if n := countAs(tenantA, tbl); n != 0 {
+				t.Errorf("after the drop, %s holds %d row(s) of the dropped tenant, want 0", tbl, n)
+			}
+			if n := countAs(tenantB, tbl); n != 1 {
+				t.Errorf("after the drop, %s holds %d row(s) of the other tenant, want exactly 1", tbl, n)
+			}
+		}
+	})
 }
 
 // swapCredentials rewrites the user and password of a postgres DSN.

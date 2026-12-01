@@ -328,6 +328,7 @@ engine	buildJavaWasm	2
 engine	buildPythonClaimWasm	1
 engine	buildRustWasm	2
 engine	buildStaleComponent	1
+engine	emptyScratchDB	1
 engine	forEachBackend	1
 engine	mssqlDropTenantDB	2
 engine	mssqlTenantTestPool	2

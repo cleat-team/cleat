@@ -42,6 +42,10 @@ var coreTables = []string{
 	"tenant_library_installs",
 	"tenant_secrets",
 	"tenant_settings",
+	"change_feed_meta",
+	"workflow_change_heads",
+	"workflow_change_marks",
+	"workflow_changes",
 	"workflow_defs",
 	"workflow_instances",
 	"workflow_leases",
@@ -85,8 +89,16 @@ var coreTables = []string{
 // decision -- MySQL and SQL Server have no equivalent migration and carry
 // this state on workflow_instances itself, same reasoning as the entry
 // above.
+//
+// The four change-feed tables (cleat#4553, migrations/postgres/014) are PostgreSQL-only in this
+// build by a maintainer decision of 2026-12-01 ("build PostgreSQL first"); whether the other
+// dialects get them is decided later.
 var postgresOnlyTables = map[string]bool{
+	"change_feed_meta":                true,
 	"payload_encryption_ever_enabled": true,
+	"workflow_change_heads":           true,
+	"workflow_change_marks":           true,
+	"workflow_changes":                true,
 	"workflow_leases":                 true,
 	"workflow_payloads":               true,
 }
