@@ -561,7 +561,7 @@ def check_dispatcher_guarded(outdir):
             st = line.strip()
             if create_open in line:
                 in_create = True
-            elif in_create and st.startswith("END $do$"):
+            elif in_create and (st.startswith("END $do$") or st.startswith("END $$")):
                 in_create = False
             if DISPATCHER_ROLE not in line or st.startswith("--"):
                 continue
@@ -572,7 +572,8 @@ def check_dispatcher_guarded(outdir):
             # Only a GRANT may ride on the guard line above it: that is the one
             # shape the emitter writes, so any other statement there is a finding.
             if i and guard in lines[i - 1] and (
-                    st.startswith("GRANT ") or st.startswith("EXECUTE format('GRANT ")):
+                    (st.startswith("GRANT ") and st.count(";") == 1 and st.endswith(";"))
+                    or st.startswith("EXECUTE format('GRANT ")):
                 continue
             raise SystemExit(
                 "FINDING about the generated baseline (not an environment failure): "
