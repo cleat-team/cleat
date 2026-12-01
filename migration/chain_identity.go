@@ -32,7 +32,9 @@ import (
 //   - the identity columns do not exist and any version is recorded (every
 //     database migrated before this change, including every 0.4.0 one);
 //   - its name or checksum is NULL;
-//   - this binary ships that version under a different name or checksum.
+//   - this binary ships that version under a different name or checksum,
+//     except the one earlier identity acceptedEarlierIdentities lists
+//     (PostgreSQL version 1, cleat#4683).
 //
 // A recorded version this binary does not ship, carrying an identity, is NOT
 // foreign. That is the ahead case of cleat#2117: during a rolling upgrade an N
@@ -53,6 +55,64 @@ const ForeignChainMarker = "foreign migration chain"
 type chainIdentity struct {
 	name     string
 	checksum string
+}
+
+// earlierIdentity is an identity a version recorded under an earlier release's
+// file, accepted in place of the shipped one (cleat#4683).
+//
+// The PostgreSQL baseline had to change inside its own statements: a GRANT
+// naming cleat_dispatcher stopped the whole of 001 where that role could not be
+// created, and a later file cannot repair a failure that happens before any
+// later file runs. Every database that applied the earlier file recorded its
+// checksum, so without this entry each of them would be refused as foreign.
+//
+// Every field is required. shippedChecksum pins the entry to the one shipped
+// file it was granted against: when 001 changes again, this entry stops
+// matching and the databases it admitted are refused until someone decides, on
+// purpose, whether the new difference is safe (docs/contributor/migrations.md).
+type earlierIdentity struct {
+	dialect         Dialect
+	version         string
+	shippedChecksum string
+	chainIdentity
+}
+
+// acceptedEarlierIdentities is the whole list, by design: one entry.
+var acceptedEarlierIdentities = []earlierIdentity{
+	{
+		dialect:         DialectPostgres,
+		version:         "1",
+		shippedChecksum: "5efe9d211320e43fa4068f499634c6d8fc933e6abc217db1b1c23fc480585fe2",
+		chainIdentity: chainIdentity{
+			name:     "001_schema.sql",
+			checksum: "00efd767db54d632c04e111681b2d3a29b43131e4c13beeffda94caec376f9aa",
+		},
+	},
+}
+
+// acceptsEarlierIdentity reports whether a recorded identity that differs from
+// the shipped one is an accepted earlier identity of the same file.
+func acceptsEarlierIdentity(d Dialect, version string, recorded, shipped chainIdentity) bool {
+	for _, e := range acceptedEarlierIdentities {
+		if e.dialect == d &&
+			e.version == version &&
+			recorded.name == e.name &&
+			recorded.checksum == e.checksum &&
+			shipped.name == e.name &&
+			shipped.checksum == e.shippedChecksum {
+			return true
+		}
+	}
+	return false
+}
+
+// identityAccepted reports whether a recorded identity is this binary's file:
+// the shipped identity exactly, or an accepted earlier identity of it.
+func identityAccepted(d Dialect, version string, recorded, shipped chainIdentity) bool {
+	if recorded.name == shipped.name && recorded.checksum == shipped.checksum {
+		return true
+	}
+	return acceptsEarlierIdentity(d, version, recorded, shipped)
 }
 
 func identityOf(m migration) chainIdentity {
@@ -165,7 +225,8 @@ func (r *Runner) checkChain(ctx context.Context, q sqlSession, migrations []migr
 			mismatches = append(mismatches, ChainMismatch{row.version, "no identity (name or checksum is NULL)", wantText})
 		case !ships:
 			// Ahead, with an identity: a later chain's file. Allowed.
-		case row.name.String != want.name || row.checksum.String != want.checksum:
+		case !identityAccepted(r.dialect, row.version,
+			chainIdentity{name: row.name.String, checksum: row.checksum.String}, want):
 			mismatches = append(mismatches, ChainMismatch{row.version,
 				fmt.Sprintf("%s (%s)", row.name.String, row.checksum.String), wantText})
 		}

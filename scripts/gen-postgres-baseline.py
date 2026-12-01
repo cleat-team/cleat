@@ -188,6 +188,22 @@ def un_freeze_schema(sql: str) -> str:
     # GRANT ... ON SCHEMA <configured>: the original asks with current_schema().
     def grant_repl(m):
         privs, role = m.group(1), m.group(2)
+        if role == DISPATCHER_ROLE:
+            # cleat#4683. READ from the code: the role is created in the ROLES
+            # preamble only where the migrating connection can create it, and
+            # that preamble says so in a NOTICE and carries on. A GRANT naming
+            # a role that was never created is not a notice, it is
+            # `role "cleat_dispatcher" does not exist (42704)` at the first
+            # migration. Existence is the whole question for a GRANT (a
+            # schema's owner may grant to any role that exists), so this is
+            # IF EXISTS and not catch-and-notice, which would also turn a
+            # real permission error on this GRANT into a notice while the
+            # identical cleat_app GRANT beside it fails loudly.
+            return ("DO $do$ BEGIN\n"
+                    "    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') THEN\n"
+                    "        EXECUTE format('GRANT %s ON SCHEMA %%I TO %%I', current_schema(), '%s');\n"
+                    "    END IF;\n"
+                    "END $do$;" % (DISPATCHER_ROLE, privs, role))
         return ("DO $do$ BEGIN\n"
                 "    EXECUTE format('GRANT %s ON SCHEMA %%I TO %%I', current_schema(), '%s');\n"
                 "END $do$;" % (privs, role))
@@ -255,6 +271,11 @@ def un_freeze_schema(sql: str) -> str:
 # created BEFORE the policies and grants in 001, which is where the previous
 # consolidated 001 defined them too.
 PROCEDURES = {"finalize_workflow_status", "flush_event_step", "batch_flush_events"}
+
+# The one role the ROLES preamble may fail to create (it needs BYPASSRLS, which
+# only a superuser can grant). Every statement outside the preamble and the
+# ownership block that names it must be guarded on its existence: cleat#4683.
+DISPATCHER_ROLE = "cleat_dispatcher"
 
 # Function OWNERSHIP, which `pg_dump --no-owner` throws away and which is not
 # cosmetic on a SECURITY DEFINER function: the function runs with the OWNER's
@@ -518,6 +539,42 @@ PLACEHOLDER_002 = (
 def routine_name(body: str) -> str:
     m = re.search(r"FUNCTION\s+([A-Za-z0-9_.]+)\s*\(", body, re.I)
     return m.group(1).split(".")[-1] if m else ""
+
+
+def check_dispatcher_guarded(outdir):
+    """Every file written names DISPATCHER_ROLE only where that is safe.
+
+    A predicate over each emitted file, not a count: every non-comment line
+    naming the role is inside the ROLES create block, a NOTICE, the ownership
+    block's own ALTER, an existence-guard line, or the statement immediately
+    after a guard. Anything else stops a migration where the role could not be
+    created (cleat#4683).
+    """
+    guard = "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') THEN" % DISPATCHER_ROLE
+    create_open = "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s')" % DISPATCHER_ROLE
+    for name in sorted(os.listdir(outdir)):
+        if not name.endswith(".sql"):
+            continue
+        lines = open(os.path.join(outdir, name)).read().split("\n")
+        in_create = False
+        for i, line in enumerate(lines):
+            st = line.strip()
+            if create_open in line:
+                in_create = True
+            elif in_create and st.startswith("END $do$"):
+                in_create = False
+            if DISPATCHER_ROLE not in line or st.startswith("--"):
+                continue
+            if in_create or st.startswith("RAISE NOTICE") or guard in line:
+                continue
+            if st.startswith("EXECUTE 'ALTER FUNCTION") and "OWNER TO %s'" % DISPATCHER_ROLE in st:
+                continue
+            if i and guard in lines[i - 1]:
+                continue
+            raise SystemExit(
+                "FINDING about the generated baseline (not an environment failure): "
+                "%s line %d names %s outside an existence guard: %s"
+                % (name, i + 1, DISPATCHER_ROLE, st[:120]))
 
 
 def main(src, outdir):
@@ -991,10 +1048,30 @@ def main(src, outdir):
         m = func_re.search(line)
         return not m or m.group(1).split(".")[-1] in defined
 
+    # cleat#4683. READ from the code: a table GRANT to cleat_dispatcher names a
+    # role the ROLES preamble does not create where the migrating connection
+    # cannot (managed PostgreSQL), and `GRANT ... TO <absent role>` stops the
+    # whole file at 42704. Each such line is wrapped in an existence guard; the
+    # statement inside is byte-for-byte the line pg_dump wrote. A plain
+    # statement inside IF is fine: PL/pgSQL resolves the role when it runs.
+    dispatcher_grant = re.compile(r"^(GRANT .+ TO %s;)$" % DISPATCHER_ROLE)
+    dispatcher_wrapped = {"n": 0}
+
+    def guard_dispatcher_grant(line):
+        m = dispatcher_grant.match(line.strip())
+        if not m:
+            return line
+        dispatcher_wrapped["n"] += 1
+        return ("DO $do$ BEGIN\n"
+                "    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') THEN\n"
+                "        %s\n"
+                "    END IF;\n"
+                "END $do$;" % (DISPATCHER_ROLE, m.group(1)))
+
     for kind in ("ACL", "PROCEDURE_ACL"):
         kept, dropped = [], 0
         for b in buckets.get(kind, []):
-            lines = [l for l in b.split("\n") if keep_line(l)]
+            lines = [guard_dispatcher_grant(l) for l in b.split("\n") if keep_line(l)]
             if len(lines) != len(b.split("\n")):
                 dropped += len(b.split("\n")) - len(lines)
             if any(l.strip() for l in lines):
@@ -1128,6 +1205,18 @@ END $do$;"""]
                 "Generate into an empty directory, or move that file aside "
                 "deliberately -- do not let this overwrite the seed." % defaults)
     open(defaults, "w").write(PLACEHOLDER_002)
+
+    # cleat#4683: every rewrite asserts it matched. A dump change that renames
+    # the GRANT shape would otherwise emit nothing guarded and say nothing.
+    # These messages start with FINDING because verify-postgres-baseline.py
+    # reports any non-zero exit of this script as its own rc 2, which that
+    # script defines as a failure of the check; these are findings about the
+    # generated baseline.
+    if dispatcher_wrapped["n"] < 1:
+        raise SystemExit(
+            "FINDING about the generated baseline (not an environment failure): "
+            "no table GRANT to %s was found to guard in the ACL bucket" % DISPATCHER_ROLE)
+    check_dispatcher_guarded(outdir)
 
     print("objects by kind:", {k: len(v) for k, v in buckets.items()})
 
