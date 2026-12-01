@@ -57,7 +57,7 @@ func TestSuiteDatabaseNameIsRejectedWhenUnsafe(t *testing.T) {
 	// The name is interpolated into CREATE DATABASE, which cannot be
 	// parameterised, so the guard is the only thing between a caller and an
 	// injected statement.
-	for _, bad := range []string{"", "Testutil", "test-util", "test util", `x"; DROP DATABASE cleat; --`} {
+	for _, bad := range []string{"", "Testutil", "test-util", "test util", `x"; DROP DATABASE cleat; --`, strings.Repeat("a", 29)} {
 		if validSuiteName.MatchString(bad) {
 			t.Errorf("suite name %q was accepted; it is interpolated into CREATE DATABASE", bad)
 		}

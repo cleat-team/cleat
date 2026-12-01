@@ -121,8 +121,8 @@ func TestABlockedStartIsAcceptedAndWaits(t *testing.T) {
 	//
 	// ClaimWorkflows(ctx, workerID, limit) claims across the store's
 	// configured task queues, with no other per-call scoping -- and this
-	// suite's database is SuiteTestDB's, which persists across every local
-	// run with nothing resetting it (cleat#2214). Claiming through the
+	// suite's database is SuiteTestDB's, which every test in the package shares and
+	// which, before cleat#4462, persisted across every local run (cleat#2214). Claiming through the
 	// unscoped `store` above, on its default "default" queue, can exhaust its
 	// limit on runnable rows OTHER local runs left behind and see neither of
 	// this test's own two: that reads as "0 claimed" and looks exactly like

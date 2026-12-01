@@ -134,8 +134,8 @@ func TestAnAuthExemptRouteCannotAssumeATenant(t *testing.T) {
 			"on %q, so no assertion below compares a write against a read of it.", suDB, rlsDB)
 	}
 
-	// START FROM EMPTY TABLES. SuiteTestDB hands back a database that PERSISTS
-	// between runs, so a second invocation would otherwise see the first one's
+	// START FROM EMPTY TABLES. SuiteTestDB hands back a database shared by every test in
+	// this process (it persisted between runs before cleat#4462), so a second invocation would otherwise see the first one's
 	// rows and the counts below would climb by one per run.
 	for _, tbl := range []string{"webhook_events", "webhook_sources", "ingested_events"} {
 		if _, err := su.ExecContext(ctx, `DELETE FROM `+schema+`.`+tbl); err != nil {
@@ -160,8 +160,8 @@ func TestAnAuthExemptRouteCannotAssumeATenant(t *testing.T) {
 	// finding, this same PR): neither "mine" nor "theirs" is the seeded
 	// default tenant, so each needs its own row here before Put below can
 	// succeed. ON CONFLICT DO NOTHING because mine/theirs are FIXED uuids
-	// (unlike sourceID etc. above) and SuiteTestDB's database PERSISTS
-	// between runs -- a second run of this test hits a duplicate key on a
+	// (unlike sourceID etc. above) and SuiteTestDB's database is shared by
+	// the process (it persisted between runs before cleat#4462) -- a second run of this test hits a duplicate key on a
 	// plain INSERT.
 	if _, err := su.ExecContext(ctx,
 		`INSERT INTO admin.tenants (tenant_id, name) VALUES ($1, $2), ($3, $4)

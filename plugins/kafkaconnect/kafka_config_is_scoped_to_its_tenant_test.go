@@ -80,8 +80,9 @@ func TestKafkaConfigIsScopedToItsTenant(t *testing.T) {
 		t.Fatalf("UNMEASURED: seeding on %q and reading on %q", suDB, rlsDB)
 	}
 
-	// START FROM AN EMPTY TABLE. SuiteTestDB persists between runs, so a second
-	// invocation would otherwise count the first one's rows. The datadogexport
+	// START FROM AN EMPTY TABLE. SuiteTestDB's database is shared by every test in this process (and
+	// persisted between runs before cleat#4462), so a second invocation would
+	// otherwise count the first one's rows. The datadogexport
 	// conversion passed on run 1 and failed on run 2 for exactly this.
 	if _, err := su.ExecContext(ctx, `DELETE FROM `+schema+`.kafka_config`); err != nil {
 		t.Fatalf("clearing kafka_config before seeding: %v", err)
