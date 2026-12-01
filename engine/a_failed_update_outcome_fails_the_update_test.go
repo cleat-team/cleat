@@ -329,7 +329,7 @@ func TestWhatTheGuestIsToldAfterAnOutcomeWriteFails(t *testing.T) {
 // request as completed and tries to settle it from the record (cleat#4662; it was once not counted, which made the frontier poll deliver the request again and cost one extra handler
 // run per execution), so every later execution makes NO fresh delivery: a permanently failing store costs one handler run in all, never a loop. Each execution below is driven
 // poll-by-poll until a poll finds nothing, and the deliveries are counted.
-func TestAStoreThatKeepsFailingCostsOneDeliveryPerExecutionNotALoop(t *testing.T) {
+func TestAStoreThatKeepsFailingCostsOneDeliveryInAllNotALoop(t *testing.T) {
 	down := errors.New("connection refused")
 	st := &failingUpdateStore{maxPolls: 1000, pending: []UpdateRequestInfo{{RequestID: "req-1", UpdateName: "claim", Payload: `{}`, PromiseID: "prom-1", Status: "pending"}}}
 	st.completeErr = func(string, string) error { return down }

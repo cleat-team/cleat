@@ -214,14 +214,19 @@ told "resolved" for a completion the history did not hold.
 
 - **Default (per-step flush on).** If the write fails, the run suspends for 5 s
   (`eventWriteRetryAfter`, `engine/lifecycle.go`) and is claimed again; after a lost
-  connection at the segment end it is released and reclaimed. The completion is written, and
+  connection at the segment end it is released and reclaimed, repeatedly for as long as the
+  outage lasts. The completion is written, and
   the promise then settles with the handler's **recorded** answer. The wait starts with the
   worker's `--flush-retry-window` (default 750 ms; its help tells operators to raise it to
   their failover budget, which can exceed a client's own timeout by itself), then the
   suspension, then the reclaim: `--reclaim-timeout` is derived from `--heartbeat` and is
   about 47 s at the 5 s default when a worker is lost.
-- **If the completion can never be written,** the run fails and the promise is rejected with
-  the terminal-status reason (above).
+- **If the completion can never be written,** and the segment-end error is not a lost
+  connection, the run fails and the promise is rejected with the terminal-status reason
+  (above). A refusal whose message looks like a lost connection is released and the run is
+  reclaimed and replayed instead (`isConnectionError`, `cmd/cleat-worker/setup.go`), so a
+  permanent outage with such a message never fails the run: the caller waits until the
+  outage clears or the run ends.
 - **A run that ends while the promise is pending rejects it**, including a run terminated just
   after its completion was written: the history then records the update as completed and the
   promise says it was rejected. The same happens if a store refuses to settle the replayed

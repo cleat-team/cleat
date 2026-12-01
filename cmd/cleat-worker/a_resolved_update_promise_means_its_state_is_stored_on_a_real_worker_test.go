@@ -231,18 +231,34 @@ func (e *updateStateEnv) events(t *testing.T, id, typ string) int {
 	return n
 }
 
-// waitSettledAfterEvent is waitSettled with the order check of cleat#4662: each sample reads the promise FIRST and then counts the update_completed events, so a promise seen
-// settled with no event counted is a settle that came before the completion was durable.
+// waitSettledAfterEvent is waitSettled with the order check of cleat#4662, which compares two timestamps the database wrote and samples nothing: the promise's `resolved_at`
+// (a real now(), set by the settling statement) against the moment the injected trigger finally ADMITTED the update_completed insert (clock_timestamp(), recorded in zz_admit by
+// setOutage). A promise settled before its completion was durable has resolved_at earlier than the admission. It compares two stored values, so it does not depend on when the
+// test happens to look.
 func (e *updateStateEnv) waitSettledAfterEvent(t *testing.T, w *updateStateWorker, id, pid string, within time.Duration) (string, string, time.Duration) {
 	t.Helper()
 	began := time.Now()
 	for time.Since(began) < within {
 		s, r := w.promise(id, pid)
 		if s == "resolved" || s == "rejected" {
-			if n := e.events(t, id, "update_completed"); n < 1 {
-				t.Errorf("cleat#4662: the promise was %s %q with %d update_completed events in history: it was settled before its completion was durable", s, r, n)
+			took := time.Since(began)
+			// On the fixed code the admission precedes the settle; on the old code it follows it, so wait (bounded) for it before comparing.
+			var settledBeforeAdmit sql.NullBool
+			for t0 := time.Now(); time.Since(t0) < 90*time.Second; time.Sleep(200 * time.Millisecond) {
+				err := e.owner.QueryRow(`SELECT (SELECT min(at) FROM zz_admit) > p.resolved_at FROM workflow_promises p WHERE p.promise_id = $1`, pid).Scan(&settledBeforeAdmit)
+				if err != nil {
+					t.Fatalf("UNMEASURED: comparing the promise's settle time with the admission time: %v", err)
+				}
+				if settledBeforeAdmit.Valid {
+					break
+				}
 			}
-			return s, r, time.Since(began)
+			if !settledBeforeAdmit.Valid {
+				t.Errorf("UNMEASURED: the injected trigger never admitted an update_completed insert within 90 s, so there is no admission time to compare")
+			} else if settledBeforeAdmit.Bool {
+				t.Errorf("cleat#4662: the promise was %s %q before its update_completed insert was admitted: it was settled before its completion was durable", s, r)
+			}
+			return s, r, took
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -250,18 +266,20 @@ func (e *updateStateEnv) waitSettledAfterEvent(t *testing.T, w *updateStateWorke
 	return "", "", 0
 }
 
-// setOutage refuses the first n update_completed inserts with the message msg, and admits the rest.
+// setOutage refuses the first n update_completed inserts with the message msg, and admits the rest, recording the time of each admission in zz_admit.
 func (e *updateStateEnv) setOutage(t *testing.T, n int, msg string) {
 	t.Helper()
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS zz_budget (n int)`,
 		`DELETE FROM zz_budget`,
 		fmt.Sprintf(`INSERT INTO zz_budget VALUES (%d)`, n),
+		`CREATE TABLE IF NOT EXISTS zz_admit (at timestamptz)`,
+		`DELETE FROM zz_admit`,
 		`DROP SEQUENCE IF EXISTS zz_seq`,
 		`CREATE SEQUENCE zz_seq`,
 		`GRANT USAGE ON SEQUENCE zz_seq TO PUBLIC`,
 		`GRANT SELECT ON zz_budget TO PUBLIC`,
-		fmt.Sprintf(`CREATE OR REPLACE FUNCTION zz_fail_update_completed() RETURNS trigger SECURITY DEFINER AS $$ BEGIN IF nextval('zz_seq') <= (SELECT n FROM zz_budget) THEN RAISE EXCEPTION '%s'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`, msg),
+		fmt.Sprintf(`CREATE OR REPLACE FUNCTION zz_fail_update_completed() RETURNS trigger SECURITY DEFINER AS $$ BEGIN IF nextval('zz_seq') <= (SELECT n FROM zz_budget) THEN RAISE EXCEPTION '%s'; END IF; INSERT INTO zz_admit VALUES (clock_timestamp()); RETURN NEW; END $$ LANGUAGE plpgsql`, msg),
 		`DROP TRIGGER IF EXISTS zz_fail ON event_history`,
 		`CREATE TRIGGER zz_fail BEFORE INSERT ON event_history FOR EACH ROW WHEN (NEW.event_type = 'update_completed') EXECUTE FUNCTION zz_fail_update_completed()`,
 	} {

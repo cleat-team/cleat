@@ -221,7 +221,7 @@ var completeUpdateStep = stepSpec{
 	Effect:  effectEffect,
 	Records: recordsOne,
 	Want:    EventTypeUpdateCompleted,
-	// The one path that records nothing: the run's claim moved to another worker while its state was being published, so this execution settles nothing and is stopped; the new
+	// Two paths record nothing (completeUpdateNothingReplayed, below, is the second). Fence lost: the run's claim moved to another worker while its state was being published, so this execution settles nothing and is stopped; the new
 	// owner replays the request (cleat#4546).
 	RecordsNothingOn:   []string{completeUpdateNothingFenceLost, completeUpdateNothingReplayed},
 	NoIdentity:         "the old code consumed any update_completed record at the step without comparing the request id; comparing it is a tightening, and a separate ruling (cleat#4152 W1)",
