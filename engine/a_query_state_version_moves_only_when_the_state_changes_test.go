@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,7 +199,7 @@ func TestTheMigrationBackfillsTheVersionOfRunsThatAlreadyHoldState(t *testing.T)
 			default:
 				t.Fatalf("PRECONDITION FAILED: unexpected store type %T", store)
 			}
-			raw, err := os.ReadFile(filepath.Join("..", "migrations", fileDir))
+			raw, err := fs.ReadFile(os.DirFS(filepath.Join("..", "migrations")), fileDir) // DirFS cannot leave the migrations directory
 			if err != nil {
 				t.Fatalf("read migration: %v", err)
 			}

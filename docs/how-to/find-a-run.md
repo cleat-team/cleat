@@ -132,7 +132,7 @@ fixed; it is not a flag.
 
 A run's published state moves as its workflow runs, and a reader that has seen one answer sometimes needs the
 next one to be no older. Every run carries a **`state_version`**: a number that goes up by one each time a write
-changes what the run published, starting at `0` for a run that has published nothing. It is on:
+changes what the run published, starting at `0` for a run that has published nothing (but see the note on sealed deployments below, where that is not so). It is on:
 
 - `GET /api/workflows/{id}` (the run), as `state_version`;
 - `GET /api/workflows/{id}/query`, in the body and in the `X-State-Version` header, for the single-key and the
@@ -166,6 +166,16 @@ is at least as new as the state that had version `n`. The worker reads the versi
 so the state can be newer than the version, never older. It says nothing about gaps, and two equal versions are not a claim
 that two reads saw equal state (a write that stores the same value does not move it). It is per run: a run continued as new
 is a new run with its own version, starting at `0`. It is not a cursor across runs, and a list cannot wait on one.
+
+**On a PostgreSQL deployment that seals payloads (`--encrypt-sensitive-payloads`), the version moves on every write that stores
+state, whether or not the state changed.** Each write seals the state afresh with a random nonce, so the database cannot tell a
+repeated state from a new one, and the version then counts writes and not changes. Three sentences above read differently there:
+a write of the same state moves the version (every end of a segment writes the state, so the version rises at each one even if
+nothing was published); a run that published `{}` reads `1`, not `0`; and the upgrade that added the column set `1` on every run
+holding sealed state, whatever it held. What stays true is the part a wait needs: the version never goes down, and
+`min_state_version=n` still means "at least as new as version `n`", in the safe direction, because the version can only run ahead
+of the content. **Do not read "the version changed" as "the state changed" on such a deployment.** MySQL and SQL Server do not
+seal query state and compare the stored values, so on them the rules above hold as written.
 
 The Go client reads it with `GetWorkflowStateVersioned` (the refusals are `ErrStateVersionNotReached` and
 `ErrStateVersionUnreachable`) and the Python client with `query_with_version(run_id, min_state_version=…, wait_ms=…)`

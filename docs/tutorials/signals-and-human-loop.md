@@ -334,7 +334,7 @@ done
 # 2. Check status -- should be "pending_approval"
 curl -s -H "Authorization: Bearer $CLEAT_API_KEY" \
     "http://localhost:8080/api/workflows/$RUN_ID/query?key=status"
-# {"key":"status","value":"pending_approval"}
+# {"key":"status","state_version":1,"value":"pending_approval"}
 
 # 3. Send the approval signal
 curl -s -X POST "http://localhost:8080/api/workflows/$RUN_ID/signal" \
@@ -357,16 +357,19 @@ done
 # 4. Verify the workflow completed
 curl -s -H "Authorization: Bearer $CLEAT_API_KEY" \
     "http://localhost:8080/api/workflows/$RUN_ID/query?key=status"
-# {"key":"status","value":"approved"}
+# {"key":"status","state_version":2,"value":"approved"}
 
 curl -s -H "Authorization: Bearer $CLEAT_API_KEY" \
     "http://localhost:8080/api/workflows/$RUN_ID/query?key=approved_by"
-# {"key":"approved_by","value":"jane.manager"}
+# {"key":"approved_by","state_version":2,"value":"jane.manager"}
 ```
 
 The start response is `{"id":"<run id>","idempotent_replay":false,"status":"ready","created_at":"<time>"}`. The query
 URLs are quoted because an unquoted `?` is a glob character in zsh. Each query
-reads one key, by design.
+reads one key, by design. `state_version` counts the writes that have changed what the run published (1 for the first
+state it published, 2 once the decision was recorded): a reader that has seen version 1 can ask for
+`min_state_version=2` and have the worker wait for the decision. See
+[Read state at least as new as one you have seen](../how-to/find-a-run.md#read-state-at-least-as-new-as-one-you-have-seen).
 
 ## Best practices
 

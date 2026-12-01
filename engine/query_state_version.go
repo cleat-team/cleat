@@ -14,8 +14,11 @@ import (
 //
 //   - It never goes down, and it is 0 until a write changes the state of a run that carried none.
 //   - version >= n means the stored state is at least as new as the state that had version n.
-//   - Nothing about gaps, and nothing about what two equal versions mean: a write that stores the same value does not move it, and the value of an encrypted column is
-//     not stable under re-encryption, so such a write may. Equal versions are not a claim that two reads saw equal state.
+//   - Nothing about gaps, and nothing about what two equal versions mean: a write that stores the same value does not move it, EXCEPT on PostgreSQL with
+//     --encrypt-sensitive-payloads, where every write seals the state afresh with a random nonce and the comparison below is between two ciphertexts that never
+//     match: there the version counts WRITES, so a repeated state moves it, an empty state published for the first time moves it from 0, and the backfill's "holds state"
+//     test is true of every sealed run. MySQL and SQL Server do not seal query_state and compare plain values. Equal versions are not a claim that two reads saw equal
+//     state, and a changed version is not a claim that the state changed.
 //   - It is per run. A continued run (ContinueAsNew) is a new run with its own version, starting at 0.
 
 // QueryStateVersionInfo is what a bounded wait polls: the run's version and its status, which is all it needs to decide "reached", "not yet" and "never".

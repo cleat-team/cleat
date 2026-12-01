@@ -40,6 +40,10 @@ func TestMSSQLPlainPredicateReplayFilesMatchesTheRealTree(t *testing.T) {
 		"002_defaults.sql",
 		"003_procedures.sql",
 		"005_workflow_libraries.sql",
+		// cleat#4552: redefines finalize_workflow_status (the two query_state assignments gain the version bump), so a restore that stopped at 003 would
+		// put the pre-version body back over a database whose column and writers already carry the version. Replaying it is safe: the column is added behind
+		// a COL_LENGTH guard and the backfill touches only a run still at 0.
+		"022_query_state_carries_a_version.sql",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("mssqlPlainPredicateReplayFiles(%s) = %v, want %v", dir, got, want)
