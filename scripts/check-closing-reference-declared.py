@@ -36,7 +36,14 @@ Exit status, same three-way split as the sibling checks in this file (see CLAUDE
   0  declared -- a real closing reference, or an explicit "closes nothing" statement
   1  a finding: no closing reference and no explicit statement either way
   2  this check could not establish what it measures -- CLOSING_ISSUES is not valid
-     JSON, or PR_BODY / CLOSING_ISSUES were not supplied
+     JSON, PR_BODY / CLOSING_ISSUES were not supplied, or a PR_BODY_FILE /
+     CLOSING_ISSUES_FILE was named but could not be read as UTF-8
+
+The wrapper passes both values as FILES (PR_BODY_FILE, CLOSING_ISSUES_FILE). It used to
+export them, and Linux caps one environment string at 131,072 bytes while GitHub allows a
+body of 65,536 characters, which is more than that when most are multibyte: a 150,017-byte
+body made the next process fail to start, rc 126, none of this check's statuses (cleat#4658;
+the siblings were cleat#4459 and cleat#4457). The environment form stays for hand use.
 
 `--self-test` asserts on the TEXT of each verdict against fixture inputs, not only the
 status -- a self-test that only checked the exit code would pass a version that reported
@@ -76,6 +83,24 @@ NEGATED_KEYWORD = re.compile(
 NO_ISSUE_PHRASES = (BARE_NOTHING, NEGATED_KEYWORD)
 
 
+def read_input(name):
+    """The value of <name>: the file <name>_FILE names if that is set, else the environment variable <name>.
+
+    Returns None when neither is set, and raises Unmeasured when a file is named but cannot be read as
+    UTF-8: a path that was supplied and not read must never be treated as an empty value. Trailing
+    newlines are dropped, as `$(...)` dropped them. The file form exists because of the environment
+    size cap described in the module docstring (cleat#4658).
+    """
+    path = os.environ.get(name + "_FILE")
+    if path is None:
+        return os.environ.get(name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().rstrip("\n")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Unmeasured(f"{name}_FILE={path!r} was supplied but could not be read: {e}")
+
+
 def check(pr_body, closing_issues_json):
     try:
         closing_issues = json.loads(closing_issues_json)
@@ -105,10 +130,16 @@ def check(pr_body, closing_issues_json):
 
 
 def main():
-    pr_body = os.environ.get("PR_BODY")
-    closing_issues_json = os.environ.get("CLOSING_ISSUES")
+    try:
+        pr_body = read_input("PR_BODY")
+        closing_issues_json = read_input("CLOSING_ISSUES")
+    except Unmeasured as e:
+        print(f"UNMEASURED: {e}")
+        print("            This is a failure of the check, not a finding about the PR.")
+        return 2
     if pr_body is None or closing_issues_json is None:
-        print("UNMEASURED: PR_BODY and CLOSING_ISSUES must both be set.")
+        print("UNMEASURED: PR_BODY and CLOSING_ISSUES must both be set (or the _FILE form).")
+        print("            This is a failure of the check, not a finding about the PR.")
         return 2
 
     try:
