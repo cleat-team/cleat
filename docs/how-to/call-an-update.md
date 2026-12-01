@@ -107,10 +107,13 @@ state from before the handler ran
 
 These apply in every SDK unless a line says otherwise.
 
-- **Return JSON text.** In Python, `return json.dumps({...})`; in Java, `return JsonHelper.stringify(map);`.
+- **Return JSON text.** In Python, `return json.dumps({...})`.
+  In Java the handler returns a `JsonResult` and a bare string does not compile:
+  `return JsonResult.of(value)` encodes a value once, and `return JsonResult.raw(text)`
+  checks text you already have.
   In Go the handler returns a `cleat.JSONResult` and a bare string does not compile:
   `return cleat.JSON(value)` encodes a value once, and `return cleat.RawJSON(text)`
-  checks text you already have (the other SDKs follow in their own releases).
+  checks text you already have (Rust, C# and Python follow in their own releases).
   The result is stored as JSON, and **a handler's result must be a JSON document**: a bare
   `done` is not one (the JSON text for that string is `"done"`, quotes included). A result that is not JSON fails the update at once, with the same message
   on every database: the caller's promise is `rejected` with
@@ -151,7 +154,7 @@ These apply in every SDK unless a line says otherwise.
   shape check that needs no explanation, and raise in the handler when the caller needs to
   know what to fix. The validator runs first and does no durable work.
 - **Java:** the validator returns `null` (or `""`) to accept, or a message, which becomes
-  `error_msg` verbatim and stops the handler from running. The handler returns JSON text. A
+  `error_msg` verbatim and stops the handler from running. The handler returns a `JsonResult`. A
   `RuntimeException`'s message becomes `error_msg`, and an exception with an empty message
   is a success with an empty result, which resolves the caller's promise with `null`.
 - **Go:** the validator returns `error` and the handler returns `(cleat.JSONResult, error)`;

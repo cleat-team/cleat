@@ -4,6 +4,7 @@ import cleat.HostCalls;
 import cleat.CleatEntry;
 import cleat.CleatResult;
 import cleat.JsonHelper;
+import cleat.JsonResult;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -372,7 +373,7 @@ public class MoneyTransfer {
      */
     @CleatEntry(name = "claim_update")
     public static Map<String, Object> claimUpdate(HostCalls h, String input) {
-        h.registerUpdateHandler("claim", payload -> "{\"claimed\":true}", null);
+        h.registerUpdateHandler("claim", payload -> JsonResult.raw("{\"claimed\":true}"), null);
         h.dispatchUpdates();
         return resultObject("status", "done");
     }

@@ -625,6 +625,15 @@ encode it again. The zero `cleat.JSONResult{}` is no result, and resolves the ca
 promise with `null`. `cleat.RegisterTypedUpdateHandler` already encodes a typed response
 and is unchanged.
 
+**Java:** `h.registerUpdateHandler(name, handler, validator)`, where
+`handler: Function<String, JsonResult>` and `validator: Function<String, String>` (returns
+`null` to accept, or a refusal). `JsonResult` is a JSON document by construction, so a
+handler that returns bare text does not compile (the host fails an update whose result is
+not a JSON document, cleat#4611). `JsonResult.of(value)` encodes a value once
+(`JsonResult.of("done")` is the document `"done"`), `JsonResult.raw(text)` checks JSON
+text you already have and does not encode it again, and `JsonResult.NONE` (or returning
+`null`) is no result, which resolves the caller's promise with `null`.
+
 **Rust:** `h.register_update_handler_fn(name, handler, validator)`, where
 `handler: Fn(&str) -> Result<cleat_sdk::Json, String>` and
 `validator: Option<impl Fn(&str) -> Result<(), String>>`. `Json` is a JSON document by
