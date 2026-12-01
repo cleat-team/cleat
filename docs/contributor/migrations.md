@@ -48,6 +48,28 @@ those three files are *generated*:
   than being a gap.** `migrations/postgres/004_scope_plugin_grants_to_the_install.sql` (cleat#2402)
   is the first.
 
+**The one exception, and its price (cleat#4683).** A defect inside the baseline's *own statements* cannot
+be fixed by a later file, because the failure happens before any later file runs: a GRANT naming
+`cleat_dispatcher` stopped `001` at `role "cleat_dispatcher" does not exist` wherever the role could not
+be created (managed PostgreSQL), and no `004` can run after that. Such a change is made **through the
+generator**, never by hand (`scripts/verify-postgres-baseline.py` checks that the committed files are a
+fresh emit), and it has a cost: every database that applied the earlier file recorded that file's checksum,
+so the change also adds one entry to `acceptedEarlierIdentities` in `migration/chain_identity.go` (dialect,
+version, name, the earlier checksum, and the checksum of the shipped file it was granted against), with
+tests. The next such change must add an entry for the checksum it replaces.
+
+An earlier entry may be **kept** only while every byte that differs between that earlier file and the
+shipped one is confined to statements that leave the same schema on every database that recorded the
+earlier file. That held for cleat#4683: each guarded statement either failed outright where the role was
+absent, or ran unchanged where it was present. If a later baseline change alters an object, an earlier
+entry would admit a database that lacks the change, and that entry must be **removed**, not kept; those
+databases are then refused, as D18 did for 0.4.0. The entry's `shippedChecksum` enforces this by default: a
+further edit to `001` stops the entry matching, and a test names it until someone decides.
+
+The allowance is **one-way**. It lets a new binary accept an old row; it cannot make an older binary accept a
+new one, so a database first migrated by a release carrying the new `001` is refused by 0.5.0 to 0.6.x
+workers (see `docs/operations/upgrading.md`).
+
 Re-baselining is not something to do per change. It is a deliberate, once-per-era act with its own
 verification, and it is only possible because a release required a fresh database anyway.
 

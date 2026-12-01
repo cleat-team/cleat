@@ -114,14 +114,14 @@ func TestOnlyTheEarlierBaselineChecksumIsAccepted(t *testing.T) {
 		{"version2", map[string]string{"001_schema.sql": chainFileA, "002_b.sql": chainFileB}, "2", theEarlierBaselineChecksum,
 			map[string]string{"001_schema.sql": baseline, "002_b.sql": chainFileB},
 			"version 2: database has 002_b.sql (" + theEarlierBaselineChecksum + ")"},
-		{"recorded-name", map[string]string{"001_schema_old.sql": chainFileA}, "1", theEarlierBaselineChecksum,
+		{"recorded_name", map[string]string{"001_schema_old.sql": chainFileA}, "1", theEarlierBaselineChecksum,
 			map[string]string{"001_schema.sql": baseline},
 			"version 1: database has 001_schema_old.sql (" + theEarlierBaselineChecksum + ")"},
-		{"shipped-name", map[string]string{"001_schema.sql": chainFileA}, "1", theEarlierBaselineChecksum,
+		{"shipped_name", map[string]string{"001_schema.sql": chainFileA}, "1", theEarlierBaselineChecksum,
 			map[string]string{"001_a.sql": baseline},
 			"this binary ships 001_a.sql"},
 		// A later 001: the entry was granted against one shipped file only.
-		{"shipped-checksum", map[string]string{"001_schema.sql": chainFileA}, "1", theEarlierBaselineChecksum,
+		{"shipped_checksum", map[string]string{"001_schema.sql": chainFileA}, "1", theEarlierBaselineChecksum,
 			map[string]string{"001_schema.sql": baseline + "\n-- a later change\n"},
 			"version 1: database has 001_schema.sql (" + theEarlierBaselineChecksum + ")"},
 	}
