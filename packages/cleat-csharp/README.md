@@ -231,7 +231,7 @@ reflection-based JSON); `JsonResult.Raw(text)` checks JSON text you already have
 implicit conversion from `string`, so `p => "done"` would compile against it and answer the JSON string `"done"`, a different document from the one
 written (measured). `Raw` refuses what the host refuses, with the host's nesting limit (10,000 levels; `System.Text.Json`'s default is 64), and
 also refuses a string holding a lone surrogate, which the string lowering would otherwise turn into U+FFFD without a word. `Of` writes a lone
-surrogate as the escape `\uFFFD` and does not refuse it. **Migrating from the `Func<string, string>` overload, which is removed:** a handler that
+surrogate as the six-character escape `\uFFFD` (measured): the host receives a valid document, but not the string the author passed, and `Of` does not refuse it. **Migrating from the `Func<string, string>` overload, which is removed:** a handler that
 returned JSON text returns `JsonResult.Raw(text)`; one that built it with `JsonValue.Create(x)!.ToJsonString()` returns `JsonResult.Of(x)`; one that
 returned `""` returns `JsonResult.None`. Updates are served at a dispatch point,
 not the instant they arrive. `DispatchUpdates()` is called by `SleepMs`, `AwaitChild`, `AwaitSignalsMs` and `AwaitPromiseMs` before they
