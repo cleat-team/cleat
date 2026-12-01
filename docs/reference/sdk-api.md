@@ -661,6 +661,29 @@ A caller posts `POST /api/workflows/:id/update/:name`, gets `202` with a
 `promise_id`, and waits on that promise for the handler's return value. How to do that from an app is in
 [Call an update from your app](../how-to/call-an-update.md).
 
+**When the promise resolves, the state its handler published is stored (cleat#4546).** A handler that calls
+`SetQueryState` and returns is answered in two writes, and the worker makes them in this order: the run's query state,
+then the caller's promise. So a caller that waits for the promise and then reads
+`GET /api/workflows/:id/query` gets what the handler set, even when several updates are handled in one wake. A handler
+that refuses (returns an error) is held to the same order: what it set before refusing is stored before the promise
+is rejected. An update whose handler changed no state writes nothing extra. Before this, the state was stored only when
+the segment ended, so a read made the moment the promise settled could return the previous state (measured on
+PostgreSQL: 10 of 10 such reads with two updates in one wake, and 6 of 10 with one).
+
+- **If the state cannot be stored, the update fails** instead of resolving: its promise is rejected with a reason that
+  says the outcome could not be stored and that the run's published state is still the previous one. The handler ran
+  once and is not run again, and what it set is stored when the segment ends, as before.
+- **An engine used as a library** (`engine.NewEngine` with no `engine.WithQueryStatePublisher`) keeps the old
+  behaviour: the state is stored when the segment ends and a promise may settle first. `cleat-worker` always installs
+  one.
+- **A settled promise says the handler returned and its outcome was stored; it does not say the run survives.** If the
+  store permanently refuses a write the run needs (for example its event writes), the run fails at the end of its
+  segment, after the caller was told the update resolved. A store that is only briefly unavailable loses nothing: the
+  event is written when it is back, the promise stays resolved with its first answer, and the handler's request is not
+  delivered twice (cleat#4662).
+- A reader that is not the caller of the update, such as another service reading the same state, still has no way to
+  ask for "at least this new": that is cleat#4552.
+
 > **What a workflow result may contain** is a cross-backend contract, not a
 > cleat rule: the intersection of what PostgreSQL, MySQL and SQL Server accept.
 > No `\u0000` escape, no unpaired surrogate, nesting at most 100 deep, integers

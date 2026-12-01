@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -212,11 +213,14 @@ func (s *execSession) DurableCompleteUpdate(ctx context.Context, m api.Module, r
 // is recorded as the failure it is, and a write that fails FAILS the update with the store's reason instead of leaving it pending (writeUpdateOutcome, cleat#4611); a store that is
 // missing answers success, as it always did.
 var completeUpdateStep = stepSpec{
-	Name:               "complete_update",
-	Result:             layoutSimple,
-	Effect:             effectEffect,
-	Records:            recordsOne,
-	Want:               EventTypeUpdateCompleted,
+	Name:    "complete_update",
+	Result:  layoutSimple,
+	Effect:  effectEffect,
+	Records: recordsOne,
+	Want:    EventTypeUpdateCompleted,
+	// The one path that records nothing: the run's claim moved to another worker while its state was being published, so this execution settles nothing and is stopped; the new
+	// owner replays the request (cleat#4546).
+	RecordsNothingOn:   []string{completeUpdateNothingFenceLost},
 	NoIdentity:         "the old code consumed any update_completed record at the step without comparing the request id; comparing it is a tightening, and a separate ruling (cleat#4152 W1)",
 	NoDivergenceDetail: "its old message was the shared one: the step and both event types; " + divergenceSweepNote,
 	Decode:             func(*stepCtx, *EventRecord) int64 { return 0 },
@@ -239,6 +243,22 @@ var completeUpdateStep = stepSpec{
 			result = ""
 		}
 
+		// The handler's published state is stored BEFORE the outcome is recorded and the promise settled, so a caller that sees the promise settle reads that state (cleat#4546).
+		// It is before the record, not after, so that when it cannot be stored the outcome recorded is the failure that is settled: the history and the promise agree.
+		if perr := s.publishQueryStateBeforeSettling(ctx); perr != nil {
+			if errors.Is(perr, ErrFenceLost) {
+				// Another worker owns the run now. Settling would answer a caller for a run this execution no longer holds, and the new owner replays the request.
+				c.RecordsNothing(completeUpdateNothingFenceLost)
+				s.suspendErr = &SuspendError{Reason: "fence lost while publishing the query state of an update's outcome", Until: time.Now().Add(eventWriteRetryAfter)}
+				return callSuspendSentinel
+			}
+			s.engine.log().ErrorContext(ctx, "complete_update: publishing the run's query state before settling the update",
+				"workflow_id", s.engine.workflowID, "update_name", name, "error", perr)
+			errMsg = "the update ran but its outcome could not be stored: the run's published query state could not be updated and is still the previous one: " +
+				truncateRunes(perr.Error(), maxUpdateReasonRunes)
+			result = ""
+		}
+
 		c.Record(EventRecord{
 			Step:              s.stepCount,
 			EventType:         EventTypeUpdateCompleted,
@@ -255,6 +275,37 @@ var completeUpdateStep = stepSpec{
 		}
 		return s.writeUpdateOutcome(ctx, name, rowID, promiseID, result, errMsg)
 	},
+}
+
+// completeUpdateNothingFenceLost is the reason complete_update records nothing when publishing the query state found the run's claim gone.
+const completeUpdateNothingFenceLost = "the run's claim moved to another worker while its query state was being published: nothing is recorded or settled, and this execution stops"
+
+// publishQueryStateBeforeSettling writes the session's query state to the store, WITHOUT ending the segment, when it differs from what this execution last wrote (cleat#4546).
+//
+// An update's promise is settled in the middle of a segment, but the state its handler published is stored when the segment ends, so a caller that read the run the moment its
+// promise resolved read the previous state (measured: 10 of 10 reads with two updates in one wake, 6 of 10 with one). Publishing here, before the promise is settled, makes
+// "the promise resolved" imply "the state its handler set is stored". Nothing is written when nothing changed since the last write, so an update whose handler sets no state
+// costs nothing, and a run with no publisher (an engine embedded as a library) behaves as it always did.
+//
+// The write is retried on a transient store error exactly as the settling write is: the handler has already run and must not run again. A lost claim (ErrFenceLost) is
+// returned as it is; the caller treats it as "settle nothing".
+func (s *execSession) publishQueryStateBeforeSettling(ctx context.Context) error {
+	if s.engine == nil || s.engine.publishState == nil || s.engine.updateStore == nil {
+		return nil
+	}
+	s.mu.Lock()
+	if len(s.queryState) == 0 || maps.Equal(s.queryState, s.publishedQueryState) {
+		s.mu.Unlock()
+		return nil
+	}
+	// A copy: the guest keeps writing to s.queryState, and the next comparison is against exactly what was written.
+	snapshot := maps.Clone(s.queryState)
+	s.mu.Unlock()
+	if err := retryTransientStoreWrite(ctx, func() error { return s.engine.publishState(ctx, snapshot) }); err != nil {
+		return err
+	}
+	s.publishedQueryState = snapshot
+	return nil
 }
 
 // maxUpdateReasonRunes bounds the text of a failure message that quotes a result or a store's error.

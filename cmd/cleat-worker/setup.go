@@ -4306,6 +4306,12 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		// present and never run (cleat-review, cleat#3404).
 		w.logger.Debug("cleat_fetch is enabled for this execution", "workflow_id", wf.ID)
 	}
+	// cleat#4546: the query state an update's handler published is written before the update's promise settles, so a caller that sees the promise resolve reads that state. The
+	// engine settles an update in the middle of a segment, and the state is otherwise stored when the segment ends. Always installed, not only with residency: it is the same
+	// fenced write a held run uses (PublishQueryState), and it writes nothing when the state has not changed since this execution last wrote it.
+	engineOpts = append(engineOpts, engine.WithQueryStatePublisher(func(ctx context.Context, state map[string]string) error {
+		return execStore.PublishQueryState(ctx, wf.ID, w.id, wf.Generation, state)
+	}))
 	// Residency: only when it is on, so a worker that has not enabled it does not even read the guest's metadata for it. The handle carries what a wait
 	// is not told (which run, which language, how long its history is), and nil, which is what an off set hands out, changes nothing.
 	if w.resident.Enabled() {
