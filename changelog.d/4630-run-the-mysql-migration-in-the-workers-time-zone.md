@@ -1,0 +1,4 @@
+---
+section: upgrade
+---
+- **MySQL: run `--migrate-only` in the same session `time_zone` as your workers (cleat#4630).** Core migration `015` and scheduler plugin step 6 convert `next_run_at` and `last_run_at` from `timestamp(6)` to `datetime(6)`, and the conversion keeps the migrating session's local text of each stored value. If neither DSN sets `time_zone`, both sessions take the server's default and nothing moves. If the workers' DSN sets `time_zone` and the migration's does not (or the reverse), every schedule's `next_run_at` and `last_run_at` is silently moved by the difference (measured: workers `+00:00` and migration `+02:00` gave +2 h). The migration does not refuse, because it cannot tell which side is right. The table is copied, not altered in place (error 1845 for `ALGORITHM=INPLACE`): reads continue and writes wait for the copy, 2.1 s for 200,000 schedule rows on MySQL 8.4.13. See `docs/operations/upgrading.md`.
