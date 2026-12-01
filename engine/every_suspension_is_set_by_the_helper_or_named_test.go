@@ -31,6 +31,7 @@ var notYetOnTheParkHelper = map[string]struct {
 	"lifecycle.go:var continueAsNewVersionedStep": {2, "a terminal call, not a wait: the same, carrying a version (W1)"},
 	"durablecalls.go:freshCall":                   {1, "a shutdown stop, not a wait: nothing to park"},
 	"lifecycle.go:stopAfterFailedEventWrite":      {1, "a failed-event-write stop, not a wait: nothing to park"},
+	"updater.go:var completeUpdateStep":           {1, "a lost-claim stop, not a wait: the run's claim moved while its query state was being published before an update settled (cleat#4546), so this execution stops and settles nothing; nothing to park"},
 }
 
 // suspendSites counts the assignments to suspendErr in one parsed file, keyed by where they sit: "file:Func" for a function or method (including
