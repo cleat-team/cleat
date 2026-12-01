@@ -11,13 +11,21 @@ import (
 	"testing"
 )
 
-// cleat#4615: a Rust update handler will return a `Json` instead of a `String`. The wire is the same text, so a run recorded by the OLD SDK must replay on the NEW one, and the new
-// guest must write the history the old one wrote.
+// cleat#4615: a Rust update handler returns a `Json` instead of a `String`. The wire is the same text, so a run recorded by the OLD SDK must replay on the NEW one, and the new guest
+// must write the history the old one wrote.
 //
 // testdata/rust_claim_update_history_recorded_before_4615.json is the history the pre-change Rust SDK wrote for examples/rust-workflow's `claim_update` entry with one `claim` update
 // delivered: the handler's registration, the delivery, and its completion `{"claimed":true}`. It was recorded by building that guest with cargo for wasm32-wasip1 and running it once
-// through Engine.Execute with one pending request, unedited, on develop at 4f1626fc (String handlers) with this PR's first commit, which adds the entry and these tests and does not
-// touch the SDK. Both tests pass there, which is the evidence that they work before the SDK changes.
+// through Engine.Execute with one pending request, unedited, on develop at 4f1626fc (String handlers) with this PR's first commit, which adds the entry and these tests and does not touch
+// the SDK. Both tests pass there, which is the evidence that they work before the SDK changes; the SDK commit then passes them unchanged.
+//
+// WHAT EACH TEST CAN AND CANNOT SAY, measured with SDK-level mutants while writing this (not assumed):
+//   - TestRustGuestOfTheCurrentSDKWritesTheHistoryTheOldSDKWrote is the one that carries the evidence. It fails when the SDK writes different completion text (a trailing space) and when
+//     it makes a different sequence of host calls (the handler's registration dropped).
+//   - TestRustHistoryRecordedByTheOldSDKReplaysOnTheCurrentOne is weaker. The engine serves the RECORDED completion text and does not compare it with what the guest computes, and it
+//     tolerates a guest that skips the registration call: both mutants above still replay. What it shows is that the old history is accepted by the new guest and finishes with the same
+//     result, which is what an in-flight run at upgrade time needs; it does not by itself pin the guest's calls. Its control (delivery and completion swapped) shows the comparison can fail.
+// The Go twin (engine/a_history_recorded_before_the_update_result_type_replays_unchanged_test.go) has the same shape, and so does the Java one that cleat#4663 adds.
 
 func loadPre4615RustClaimHistory(t *testing.T) []EventRecord {
 	t.Helper()

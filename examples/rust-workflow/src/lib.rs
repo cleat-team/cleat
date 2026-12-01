@@ -4,7 +4,7 @@
 // Built with `cleat build --target rust` (wasm32-unknown-unknown). The engine's
 // tests build it with `cargo build --target wasm32-wasip1 --release`.
 
-use cleat_sdk::HostCalls;
+use cleat_sdk::{HostCalls, Json};
 use cleat_macro::cleat_entry;
 use serde::{Deserialize, Serialize};
 
@@ -371,7 +371,7 @@ fn big_response_probe(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, 
 fn claim_update(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, String> {
     h.register_update_handler_fn(
         "claim",
-        |_payload| Ok("{\"claimed\":true}".to_string()),
+        |_payload| Json::raw("{\"claimed\":true}"),
         None::<fn(&str) -> Result<(), String>>,
     );
     h.dispatch_updates();

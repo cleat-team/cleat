@@ -124,6 +124,9 @@ These apply in every SDK unless a line says otherwise.
   outcome cannot be stored for another reason (a deadlock, a lost connection), the update
   fails the same way with `the update ran but its outcome could not be stored: <the store's
   error>`.
+- **In Rust** the handler returns `Result<Json, String>`, and bare text does not compile:
+  `Json::value(&v)` encodes a value once, `Json::raw(text)` checks text you already have, and
+  `Json::none()` is no result (cleat#4615).
 - **Know what the payload looks like** (the table above). A string body arrives unquoted,
   so `json.loads` on it fails or reads something else. The example below expects an object.
   The same asymmetry bites a handler that echoes its payload back: the payload may be bare
