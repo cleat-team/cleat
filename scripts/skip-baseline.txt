@@ -154,6 +154,7 @@ cmd/cleat-worker	newMSSQLRotationRig	1
 cmd/cleat-worker	newMySQLRotationRig	1
 cmd/cleat-worker	newPostgresRotationRig	1
 cmd/cleat-worker	newSignalAuthStore	1
+cmd/cleat-worker	newUpdateStateEnv	1
 cmd/cleat-worker	requireShutdownTestDB	1
 cmd/cleatctl	TestAPythonFixtureWorkflowDeploysWithASchema	2
 cmd/cleatctl	TestAuditVerifyExitStatusesAreDistinct	1
