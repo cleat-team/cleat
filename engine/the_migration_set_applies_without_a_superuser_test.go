@@ -70,6 +70,16 @@ func TestTheMigrationSetAppliesWithoutASuperuser(t *testing.T) {
 		t.Skipf("no postgres available (default DSN, none configured): %v", err)
 	}
 
+	applyTheMigrationSetAsAManagedRole(t, admin, adminDSN)
+}
+
+// applyTheMigrationSetAsAManagedRole builds a managed-PostgreSQL-shaped role on the
+// cluster behind admin and applies the whole migration set through it, twice. The
+// caller has already proved admin reachable; this helper neither skips nor decides
+// whether a DSN was configured, so a caller cannot inherit a skip keyed on a
+// different variable from the one it was given.
+func applyTheMigrationSetAsAManagedRole(t *testing.T, admin *sql.DB, adminDSN string) {
+	t.Helper()
 	const scratch = "cleat_managed_pg_test"
 
 	// The role is cluster-wide, so a previous run's copy is dropped first.
@@ -141,9 +151,10 @@ func TestTheMigrationSetAppliesWithoutASuperuser(t *testing.T) {
 		// -- which it does whenever another test in this package has run --
 		// 023's CREATE ROLE branch is skipped, so the exception handler in it
 		// is not exercised here. What IS exercised either way is the end state
-		// the handler exists to produce, asserted below. The handler itself was
-		// verified against a cluster with no cleat_* roles at all, where the
-		// full set applies 0-of-72 failing.
+		// the handler exists to produce, asserted below. The case where the role
+		// never existed has its own test, which runs only where
+		// CLEAT_TEST_POSTGRES_ROLELESS names a cluster nothing has migrated
+		// (TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated).
 		if name == "cleat_dispatcher" {
 			continue
 		}
