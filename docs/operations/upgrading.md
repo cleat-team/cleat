@@ -566,6 +566,40 @@ event-triggers v12, jobqueue v7, scheduler v5.
 
 Exit code 1, and all three columns were still `utf8mb4_0900_ai_ci` afterwards.
 
+### MySQL: a schedule's fire times become `datetime(6)`, and the migration must run in the workers' time zone (cleat#4630)
+
+`workflow_schedules.next_run_at` and `last_run_at` (core migration `015`) and the scheduler plugin's
+`schedules.next_run_at` and `last_run_at` (plugin step `scheduler` 6) change from `timestamp(6)` to `datetime(6)`.
+A `timestamp` ends at 2038-01-19 03:14:07 UTC, and `next_run_at` is computed from the cron expression up to four
+years ahead, so from about 2034 a schedule whose next fire is past that date could not be written: MySQL answers
+`Error 1292 (22007): Incorrect datetime value`. A cap is not an option, because `next_run_at` is when the schedule
+fires. `datetime(6)` reaches 9999-12-31. The due-query now compares with `UTC_TIMESTAMP(6)` instead of `NOW(6)`.
+
+**Run `--migrate-only` in the same session `time_zone` your workers use.** Converting `timestamp` to `datetime`
+shows each stored value in the migrating session's zone and keeps that text. A schedule's value is the UTC literal
+the Go driver wrote. Measured on MySQL 8.4.13 (the value written as `2030-06-01 12:00:00`):
+
+| workers' session | migration's session | value after the migration |
+|---|---|---|
+| `+00:00` | `+00:00` | `12:00:00`, kept |
+| `+00:00` | `+02:00` | `14:00:00`, **moved +2 h** |
+| `+02:00` | `+02:00` | `12:00:00`, kept |
+| `+02:00` | `+00:00` | `10:00:00`, **moved -2 h** |
+
+If neither DSN sets `time_zone`, both take the server's default and match, and nothing moves. If the workers' DSN
+sets `time_zone` and the migration's does not, or the reverse, **every schedule's `next_run_at` and `last_run_at`
+is silently moved by the difference**: give the migration connection the workers' `time_zone` first. The migration
+does not refuse, because it cannot tell which side is right.
+
+- **Writers wait for the whole copy.** `ALGORITHM=INPLACE` is refused (error 1845), so the step is a table copy
+  (`COPY, LOCK=SHARED`): reads continue, writes wait. 200,000 schedule rows took 2.1 s on MySQL 8.4.13 on a loaded
+  laptop; the table holds one row per schedule. Run it with workers stopped, as every migration is.
+- **A related defect it removes:** with a session `time_zone` that is not UTC, the old comparison read a schedule as
+  due early by the session's offset when the session is ahead of UTC, and late when it is behind (cleat#4686).
+- **Not measured:** MariaDB; a sharded MySQL deployment; the writers' behaviour during the copy; other `timestamp`
+  columns that hold a computed future time (for example `next_wake_at`, which the MySQL store caps at 2038-01-01,
+  cleat#4621).
+
 ### The application role can no longer rewrite a tombstone (cleat#3638)
 
 `admin.tenant_tombstones` is the one record of where a dropped tenant's own audit chain ended; the

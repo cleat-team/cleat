@@ -515,12 +515,13 @@ func (s *MySQLStore) SetScheduleEnabled(ctx context.Context, name string, enable
 	return nil
 }
 
-// GetDueSchedules returns live schedules whose next_run_at <= NOW(6).
+// GetDueSchedules returns live schedules whose next_run_at <= UTC_TIMESTAMP(6). next_run_at is a datetime holding a UTC literal (migrations/mysql/015, cleat#4630), so it is compared with
+// the UTC clock, not NOW(6), which is the session's local time.
 func (s *MySQLStore) GetDueSchedules(ctx context.Context) ([]Schedule, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT name, def_name, entry_point, cron_expression, input, disabled_at, next_run_at, last_run_at, timezone, tenant_id, misfire_policy, catch_up_limit, overlap_policy, COALESCE(last_run_id, '')
 		FROM workflow_schedules
-		WHERE disabled_at IS NULL AND next_run_at <= NOW(6) AND tenant_id = ?
+		WHERE disabled_at IS NULL AND next_run_at <= UTC_TIMESTAMP(6) AND tenant_id = ?
 		FOR UPDATE SKIP LOCKED
 	`, s.tenantID)
 	if err != nil {
@@ -2139,7 +2140,7 @@ func (s *MySQLStore) ResolveVersionByTag(ctx context.Context, workflowName strin
 func (s *MySQLStore) ClaimDueSchedule(ctx context.Context, name string, expectedNextRun, newNextRun time.Time, runID string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE workflow_schedules
-		SET next_run_at = ?, last_run_at = NOW(6),
+		SET next_run_at = ?, last_run_at = UTC_TIMESTAMP(6),
 		    last_run_id = CASE WHEN ? = '' THEN last_run_id ELSE ? END
 		WHERE name = ? AND tenant_id = ? AND next_run_at = ?
 	`, newNextRun, runID, runID, name, s.tenantID, expectedNextRun)

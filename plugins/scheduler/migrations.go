@@ -194,5 +194,33 @@ func (p *Plugin) Migrations() []plugin.Migration {
 				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 			`,
 		},
+		{
+			// cleat#4630: schedules.next_run_at and last_run_at are DATETIME(6) on MySQL, not TIMESTAMP(6). A TIMESTAMP ends at 2038-01-19 03:14:07 UTC and next_run_at is computed from the
+			// cron expression, up to four years ahead, so from about 2034 an INSERT or UPDATE of it fails with Error 1292 (22007) (measured on MySQL 8.0.46). A cap is not an option: it is
+			// the time the schedule FIRES. This is the same change as migrations/mysql/015 makes on workflow_schedules; read that file's header for the whole reasoning, in particular:
+			//
+			//   - background.go's MySQL due-query compares with UTC_TIMESTAMP(6), not NOW(): a DATETIME holds the UTC literal the driver sends, and NOW() is the session's local time.
+			//   - THE ALTER MUST RUN IN THE SESSION ZONE THE WORKERS WRITE IN, and nothing here sets one. The conversion keeps the migration session's local text: a mismatch silently moves
+			//     every row by the difference (measured: workers +00:00 and migration +02:00 gave +2 h).
+			//   - created_at and updated_at stay TIMESTAMP(6): they only hold past values.
+			//
+			// A NEW VERSION, NOT AN UpMySQL ADDED TO AN EARLIER ONE: MySQL has 1 to 5 recorded as applied already.
+			// NOT IN-PLACE, MEASURED: ALGORITHM=INPLACE is refused (error 1845), so this asks for COPY, LOCK=SHARED: reads continue, writers wait for the copy. 200,000 rows took 1.6 s.
+			Version:         6,
+			Up:              "",
+			DialectSpecific: "MySQL only: PostgreSQL's TIMESTAMPTZ and SQL Server's DATETIMEOFFSET have no 2038 limit and carry their own offset.",
+			UpMySQL: `
+				SET @col := (SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'schedules' AND COLUMN_NAME = 'next_run_at');
+				SET @ddl := IF(@col = 'timestamp', 'ALTER TABLE schedules MODIFY next_run_at DATETIME(6) NULL, MODIFY last_run_at DATETIME(6) NULL, ALGORITHM=COPY, LOCK=SHARED', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+			`,
+			// Reversal restores TIMESTAMP(6). It FAILS (error 1292) if any row holds a time past 2038-01-19, which is the point of the change, and it shows the stored text in the
+			// session zone of the connection that runs it, as the forward step does.
+			DownMySQL: `
+				SET @col := (SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'schedules' AND COLUMN_NAME = 'next_run_at');
+				SET @ddl := IF(@col = 'datetime', 'ALTER TABLE schedules MODIFY next_run_at TIMESTAMP(6) NULL, MODIFY last_run_at TIMESTAMP(6) NULL, ALGORITHM=COPY, LOCK=SHARED', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+			`,
+		},
 	}
 }
