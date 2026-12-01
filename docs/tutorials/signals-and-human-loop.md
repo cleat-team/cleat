@@ -364,7 +364,7 @@ curl -s -H "Authorization: Bearer $CLEAT_API_KEY" \
 # {"key":"approved_by","value":"jane.manager"}
 ```
 
-The start response is `{"id":"<run id>","idempotent_replay":false}`. The query
+The start response is `{"id":"<run id>","idempotent_replay":false,"status":"ready","created_at":"<time>"}`. The query
 URLs are quoted because an unquoted `?` is a glob character in zsh. Each query
 reads one key, by design.
 

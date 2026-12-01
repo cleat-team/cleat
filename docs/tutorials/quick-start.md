@@ -275,11 +275,14 @@ Expected response (formatted for readability):
 ```json
 {
     "id": "e39ede1b-2a7b-9f3e-1c8d-000000000000",
-    "idempotent_replay": false
+    "idempotent_replay": false,
+    "status": "ready",
+    "created_at": "2026-11-30T12:34:56.123456Z"
 }
 ```
 
-Copy the `id` value -- you will need it in the next step.
+Copy the `id` value -- you will need it in the next step. `created_at` is the run's own
+creation time, and `status` is its status when the worker answered (usually `ready`).
 
 ## 9. See the result
 

@@ -275,10 +275,19 @@ does not care about retries needs no special case; one that cares reads one fiel
 
 | endpoint | first call | repeated under the same key |
 |---|---|---|
-| `POST /api/workflows/<name>/start` | `201 {"id":…}` | `201 {"id":…, "idempotent_replay":true, "status":…}` |
+| `POST /api/workflows/<name>/start` | `201 {"id":…, "idempotent_replay":false, "status":…, "created_at":…}` | `201 {"id":…, "idempotent_replay":true, "status":…, "created_at":…}` |
 | `POST /api/dead-letters/<id>/reprocess` | `201 {"id":…}` | `201 {"id":…, "idempotent_replay":true}` |
 | `POST /api/workflows/<id>/signal` | `200 {"status":"delivered"}` | `200 {"status":"delivered", "idempotent_replay":true}` |
 | `POST /api/schedules` | `201 {"status":"created"}` | `201 {"status":"created", "idempotent_replay":true}` |
+
+**What a start answers.** The original and the replay have one shape (cleat#4548). `id` is the run, and on a replay the
+original run's. `created_at` is the run's own creation time, the value the listing (`GET /api/workflows`) orders by, in the
+same format the listing and `GET /api/workflows/<id>` send it, so an app that uses the run as its record needs no second
+read and no clock of its own for "created, here it is". `status` is the run's status **when the worker read it to answer**:
+usually `ready` for a run just created, but a worker may already have claimed it, so anything other than `ready` is not an
+error. If the worker cannot read the run back, the start still succeeds (the run was created): `status` is `"unknown"`, stated
+and not omitted, and `created_at` is absent rather than a time the worker made up. A worker older than this change sends only
+`id` and the flag on an original. A replay whose original run is gone says `"unknown"` and has no `created_at` for the same reason.
 
 **Two things this deliberately does not change.**
 

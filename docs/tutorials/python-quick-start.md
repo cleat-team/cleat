@@ -150,7 +150,7 @@ curl -X POST http://localhost:8080/api/workflows/hello/start \
 Expected response:
 
 ```json
-{"id": "b2bb6d67-16fb-4ec5-adb0-7cacb9f81f25", "idempotent_replay": false}
+{"id": "b2bb6d67-16fb-4ec5-adb0-7cacb9f81f25", "idempotent_replay": false, "status": "ready", "created_at": "2026-11-30T12:34:56.123456Z"}
 ```
 
 `{"input": "Ada"}` is refused with `type: want object, got string`: the input

@@ -29,9 +29,9 @@ curl -s -X POST -H "Authorization: Bearer $CLEAT_API_KEY" \
   -H 'Content-Type: application/json' \
   --data '{"order_id":"order-1042","amount_cents":125000,"review_days":14}' \
   "$CLEAT/api/workflows/order_approval/start"
-# 201 {"id":"<run id>","idempotent_replay":false}
+# 201 {"id":"<run id>","idempotent_replay":false,"status":"ready","created_at":"<time>"}
 # the same request again:
-# 201 {"id":"<run id>","idempotent_replay":true}
+# 201 {"id":"<run id>","idempotent_replay":true,"status":"ready","created_at":"<the same time>"}
 ```
 
 The definition name is in the key because the key is scoped to the tenant, not to the

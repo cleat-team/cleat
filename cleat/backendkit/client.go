@@ -133,12 +133,23 @@ type StartResult struct {
 	// is indistinguishable from a server saying false.
 	IdempotentReplay bool `json:"idempotent_replay"`
 
-	// Status is the run's lifecycle status, and is only meaningful on a replay
-	// -- the server has nothing to report about a run it just created.
+	// Status is the run's lifecycle status when the server read it to answer:
+	// on a replay, the original run's; on an original, the run just created,
+	// which is usually "ready" but may already be "running" if a worker claimed
+	// it first (cleat#4548 -- before it, an original carried no status).
 	//
 	// "unknown" means the server could not read the run, NOT that it forgot to
-	// say. Treat it as "ask again", never as terminal.
+	// say. Treat it as "ask again", never as terminal. An older worker's
+	// original sends no status at all, and that reads as "".
 	Status string `json:"status,omitempty"`
+
+	// CreatedAt is the run's creation time, the value the listing orders by,
+	// so a caller that uses the run as its record can answer "created, here
+	// it is" without a second read (cleat#4548). Nil when the server did not
+	// send one: a worker older than that change, or one that could not read
+	// the run back ("unknown" above). It is never a time the client or the
+	// server made up for the occasion.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
 }
 
 // Terminal reports whether Status is an end state, so a caller can stop

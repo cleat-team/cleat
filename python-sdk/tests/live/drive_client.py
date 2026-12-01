@@ -144,6 +144,23 @@ except CleatAPIError as e:
     expect(e.status == 400 and "created_at" in str(e), "the refusal is a 400 that names created_at", (e.status, str(e)))
 step("list_page, oldest first, by cursor")
 
+# start_workflow_result, cleat#4548: the start answers with the run's own created_at and status, so the run can be the
+# app's record with no second read. The listing is the oracle: it orders by created_at, so the two must be one value,
+# as the same string the worker serialises for both. A replay under the same key answers the same created_at.
+record_key = "record-" + uuid.uuid4().hex
+started = c.start_workflow_result(DEF, {"tag": TAG + "-record"}, idempotency_key=record_key)
+expect(started.id != "" and started.idempotent_replay is False, "an original is not a replay", started)
+expect(started.status not in (None, ""), "an original carries the run's status", started)
+expect(started.created_at is not None, "an original carries created_at", started)
+listed_runs, _ = c.list(DEF, limit=1000)
+listed = {r["id"]: r for r in listed_runs}
+expect(started.id in listed, "the started run is in the listing", started.id)
+expect(started.created_at == listed[started.id]["created_at"], "the start's created_at is the listing's, as the same string", (started.created_at, listed[started.id]["created_at"]))
+again = c.start_workflow_result(DEF, {"tag": TAG + "-record"}, idempotency_key=record_key)
+expect(again.idempotent_replay is True and again.id == started.id, "a replay names the original run", again)
+expect(again.created_at == started.created_at, "a replay carries the original's created_at", (started.created_at, again.created_at))
+step("start_workflow_result carries created_at and status")
+
 # update: waits for the handler's answer, not the 202.
 r1 = c.update(run, "bump", {}, timeout=30)
 expect(r1 == {"n": 1}, "update returns the handler's result", r1)

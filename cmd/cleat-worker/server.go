@@ -1487,6 +1487,9 @@ func (s *apiServer) handleStartWorkflow(w http.ResponseWriter, r *http.Request, 
 		// a key can now outlive the run it names.
 		if wf, lookupErr := st.GetWorkflowByID(r.Context(), runID); lookupErr == nil && wf != nil {
 			resp["status"] = wf.Status
+			// cleat#4548: the run's own creation time, the value the listing orders by, so a caller that
+			// uses the run as its record needs no second read to answer "created, here it is".
+			resp["created_at"] = wf.CreatedAt
 			// Only when non-empty. An empty `error` on a success is the
 			// ambiguity cleat#1115 was: a failure indistinguishable from a
 			// result nobody wrote.
@@ -1633,7 +1636,26 @@ func (s *apiServer) handleStartWorkflow(w http.ResponseWriter, r *http.Request, 
 
 	// The flag is on the ORIGINAL too, so a caller can read it unconditionally
 	// rather than inferring "original" from its absence. cleat#1169.
-	s.writeJSON(w, 201, withReplayFlag(map[string]any{"id": runID}, false))
+	//
+	// cleat#4548: and so are `status` and `created_at`, the two fields a replay already carried, so the
+	// original and the replay have one shape. They are read from the run, one primary-key read, because
+	// created_at is the database's own default and the value the listing orders by: a clock read here
+	// would be a different instant from the one the list sorts on (cleat#4548 reports an app's own clock
+	// disagreeing with created_at order for 80 of 200 requests; that figure is the reporter's, not re-measured here).
+	//
+	// `status` is the run's status at the moment of the reply. It is usually `ready`, but a worker can
+	// claim the run before this read, so a caller must not treat anything else as an error. A failed read
+	// leaves `status` "unknown" and omits `created_at`, rather than failing a start that DID create the
+	// run: the same rule the replay path above follows, and for the same reason.
+	resp := withReplayFlag(map[string]any{"id": runID, "status": "unknown"}, false)
+	if wf, lookupErr := st.GetWorkflowByID(r.Context(), runID); lookupErr == nil && wf != nil {
+		resp["status"] = wf.Status
+		resp["created_at"] = wf.CreatedAt
+	} else if lookupErr != nil {
+		slog.WarnContext(r.Context(), "start: could not read back the run it created; answering status unknown",
+			"run_id", runID, "error", lookupErr)
+	}
+	s.writeJSON(w, 201, resp)
 }
 
 func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id string) {
