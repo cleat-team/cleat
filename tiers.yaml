@@ -225,6 +225,11 @@ tier1:
     # there), where a skip is a failure.
     - "^TestJavaGuestOfTheNewSDKWritesTheHistoryTheOldSDKWrote$"
     - "^TestJavaHistoryRecordedByTheOldSDKReplaysOnTheNewOne$"
+    # tier 2 -- python. cleat#4615: a Python guest's update handler through the real engine, and the history it writes against the one the SDK wrote before the handler's result got a type. All three
+    # compile python-sdk/examples/update_claim_workflow.py with componentize-py and would skip in the tier-1 gate (it is not installed there), where a skip is a failure.
+    - "^TestPythonUpdateHandlerRoundTrip$"
+    - "^TestPythonGuestOfTheCurrentSDKWritesTheHistoryTheOldSDKWrote$"
+    - "^TestPythonHistoryRecordedByTheOldSDKReplaysOnTheCurrentOne$"
     #
     # ------------------------------------------------------------------------
     # 2026-09-03, IMPROVEMENT-PLAN 3.109. Everything below builds a tier-2

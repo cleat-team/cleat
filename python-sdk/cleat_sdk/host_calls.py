@@ -50,6 +50,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
+from .json_text import JsonText
 from .memory import (
     CALL_SUSPEND_SENTINEL,
     OUTPUT_OFFSET,
@@ -1311,7 +1312,7 @@ class HostCalls:
     def __init__(self) -> None:
         """Initialize the HostCalls instance."""
         self._update_handlers: dict[
-            str, tuple[Callable[[str], str], Callable[[str], bool] | None]
+            str, tuple[Callable[[str], JsonText | None], Callable[[str], bool] | None]
         ] = {}
         # Reentrancy guard for dispatch_updates; see there.
         self._dispatching_updates = False
@@ -2689,24 +2690,30 @@ class HostCalls:
     def register_update_handler(
         self,
         name: str,
-        handler: Callable[[str], str],
+        handler: Callable[[str], JsonText | None],
         validator: Callable[[str], bool] | None = None,
     ) -> None:
         """Register a handler for update calls on this workflow.
 
         Update handlers allow external clients to send update requests to
         the workflow while it is executing.  The handler receives a JSON
-        payload string and returns a JSON result string.  An optional
-        validator can be provided to validate the payload before the
-        handler is invoked.
+        payload string and returns its result as a :data:`JsonText`
+        (``json_text(value)`` encodes a value once, ``raw_json(text)``
+        checks JSON text you already have) or ``None`` for no result, which
+        resolves the caller's promise with ``null``.  A handler declared to
+        return ``str`` is a type error under mypy or pyright (cleat#4615),
+        where the checker can see the return type (an unannotated function
+        passes); at run time the host refuses a result that is not a JSON document
+        (cleat#4611).  An optional validator can be provided to validate the
+        payload before the handler is invoked.
 
         Parameters
         ----------
         name : str
             The update handler name.
-        handler : Callable[[str], str]
+        handler : Callable[[str], JsonText | None]
             Handler function that takes a JSON payload string and returns
-            a JSON result string.
+            a :data:`JsonText`, or ``None`` for no result.
         validator : Callable[[str], bool] or None
             Optional validator function that takes a JSON payload string
             and returns True if the payload is valid.
@@ -2717,7 +2724,7 @@ class HostCalls:
             f"register_update_handler(name={name!r})",
         )
 
-    def _handle_update(self, name: str, payload: str) -> str:
+    def _handle_update(self, name: str, payload: str) -> JsonText | None:
         """Internal: look up and invoke a registered update handler.
 
         Parameters
@@ -2729,8 +2736,8 @@ class HostCalls:
 
         Returns
         -------
-        str
-            The handler's JSON result string.
+        JsonText or None
+            The handler's JSON result, or None for no result.
 
         Raises
         ------

@@ -321,6 +321,7 @@ engine	adminLoginStores	1
 engine	bootstrapScratchDB	1
 engine	buildFixtureWasm	1
 engine	buildJavaWasm	2
+engine	buildPythonClaimWasm	1
 engine	buildRustWasm	2
 engine	buildStaleComponent	1
 engine	forEachBackend	1
