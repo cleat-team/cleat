@@ -17,7 +17,10 @@ func (s *MSSQLStore) PublishQueryState(ctx context.Context, runID, workerID stri
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx, `
-		UPDATE workflow_instances SET query_state = @p4
+		UPDATE workflow_instances
+		SET query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND @p4 IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = @p4 COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
+		    query_state = @p4
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p3 AND tenant_id = @p5
 	`, runID, workerID, generation, queryStateUpdateParam(queryState), s.tenantID)
 	if err != nil {

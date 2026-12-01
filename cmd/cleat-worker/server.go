@@ -92,6 +92,11 @@ type apiServer struct {
 	// on a deployment that seals query_state (cleat#3775). 0 refuses that search, naming the flag.
 	queryStateSearchWindow int
 
+	// stateVersionWaiters counts the requests now parked in a min_state_version wait (cleat#4552), and stateVersionWaiterCap overrides how many may be (0 is the
+	// constant maxStateVersionWaiters). Only a test sets the cap.
+	stateVersionWaiters   atomic.Int64
+	stateVersionWaiterCap int
+
 	// libraryEntitlement is the one hook point for a per-tenant entitlement to install
 	// a library (cleat#3540, D45). nil allows every tenant every library.
 	libraryEntitlement libraryEntitlementCheck
@@ -1018,14 +1023,24 @@ func (s *apiServer) handleGetWorkflow(w http.ResponseWriter, r *http.Request, id
 	if s.refuseIfInternalRun(w, r, st, id, "workflow not found") {
 		return
 	}
+	// min_state_version (cleat#4552): wait until the run's published state is at least that new, then answer as always.
+	waitedVersion, haveWaited, ok := s.awaitStateVersion(w, r, st, id)
+	if !ok {
+		return
+	}
 	// Check if this is a query state request.
 	if key := r.URL.Query().Get("key"); key != "" {
+		// The version is read BEFORE the state it is reported beside, so it can only be older than the state, never newer.
+		version, haveVersion := waitedVersion, haveWaited
+		if !haveVersion {
+			version, haveVersion = s.currentStateVersion(r.Context(), st, id)
+		}
 		value, err := st.GetQueryState(r.Context(), id, key)
 		if err != nil {
 			s.writeStoreError(w, r, err)
 			return
 		}
-		s.writeJSON(w, 200, map[string]string{"key": key, "value": queryValueFor(r, value)})
+		s.writeStateReply(w, map[string]any{"key": key, "value": queryValueFor(r, value)}, version, haveVersion)
 		return
 	}
 
@@ -2431,6 +2446,14 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 	if !s.runExists(w, r, st, id) {
 		return
 	}
+	// min_state_version (cleat#4552), and the version the answer carries, read BEFORE the state it sits beside.
+	version, haveVersion, ok := s.awaitStateVersion(w, r, st, id)
+	if !ok {
+		return
+	}
+	if !haveVersion {
+		version, haveVersion = s.currentStateVersion(r.Context(), st, id)
+	}
 	// An ABSENT key is a malformed request, not a lookup of "".
 	//
 	// The comment above already notes that an empty value carries three
@@ -2491,7 +2514,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 			}
 			all = red
 		}
-		s.writeJSON(w, 200, map[string]any{"state": all})
+		s.writeStateReply(w, map[string]any{"state": all}, version, haveVersion)
 		return
 	}
 	key := r.URL.Query().Get("key")
@@ -2500,7 +2523,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"key": key, "value": queryValueFor(r, value)})
+	s.writeStateReply(w, map[string]any{"key": key, "value": queryValueFor(r, value)}, version, haveVersion)
 }
 
 func (s *apiServer) handleGetDAG(w http.ResponseWriter, r *http.Request, id string) {

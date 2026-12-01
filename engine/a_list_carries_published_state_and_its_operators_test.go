@@ -369,6 +369,12 @@ func TestAListingCarriesPublishedStateWhenAskedAndNotOtherwise(t *testing.T) {
 						t.Errorf("run %s: StateUnreadable on a readable state", r.name)
 					}
 				}
+				// cleat#4552: the version rides with the state it versions, on every run of the listing.
+				for _, r := range stateFixtureRuns {
+					if m[ids[r.name]].StateVersion == nil {
+						t.Errorf("run %s: StateVersion is nil in a listing that asked for state", r.name)
+					}
+				}
 			})
 
 			t.Run("not asked: no run carries state, and the serialised listing has no state key at all", func(t *testing.T) {
@@ -380,8 +386,8 @@ func TestAListingCarriesPublishedStateWhenAskedAndNotOtherwise(t *testing.T) {
 					t.Fatalf("listed %d runs, want %d", len(got), len(stateFixtureRuns))
 				}
 				for _, wf := range got {
-					if wf.State != nil || wf.StateUnreadable {
-						t.Errorf("run %s carries State=%v unreadable=%v although it was not asked for", wf.ID, wf.State, wf.StateUnreadable)
+					if wf.State != nil || wf.StateUnreadable || wf.StateVersion != nil {
+						t.Errorf("run %s carries State=%v unreadable=%v version=%v although it was not asked for", wf.ID, wf.State, wf.StateUnreadable, wf.StateVersion)
 					}
 				}
 				b, err := json.Marshal(got)

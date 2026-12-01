@@ -690,16 +690,18 @@ func (s *PostgresStore) scanListedWorkflows(ctx context.Context, rows *sql.Rows,
 		var wf WorkflowInstance
 		var nextWakeAt, createdAt sql.NullTime
 		var assignedTo, errorCode, errorOp, errorMsg, stateRaw sql.NullString
+		var stateVersion int64
 		dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 			&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &wf.TraceID, &wf.ReclaimCount,
 			&wf.CancellationRequested, &wf.CompletedBy}
 		if filter.IncludeState {
-			dest = append(dest, &stateRaw)
+			dest = append(dest, &stateRaw, &stateVersion)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan workflow: %w", err)
 		}
 		if filter.IncludeState {
+			wf.StateVersion = &stateVersion
 			// Opened with the store's own key, so a sealing deployment shows the state its caller could read
 			// from GET .../query one run at a time, and no more.
 			setListedState(&wf, stateRaw, s.openQueryState, filter.StateKeys)
@@ -785,6 +787,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 	defer tx.Rollback()
 
 	var wf WorkflowInstance
+	var stateVersion int64
 	var nextWakeAt, heartbeatAt, completedAt, startedAt sql.NullTime
 	var assignedTo, errorMsg sql.NullString
 	var result, resultRaw sql.NullString
@@ -806,7 +809,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 		       COALESCE(p.trace_id, ''), l.tenant_id, l.continued_from, l.reclaim_count, l.parent_workflow_id,
 		       l.created_at, COALESCE(l.pending_terminal_status, ''),
 		       COALESCE(l.cancellation_requested, false), COALESCE(l.cancellation_reason, ''),
-		       COALESCE(l.completed_by, '')
+		       COALESCE(l.completed_by, ''), p.query_state_version
 		FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id
 		WHERE l.id = $1 AND l.tenant_id = $2
 	`, id, s.tenantID).Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputRaw,
@@ -814,7 +817,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 		&wf.Generation, &wf.Priority,
 		&wf.TraceID, &wf.TenantID, &continuedFrom, &wf.ReclaimCount, &parentWorkflowID,
 		&wf.CreatedAt, &wf.PendingTerminalStatus,
-		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy)
+		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy, &stateVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}
@@ -868,6 +871,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 	errorOp.String = keepText(s.decryptTextColumnFromStorage(errorOp.String, "error_op"))
 	wf.CancellationReason = keepText(s.decryptTextColumnFromStorage(wf.CancellationReason, "cancellation_reason"))
 
+	wf.StateVersion = &stateVersion
 	wf.Input = inputRaw
 	wf.AssignedTo = assignedTo.String
 	if result.Valid {

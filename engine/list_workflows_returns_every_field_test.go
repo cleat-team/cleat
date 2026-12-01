@@ -45,6 +45,7 @@ func TestListWorkflowsReturnsEveryFieldTheRowCanHold(t *testing.T) {
 	// said which.
 	exempt := map[string]string{
 		"state":            "set only by a listing that asks for it (WorkflowFilter.IncludeState, cleat#4541), which neither this read path nor a plain list does, so a zero here is the specified answer. It IS enforced where it is carried: TestAListingCarriesPublishedStateWhenAskedAndNotOtherwise.",
+		"state_version":    "set only by a listing that asks for state, beside the state it versions (cleat#4552), and nil otherwise so a response that did not ask is byte-identical. Enforced where it is carried: TestAListingCarriesPublishedStateWhenAskedAndNotOtherwise.",
 		"state_unreadable": "set only when a listing that asked for State could not read a run's stored state, so a fixture that never fails to read it cannot make it non-zero. Pinned by TestAnOperatorOnASealedDeploymentIsRefusedByTheDatabaseAndAnsweredInTheWindow, which damages a sealed value and expects the flag.",
 		"min_version": "not a column of workflow_instances -- it belongs to " +
 			"workflow_defs and describes the DEFINITION's compatibility floor",

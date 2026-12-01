@@ -21,9 +21,9 @@ func (s *MySQLStore) PublishQueryState(ctx context.Context, runID, workerID stri
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx, `
-		UPDATE workflow_instances SET query_state = ?
+		UPDATE workflow_instances SET query_state_version = query_state_version + IF(query_state <=> CAST(? AS JSON), 0, 1), query_state = ?
 		WHERE id = ? AND assigned_to = ? AND tenant_id = ? AND generation = ?
-	`, queryStateUpdateParam(queryState), runID, workerID, s.tenantID, generation)
+	`, queryStateUpdateParam(queryState), queryStateUpdateParam(queryState), runID, workerID, s.tenantID, generation)
 	if err != nil {
 		return fmt.Errorf("publish query state: %w", err)
 	}

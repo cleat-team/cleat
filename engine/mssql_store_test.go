@@ -1491,6 +1491,7 @@ func TestMSSQLStore_GetWorkflowByID_Success(t *testing.T) {
 			// this row already supplies for assigned_to: a scan that read the
 			// lease column twice would pass against a matching value.
 			"worker-7",
+			int64(3), // query_state_version (cleat#4552)
 		}}},
 	}, nil)
 	defer db.Close()
@@ -1511,6 +1512,10 @@ func TestMSSQLStore_GetWorkflowByID_Success(t *testing.T) {
 	}
 	// cleat#887, as in the PostgreSQL and MySQL tests: supplied by the fake
 	// row, so it must reach the struct rather than being scanned and dropped.
+	// cleat#4552: supplied by the fake row, so a scan that dropped the column would leave this green.
+	if wf.StateVersion == nil || *wf.StateVersion != 3 {
+		t.Errorf("StateVersion = %v, want 3", wf.StateVersion)
+	}
 	if wf.ContinuedFrom != "wf-0" {
 		t.Errorf("ContinuedFrom = %q, want %q", wf.ContinuedFrom, "wf-0")
 	}

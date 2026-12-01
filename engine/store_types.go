@@ -455,10 +455,14 @@ type WorkflowInstance struct {
 	// StateUnreadable is true when a listing asked for State and this run's stored state could not be read
 	// (a sealed value whose key is gone, or a damaged one). It is what keeps "unreadable" apart from "published
 	// nothing", which State alone cannot say.
-	StateUnreadable bool      `json:"state_unreadable,omitempty"`
-	NextWakeAt      time.Time `json:"next_wake_at"`
-	TenantID        string    `json:"tenant_id,omitempty"`
-	CreatedAt       time.Time `json:"created_at,omitempty"`
+	StateUnreadable bool `json:"state_unreadable,omitempty"`
+	// StateVersion is the run's query_state_version (cleat#4552): how many writes have changed the state it published, so a reader that has seen
+	// version n can ask for "state at least this new". A POINTER, because 0 is a value ("never published") and absent is another ("this read did not ask"):
+	// GetWorkflowByID always sets it and a listing sets it only with IncludeState, which keeps every other response byte-identical.
+	StateVersion *int64    `json:"state_version,omitempty"`
+	NextWakeAt   time.Time `json:"next_wake_at"`
+	TenantID     string    `json:"tenant_id,omitempty"`
+	CreatedAt    time.Time `json:"created_at,omitempty"`
 
 	// CompletedAt is when the run reached a terminal status, or nil while it
 	// has not. A POINTER because its absence is the meaningful case: a plain

@@ -745,11 +745,13 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	for rows.Next() {
 		var wf WorkflowInstance
 		var stateRaw sql.NullString
+		var stateVersion int64
 		if filter.IncludeState {
-			// scanWorkflowInstance reads the fixed column list; the state column rides behind it.
-			if err := d.scanWorkflowInstanceWith(rows, &wf, &stateRaw); err != nil {
+			// scanWorkflowInstance reads the fixed column list; the state column and its version ride behind it.
+			if err := d.scanWorkflowInstanceWith(rows, &wf, &stateRaw, &stateVersion); err != nil {
 				return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
 			}
+			wf.StateVersion = &stateVersion
 			setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
 			if err := budget.charge(&wf); err != nil {
 				return nil, err
@@ -765,6 +767,7 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 // GetWorkflowByID returns a single workflow instance by ID.
 func (s *MySQLStore) GetWorkflowByID(ctx context.Context, id string) (*WorkflowInstance, error) {
 	var wf WorkflowInstance
+	var stateVersion int64
 	var nextWakeAt, heartbeatAt, completedAt, startedAt sql.NullTime
 	var assignedTo, errorMsg sql.NullString
 	var result sql.NullString
@@ -781,19 +784,20 @@ func (s *MySQLStore) GetWorkflowByID(ctx context.Context, id string) (*WorkflowI
 		       COALESCE(trace_id, ''), tenant_id, continued_from, reclaim_count, parent_workflow_id,
 		       created_at, COALESCE(pending_terminal_status, ''),
 		       COALESCE(cancellation_requested, false), COALESCE(cancellation_reason, ''),
-		       COALESCE(completed_by, '')
+		       COALESCE(completed_by, ''), query_state_version
 		FROM workflow_instances WHERE id = ? AND tenant_id = ?
 	`, id, s.tenantID).Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 		&assignedTo, &heartbeatAt, &nextWakeAt, &completedAt, &startedAt, &result, &errorMsg,
 		&errorCode, &errorOp, &wf.Generation, &wf.Priority, &wf.TraceID, &tenantID, &continuedFrom, &wf.ReclaimCount, &parentWorkflowID,
 		&wf.CreatedAt, &wf.PendingTerminalStatus,
-		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy)
+		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy, &stateVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("GetWorkflowByID: %w", err)
 	}
+	wf.StateVersion = &stateVersion
 	wf.AssignedTo = assignedTo.String
 	wf.Input = json.RawMessage(compactJSONString(string(wf.Input)))
 	wf.Result = compactJSONString(result.String)

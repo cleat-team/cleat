@@ -617,9 +617,10 @@ func (s *MySQLStore) CompleteWorkflow(ctx context.Context, workflowID, workerID 
 	qsJSON := marshalQueryState(queryState)
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
-		SET status = 'done', result = ?, completed_at = NOW(6), completed_by = assigned_to, assigned_to = NULL, query_state = ?
+		SET status = 'done', result = ?, completed_at = NOW(6), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + IF(query_state <=> CAST(? AS JSON), 0, 1), query_state = ?
 		WHERE id = ? AND assigned_to = ? AND tenant_id = ? AND generation = ?
-	`, resultJSON, qsJSON, workflowID, workerID, s.tenantID, generation)
+	`, resultJSON, qsJSON, qsJSON, workflowID, workerID, s.tenantID, generation)
 	if err != nil {
 		return err
 	}
@@ -670,9 +671,10 @@ func (s *MySQLStore) FailWorkflow(ctx context.Context, workflowID, workerID stri
 		    error_op = ?,
 		    completed_at = NOW(6),
 		    completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + IF(query_state <=> COALESCE(CAST(? AS JSON), query_state), 0, 1),
 		    query_state = COALESCE(?, query_state)
 		WHERE id = ? AND assigned_to = ? AND tenant_id = ? AND generation = ?
-	`, errorMsg, errorCode, errorOp, qsParam, workflowID, workerID, s.tenantID, generation)
+	`, errorMsg, errorCode, errorOp, qsParam, qsParam, workflowID, workerID, s.tenantID, generation)
 	if err != nil {
 		return err
 	}
@@ -934,9 +936,10 @@ func (s *MySQLStore) ContinueAsNew(ctx context.Context, currentRunID, workerID s
 	qsJSON := marshalQueryState(queryState)
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
-		SET status = 'done', result = ?, completed_at = NOW(6), completed_by = assigned_to, assigned_to = NULL, query_state = ?
+		SET status = 'done', result = ?, completed_at = NOW(6), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + IF(query_state <=> CAST(? AS JSON), 0, 1), query_state = ?
 		WHERE id = ? AND assigned_to = ? AND tenant_id = ? AND generation = ?
-	`, resultJSON, qsJSON, currentRunID, workerID, s.tenantID, generation)
+	`, resultJSON, qsJSON, qsJSON, currentRunID, workerID, s.tenantID, generation)
 	if err != nil {
 		return "", fmt.Errorf("continue as new: complete old run: %w", err)
 	}
@@ -1174,9 +1177,10 @@ func (s *MySQLStore) MoveToDeadLetterQueue(ctx context.Context, workflowID, work
 		UPDATE workflow_instances
 		SET status = 'dead_lettered', error_msg = ?, error_code = ?, error_op = ?,
 		    completed_at = NOW(6), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + IF(query_state <=> COALESCE(CAST(? AS JSON), query_state), 0, 1),
 		    query_state = COALESCE(?, query_state)
 		WHERE id = ? AND assigned_to = ? AND tenant_id = ? AND generation = ?
-	`, errMsg, errorCode, errorOp, qsParam, workflowID, workerID, s.tenantID, generation)
+	`, errMsg, errorCode, errorOp, qsParam, qsParam, workflowID, workerID, s.tenantID, generation)
 	if err != nil {
 		return err
 	}

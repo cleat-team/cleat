@@ -128,6 +128,49 @@ runs with `limit`, or fewer keys with `state_keys`. It is never a short page. Th
 reading at the run that passes the limit, so the rest of the page is not loaded first. The limit is
 fixed; it is not a flag.
 
+### Read state at least as new as one you have seen
+
+A run's published state moves as its workflow runs, and a reader that has seen one answer sometimes needs the
+next one to be no older. Every run carries a **`state_version`**: a number that goes up by one each time a write
+changes what the run published, starting at `0` for a run that has published nothing. It is on:
+
+- `GET /api/workflows/{id}` (the run), as `state_version`;
+- `GET /api/workflows/{id}/query`, in the body and in the `X-State-Version` header, for the single-key and the
+  all-keys forms;
+- each item of `GET /api/workflows?include=state` (or `state_keys`), beside its `state`. A list that asked for no
+  state carries no version, so an existing response is unchanged.
+
+To read a state at least as new as one you have already seen, pass the version back:
+
+```bash
+curl "http://localhost:8080/api/workflows/$ID/query?min_state_version=3"             # waits up to 5 s
+curl "http://localhost:8080/api/workflows/$ID/query?min_state_version=3&wait_ms=500" # waits up to 0.5 s
+curl "http://localhost:8080/api/workflows/$ID?min_state_version=3&wait_ms=0"         # reads once, never waits
+```
+
+- **`wait_ms`** is how long the worker waits: default 5000, at most 30000 (more is a `400`), and `0` reads once.
+- **It answers as soon as the version is reached**, not when the wait ends. The worker checks the run's row every 10 ms
+  at first, backing off to every 100 ms.
+- **`409` with `detail: state_version_not_reached`** means the wait ended with the run still below the version and
+  still able to publish: ask again. The body carries the `state_version` the run is at.
+- **`409` with `detail: state_version_unreachable`** means the run has finished (done, failed, dead-lettered,
+  terminated or cancelled) below that version, so no write can follow and asking again will never help. This answer
+  is immediate; it does not wait out the bound. A run that is still running its defers (`terminating`) can still write,
+  and is waited on.
+- **`429` with `detail: state_version_waiters_exceeded` and `Retry-After: 1`** means this worker is already holding as
+  many waits as it allows (256). It says nothing about the run. The limit is a constant, not a flag.
+- **`404`** is a run that does not exist; a malformed number is a `400`.
+
+**What the number promises, and what it does not.** It never goes down. A version at or above `n` means the state you read
+is at least as new as the state that had version `n`. The worker reads the version *before* the state it reports beside it,
+so the state can be newer than the version, never older. It says nothing about gaps, and two equal versions are not a claim
+that two reads saw equal state (a write that stores the same value does not move it). It is per run: a run continued as new
+is a new run with its own version, starting at `0`. It is not a cursor across runs, and a list cannot wait on one.
+
+The Go client reads it with `GetWorkflowStateVersioned` (the refusals are `ErrStateVersionNotReached` and
+`ErrStateVersionUnreachable`) and the Python client with `query_with_version(run_id, min_state_version=…, wait_ms=…)`
+(branch on `CleatAPIError.detail`).
+
 PostgreSQL, MySQL and SQL Server answer the same questions the same way. Only
 PostgreSQL has a documented index for it, below, and only PostgreSQL can seal the state
 (next section).

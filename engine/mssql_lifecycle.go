@@ -987,7 +987,10 @@ func (s *MSSQLStore) completeWorkflowOnce(ctx context.Context, workflowID, worke
 	qsJSON := marshalQueryState(queryState)
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
-		SET status = 'done', result = @p3, completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL, query_state = @p4
+		SET status = 'done', result = @p3, completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND @p4 IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = @p4 COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
+		    query_state = @p4
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p5
 	`, workflowID, workerID, resultJSON, string(qsJSON), generation)
 	if err != nil {
@@ -1048,6 +1051,8 @@ func (s *MSSQLStore) failWorkflowOnce(ctx context.Context, workflowID, workerID 
 		    error_op = @p5,
 		    completed_at = SYSUTCDATETIME(),
 		    completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND COALESCE(@p6, query_state) IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = COALESCE(@p6, query_state) COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
 		    query_state = COALESCE(@p6, query_state)
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p7
 	`, workflowID, workerID, errorMsg, errorCode, errorOp, qsParam, generation)
@@ -1106,6 +1111,8 @@ func (s *MSSQLStore) moveToDeadLetterQueueOnce(ctx context.Context, workflowID, 
 		UPDATE workflow_instances
 		SET status = 'dead_lettered', error_msg = @p3, error_code = @p4, error_op = @p5,
 		    completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND COALESCE(@p6, query_state) IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = COALESCE(@p6, query_state) COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
 		    query_state = COALESCE(@p6, query_state)
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p7
 	`, workflowID, workerID, errMsg, errorCode, errorOp, qsParam, generation)
@@ -1290,7 +1297,10 @@ func (s *MSSQLStore) continueAsNewOnce(ctx context.Context, currentRunID, worker
 	qsJSON := marshalQueryState(queryState)
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
-		SET status = 'done', result = @p3, completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL, query_state = @p4
+		SET status = 'done', result = @p3, completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND @p4 IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = @p4 COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
+		    query_state = @p4
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p5
 	`, currentRunID, workerID, resultJSON, string(qsJSON), generation)
 	if err != nil {

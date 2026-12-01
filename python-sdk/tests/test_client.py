@@ -347,3 +347,52 @@ def test_get_query_state_decodes_json_and_reads_unset_as_none(worker):
     assert CleatClient(worker.url).get_query_state("r", "k") == {"a": 1}
     worker.on("GET", "/api/workflows/r/query", (200, {"key": "k", "value": ""}))
     assert CleatClient(worker.url).get_query_state("r", "k") is None
+
+
+# ---- cleat#4552: the version of what a read returned, and waiting for one ----
+
+
+def test_query_with_version_returns_the_state_and_the_version_it_was_read_at(worker):
+    worker.on("GET", "/api/workflows/r/query", (200, {"state": {"a": '{"n": 1}', "b": "plain"}, "state_version": 4}))
+    got = CleatClient(worker.url).query_with_version("r")
+    assert got.state == {"a": {"n": 1}, "b": "plain"}
+    assert got.state_version == 4
+    assert worker.requests[-1][1] == "/api/workflows/r/query"  # asking for no version sends no query
+
+
+def test_a_version_of_zero_is_sent_and_returned_not_dropped_as_unset(worker):
+    worker.on("GET", "/api/workflows/r/query", (200, {"state": {}, "state_version": 0}))
+    got = CleatClient(worker.url).query_with_version("r", min_state_version=0, wait_ms=0)
+    assert got.state_version == 0
+    assert worker.requests[-1][1] == "/api/workflows/r/query?min_state_version=0&wait_ms=0"
+
+
+def test_a_worker_that_sends_no_version_is_not_read_as_version_zero(worker):
+    worker.on("GET", "/api/workflows/r/query", (200, {"state": {"a": "b"}}))
+    assert CleatClient(worker.url).query_with_version("r").state_version is None
+
+
+def test_the_two_refusals_of_a_version_wait_are_told_apart_by_detail(worker):
+    worker.on("GET", "/api/workflows/r/query", (409, {"error": "x", "detail": "state_version_not_reached", "state_version": 1}))
+    with pytest.raises(CleatAPIError) as not_reached:
+        CleatClient(worker.url).query_with_version("r", min_state_version=3)
+    assert (not_reached.value.status, not_reached.value.detail) == (409, "state_version_not_reached")
+
+    worker.on("GET", "/api/workflows/r/query", (409, {"error": "x", "detail": "state_version_unreachable", "state_version": 1}))
+    with pytest.raises(CleatAPIError) as unreachable:
+        CleatClient(worker.url).query_with_version("r", min_state_version=3)
+    assert unreachable.value.detail == "state_version_unreachable"
+
+    worker.on("GET", "/api/workflows/r/query", (429, {"error": "x", "detail": "state_version_waiters_exceeded"}))
+    with pytest.raises(CleatAPIError) as busy:
+        CleatClient(worker.url).query_with_version("r", min_state_version=3)
+    assert busy.value.status == 429
+
+
+def test_get_workflow_status_can_wait_for_a_version_and_still_returns_the_run(worker):
+    worker.on("GET", "/api/workflows/r", (200, {"id": "r", "status": "running", "state_version": 7}))
+    got = CleatClient(worker.url).get_workflow_status("r", min_state_version=7, wait_ms=1000)
+    assert got["state_version"] == 7
+    assert worker.requests[-1][1] == "/api/workflows/r?min_state_version=7&wait_ms=1000"
+    CleatClient(worker.url).get_workflow_status("r")
+    assert worker.requests[-1][1] == "/api/workflows/r"
