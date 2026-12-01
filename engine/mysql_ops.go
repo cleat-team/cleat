@@ -56,7 +56,7 @@ func (s *MySQLStore) CreatePromise(ctx context.Context, workflowID, promiseName,
 func (s *MySQLStore) ResolvePromise(ctx context.Context, promiseID, result string) error {
 	return s.settlePromise(ctx, "resolve promise", promiseID, `
 		UPDATE workflow_promises SET status = ?, result = ?, resolved_at = NOW(6)
-		WHERE promise_id = ? AND tenant_id = ?
+		WHERE promise_id = ? AND tenant_id = ? AND status = 'pending'
 	`, "resolved", result)
 }
 
@@ -67,7 +67,7 @@ func (s *MySQLStore) ResolvePromise(ctx context.Context, promiseID, result strin
 func (s *MySQLStore) RejectPromise(ctx context.Context, promiseID, errMsg string) error {
 	return s.settlePromise(ctx, "reject promise", promiseID, `
 		UPDATE workflow_promises SET status = ?, error_msg = ?, resolved_at = NOW(6)
-		WHERE promise_id = ? AND tenant_id = ?
+		WHERE promise_id = ? AND tenant_id = ? AND status = 'pending'
 	`, "rejected", errMsg)
 }
 
@@ -87,7 +87,8 @@ func (s *MySQLStore) settlePromise(ctx context.Context, what, promiseID, updateS
 		return err
 	}
 	if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
-		return fmt.Errorf("%s %s: %w", what, promiseID, ErrPromiseNotFound)
+		// The affected-row count here is rows CHANGED, and a pending row always changes `status`, so 0 means the promise is absent or no longer pending (cleat#4662).
+		return s.refuseSettle(ctx, tx, what, promiseID, status, value)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
@@ -100,6 +101,28 @@ func (s *MySQLStore) settlePromise(ctx context.Context, what, promiseID, updateS
 		return fmt.Errorf("%s %s: waking the workflow: %w", what, promiseID, err)
 	}
 	return tx.Commit()
+}
+
+// refuseSettle answers a guarded settle that changed no row with ONE read in the same transaction, whose WHERE clause is the UPDATE's own minus the status predicate (cleat#4662).
+// `result` is a `longtext` column with a json_valid CHECK, so it holds the caller's text as given and is compared as a JSON value, not as bytes.
+func (s *MySQLStore) refuseSettle(ctx context.Context, tx *sql.Tx, what, promiseID, wantStatus, wantValue string) error {
+	var status string
+	var result, errStr sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT status, CAST(result AS CHAR), error_msg FROM workflow_promises
+		WHERE promise_id = ? AND tenant_id = ?
+	`, promiseID, s.tenantID).Scan(&status, &result, &errStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return settleRefusal(what, promiseID, false, "", "", wantStatus, wantValue)
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s: reading the promise that was not updated: %w", what, promiseID, err)
+	}
+	stored := result.String
+	if status == "rejected" {
+		stored = errStr.String
+	}
+	return settleRefusal(what, promiseID, true, status, stored, wantStatus, wantValue)
 }
 
 // GetPromise returns the current status and result of a promise.

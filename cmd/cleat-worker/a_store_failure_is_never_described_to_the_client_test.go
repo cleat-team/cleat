@@ -226,6 +226,7 @@ func TestWriteStoreErrorChoosesTheStatusFromTheKindOfError(t *testing.T) {
 		wantText   string // text the body must contain; "" means the body must carry no text of err
 	}{
 		{"a domain error keeps its status and its own message", engine.ErrWorkflowNotFound, http.StatusNotFound, false, "workflow not found"},
+		{"a promise settled already answers 409 with the sentinel's text", fmt.Errorf("resolve promise p: %w", engine.ErrPromiseAlreadySettled), http.StatusConflict, false, "promise already settled"},
 		{"a wrapped domain error answers the sentinel's text, not the wrap", errors.Join(errors.New(driverError), engine.ErrPromiseNotFound), http.StatusNotFound, false, "promise not found"},
 		{"a conflict keeps its status", engine.ErrScheduleExists, http.StatusConflict, false, "schedule already exists"},
 		{"a driver error nobody classified is a 500", errors.New(driverError), http.StatusInternalServerError, false, ""},

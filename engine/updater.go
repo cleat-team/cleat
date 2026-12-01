@@ -208,8 +208,9 @@ func (s *execSession) DurableCompleteUpdate(ctx context.Context, m api.Module, r
 }
 
 // completeUpdateStep is DurableCompleteUpdate as a step. It refuses like any call that starts new work (stopBeforeNewWork) and answers the stop word after a suspension, as
-// the old code did. On a replay it consumes the record and DELIBERATELY does not settle again: the promise was settled on the original run, and re-settling would report
-// not-found (#818) and turn every replay into an error (Decode touches nothing, which is what the dispatcher requires of it). It records BEFORE the store writes, so the outcome is in the history either way. A result that is not a JSON document
+// the old code did. On a replay it consumes the record and DELIBERATELY does not settle again: the promise was settled on the original run. Re-settling was once said to report
+// not-found (#818); it did not, it REWROTE the promise (TestAReplayedUpdateCompletionDoesNotRewriteItsPromise measures it), and since cleat#4662 it changes nothing (the promise UPDATEs carry `status = 'pending'`). Decode touches nothing,
+// which is what the dispatcher requires of it. It records BEFORE the store writes, so the outcome is in the history either way. A result that is not a JSON document
 // is recorded as the failure it is, and a write that fails FAILS the update with the store's reason instead of leaving it pending (writeUpdateOutcome, cleat#4611); a store that is
 // missing answers success, as it always did.
 var completeUpdateStep = stepSpec{
@@ -363,7 +364,7 @@ func (s *execSession) settleUpdate(ctx context.Context, rowID, promiseID, result
 	if promiseID == "" {
 		return nil
 	}
-	return retryTransientStoreWrite(ctx, func() error {
+	err := retryTransientStoreWrite(ctx, func() error {
 		if errMsg != "" {
 			return st.RejectPromise(ctx, promiseID, errMsg)
 		}
@@ -371,6 +372,12 @@ func (s *execSession) settleUpdate(ctx context.Context, rowID, promiseID, result
 		// but a promise's result is a JSON column and cannot take "", which used to leave the caller's promise pending forever. The caller is answered with the JSON text null.
 		return st.ResolvePromise(ctx, promiseID, promiseValueForResult(result))
 	})
+	// A promise that was settled already keeps its first outcome (cleat#4662), and a repeat of an update's settle (a replay that ran this step fresh) is not a failure of the
+	// update: failing it would reject nothing (the promise is settled) and answer the guest 1. The combined store answers nil in this case for the same reason.
+	if errors.Is(err, ErrPromiseAlreadySettled) {
+		return nil
+	}
+	return err
 }
 
 // writeUpdateOutcome stores an update's outcome and settles the caller's promise, and answers the guest.

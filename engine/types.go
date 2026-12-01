@@ -63,8 +63,8 @@ const (
 	// the same point in the program. See execSession.DurablePollUpdate.
 	EventTypeUpdateReceived EventType = "update_received"
 	// EventTypeUpdateCompleted records the handler's outcome. Without it every
-	// replay would settle the caller's promise again, and a settle matching
-	// nothing reports not-found (#818), so replay would start erroring.
+	// replay would settle the caller's promise again (before cleat#4662 that
+	// rewrote it, as TestAReplayedUpdateCompletionDoesNotRewriteItsPromise measures; it now changes nothing).
 	EventTypeUpdateCompleted       EventType = "update_completed"
 	EventTypeStateMutation         EventType = "state_mutation"
 	EventTypeRunDetached           EventType = "run_detached"

@@ -149,6 +149,7 @@ func TestWhichStoreErrorsAreTransient(t *testing.T) {
 		{"postgres invalid json 22P02", &pq.Error{Code: "22P02"}, false},
 		{"mysql duplicate key 1062", &mysql.MySQLError{Number: 1062}, false},
 		{"promise not found", fmt.Errorf("x: %w", ErrPromiseNotFound), false},
+		{"promise already settled", fmt.Errorf("x: %w", ErrPromiseAlreadySettled), false},
 		{"context cancelled", context.Canceled, false},
 		{"context deadline", context.DeadlineExceeded, false},
 		{"an unrecognised error", errors.New("something odd"), false},

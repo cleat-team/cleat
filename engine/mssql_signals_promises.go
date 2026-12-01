@@ -683,13 +683,13 @@ func (s *MSSQLStore) ResolvePromise(ctx context.Context, promiseID, result strin
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_promises
 		SET status = 'resolved', result = @p2, resolved_at = SYSUTCDATETIME()
-		WHERE promise_id = @p1 AND tenant_id = @p3
+		WHERE promise_id = @p1 AND tenant_id = @p3 AND status = 'pending'
 	`, promiseID, result, s.tenantID)
 	if err != nil {
 		return err
 	}
 	if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
-		return fmt.Errorf("resolve promise %s: %w", promiseID, ErrPromiseNotFound)
+		return s.refuseSettle(ctx, tx, "resolve promise", promiseID, "resolved", result)
 	}
 	// promise_seq bump, the same shape DeliverSignal uses for signal_seq
 	// (cleat#953) -- see engine/store_promises.go's ResolvePromise for the
@@ -718,13 +718,13 @@ func (s *MSSQLStore) RejectPromise(ctx context.Context, promiseID, errMsg string
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_promises
 		SET status = 'rejected', error_msg = @p2, resolved_at = SYSUTCDATETIME()
-		WHERE promise_id = @p1 AND tenant_id = @p3
+		WHERE promise_id = @p1 AND tenant_id = @p3 AND status = 'pending'
 	`, promiseID, errMsg, s.tenantID)
 	if err != nil {
 		return err
 	}
 	if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
-		return fmt.Errorf("reject promise %s: %w", promiseID, ErrPromiseNotFound)
+		return s.refuseSettle(ctx, tx, "reject promise", promiseID, "rejected", errMsg)
 	}
 	// promise_seq bump: see ResolvePromise's comment above (cleat#3171).
 	// The wake's error is RETURNED, as PostgreSQL's is: ignoring it let a wake that lost a deadlock abort the transaction while this method went on to Commit (cleat#4611, found
@@ -739,6 +739,28 @@ func (s *MSSQLStore) RejectPromise(ctx context.Context, promiseID, errMsg string
 		return fmt.Errorf("waking the workflow after settling promise %s: %w", promiseID, err)
 	}
 	return tx.Commit()
+}
+
+// refuseSettle answers a guarded settle that changed no row with ONE read in the same transaction, whose WHERE clause is the UPDATE's own minus the status predicate
+// (cleat#4662). `result` holds the caller's text as given, so it is compared as a JSON value, not as bytes.
+func (s *MSSQLStore) refuseSettle(ctx context.Context, tx *sql.Tx, what, promiseID, wantStatus, wantValue string) error {
+	var status, result, errMsg string
+	err := tx.QueryRowContext(ctx, `
+		SELECT ISNULL(status, 'pending'), ISNULL(result, ''), ISNULL(error_msg, '')
+		FROM workflow_promises
+		WHERE promise_id = @p1 AND tenant_id = @p2
+	`, promiseID, s.tenantID).Scan(&status, &result, &errMsg)
+	if errors.Is(err, sql.ErrNoRows) {
+		return settleRefusal(what, promiseID, false, "", "", wantStatus, wantValue)
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s: reading the promise that was not updated: %w", what, promiseID, err)
+	}
+	stored := result
+	if status == "rejected" {
+		stored = errMsg
+	}
+	return settleRefusal(what, promiseID, true, status, stored, wantStatus, wantValue)
 }
 
 func (s *MSSQLStore) GetPromise(ctx context.Context, workflowID, promiseID string) (string, string, string, error) {
