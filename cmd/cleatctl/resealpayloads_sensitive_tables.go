@@ -16,7 +16,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// reseal-payloads: the six tables cleat#2312 added, cleat#3241
+// reseal-payloads: the tables cleat#2312 added, cleat#3241
 // ---------------------------------------------------------------------------
 //
 // cleat#2312 extended --encrypt-sensitive-payloads past event_history to
@@ -24,13 +24,13 @@ import (
 // workflow_update_requests, workflow_schedules and idempotency_keys. The
 // sweep above (resealpayloads.go) never learned about them: it is written
 // against event_history's own columns and its own two-column primary key,
-// so a row already written to one of the six tables under a retired key is
+// so a row already written to one of these tables under a retired key is
 // not touched by it. The row stays READABLE -- the previous-key path in
 // engine.PayloadEncryption still opens it -- but a rotation meant to retire
 // that key fleet-wide cannot complete for these tables through what exists
 // today. That is the gap this file closes.
 //
-// WHY A SEPARATE FILE RATHER THAN FOLDING INTO resealPayloads. The six
+// WHY A SEPARATE FILE RATHER THAN FOLDING INTO resealPayloads. These
 // tables have HETEROGENEOUS PRIMARY KEYS -- a single bigint column
 // (workflow_signals.id), a single text column (workflow_instances.id), two
 // text columns (workflow_promises, workflow_update_requests), a uuid+text
@@ -48,7 +48,7 @@ import (
 // standard \x-prefixed hex -- all three are total, deterministic functions
 // of the stored value, so round-tripping a value out through ::text and
 // back into an equality predicate against that same cast selects exactly
-// the row it came from. This is what lets one function walk all six tables
+// the row it came from. This is what lets one function walk every one of these tables
 // without a type switch anywhere in it.
 //
 // resealValue (resealpayloads.go) needed NONE of this: it classifies a
@@ -73,7 +73,7 @@ import (
 // gives: the payload key is worker configuration read from a file, and
 // nothing under migrations/ can hold it.
 //
-// RLS: all six tables carry `FORCE ROW LEVEL SECURITY`
+// RLS: every table here carries `FORCE ROW LEVEL SECURITY`
 // (migrations/postgres/001_schema.sql), the same as event_history, so the
 // same requirement applies -- --db must name a role RLS does not apply to.
 // resealTable reads tenant_id (or a pk column that doubles as it) off every
@@ -82,13 +82,19 @@ import (
 // contributes no rows, no errors and no findings, and the sweep reports
 // clean while leaving unbound or unrotated ciphertext behind.
 
-// tableSpec names one of the six tables, its primary key (in column order,
+// tableSpec names one of the tables, its primary key (in column order,
 // as created by migrations/postgres/001_schema.sql's own ADD CONSTRAINT
 // lines), and the columns #2312 may have sealed.
 type tableSpec struct {
 	name   string
 	pkCols []string
 	cols   []string
+
+	// pkTypes, when set, names the SQL type of each primary-key column (same length as pkCols), and the WHERE then compares in that type (`"xid" = $1::xid8`) instead of
+	// through `"xid"::text = $1`. Empty for every table but one, which keeps today's ::text comparison byte for byte. The reason is the index: an expression over the column
+	// cannot use the primary key's index, so each resealed row of a table with a composite key of non-text columns would cost a sequential scan of that table. workflow_changes
+	// is the one that matters, because it holds every change for the retention window (cleat#4553). The type names come from the spec literal, never from input.
+	pkTypes []string
 
 	// sealPlaintext names columns in cols whose PLAINTEXT values this sweep seals,
 	// instead of counting them as "not ciphertext" and leaving them. Empty for
@@ -97,6 +103,14 @@ type tableSpec struct {
 	// leaves alone. workflow_payloads.compaction_state is different -- see its
 	// entry.
 	sealPlaintext []string
+}
+
+// pkPredicate is the WHERE term that matches primary-key column i against placeholder $n.
+func (s tableSpec) pkPredicate(i, n int) string {
+	if len(s.pkTypes) > 0 {
+		return quoteIdent(s.pkCols[i]) + " = $" + strconv.Itoa(n) + "::" + s.pkTypes[i]
+	}
+	return quoteIdent(s.pkCols[i]) + "::text = $" + strconv.Itoa(n)
 }
 
 func (s tableSpec) sealsPlaintext(col string) bool {
@@ -110,7 +124,7 @@ func (s tableSpec) sealsPlaintext(col string) bool {
 
 // sensitiveTableSpecs is cleat#2312's own column list, restated here rather
 // than imported: engine.EncryptedEventColumns names event_history's columns
-// specifically, and there is no equivalent exported list for these six
+// specifically, and there is no equivalent exported list for these
 // tables because sensitive_column_encryption.go calls each write site's
 // encrypt helper directly rather than looping one. Re-derive by reading
 // every encryptJSONColumnForStorage/encryptTextColumnForStorage call site:
@@ -184,6 +198,16 @@ var sensitiveTableSpecs = []tableSpec{
 		},
 		sealPlaintext: []string{"compaction_state"},
 	},
+	{
+		// cleat#4553: the change feed's copy of a run's published state. workflow_changes.state is jsonb and holds the SAME sealed value workflow_payloads.query_state
+		// held when the row was written (a JSON string literal wrapping base64 ciphertext), so a rotation that leaves it behind leaves the retired key readable from the
+		// feed. A tombstone's state is NULL and is skipped. The key is (xid, seq), typed, so the WHERE uses workflow_changes_pkey: see tableSpec.pkTypes.
+		// workflow_change_heads is not here: it holds a keyed hash of the plaintext, never ciphertext.
+		name:    "workflow_changes",
+		pkCols:  []string{"xid", "seq"},
+		pkTypes: []string{"xid8", "bigint"},
+		cols:    []string{"state"},
+	},
 }
 
 // payloadEncryptionEverEnabled reports whether any worker has run against this
@@ -213,8 +237,8 @@ func changedSinceRead(ctx context.Context, db *sql.DB, spec tableSpec, pk []stri
 	}
 	wheres := make([]string, len(spec.pkCols))
 	args := make([]any, len(pk))
-	for i, c := range spec.pkCols {
-		wheres[i] = quoteIdent(c) + "::text = $" + strconv.Itoa(i+1)
+	for i := range spec.pkCols {
+		wheres[i] = spec.pkPredicate(i, i+1)
 		args[i] = pk[i]
 	}
 	//nolint:gosec // G202: identifiers come from the spec literal via quoteIdent; values are bound.
@@ -346,7 +370,7 @@ func resealTable(ctx context.Context, db *sql.DB, enc *engine.PayloadEncryption,
 
 		pk := make([]string, len(pkVals))
 		for i, v := range pkVals {
-			pk[i] = v.String // every pk column across these six tables is NOT NULL
+			pk[i] = v.String // every pk column across these tables is NOT NULL
 		}
 		tenantID := tenant.String
 		if tenantFromPK >= 0 {

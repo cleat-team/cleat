@@ -188,9 +188,19 @@ func TestTheChangeFeedMigrationAppliesOverADatabaseHoldingSealedRuns(t *testing.
 	if err != nil {
 		t.Fatalf("PRECONDITION FAILED: claim: %v", err)
 	}
-	if err := store.PublishQueryState(ctx, id, "w-feed-forward", wf.Generation, map[string]string{"k": sentinel}); err != nil {
-		t.Fatalf("PRECONDITION FAILED: publish: %v", err)
+	// Not PublishQueryState: it writes query_state_digest (cleat#4553, slice 1b), a column this database does not have until 014 is applied below. The same seal, written by hand.
+	tcOld, err := enc.forTenant(DefaultTenantUUID)
+	if err != nil {
+		t.Fatalf("PRECONDITION FAILED: tenant cipher: %v", err)
 	}
+	sealedOld, _, err := sealQueryStateForStorage(string(marshalQueryState(map[string]string{"k": sentinel})), tcOld)
+	if err != nil {
+		t.Fatalf("PRECONDITION FAILED: seal: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE workflow_payloads SET query_state = $2 WHERE id = $1`, id, sealedOld); err != nil {
+		t.Fatalf("PRECONDITION FAILED: write the sealed state: %v", err)
+	}
+	_ = wf
 	var typ string
 	if err := db.QueryRow(`SELECT jsonb_typeof(query_state) FROM workflow_payloads WHERE id = $1`, id).Scan(&typ); err != nil {
 		t.Fatalf("PRECONDITION FAILED: reading the stored state: %v", err)

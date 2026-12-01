@@ -59,12 +59,9 @@ func (s *PostgresStore) MarkFailureForDeferPhase(ctx context.Context, runID, wor
 	if err != nil {
 		return fmt.Errorf("mark failure for defer phase: encrypt error_op: %w", err)
 	}
-	if qs, ok := qsParam.(string); ok {
-		sealedQS, err := encryptJSONColumnForStorage(qs, tc)
-		if err != nil {
-			return fmt.Errorf("mark failure for defer phase: encrypt query_state: %w", err)
-		}
-		qsParam = sealedQS
+	qsParam, qsDigestParam, err := sealQueryStateParam(qsParam, tc)
+	if err != nil {
+		return fmt.Errorf("mark failure for defer phase: encrypt query_state: %w", err)
 	}
 
 	if err := s.appendEventsInTx(ctx, tx, runID, newEvents); err != nil {
@@ -89,9 +86,10 @@ func (s *PostgresStore) MarkFailureForDeferPhase(ctx context.Context, runID, wor
 		UPDATE workflow_payloads
 		SET error_msg = $2, error_code = $3, error_op = $4,
 		    query_state_version = query_state_version + (COALESCE($5::jsonb, query_state) IS DISTINCT FROM query_state)::int,
-		    query_state = COALESCE($5::jsonb, query_state)
+		    query_state = COALESCE($5::jsonb, query_state),
+		    query_state_digest = CASE WHEN $5::jsonb IS NULL THEN query_state_digest ELSE $6::text END
 		WHERE id = $1
-	`, runID, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam); err != nil {
+	`, runID, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam, qsDigestParam); err != nil {
 		return fmt.Errorf("mark failure for defer phase: payload: %w", err)
 	}
 

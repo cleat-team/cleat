@@ -840,8 +840,9 @@ encryption is on.
 `cleatctl reseal-payloads` (key rotation) re-seals `event_history` and,
 since cleat#3241, the six tables above -- `workflow_instances`,
 `workflow_signals`, `workflow_promises`, `workflow_update_requests`,
-`workflow_schedules`, `idempotency_keys` -- reported as their own sections
-in the command's output.
+`workflow_schedules`, `idempotency_keys` -- and, since cleat#4553, the change
+feed's `workflow_changes` -- reported as their own sections in the command's
+output.
 
 **A worker started without this flag refuses to start if this database has
 ever had it enabled (cleat#2324).** A sealed column carries no envelope or

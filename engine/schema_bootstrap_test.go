@@ -268,14 +268,14 @@ func TestShippedSchema_SupportsWorkflowCompletion(t *testing.T) {
 	}
 
 	// Existence is not enough: the signature has to match what the engine
-	// sends. Call it exactly as FinalizeWorkflowSegment does, against a
-	// workflow that does not exist -- it should report "fence not held"
-	// (false) rather than fail to resolve.
+	// sends. Call it exactly as FinalizeWorkflowSegment does (eleven arguments, the last
+	// the sealed-state digest; NULL here), against a workflow that does not exist -- it
+	// should report "fence not held" (false) rather than fail to resolve.
 	var fenceHeld bool
 	err = db.QueryRow(`
-		SELECT finalize_workflow_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		SELECT finalize_workflow_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`, "no-such-workflow", "worker-1", int64(1), "done", `{}`, "", "", "{}",
-		nil, "").Scan(&fenceHeld)
+		nil, "", nil).Scan(&fenceHeld)
 	if err != nil {
 		t.Fatalf("finalize_workflow_status exists but is not callable with the "+
 			"argument list engine/store_lifecycle.go uses: %v", err)
@@ -283,6 +283,20 @@ func TestShippedSchema_SupportsWorkflowCompletion(t *testing.T) {
 	if fenceHeld {
 		t.Errorf("finalize_workflow_status reported the fence held for a "+
 			"workflow that does not exist; got %v, want false", fenceHeld)
+	}
+
+	// The rolling-upgrade check: a binary from before cleat#4553 calls it with ten
+	// arguments, and the eleventh parameter's DEFAULT keeps that call resolving.
+	fenceHeld = true
+	err = db.QueryRow(`
+		SELECT finalize_workflow_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, "no-such-workflow", "worker-1", int64(1), "done", `{}`, "", "", "{}",
+		nil, "").Scan(&fenceHeld)
+	if err != nil {
+		t.Fatalf("a ten-argument call to finalize_workflow_status (an older binary's) no longer resolves: %v", err)
+	}
+	if fenceHeld {
+		t.Errorf("the ten-argument call reported the fence held for a workflow that does not exist; got %v, want false", fenceHeld)
 	}
 }
 

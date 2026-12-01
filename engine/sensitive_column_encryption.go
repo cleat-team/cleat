@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 )
 
@@ -68,6 +70,44 @@ func encryptJSONColumnForStorage(value string, tc *tenantCipher) (string, error)
 		return "", err
 	}
 	return out.String, nil
+}
+
+// sealQueryStateForStorage seals a query_state JSON value and returns the digest the change feed compares (cleat#4553).
+//
+// With tc nil (not sealed) the value is returned unchanged with a NULL digest: a plaintext state is compared as jsonb and needs none. With a cipher the digest is
+// tc.queryStateDigest over qsJSON as given, bound to the ciphertext just produced. qsJSON is canonical because every caller produces it with marshalQueryState or
+// queryStateUpdateParam, and encoding/json sorts map keys, so one state is one byte string.
+func sealQueryStateForStorage(qsJSON string, tc *tenantCipher) (sealed string, digest sql.NullString, err error) {
+	sealed, err = encryptJSONColumnForStorage(qsJSON, tc)
+	if err != nil || tc == nil {
+		return sealed, sql.NullString{}, err
+	}
+	var b64 string
+	if err := json.Unmarshal([]byte(sealed), &b64); err != nil {
+		return "", sql.NullString{}, fmt.Errorf("query state digest: the sealed value is not a JSON string: %w", err)
+	}
+	d, err := tc.queryStateDigest([]byte(qsJSON), b64)
+	if err != nil {
+		return "", sql.NullString{}, err
+	}
+	return sealed, sql.NullString{String: d, Valid: true}, nil
+}
+
+// sealQueryStateParam is sealQueryStateForStorage for a write that may have nothing to say: a nil qsParam (queryStateUpdateParam's "leave the column as it is") stays nil with a
+// nil digest, so `COALESCE($n::jsonb, query_state)` and its digest twin both keep the stored values.
+func sealQueryStateParam(qsParam any, tc *tenantCipher) (sealed, digest any, err error) {
+	qs, ok := qsParam.(string)
+	if !ok {
+		return qsParam, nil, nil
+	}
+	s, d, err := sealQueryStateForStorage(qs, tc)
+	if err != nil {
+		return nil, nil, err
+	}
+	if d.Valid {
+		return s, d.String, nil
+	}
+	return s, nil, nil
 }
 
 // encryptTextColumnForStorage seals a single TEXT column's plaintext using
