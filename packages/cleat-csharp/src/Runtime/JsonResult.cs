@@ -111,7 +111,8 @@ public sealed class JsonResult
     private static void Check(string text, out string? why)
     {
         try { using var _ = JsonDocument.Parse(text, HostDepth); why = null; }
-        catch (Exception e) when (e is JsonException or ArgumentException) { why = e.Message; }
+        catch (JsonException e) { why = e.Message; }
+        catch (ArgumentException e) { why = e.Message; }
     }
 
     // A quoted, bounded rendering for messages. It escapes control characters and EVERY surrogate as \uXXXX, so it can never throw on, or smuggle out, text that is not valid UTF-16.
