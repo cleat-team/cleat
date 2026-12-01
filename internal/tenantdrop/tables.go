@@ -108,6 +108,11 @@ var PostgresTables = []Table{
 	// PostgreSQL only here; SQL Server's preview is read from sys.columns and MySQL has no
 	// such table.
 	{"tenant_library_installs", `SELECT count(*) FROM tenant_library_installs WHERE tenant_id = $1`},
+	// cleat#4553. The change feed. A DELETE in admin.drop_tenant, not a cascade: no foreign key
+	// reaches them, because a feed row outlives its run. PostgreSQL only in this build.
+	{"workflow_changes", `SELECT count(*) FROM workflow_changes WHERE tenant_id = $1`},
+	{"workflow_change_heads", `SELECT count(*) FROM workflow_change_heads WHERE tenant_id = $1`},
+	{"workflow_change_marks", `SELECT count(*) FROM workflow_change_marks WHERE tenant_id = $1`},
 	{"workflow_defs", `SELECT count(*) FROM workflow_defs WHERE tenant_id = $1`},
 	{"admin.tenant_api_keys", `SELECT count(*) FROM admin.tenant_api_keys WHERE tenant_id = $1`},
 	{"admin.tenant_roles", `SELECT count(*) FROM admin.tenant_roles WHERE tenant_id = $1`},

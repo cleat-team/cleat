@@ -89,6 +89,15 @@ var (
 		"admin.workers",
 	}
 	sharedRoutines = []string{
+		// Migration 014, cleat#4553. The change feed's switch. Shared because they are operator actions whose
+		// EXECUTE is revoked from PUBLIC, and admin is where cleat keeps those (drop_tenant is the precedent).
+		// Pool-safe: each takes p_schema, qualifies every table with format('%I.…', p_schema), and is pinned
+		// SET search_path = pg_catalog, so it acts on whichever pool's tables the caller names and a later
+		// migration under another --schema cannot rebind it (the rebinding exposure belongs to SET search_path
+		// FROM CURRENT, which these do not use). The hazard accepted is the ordinary one: a pool running a newer
+		// migration rewrites their bodies for every pool. The switch's STATE is per pool (<schema>.change_feed_meta).
+		"admin.change_feed_disable",
+		"admin.change_feed_enable",
 		"admin.create_tenant_role",
 		"admin.drop_tenant",
 		"admin.get_due_schedules",
