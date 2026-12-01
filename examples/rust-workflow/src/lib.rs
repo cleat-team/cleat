@@ -360,3 +360,20 @@ fn big_response_probe(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, 
         second.len()
     ))
 }
+
+/// Register an update handler and dispatch once.
+///
+/// The guest of `TestRustUpdateHandlerRoundTrip` (cleat#4615). No Rust entry point registered an update handler before this one, so nothing ran a Rust
+/// handler against the real engine: the SDK's native tests drive `dispatch_with` through a seam, and `poll_update` and `complete_update` exist only in a
+/// WASM guest. The handler's answer is a fixed object so the test can read it back from the caller's promise. `dispatch_updates` is called by hand
+/// because this entry makes no other host call that is a dispatch point; a real workflow reaches one at its first call, sleep or wait.
+#[cleat_entry]
+fn claim_update(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, String> {
+    h.register_update_handler_fn(
+        "claim",
+        |_payload| Ok("{\"claimed\":true}".to_string()),
+        None::<fn(&str) -> Result<(), String>>,
+    );
+    h.dispatch_updates();
+    Ok("{\"status\":\"done\"}".to_string())
+}
