@@ -45,6 +45,9 @@ func (s *PostgresStore) CreatePromise(ctx context.Context, workflowID, promiseNa
 // tenant, already purged -- deliberately, and for the same reason
 // ErrWorkflowNotFound does not: distinguishing them is an existence oracle
 // over IDs the caller was not given.
+//
+// A settle that finds the promise present but already settled is ErrPromiseAlreadySettled (cleat#4662), or nil when it repeats the stored outcome; neither is
+// ErrPromiseNotFound, so a caller that treats "not found" as "try the next shard" is not sent on by a promise that exists.
 var ErrPromiseNotFound = errors.New("promise not found")
 
 func (s *PostgresStore) ResolvePromise(ctx context.Context, promiseID, result string) error {
@@ -71,13 +74,14 @@ func (s *PostgresStore) ResolvePromise(ctx context.Context, promiseID, result st
 
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_promises SET status = $2, result = $3, resolved_at = now()
-		WHERE promise_id = $1
+		WHERE promise_id = $1 AND status = 'pending'
 	`, promiseID, "resolved", sealedResult)
 	if err != nil {
 		return err
 	}
 	if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
-		return fmt.Errorf("resolve promise %s: %w", promiseID, ErrPromiseNotFound)
+		// Nothing was written, so nothing is woken and nothing is notified: the deferred rollback is all that is left to do (cleat#4662).
+		return s.refuseSettle(ctx, tx, "resolve promise", promiseID, "resolved", result)
 	}
 	// Two writes, two different windows, and neither replaces the other --
 	// the same shape DeliverSignal uses for signal_seq (cleat#953).
@@ -122,13 +126,13 @@ func (s *PostgresStore) RejectPromise(ctx context.Context, promiseID, errMsg str
 
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_promises SET status = $2, error_msg = $3, resolved_at = now()
-		WHERE promise_id = $1
+		WHERE promise_id = $1 AND status = 'pending'
 	`, promiseID, "rejected", sealedErrMsg)
 	if err != nil {
 		return err
 	}
 	if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
-		return fmt.Errorf("reject promise %s: %w", promiseID, ErrPromiseNotFound)
+		return s.refuseSettle(ctx, tx, "reject promise", promiseID, "rejected", errMsg)
 	}
 	// promise_seq bump: see ResolvePromise's comment above (cleat#3171).
 	// Since cleat#3245 B3c the lease row holds the only copy written.
@@ -147,7 +151,7 @@ func (s *PostgresStore) GetPromise(ctx context.Context, workflowID, promiseID st
 	}
 	defer tx.Rollback()
 
-	var resultStr, rawStr, errStr sql.NullString
+	var rawStr, errStr sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		SELECT status, result::text, error_msg FROM workflow_promises
 		WHERE workflow_id = $1 AND promise_id = $2 AND tenant_id = $3
@@ -158,6 +162,15 @@ func (s *PostgresStore) GetPromise(ctx context.Context, workflowID, promiseID st
 	if err != nil {
 		return "", "", "", err
 	}
+	result, errMsg, err = s.decodePromiseColumns(rawStr, errStr)
+	if err != nil {
+		return "", "", "", fmt.Errorf("get promise: %w", err)
+	}
+	return status, result, errMsg, tx.Commit()
+}
+
+// decodePromiseColumns turns a promise row's stored `result::text` and `error_msg` into what a reader is given: unsealed, as exact JSON text, compacted (GetPromise's output).
+func (s *PostgresStore) decodePromiseColumns(rawStr, errStr sql.NullString) (result, errMsg string, err error) {
 	// cleat#2312: decrypt before compaction -- this feeds the guest's promise
 	// host calls, not only display. `result #>> '{}'` above TEXT-EXTRACTS the
 	// jsonb value, stripping a JSON string scalar's quotes -- so a sealed
@@ -165,12 +178,12 @@ func (s *PostgresStore) GetPromise(ctx context.Context, workflowID, promiseID st
 	// shape, not decryptPayloadJSON's quoted one. See GetWorkflowByID's
 	// identical comment on its own `result #>> '{}'`.
 	// The column is read as its exact JSON text; what `#>> '{}'` would return is derived from it (cleat#3807).
-	resultStr = sql.NullString{String: extractedJSONText(rawStr.String), Valid: rawStr.Valid}
+	resultStr := sql.NullString{String: extractedJSONText(rawStr.String), Valid: rawStr.Valid}
 	extracted := resultStr.String
 	if resultStr.Valid {
 		decrypted, derr := s.decryptTextColumnFromStorage(resultStr.String, "result")
 		if derr != nil {
-			return "", "", "", fmt.Errorf("get promise: %w", derr)
+			return "", "", derr
 		}
 		resultStr.String = decrypted
 	}
@@ -186,11 +199,35 @@ func (s *PostgresStore) GetPromise(ctx context.Context, workflowID, promiseID st
 	if errStr.Valid {
 		decrypted, derr := s.decryptTextColumnFromStorage(errStr.String, "error_msg")
 		if derr != nil {
-			return "", "", "", fmt.Errorf("get promise: %w", derr)
+			return "", "", derr
 		}
 		errStr.String = decrypted
 	}
-	return status, resultStr.String, errStr.String, tx.Commit()
+	return resultStr.String, errStr.String, nil
+}
+
+// refuseSettle answers a guarded settle that changed no row, with ONE read in the same transaction whose WHERE clause is the UPDATE's own minus the status predicate, so
+// "absent" is exactly the set that answered not-found before the guard (cleat#4662). A read that fails returns its own error, not not-found. The stored value is decrypted
+// before it is compared, because a sealed value carries a random nonce and two seals of one value differ.
+func (s *PostgresStore) refuseSettle(ctx context.Context, tx *sql.Tx, what, promiseID, wantStatus, wantValue string) error {
+	var status string
+	var raw, errStr sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT status, result::text, error_msg FROM workflow_promises WHERE promise_id = $1`, promiseID).Scan(&status, &raw, &errStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return settleRefusal(what, promiseID, false, "", "", wantStatus, wantValue)
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s: reading the promise that was not updated: %w", what, promiseID, err)
+	}
+	result, errMsg, err := s.decodePromiseColumns(raw, errStr)
+	if err != nil {
+		return fmt.Errorf("%s %s: reading the promise that was not updated: %w", what, promiseID, err)
+	}
+	stored := result
+	if status == "rejected" {
+		stored = errMsg
+	}
+	return settleRefusal(what, promiseID, true, status, stored, wantStatus, wantValue)
 }
 
 // ListPromises returns all promises for a workflow ordered by creation time.

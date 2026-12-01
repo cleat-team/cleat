@@ -28,6 +28,7 @@ var storeDomainErrors = []struct {
 	{engine.ErrWorkflowNotFound, http.StatusNotFound},
 	{engine.ErrWorkflowDefNotFound, http.StatusNotFound},
 	{engine.ErrPromiseNotFound, http.StatusNotFound},
+	{engine.ErrPromiseAlreadySettled, http.StatusConflict},
 	{engine.ErrRoutingRuleNotFound, http.StatusNotFound},
 	{engine.ErrScheduleNotFound, http.StatusNotFound},
 	{engine.ErrScheduleExists, http.StatusConflict},

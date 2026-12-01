@@ -177,8 +177,9 @@ func TestAPollThatFindsNoUpdateDoesNotEndReplay(t *testing.T) {
 // TestCompletionSettlesOnceAndReplayDoesNotSettleAgain.
 //
 // Without an update_completed event every replay would settle the caller's
-// promise again, and a settle matching no promise reports not-found (#818) --
-// so replay would start erroring on a workflow that had done nothing wrong.
+// promise again. Before cleat#4662 that second settle REWROTE the promise (TestAReplayedUpdateCompletionDoesNotRewriteItsPromise measures it; it
+// was once said to report not-found, #818, and did not); it now changes
+// nothing, but a replay should not be asking at all.
 func TestCompletionSettlesOnceAndReplayDoesNotSettleAgain(t *testing.T) {
 	store := &fakeUpdateStore{pending: []UpdateRequestInfo{
 		{UpdateName: "add", Payload: "{}", PromiseID: "prom-1"},
@@ -203,8 +204,7 @@ func TestCompletionSettlesOnceAndReplayDoesNotSettleAgain(t *testing.T) {
 	}
 	if len(store.resolved) != 1 {
 		t.Errorf("replay settled the promise again: resolved = %v.\n\n"+
-			"The promise was settled on the original run. Settling again reports not-found "+
-			"(#818), so every replay of a completed update would error.", store.resolved)
+			"The promise was settled on the original run; a replay must not settle it again.", store.resolved)
 	}
 }
 
@@ -311,5 +311,30 @@ func TestCompactionPreservesTheUpdateEvents(t *testing.T) {
 				"handler's input and the response/error is what settles the caller's promise.",
 				i, events[i], got[i])
 		}
+	}
+}
+
+// alreadySettledStore is a fakeUpdateStore whose promise settles answer ErrPromiseAlreadySettled, as a real store does for a promise that holds another outcome.
+type alreadySettledStore struct{ fakeUpdateStore }
+
+func (f *alreadySettledStore) ResolvePromise(_ context.Context, promiseID, value string) error {
+	f.resolved = append(f.resolved, promiseID+"|"+value)
+	return ErrPromiseAlreadySettled
+}
+
+// TestASeparateWritesSettleOfAnAlreadySettledPromiseAnswersZero (cleat#4662): with a store that is not an UpdateOutcomeStore the row and the promise are written separately, and a
+// promise that was settled already keeps its first outcome. That is not a failure of the update: failing it would settle a rejection that also finds the promise settled and answer
+// the guest 1, which an SDK raises.
+func TestASeparateWritesSettleOfAnAlreadySettledPromiseAnswersZero(t *testing.T) {
+	store := &alreadySettledStore{}
+	s := newUpdateSession(t, store, nil)
+	if r := s.DurableCompleteUpdate(context.Background(), nil, "add\x00prom-1", `{"v":"second"}`, ""); r != 0 {
+		t.Fatalf("DurableCompleteUpdate answered %d, want 0", r)
+	}
+	if len(store.resolved) != 1 {
+		t.Errorf("resolved = %v, want one attempt", store.resolved)
+	}
+	if len(store.rejected) != 0 {
+		t.Errorf("rejected = %v; a promise already settled must not be followed by a failure settle", store.rejected)
 	}
 }
