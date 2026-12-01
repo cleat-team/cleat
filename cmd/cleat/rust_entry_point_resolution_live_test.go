@@ -127,7 +127,7 @@ func TestRustExampleEntryPointResolutionLive(t *testing.T) {
 			worker.Process.Kill()
 			worker.Wait()
 		}
-		exec.Command("docker", "rm", "-f", containerName).Run()
+		exec.Command("docker", "rm", "-f", "-v", containerName).Run()
 		if t.Failed() {
 			t.Logf("worker output:\n%s", workerOut.String())
 		}
