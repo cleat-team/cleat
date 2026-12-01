@@ -239,7 +239,7 @@ func TestRunCancelledIsPolledBeforeEachStartAndOnlyThen(t *testing.T) {
 	rh := newRecordingHost("a", "after_prior", "b", "c")
 	answers := []bool{false, false, false, false}
 	n := 0
-	opts := hooked(rh, ExecuteOptions{Done: map[string]bool{"prior": true}}, satisfyAllT)
+	opts := hooked(rh, ExecuteOptions{Done: map[string]bool{"prior": true}}, satisfyAll)
 	opts.Cancelled = func() bool {
 		a := answers[n]
 		n++
@@ -269,7 +269,7 @@ func TestRunCancelledIsPolledBeforeEachStartAndOnlyThen(t *testing.T) {
 	rh = newRecordingHost("a", "slow", "b")
 	n = 0
 	answers = []bool{false, false, true}
-	opts = hooked(rh, ExecuteOptions{}, satisfyAllT)
+	opts = hooked(rh, ExecuteOptions{}, satisfyAll)
 	opts.Cancelled = func() bool {
 		a := answers[n]
 		n++
@@ -286,8 +286,6 @@ func TestRunCancelledIsPolledBeforeEachStartAndOnlyThen(t *testing.T) {
 	// a and slow started; a finishes; b is popped and the poll says cancel.
 	wantStatus(t, rep, map[string]Status{"a": StatusDone, "slow": StatusRunning, "b": StatusNotStarted})
 }
-
-func satisfyAllT(*Task, string, error) Disposition { return Satisfied }
 
 func TestRunOnStartBuildsNameInputAndOptions(t *testing.T) {
 	d := hookDAG("p1:a", "b")

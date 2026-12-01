@@ -146,7 +146,8 @@ type ExecuteOptions struct {
 	// OnComplete classifies a task's end. It gets the child's result, or the
 	// error AwaitAnyChild returned for it, or the error OnStart or the child
 	// start returned (then runID is ""). nil means Satisfied on a result and
-	// Abort on an error.
+	// Abort on an error. Satisfied on an error releases the task's dependents
+	// with no output from it, so a default parent_outputs lacks that parent.
 	OnComplete func(t *Task, runID, result string, err error) Disposition
 }
 

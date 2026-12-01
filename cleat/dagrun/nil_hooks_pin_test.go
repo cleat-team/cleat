@@ -206,8 +206,9 @@ func TestExecuteWithOptionsUnknownCompletedRunID(t *testing.T) {
 //
 // Two things in them are today's behaviour and are pinned on purpose even
 // though neither is attractive: a task without a per-task input gets the whole
-// per-task map as its "input", and AwaitAnyChild's ids reach the host in map
-// order (the recording host sorts them, so the pin is on the set).
+// per-task map as its "input", and AwaitAnyChild's ids reached the host in map
+// order in the code these literals were recorded from (Run sorts them now, and
+// the recording host sorts them too, so the pin is on the set).
 var pinWants = map[string]pinWant{
 	"order": {
 		log: []string{
