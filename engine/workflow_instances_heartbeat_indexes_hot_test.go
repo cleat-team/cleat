@@ -1,7 +1,7 @@
 package engine
 
 // cleat#3245 Phase 2 (combined #3272 + #3274, owner decision 2026-10-09: "one
-// combined PR"). Asserts the schema facts migration 015 (folded into
+// combined PR"). Asserts the schema facts the heartbeat-index change (folded into
 // migrations/postgres/001_schema.sql by #3358) is supposed to
 // produce -- not the HOT ratio or WAL cost themselves, which were measured
 // manually on a synthetic population (see cleat#3272's design-note comment)
@@ -49,12 +49,12 @@ func TestWorkflowInstancesFillfactorIsLoweredForHotUpdates(t *testing.T) {
 		if strings.HasPrefix(o, "fillfactor=") {
 			found = true
 			if o == "fillfactor=100" {
-				t.Errorf("workflow_instances fillfactor is still the default (100) -- migration 015's "+
+				t.Errorf("workflow_instances fillfactor is still the default (100) -- that change's "+
 					"whole point is reserving page space for HOT updates; got %q", o)
 			}
 		}
 	}
 	if !found {
-		t.Error("workflow_instances has no fillfactor reloption set at all -- migration 015 should have set one")
+		t.Error("workflow_instances has no fillfactor reloption set at all -- the schema should have set one")
 	}
 }

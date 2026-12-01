@@ -44,7 +44,6 @@ cmd/cleatctl/slackworkspace_test.go	migrations/mysql/103
 cmd/cleatctl/slackworkspace_test.go	migrations/postgres/104
 cmd/cleatctl/speaks_three_dialects_test.go	migrations/mssql/074
 docs/contributor/design/cleat-execution-design.md	015_heartbeat_hot_updates.sql
-docs/contributor/design/cleat-execution-design.md	migration 015
 docs/contributor/design/cleat-execution-design.md	migration 033
 docs/contributor/migrations.md	004_fix_finalize_workflow_status_fence.sql
 docs/contributor/migrations.md	004_scope_plugin_grants_to_the_install.sql
@@ -55,14 +54,12 @@ docs/contributor/plugins/plugin-security.md	077_every_entity_records_when_it_las
 docs/durable-call-intent-design.md	migration 020
 docs/explanation/postgresql-schema.md	001_initial_schema.sql
 docs/explanation/postgresql-schema.md	077_a_plugin_policy_can_use_its_index.sql
-docs/explanation/postgresql-schema.md	migration 015
 docs/explanation/postgresql-schema.md	migration 045
 docs/explanation/postgresql-schema.md	migration 052
 docs/explanation/postgresql-schema.md	migration 074
 docs/explanation/postgresql-schema.md	migration 075
 docs/explanation/postgresql-schema.md	migrations/postgres/072
 docs/operations/egress-policy.md	migrations/postgres/063
-docs/operations/postgresql-sizing.md	migration 015
 docs/operations/upgrading.md	002_constraints.sql
 docs/operations/upgrading.md	007_input_validation_disabled.sql
 docs/operations/upgrading.md	008_rls_fail_closed.sql
@@ -174,7 +171,6 @@ engine/store_children.go	migration 018
 engine/store_children.go	migration 053
 engine/store_defer_phase.go	migration 020
 engine/store_deployment.go	migrations/mssql/036
-engine/store_lifecycle.go	migration 015
 engine/store_lifecycle.go	migration 016
 engine/store_lifecycle.go	migration 018
 engine/store_lifecycle.go	migration 020
@@ -213,7 +209,6 @@ engine/types.go	migration 053
 engine/update_request_key_test.go	migrations/postgres/068
 engine/updater.go	migrations/postgres/068
 engine/workflow_def_tenant_test.go	migration 035
-engine/workflow_instances_heartbeat_indexes_hot_test.go	migration 015
 engine/workflow_list_query.go	migration 033
 migration/a_non_default_schema_test.go	020_event_intent.sql
 migration/catalogdiff/mssql.go	008_app_login.sql

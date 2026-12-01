@@ -250,14 +250,14 @@ that prose yet — not that the column does not exist.
   when the query's predicate implies its filter.
 - `idx_instances_heartbeat` on `(assigned_to)` WHERE `status = 'running'` --
   serves `HeartbeatBatchFenced`'s per-worker lookup. Carried `heartbeat_at`
-  too until migration 015 (folded into migrations/postgres/001_schema.sql by
+  too until the heartbeat-index change (cleat#3245, folded into migrations/postgres/001_schema.sql by
   #3358); that column was never read by any query this
   index serves, and dropping it is one half of what makes a heartbeat
   UPDATE eligible to be HOT (see `idx_instances_stale` below, and
   cleat#3245/#3272/#3274 -- dropping only this one does nothing by itself).
 - `idx_instances_stale` on `(status)` WHERE `status = 'running'` -- the
   reaper's `WHERE status='running' AND heartbeat_at < ...` predicate is a
-  heap scan plus an in-memory sort as of migration 015, not an index range
+  heap scan plus an in-memory sort as of the heartbeat-index change (cleat#3245), not an index range
   scan: `heartbeat_at` was deliberately dropped from this index too, as the
   other half of the same HOT-eligibility fix, trading a bounded,
   periodic reaper-sweep cost (tens of milliseconds, scales with the

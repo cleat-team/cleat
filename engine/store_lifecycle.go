@@ -2103,7 +2103,7 @@ func (s *PostgresStore) ReapStaleInstances(ctx context.Context, timeout time.Dur
 	// than picking arbitrarily.
 	//
 	// cleat#3245 Phase 3 step 3 piece A: the candidate scan now reads
-	// workflow_leases, not workflow_instances. Phase 2 (migration 015 (folded into migrations/postgres/001_schema.sql by #3358))
+	// workflow_leases, not workflow_instances. Phase 2 (the heartbeat-index change, folded into migrations/postgres/001_schema.sql by #3358)
 	// dropped heartbeat_at from every workflow_instances index to make the
 	// heartbeat UPDATE HOT-eligible, so this scan has done a full table scan
 	// plus an in-memory sort of the whole 'running' set since -- the

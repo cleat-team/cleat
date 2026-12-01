@@ -594,6 +594,7 @@ does not refuse, because it cannot tell which side is right.
 - **Writers wait for the whole copy.** `ALGORITHM=INPLACE` is refused (error 1845), so the step is a table copy
   (`COPY, LOCK=SHARED`): reads continue, writes wait. 200,000 schedule rows took 2.1 s on MySQL 8.4.13 on a loaded
   laptop; the table holds one row per schedule. Run it with workers stopped, as every migration is.
+- **This assumes the DSN's `loc` is the driver's default, UTC.** Nothing in the tree sets `loc`; with `loc=Local` on a non-UTC host the Go driver would send local-time literals, the old `timestamp` comparison was right, and `datetime` with `UTC_TIMESTAMP(6)` would be off by the host's offset.
 - **A related defect it removes:** with a session `time_zone` that is not UTC, the old comparison read a schedule as
   due early by the session's offset when the session is ahead of UTC, and late when it is behind (cleat#4686).
 - **Not measured:** MariaDB; a sharded MySQL deployment; the writers' behaviour during the copy; other `timestamp`

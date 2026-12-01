@@ -259,7 +259,7 @@ CREATE INDEX CONCURRENTLY idx_instances_terminal_completed
     ON workflow_instances (tenant_id, status, completed_at)
     WHERE status IN ('done', 'failed', 'terminated');
 
--- Heartbeat lookup (workflow_instances). As of migration 015
+-- Heartbeat lookup (workflow_instances). As of the heartbeat-index change
 -- (folded into migrations/postgres/001_schema.sql by #3358)
 -- (cleat#3245/#3272/#3274), heartbeat_at is NOT in this index -- it was
 -- confirmed unused by this index's only consumer (HeartbeatBatchFenced's
