@@ -115,6 +115,10 @@ var goFixtureExpectations = map[string]string{
 	"updateresults": "",
 	// cleat#4611: the same handlers, waiting for a signal so an update can arrive through the API. Must verify cleanly.
 	"updateresultswait": "",
+	// cleat#4546: update handlers that publish query state and return, dispatched once, so a test can read when the state reached the store. Must verify cleanly.
+	"updatestate": "",
+	// cleat#4546: a long-running run with update handlers that publish query state (one slow, one counting), for the real-worker test. Must verify cleanly.
+	"updatewindow": "",
 	// cleat#4618: creates a promise and awaits it for five minutes, so a test can settle it through the API. Must verify cleanly.
 	"promisewait": "",
 	// cleat#4621: waits (promise, signal, sleep) for longer than MySQL's TIMESTAMP range. Must verify cleanly.
