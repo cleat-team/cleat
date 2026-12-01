@@ -7,6 +7,28 @@
 // dependents are started immediately — the scheduler does not wait for an
 // entire topological level to finish before starting the next level.
 //
+// Run is the same scheduler with hooks: Done (tasks an earlier run finished),
+// Cancelled (polled before each start), OnStart (the caller builds each child's
+// workflow, input and options) and OnComplete, which classifies a child's end as
+// Satisfied, Blocked, Stop, Drain or Abort. It returns a Report with a status for
+// every task. ExecuteWithOptions is a call to Run, and with no hook set the two
+// make the same host calls in the same order. The running children's run IDs
+// are handed to AwaitAnyChild sorted; the engine compares them as a set.
+//
+// Task.Fn and TaskContext stay because they are exported API: AddTask takes a
+// TaskFunc and existing callers pass one, and LoadFromJSON derives WorkflowName
+// from a spec's fn name. The executor starts every child by WorkflowName or Name
+// and never calls Fn; within this repository only the package's tests call it.
+//
+// Cancelled written with PollCancellation does not see a cancel after a resume
+// on a worker that does not keep the run resident: the first poll after the
+// resume, made at the end of recorded history before any recording call has
+// run, answers "not cancelled" because the engine is still in replay mode there
+// (measured 2026-12-01, cmd/cleat-worker's TestADagRunReportsEveryTaskOnARealWorker;
+// tracked as cleat#4691). A Cancelled that polls a signal with PollSignal stopped
+// in every case: PollSignal records no event, and its answer is derived from
+// recorded state. See docs/reference/sdk-api.md.
+//
 // This is a pure library built on existing HostCalls primitives
 // (ChildWorkflowWithOptions, AwaitAnyChild). No new WASM imports, no schema
 // changes.
@@ -25,9 +47,8 @@
 // which need no SDK import at all. See plugins/dag's package doc for that
 // half and why cmd/cleat only ever needed it.
 //
-// THIS DIRECTIVE IS LOAD-BEARING AND WAS INERT UNTIL cleat#1617. DAG.startChild
-// calls h.ChildWorkflowWithOptions and DAG.ExecuteWithOptions calls
-// h.AwaitAnyChild, both on a HostCalls the workflow handed in -- so a workflow
+// THIS DIRECTIVE IS LOAD-BEARING AND WAS INERT UNTIL cleat#1617. DAG.Run
+// calls h.ChildWorkflowWithOptions and h.AwaitAnyChild, both on a HostCalls the workflow handed in -- so a workflow
 // that uses a DAG never NAMES either call, and the usage scan that walks the
 // workflow's own source finds neither. This line is what wires them.
 //
@@ -62,8 +83,10 @@ type RawMessage = json.RawMessage
 
 // Task represents a single node in the DAG.
 type Task struct {
-	Name         string
-	Parents      []string
+	Name    string
+	Parents []string
+	// Fn is kept for callers that run the task body themselves. The executor
+	// never calls it: it starts a child workflow named WorkflowName, or Name.
 	Fn           func(ctx *TaskContext) (string, error)
 	Priority     int
 	WorkflowName string // the workflow name to call (from spec Fn); empty means use Name
@@ -72,6 +95,11 @@ type Task struct {
 }
 
 // TaskContext provides the task with HostCalls and access to parent outputs.
+//
+// It is for callers that run a task body themselves (the package's own test
+// double; generated code only passes a function to AddTask). The executor starts every child by
+// WorkflowName/Name and never calls Task.Fn, so a TaskContext is never built
+// by Run or ExecuteWithOptions.
 type TaskContext struct {
 	H            cleat.HostCalls
 	Input        any
@@ -84,11 +112,43 @@ type DAG struct {
 	outputs map[string]string // results from the last Execute call
 }
 
-// ExecuteOptions controls DAG execution behavior.
+// ExecuteOptions controls DAG execution behavior. The zero value, and any nil
+// hook, reproduces what ExecuteWithOptions did before the hooks existed:
+// every returned result is Satisfied and every error is an Abort.
 type ExecuteOptions struct {
 	// MaxParallelism limits the number of child workflows that may run
 	// concurrently. 0 means unlimited (all ready tasks are started at once).
 	MaxParallelism int
+
+	// Done names tasks an earlier run finished. They are not started, are
+	// reported StatusDone, and satisfy their dependents whatever the state of
+	// their own parents. They have NO output: Output(name) is "" and they are
+	// absent from any parent_outputs. A name that is not a task is an error,
+	// returned before any host call. With OnStart nil, Run refuses a Done set
+	// that would hand a dependent (one without a WorkflowName) a parent_outputs
+	// missing a Done parent; set OnStart to build that input yourself.
+	Done map[string]bool
+
+	// Cancelled is polled before each start, and only then: not for Done tasks
+	// and not while draining. Call the host method INSIDE the closure, as in
+	// func() bool { _, found, _ := h.PollSignal("cancel"); return found }: the
+	// build finds the host call by reading the call expression, and a missing
+	// import makes the poll answer false without saying so. Prefer PollSignal to
+	// h.PollCancellation(), which can miss a cancel after a resume (cleat#4691,
+	// see the package doc).
+	Cancelled func() bool
+
+	// OnStart builds a task's child workflow. nil means the start
+	// ExecuteWithOptions always made: the workflow named WorkflowName or Name,
+	// an input built from Run's input, and options {Priority: task.Priority}.
+	OnStart func(t *Task) (Start, error)
+
+	// OnComplete classifies a task's end. It gets the child's result, or the
+	// error AwaitAnyChild returned for it, or the error OnStart or the child
+	// start returned (then runID is ""). nil means Satisfied on a result and
+	// Abort on an error. Satisfied on an error releases the task's dependents
+	// with no output from it, so a default parent_outputs lacks that parent.
+	OnComplete func(t *Task, runID, result string, err error) Disposition
 }
 
 // NewDAG creates a new empty DAG.
@@ -162,136 +222,8 @@ func (d *DAG) Execute(h cleat.HostCalls, input any) error {
 //   - map[string]RawMessage — per-task inputs keyed by task name
 //   - any other value — used as the input for all tasks
 func (d *DAG) ExecuteWithOptions(h cleat.HostCalls, input any, opts ExecuteOptions) error {
-	if err := d.validate(); err != nil {
-		return err
-	}
-
-	// Validate structure with topological sort (also catches cycles).
-	if _, err := d.TopologicalSort(); err != nil {
-		return err
-	}
-
-	d.outputs = make(map[string]string)
-
-	// Build dependency graph.
-	unsatisfied := make(map[string]int)     // task name -> count of unsatisfied deps
-	dependents := make(map[string][]string) // task name -> dependent task names
-
-	for name, task := range d.tasks {
-		unsatisfied[name] = len(task.Parents)
-		for _, parent := range task.Parents {
-			dependents[parent] = append(dependents[parent], name)
-		}
-	}
-
-	// Initialize ready queue with root tasks (no unsatisfied dependencies).
-	var ready []*Task
-	for name, deg := range unsatisfied {
-		if deg == 0 {
-			ready = append(ready, d.tasks[name])
-		}
-	}
-	sortTasksByPriority(ready)
-
-	maxParallel := opts.MaxParallelism
-	if maxParallel <= 0 {
-		maxParallel = len(d.tasks)
-	}
-
-	running := make(map[string]*Task) // runID -> task
-	perTaskInputs, _ := input.(map[string]RawMessage)
-	if perTaskInputs == nil {
-		// Also accept map[string]string as a convenience for callers holding
-		// pre-encoded JSON strings.
-		if strMap, ok := input.(map[string]string); ok {
-			perTaskInputs = make(map[string]RawMessage, len(strMap))
-			for k, v := range strMap {
-				perTaskInputs[k] = RawMessage(v)
-			}
-		}
-	}
-
-	for len(ready) > 0 || len(running) > 0 {
-		// Start as many ready tasks as the parallelism limit allows.
-		for len(ready) > 0 && len(running) < maxParallel {
-			task := ready[0]
-			ready = ready[1:]
-
-			runID, err := d.startChild(h, task, input, perTaskInputs)
-			if err != nil {
-				return err
-			}
-			running[runID] = task
-		}
-
-		if len(running) == 0 {
-			break
-		}
-
-		// Collect runIDs for AwaitAnyChild.
-		runIDs := make([]string, 0, len(running))
-		for rid := range running {
-			runIDs = append(runIDs, rid)
-		}
-
-		// Wait for at least one child to complete.
-		completedRunID, result, awaitErr := h.AwaitAnyChild(runIDs)
-		if awaitErr != nil {
-			// Name the task. AwaitAnyChild returns the run ID alongside the
-			// error, and discarding it here produced "dag: await any child
-			// failed: <child's message>" -- which, in a DAG of twenty tasks,
-			// does not say which one. %w rather than %v so a caller can still
-			// match the child's own error.
-			if task := running[completedRunID]; task != nil {
-				return fmt.Errorf("dag: task %q failed: %w", task.Name, awaitErr)
-			}
-			return fmt.Errorf("dag: await any child failed: %w", awaitErr)
-		}
-
-		task := running[completedRunID]
-		delete(running, completedRunID)
-		if task == nil {
-			return fmt.Errorf("dag: internal error: completed child %q not found in running set", completedRunID)
-		}
-
-		d.outputs[task.Name] = result
-
-		// Enqueue newly-unblocked dependents.
-		for _, depName := range dependents[task.Name] {
-			unsatisfied[depName]--
-			if unsatisfied[depName] == 0 {
-				depTask := d.tasks[depName]
-				if depTask == nil {
-					return fmt.Errorf("dag: internal error: dependent %q not found in tasks", depName)
-				}
-				ready = insertSortedByPriority(ready, depTask)
-			}
-		}
-	}
-
-	return nil
-}
-
-// startChild creates a single child workflow for the given task.
-func (d *DAG) startChild(h cleat.HostCalls, task *Task, defaultInput any, perTaskInputs map[string]RawMessage) (string, error) {
-	inputJSON, err := d.taskInput(task, defaultInput, perTaskInputs)
-	if err != nil {
-		return "", err
-	}
-
-	wfName := task.WorkflowName
-	if wfName == "" {
-		wfName = task.Name
-	}
-	inputStr := "{}"
-	if len(inputJSON) > 0 {
-		inputStr = string(inputJSON)
-	}
-	runID, err := h.ChildWorkflowWithOptions(wfName, inputStr, cleat.ChildWorkflowOptions{Priority: task.Priority})
-	if err != nil {
-		return "", fmt.Errorf("dag: failed to start child workflow %s: %v", task.Name, err)
-	}
-	return runID, nil
+	_, err := d.Run(h, input, opts)
+	return err
 }
 
 // sortTasksByPriority sorts tasks by priority (lower = higher priority),

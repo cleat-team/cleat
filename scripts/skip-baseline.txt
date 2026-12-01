@@ -150,6 +150,7 @@ cmd/cleat-worker	TestWorkerRefusesToBootWithAMisconfiguredIdempotencyKeyOp	2
 cmd/cleat-worker	TestWorkerRefusesToBootWithAnUndeclaredAmbiguityLookupOp	2
 cmd/cleat-worker	buildPythonExample	1
 cmd/cleat-worker	containerForDSN	1
+cmd/cleat-worker	newDagRunEnv	1
 cmd/cleat-worker	newMSSQLRotationRig	1
 cmd/cleat-worker	newMySQLRotationRig	1
 cmd/cleat-worker	newPostgresRotationRig	1

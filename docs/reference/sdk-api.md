@@ -1196,3 +1196,93 @@ names the flag.
 agent's per-turn step a stream rather than a single recorded event, which is a
 different durability question, and it is deliberately left out rather than
 half-implemented.
+
+## DAGs -- `cleat/dagrun`
+
+`cleat/dagrun` runs a graph of child workflows with an event-driven scheduler: a task starts as soon as its own parents are done, not when its whole level is. It is library code
+compiled into the guest, built on `ChildWorkflowWithOptions` and `AwaitAnyChild`, and needs no host call of its own.
+
+`DAG.Execute` and `DAG.ExecuteWithOptions` start every task as a child named `WorkflowName` (or the task name), treat every returned result as success, and abort the whole DAG on
+the first error. `DAG.Run` is the same scheduler with hooks, and returns a `Report`; with no hook set it makes the same host calls in the same order, and `ExecuteWithOptions` is a
+call to it.
+
+| `ExecuteOptions` field | what it does |
+|---|---|
+| `MaxParallelism` | at most this many children running at once; 0 is unlimited |
+| `Done` | tasks an earlier run finished: not started, reported `done`, and they satisfy their dependents. They have **no output** |
+| `Cancelled` | polled before each start (and only then); true stops the run |
+| `OnStart` | builds a task's `Start{Workflow, Input, Options}`, so the caller sets the input and the child's options (a `ParentClosePolicy`, a priority) |
+| `OnComplete` | classifies a task's end, including a normal result that means "failed", as a `Disposition` |
+
+| `Disposition` | the task is | and then |
+|---|---|---|
+| `Satisfied` | `done` | its dependents may run |
+| `Blocked` | `failed` | its dependents, transitively, are `blocked`; the rest keeps running |
+| `Stop` | `failed` | start nothing more and return now; running children follow their `ParentClosePolicy` |
+| `Drain` | `failed` | start nothing more, await every running child (calling `OnComplete` for each), then return |
+| `Abort` | `failed` | return an error now |
+
+`Report.Status` has one entry per task (`done`, `failed`, `blocked`, `running`, `not_started`), including when `Run` returns an error; `Report.Stopped` is true after a true
+`Cancelled`, `Stop` or `Drain`.
+
+```go
+// A decomposition: each leaf is a child workflow, a "failed" phase blocks only its own dependents.
+d := dagrun.NewDAG()
+d.AddTask("design", nil, nil)
+d.AddTask("build", []string{"design"}, nil)
+d.AddTask("docs", []string{"design"}, nil)
+d.AddTask("ship", []string{"build", "docs"}, nil)
+
+rep, err := d.Run(h, nil, dagrun.ExecuteOptions{
+	Done: map[string]bool{"design": true}, // an earlier run finished it
+	Cancelled: func() bool {
+		// Call the host method INSIDE the closure: the build finds the host call by reading the
+		// call expression, and a bare method value would not be found.
+		_, found, _ := h.PollSignal("cancel") // see "Cancelling" below for why a signal
+		return found
+	},
+	OnStart: func(t *dagrun.Task) (dagrun.Start, error) {
+		in, err := json.Marshal(map[string]string{"__entry_point": "leaf", "name": t.Name})
+		return dagrun.Start{
+			Workflow: "my-leaf",
+			Input:    string(in),
+			Options:  cleat.ChildWorkflowOptions{ParentClosePolicy: cleat.ParentClosePolicyTerminate},
+		}, err
+	},
+	OnComplete: func(t *dagrun.Task, runID, result string, err error) dagrun.Disposition {
+		if err != nil {
+			return dagrun.Blocked // a child that errored blocks its dependents; the DAG goes on
+		}
+		var r struct{ FinalPhase string `json:"final_phase"` }
+		_ = json.Unmarshal([]byte(result), &r)
+		if r.FinalPhase == "failed" {
+			return dagrun.Blocked
+		}
+		return dagrun.Satisfied // return a disposition on every path
+	},
+})
+```
+
+**Things a caller meets, stated here because each one surprised a reader of the code.**
+
+1. `Stop`, `Drain` and `Abort` record the **triggering task as `failed`**, even when its own result was a success. A caller that reports an end for every task from the
+   `Report` keeps its own record of that child's result.
+2. The zero `Disposition` is `Satisfied`: an `OnComplete` path that returns a variable it never set releases the task's dependents.
+3. A `Done` task has no output. With no `OnStart`, `Run` refuses (before any host call) a `Done` set that would hand a dependent without a `WorkflowName` a `parent_outputs`
+   missing a `Done` parent; set `OnStart` and build that input yourself.
+4. `h.NowMs()` inside a hook is the time of the last recorded event, not the instant a child started.
+5. Hooks run in the workflow between host calls, so they must be deterministic.
+6. `Run` passes the running children's IDs to `AwaitAnyChild` **sorted**. The engine compares them as a set, so the order does not affect replay.
+7. `Task.Fn` and `TaskContext` are for callers that run a task body themselves (a test double; generated code only passes a function to `AddTask`). The executor never calls `Fn`; it starts a child workflow.
+
+**Drain.** `OnComplete` is called for each child that ends during the drain, in the order `AwaitAnyChild` answers them. During a drain `Satisfied` marks the task `done` and
+`Blocked` marks it `failed` with its dependents `blocked`, but nothing starts, so a dependent a `Satisfied` released stays `not_started`. `Cancelled` is not polled during a
+drain, and a drain makes no kind of host call the main loop does not make.
+
+**Stop.** Children still running when `Run` returns are left to their `ParentClosePolicy`. With `ParentClosePolicyTerminate`, measured 2026-12-01 on a real worker over
+PostgreSQL (`go test ./cmd/cleat-worker/ -run TestADagRunReportsEveryTaskOnARealWorker`), both running children read `terminated` after the parent finished.
+
+**Cancelling.** Measured 2026-12-01 with the same test: a `Cancelled` written with `h.PollCancellation()` stops the next start while the worker holds the run, and **does not**
+when the run replays at a resume (the worker started with `--resident-max-runs=0`, as after a restart or reclaim of the parent): the whole chain ran, with no divergence logged.
+The poll that missed it was a fresh one at the end of recorded history: the engine is still in replay mode there until a recording call runs, so `PollCancellation` answers false (tracked as cleat#4691). Written with `h.PollSignal("<name>")` and a signal sent to cancel, it stopped in both
+cases (`PollSignal` records no event; its answer comes from recorded state). Prefer the signal recipe where the parent may be replayed.

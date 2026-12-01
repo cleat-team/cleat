@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **`dagrun.DAG.Run` takes hooks, so an orchestrator can use the event-driven scheduler instead of writing a level loop (cleat#4538).** `ExecuteOptions` gained `Done` (tasks an earlier run finished), `Cancelled` (polled before each start), `OnStart` (the caller builds each child's workflow, input and options, such as `ParentClosePolicyTerminate`) and `OnComplete`, which classifies a child's end as `Satisfied`, `Blocked`, `Stop`, `Drain` or `Abort`, so a result that means "failed" blocks only its own dependents. `Run` returns a `Report` with a status for every task. `ExecuteWithOptions` is unchanged and calls it; with no hook set it makes the same host calls in the same order. The running children's IDs reach `AwaitAnyChild` sorted, which the engine compares as a set.
