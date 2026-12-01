@@ -175,7 +175,7 @@ binary ships, and refuses when a recorded version:
   new checksum, and every 0.5.0 to 0.6.x worker refuses it at version 1 as a foreign chain:
   `version 1: database has 001_schema.sql (5efe9d21...); this binary ships 001_schema.sql (00efd767...)`
   (measured 2026-12-01 with a worker built from this tree with the earlier `001` and the earlier check, not a
-  published release).
+  published release; the commands are in the "Existing databases" section of cleat#4693).
 
 The refusal happens at `--migrate-only`, at a normal start and at
 `--migrate-on-start`, before the runner creates or alters anything, before plugin
