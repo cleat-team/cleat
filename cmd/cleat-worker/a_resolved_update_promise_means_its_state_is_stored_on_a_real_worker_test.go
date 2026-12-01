@@ -317,7 +317,9 @@ func TestAResolvedUpdatePromiseMeansItsStateIsStoredOnARealWorker(t *testing.T) 
 				}
 				w.waitSettled(t, id, p2, 20*time.Second)
 				if final := readStateKey(w.do, id, "v"); final != "2" {
-					t.Errorf("round %d: after both updates v=%q; want \"2\"", r, final)
+					// Show what the API said, not only the decoded value: "" is what readStateKey answers for a reply it cannot decode, so the bare value cannot say which it was.
+					code, body := w.do("GET", "/api/workflows/"+id+"/query?key=v", "")
+					t.Errorf("round %d: after both updates v=%q; want \"2\" (read again: HTTP %d %s)", r, final, code, body)
 				}
 				_, _ = w.do("POST", "/api/workflows/"+id+"/signal", `{"signal_name":"done","payload":"x"}`)
 			}
