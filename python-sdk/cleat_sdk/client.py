@@ -88,6 +88,22 @@ class StartResult:
     created_at: str | None
 
 
+@dataclass(frozen=True)
+class QueryResult:
+    """What a read of a run's published state answers (:meth:`CleatClient.query_with_version`).
+
+    ``state`` is every key the run published, as ``{key: value}`` with values parsed from JSON.
+    ``state_version`` is how many writes have changed that state: ``0`` until the run first
+    publishes, and ``None`` when the worker sent none because it is older than cleat#4552, which
+    is never read as ``0``. The worker reads the version BEFORE the state, so the state is at
+    least as new as the version says. Pass it back as ``min_state_version`` to read "state at
+    least this new".
+    """
+
+    state: dict[str, Any]
+    state_version: int | None
+
+
 class CleatAPIError(RuntimeError):
     """The worker answered a request with an error status.
 
@@ -413,21 +429,75 @@ class CleatClient:
         state = json.loads(response).get("state") or {}
         return {k: _decode_json_or_text(v) for k, v in state.items()}
 
-    def get_workflow_status(self, run_id: str) -> dict:
+    def query_with_version(
+        self,
+        run_id: str,
+        *,
+        min_state_version: int | None = None,
+        wait_ms: int | None = None,
+    ) -> QueryResult:
+        """Everything a run has published, with the version it was read at, optionally waiting for a version.
+
+        ``GET /api/workflows/{id}/query``. With ``min_state_version`` the worker waits until the run's published
+        state is at least that new (``wait_ms`` bounds it: default 5000, at most 30000, ``0`` reads once and does
+        not wait) and then answers.
+
+        Raises
+        ------
+        CleatAPIError
+            With ``detail == "state_version_not_reached"`` (status 409) when the wait ended with the run still
+            below the version and still able to publish: ask again. With ``detail == "state_version_unreachable"``
+            (409) when the run has settled below it: asking again never helps. With status 429 when the worker is
+            already holding as many waits as it allows; that says nothing about the run. Branch on ``detail``.
+        """
+        path = f"/api/workflows/{self._seg(run_id)}/query"
+        if min_state_version is not None:
+            params = [("min_state_version", str(int(min_state_version)))]
+            if wait_ms is not None:
+                params.append(("wait_ms", str(int(wait_ms))))
+            path += "?" + urllib.parse.urlencode(params)
+        _status, response = self._request("GET", path)
+        body = json.loads(response)
+        state = body.get("state") or {}
+        version = body.get("state_version")
+        return QueryResult(
+            state={k: _decode_json_or_text(v) for k, v in state.items()},
+            state_version=int(version) if version is not None else None,
+        )
+
+    def get_workflow_status(
+        self,
+        run_id: str,
+        *,
+        min_state_version: int | None = None,
+        wait_ms: int | None = None,
+    ) -> dict:
         """Get the current status of a workflow.
+
+        With ``min_state_version`` the worker first waits until the run's published state is at least that new
+        (see :meth:`query_with_version` for the bound and the refusals), so a status read right after an update
+        answers with the state that update published.
 
         Returns
         -------
         dict
             The run as the worker reports it: ``id``, ``status``, ``result``,
-            ``error``, ``generation`` and timestamps.
+            ``error``, ``generation`` and timestamps, and ``state_version`` (how many
+            writes have changed the state the run published; absent from a worker older
+            than cleat#4552).
 
         Raises
         ------
         CleatAPIError
             If the worker returns an error.
         """
-        _status, response = self._request("GET", f"/api/workflows/{self._seg(run_id)}")
+        path = f"/api/workflows/{self._seg(run_id)}"
+        if min_state_version is not None:
+            params = [("min_state_version", str(int(min_state_version)))]
+            if wait_ms is not None:
+                params.append(("wait_ms", str(int(wait_ms))))
+            path += "?" + urllib.parse.urlencode(params)
+        _status, response = self._request("GET", path)
         return json.loads(response)
 
     def list(

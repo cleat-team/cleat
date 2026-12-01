@@ -899,6 +899,7 @@ func TestMySQLStore_GetWorkflowByID_Found(t *testing.T) {
 			// this row already supplies for assigned_to: a scan that read the
 			// lease column twice would pass against a matching value.
 			"worker-7",
+			int64(3), // query_state_version (cleat#4552)
 		),
 	}, nil)
 	wf, err := store.GetWorkflowByID(testCtx, "wf-1")
@@ -910,6 +911,10 @@ func TestMySQLStore_GetWorkflowByID_Found(t *testing.T) {
 	}
 	// cleat#887, as in the PostgreSQL test: supplied by the fake row, so it
 	// must reach the struct rather than being scanned and dropped.
+	// cleat#4552: supplied by the fake row, so a scan that dropped the column would leave this green.
+	if wf != nil && (wf.StateVersion == nil || *wf.StateVersion != 3) {
+		t.Errorf("StateVersion = %v, want 3", wf.StateVersion)
+	}
 	if wf != nil && wf.ContinuedFrom != "wf-0" {
 		t.Errorf("ContinuedFrom = %q, want %q", wf.ContinuedFrom, "wf-0")
 	}
@@ -1606,10 +1611,11 @@ func TestMySQLStore_GetWorkflowByID_NullOptionals(t *testing.T) {
 			int64(0), // reclaim_count (never reclaimed)
 			nil,      // parent_workflow_id (NULL: top-level run)
 			time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), // created_at (NOT NULL in the schema)
-			"",    // pending_terminal_status (none pending)
-			false, // cancellation_requested (NOT NULL, default false)
-			"",    // cancellation_reason (COALESCE of NULL: never cancelled)
-			"",    // completed_by (COALESCE of NULL: still running, no worker recorded)
+			"",       // pending_terminal_status (none pending)
+			false,    // cancellation_requested (NOT NULL, default false)
+			"",       // cancellation_reason (COALESCE of NULL: never cancelled)
+			"",       // completed_by (COALESCE of NULL: still running, no worker recorded)
+			int64(0), // query_state_version (cleat#4552: a run that has published nothing)
 		),
 	}, nil)
 	wf, err := store.GetWorkflowByID(testCtx, "wf-1")

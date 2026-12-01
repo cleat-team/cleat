@@ -62,6 +62,7 @@ type mockStore struct {
 	reapStaleInstancesFn               func(ctx context.Context, timeout time.Duration) (int, error)
 	getQueryStateFn                    func(ctx context.Context, workflowID, key string) (string, error)
 	listQueryStateFn                   func(ctx context.Context, workflowID string) (map[string]string, error)
+	readQueryStateVersionFn            func(ctx context.Context, runID string) (engine.QueryStateVersionInfo, bool, error)
 	listWorkflowsFn                    func(ctx context.Context, filter engine.WorkflowFilter) ([]engine.WorkflowInstance, error)
 	countWorkflowsFn                   func(ctx context.Context, filter engine.WorkflowFilter) (int, error)
 	getWorkflowByIDFn                  func(ctx context.Context, id string) (*engine.WorkflowInstance, error)
@@ -337,6 +338,15 @@ func (m *mockStore) GetQueryState(ctx context.Context, workflowID, key string) (
 		return m.getQueryStateFn(ctx, workflowID, key)
 	}
 	return "", nil
+}
+
+// ReadQueryStateVersion makes mockStore an engine.QueryStateVersionReader (cleat#4552). With no readQueryStateVersionFn it answers "no such run", which a response
+// reads as "no version to report", so every existing test of the query endpoints sees the bodies it always saw.
+func (m *mockStore) ReadQueryStateVersion(ctx context.Context, runID string) (engine.QueryStateVersionInfo, bool, error) {
+	if m.readQueryStateVersionFn != nil {
+		return m.readQueryStateVersionFn(ctx, runID)
+	}
+	return engine.QueryStateVersionInfo{}, false, nil
 }
 
 func (m *mockStore) ListQueryState(ctx context.Context, workflowID string) (map[string]string, error) {

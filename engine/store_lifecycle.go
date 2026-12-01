@@ -2036,7 +2036,7 @@ func (s *PostgresStore) completeLeaseRow(ctx context.Context, tx *sql.Tx, workfl
 // which call this.
 func (s *PostgresStore) writeResultPayload(ctx context.Context, tx *sql.Tx, workflowID string, sealedResult, sealedQS any) error {
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_payloads SET result = $2, query_state = $3, completed_at = now() WHERE id = $1
+		UPDATE workflow_payloads SET result = $2, query_state_version = query_state_version + (query_state IS DISTINCT FROM $3)::int, query_state = $3, completed_at = now() WHERE id = $1
 	`, workflowID, sealedResult, sealedQS); err != nil {
 		return fmt.Errorf("mirror payload row: %w", err)
 	}
@@ -2055,7 +2055,9 @@ func (s *PostgresStore) writeResultPayload(ctx context.Context, tx *sql.Tx, work
 func (s *PostgresStore) writeErrorPayload(ctx context.Context, tx *sql.Tx, workflowID string, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam any) error {
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_payloads
-		SET error_msg = $2, error_code = $3, error_op = $4, query_state = COALESCE($5::jsonb, query_state), completed_at = now()
+		SET error_msg = $2, error_code = $3, error_op = $4,
+		    query_state_version = query_state_version + (COALESCE($5::jsonb, query_state) IS DISTINCT FROM query_state)::int,
+		    query_state = COALESCE($5::jsonb, query_state), completed_at = now()
 		WHERE id = $1
 	`, workflowID, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam); err != nil {
 		return fmt.Errorf("mirror payload row: %w", err)

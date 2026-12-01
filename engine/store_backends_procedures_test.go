@@ -65,6 +65,7 @@ import (
 // into the regenerated 003 and deleted them, so it is one entry again.
 var postgresProcedureMigrations = []string{
 	"003_procedures.sql",
+	"013_query_state_carries_a_version.sql", // cleat#4552: finalize_workflow_status bumps query_state_version
 }
 
 // ONE entry since the cleat#3348 re-compaction, for the same reason the
@@ -77,6 +78,7 @@ var postgresProcedureMigrations = []string{
 // folded in -- cleat#3348 is what finally did that, and deleted the file.
 var mysqlProcedureMigrations = []string{
 	"003_procedures.sql",
+	"014_query_state_carries_a_version.sql", // cleat#4552: finalize_workflow_status bumps query_state_version
 }
 
 // ONE entry since the cleat#2434 rebaseline, for the same reason the Postgres
@@ -91,6 +93,7 @@ var mysqlProcedureMigrations = []string{
 // regenerated 003_procedures.sql and no longer exists as a separate file.
 var mssqlProcedureMigrations = []string{
 	"003_procedures.sql",
+	"022_query_state_carries_a_version.sql", // cleat#4552: finalize_workflow_status bumps query_state_version
 }
 
 // Every Postgres-backed subtest that goes through PostgresBackend.Setup

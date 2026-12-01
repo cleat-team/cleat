@@ -694,8 +694,12 @@ the segment ended, so a read made the moment the promise settled could return th
 PostgreSQL: 10 of 10 such reads with two updates in one wake, and 6 of 10 with one).
 
 - **If the state cannot be stored, the update fails** instead of resolving: its promise is rejected with a reason that
-  says the outcome could not be stored and that the run's published state is still the previous one. The handler ran
-  once and is not run again, and what it set is stored when the segment ends, as before.
+  says the outcome could not be stored and that the run's published state is still the previous one. **The handler
+  RAN** (its side effects happened) **and is not run again**, and what it set is stored when the segment ends, as
+  before. So a client that sees this rejection must not retry the update blindly: a retry runs the handler a second
+  time. Treat it as "done, outcome unknown", and read the run's state (or ask for a `state_version` as below) before
+  deciding. The rejection text starts `the update ran but its outcome could not be stored`; branch on that, not on
+  the rest of the sentence, which carries the store's own error.
 - **An engine used as a library** (`engine.NewEngine` with no `engine.WithQueryStatePublisher`) keeps the old
   behaviour: the state is stored when the segment ends and a promise may settle first. `cleat-worker` always installs
   one.
@@ -704,8 +708,9 @@ PostgreSQL: 10 of 10 such reads with two updates in one wake, and 6 of 10 with o
   segment, after the caller was told the update resolved. A store that is only briefly unavailable loses nothing: the
   event is written when it is back, the promise stays resolved with its first answer, and the handler's request is not
   delivered twice (cleat#4662).
-- A reader that is not the caller of the update, such as another service reading the same state, still has no way to
-  ask for "at least this new": that is cleat#4552.
+- **A reader that is not the caller of the update can ask for "at least this new" (cleat#4552).** Every run carries a
+  `state_version`, and `min_state_version=<n>` on a read waits until the run's published state is at least that
+  version. See [Read a run's state at least as new as one you have seen](../how-to/find-a-run.md#read-state-at-least-as-new-as-one-you-have-seen).
 
 > **What a workflow result may contain** is a cross-backend contract, not a
 > cleat rule: the intersection of what PostgreSQL, MySQL and SQL Server accept.
@@ -834,7 +839,9 @@ h.LogKV("payment processed", "amount", 5000, "currency", "USD")
 SetQueryState(key, value string)
 ```
 
-Sets workflow state that is visible via the REST API (`GET /api/workflows/:id/query?key=X`).
+Sets workflow state that is visible via the REST API (`GET /api/workflows/:id/query?key=X`). Each change to a run's
+published state moves its `state_version`, which a reader can wait on (`min_state_version`): see
+[Find a run](../how-to/find-a-run.md#read-state-at-least-as-new-as-one-you-have-seen).
 
 Published state is how an app finds a run: see [Find a run by a value it published](../how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`. The listing also takes `state_ne.<key>`, `state_in.<key>`, `state_not_in.<key>` and `include=state` / `state_keys` (the same page then carries each run's state, one request instead of one per run): see the same how-to. It also orders oldest first (`direction=asc`) and pages by cursor (`cursor=`, from `X-Next-Cursor`); the Python client's `list_page` returns the cursor with the page.
 

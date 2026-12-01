@@ -66,7 +66,8 @@ func listedStateColumn(include bool, qualifier string) string {
 	if !include {
 		return ""
 	}
-	return ", " + qualifier + "query_state"
+	// The version rides with the state it versions (cleat#4552): one is not useful without the other, and a listing that has the state has already paid for the row.
+	return ", " + qualifier + "query_state, " + qualifier + "query_state_version"
 }
 
 // setListedState decodes one listed row's state column into wf, for a listing that asked for it. open turns

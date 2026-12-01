@@ -87,7 +87,9 @@ func (s *PostgresStore) MarkFailureForDeferPhase(ctx context.Context, runID, wor
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_payloads
-		SET error_msg = $2, error_code = $3, error_op = $4, query_state = COALESCE($5::jsonb, query_state)
+		SET error_msg = $2, error_code = $3, error_op = $4,
+		    query_state_version = query_state_version + (COALESCE($5::jsonb, query_state) IS DISTINCT FROM query_state)::int,
+		    query_state = COALESCE($5::jsonb, query_state)
 		WHERE id = $1
 	`, runID, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam); err != nil {
 		return fmt.Errorf("mark failure for defer phase: payload: %w", err)
@@ -122,9 +124,10 @@ func (s *MySQLStore) MarkFailureForDeferPhase(ctx context.Context, runID, worker
 		    defer_phase_deadline = `+deferPhaseDeadlineMySQL+`,
 		    next_wake_at = NOW(6), completed_by = assigned_to, assigned_to = NULL,
 		    error_msg = ?, error_code = ?, error_op = ?,
+		    query_state_version = query_state_version + IF(query_state <=> COALESCE(CAST(? AS JSON), query_state), 0, 1),
 		    query_state = COALESCE(?, query_state)
 		WHERE id = ? AND assigned_to = ? AND generation = ? AND tenant_id = ?
-	`, statusTerminating, f.Status, f.ErrorMsg, f.ErrorCode, f.ErrorOp, qsParam, runID, workerID, generation, s.tenantID)
+	`, statusTerminating, f.Status, f.ErrorMsg, f.ErrorCode, f.ErrorOp, qsParam, qsParam, runID, workerID, generation, s.tenantID)
 	if err != nil {
 		return fmt.Errorf("mark failure for defer phase: %w", err)
 	}
@@ -148,6 +151,8 @@ var mssqlMarkFailureForDeferPhase = fmt.Sprintf(`
 		    defer_phase_deadline = %s,
 		    next_wake_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL,
 		    error_msg = @p6, error_code = @p7, error_op = @p8,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND COALESCE(@p9, query_state) IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = COALESCE(@p9, query_state) COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
 		    query_state = COALESCE(@p9, query_state)
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p3 AND tenant_id = @p10
 	`, deferPhaseDeadlineMSSQL)
