@@ -60,8 +60,12 @@ type BoxedHandler = Box<dyn Fn(&str) -> Result<Json, String>>;
 /// wrapped once with [`Json::raw`] and never encoded a second time.
 ///
 /// Bare text does not compile, and the field cannot be written from outside this module. Both
-/// examples below must fail to compile, with the error named, and the control beside them must
-/// compile, so a failure is about the line and not about the harness:
+/// examples below must fail to compile, and the `no_run` example above them must compile, so a
+/// failure is about the line and not about the harness. The codes are what the compiler reports
+/// (`E0308` for the first, `E0423` for the second, measured with rustc 1.96.0) but **stable
+/// rustdoc does not check them**: it passes a `compile_fail` block on any compile error, and only
+/// nightly compares the code. So these catch a line that starts to compile, and not one that
+/// starts to fail for another reason.
 ///
 /// ```compile_fail,E0308
 /// use cleat_sdk::HostCalls;
@@ -70,7 +74,7 @@ type BoxedHandler = Box<dyn Fn(&str) -> Result<Json, String>>;
 /// }
 /// ```
 ///
-/// ```compile_fail,E0603
+/// ```compile_fail,E0423
 /// use cleat_sdk::Json;
 /// let _ = Json("done".to_string());
 /// ```
@@ -594,7 +598,7 @@ mod tests {
     #[test]
     fn json_has_no_public_way_to_hold_unchecked_text() {
         // The constructors are exactly value and raw (and none, which holds nothing); the tuple field is private, which the compile_fail
-        // doctest on `Json` pins with the error code. This asserts the one property a doctest cannot: that what raw returns for a
+        // doctest on `Json` pins (that it fails to compile, not with which code: stable rustdoc does not check the code). This asserts the one property a doctest cannot: that what raw returns for a
         // document is that document, byte for byte, so a check that quietly normalised it would be noticed.
         let text = " [ 1 ,\n 2 ] ";
         assert_eq!(Json::raw(text).unwrap().document(), text);
