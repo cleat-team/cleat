@@ -958,7 +958,8 @@ func TestARecordsOneSpecMayRecordNothingOnlyOnAPathItListed(t *testing.T) {
 			"a write-ahead intent that could not be written, completed or honoured: nothing is recorded and the guest is told why",
 		},
 		// complete_update records nothing only when the run's claim moved while its query state was published ahead of the settlement (cleat#4546).
-		"complete_update": {"the run's claim moved to another worker while its query state was being published: nothing is recorded or settled, and this execution stops"},
+		"complete_update": {"the run's claim moved to another worker while its query state was being published: nothing is recorded or settled, and this execution stops",
+			"a replayed completion settles its request from the record when the request is still pending; the event is already in history, so nothing is recorded"},
 		// poll_update records an update_received only when it finds a pending update.
 		"poll_update": {"no update store: nothing to poll", "the pending requests could not be read: the guest is told nothing was found", "no update is pending"},
 		"plugin_call": {
