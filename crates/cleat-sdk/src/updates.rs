@@ -28,9 +28,98 @@ use std::collections::HashMap;
 
 use crate::host_calls::HostCalls;
 
-/// A registered update handler: receives the payload JSON, returns the result
-/// JSON or a failure message.
-type BoxedHandler = Box<dyn Fn(&str) -> Result<String, String>>;
+/// A registered update handler: receives the payload JSON, returns its result as a
+/// [`Json`] or a failure message.
+type BoxedHandler = Box<dyn Fn(&str) -> Result<Json, String>>;
+
+/// What an update handler returns on success: a JSON document, or nothing (cleat#4615).
+///
+/// The host fails an update whose result is not a JSON document (cleat#4611), so this type makes
+/// that failure a compile error instead of a message the author reads at run time. It is a struct
+/// with a private field and not a `String`: a handler that returns `Ok("done".to_string())` does
+/// not compile, and there is no constructor that takes text and does not check it. The honest
+/// spellings:
+///
+/// ```no_run
+/// use cleat_sdk::{HostCalls, Json};
+///
+/// fn register(h: &HostCalls) {
+///     h.register_update_handler_fn(
+///         "claim",
+///         |_payload| Json::value(&serde_json::json!({ "claimed": true })), // a value, encoded once
+///         None::<fn(&str) -> Result<(), String>>,
+///     );
+///     h.register_update_handler_fn("name", |_| Json::value("done"), None::<fn(&str) -> Result<(), String>>); // the document "done"
+///     h.register_update_handler_fn("have", |_| Json::raw("{\"ok\":true}"), None::<fn(&str) -> Result<(), String>>); // JSON text you already have, checked
+///     h.register_update_handler_fn("nothing", |_| Ok(Json::none()), None::<fn(&str) -> Result<(), String>>); // no result: the caller's promise resolves with null
+/// }
+/// ```
+///
+/// `Json::value("done")` and `Json::raw("done")` are different on purpose: the first is the JSON
+/// string `"done"`, the second is an error, because `done` is not JSON. Text you already have is
+/// wrapped once with [`Json::raw`] and never encoded a second time.
+///
+/// Bare text does not compile, and the field cannot be written from outside this module. Both
+/// examples below must fail to compile, and the `no_run` example above them must compile, so a
+/// failure is about the line and not about the harness. The codes are what the compiler reports
+/// (`E0308` for the first, `E0423` for the second, measured with rustc 1.96.0) but **stable
+/// rustdoc does not check them**: it passes a `compile_fail` block on any compile error, and only
+/// nightly compares the code. So these catch a line that starts to compile, and not one that
+/// starts to fail for another reason.
+///
+/// ```compile_fail,E0308
+/// use cleat_sdk::HostCalls;
+/// fn register(h: &HostCalls) {
+///     h.register_update_handler_fn("claim", |_| Ok("done".to_string()), None::<fn(&str) -> Result<(), String>>);
+/// }
+/// ```
+///
+/// ```compile_fail,E0423
+/// use cleat_sdk::Json;
+/// let _ = Json("done".to_string());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Json(String);
+
+impl Json {
+    /// Encode a value as the result, once: `Json::value("done")` is the document `"done"`.
+    ///
+    /// Non-finite floats encode as `null`, which is what `serde_json` does with them.
+    pub fn value<T: serde::Serialize + ?Sized>(value: &T) -> Result<Json, String> {
+        match serde_json::to_string(value) {
+            Ok(document) => Ok(Json(document)),
+            Err(e) => Err(format!("cleat: an update handler's result is not encodable as JSON: {e}")),
+        }
+    }
+
+    /// Wrap text that is already a JSON document, after checking that it is one. The text is not
+    /// encoded again: `Json::raw("\"a\"")` is the document `"a"`, where `Json::value("\"a\"")` is
+    /// the document `"\"a\""`.
+    ///
+    /// This check has no depth limit (measured: it accepts a million nested arrays without
+    /// overflowing the stack), while the host refuses nesting past 10,000 levels. A document that
+    /// deep passes here and then fails the update with the host's message, so the host's `json.Valid`
+    /// remains the backstop at that extreme.
+    pub fn raw(text: impl Into<String>) -> Result<Json, String> {
+        let text = text.into();
+        match serde_json::from_str::<serde::de::IgnoredAny>(&text) {
+            Ok(_) => Ok(Json(text)),
+            Err(e) => Err(format!(
+                "cleat: Json::raw was given text that is not a JSON document ({e}): {text:?} (use Json::value(&v) to encode a value)"
+            )),
+        }
+    }
+
+    /// No result: the caller's promise resolves with `null`.
+    pub fn none() -> Json {
+        Json(String::new())
+    }
+
+    /// The document, or the empty string for no result. This is what the SDK hands the host.
+    pub fn document(&self) -> &str {
+        &self.0
+    }
+}
 
 /// A registered validator: returns Ok to accept, Err with a message to refuse.
 type BoxedValidator = Box<dyn Fn(&str) -> Result<(), String>>;
@@ -139,9 +228,13 @@ impl HostCalls {
     /// Mirrors Go's `RegisterUpdateHandler`. The name is registered with the
     /// host as well, which records it in the event history; the closure stays
     /// here, because only guest code can call it.
+    ///
+    /// The handler returns its result as a [`Json`] (`Json::value(&v)`,
+    /// `Json::raw(text)` or `Json::none()`), so bare text does not compile
+    /// (cleat#4615).
     pub fn register_update_handler_fn<H, V>(&self, name: &str, handler: H, validator: Option<V>)
     where
-        H: Fn(&str) -> Result<String, String> + 'static,
+        H: Fn(&str) -> Result<Json, String> + 'static,
         V: Fn(&str) -> Result<(), String> + 'static,
     {
         HANDLERS.with(|h| {
@@ -220,7 +313,7 @@ fn run_update_with(d: &UpdateDelivery, complete: &mut impl FnMut(&str, &str, &st
     });
 
     match outcome {
-        Ok(result) => complete(&d.request_id, &result, ""),
+        Ok(result) => complete(&d.request_id, result.document(), ""),
         Err(msg) => complete(&d.request_id, "", &msg),
     }
 }
@@ -347,7 +440,7 @@ mod tests {
         (done.into_inner(), polls.get())
     }
 
-    fn register(name: &str, handler: impl Fn(&str) -> Result<String, String> + 'static, validator: Option<BoxedValidator>) {
+    fn register(name: &str, handler: impl Fn(&str) -> Result<Json, String> + 'static, validator: Option<BoxedValidator>) {
         HANDLERS.with(|h| {
             h.borrow_mut().insert(name.to_string(), UpdateEntry { handler: Box::new(handler), validator });
         });
@@ -356,9 +449,9 @@ mod tests {
     #[test]
     fn a_rust_handler_runs_and_completes_with_its_result_when_the_switch_is_unset() {
         reset_handlers_for_test();
-        register("add", |p| Ok(format!("<{p}>")), None);
+        register("add", |p| Json::value(&format!("<{p}>")), None);
         let (done, polls) = run(vec![delivery("add", "5", "r1"), delivery("add", "7", "r2")]);
-        assert_eq!(done, vec![("r1".into(), "<5>".into(), "".into()), ("r2".into(), "<7>".into(), "".into())]);
+        assert_eq!(done, vec![("r1".into(), "\"<5>\"".into(), "".into()), ("r2".into(), "\"<7>\"".into(), "".into())]);
         assert_eq!(polls, 3, "the loop polls until the host reports nothing pending: two deliveries and the empty one");
     }
 
@@ -371,7 +464,7 @@ mod tests {
             "guarded",
             move |_| {
                 r.set(r.get() + 1);
-                Ok("ran".into())
+                Json::value("ran")
             },
             Some(Box::new(|_| Err("refused".to_string()))),
         );
@@ -384,7 +477,7 @@ mod tests {
     #[test]
     fn a_host_error_or_a_malformed_envelope_ends_the_loop_without_completing_anything() {
         reset_handlers_for_test();
-        register("add", |_| Ok("x".into()), None);
+        register("add", |_| Json::value("x"), None);
         assert!(run(vec![(String::new(), false, Some("host refused".into()))]).0.is_empty());
         assert!(run(vec![(r#"{"name":"add","payload":"{}"}"#.to_string(), true, None)]).0.is_empty());
     }
@@ -405,12 +498,12 @@ mod tests {
                     },
                     |_, _, _| {},
                 );
-                Ok("outer done".into())
+                Json::value("outer done")
             },
             None,
         );
         let (done, _) = run(vec![delivery("outer", "1", "o1")]);
-        assert_eq!(done, vec![("o1".into(), "outer done".into(), "".into())]);
+        assert_eq!(done, vec![("o1".into(), "\"outer done\"".into(), "".into())]);
         assert_eq!(inner_polls.get(), 0, "the nested dispatch polled the host; the re-entrancy guard is gone");
     }
 
@@ -423,7 +516,7 @@ mod tests {
             "add",
             move |_| {
                 r.set(r.get() + 1);
-                Ok("x".into())
+                Json::value("x")
             },
             None,
         );
@@ -443,5 +536,71 @@ mod tests {
         // would make complete_update address nothing, so the caller's promise
         // would never settle and the update would redeliver every segment.
         assert!(parse_delivery(r#"{"name":"add","payload":"{}"}"#).is_none());
+    }
+
+    // ---- Json (cleat#4615): an update handler's result is a JSON document by construction ----------------------------------
+
+    #[test]
+    fn json_value_encodes_a_value_once() {
+        assert_eq!(Json::value("done").unwrap().document(), r#""done""#);
+        assert_eq!(Json::value(&42).unwrap().document(), "42");
+        assert_eq!(Json::value(&serde_json::json!({ "approved": true })).unwrap().document(), r#"{"approved":true}"#);
+        assert_eq!(Json::value(&()).unwrap().document(), "null");
+        assert_eq!(Json::value(&vec![1, 2]).unwrap().document(), "[1,2]");
+        // Text that looks like JSON is still a string here, not a second document.
+        assert_eq!(Json::value(r#"{"a":1}"#).unwrap().document(), r#""{\"a\":1}""#);
+        // serde_json writes a non-finite float as null; this pins that so a change is noticed.
+        assert_eq!(Json::value(&f64::NAN).unwrap().document(), "null");
+        // A map with a non-string key has no JSON form.
+        let mut m = std::collections::HashMap::new();
+        m.insert((1, 2), 3);
+        assert!(Json::value(&m).is_err(), "a tuple-keyed map must not encode");
+    }
+
+    #[test]
+    fn json_raw_checks_and_does_not_encode_again() {
+        for ok in [r#"{"approved":true}"#, r#""done""#, "42", "null", "[1,2]", r#" {"a" : 1} "#] {
+            assert_eq!(Json::raw(ok).unwrap().document(), ok, "raw must pass {ok} through unchanged");
+        }
+        for bad in ["done", "", "{\"a\":", "{'a':1}", "done\"", "01", "1.", "+1", "NaN", "[1,]", "{} {}", "\"a\tb\""] {
+            let e = Json::raw(bad).expect_err(&format!("raw accepted text that is not a JSON document: {bad:?}"));
+            assert!(e.contains("Json::value(&v)"), "the error does not say what to use instead: {e}");
+        }
+        // The pair that must not be confused: the same text through each.
+        assert_ne!(Json::raw(r#""a""#).unwrap().document(), Json::value(r#""a""#).unwrap().document());
+    }
+
+    #[test]
+    fn json_none_is_the_empty_document() {
+        assert_eq!(Json::none().document(), "");
+    }
+
+    #[test]
+    fn json_raw_checks_deep_nesting_without_overflowing_the_stack() {
+        // Measured when written: the check accepts a million nested arrays and refuses an unbalanced one at any depth, neither by recursing.
+        // The host's json.Valid refuses past 10,000 levels, so a document that deep passes here and fails at the host (documented on `raw`).
+        let nested = |n: usize, close: usize| format!("{}{}", "[".repeat(n), "]".repeat(close));
+        assert!(Json::raw(nested(100_000, 100_000)).is_ok(), "a balanced deep document must pass");
+        assert!(Json::raw(nested(100_000, 99_999)).is_err(), "an unbalanced deep document must be refused");
+    }
+
+    #[test]
+    fn a_handler_that_returns_none_completes_empty_and_one_that_returns_an_error_completes_with_it() {
+        reset_handlers_for_test();
+        register("nothing", |_| Ok(Json::none()), None);
+        register("plain", |_| Json::raw("done"), None);
+        let (done, _) = run(vec![delivery("nothing", "1", "n1"), delivery("plain", "1", "p1")]);
+        assert_eq!(done[0], ("n1".into(), "".into(), "".into()), "no result completes with an empty result and no error");
+        assert_eq!(done[1].1, "", "a refused result completes with no result");
+        assert!(done[1].2.contains("not a JSON document") && done[1].2.contains("\"done\""), "the error names the rule and quotes what it got: {}", done[1].2);
+    }
+
+    #[test]
+    fn json_has_no_public_way_to_hold_unchecked_text() {
+        // The constructors are exactly value and raw (and none, which holds nothing); the tuple field is private, which the compile_fail
+        // doctest on `Json` pins (that it fails to compile, not with which code: stable rustdoc does not check the code). This asserts the one property a doctest cannot: that what raw returns for a
+        // document is that document, byte for byte, so a check that quietly normalised it would be noticed.
+        let text = " [ 1 ,\n 2 ] ";
+        assert_eq!(Json::raw(text).unwrap().document(), text);
     }
 }

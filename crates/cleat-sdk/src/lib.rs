@@ -42,6 +42,7 @@ pub use defer::{register_defer, run_deferred};
 pub use cleat_macro::cleat_test;
 pub use host_calls::{ChildWorkflowOptions, FetchResult, HostCalls, RetryPolicy, SignalResult};
 pub use saga::{Saga, SagaStep};
+pub use updates::Json;
 pub use plugins::{
     AwaitEventResult, AwaitWebhookResult, BlobGetResult, BlobPutResult,
     EvaluateFlagResult, LlmChatMessage, LlmChatResult, LlmTool, LlmToolCall,

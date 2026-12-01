@@ -626,8 +626,12 @@ promise with `null`. `cleat.RegisterTypedUpdateHandler` already encodes a typed 
 and is unchanged.
 
 **Rust:** `h.register_update_handler_fn(name, handler, validator)`, where
-`handler: Fn(&str) -> Result<String, String>` and
-`validator: Option<impl Fn(&str) -> Result<(), String>>`. With no validator,
+`handler: Fn(&str) -> Result<cleat_sdk::Json, String>` and
+`validator: Option<impl Fn(&str) -> Result<(), String>>`. `Json` is a JSON document by
+construction, so a handler that returns bare text does not compile (the host fails an update
+whose result is not a JSON document, cleat#4611): `Json::value(&v)` encodes a value once,
+`Json::raw(text)` checks JSON text you already have and does not encode it again, and
+`Json::none()` is no result, which resolves the caller's promise with `null`. With no validator,
 pass `None::<fn(&str) -> Result<(), String>>`: a bare `None` does not compile.
 `h.register_update_handler(name)` only announces the name to the host and
 attaches no handler, so every update to it is refused with

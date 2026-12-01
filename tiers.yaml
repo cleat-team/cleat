@@ -168,6 +168,11 @@ tier1:
     # tier 2 -- rust. cleat#4113: a Rust guest's side_effect function runs once across a first run and its replay. Builds examples/rust-workflow like
     # the entries around it, and would skip in the tier-1 gate (no cargo there), where a skip is a failure.
     - "^TestRustSideEffectFunctionRunsOnceAcrossFirstRunAndReplay$"
+    # tier 2 -- rust. cleat#4615: a Rust guest's update handler through the real engine, and the history it writes against the one the SDK wrote before the handler type changed. All three
+    # build examples/rust-workflow (its claim_update entry) and would skip in the tier-1 gate (no cargo there), where a skip is a failure.
+    - "^TestRustUpdateHandlerRoundTrip$"
+    - "^TestRustGuestOfTheCurrentSDKWritesTheHistoryTheOldSDKWrote$"
+    - "^TestRustHistoryRecordedByTheOldSDKReplaysOnTheCurrentOne$"
     # tier 2 -- rust. The other side of 3.88's threshold: a policy too long to hold a
     # worker for must suspend rather than reach the host loop. Same toolchain dependency
     # as the entry above -- both build examples/rust-workflow.

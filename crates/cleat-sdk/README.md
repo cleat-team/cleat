@@ -184,7 +184,7 @@ The `HostCalls` struct wraps all WASM imports from the `"env"` module.
 | `set_query_state` | Set externally-queryable state |
 | `create_promise` / `await_promise` | Durable promise creation and awaiting |
 | `resolve_promise` / `reject_promise` | Promise resolution |
-| `register_update_handler_fn` | Register an update handler closure and optional validator ([Update handlers](#update-handlers)) |
+| `register_update_handler_fn` | Register an update handler closure (returning a `Json`) and optional validator ([Update handlers](#update-handlers)) |
 | `register_update_handler` | Announces the name to the host only. Attaches **no** handler: an update to it is refused (see [Update handlers](#update-handlers)) |
 | `dispatch_updates` | Run pending updates now. Also called automatically at five dispatch points (see [Update handlers](#update-handlers)) |
 | `acquire_lock` / `release_lock` | Concurrency lock management |
@@ -234,13 +234,13 @@ handler with `register_update_handler_fn`:
 ```rust
 fn register_update_handler_fn<H, V>(&self, name: &str, handler: H, validator: Option<V>)
 where
-    H: Fn(&str) -> Result<String, String> + 'static,
+    H: Fn(&str) -> Result<Json, String> + 'static,
     V: Fn(&str) -> Result<(), String> + 'static;
 ```
 
 ```rust
 use cleat_macro::cleat_entry;
-use cleat_sdk::HostCalls;
+use cleat_sdk::{HostCalls, Json};
 
 #[cleat_entry]
 fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
@@ -248,7 +248,7 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
     // nothing changed.
     h.register_update_handler_fn(
         "set_priority",
-        |payload| Ok(format!("{{\"got\":{}}}", payload)),
+        |payload| Json::value(&serde_json::json!({ "got": payload })),
         Some(|payload: &str| {
             if payload.is_empty() { Err("empty payload".to_string()) } else { Ok(()) }
         }),
@@ -257,7 +257,7 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
     // Without a validator, `None` needs its type spelled out.
     h.register_update_handler_fn(
         "ping",
-        |_payload| Ok("\"pong\"".to_string()),
+        |_payload| Json::value("pong"),
         None::<fn(&str) -> Result<(), String>>,
     );
 
@@ -265,8 +265,18 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
 }
 ```
 
-- The handler's `Ok(s)` is the result JSON. Its `Err(msg)` reaches the caller
-  as the error message, verbatim.
+- The handler returns `Result<Json, String>` (cleat#4615). `Json::value(&v)` encodes a value
+  once (`Json::value("done")` is the JSON string `"done"`), `Json::raw(text)` checks JSON text
+  you already have and does not encode it again (`Json::raw("done")` is an `Err`, because `done`
+  is not JSON), and `Json::none()` is no result, which resolves the caller's promise with `null`.
+  A handler that returns `Ok("done".to_string())` does not compile (`E0308`), because the host
+  fails an update whose result is not a JSON document. Its `Err(msg)` reaches the caller as the
+  error message, verbatim.
+- Moving from earlier releases: a handler that returned JSON text wraps it,
+  `Ok(text)` becomes `Json::raw(text)`; one that returned `serde_json::to_string(&v)` returns
+  `Json::value(&v)`; one that returned `Ok(String::new())` returns `Ok(Json::none())`.
+- `Json::raw` has no depth limit, where the host refuses nesting past 10,000 levels with its own
+  message, which stays the backstop for a document that deep.
 - A bare `None` does not compile (`error[E0283]: type annotations needed`),
   because the validator's type cannot be inferred. Use the turbofish above.
 - `register_update_handler_fn` keeps the closure in the guest and also calls
