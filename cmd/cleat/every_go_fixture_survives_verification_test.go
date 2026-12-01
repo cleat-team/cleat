@@ -55,6 +55,9 @@ var goFixtureExpectations = map[string]string{
 	// this fixture. It must verify cleanly -- if it does not, the directive is
 	// not being read from imported packages again.
 	"dagguest": "",
+	// cleat#4538: the guest of the real-worker test of dagrun.Run -- hooks that call PollCancellation and PollSignal inside closures, children started with
+	// ParentClosePolicyTerminate. Must verify cleanly.
+	"dagrunreal": "",
 	// cleat#1983: the same shape one level over -- its only route to the five
 	// host calls the agent loop makes is cleat/agentworkflow's //cleat:require
 	// directive. It must verify cleanly, and the import check in

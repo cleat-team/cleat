@@ -7,6 +7,24 @@
 // dependents are started immediately — the scheduler does not wait for an
 // entire topological level to finish before starting the next level.
 //
+// Run is the same scheduler with hooks: Done (tasks an earlier run finished),
+// Cancelled (polled before each start), OnStart (the caller builds each child's
+// workflow, input and options) and OnComplete, which classifies a child's end as
+// Satisfied, Blocked, Stop, Drain or Abort. It returns a Report with a status for
+// every task. ExecuteWithOptions is a call to Run, and with no hook set the two
+// make the same host calls in the same order. The running children's run IDs
+// are handed to AwaitAnyChild sorted; the engine compares them as a set.
+//
+// Task.Fn and TaskContext are for callers that run a task body themselves
+// (generated code, a test double): the executor starts every child by
+// WorkflowName or Name and never calls Fn.
+//
+// Cancelled written with PollCancellation does not see a cancel when the run
+// replays at a resume: PollCancellation answers "not cancelled" during replay and
+// records nothing (measured 2026-12-01, cmd/cleat-worker's
+// TestADagRunReportsEveryTaskOnARealWorker). A Cancelled that polls a signal with
+// PollSignal is recorded, and stops in both cases. See docs/reference/sdk-api.md.
+//
 // This is a pure library built on existing HostCalls primitives
 // (ChildWorkflowWithOptions, AwaitAnyChild). No new WASM imports, no schema
 // changes.
