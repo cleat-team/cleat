@@ -14,8 +14,10 @@ const rolelessDSNVariable = "CLEAT_TEST_POSTGRES_ROLELESS"
 // PostgreSQL case TestTheMigrationSetAppliesWithoutASuperuser could not measure:
 // that test passes in CI only because its cluster is shared with earlier tests
 // that created cleat_dispatcher as a superuser, so the role it cannot create was
-// already there. 001_schema.sql then granted to a role that did not exist and
-// stopped at `role "cleat_dispatcher" does not exist (42704)` (cleat#4683).
+// already there (READ: bootstrapScratchDB creates the role, and the KNOWN LIMIT
+// comment in that test says so; MEASURED 2026-12-01 that it passes on a cluster
+// where the role exists). On a role-less cluster the old 001_schema.sql granted
+// to a role that did not exist and (MEASURED 2026-12-01) stopped at `role "cleat_dispatcher" does not exist (42704)` (cleat#4683).
 //
 // It needs a cluster on which that role was never created, and nothing in a
 // shared CI cluster provides one: any test that calls bootstrapScratchDB creates

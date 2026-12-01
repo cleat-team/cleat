@@ -1,8 +1,10 @@
 package migration_test
 
 // cleat#4683. PostgreSQL's 001_schema.sql changed inside its own statements (a
-// GRANT naming cleat_dispatcher is now guarded on the role existing), so every
-// database that applied the earlier file recorded an earlier checksum. The
+// GRANT naming cleat_dispatcher is now guarded on the role existing; READ from
+// migrations/postgres/001_schema.sql), so every database that applied the
+// earlier file recorded an earlier checksum (READ: the runner records each
+// file's checksum; the value is MEASURED from v0.5.0 and v0.6.0 in the PR body). The
 // chain check accepts exactly that one checksum, for PostgreSQL version 1, and
 // nothing else.
 //

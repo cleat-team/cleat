@@ -128,7 +128,7 @@ CREATE ROLE postgres WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE
 
 and `rds_superuser`, `cloudsqlsuperuser` and `azure_pg_admin` are
 highest-privileged roles rather than superusers. `TestTheMigrationSetAppliesWithoutASuperuser` builds a role of exactly that shape and applies the whole set
-through it on every run.
+through it on every run, but on a cluster where `cleat_dispatcher` already exists, as it does after any earlier test that created it as a superuser, so it does not exercise the role-absent path. That path is covered by `TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated`, which runs only where `CLEAT_TEST_POSTGRES_ROLELESS` names a cluster nothing has migrated; no CI gate sets it (cleat#4683).
 
 ### One capability is genuinely unavailable
 

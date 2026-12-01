@@ -149,8 +149,8 @@ func applyTheMigrationSetAsAManagedRole(t *testing.T, admin *sql.DB, adminDSN st
 		//
 		// KNOWN LIMIT OF THIS TEST: when the role already exists on the cluster
 		// -- which it does whenever another test in this package has run --
-		// 023's CREATE ROLE branch is skipped, so the exception handler in it
-		// is not exercised here. What IS exercised either way is the end state
+		// 001's ROLES preamble (IF NOT EXISTS ... CREATE ROLE cleat_dispatcher)
+		// takes its skip branch, so the role-absent path is not exercised here. What IS exercised either way is the end state
 		// the handler exists to produce, asserted below. The case where the role
 		// never existed has its own test, which runs only where
 		// CLEAT_TEST_POSTGRES_ROLELESS names a cluster nothing has migrated

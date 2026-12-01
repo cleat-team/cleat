@@ -62,8 +62,11 @@ type chainIdentity struct {
 //
 // The PostgreSQL baseline had to change inside its own statements: a GRANT
 // naming cleat_dispatcher stopped the whole of 001 where that role could not be
-// created, and a later file cannot repair a failure that happens before any
-// later file runs. Every database that applied the earlier file recorded its
+// created (MEASURED 2026-12-01: `role "cleat_dispatcher" does not exist (42704)`
+// on a role-less cluster with the old 001; see
+// engine/the_baseline_applies_where_cleat_dispatcher_was_never_created_test.go),
+// and a later file cannot repair a failure that happens before any later file
+// runs (READ: the runner applies files in order and stops at the first error). Every database that applied the earlier file recorded its
 // checksum, so without this entry each of them would be refused as foreign.
 //
 // Every field is required. shippedChecksum pins the entry to the one shipped

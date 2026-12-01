@@ -546,8 +546,8 @@ def check_dispatcher_guarded(outdir):
 
     A predicate over each emitted file, not a count: every non-comment line
     naming the role is inside the ROLES create block, a NOTICE, the ownership
-    block's own ALTER, an existence-guard line, or the statement immediately
-    after a guard. Anything else stops a migration where the role could not be
+    block's own ALTER, an existence-guard line, or a GRANT immediately after a
+    guard. Anything else stops a migration where the role could not be
     created (cleat#4683).
     """
     guard = "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') THEN" % DISPATCHER_ROLE
@@ -569,7 +569,10 @@ def check_dispatcher_guarded(outdir):
                 continue
             if st.startswith("EXECUTE 'ALTER FUNCTION") and "OWNER TO %s'" % DISPATCHER_ROLE in st:
                 continue
-            if i and guard in lines[i - 1]:
+            # Only a GRANT may ride on the guard line above it: that is the one
+            # shape the emitter writes, so any other statement there is a finding.
+            if i and guard in lines[i - 1] and (
+                    st.startswith("GRANT ") or st.startswith("EXECUTE format('GRANT ")):
                 continue
             raise SystemExit(
                 "FINDING about the generated baseline (not an environment failure): "
