@@ -24,15 +24,22 @@ public sealed partial class HostCalls
 
     /// <summary>
     /// Registers a handler for update calls on this workflow. The handler takes the caller's payload (usually JSON) and returns the
-    /// result; an exception it throws rejects the update with the exception's message. The optional <paramref name="validator"/>
-    /// runs first and returns false to refuse the payload.
+    /// result as a <see cref="JsonResult"/>, or <see langword="null"/> for no result; an exception it throws rejects the update with the
+    /// exception's message. The optional <paramref name="validator"/> runs first and returns false to refuse the payload.
     /// </summary>
+    /// <remarks>
+    /// <b>A handler that returns bare text does not compile</b> (cleat#4615): the host fails an update whose result is not a JSON document
+    /// (cleat#4611), and <see cref="JsonResult"/> is a JSON document by construction. Before this change the handler was a
+    /// <c>Func&lt;string, string&gt;</c>; a handler that returned JSON text now returns <c>JsonResult.Raw(text)</c>, one that built its text with
+    /// <c>JsonValue.Create(x)!.ToJsonString()</c> returns <c>JsonResult.Of(x)</c>, and one that returned <c>""</c> returns
+    /// <see cref="JsonResult.None"/> or <see langword="null"/>.
+    /// </remarks>
     /// <remarks>
     /// Registration is local first and the host is told second, as Python does it, so a replay that re-runs registration rebuilds
     /// the same table whatever the host answers. An update is served at the next dispatch point, not the instant it arrives: see
     /// <see cref="DispatchUpdates"/>.
     /// </remarks>
-    public void RegisterUpdateHandler(string name, Func<string, string> handler, Func<string, bool>? validator = null)
+    public void RegisterUpdateHandler(string name, Func<string, JsonResult?> handler, Func<string, bool>? validator = null)
     {
         _updates.Register(name, handler, validator);
         Packed.CheckHostResult(

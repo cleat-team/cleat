@@ -21,6 +21,12 @@ import (
 // entry once through Engine.Execute with one pending request, unedited, on develop at a3bf03d8 (string handlers) with this PR's first commit, which
 // adds the entry and these tests and does not touch the SDK. Both tests pass there, which is the evidence that they work before the SDK changes; the
 // SDK commit then passes them unchanged.
+//
+// WHAT EACH TEST CAN AND CANNOT SAY, measured with an SDK-level mutant while writing this (not assumed): with the completion text given a trailing
+// space, TestCSharpGuestOfTheCurrentSDKWritesTheHistoryTheOldSDKWrote and TestCSharpGroupEDispatchServesEveryEndingAndSettlesEachCallersPromise go red
+// and TestCSharpHistoryRecordedByTheOldSDKReplaysOnTheCurrentOne stays green. The replay test is the weak one: the engine serves the RECORDED completion
+// text on replay and does not compare it with what the guest computes. What it shows is that the old history is accepted by the new guest and finishes
+// with the same result, which is what an in-flight run at upgrade time needs. The first test carries the evidence.
 
 func loadPre4615CSharpClaimHistory(t *testing.T) []engine.EventRecord {
 	t.Helper()

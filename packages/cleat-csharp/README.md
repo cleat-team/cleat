@@ -203,7 +203,7 @@ Every function in `python-sdk/wit/cleat.wit` is bound except `durable-register-q
 | Plugin calls | `PluginCall` (JSON strings), `PluginCall<TRequest, TResponse>` (typed, through your `JsonSerializerContext`), `PluginCallStreaming` | `HostCalls.H.cs` |
 | Promises | `CreatePromise`, `AwaitPromise`/`AwaitPromiseMs`, `ResolvePromise`, `RejectPromise` | `HostCalls.Promises.cs` |
 | Signals | `AwaitSignals`/`AwaitSignalsMs`, `PollSignal`, `SignalWorkflow` | `HostCalls.Signals.cs` |
-| Updates and query state | `SetQueryState`, `RegisterUpdateHandler`, `DispatchUpdates`, `PollUpdate`, `CompleteUpdate` | `HostCalls.Updates.cs` |
+| Updates and query state | `SetQueryState`, `RegisterUpdateHandler` (the result is a `JsonResult`), `DispatchUpdates`, `PollUpdate`, `CompleteUpdate` | `HostCalls.Updates.cs`, `JsonResult.cs` |
 
 The table lists methods only; the types they take or return (`RetryPolicy`, `ChildWorkflowOptions`, `ChildResult`, `FetchResponse`,
 `CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`, the `ParentClosePolicy` enum and the `WaitForeverMs` constant) are public too. Re-derive the method set with
@@ -218,10 +218,22 @@ Published state is how an app finds a run: see
 5,000): a [window, not a full search](../../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window)
 ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 
-**Update handlers.** `RegisterUpdateHandler(string name, Func<string, string> handler, Func<string, bool>? validator = null)`:
-the handler gets the caller's payload as a string and returns the result as a string; an exception it throws rejects the update with
-its message, and a validator that returns false refuses the payload. There is no typed (`JsonSerializerContext`) overload, unlike
-entry points and `PluginCall<TRequest, TResponse>`, so a handler parses the payload itself. Updates are served at a dispatch point,
+**Update handlers.** `RegisterUpdateHandler(string name, Func<string, JsonResult?> handler, Func<string, bool>? validator = null)`:
+the handler gets the caller's payload as a string and returns the result as a `JsonResult`, or `null` for no result; an exception it throws
+rejects the update with its message, and a validator that returns false refuses the payload. There is no typed (`JsonSerializerContext`)
+overload for the *payload*, unlike entry points and `PluginCall<TRequest, TResponse>`, so a handler parses the payload itself.
+
+**The result is a `JsonResult`, and bare text does not compile** (cleat#4615): the host fails an update whose result is not a JSON document
+(cleat#4611). `JsonResult.Of("done")` is the document `"done"`; `JsonResult.Of(node)` encodes a `JsonNode` (so `Of(true)` and `Of(42)` work);
+`JsonResult.Of(value, context)` encodes a typed value through your `JsonSerializerContext` (there is no `Of(object)`: NativeAOT has no
+reflection-based JSON); `JsonResult.Raw(text)` checks JSON text you already have and does not encode it again (`Raw("done")` throws an
+`ArgumentException` naming the rule); `JsonResult.None` or `null` is no result. `JsonResult` is not a `JsonNode`, on purpose: `JsonNode` has an
+implicit conversion from `string`, so `p => "done"` would compile against it and answer the JSON string `"done"`, a different document from the one
+written (measured). `Raw` refuses what the host refuses, with the host's nesting limit (10,000 levels; `System.Text.Json`'s default is 64), and
+also refuses a string holding a lone surrogate, which the string lowering would otherwise turn into U+FFFD without a word. `Of` writes a lone
+surrogate as the escape `\uFFFD` and does not refuse it. **Migrating from the `Func<string, string>` overload, which is removed:** a handler that
+returned JSON text returns `JsonResult.Raw(text)`; one that built it with `JsonValue.Create(x)!.ToJsonString()` returns `JsonResult.Of(x)`; one that
+returned `""` returns `JsonResult.None`. Updates are served at a dispatch point,
 not the instant they arrive. `DispatchUpdates()` is called by `SleepMs`, `AwaitChild`, `AwaitSignalsMs` and `AwaitPromiseMs` before they
 wait, and a workflow can call it itself to serve updates at more points. An illustrative handler (no test builds README snippets):
 
@@ -232,7 +244,7 @@ h.RegisterUpdateHandler("set_qty", payload =>
 {
     var node = JsonNode.Parse(payload)!;
     node["qty"] = node["qty"]!.GetValue<int>() * 2;
-    return node.ToJsonString();
+    return JsonResult.Of(node);
 });
 ```
 
