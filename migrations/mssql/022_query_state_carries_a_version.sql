@@ -12,11 +12,37 @@ IF COL_LENGTH(N'dbo.workflow_instances', N'query_state_version') IS NULL
     ALTER TABLE dbo.workflow_instances ADD query_state_version BIGINT NOT NULL CONSTRAINT DF_workflow_instances_query_state_version DEFAULT 0;
 GO
 
-UPDATE dbo.workflow_instances
-   SET query_state_version = 1
- WHERE query_state_version = 0
-   AND query_state IS NOT NULL
-   AND query_state <> N'{}';
+-- THE BACKFILL RUNS ONCE PER TENANT, WITH THAT TENANT'S CONTEXT SET. The tenant filter on dbo.workflow_instances is `tenant_id = SESSION_CONTEXT('tenant_id')` with no
+-- exemption for a privileged login (migrations/mssql/011 measured that sa, a db_owner, sees 0 rows without it), and a migration runs with no context. A plain UPDATE here
+-- therefore matched NOTHING in production: measured 2026-12-01 on SQL Server 2022 on the plain predicate form, from a no-context sa session over two seeded runs, one holding
+-- state, the run that holds state still read version 0 after this file had been applied. (The first version of the test applied it through a connection that sees across
+-- tenants, which cannot show that.) The tenants visited are the ones in admin.tenants plus the default tenant, the same set 011 visits, and with the same limit: a run in a
+-- tenant that has no admin.tenants row is not reached, stays at version 0, and so reads as "published nothing" until its next write moves it. The context and the UPDATE are
+-- in ONE batch because the driver resets session state each time a pooled connection is reused, and the context is cleared at the end.
+DECLARE @t uniqueidentifier;
+DECLARE tenants CURSOR LOCAL FAST_FORWARD FOR
+  SELECT tenant_id FROM admin.tenants UNION SELECT CAST('00000000-0000-0000-0000-000000000000' AS uniqueidentifier);
+BEGIN TRY
+  OPEN tenants;
+  FETCH NEXT FROM tenants INTO @t;
+  WHILE @@FETCH_STATUS = 0
+  BEGIN
+    EXEC sp_set_session_context N'tenant_id', @t;
+    UPDATE dbo.workflow_instances
+       SET query_state_version = 1
+     WHERE query_state_version = 0
+       AND query_state IS NOT NULL
+       AND query_state <> N'{}';
+    FETCH NEXT FROM tenants INTO @t;
+  END
+  CLOSE tenants;
+  DEALLOCATE tenants;
+  EXEC sp_set_session_context N'tenant_id', NULL;
+END TRY
+BEGIN CATCH
+  EXEC sp_set_session_context N'tenant_id', NULL;
+  THROW;
+END CATCH;
 GO
 
 CREATE OR ALTER PROCEDURE dbo.finalize_workflow_status

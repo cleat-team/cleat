@@ -174,6 +174,12 @@ throughout. Each migration runs in its own transaction, so a failure rolls the
 exemption back with everything else, and the test above asserts that no table is
 left with RLS enabled but not forced.
 
+The migration that adds `query_state_version` (PostgreSQL `013`) does the same for its backfill, so the migrating role must own `workflow_payloads`, as it must to run the
+`ALTER TABLE … ADD COLUMN` in the same file. The `ALTER TABLE` holds an exclusive lock on `workflow_payloads` until the migration commits, so every read and write of that
+table waits for the length of the backfill: measured 2026-12-01 on PostgreSQL 16, **62 ms for 10,001 runs holding state and 764 ms for 100,001**, about 8 seconds a million
+runs by extrapolation. On SQL Server the same backfill runs once per tenant in `admin.tenants`, plus the default tenant, with that tenant's session context; a run in a
+tenant with no `admin.tenants` row keeps version 0 until its next write.
+
 ## Monitoring
 
 ### Prometheus metrics

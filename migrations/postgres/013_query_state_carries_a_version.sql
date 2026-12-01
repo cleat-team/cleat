@@ -16,11 +16,30 @@
 -- Idempotent.
 ALTER TABLE workflow_payloads ADD COLUMN IF NOT EXISTS query_state_version bigint NOT NULL DEFAULT 0;
 
+-- workflow_payloads is FORCEd for row-level security, so the owner this migration runs as is NOT exempt, and without a superuser (a managed PostgreSQL has none) the
+-- UPDATE below fails with "cleat.tenant_id is not set" (measured by TestTheMigrationSetAppliesWithoutASuperuser, in CI, on the first push of cleat#4552). The established
+-- pattern, documented in docs/operations/deploying-to-production.md under "Row-level security is unaffected": they "drop `FORCE ROW LEVEL SECURITY` for the length of the
+-- backfill and restore it -- which returns the **table owner's** exemption and nothing else, leaving every other role constrained throughout. Each migration runs in its own
+-- transaction, so a failure rolls the exemption back with everything else".
+--
+-- THE MIGRATING ROLE MUST OWN workflow_payloads. That is what the exemption is the owner's of, and ALTER TABLE ... NO FORCE needs ownership. (Read from PostgreSQL's rules, not a
+-- new requirement: the ADD COLUMN just above is an ALTER TABLE too, and needs the same.) A migrator that is not the owner cannot run this file.
+--
+-- COST, MEASURED 2026-12-01 on PostgreSQL 16 in a container, applying this whole file to a table in which EVERY row holds about 1.2 KB of state: 62 ms for 10,001 rows and
+-- 764 ms for 100,001, i.e. roughly 130,000 to 160,000 rows a second, and a read of one row made during the apply waited as long as the apply took (60 ms, 763 ms). The ALTER
+-- TABLE takes ACCESS EXCLUSIVE and holds it to the end of the transaction, so every read and write of workflow_payloads waits for the length of the backfill. At that rate a
+-- million runs holding state is about 8 s and ten million about 80 to 100 s (extrapolated, not measured; a slower disk or larger inline rows will cost more). It is not batched:
+-- the runner gives each migration one transaction, so a batch cannot commit on its own. The alternative that needs no rewrite (a default of 1 on every existing run) was not taken
+-- because it would report version 1 for a run that has published nothing, and "wait for the first publish" would then return at once with an empty state.
+ALTER TABLE workflow_payloads NO FORCE ROW LEVEL SECURITY;
+
 UPDATE workflow_payloads
    SET query_state_version = 1
  WHERE query_state_version = 0
    AND query_state IS NOT NULL
    AND query_state <> '{}'::jsonb;
+
+ALTER TABLE workflow_payloads FORCE ROW LEVEL SECURITY;
 
 CREATE OR REPLACE FUNCTION finalize_workflow_status(p_workflow_id text, p_worker_id text, p_generation bigint, p_final_status text, p_result text, p_error_code text, p_error_op text, p_query_state jsonb, p_next_wake_at TIMESTAMPTZ, p_notify_channel text) RETURNS boolean
     LANGUAGE plpgsql

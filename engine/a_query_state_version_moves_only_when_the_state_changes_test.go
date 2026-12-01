@@ -187,6 +187,9 @@ func TestTheMigrationBackfillsTheVersionOfRunsThatAlreadyHoldState(t *testing.T)
 					return nil
 				}
 			case *MSSQLStore:
+				// This arm applies the file through the harness's own pool, which holds the cross-tenant ('admin') predicate form and so sees every row. That is NOT what a
+				// migration run sees (a session with no tenant context, on the plain form, which the tenant filter hides every row from), and an arm like this one passed
+				// against a backfill that matched nothing there: see TestTheSQLServerBackfillReachesRowsFromASessionWithNoTenantContext, which is the production-shaped one.
 				db, table, fileDir = s.db, "workflow_instances", "mssql/022_query_state_carries_a_version.sql"
 				apply = func(src string) error {
 					for _, batch := range splitOnGo(src) {

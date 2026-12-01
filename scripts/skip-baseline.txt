@@ -316,6 +316,7 @@ engine	TestTheHostRunsDefersOfAKilledJavaWorkflow	1
 engine	TestTheMigrationSetAppliesWithoutASuperuser	1
 engine	TestTheRowDisappearanceVerdictIsNotConstant	1
 engine	TestTheRustTargetCompilesWithPanicAbort	1
+engine	TestTheSQLServerBackfillReachesRowsFromASessionWithNoTenantContext	1
 engine	TestUnauthenticatedQueryRejection	2
 engine	adminLoginStores	1
 engine	bootstrapScratchDB	1
