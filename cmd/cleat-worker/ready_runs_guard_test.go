@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"net/url"
@@ -16,10 +17,13 @@ import (
 	"github.com/lib/pq"
 )
 
-// The package's tests share databases that persist between runs
+// The package's tests share one database per suite name within a run
 // (testutil.SuiteTestDB), so a run a test leaves `ready` is claimable by the
-// next test that reads "the next ready run", and by every later invocation
-// (cleat#3603, cleat#3614). A full run left 19, from 11 tests in 8 files.
+// next test that reads "the next ready run" (cleat#3603, cleat#3614). A full run
+// left 19, from 11 tests in 8 files. Those databases used to persist between
+// runs under a fixed name, so the leftovers also reached every later
+// invocation; since cleat#4462 each run has its own, and runGuarded drops them
+// at the end of a clean run.
 //
 // Two halves, because the first alone does not hold: settleRunsLeftBehind is
 // what a test that deliberately leaves a run behind (a worker shut down
@@ -132,39 +136,65 @@ func leftoverRunsByDatabase(ctx context.Context, base string) (map[string]bool, 
 
 	out := map[string]bool{}
 	for _, name := range names {
-		u, err := url.Parse(base)
-		if err != nil {
-			return nil, err
-		}
-		u.Path = "/" + name
-		db, err := sql.Open("postgres", u.String())
-		if err != nil {
-			return nil, err
-		}
-		var has sql.NullString
-		err = db.QueryRowContext(ctx, `SELECT to_regclass('workflow_leases')::text`).Scan(&has)
-		if err == nil && has.Valid {
-			var ids map[string]bool
-			if ids, err = leftoverRunIDs(ctx, db); err == nil {
-				for id := range ids {
-					out[name+"/"+id] = true
-				}
-			}
-		}
-		db.Close()
+		ids, err := leftoverRunsIn(ctx, base, name)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
+		for id := range ids {
+			out[name+"/"+id] = true
+		}
 	}
 	return out, nil
+}
+
+// leftoverRunsIn returns the runs in a leftover state in one suite database. A
+// database that no longer exists (3D000) has none: since cleat#4462 another
+// process's sweep can drop a listed database before this connects to it. Every
+// other error is returned.
+//
+// Residual: a database dropped while this is querying it ends the session with
+// 57P01, which is still returned. That needs another cmd/cleat-worker process's
+// end drop running at that moment, which the note on runGuarded already says
+// not to do. A sweep never causes it, because a sweep never terminates a session.
+func leftoverRunsIn(ctx context.Context, base, name string) (map[string]bool, error) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, err
+	}
+	u.Path = "/" + name
+	db, err := sql.Open("postgres", u.String())
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	var has sql.NullString
+	err = db.QueryRowContext(ctx, `SELECT to_regclass('workflow_leases')::text`).Scan(&has)
+	if err != nil {
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "3D000" {
+			return map[string]bool{}, nil
+		}
+		return nil, err
+	}
+	if !has.Valid {
+		return map[string]bool{}, nil
+	}
+	return leftoverRunIDs(ctx, db)
 }
 
 // runGuarded is m.Run with the ready-run guard around it, for the package's
 // TestMain (a_stale_route_signature_refuses_to_boot_test.go, which owns it
 // because it must run before test flag parsing in its subprocess mode). It
 // fails the package when it leaves a run ready. It compares the leftover runs
-// before and after, so a run an earlier invocation left (the databases persist)
-// is not charged to this one.
+// before and after, so a run another process or an earlier failed run left
+// (the LIKE below also matches legacy fixed-name databases and the kept
+// databases of a failed run) is not charged to this one.
+//
+// At the end of a run whose final exit code is 0 it drops the suite databases
+// this process handed out. Otherwise it keeps them as evidence, and the sweep in
+// testutil reclaims them after six hours. Every early return keeps them too,
+// on purpose: a scan that could not look must not destroy what it could not
+// look at.
 //
 // When it cannot look it says UNMEASURED on stderr, and what that does to the
 // exit status depends on whether a database was asked for. With none
@@ -220,13 +250,20 @@ func runGuarded(m *testing.M) int {
 		}
 		return code
 	}
-	if left := newer(before, after); len(left) > 0 {
+	left := newer(before, after)
+	if len(left) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: this package left %d run(s) ready or terminating in the shared suite databases:\n  %s\n"+
 			"A run left there is claimable by the next test that reads \"the next ready run\" (cleat#3614).\n"+
 			"A test that cannot avoid leaving one calls settleRunsLeftBehind(t, db) right after SuiteTestDB.\n",
 			len(left), strings.Join(left, "\n  "))
 		if code == 0 {
 			code = 1
+		}
+	}
+	// After the verdict: dropping first would destroy the databases it names.
+	if code == 0 {
+		if err := testutil.DropThisRunsSuiteDatabases(); err != nil {
+			fmt.Fprintf(os.Stderr, "suite database cleanup: %v\n", err)
 		}
 	}
 	return code

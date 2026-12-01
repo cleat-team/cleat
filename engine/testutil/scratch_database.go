@@ -3,7 +3,7 @@ package testutil
 // cleat#3597: a database that only the calling test uses, created beside the configured one, so a
 // test can have TWO real databases of one dialect: the shards of a sharded deployment.
 //
-// TestDB returns the one configured database, and SuiteTestDB a persistent one per suite name, so
+// TestDB returns the one configured database, and SuiteTestDB one per suite name per run, so
 // neither can stand in for a second shard that a test creates and throws away. A fixture that
 // called TestDB twice would hold one database under two names and a "two shard" test would be
 // measuring nothing. This one is created fresh, has the shipped schema applied, and is dropped

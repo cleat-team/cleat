@@ -76,7 +76,8 @@ func TestRateLimitsAreScopedToTheirTenant(t *testing.T) {
 		t.Fatalf("UNMEASURED: seeding on %q and reading on %q", suDB, rlsDB)
 	}
 
-	// SuiteTestDB persists between runs; without this a second invocation
+	// SuiteTestDB's database is shared by every test in this process (and
+	// persisted between runs before cleat#4462); without this a second invocation
 	// counts the first one's rows.
 	for _, tbl := range []string{"rate_limits", "rate_counter"} {
 		if _, err := su.ExecContext(ctx, `DELETE FROM `+schema+`.`+tbl); err != nil {
