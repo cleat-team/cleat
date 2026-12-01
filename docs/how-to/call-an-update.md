@@ -113,7 +113,7 @@ These apply in every SDK unless a line says otherwise.
   checks text you already have.
   In Go the handler returns a `cleat.JSONResult` and a bare string does not compile:
   `return cleat.JSON(value)` encodes a value once, and `return cleat.RawJSON(text)`
-  checks text you already have (C# follows in its own release).
+  checks text you already have.
   The result is stored as JSON, and **a handler's result must be a JSON document**: a bare
   `done` is not one (the JSON text for that string is `"done"`, quotes included). A result that is not JSON fails the update at once, with the same message
   on every database: the caller's promise is `rejected` with
@@ -136,6 +136,13 @@ These apply in every SDK unless a line says otherwise.
   the checker can see its return type** (a lambda, or a def annotated with a return type; an
   unannotated def passes, measured with mypy 2.4.1; pyright was not run) and still runs, and the host's check above is
   what refuses it. Nothing in this repository's CI type-checks a workflow (cleat#4615, cleat#4671).
+- **In C#** the handler returns a `JsonResult?`, and bare text does not compile (CS0029):
+  `JsonResult.Of("done")` encodes a value once (that is the document `"done"`), `JsonResult.Of(node)`
+  encodes a `JsonNode`, `JsonResult.Of(value, context)` encodes a typed value through your
+  `JsonSerializerContext`, `JsonResult.Raw(text)` checks text you already have, and `JsonResult.None`
+  or `null` is no result (cleat#4615). `Raw("done")` throws an `ArgumentException`, and `Raw` also refuses
+  a string holding a lone surrogate. `Of` does not refuse one: it writes the six-character escape `\uFFFD`,
+  so the host receives a valid document but not the string you passed.
 - **Know what the payload looks like** (the table above). A string body arrives unquoted,
   so `json.loads` on it fails or reads something else. The example below expects an object.
   The same asymmetry bites a handler that echoes its payload back: the payload may be bare

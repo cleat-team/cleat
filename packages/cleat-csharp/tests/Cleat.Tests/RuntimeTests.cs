@@ -571,10 +571,10 @@ public class UpdateDispatchTests
     public void ServesEveryPendingUpdateInOrderAndCompletesEachWithItsResult()
     {
         var u = new UpdateHandlers();
-        u.Register("echo", p => "got:" + p, null);
+        u.Register("echo", p => JsonResult.Of("got:" + p), null);
         var h = new FakeHost(Env("echo", "a", "r1"), Env("echo", "b", "r2"));
         u.Dispatch(h.Poll, h.Complete);
-        Assert.Equal(new[] { ("r1", "got:a", ""), ("r2", "got:b", "") }, h.Completed);
+        Assert.Equal(new[] { ("r1", "\"got:a\"", ""), ("r2", "\"got:b\"", "") }, h.Completed);
         Assert.Equal(3, h.Polls); // two updates, then the empty poll that ends it
     }
 
@@ -582,7 +582,17 @@ public class UpdateDispatchTests
     public void ANullResultIsAnEmptyResultAndStillResolves()
     {
         var u = new UpdateHandlers();
-        u.Register("n", p => null!, null);
+        u.Register("n", p => null, null);
+        var h = new FakeHost(Env("n", "", "r"));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { ("r", "", "") }, h.Completed);
+    }
+
+    [Fact]
+    public void NoneIsTheSameEmptyResultAsNull()
+    {
+        var u = new UpdateHandlers();
+        u.Register("n", p => JsonResult.None, null);
         var h = new FakeHost(Env("n", "", "r"));
         u.Dispatch(h.Poll, h.Complete);
         Assert.Equal(new[] { ("r", "", "") }, h.Completed);
@@ -603,7 +613,7 @@ public class UpdateDispatchTests
     {
         var u = new UpdateHandlers();
         var ran = false;
-        u.Register("n", p => { ran = true; return "x"; }, p => false);
+        u.Register("n", p => { ran = true; return JsonResult.Of("x"); }, p => false);
         var h = new FakeHost(Env("n", "bad", "r"));
         u.Dispatch(h.Poll, h.Complete);
         Assert.False(ran);
@@ -614,7 +624,7 @@ public class UpdateDispatchTests
     public void AValidatorThatThrowsAndAHandlerThatThrowsBothRejectWithTheMessage()
     {
         var u = new UpdateHandlers();
-        u.Register("v", p => "x", p => throw new InvalidOperationException("validator blew up"));
+        u.Register("v", p => JsonResult.Of("x"), p => throw new InvalidOperationException("validator blew up"));
         u.Register("h", p => throw new InvalidOperationException("handler blew up"), null);
         var h = new FakeHost(Env("v", "", "r1"), Env("h", "", "r2"));
         u.Dispatch(h.Poll, h.Complete);
@@ -648,7 +658,7 @@ public class UpdateDispatchTests
     public void AStopFromAValidatorPropagatesToo()
     {
         var u = new UpdateHandlers();
-        u.Register("n", p => "x", p => throw new CleatSuspendException());
+        u.Register("n", p => JsonResult.Of("x"), p => throw new CleatSuspendException());
         var h = new FakeHost(Env("n", "", "r"));
         Assert.Throws<CleatSuspendException>(() => u.Dispatch(h.Poll, h.Complete));
         Assert.Empty(h.Completed);
@@ -659,12 +669,12 @@ public class UpdateDispatchTests
     {
         var u = new UpdateHandlers();
         var first = true;
-        u.Register("n", p => { if (first) { first = false; throw new CleatSuspendException(); } return "ok"; }, null);
+        u.Register("n", p => { if (first) { first = false; throw new CleatSuspendException(); } return JsonResult.Of("ok"); }, null);
         var h = new FakeHost(Env("n", "", "r"));
         Assert.Throws<CleatSuspendException>(() => u.Dispatch(h.Poll, h.Complete));
         var h2 = new FakeHost(Env("n", "", "r2"));
         u.Dispatch(h2.Poll, h2.Complete);
-        Assert.Equal(new[] { ("r2", "ok", "") }, h2.Completed);
+        Assert.Equal(new[] { ("r2", "\"ok\"", "") }, h2.Completed);
     }
 
     [Fact]
@@ -672,19 +682,19 @@ public class UpdateDispatchTests
     {
         var u = new UpdateHandlers();
         var inner = new FakeHost(Env("n", "", "inner"));
-        u.Register("n", p => { u.Dispatch(inner.Poll, inner.Complete); return "outer-done"; }, null);
+        u.Register("n", p => { u.Dispatch(inner.Poll, inner.Complete); return JsonResult.Of("outer-done"); }, null);
         var h = new FakeHost(Env("n", "", "r"));
         u.Dispatch(h.Poll, h.Complete);
         Assert.Equal(0, inner.Polls);      // the nested dispatch did not even poll
         Assert.Empty(inner.Completed);
-        Assert.Equal(new[] { ("r", "outer-done", "") }, h.Completed);
+        Assert.Equal(new[] { ("r", "\"outer-done\"", "") }, h.Completed);
     }
 
     [Fact]
     public void AMalformedEnvelopeEndsTheLoopWithoutCompletingOrSpinning()
     {
         var u = new UpdateHandlers();
-        u.Register("n", p => "x", null);
+        u.Register("n", p => JsonResult.Of("x"), null);
         var h = new FakeHost("not json", Env("n", "", "never-reached"));
         u.Dispatch(h.Poll, h.Complete);
         Assert.Empty(h.Completed);
@@ -695,11 +705,11 @@ public class UpdateDispatchTests
     public void ARegistrationReplacesAnEarlierOneOfTheSameName()
     {
         var u = new UpdateHandlers();
-        u.Register("n", p => "old", null);
-        u.Register("n", p => "new", null);
+        u.Register("n", p => JsonResult.Of("old"), null);
+        u.Register("n", p => JsonResult.Of("new"), null);
         var h = new FakeHost(Env("n", "", "r"));
         u.Dispatch(h.Poll, h.Complete);
-        Assert.Equal("new", Assert.Single(h.Completed).Result);
+        Assert.Equal("\"new\"", Assert.Single(h.Completed).Result);
     }
 }
 

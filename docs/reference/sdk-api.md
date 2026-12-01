@@ -657,6 +657,19 @@ return `str` is a type error under mypy or pyright and still runs; the host refu
 that is not a JSON document (cleat#4611). Nothing in this repository's CI type-checks a user's
 workflow.
 
+**C#:** `h.RegisterUpdateHandler(name, handler, validator = null)`, where
+`handler: Func<string, JsonResult?>`. `JsonResult` is a JSON document by construction and has no
+implicit conversion from `string`, so a handler that returns bare text does not compile (CS0029; the
+host fails an update whose result is not a JSON document, cleat#4611). `JsonResult.Of("done")` encodes a
+value once (it is the document `"done"`), `Of(JsonNode)` and `Of<T>(value, JsonSerializerContext)` encode a node or
+a typed value (there is no `Of(object)`: NativeAOT has no reflection-based JSON), `JsonResult.Raw(text)` checks
+JSON text you already have by the host's rules (nesting to 10,000 levels) and does not encode it again
+(`Raw("done")` throws `ArgumentException`), and `JsonResult.None` or `null` is no result, which resolves the
+caller's promise with `null`. `Raw` also refuses a string holding a lone surrogate, which the string lowering
+would otherwise hand the host as U+FFFD. `Of` does not refuse one: it writes the six-character escape `\uFFFD`, so
+the host receives a valid document but not the string the author passed. The `Func<string, string>`
+overload is removed.
+
 An update is a request/reply call into a *running* workflow. It is the only one
 of the three external interactions that both changes workflow state and returns
 a value to the caller:

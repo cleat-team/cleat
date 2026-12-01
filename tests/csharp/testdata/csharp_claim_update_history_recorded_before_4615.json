@@ -1,0 +1,27 @@
+[
+  {
+    "step": 0,
+    "type": "update_handler",
+    "timestamp_ms": 1796091544936,
+    "created_at": "0001-01-01T00:00:00Z",
+    "update_handler_name": "claim"
+  },
+  {
+    "step": 1,
+    "type": "update_received",
+    "timestamp_ms": 1796091544936,
+    "created_at": "0001-01-01T00:00:00Z",
+    "update_handler_name": "claim",
+    "update_payload": "{\"x\":1}",
+    "update_request_id": "u3:5:claim5:req-1prom-1"
+  },
+  {
+    "step": 2,
+    "type": "update_completed",
+    "timestamp_ms": 1796091544936,
+    "created_at": "0001-01-01T00:00:00Z",
+    "update_handler_name": "claim",
+    "update_response": "{\"claimed\":true}",
+    "update_request_id": "u3:5:claim5:req-1prom-1"
+  }
+]
