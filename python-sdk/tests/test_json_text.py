@@ -109,7 +109,7 @@ class TestHandlersReturningJsonText:
 
     def test_a_handler_returning_bare_text_still_runs_at_run_time(self) -> None:
         # THE LIMIT OF THIS TYPE, as a test. JsonText is erased at run time, so a handler
-        # that returns bare text is a type error under mypy or pyright and nothing else here:
+        # that returns bare text is a type error under mypy or pyright (where the return type is visible) and nothing else here:
         # the SDK does not check, and the host's check (cleat#4611) is what refuses it.
         # If a run-time check is ever added, this test should change on purpose.
         host = LocalHostCalls()

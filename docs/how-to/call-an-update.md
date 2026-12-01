@@ -132,8 +132,10 @@ These apply in every SDK unless a line says otherwise.
   `Json::none()` is no result (cleat#4615).
 - **In Python** the handler returns a `JsonText` (or `None` for no result): `json_text(value)` encodes
   a value once, and `raw_json(text)` checks text you already have. **This is a static type and
-  nothing more**: a handler that returns bare text is a type error under mypy or pyright and still
-  runs, and the host's check above is what refuses it (cleat#4615).
+  nothing more**: a handler that returns bare text is a type error under mypy **only where
+  the checker can see its return type** (a lambda, or a def annotated with a return type; an
+  unannotated def passes, measured with mypy 2.4.1; pyright was not run) and still runs, and the host's check above is
+  what refuses it. Nothing in this repository's CI type-checks a workflow (cleat#4615, cleat#4671).
 - **Know what the payload looks like** (the table above). A string body arrives unquoted,
   so `json.loads` on it fails or reads something else. The example below expects an object.
   The same asymmetry bites a handler that echoes its payload back: the payload may be bare

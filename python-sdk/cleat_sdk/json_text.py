@@ -3,8 +3,10 @@
 The host fails an update whose handler result is not a JSON document (cleat#4611), and a Python
 handler could return ``"done"`` with nothing to say so until the update ran. ``JsonText`` is a
 ``typing.NewType`` over ``str``: a handler declared ``Callable[[str], JsonText | None]`` that
-returns a bare ``str`` is a type error under mypy or pyright, and the two ways to make one
-check or encode what they are given:
+returns a bare ``str`` is a type error under mypy WHEN THE CHECKER CAN SEE THE RETURN TYPE (a lambda,
+or a def annotated with a return type: measured with mypy 2.4.1, which accepts a def with no
+annotations or with no return annotation, because it infers ``Any``; pyright was not run), and the
+two ways to make one check or encode what they are given:
 
     h.register_update_handler("claim", lambda p: json_text({"claimed": True}))  # a value, encoded once
     h.register_update_handler("name", lambda p: json_text("done"))              # the document "done"

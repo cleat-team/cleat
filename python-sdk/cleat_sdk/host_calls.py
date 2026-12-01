@@ -2701,8 +2701,9 @@ class HostCalls:
         (``json_text(value)`` encodes a value once, ``raw_json(text)``
         checks JSON text you already have) or ``None`` for no result, which
         resolves the caller's promise with ``null``.  A handler declared to
-        return ``str`` is a type error under mypy or pyright (cleat#4615);
-        at run time the host refuses a result that is not a JSON document
+        return ``str`` is a type error under mypy or pyright (cleat#4615),
+        where the checker can see the return type (an unannotated function
+        passes); at run time the host refuses a result that is not a JSON document
         (cleat#4611).  An optional validator can be provided to validate the
         payload before the handler is invoked.
 
