@@ -111,8 +111,9 @@ so a JSON text returned as a `String` reaches the caller double-encoded
 (`"{\"status\":\"shipped\"}"` instead of `{"status":"shipped"}`). A POJO return throws
 `IllegalArgumentException`, and a `void` entry point returns `{}`.
 
-**Update handlers are the exception:** their return value is stored as it is, so a handler
-returns JSON text (`JsonHelper.stringify(...)`). See [Updates](#updates).
+**Update handlers are the exception:** a handler returns a `JsonResult`, not a `Map`
+(`JsonResult.of(map)` encodes a value once; `JsonResult.raw(text)` checks JSON text you
+already have). See [Updates](#updates).
 
 The `@CleatEntry` annotation triggers `CleatEntryProcessor`, which generates
 WASM export wrappers conforming to the Cleat ABI
@@ -175,7 +176,7 @@ failure; some return a plain value or `void`, as each line shows:
 
 ### Update methods
 - `void registerUpdateHandler(String name)` -- register a name with no handler (the request is completed with an error)
-- `void registerUpdateHandler(String name, Function<String,String> handler, Function<String,String> validator)` -- register a handler and its validator
+- `void registerUpdateHandler(String name, Function<String,JsonResult> handler, Function<String,String> validator)` -- register a handler and its validator; the handler returns a `JsonResult` (`JsonResult.of(value)`, `JsonResult.raw(jsonText)`, or `JsonResult.NONE`), so a handler that returns bare text does not compile
 - `void dispatchUpdates()` -- handle every pending update now
 - `CleatResult<String> pollUpdate()` -- low level: fetch one pending request
 - `CleatResult<Void> completeUpdate(String requestId, String resultJSON, String errMsg)` -- low level: answer one request
@@ -207,7 +208,7 @@ public static Map<String, Object> approval(HostCalls hc, Map<String, Object> inp
             state.put("decision", decision);
             Map<String, Object> answer = new HashMap<>();
             answer.put("decision", decision);
-            return JsonHelper.stringify(answer);   // JSON text, not a bare string
+            return JsonResult.of(answer);          // a JsonResult: a bare string does not compile
         },
         payload -> {                               // validator: read-only
             Object decision;
@@ -236,18 +237,18 @@ answers the loop sooner and writes more history.
 
 - The handler and the validator receive the request body as JSON text. Send an object and
   read it with `JsonHelper.parseObject`, which throws on any other JSON (a `null` or empty body gives an empty map).
-- **The handler returns JSON text**: `JsonHelper.stringify(map)`, or the text `"null"` to
-  return nothing. The caller's promise result is stored as JSON, and the database refuses
-  anything else. Two cases. The first was measured (see below); the second is **derived from the code**
-  and was not run:
-  - a bare word such as `"approved"` fails both writes. The request stays `pending`, the
-    caller's promise stays `pending`, the worker logs `complete_update: settling the
-    caller's promise`, the same request is delivered again at the next poll (the Java dispatch loop re-polls it until the worker stops), and a new
-    request with the same name is refused with `409 update_already_pending`;
-  - an **empty** result (`""`, Java `null`, or an exception with an empty message) marks
-    the request completed, but the caller's promise cannot take `""`, so it stays
-    `pending` **forever** and the request is not delivered again. Never return `null`
-    from a handler.
+- **The handler returns a `JsonResult`** (cleat#4615). `JsonResult.of(value)` encodes a
+  value once (`String`, `Map`, `List`, `Boolean`, `Number` or `null`; `of("done")` is the
+  JSON string `"done"`), `JsonResult.raw(text)` checks JSON text you already have and does
+  not encode it again (`raw("done")` throws `IllegalArgumentException` at that line, because
+  `done` is not JSON), and `JsonResult.NONE` (or returning `null`) is no result. The
+  caller's promise result is stored as JSON, and the host fails an update whose result is
+  not a JSON document, so a handler that returns bare text does not compile. A no-result
+  handler resolves the caller's promise with `null`. Moving from earlier releases: a handler
+  that returned JSON text wraps it in `JsonResult.raw(...)`, and one that returned
+  `JsonHelper.stringify(value)` returns `JsonResult.of(value)`. What each earlier release
+  did with a result that was not JSON is in
+  [Call an update from your app](../../docs/how-to/call-an-update.md#return-an-answer-the-caller-can-use).
 - The validator runs first and must be read-only. Return `null` or `""` to accept; any
   other string refuses the request, and that string becomes the caller's `error_msg`
   verbatim. The handler does not run.
@@ -278,7 +279,11 @@ sent `{"decision":"maybe"}`, then `{"decision":"approve"}`. The first promise wa
 `resolved` with result `{"decision":"approve"}`, and the run finished with
 `{"decision":"approve"}`. A variant whose handler returned the bare `"approved"` left its
 promise `pending` and logged the settle refusal (`invalid input syntax for type json`),
-and a second request with the same name got `409 update_already_pending`.
+and a second request with the same name got `409 update_already_pending`. That was a
+`v0.6.0` worker and handlers that returned `String`; from `0.6.1` the host fails such an
+update with a message instead, and from this change it does not compile in Java. The
+example's handler returned `JsonHelper.stringify(answer)` then and returns
+`JsonResult.of(answer)` now, which is the same text; that run was not repeated.
 
 ## TeaVM constraints
 

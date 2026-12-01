@@ -79,10 +79,10 @@ public class HostCalls {
 
     /** One registered handler and its optional validator. */
     private static final class UpdateHandlerEntry {
-        final java.util.function.Function<String, String> handler;
+        final java.util.function.Function<String, JsonResult> handler;
         final java.util.function.Function<String, String> validator;
 
-        UpdateHandlerEntry(java.util.function.Function<String, String> handler,
+        UpdateHandlerEntry(java.util.function.Function<String, JsonResult> handler,
                            java.util.function.Function<String, String> validator) {
             this.handler = handler;
             this.validator = validator;
@@ -1367,12 +1367,17 @@ public class HostCalls {
      * it.
      *
      * @param name      the update name
-     * @param handler   receives the payload JSON, returns the result JSON
+     * @param handler   receives the payload JSON, returns its result as a
+     *                  {@link JsonResult}: {@code JsonResult.of(value)} to encode a
+     *                  value, {@code JsonResult.raw(text)} for JSON text you already
+     *                  have, or {@link JsonResult#NONE} for no result. Returning bare
+     *                  text does not compile, because the host fails an update whose
+     *                  result is not a JSON document (cleat#4611, cleat#4615)
      * @param validator receives the payload JSON, returns null or a refusal;
      *                  may be null
      */
     public void registerUpdateHandler(String name,
-                                      java.util.function.Function<String, String> handler,
+                                      java.util.function.Function<String, JsonResult> handler,
                                       java.util.function.Function<String, String> validator) {
         UPDATE_HANDLERS.put(name, new UpdateHandlerEntry(handler, validator));
         registerUpdateHandler(name);
@@ -1458,7 +1463,7 @@ public class HostCalls {
                 return;
             }
         }
-        String result;
+        JsonResult result;
         try {
             result = entry.handler.apply(payload);
         } catch (SuspendSignal e) {
@@ -1470,7 +1475,7 @@ public class HostCalls {
             completeUpdate(requestId, "", String.valueOf(e.getMessage()));
             return;
         }
-        completeUpdate(requestId, result == null ? "" : result, "");
+        completeUpdate(requestId, result == null ? "" : result.document(), "");
     }
 
     /**

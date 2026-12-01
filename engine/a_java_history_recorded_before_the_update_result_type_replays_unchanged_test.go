@@ -1,0 +1,121 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+// cleat#4615: a Java update handler now returns a JsonResult instead of a String. The wire is the same text, so a run recorded by the OLD SDK must replay on the NEW one, and the
+// new guest must write the history the old one wrote.
+//
+// testdata/java_claim_update_history_recorded_before_4615.json is the history the pre-change Java SDK wrote for the saga example's `claim_update` entry with one `claim` update delivered:
+// the handler's registration, the delivery, and its completion `{"claimed":true}`. It was recorded by building that guest with TeaVM from develop at 4f1626fc (String handlers)
+// and running it once through Engine.Execute with one pending request, unedited. The old and the new module are different bytes (380557 and 391181 when this was written), so the
+// comparison below is between two SDKs and not one SDK against itself.
+//
+// WHAT EACH TEST CAN AND CANNOT SAY, measured with SDK-level mutants while writing this (not assumed):
+//   - TestJavaGuestOfTheNewSDKWritesTheHistoryTheOldSDKWrote is the one that carries the evidence. It fails when the SDK writes different completion text (a trailing space) and when it makes a
+//     different sequence of host calls (the handler's registration dropped).
+//   - TestJavaHistoryRecordedByTheOldSDKReplaysOnTheNewOne is weaker. The engine serves the RECORDED completion text and does not compare it with what the guest computes, and it tolerates a
+//     guest that skips the registration call: both mutants above still replay. What it shows is that the old history is accepted by the new guest and finishes with the same result, which
+//     is what an in-flight run at upgrade time needs; it does not by itself pin the guest's calls. Its control (delivery and completion swapped) shows the comparison can fail.
+// The Go twin (engine/a_history_recorded_before_the_update_result_type_replays_unchanged_test.go) has the same shape.
+
+func loadPre4615JavaClaimHistory(t *testing.T) []EventRecord {
+	t.Helper()
+	b, err := os.ReadFile("testdata/java_claim_update_history_recorded_before_4615.json")
+	if err != nil {
+		t.Fatalf("PRECONDITION FAILED: %v", err)
+	}
+	var h []EventRecord
+	if err := json.Unmarshal(b, &h); err != nil || len(h) != 3 {
+		t.Fatalf("PRECONDITION FAILED: the fixture decodes to %d events (err %v), want the 3 it was recorded with", len(h), err)
+	}
+	want := []EventType{EventTypeUpdateHandler, EventTypeUpdateReceived, EventTypeUpdateCompleted}
+	for i, e := range h {
+		if e.EventType != want[i] {
+			t.Fatalf("PRECONDITION FAILED: event %d is %q, want %q: this is not the history the test was written for", i, e.EventType, want[i])
+		}
+	}
+	return h
+}
+
+func javaClaimSignature(h []EventRecord) string {
+	var parts []string
+	for _, e := range h {
+		parts = append(parts, fmt.Sprintf("%s|%s|%s|%s", e.EventType, e.UpdateHandlerName, e.UpdatePayload, e.UpdateResponse))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func javaClaimEngine(t *testing.T, store UpdateStore) *Engine {
+	t.Helper()
+	ctx := context.Background()
+	rt, err := NewRuntime(ctx, 0, 0)
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(func() { rt.Close(ctx) })
+	wt, err := NewWasmtimeBackend(ctx)
+	if err != nil {
+		t.Fatalf("NewWasmtimeBackend: %v", err)
+	}
+	t.Cleanup(func() { wt.Close(ctx) })
+	opts := []EngineOption{WithBackends(WasmtimeLanguages, wt), WithWorkflowID("wf-java-update")}
+	if store != nil {
+		opts = append(opts, WithUpdateStore(store))
+	}
+	return NewEngine(rt, &mockCaller{}, opts...)
+}
+
+func TestJavaGuestOfTheNewSDKWritesTheHistoryTheOldSDKWrote(t *testing.T) {
+	recorded := loadPre4615JavaClaimHistory(t)
+	wasmBytes, err := os.ReadFile(buildJavaWasm(t))
+	if err != nil {
+		t.Fatalf("read Java WASM: %v", err)
+	}
+	store := &probeUpdateStore{maxPolls: 50, pending: []UpdateRequestInfo{{RequestID: "req-1", UpdateName: "claim", Payload: `{"x":1}`, PromiseID: "prom-1", Status: "pending"}}}
+	_, got, susp, _, _, err := javaClaimEngine(t, store).Execute(context.Background(), wasmBytes, "claim_update", json.RawMessage(`{}`))
+	if err != nil || susp != nil {
+		t.Fatalf("Execute claim_update: err=%v suspended=%v", err, susp)
+	}
+	// The recorded delivery carries the payload the old run was given; this run is given the same one.
+	if javaClaimSignature(got) != javaClaimSignature(recorded) {
+		t.Errorf("the new Java guest wrote a different history than the old one:\n got:\n%s\n want:\n%s", javaClaimSignature(got), javaClaimSignature(recorded))
+	}
+}
+
+func TestJavaHistoryRecordedByTheOldSDKReplaysOnTheNewOne(t *testing.T) {
+	recorded := loadPre4615JavaClaimHistory(t)
+	wasmBytes, err := os.ReadFile(buildJavaWasm(t))
+	if err != nil {
+		t.Fatalf("read Java WASM: %v", err)
+	}
+	eng := javaClaimEngine(t, nil)
+	result, out, susp, _, _, err := eng.Replay(context.Background(), wasmBytes, "claim_update", json.RawMessage(`{}`), recorded)
+	if err != nil {
+		t.Fatalf("the history the old SDK wrote does not replay on the new one: %v", err)
+	}
+	if susp != nil {
+		t.Fatalf("the replay suspended (%v); the guest dispatches once and returns", susp.Reason)
+	}
+	if result != `{"status":"done"}` {
+		t.Errorf("the replay's result is %q, want {\"status\":\"done\"}", result)
+	}
+	if javaClaimSignature(out) != javaClaimSignature(recorded) {
+		t.Errorf("the replay changed the recorded events:\n got:\n%s\n want:\n%s", javaClaimSignature(out), javaClaimSignature(recorded))
+	}
+
+	// The control: the same events with the delivery and the completion swapped are another program's history. Replayed through this guest they must NOT come out as the recorded sequence, or
+	// the comparison above reads nothing.
+	swapped := append([]EventRecord(nil), recorded...)
+	swapped[1], swapped[2] = swapped[2], swapped[1]
+	_, outSwapped, _, _, _, _ := eng.Replay(context.Background(), wasmBytes, "claim_update", json.RawMessage(`{}`), swapped)
+	if javaClaimSignature(outSwapped) == javaClaimSignature(recorded) {
+		t.Fatalf("a history with its delivery and completion swapped replayed to the recorded sequence, so the comparison above reads nothing: %s", javaClaimSignature(outSwapped))
+	}
+}

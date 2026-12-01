@@ -26,7 +26,7 @@ class UpdateDispatchTest {
         h.registerUpdateHandler("add",
             payload -> {
                 total[0] += payload.length();
-                return "{\"ok\":true}";
+                return JsonResult.raw("{\"ok\":true}");
             },
             null);
 
@@ -56,7 +56,7 @@ class UpdateDispatchTest {
         h.registerUpdateHandler("approve",
             payload -> {
                 ran[0] = true;
-                return "approved";
+                return JsonResult.of("approved");
             },
             payload -> "amount must be positive");
 
@@ -103,7 +103,7 @@ class UpdateDispatchTest {
         boolean[] ran = {false};
         h.registerUpdateHandler("add", payload -> {
             ran[0] = true;
-            return "";
+            return JsonResult.NONE;
         }, null);
         h.enqueueUpdate("add", "x", "");
 
@@ -126,7 +126,7 @@ class UpdateDispatchTest {
         StringBuilder seen = new StringBuilder();
         h.registerUpdateHandler("append", payload -> {
             seen.append(payload);
-            return "ok";
+            return JsonResult.of("ok");
         }, null);
 
         h.enqueueUpdate("append", "a", "");
@@ -135,5 +135,45 @@ class UpdateDispatchTest {
 
         assertEquals("ab", seen.toString(), "both pending updates must be handled, in order");
         assertEquals(2, h.completedUpdates().size());
+    }
+
+    @Test
+    void aNullOrNoneResultIsCompletedEmptyWhichResolvesTheCallerWithNull() {
+        // cleat#4615. No result is an outcome: the SDK completes the request with an empty result and
+        // the host resolves the caller's promise with the JSON text null (cleat#4611).
+        TestHostCalls h = new TestHostCalls();
+        h.registerUpdateHandler("none", payload -> JsonResult.NONE, null);
+        h.registerUpdateHandler("nothing", payload -> null, null);
+        h.enqueueUpdate("none", "x", "");
+        h.enqueueUpdate("nothing", "x", "");
+        h.dispatchUpdates();
+
+        List<TestHostCalls.UpdateOutcome> done = h.completedUpdates();
+        assertEquals(2, done.size());
+        for (TestHostCalls.UpdateOutcome o : done) {
+            assertEquals("", o.result, o.name + " must complete with an empty result");
+            assertEquals("", o.error, o.name + " must not complete with an error");
+        }
+    }
+
+    @Test
+    void aHandlerThatWrapsTextThatIsNotJsonFailsAtThatLineWithTheRule() {
+        // cleat#4615. JsonResult.raw checks at the line that wrote it, so the caller gets the reason as
+        // the update's error and not a host refusal later; the handler ran once.
+        TestHostCalls h = new TestHostCalls();
+        int[] runs = {0};
+        h.registerUpdateHandler("plain", payload -> {
+            runs[0]++;
+            return JsonResult.raw("done");
+        }, null);
+        h.enqueueUpdate("plain", "x", "");
+        h.dispatchUpdates();
+
+        assertEquals(1, runs[0], "the handler must run once for one request");
+        List<TestHostCalls.UpdateOutcome> done = h.completedUpdates();
+        assertEquals(1, done.size());
+        assertEquals("", done.get(0).result);
+        assertTrue(done.get(0).error.contains("not a JSON document") && done.get(0).error.contains("\"done\""),
+            "the error must name the rule and quote what it got: " + done.get(0).error);
     }
 }
