@@ -150,7 +150,11 @@ func runHeldSlotScenario(t *testing.T, db *sql.DB, store engine.WorkflowStore, r
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("completed %d of %d quick runs in 180s while %d runs were held (residency=%v)\nworker logs:\n%s", done, quick, w.resident.Len(), residency, logs.String())
+			heldNow := 0
+			if w.resident != nil {
+				heldNow = w.resident.Len()
+			}
+			t.Fatalf("completed %d of %d quick runs in 180s while %d runs were held (residency=%v)\nworker logs:\n%s", done, quick, heldNow, residency, logs.String())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

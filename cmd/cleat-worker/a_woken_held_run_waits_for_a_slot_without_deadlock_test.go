@@ -81,7 +81,8 @@ func TestWokenRunsProceedWhenTheExecutingRunsFinishOrEnterAHold(t *testing.T) {
 				g.wake(context.Background(), g.add(100+i), res)
 			}
 			waitHeldCond(t, "every woken run is waiting at the gate", func() bool { return g.waitingCount() == woken })
-			// Each admitted run records how many are executing, then blocks until every admitted run so far has recorded, so the admissions overlap.
+			// The executing runs leave (or enter a hold) one by one, which frees the slots the woken runs wait for. This row asserts only that none is refused and none deadlocks; the
+			// capacity bound is asserted in TestWokenRunsWithNoExecutingRunAllProceed.
 			for _, wf := range executing {
 				if how == "finish" {
 					g.w.deregisterExecution(wf, nil)
@@ -94,8 +95,6 @@ func TestWokenRunsProceedWhenTheExecutingRunsFinishOrEnterAHold(t *testing.T) {
 					t.Fatalf("a woken run was refused: %v", err)
 				}
 			}
-			// Admitted together, they never exceeded the capacity: the three free slots took three of them first, and the rest only as those left.
-			// (Each returned nil only when running+claiming < capacity held, so reaching here with no run left is the no-deadlock result.)
 		})
 	}
 }
