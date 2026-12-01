@@ -72,7 +72,7 @@ func wasmImports(t *testing.T, wasm []byte) map[string]bool {
 		if id != 2 {
 			continue
 		}
-		rd, sec = sec, rd // parse the import section with the helpers above
+		rd = sec // parse the import section with the helpers above; nothing after it is read
 		count := int(uleb())
 		for i := 0; i < count; i++ {
 			_ = name() // module
