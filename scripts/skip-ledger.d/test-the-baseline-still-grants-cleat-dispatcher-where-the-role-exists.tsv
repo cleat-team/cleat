@@ -1,0 +1,2 @@
+multi-db/mysql	1	^TestTheBaselineStillGrantsCleatDispatcherWhereTheRoleExists$	cleat#4683: needs a PostgreSQL database (bootstrapScratchDB skips where none is configured); this job sets only the MySQL DSN. READ from the job definition.
+multi-db/mssql	1	^TestTheBaselineStillGrantsCleatDispatcherWhereTheRoleExists$	cleat#4683: needs a PostgreSQL database (bootstrapScratchDB skips where none is configured); this job sets only the SQL Server DSN. READ from the job definition.

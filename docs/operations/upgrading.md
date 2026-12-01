@@ -166,6 +166,17 @@ binary ships, and refuses when a recorded version:
   0.4.0 included, because the columns did not exist;
 - or is a version the binary ships, under a different name or checksum.
 
+  There is one exception: PostgreSQL version 1 also accepts `001_schema.sql` with the checksum
+  0.5.0 to 0.6.x shipped (`00efd767...`). The two files differ only in statements that failed where the
+  role `cleat_dispatcher` could not be created or ran unchanged where it could, so a database that recorded
+  the earlier file has the same schema. The recorded row is left as it is, so 0.5.0 to 0.6.x workers keep
+  starting against a database that was *upgraded* from those releases.
+  **The reverse is refused.** A database first migrated by a worker that carries the new `001` records the
+  new checksum, and every 0.5.0 to 0.6.x worker refuses it at version 1 as a foreign chain:
+  `version 1: database has 001_schema.sql (5efe9d21...); this binary ships 001_schema.sql (00efd767...)`
+  (measured 2026-12-01 with a worker built from this tree with the earlier `001` and the earlier check, not a
+  published release; the commands are in the "Existing databases" section of cleat#4693).
+
 The refusal happens at `--migrate-only`, at a normal start and at
 `--migrate-on-start`, before the runner creates or alters anything, before plugin
 migrations, and, on MySQL, after checking the tenant database as well. A refused
@@ -699,7 +710,11 @@ During the coexistence window:
 ## Rolling back a worker upgrade
 
 If a worker binary upgrade causes issues, roll back by restarting the previous
-binary:
+binary. **For PostgreSQL this works to 0.5.0 to 0.6.x only for a database that was
+created before 0.7.0** (cleat#4683): a database first installed or first migrated by
+0.7.0 or later records a `001_schema.sql` checksum those workers refuse at version 1
+(see *What the worker checks* above), and its way back is a restore from backup (item 2
+below).
 
 ### Manual rollback
 
@@ -749,7 +764,9 @@ the detour.
 1. **Roll the worker binary back and leave the schema forward**, where the release's
    migrations are additive. An older worker starts against a newer schema, but nothing
    checks that the migrations were additive, so whether this is safe is for that release's
-   notes — see *Database schema compatibility* above. **For 0.5.0 to 0.6.0 it is untested**
+   notes — see *Database schema compatibility* above. **A PostgreSQL database first
+   migrated by 0.7.0 or later is refused by a 0.5.0 to 0.6.x worker at version 1**, so this
+   item does not apply to it. **For 0.5.0 to 0.6.0 it is untested**
    (the 0.6.0 migrations change column collations), and the supported way back is item 2.
 2. **Restore from backup** if the schema change itself must be undone. Take the
    backup *before* the upgrade; this is the only way back from a major-version

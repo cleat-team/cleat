@@ -2952,7 +2952,9 @@ DO $do$ BEGIN
     EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', current_schema(), 'cleat_app');
 END $do$;
 DO $do$ BEGIN
-    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', current_schema(), 'cleat_dispatcher');
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cleat_dispatcher') THEN
+        EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', current_schema(), 'cleat_dispatcher');
+    END IF;
 END $do$;
 DO $do$ BEGIN
     EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', current_schema(), 'cleat_sweep');
@@ -3041,11 +3043,19 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_defs TO cleat_app;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_instances TO cleat_tenant_00000000_0000_0000_0000_000000000000;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_instances TO cleat_app;
-GRANT SELECT,UPDATE ON TABLE workflow_instances TO cleat_dispatcher;
+DO $do$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cleat_dispatcher') THEN
+        GRANT SELECT,UPDATE ON TABLE workflow_instances TO cleat_dispatcher;
+    END IF;
+END $do$;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_leases TO cleat_app;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_leases TO cleat_tenant_00000000_0000_0000_0000_000000000000;
-GRANT SELECT,UPDATE ON TABLE workflow_leases TO cleat_dispatcher;
+DO $do$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cleat_dispatcher') THEN
+        GRANT SELECT,UPDATE ON TABLE workflow_leases TO cleat_dispatcher;
+    END IF;
+END $do$;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_memory_samples TO cleat_app;
 
@@ -3064,7 +3074,11 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_routing TO cleat_app;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_schedules TO cleat_tenant_00000000_0000_0000_0000_000000000000;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_schedules TO cleat_app;
-GRANT SELECT ON TABLE workflow_schedules TO cleat_dispatcher;
+DO $do$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cleat_dispatcher') THEN
+        GRANT SELECT ON TABLE workflow_schedules TO cleat_dispatcher;
+    END IF;
+END $do$;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_signals TO cleat_tenant_00000000_0000_0000_0000_000000000000;
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE workflow_signals TO cleat_app;
