@@ -35,11 +35,12 @@ func TestTheForwardingLoopSurvivesTheNilAReconnectSends(t *testing.T) {
 		}
 		return hooks.Load() >= want
 	}
+	// The hook runs BEFORE the dispatch wake-up is queued, so a count that has reached its value does not yet mean the wake-up is in the channel: wait for it, do not poll once.
 	drain := func() bool {
 		select {
 		case <-notifyCh:
 			return true
-		default:
+		case <-time.After(5 * time.Second):
 			return false
 		}
 	}
@@ -168,10 +169,12 @@ func TestAListenerWhoseConnectionIsKilledStillForwardsTheNextNotify(t *testing.T
 	if !waitHooks(atKill+1, 10*time.Second) {
 		t.Fatalf("the listener reconnected (a new backend is listening) but the hook count stayed at %d: the forwarding loop is dead after the reconnect", hooks.Load())
 	}
-	// Drain what the nil queued, so what arrives next can only be the notification sent below.
+	// Drain what the nil queued, so what arrives next can only be the notification sent below. The hook runs before the wake-up is queued, so wait for it: a non-blocking read here could miss it,
+	// leave it in the channel, and let the check below pass on the nil's wake-up instead of the real notification's.
 	select {
 	case <-notifyCh:
-	default:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the nil a reconnect sends queued no dispatch wake-up")
 	}
 	base := hooks.Load()
 	if _, err := db.Exec("SELECT pg_notify($1, '')", channel); err != nil {
