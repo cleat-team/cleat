@@ -257,6 +257,17 @@ type childRow struct {
 	status    string
 }
 
+// waitForChild waits until the parent has a child row named name, so a test cancels while that task runs rather than after a guessed delay.
+func (e *dagRunEnv) waitForChild(t *testing.T, parent, name string) {
+	t.Helper()
+	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if _, ok := e.children(t, parent)[name]; ok {
+			return
+		}
+	}
+	t.Fatalf("UNMEASURED: no child row %q for %s within 60s", name, parent)
+}
+
 func (e *dagRunEnv) children(t *testing.T, parent string) map[string]childRow {
 	t.Helper()
 	rows, err := e.owner.Query(`SELECT p.input->>'name', l.created_at, p.completed_at, l.status
@@ -426,7 +437,7 @@ func TestADagRunReportsEveryTaskOnARealWorker(t *testing.T) {
 	t.Run("C: a cooperative cancel stops the next start", func(t *testing.T) {
 		w := env.start(t)
 		id := w.startDag(t, map[string]any{"scenario": "chain", "cancel": "poll"})
-		time.Sleep(1 * time.Second)
+		env.waitForChild(t, id, "a")
 		if code, b := w.do("POST", "/api/workflows/"+id+"/cancel", `{"reason":"test"}`); code != http.StatusOK {
 			t.Fatalf("cancel = %d %s", code, b)
 		}
@@ -442,8 +453,7 @@ func TestADagRunReportsEveryTaskOnARealWorker(t *testing.T) {
 		}
 	})
 
-	// C2 is the replay hazard of Cancelled written with PollCancellation. execSession.PollCancellation answers "not cancelled" whenever the run is replaying, and records
-	// nothing, so a poll that answered true is replayed as false at the next resume. The same chain, with a durable sleep AFTER Run so the parent resumes once more, is run
+	// C2 is the resume hazard of Cancelled written with PollCancellation (cleat#4691): a fresh poll at the end of history, before any recording call, still sees replay mode and answers false. The same chain, with a durable sleep AFTER Run so the parent resumes once more, is run
 	// with both recipes; each subtest asserts what it measured.
 	for _, tc := range []struct {
 		cancel      string
@@ -454,8 +464,8 @@ func TestADagRunReportsEveryTaskOnARealWorker(t *testing.T) {
 		{"poll", nil, "residency on, the default", true},
 		{"signal", nil, "residency on, the default", true},
 		// MEASURED 2026-12-01: with every resume replaying, a cancel that PollCancellation would have reported is not seen at the next start, and the whole chain runs. No
-		// divergence is logged. The answer is a property of the engine (PollCancellation answers "not cancelled" while a run replays and records nothing), not of dagrun, and this
-		// row pins it so that a change in it is noticed and the advice in the package doc is revisited.
+		// divergence is logged. The answer is a property of the engine (the poll at the end of recorded history answers false while the run is still in replay mode), not of dagrun, and this
+		// row pins it, tracked as cleat#4691: whoever fixes that flips wantStopped here to true and revisits the advice in the package doc.
 		{"poll", []string{"--resident-max-runs=0"}, "residency off, so every resume replays", false},
 		{"signal", []string{"--resident-max-runs=0"}, "residency off, so every resume replays", true},
 	} {
@@ -463,7 +473,7 @@ func TestADagRunReportsEveryTaskOnARealWorker(t *testing.T) {
 		t.Run("C2: cancel by "+cancel+", "+tc.label, func(t *testing.T) {
 			w := env.start(t, tc.extra...)
 			id := w.startDag(t, map[string]any{"scenario": "chain", "cancel": cancel, "sleep_after_ms": 1000})
-			time.Sleep(1 * time.Second)
+			env.waitForChild(t, id, "a")
 			if cancel == "poll" {
 				if code, b := w.do("POST", "/api/workflows/"+id+"/cancel", `{"reason":"test"}`); code != http.StatusOK {
 					t.Fatalf("cancel = %d %s", code, b)

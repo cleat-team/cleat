@@ -15,15 +15,19 @@
 // make the same host calls in the same order. The running children's run IDs
 // are handed to AwaitAnyChild sorted; the engine compares them as a set.
 //
-// Task.Fn and TaskContext are for callers that run a task body themselves
-// (generated code, a test double): the executor starts every child by
-// WorkflowName or Name and never calls Fn.
+// Task.Fn and TaskContext stay because they are exported API: AddTask takes a
+// TaskFunc and existing callers pass one, and LoadFromJSON derives WorkflowName
+// from a spec's fn name. The executor starts every child by WorkflowName or Name
+// and never calls Fn; within this repository only the package's tests call it.
 //
-// Cancelled written with PollCancellation does not see a cancel when the run
-// replays at a resume: PollCancellation answers "not cancelled" during replay and
-// records nothing (measured 2026-12-01, cmd/cleat-worker's
-// TestADagRunReportsEveryTaskOnARealWorker). A Cancelled that polls a signal with
-// PollSignal is recorded, and stops in both cases. See docs/reference/sdk-api.md.
+// Cancelled written with PollCancellation does not see a cancel after a resume
+// on a worker that does not keep the run resident: the first poll after the
+// resume, made at the end of recorded history before any recording call has
+// run, answers "not cancelled" because the engine is still in replay mode there
+// (measured 2026-12-01, cmd/cleat-worker's TestADagRunReportsEveryTaskOnARealWorker;
+// tracked as cleat#4691). A Cancelled that polls a signal with PollSignal stopped
+// in every case: PollSignal records no event, and its answer is derived from
+// recorded state. See docs/reference/sdk-api.md.
 //
 // This is a pure library built on existing HostCalls primitives
 // (ChildWorkflowWithOptions, AwaitAnyChild). No new WASM imports, no schema
@@ -92,8 +96,8 @@ type Task struct {
 
 // TaskContext provides the task with HostCalls and access to parent outputs.
 //
-// It is for callers that run a task body themselves (generated code, and the
-// package's own test double). The executor starts every child by
+// It is for callers that run a task body themselves (the package's own test
+// double; generated code only passes a function to AddTask). The executor starts every child by
 // WorkflowName/Name and never calls Task.Fn, so a TaskContext is never built
 // by Run or ExecuteWithOptions.
 type TaskContext struct {
@@ -127,10 +131,11 @@ type ExecuteOptions struct {
 
 	// Cancelled is polled before each start, and only then: not for Done tasks
 	// and not while draining. Call the host method INSIDE the closure, as in
-	// func() bool { c, _ := h.PollCancellation(); return c }: the build finds
-	// the host call by reading the call expression, and a missing import makes
-	// PollCancellation answer false without saying so. A true answer replayed
-	// later may be false: see the package doc.
+	// func() bool { _, found, _ := h.PollSignal("cancel"); return found }: the
+	// build finds the host call by reading the call expression, and a missing
+	// import makes the poll answer false without saying so. Prefer PollSignal to
+	// h.PollCancellation(), which can miss a cancel after a resume (cleat#4691,
+	// see the package doc).
 	Cancelled func() bool
 
 	// OnStart builds a task's child workflow. nil means the start

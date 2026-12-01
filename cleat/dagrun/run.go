@@ -313,9 +313,8 @@ func (d *DAG) Run(h cleat.HostCalls, input any, opts ExecuteOptions) (Report, er
 		}
 
 		// Collect the run IDs for AwaitAnyChild, sorted. The engine compares
-		// them as a set and polls them in sorted order, so the order the guest
-		// passes is not recorded; sorting makes the guest's own call the same
-		// on every run.
+		// them as a set, so the order the guest passes does not affect replay;
+		// sorting makes the guest's own call the same on every run.
 		runIDs := make([]string, 0, len(running))
 		for rid := range running {
 			runIDs = append(runIDs, rid)

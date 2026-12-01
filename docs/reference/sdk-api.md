@@ -1272,8 +1272,8 @@ rep, err := d.Run(h, nil, dagrun.ExecuteOptions{
    missing a `Done` parent; set `OnStart` and build that input yourself.
 4. `h.NowMs()` inside a hook is the time of the last recorded event, not the instant a child started.
 5. Hooks run in the workflow between host calls, so they must be deterministic.
-6. `Run` passes the running children's IDs to `AwaitAnyChild` **sorted**. The engine compares them as a set, so this changes nothing it records.
-7. `Task.Fn` and `TaskContext` are for callers that run a task body themselves (generated code, a test double). The executor never calls `Fn`; it starts a child workflow.
+6. `Run` passes the running children's IDs to `AwaitAnyChild` **sorted**. The engine compares them as a set, so the order does not affect replay.
+7. `Task.Fn` and `TaskContext` are for callers that run a task body themselves (a test double; generated code only passes a function to `AddTask`). The executor never calls `Fn`; it starts a child workflow.
 
 **Drain.** `OnComplete` is called for each child that ends during the drain, in the order `AwaitAnyChild` answers them. During a drain `Satisfied` marks the task `done` and
 `Blocked` marks it `failed` with its dependents `blocked`, but nothing starts, so a dependent a `Satisfied` released stays `not_started`. `Cancelled` is not polled during a
@@ -1284,5 +1284,5 @@ PostgreSQL (`go test ./cmd/cleat-worker/ -run TestADagRunReportsEveryTaskOnAReal
 
 **Cancelling.** Measured 2026-12-01 with the same test: a `Cancelled` written with `h.PollCancellation()` stops the next start while the worker holds the run, and **does not**
 when the run replays at a resume (the worker started with `--resident-max-runs=0`, as after a restart or reclaim of the parent): the whole chain ran, with no divergence logged.
-`PollCancellation` answers "not cancelled" while a run replays and records nothing. Written with `h.PollSignal("<name>")` and a signal sent to cancel, it stopped in both
-cases. Prefer the signal recipe where the parent may be replayed.
+The poll that missed it was a fresh one at the end of recorded history: the engine is still in replay mode there until a recording call runs, so `PollCancellation` answers false (tracked as cleat#4691). Written with `h.PollSignal("<name>")` and a signal sent to cancel, it stopped in both
+cases (`PollSignal` records no event; its answer comes from recorded state). Prefer the signal recipe where the parent may be replayed.

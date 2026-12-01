@@ -81,12 +81,21 @@ func TestTopologicalSortLevelOrderMatchesTheExecutorsOrder(t *testing.T) {
 		t.Fatalf("expected one level, got %d", len(levels))
 	}
 
-	// The executor orders ready tasks with sortTasksByPriority. The exported
-	// function must agree with it, or the two disagree about what "the order"
-	// of a level is.
-	executor := append([]*Task(nil), levels[0]...)
-	sortTasksByPriority(executor)
-	if got, want := namesByLevel([][]*Task{levels[0]}), namesByLevel([][]*Task{executor}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("TopologicalSort level %v differs from the executor's order %v", got, want)
+	// Run's start order is the order the host calls are made in, and replay pairs
+	// run IDs to tasks by it. It must be TopologicalSort's level order, or the two
+	// disagree about what "the order" of a level is. Read it from a real Run.
+	// A priority-1 task named first alphabetically, so only a priority-aware insert
+	// puts it last.
+	d2 := hookDAG("p1:a", "e", "b", "d", "c")
+	levels2, err := d2.TopologicalSort()
+	if err != nil || len(levels2) != 1 {
+		t.Fatalf("TopologicalSort: %v, %d levels", err, len(levels2))
+	}
+	rh := newRecordingHost("a", "b", "c", "d", "e")
+	if _, err := d2.Run(rh.hostCalls(), nil, hooked(rh, ExecuteOptions{}, satisfyAll)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got, want := startsOf(rh), namesByLevel(levels2)[0]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Run started %v, TopologicalSort's level is %v", got, want)
 	}
 }
