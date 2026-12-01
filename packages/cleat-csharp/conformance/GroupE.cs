@@ -42,6 +42,18 @@ public static class GroupE
         return new JsonObject { ["ok"] = true };
     }
 
+    /// <summary>
+    /// One handler, served once (cleat#4615). It exists so the history the SDK writes for an update can be recorded BEFORE the handler's
+    /// result gets a type and compared AFTER: a result is a recorded value, not re-derived, so the history must not change.
+    /// </summary>
+    [CleatEntry("e_claim_update")]
+    public static JsonNode ClaimUpdate(HostCalls h, JsonElement input)
+    {
+        h.RegisterUpdateHandler("claim", p => "{\"claimed\":true}");
+        h.DispatchUpdates();
+        return new JsonObject { ["ok"] = true };
+    }
+
     [CleatEntry("e_sleep_serves_updates")]
     public static JsonNode SleepServesUpdates(HostCalls h, JsonElement input)
     {
