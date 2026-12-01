@@ -53,7 +53,7 @@ Written 2026-11-30, code read on `develop` at `12b949a5`. #4552 (`state_version`
 | there is no read-only tenant-key scope; scopes are operator scopes | READ, `auth/operator_scope.go` |
 | LISTEN/NOTIFY exists on PostgreSQL only | READ, `engine/store_notify.go` |
 | MySQL is single-tenant by design, with no row-level security | READ, `docs/explanation/security-model.md` |
-| Azure SQL Database is the preferred Azure target and `READ_COMMITTED_SNAPSHOT` is set (so RCSI is the production configuration), and operators are told to enable it | READ, `docs/schema-partitioning-design.md` "Decision 5", `docs/reference/database-backends.md` §8.5 |
+| Azure SQL Database is the preferred Azure target and `READ_COMMITTED_SNAPSHOT` is set (so RCSI is the production configuration), and operators are told to enable it | READ, `docs/schema-partitioning-design.md` "Decision 5", `docs/reference/database-backends.md` section 8.5 ("SQL Server-Specific Tuning") |
 | the SQL Server test containers run with RCSI off | READ, `docs/schema-partitioning-design.md` |
 | version floors: PostgreSQL ≥ 16, MySQL ≥ 8.0, SQL Server ≥ 2022 | READ, `tiers.yaml` (`grep -n -E '(postgres\|mysql\|mssql): "' tiers.yaml`) |
 | trigger precedents on all three dialects | READ, `admin.tenants_org_id_is_immutable` (PG `001_schema.sql`), `tenants_org_id_immutable` (MySQL `003_procedures.sql`), `admin.trg_tenants_org_id_immutable` (SQL Server `003_procedures.sql`) |
