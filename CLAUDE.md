@@ -1800,11 +1800,18 @@ to check a PR against before asking for a review.
    words, and no exploitation detail for a defect that is not yet fixed.
 5. **Label every claim: measured, derived, or read from the code.** A number
    says which, with its date and the command that re-derives it. A claim read
-   from the code is not a claim about what ran.
+   from the code is not a claim about what ran. A claim you did not run, and
+   could not, is labelled **UNMEASURED**, with what would measure it, and is
+   never reported as passing (see *Is this result real?*, "when a precondition
+   cannot be established").
 6. **Mutate every new guard.** The author breaks the code the new test or check
    protects, sees the test go red FOR THE REASON the PR states (not a compile
    error), restores the code, verifies the restore by content, and names that
-   test in the PR. "Prove every regression test can fail", under *Ground rules
+   test in the PR. The PR body gives, per guard, the mutation made, the test
+   that went red, and why that test and not an unrelated one, then shows the
+   unmutated run green after the mutant run, so the restore is proven by
+   running too. A mutation that no test turns red is stated in the PR body as a
+   finding, not as a pass. "Prove every regression test can fail", under *Ground rules
    for changes*, has the detail.
 7. **No two concurrent test runs share one database instance.** Two `go test`
    processes on one instance wipe each other's tables, and `-p 1` does not help
@@ -1813,6 +1820,11 @@ to check a PR against before asking for a review.
    assigned ports (a clew implementer task, for one) uses ephemeral host ports
    only (`-p 127.0.0.1::5432`, then read the port back), a fresh database per
    run, and never a `ws-cleat-*` container name, which belongs to a stream.
+   Before starting a container for a run, check there is free disk for it.
+   Remove every container you start for a run with `docker rm -f -v` (the `-v`
+   removes its anonymous volumes, which otherwise stay behind) on every exit
+   path, a failed run included, and say in the PR body what you created and
+   that each is gone.
 8. **Every checkout and worktree that builds Go needs the prepared wasmtime
    library.** Run `make wasmtime-archive` once per clone or worktree
    (`.wasmtime/` is gitignored and not carried by `git worktree add`). A CI job
