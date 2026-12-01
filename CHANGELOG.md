@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.6.1] - YYYY-MM-DD
+## [0.6.1] - 2026-12-01
 
 ### UPGRADE NOTES
 - **Stop every 0.6.0 worker before starting 0.6.1, and do not roll back to 0.6.0 once a run has taken an update while suspended in a wait (cleat#4511).** 0.6.1 records such an update with a marker that is part of the event's checksum, and a 0.6.0 worker does not know the marker. A 0.6.0 worker that claims a run carrying one fails the replay's checksum verification BEFORE any workflow code runs (`checksum verification failed: ... step 2: checksum mismatch`), and the run goes to `failed`. Only runs that received an update while suspended in a wait, after the upgrade to 0.6.1, are affected; every history written before it replays as it did. Running 0.6.0 and 0.6.1 workers side by side is what exposes a run to this, which is why every 0.6.0 worker is stopped first.
@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known issues
 - **Every 0.6.0 known issue still applies, except cleat#4498 (fixed above) and cleat#4511, which this release fixes for a wait that is suspended.** Two waits still handle an update only when the wait ends, as the Fixed entry above says: a wait the worker holds in memory (one due within the residency window; residency is on by default), and `WaitForEvent` (cleat#4539).
+- **Known issue: a worker whose `--concurrency` is no larger than the number of runs it holds in memory finishes no other run (cleat#4684).** A run held through a short wait (residency, on by default) keeps its concurrency slot, so a workflow that keeps re-waiting inside the window (an `await_signals` or sleep of up to about 10 s, in a loop) holds its run for as long as it loops.
+  MEASURED on the 0.6.1 candidate `3a5c2de4` (row A-0.6.1, one run, Linux arm64 container, Go guest): 10 held at `--concurrency 10`, 0 of 1,000 other runs done after 125 s; the same image with `--resident-max-runs 0` finished the 1,000 (row D-0.6.1).
+  MEASURED on develop `1fa342f0`, not on the candidate (rows E9 and E5, one run each): 9 held, 1,000 done in 45.6 s; 5 held, 16 s.
+  READ, not run: `cmd/cleat-worker/setup.go` counts every `w.inflight` entry, held runs included, against `--concurrency` (same lines in v0.6.0 and the candidate); v0.6.0 itself was not run. Python and C# guests were not tried.
+  **Mitigations:** set `--resident-max-runs 0` (MEASURED on the candidate), or set `--concurrency` above the number of held runs, `cleat_resident_runs` (MEASURED on develop only, rows B and C: `--concurrency 60` with 17 and 50 held finished 1,000 in 14 s and 17 s). Planned fix: 0.7.0.
 
 ## [0.6.0] - 2026-11-28
 
