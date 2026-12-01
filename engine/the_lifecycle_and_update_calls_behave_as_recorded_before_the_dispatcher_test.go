@@ -220,8 +220,8 @@ func TestTheLifecycleAndUpdateCallsBehaveAsRecordedBeforeTheDispatcher(t *testin
 		{name: "poll_update fresh in a stopping state with a store: refused with the stop word, the store is not read", call: poll, pend: upd, mod: stopping, want: lifecycleWant{word: stopWord}},
 		{name: "poll_update fresh after a suspension with a store: refused with the stop word, the store is not read", call: poll, pend: upd, mod: suspended, want: lifecycleWant{word: stopWord, susp: "earlier||0"}},
 		// ---- complete_update ----
-		{name: "complete_update replay: the recorded outcome is consumed and NOTHING is settled again (#818)", call: complete(key, "r", ""),
-			hist: []EventRecord{{Step: 0, EventType: EventTypeUpdateCompleted, UpdateHandlerName: "add", UpdateRequestID: key}}, want: lifecycleWant{word: 0, step: 1, replaying: true}},
+		{name: "complete_update replay: the recorded outcome is consumed and, the request not being pending, NOTHING is settled again (#818, cleat#4662)", call: complete(key, "r", ""),
+			hist: []EventRecord{{Step: 0, EventType: EventTypeUpdateCompleted, UpdateHandlerName: "add", UpdateRequestID: key}}, want: lifecycleWant{word: 0, step: 1, replaying: true, reads: 1}},
 		{name: "complete_update replay: a record of another type is a divergence", call: complete(key, "r", ""), hist: []EventRecord{aCall}, want: lifecycleWant{word: divergence, step: 0, replaying: true}},
 		{name: "complete_update fresh: records the outcome, completes the row and resolves the caller's promise", call: complete(key, `"ok"`, ""),
 			want: lifecycleWant{word: 0, recs: []string{fmt.Sprintf(`update_completed step=0 new_input="" version=0 handler="add" request=%q payload="" response="\"ok\"" err=""`, key)}, step: 1,

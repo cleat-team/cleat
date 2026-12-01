@@ -725,11 +725,17 @@ type execSession struct {
 	waitCarry   *waitCarry
 	// openUpdates are the update requests delivered and not yet completed: a wait made while one is open is that update's HANDLER's, and does not take the carry.
 	openUpdates map[string]bool
-	// completedUpdates are the update requests whose completion THIS execution made (a fresh complete_update, not a replayed one), whatever the store then did with it. poll_update never
-	// offers one of them again: a request whose outcome could not be written stays pending in the store, and offering it again would run its handler again, forever (cleat#4611). A replayed
-	// completion is deliberately NOT counted: a crash between recording update_completed and writing the row leaves a pending request whose outcome was never stored, and the poll at the
-	// frontier of the replay is what finds it and completes it.
+	// completedUpdates are the update requests this execution completed or settled from a record, whatever the store then did with it. poll_update never offers one of them again: a
+	// request whose outcome could not be written stays pending in the store, and offering it again would run its handler again, forever (cleat#4611). A replayed completion was once
+	// deliberately NOT counted, and the poll at the frontier of the replay then found the still-pending request and ran its handler a second time. Since cleat#4662 a promise is settled
+	// only after its completion is durable, so a replayed completion can be the only thing that ever settles its request: settleReplayedCompletion settles it from the record and notes it here.
 	completedUpdates map[string]bool
+	// reinvokedCompletion is the update_completed record whose complete_update step is being re-invoked (completeUpdateStep.Reinvoke stashes it, settleReplayedCompletion takes it).
+	reinvokedCompletion *EventRecord
+	// pendingRowSet is the set of request-row ids the store listed as pending when the first replayed completion of this execution was settled, and pendingRowsLoaded says it was
+	// read. Only a successful read is cached: a failed one is read again at the next replayed completion, and is never taken for "nothing is pending".
+	pendingRowSet     map[string]bool
+	pendingRowsLoaded bool
 	// unflushed is every event this execution recorded that the engine did NOT write because per-step flush is off, in the order
 	// recorded, each with the predecessor checksum it was chained from. A successful or suspended segment hands these to the
 	// worker, which writes them at finalization. A FAILED one has no finalization: nothing wrote them, and the worker's

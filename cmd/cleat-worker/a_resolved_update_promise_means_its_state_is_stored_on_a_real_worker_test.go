@@ -13,8 +13,12 @@ package main
 //   - the outage covers exactly the flush window (5 attempts): the event is written by the segment-end write;
 //   - the outage also covers the segment-end write (6): the run is released and replays, and the event is written then.
 //
-// In both the caller's promise stays resolved with the first answer, `update_received` stays at 1, `update_completed` reaches 1, the run is not failed, and a second update is
-// answered. Publishing the query state before settling puts one more write ahead of the settle, which is why these run against the change and not only against the old code.
+// In both the caller's promise ends resolved with the first answer, `update_received` stays at 1, `update_completed` reaches 1, the run is not failed, and a second update is
+// answered. The promise is settled only after the completion is durable (cleat#4662): every sample reads the promise FIRST and then counts the events, and the first sample that
+// sees it settled must see the event. Before that change the promise resolved at about 1.4 s with no event in history (the issue's case B and C').
+//
+// The third is the issue's case B: every `update_completed` write is refused with a message the worker does not read as a lost connection, so the event is never written. The run
+// fails at the segment-end write, and the caller's promise must end REJECTED (the worker's terminal sweep), not resolved with an answer the history does not hold and not pending.
 //
 // PostgreSQL only: the injection is a trigger, and the HTTP surface is the same on every dialect. A test that cannot establish its preconditions says so (UNMEASURED) rather
 // than passing.
@@ -227,8 +231,27 @@ func (e *updateStateEnv) events(t *testing.T, id, typ string) int {
 	return n
 }
 
-// setOutage refuses the first n update_completed inserts, with a message the worker reads as a lost connection, and admits the rest.
-func (e *updateStateEnv) setOutage(t *testing.T, n int) {
+// waitSettledAfterEvent is waitSettled with the order check of cleat#4662: each sample reads the promise FIRST and then counts the update_completed events, so a promise seen
+// settled with no event counted is a settle that came before the completion was durable.
+func (e *updateStateEnv) waitSettledAfterEvent(t *testing.T, w *updateStateWorker, id, pid string, within time.Duration) (string, string, time.Duration) {
+	t.Helper()
+	began := time.Now()
+	for time.Since(began) < within {
+		s, r := w.promise(id, pid)
+		if s == "resolved" || s == "rejected" {
+			if n := e.events(t, id, "update_completed"); n < 1 {
+				t.Errorf("cleat#4662: the promise was %s %q with %d update_completed events in history: it was settled before its completion was durable", s, r, n)
+			}
+			return s, r, time.Since(began)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("update promise %s on %s was not settled within %v", pid, id, within)
+	return "", "", 0
+}
+
+// setOutage refuses the first n update_completed inserts with the message msg, and admits the rest.
+func (e *updateStateEnv) setOutage(t *testing.T, n int, msg string) {
 	t.Helper()
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS zz_budget (n int)`,
@@ -238,7 +261,7 @@ func (e *updateStateEnv) setOutage(t *testing.T, n int) {
 		`CREATE SEQUENCE zz_seq`,
 		`GRANT USAGE ON SEQUENCE zz_seq TO PUBLIC`,
 		`GRANT SELECT ON zz_budget TO PUBLIC`,
-		`CREATE OR REPLACE FUNCTION zz_fail_update_completed() RETURNS trigger SECURITY DEFINER AS $$ BEGIN IF nextval('zz_seq') <= (SELECT n FROM zz_budget) THEN RAISE EXCEPTION 'connection refused (injected outage)'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`,
+		fmt.Sprintf(`CREATE OR REPLACE FUNCTION zz_fail_update_completed() RETURNS trigger SECURITY DEFINER AS $$ BEGIN IF nextval('zz_seq') <= (SELECT n FROM zz_budget) THEN RAISE EXCEPTION '%s'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`, msg),
 		`DROP TRIGGER IF EXISTS zz_fail ON event_history`,
 		`CREATE TRIGGER zz_fail BEFORE INSERT ON event_history FOR EACH ROW WHEN (NEW.event_type = 'update_completed') EXECUTE FUNCTION zz_fail_update_completed()`,
 	} {
@@ -292,12 +315,15 @@ func TestAResolvedUpdatePromiseMeansItsStateIsStoredOnARealWorker(t *testing.T) 
 		{"cleat#4662 E: the outage also covers the segment-end write, so the run is released and replays", 6, "DB down finalizing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env.setOutage(t, tc.refuse)
+			env.setOutage(t, tc.refuse, "connection refused (injected outage)")
 			w := env.start(t)
 			id := w.startRun(t)
 			p1 := w.sendUpdate(t, id, "bump")
-			if s, r := w.waitSettled(t, id, p1, 30*time.Second); s != "resolved" || r != `{"n":1}` {
-				t.Fatalf("the promise settled as %s %q; want resolved {\"n\":1} (the handler's answer, whatever the event write did)", s, r)
+			// 120 s: the promise now waits for recovery (the 5 s suspension, or the release and reclaim), where it used to be settled at once.
+			s, r, took := env.waitSettledAfterEvent(t, w, id, p1, 120*time.Second)
+			t.Logf("the promise settled as %s %q after %v", s, r, took)
+			if s != "resolved" || r != `{"n":1}` {
+				t.Fatalf("the promise settled as %s %q; want resolved {\"n\":1} (the handler's answer, once its completion is durable)", s, r)
 			}
 			if got := readStateKey(w.do, id, "applied"); got != "1" {
 				t.Errorf("applied=%q right after the promise resolved; want \"1\": the state is stored before the promise settles even when the event write is refused", got)
@@ -341,6 +367,52 @@ func TestAResolvedUpdatePromiseMeansItsStateIsStoredOnARealWorker(t *testing.T) 
 			_, _ = w.do("POST", "/api/workflows/"+id+"/signal", `{"signal_name":"done","payload":"x"}`)
 		})
 	}
+
+	t.Run("cleat#4662 B: every update_completed write is refused, not as a lost connection: the promise is rejected, not resolved and not left pending", func(t *testing.T) {
+		env.setOutage(t, 1<<30, "update_completed refused (injected, permanent)")
+		w := env.start(t)
+		id := w.startRun(t)
+		p1 := w.sendUpdate(t, id, "bump")
+		var s, r string
+		for t0 := time.Now(); time.Since(t0) < 90*time.Second; time.Sleep(250 * time.Millisecond) {
+			if s, r = w.promise(id, p1); s == "resolved" {
+				break
+			}
+			if s == "rejected" {
+				// The rejection's reason is the promise's error_msg, not its result.
+				_, b := w.do("GET", "/api/workflows/"+id+"/promises", "")
+				var ps []map[string]any
+				_ = json.Unmarshal([]byte(b), &ps)
+				for _, p := range ps {
+					if p["promise_id"] == p1 {
+						r = fmt.Sprint(p["error_msg"])
+					}
+				}
+				break
+			}
+		}
+		if s != "rejected" || !strings.Contains(r, "reached terminal status") {
+			t.Errorf("the promise is %s %q after 90 s; want rejected with the terminal-status reason. resolved is the cleat#4662 defect (the caller told an update completed that the history does not hold); pending is the hang a held settle must not cause", s, r)
+		}
+		if n := env.events(t, id, "update_completed"); n != 0 {
+			t.Errorf("update_completed events = %d; want 0: every write was refused (UNMEASURED if the injection did not take)", n)
+		}
+		var st string
+		for t0 := time.Now(); time.Since(t0) < 30*time.Second; time.Sleep(500 * time.Millisecond) {
+			_, b := w.do("GET", "/api/workflows/"+id, "")
+			var run map[string]any
+			_ = json.Unmarshal([]byte(b), &run)
+			if st = fmt.Sprint(run["status"]); st == "failed" || st == "dead_lettered" {
+				break
+			}
+		}
+		if st != "failed" && st != "dead_lettered" {
+			t.Errorf("the run is %q; want failed or dead_lettered (the segment-end write was refused too)", st)
+		}
+		if !strings.Contains(w.out.String(), "finalize error") {
+			t.Errorf("UNMEASURED: the worker never logged \"finalize error\": the case did not take the terminal-failure path it is named for")
+		}
+	})
 }
 
 // readStateKey reads one published query key of a run and returns its value without the quotes the API wraps a JSON string in; "" when it cannot be read.
