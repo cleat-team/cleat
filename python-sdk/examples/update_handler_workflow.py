@@ -13,7 +13,7 @@ docs/how-to/call-an-update.md.
 import json
 from dataclasses import dataclass
 
-from cleat_sdk import HostCalls, cleat_entry
+from cleat_sdk import HostCalls, JsonText, cleat_entry, json_text
 
 WAIT_SECONDS = 30
 MAX_WAITS = 120  # one hour
@@ -31,14 +31,14 @@ def approval_workflow(h: HostCalls, request: ApprovalRequest) -> str:
     h.log(f"Starting approval workflow for task {request.task_id}")
     decision: dict = {}
 
-    def handle_approve(payload: str) -> str:
+    def handle_approve(payload: str) -> JsonText:
         """Record the decision. Raising rejects the caller's promise with the text."""
         data = json.loads(payload)
         if not data.get("approved") and not data.get("reason"):
             raise ValueError("reason is required when approved is false")
         decision.update(approved=bool(data.get("approved")), reason=data.get("reason", ""))
         h.log(f"Approval decision for {request.task_id}: {decision['approved']}")
-        return json.dumps({"task_id": request.task_id, **decision})
+        return json_text({"task_id": request.task_id, **decision})
 
     def validate_approve(payload: str) -> bool:
         """A cheap shape check; it can only say yes or no."""

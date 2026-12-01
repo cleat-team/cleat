@@ -118,7 +118,7 @@ places.
 - `reject_promise(promise_id, error) -> None` -- reject a promise from within the workflow
 
 ### Update Handlers
-- `register_update_handler(name, handler, validator=None) -> None` -- register update handler (bi-directional RPC)
+- `register_update_handler(name, handler, validator=None) -> None` -- register update handler (bi-directional RPC). The handler returns a `JsonText` (`json_text(value)` encodes a value once, `raw_json(text)` checks JSON text you already have) or `None` for no result; see *Update handler pattern* below
 
 There is no `register_query_handler`: it was removed 2026-08-09 because
 nothing ever routed an external query to a registered handler -- it worked
@@ -593,10 +593,10 @@ An external client sends an update and gets a promise id back at once; it reads 
 @cleat_entry("approval_workflow")
 def approval_workflow(h: HostCalls, input: str) -> str:
     # Register an "approve" update handler with validation
-    def approve_handler(payload: str) -> str:
+    def approve_handler(payload: str) -> JsonText:
         # Process the update
         h.set_query_state("approved", payload)
-        return '{"status": "approved"}'
+        return json_text({"status": "approved"})
 
     def approve_validator(payload: str) -> bool:
         data = json.loads(payload)
@@ -663,11 +663,11 @@ Cleat does **not** have an `all_handlers_finished` equivalent (found in Temporal
 def tracked_workflow(h: HostCalls, input: str) -> str:
     pending_handlers = 0
 
-    def handler(payload: str) -> str:
+    def handler(payload: str) -> JsonText:
         nonlocal pending_handlers
         pending_handlers += 1
         try:
-            return h.call("service", "Op", payload)
+            return raw_json(h.call("service", "Op", payload))
         finally:
             pending_handlers -= 1
 
@@ -682,11 +682,11 @@ def tracked_workflow(h: HostCalls, input: str) -> str:
 def promise_tracked_workflow(h: HostCalls, input: str) -> str:
     promise_id = h.create_promise("all_handlers_done")
 
-    def handler(payload: str) -> str:
+    def handler(payload: str) -> JsonText:
         result = h.call("service", "Op", payload)
         # Signal done via the promise
         h.resolve_promise(promise_id, "done")
-        return result
+        return raw_json(result)
 
     h.register_update_handler("process", handler)
 

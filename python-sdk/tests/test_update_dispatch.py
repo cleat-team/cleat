@@ -14,6 +14,7 @@ in ``workflow_update_requests``.
 
 from __future__ import annotations
 
+from cleat_sdk.json_text import JsonText, json_text, raw_json
 from cleat_sdk.local_host import LocalHostCalls
 
 
@@ -22,7 +23,9 @@ class TestUpdateDispatch:
         host = LocalHostCalls()
         seen: list[str] = []
 
-        host.register_update_handler("add", lambda payload: (seen.append(payload), '{"ok":true}')[1])
+        host.register_update_handler(
+            "add", lambda payload: (seen.append(payload), raw_json('{"ok":true}'))[1]
+        )
 
         promise_id = host.create_promise("caller")
         host.enqueue_update("add", "12345", promise_id)
@@ -51,7 +54,7 @@ class TestUpdateDispatch:
 
         host.register_update_handler(
             "approve",
-            lambda payload: (ran.append(True), "approved")[1],
+            lambda payload: (ran.append(True), json_text("approved"))[1],
             lambda payload: False,
         )
 
@@ -82,7 +85,7 @@ class TestUpdateDispatch:
         # leave them waiting.
         host = LocalHostCalls()
 
-        def boom(payload: str) -> str:
+        def boom(payload: str) -> JsonText | None:
             raise ValueError("handler blew up")
 
         host.register_update_handler("boom", boom)
@@ -101,7 +104,7 @@ class TestUpdateDispatch:
         # no longer a property of the program.
         host = LocalHostCalls()
         ran: list[bool] = []
-        host.register_update_handler("add", lambda payload: (ran.append(True), "")[1])
+        host.register_update_handler("add", lambda payload: (ran.append(True), None)[1])
         host.enqueue_update("add", "x", "")
 
         assert not ran, "an update ran without the workflow reaching a dispatch point"
@@ -117,7 +120,9 @@ class TestUpdateDispatch:
         # handled by a workflow whose author remembered to ask.
         host = LocalHostCalls()
         ran: list[bool] = []
-        host.register_update_handler("ping", lambda payload: (ran.append(True), "pong")[1])
+        host.register_update_handler(
+            "ping", lambda payload: (ran.append(True), json_text("pong"))[1]
+        )
         host.enqueue_update("ping", "{}", "")
 
         host.sleep_ms(1)
@@ -133,7 +138,7 @@ class TestUpdateDispatch:
         # suspension that may never come.
         host = LocalHostCalls()
         seen: list[str] = []
-        host.register_update_handler("append", lambda p: (seen.append(p), "ok")[1])
+        host.register_update_handler("append", lambda p: (seen.append(p), json_text("ok"))[1])
 
         host.enqueue_update("append", "a", "")
         host.enqueue_update("append", "b", "")

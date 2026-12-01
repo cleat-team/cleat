@@ -647,6 +647,16 @@ attaches no handler, so every update to it is refused with
 `cleat: no update handler registered for "<name>"`. See
 [Update handlers](../../crates/cleat-sdk/README.md#update-handlers).
 
+**Python:** `h.register_update_handler(name, handler, validator=None)`, where
+`handler: Callable[[str], JsonText | None]`. `JsonText` is a `typing.NewType` over `str`:
+`json_text(value)` encodes a value once (`json_text("done")` is the document `"done"`),
+`raw_json(text)` checks JSON text you already have and does not encode it again
+(`raw_json("done")` raises), and `None` is no result, which resolves the caller's promise with
+`null`. **This is a static check only.** `NewType` is erased at run time, so a handler declared to
+return `str` is a type error under mypy or pyright and still runs; the host refuses a result
+that is not a JSON document (cleat#4611). Nothing in this repository's CI type-checks a user's
+workflow.
+
 An update is a request/reply call into a *running* workflow. It is the only one
 of the three external interactions that both changes workflow state and returns
 a value to the caller:

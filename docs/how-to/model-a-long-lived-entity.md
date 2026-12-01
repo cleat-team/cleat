@@ -67,7 +67,7 @@ code, not run). So:
 import json
 from dataclasses import dataclass
 
-from cleat_sdk import HostCalls, Plugins, cleat_entry
+from cleat_sdk import HostCalls, JsonText, Plugins, cleat_entry, json_text
 
 # Each timed-out await_signals records one event in the run's history, and the engine rolls a
 # run over at --max-quota-events (default 50,000), restarting it from its ORIGINAL input. So the
@@ -116,7 +116,7 @@ def order_approval(h: HostCalls, request: OrderRequest) -> str:
             body["event_id"] = event_id
         h.plugin_call("audit-log", "record_event", body)
 
-    def act(action: str, payload: str) -> str:
+    def act(action: str, payload: str) -> JsonText:
         data = json.loads(payload)
         user, rid = data.get("user", ""), data.get("request_id")
         if not user:
@@ -124,7 +124,7 @@ def order_approval(h: HostCalls, request: OrderRequest) -> str:
         if rid in seen:  # a retry of the same action returns the answer; any other action is refused
             if seen[rid] != action:
                 raise ValueError(f"request_id {rid} was already used for {seen[rid]}")
-            return json.dumps(state)
+            return json_text(state)
         status = state["status"]
         if action == "claim":
             if status == "claimed":
@@ -151,7 +151,7 @@ def order_approval(h: HostCalls, request: OrderRequest) -> str:
         if rid:
             seen[rid] = action
         publish()
-        return json.dumps(state)
+        return json_text(state)
 
     for action in ("claim", "approve", "reject"):
         h.register_update_handler(action, handler=lambda p, a=action: act(a, p))

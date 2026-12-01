@@ -35,6 +35,7 @@ from .host_calls import (
     SignalResult,
     SuspendSentinel,
 )
+from .json_text import JsonText, json_text, raw_json
 from .langchain.callbacks import CleatCallbackHandler
 from .langgraph.checkpoint import CleatCheckpointer
 from .local_host import LocalHostCalls
@@ -85,6 +86,7 @@ __all__ = [
     "CleatTestHarness",
     "EvaluateFlagResult",
     "HostCalls",
+    "JsonText",
     "LLMChatResult",
     "LLMEmbedResult",
     "LLMListModelsResult",
@@ -112,6 +114,8 @@ __all__ = [
     "TriggerIncidentResult",
     "UpdateRejected",
     "cleat_entry",
+    "json_text",
+    "raw_json",
     "run_agent",
     "virtual_object",
 ]

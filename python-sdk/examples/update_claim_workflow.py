@@ -12,7 +12,7 @@ host call that is a dispatch point.
 import json
 from dataclasses import dataclass
 
-from cleat_sdk import HostCalls, cleat_entry
+from cleat_sdk import HostCalls, cleat_entry, raw_json
 
 
 @dataclass
@@ -23,6 +23,6 @@ class ClaimRequest:
 @cleat_entry("claim_update")
 def claim_update(h: HostCalls, request: ClaimRequest) -> str:
     """Register the "claim" handler, deliver what is pending, return."""
-    h.register_update_handler("claim", lambda payload: '{"claimed":true}')
+    h.register_update_handler("claim", lambda payload: raw_json('{"claimed":true}'))
     h.dispatch_updates()
     return json.dumps({"status": "done", "user_id": request.user_id})

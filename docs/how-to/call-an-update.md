@@ -107,13 +107,13 @@ state from before the handler ran
 
 These apply in every SDK unless a line says otherwise.
 
-- **Return JSON text.** In Python, `return json.dumps({...})`.
+- **Return JSON text.** In Python, `return json_text({...})`.
   In Java the handler returns a `JsonResult` and a bare string does not compile:
   `return JsonResult.of(value)` encodes a value once, and `return JsonResult.raw(text)`
   checks text you already have.
   In Go the handler returns a `cleat.JSONResult` and a bare string does not compile:
   `return cleat.JSON(value)` encodes a value once, and `return cleat.RawJSON(text)`
-  checks text you already have (Rust, C# and Python follow in their own releases).
+  checks text you already have (C# follows in its own release).
   The result is stored as JSON, and **a handler's result must be a JSON document**: a bare
   `done` is not one (the JSON text for that string is `"done"`, quotes included). A result that is not JSON fails the update at once, with the same message
   on every database: the caller's promise is `rejected` with
@@ -130,6 +130,10 @@ These apply in every SDK unless a line says otherwise.
 - **In Rust** the handler returns `Result<Json, String>`, and bare text does not compile:
   `Json::value(&v)` encodes a value once, `Json::raw(text)` checks text you already have, and
   `Json::none()` is no result (cleat#4615).
+- **In Python** the handler returns a `JsonText` (or `None` for no result): `json_text(value)` encodes
+  a value once, and `raw_json(text)` checks text you already have. **This is a static type and
+  nothing more**: a handler that returns bare text is a type error under mypy or pyright and still
+  runs, and the host's check above is what refuses it (cleat#4615).
 - **Know what the payload looks like** (the table above). A string body arrives unquoted,
   so `json.loads` on it fails or reads something else. The example below expects an object.
   The same asymmetry bites a handler that echoes its payload back: the payload may be bare

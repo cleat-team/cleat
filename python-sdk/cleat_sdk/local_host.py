@@ -42,6 +42,7 @@ from .host_calls import (
     SignalResult,
     _seconds_to_timeout_ms,
 )
+from .json_text import JsonText
 from .signal_envelope import decode_signal_envelope, encode_signal_envelope
 
 T = TypeVar("T")
@@ -126,7 +127,7 @@ class LocalHostCalls:
         self._cron_schedules: dict[str, dict] = {}
         self._cron_counter: int = 0
         self._update_handlers: dict[
-            str, tuple[Callable[[str], str], Callable[[str], bool] | None]
+            str, tuple[Callable[[str], JsonText | None], Callable[[str], bool] | None]
         ] = {}
         # Workflow updates; see enqueue_update.
         self._pending_updates: list[tuple[str, str, str, str]] = []
@@ -1161,7 +1162,7 @@ class LocalHostCalls:
     def register_update_handler(
         self,
         name: str,
-        handler: Callable[[str], str],
+        handler: Callable[[str], JsonText | None],
         validator: Callable[[str], bool] | None = None,
     ) -> None:
         """Register a handler for update calls on this workflow."""
@@ -1171,7 +1172,7 @@ class LocalHostCalls:
         self._update_handlers[name] = (handler, validator)
         self._record("register_update_handler", name=name)
 
-    def _handle_update(self, name: str, payload: str) -> str:
+    def _handle_update(self, name: str, payload: str) -> JsonText | None:
         """Internal: look up and invoke a registered update handler."""
         entry = self._update_handlers.get(name)
         if entry is None:
