@@ -59,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MEASURED on the 0.6.1 candidate `3a5c2de4` (row A-0.6.1, one run, Linux arm64 container, Go guest): 10 held at `--concurrency 10`, 0 of 1,000 other runs done after 125 s; the same image with `--resident-max-runs 0` finished the 1,000 (row D-0.6.1).
   MEASURED on develop `1fa342f0`, not on the candidate (rows E9 and E5, one run each): 9 held, 1,000 done in 45.6 s; 5 held, 16 s.
   READ, not run: `cmd/cleat-worker/setup.go` counts every `w.inflight` entry, held runs included, against `--concurrency` (same lines in v0.6.0 and the candidate); v0.6.0 itself was not run. Python and C# guests were not tried.
-  **Mitigations:** set `--resident-max-runs 0` (MEASURED on the candidate), or set `--concurrency` above the number of held runs, `cleat_resident_runs` (MEASURED on develop only, rows B and C: `--concurrency 60` with 17 and 50 held finished 1,000 in 14 s and 17 s). Planned fix: 0.7.0.
+  **Mitigations:** set `--resident-max-runs 0` (MEASURED on the candidate), or set `--concurrency` above the most runs the worker can hold, which is the smaller of `--resident-max-runs` (default 1024) and what its memory budget allows (`cleat_resident_runs` shows the current count; on an affected worker it reads the same as `--concurrency`, and raising `--concurrency` lets more runs be held, so the count alone does not tell you the safe value) (MEASURED on develop only, rows B and C: `--concurrency 60` with 17 and 50 held finished 1,000 in 14 s and 17 s). Planned fix: 0.7.0.
 
 ## [0.6.0] - 2026-11-28
 
