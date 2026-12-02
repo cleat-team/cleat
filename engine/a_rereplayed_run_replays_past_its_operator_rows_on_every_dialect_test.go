@@ -22,9 +22,6 @@ import (
 // Each stage reads the store's own answer. A re-replay that the store refused fails the test (never skips it).
 
 func TestAReReplayedRunReplaysPastItsOperatorRowsOnEveryDialect(t *testing.T) {
-	if testing.Short() {
-		t.Skip("no database in -short mode; every per-dialect subtest would skip")
-	}
 	wasm, err := os.ReadFile(buildFixtureWasm(t, "updatelongwait"))
 	if err != nil {
 		t.Fatalf("reading the fixture: %v", err)
