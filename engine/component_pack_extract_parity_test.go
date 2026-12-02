@@ -364,11 +364,14 @@ func TestEveryComponentDispatcherReadsTheFieldItsHandlerWrote(t *testing.T) {
 		return got
 	}
 
-	// PollCancellation and PollSignal build their result word inline
-	// (`uint64(written)<<32 | flags`) instead of calling a packer, so nothing
-	// above can resolve them. They are correct today -- bit 32, matching the
-	// simple extractor -- and listed here rather than silently skipped, because
-	// an unresolvable site is exactly where the next mispairing would hide.
+	// PollSignal builds its result word inline (`uint64(written)<<32 | flags`)
+	// instead of calling a packer, so nothing above can resolve it. It is
+	// correct today -- bit 32, matching the simple extractor -- and listed here
+	// rather than silently skipped, because an unresolvable site is exactly
+	// where the next mispairing would hide. (PollCancellation was listed with
+	// it until cleat#4691 made it a step: its result now goes through
+	// `s.step(..., &pollCancellationStep, ...)`, whose layoutSimple the tracer
+	// reads, so it is checked and not exempted.)
 	//
 	// DurablePollUpdate joins them for the same reason: writeUpdateDelivery
 	// builds `uint64(written)<<32 | updateFoundFlag` inline. Verified by hand
@@ -376,7 +379,6 @@ func TestEveryComponentDispatcherReadsTheFieldItsHandlerWrote(t *testing.T) {
 	// dispatchPollUpdate reads it with extractStringFromSimplePacked, which is
 	// `uint32(r >> 32)`. Same bit, so the pairing is right.
 	handRolled := map[string]bool{
-		"PollCancellation":  true,
 		"PollSignal":        true,
 		"DurablePollUpdate": true,
 	}

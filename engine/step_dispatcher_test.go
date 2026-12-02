@@ -960,6 +960,8 @@ func TestARecordsOneSpecMayRecordNothingOnlyOnAPathItListed(t *testing.T) {
 		// complete_update records nothing only when the run's claim moved while its query state was published ahead of the settlement (cleat#4546).
 		"complete_update": {"the run's claim moved to another worker while its query state was being published: nothing is recorded or settled, and this execution stops",
 			"a replayed completion settles its request from the record when the request is still pending; the event is already in history, so nothing is recorded"},
+		// poll_cancellation records a cancellation_observed only when the poll answers true (cleat#4691).
+		"poll_cancellation": {"no signal store: nothing to poll, the guest is told it is not cancelled", "the cancellation flag could not be read: the guest is told it is not cancelled", "the workflow is not cancelled"},
 		// poll_update records an update_received only when it finds a pending update.
 		"poll_update": {"no update store: nothing to poll", "the pending requests could not be read: the guest is told nothing was found", "no update is pending"},
 		"plugin_call": {

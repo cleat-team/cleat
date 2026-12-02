@@ -596,7 +596,9 @@ PollCancellation() (cancelled bool, reason string)
 ```
 
 Checks whether a cancellation has been requested. Workflows should poll this
-at their own cancellation points.
+at their own cancellation points. A `true` answer is recorded in the run's
+history, so a replay through the same poll gives the same answer, and later
+polls in the same execution answer `true` without asking again (cleat#4691).
 
 ```go
 if cancelled, reason := h.PollCancellation(); cancelled {
@@ -1282,7 +1284,7 @@ drain, and a drain makes no kind of host call the main loop does not make.
 **Stop.** Children still running when `Run` returns are left to their `ParentClosePolicy`. With `ParentClosePolicyTerminate`, measured 2026-12-01 on a real worker over
 PostgreSQL (`go test ./cmd/cleat-worker/ -run TestADagRunReportsEveryTaskOnARealWorker`), both running children read `terminated` after the parent finished.
 
-**Cancelling.** Measured 2026-12-01 with the same test: a `Cancelled` written with `h.PollCancellation()` stops the next start while the worker holds the run, and **does not**
-when the run replays at a resume (the worker started with `--resident-max-runs=0`, as after a restart or reclaim of the parent): the whole chain ran, with no divergence logged.
-The poll that missed it was a fresh one at the end of recorded history: the engine is still in replay mode there until a recording call runs, so `PollCancellation` answers false (tracked as cleat#4691). Written with `h.PollSignal("<name>")` and a signal sent to cancel, it stopped in both
-cases (`PollSignal` records no event; its answer comes from recorded state). Prefer the signal recipe where the parent may be replayed.
+**Cancelling.** Measured 2026-12-01, before cleat#4691, with the same test: a `Cancelled` written with `h.PollCancellation()` stopped the next start while the worker held the run, and **did not**
+when the run replayed at a resume (the worker started with `--resident-max-runs=0`, as after a restart or reclaim of the parent): the whole chain ran, with no divergence logged.
+The poll that missed it was a fresh one at the end of recorded history: the engine is still in replay mode there until a recording call runs, so `PollCancellation` answered false. Since cleat#4691 the poll reads the store at the end of history and records a `true` answer, and the `poll` row of that test expects the cancel to be seen. Written with `h.PollSignal("<name>")` and a signal sent to cancel, it stopped in both
+cases (`PollSignal` records no event; its answer comes from recorded state). The signal recipe is still the one to prefer where the parent may be replayed: it does not depend on the cancel flag being read at the right moment.

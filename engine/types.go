@@ -62,6 +62,10 @@ const (
 	// workflow_update_requests table, so the handler sees the same payload at
 	// the same point in the program. See execSession.DurablePollUpdate.
 	EventTypeUpdateReceived EventType = "update_received"
+	// EventTypeCancellationObserved records that a cancel poll answered TRUE (cleat#4691). A poll that answers false records nothing.
+	// Response carries the reason the guest was given; CancelPollOrdinal says which poll at this step position it was. Without the record, a replay
+	// through the poll could not tell the poll that saw the cancel from the polls before it, and answered 0 for all of them.
+	EventTypeCancellationObserved EventType = "cancellation_observed"
 	// EventTypeUpdateCompleted records the handler's outcome. Without it every
 	// replay would settle the caller's promise again (before cleat#4662 that
 	// rewrote it, as TestAReplayedUpdateCompletionDoesNotRewriteItsPromise measures; it now changes nothing).
@@ -372,6 +376,13 @@ type EventRecord struct {
 	// always did. A worker that does not know the key reads the row without it and recomputes a different checksum, so it fails verification before any
 	// guest code runs (cleat#4511, "Rolling back").
 	UpdateInterruptsWait bool `json:"update_interrupts_wait,omitempty"`
+
+	// CancelPollOrdinal is, on a cancellation_observed, how many cancel polls this execution had made at the same step position before the one that
+	// answered true (cleat#4691). A guest that polls in a sleep loop makes several polls at ONE step position (a poll that answers false records nothing,
+	// and Sleep records nothing), and only the last answered true: a replay that handed the record to the first would answer true too early.
+	// The same convention as UpdateInterruptsWait: 0, the common case, is absent from the JSON and from the payload, so no existing event changes its
+	// bytes; a worker that does not know the key recomputes a different checksum and fails verification before any guest code runs.
+	CancelPollOrdinal int `json:"cancel_poll_ordinal,omitempty"`
 
 	// State mutation fields.
 	StateKey   string `json:"state_key,omitempty"`
@@ -700,6 +711,14 @@ type unflushedEvent struct {
 
 // execSession implements HostHandler for a single execution or replay.
 type execSession struct {
+	// cancelObserved is set once this execution has answered a cancel poll TRUE: fresh, when it recorded the cancellation_observed, or in replay, when it
+	// consumed one. Later polls answer from it and record nothing (cleat#4691). cancelPollAt is the stepCount at which cancelPollOrdinal was last reset, and
+	// cancelPollOrdinal is how many polls have been made at that step; the reset is lazy, in PollCancellation, because only that call needs the count.
+	cancelObserved    bool
+	cancelReason      string
+	cancelPollAt      int
+	cancelPollOrdinal int
+
 	engine       *Engine
 	history      []EventRecord
 	stepCount    int

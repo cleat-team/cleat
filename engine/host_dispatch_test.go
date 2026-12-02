@@ -748,16 +748,27 @@ func TestCancellationNotObservedForDifferentWorkflow(t *testing.T) {
 	}
 }
 
-func TestPollCancellationReplayStaysReplay(t *testing.T) {
+// TestPollCancellationAtTheFrontierLeavesReplay (was: TestPollCancellationReplayStaysReplay, which pinned "stays in replay"; cleat#4691). A poll at the end of
+// history is a step: it ends replay even with no store and an answer of 0. A poll over another call's record answers 0 and consumes nothing.
+func TestPollCancellationAtTheFrontierLeavesReplay(t *testing.T) {
 	s := newTestExecSession()
 	s.isReplay = true
-	// During replay, PollCancellation always returns 0 (never cancelled).
 	result := s.PollCancellation(context.Background(), nil, 0, 0)
 	if result != 0 {
-		t.Errorf("expected 0 during replay, got %d", result)
+		t.Errorf("expected 0 with no store, got %d", result)
 	}
-	if !s.isReplay {
-		t.Error("expected isReplay to remain true")
+	if s.isReplay {
+		t.Error("expected the poll at the end of history to leave replay")
+	}
+
+	mid := newTestExecSession()
+	mid.isReplay = true
+	mid.history = []EventRecord{{Step: 0, EventType: EventTypeCreatePromise, PromiseID: "p", PromiseName: "n"}}
+	if result := mid.PollCancellation(context.Background(), nil, 0, 0); result != 0 {
+		t.Errorf("expected 0 over another call's record, got %d", result)
+	}
+	if !mid.isReplay || mid.stepCount != 0 {
+		t.Errorf("a poll over another call's record must stay in replay and consume nothing: isReplay %v, stepCount %d", mid.isReplay, mid.stepCount)
 	}
 }
 

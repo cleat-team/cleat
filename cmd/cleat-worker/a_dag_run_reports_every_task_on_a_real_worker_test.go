@@ -29,6 +29,8 @@ import (
 )
 
 type dagRunEnv struct {
+	// fixture is the directory under testdata/ the guest is built from, and the name it is deployed under.
+	fixture                    string
 	bin, dsn, ownerDSN, apiKey string
 	owner                      *sql.DB
 	wasm                       []byte
@@ -110,6 +112,13 @@ func wasmImports(t *testing.T, wasm []byte) map[string]bool {
 
 func newDagRunEnv(t *testing.T) *dagRunEnv {
 	t.Helper()
+	return newRealWorkerEnv(t, "dagrunreal", "cleat_child_workflow_with_options", "cleat_await_any_child", "cleat_poll_cancellation", "cleat_poll_signal")
+}
+
+// newRealWorkerEnv builds the worker and the guest in testdata/<fixture>, checks that the guest imports every host call in wantImports, and prepares a scratch
+// PostgreSQL database with an API key. cleat#4691's determinism test shares it with the DAG test.
+func newRealWorkerEnv(t *testing.T, fixture string, wantImports ...string) *dagRunEnv {
+	t.Helper()
 	c := deployDialect{"postgres", "CLEAT_TEST_POSTGRES", "postgres"}
 	if c.admin() == "" {
 		t.Skip("no PostgreSQL DSN: set CLEAT_TEST_POSTGRES or CLEAT_TEST_DB")
@@ -118,14 +127,14 @@ func newDagRunEnv(t *testing.T) *dagRunEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &dagRunEnv{bin: filepath.Join(t.TempDir(), "cleat-worker")}
+	e := &dagRunEnv{fixture: fixture, bin: filepath.Join(t.TempDir(), "cleat-worker")}
 	build := exec.Command("go", "build", "-o", e.bin, "./cmd/cleat-worker")
 	build.Dir = repoRoot
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	wasmDir := t.TempDir()
-	cb := exec.Command("go", "run", "./cmd/cleat", "build", "--target", "go", "-o", wasmDir, "./testdata/dagrunreal")
+	cb := exec.Command("go", "run", "./cmd/cleat", "build", "--target", "go", "-o", wasmDir, "./testdata/"+fixture)
 	cb.Dir = repoRoot
 	if out, err := cb.CombinedOutput(); err != nil {
 		t.Fatalf("cleat build: %v\n%s", err, out)
@@ -142,7 +151,7 @@ func newDagRunEnv(t *testing.T) *dagRunEnv {
 	// cleat_poll_cancellation and cleat_poll_signal are named only inside the fixture's hook closures, so their presence shows the build read calls inside closures. Without the
 	// import PollCancellation answers false without saying so, and a cancel scenario would measure an unwired poll.
 	imports := wasmImports(t, e.wasm)
-	for _, want := range []string{"cleat_child_workflow_with_options", "cleat_await_any_child", "cleat_poll_cancellation", "cleat_poll_signal"} {
+	for _, want := range wantImports {
 		if !imports[want] {
 			t.Fatalf("the built guest does not import %s (it imports %d functions): the hook that needs it would be unwired", want, len(imports))
 		}
@@ -226,7 +235,7 @@ func (e *dagRunEnv) start(t *testing.T, extra ...string) *dagRunWorker {
 		return resp.StatusCode, strings.TrimSpace(string(b))
 	}
 	if !e.deployed {
-		payload, _ := json.Marshal(map[string]string{"name": "dagrunreal", "wasm_bytes_base64": base64.StdEncoding.EncodeToString(e.wasm)})
+		payload, _ := json.Marshal(map[string]string{"name": e.fixture, "wasm_bytes_base64": base64.StdEncoding.EncodeToString(e.wasm)})
 		if status, body := w.do("POST", "/api/definitions", string(payload)); status != http.StatusCreated && status != http.StatusOK {
 			t.Fatalf("UNMEASURED: deploying the guest = %d %s", status, body)
 		}
@@ -453,7 +462,7 @@ func TestADagRunReportsEveryTaskOnARealWorker(t *testing.T) {
 		}
 	})
 
-	// C2 is the resume hazard of Cancelled written with PollCancellation (cleat#4691): a fresh poll at the end of history, before any recording call, still sees replay mode and answers false. The same chain, with a durable sleep AFTER Run so the parent resumes once more, is run
+	// C2 is the resume hazard of Cancelled written with PollCancellation (cleat#4691, fixed): a fresh poll at the end of history, before any recording call, used to see replay mode and answer false. The same chain, with a durable sleep AFTER Run so the parent resumes once more, is run
 	// with both recipes; each subtest asserts what it measured.
 	for _, tc := range []struct {
 		cancel      string
@@ -463,10 +472,11 @@ func TestADagRunReportsEveryTaskOnARealWorker(t *testing.T) {
 	}{
 		{"poll", nil, "residency on, the default", true},
 		{"signal", nil, "residency on, the default", true},
-		// MEASURED 2026-12-01: with every resume replaying, a cancel that PollCancellation would have reported is not seen at the next start, and the whole chain runs. No
-		// divergence is logged. The answer is a property of the engine (the poll at the end of recorded history answers false while the run is still in replay mode), not of dagrun, and this
-		// row pins it, tracked as cleat#4691: whoever fixes that flips wantStopped here to true and revisits the advice in the package doc.
-		{"poll", []string{"--resident-max-runs=0"}, "residency off, so every resume replays", false},
+		// MEASURED 2026-12-01, before cleat#4691: with every resume replaying, a cancel that PollCancellation would have reported was not seen at the next start, and the whole chain
+		// ran (a, b and c done, 3 child rows, no divergence logged), because the poll at the end of recorded history answered false while the run was still in replay mode. Since
+		// cleat#4691 the poll reads the store there, so this row expects the cancel to be seen: stopped, 1 child row, no divergence. The package doc of cleat/dagrun still prefers
+		// PollSignal where the parent may be replayed.
+		{"poll", []string{"--resident-max-runs=0"}, "residency off, so every resume replays", true},
 		{"signal", []string{"--resident-max-runs=0"}, "residency off, so every resume replays", true},
 	} {
 		cancel := tc.cancel
