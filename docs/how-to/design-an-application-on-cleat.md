@@ -159,7 +159,9 @@ Two exceptions, where an update is handled only when the wait ends:
    window is set by [`--resident-window-floor`](../reference/worker-config.md#--resident-window-floor)
    and [`--resident-window-cap`](../reference/worker-config.md#--resident-window-cap). The boundary of
    the window was not located in that measurement, so this page gives none.
-2. **`WaitForEvent`** (#4539, open): an update is not handled until the wait returns. The issue
+2. **`WaitForEvent`** (#4539, open): on a worker, an update that arrives while the run is in the wait is not
+   handled until the wait returns; one already pending when the workflow calls it is handled
+   before the claim (the Go SDK from 0.7.0). The issue
    records a workaround it did not measure: wait in your own loop of `AwaitSignals` slices around the
    plugin's claim call, as sliced waits are not affected. The issue gives no measurement of it; the
    slices are subject to exception 1 above when they are short.

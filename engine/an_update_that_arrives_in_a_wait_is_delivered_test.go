@@ -420,7 +420,7 @@ func TestTheMarkerIsInTheChecksumOnlyWhenSetAndSurvivesTheStoreAndCompaction(t *
 
 // A KNOWN GAP, PINNED SO IT CANNOT BE SILENT (cleat#4511 names it in its PR). wait_for_event is a composite: a claim attempt (a plugin_call row) and then an
 // await_signals, so a run suspended in it ends in [..., plugin_call, await_signals], and the SDK's poll (Rust, Java and TypeScript dispatch before the call; the Go SDK
-// does not dispatch before it at all) sits in front of the CLAIM row, two rows before the end. The fix reads only a poll whose very next row is the wait's own, so
+// did not dispatch before it at all until cleat#4539 step 1) sits in front of the CLAIM row, two rows before the end. The fix reads only a poll whose very next row is the wait's own, so
 // this poll still answers nothing found and the update waits for the wait to end.
 //
 // The history here is built by hand from the composite's two record kinds; it was NOT produced by driving the real composite, and nothing here measures a worker.
