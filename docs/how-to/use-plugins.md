@@ -392,7 +392,7 @@ where the path does not say it.
 
 **`audit-log`** (`plugins/auditlog/plugin.go`): `GET /audit/events`, `GET /audit/export` and
 `GET /audit/verify`. See [the audit log reference](../reference/audit-log.md), which documents
-export and verification and mentions `/audit/events` only in passing.
+reading events, export and verification.
 
 **`blobstore`** (`plugins/blobstore/routes.go`)
 
