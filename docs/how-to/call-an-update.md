@@ -262,7 +262,7 @@ pending updates before it suspends.
 |---|---|
 | Python | `sleep`/`sleep_ms`, `await_signals`/`await_signals_ms`, `await_child`, `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` |
 | Java | `cleatSleep`/`cleatSleepMs`, `awaitSignals`/`awaitSignalsMs`, `awaitChild`, `awaitPromise`/`awaitPromiseMs`, `waitForEventMs` (see cleat#4539 below), and a hand call to `dispatchUpdates()` |
-| Go | `DurableSleep`, `AwaitSignals`, `AwaitPromise`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild` |
+| Go | `DurableSleep`, `AwaitSignals`, `AwaitPromise`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`, `WaitForEvent` (before the call only; see cleat#4539 below) |
 
 A tight loop of durable calls that never suspends handles no updates. In Python,
 `await_all_children` and `await_any_child` are not dispatch points, and in Java
@@ -278,8 +278,8 @@ cleat#4511 below.
 
 ## Known issues
 
-- **`WaitForEvent`** does not handle an update until it returns
-  ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539), open).
+- **`WaitForEvent`**: on a worker, an update that arrives while the run is in the wait is not
+  handled until it returns ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539), open).
 - **On 0.6.0**, [cleat#4511](https://github.com/cleat-team/cleat/issues/4511): an update
   that arrives while the run is suspended in one long wait is not handled until that wait
   ends. It is fixed in 0.6.1. Until then, wait in short slices, for example

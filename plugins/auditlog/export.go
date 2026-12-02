@@ -11,8 +11,9 @@ package auditlog
 //  1. A short export must not read as a complete one. The `checkpoint` record is the last
 //     line and says the stream reached its end; a consumer that did not see one has a
 //     truncated export. (The HTTP handler also aborts the connection on a mid-stream
-//     error, so a transport that reports truncation does.) GET /audit/events skips a row
-//     that fails to scan and ignores a malformed parameter; an export does neither.
+//     error, so a transport that reports truncation does.) GET /audit/events ignores a
+//     malformed parameter and an export does not. (GET /audit/events also skipped a row
+//     that failed to scan until cleat#4543; it now answers 500, as an export fails.)
 //
 //  2. Every event record is verifiable offline. It carries prev_hash and hash beside its
 //     own fields, in the exact strings that were hashed (a canonical UTC microsecond

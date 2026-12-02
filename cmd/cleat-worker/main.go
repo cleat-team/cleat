@@ -2620,6 +2620,7 @@ func main() {
 		parentWakeCh:                     make(chan struct{}, 1),
 		timerWakeCh:                      timerWakeCh,
 		timerNudge:                       newDispatchNudger(timerWakeCh),
+		reclaimWakeCh:                    make(chan struct{}, 1),
 		slotFreedCh:                      newSlotFreedChannel(),
 		notifyCh:                         notifyCh,
 		flusherRegistry:                  flusherRegistry,

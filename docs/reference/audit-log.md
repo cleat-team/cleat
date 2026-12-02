@@ -180,6 +180,7 @@ may still commit when the call returns, so that count is an upper bound: an over
 after its request finished, so `seq` order and `timestamp` order can disagree. The chain is ordered by `seq`:
 verification, export and retention all read it that way (retention removes a prefix by `seq`, so a row whose
 timestamp is older than a later row's is not removed before it), and none assumes timestamps increase.
+`GET /audit/events` answered in timestamp order until cleat#4543 and answers in `seq` order now.
 
 **Consequence for anything that selects by time.** `from` and `to`, on `GET /audit/export` and on
 `GET /audit/events`, select by the row's timestamp, which is the time of the request. An event that was
@@ -225,6 +226,50 @@ reproduce it:
 `plugins/auditlog/testdata/audit_chain_reference.py` implements this in Python, independently of
 the Go code, and generates the test vectors the Go code is checked against. Use it as the
 starting point for an offline verifier.
+
+## Reading events: GET /audit/events
+
+`GET /audit/events` answers the caller's tenant's rows as a bare JSON array. Each element has the row's
+columns (`id`, `tenant_id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`,
+`user_agent`, `duration_ms`, `metadata`) and `seq`, the row's place in the chain, which is `null` on a row
+written before the chain existed. A column that is NULL in the table reads as `0` or `""`. A query that
+matches nothing answers `[]`.
+
+| parameter | meaning |
+|---|---|
+| `method`, `path` | exact match |
+| `status` | exact match on `status_code`; a value that is not an integer is ignored |
+| `from`, `to` | RFC 3339, inclusive, on the row's timestamp; a malformed value is ignored |
+| `user_id` | exact match on the `user_id` column. What that column holds on each kind of row is in [Attribution](#attribution-who-the-log-says-made-a-request): `key:<key id>` for a request made with a tenant key, the workflow's id on a `record_event` row, empty where nobody vouched for the request |
+| `run_id` | **a run's audit trail**: the `record_event` rows (`method` is `workflow:record_event`) whose `user_id` is that id. It combines with the other filters, so `run_id=<id>&path=<event type>` narrows it to one event type |
+| `limit` | at most this many rows; the default is 100 and the most is 1,000. A value that is not a positive integer means the default |
+| `cursor` | the `X-Next-Cursor` of the previous page |
+
+Unknown parameters are ignored. A `user_id` or `run_id` that is present and empty is a filter, not an
+absent one: `run_id=` answers `[]`, because a workflow's id is never empty, and `user_id=` answers the rows
+nobody vouched for.
+
+**`run_id` is the workflow's id.** `record_event` stores the calling workflow's id in `user_id`, and a run's id
+equals its workflow's id in this engine today, so `run_id` is a filter on `user_id` over `record_event` rows.
+It would stop meaning "this run" if the two were ever made distinct.
+
+**`user_id` and `run_id` compare under the column's collation.** On PostgreSQL the match is exact. On SQL Server
+the default collation is case-insensitive (see [database backends](database-backends.md)) and ignores trailing
+spaces, so ids that differ only so match each other, within the tenant. On MySQL the match follows the
+column's collation, which this repository does not set for `user_id`.
+
+**The order is the chain's: `seq`, newest first.** Rows written before the chain existed have no `seq`; they
+come after every chained row, newest timestamp first. Before cleat#4543 the answer was in timestamp order, so
+an event that was retried after its request finished (it has the earlier timestamp and the later `seq`)
+now appears where it was appended, not where its timestamp would put it.
+
+**Paging.** When more rows follow a page, the response carries `X-Next-Cursor`. Send it back as `cursor`, with
+the same filters, to read the next page; the last page has no header. The cursor is opaque, is bound to the
+tenant that was given it, and does not carry the filters. A cursor that was not issued by this endpoint (the
+export's cursor included) is a `400`, as is another tenant's. Paging never returns a row twice. A row that
+existed when page 1 was read is returned on a later page unless a retention sweep deletes it first: retention
+removes the oldest rows by `seq`, which are the ones later pages are heading for. Rows appended after page 1
+are not returned. To collect incrementally, use the export's cursor.
 
 ## Exporting
 
