@@ -67,6 +67,7 @@ type externalRoute struct {
 
 // everyWorkflowRoute drives handleWorkflows (server.go).
 var everyWorkflowRoute = []externalRoute{
+	{"handleChangeFeed", "read the change feed", http.MethodGet, "/api/workflows/changes?def_name=DEF&after=latest", false, ""},
 	{"handleGetWorkflow", "get a run", http.MethodGet, "/api/workflows/RUN", false, ""},
 	{"handleStartWorkflow", "start a definition", http.MethodPost, "/api/workflows/DEF/start", false, ""},
 	{"handleSignal", "signal a run", http.MethodPost, "/api/workflows/RUN/signal", false, `{"signal_name":"s"}`},

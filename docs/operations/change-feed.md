@@ -1,6 +1,8 @@
-# The change feed (the producer; no way to read it yet)
+# The change feed (switching it on, and what writes it)
 
-**Not usable yet.** Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and no route reads the tables (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server and MySQL have none of this.
+The route that reads the feed, `GET /api/workflows/changes` (without `wait`), is described in [the reference page](../reference/change-feed.md). This page is the operator's side: the switch, and what writes the feed.
+
+Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server and MySQL have none of this.
 
 The design is `docs/design/change-feed.md`.
 

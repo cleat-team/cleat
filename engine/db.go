@@ -610,17 +610,13 @@ func (s *PostgresStore) ListQueryState(ctx context.Context, workflowID string) (
 	if err != nil {
 		return nil, fmt.Errorf("list query state: %w", err)
 	}
-	// cleat#2312: decrypt before decodeQueryState, which is shared across all
+	// cleat#2312: the shared opener decrypts before decodeQueryState, which is shared across all
 	// four stores and expects an already-plaintext JSON object -- MySQL and
 	// SQL Server never encrypt this column at all.
-	if raw.Valid {
-		decrypted, derr := s.decryptPayloadJSON(raw.String)
-		if derr != nil {
-			return nil, fmt.Errorf("list query state: %w", derr)
-		}
-		raw.String = decrypted
+	out, derr := s.openQueryStateErr(raw)
+	if errors.Is(derr, ErrPayloadDecryption) {
+		return nil, fmt.Errorf("list query state: %w", derr)
 	}
-	out, derr := decodeQueryState(raw)
 	if derr != nil {
 		return nil, derr
 	}

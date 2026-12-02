@@ -11,7 +11,8 @@ package auditlog
 //
 // Controls, because each claim needs the case beside it that is still what it was: a request that notes
 // nothing stores the "{}" every row stored before this existed, and a request that is not an operator's
-// ignores the slot (only an operator request listens to it, as with the target).
+// stores the document it noted on its OWN chain but ignores the target it noted (cleat#4553: only an operator
+// request's row follows the target; the document is stored for every recorded request).
 //
 // THIS FILE'S NAME IS LOAD-BEARING. It builds the shared chain database, whose admin connection stays open
 // until TestMain, and TestAuditRowsAreScopedToTheirTenantOnMSSQL (audit_rows_*) goes through testutil.TestDB,
@@ -39,6 +40,7 @@ func TestAnOperatorHandlersNotedMetadataIsStoredAndHashed(t *testing.T) {
 		withTarget := uuid.New()
 		noteless := uuid.New()
 		notOperator := uuid.New()
+		tenantNotedTarget := uuid.New() // a target a tenant request names: ignored, its row stays on notOperator's chain
 
 		const reason = "locked out: the last key was revoked with force=true on 2026-10-30"
 		doc, _ := json.Marshal(map[string]string{"reason": reason})
@@ -52,6 +54,7 @@ func TestAnOperatorHandlersNotedMetadataIsStoredAndHashed(t *testing.T) {
 			auth.NoteAuditTarget(r.Context(), noteless)
 		})
 		mux.HandleFunc("/api/admin/tenant-key-notes", func(_ http.ResponseWriter, r *http.Request) {
+			auth.NoteAuditTarget(r.Context(), tenantNotedTarget)
 			auth.NoteAuditMetadata(r.Context(), string(doc))
 		})
 		audited := p.Middleware(mux)
@@ -104,8 +107,18 @@ func TestAnOperatorHandlersNotedMetadataIsStoredAndHashed(t *testing.T) {
 		if rep := e.verify(noteless); !rep.OK() {
 			t.Errorf("a row with no metadata does not verify: %+v", rep)
 		}
-		if m := strings.ReplaceAll(stored(notOperator), " ", ""); m != "{}" {
-			t.Errorf("a non-operator request stored %q: only an operator request may record a document", m)
+		var tenantGot map[string]string
+		if err := json.Unmarshal([]byte(stored(notOperator)), &tenantGot); err != nil || tenantGot["reason"] != reason {
+			t.Errorf("a tenant request's noted document is stored as %q (%v), want {\"reason\": %q}: the middleware dropped it", stored(notOperator), err, reason)
+		}
+		if rep := e.verify(notOperator); !rep.OK() || rep.Checked != 1 {
+			t.Errorf("a tenant request's row does not verify on its own chain: %+v", rep)
+		}
+		// ... and the target it named did not move the row: nothing is on that tenant's chain.
+		var onTarget int
+		e.scan(tenantNotedTarget, `SELECT COUNT(*) FROM audit_events WHERE tenant_id = $1`, []any{tenantNotedTarget.String()}, &onTarget)
+		if onTarget != 0 {
+			t.Errorf("a tenant request's noted target received %d row(s): only an operator request's row follows the target", onTarget)
 		}
 	})
 }

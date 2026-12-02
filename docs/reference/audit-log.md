@@ -20,7 +20,9 @@ for a tenant API key, `operator:<key id>` for an operator key, the signed-in use
 session, and empty on a route that needs no credential; on a `record_event` row, the calling workflow's id.
 See *Attribution* below), `ip_address`, `user_agent`, `duration_ms` and `timestamp`, plus the chain columns
 `seq`, `prev_hash` and `row_hash`. `metadata` was always `{}` before cleat#2534; see
-*Recording from a workflow* below for the first thing that writes anything else there.
+*Recording from a workflow* below for the first thing that writes anything else there. Two HTTP routes
+also write a document there: the operator route `POST /api/admin/tenants/{tenant}/recovery-key`, and
+`GET /api/workflows/changes` (see the [change feed](change-feed.md)), which does so for a tenant's own request.
 
 ## What is not recorded: the worker's own maintenance
 
@@ -239,8 +241,11 @@ complete stream per tenant, one after another.
 export exists to be verified. Which fields can carry content:
 
 - A row recorded for an **HTTP request** carries the method, the URL path (not the query string, not the
-  body), the status, the user, the client address, the user agent, the duration, and `metadata` of `{}`.
-  It carries no workflow payload and no request body.
+  body), the status, the user, the client address, the user agent, the duration, and `metadata`, which is `{}` **unless the
+  route notes a document**. The recovery-key route notes its document on the target tenant's chain.
+  `GET /api/workflows/changes` notes `{"after": "latest"|"cursor", "def_name": …, "limit": …}` on the caller's
+  own chain, so the definition name, which is query-string data, is in the exported, hash-covered row; it never
+  holds the cursor value or any state. It carries no workflow payload and no request body.
 - A row written by a **workflow** through the `record_event` host function carries whatever that workflow
   supplied: `event_type` in `path` and the `details` object in `metadata`. `user_id` is the workflow id.
   If a workflow puts a secret in `details`, the export has it.

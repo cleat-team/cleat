@@ -172,20 +172,25 @@ func (s *PostgresStore) SearchQueryStateWindow(ctx context.Context, filter Workf
 	return res, tx.Commit()
 }
 
-// openQueryState decrypts and decodes one run's published state. false means it could not be read.
-func (s *PostgresStore) openQueryState(raw sql.NullString) (map[string]string, bool) {
+// openQueryStateErr decrypts and decodes one stored query_state. It is the ONE opener: ListQueryState,
+// openQueryState (the listing and the window search) and ReadChanges (the change feed, cleat#4553) all call
+// it, so no reader of this column has its own copy of "decrypt, then decode". A decrypt error wraps
+// ErrPayloadDecryption; a decode error is queryStateFromJSON's own.
+func (s *PostgresStore) openQueryStateErr(raw sql.NullString) (map[string]string, error) {
 	if raw.Valid {
 		opened, err := s.decryptPayloadJSON(raw.String)
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
 		raw.String = opened
 	}
-	state, err := decodeQueryState(raw)
-	if err != nil {
-		return nil, false
-	}
-	return state, true
+	return decodeQueryState(raw)
+}
+
+// openQueryState decrypts and decodes one run's published state. false means it could not be read.
+func (s *PostgresStore) openQueryState(raw sql.NullString) (map[string]string, bool) {
+	state, err := s.openQueryStateErr(raw)
+	return state, err == nil
 }
 
 // holdsEveryPair is the SQL filter's meaning, in Go: every pair present, key and value compared exactly
