@@ -18,6 +18,7 @@ import (
 // THE BOUND. The harness's workers heartbeat every 1 s, which puts the ordinary window at no less than ~37 s (minimumReclaimAfter; the README's "cannot go below"). The held window is that
 // minus the 30 s database-stall allowance, about 7 s, and the reaper ticks every 10 s, so a held run is expected back inside roughly 7 + 10 + 1 s of the kill. The bound is 30 s: far
 // enough below 37 s that the ordinary path cannot meet it, and far enough above ~18 s that a loaded machine does not fail it.
+// Since cleat#4719 the second worker is started after the reclaim, so B's time since the kill is the reclaim's plus about one tick of the second worker (MEASURED 2026-12-02, this case at the default period: PASS, warm reaper reclaimed 18.9 s after the kill and B ran 19.7 s after it, bound 30 s; the bound itself is derived from the 7 + 10 + 1 s above).
 const heldReclaimBound = 30 * time.Second
 
 func TestChaosSigkillWhileAHeldRunSleepsIsReclaimedAtTheHeldWindowWithoutAgeingTheLease(t *testing.T) {
@@ -61,9 +62,20 @@ func TestChaosSigkillWhileAHeldRunSleepsIsReclaimedAtTheHeldWindowWithoutAgeingT
 		t.Fatalf("UNMEASURED: the run was never in the state this case needs (%s), so the kill measured nothing", detector)
 	}
 
+	reclaimsBefore, _, rerr := reclaimState(e.db, run)
+	if rerr != nil {
+		t.Fatalf("UNMEASURED: reading reclaim_count of %s before the kill: %v", run, rerr)
+	}
 	killedAt := time.Now()
 	first.kill()
-	// A same-queue worker to EXECUTE the run once the reaper has made it ready; residency off, so the replay does not park again. It is not the reclaimer.
+	// A same-queue worker to EXECUTE the run once the reaper has made it ready; residency off, so the replay does not park again. It is not the reclaimer, and it is started
+	// only after the reclaim has been seen: a worker started at the kill is idle on the 30 s period when the warm reaper reclaims, and would claim up to a period late
+	// (cleat#4719; READ: cmd/cleat-worker/setup.go reapOnce and reclaimWakeCh: a reclaim wakes only the loop of the worker whose reaper made it, here the warm one). Started after, it claims on its first tick (READ: setup.go idleSleep, the ladder starts at --poll), so B's time since the kill is still the reclaim's.
+	if d, seen := reclaimedAfter(t, e.db, run, reclaimsBefore, killedAt); seen {
+		t.Logf("held run killed; the warm reaper reclaimed it %s later", d.Round(100*time.Millisecond))
+	} else {
+		t.Logf("the warm reaper did not reclaim the run within %s of the kill", reclaimObserveBudget)
+	}
 	second := startWorker(t, e.bin, queue, e.svc.srv.URL, residencyOff...)
 
 	status, msg, _, ok := awaitStatus(e.db, run, runBudget, func(s string) bool { return s != "ready" && s != "running" })

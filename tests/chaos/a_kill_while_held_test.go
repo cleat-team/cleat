@@ -143,9 +143,20 @@ func executeKilledWhileHeld(t *testing.T, env *env, residency bool) heldOutcome 
 	}
 	out.Applied = out.Held
 	out.Events = eventCount(env.db, run)
+	reclaimsBefore, _, rerr := reclaimState(env.db, run)
+	if rerr != nil {
+		t.Fatalf("UNMEASURED: reading reclaim_count of %s before the kill: %v", run, rerr)
+	}
 	first.kill()
 	ageLease(t, env.db, run)
-
+	// Wait for the warm reaper's reclaim before the executor starts (cleat#4719). READ: cmd/cleat-worker/setup.go idleSleep: at --poll 100ms the idle ladder reaches the 30 s rung
+	// about 2 s after start, so a worker started now would claim a reclaimed run up to a period late. That helps the reclaiming case. In the residency-off control the run is parked
+	// (status 'ready', wake ahead), reclaimedAfter returns at once on status != 'running', and the second worker may still reach the period before the sleep comes due: UNMEASURED, a run of the control would time it.
+	if d, seen := reclaimedAfter(t, env.db, run, reclaimsBefore, time.Now()); seen {
+		t.Logf("the run was reclaimed or left 'running' %s after the lease was aged", d.Round(100*time.Millisecond))
+	} else {
+		t.Logf("the run neither was reclaimed nor left 'running' within %s; starting the second worker anyway", reclaimObserveBudget)
+	}
 	second := startWorker(t, env.bin, queue, env.svc.srv.URL, residencyOff...) // residency off: the second half is the ordinary reclaim, not a second variable
 	wantTerminal := func(s string) bool { return s != "ready" && s != "running" }
 	status, msg, result, ok := awaitStatus(env.db, run, runBudget, wantTerminal)

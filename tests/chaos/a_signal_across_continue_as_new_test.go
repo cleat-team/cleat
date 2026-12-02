@@ -335,7 +335,17 @@ func chainCase(t *testing.T, h *chainHarness, timing, kill string, offset int) {
 		killedWorkers(t, h)
 		close(hitGate.abort)
 		end := awaitSuccessor(t, env.db, run)
+		reclaimsBefore, _, rerr := reclaimState(env.db, end)
+		if rerr != nil {
+			t.Fatalf("UNMEASURED: reading reclaim_count of %s before the kill: %v", end, rerr)
+		}
 		ageLease(t, env.db, end)
+		// As in execute: start the executor after the warm reaper's reclaim, so it claims on its first tick and not up to one idle period later (cleat#4719; READ: the same idleSleep reasoning as in execute, tests/chaos/a_kill_while_held_test.go).
+		if d, seen := reclaimedAfter(t, env.db, end, reclaimsBefore, time.Now()); seen {
+			t.Logf("the successor was reclaimed or left 'running' %s after the lease was aged", d.Round(100*time.Millisecond))
+		} else {
+			t.Logf("the successor neither was reclaimed nor left 'running' within %s; starting the worker anyway", reclaimObserveBudget)
+		}
 		h.worker = startWorker(t, env.bin, h.queue, env.svc.srv.URL, h.flags...)
 	}
 
