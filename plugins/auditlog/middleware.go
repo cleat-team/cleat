@@ -1,7 +1,6 @@
 package auditlog
 
 import (
-	"context"
 	"net/http"
 	"time"
 
@@ -69,23 +68,23 @@ func (p *Plugin) Middleware(next http.Handler) http.Handler {
 		// not authenticate (the header: tenant resolver reads a client-supplied header outside the
 		// auth chain), and trusting it would let a caller choose whose chain the row lands on.
 		// A handler that acts on that tenant says so itself, after confirming the target exists.
-		var operatorTarget *auth.AuditTarget
-		if _, isOperator := auth.OperatorFromContext(r.Context()); isOperator {
-			var ctx context.Context
-			ctx, operatorTarget = auth.WithAuditTarget(r.Context())
-			r = r.WithContext(ctx)
-		}
+		//
+		// The slot is made for EVERY recorded request, because a handler may note a metadata document whoever calls
+		// it (cleat#4553, design Q12). Only an operator's row follows the slot's TARGET: a tenant request's row
+		// stays on its own tenant's chain, and the slot is read for its metadata only.
+		_, isOperator := auth.OperatorFromContext(r.Context())
+		ctx, target := auth.WithAuditTarget(r.Context())
+		r = r.WithContext(ctx)
 		start := time.Now()
 		rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 		next.ServeHTTP(rw, r)
 		duration := time.Since(start)
 
 		tid, _ := auth.TenantIDFromContext(r.Context())
-		var metadata string
-		if operatorTarget != nil {
-			tid, _ = operatorTarget.Tenant() // the nil UUID, the default tenant's, when none was noted
-			metadata = operatorTarget.Metadata()
+		if isOperator {
+			tid, _ = target.Tenant() // the nil UUID, the default tenant's, when none was noted
 		}
+		metadata := target.Metadata()
 		// ok is deliberately ignored: an unauthenticated request has no
 		// subject to record, and that is a fact worth an empty user_id, not a
 		// reason to refuse the request or fail this write. cleat#1881.

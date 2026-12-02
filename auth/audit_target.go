@@ -7,8 +7,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// AuditTarget is where an operator's admin handler says WHICH TENANT it acted on, so the audit log
-// can put the record on that tenant's chain. cleat#3559.
+// AuditTarget is where a handler says what the audit log should record about the request: for an operator's admin
+// handler, WHICH TENANT it acted on, so the audit log can put the record on that tenant's chain (cleat#3559); for any
+// request, a metadata document (cleat#3578, cleat#4553).
 //
 // It is a slot rather than a value computed from the request because the request does not say. The
 // first version parsed /api/admin/tenants/<id>/ out of the path, and cleat-review found two ways
@@ -38,14 +39,15 @@ type AuditTarget struct {
 type auditTargetKey struct{}
 
 // WithAuditTarget returns a context carrying a new, empty slot, and the slot to read after the
-// request has been served. The audit middleware calls it for an operator request.
+// request has been served. The audit middleware calls it for every recorded request.
 func WithAuditTarget(ctx context.Context) (context.Context, *AuditTarget) {
 	slot := &AuditTarget{}
 	return context.WithValue(ctx, auditTargetKey{}, slot), slot
 }
 
 // NoteAuditTarget records the tenant the request acted on. It is a no-op when nothing is
-// listening (every request but an operator's under the audit log), and the nil UUID is ignored: it
+// listening (outside the audit log), and for a request that is not an operator's the target is recorded but ignored by
+// the audit log (a tenant request's row stays on its own chain). The nil UUID is ignored: it
 // is the default tenant's id, which is where an unrecorded request goes anyway. The first tenant
 // noted wins, so a handler that touches two cannot make the row land on the later one by accident.
 func NoteAuditTarget(ctx context.Context, tenant uuid.UUID) {
@@ -69,7 +71,7 @@ func (a *AuditTarget) Tenant() (uuid.UUID, bool) {
 
 // NoteAuditMetadata records a JSON document for the audit row of this request, stored in the row's
 // metadata column and covered by the chain hash like the rest of the row. It is a no-op when nothing is
-// listening (every request but an operator's under the audit log). The FIRST document noted wins, as the
+// listening (outside the audit log), and the document is stored for every recorded request. The FIRST document noted wins, as the
 // first tenant does, so a handler cannot have a later step overwrite what an earlier one recorded.
 //
 // The caller owns what goes in. The document must be valid JSON, and must never contain a secret: this

@@ -126,11 +126,19 @@ func (b *listedStateBudget) charge(wf *WorkflowInstance) error {
 	if b.limit <= 0 {
 		return nil
 	}
-	for k, v := range wf.State {
-		b.used += len(k) + len(v)
-	}
+	b.used += queryStateBytes(wf.State)
 	if b.used > b.limit {
 		return &ListedStateTooLargeError{Limit: b.limit, Runs: b.runs}
 	}
 	return nil
+}
+
+// queryStateBytes is the measure a listing charges its state budget by: the sum of len(key)+len(value). The
+// change feed shares it, so a page of the feed and a page of the list are cut at the same size by construction.
+func queryStateBytes(state map[string]string) int {
+	n := 0
+	for k, v := range state {
+		n += len(k) + len(v)
+	}
+	return n
 }

@@ -935,6 +935,10 @@ func (s *apiServer) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 	id := parts[0]
 
 	switch {
+	case len(parts) == 1 && parts[0] == "changes" && r.Method == http.MethodGet:
+		// GET /api/workflows/changes -- the change feed (cleat#4553). BEFORE the :id case below, which would hand
+		// "changes" to handleGetWorkflow as a run id.
+		s.handleChangeFeed(w, r)
 	case len(parts) == 1 && r.Method == http.MethodGet:
 		// GET /api/workflows/:id or GET /api/workflows/:id?key=X
 		s.handleGetWorkflow(w, r, id)

@@ -118,7 +118,7 @@ func TestAnOperatorRequestIsAuditedAsTheOperator(t *testing.T) {
 		{"...but a handler that acts on it says so, and then it is B's chain",
 			"", withForgedTenant, "/api/admin/acts-on-b", opKey, want{tenantB, op}},
 		// The control: a tenant key's own row stays on its own chain, and a handler that notes a
-		// target does not move it -- only an operator request listens to the slot. What changed with
+		// target does not move it -- only an operator request's row follows the slot's target. What changed with
 		// cleat#3623 is the SUBJECT: this row used to record none ("") because an API-key request
 		// carried no subject, and it now records the key it came in on, never the secret or its hash.
 		{"the control: a tenant key on the same route stays on its own chain, attributed to that key",

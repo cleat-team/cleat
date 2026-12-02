@@ -1,0 +1,124 @@
+# The change feed: `GET /api/workflows/changes`
+
+**PostgreSQL only, and off until a database administrator switches it on** (cleat#4553). A deployment on MySQL, SQL Server or a sharded worker answers `501`. This page is what a consumer may rely on; each claim names the test that shows it, or says it is read from the code or not measured. The design is `docs/design/change-feed.md`; switching the feed on and what writes it is `docs/operations/change-feed.md`.
+
+This release serves the read **without `wait`**: a consumer polls. Long-poll, server-sent events, the retention sweeper and the retention `410` are later slices of cleat#4553 and are not in this page.
+
+## The request
+
+    GET /api/workflows/changes?def_name=<name>&after=<cursor|latest>&limit=<n>[&redact=true]
+
+| parameter | meaning |
+|---|---|
+| `def_name` | **Required.** The definition whose runs to read. Absent: `400`. |
+| `after` | **Required.** `latest` to start (the cursor of "now"), or the `next` of the previous page, unchanged. Absent: `400`; there is no "from the beginning", because the feed holds only what has changed since it was switched on. |
+| `limit` | Rows per page. Default 100, a value below 1 or not a number keeps the default, a value over 1000 is 1000 (READ: the same rule as the run list, `handleWorkflowsList`; MEASURED by `TestTheChangeFeedRouteRefusesWhatItCannotHonour`). |
+| `redact=true` | Pass each state value through `engine.Redact`, as `/query` does (MEASURED by `TestTheChangeFeedRouteRedactsLikeTheQueryRoute`). |
+| `wait` | Not supported yet. Any value: `400` (MEASURED by the same test). |
+
+The route is `/api/workflows/changes`, registered before `/api/workflows/{id}`, so `changes` is never read as a run id. `/api/workflows/changes/terminal` still reaches the run routes (MEASURED by `TestChangesIsNotARunID`).
+
+## The response
+
+```json
+{
+  "changes": [
+    {"run_id": "r-17", "change_seq": 3, "state_version": 2, "status": "running",
+     "created_at": "2026-12-02T09:00:00Z", "changed_at": "2026-12-02T09:00:41Z",
+     "kind": "changed", "state": {"stage": "review"}}
+  ],
+  "next": "<opaque cursor>"
+}
+```
+
+* `changes` is an array, **never `null`**, and `next` is always present, including on an empty page (MEASURED by `TestTheCursorTheRouteIssuesIsAcceptedBack`).
+* `kind` is `created`, `changed` or `deleted`. A `deleted` row (a tombstone) has `status: null` and `state: null`.
+* `state` is the run's published state, **opened** (decrypted) the way `/query` opens it: a sealed deployment returns the plaintext to an authorised key, and the feed's copy is byte-for-byte what `/query` returns for the same run (MEASURED by `TestASealedChangeFeedRowIsByteEqualToTheQueryRead` and, at the store, `TestASealedFeedRowOpensToWhatTheQueryReadReturns`). A run that has published nothing has `state: {}`, as `/query` answers it (MEASURED by `TestTheConsumerRuleOnChangeSeq`).
+* `state_unreadable: true` appears **only** on a row whose stored state would not open (a key that is gone, or a damaged value). The row is delivered with `state: null` and its `change_seq`, `kind` and `status`, and is never skipped (MEASURED by `TestAnUnreadableFeedRowIsMarkedOnTheWire` and `TestAFeedRowThatWillNotOpenIsDeliveredMarkedAndTheNextRowIsReachable`). The projection of that run is stale until an operator restores the key; re-read the run with `/query` afterwards.
+* A page is cut when its states reach the same byte budget a run list uses (`maxListedStateBytes`), after at least one row; `next` is then the last row returned, so nothing is skipped (MEASURED by `TestAFeedPageIsCutAtTheStateBudgetWhileScanning`).
+
+Nothing the route writes to a log contains a state, a cursor or a key (MEASURED for the sentinel and the cursors by `TestASealedChangeFeedRowIsByteEqualToTheQueryRead`).
+
+## The cursor, and what `next` is
+
+A cursor is opaque. Pass it back unchanged. It is bound to the feed's epoch, to the tenant and to the definition, so a cursor from another definition or tenant is `400` (MEASURED by `TestTheChangeFeedRouteRefusesWhatItCannotHonour`), and one from another epoch is `410`.
+
+`next` is computed by two rules (design sections 4 and 7; MEASURED by the tests named):
+
+1. **A page cut by `limit` or by the byte budget:** `next` is the position of the **last row returned** (`TestAPageCutByLimitResumesAtItsLastRow`).
+2. **Any other page, and `latest`:** `next` is the **bound**, the lowest transaction id still open anywhere on the database server. It never passes a transaction that has not committed, so a row committed late by an older transaction is delivered, not skipped (`TestAFeedReadIsHeldBackByAnOpenTransactionThatHoldsAnXid`, `TestARowWhosePositionIsLowerAndCommitsLastIsStillDelivered`, `TestACommitBetweenThePageAndTheBoundIsNotSkipped`). The bound is read in the same statement as the rows.
+
+A **long-running transaction anywhere on the server, in any database, holds the bound back**, and so holds every consumer's page back until it ends (MEASURED, with the holder in the same database and in another one, by `TestAFeedReadIsHeldBackByAnOpenTransactionThatHoldsAnXid`). A consumer sees an empty page with an unchanged `next`, not an error.
+
+A cursor the feed issued is always accepted, even on an idle database: `after=latest` and an immediate second poll return `200` with an empty page (MEASURED by `TestAnIdleDatabaseAnswersALatestCursorWithAnEmptyPage`; the output of the run is in the pull request).
+
+## The consumer rule
+
+Delivery is **at least once, and per run it can arrive out of order**: two transactions on one run can commit in the opposite order of their transaction ids, so the feed can deliver `change_seq` 5 before 4 (MEASURED by `TestAnInvertedPairOnOneRunConvergesToTheLaterChange`). The rule is on `change_seq`, a per-run counter that moves on every change, **a status-only change included**, where `state_version` moves only when the published state does (MEASURED by `TestTheConsumerRuleOnChangeSeq`). A consumer that keyed on `state_version` alone ends on the earlier change in the inversion case, and the test shows the two rules ending differently.
+
+A consumer applies each row of a run like this:
+
+```python
+proj = {}    # run_id -> {"change_seq", "status", "state"}
+gone = {}    # run_id -> change_seq of the tombstone that removed it
+
+def apply(row):
+    run = row["run_id"]
+    if row["kind"] == "deleted":
+        proj.pop(run, None)                     # unconditional: no state_version, no comparison
+        gone[run] = max(gone.get(run, 0), row["change_seq"])
+    elif row["kind"] == "created":
+        gone.pop(run, None)                     # a re-created run: applied unconditionally
+        proj[run] = row
+    else:
+        if run in gone and row["change_seq"] < gone[run]:
+            return                              # older than the tombstone: the run stays removed
+        if run in proj and row["change_seq"] <= proj[run]["change_seq"]:
+            return                              # an older or repeated change
+        proj[run] = row                         # the later change wins, whatever order it arrived in
+```
+
+* A deletion is applied without any comparison (MEASURED by `TestTheConsumerRuleOnChangeSeq`, subtest "a deletion is applied unconditionally and carries no state").
+* A change that arrives after its run's tombstone, with a lower `change_seq`, does not bring the run back; a `created` row does (the same test).
+* The consumer keeps one `(run_id, change_seq)` entry per deleted run until a `created` row or a resync clears it (INFERRED from the design, section 5; not measured).
+
+## Errors
+
+| status | `detail` | meaning |
+|---|---|---|
+| `400` | | A missing or malformed parameter, a cursor this server did not issue, or one issued for another definition or tenant. |
+| `404` | | The definition does not exist **or is internal**: the same bytes for both (MEASURED by `TestAnAbsentAndAnInternalDefinitionAreTheSame404`), so the route is not a way to learn which names exist. A consumer that was reading a name and now gets `404` can read none of its runs (every version was purged, which the database refuses while any run of it exists, or the definition was made internal); it drops that name's projection. READ: `PurgeWorkflowDef`, `engine/store_deployment.go`, and the tombstone trigger, migration 016; INFERRED, not measured. |
+| `409` | `change_feed_disabled` | The feed is switched off for this database (MEASURED by `TestADisabledFeedRefusesEveryRead`, `TestTheChangeFeedRouteMapsDisabledAndExpired`). |
+| `410` | `change_feed_cursor_expired` | The cursor is from another epoch (the feed was switched off and on, or the database server was replaced), or is ahead of the feed's high-water mark. **Resync** (below). A cursor **equal to** the high-water mark is accepted; one above it is `410` (MEASURED by `TestACursorAtTheHighWaterIsReadAndOneAboveIsExpired`). This release does not yet return a `410` for a cursor older than the retention window; the sweeper is a later slice. |
+| `501` | | The store cannot read the feed: a sharded worker, MySQL or SQL Server (MEASURED by `TestAShardedWorkerIsRefusedWith501`). |
+
+## Resync
+
+On a `410`:
+
+1. `GET /api/workflows/changes?def_name=…&after=latest` and keep the `next` it returns.
+2. Read the definition's runs with `GET /api/workflows?def_name=…&include=state` and replace the projection with them.
+3. Consume from the kept `next`.
+
+**Replace the stored `change_seq` of every run, not just the state.** The remedy below empties the feed's bookkeeping, so a run's `change_seq` can restart lower than the one the consumer holds, and a consumer that kept its old value would ignore every change until the new counter passed it (INFERRED from migrations 015 and 016, which truncate `workflow_change_heads`; not measured).
+
+## The epoch, and a restore
+
+The epoch is the feed's own identifier combined with the database server's identity (system identifier and timeline), computed on every read. A cursor from another epoch is `410`, so a feed moved to another server, or a server promoted to a new timeline, makes consumers resync (the cursor binding: MEASURED by `TestACursorFromAnEarlierEpochIsExpired`, for the switch off and on).
+
+* The server identity is read with `pg_control_system()` and `pg_control_checkpoint()`. **MEASURED** (`TestTheEpochProbeUnderTheApplicationRole`): a login that is a member of `cleat_app` and nothing else is allowed to read both on the PostgreSQL 16 server tested. Where a managed service refuses them (SQLSTATE `42501`), the epoch is the feed's own identifier alone, and **a restore is not detected**. The refused branch is exercised in the same test by revoking the privilege in a scratch database, and the two branches compute different epochs.
+* Each worker logs `change feed epoch probe: allowed` or `change feed epoch probe: refused (42501) …` at Info when its probe changes (once for a pool in steady state). **Every worker serving one database must read the probe under the same privilege.** Two workers on one database, one allowed and one refused, compute two different epochs, and a consumer behind a load balancer gets `410` whenever consecutive polls land on different kinds of worker, for as long as the mix lasts (INFERRED from the two epochs differing, which is measured; the loop itself is not measured).
+* The timeline comes from the last checkpoint, so it can lag a promotion until the next checkpoint, and a second `410` may follow it (INFERRED; not measured).
+
+**A restore is detected, and a resync after it is not yet safe.** This release does not empty the feed's tables when it detects a changed epoch (that is a later slice), so rows restored from the old server can become visible later and move a freshly resynced projection back to an old state, with no second `410` (INFERRED from the design, sections 4 and 5; not measured). **Until then, after any restore an operator runs, before consumers resync:**
+
+    SELECT admin.change_feed_disable('<schema>');
+    SELECT admin.change_feed_enable('<schema>');
+
+Each call empties the three feed tables and sets a new epoch (READ: migrations 014 and 015; MEASURED by `TestEnablingAndDisablingTheChangeFeedChangesTheEpoch`, and here by `TestACursorFromAnEarlierEpochIsExpired`). The same pair is the remedy when the probe is refused and nothing is detected.
+
+## Who may read it, and what is recorded
+
+* The route is **tenant-scoped**: a principal reads only its own tenant's feed. The read names the tenant in its own statement, and row-level security refuses on its own as well (MEASURED by `TestATenantReadsOnlyItsOwnFeed`, which runs once on a pool that bypasses row-level security and once on a pool that does not, with tenant A's rows visible to A so the refusal is not a broken fixture).
+* The audit log records the request with `metadata` `{"def_name": …, "limit": …, "after": "latest"|"cursor"}` on the caller's own chain. It never holds the cursor or any state (MEASURED by `TestTheChangeFeedRouteNotesItsAuditMetadata`; the document is stored and hashed on a tenant request's own chain: `TestAnOperatorHandlersNotedMetadataIsStoredAndHashed`). See `docs/reference/audit-log.md`.
+* There is no read-only key scope in this release: a key that can read a run's `/query` can read the feed.
