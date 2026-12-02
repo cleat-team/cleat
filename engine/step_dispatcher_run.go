@@ -37,6 +37,10 @@ func (s *execSession) replayRun(ctx context.Context, m api.Module, sp *stepSpec,
 read:
 	for i := s.stepCount; i < len(s.history); i++ {
 		rec := s.history[i]
+		// An operator's audit row is not part of any call's run (cleat#4535). The eager skip consumes it between the run's records, in order.
+		if isOperatorAuditRow(&rec) {
+			continue
+		}
 		role := sp.Role(args, &rec)
 		switch role {
 		case rolePrefix, roleFinal:
@@ -109,7 +113,7 @@ read:
 	if !final && (foreign < 0 || sp.ResumesFreshAtForeign) {
 		c.Prefix = run
 		if foreign >= 0 {
-			c.unreadAtForeign = len(s.history) - s.stepCount // step leaves replay through leaveReplayAtPending, which names and reports it
+			c.unreadAtForeign = s.visibleFrom(s.stepCount) // step leaves replay through leaveReplayAtPending, which names and reports it
 		}
 		return 0, true
 	}

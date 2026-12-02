@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -718,6 +719,10 @@ type execSession struct {
 	cancelReason      string
 	cancelPollAt      int
 	cancelPollOrdinal int
+
+	// operatorRows holds the indices of the operator audit rows the eager skip has passed (operator_audit_rows.go). Atomic and copy-on-write because
+	// callService reads it from goroutines that can start during replay.
+	operatorRows atomic.Pointer[[]int]
 
 	engine       *Engine
 	history      []EventRecord

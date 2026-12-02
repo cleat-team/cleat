@@ -531,7 +531,7 @@ func (s *execSession) replayUnderOriginalKey(ctx context.Context, rec EventRecor
 		return "", IdempotencyReplayCannotSay
 	}
 
-	key := DurableCallIdempotencyKey(s.workflowID, s.execRunID, rec.Step)
+	key := DurableCallIdempotencyKey(s.workflowID, s.execRunID, s.guestStepAt(rec.Step))
 
 	for attempt := 1; attempt <= idempotencyReplayMaxAttempts; attempt++ {
 		resp, outcome, err := r.ReplayUnderOriginalKey(ctx, rec.Service, rec.Op, rec.Request, key)
@@ -585,7 +585,7 @@ func (s *execSession) resolveAmbiguity(ctx context.Context, rec EventRecord) (st
 		return "", AmbiguityCannotSay
 	}
 
-	key := DurableCallIdempotencyKey(s.workflowID, s.execRunID, rec.Step)
+	key := DurableCallIdempotencyKey(s.workflowID, s.execRunID, s.guestStepAt(rec.Step))
 	resp, outcome, err := r.ResolveCall(ctx, rec.Service, rec.Op, key)
 	if err != nil {
 		// Not fatal: an unreachable resolver leaves the ambiguity exactly as
@@ -613,7 +613,7 @@ func (s *execSession) resolveAmbiguity(ctx context.Context, rec EventRecord) (st
 		//
 		// THE RETRY THIS ENABLES USES A DIFFERENT IDEMPOTENCY KEY THAN THE
 		// ORIGINAL ATTEMPT (coordinator + cleat-review, cleat#1984 round 1).
-		// `key` above is DurableCallIdempotencyKey(workflow, run, rec.Step)
+		// `key` above is DurableCallIdempotencyKey(workflow, run, s.guestStepAt(rec.Step))
 		// -- this STEP's key. The workflow's retry is a NEW DurableCall, a
 		// NEW step, and therefore a NEW key, by the exact construction
 		// durablecalls.go's own comment on retryStep relies on to make the

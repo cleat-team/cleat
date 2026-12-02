@@ -108,8 +108,8 @@ Originally (cleat#2616) there was no per-call id a plugin function could build t
 with `appendOnce`'s existing `errAlreadyRecorded` path (used today by the async queue's own
 retry) -- `plugin.CallContext` carried no step number. **cleat#2618 closed that**:
 `CallContext.RunID` and `CallContext.Step` are now populated at every `PluginCall` dispatch
-from the same `s.execRunID`/`s.stepCount` the recorded event itself uses
-(`engine/plugin_call_context.go`), stable across exactly the crash-and-retry this residual
+from the run id and the engine's guest step, which is the recorded event's step
+with operator audit rows not counted (cleat#4535; `engine/plugin_call_context.go`), stable across exactly the crash-and-retry this residual
 describes. So **by default, with no input required**, `record_event` derives the row's id from
 `(tenant, workflow, RunID, Step)` -- the same shape `DurableCallIdempotencyKey` uses for the
 `ServiceCaller` path -- and a retry lands on `errAlreadyRecorded` instead of a second row.

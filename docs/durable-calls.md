@@ -266,8 +266,7 @@ operation (worker boot validation refuses an operation declared under both).
 
 **A `404` answer is a PROMISE, not just information, and a service that implements this lookup
 takes on an obligation because of it.** The retry the table above describes is a NEW step — the
-engine's per-step idempotency key (`DurableCallIdempotencyKey`, keyed on `(workflow, run,
-step)`) is different from the original attempt's, by construction, the same way any two distinct
+engine's per-step idempotency key (`DurableCallIdempotencyKey`, keyed on the workflow, the run, and the call's step with operator audit rows not counted (cleat#4535)) is different from the original attempt's, by construction, the same way any two distinct
 steps get different keys. So a service that only checks "have I seen this exact key before" does
 not catch the case this exists to prevent: the lookup answers `404` because the original request
 is merely *slow*, not because it never arrived; the retry's request (new key) is accepted and
