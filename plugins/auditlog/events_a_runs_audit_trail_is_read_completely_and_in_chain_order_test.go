@@ -7,10 +7,19 @@ package auditlog
 // tenant rows of its own. A failure message prints a status, ids and counts, never a row's
 // metadata and never a raw 200 body.
 //
-// The file name sorts AFTER a_v1_*, a_v3_* and audit_rows_*: those tests refuse to start while a
-// foreign session is attached to the PostgreSQL test database (cleat#982), and a test here builds the
-// shared PostgreSQL scratch database, whose admin connection stays open to the package's end. Named
-// a_runs_... it ran first and made all three fail.
+// File name ordering (cleat#982). The predicate: the package's first PostgreSQL testutil.TestDB
+// call must come before the first shared-chain build.
+//   - READ engine/testutil/schema.go:548-552: TestDB samples foreign sessions once per process,
+//     then refuses (RefuseIfForeignSessionsAtStart) if another client is attached.
+//   - READ plugins/auditlog/chain_db_test.go (TestMain, sharedChainEnv, buildChainEnv): the
+//     shared chain environment holds an untagged admin connection open until the package ends,
+//     so that connection counts as foreign if it is opened before the sample. This file requests
+//     the shared environment (and builds it if it runs first or alone).
+//   - MEASURED: named a_runs_..., this file ran first and made the three tests in a_v1_*, a_v3_*
+//     and audit_rows_* fail in CI job Plugin Migrations on bfe3dacb, with the line
+//     "cleat#982: another client is already attached to the postgres test database".
+//     Sorting after those files fixed it (Plugin Migrations on 3f85051b, job 143714520424, passed).
+//
 
 import (
 	"context"
