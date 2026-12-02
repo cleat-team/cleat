@@ -217,6 +217,7 @@ func TestDurableAwaitSignals_ReplayWrongEventType(t *testing.T) {
 // PollCancellation tests
 // ---------------------------------------------------------------------------
 
+// TestPollCancellation_Replay: a store-less poll at the end of history answers 0 (it also leaves replay since cleat#4691; host_dispatch_test.go asserts that).
 func TestPollCancellation_Replay(t *testing.T) {
 	s := newTestExecSession()
 	s.isReplay = true
@@ -224,7 +225,7 @@ func TestPollCancellation_Replay(t *testing.T) {
 	result := s.PollCancellation(context.Background(), nil, 0, 0)
 
 	if result != 0 {
-		t.Errorf("expected 0 during replay, got %d", result)
+		t.Errorf("expected 0 from a store-less poll in replay, got %d", result)
 	}
 }
 

@@ -379,6 +379,14 @@ func eventRecordToPayload(rec EventRecord) ([]byte, error) {
 		if rec.UpdateInterruptsWait {
 			payload["update_interrupts_wait"] = true
 		}
+	case "cancellation_observed":
+		// The reason is RETURNED to the guest on replay, so it is in the payload and therefore inside the checksum (the precedent is signal_received's
+		// outcome). It is written even when empty: this type has no past records, so there are no existing bytes to keep (cleat#4691).
+		payload["cancel_reason"] = rec.Response
+		// Only when non-zero, so ordinal 0, the common case, adds nothing.
+		if rec.CancelPollOrdinal != 0 {
+			payload["cancel_poll_ordinal"] = rec.CancelPollOrdinal
+		}
 	case "update_completed":
 		if rec.UpdateHandlerName != "" {
 			payload["update_handler_name"] = rec.UpdateHandlerName
@@ -895,6 +903,13 @@ func populateFromPayload(rec *EventRecord, payload []byte) {
 		}
 		if v, ok := m["update_interrupts_wait"].(bool); ok {
 			rec.UpdateInterruptsWait = v
+		}
+	case "cancellation_observed":
+		if v, ok := m["cancel_reason"].(string); ok {
+			rec.Response = v
+		}
+		if v, ok := m["cancel_poll_ordinal"].(float64); ok {
+			rec.CancelPollOrdinal = int(v)
 		}
 	case "update_completed":
 		if v, ok := m["update_handler_name"].(string); ok {

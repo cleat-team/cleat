@@ -309,25 +309,119 @@ func (s *execSession) suspendingAwaitResult() int64 {
 	return callSuspendSentinel
 }
 
+// The paths on which poll_cancellation records nothing, each named once and used both where Fresh announces it (c.RecordsNothing) and in RecordsNothingOn, so the
+// reason a path gives and the reason the spec lists cannot differ by a character (the dispatcher accepts only an exact match).
+const (
+	cancelPollNothingNoStore    = "no signal store: nothing to poll, the guest is told it is not cancelled"
+	cancelPollNothingUnreadable = "the cancellation flag could not be read: the guest is told it is not cancelled"
+	cancelPollNothingNotYet     = "the workflow is not cancelled"
+)
+
+// PollCancellation asks whether this workflow has been cancelled (cleat#4691).
+//
+// It is a step. A poll that answers TRUE records one cancellation_observed, with the reason the guest was told, BEFORE it answers: the guest branches on the
+// answer, and the next segment replays that poll from the record, not from the store. A poll that answers false records nothing, so on replay a record of
+// another type at its step means "answered false here originally" (ForeignFirst).
+//
+// Until cleat#4691 this answered 0 for as long as s.isReplay held, "never cancelled during replay". After a resume that is true until a recording call reaches
+// the end of history, so the first poll after a resume, made AT the end of history, missed a cancel that was already in the store. A step at the end of
+// history leaves replay and runs fresh, which is what reads the store now. The consequence: a poll at the end of history ends replay even when it answers false.
 func (s *execSession) PollCancellation(ctx context.Context, m api.Module, reasonPtr, reasonMaxLen uint32) int64 {
-	if s.isReplay {
-		return 0 // never cancelled during replay
+	// 1. Already observed in this execution, fresh (it recorded) or replayed (it consumed the record): answer from state and record nothing, so a
+	//    `for !cancelled { poll; sleep }` loop cannot grow history, and a replay reconstructs the flag by consuming the one record.
+	if s.cancelObserved {
+		return s.writeCancelled(ctx, m, reasonPtr, reasonMaxLen, s.cancelReason)
 	}
-
-	if s.engine.signalStore != nil {
-		cancelled, reason, err := s.engine.signalStore.PollCancellation(ctx, s.engine.workflowID)
-		if err == nil && cancelled {
-
-			// The written count, not len(reason): writeResult truncates to
-			// reasonMaxLen, and reporting the untruncated length tells the
-			// guest to read past what was written. Same defect as the signal
-			// payload one call up, and the same fix.
-			reasonWritten, _ := s.writeResult(ctx, m, reasonPtr, reason, reasonMaxLen)
-			return int64(uint64(reasonWritten)<<32 | 1) // cancelled=true
+	// 2. Which poll at this step position this is. A poll that answers false records nothing and neither does Sleep, so a guest loop of poll, sleep, poll, sleep,
+	//    poll(true) makes several polls at ONE step position, only the last of which was true. The reset is lazy, here, because stepCount only ever grows inside
+	//    a session (every advance is an increment: callintent.go, children.go, lifecycle.go recordEvent, replayer.go advanceReplayStep, stop_at_last_stoppable.go).
+	if s.cancelPollAt != s.stepCount {
+		s.cancelPollAt, s.cancelPollOrdinal = s.stepCount, 0
+	}
+	ord := s.cancelPollOrdinal
+	s.cancelPollOrdinal++
+	// 3. Replay, at THIS type's record but another poll's: an earlier poll at this position answered false on the original run. Answer 0 without consuming the
+	//    record and without leaving replay. Like ForeignFirst, a pure function of the history and the counter.
+	if s.isReplay && s.stepCount < len(s.history) {
+		if rec := s.history[s.stepCount]; rec.EventType == EventTypeCancellationObserved && rec.CancelPollOrdinal != ord {
+			return 0
 		}
 	}
-	return 0
+	return s.step(ctx, m, &pollCancellationStep, stepArgs{i1: int64(ord), outPtr: reasonPtr, outMaxLen: reasonMaxLen})
 }
+
+// writeCancelled writes the reason into the guest's buffer and packs the answer. The count is the bytes WRITTEN, not len(reason): writeResult truncates to
+// reasonMaxLen, and reporting the untruncated length tells the guest to read past what was written (TestPollCancellation_ReportsBytesWrittenNotReasonLength).
+func (s *execSession) writeCancelled(ctx context.Context, m api.Module, ptr, maxLen uint32, reason string) int64 {
+	written, _ := s.writeResult(ctx, m, ptr, reason, maxLen)
+	return int64(uint64(written)<<32 | 1) // cancelled=true
+}
+
+// readCancellationLive asks the store and records nothing. A store error answers "not cancelled", as it always has. When it does not answer true, why is the
+// reason Fresh gives c.RecordsNothing.
+func (s *execSession) readCancellationLive(ctx context.Context) (cancelled bool, reason, why string) {
+	if s.engine.signalStore == nil {
+		return false, "", cancelPollNothingNoStore
+	}
+	cancelled, reason, err := s.engine.signalStore.PollCancellation(ctx, s.engine.workflowID)
+	if err != nil {
+		s.engine.log().WarnContext(ctx, "poll_cancellation: reading the cancellation flag", "workflow_id", s.engine.workflowID, "error", err)
+		return false, "", cancelPollNothingUnreadable
+	}
+	if !cancelled {
+		return false, "", cancelPollNothingNotYet
+	}
+	return true, reason, ""
+}
+
+// pollCancellationStep is PollCancellation as a step (cleat#4691), modelled on pollUpdateStep.
+//
+// It cannot report a divergence: ForeignFirst answers (0, true) for any record that is not a cancellation_observed, and PollCancellation answers a
+// cancellation_observed of another ordinal before it calls step, so step never reaches replayDivergenceAt for this spec. That matters because a simple-layout
+// divergence is packSimpleResult(1, len), which the guest would read as "cancelled, with this message as the reason" (READ: step_dispatcher.go step).
+var pollCancellationStep = stepSpec{
+	Name:    "poll_cancellation",
+	Result:  layoutSimple,
+	Effect:  effectEffect,
+	Records: recordsOne,
+	Want:    EventTypeCancellationObserved,
+	// A poll records a cancellation_observed only when it answers true. The fourth way to answer without recording, "already observed in this execution", is
+	// answered before step and never reaches Fresh, so it has no entry here.
+	RecordsNothingOn:   []string{cancelPollNothingNoStore, cancelPollNothingUnreadable, cancelPollNothingNotYet},
+	NoIdentity:         "a poll names nothing: it asks whether this workflow is cancelled, so there is no field to compare; which poll at a step it was is checked before step (CancelPollOrdinal)",
+	NoDivergenceDetail: "it had no divergence message: it was outside the dispatcher and answered 0 in replay; a record of another type at its step is answered 0 WITHOUT advancing and WITHOUT leaving replay (ForeignFirst), so it never reports a divergence; " + divergenceSweepNote,
+	// The old poll was refused in no state, and a TRUE answer is recorded in the stop states (a defer segment, a drain, after a shutdown, after a write failure)
+	// as register_update_handler is.
+	Refuse: neverRefuse,
+	// After this execution has suspended, the poll answers the live flag, as the old poll did, and records nothing: step answers AfterSuspend for EVERY non-Pure step
+	// once suspendedAlready() holds and never runs Fresh (READ: step_dispatcher.go), so nothing this session does afterwards can be recorded behind this answer,
+	// and the next segment asks again at a point the original run reaches fresh. cancelObserved is NOT set: nothing was recorded for a replay to rebuild it from.
+	// This is the one TRUE answer given without a record.
+	AfterSuspend: func(c *stepCtx) int64 {
+		if ok, reason, _ := c.s.readCancellationLive(c.ctx); ok {
+			return c.s.writeCancelled(c.ctx, c.m, c.args.outPtr, c.args.outMaxLen, reason)
+		}
+		return 0
+	},
+	ForeignFirst: func(stepArgs) (int64, bool) { return 0, true },
+	Decode: func(c *stepCtx, rec *EventRecord) int64 {
+		c.s.cancelObserved, c.s.cancelReason = true, rec.Response
+		return c.s.writeCancelled(c.ctx, c.m, c.args.outPtr, c.args.outMaxLen, rec.Response)
+	},
+	Fresh: func(c *stepCtx) int64 {
+		cancelled, reason, why := c.s.readCancellationLive(c.ctx)
+		if !cancelled {
+			c.RecordsNothing(why)
+			return 0
+		}
+		// Record BEFORE answering: the guest branches on the answer, so a replay must find it.
+		c.Record(EventRecord{Step: c.s.stepCount, EventType: EventTypeCancellationObserved, Response: reason, CancelPollOrdinal: int(c.args.i1)})
+		c.s.cancelObserved, c.s.cancelReason = true, reason
+		return c.s.writeCancelled(c.ctx, c.m, c.args.outPtr, c.args.outMaxLen, reason)
+	},
+}
+
+func init() { registerStepSpec(&pollCancellationStep) }
 
 // PollSignal is the guest's non-durable peek: it reports whether a signal is
 // waiting and does NOT consume it, so a workflow can poll in a loop without

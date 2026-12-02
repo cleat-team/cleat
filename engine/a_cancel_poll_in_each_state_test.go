@@ -3,8 +3,8 @@ package engine
 // What the cancel poll (PollCancellation) does today, taken from the code BEFORE it moves onto the step dispatcher (cleat#4691). It is the table the
 // move is held to, in the shape of a_set_scope_call_in_each_state_test.go: the same stop states, crossed with the three places a call can arrive.
 //
-// Written and run on unchanged develop (2607d8ea) first. Every row below states what READ of signaller.go's PollCancellation predicts for the OLD code
-// and what the run printed; the change then flips only the rows it means to flip, and each is renamed "(was: ...)" in the same commit.
+// Written and run on unchanged develop (2607d8ea) first, where all 42 rows were green. The change then flips only the rows it means to flip, and each is renamed
+// "(was: ...)" in the same commit; the table above the test says which.
 
 import (
 	"context"
@@ -76,8 +76,14 @@ const cancelledStop = int64(4<<32 | 1)
 
 // TestCancelPollBehavesAsMeasuredInEachState: the poll in every stop state, on each of the three arrivals, with a store that says cancelled and with no store.
 //
-// OLD code, READ (signaller.go PollCancellation): replay answers 0 and does nothing else, whatever the history holds or the state is; a fresh poll
-// reads the store live in EVERY state, a suspension included, and records nothing; no store is 0.
+// This table was written on the OLD code (develop 2607d8ea, 42 rows, all green), where a replay answered 0 whatever the history held, a fresh poll read the store live
+// in every state, a suspension included, and recorded nothing. The change flips these rows, and each says what it was in its name:
+//
+//	fresh, a store saying cancelled, every state but a suspension    records one cancellation_observed (the answer is the same)
+//	at the replay frontier, a store saying cancelled                 answers cancelled and leaves replay, recording one event, or none after a suspension
+//	at the replay frontier, no store                                 still answers 0, and now leaves replay
+//
+// Every other row is byte-identical: replayed mid-history (0, in replay, nothing consumed), fresh with no store, and fresh after a suspension (live, unrecorded).
 func TestCancelPollBehavesAsMeasuredInEachState(t *testing.T) {
 	arrivals := []struct {
 		name      string
@@ -91,17 +97,37 @@ func TestCancelPollBehavesAsMeasuredInEachState(t *testing.T) {
 	}
 	for _, a := range arrivals {
 		for _, st := range cancelPollStopStates() {
+			suspended := st.name == "after a suspension"
 			for _, cancelled := range []bool{true, false} {
 				store := map[bool]string{true: "a store saying cancelled", false: "no store"}[cancelled]
-				t.Run(a.name+", "+st.name+", "+store, func(t *testing.T) {
+				// What the OLD code did, kept in the name of every row that changed.
+				was := ""
+				want := cancelPollObserved{isReplay: a.replay, events: len(a.history), stepCount: a.stepCount}
+				switch {
+				case a.name == "fresh" && cancelled:
+					want.result, want.reason = cancelledStop, "stop"
+					if !suspended {
+						want.events, want.stepCount = 1, 1
+						was = " (was: answered the same and recorded nothing)"
+					}
+				case a.name == "at the replay frontier" && cancelled:
+					want.result, want.reason, want.isReplay = cancelledStop, "stop", false
+					if !suspended {
+						want.events, want.stepCount = 3, 3
+					}
+					was = " (was: answered 0 and stayed in replay)"
+				case a.name == "at the replay frontier":
+					want.isReplay = false
+					was = " (was: stayed in replay)"
+				}
+				t.Run(a.name+", "+st.name+", "+store+was, func(t *testing.T) {
 					hist := append([]EventRecord(nil), a.history...)
 					s := cancelPollSession(st, hist, a.stepCount, a.replay, cancelled)
-					want := cancelPollObserved{isReplay: a.replay, events: len(hist), stepCount: a.stepCount}
-					if !a.replay && cancelled {
-						want.result, want.reason = cancelledStop, "stop"
-					}
 					if got := observeCancelPoll(t, s); got != want {
 						t.Fatalf("got %+v, want %+v", got, want)
+					}
+					if n := len(s.history); n > len(a.history) && s.history[n-1].EventType != EventTypeCancellationObserved {
+						t.Fatalf("the event recorded is %q, want cancellation_observed", s.history[n-1].EventType)
 					}
 				})
 			}

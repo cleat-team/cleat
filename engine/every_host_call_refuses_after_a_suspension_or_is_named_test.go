@@ -26,7 +26,6 @@ var callsNeedingNoPostSuspendRefusal = map[string]string{
 	"MinVersion":           "reads the engine's version state",
 	"Version":              "reads the engine's version state",
 	"Now":                  "reads the recorded clock",
-	"PollCancellation":     "a read; writes the answer into the guest's buffer, records nothing, sets no suspension",
 	"PollChild":            "a read of the child's state; writes the answer into the guest's buffer, records nothing, sets no suspension",
 	"PollSignal":           "a read of the signal store; records nothing, sets no suspension",
 	"Random":               "deterministic from the workflow id, the step count and a counter; records nothing",

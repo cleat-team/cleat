@@ -122,7 +122,7 @@ var allEventTypesForCarrierAudit = []EventType{
 	EventTypeScopeAcquired, EventTypeDurableSend, EventTypeDurableScheduleInvoke,
 	EventTypeFetch, EventTypePollChild, EventTypeAwaitAnyChild, EventTypeAdminAction,
 	EventTypeScheduleCron, EventTypeDeleteCron, EventTypeListCrons,
-	EventTypeCallRetryRefused,
+	EventTypeCallRetryRefused, EventTypeCancellationObserved,
 }
 
 // setProbeValue sets v to a distinguishable non-zero value, reporting false

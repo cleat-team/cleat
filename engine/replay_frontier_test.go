@@ -48,9 +48,6 @@ type replayFrontierCase struct {
 // entry that hides the next instance of a defect this repository has now had
 // three of at once.
 var callsThatStayInReplay = map[string]string{
-	"PollCancellation": "not a durable event: it consumes no history and " +
-		"records none, so it has no frontier to be past. Returning " +
-		"'not cancelled' during replay is deliberate -- see the call site.",
 	"DurableLog": "explicitly non-durable: no event recorded, no replay matching.",
 }
 
@@ -63,6 +60,8 @@ func TestEveryHostCallLeavesReplayPastTheEndOfHistory(t *testing.T) {
 		{"DurableScheduleInvoke", func(s *execSession) { s.DurableScheduleInvoke(ctx, nil, "svc", "op", `{}`, 10) }},
 		{"PluginCall", func(s *execSession) { s.PluginCall(ctx, nil, "plug", "fn", `{}`, 0, 0) }},
 		{"PluginCallStreaming", func(s *execSession) { s.PluginCallStreaming(ctx, nil, "plug", "fn", `{}`, 0, 0) }},
+		// cleat#4691: the exemption's premise, "no frontier to be past", was the defect. It runs with no store and an empty history and now leaves replay.
+		{"PollCancellation", func(s *execSession) { s.PollCancellation(ctx, nil, 0, 0) }},
 	}
 
 	for _, tc := range cases {
@@ -105,8 +104,7 @@ func TestTheExemptListStillDescribesSomething(t *testing.T) {
 	ctx := context.Background()
 
 	exemptCalls := map[string]func(*execSession){
-		"PollCancellation": func(s *execSession) { s.PollCancellation(ctx, nil, 0, 0) },
-		"DurableLog":       func(s *execSession) { s.DurableLog(ctx, nil, "message") },
+		"DurableLog": func(s *execSession) { s.DurableLog(ctx, nil, "message") },
 	}
 
 	for name := range callsThatStayInReplay {
