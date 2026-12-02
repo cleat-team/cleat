@@ -14,7 +14,7 @@ one() { # one <N> <knobs...>
   if [ "$after" -gt "$before" ] && tail -1 "$raw" | grep -q '"discarded": *"swap"'; then echo "repeat once (swap)"; "$here/run.sh" "$label" "$@"; fi
 }
 case $kind in
-  fit) for rep in 1 2; do for n in 4 8 16 32; do one "$n" "churn_big=${3:?}" "mb=${4:-0}"; done; done ;;
+  fit) for _rep in 1 2; do for n in 4 8 16 32; do one "$n" "churn_big=${3:?}" "mb=${4:-0}"; done; done ;;
   screen) for n in 4 16; do one "$n" "churn_big=${3:?}"; done ;;
   probe) one 1 probe=1 ;;
   *) echo "usage" >&2; exit 2 ;;

@@ -38,7 +38,7 @@ below uses this session's shipped row, 57.44, not the issue's.
   One `mode=block` row at N=1 per reported conserve value did return normally after release.
 - **The routes.** Each setting is passed as `<IlcArg Include="--runtimeopt:<key>=<hex>">`, the route `Cleat.Sdk.props` uses for `GCSegmentSize`
   (READ, `Cleat.Sdk.props` comment: a `RuntimeHostConfigurationOption` does not reach this GC). The guest project sets `GCSegmentSize=0x800000` itself (the props' one
-  flag); the default-segment baseline omits it. `build` prints the `--runtimeopt` lines of each build's `.ilc.rsp`; they are in `raw.jsonl`'s sibling notes below.
+  flag); the default-segment baseline omits it. `build` prints the `--runtimeopt` lines of each build's `.ilc.rsp` (MEASURED 2026-12-02: shipped printed exactly `--runtimeopt:GCSegmentSize=0x800000`; `cons9` printed that and `--runtimeopt:GCConserveMemory=0x9`; the default-segment build printed none).
 - **Values are hex, and hex is how the GC parses them.** READ, `RhConfig.cpp:126-135` at the pinned commit: an embedded value is `strtoull(value, NULL, 16)` because
   `GCToEEInterface::GetIntConfigValue` calls `ReadConfigValue(privateKey, &v)` with the default `decimal=false` (`gcenv.ee.cpp:771`; `RhConfig.h` default). MEASURED: each
   variant's dump shows the parsed value (`0x9` read as 9, `0x40000` as 262144, `0x500000` as 5242880, section 4).
@@ -139,7 +139,7 @@ allocates only objects above the large-object threshold, so the gen0 budget has 
 | `0x100000` (1 MiB) | `build loh1m -p:HmLoh=0x100000` | `fit loh1m 256` | **57.42** | 57.80 | 1.0000 | 0.85 | 4,8,16,32 x 2 (+1 extra at N=4, N=16) | 10 of 10 | 39 | dump 1048576; `loh_probe_gen` 2 (4 MiB still LOH) |
 
 - **5 MiB:** the guest traps in the churn (`wasm trap: wasm unreachable instruction executed`, exit 1, 0.17-0.19 s into the test, before the guest's first report), at N=4 and N=16. **That is a failure row, not a low-memory row.** The probe row (N=1, no churn) ran and printed
-  `loh_probe_gen` 0, so the setting did reach the GC and does what it says; the 4 MiB chunks then go to the small-object heap, which on 8 MiB segments cannot hold them. Why it traps (an allocation refused, rather than another cause) is UNMEASURED. It is a cost of the setting, and a reason not to raise the threshold above the chunk size here.
+  `loh_probe_gen` 0, so the setting did reach the GC and does what it says; the 4 MiB chunks then go to the small-object heap. DERIVED, not run: a 4 MiB object in a small-object segment of 8 MiB does not fit repeatedly. Why it traps (an allocation refused, rather than another cause) is UNMEASURED. It is a cost of the setting, and a reason not to raise the threshold above the chunk size here.
 - **1 MiB** is below the 4 MiB chunk, so the chunks stay in the LOH: **-0.02 MiB**, no effect on the number (it reached the GC, per the dump).
 
 ### 5.4 `GCHeapHardLimit`
