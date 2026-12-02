@@ -249,7 +249,7 @@ through the exit block, which publishes the final `order_status`. The loop sees 
 the current slice ends, so the completion steps run up to one slice after the approving update
 settles. The caller's promise settles at once.
 
-After the run ends, any update gets `409` with `workflow is done and cannot accept updates; it
+After the run ends, any update gets `409` (`detail: workflow_terminal`) with `workflow is done and cannot accept updates; it
 has no future segment to deliver one in` (`handleWorkflowUpdate`, `cmd/cleat-worker/server.go`).
 An update accepted with `202` and still pending when the run ends is rejected
 ([Call an update](call-an-update.md#when-the-server-refuses)).

@@ -8624,8 +8624,13 @@ func (w *Worker) failStrandedUpdates(wf *engine.WorkflowInstance, terminalStatus
 		return
 	}
 
-	reason := fmt.Sprintf("workflow %s reached terminal status %q with this update still pending, "+
-		"so it can never be handled", wf.ID, terminalStatus)
+	// cleat#4551 (READ from RejectPromise's signature and PromiseInfo, not run): the reason starts with a stable code and the terminal status,
+	// `update_stranded status=<status>: `, then the prose, unchanged. A prefix
+	// because a promise's rejection is one string (RejectPromise's errMsg,
+	// PromiseInfo.ErrorMsg) and has no field for a code; engine/updater.go's
+	// "the update ran but its outcome could not be stored: " is the precedent.
+	reason := fmt.Sprintf("update_stranded status=%s: workflow %s reached terminal status %q with this update still pending, "+
+		"so it can never be handled", terminalStatus, wf.ID, terminalStatus)
 
 	// upd.RequestID, not upd.UpdateName. cleat#1416 made a name reusable, so a
 	// workflow can strand SEVERAL requests sharing one -- and completing by
