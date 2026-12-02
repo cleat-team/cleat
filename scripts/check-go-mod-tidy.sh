@@ -57,7 +57,7 @@ checked=0
 # rule, for the next `find .` added here: a gitignored directory holding a
 # copy of the repo makes an unpruned walk report someone else's tree.
 mods="$(find . -name go.mod -not -path './node_modules/*' -not -path '*/node_modules/*' \
-  -not -path './.claude/*' 2>/dev/null |
+  -not -path './.claude/*' -not -path './.wasmtime/*' 2>/dev/null |
   sed 's|^\./||; s|/\{0,1\}go\.mod$||; s|^$|.|' | sort)"
 
 for dir in $mods; do

@@ -402,6 +402,37 @@ jobs:
           scripts/fetch-wasm-tools.sh --self-test
           LINT_GUARD_EOF
 
+      # scripts/wasmtime-archive.sh is what puts the official wasmtime library, digest-checked and with its LLVM bitcode sections removed, where the Go build
+      # links it (cleat#3701). Its self-test serves it a synthetic release over file:// (a good one, a cached one, a corrupt cache entry, wrong bytes, no network
+      # and an archive with nothing to strip) and asserts the sha256 is checked on every path, the sections are counted before and after, and "could not look" is
+      # exit 2 rather than 0 or 1. It needs no network and takes a few seconds. Exit 2 is "could not run", and fails this step like exit 1.
+      - name: wasmtime archive self-test
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "wasmtime archive self-test" >> "$LINT_FAILURES_FILE"
+          scripts/wasmtime-archive.sh self-test
+          LINT_GUARD_EOF
+
+      # scripts/verify-release-cleat.sh is the goreleaser hook that checks each release `cleat` artifact carries its own platform's library (cleat#4609). Its
+      # self-test builds text stand-ins for binaries and asserts every refusal: no manifest, another platform's, two platforms, a digest that is not the recorded
+      # one, a file that is not executable, and that "could not look" is exit 2. It needs no network and no Go.
+      - name: verify-release-cleat self-test
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "verify-release-cleat self-test" >> "$LINT_FAILURES_FILE"
+          scripts/verify-release-cleat.sh --self-test
+          LINT_GUARD_EOF
+
+      # scripts/linked-wasmtime-release.sh reads the wasmtime release a built binary links from its own symbol table, and the release hook
+      # (scripts/verify-release-worker.sh) refuses a worker that is not the pinned one. Its self-test builds small C binaries carrying the
+      # versioned symbols and asserts the exit codes: 0 the pinned release, 1 another release (or two), 2 could not read it.
+      - name: linked wasmtime release self-test
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "linked wasmtime release self-test" >> "$LINT_FAILURES_FILE"
+          scripts/linked-wasmtime-release.sh --self-test
+          LINT_GUARD_EOF
+
       # Three SDK stampers (Java, Python, Rust; AssemblyScript was a fourth until cleat#4023) each carry the
       # version in their own manifest and their own injection script, with no
       # single source of truth -- so a release bump that touches one site and
@@ -1261,6 +1292,13 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # The Lint job wraps every step so one failing step is recorded and the rest still run (cleat#2895); this one carries the same wrapper.
+      - name: Prepare the official wasmtime library
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "Prepare the official wasmtime library" >> "$LINT_FAILURES_FILE"
+          bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+          LINT_GUARD_EOF
 
       # Must run after Setup Go (it shells out to `go mod tidy -diff`), unlike
       # the package-coverage guard above, which is pure bash.
@@ -2008,6 +2046,9 @@ jobs:
           # go.work/go.mod skew (raise go.work) moved this job from green to
           # red, which is how a one-line fix turned into a policy question.
           go-version-file: 'go.work'
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
       # gofmt as its own step, not as a golangci-lint linter.
       #
       # This file's header comment has listed gofmt among the enabled linters
@@ -2024,7 +2065,7 @@ jobs:
       - name: gofmt
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         run: |
-          unformatted=$(gofmt -l . | grep -v '/testdata/' || true)
+          unformatted=$(gofmt -l . | grep -v '/testdata/' | grep -v '^\.wasmtime/' || true)
           if [ -n "$unformatted" ]; then
             echo "These files are not gofmt-clean:" >&2
             echo "$unformatted" >&2
@@ -2120,7 +2161,7 @@ jobs:
           cfg="$PWD/.golangci.yml"
           mods="$(find . -name go.mod \
                     -not -path './node_modules/*' -not -path '*/node_modules/*' \
-                    -not -path './.claude/*' |
+                    -not -path './.claude/*' -not -path './.wasmtime/*' |
                   sed 's|/go\.mod$||; s|^\./||; s|^$|.|' | sort)"
           if [ -z "$mods" ]; then
             echo "::error title=lint-go::found no go.mod at all -- this lint would pass vacuously" >&2
@@ -2198,6 +2239,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - uses: actions/setup-python@v7
         with:
@@ -2348,6 +2391,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Docker and compose are present on ubuntu-latest; the script refuses with
       # UNMEASURED (exit 2) rather than reporting a clean run if either is not,
@@ -2425,6 +2470,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Docker and compose are present on ubuntu-latest; the script refuses with
       # UNMEASURED (exit 2) rather than reporting a clean run if either is not,
@@ -2497,6 +2544,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # cleatctl since cleat#2628: the third arm tightens the tenant's own
       # wasm_instance_timeout with `cleatctl set-tenant-setting` before
@@ -2830,6 +2879,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Docker and compose are present on ubuntu-latest; the script refuses with
       # UNMEASURED (exit 2) rather than reporting a clean run if either is not,
@@ -2884,6 +2935,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Docker and compose are present on ubuntu-latest; the script's own
       # failure on either is a `docker build`/`docker compose up` step failing
@@ -2918,6 +2971,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # CGO on, as above. A vulnerability scan that excludes the CGo path is
       # scanning something other than what ships -- and wasmtime is reached
@@ -2949,10 +3005,12 @@ jobs:
       #
       # The loop fails if it finds no modules at all, because a scan that
       # silently covers nothing is what this whole job exists to not be.
-      # cleat#3701 (owner decision D69): ONE advisory, GO-2026-6859, is waived
-      # through 2026-12-11 by scripts/govulncheck-gate.sh, because go1.27.4 --
-      # the release that fixes it -- cannot build cleat (wasmtime-go issue 299).
-      # Every other finding fails, and so does the waiver once it expires.
+      # scripts/govulncheck-gate.sh maps govulncheck's exit status to 0 pass, 1 a
+      # reachable finding, 2 could not look. It used to waive ONE advisory,
+      # GO-2026-6859, through 2026-12-11 (cleat#3701, owner decision D69), because
+      # go1.27.4 -- the release that fixes it -- could not build cleat; the
+      # repository builds with go1.27.4 now and the waiver is gone, so every
+      # reachable finding fails.
       # --self-test first, same reason as the guards above: a gate that has
       # lost its refusal reads green on the tree it was written to catch.
       - name: govulncheck gate self-test
@@ -2968,7 +3026,7 @@ jobs:
           ROOT="$PWD"
           mods="$(find . -name go.mod \
                     -not -path './node_modules/*' -not -path '*/node_modules/*' \
-                    -not -path './.claude/*' |
+                    -not -path './.claude/*' -not -path './.wasmtime/*' |
                   sed 's|/go\.mod$||; s|^\./||; s|^$|.|' | sort)"
           if [ -z "$mods" ]; then
             echo "::error title=govulncheck::found no go.mod at all -- this scan would pass vacuously" >&2
@@ -3253,6 +3311,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Setup Rust + wasm32-wasip1 (Rust WASM tests)
         if: (needs.edit-gate.outputs.skip != 'true') && (matrix.package.name == 'internal')
@@ -3405,6 +3466,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # The Rust and Java agent clients, for cleat#2978's extension of cleat#1983's
       # acceptance to those SDKs. These tests are `cmd/cleat`'s --
@@ -3737,7 +3800,11 @@ jobs:
             exit 1
           fi
           find legs -name packages.txt -exec cat {} + | LC_ALL=C sort > covered.txt
-          go list ./cmd/cleat/... ./cmd/cleat-worker/... | LC_ALL=C sort > split-packages.txt
+          # GOWORK=off: this job has no setup-go and builds nothing, so it has no prepared wasmtime library, and with go.work in force go
+          # cannot load a package that imports the replaced module while .wasmtime/wasmtime-go is missing ("reading .wasmtime/wasmtime-go/go.mod: no
+          # such file or directory", exit 1; measured by cleat-review on #4569). The package SET is the same without the workspace: these patterns are
+          # all inside the root module. Downloading and stripping a library to list package names would be a cost with no reader.
+          GOWORK=off go list ./cmd/cleat/... ./cmd/cleat-worker/... | LC_ALL=C sort > split-packages.txt
           dupes=$(uniq -d covered.txt | grep -vxF -f split-packages.txt || true)
           if [ -n "$dupes" ]; then
             echo "::error::these packages are run by more than one shard and are not name-split, so -p 1 no longer protects them:" >&2
@@ -3889,6 +3956,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # The agent clients, unchanged from test-go's `for the crash agent client`
       # steps: cleat#1983's acceptance runs the shipped agent workflow from BOTH
@@ -4426,6 +4495,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Run fuzz tests
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
@@ -4482,6 +4554,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Run benchmarks
         run: go test -bench=. -benchmem -benchtime=30s ./benchmarks/ | tee bench-output.txt
@@ -4540,6 +4614,50 @@ jobs:
   # Build all targets
   # -------------------------------------------------------------------------
   # -------------------------------------------------------------------------
+  # setup-wasmtime end to end (cleat#4609)
+  # -------------------------------------------------------------------------
+  #
+  # The owner's evidence for `cleat setup-wasmtime`: a fresh `cleat init` project, OUTSIDE any checkout, on the Go this repository builds with, whose
+  # `go test ./...` FAILS ("disallowed LTO section") before the command and PASSES after it. scripts/e2e-setup-wasmtime.sh runs that, plus: the failure
+  # is asserted FIRST and in the linker's words (a "before" that passes would make every later step measure nothing, and if upstream fixes
+  # wasmtime-go#299 this job goes red and says the helper can be deleted), `--check` before and after, a second run that changes nothing, and that the
+  # directory the command wrote equals the one `scripts/wasmtime-archive.sh prepare` makes, file for file. exit 2 is "could not run" (for one, a Go older than
+  # 1.27.4, where the "before" could not fail) and fails the job like exit 1.
+  #
+  # NOT A REQUIRED CHECK: setup-wasmtime end to end
+  # It needs the module proxy (cleat init runs `go mod tidy`), like the newcomer-project tests.
+  setup-wasmtime-e2e:
+    name: setup-wasmtime end to end
+    needs: [edit-gate]
+    # Not run on merge_group, so the queue never waits for it, and skipped on a body edit like the other jobs (cleat#3958).
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.edit-gate.outputs.skip != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      # embed unpacks what it wrote and fails if an LLVM section remains in it: the same gate the release job runs, on this runner's own platform.
+      - name: Pack the library the cleat CLI carries
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" embed --out "$GITHUB_WORKSPACE/cmd/cleat/wasmtime_embedded"
+
+      - name: Build cleat with and without the embedded library
+        run: |
+          set -euo pipefail
+          go build -tags cleat_embed_wasmtime -o "$RUNNER_TEMP/cleat-embedded" ./cmd/cleat
+          go build -o "$RUNNER_TEMP/cleat-plain" ./cmd/cleat
+
+      - name: End to end
+        run: bash "$GITHUB_WORKSPACE/scripts/e2e-setup-wasmtime.sh" "$RUNNER_TEMP/cleat-embedded" "$RUNNER_TEMP/cleat-plain"
+
+  # -------------------------------------------------------------------------
   # Release Dry Run — exercise the release build on every PR, not first at a tag
   # -------------------------------------------------------------------------
   #
@@ -4573,17 +4691,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
       # Must match the CC template in .goreleaser.yml's cleat-worker build. If
       # they drift, the arm64 link fails here rather than at the tag.
       - name: Install the arm64 cross compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-arm64-cross
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-arm64-cross llvm
           aarch64-linux-gnu-gcc --version
           # libc6-arm64-cross supplies /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1.
           # gcc-aarch64-linux-gnu alone links the binary but does not install the
@@ -4592,6 +4705,23 @@ jobs:
           # which reads as a backend failure but is a missing sysroot. QEMU_LD_PREFIX
           # below is what points qemu at it.
           test -e /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Every platform, because this job builds them all: cleat-worker is cross-compiled for arm64 on this amd64 runner, the cleat CLI embeds all four, and a platform that
+      # is not prepared links as an empty directory ("cannot find -lwasmtime"). The arm64 library is stripped with aarch64-linux-gnu-objcopy, which the
+      # cross compiler package installed above brings with it, so that step comes before this one.
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare --platforms linux-x86_64,linux-aarch64,macos-aarch64,macos-x86_64
+
+      # The release `cleat` is CGO-free and cross-built for four targets on this one runner, and `cleat setup-wasmtime` (cleat#4609) carries the stripped library
+      # of its own platform inside it. So all four are prepared above (the two macOS archives are stripped with llvm-objcopy, which reads Mach-O on Linux; the
+      # `llvm` package installed earlier supplies it and the matching llvm-objdump that counts the sections), and this packs them. embed unpacks what it just
+      # wrote and counts the LLVM sections in THOSE bytes: a library the strip did not clean fails the release here, not on a user's machine.
+      - name: Pack the libraries the cleat CLI carries
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" embed --out "$GITHUB_WORKSPACE/cmd/cleat/wasmtime_embedded"
 
       # scripts/verify-release-worker.sh executes every cleat-worker artifact
       # and has no skip branch, so the arm64 one needs binfmt to run at all.
@@ -4889,6 +5019,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Setup Python
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
@@ -4986,6 +5119,9 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # No host-binary build step here. It produced ./cleat-worker with
       # CGO_ENABLED=0 and nothing in this job ever ran it -- the cluster runs

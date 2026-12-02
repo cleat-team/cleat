@@ -127,6 +127,97 @@ func TestPythonBuildScript_AnOlderInstalledSDKIsToldToUpgrade(t *testing.T) {
 	}
 }
 
+// cleat#4516. `pip install -e <checkout>/python-sdk` points cleat_sdk at the SDK's source tree, and _build/ is made only when the package is built, so
+// an editable install has no _build/ and the lookup told the reader to upgrade an up-to-date SDK. The script it would have shipped is
+// <root>/scripts/build_wasm.py, and it must run as it does in a checkout: from the SDK root.
+func editableSDK(t *testing.T, project string) (root, pkg string) {
+	t.Helper()
+	root = t.TempDir()
+	pkg = filepath.Join(root, "cleat_sdk") // no _build/ inside: that is what makes it editable
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "scripts", "build_wasm.py"))
+	if project != "" {
+		touch(t, filepath.Join(root, project))
+	}
+	return root, pkg
+}
+
+func TestPythonBuildScript_AnEditableInstallBuildsFromTheSourceTreesScript(t *testing.T) {
+	for _, project := range []string{"setup.py", "pyproject.toml"} {
+		t.Run(project, func(t *testing.T) {
+			root, pkg := editableSDK(t, project)
+			script, dir, err := locatePythonBuildScript(
+				func(string) (string, error) { return "", errors.New("go.mod not found from .") }, installedAt(pkg))
+			if err != nil {
+				t.Fatalf("an editable install of the SDK must build: %v", err)
+			}
+			if want := filepath.Join(root, "scripts", "build_wasm.py"); script != want {
+				t.Errorf("script = %q, want the source tree's %q", script, want)
+			}
+			if dir != root {
+				t.Errorf("workDir = %q, want the SDK root %q, where the script runs in a checkout (an installed package is run from \"\")", dir, root)
+			}
+		})
+	}
+}
+
+// A built package wins over a source tree beside it: _build/ is what a release ships, and an editable install is only the fallback.
+func TestPythonBuildScript_ABuiltPackageIsPreferredToASiblingSourceScript(t *testing.T) {
+	root, pkg := editableSDK(t, "setup.py")
+	touch(t, filepath.Join(pkg, "_build", "build_wasm.py"))
+	script, dir, err := locatePythonBuildScript(
+		func(string) (string, error) { return "", errors.New("go.mod not found from .") }, installedAt(pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(pkg, "_build", "build_wasm.py"); script != want || dir != "" {
+		t.Errorf("got (%q, %q), want the built package's (%q, \"\"), not the source tree under %s", script, dir, want, root)
+	}
+}
+
+// Negative controls: a scripts/ folder beside a package is not an SDK source tree, and the message must not tell a reader of an up-to-date SDK that
+// their package predates anything.
+func TestPythonBuildScript_ASiblingScriptWithoutAProjectFileIsNotAnEditableInstall(t *testing.T) {
+	_, pkg := editableSDK(t, "") // scripts/build_wasm.py beside cleat_sdk, but no setup.py or pyproject.toml
+	_, _, err := locatePythonBuildScript(
+		func(string) (string, error) { return "", errors.New("go.mod not found from .") }, installedAt(pkg))
+	if err == nil || !IsPythonBuildScriptNotFound(err) {
+		t.Fatalf("a directory with no project file is not an SDK source tree; got %v", err)
+	}
+}
+
+func TestPythonBuildScript_APackageNotCalledCleatSDKIsNotAnEditableInstall(t *testing.T) {
+	root := t.TempDir()
+	pkg := filepath.Join(root, "something_else")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "scripts", "build_wasm.py"))
+	touch(t, filepath.Join(root, "setup.py"))
+	if _, _, err := locatePythonBuildScript(
+		func(string) (string, error) { return "", errors.New("go.mod not found from .") }, installedAt(pkg)); err == nil {
+		t.Fatal("a package that is not cleat_sdk must not be accepted as an editable SDK")
+	}
+}
+
+func TestPythonBuildScript_TheMissingScriptMessageNamesBothCausesAndEditableInstalls(t *testing.T) {
+	_, _, err := locatePythonBuildScript(
+		func(string) (string, error) { return "", errors.New("go.mod not found from .") }, installedAt(t.TempDir()))
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, want := range []string{"has no build script", "upgrade", "without -e", "cleat checkout"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not say %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "predates") {
+		t.Errorf("error %q still says the package predates the build tooling, which is false for an up-to-date SDK installed without its build directory", err)
+	}
+}
+
 // The other half of the contract is python-sdk/setup.py, which puts the script
 // where this looks. A rename on either side alone would ship a wheel the CLI
 // cannot use, and nothing but a real build would notice.

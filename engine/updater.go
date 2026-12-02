@@ -3,8 +3,11 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tetratelabs/wazero/api"
 )
@@ -114,7 +117,15 @@ var pollUpdateStep = stepSpec{
 		return callSuspendSentinel
 	},
 	ForeignFirst: func(stepArgs) (int64, bool) { return 0, true },
+	// A wait that suspended the run is the last row of history and an update arrived during it: deliver across that row (cleat#4511, an_update_interrupts_a_wait.go).
+	OverWait: pollOverWait,
 	Decode: func(c *stepCtx, rec *EventRecord) int64 {
+		// Every replayed delivery opens its update, as the original run's did (cleat#4511, noteDelivered).
+		c.s.noteDelivered(rec.UpdateRequestID)
+		// A replayed delivery that interrupted a wait: rebuild the deadline its wait carried, which the original run noted when it recorded this record.
+		if c.overWait != nil {
+			c.s.noteInterruptedWait(c.overWait, rec.UpdateRequestID)
+		}
 		return c.s.writeUpdateDelivery(c.ctx, c.m, c.args.outPtr, c.args.outMaxLen, updateDelivery{
 			Name:      rec.UpdateHandlerName,
 			Payload:   rec.UpdatePayload,
@@ -127,13 +138,24 @@ var pollUpdateStep = stepSpec{
 			c.RecordsNothing(pollNothingNoStore)
 			return 0
 		}
-		pending, err := s.engine.updateStore.GetPendingUpdateRequests(ctx, s.engine.workflowID)
-		if err != nil {
-			s.engine.log().ErrorContext(ctx, "poll_update: reading pending update requests",
-				"workflow_id", s.engine.workflowID, "error", err)
-			c.RecordsNothing(pollNothingUnreadable)
+		// A delivery across a wait (OverWait) has already read the store, and delivers from that read: a second one could answer differently.
+		pending := c.pending
+		if c.overWait == nil {
+			var err error
+			pending, err = s.engine.updateStore.GetPendingUpdateRequests(ctx, s.engine.workflowID)
+			if err != nil {
+				s.engine.log().ErrorContext(ctx, "poll_update: reading pending update requests",
+					"workflow_id", s.engine.workflowID, "error", err)
+				c.RecordsNothing(pollNothingUnreadable)
+				return 0
+			}
+		}
+		if len(pending) == 0 {
+			c.RecordsNothing(pollNothingPending)
 			return 0
 		}
+		// A request this execution has already completed is never offered again, whatever the store holds (cleat#4611).
+		pending = s.withoutCompletedHere(pending)
 		if len(pending) == 0 {
 			c.RecordsNothing(pollNothingPending)
 			return 0
@@ -152,7 +174,14 @@ var pollUpdateStep = stepSpec{
 			UpdateHandlerName: upd.UpdateName,
 			UpdatePayload:     upd.Payload,
 			UpdateRequestID:   updateRequestKey(upd),
+			// Marked when this delivery crossed the wait row the run had suspended in, so a replay can tell it from a poll that found an update after a wait
+			// that timed out (cleat#4511).
+			UpdateInterruptsWait: c.overWait != nil,
 		})
+		s.noteDelivered(updateRequestKey(upd))
+		if c.overWait != nil {
+			s.noteInterruptedWait(c.overWait, updateRequestKey(upd))
+		}
 
 		return s.writeUpdateDelivery(ctx, c.m, c.args.outPtr, c.args.outMaxLen, updateDelivery{
 			Name:      upd.UpdateName,
@@ -171,13 +200,17 @@ func init() { registerStepSpec(&pollUpdateStep) }
 // handler that returns an empty string and no error completes successfully with
 // an empty result, which is a legitimate outcome and not a missing one.
 func (s *execSession) DurableCompleteUpdate(ctx context.Context, m api.Module, requestID, result, errMsg string) int64 {
+	// The first wait after this completion may take the deadline of the wait this update interrupted (cleat#4511, waitCarry). Released here, on a replay as on the
+	// original run, because this call is on both.
+	s.releaseWaitCarry(requestID)
 	return s.step(ctx, m, &completeUpdateStep, stepArgs{s1: requestID, s2: result, s3: errMsg})
 }
 
 // completeUpdateStep is DurableCompleteUpdate as a step. It refuses like any call that starts new work (stopBeforeNewWork) and answers the stop word after a suspension, as
 // the old code did. On a replay it consumes the record and DELIBERATELY does not settle again: the promise was settled on the original run, and re-settling would report
-// not-found (#818) and turn every replay into an error (Decode touches nothing, which is what the dispatcher requires of it). It records BEFORE the store writes, and a store
-// that is missing, or a write that fails, is logged and still answers success: the outcome is in the history either way.
+// not-found (#818) and turn every replay into an error (Decode touches nothing, which is what the dispatcher requires of it). It records BEFORE the store writes, so the outcome is in the history either way. A result that is not a JSON document
+// is recorded as the failure it is, and a write that fails FAILS the update with the store's reason instead of leaving it pending (writeUpdateOutcome, cleat#4611); a store that is
+// missing answers success, as it always did.
 var completeUpdateStep = stepSpec{
 	Name:               "complete_update",
 	Result:             layoutSimple,
@@ -198,6 +231,14 @@ var completeUpdateStep = stepSpec{
 			rowID = name
 		}
 
+		// A result that is not a JSON document fails the update HERE, with a message that names the rule, rather than reaching a store whose column refuses it in its own words
+		// (PostgreSQL's jsonb, MySQL's and SQL Server's CHECK constraints each say it differently). The recorded outcome is the failed one, so a replay finds what the
+		// original run found (cleat#4611).
+		if errMsg == "" && result != "" && !json.Valid([]byte(result)) {
+			errMsg = notJSONUpdateResult(result)
+			result = ""
+		}
+
 		c.Record(EventRecord{
 			Step:              s.stepCount,
 			EventType:         EventTypeUpdateCompleted,
@@ -206,35 +247,131 @@ var completeUpdateStep = stepSpec{
 			UpdateResponse:    result,
 			UpdateError:       errMsg,
 		})
+		// Whatever the store does next, this execution does not offer this request to the guest again.
+		s.noteCompletedHere(requestID)
 
 		if s.engine.updateStore == nil {
 			return 0
 		}
-
-		if err := s.engine.updateStore.CompleteUpdateRequest(ctx, s.engine.workflowID, rowID, result, errMsg); err != nil {
-			s.engine.log().ErrorContext(ctx, "complete_update: recording the outcome on the request row",
-				"workflow_id", s.engine.workflowID, "update_name", name, "error", err)
-		}
-
-		// A request with no promise has no caller blocked on it -- the promise_id
-		// column is nullable and the HTTP API is not the only way a request can be
-		// made. Completing the row is still right; settling nothing is too.
-		if promiseID == "" {
-			return 0
-		}
-		var settleErr error
-		if errMsg != "" {
-			settleErr = s.engine.updateStore.RejectPromise(ctx, promiseID, errMsg)
-		} else {
-			settleErr = s.engine.updateStore.ResolvePromise(ctx, promiseID, result)
-		}
-		if settleErr != nil {
-			s.engine.log().ErrorContext(ctx, "complete_update: settling the caller's promise",
-				"workflow_id", s.engine.workflowID, "update_name", name,
-				"promise_id", promiseID, "error", settleErr)
-		}
-		return 0
+		return s.writeUpdateOutcome(ctx, name, rowID, promiseID, result, errMsg)
 	},
+}
+
+// maxUpdateReasonRunes bounds the text of a failure message that quotes a result or a store's error.
+const maxUpdateReasonRunes = 200
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
+}
+
+// notJSONUpdateResult is the message a caller gets for a handler result that is not a JSON document. It names the rule and quotes what it got.
+func notJSONUpdateResult(result string) string {
+	return fmt.Sprintf("an update handler's result must be a JSON document; got %q", truncateRunes(result, maxUpdateReasonRunes))
+}
+
+// updateOutcomeBackoff are the waits between attempts to write an update's outcome: len+1 attempts. A transient store error (a deadlock, a serialization failure, a dropped
+// connection) is retried on the WRITE, never on the handler, which has already run and must not run again (cleat#4611). A variable so the tests do not sleep.
+var updateOutcomeBackoff = []time.Duration{25 * time.Millisecond, 100 * time.Millisecond}
+
+// retryTransientStoreWrite runs write, and again after each backoff while it fails with an error isTransientStoreError recognises. Anything else is returned at once.
+func retryTransientStoreWrite(ctx context.Context, write func() error) error {
+	err := write()
+	for _, wait := range updateOutcomeBackoff {
+		if err == nil || !isTransientStoreError(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		err = write()
+	}
+	return err
+}
+
+// settleUpdate stores one outcome: the request row and the caller's promise. With a store that can (UpdateOutcomeStore) it is ONE transaction, so the two cannot disagree; with any
+// other the row is written first, then the promise, each retried, and a promise that cannot be settled after the row was written leaves the two disagreeing (the caller reads the
+// promise, so the failure below rejects it). A request with no promise has nobody waiting, so only the row is written.
+func (s *execSession) settleUpdate(ctx context.Context, rowID, promiseID, result, errMsg string) error {
+	st := s.engine.updateStore
+	wf := s.engine.workflowID
+	if o, ok := st.(UpdateOutcomeStore); ok {
+		err := retryTransientStoreWrite(ctx, func() error { return o.SettleUpdateOutcome(ctx, wf, rowID, promiseID, result, errMsg) })
+		if !errors.Is(err, errNoCombinedOutcome) {
+			return err
+		}
+	}
+	if err := retryTransientStoreWrite(ctx, func() error { return st.CompleteUpdateRequest(ctx, wf, rowID, result, errMsg) }); err != nil {
+		return err
+	}
+	if promiseID == "" {
+		return nil
+	}
+	return retryTransientStoreWrite(ctx, func() error {
+		if errMsg != "" {
+			return st.RejectPromise(ctx, promiseID, errMsg)
+		}
+		// An empty result is an outcome, not a missing one (the update feature's own rule, pinned by TestAFailedUpdateRejectsRatherThanResolving): the request row takes it as NULL,
+		// but a promise's result is a JSON column and cannot take "", which used to leave the caller's promise pending forever. The caller is answered with the JSON text null.
+		return st.ResolvePromise(ctx, promiseID, promiseValueForResult(result))
+	})
+}
+
+// writeUpdateOutcome stores an update's outcome and settles the caller's promise, and answers the guest.
+//
+// A write that fails does NOT leave the update pending. The request stays pending in the store, the poll finds it again and runs its handler again, once per loop, with the caller
+// never answered (cleat#4611, measured: about 88 handler runs a second on PostgreSQL for a handler that returned plain text, the promise pending throughout). So the update is FAILED
+// instead, with the store's reason: the request completed with an error and the promise rejected, both text columns, so the second write cannot meet the constraint the first did.
+// A transient store error is first retried (settleUpdate), so a deadlock does not reject an update whose handler succeeded.
+//
+// What the guest is told: 0 when the update was settled, as a result or as that failure (the outcome IS recorded, and a replay, which answers 0 for every recorded completion, matches
+// the original run); a non-zero errCode only when even the failure could not be written, which is the store being down. A Python guest raises on a non-zero answer, so that run's
+// segment fails and retries later, which is the right outcome for a store that is down.
+func (s *execSession) writeUpdateOutcome(ctx context.Context, name, rowID, promiseID, result, errMsg string) int64 {
+	log := s.engine.log()
+	err := s.settleUpdate(ctx, rowID, promiseID, result, errMsg)
+	if err == nil {
+		return 0
+	}
+	log.ErrorContext(ctx, "complete_update: storing the outcome",
+		"workflow_id", s.engine.workflowID, "update_name", name, "promise_id", promiseID, "error", err)
+
+	failure := "the update ran but its outcome could not be stored: " + truncateRunes(err.Error(), maxUpdateReasonRunes)
+	if ferr := s.settleUpdate(ctx, rowID, promiseID, "", failure); ferr != nil {
+		log.ErrorContext(ctx, "complete_update: failing the update after its outcome could not be stored",
+			"workflow_id", s.engine.workflowID, "update_name", name, "promise_id", promiseID, "error", ferr)
+		return packSimpleResult(1)
+	}
+	return 0
+}
+
+// noteCompletedHere records that this execution completed the request, and withoutCompletedHere removes those from a poll's candidates.
+func (s *execSession) noteCompletedHere(requestID string) {
+	if s.completedUpdates == nil {
+		s.completedUpdates = map[string]bool{}
+	}
+	s.completedUpdates[requestID] = true
+}
+
+func (s *execSession) withoutCompletedHere(pending []UpdateRequestInfo) []UpdateRequestInfo {
+	if len(s.completedUpdates) == 0 {
+		return pending
+	}
+	kept := make([]UpdateRequestInfo, 0, len(pending))
+	for _, p := range pending {
+		if s.completedUpdates[updateRequestKey(p)] {
+			s.engine.log().WarnContext(context.Background(), "poll_update: a pending request this execution already completed is not offered again; its outcome was not stored",
+				"workflow_id", s.engine.workflowID, "update_name", p.UpdateName, "request_id", p.RequestID)
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return kept
 }
 
 func init() { registerStepSpec(&completeUpdateStep) }

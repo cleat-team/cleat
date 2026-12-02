@@ -214,6 +214,8 @@ tier1:
     # leave a pair whose halves run in different jobs.
     - "^TestJavaDeferSegmentRunsOnlyTheDefers$"
     - "^TestJavaOrdinarySegmentRunsTheBody$"
+    # cleat#4533: a Java guest's update handler through the real engine; builds the same module (examples/saga-java-port's claim_update entry).
+    - "^TestJavaUpdateHandlerRoundTrip$"
     #
     # ------------------------------------------------------------------------
     # 2026-09-03, IMPROVEMENT-PLAN 3.109. Everything below builds a tier-2
@@ -794,8 +796,9 @@ tier2:
            defer segments, so javascript is in engine.deferSegmentLanguages (cleat#3826). The
            getting-started page and the LANGUAGE_SUPPORT.md row landed with the flip
            (cleat#3831)"
-        - "module size, measured 2026-11-17 on macOS arm64: the example module is 1,446,426
-           bytes and the Javy plugin it embeds is 1,296,266 (re-derive: cleat build --target
+        - "module size, measured 2026-11-29 on macOS arm64: the example module is 1,976,305
+           bytes and the Javy plugin it embeds is 1,699,806 (it was 1,446,426 and 1,296,266
+           on 2026-11-17; re-derive: cleat build --target
            ts -o <dir> examples/ts-workflow/workflow.ts:greet, then packages/cleat-ts/.work/
            cleat-plugin.wasm). An earlier revision said about 1.1 MB and 1.07 MB, a
            prototype-era figure the plugin has since outgrown. The 100 KB line applies to

@@ -256,7 +256,7 @@ crates/cleat-macro/src/*.rs`) — grown substantially from the original
 | **Java/Kotlin** | TeaVM (mature) | Shipped | 324 KB (measured 2026-08-06) | 2 |
 | **C** | clang (mature) | Not built | 10-50 KB (design estimate) | — |
 | **Zig** | zig build-exe (mature) | Not built | 5-30 KB (design estimate) | — |
-| **TypeScript** (real) | Javy/QuickJS | Shipped (tier 2; known differences from Node in `packages/cleat-ts/DIVERGENCES.md`) | ~1.45 MB (measured 2026-11-17, the example module; see below) | 2 |
+| **TypeScript** (real) | Javy/QuickJS | Shipped (tier 2; known differences from Node in `packages/cleat-ts/DIVERGENCES.md`) | ~1.98 MB (measured 2026-11-29, the example module; see below) | 2 |
 | **C#/.NET** | componentize-dotnet (NativeAOT-LLVM, Component Model; **prerelease toolchain**) | Shipped (tier 2; prerelease toolchain and other limits in the section below) | 0.7-1.05 MB (measured in the cleat#4077 spike: a hello and a 9-mode test workflow); 1.35 MB for the SDK fixture (2026-11-18, `packages/cleat-csharp/README.md`) | 2 |
 
 ### TypeScript (real): tier 2
@@ -281,8 +281,8 @@ resulting host value, against the Node version CI pins -- zero silently accepted
 Where Node's own versions disagree the shim follows the specification and the answer is pinned as a literal, and where the
 mapping needs the UTS46 table the shim refuses rather than mis-encode: those are the loud cases, and each is named.
 
-The binary-size cell is one measurement: the example module in `examples/ts-workflow` is 1,446,426 bytes and the Javy plugin it
-embeds is 1,296,266 bytes (2026-11-17, macOS arm64; `cleat build --target ts -o <dir> examples/ts-workflow/workflow.ts:greet`).
+The binary-size cell is one measurement: the example module in `examples/ts-workflow` is 1,976,305 bytes and the Javy plugin it
+embeds is 1,699,806 bytes (2026-11-29, macOS arm64; it was 1,446,426 and 1,296,266 on 2026-11-17; `cleat build --target ts -o <dir> examples/ts-workflow/workflow.ts:greet`).
 The evidence behind the claim, and the open items, are in `tiers.yaml` under `sdk-typescript`.
 
 
@@ -296,8 +296,8 @@ first commit until the last of the seven PRs tracked in cleat#4080. The language
   feed, not from nuget.org, and `componentize-dotnet` is `0.8.0-preview`. Both are pinned by digest and hash (`packages/cleat-csharp/toolchain.env`,
   `toolchain.packages.tsv`) and a build refuses anything else, but a pin is not a support commitment from upstream. **Builds are not byte-reproducible**
   (same size, different bytes).
-- **There is no NuGet package.** The SDK is a source package a project imports by path from a cleat checkout, so a C# workflow is built inside a
-  checkout, in a pinned linux container (`cleat build --target csharp`; the compiler does not run on macOS), amd64 or arm64.
+- **There is no NuGet package.** The SDK is a source package a project imports by path, so a C# workflow is built inside a git checkout that
+  contains `packages/cleat-csharp/`, in a pinned linux container (`cleat build --target csharp`; the compiler does not run on macOS), amd64 or arm64.
 - **No C# workflow has been run on a real worker against a database.** The tests drive the engine in process; `tests/crash` has no C# client, and
   MySQL and SQL Server have not been measured for C# at all.
 - **A suspension is an exception and it can be caught.** A `catch (Exception)` that swallows `CleatSuspendException` lets the workflow keep running, though since cleat#4285 the host refuses the host calls it then makes (none reaches

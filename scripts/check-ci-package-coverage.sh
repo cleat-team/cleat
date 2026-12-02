@@ -53,7 +53,7 @@ cd "$REPO_ROOT"
 # rule, for the next `find .` added here: a gitignored directory holding a
 # copy of the repo makes an unpruned walk report someone else's tree.
 go_dirs="$(find . -mindepth 2 -name '*.go' -not -path './node_modules/*' \
-             -not -path '*/node_modules/*' -not -path './.claude/*' 2>/dev/null |
+             -not -path '*/node_modules/*' -not -path './.claude/*' -not -path './.wasmtime/*' 2>/dev/null |
   sed 's|^\./||' | cut -d/ -f1 | sort -u)"
 
 # The set of directories covered by the matrix. Three forms count:

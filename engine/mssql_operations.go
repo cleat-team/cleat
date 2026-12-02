@@ -353,6 +353,8 @@ func (s *MSSQLStore) getEventCountOnce(ctx context.Context, workflowID string) (
 	return count, tx.Commit()
 }
 
+// QueueDepth counts the ready workflows that are DUE (next_wake_at has passed), like the claim; a run suspended on a
+// timer or a signal wait is 'ready' with a future next_wake_at and is not counted (cleat#4510).
 func (s *MSSQLStore) QueueDepth(ctx context.Context) (int64, error) {
 	// beginTxWithContext, not bare s.db -- cleat#2210: the explicit
 	// tenant_id predicate below (IMPROVEMENT-PLAN 3.11) is not defence in
@@ -374,7 +376,7 @@ func (s *MSSQLStore) QueueDepth(ctx context.Context) (int64, error) {
 	// residual), so nothing was checking it either way. The predicate makes
 	// the three dialects agree. IMPROVEMENT-PLAN 3.11.
 	err = tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM workflow_instances WHERE status = 'ready' AND task_queue IN (SELECT value FROM STRING_SPLIT(@p1, ',')) AND tenant_id = @p2`,
+		`SELECT COUNT(*) FROM workflow_instances WHERE status = 'ready' AND next_wake_at <= SYSUTCDATETIME() AND task_queue IN (SELECT value FROM STRING_SPLIT(@p1, ',')) AND tenant_id = @p2`,
 		tqParam, s.tenantID).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("queue depth: %w", err)

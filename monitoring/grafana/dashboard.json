@@ -1489,7 +1489,7 @@
     {
       "id": 19,
       "title": "Queue Depth",
-      "description": "Ready workflows waiting in task queues, not yet claimed by a worker",
+      "description": "Ready workflows in task queues that are due to be claimed and not yet claimed by a worker (runs parked on a timer or a wait are not counted)",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"

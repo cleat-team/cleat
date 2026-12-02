@@ -245,3 +245,177 @@ func TestFormulaTestBlockExecutesTheWorker(t *testing.T) {
 			"the check cannot pass by matching some other command's success.")
 	}
 }
+
+// pinsAssets reads scripts/wasmtime-archive.pins: the release version and every `archive <platform> <sha256> <asset>` line, keyed by asset name.
+func pinsAssets(t *testing.T) (version string, shaByAsset map[string]string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../scripts/wasmtime-archive.pins")
+	if err != nil {
+		t.Fatalf("reading scripts/wasmtime-archive.pins: %v", err)
+	}
+	shaByAsset = map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(line)
+		switch {
+		case len(f) == 2 && f[0] == "version":
+			version = f[1]
+		case len(f) == 4 && f[0] == "archive":
+			shaByAsset[f[3]] = f[2]
+		}
+	}
+	if version == "" || len(shaByAsset) == 0 {
+		t.Fatalf("scripts/wasmtime-archive.pins yielded version %q and %d archives; the parse here no longer matches the file", version, len(shaByAsset))
+	}
+	return version, shaByAsset
+}
+
+// TestFormulaResourcesMatchTheWasmtimeArchivePins: the formula declares the official wasmtime c-api archives as a resource, and scripts/wasmtime-archive.sh
+// (which the formula runs) checks the one it is handed against scripts/wasmtime-archive.pins. A formula whose url or sha256 drifted from the pins would still
+// build, and fail at install on every user's machine with a digest mismatch, so the two must say the same thing about every platform: same release, same
+// asset, same sha256, and no platform on either side that the other lacks.
+func TestFormulaResourcesMatchTheWasmtimeArchivePins(t *testing.T) {
+	version, pins := pinsAssets(t)
+	src := formulaSource(t)
+	i := strings.Index(src, `resource "wasmtime-c-api" do`)
+	if i < 0 {
+		t.Fatal(`the formula has no resource "wasmtime-c-api"; without it the build links the library the wasmtime-go module ships, which Go 1.27.4 and newer refuse (cleat#3701)`)
+	}
+	block := src[i:]
+	if j := strings.Index(block, "\n  def install"); j >= 0 {
+		block = block[:j]
+	}
+	urls := urlRe.FindAllStringSubmatch(block, -1)
+	shas := sha256Re.FindAllStringSubmatch(block, -1)
+	if len(urls) != len(shas) || len(urls) == 0 {
+		t.Fatalf("the resource has %d url line(s) and %d sha256 line(s); each platform needs one of each", len(urls), len(shas))
+	}
+	got := map[string]string{}
+	prefix := "https://github.com/bytecodealliance/wasmtime/releases/download/v" + version + "/"
+	for k, u := range urls {
+		if !strings.HasPrefix(u[1], prefix) {
+			t.Errorf("resource url %q is not under %q: the formula and the pins name different releases", u[1], prefix)
+			continue
+		}
+		got[strings.TrimPrefix(u[1], prefix)] = shas[k][1]
+	}
+	for asset, sha := range pins {
+		if g, ok := got[asset]; !ok {
+			t.Errorf("the pins list %s and the formula's resource does not", asset)
+		} else if g != sha {
+			t.Errorf("%s: the formula says sha256 %s, the pins say %s", asset, g, sha)
+		}
+	}
+	for asset := range got {
+		if _, ok := pins[asset]; !ok {
+			t.Errorf("the formula's resource lists %s and the pins do not", asset)
+		}
+	}
+}
+
+// TestFormulaPreparesTheLibraryBeforeAnyGoCommand: go cannot load a package that imports the wasmtime-go module while the prepared directory the tarball's
+// go.work points at is missing, with CGO on or off, so the prepare step has to come before the FIRST go command in install, and it has to be handed the
+// pre-fetched archive (--cache) rather than reaching for the network. The tools it needs are declared as build dependencies.
+func TestFormulaPreparesTheLibraryBeforeAnyGoCommand(t *testing.T) {
+	src := formulaSource(t)
+	i := strings.Index(src, "  def install")
+	if i < 0 {
+		t.Fatal("the formula has no install method")
+	}
+	body := src[i:]
+	prep := strings.Index(body, `"scripts/wasmtime-archive.sh", "prepare"`)
+	if prep < 0 {
+		t.Fatal(`install never runs scripts/wasmtime-archive.sh prepare: the tarball's go.work replaces the wasmtime-go module with a directory only that script creates, so every go command below it fails with "reading .wasmtime/wasmtime-go/go.mod"`)
+	}
+	if first := strings.Index(body, `system "go"`); first < 0 || first < prep {
+		t.Errorf(`a go command (offset %d) comes before the prepare step (offset %d)`, first, prep)
+	}
+	if line := body[prep:]; !strings.Contains(line[:strings.Index(line, "\n")], `"--cache"`) {
+		t.Error("the prepare step is not given --cache: without the pre-fetched archive the script downloads it itself, which a Homebrew build should not")
+	}
+	// Found in review (cleat#4603): llvm's bin directory first on PATH puts its clang ahead of the superenv shim for the cgo build of the worker. The script
+	// takes its objcopy from WASMTIME_ARCHIVE_OBJCOPY, so it is given for that one command instead.
+	if strings.Contains(body, "prepend_path") {
+		t.Error("install changes PATH (prepend_path): that puts llvm's clang ahead of Homebrew's compiler shim for the worker's cgo build; give the objcopy to the script with WASMTIME_ARCHIVE_OBJCOPY around the prepare command instead")
+	}
+	if !strings.Contains(body, `"WASMTIME_ARCHIVE_OBJCOPY"`) {
+		t.Error("install never sets WASMTIME_ARCHIVE_OBJCOPY, so on macOS, which has no objcopy of its own, the prepare step has none to strip with")
+	}
+	for _, want := range []string{`depends_on "xz" => :build`, `depends_on "llvm" => :build`, `depends_on "binutils" => :build`} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the formula does not declare %s, which scripts/wasmtime-archive.sh needs on that platform", want)
+		}
+	}
+}
+
+// cleat#4609. The brew-installed cleat has to carry the wasmtime library, or `cleat setup-wasmtime` exits 2 for every Homebrew user. That takes three things in
+// the formula, in order: the library packed AFTER prepare and BEFORE the cleat build, the build tag on the cleat build only (not the worker, which links the
+// library for real), and a test-block assertion that fails when the library is missing.
+func TestFormulaEmbedsTheLibraryInCleat(t *testing.T) {
+	src := formulaSource(t)
+	i := strings.Index(src, "  def install")
+	j := strings.Index(src, "  test do")
+	if i < 0 || j < i {
+		t.Fatal("the formula has no install method followed by a test block")
+	}
+	install, test := src[i:j], src[j:]
+	prep := strings.Index(install, `"scripts/wasmtime-archive.sh", "prepare"`)
+	embed := strings.Index(install, `"scripts/wasmtime-archive.sh", "embed"`)
+	cleatBuild := strings.Index(install, `output: bin/"cleat"), "-tags", "cleat_embed_wasmtime"`)
+	switch {
+	case embed < 0:
+		t.Error("install never packs the library (scripts/wasmtime-archive.sh embed): the tagged build below would fail to compile, or embed nothing")
+	case prep < 0 || embed < prep:
+		t.Errorf("embed (offset %d) does not come after prepare (offset %d): there is no prepared library to pack yet", embed, prep)
+	}
+	if cleatBuild < 0 {
+		t.Error(`the cleat build does not pass "-tags", "cleat_embed_wasmtime": the installed cleat would carry no library and setup-wasmtime would exit 2`)
+	} else if embed >= 0 && cleatBuild < embed {
+		t.Errorf("the tagged cleat build (offset %d) comes before the pack step (offset %d): the embedded files would not exist yet", cleatBuild, embed)
+	}
+	for _, other := range []string{`output: bin/"cleat-worker")`, `output: bin/"cleat-gen")`} {
+		k := strings.Index(install, other)
+		if k >= 0 && strings.Contains(install[k:k+strings.Index(install[k:], "\n")], "cleat_embed_wasmtime") {
+			t.Errorf("the tag is on the line building %s: only the cleat CLI embeds the library", other)
+		}
+	}
+	// the embed step needs the same objcopy hook as prepare: it counts sections with the objdump that sits beside it
+	if w := strings.Index(install, "with_env(objcopy_env) do"); w < 0 {
+		t.Error("install has no with_env(objcopy_env) block")
+	} else if end := strings.Index(install[w:], "\n    end\n"); end < 0 || !strings.Contains(install[w:w+end], `"embed"`) {
+		t.Error("the embed step is outside the with_env(objcopy_env) block that gives the script llvm's objcopy on macOS")
+	}
+	// `setup-wasmtime --check` runs `go list -m` even for a project that has nothing to set up, so the test block needs go at TEST time, not only build time.
+	if !strings.Contains(src, `depends_on "go" => [:build, :test]`) {
+		t.Error(`go is not a :test dependency: brew test runs cleat setup-wasmtime --check, which calls go list -m, so a bottled install tested on a machine without go would fail`)
+	}
+	if !strings.Contains(test, `"#{bin}/cleat setup-wasmtime --check --dir #{testpath}"`) || !strings.Contains(test, `"nothing to set up"`) {
+		t.Error("the test block does not run cleat setup-wasmtime --check and assert on 'nothing to set up': a cleat built without the library would pass brew test")
+	}
+}
+
+// The install block must never call .fetch on a resource. Homebrew downloads and verifies resources BEFORE install runs; Resource#fetch takes a download lock under
+// HOMEBREW_LOCKS, and the macOS install sandbox denies that directory for read and write, so the lock code's mkpath raises Errno::EEXIST and the install dies before
+// its first build step. Found by the owner's macOS brew run of the 0.6.1 candidate; a Linux brew install has no such sandbox by default and passed, so nothing in CI
+// could show it. cached_download is the same file with no lock. A test over the formula's text is the guard that exists here: it cannot show the sandbox behaviour.
+func TestFormulaInstallNeverFetchesAResource(t *testing.T) {
+	src := formulaSource(t)
+	i := strings.Index(src, "  def install")
+	j := strings.Index(src, "  test do")
+	if i < 0 || j < i {
+		t.Fatal("the formula has no install method followed by a test block")
+	}
+	var code []string
+	for _, line := range strings.Split(src[i:j], "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue // comments may name .fetch to explain why it is absent
+		}
+		code = append(code, line)
+	}
+	body := strings.Join(code, "\n")
+	if loc := regexp.MustCompile(`\.fetch\b`).FindStringIndex(body); loc != nil {
+		t.Errorf("install calls .fetch (%q): Resource#fetch takes a lock under HOMEBREW_LOCKS, which the macOS install sandbox denies, so the install raises Errno::EEXIST; use .cached_download", strings.TrimSpace(body[loc[0]:min(len(body), loc[0]+40)]))
+	}
+	if !strings.Contains(body, `resource("wasmtime-c-api")`) || !strings.Contains(body, ".cached_download") {
+		t.Error("install no longer reads the pre-fetched wasmtime archive with .cached_download: the check above would pass because the use is gone, not because it is safe")
+	}
+}

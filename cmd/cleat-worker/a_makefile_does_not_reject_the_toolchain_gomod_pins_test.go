@@ -5,110 +5,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 )
 
-// cleat#3787: `make tools-go` (and so `make setup`) refuses Go at or above
-// GO_CGO_BROKEN_FROM, because that Go cannot link wasmtime. go.mod's `toolchain`
-// line is the Go this repository actually builds with.
+// cleat#3787 added a refusal to `make tools-go` (and so `make setup`) for Go 1.27.4 and newer, because that Go's cgo refused the libwasmtime.a that wasmtime-go
+// ships and `make setup` used to print "[OK]" and let the next step fail with a linker message. cleat#3701 removed the cause for a checkout: the library a
+// checkout links is now the official release with its LLVM sections stripped (scripts/wasmtime-archive.sh), which Go 1.27.4 accepts, and go.mod's toolchain
+// moved to go1.27.4. The refusal was removed with it, because left in place it would refuse the Go this repository pins.
 //
-// If the two ever cross, `make setup` rejects the toolchain the repository pins:
-// the check turns from a warning about someone else's Go into a refusal of ours.
-// That is what happens when the hold on Go 1.27.4 (D78, cleat#3701) is lifted by
-// moving go.mod forward and nobody remembers the Makefile. This fails at that
-// moment, in the PR that bumps go.mod, which is the reminder.
-
-func goVersionParts(t *testing.T, v string) [3]int {
-	t.Helper()
-	m := regexp.MustCompile(`^(\d+)\.(\d+)(?:\.(\d+))?`).FindStringSubmatch(strings.TrimPrefix(v, "go"))
-	if m == nil {
-		t.Fatalf("not a Go version: %q", v)
-	}
-	var out [3]int
-	for i := 1; i <= 3; i++ {
-		if m[i] != "" {
-			n, err := strconv.Atoi(m[i])
-			if err != nil {
-				t.Fatal(err)
-			}
-			out[i-1] = n
-		}
-	}
-	return out
-}
-
-func goVersionAtLeast(a, b [3]int) bool {
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] > b[i]
-		}
-	}
-	return true
-}
-
-func TestGoVersionComparisonOrdersTheWayTheMakefileDoes(t *testing.T) {
-	// The comparison below is only worth trusting if it can say both answers.
-	for _, c := range []struct {
-		a, b string
-		want bool
-	}{
-		{"1.27.3", "1.27.4", false},
-		{"1.27.4", "1.27.4", true},
-		{"1.27.10", "1.27.4", true}, // 10 > 4: a string compare gets this wrong
-		{"1.28.0", "1.27.4", true},
-		{"1.27", "1.27.4", false},
-		{"1.26.9", "1.27.0", false},
-	} {
-		if got := goVersionAtLeast(goVersionParts(t, c.a), goVersionParts(t, c.b)); got != c.want {
-			t.Errorf("%s >= %s = %v, want %v", c.a, c.b, got, c.want)
-		}
-	}
-}
-
-func TestTheMakefileDoesNotRejectTheToolchainGoModPins(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mk, err := os.ReadFile(filepath.Join(root, "Makefile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	gm, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bm := regexp.MustCompile(`(?m)^GO_CGO_BROKEN_FROM\s*:=\s*(\S+)\s*$`).FindSubmatch(mk)
-	if bm == nil {
-		t.Fatal("Makefile has no `GO_CGO_BROKEN_FROM :=` line; the check in tools-go reads it, and this test " +
-			"is what ties it to go.mod. If the hold was lifted and the variable removed on purpose, delete this test with it.")
-	}
-	tm := regexp.MustCompile(`(?m)^toolchain\s+(go\S+)\s*$`).FindSubmatch(gm)
-	if tm == nil {
-		t.Fatal("go.mod has no `toolchain` line")
-	}
-	broken, pinned := goVersionParts(t, string(bm[1])), goVersionParts(t, string(tm[1]))
-	if goVersionAtLeast(pinned, broken) {
-		t.Errorf("go.mod pins toolchain %s, which is at or above the Makefile's GO_CGO_BROKEN_FROM (%s): "+
-			"`make setup` now rejects the Go this repository builds with.\n"+
-			"If the Go 1.27.4 hold (D78, cleat#3701) was lifted, update or delete GO_CGO_BROKEN_FROM and the "+
-			"[BROKEN] branch of tools-go, then this test.", tm[1], bm[1])
-	}
-}
-
-// TestMakeSetupRefusesAGoThatCannotLinkWasmtime runs the Makefile's own
-// tools-go against a stand-in `go`, because the threshold above is only half of
-// it: the other half is that the branch really stops. `make setup` used to print
-// "[OK] Go go1.27.4" and let the next step fail with a linker message; every
-// other branch of tools-go (including [OLD] and [MISSING]) exits 0, so "it
-// printed something" proves nothing and the exit status is what is asserted.
-func TestMakeSetupRefusesAGoThatCannotLinkWasmtime(t *testing.T) {
-	// Not a skip: make is the tool the quick-start tells every reader to run, so a
-	// machine running this repository's tests without it is a broken machine, and
-	// a skip here would be a green that checked nothing.
+// This test is what keeps it removed: it runs the Makefile's own tools-go against a stand-in `go` and asserts that every Go this repository builds with, and the
+// ones after it, is accepted with [OK] and exit 0. Every other branch of tools-go ([OLD], [MISSING]) also exits 0, so "it printed something" proves nothing and
+// the [OK] text is what is asserted. A version that is too old is the known-positive for the other answer, so the assertion can tell the two apart.
+func TestMakeSetupAcceptsTheGoTheRepositoryBuildsWith(t *testing.T) {
+	// Not a skip: make is the tool the quick-start tells every reader to run, so a machine running this repository's tests without it is a broken machine, and a
+	// skip here would be a green that checked nothing.
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Fatalf("make is not on PATH: %v", err)
 	}
@@ -137,22 +48,14 @@ func TestMakeSetupRefusesAGoThatCannotLinkWasmtime(t *testing.T) {
 		return -1, ""
 	}
 
-	// The known-positive: the Go before the break is accepted, with no complaint.
-	if code, out := run("go1.27.3"); code != 0 || !strings.Contains(out, "[OK]") || strings.Contains(out, "BROKEN") {
-		t.Errorf("go1.27.3: exit %d, want 0 and [OK]:\n%s", code, out)
-	}
-	for _, v := range []string{"go1.27.4", "go1.27.10", "go1.28.0"} {
+	for _, v := range []string{"go1.27.3", "go1.27.4", "go1.27.10", "go1.28.0"} {
 		code, out := run(v)
-		if code == 0 {
-			t.Errorf("%s: make tools-go exited 0; it must stop.\n%s", v, out)
+		if code != 0 || !strings.Contains(out, "[OK]") || strings.Contains(out, "BROKEN") {
+			t.Errorf("%s: make tools-go exited %d; want 0 and [OK], and no [BROKEN]:\n%s", v, code, out)
 		}
-		for _, want := range []string{"[BROKEN]", "GOTOOLCHAIN=go1.27.3", "releases"} {
-			if !strings.Contains(out, want) {
-				t.Errorf("%s: the refusal does not contain %q:\n%s", v, want, out)
-			}
-		}
-		if strings.Contains(out, "[OK]") {
-			t.Errorf("%s: printed [OK] for a Go that cannot link cleat:\n%s", v, out)
-		}
+	}
+	// The known-positive for "the output can say something other than [OK]": a Go older than the floor is reported, so a stand-in that always printed [OK] fails here.
+	if code, out := run("go1.26.5"); code != 0 || !strings.Contains(out, "[OLD]") || strings.Contains(out, "[OK]") {
+		t.Errorf("go1.26.5: want exit 0 and [OLD], got exit %d:\n%s", code, out)
 	}
 }

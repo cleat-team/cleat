@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# post-checkout: say, once, where a checkout without the prepared wasmtime library will fail.
+#
+# go.work replaces the wasmtime-go module with .wasmtime/wasmtime-go (cleat#3701), a directory that is gitignored and so is NOT carried by `git worktree add`
+# or `git clone`. In a checkout without it, the first go command that imports wasmtime fails with
+#     reading .wasmtime/wasmtime-go/go.mod: no such file or directory
+# which names a path and not the remedy. This runs where a developer first meets the checkout (a clone, a new worktree, a branch switch) and prints the
+# remedy. It only prints: it never fails a checkout, never downloads anything, and says nothing in a checkout that has the directory or has no go.work
+# (an older branch).
+#
+# Installed by `git config core.hooksPath .githooks` (CONTRIBUTING.md), like the other hooks, so it reaches whoever set that and no one else; the failure message
+# is still the only thing a checkout without hooks sees, which is why README, CONTRIBUTING and the quick start say it too.
+set -u
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+[ -f "$root/go.work" ] || exit 0
+[ -f "$root/.wasmtime/wasmtime-go/go.mod" ] && exit 0
+echo "note: this checkout has no .wasmtime/wasmtime-go yet, so a go command that imports wasmtime will fail here." >&2
+echo "      Run  make wasmtime-archive  once (make setup does it too); every make target that builds also runs it." >&2
+exit 0

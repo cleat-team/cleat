@@ -44,8 +44,10 @@ var goFixtureExpectations = map[string]string{
 	// reported by the usage scan, not refused by analysis.
 	"childnames":     "",
 	"clew-lifecycle": "",
-	"crashcall":      "",
-	"crosslang":      "",
+	// cleat#4544: the guest of the Python client's real-worker test -- update handlers, query state, a signal wait and a promise wait. Must verify cleanly.
+	"clientroundtrip": "",
+	"crashcall":       "",
+	"crosslang":       "",
 	// cleat#3408: one entry point, one string input, one DurableFetch. Must verify cleanly.
 	"fetchprobe": "",
 	// cleat#1617: its only host-call route is cleat/dagrun, whose needs are
@@ -107,6 +109,16 @@ var goFixtureExpectations = map[string]string{
 	"signalworkflow": "",
 	"spin":           "",
 	"updatedispatch": "",
+	// cleat#4511: one long AwaitSignals in a loop, with an update handler. One entry point, one host call each, so it must verify cleanly.
+	"updatelongwait": "",
+	// cleat#4611: update handlers returning JSON, plain text and an error, with a run counter. Must verify cleanly.
+	"updateresults": "",
+	// cleat#4611: the same handlers, waiting for a signal so an update can arrive through the API. Must verify cleanly.
+	"updateresultswait": "",
+	// cleat#4618: creates a promise and awaits it for five minutes, so a test can settle it through the API. Must verify cleanly.
+	"promisewait": "",
+	// cleat#4621: waits (promise, signal, sleep) for longer than MySQL's TIMESTAMP range. Must verify cleanly.
+	"longwait": "",
 	// cleat#3418: the one-call fixtures behind TestEachRewiredMethodWiresItsImport's
 	// SetScope, GetScope and RunDetached rows (wasm/hostcall_wiring_test.go).
 	// One entry point, one host call each, so they must verify cleanly. This

@@ -64,9 +64,72 @@ class Cleat < Formula
   license "Apache-2.0"
   head "https://github.com/cleat-team/cleat.git", branch: "develop"
 
-  depends_on "go" => :build
+  # :test as well as :build: the test block runs `cleat setup-wasmtime --check`, which asks `go list -m` about the project even when it has nothing to do, so a
+  # `brew test` of a bottled install on a machine without go would fail with go missing (found in review of #4634).
+  depends_on "go" => [:build, :test]
+  # For scripts/wasmtime-archive.sh below: xz unpacks the official archive, and an objcopy removes the LLVM sections from the library in it (llvm-objcopy on
+  # macOS, which has none of its own; the binutils one on Linux).
+  depends_on "xz" => :build
+
+  on_macos do
+    depends_on "llvm" => :build
+  end
+
+  on_linux do
+    depends_on "binutils" => :build
+  end
+
+  # THE LIBRARY THE WORKER LINKS (cleat#3701). The wasmtime-go module ships a libwasmtime.a that Go 1.27.4 and newer refuse to link ("disallowed LTO section
+  # .llvmbc"; upstream bytecodealliance/wasmtime-go#299), and Homebrew's go is 1.27.4 or newer with GOTOOLCHAIN=local, so pinning an older Go is not an option
+  # here. The tarball's go.work replaces that module with .wasmtime/wasmtime-go, which scripts/wasmtime-archive.sh builds from the OFFICIAL c-api release named
+  # in scripts/wasmtime-archive.pins with the LLVM sections removed. This resource is that same archive, declared so Homebrew downloads and checks it like any
+  # other source; install hands it to the script as a pre-fetched file, so the script does not download anything itself.
+  #
+  # url and sha256 must stay equal to the entries in scripts/wasmtime-archive.pins, and TestFormulaResourcesMatchTheWasmtimeArchivePins fails if they do not.
+  resource "wasmtime-c-api" do
+    on_macos do
+      on_arm do
+        url "https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.10/wasmtime-v48.0.10-aarch64-macos-c-api.tar.xz"
+        sha256 "868e59b586157b2497d5cd3004a588dde85c8542b4ff2366acc069a7da5d6927"
+      end
+      on_intel do
+        url "https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.10/wasmtime-v48.0.10-x86_64-macos-c-api.tar.xz"
+        sha256 "3bd16df4a8beedb510e8b92a9a3063da8b4187a6ebbc4f363b25397d436ef232"
+      end
+    end
+    on_linux do
+      on_arm do
+        url "https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.10/wasmtime-v48.0.10-aarch64-linux-c-api.tar.xz"
+        sha256 "7be1929dd01708212668696cf55b224b4c82bd562bc231596122563e2eb32a3d"
+      end
+      on_intel do
+        url "https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.10/wasmtime-v48.0.10-x86_64-linux-c-api.tar.xz"
+        sha256 "5fc9a0b8c825ae7e2730f41f6260ec38556236f28bcd34fbb9b76e15c9f56e27"
+      end
+    end
+  end
 
   def install
+    # Prepare the library BEFORE any go command: go.work replaces the wasmtime-go module with a directory this creates, and go cannot load a package that imports
+    # the module while the directory is missing, with CGO on or off. The pre-fetched archive goes in a cache directory under the asset's own name, which is where
+    # the script looks first; it checks the sha256 against the pins again and uses it without a download.
+    archive = resource("wasmtime-c-api")
+    cache = buildpath/".wasmtime-cache"
+    cache.mkpath
+    # cached_download, not fetch: Homebrew has already downloaded and verified the resource before install runs, and Resource#fetch takes a download lock under
+    # HOMEBREW_LOCKS, which the macOS install sandbox denies for read and write, so it raises Errno::EEXIST from mkpath before the first build step (found by the
+    # owner's macOS brew run of the 0.6.1 candidate; Linux Homebrew has no such sandbox by default, which is why a Linux install did not show it).
+    cp archive.cached_download, cache/File.basename(archive.url)
+    # The objcopy is handed to the script by its own hook, for this one command. Putting llvm's bin first on PATH instead would put its clang ahead of
+    # Homebrew's superenv shim for the rest of install, including the cgo build of the worker below.
+    objcopy_env = OS.mac? ? { "WASMTIME_ARCHIVE_OBJCOPY" => (Formula["llvm"].opt_bin/"llvm-objcopy").to_s } : {}
+    with_env(objcopy_env) do
+      system "bash", "scripts/wasmtime-archive.sh", "prepare", "--cache", cache
+      # And pack the library the cleat built below carries (`cleat setup-wasmtime`, cleat#4609): the prepared library of THIS platform, unpacked again and counted
+      # for LLVM sections before it is embedded. Same objcopy hook, since the count needs the objdump that sits beside it.
+      system "bash", "scripts/wasmtime-archive.sh", "embed", "--out", "cmd/cleat/wasmtime_embedded"
+    end
+
     # cleat-worker: CGO on, deliberately. Without it the installed binary
     # cannot construct the wasmtime backend and exits 1 at startup. The test
     # block below is what stops that shipping silently.
@@ -77,7 +140,8 @@ class Cleat < Formula
     # cleat and cleat-gen link neither WASM runtime; built CGO-free to match
     # how .goreleaser.yml ships them.
     with_env(CGO_ENABLED: "0") do
-      system "go", "build", *std_go_args(output: bin/"cleat"), "./cmd/cleat"
+      # The tag embeds the library packed above, for this platform only, so `cleat setup-wasmtime` works from a brew-installed cleat (cleat#4609).
+      system "go", "build", *std_go_args(output: bin/"cleat"), "-tags", "cleat_embed_wasmtime", "./cmd/cleat"
       system "go", "build", *std_go_args(output: bin/"cleat-gen"), "./cmd/cleat-gen"
     end
   end
@@ -96,6 +160,11 @@ class Cleat < Formula
     # `version` is a subcommand, not a flag -- cmd/cleat/main.go:88. Go's flag
     # package rejects an unregistered --version before args are parsed.
     assert_match "cleat", shell_output("#{bin}/cleat version")
+
+    # The installed cleat carries the wasmtime library: `setup-wasmtime --check` in a directory that does not use wasmtime says so and exits 0. A cleat built without
+    # the library exits 2 before it reads the directory (cleat#4609), which is what this separates.
+    (testpath/"go.mod").write "module example.com/brewtest\n\ngo 1.21\n"
+    assert_match "nothing to set up", shell_output("#{bin}/cleat setup-wasmtime --check --dir #{testpath}")
 
     # cleat-gen has no --help and no zero-exit invocation: with no arguments it
     # prints usage and exits 1. `system bin/"cleat-gen", "--help"` therefore

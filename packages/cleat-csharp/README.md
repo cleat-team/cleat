@@ -13,11 +13,14 @@ bindings that toolchain generates and the code a workflow author writes.
 
 | Path | What it is |
 |---|---|
-| `src/Runtime/` | The SDK's binding-free half: the entry boundary, defer table, exceptions, JSON helpers. Runs under a plain `dotnet test`. |
-| `src/Bindings/HostCalls.cs` | `HostCalls`, the workflow's handle on the durable host calls. It sits on the generated bindings, so it only compiles inside a wasm build. |
+| `src/Runtime/` | The SDK's binding-free half: the entry boundary, defer table, update dispatch table, retry policy, exceptions, JSON helpers. Runs under a plain `dotnet test`. |
+| `src/Bindings/` | `HostCalls`, the workflow's handle on the durable host calls, a `partial class` split over `HostCalls.cs` and one file per binding group (see "What `HostCalls` binds"). It sits on the generated bindings, so it only compiles inside a wasm build. |
 | `generator/` | A Roslyn source generator. It emits `CleatWorkflowWorldExportsImpl` (the class the bindings require) with the dispatch table and the `run` / `run-deferred` exports, and it writes `obj/cleat-entry-points.txt`. |
 | `build/Cleat.Sdk.props`, `build/Cleat.Sdk.targets` | What a workflow project imports: adds the SDK sources, points the toolchain at the WIT file, tells the generator where to write the entry-point list. |
-| `fixture/`, `fixture-typed/` | Workflows written against the SDK and built to real components. Not examples to copy: each entry covers one path the engine must handle. |
+| `fixture/`, `fixture-typed/` | Workflows written against the SDK and built to real components. Not examples to copy: each entry covers one path the engine must handle. As of 2026-11-29 their `.csproj` files name `runtime.linux-x64.microsoft.dotnet.ilcompiler.llvm`, so a copy built by `cleat build --target csharp` on an arm64 host fails; their own scripts build under `linux/amd64`. A project to copy from is `examples/csharp-workflow/Cleat.Example.csproj`, which uses `runtime.$(NETCoreSdkPortableRuntimeIdentifier).microsoft.dotnet.ilcompiler.llvm`. |
+| `conformance/` | One component that every binding group adds entry points to, driven through the real engine and wasmtime backend by `tests/csharp/`. |
+| `probe/` | One entry point per API the determinism vet has a rule about, run to see what happens (`probe/Probe.cs`). |
+| `build.sh` | What `cleat build --target csharp` runs. |
 | `tests/` | The managed unit tests and `test.sh`. |
 | `toolchain.env`, `build-fixture.sh` | The digest-pinned container and the script that builds a fixture in it. |
 
@@ -76,6 +79,26 @@ Replay reproduces the same sequence, so this is deterministic, but it is not wha
 suspend aborts at once). Never `catch (Exception)` without rethrowing `CleatSuspendException`. The determinism vet warns
 about a catch that can swallow it (`CV101`); it is a warning because the same catch around code that cannot suspend is
 harmless and a source check cannot tell the two apart.
+
+**Recording a failure without failing the run.** The natural way to do this is the one that swallows a suspension:
+
+```csharp
+string? reply = null;
+try
+{
+    reply = h.PluginCall("notify", "send", payload);
+}
+catch (Exception e) when (e is not CleatSuspendException)   // a suspension passes through
+{
+    h.SetQueryState("notify_error", e.Message);
+}
+```
+
+A bare `catch (Exception e)` there also catches `CleatSuspendException`, which derives from `Exception`, not from
+`CleatCallException`. The filter above is the vet's own suggestion. Catching `CleatCallException` is the other safe form: a failed host
+call, `PluginCall` included, throws it; it does not catch the `InvalidOperationException` the typed `PluginCall` overload throws for a
+type its context does not declare. `CV101` is only a warning, so `cleat build` does not refuse the bare form: read the build output
+for `Warning [CV101]`.
 
 **The clock and entropy.** Measured on the real engine (cleat#4080), a workflow that reads `DateTime.UtcNow`, `DateTime.Now`,
 `DateTimeOffset.UtcNow`, `new Random()`, `Random.Shared` or `Guid.NewGuid()` gets the same values on replay: the engine
@@ -144,26 +167,101 @@ reason typed entries are opt-in. Re-derive with `./build-fixture.sh fixture-type
 
 ## Building and testing
 
-Everything runs in the digest-pinned `linux/amd64` .NET SDK container named in `toolchain.env`, because the compiler
-only runs on x64 Linux or Windows. Do not run these on a natively installed `dotnet`: both scripts use one toolchain pin.
+A workflow project is built with `cleat build --target csharp <dir-or-.csproj>` (see
+[the quick start](../../docs/tutorials/csharp-quick-start.md)). Everything runs in the digest-pinned .NET SDK container named in
+`toolchain.env`: `build.sh` uses the multi-arch image for the host's platform (linux/arm64 natively on an arm64 host, linux/amd64
+elsewhere; `CLEAT_CS_PLATFORM` overrides it), and no host's own `dotnet` builds a workflow. `tests/test.sh` and `build-fixture.sh`
+always run `--platform linux/amd64`. Do not run these on a natively installed `dotnet`: the scripts use one toolchain pin.
 
     packages/cleat-csharp/tests/test.sh                 # the managed unit tests
     packages/cleat-csharp/build-fixture.sh fixture      # builds out/fixture.wasm
 
-`HostCalls` and the generated exports need the real bindings, so the unit tests cover everything else and the fixture
-covers the rest on the engine: compile the fixture, stamp it with `cleat.metadata` language `csharp`, and run each entry
-point on the wasmtime backend with a 256 MiB memory limit (a .NET guest needs at least 52 MiB to start; the engine's
-default is 32 MiB, which is a separate change in cleat#4080). Until that engine change lands, the engine run is done
-by hand and its output is recorded in the pull request, not enforced by CI.
+`HostCalls` and the generated exports need the real bindings, so the unit tests cover everything else and the engine runs cover the
+rest: `tests/csharp/` compiles the conformance component, the determinism probe and the `tests/csharp/testdata/` projects (the fixtures are built only by hand, with `build-fixture.sh`, and no test or workflow runs it), stamps them with `cleat.metadata` language `csharp`, and
+runs each entry point on the wasmtime backend with the engine's default memory limit (256 MiB: `DefaultWasmtimeMemoryLimitBytes` in
+`engine/wasmtime_options.go`; a .NET guest needs at least 52 MiB to start). Those tests run in the Tier 2 Gate and in
+`.github/workflows/csharp-tier2.yml`.
 
 `dotnet msbuild -getProperty:CleatEntryPointsFile` prints the path of the entry-point list
 (`obj/cleat-entry-points.txt`: UTF-8, LF, one name per line, no blank lines) that the build chain reads into
 `cleat.metadata.entry_points`.
 
-## What is not here yet
+## What `HostCalls` binds
 
-`HostCalls` holds the calls an entry point needs first: `Call`, `Sleep`/`SleepMs`, `Now`, `Random`, `Log`, `WorkflowId`,
-`RunId`, `Version`, `Defer`, `PollCancellation`. Every other function in `python-sdk/wit/cleat.wit` (retries and
-heartbeats, signals, children, promises, handlers, messaging, plugin calls, locks, scopes, fetch, cron, continue-as-new)
-is not wrapped yet; that is the host-call coverage work in cleat#4080. The packed NuGet package, the
-`cleat build` target and the tier-2 gate are also later items in that issue.
+Every function in `python-sdk/wit/cleat.wit` is bound except `durable-register-query-handler`. The authority is `tiers.yaml`
+(entry `sdk-csharp`); `tests/csharp/unbound_drift_test.go` fails if a function is neither bound nor listed in
+`tests/csharp/unbound.d/`. `HostCalls` is a `partial class` with one file per group in `src/Bindings/`:
+
+| What | Methods | File |
+|---|---|---|
+| Service calls, time, entropy, logging, identity, version, defers, cancellation | `Call`, `Sleep`/`SleepMs`, `Now`, `Random`, `Log`, `WorkflowId`, `RunId`, `Version`, `Defer`, `PollCancellation` | `HostCalls.cs` |
+| Retries, heartbeats, versioning, continue-as-new | `CallWithRetry` (takes a `RetryPolicy`), `CallWithHeartbeat`, `MinVersion`, `ContinueAsNew` | `HostCalls.A.cs` |
+| Child workflows | `ChildWorkflow`, `ChildWorkflowWithOptions`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`, `PollChild` | `HostCalls.Children.cs` |
+| Locks, scopes, deterministic ids | `AcquireLock`, `ReleaseLock`, `SetScope`, `GetScope`, `Uuid` | `HostCalls.D.cs` |
+| Messaging and cron | `Send`, `ScheduleInvoke`, `ScheduleCron`, `DeleteCron`, `ListCrons` | `HostCalls.F.cs` |
+| HTTP fetch, side effects, detached runs | `Fetch`, `SideEffect`, `RunDetached` | `HostCalls.G.cs` |
+| Plugin calls | `PluginCall` (JSON strings), `PluginCall<TRequest, TResponse>` (typed, through your `JsonSerializerContext`), `PluginCallStreaming` | `HostCalls.H.cs` |
+| Promises | `CreatePromise`, `AwaitPromise`/`AwaitPromiseMs`, `ResolvePromise`, `RejectPromise` | `HostCalls.Promises.cs` |
+| Signals | `AwaitSignals`/`AwaitSignalsMs`, `PollSignal`, `SignalWorkflow` | `HostCalls.Signals.cs` |
+| Updates and query state | `SetQueryState`, `RegisterUpdateHandler`, `DispatchUpdates`, `PollUpdate`, `CompleteUpdate` | `HostCalls.Updates.cs` |
+
+The table lists methods only; the types they take or return (`RetryPolicy`, `ChildWorkflowOptions`, `ChildResult`, `FetchResponse`,
+`CronSchedule`, `SignalResult`, `PromiseResult`, `StreamChunk`, the `ParentClosePolicy` enum and the `WaitForeverMs` constant) are public too. Re-derive the method set with
+`grep -nE '^\s+public [^=()]*\(' packages/cleat-csharp/src/Bindings/*.cs`.
+
+**Not bound, on purpose:** `durable-register-query-handler`. Publish queryable state with `SetQueryState` instead; see
+`docs/determinism.md`, "Why there is no `RegisterQueryHandler`".
+Published state is how an app finds a run: see
+[Find a run by a value it published](../../docs/how-to/find-a-run.md). On a PostgreSQL deployment that runs with
+`--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the
+`state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default
+5,000): a [window, not a full search](../../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window)
+([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
+
+**Update handlers.** `RegisterUpdateHandler(string name, Func<string, string> handler, Func<string, bool>? validator = null)`:
+the handler gets the caller's payload as a string and returns the result as a string; an exception it throws rejects the update with
+its message, and a validator that returns false refuses the payload. There is no typed (`JsonSerializerContext`) overload, unlike
+entry points and `PluginCall<TRequest, TResponse>`, so a handler parses the payload itself. Updates are served at a dispatch point,
+not the instant they arrive. `DispatchUpdates()` is called by `SleepMs`, `AwaitChild`, `AwaitSignalsMs` and `AwaitPromiseMs` before they
+wait, and a workflow can call it itself to serve updates at more points. An illustrative handler (no test builds README snippets):
+
+```csharp
+using System.Text.Json.Nodes;
+
+h.RegisterUpdateHandler("set_qty", payload =>
+{
+    var node = JsonNode.Parse(payload)!;
+    node["qty"] = node["qty"]!.GetValue<int>() * 2;
+    return node.ToJsonString();
+});
+```
+
+## What is still missing
+
+These are open items on `tiers.yaml` entry `sdk-csharp`, which is the authority, except the last, which is read from the code and is not listed there:
+
+- no NuGet package: the SDK is a source package (see "Where a project can be built");
+- a prerelease toolchain, pinned in `toolchain.env` and `toolchain.packages.tsv`;
+- no run on a real `cleat-worker` against a database, and MySQL and SQL Server not measured for C#;
+- no typed plugin clients (`cleat-gen-plugin` has no C# target);
+- no typed update-handler payloads (see above).
+
+## Where a project can be built
+
+As of 2026-11-29 (read from `cmd/cleat/build_csharp.go`, `build.sh` and `build/Cleat.Sdk.props`; not reproduced here):
+
+1. `cleat build --target csharp <project>` finds `packages/cleat-csharp/build.sh` in the nearest ancestor of the working directory,
+   then of the `cleat` executable (`findCSharpToolchain`). `CLEAT_CSHARP_DIR=<path to packages/cleat-csharp>` replaces that search.
+2. The container mounts one directory at `/mnt`: the nearest ancestor of the project that has a `.git` entry (a worktree's `.git`
+   file counts), or the project directory itself if there is none (`csharpMountRoot`). The project imports
+   `build/Cleat.Sdk.props` and `Cleat.Sdk.targets` by relative path, and they reach the SDK sources and the WIT file by relative
+   path too (`CleatSdkDir`, `CleatWitFile`). Everything the project reaches by relative path must be inside that mounted directory.
+3. So the project must sit inside the nearest enclosing git checkout (a nested repository or submodule inside a cleat checkout mounts only the inner one and fails), and that checkout must contain `packages/cleat-csharp/` and `python-sdk/wit/cleat.wit` (a checkout
+   of cleat, or your own repository that vendors them), and import the props by a relative path inside it, as
+   `examples/csharp-workflow/Cleat.Example.csproj` does. **`CLEAT_CSHARP_DIR` does not lift this**: it only says where `build.sh` is.
+   A project outside such a checkout is reported (cleat#4528, observed on 0.6.0) to fail in the container with `MSB4019`, the
+   imported project was not found.
+4. The container runs as root with the whole mount root writable, so a project's build can modify any file in the enclosing
+   checkout. Build only a project you would run.
+
+Mounting the SDK separately from the project, so that a project outside a checkout builds, is a follow-up (cleat#4528).

@@ -2,7 +2,7 @@ module github.com/cleat-team/cleat/benchmarks/workflows
 
 go 1.27.0
 
-toolchain go1.27.3
+toolchain go1.27.4
 
 require github.com/cleat-team/cleat/cleat v0.0.0
 

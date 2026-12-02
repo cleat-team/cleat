@@ -109,7 +109,7 @@ places.
 - `await_all_children(run_ids) -> list[ChildResult]` -- await multiple children concurrently
 
 ### State
-- `set_query_state(key, value) -> None` -- set queryable state key-value pair
+- `set_query_state(key, value) -> None` -- set queryable state key-value pair ([find a run by it](../docs/how-to/find-a-run.md))
 
 ### Promises
 - `create_promise(name, ttl_ms=None) -> str` -- create a durable promise, returns promise ID
@@ -363,29 +363,103 @@ The host calls are recorded in the workflow history and replayed deterministical
 
 WASM workflows **cannot make direct database connections**. Modules like `sqlite3`, `psycopg2`, `pymongo`, or any library that opens sockets or file descriptors will fail at import time or runtime in the WASM environment.
 
-Data access must go through one of these deterministic alternatives:
+A workflow does not query your database itself. Data crosses the workflow boundary in one of these ways.
 
-1. **`call` to a service** -- Call a registered backend service that performs the database operation:
+**1. Call your own backend, through a service the operator registers.** This is how a workflow
+reaches the service that owns your data. The workflow names a service and an operation:
 
 ```python
-# INSTEAD OF: import psycopg2; conn.execute("SELECT ...")
+import json
+
+# INSTEAD OF: import psycopg2; cur.execute("SELECT ... FROM orders WHERE id = %s", (order_id,))
 # USE:
-response = h.call("db-service", "query", {"sql": "SELECT * FROM orders"})
+order = json.loads(h.call("orders", "get_order", {"id": order_id}))
 ```
 
-2. **`plugin_call` to a host plugin** -- Use a host-registered plugin that provides database access:
+and the worker maps the service to a base URL:
+
+```
+cleat-worker --service-endpoints orders=http://orders.internal:8000
+```
+
+The worker POSTs the request as JSON to `http://orders.internal:8000/call/orders/get_order`. The
+body of a `200` response is what `h.call` returns. **A body over 1 MiB is cut at 1 MiB, not
+refused**, so keep replies small or page them. Any other status makes `h.call` raise a
+`CleatCallError` in the workflow. `h.call` makes one attempt. To retry, use
+`h.call_with_retry(service, operation, request, RetryPolicy(...))`, which retries 408, 429 and 5xx
+and stops at any other 4xx, or at a structured error body that says it is not retryable. The call is recorded in the
+event history, so a replay returns the recorded response without calling the service again.
+Registering a service needs only the flag: no plugin, no worker rebuild. A malformed entry stops
+the worker at startup. Without an entry, the call fails permanently with
+`service orders.get_order not configured: no endpoint registered. Register one with --service-endpoints orders=https://your-service, or implement it as a plugin`.
+
+The registered endpoint may be on a private address. The worker lets that one host through on
+loopback, RFC1918, carrier-grade NAT and IPv6 unique-local addresses. The tenant's egress allowlist
+is not consulted, because the operator chose the host, not the workflow. If the worker sets
+`--egress-allowlist`, the host must be on it. Link-local addresses, including cloud instance
+metadata at `169.254.169.254`, stay refused. See
+[A registered service on a private address](../docs/operations/egress-policy.md#a-registered-service-on-a-private-address).
+
+**2. The app passes data in:** the start input, signals and updates.
+
+- **Start input.** Parameters after `h` are read from the start request,
+  `POST /api/workflows/<name>/start` with `{"input": {...}}` keyed by parameter name (see *Quick start* above).
+- **Signals.** `sig = h.await_signals(["address_changed"], 3600)` waits for one, and
+  `sig.timed_out` is set if none came. `h.poll_signal(name)` checks without waiting. The app
+  sends one with `POST /api/workflows/<id>/signal`. `payload` is a **string**, so JSON-encode
+  structured data into it:
+
+  ```bash
+  curl -X POST http://localhost:8080/api/workflows/<id>/signal \
+      -H "Content-Type: application/json" \
+      -d '{"signal_name": "address_changed", "payload": "{\"line1\": \"1 Main St\"}"}'
+  ```
+
+  and the workflow reads it with `json.loads(sig.payload)`. An object in `payload` is refused with `400`.
+- **Updates are the request/reply path.** A handler registered with
+  `h.register_update_handler("lookup", handler)` runs when the app posts
+  `POST /api/workflows/<id>/update/lookup`. The app gets `202` and a `promise_id`. The handler's
+  return value settles that promise, which `GET /api/workflows/<id>/promises` lists, with its
+  `status` and `result`. See *Update handler pattern* below and
+  [the SDK reference](../docs/reference/sdk-api.md).
+
+**3. The workflow publishes data out:** published state and its result.
+`h.set_query_state("order_id", str(order_id))` (the value must be a string) lets the app find the run with
+`GET /api/workflows?state.order_id=<value>` ([Find a run by a value it published](../docs/how-to/find-a-run.md)).
+The value is published when the run's current segment ends (a sleep, a signal wait, a retry,
+finishing or failing), not at the call, so a run in the middle of a long segment is found by
+what it published before. When the run finishes, its return value is the `result` field of
+`GET /api/workflows/<id>`.
+
+On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../docs/how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
+
+**4. Plugins that hold data.** The stock worker's `blobstore` plugin stores bytes under a key. By
+default it keeps them in cleat's own database:
 
 ```python
-response = h.plugin_call("postgres", "query", {"sql": "SELECT * FROM orders"})
+from cleat_sdk import Plugins
+
+p = Plugins(h)
+p.blobstore_put(f"orders/{order_id}/label.pdf", label_bytes, content_type="application/pdf")
+blob = p.blobstore_get(f"orders/{order_id}/label.pdf")   # blob.data is base64
 ```
 
-3. **`fetch` to a REST API** -- Call an external API that wraps database access:
+See [How to use plugins from workflows](../docs/how-to/use-plugins.md). The `llm` wrappers
+work once a provider is configured for the `llm` plugin. The `pgvector_*` wrappers exist, but
+the stock `cleat-worker` does not link the `pgvector` plugin. `h.plugin_call(name, function, input)`
+is the untyped form, for a plugin your worker actually links. There is no SQL plugin.
 
-```python
-response, status = h.fetch("https://api.example.com/orders", "GET")
-```
+**5. `h.fetch` for public endpoints only.** `body, status = h.fetch("https://api.example.com/orders/123")`
+goes through the built-in `http.fetch` service. The `--enable-workflow-fetch` flag governs the raw
+`cleat_fetch` import, not this. The worker refuses loopback, link-local and private addresses for
+it whatever any allowlist says, and a tenant reaches nothing until its own allowlist names the host
+(`cleatctl egress-allow add <tenant-uuid> api.example.com`). **Your own backend on a private
+address is refused through `h.fetch`, by design.** Register it as a service (1) instead. See
+[Controlling what workflows and plugins can reach](../docs/operations/egress-policy.md).
 
-All three approaches are recorded in the workflow event history and survive replay, which direct database connections cannot guarantee.
+`h.call`, the plugin calls and `h.fetch` are recorded in the event history and return their
+recorded results on replay, which a direct database connection cannot do. Published state is
+not an event: it is the value the run held at its last segment boundary.
 
 ## Unit Differences (Cleat vs. Other Frameworks)
 
@@ -512,7 +586,7 @@ if found:
 
 ### Update handler pattern (bi-directional RPC)
 
-Update handlers provide synchronous request-response for external clients:
+An external client sends an update and gets a promise id back at once; it reads the handler's return value from that promise once the run reaches its next dispatch point (see [Call an update from your app](../docs/how-to/call-an-update.md)):
 
 ```python
 @cleat_entry("approval_workflow")
@@ -544,7 +618,7 @@ def approval_workflow(h: HostCalls, input: str) -> str:
 | Update handler | `register_update_handler` | External client RPC with validation |
 
 **Key differences:**
-- Signals are recorded in event history and survive replay; update handlers execute during workflow init
+- Signals are recorded in event history and survive replay; update handlers are registered up front and run at the workflow's next dispatch point (`sleep`, `await_signals`, `await_child`, `await_promise`, or `dispatch_updates()`)
 - Update handlers support validators that run before the handler
 - Signals support non-blocking polling (`poll_signal`); update handlers are always registered upfront
 - Use signals for cross-workflow communication; use update handlers for external client interactions
@@ -730,7 +804,7 @@ See the [Makefile](./Makefile) for details.
 | `componentize-py: command not found` | Not installed in the active environment | `pip install componentize-py==0.25.1` in the environment you build from |
 | `componentize-py 0.x.y is installed, but this SDK was tested and measured with componentize-py 0.25.1` / `Refusing to build` | The installed `componentize-py` is not the measured version, and `cleat build` stops before it compiles anything | `pip install componentize-py==0.25.1` in the environment you build from; to build with the version you have anyway, see below |
 | `finding repo root: go.mod not found` | `cleat-sdk` 0.5.0, which ships no build script | Upgrade `cleat-sdk`, or build from a checkout |
-| `has no build script` | An older `cleat-sdk` is active | `pip install --upgrade cleat-sdk` |
+| `has no build script` | A `cleat-sdk` older than the build tooling is active, or the install carries no build script (an editable install of a tree without `scripts/build_wasm.py` beside `cleat_sdk/`; an editable install of `python-sdk/` itself builds from that file) | `pip install --upgrade cleat-sdk`, or install it without `-e` |
 | `Error: unexpected argument '--wit-path' found` | A hand-written `componentize-py` command in the pre-0.13 form | Use `cleat build`, or the `-d … -w … componentize <module>` form above |
 | `ModuleNotFoundError: No module named 'cleat_sdk'` | The virtual environment is not active | `. .venv/bin/activate` |
 | `Error: Component model world 'cleat-workflow' not found` | WIT path does not contain the correct world | Verify WIT files; check the `world` name in `pyproject.toml` |
@@ -817,15 +891,20 @@ cases arrived as ordinary successful responses: a failure as the error text, and
 - `Saga.add_step_fn(name, action, compensate=None)` — register a step via callables that receive ``HostCalls`` (avoids closure-capture issues across WASM suspend/resume)
 - `Saga.execute(terminal_exceptions=None)` — run all steps, compensating on ``TerminalError`` or any type in *terminal_exceptions*
 
-### `CleatClient(base_url, timeout)`
+### `CleatClient(base_url, timeout, api_key=None)`
 
-External REST client for interacting with the Cleat host:
+External REST client for a Cleat worker, over the standard library. `api_key` (or the `CLEAT_API_KEY` environment variable) is sent as `Authorization: Bearer <key>`; a worker with authentication on, which is the default, answers 401 without one. An error status raises `CleatAPIError` (a `RuntimeError`) carrying `status`, `error` and, where the worker sends one, a machine-readable `detail` such as `update_already_pending` or `idempotency_key_input_mismatch`.
 
-- `start_workflow(name, input, idempotency_key=None) -> str` — start a workflow, returns run ID
-- `send_signal(run_id, signal_name, payload) -> None` — send a signal to a running workflow
-- `resolve_promise(promise_id, value) -> None` — resolve a durable promise
-- `get_query_state(run_id, key) -> Any` — read queryable workflow state
-- `get_workflow_status(run_id) -> dict` — get workflow status, result, and timestamps
+- `start_workflow(name, input, idempotency_key=None) -> str` — start a workflow, returns the run ID. The key travels in the `Idempotency-Key` header: a repeat with the same input returns the original run, the same key with another input is a 409
+- `send_signal(run_id, signal_name, payload=None) -> None` — signal a running workflow. A `str` payload is sent as written; anything else is serialised with `json.dumps`
+- `update(run_id, update_name, payload, timeout=30, retry_if_pending=False) -> Any` — send an update and **wait for the handler's result**. Raises `UpdateRejected` (with `error_msg`) when the handler or its validator refuses, and `TimeoutError` when nothing answers in time. It polls: the worker has no blocking wait yet (cleat#4513). A second update of the same name while one is in flight is a 409 `update_already_pending`; `retry_if_pending=True` waits for the slot
+- `send_update(run_id, update_name, payload) -> dict` — submit an update and return at once with `{"promise_id": ...}`, not a result
+- `resolve_promise(run_id, promise_id, value) -> None` — resolve a durable promise; the run id is the owning workflow's
+- `get_query_state(run_id, key) -> Any` and `query(run_id) -> dict` — read one published key (`None` when unset), or everything the run published
+- `list(def_name=None, state=None, status=None, limit=None, offset=None) -> (runs, total)` — list runs, optionally by what they published (`state={"order_id": '"ord-42"'}`, the value being the JSON text); `total` is the worker's `X-Total-Count` for the whole filter
+- `get_workflow_status(run_id) -> dict` — the run: status, result, error, generation and timestamps
+
+`resolve_promise` took `(promise_id, value)` until cleat#4544, which no worker route could serve; it takes the run id first.
 
 ### `CleatTestHarness()`
 
@@ -875,8 +954,8 @@ Typed convenience wrappers for cleat plugin host functions. Provides methods for
 
 ## Further reading
 
-- [Cleat project README](../../README.md) -- architecture, worker deployment, CLI reference, database schema
-- [Cleat WASM ABI specification](../../ABI.md) -- full ABI contract, bit-packing layouts, memory layout
+- [Cleat project README](../README.md) -- architecture, worker deployment, CLI reference, database schema
+- [Cleat WASM ABI specification](../ABI.md) -- full ABI contract, bit-packing layouts, memory layout
 
 ## Deriving the surface
 

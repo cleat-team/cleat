@@ -175,7 +175,7 @@ const result = await DBOS.recv("approval", 30);
 **Cleat — send (Python):**
 ```python
 # Via REST API
-client = CleatClient("http://localhost:8080")
+client = CleatClient("http://localhost:8080", api_key="cleat_sk_...")
 client.send_signal(run_id, "approval", '{"approved": true}')
 
 # Or fire-and-forget from within another workflow

@@ -299,6 +299,8 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # This shard's slice of E2E_SELECTOR, before the toolchains are paid
       # for: a broken selector should fail in ten seconds, not after four

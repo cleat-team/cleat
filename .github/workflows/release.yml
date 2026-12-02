@@ -76,10 +76,39 @@ jobs:
         with:
           fetch-depth: 0
 
+      # cleat-worker is built with CGO_ENABLED=1 -- wasmtime is the only WASM
+      # backend, and a CGO-less worker exits 1 at startup. amd64 links with the
+      # runner's own gcc; arm64 needs the cross compiler named by the CC
+      # template in .goreleaser.yml.
+      - name: Install the arm64 cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-arm64-cross llvm
+          aarch64-linux-gnu-gcc --version
+          # libc6-arm64-cross supplies /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1.
+          # gcc-aarch64-linux-gnu alone links the binary but does not install the
+          # loader it needs, so qemu-aarch64 fails with
+          #   Could not open '/lib/ld-linux-aarch64.so.1': No such file or directory
+          # which reads as a backend failure but is a missing sysroot. QEMU_LD_PREFIX
+          # below is what points qemu at it.
+          test -e /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1
+
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # Every platform, because this job builds them all: cleat-worker is cross-compiled for arm64 on this amd64 runner, the cleat CLI embeds all four, and a platform that
+      # is not prepared links as an empty directory ("cannot find -lwasmtime"). The arm64 library is stripped with aarch64-linux-gnu-objcopy, which the
+      # cross compiler package installed above brings with it, so that step comes before this one.
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare --platforms linux-x86_64,linux-aarch64,macos-aarch64,macos-x86_64
+
+      # The release `cleat` is CGO-free and cross-built for four targets on this one runner, and `cleat setup-wasmtime` (cleat#4609) carries the stripped library
+      # of its own platform inside it. So all four are prepared above (the two macOS archives are stripped with llvm-objcopy, which reads Mach-O on Linux; the
+      # `llvm` package installed earlier supplies it and the matching llvm-objdump that counts the sections), and this packs them. embed unpacks what it just
+      # wrote and counts the LLVM sections in THOSE bytes: a library the strip did not clean fails the release here, not on a user's machine.
+      - name: Pack the libraries the cleat CLI carries
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" embed --out "$GITHUB_WORKSPACE/cmd/cleat/wasmtime_embedded"
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -125,23 +154,6 @@ jobs:
             git diff --stat cmd/cleat-worker/web/dist/
             exit 1
           fi
-
-      # cleat-worker is built with CGO_ENABLED=1 -- wasmtime is the only WASM
-      # backend, and a CGO-less worker exits 1 at startup. amd64 links with the
-      # runner's own gcc; arm64 needs the cross compiler named by the CC
-      # template in .goreleaser.yml.
-      - name: Install the arm64 cross compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-arm64-cross
-          aarch64-linux-gnu-gcc --version
-          # libc6-arm64-cross supplies /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1.
-          # gcc-aarch64-linux-gnu alone links the binary but does not install the
-          # loader it needs, so qemu-aarch64 fails with
-          #   Could not open '/lib/ld-linux-aarch64.so.1': No such file or directory
-          # which reads as a backend failure but is a missing sysroot. QEMU_LD_PREFIX
-          # below is what points qemu at it.
-          test -e /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1
 
       # Registers binfmt_misc handlers so the linux/arm64 worker can be executed
       # on this amd64 runner. scripts/verify-release-worker.sh runs every

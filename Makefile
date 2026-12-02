@@ -31,7 +31,7 @@ ci: lint test bench build
 lint: lint-go lint-python lint-rust lint-sh
 
 .PHONY: lint-go
-lint-go:
+lint-go: wasmtime-archive
 	go vet ./...
 
 .PHONY: lint-python
@@ -53,7 +53,7 @@ lint-sh:
 test: test-go test-python test-java test-plugin-harness
 
 .PHONY: test-go
-test-go:
+test-go: wasmtime-archive
 	go test -race -count=1 $(GO_PACKAGES)
 
 # All three dialects in ONE invocation, with all three DSNs required: an unset
@@ -66,7 +66,7 @@ test-go:
 # such file or directory", and `scripts/test-all-dbs.sh --self-test` (run by the
 # lint-go job) now fails if a package pattern stops resolving.
 .PHONY: test-all-dbs
-test-all-dbs:
+test-all-dbs: wasmtime-archive
 	@scripts/test-all-dbs.sh
 
 .PHONY: test-python
@@ -116,11 +116,11 @@ test-cluster: build-go cluster-up
 # ---- plugin harness -------------------------------------------------------
 
 .PHONY: test-plugin-harness
-test-plugin-harness:
+test-plugin-harness: wasmtime-archive
 	go test -race -count=1 -timeout=300s ./tests/plugin-harness/...
 
 .PHONY: test-plugin-harness-all-dbs
-test-plugin-harness-all-dbs:
+test-plugin-harness-all-dbs: wasmtime-archive
 	@echo "=== Plugin harness - PostgreSQL ==="
 	@CLEAT_TEST_POSTGRES="$${CLEAT_TEST_POSTGRES:-postgres://localhost:5432/cleat?sslmode=disable}" \
 		go test -count=1 -timeout=300s ./tests/plugin-harness/ -run 'MultiDB' -v
@@ -132,7 +132,7 @@ test-plugin-harness-all-dbs:
 		go test -count=1 -timeout=300s ./tests/plugin-harness/ -run 'MultiDB' -v
 
 .PHONY: test-plugin-harness-check
-test-plugin-harness-check:
+test-plugin-harness-check: wasmtime-archive
 	@echo "Checking plugin harness..."
 	@go build ./tests/plugin-harness/...
 	@echo "OK"
@@ -164,7 +164,7 @@ test-plugin-harness-check:
 #
 # 30 of 62 packages failed on that alone, every failure the same, none of them
 # about coverage. One package at a time is what keeps the pool bounded.
-coverage-go:
+coverage-go: wasmtime-archive
 	-go test -p 1 -coverprofile=coverage.out -covermode=atomic -timeout 40m ./internal/... ./plugins/... ./cmd/... ./engine/... ./plugin/... ./wasm/... ./auth/...
 	cd cleat && go test -p 1 -coverprofile=../coverage_cleat.out -covermode=atomic -timeout 40m ./...
 
@@ -335,7 +335,7 @@ $(TLA_JAR):
 # ---- bench -----------------------------------------------------------------
 
 .PHONY: bench
-bench:
+bench: wasmtime-archive
 	go test -bench=. -benchmem -benchtime=$(GO_BENCHTIME) ./benchmarks/
 
 # Cross-framework comparison lives in cleat-team/cleat-bench, which has runners
@@ -343,13 +343,13 @@ bench:
 # This target used to call ./benchmarks/compare.sh, a weaker in-repo duplicate
 # that was removed with benchmarks/comparative/.
 .PHONY: bench-compare
-bench-compare:
+bench-compare: wasmtime-archive
 	@echo "Comparative benchmarks moved to https://github.com/cleat-team/cleat-bench"
 	@echo "  git clone git@github.com:cleat-team/cleat-bench.git && cd cleat-bench && make bench-quick"
 	@exit 1
 
 .PHONY: bench-save
-bench-save:
+bench-save: wasmtime-archive
 	@mkdir -p .benchmarks
 	@go test -bench=. -benchmem -benchtime=$(GO_BENCHTIME) ./benchmarks/ \
 		| tee .benchmarks/current-$$(uname -m)-go$$(go version | cut -d' ' -f3 | cut -d'.' -f1,2).txt
@@ -360,7 +360,7 @@ bench-save:
 build: build-go build-python build-java
 
 .PHONY: build-go
-build-go:
+build-go: wasmtime-archive
 	go build ./cmd/...
 
 .PHONY: build-python
@@ -374,7 +374,7 @@ build-java:
 # ---- cluster ---------------------------------------------------------------
 
 .PHONY: cluster-up
-cluster-up:
+cluster-up: wasmtime-archive
 	go build -o cleat-worker ./cmd/cleat-worker
 	docker build -t cleat-worker:latest .
 	docker compose -f docker-compose.cluster.yml up -d
@@ -409,7 +409,7 @@ fmt-rust:
 # ---- clew (Neon-backed durable dev) -----------------------------------------
 
 .PHONY: clew
-clew:
+clew: wasmtime-archive
 	@go build -o cleat-worker ./cmd/cleat-worker
 	@if [ -z "$${CLEW_DATABASE_URL:-}" ]; then \
 		echo "ERROR: CLEW_DATABASE_URL is not set."; \
@@ -427,16 +427,13 @@ clew:
 # ---- tools ------------------------------------------------------------------
 
 GO_MIN_VERSION := 1.27
-# The first Go release whose cgo refuses wasmtime-go's libwasmtime.a ("disallowed
-# LTO section .llvmbc in #cgo LDFLAGS", bytecodealliance/wasmtime-go#299). Every
-# Go from here up fails to link cleat-worker and cleat; go.mod stays on 1.27.3
-# for the same reason (D78, cleat#3701). `make setup` says so instead of printing
-# [OK] and letting step 1 fail (cleat#3787).
-#
-# WHEN THE HOLD IS LIFTED, change or delete this and the check in tools-go below.
-# cmd/cleat-worker/a_makefile_does_not_reject_the_toolchain_gomod_pins_test.go
-# fails the moment go.mod's toolchain reaches this version, which is the reminder.
-GO_CGO_BROKEN_FROM := 1.27.4
+# There used to be a refusal here for Go 1.27.4 and newer (cleat#3787), whose cgo
+# rejects the libwasmtime.a that wasmtime-go ships (bytecodealliance/wasmtime-go#299).
+# A checkout no longer links that library: `make wasmtime-archive` prepares the
+# official release with the LLVM sections stripped, which those Go releases accept
+# (cleat#3701), and go.mod's toolchain is go1.27.4. The refusal was removed with the
+# hold; cmd/cleat-worker/a_makefile_does_not_reject_the_toolchain_gomod_pins_test.go
+# fails if a Go this repository builds with is ever refused again.
 .PHONY: tools
 tools: tools-go tools-rust tools-python tools-java
 	@echo "=== All toolchains checked ==="
@@ -450,24 +447,13 @@ tools-go:
 		MIN_MAJOR=$$(echo $(GO_MIN_VERSION) | cut -d. -f1); \
 		MIN_MINOR=$$(echo $(GO_MIN_VERSION) | cut -d. -f2); \
 		if [ "$$MAJOR" -gt "$$MIN_MAJOR" ] || ([ "$$MAJOR" -eq "$$MIN_MAJOR" ] && [ "$$MINOR" -ge "$$MIN_MINOR" ]); then \
-			PATCH=$$(go version | sed -nE 's/^go version go[0-9]+\.[0-9]+\.([0-9]+).*/\1/p'); PATCH=$${PATCH:-0}; \
-			BMAJOR=$$(echo $(GO_CGO_BROKEN_FROM) | cut -d. -f1); BMINOR=$$(echo $(GO_CGO_BROKEN_FROM) | cut -d. -f2); BPATCH=$$(echo $(GO_CGO_BROKEN_FROM) | cut -d. -f3); \
-			if [ "$$MAJOR" -gt "$$BMAJOR" ] || ([ "$$MAJOR" -eq "$$BMAJOR" ] && [ "$$MINOR" -gt "$$BMINOR" ]) || ([ "$$MAJOR" -eq "$$BMAJOR" ] && [ "$$MINOR" -eq "$$BMINOR" ] && [ "$$PATCH" -ge "$$BPATCH" ]); then \
-				echo "[BROKEN] Go $$(go version | head -1) cannot build cleat yet: its cgo refuses the wasmtime library"; \
-				echo "  (disallowed LTO section .llvmbc in #cgo LDFLAGS; cleat#3787, cleat#3701). Go $(GO_CGO_BROKEN_FROM) and newer fail the same way."; \
-				echo "  Use Go 1.27.3 (a worker built with it carries GO-2026-6859, fixed in 1.27.4; see cleat#3701):"; \
-				echo "      export GOTOOLCHAIN=go1.27.3   # Go downloads it on first use; then run make setup again"; \
-				echo "  Or skip building: the release assets (cleat-worker .deb, cleat tarball) need no Go and no compiler:"; \
-				echo "      https://github.com/cleat-team/cleat/releases"; \
-				exit 1; \
-			fi; \
 			echo "[OK] Go $$(go version | head -1)"; \
 		else \
 			echo "[OLD] Go $$(go version | head -1) — need $(GO_MIN_VERSION)+. Install from https://go.dev/dl/"; \
 		fi; \
 	else \
 		echo "[MISSING] Go $(GO_MIN_VERSION)+ — install from https://go.dev/dl/"; \
-		echo "  Linux:   wget https://go.dev/dl/go1.27.3.linux-amd64.tar.gz && sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.27.3.linux-amd64.tar.gz"; \
+		echo "  Linux:   wget https://go.dev/dl/go1.27.4.linux-amd64.tar.gz && sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.27.4.linux-amd64.tar.gz"; \
 		echo "  macOS:   brew install go"; \
 	fi
 
@@ -525,11 +511,22 @@ tools-check:
 	@echo ""
 	@echo "=== Done ==="
 
+# Every target that runs go and may import wasmtime depends on this one: go.work replaces the wasmtime-go module with the directory it builds (cleat#3701),
+# and a go command that imports wasmtime fails while that directory is missing. It is a no-op when .wasmtime is already up to date.
+# The official wasmtime C API library, verified against the digests in scripts/wasmtime-archive.pins and with its LLVM bitcode sections removed, laid out as a
+# copy of the wasmtime-go module under .wasmtime/. See the header of scripts/wasmtime-archive.sh for why and what it needs.
+.PHONY: wasmtime-archive
+wasmtime-archive:
+	@scripts/wasmtime-archive.sh prepare
+
 .PHONY: setup
 setup:
 	@echo "=== Cleat Setup ==="
 	@echo ""
 	@$(MAKE) --no-print-directory tools-go
+	@# After the toolchain check, and only with a Go to run it: a checkout links the prepared wasmtime library, so setup prepares it (cleat#3701).
+	@# tools-go is a pure toolchain check and must not do this itself: it has to work, and refuse, with no Go or the wrong one.
+	@if command -v go >/dev/null 2>&1; then $(MAKE) --no-print-directory wasmtime-archive; fi
 	@echo ""
 	@echo "Next steps:"
 	@echo "  1. Start PostgreSQL:  docker compose -f docker-compose.partner.yml up -d postgres"

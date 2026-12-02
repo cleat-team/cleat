@@ -144,7 +144,7 @@ trap 'rm -rf "$TOOLDIR"' EXIT
 modules() {
   find . -name go.mod \
       -not -path './node_modules/*' -not -path '*/node_modules/*' \
-      -not -path './.claude/*' |
+      -not -path './.claude/*' -not -path './.wasmtime/*' |
     sed 's|/go\.mod$||; s|^\./||; s|^$|.|' |
     LC_ALL=C sort
 }
@@ -174,17 +174,39 @@ scan() {
   fi
 
   local out="" all="" broken=""
-  local m prefix mod_out noise
+  local m prefix mod_out noise mw goline wsenv mdir
   while IFS= read -r m; do
     [ -n "$m" ] || continue
+    # GOWORK=off below is the point of this pass: each module must resolve on its own requirements, without the workspace's help. It also drops go.work's
+    # replace of the wasmtime-go module, so a cgo analysis would link the library the module ships, which Go 1.27.4 and newer refuse ("disallowed LTO
+    # section ... (compile)", cleat#3701). A module that requires wasmtime-go therefore gets a ONE-MODULE workspace carrying only that module and that one
+    # replace, in the temp dir: its own requirements are still what is resolved (no sibling module can supply a missing one), and only the library is the
+    # prepared one (scripts/wasmtime-archive.sh). A `-modfile` copy of go.mod was tried first and does not work: staticcheck runs go commands outside the
+    # module, and go rejects the flag there ("build flag -modfile only valid when using modules").
+    wsenv="GOWORK=off"
+    if grep -q 'bytecodealliance/wasmtime-go' "$m/go.mod"; then
+      if [ ! -f "$REPO_ROOT/.wasmtime/wasmtime-go/go.mod" ]; then
+        echo "UNMEASURED: $m requires wasmtime-go and .wasmtime/wasmtime-go is missing; run scripts/wasmtime-archive.sh prepare first. This is a failure of the check, not a finding about the tree." >&2
+        echo "$SCAN_FAILED"
+        return
+      fi
+      mw="$TOOLDIR/ws-$(printf '%s' "$m" | tr '/.' '__').work"
+      goline="$(sed -n 's/^go[[:space:]]\{1,\}\([0-9][0-9.]*\)[[:space:]]*$/\1/p' "$m/go.mod" | head -1)"
+      {
+        if [ "$m" = "." ]; then mdir="$REPO_ROOT"; else mdir="$REPO_ROOT/$m"; fi
+        printf 'go %s\n\nuse %s\n\n' "${goline:-1.27.0}" "$mdir"
+        printf 'replace github.com/bytecodealliance/wasmtime-go/v48 => %s\n' "$REPO_ROOT/.wasmtime/wasmtime-go"
+      } > "$mw"
+      wsenv="GOWORK=$mw"
+    fi
     if [ "$cgo" = "on" ]; then
       # NATIVE: cgo cannot cross-compile without a cross toolchain. Safe here
       # because the repo has no OS-specific tags or filenames -- see the note
       # above, which carries the commands that re-derive that.
-      mod_out="$(cd "$m" && LC_ALL=C CGO_ENABLED=1 GOWORK=off \
+      mod_out="$(cd "$m" && LC_ALL=C CGO_ENABLED=1 env "$wsenv" \
         "$TOOLDIR/staticcheck" -checks=U1000 -tests=false ./... 2>&1)"
     else
-      mod_out="$(cd "$m" && LC_ALL=C GOOS=linux CGO_ENABLED=0 GOWORK=off \
+      mod_out="$(cd "$m" && LC_ALL=C GOOS=linux CGO_ENABLED=0 env "$wsenv" \
         "$TOOLDIR/staticcheck" -checks=U1000 -tests=false ./... 2>&1)"
     fi
 

@@ -9,6 +9,8 @@
 - **Use plugins (LLM, Slack, webhooks)** -- [Using Plugins](how-to/use-plugins.md)
 - **Test my workflows** -- [Testing Workflows](how-to/test-workflows.md)
 - **Stream a model's tokens to a browser** -- [Streaming Tokens to a Client](how-to/stream-tokens-to-a-client.md)
+- **Call an update on a running workflow from my app** -- [Call an Update from Your App](how-to/call-an-update.md)
+- **Model an order or request that people act on over days** -- [Model a Long-Lived Entity with Human Actions](how-to/model-a-long-lived-entity.md)
 - **Connect my company's identity provider (incl. SAML)** -- [Connect Any Identity Provider](how-to/connect-any-identity-provider.md)
 - **Deploy to production** -- [Deploying to Production](operations/deploying-to-production.md)
 - **Understand the architecture** -- [Architecture Overview](explanation/architecture.md)

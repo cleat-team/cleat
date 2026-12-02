@@ -18,6 +18,40 @@ outside a cleat checkout, live in each SDK's own README:
 The rest of this page documents the Go SDK's `HostCalls` interface and its
 generated plugin clients (`cleat/pluginclients`, below).
 
+### Building against a checkout or a release branch
+
+`cleat init` runs `go mod tidy`, which resolves the **latest released**
+`github.com/cleat-team/cleat/cleat` from the module proxy, not the tree the CLI was built from
+(`tidyScaffold` in `cmd/cleat/init.go`). To build a project against a checkout instead, for
+example a release candidate:
+
+- **A project outside the checkout.** Add two `replace` lines to the project's `go.mod`, with
+  the path of your checkout, and build as usual:
+
+  ```
+  replace github.com/cleat-team/cleat/cleat => /path/to/cleat/cleat
+  replace github.com/cleat-team/cleat => /path/to/cleat
+  ```
+
+  The second line is there because `cleat/go.mod` requires the engine module
+  (`github.com/cleat-team/cleat`) at a release version and resolves it with its own
+  `replace ../`; Go ignores a `replace` inside a dependency, so the project has to say it too.
+  On a branch whose `cleat/go.mod` names an engine version that is not tagged yet, the build
+  fails with `unknown revision` without it (`wasm/build.go`, the comment above
+  `modContent`). `cleat build` copies the project's `replace` lines into its build directory
+  (`propagateReplaces`). Measured 2026-11-29 on `develop` with the released `v0.6.0` already
+  in the `require` line `cleat init` wrote: `go mod tidy` left that line alone, `cleat build`
+  succeeded, and `go list -m github.com/cleat-team/cleat/cleat` printed `v0.6.0 => /path/to/cleat/cleat`.
+  Keep the `go list -m` check: it shows whether the checkout is the one in use.
+- **A project inside the checkout.** `cleat build` finds the checkout's `cleat/` itself
+  (`sdkReplaceDir` in `wasm/build.go`), so the project needs no `replace`. The checkout's
+  `go.work` does not list your project directory, so run with `GOWORK=off`; measured
+  2026-11-29, without it `cleat build` fails with `main module (github.com/cleat-team/cleat)
+  does not contain package`, and with it the build succeeds.
+
+The cost of the SDK module: `cleat/go.mod` requires the engine module, so a project's
+`go.sum` lists the engine's dependencies as well (read from `cleat/go.mod`).
+
 ---
 
 Package `cleat` defines the durable SDK -- the only import a workflow author
@@ -281,8 +315,8 @@ the timeout elapses.
 The reply channel is a durable promise: `SendSignalAndWait` creates one, sends
 its ID to the target under the reserved envelope key `cleat_reply_to`, and
 awaits it. The receiver does not parse that envelope — `AwaitSignals` and
-`PollSignals` strip it, so `SignalResult.Payload` is the payload exactly as
-sent and `SignalResult.ReplyTo` carries the address to answer at.
+`PollSignals` strip it, so `SignalResult.Payload` is the payload as delivered
+(see [What text a payload arrives as](../how-to/common-patterns.md#what-text-a-payload-arrives-as)), with the envelope removed, and `SignalResult.ReplyTo` carries the address to answer at.
 
 Because the address is a promise ID, replying is resolving that promise, and a
 reply to an address that matches nothing is an error rather than a silent
@@ -582,6 +616,15 @@ Registers a handler for the named workflow update. Called during workflow
 init, before durable operations. The validator runs first (read-only), so a
 request it refuses changes nothing and does no durable work.
 
+**Rust:** `h.register_update_handler_fn(name, handler, validator)`, where
+`handler: Fn(&str) -> Result<String, String>` and
+`validator: Option<impl Fn(&str) -> Result<(), String>>`. With no validator,
+pass `None::<fn(&str) -> Result<(), String>>`: a bare `None` does not compile.
+`h.register_update_handler(name)` only announces the name to the host and
+attaches no handler, so every update to it is refused with
+`cleat: no update handler registered for "<name>"`. See
+[Update handlers](../../crates/cleat-sdk/README.md#update-handlers).
+
 An update is a request/reply call into a *running* workflow. It is the only one
 of the three external interactions that both changes workflow state and returns
 a value to the caller:
@@ -593,7 +636,8 @@ a value to the caller:
 | **update** | both | yes | yes |
 
 A caller posts `POST /api/workflows/:id/update/:name`, gets `202` with a
-`promise_id`, and waits on that promise for the handler's return value.
+`promise_id`, and waits on that promise for the handler's return value. How to do that from an app is in
+[Call an update from your app](../how-to/call-an-update.md).
 
 > **What a workflow result may contain** is a cross-backend contract, not a
 > cleat rule: the intersection of what PostgreSQL, MySQL and SQL Server accept.
@@ -619,7 +663,9 @@ That refusal is a **check, not a constraint** — the server reads the pending s
 and then inserts, and the two are not atomic. Two requests racing under one name
 may therefore both be accepted, and each gets its own `promise_id` and its own
 answer. Do not build on the 409 firing; build on each request being answered,
-which is guaranteed.
+which is guaranteed once the handler returns JSON text; see
+[Call an update from your app](../how-to/call-an-update.md#return-an-answer-the-caller-can-use)
+for the cases where it is not.
 
 `update_name_used` is gone. It was the other half of this table until
 [cleat#1416](https://github.com/cleat-team/cleat/issues/1416), when the primary
@@ -654,6 +700,35 @@ That is what makes the handler's effect on workflow state reproducible.
 The consequence to know: **an update is handled at the next dispatch point, not
 the instant it arrives.** A workflow in a tight loop of durable calls with no
 suspension will not service updates until it suspends.
+
+**Rust:** `h.dispatch_updates()`. The Rust SDK dispatches at `cleat_sleep[_ms]`,
+`await_child`, `await_signals[_ms]`, `wait_for_event[_ms]` and
+`await_promise[_ms]` only. Unlike Go, `await_all_children` and
+`await_any_child` are not dispatch points. The plugin calls
+`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either (the
+Go SDK does not dispatch at its event or webhook waits). See
+[Update handlers](../../crates/cleat-sdk/README.md#update-handlers).
+
+A run that is already suspended in a wait (`AwaitSignals`, `AwaitPromise` or one
+of the child awaits) is woken by an update and handles it at that wait: the
+handler runs, the caller's promise resolves, and the run goes back to the same
+wait. **The wait keeps its original deadline**, so an update does not extend a
+timeout the workflow asked for once. (Until cleat#4511, an update that arrived
+while a run was in such a wait was not handled until the wait ended: a workflow
+that went on to another wait handled it there, and one that returned right after
+the wait had the update rejected as the run completed, with "reached terminal
+status ... with this update still pending, so it can never be handled". Waiting
+in short slices was the workaround.) **There are two exceptions, where an update
+is still handled only when the wait ends.** A wait the worker holds in memory (one
+due within the residency window, which is on by default) is not woken by the
+update, so the update is handled when the wait ends. The worker holds a wait only
+if it is due within the residency window (`--resident-window-floor`, 10 seconds
+by default, up to `--resident-window-cap`, 5 minutes), so the delay is at most
+that window; measured on a real worker with default flags, an update sent 2.0
+seconds into an 8-second held wait was handled at 8.2 seconds, while a 20-second
+wait and a one-hour wait, which are not held, handled one within 0.3 seconds. And
+an update sent to a run waiting in `WaitForEvent`
+is not handled until the wait returns (cleat#4539).
 
 There is no `RegisterQueryHandler` -- it was removed 2026-08-09 (see
 `docs/determinism.md`, "Why there is no RegisterQueryHandler"). It recorded a
@@ -691,7 +766,9 @@ h.LogKV("payment processed", "amount", 5000, "currency", "USD")
 SetQueryState(key, value string)
 ```
 
-Sets workflow state that is visible via the REST API (`GET /api/workflows/:id?key=X`).
+Sets workflow state that is visible via the REST API (`GET /api/workflows/:id/query?key=X`).
+
+Published state is how an app finds a run: see [Find a run by a value it published](../how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
 
 ```go
 h.SetQueryState("order_status", "shipped")

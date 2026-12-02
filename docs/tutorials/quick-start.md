@@ -14,8 +14,9 @@ install the latest release, and step 1 gives both.
 ## 1. Prerequisites
 
 - **Go 1.27+** -- [Download](https://go.dev/dl/). Needed in step 5, which
-  compiles your workflow to WebAssembly. Any Go 1.27 release does that. (Only
-  *building cleat itself* is limited to Go 1.27.3 for now -- see the next item.)
+  compiles your workflow to WebAssembly. Any Go 1.27 release does that. (Installing
+  cleat with `go install` by version is limited to Go 1.27.3 -- see the next item;
+  building it from a checkout is not.)
 - **Docker** -- for running Postgres locally
 - **The `cleat` CLI and `cleat-worker`** -- on Linux, take the prebuilt release
   assets: no Go and no compiler needed, and it took ten seconds on a machine with
@@ -38,10 +39,20 @@ it; see [Installation](../../README.md#installation).
 > macOS: `xcode-select --install`): without one Go turns cgo off silently, the
 > install exits 0, and you get a worker that refuses to start, with a message saying
 > what to install (it stops at step 3, `--migrate-only`, before touching the
-> database). And it needs **Go 1.27.3, not 1.27.4 or newer**, whose cgo rejects the
-> wasmtime library (`disallowed LTO section`): `export GOTOOLCHAIN=go1.27.3` first.
+> database). And `go install` by version needs **Go 1.27.3, not 1.27.4 or newer**, whose cgo
+> rejects the wasmtime library that install fetches (`disallowed LTO section`):
+> `export GOTOOLCHAIN=go1.27.3` first. A checkout has no such limit.
+>
+> **Testing your own project on Go 1.27.4 or newer.** A project that imports cleat's
+> test packages (the `workflow` and `fullstack` templates do) links the same wasmtime
+> library, so its `go test` fails with `disallowed LTO section` on those Go releases.
+> With a **release** `cleat` (the prebuilt download or Homebrew, not `go install`), run
+> `cleat setup-wasmtime` once in the project: it writes the library cleat itself builds
+> against to a per-user cache and points the project's `go.work` at it. It downloads no
+> library and needs no `objcopy`; `cleat setup-wasmtime --check` says whether a project
+> is set up. `cleat init` prints a line telling you to when it applies.
 > Details and the reason are in the README's
-> [From source](../../README.md#from-source-go-1273-and-a-c-toolchain) section
+> [From source](../../README.md#from-source-go-and-a-c-toolchain) section
 > (cleat#3787).
 
 > **Alternatively, install from a checkout of this repository.** The tree
@@ -51,8 +62,13 @@ it; see [Installation](../../README.md#installation).
 >
 > ```bash
 > git clone https://github.com/cleat-team/cleat && cd cleat
+> make wasmtime-archive
 > go install ./cmd/cleat ./cmd/cleat-worker
 > ```
+>
+> `make wasmtime-archive` downloads the pinned wasmtime library and checks its digest; a checkout links it
+> through `go.work`, so run it once before any `go build` or `go install` of the engine (every `make`
+> target that builds or tests does it for you). `go install ...@version` needs none of this.
 >
 > Both land in `$(go env GOPATH)/bin` (usually `~/go/bin`), which is already on
 > your `PATH`. Installing rather than building into the tree matters here: step
@@ -129,8 +145,8 @@ cd my-workflow
 This generates:
 - `main.go` -- a simple "Hello, World" workflow
 - `cleat.yaml` -- project configuration
-- `go.mod` and `go.sum` -- module files that pin the SDK to the tree the CLI
-  was built from
+- `go.mod` and `go.sum` -- module files; `cleat init` runs `go mod tidy`, which
+  resolves the latest released SDK from the Go module proxy
 
 Preview the generated workflow:
 
@@ -138,22 +154,28 @@ Preview the generated workflow:
 cat main.go
 ```
 
-It should look similar to:
+It contains:
 
 ```go
 package main
 
 import "github.com/cleat-team/cleat/cleat"
 
-// @cleatEntry(name="hello")
 func Hello(h cleat.HostCalls, input string) (string, error) {
 	h.DurableLog("hello: greeting")
 	return `{"greeting":"hello, world"}`, nil
 }
 ```
 
+`cleat build` makes an entry point of each exported function whose first parameter is
+`cleat.HostCalls`, and names it after the function: every upper-case letter starts a new
+lower-case word (`wasm.ToSnakeCase`), so `Hello` is `hello` and `FetchURL` is `fetch_u_r_l`.
+No comment or annotation is read.
+
 A scaffolded project builds against the latest *released* SDK, not the tree the CLI was built
-from. There is nothing to run here: `cleat init` produces a buildable project.
+from. There is nothing to run here: `cleat init` produces a buildable project. To build against
+a cleat checkout or a release branch instead, see
+[Building against a checkout or a release branch](../reference/sdk-api.md#building-against-a-checkout-or-a-release-branch).
 
 ## 5. Build the workflow
 

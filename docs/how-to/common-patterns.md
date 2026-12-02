@@ -272,12 +272,19 @@ Send a signal from outside the workflow:
 
 ```bash
 curl -X POST http://localhost:8080/api/workflows/<id>/signal \
+    -H "Authorization: Bearer $CLEAT_API_KEY" \
     -H "Content-Type: application/json" \
     -d '{
         "signal_name": "payment_received",
-        "payload": {"transaction_id": "txn_456"}
+        "payload": "{\"transaction_id\": \"txn_456\"}"
     }'
 ```
+
+`payload` is a string; JSON-encode structured data into it. The workflow reads it back
+decoded and compacted, not byte for byte; see
+[Sending signals](../tutorials/signals-and-human-loop.md#sending-signals).
+`$CLEAT_API_KEY` is a tenant API key, as in
+[the quick start](../tutorials/quick-start.md#8-run-the-workflow).
 
 ### Awaiting multiple signals
 
@@ -300,10 +307,33 @@ case "escalated":
 | Field | Type | Description |
 |-------|------|-------------|
 | Name | string | Name of the received signal (empty if timed out) |
-| Payload | string | JSON payload from the signal, exactly as the sender passed it |
+| Payload | string | The payload as delivered: text that is not JSON exactly as sent, JSON in the store's form (see [What text a payload arrives as](#what-text-a-payload-arrives-as)) |
 | ReplyTo | string | Address to answer at, or empty for a one-way signal (see below) |
 | TimedOut | bool | True if no signal arrived before the timeout |
 | Err | error | Error if signal delivery failed |
+
+### What text a payload arrives as
+
+A signal or update payload reaches the workflow as the text the engine's store hands back, which is not always the bytes the sender
+passed. This holds for every SDK, for signals and for updates (`encodeJSONPayload` and `decodeJSONPayload` in
+`engine/store_signals.go`, read from the code):
+
+- A payload that is not JSON is stored as a JSON string and comes back exactly as sent.
+- A JSON payload comes back compacted. A JSON string is unwrapped one level, so `"hello"` arrives as `hello` and `"{\"b\":1}"`
+  arrives as `{"b":1}`. JSON `null` arrives as empty text.
+- **With payload encryption off (the default), PostgreSQL's column is `jsonb`**, so keys come back sorted, a duplicate key keeps its
+  last value, and `1e2` reads as `100`. MySQL keeps the sender's key order, duplicate keys and number form. SQL Server's column also
+  keeps the text, so it is read from the code to behave as MySQL does. The PostgreSQL and MySQL rows were measured on
+  2026-11-29 (PostgreSQL 16, MySQL 8.4): `{"b":1, "a":2}` read back as `{"a":2,"b":1}` on PostgreSQL and `{"b":1,"a":2}` on MySQL.
+  SQL Server was not run.
+- With `--encrypt-sensitive-payloads` on (PostgreSQL only), the engine seals the payload before it reaches the column and opens it on
+  read, so PostgreSQL does not parse it and keeps key order, duplicate keys and number form too. This is read from the code
+  (`engine/store_signals.go`, `engine/sensitive_column_encryption.go`), not measured.
+
+So a workflow that needs the exact bytes of a JSON payload, to sign or hash it for example, cannot get them back from the engine.
+Send such a payload as a JSON string, or as text that is not JSON, and treat the delivered text as the unit. The TypeScript SDK also
+parses the delivered text before the workflow sees it: see
+[the TypeScript quick start](../tutorials/typescript-quick-start.md#2-write-a-workflow).
 
 `ReplyTo` is non-empty only when the sender used `SendSignalAndWait` and is
 suspended waiting for an answer. Pass it to `ReplyToSignal` to wake them:
