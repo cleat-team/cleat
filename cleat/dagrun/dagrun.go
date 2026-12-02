@@ -20,12 +20,13 @@
 // from a spec's fn name. The executor starts every child by WorkflowName or Name
 // and never calls Fn; within this repository only the package's tests call it.
 //
-// Cancelled written with PollCancellation does not see a cancel after a resume
+// Cancelled written with PollCancellation did not see a cancel after a resume
 // on a worker that does not keep the run resident: the first poll after the
-// resume, made at the end of recorded history before any recording call has
-// run, answers "not cancelled" because the engine is still in replay mode there
+// resume, made at the end of recorded history before any recording call had
+// run, answered "not cancelled" because the engine was still in replay mode there
 // (measured 2026-12-01, cmd/cleat-worker's TestADagRunReportsEveryTaskOnARealWorker;
-// tracked as cleat#4691). A Cancelled that polls a signal with PollSignal stopped
+// fixed by cleat#4691, which reads the store at the end of history and records a
+// true answer). A Cancelled that polls a signal with PollSignal stopped
 // in every case: PollSignal records no event, and its answer is derived from
 // recorded state. See docs/reference/sdk-api.md.
 //
@@ -134,8 +135,8 @@ type ExecuteOptions struct {
 	// func() bool { _, found, _ := h.PollSignal("cancel"); return found }: the
 	// build finds the host call by reading the call expression, and a missing
 	// import makes the poll answer false without saying so. Prefer PollSignal to
-	// h.PollCancellation(), which can miss a cancel after a resume (cleat#4691,
-	// see the package doc).
+	// h.PollCancellation(), which missed a cancel after a resume before cleat#4691
+	// (see the package doc).
 	Cancelled func() bool
 
 	// OnStart builds a task's child workflow. nil means the start
