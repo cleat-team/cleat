@@ -125,8 +125,9 @@ type RecordEventOutput struct {
 // build to catch this with appendOnce's existing errAlreadyRecorded path
 // (chain_store.go) -- plugin.CallContext carried no step number. cleat#2618
 // closed that: CallContext.RunID and CallContext.Step are now populated at
-// every PluginCall dispatch from the SAME s.execRunID/s.stepCount the
-// recorded event itself uses (engine/plugin_call_context.go), stable across
+// every PluginCall dispatch from the run id and the engine's guest step, which is the recorded
+// event's step with operator audit rows not counted (cleat#4535;
+// engine/plugin_call_context.go), stable across
 // exactly the crash-and-retry this residual describes. So by DEFAULT -- no
 // input required -- recordEventStepID derives the row's id from
 // (tenant, workflow, RunID, Step), the same shape

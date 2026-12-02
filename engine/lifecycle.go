@@ -403,8 +403,9 @@ func (s *execSession) Now(ctx context.Context) int64 {
 	// the clock must never run backwards, and either source can be the larger
 	// one depending on where the workflow is.
 	now := s.nowMs
-	if s.stepCount > 0 && s.stepCount <= len(s.history) {
-		if ts := s.history[s.stepCount-1].TimestampMs; ts > now {
+	// The row before the cursor, not counting an operator's audit row: its stamp is the operator's clock (cleat#4535).
+	if j := s.prevVisible(s.stepCount); j >= 0 {
+		if ts := s.history[j].TimestampMs; ts > now {
 			now = ts
 		}
 	}
@@ -415,7 +416,7 @@ func (s *execSession) Random(ctx context.Context) int64 {
 	// Deterministic random: seeded from workflow ID and step count.
 	// On replay, stepCount is the same for each call, so Random()
 	// always returns the same sequence.
-	data := fmt.Sprintf("%s:%d:%d", s.workflowID, s.stepCount, s.randomSeq)
+	data := fmt.Sprintf("%s:%d:%d", s.workflowID, s.guestStepAt(s.stepCount), s.randomSeq)
 	s.randomSeq++
 	hash := sha256.Sum256([]byte(data))
 	return int64(binary.BigEndian.Uint64(hash[:8]))

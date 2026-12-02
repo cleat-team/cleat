@@ -60,6 +60,9 @@ import (
 // event actually recorded for this call from being able to drift, the same
 // reason callService takes step as a parameter rather than reading
 // s.stepCount itself. cleat#2614.
+//
+// This function maps it to the GUEST step (guestStepAt): CallContext.Step equals the recorded Step until an operator's audit row precedes the call, and then
+// it differs on purpose, staying equal to the step the same call carried before the operator acted (cleat#4535).
 func (s *execSession) pluginCallContext(ctx context.Context, step int) context.Context {
 	cc := &plugin.CallContext{}
 	if s.tenantID != "" {
@@ -69,7 +72,7 @@ func (s *execSession) pluginCallContext(ctx context.Context, step int) context.C
 		cc.WorkflowID = s.workflowID
 	}
 	cc.RunID = s.execRunID
-	cc.Step = step
+	cc.Step = s.guestStepAt(step)
 	if s.engine.db != nil {
 		cc.DB = s.engine.db
 	}

@@ -1084,7 +1084,7 @@ var deferStep = stepSpec{
 		// would have minted at that same step.
 		deferID := rec.DeferID
 		if deferID == "" {
-			deferID = fmt.Sprintf("defer-%d", s.stepCount-1)
+			deferID = fmt.Sprintf("defer-%d", s.guestStepAt(rec.Step))
 		}
 		desc := rec.DeferDescription
 		if desc == "" {
@@ -1099,7 +1099,7 @@ var deferStep = stepSpec{
 	},
 	Fresh: func(c *stepCtx) int64 {
 		s := c.s
-		deferID := fmt.Sprintf("defer-%d", s.stepCount)
+		deferID := fmt.Sprintf("defer-%d", s.guestStepAt(s.stepCount))
 		c.Record(EventRecord{
 			Step:             s.stepCount,
 			EventType:        EventTypeDefer,

@@ -68,7 +68,8 @@ func pollOverWait(c *stepCtx, rec *EventRecord) overWaitKind {
 	}
 	// Replay of a delivery that interrupted this wait: only a MARKED record is read this way, so an unmarked pair (a wait that timed out, then the next
 	// call's poll found an update) replays exactly as before.
-	if next := s.stepCount + 1; next < len(s.history) {
+	// A trailing operator audit row does not make the wait row any less the last one (cleat#4535).
+	if next := s.nextVisible(s.stepCount + 1); next < len(s.history) {
 		if n := &s.history[next]; n.EventType == EventTypeUpdateReceived && n.UpdateInterruptsWait {
 			return overWaitReplay
 		}

@@ -187,7 +187,7 @@ func (s *execSession) childWorkflowWithVersion(ctx context.Context, m api.Module
 	var runID string
 	parentID := s.workflowID
 	if parentID == "" {
-		parentID = fmt.Sprintf("unknown-%s-%d", name, s.stepCount)
+		parentID = fmt.Sprintf("unknown-%s-%d", name, s.guestStepAt(s.stepCount))
 	}
 
 	s.engine.log().InfoContext(ctx, "childWorkflowWithVersion",
@@ -268,7 +268,7 @@ func (s *execSession) childWorkflowWithVersion(ctx context.Context, m api.Module
 		s.nowMs = rec.TimestampMs
 		s.stepCount++
 	} else {
-		runID = fmt.Sprintf("child-%s-%d", name, s.stepCount)
+		runID = fmt.Sprintf("child-%s-%d", name, s.guestStepAt(s.stepCount))
 		rec := EventRecord{
 			Step:              s.stepCount,
 			EventType:         EventTypeChildWorkflow,
@@ -955,7 +955,7 @@ func (s *execSession) runDetached(ctx context.Context, m api.Module, name, input
 	// No child-workflow store configured: an embedding that has none (dev runners, unit tests) cannot start anything, and child_workflow
 	// without a store does the same -- a synthesised id, recorded. Left as it was; whether that should be an error is a separate decision.
 	if runID == "" {
-		runID = fmt.Sprintf("detached-%s-%d", name, s.stepCount)
+		runID = fmt.Sprintf("detached-%s-%d", name, s.guestStepAt(s.stepCount))
 	}
 
 	rec := EventRecord{

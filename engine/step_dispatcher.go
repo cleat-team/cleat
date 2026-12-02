@@ -281,7 +281,7 @@ type stepSpec struct {
 	// records after it are left unread when replay leaves here. A call the guest's BODY recorded there is the case that ran twice (a guest that ignored the
 	// suspend word went on to make it): step refuses that as a divergence that consumes nothing (staleCallAfterPending; the message says what to do). What is
 	// still left unread, on purpose, is what is not that: a defer drain's own records (cleat#3429), a record expanded from a compaction (whose stamps are
-	// unknown), and a record that is no call's effect. Those are reported (a warning with the count) and named in
+	// unknown), and a record that is no call's effect (an operator's admin_action row is NOT among them: it is refused before replay leaves here, cleat#4535). Those are reported (a warning with the count) and named in
 	// a_host_call_never_leaves_replay_with_history_unread_test.go, whose entry probes both halves.
 	//
 	// WHAT A PENDING MARKER RESTS ON, a store invariant and not a rule of this field: the two child awaits tell "pending" from "answered" by an EMPTY
@@ -522,10 +522,15 @@ func (s *execSession) step(ctx context.Context, m api.Module, sp *stepSpec, args
 			}
 		}
 		if overPending {
+			// An operator's audit row after the step's own pending record: the answer would be written over that record, which a later row now follows
+			// (cleat#4535). Refused before anything is consumed, as staleCallDivergence is.
+			if j := s.operatorAuditRowAfter(s.stepCount); j >= 0 {
+				return s.pendingThenOperatorRowDivergence(ctx, m, sp, s.stepCount, j, args.outPtr, args.outMaxLen)
+			}
 			if later := s.staleCallAfterPending(s.stepCount + 1); later >= 0 {
 				return s.staleCallDivergence(ctx, m, sp, s.stepCount, later, args.outPtr, args.outMaxLen)
 			}
-			s.leaveReplayAtPending(sp, len(s.history)-s.stepCount-1)
+			s.leaveReplayAtPending(sp, s.visibleFrom(s.stepCount+1))
 		} else if c.unreadAtForeign > 0 {
 			s.leaveReplayAtPending(sp, c.unreadAtForeign)
 		} else if !c.reinvoking && !sp.StaysInReplayAtFrontier {
@@ -572,7 +577,7 @@ func (s *execSession) leaveReplay(sp *stepSpec) {
 // leaveReplayAtPending is leaveReplay for a step that found its OWN pending record and does not consume it (OverPending): stepCount is ON that record,
 // so the history is read to its last record when the pending one is last, which is the ordinary resume. Records after it are left unread. When one of them
 // records a call's EFFECT (staleCallAfterPending) the step refuses before it gets here: that call would run twice (cleat#4285). What reaches here is the
-// rest: a drain's records, a record whose stamp compaction dropped, and a record that is no effect, which are reported and not enforced because stopping a
+// rest: a drain's records, a record whose stamp compaction dropped, and a record that is no effect (not an operator's admin_action row, which is refused before this is reached: cleat#4535), which are reported and not enforced because stopping a
 // production run for them would trade a quiet, harmless re-read for a loud outage.
 func (s *execSession) leaveReplayAtPending(sp *stepSpec, unread int) {
 	if unread > 0 && s.engine != nil {
@@ -586,8 +591,8 @@ func (s *execSession) leaveReplayAtPending(sp *stepSpec, unread int) {
 // been told to stop at, or -1. Such a record means the guest ignored a suspension (cleat#4285): replaying PAST it would leave it unread and run the call again.
 //
 // A record is one only if ALL of these hold, and each exemption is a way a healthy history reaches this shape:
-//   - it is the effect of a call (isStoppableEvent, the engine's own list): an admin audit row or an update delivery can sit after a pending await in a
-//     healthy history, and re-reading them runs nothing twice;
+//   - it is the effect of a call (isStoppableEvent, the engine's own list): an update delivery can sit after a pending await in a healthy history, and re-reading it runs
+//     nothing twice. (An operator's admin_action row is refused before this is reached, because the answer would be written over the pending record: cleat#4535);
 //   - it carries neither drain stamp (InDeferPhase, InDeferSegment): a defer body that awaits a child during the guest's own drain records its later
 //     defers after the pending await by design (cleat#3429), the same exemption the host applies when it refuses (guestDrainIsExempt);
 //   - its stamps are KNOWN: it was read from an event row, or expanded from a compaction state by a build that carries the stamps (CompactionState.StampedFrom,
@@ -614,6 +619,22 @@ func (s *execSession) staleCallDivergence(ctx context.Context, m api.Module, sp 
 			"This history was written by a guest that ignored a child-await suspension before 0.6.0 (cleat#4285); replaying it would run that call a second time. "+
 			"Terminate or reset the workflow.",
 		p.Step, sp.Name, p.EventType, l.EventType, l.Step), outPtr, outMaxLen))
+}
+
+// pendingThenOperatorRowDivergence is the divergence for a step's own pending record followed by an operator's audit row (cleat#4535). It consumes nothing.
+// The text names what the row records, and assumes no route to it: a parent force-failed or terminated while it waited and then re-replayed, and a
+// resolve-step run on a live run, both leave this shape. A row expanded from a compaction carries no operation (compaction.go), so it says so.
+func (s *execSession) pendingThenOperatorRowDivergence(ctx context.Context, m api.Module, sp *stepSpec, pending, row int, outPtr, outMaxLen uint32) int64 {
+	p, r := &s.history[pending], &s.history[row]
+	op := "operation not recorded"
+	if r.Op != "" {
+		op = "operation " + r.Op
+	}
+	return sp.divergenceAnswer(s.reportReplayDivergence(ctx, m, fmt.Sprintf(
+		"replay divergence at step %d: %s found its own pending %s record followed by an operator's admin_action record (%s) at step %d. "+
+			"Its answer would be written over that pending record, which a later record now follows, and replay cannot do that (cleat#4535). "+
+			"This run cannot continue past this await; terminate it and start a new run.",
+		p.Step, sp.Name, p.EventType, op, r.Step), outPtr, outMaxLen))
 }
 
 // checkRecorded compares what a step's Fresh recorded with what its spec declared.

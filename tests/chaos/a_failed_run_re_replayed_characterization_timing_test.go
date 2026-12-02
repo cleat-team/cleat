@@ -9,8 +9,8 @@ package chaos
 // `expected call, got admin_action`, the other three measured on a moved base. A3a is a run that failed on a recorded call error. A3b is a run an
 // administrator force-failed while it was suspended in an await. A3c is built to be a run the wall-clock ceiling stops while a call is in flight; on this head the call completes first (MEASURED, see the A3c test), so its re-replay leg is UNMEASURED.
 //
-// THESE ARE CHARACTERIZATION TESTS, NOT ENDORSEMENTS. The A3d, A3a and A3b pins assert what re-replay does TODAY, including a failure that persists,
-// so that the fix for #4535 changes it deliberately. Each pin says which sha it was measured on. A repetition that could not reach the state it
+// THESE ARE CHARACTERIZATION TESTS, NOT ENDORSEMENTS. The A3d, A3a and A3b pins assert what re-replay does TODAY. Before the fix for #4535 A3d and A3b pinned a failure that persisted; the fix
+// changed them deliberately (see the pins), and A3a still pins the recorded call error replaying. Each pin says which sha it was measured on. A repetition that could not reach the state it
 // measures reports UNMEASURED, with the reason, and FAILS: it is never a skip and never a pass. ONE EXCEPTION, declared on the A3c test: its
 // all-miss outcome pins the wall-clock ceiling (rrPinCeiling), not re-replay, and logs the re-replay leg as UNMEASURED without failing.
 //
@@ -759,23 +759,22 @@ func TestChaosCharacterizationTheWallClockCeilingRecordsTheCallBeforeTheRunFails
 const rrTen = "00000000-0000-0000-0000-000000000000" // the default tenant, which is the `service` column of the audit rows (the operator), beside the operation name re_replay or force_fail
 
 var (
-	// MEASURED on base e98b52368c67 (2026-12-02, PostgreSQL 16.14, CLEAT_CHAOS_GUEST=go; command in the PR body), three of three repetitions identical. The fix for #4535
-	// changes these expectations. They characterize what re-replay does today, including a failure that persists; they are not an endorsement.
-	//
-	// A3d, the issue's device: the run fails AGAIN, on the re-replay's own audit row, which sits at the step where the guest's next call records.
+	// A3d and A3b were re-pinned DELIBERATELY by the fix for cleat#4535, which makes replay skip an operator's admin_action rows. Measured 2026-12-02 on the head of
+	// that fix over base 2e073edf (PostgreSQL 16.14, CLEAT_CHAOS_GUEST=go; command in the PR body), three of three repetitions identical.
+	// WAS (base e98b52368c67, and again on 2e073edf): the run failed AGAIN on `replay divergence at step N: expected call, got admin_action`, with B never run.
+	// IS: the run completes (status done) with A once and B once, and the await takes its HIT branch (the signal the run was waiting for).
+	// A completed run's history is not read back by this harness (the Hist column is empty), so the history is not pinned.
 	rrPinA3d = map[string][]rrPin{
-		"await_signal": {{Admin: "re-replay 200 queued_for_replay", Status: "failed", ErrHas: "replay divergence at step 2: expected call, got admin_action",
-			Calls: "A=1 HIT=0 MISS=0 B=0", Hist: "0:call chaos.A | 1:await_signals | 2:admin_action " + rrTen + ".re_replay"}},
-		"sleep": {{Admin: "re-replay 200 queued_for_replay", Status: "failed", ErrHas: "replay divergence at step 1: expected call, got admin_action",
-			Calls: "A=1 HIT=0 MISS=0 B=0", Hist: "0:call chaos.A | 1:admin_action " + rrTen + ".re_replay"}},
+		"await_signal": {{Admin: "re-replay 200 queued_for_replay", Status: "done", ErrHas: "", Calls: "A=1 HIT=1 MISS=0 B=1", Hist: ""}},
+		"sleep":        {{Admin: "re-replay 200 queued_for_replay", Status: "done", ErrHas: "", Calls: "A=1 HIT=0 MISS=0 B=1", Hist: ""}},
 	}
 	// A3a: the recorded call error is replayed (C is not requested again, D never runs), the run fails again with that error, and the audit row is appended last.
 	rrPinA3a = []rrPin{{Admin: "re-replay 200 queued_for_replay", Status: "failed", ErrHas: "retries exhausted",
 		Calls: "A=1 B=1 C=0+2f D=0", Hist: "0:call chaos.A | 1:call chaos.B | 2:call_attempt_failed chaos.C err | 3:call chaos.C err | 4:admin_action " + rrTen + ".re_replay"}}
-	// A3b: the run fails again on the audit row, where the await's own branch call (MISS or HIT) records, and the signal is accepted by a failed run.
-	rrPinA3b = []rrPin{{Admin: "force-fail 200 failed; re-replay 200 queued_for_replay", Status: "failed", ErrHas: "replay divergence at step 2: expected call, got admin_action",
-		Calls: "A=1 HIT=0 MISS=0 B=0", Note: "after re-replay: failed; signal accepted",
-		Hist: "0:call chaos.A | 1:await_signals | 2:admin_action " + rrTen + ".force_fail err | 3:admin_action " + rrTen + ".re_replay"}}
+	// A3b: WAS the run failing again on the audit row (step 2, `expected call, got admin_action`, B never run); IS completion, re-parked in the await and then
+	// answered by the signal, which a failed run accepts. Re-pinned deliberately by the fix for cleat#4535.
+	rrPinA3b = []rrPin{{Admin: "force-fail 200 failed; re-replay 200 queued_for_replay", Status: "done", ErrHas: "",
+		Calls: "A=1 HIT=1 MISS=0 B=1", Note: "after re-replay: re-parked; signal accepted", Hist: ""}}
 	// A3c has no pin for its re-replay leg: it is UNMEASURED on this head (see the test).
 	rrPinA3c []rrPin
 	// rrPinCeiling is the ceiling's outcome with SLOW at 20 s and at 40 s, measured on base e98b52368c67 (command in the PR body): the run fails, and SLOW and D are both recorded.

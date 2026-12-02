@@ -15,7 +15,7 @@ type CallContext struct {
 	// engine.DurableCallIdempotencyKey identifies a durable call: stable
 	// across a crash and a replay of the same logical step, because both
 	// come from state the engine already persists (the workflow's own id,
-	// and event_history's own step count) rather than from anything a retry
+	// and the call's step in event_history with operator audit rows not counted, which equals the recorded event's step until an operator acts on the run: cleat#4535) rather than from anything a retry
 	// recomputes. cleat#2614.
 	//
 	// USE THEM TO BUILD AN IDEMPOTENCY KEY, NOT AS A GENERAL SEQUENCE
