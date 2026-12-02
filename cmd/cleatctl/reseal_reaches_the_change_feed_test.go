@@ -70,7 +70,9 @@ func TestResealPayloadsReachesTheChangeFeedCopy(t *testing.T) {
 	k1, k2 := rawKey(t), rawKey(t)
 
 	var schema string
-	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
+	// Not current_schema(): the CI role is named cleat and migrations create a schema of that name, so "$user" resolves to
+	// an EMPTY schema there while the tables live where the migrations built them. Ask where the feed's meta table is.
+	if err := db.QueryRow(`SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = 'change_feed_meta' AND c.relkind = 'r'`).Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`SELECT admin.change_feed_enable($1)`, schema); err != nil {
@@ -177,7 +179,9 @@ func TestResealMatchesAChangeFeedRowByItsPrimaryKey(t *testing.T) {
 		t.Fatal("sensitiveTableSpecs has no workflow_changes spec")
 	}
 	var schema string
-	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
+	// Not current_schema(): the CI role is named cleat and migrations create a schema of that name, so "$user" resolves to
+	// an EMPTY schema there while the tables live where the migrations built them. Ask where the feed's meta table is.
+	if err := db.QueryRow(`SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = 'change_feed_meta' AND c.relkind = 'r'`).Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
 	const tenant = "00000000-0000-0000-0000-000000000000"
