@@ -49,6 +49,12 @@ type updateStateEnv struct {
 	deployed                   bool
 }
 
+// The worker's per-IP rate limit for this test's workers: requests a second, and the burst (cleat#4662; see start).
+const (
+	testRateLimit      = "10000"
+	testRateLimitBurst = "20000"
+)
+
 type updateStateWorker struct {
 	do   func(method, path, body string) (int, string)
 	out  *syncBuffer
@@ -104,7 +110,14 @@ func newUpdateStateEnv(t *testing.T) *updateStateEnv {
 // start boots a worker over the shared database with extra flags, and stops it when the subtest ends. t is the SUBTEST's, so a Fatalf stops the subtest.
 func (e *updateStateEnv) start(t *testing.T, extra ...string) *updateStateWorker {
 	t.Helper()
-	args := append([]string{"--driver=postgres", "--db=" + e.dsn, "--migrate-db=" + e.ownerDSN, "--api-addr=127.0.0.1:0"}, extra...)
+	// cleat#4662: this test's own polling (waitSettled reads every 5 ms) is DERIVED to be able to pass the worker's default per-IP limit (--rate-limit 100/s, burst 200:
+	// config.go), and a refused read is not what this test measures. MEASURED 2026-12-02 at the default limits, over 40 runs of the two "two updates in one wake" subtests and
+	// 3 runs of the rest (command in the PR body): busiest 1 s window 130 requests, 0 refused. The limits below are about 77 times that (rate) and 154 times (burst). They are
+	// finite, not 0, so the rate-limit middleware stays in the chain (READ: cmd/cleat-worker/main.go:2909-2914, the chain is built when either limit is above 0), and it refused
+	// 0 requests at these limits (MEASURED, the after-runs above). extra comes after, so a subtest can override either flag (READ: flag.Parse at cmd/cleat-worker/main.go:454
+	// calls flag.(*FlagSet).Set once per occurrence in order, and each call overwrites the value).
+	args := append([]string{"--driver=postgres", "--db=" + e.dsn, "--migrate-db=" + e.ownerDSN, "--api-addr=127.0.0.1:0",
+		"--rate-limit=" + testRateLimit, "--rate-limit-burst=" + testRateLimitBurst}, extra...)
 	cmd := exec.Command(e.bin, args...)
 	cmd.Env = os.Environ()
 	out := &syncBuffer{}
@@ -310,16 +323,12 @@ func TestAResolvedUpdatePromiseMeansItsStateIsStoredOnARealWorker(t *testing.T) 
 				p1 := w.sendUpdate(t, id, "first")
 				p2 := w.sendUpdate(t, id, "second")
 				w.waitSettled(t, id, p1, 20*time.Second)
-				got := readStateKey(w.do, id, "v")
-				if got != "1" && got != "2" {
-					t.Errorf("round %d: the read made right after the first update's promise resolved returned v=%q; want \"1\" (or \"2\" if the second has already finished). "+
-						"\"0\" is the cleat#4546 window: the promise settled in the middle of the segment, before the state its handler set was stored", r, got)
+				if got := readState(w.do, id, "v"); got.value != "1" && got.value != "2" {
+					t.Error(afterFirstUpdateMsg(r, got))
 				}
 				w.waitSettled(t, id, p2, 20*time.Second)
-				if final := readStateKey(w.do, id, "v"); final != "2" {
-					// Show what the API said, not only the decoded value: "" is what readStateKey answers for a reply it cannot decode, so the bare value cannot say which it was.
-					code, body := w.do("GET", "/api/workflows/"+id+"/query?key=v", "")
-					t.Errorf("round %d: after both updates v=%q; want \"2\" (read again: HTTP %d %s)", r, final, code, body)
+				if final := readState(w.do, id, "v"); final.value != "2" {
+					t.Error(afterBothUpdatesMsg(r, final))
 				}
 				_, _ = w.do("POST", "/api/workflows/"+id+"/signal", `{"signal_name":"done","payload":"x"}`)
 			}
@@ -345,8 +354,8 @@ func TestAResolvedUpdatePromiseMeansItsStateIsStoredOnARealWorker(t *testing.T) 
 			if s != "resolved" || r != `{"n":1}` {
 				t.Fatalf("the promise settled as %s %q; want resolved {\"n\":1} (the handler's answer, once its completion is durable)", s, r)
 			}
-			if got := readStateKey(w.do, id, "applied"); got != "1" {
-				t.Errorf("applied=%q right after the promise resolved; want \"1\": the state is stored before the promise settles even when the event write is refused", got)
+			if got := readState(w.do, id, "applied"); got.value != "1" {
+				t.Errorf("%s right after the promise resolved; want applied=\"1\": the state is stored before the promise settles even when the event write is refused", got)
 			}
 			// The event reaches history once the database is back (at the segment end, or on the replay after a release).
 			var completed int
@@ -435,14 +444,87 @@ func TestAResolvedUpdatePromiseMeansItsStateIsStoredOnARealWorker(t *testing.T) 
 	})
 }
 
-// readStateKey reads one published query key of a run and returns its value without the quotes the API wraps a JSON string in; "" when it cannot be read.
-func readStateKey(do func(method, path, body string) (int, string), id, key string) string {
-	_, b := do("GET", "/api/workflows/"+id+"/query?key="+key, "")
+// stateRead is one reply to GET /api/workflows/<id>/query?key=<key>: its status, its body, and the value decoded from it. value is "" unless the status is 200 and the body
+// decodes, so a refusal (the worker's rate limiter answers 429, cleat#4662) is never read as a stored empty value, and String names the status and body of THIS reply.
+type stateRead struct {
+	key    string
+	status int
+	body   string
+	value  string
+}
+
+func (r stateRead) String() string {
+	return fmt.Sprintf("%s=%q (HTTP %d %s)", r.key, r.value, r.status, r.body)
+}
+
+// readState reads one published query key of a run, once, and keeps the reply's status and body.
+func readState(do func(method, path, body string) (int, string), id, key string) stateRead {
+	status, b := do("GET", "/api/workflows/"+id+"/query?key="+key, "")
+	r := stateRead{key: key, status: status, body: b}
+	if status != http.StatusOK {
+		return r
+	}
 	var q struct {
 		Value string `json:"value"`
 	}
-	if err := json.Unmarshal([]byte(b), &q); err != nil {
-		return ""
+	if err := json.Unmarshal([]byte(b), &q); err == nil {
+		r.value = strings.Trim(q.Value, `"`)
 	}
-	return strings.Trim(q.Value, `"`)
+	return r
+}
+
+// readStateKey is readState's value, without the quotes the API wraps a JSON string in; "" when it cannot be read. For the caller that only polls for a value (startRun).
+func readStateKey(do func(method, path, body string) (int, string), id, key string) string {
+	return readState(do, id, key).value
+}
+
+// afterFirstUpdateMsg and afterBothUpdatesMsg are the failure texts of the two reads in the "two updates" loop. They print the reply the assertion judged, status and body
+// included, so a refusal reads as a refusal. TestAStateReadRefusedByTheRateLimiterIsNamedNotReadAsEmpty calls the same functions.
+func afterFirstUpdateMsg(round int, got stateRead) string {
+	return fmt.Sprintf("round %d: the read made right after the first update's promise resolved returned %s; want v=\"1\" (or \"2\" if the second has already finished). "+
+		"v=\"0\" with HTTP 200 is the cleat#4546 window: the promise settled in the middle of the segment, before the state its handler set was stored", round, got)
+}
+
+func afterBothUpdatesMsg(round int, got stateRead) string {
+	return fmt.Sprintf("round %d: after both updates %s; want v=\"2\"", round, got)
+}
+
+// cleat#4662: a state read refused by the rate limiter is named as a refusal, with its status and body, and never read as an empty value. No database: do is a stub.
+func TestAStateReadRefusedByTheRateLimiterIsNamedNotReadAsEmpty(t *testing.T) {
+	const refusal = `{"error":"rate limit exceeded","retry_after_ms":1000}`
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       string
+		wantValue  string
+		wantInText []string
+	}{
+		{"429 from the rate limiter", http.StatusTooManyRequests, refusal, "", []string{"HTTP 429", refusal}},
+		{"200 with a stored value", http.StatusOK, `{"key":"v","value":"\"2\""}`, "2", []string{`v="2"`, "HTTP 200"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked string
+			do := func(method, path, body string) (int, string) {
+				asked = method + " " + path
+				return tc.status, tc.body
+			}
+			got := readState(do, "run-1", "v")
+			if asked != "GET /api/workflows/run-1/query?key=v" {
+				t.Errorf("asked %q", asked)
+			}
+			if got.status != tc.status || got.body != tc.body || got.value != tc.wantValue {
+				t.Errorf("readState = {status %d, body %q, value %q}; want {status %d, body %q, value %q}", got.status, got.body, got.value, tc.status, tc.body, tc.wantValue)
+			}
+			if v := readStateKey(do, "run-1", "v"); v != tc.wantValue {
+				t.Errorf("readStateKey = %q; want %q", v, tc.wantValue)
+			}
+			for _, text := range []string{afterBothUpdatesMsg(5, got), afterFirstUpdateMsg(5, got)} {
+				for _, want := range tc.wantInText {
+					if !strings.Contains(text, want) {
+						t.Errorf("failure text %q does not carry %q", text, want)
+					}
+				}
+			}
+		})
+	}
 }
