@@ -569,6 +569,35 @@ or '-', starting with a letter or digit"}` otherwise), and unique per tenant (`4
 named \"<name>\" already exists"}`). The `201` response carries `id`, `url`, `secret_configured`,
 `events`, `enabled` and `name`; the secret is never returned.
 
+**List and find webhooks** (`handleListWebhooks`, `plugins/notifications/routes.go`). `GET /webhooks` answers a
+bare JSON array of the caller's live webhooks, newest first (`created_at`, then `id`, so webhooks created in
+the same instant have one order). It never returns a deleted webhook.
+
+| Parameter | Meaning |
+|---|---|
+| `name` | an exact name. It is checked as a name is, so a value that could never be a name is a `400`, and so is an empty one |
+| `name_prefix` | the webhooks whose name starts with this. It is checked as a name's characters are: 1 to 128 characters of `a-z`, `0-9`, `.`, `_` or `-`, starting with a letter or digit. It may be one character, and may end in `.`, `_` or `-`. An empty or uppercase prefix, or one with another character, is a `400`; `_` matches only `_`. It may be given once. With `name`, both apply |
+| `limit` | turns paging on: a positive integer, at most 1000. A value that is zero, negative or not a number is read as 100. An empty `limit=` is "not given" |
+| `cursor` | the `X-Next-Cursor` of the previous page, unchanged. Empty is "not given" (the first page). A cursor that does not decode, was issued for another tenant, `name` or `name_prefix`, or is repeated, is a `400` |
+
+A request with neither `limit` nor `cursor` is not paged: it returns every match, as it did before these
+parameters existed. When paging, the response carries an `X-Next-Cursor` header if (and only if) a further
+webhook exists, so the last page has none; the body is still a bare array. A cursor is for one listing: keep
+`name` and `name_prefix` the same from page to page, and `limit` may change.
+
+An app that names each webhook `<owner>.<suffix>` lists one owner's webhooks like this:
+
+```bash
+curl -si -H "X-Cleat-API-Key: $CLEAT_API_KEY" \
+  "http://localhost:8080/webhooks?name_prefix=practice-42.&limit=100"
+# HTTP/1.1 200 OK
+# X-Next-Cursor: dzE6...            (only when more follow)
+# [{"id": "...", "name": "practice-42.3f9a1c0b7d2e", ...}, ...]
+
+curl -s -H "X-Cleat-API-Key: $CLEAT_API_KEY" \
+  "http://localhost:8080/webhooks?name_prefix=practice-42.&limit=100&cursor=dzE6..."
+```
+
 `events` is stored and returned and nothing more. `send_webhook` selects the webhook by `id` and
 never compares the event type with `events`, so setting it neither subscribes the webhook to
 anything nor filters what is delivered.

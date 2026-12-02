@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,6 +118,11 @@ const webhookNameIndex = "uq_webhook_config_tenant_name"
 var webhookNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 
 const webhookNameRule = "name must be 1 to 128 characters of a-z, 0-9, '.', '_' or '-', starting with a letter or digit"
+
+// webhookNamePrefixRule is what a name_prefix may be. A string is a prefix of some valid name if and only if
+// it is itself a valid name, so it is checked with validWebhookName; it may be shorter than a name and may end
+// in '.', '_' or '-'.
+const webhookNamePrefixRule = "name_prefix must be 1 to 128 characters of a-z, 0-9, '.', '_' or '-', starting with a letter or digit (it may end in '.', '_' or '-')"
 
 func validWebhookName(n string) bool { return webhookNamePattern.MatchString(n) }
 
@@ -317,6 +323,18 @@ func (p *Plugin) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 // ---- GET /webhooks ----
 
+// handleListWebhooks lists the caller's live webhooks, newest first (created_at DESC, then id DESC, so rows
+// with an equal timestamp have one order). The answer is a bare JSON array.
+//
+// Filters: ?name= is an exact lookup (cleat#3538); ?name_prefix= (cleat#4547) keeps the names that start
+// with it. Both are checked as names are, so a value that could never match is a 400 and a typo reads as a
+// typo; an empty value of either is a 400, and a one-character prefix is allowed. When both are sent both
+// apply. A repeated name_prefix or cursor is a 400; a repeated name uses its first value, as before.
+// '_' in a prefix is matched literally.
+//
+// Paging is on only when a non-empty limit or cursor is sent: limit is a positive integer (else 100, at
+// most 1000) and the cursor is the X-Next-Cursor of the previous page, present only when a further row
+// exists. A request with neither returns every match, as it always did.
 func (p *Plugin) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 	tid, ok := auth.TenantIDFromRequest(r)
 	if !ok {
@@ -324,25 +342,73 @@ func (p *Plugin) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ?name= is a lookup by the caller-set name (cleat#3538): the answer is still a list, of one webhook
-	// or none, so a client reads it the same way as an unfiltered list. A name that could never exist is
-	// a 400 rather than an empty list, so a typo reads as a typo.
-	query := `
-			SELECT id, url, secret_configured, events, enabled, created_at, updated_at, name
-			FROM webhook_config
-			WHERE tenant_id = $1 AND deleted_at IS NULL`
-	args := []any{tid}
-	if q := r.URL.Query(); q.Has("name") {
+	q := r.URL.Query()
+	var namePtr, prefixPtr *string
+	if q.Has("name") {
 		name := q.Get("name")
 		if !validWebhookName(name) {
 			p.writeError(w, 400, webhookNameRule)
 			return
 		}
-		query += ` AND name = $2`
-		args = append(args, name)
+		namePtr = &name
+	}
+	if q.Has("name_prefix") {
+		if len(q["name_prefix"]) != 1 {
+			p.writeError(w, 400, "name_prefix may be given once")
+			return
+		}
+		prefix := q.Get("name_prefix")
+		if !validWebhookName(prefix) {
+			p.writeError(w, 400, webhookNamePrefixRule)
+			return
+		}
+		prefixPtr = &prefix
+	}
+	hash := webhookListHash(tid, namePtr, prefixPtr)
+	var pos *webhookListPosition
+	if q.Has("cursor") {
+		if len(q["cursor"]) != 1 {
+			p.writeError(w, 400, "cursor may be given once")
+			return
+		}
+		if raw := q.Get("cursor"); raw != "" {
+			got, err := decodeWebhookListCursor(raw, hash)
+			if err != nil {
+				p.writeError(w, 400, err.Error())
+				return
+			}
+			pos = &got
+		}
+	}
+	paging := q.Get("limit") != "" || pos != nil
+	limit := webhookListLimit(q.Get("limit"))
+
+	query := `
+			SELECT id, url, secret_configured, events, enabled, created_at, updated_at, name
+			FROM webhook_config
+			WHERE tenant_id = $1 AND deleted_at IS NULL`
+	args := []any{tid}
+	next := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	if namePtr != nil {
+		query += ` AND name = ` + next(*namePtr)
+	}
+	if prefixPtr != nil {
+		query += ` AND name LIKE ` + next(likePrefixPattern(*prefixPtr)) + ` ESCAPE '!'`
+	}
+	if pos != nil {
+		// Expanded form of (created_at, id) < ($k, $k+1): valid on all three dialects. The time is bound
+		// twice, as two placeholders, so MySQL's by-appearance binding is not relied on for a repeat.
+		query += ` AND (created_at < ` + next(pos.CreatedAt) + ` OR (created_at = ` + next(pos.CreatedAt) + ` AND id < ` + next(pos.ID) + `))`
 	}
 	query += `
-			ORDER BY created_at DESC`
+			ORDER BY created_at DESC, id DESC`
+	if paging {
+		// One more than the page, to know whether a further row exists.
+		query += ` ` + plugin.LimitClause(next(limit+1), p.dialect)
+	}
 
 	rows, err := p.db.Query(r.Context(), query, args...)
 	if err != nil {
@@ -360,11 +426,27 @@ func (p *Plugin) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 		)
 		if err := plugin.ScanRow(rows, &c.ID, &c.URL, &c.SecretConfigured, &eventsRaw, &c.Enabled, &c.CreatedAt, &c.UpdatedAt, &c.Name); err != nil {
 			p.logger.Error("notifications: scan webhook", "error", err)
+			if paging {
+				// A skipped row would make a short page read as the last one.
+				p.writeError(w, 500, "failed to list webhooks")
+				return
+			}
 			continue
 		}
 		c.TenantID = tid
 		json.Unmarshal(eventsRaw, &c.Events)
 		configs = append(configs, c)
+	}
+	if paging {
+		if err := rows.Err(); err != nil {
+			p.logger.Error("notifications: list webhooks", "error", err)
+			p.writeError(w, 500, "failed to list webhooks")
+			return
+		}
+		if len(configs) > limit {
+			configs = configs[:limit]
+			w.Header().Set(hdrWebhookNextCursor, encodeWebhookListCursor(hash, configs[limit-1]))
+		}
 	}
 
 	if configs == nil {
