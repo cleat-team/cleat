@@ -7,7 +7,7 @@ package chaos
 // Four cases on PostgreSQL, black box: a real cleat-worker started with --enable-admin-api, a real database, the harness's recording service.
 // A3d is the issue's own device (a stored checksum corrupted, then restored) and is the known-positive: if it does not reproduce the issue's
 // `expected call, got admin_action`, the other three measured on a moved base. A3a is a run that failed on a recorded call error. A3b is a run an
-// administrator force-failed while it was suspended in an await. A3c is a run the wall-clock ceiling stopped while a call was in flight.
+// administrator force-failed while it was suspended in an await. A3c is built to be a run the wall-clock ceiling stops while a call is in flight; on this head the call completes first (MEASURED, see the A3c test), so its re-replay leg is UNMEASURED.
 //
 // THESE ARE CHARACTERIZATION TESTS, NOT ENDORSEMENTS. The A3d, A3a and A3b pins assert what re-replay does TODAY, including a failure that persists,
 // so that the fix for #4535 changes it deliberately. Each pin says which sha it was measured on. A repetition that could not reach the state it
@@ -39,7 +39,7 @@ const (
 	rrInstanceTO = "2s"
 )
 
-// rrHistRow is one event_history row. Pending is the write-ahead-intent state: intent_at set and checksum NULL, which is what ReReplay refuses on.
+// rrHistRow is one event_history row. Pending is the write-ahead-intent state: intent_at set and checksum NULL, which is what ReReplay refuses on (READ: engine/callintent.go isPendingIntent, checked in engine/admin_ops.go ReReplay).
 type rrHistRow struct {
 	Step              int
 	Type, Service, Op string
@@ -217,7 +217,7 @@ func rrCalls(svc *service, run string, names ...string) string {
 
 func rrTerminal(s string) bool {
 	switch s {
-	case "done", "completed", "failed", "terminated", "dead_lettered":
+	case "done", "failed", "terminated", "dead_lettered":
 		return true
 	}
 	return false
@@ -240,7 +240,7 @@ func rrStart(t *testing.T, env *env, key *string, tag string, rep int, ops []op,
 	args := append([]string{"--api-addr", c.addr, "--enable-admin-api"}, residencyOff...)
 	args = append(args, extra...)
 	c.w = startWorker(t, env.bin, c.queue, env.svc.srv.URL, args...)
-	// /readyz answers 200 once the worker serves its API; no fixed sleep.
+	// READ (cmd/cleat-worker): /readyz answers 200 once the worker serves its API; no fixed sleep.
 	var last string
 	for deadline := time.Now().Add(rrAwait); ; time.Sleep(100 * time.Millisecond) {
 		select {
@@ -538,9 +538,9 @@ func TestChaosCharacterizationReReplayOfARunFailedByACorruptedChecksum(t *testin
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-// A3a: a run that failed on a RECORDED call error, after calls A and B. call_retry is the operation that records a call's error and ends the run
-// `failed`: a plain `call` cannot be made to fail (its request body carries no `fail`), and call_retry with its attempts exhausted records a
-// terminal call event with the error set. Fail:2 with Attempts:2 makes two failed arrivals; a third arrival (a re-request of C) would succeed.
+// A3a: a run that failed on a RECORDED call error, after calls A and B. call_retry is the operation that records a call's error and ends the run in a terminal
+// failure (MEASURED: `dead_lettered` on this head, see below): a plain `call` cannot be made to fail (READ: testdata/chaosscript/workflow.go, its request
+// body carries no `fail`), and call_retry with its attempts exhausted records a terminal call event with the error set (READ, same file). Fail:2 with Attempts:2 makes two failed arrivals; a third arrival (a re-request of C) would succeed.
 
 func rrA3a(t *testing.T, env *env, key *string, rep int) *rrResult {
 	r := &rrResult{Case: "A3a", Rep: rep}
@@ -651,8 +651,9 @@ func TestChaosCharacterizationReReplayOfARunForceFailedWhileItAwaitsASignal(t *t
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-// A3c: the wall-clock ceiling stops a run while a call is in flight. The worker declares chaos.SLOW write-ahead-intent (a worker flag, not a product
-// change), because without it a plain call writes no pending intent row and the precondition could not hold. The precondition is read TWICE: when the
+// A3c: the case is built so the wall-clock ceiling would stop a run while a call is in flight (on this head it does not; see the A3c note below). The
+// worker declares chaos.SLOW write-ahead-intent (a worker flag, not a product
+// change), because (READ: engine/callintent.go) without it a plain call writes no pending intent row and the precondition could not hold. The precondition is read TWICE: when the
 // status first settles, and after SLOW's delay has elapsed plus 3s, because a late completion could rewrite the row; the second read decides.
 
 func rrA3c(t *testing.T, env *env, key *string, delayMs, rep int) *rrResult {
@@ -705,15 +706,15 @@ func rrA3c(t *testing.T, env *env, key *string, delayMs, rep int) *rrResult {
 		}
 		r.Admin = append(r.Admin, rrReReplay(t, env, c.addr, c.key, c.run))
 		if last := r.Admin[len(r.Admin)-1]; !last.Engine || last.Code != 200 {
-			return r.unmeasured("second re-replay: %s", last.Why)
+			return r.unmeasured("second re-replay: %s", last.Short())
 		}
 	}
 	rrFinal(t, c, r, rrAwait)
 	return r
 }
 
-// THE A3c OUTCOME ON THIS HEAD, AND WHAT THIS TEST CLAIMS. Measured (see the PR): the ceiling does not end the run with SLOW in flight. A host call does
-// not get the ceiling's context (engine/executor.go), so the guest's blocked call returns, its result is recorded, and the guest goes on to its next
+// THE A3c OUTCOME ON THIS HEAD, AND WHAT THIS TEST CLAIMS. MEASURED (see the PR): the ceiling does not end the run with SLOW in flight. The reason is
+// READ, not measured: a host call does not get the ceiling's context (engine/executor.go), so the guest's blocked call returns, its result is recorded, and the guest goes on to its next
 // call before the run is failed with "execution timed out". SLOW's row is therefore complete on both reads, ReReplay's pending-intent branch is never
 // reached, and THE RE-REPLAY LEG OF A3c IS UNMEASURED. This test does not claim to have measured it. In that outcome it pins only what it did
 // measure, the ceiling's own result, and logs the UNMEASURED line on every run. The re-replay leg (rrA3c, after its precondition) is kept so that a
