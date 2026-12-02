@@ -20,9 +20,6 @@ import (
 )
 
 func TestACancellationObservedEventRoundTripsOnEveryStore(t *testing.T) {
-	if testing.Short() {
-		t.Skip("no database in -short mode; every per-dialect subtest would skip")
-	}
 	cases := []EventRecord{
 		{Step: 0, EventType: EventTypeCancellationObserved, Response: "stop", TimestampMs: 1_700_000_000_000},
 		{Step: 1, EventType: EventTypeCancellationObserved, Response: "arrêt — 停止", CancelPollOrdinal: 2, TimestampMs: 1_700_000_001_000},
