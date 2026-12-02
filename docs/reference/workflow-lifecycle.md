@@ -295,6 +295,23 @@ and not omitted, and `created_at` is absent rather than a time the worker made u
 (cleat#1170). Replay answers "you already did this"; a changed payload means you did something else,
 and returning the first result would hide that.
 
+**For a start, "payload" means the request's `input` field**, with `entry_point` merged into it
+when one is sent; the definition is checked on its own. It is compared as a digest of the input
+after it is decoded and encoded again (`IdempotencyInputDigest`), so key order and whitespace do
+not matter and a changed value does. A field the application generates per call, such as its own
+`request_id` or a `submitted_at` time, therefore makes a genuine retry of one client request a
+different request, refused with `409` and `detail: "idempotency_key_input_mismatch"` (cleat#4542).
+The response's `error` text names the stored and the presented digest in an abbreviated form
+today (`checkIdempotencyInput`); its wording is not a contract, so branch on `detail`. Keep
+generated fields out of the input and derive ids from the run id; how numbers and invalid JSON
+compare is in
+[Start idempotency: what is compared](../how-to/design-an-application-on-cleat.md#start-idempotency-what-is-compared).
+
+Two **first** uses of one key with different inputs that race end the same way: the one that holds
+the key gets its `201`, and the other, once it has waited on the key as in case **b** below, is
+refused with the same `409`, not given a replay. This is read from the start path that `StartNewRun`
+and `StartNewRunWithOptions` share in each store; no test demonstrates it.
+
 *A request with **no** key keeps its old behaviour.* No header means no token, not an empty one — so
 two callers who both send nothing do not collide, and a caller may still send the same signal twice
 on purpose. The flag is present and `false`.
