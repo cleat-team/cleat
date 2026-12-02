@@ -2176,6 +2176,10 @@ type Worker struct {
 
 	// claimTenantsPerTick bounds how many tenants one rotating tick polls.
 	claimTenantsPerTick int
+	// idlePassPeriod is the idle sleep after a completed empty pass over the tenant list, once the ladder
+	// reaches maxIdleTicks (cleat#3552). Zero (the struct's zero value) is the per-tick backoff; the 30 s
+	// default lives in the flag.
+	idlePassPeriod time.Duration
 
 	// tenantRotation is the cursor the claim resumes from. Worker-local: see
 	// the type's doc for why there is no shared counter table.
@@ -3291,13 +3295,46 @@ func (w *Worker) startPluginBackground() {
 }
 
 // maxIdleTicks caps the dispatch loop's progressive idle backoff at
-// maxIdleTicks * pollInterval.
+// maxIdleTicks * pollInterval. In by-pass mode (idleByPass) it is the number of rungs: from the
+// maxIdleTicks-th completed empty pass on, the sleep is --idle-pass-period instead.
 //
 // Package-scoped rather than function-local so a test can bind to the real
 // value instead of a copy: TestTheRunnableCountIsAskedOnlyAtFullBackoff asserts
 // the runnable count is asked exactly once per idle streak, which is only
 // meaningful against the same number the loop uses.
 const maxIdleTicks = 6
+
+// idleSleep is the idle branch's sleep for rung idleTicks (already incremented). Without by-pass it is
+// exactly the pre-cleat#3552 expression, cap included. With by-pass and a positive period, rungs
+// 1..maxIdleTicks-1 are unchanged and every rung from maxIdleTicks on is the period. A zero period
+// never yields a zero sleep.
+func idleSleep(idleTicks int, poll, period time.Duration, byPass bool) time.Duration {
+	if byPass && period > 0 && idleTicks >= maxIdleTicks {
+		return period
+	}
+	if idleTicks > maxIdleTicks {
+		idleTicks = maxIdleTicks
+	}
+	return time.Duration(idleTicks) * poll
+}
+
+// idleByPass reports whether the idle backoff counts passes. It needs a positive period,
+// claim-across-tenants on, and a rotating claim that has actually run (not the fallback: MySQL,
+// sharded workers, no store factory).
+func (w *Worker) idleByPass() bool {
+	return w.idlePassPeriod > 0 && w.claimAcrossTenants && w.tenantRotation.active()
+}
+
+// dispatchHealthInterval is the interval dispatchLoop registers with the health tracker, which calls a
+// loop stale after 6x it (healthTracker.isStale). Without by-pass it is --poll, as before. With
+// by-pass the longest idle gap between two ticks is the period plus the tick's own work, so this
+// returns period/maxIdleTicks + poll: six of those are the period plus 6x --poll of margin.
+func dispatchHealthInterval(poll, period time.Duration, byPass bool) time.Duration {
+	if !byPass || period <= 0 {
+		return poll
+	}
+	return period/maxIdleTicks + poll
+}
 
 func (w *Worker) dispatchLoop() {
 	defer w.wg.Done()
@@ -3308,6 +3345,7 @@ func (w *Worker) dispatchLoop() {
 
 	const maxBatchSize = 20 // cap claims per query to avoid oversized batches
 	idleTicks := 0
+	healthWidened := false
 
 	for {
 		// A backstop for every `continue` below that leaves a claim pass early: a reservation never outlives the pass that made it (cleat#4684).
@@ -3487,11 +3525,20 @@ func (w *Worker) dispatchLoop() {
 
 		if len(wfs) == 0 {
 			// No work found — progressive backoff.
-			idleTicks++
-			sleep := time.Duration(idleTicks) * w.pollInterval
-			if idleTicks > maxIdleTicks {
-				sleep = maxIdleTicks * w.pollInterval
+			byPass := w.idleByPass()
+			if byPass && !healthWidened {
+				// Before any sleep this branch takes in by-pass mode, so the tracker never judges a
+				// period-long sleep against 6x --poll (cleat#3552; READ: healthTracker.isStale).
+				w.healthTracker.setInterval("dispatch", dispatchHealthInterval(w.pollInterval, w.idlePassPeriod, true))
+				healthWidened = true
 			}
+			if byPass && w.tenantRotation.passIncomplete() {
+				// The pass over the tenant list is not finished: the next chunk now, no sleep,
+				// idleTicks unchanged (cleat#3552).
+				continue
+			}
+			idleTicks++
+			sleep := idleSleep(idleTicks, w.pollInterval, w.idlePassPeriod, byPass)
 
 			// A zero claim has two meanings and this loop cannot tell them
 			// apart: ClaimWorkflows uses FOR UPDATE SKIP LOCKED (READPAST on

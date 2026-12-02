@@ -134,7 +134,7 @@ The latency and cost arithmetic does not work.
 The default poll interval is 500 ms (`cmd/cleat-worker/config.go:82`), and the `LISTEN`/`NOTIFY`
 fast path is PostgreSQL-only — `startNotifyListener` is built on `lib/pq`
 (`cmd/cleat-worker/notify.go:27`). On MySQL or SQL Server the median wait before a started run is
-even claimed is therefore around half the poll interval, before any work happens.
+even claimed is therefore around half the poll interval before any work happens (around half `--idle-pass-period` for an idle worker that claims across tenants, since cleat#3552).
 
 The write cost is worse than the latency. A run costs an insert into `workflow_instances`, a claim
 UPDATE, event-history writes per step, and a completion write. Serving `GET /widgets` that way is

@@ -395,7 +395,7 @@ pool answered, only whether the database is reachable.
 | duration | `500ms` | Poll interval when no work is found |
 
 How long the worker waits between dispatch-loop iterations when no runnable
-workflows are found. Uses progressive backoff up to 6x this value. A run this worker suspended on a timer is claimed when the timer comes due, not at the next backoff tick (cleat#4491); a suspended signal wait on MySQL or SQL Server still waits for the next tick.
+workflows are found. Without `--claim-across-tenants` (or with `--idle-pass-period 0`, on MySQL, or on a sharded worker) it uses a per-tick progressive backoff up to 6x this value. When claiming across tenants it backs off per completed pass over the tenant list: 1x to 5x this value, then `--idle-pass-period` (see that entry). A run this worker suspended on a timer is claimed when the timer comes due, not at the next backoff tick (cleat#4491); a suspended signal wait on MySQL or SQL Server still waits for the next tick.
 
 With `--resident-max-runs` above zero it is also how often a run held through a
 signal wait checks the store for its signal, which bounds how long a signal can
@@ -510,7 +510,7 @@ A durable sleep that is due soon can be **held on the worker** instead of suspen
 |------|---------|-------------|
 | int | `1024` | Most runs held in memory through a wait that is due soon, a ceiling on the count; 0 turns residency off |
 
-**On by default since 0.6.0 (cleat#4162). Since cleat#4377 this is a ceiling and not the usual limit:** the memory budget (`--resident-memory-percent`) is what normally decides how many runs a worker holds, and 1024 is the largest count the scheduler was measured at. It was 8, "a conservative guess, not a measured optimum", until then; tuning on real workflows is cleat#4187. **If a worker dies while it holds runs, their wakes are delayed until the runs are reclaimed.** The kill-while-held scenario (`tests/chaos`, `TestChaosSigkillWhileAHeldRunSleepsThenReclaim`) kills a worker mid-hold and shows the run is reclaimed and every effect happens exactly once. The wake is delayed because a held run is still assigned to the dead worker, so only the reaper can take it, while a suspended run is simply claimable at its wake time. **What it costs, measured with a real kill at the defaults and no shortened lease** (effect A, an 8 s sleep, effect B; three runs on PostgreSQL, the surviving worker's reaper already past its start-up grace): **without the held-run fast path** (0.6.0) the run was reclaimed 48 to 49 s after the kill and the second effect came **49 to 50 s** after the first. That is consistent with the reclaim window (about 47 s at the default `--heartbeat`, from the formula in `--heartbeat`'s help) plus a reaper tick, which is derived, not measured. With residency off the second effect came **9.2 to 9.5 s** after the first (measured by cleat-review3 in the test harness, on one loaded machine). **With the held-run fast path (`--held-reclaim-after`, cleat#4275)** the same measurement gave **19 to 20 s** (three runs, A to B 19.2 to 19.8 s after the kill). The test harness's own `TestChaosSigkillWhileAHeldRunSleepsThenReclaim` shortens the dead worker's lease, so its 40 to 41 s figure is not the production delay. **Not measured:** where in the heartbeat and the reaper's tick a kill falls (expect up to about 10 s more, derived), a reaper on a worker that has only just started (it also waits out its start-up grace), and MySQL and SQL Server. **In short: a worker crash during a hold delays the sleeping run's wake to the reaper's reclaim, about 50 s measured without the fast path and about 20 s with it, against about 9 s with residency off; every effect still happens exactly once.** A worker that is draining or cordoned, or at its memory hard limit, already sends every held run back (tested).
+**On by default since 0.6.0 (cleat#4162). Since cleat#4377 this is a ceiling and not the usual limit:** the memory budget (`--resident-memory-percent`) is what normally decides how many runs a worker holds, and 1024 is the largest count the scheduler was measured at. It was 8, "a conservative guess, not a measured optimum", until then; tuning on real workflows is cleat#4187. **If a worker dies while it holds runs, their wakes are delayed until the runs are reclaimed.** The kill-while-held scenario (`tests/chaos`, `TestChaosSigkillWhileAHeldRunSleepsThenReclaim`) kills a worker mid-hold and shows the run is reclaimed and every effect happens exactly once. The wake is delayed because a held run is still assigned to the dead worker, so only the reaper can take it, while a suspended run is simply claimable at its wake time. **What it costs, measured with a real kill at the defaults and no shortened lease** (effect A, an 8 s sleep, effect B; three runs on PostgreSQL, the surviving worker's reaper already past its start-up grace): **without the held-run fast path** (0.6.0) the run was reclaimed 48 to 49 s after the kill and the second effect came **49 to 50 s** after the first. That is consistent with the reclaim window (about 47 s at the default `--heartbeat`, from the formula in `--heartbeat`'s help) plus a reaper tick, which is derived, not measured. With residency off the second effect came **9.2 to 9.5 s** after the first (measured by cleat-review3 in the test harness, on one loaded machine). **With the held-run fast path (`--held-reclaim-after`, cleat#4275)** the same measurement gave **19 to 20 s** (three runs, A to B 19.2 to 19.8 s after the kill). The test harness's own `TestChaosSigkillWhileAHeldRunSleepsThenReclaim` shortens the dead worker's lease, so its 40 to 41 s figure is not the production delay. **Not measured:** where in the heartbeat and the reaper's tick a kill falls (expect up to about 10 s more, derived), a reaper on a worker that has only just started (it also waits out its start-up grace), and MySQL and SQL Server. **In short: a worker crash during a hold delays the sleeping run's wake to the reaper's reclaim, about 50 s measured without the fast path and about 20 s with it, against about 9 s with residency off; every effect still happens exactly once.** A worker that is draining or cordoned, or at its memory hard limit, already sends every held run back (tested). **Since cleat#3552 the claim of a reclaimed run can come up to `--idle-pass-period` after the reclaim** on an idle surviving worker that claims across tenants, because a reclaim sends no NOTIFY and does not wake the dispatch loop (READ: `ReapStaleInstances`, `notifyTerminal`); the figures above were measured before that change (see `--idle-pass-period`).
 
 A held run keeps its instance and one OS thread (measured: about one thread per held instance, 1053 for 1024 Go instances), so this is also a bound on threads. 1024 is the largest count measured; the thread cost above it was not.
 
@@ -1926,8 +1926,9 @@ RLS context. Nothing is exempt from a policy and nothing has to be granted — a
 which point leaving a non-default tenant's work unexecuted by default stopped
 being caution and became a surprise.
 
-**With one tenant this costs one query per tick** — the tenant list — and
-nothing else changes. Set it to `false` to hold a worker to its own tenant.
+**With one tenant this costs one query per tick** — the tenant list. It also
+makes the idle backoff count passes over the list (see `--idle-pass-period`).
+Set it to `false` to hold a worker to its own tenant.
 
 Their **schedules** are the other half, and this flag covers both. The firing
 loop reads due schedules tenant by tenant, each read under that tenant's own RLS
@@ -2035,6 +2036,78 @@ not which tenants get served.
 The default sits above the batch sizes a dispatch tick usually asks for, so in
 the common case the limit fills before the ceiling is reached and the ceiling
 costs nothing. `0` uses the default.
+
+### --idle-pass-period
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `30s` | How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for |
+
+`--idle-pass-period` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant.
+
+An idle worker sleeps only after a completed empty pass over every tenant it
+claims for. That is every tenant, the worker's own included, and a deployment
+with one tenant (READ: `listTenantsToServe` lists every tenant, and a one-tenant
+tick completes a pass). A pass that is not finished goes straight on to the next
+`--claim-tenants-per-tick` tenants with no sleep. The first five completed empty
+passes sleep 1x to 5x `--poll`; from the sixth on the sleep is this period.
+Before cleat#3552 the worker slept after every chunk of tenants, so one pass
+over many tenants took minutes of sleeping and a lone busy tenant was starved.
+
+`0` restores the per-tick backoff (up to 6x `--poll`). A negative value is
+refused at startup. A period at or below `--poll` makes an idle worker sweep
+every tenant almost continuously.
+
+How it behaves (DERIVED from `recordTick` and the dispatch loop's idle branch):
+
+- A tick that finds work restarts the pass. While any tenant gets work at least
+  once per pass, the worker never completes a pass and sweeps every tenant
+  back to back. That is what serves a lone busy tenant.
+- A wake (a PostgreSQL NOTIFY, a finished child, a timer this worker suspended)
+  starts a new pass: the next chunk, then the rest of the pass with no sleep
+  unless a chunk finds work. On PostgreSQL every NOTIFY to an idle worker costs
+  up to one pass of about N / `--claim-tenants-per-tick` ticks.
+- The dispatch loop's health check allows `period/6 + --poll` per interval in
+  this mode, so a wedged dispatch loop is reported after about one period plus
+  6x `--poll` (33 s at the defaults), not 3 s (READ: `dispatchHealthInterval`).
+- The dispatch tick also drives the memory controller (READ: `dispatchLoop`).
+  A worker below its `--concurrency` limit that finds nothing new to claim
+  ticks once per period in this mode. On it, sending held runs back at the
+  memory hard limit can happen up to one period late, and the memory,
+  concurrency-limit, queue-depth and wasm-cache gauges can be up to one period
+  old. A worker at its `--concurrency` limit waits for a slot at `--poll` and is
+  not affected.
+- After a worker dies, a surviving worker claims the reclaimed runs at its next
+  tick. On an idle worker in this mode that can be up to one period after the
+  reclaim, because a reclaim sends no NOTIFY and does not wake the loop (READ:
+  `ReapStaleInstances`, `notifyTerminal`).
+- A cordon (`POST /api/admin/drain`) only sets a flag and wakes nothing. An idle
+  worker that holds runs sends them back at its next tick, so
+  `GET /api/admin/drain` can report `complete` up to one period later than
+  before (READ: `handleDrainStart`, and the drain branch at the top of
+  `dispatchLoop`). SIGTERM is not affected: `gracefulShutdown` sends held runs
+  back itself.
+- On PostgreSQL, a worker on a connection that bypasses the row policies notices
+  a second tenant created after it started, and stops, within up to one period
+  once idle (READ: `checkRuntimeTenantIsolation`). See
+  `docs/explanation/postgresql-schema.md`.
+
+**What a long period costs.** On SQL Server, and on PostgreSQL when the listener
+is down or disabled, a new run in an idle tenant waits up to one period. On
+PostgreSQL with the listener up the same wait applies to a notification the
+listener lost, to a timer due in a tenant another worker suspended, and to a
+restart. MEASURED on cleat#3552 (comments 7331705118 and 7343331803, the later
+one winning where they differ), first notice of a new run in an idle tenant at
+N=200: PostgreSQL without a wake, mean 16.1 s, worst 29.8 s, from ONE run; SQL
+Server, mean 16.4 s, worst 29.4 s over 3 repeats, all-trials figures, most idle
+trials under host load above 4 (4 clean trials of 24); against `develop`'s 38.4 s
+and 38.5 s.
+
+The idle cost grows as N divided by the period (DERIVED, not measured): about
+130 statements per second at N=1,000 and 30 s on PostgreSQL, against a flat 21.8;
+on SQL Server 7 batches per tenant visit x N / period, so about 46 batches per
+second at N=200 in the steady state (about 1.3x the flat 36) and about 230 at
+N=1,000 (about 6x). A deployment that wants the flat cost sets a longer period.
 
 ### Why SQL Server's opt-in exists, and what it still does
 

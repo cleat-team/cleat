@@ -18,7 +18,7 @@ dispatchLoop:
     4. Claim sticky workflows (low-contention fast path)
     5. Fill remaining capacity with general batch claim
     6. For each claimed instance: go executeWorkflow(wf)
-    7. If no work found: progressive backoff (up to 6x pollInterval)
+    7. If no work found: when claiming across tenants (PostgreSQL, SQL Server), continue the pass with no sleep until every tenant has been visited, then back off up to `--idle-pass-period`; otherwise progressive backoff (up to 6x pollInterval). `--idle-pass-period` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant.
   }
 ```
 

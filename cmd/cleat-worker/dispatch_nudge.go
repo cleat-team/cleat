@@ -6,7 +6,7 @@ import (
 )
 
 // A suspended run whose timer comes due used to be claimed at the next poll tick of the dispatch loop's idle backoff, however close its wake time was (cleat#4491). An idle
-// worker sleeps idleTicks x --poll between empty claims, idleTicks growing to maxIdleTicks, and the sleep was cut short only by a workflow on THIS worker reaching a terminal
+// worker sleeps idleTicks x --poll between empty claims (per tick, or per completed pass over the tenant list when the backoff counts passes, cleat#3552), idleTicks growing to maxIdleTicks, and the sleep was cut short only by a workflow on THIS worker reaching a terminal
 // status (parentWakeCh), a PostgreSQL NOTIFY (notifyCh), or finding work. A timer coming due sends none of those, so at the default --poll 500ms a suspended timer fired up to 3.0 s
 // late on an idle worker (measured 1127 ms at p50 for a 2 s sleep, 1695 ms for a 12 s one, against about 9 ms for the same timer held in memory).
 //
@@ -18,7 +18,7 @@ import (
 // database that is down, once per timer, for as long as it stayed down.
 const (
 	// dispatchNudgeHorizon bounds how far ahead a nudge is scheduled. A timer is held in memory until it fires, one per suspension, so a run that sleeps for a day must not
-	// pin one; and the ladder's lateness (at most maxIdleTicks x --poll) is under a percent of a sleep this long, which is the case it was never a problem for.
+	// pin one; and the ladder's lateness (at most the top rung: maxIdleTicks x --poll, or --idle-pass-period when the backoff counts passes, so the nudge matters more there) is at most about 3% of a sleep this long at the default 30 s period (30 s of 15 minutes, DERIVED from this constant), and less for a longer sleep.
 	dispatchNudgeHorizon = 15 * time.Minute
 	// dispatchNudgeMax bounds the timers pending at once. A worker suspending runs this fast is not idle, and a busy loop resets its own backoff by finding work, so the nudge
 	// has nothing to add; past the bound the ladder serves as it always did.

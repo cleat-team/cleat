@@ -46,6 +46,47 @@ const defaultClaimTenantsPerTick = 16
 type tenantRotation struct {
 	mu         sync.Mutex
 	lastServed string
+
+	// Pass accounting (cleat#3552): visits made by empty ticks since the last tick that found
+	// work or completed a pass, and whether a pass is now part-way through.
+	visited    int
+	incomplete bool
+	// ticked is set once recordTick has run: the rotating claim really ran, not the fallback.
+	ticked bool
+}
+
+// recordTick accounts one rotating tick. A tick that found work resets the streak. An empty tick
+// adds its visits, and reaching the list length (>=, so a shrinking list still completes) completes
+// the pass. total <= 0 is a complete pass.
+func (r *tenantRotation) recordTick(visited, total int, foundWork bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ticked = true
+	if foundWork {
+		r.visited, r.incomplete = 0, false
+		return
+	}
+	r.visited += visited
+	if total <= 0 || r.visited >= total {
+		r.visited, r.incomplete = 0, false
+		return
+	}
+	r.incomplete = true
+}
+
+// passIncomplete reports whether the last rotating ticks left a pass over the tenant list
+// unfinished. READ: dispatchLoop's idle branch (setup.go) skips its sleep while this is true.
+func (r *tenantRotation) passIncomplete() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.incomplete
+}
+
+// active reports whether the rotating claim has run at least once.
+func (r *tenantRotation) active() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ticked
 }
 
 // next returns tenants in rotation order, starting after the last one served.
@@ -135,6 +176,9 @@ func (w *Worker) claimRotating(limit int) ([]*engine.WorkflowInstance, error) {
 		return nil, fmt.Errorf("rotating claim: %w", err)
 	}
 	if len(tenants) == 0 {
+		// Clears a pass left part-way by a list that shrank to empty, so the loop does not
+		// continue with no sleep forever.
+		w.tenantRotation.recordTick(0, 0, false)
 		return nil, nil
 	}
 
@@ -161,11 +205,13 @@ func (w *Worker) claimRotating(limit int) ([]*engine.WorkflowInstance, error) {
 		claimed  []*engine.WorkflowInstance
 		firstErr error
 		lastSeen string
+		visitedN int
 	)
 	for _, tenantID := range chosen {
 		if len(claimed) >= limit {
 			break
 		}
+		visitedN++
 		want := share
 		if remaining := limit - len(claimed); want > remaining {
 			want = remaining
@@ -201,6 +247,7 @@ func (w *Worker) claimRotating(limit int) ([]*engine.WorkflowInstance, error) {
 		lastSeen = tenantID
 	}
 	w.tenantRotation.advance(lastSeen)
+	w.tenantRotation.recordTick(visitedN, len(tenants), len(claimed) > 0)
 
 	// An error is returned only when it is the whole story. With work in hand
 	// the tick succeeded for the tenants it reached, and returning the error

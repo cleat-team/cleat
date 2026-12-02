@@ -53,9 +53,18 @@ import (
 //
 // PROJECTED, from those, and labelled so in the output: first-notice latency in
 // seconds. It combines the measured tick count and tick cost with the dispatch
-// loop's idle backoff, which is read from setup.go (sleep after the i-th empty
-// tick is min(i, maxIdleTicks) * poll) and not re-run: a real dispatch loop
-// executes what it claims. A worker that is already at maximum backoff, with
+// loop's idle backoff, which is read from setup.go and not re-run: a real dispatch
+// loop executes what it claims. With -idle-pass-period=0 that is the per-tick
+// ladder (sleep after the i-th empty tick is min(i, maxIdleTicks) * poll); with a
+// positive period (the flag's default, 30s, cleat#3552) it is the by-pass model
+// (idleSleep, recordTick): an empty tick that leaves a pass open sleeps nothing,
+// so with no wake a run waits about period/2 on average and up to a period
+// before the pass that finds it starts, then m ticks with no sleep between them.
+// The by-pass worst case is period + maxT*tickCost for a run created just after
+// its tenant was visited and the pass then starting at once; a run created just
+// after its tenant's visit in a pass that is already running waits for the rest
+// of that pass first (up to about period + 2*passTicks*tickCost), which this
+// projection leaves out. A worker that is already at maximum backoff, with
 // nothing to wake it, waits out the rest of a maxIdleTicks*poll sleep before its
 // first tick; one woken by PostgreSQL NOTIFY starts at once and backs off again
 // from one poll.
@@ -200,6 +209,8 @@ func runTenantScale(t *testing.T, rig *hbRig, dialect string, statements func() 
 	w.heartbeatInterval = 5 * time.Second
 	w.maxReclaimPerTick = 200
 	w.pollInterval = 500 * time.Millisecond
+	// --idle-pass-period (cleat#3552): the flag's value, 30s by default; -idle-pass-period=0 gives the per-tick model.
+	w.idlePassPeriod = *idlePassPeriod
 	seedRecentlyConfirmedHealthy(w)
 
 	wasmBytes := buildDeferFixture(t)
@@ -353,11 +364,24 @@ func runTenantScale(t *testing.T, rig *hbRig, dialect string, statements func() 
 				}
 				return d + time.Duration(m)*tickCost
 			}
+			noWakeMean := idleFirst(int(mean+0.5), false).Seconds()
+			noWakeWorst := (idleFirst(maxT, false) + maxIdleTicks*poll/2).Seconds()
+			notifyMean := idleFirst(int(mean+0.5), true).Seconds()
+			notifyWorst := idleFirst(maxT, true).Seconds()
+			if period := w.idlePassPeriod; period > 0 {
+				// By-pass model: no sleep between the ticks of a pass (see the header).
+				m := int(mean + 0.5)
+				noWakeMean = (period/2 + time.Duration(m)*tickCost).Seconds()
+				noWakeWorst = (period + time.Duration(maxT)*tickCost).Seconds()
+				notifyMean = (time.Duration(m) * tickCost).Seconds()
+				notifyWorst = (time.Duration(maxT) * tickCost).Seconds()
+			}
 			rows.row("first_notice_projected_s", dialect, "N="+strconv.Itoa(n), "k="+strconv.Itoa(k),
-				fmt.Sprintf("idle_no_wake_mean=%.1f", idleFirst(int(mean+0.5), false).Seconds()),
-				fmt.Sprintf("idle_no_wake_worst=%.1f", (idleFirst(maxT, false)+maxIdleTicks*poll/2).Seconds()),
-				fmt.Sprintf("after_notify_mean=%.1f", idleFirst(int(mean+0.5), true).Seconds()),
-				fmt.Sprintf("after_notify_worst=%.1f", idleFirst(maxT, true).Seconds()),
+				"idle_pass_period="+w.idlePassPeriod.String(),
+				fmt.Sprintf("idle_no_wake_mean=%.1f", noWakeMean),
+				fmt.Sprintf("idle_no_wake_worst=%.1f", noWakeWorst),
+				fmt.Sprintf("after_notify_mean=%.1f", notifyMean),
+				fmt.Sprintf("after_notify_worst=%.1f", notifyWorst),
 				"notify_applies="+fmt.Sprint(hasNotify))
 		}
 	}
