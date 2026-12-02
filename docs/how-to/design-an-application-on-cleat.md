@@ -29,7 +29,10 @@ fan-out. See [child workflows](common-patterns.md#child-workflows) and
 [fan-out](common-patterns.md#fan-out-parallel-execution).
 
 **History.** A run that writes many events is continued as new at the worker's `--max-quota-events`,
-which is a rollover with the original input and not a failure. See
+which defaults to 50,000 events. For a run people act on, that rollover restarts it from its original
+input: the claim, the assignee and the seen request ids are lost, and the id your app stored names a
+run that is now `done`, so every later update gets a `409`. Design the run to keep its history under
+the bound. See
 [history, and why this stays one run](model-a-long-lived-entity.md#8-history-and-why-this-stays-one-run).
 
 ## 2. Reads
@@ -142,8 +145,8 @@ run then goes back to the same wait with its original deadline, so an update doe
 timeout (#4511, fixed in 0.6.1). Tests:
 `TestAnUpdateThatArrivesWhileARunIsSuspendedInOneLongWaitIsHandledOnEveryDialect` and
 `TestTheWaitAfterAnUpdateKeepsTheDeadlineOfTheWaitTheUpdateInterrupted`. The cost of a long wait is
-the other half of the trade: the run sees a decision that an update made when that wait ends, so the
-length of a wait bounds how soon the run acts on it. If the run must act sooner, end the wait with a
+the other half of the trade: the code after the wait sees a decision that an update made only when that
+wait ends, so the length of a wait bounds how soon that code acts on it. If the run must act sooner, end the wait with a
 signal, or choose a wait length on purpose.
 
 Two exceptions, where an update is handled only when the wait ends:
@@ -158,14 +161,13 @@ Two exceptions, where an update is handled only when the wait ends:
    the window was not located in that measurement, so this page gives none.
 2. **`WaitForEvent`** (#4539, open): an update is not handled until the wait returns. The issue
    records a workaround it did not measure: wait in your own loop of `AwaitSignals` slices around the
-   plugin's claim call, as sliced waits are not affected. That page gives no measurement of it; the
+   plugin's claim call, as sliced waits are not affected. The issue gives no measurement of it; the
    slices are subject to exception 1 above when they are short.
 
 **A held wait no longer takes a concurrency slot.** Before the fix for #4684, a worker whose
 `--concurrency` slots were all held runs claimed nothing: at the default 10, 10 held runs and 0 of
 1,000 other runs done in 306 s (one run per scenario, a worker built from develop, PostgreSQL 16, as
-the issue reports it). The fix is in develop after 0.6.1: see the fragment
-`changelog.d/4684-a-held-run-no-longer-occupies-a-concurrency-slot.md` and
+the issue reports it). The fix is in develop after 0.6.1: see the changelog entry for #4684 (a fragment in the changelog directory until release prep) and
 [`--concurrency`](../reference/worker-config.md#--concurrency). Whether the model page's own loop of
 30 s to 300 s slices is held at the default flags is UNMEASURED; what would measure it is that
 workflow on a worker at default flags, reading `cleat_resident_runs`.
@@ -193,8 +195,9 @@ second with the caller's promise pending for the whole 400 s. Now the update is 
 **How to test a kill.** Replay a recorded run with the testing guide's
 [replay testing](test-workflows.md#replay-testing). For a worker that dies, the header of
 `TestACrashedTenantsRunIsReclaimedUnderRLS` records two real workers and a SIGKILL: a run of the
-survivor's own tenant was reclaimed about 50 s after the kill (PostgreSQL, as `cleat_app`, measured before the #3570
-fix, with `--reclaim-timeout` at its default of about 47 s). A run held in memory through a wait is
+survivor's own tenant was reclaimed about 50 s after the kill (as `cleat_app`, measured before the #3570
+fix). The `--reclaim-timeout` default of about 47 s is from
+[`--reclaim-timeout`](../reference/worker-config.md#--reclaim-timeout), not from that header. A run held in memory through a wait is
 reclaimed sooner in develop after 0.6.1 (#4275).
 
 ## 6. Upgrading open runs
@@ -237,11 +240,10 @@ cp -R <cleat checkout>/skills/cleat-app-design <your-project>/.claude/skills/
 ```
 
 The skill's links into this page are absolute GitHub URLs, so they work from the copy. Only its
-"In a cleat checkout" link and its links to its own templates are relative, and the templates carry
-absolute URLs only.
+"In a cleat checkout" link and its links between its own files are relative.
 
-These are the steps that were run. With the skill copied into a new project's `.claude/skills`, asking
-an agent tool (Claude Code, run as `claude -p`) to list its skills. With the copy the answer named cleat-app-design; the same request in a
+These are the steps that were run. With the skill copied into a new project's `.claude/skills`, an agent
+tool (Claude Code, run as `claude -p`) was asked to list its skills. With the copy the answer named cleat-app-design; the same request in a
 project without the copy did not name it. That is one run of each on one tool, and it
 shows only that the tool lists a skill placed there. Other tools, and whether an agent applies the skill
 well, are not measured here.

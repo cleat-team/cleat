@@ -41,7 +41,7 @@ Each has a cost and a source in the guide's table: [guide, section 7](https://gi
 - Ordering by the application's own clock instead of the creation time
 - Generated fields in a start input that has an idempotency key
 - A plain-text update result
-- A projection table for every list, with no measured need
+- A projection table for every list, with its cost UNMEASURED
 
 ## Checklist
 
@@ -49,9 +49,10 @@ Each has a cost and a source in the guide's table: [guide, section 7](https://gi
 - [ ] Does each list ask for state with the list? [lists](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#lists)
 - [ ] Does a read after a write carry a minimum state version? [detail reads](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#detail-reads-and-query-state)
 - [ ] Is nothing designed around the change feed? [change feed](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#the-change-feed-not-available-in-this-release)
-- [ ] Is every human action an update with a request id? [updates](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#updates-versus-signals)
+- [ ] Does every human action that needs an answer go through an update with a request id? [updates](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#updates-versus-signals)
 - [ ] Is the start input free of fields generated per call? [start idempotency](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#start-idempotency-what-is-compared)
-- [ ] Is each deadline one wait, and not a loop of short ones? [time](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#4-time)
+- [ ] Is no deadline a loop of waits short enough to be held in memory, and is each wait length chosen on purpose? [time](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#4-time)
+- [ ] Does the run keep its history under `--max-quota-events`, since the automatic continue-as-new loses the claim and breaks the stored id? [history](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#1-one-run-per-business-object-or-per-step)
 - [ ] Does every update handler return JSON? [failure](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#5-failure)
 - [ ] Is a replay deterministic, and is a kill tested? [failure](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#5-failure)
 - [ ] Is every cost you quote taken from a source, or written UNMEASURED? [anti-patterns](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#7-anti-patterns)
@@ -59,4 +60,4 @@ Each has a cost and a source in the guide's table: [guide, section 7](https://gi
 ## Starter templates
 
 - [Go](templates/go/main.go.tmpl), [Python](templates/python/workflow.py), [how to build them](templates/README.md)
-- Go and Python are tier 1 ([tiers.yaml](../../tiers.yaml)); the other SDKs are tier 2 and have no template here: [guide, section 8](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#8-using-the-agent-skill)
+- Go and Python are tier 1 ([tiers.yaml](https://github.com/cleat-team/cleat/blob/develop/tiers.yaml)); the other SDKs are tier 2 and have no template here: [guide, section 8](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#8-using-the-agent-skill)
