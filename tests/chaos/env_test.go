@@ -307,6 +307,10 @@ func launchWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) 
 		"--task-queue", taskQueue,
 		"--bench-svc-url", svcURL,
 		"--poll", "100ms",
+		// The suite's time bounds are reaper windows (held 7 s, ordinary 37 s). A claim cadence of up to 30 s
+		// after a reclaim, which wakes no loop, would hide the difference they were written to measure
+		// (cleat#3552). A case can still override it through extra, which comes later.
+		"--idle-pass-period", "0",
 		"--concurrency", "1",
 		"--heartbeat", "1s",
 		"--migrate-on-start",

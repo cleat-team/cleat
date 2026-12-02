@@ -484,6 +484,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if err := validateIdlePassPeriod(*idlePassPeriod); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	// Before anything else, and before any database is needed: --verify-backend
 	// answers "does this binary have the wasmtime backend?" and exits.
@@ -2528,6 +2532,7 @@ func main() {
 		taskQueues:                       taskQueues,
 		claimAcrossTenants:               *claimAcrossTenants,
 		claimTenantsPerTick:              *claimTenantsPerTick,
+		idlePassPeriod:                   *idlePassPeriod,
 		concurrency:                      *concurrency,
 		maxReclaimPerTick:                *maxReclaimPerTick,
 		unservableBackoff:                *unservableBackoffFlag,

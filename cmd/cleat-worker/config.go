@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -86,6 +87,7 @@ var (
 	heartbeatInterval = flag.Duration("heartbeat", 5*time.Second, "How often a worker proves it is alive. This ALSO sets two expiry windows unless --reclaim-timeout overrides the first: a run is reclaimable after heartbeat + a 30s tolerated-stall margin + 2x the database-call deadline + a fixed SQL Server reconnect allowance + the retry interval + 1s of slack (about 47s at the default -- raised from ~14.5s, cleat#3258, to actually cover a real multi-second database-network stall rather than only one up to one heartbeat interval long), and a worker's membership lease expires on a related shape. Raising --heartbeat to survive a longer database outage therefore also delays how quickly a genuinely dead worker's runs are picked up -- use --reclaim-timeout to separate those. It must stay below 150s: past that a stalled worker can be invisible to a secret writer and not know it (cleat#2167), so the worker refuses to start.")
 	reclaimTimeout    = flag.Duration("reclaim-timeout", 0, "How long a run may go without a heartbeat before another worker may claim it. 0 (the default) derives it from --heartbeat (about 47s at the 5s default; see --heartbeat's own help for the formula), which is the historical behaviour and changes nothing. Set it to decouple the two: the heartbeat is how often a live worker checks in, this is how long a DEAD one's work stays stranded, and a database outage stops the heartbeat without the worker being dead. Sizing it to a failover window (tens of seconds for streaming replication, longer for managed Multi-AZ) buys outage tolerance at the cost of that much extra delay before a crashed worker's runs are recovered. Refused if below the derived default for the current --heartbeat, which would reap runs whose workers are heartbeating normally. Does NOT move the worker-membership lease, which is a different question -- which workers exist, for shard distribution -- and still follows --heartbeat.")
 	pollInterval      = flag.Duration("poll", 500*time.Millisecond, "Poll interval when no work. Also how often a run held through a signal wait (--resident-max-runs) checks the store for its signal, which is what bounds how long a signal can wait on a held run")
+	idlePassPeriod    = flag.Duration("idle-pass-period", 30*time.Second, "How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552)")
 	notifyChannel     = flag.String("notify-channel", "cleat_dispatch", "PostgreSQL NOTIFY channel for dispatch wake-up (empty disables)")
 	apiAddr           = flag.String("api-addr", "", "HTTP API listen address (e.g., :8080)")
 	// Off by default (empty) -- cleat#2345. A browser-based caller holding a
@@ -632,7 +634,7 @@ var (
 		"and the --claim-strategy flag that selected it, were retired in #1926 once the per-tenant "+
 		"rotation proved itself: rotation asks nothing of the deployment, so leaving a non-default "+
 		"tenant's work unexecuted by default stopped being caution and became a surprise.\n"+
-		"WITH ONE TENANT THIS COSTS ONE QUERY PER TICK -- the tenant list -- and nothing else changes.\n"+
+		"WITH ONE TENANT THIS COSTS ONE QUERY PER TICK -- the tenant list. It also makes the idle backoff count passes over the list (see --idle-pass-period).\n"+
 		"Set false to run this worker against its own tenant only. A worker reports on both loops at startup "+
 		"whether it can rotate, so a worker that cannot says so rather than running silently "+
 		"single-tenant.")
@@ -727,4 +729,13 @@ func parseWriteAheadIntentOps(v *string) []string {
 		}
 	}
 	return ops
+}
+
+// validateIdlePassPeriod refuses a negative --idle-pass-period at boot. Zero is valid: it restores the
+// per-tick idle backoff. A separate function so a test can exercise it (cleat#3552).
+func validateIdlePassPeriod(d time.Duration) error {
+	if d < 0 {
+		return fmt.Errorf("--idle-pass-period %v is negative; use 0 for the per-tick idle backoff or a positive duration", d)
+	}
+	return nil
 }
