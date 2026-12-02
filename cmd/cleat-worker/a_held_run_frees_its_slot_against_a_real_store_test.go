@@ -118,6 +118,10 @@ func runHeldSlotScenario(t *testing.T, db *sql.DB, store engine.WorkflowStore, r
 		case <-time.After(60 * time.Second):
 			t.Errorf("the dispatch loop did not stop\n%s", dumpGoroutines())
 		}
+		// The 100 quick runs and the terminated held runs are completed rows in the shared default tenant. Leaving them made the next test in this package that purges completed workflows (TestPurgedAwaiterUnregistersAcrossDialects, on MySQL) delete 105 rows where it expected 1. Purge them here, once the loop has stopped and nothing is writing.
+		if _, err := store.DeleteCompletedWorkflows(ctx, time.Now()); err != nil {
+			t.Logf("cleanup: DeleteCompletedWorkflows: %v", err)
+		}
 	})
 
 	if residency {
