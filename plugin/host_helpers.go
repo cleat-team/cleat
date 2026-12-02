@@ -14,9 +14,11 @@ type CallContext struct {
 	// RunID and Step together identify THIS call the same way
 	// engine.DurableCallIdempotencyKey identifies a durable call: stable
 	// across a crash and a replay of the same logical step, because both
-	// come from state the engine already persists (the workflow's own id,
-	// and the call's step in event_history with operator audit rows not counted, which equals the recorded event's step until an operator acts on the run: cleat#4535) rather than from anything a retry
-	// recomputes. cleat#2614.
+	// come from state the engine already persists: the workflow's own id,
+	// and the call's step in event_history. Operator audit rows are not
+	// counted in that step, so it equals the recorded event's step until an
+	// operator acts on the run (cleat#4535). Nothing a retry recomputes is
+	// used. cleat#2614.
 	//
 	// USE THEM TO BUILD AN IDEMPOTENCY KEY, NOT AS A GENERAL SEQUENCE
 	// NUMBER. `PluginCall` dispatches to a plugin host function BEFORE

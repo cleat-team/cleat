@@ -107,6 +107,21 @@ func opScripts() map[string]opScript {
 			out = append(out, opCall(ctx, s, "C"), fmt.Sprintf("rand %d now %d", s.Random(ctx), s.Now(ctx)))
 			return out
 		},
+		// cleat#4535 T1 (the readers beyond a plain call): a retried call, a side effect and a no-wait poll, each followed by a call, so a look-ahead or an
+		// identity read at that record's own site sees an audit row at every position.
+		"retried_call_then_call": func(ctx context.Context, s *execSession) []string {
+			buf := make([]byte, 256)
+			res := s.DurableCallWithRetry(contextWithRawMemBuf(ctx, buf), nil, "svc", "op", `{}`, 3, 1, 100, 1, `[]`, 0, 256)
+			return []string{fmt.Sprintf("retry -> %#x", res), opCall(ctx, s, "B"), fmt.Sprintf("rand %d now %d", s.Random(ctx), s.Now(ctx))}
+		},
+		"side_effect_then_call": func(ctx context.Context, s *execSession) []string {
+			buf := make([]byte, 256)
+			res := s.SideEffect(contextWithRawMemBuf(ctx, buf), nil, "computed", 0, 256)
+			return []string{fmt.Sprintf("side_effect -> %#x", res), opCall(ctx, s, "B"), fmt.Sprintf("rand %d now %d", s.Random(ctx), s.Now(ctx))}
+		},
+		"poll_then_call_then_poll": func(ctx context.Context, s *execSession) []string {
+			return []string{opPoll(ctx, s), opCall(ctx, s, "B"), opPoll(ctx, s), fmt.Sprintf("now %d", s.Now(ctx))}
+		},
 		"await_signals_then_call": func(ctx context.Context, s *execSession) []string {
 			buf := make([]byte, 600)
 			res := s.DurableAwaitSignals(contextWithRawMemBuf(ctx, buf), nil, `["go"]`, 3_600_000, 0, 200, 256, 200)
@@ -158,7 +173,7 @@ func opHistory(t *testing.T, name string, w *opWorld, script opScript, calls int
 	s := opSession(nil, w, newRecordingCaller())
 	ctx := context.Background()
 	switch name {
-	case "await_signals_then_call":
+	case "await_signals_then_call", "retried_call_then_call", "side_effect_then_call", "poll_then_call_then_poll":
 		script(ctx, s)
 	default:
 		for _, tag := range []string{"A", "B"}[:calls] {

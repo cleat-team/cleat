@@ -964,7 +964,7 @@ func (s *execSession) DurableSleep(ctx context.Context, m api.Module, durationMs
 	// IMPROVEMENT-PLAN 3.67.
 	//
 	// max() rather than assignment, and this is the subtle part: Now() reads
-	// history[stepCount-1] while stepCount is within history, and sleeps do not
+	// prevVisible(stepCount) while stepCount is within history, and sleeps do not
 	// advance stepCount. Two sleeps in a row would otherwise read the *same*
 	// anchor, compute the same deadline, and the second would complete a wait
 	// it never performed -- the same "completing on someone else's evidence"
@@ -1016,7 +1016,7 @@ func (s *execSession) DurableSleep(ctx context.Context, m api.Module, durationMs
 //
 // cleat#1633. The anchor logic is DurableSleep's, and its reasoning applies
 // unchanged: max() rather than assignment, because Now() reads
-// history[stepCount-1] while stepCount is within history and sleeps do not
+// prevVisible(stepCount) while stepCount is within history and sleeps do not
 // advance stepCount -- so two sleeps in a row would otherwise read the same
 // anchor and the second would complete a wait it never performed.
 func (s *execSession) ServeWasiSleep(ctx context.Context, durationMs int64) time.Duration {

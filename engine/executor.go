@@ -419,9 +419,9 @@ func (e *Engine) executeWithBackend(
 		dp.setDeferPhase(true)
 	}
 
-	// Consume any operator audit rows at the start of the history before the guest runs (cleat#4535). A step-callback quit has already cancelled execCtx; context.Canceled is what a quit inside Execute returns too.
+	// Consume any operator audit rows at the start of the history before the guest runs (cleat#4535). A step-callback quit has already cancelled execCtx; this early return answers the bare context.Canceled sentinel (READ, not measured: a quit inside Execute comes back wrapped by the executeWithBackend failure path, so the two are not the same value).
 	if !session.skipOperatorAuditRows(execCtx) {
-		return "", session.history, nil, nil, nil, context.Canceled
+		return "", stripCompactedEvents(session.history, compactedStep), nil, nil, nil, context.Canceled
 	}
 	res, callErr := execBackend.Execute(execCtx, wasmBytes, entryPoint, input, session)
 	// Defensive fallback, not the primary timeout mechanism. The wasmtime
@@ -719,7 +719,7 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 
 	// Consume any operator audit rows at the start of the history before the guest runs (cleat#4535). A step-callback quit has already cancelled execCtx.
 	if !session.skipOperatorAuditRows(execCtx) {
-		return "", session.history, nil, nil, nil, context.Canceled
+		return "", stripCompactedEvents(session.history, compactedStep), nil, nil, nil, context.Canceled
 	}
 	result, err := e.rt.CallExport(execCtx, mod, entryPoint, input)
 	if err != nil {
