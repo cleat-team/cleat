@@ -60,7 +60,7 @@ type oldShapeOutcome struct {
 	isReplay           bool
 }
 
-func finish(t *testing.T, s *execSession, counter *eventClaimCounter) oldShapeOutcome {
+func finishOldShapeWait(t *testing.T, s *execSession, counter *eventClaimCounter) oldShapeOutcome {
 	t.Helper()
 	out, ok := callWaitForEvent(s, make([]byte, 512))
 	if !ok {
@@ -73,7 +73,7 @@ func finish(t *testing.T, s *execSession, counter *eventClaimCounter) oldShapeOu
 func TestAnOldWaitForEventHistoryReplaysUnderAPollBeforeTheCall(t *testing.T) {
 	// old arm: the call, then the next dispatch point.
 	oldCounter := &eventClaimCounter{}
-	old := finish(t, oldShapeSession(t, oldCounter), oldCounter)
+	old := finishOldShapeWait(t, oldShapeSession(t, oldCounter), oldCounter)
 
 	// new arm: the new poll first. T2a reads it raw.
 	newCounter := &eventClaimCounter{}
@@ -86,7 +86,7 @@ func TestAnOldWaitForEventHistoryReplaysUnderAPollBeforeTheCall(t *testing.T) {
 	if s.stepCount != 0 || !s.isReplay || len(s.history) != len(oldShapeHistory()) {
 		t.Fatalf("the new poll moved the session: stepCount=%d isReplay=%v len(history)=%d, want 0, true, %d", s.stepCount, s.isReplay, len(s.history), len(oldShapeHistory()))
 	}
-	nw := finish(t, s, newCounter)
+	nw := finishOldShapeWait(t, s, newCounter)
 
 	if old.waitOut != `{"found":true,"payload":"PAID"}` || nw.waitOut != old.waitOut {
 		t.Errorf("WaitForEvent output: old %q, new %q, want the recorded PAID in both", old.waitOut, nw.waitOut)
@@ -104,15 +104,45 @@ func TestAnOldWaitForEventHistoryReplaysUnderAPollBeforeTheCall(t *testing.T) {
 	}
 }
 
-// T2c: a fresh run with nothing pending records nothing at the new poll, so it writes the same rows as before.
+// T2c: a fresh run with nothing pending records nothing at the new poll, so a run that polls before WaitForEvent writes the same rows as one that does not.
+// The two arms run the same fresh WaitForEvent (the claim answers found=true at once) and differ only in the poll in front of it.
 func TestAFreshPollBeforeWaitForEventWithNothingPendingRecordsNothing(t *testing.T) {
-	clock := intT
-	store := &fakeUpdateStore{}
-	s := intSession(t, nil, store, &clock)
-	if _, found := intPoll(t, s); found {
-		t.Fatal("a poll with nothing pending reported a delivery")
+	run := func(poll bool) ([]EventRecord, string) {
+		counter := &eventClaimCounter{outputs: []string{`{"found":true,"payload":"PAID"}`}}
+		clock := intT
+		s := intSession(t, nil, &fakeUpdateStore{}, &clock, WithPluginRegistry(claimRegistry(t, counter)))
+		if poll {
+			if _, found := intPoll(t, s); found {
+				t.Fatal("a poll with nothing pending reported a delivery")
+			}
+			if len(s.history) != 0 {
+				t.Fatalf("the poll recorded %d row(s) with nothing pending: %v", len(s.history), evTypesOf(s.history))
+			}
+		}
+		out, ok := callWaitForEvent(s, make([]byte, 512))
+		if !ok {
+			t.Fatal("WaitForEvent reported a failure")
+		}
+		if counter.calls != 1 {
+			t.Fatalf("%d live claim calls, want 1", counter.calls)
+		}
+		return s.history, out
 	}
-	if len(s.history) != 0 {
-		t.Errorf("the poll recorded %d row(s) with nothing pending: %v", len(s.history), evTypesOf(s.history))
+	without, outWithout := run(false)
+	with, outWith := run(true)
+	if outWith != outWithout || outWith != `{"found":true,"payload":"PAID"}` {
+		t.Errorf("WaitForEvent output: with poll %q, without %q, want the claimed PAID in both", outWith, outWithout)
+	}
+	if len(without) == 0 {
+		t.Fatal("the no-poll arm recorded nothing: the comparison is vacuous")
+	}
+	a, b := evTypesOf(with), evTypesOf(without)
+	if len(a) != len(b) {
+		t.Fatalf("a poll before WaitForEvent changed the rows written: with %v, without %v", a, b)
+	}
+	for i := range a {
+		if a[i] != b[i] || with[i].Step != without[i].Step {
+			t.Errorf("row %d differs: with poll %v step %d, without %v step %d", i, a[i], with[i].Step, b[i], without[i].Step)
+		}
 	}
 }

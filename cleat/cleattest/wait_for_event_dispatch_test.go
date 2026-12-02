@@ -56,8 +56,9 @@ func TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim(t *testing.T) 
 // returns (READ: cleat/runtime_signals.go, the fallback loop). On a worker, the replayed poll lands at the claim row instead; the engine-path equivalent is pinned on a
 // hand-built history by TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow, and by
 // TestAnOldWaitForEventHistoryReplaysUnderAPollBeforeTheCall, which shows the replayed poll landing at the claim row. A real worker is UNMEASURED.
-// Delete or invert this test deliberately when the engine fix lands.
-func TestKnownLimit4539AnUpdateThatArrivesDuringWaitForEventIsHandledOnlyAfterItReturns(t *testing.T) {
+// This pins the fallback loop's shape, not the engine cause: the engine fix (step 2) does not touch cleattest's loop, so this test will NOT go red when it lands.
+// The pin that announces the fix is the engine's TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow.
+func TestKnownLimit4539AnUpdateArrivingDuringWaitForEventIsHandledAfterItReturnsWhenTheReClaimAfterTheWakeSucceeds(t *testing.T) {
 	env := NewTestEnv()
 	h := env.H()
 	env.OnPluginCall("webhook-ingest", "await_webhook").
@@ -72,6 +73,7 @@ func TestKnownLimit4539AnUpdateThatArrivesDuringWaitForEventIsHandledOnlyAfterIt
 		err error
 	}
 	resCh := make(chan result, 1)
+	t.Cleanup(func() { env.Signal("__evt:payment", "") }) // frees the goroutine if the test fails before the wake
 	go func() {
 		out, err := h.WaitForEvent("webhook-ingest", "await_webhook", "{}", []string{"__evt:payment"}, time.Hour)
 		resCh <- result{out, err}
