@@ -762,8 +762,13 @@ Delivers and runs every update currently pending for this workflow.
 
 **The SDK already calls this before each suspension** -- `DurableSleep`,
 `AwaitSignals`, `AwaitPromise`, `AwaitChild`, `AwaitAllChildren`,
-`AwaitAnyChild` -- so an ordinary workflow needs no update-specific code. It is
-exported for workflows that want to service updates at additional points.
+`AwaitAnyChild`, and `WaitForEvent` (so `PluginFunc.WaitFor` and the
+webhook-ingest client's `AwaitWebhookWaiter`), which dispatches **only updates
+already pending when it is called**; see below -- so an ordinary workflow needs
+no update-specific code. It is exported for workflows that want to service
+updates at additional points. `DurableAwaitSignals`, the low-level signal wait,
+does not dispatch. `WaitForEvent` is the Go SDK's only event or webhook wait; a
+plain `AwaitWebhook.Call` is a single plugin call, not a wait.
 
 Those call sites are *dispatch points*, and the position matters more than the
 timing. An update handler is a closure in guest memory, so only guest code can
@@ -780,8 +785,7 @@ suspension will not service updates until it suspends.
 `await_child`, `await_signals[_ms]`, `wait_for_event[_ms]` and
 `await_promise[_ms]` only. Unlike Go, `await_all_children` and
 `await_any_child` are not dispatch points. The plugin calls
-`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either (the
-Go SDK does not dispatch at its event or webhook waits). See
+`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either. See
 [Update handlers](../../crates/cleat-sdk/README.md#update-handlers).
 
 A run that is already suspended in a wait (`AwaitSignals`, `AwaitPromise` or one
@@ -801,9 +805,10 @@ if it is due within the residency window (`--resident-window-floor`, 10 seconds
 by default, up to `--resident-window-cap`, 5 minutes), so the delay is at most
 that window; measured on a real worker with default flags, an update sent 2.0
 seconds into an 8-second held wait was handled at 8.2 seconds, while a 20-second
-wait and a one-hour wait, which are not held, handled one within 0.3 seconds. And
-an update sent to a run waiting in `WaitForEvent`
-is not handled until the wait returns (cleat#4539).
+wait and a one-hour wait, which are not held, handled one within 0.3 seconds. And in
+`WaitForEvent`, an update already pending when the workflow calls it is handled
+before the claim, but on a worker one that arrives while the run is inside the
+wait is not handled until the wait returns (cleat#4539, open).
 
 There is no `RegisterQueryHandler` -- it was removed 2026-08-09 (see
 `docs/determinism.md`, "Why there is no RegisterQueryHandler"). It recorded a

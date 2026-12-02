@@ -311,7 +311,22 @@ func (h *HostCallsImpl) DurableAwaitSignals(signalNames []string, timeoutMs int6
 // signalNames is what the registration wakes -- for a webhook await,
 // "__evt:"+eventType. timeout is the budget for the WHOLE wait, not per
 // attempt; the re-claim interval is the engine's business.
+//
+// A DISPATCH POINT BEFORE THE CALL ONLY (cleat#4539 step 1). READ (this function before
+// cleat#4539 step 1): it did not dispatch before the call, so on a worker an update already
+// pending when it was called was not handled until the wait returned. It now dispatches first, as
+// AwaitSignals does. On a worker, an update that ARRIVES during the wait is still handled only
+// when the wait returns, and cleat#4539 stays open for that. READ: on a worker, a wait that cannot
+// be answered suspends the run (engine/wait_for_event.go returns callSuspendSentinel), and each
+// wake replays the run from the top. This dispatch point then runs again, but its poll meets the
+// loop's first recorded plugin_call and answers nothing without consuming it (pollUpdateStep's
+// ForeignFirst in engine/updater.go). pollOverWait (engine/an_update_interrupts_a_wait.go)
+// delivers only across a wait row, and a plugin_call is not one. READ: in the fallback below
+// (hosts with no engine hook, such as cleattest), when a claim finds nothing, AwaitSignals
+// dispatches on entry, after the claim and before its wait, so there an update that arrived
+// during a wait can be handled before this method returns.
 func (h *HostCallsImpl) WaitForEvent(pluginName, functionName, inputJSON string, signalNames []string, timeout time.Duration) (string, error) {
+	h.DispatchUpdates() // dispatch point; see DispatchUpdates
 	// Guard the CONVERTED value, not the Duration -- the same defect cleat#1331
 	// fixed for AwaitSignals: every value in (0, 1ms) truncates to 0, and a 0ms
 	// budget has no deadline to expire.
