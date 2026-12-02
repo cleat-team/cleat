@@ -6,6 +6,11 @@ package auditlog
 // Every test runs on the real store of each dialect (forEachChainDialect) and gives a second
 // tenant rows of its own. A failure message prints a status, ids and counts, never a row's
 // metadata and never a raw 200 body.
+//
+// The file name sorts AFTER a_v1_*, a_v3_* and audit_rows_*: those tests refuse to start while a
+// foreign session is attached to the PostgreSQL test database (cleat#982), and a test here builds the
+// shared PostgreSQL scratch database, whose admin connection stays open to the package's end. Named
+// a_runs_... it ran first and made all three fail.
 
 import (
 	"context"
