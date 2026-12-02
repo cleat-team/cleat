@@ -2397,7 +2397,9 @@ type Worker struct {
 	pluginHealthRunning sync.Map
 	wg                  sync.WaitGroup
 
-	inflight    sync.Map // map[workflowID]*engine.WorkflowInstance
+	inflight sync.Map // map[workflowID]*engine.WorkflowInstance
+	// heldSlots counts the runs in inflight that are held or waiting for a slot (cleat#4684); inflight still holds every one of them.
+	heldSlots   heldSlots
 	execEngines sync.Map // map[workflowID]*engine.Engine
 	wasmCache   *wasmLRUCache
 
@@ -3308,6 +3310,8 @@ func (w *Worker) dispatchLoop() {
 	idleTicks := 0
 
 	for {
+		// A backstop for every `continue` below that leaves a claim pass early: a reservation never outlives the pass that made it (cleat#4684).
+		w.heldSlots.endClaim()
 		// When the worker is shutting down (context cancelled) or
 		// draining, stop claiming new work and wait for in-flight
 		// workflows to finish so events can be flushed cleanly.
@@ -3318,6 +3322,8 @@ func (w *Worker) dispatchLoop() {
 			}
 			// Idempotent, and here as well as in gracefulShutdown because a cordon (POST /api/admin/drain) drains without it (cleat#2285).
 			w.resident.Drain()
+			// A run waiting at the wake gate is not in the set; it sees draining and refuses.
+			w.heldSlots.signal()
 			inflight := 0
 			w.inflight.Range(func(_, _ any) bool { inflight++; return true })
 			if inflight == 0 {
@@ -3358,6 +3364,8 @@ func (w *Worker) dispatchLoop() {
 		// Between the soft and hard limit nothing new is held (the set asks the controller) but what is held stays. A no-op when residency is off.
 		if state.Pressure >= 1.0 {
 			w.resident.EvictAll(engine.ResidentEvictedPressure)
+			// A run waiting at the wake gate is not in the set, so EvictAll cannot reach it: it re-evaluates, sees a cap of 0 and refuses.
+			w.heldSlots.signal()
 		}
 		for key, bytes := range w.memoryController.DefEstimates() {
 			w.Metrics.RecordWorkflowMemoryEstimate(w.ctx, key.tenantID, key.defName, bytes)
@@ -3400,15 +3408,10 @@ func (w *Worker) dispatchLoop() {
 			continue
 		}
 
-		// Count in-flight workflows.
-		count := 0
-		w.inflight.Range(func(_, _ any) bool {
-			count++
-			return true
-		})
-
-		free := w.memoryController.DynamicConcurrency() - count
-		if free <= 0 {
+		// Count the EXECUTING in-flight workflows (cleat#4684): a held run is in w.inflight but is not executing, so it does not take a slot, and a woken run waiting for
+		// one does. reserveClaim also reserves what it returns against the wake gate until the claimed runs are in w.inflight.
+		batchSize := w.reserveClaim(maxBatchSize)
+		if batchSize <= 0 {
 			// A cancelled context ends the wait and falls to the top of the loop, whose drain branch has always been what handles it.
 			w.waitForSlot()
 			continue
@@ -3416,19 +3419,16 @@ func (w *Worker) dispatchLoop() {
 
 		// If draining, stop claiming new work.
 		if w.draining.Load() {
+			w.heldSlots.endClaim()
 			time.Sleep(w.pollInterval)
 			continue
-		}
-
-		batchSize := free
-		if batchSize > maxBatchSize {
-			batchSize = maxBatchSize
 		}
 
 		// Improvement 2: Try sticky fast-path first (low contention).
 		pollStart := time.Now()
 		stickyWfs, err := w.store.ClaimStickyWorkflows(w.ctx, w.id, batchSize)
 		if err != nil {
+			w.heldSlots.endClaim()
 			if isConnectionError(err) {
 				w.consecutiveDBErrors++
 				backoff := time.Duration(w.consecutiveDBErrors) * time.Second
@@ -3444,6 +3444,7 @@ func (w *Worker) dispatchLoop() {
 				}
 				continue
 			}
+			w.heldSlots.endClaim()
 			w.logger.ErrorContext(w.ctx, "sticky claim error", "worker_id", w.id, "error", err)
 			time.Sleep(time.Second)
 			continue
@@ -3457,6 +3458,7 @@ func (w *Worker) dispatchLoop() {
 			generalWfs, err = w.claimGeneral(remaining)
 			w.Metrics.RecordPollWaitDuration(w.ctx, time.Since(pollStart))
 			if err != nil {
+				w.heldSlots.endClaim()
 				if isConnectionError(err) {
 					w.consecutiveDBErrors++
 					backoff := time.Duration(w.consecutiveDBErrors) * time.Second
@@ -3480,6 +3482,8 @@ func (w *Worker) dispatchLoop() {
 
 		// Combine results.
 		wfs := append(stickyWfs, generalWfs...)
+		// Lower the reservation to what was actually claimed (0 for an empty claim).
+		w.heldSlots.setClaiming(len(wfs))
 
 		if len(wfs) == 0 {
 			// No work found — progressive backoff.
@@ -3567,6 +3571,7 @@ func (w *Worker) dispatchLoop() {
 			for _, wf := range wfs {
 				w.releaseWorkflow(wf)
 			}
+			w.heldSlots.endClaim()
 			continue
 		}
 
@@ -3579,6 +3584,8 @@ func (w *Worker) dispatchLoop() {
 			w.wg.Add(1)
 			go w.executeWorkflow(wf)
 		}
+		// The claimed runs are in w.inflight now, so they are counted there and no longer by the reservation.
+		w.heldSlots.endClaim()
 	}
 }
 
@@ -3648,6 +3655,8 @@ func (w *Worker) deregisterExecution(wf *engine.WorkflowInstance, reg *execRegis
 	case w.slotFreedCh <- struct{}{}:
 	default:
 	}
+	// A finished or suspended run frees a slot for a woken run waiting at the gate too (cleat#4684).
+	w.heldSlots.signal()
 	w.claimedAfter.Delete(engine.GenerationKey{WorkflowID: wf.ID, Generation: wf.Generation})
 	w.fencedRuns.CompareAndDelete(wf.ID, wf.Generation)
 	w.execCancel.CompareAndDelete(wf.ID, reg)
@@ -4332,6 +4341,10 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 			// before the claim check. Both or neither: a store that cannot mark, or a worker with the fast path off, holds the run unmarked (reclaimed at the ordinary window).
 			MarkHeld:  heldMarkerFor(w, execStore, wf, true),
 			ClearHeld: heldMarkerFor(w, execStore, wf, false),
+			// cleat#4684: a held run stops counting against --concurrency, and a woken one waits for a slot. NOT tied to MarkHeld/ClearHeld: heldMarkerFor returns nil with the
+			// fast path off, and the slot must be released then too.
+			HoldAdmitted: w.holdAdmittedFor(wf),
+			HoldEnded:    w.holdEndedFor(wf),
 		})))
 	}
 	eng := engine.NewEngine(nil, caller, engineOpts...)
@@ -9976,4 +9989,181 @@ func heldMarkerFor(w *Worker, store engine.WorkflowStore, wf *engine.WorkflowIns
 		return func(ctx context.Context) error { return m.MarkRunHeld(ctx, wf.ID, w.id, wf.Generation) }
 	}
 	return func(ctx context.Context) error { return m.ClearRunHeld(ctx, wf.ID, w.id, wf.Generation) }
+}
+
+// errHeldWakeRefused is what the wake gate returns to send a woken run back (it suspends, one replay) instead of resuming it.
+var errHeldWakeRefused = errors.New("held run's wake refused")
+
+// heldSlots is how the worker counts the in-flight runs that are not executing (cleat#4684). Every run in w.inflight is in exactly one state:
+//
+//   - held: its hold was admitted and has not ended; it is not executing and does not count against --concurrency;
+//   - waiting: its hold ended with a wake and it is blocked at the wake gate; it counts as executing for CLAIMS (so the claim loop cannot take the slot it waits for)
+//     but not in the gate's own predicate (C waiters with no running run would otherwise block one another);
+//   - running: anything else.
+//
+// claiming is the number of slots the claim loop has reserved between its count and its w.inflight.Store calls. w.inflight keeps every held run: the heartbeat, the
+// drain and ResidentSet.Drain/EvictAll all depend on that.
+//
+// Wake gate predicate, under mu: refuse (the run suspends) if the cap is 0 (the memory hard limit, where held runs are evicted too) or the worker is draining;
+// otherwise admit when running + claiming < cap.
+//
+// No deadlock: a waiter leaves by being admitted, refused, or its context ending. Running runs leave by finishing, suspending or entering a hold
+// (deregisterExecution and holdAdmittedFor signal), the claim pass ends by endClaim/setClaiming (signals), and none of them waits on a waiter. Waiters are not counted
+// in running, so with no running run and no claim in flight the first waiter to evaluate passes. A lost signal costs at most the poll interval (the gate's timer).
+//
+// The zero value is ready to use.
+type heldSlots struct {
+	mu       sync.Mutex
+	held     int           // guarded by mu
+	waiting  int           // guarded by mu
+	claiming int           // guarded by mu
+	changed  chan struct{} // guarded by mu; closed and dropped by signal(), made lazily
+}
+
+// signal wakes every waiter at the gate so it re-evaluates.
+func (h *heldSlots) signal() {
+	h.mu.Lock()
+	if h.changed != nil {
+		close(h.changed)
+		h.changed = nil
+	}
+	h.mu.Unlock()
+}
+
+// waitChanLocked returns the channel the next signal closes. The caller holds mu.
+func (h *heldSlots) waitChanLocked() <-chan struct{} {
+	if h.changed == nil {
+		h.changed = make(chan struct{})
+	}
+	return h.changed
+}
+
+// setClaiming only LOWERS the reservation, so an over-reservation can only be conservative. It signals only when the value fell, so the backstop at the top of the
+// dispatch loop does not wake waiters on every pass.
+func (h *heldSlots) setClaiming(n int) {
+	h.mu.Lock()
+	lowered := n < h.claiming
+	if lowered {
+		h.claiming = n
+	}
+	h.mu.Unlock()
+	if lowered {
+		h.signal()
+	}
+}
+
+// endClaim releases the whole reservation.
+func (h *heldSlots) endClaim() { h.setClaiming(0) }
+
+// reserveClaim is how many runs this pass may claim, at most max. It reserves them against the wake gate until the claimed runs are in w.inflight, so a held run woken
+// during the store round trip cannot take a slot the claim is about to fill.
+func (w *Worker) reserveClaim(max int) int {
+	h := &w.heldSlots
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// A WAITING run is not held, so it keeps its slot here: a claim cannot take the slot a woken run is waiting for.
+	executing := w.inflightCount() - h.held
+	if executing < 0 {
+		executing = 0
+	}
+	free := w.memoryController.DynamicConcurrency() - executing - h.claiming
+	if free <= 0 {
+		return 0
+	}
+	if free > max {
+		free = max
+	}
+	h.claiming = free
+	return free
+}
+
+// holdAdmittedFor returns the HoldAdmitted hook for one run: its hold was admitted, and until holdEndedFor's hook it stops counting against --concurrency. The run
+// keeps its w.inflight entry (the heartbeat and the drain need it).
+func (w *Worker) holdAdmittedFor(wf *engine.WorkflowInstance) func() {
+	return func() {
+		// Anything that can fail is done BEFORE the count is raised, so a panic here cannot leave it raised.
+		w.logger.Debug("held run released its executing slot", "workflow_id", wf.ID)
+		h := &w.heldSlots
+		h.mu.Lock()
+		h.held++
+		h.mu.Unlock()
+		h.signal() // a waiter may now fit: one fewer running
+		select {   // the claim loop may now claim (the same send as deregisterExecution)
+		case w.slotFreedCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// holdEndedFor returns the HoldEnded hook for one run. woke=false (sent back, cancelled, recheck failed): the run counts as executing again at once and the hook returns
+// nil. woke=true: the run counts as executing for claims at once and blocks until running+claiming < cap; it returns nil to resume, or an error to suspend (the context
+// ended, the worker is draining, or the cap is 0).
+func (w *Worker) holdEndedFor(wf *engine.WorkflowInstance) func(ctx context.Context, woke bool) error {
+	return func(ctx context.Context, woke bool) error {
+		h := &w.heldSlots
+		h.mu.Lock()
+		if !woke {
+			h.held--
+			h.mu.Unlock()
+			h.signal()
+			return nil
+		}
+		// held-- and waiting++ in ONE critical section: split, the gate could see waiting rise before held falls and two runs would take one slot.
+		h.held--
+		h.waiting++
+		ceiling := w.pollInterval
+		if ceiling <= 0 {
+			ceiling = time.Second
+		}
+		timer := time.NewTimer(ceiling)
+		defer timer.Stop()
+		for {
+			capNow := w.memoryController.DynamicConcurrency()
+			if capNow <= 0 || w.draining.Load() {
+				h.waiting--
+				h.mu.Unlock()
+				h.signal()
+				reason := "memory hard limit"
+				if w.draining.Load() {
+					reason = "draining"
+				}
+				w.logger.Debug("woken held run sent back", "workflow_id", wf.ID, "reason", reason)
+				return fmt.Errorf("%w: %s", errHeldWakeRefused, reason)
+			}
+			running := w.inflightCount() - h.held - h.waiting
+			if running < 0 {
+				running = 0
+			}
+			if running+h.claiming < capNow {
+				h.waiting--
+				h.mu.Unlock()
+				return nil
+			}
+			ch := h.waitChanLocked()
+			h.mu.Unlock()
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(ceiling)
+			var err error
+			select {
+			case <-ch:
+			case <-timer.C:
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-w.ctx.Done():
+				err = w.ctx.Err()
+			}
+			h.mu.Lock()
+			if err != nil {
+				h.waiting--
+				h.mu.Unlock()
+				h.signal()
+				return err
+			}
+		}
+	}
 }

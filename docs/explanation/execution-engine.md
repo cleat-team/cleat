@@ -13,8 +13,8 @@ workflow instances:
 dispatchLoop:
   for {
     1. Count in-flight workflows (sync.Map)
-    2. Calculate free slots: concurrency - inflight
-    3. If no free slots: sleep(pollInterval), continue
+    2. Calculate free slots: concurrency - (inflight - held)   (a held run does not count)
+    3. If no free slots: waitForSlot() (woken when a slot frees, or after pollInterval), continue
     4. Claim sticky workflows (low-contention fast path)
     5. Fill remaining capacity with general batch claim
     6. For each claimed instance: go executeWorkflow(wf)

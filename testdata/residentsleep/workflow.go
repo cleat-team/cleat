@@ -100,6 +100,16 @@ func SleepLongThenCall(h cleat.HostCalls, input string) (string, error) {
 	return `{"status":"ok"}`, nil
 }
 
+// SleepMsThenCall sleeps for n milliseconds (durably, the first number in the input) and then makes one call. It is SleepLongThenCall with a length the test chooses: the
+// held-slot test (cleat#4684) needs runs that stay held for far longer than the quick runs beside them take, and fails if one of them wakes first.
+func SleepMsThenCall(h cleat.HostCalls, input string) (string, error) {
+	h.DurableSleepMs(int64(digits(input)))
+	if _, err := h.DurableCall("work", "after_sleep", `{}`); err != nil {
+		return "", err
+	}
+	return `{"status":"ok"}`, nil
+}
+
 // AwaitGoThenCall waits for a signal named "go", then makes one call, and returns what the wait saw (cleat#4162, 2b-i). The call after the wait is what a test can see: a wait that was HELD
 // lets the guest reach the call in the same execution, and a wait that SUSPENDED stops the execution before it. The timeout is the first number in the input, in milliseconds (3000 if none).
 func AwaitGoThenCall(h cleat.HostCalls, input string) (string, error) {

@@ -72,7 +72,7 @@ var (
 			"ones counted) refuses to start, and POST /api/admin/tenants will not create a second "+
 			"tenant on one (cleat#3772). PostgreSQL only.")
 	driver      = flag.String("driver", "postgres", "Database driver: postgres, mysql, or mssql")
-	concurrency = flag.Int("concurrency", 10, "Max concurrent workflow executions")
+	concurrency = flag.Int("concurrency", 10, "Max workflow executions running at once. A run held on the worker through a wait (--resident-max-runs) does not count; when its wait ends it waits for a free slot before it runs again (cleat#4684)")
 	// 200 is twenty workers' worth at the default --concurrency of 10, per
 	// tick, and the reaper ticks at most every 10s -- so an ordinary failure
 	// (one worker, or several) is reclaimed in a single tick and never

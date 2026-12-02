@@ -5,7 +5,7 @@ For a reference listing of all flags, see `docs/reference/worker-config.md`.
 
 ## Concurrency (`--concurrency`)
 
-Controls how many workflow instances a single worker executes simultaneously.
+Controls how many workflow instances a single worker executes simultaneously. A run held through a wait (`--resident-max-runs`) is not executing and does not count; when its wait ends it waits for a free slot.
 
 ### Formula
 
