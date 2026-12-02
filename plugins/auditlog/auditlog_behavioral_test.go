@@ -13,7 +13,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +42,7 @@ type auditEventRow struct {
 	userAgent  string
 	durationMs int64
 	metadata   []byte
+	seq        int64
 }
 
 type fakeDBStore struct {
@@ -50,6 +53,10 @@ type fakeDBStore struct {
 	// lock-read-insert-move sequence against it, and this double honours the sequence
 	// rather than ignoring it, so a regression that skips the head is not papered over.
 	heads map[string]*fakeHead
+	// eventsRowsErr, when set, ends the events result set with this error at row
+	// eventsRowsFailAt.
+	eventsRowsErr    error
+	eventsRowsFailAt int
 }
 
 type fakeHead struct {
@@ -238,7 +245,19 @@ func (c *fakeConn) execInsertAuditEvent(args []driver.NamedValue) (driver.Result
 		return nil, err
 	}
 
+	// This double does not run the rest of the append (the stored-metadata read, the
+	// row hash, the head move), so the head never advances and every row would arrive with
+	// seq 1. It numbers the tenant's rows itself, as the head would.
+	var seq int64
+	for _, e := range c.store.events {
+		if e.tenantID.String() == tenantID && e.seq > seq {
+			seq = e.seq
+		}
+	}
+	seq++
+
 	c.store.events = append(c.store.events, auditEventRow{
+		seq:        seq,
 		id:         id,
 		tenantID:   uuid.MustParse(tenantID),
 		timestamp:  time.Now(),
@@ -281,8 +300,13 @@ func (c *fakeConn) execDeleteAuditEvents(args []driver.NamedValue) (driver.Resul
 // Query implementations
 // ---------------------------------------------------------------------------
 
-// queryAuditEvents handles the SELECT ... FROM audit_events WHERE tenant_id = $1 ...
-// with optional filters: method, path, status_code, timestamp >=, timestamp <=, LIMIT.
+// eventsPredicate is one `<column> <op> $N` comparison of the events query. The fake applies
+// each by the placeholder number it names, so a clause added to or removed from the statement
+// cannot shift the arguments of the others.
+var eventsPredicate = regexp.MustCompile(`\b(method|path|status_code|user_id|timestamp|seq) (=|<|>=|<=) \$(\d+)`)
+
+// queryAuditEvents handles the SELECT ... FROM audit_events WHERE tenant_id = $1 ... of
+// GET /audit/events: the tenant, the comparisons above, `seq IS NULL`, the order and the LIMIT.
 func (c *fakeConn) queryAuditEvents(query string, args []driver.NamedValue) (driver.Rows, error) {
 	tenantID, err := argString(args, 1)
 	if err != nil {
@@ -290,121 +314,65 @@ func (c *fakeConn) queryAuditEvents(query string, args []driver.NamedValue) (dri
 	}
 	tid := uuid.MustParse(tenantID)
 
-	// Filter by tenant.
 	var results []auditEventRow
 	for _, e := range c.store.events {
 		if e.tenantID == tid {
 			results = append(results, e)
 		}
 	}
-
-	// Apply filters sequentially from arg 2 onward.
-	nextArg := 2
-
-	// method filter
-	if strings.Contains(query, "AND method = $") {
-		if v, err := argAny(args, nextArg); err == nil {
-			if s, ok := v.(string); ok && s != "" {
-				var filtered []auditEventRow
-				for _, e := range results {
-					if e.method == s {
-						filtered = append(filtered, e)
-					}
-				}
-				results = filtered
+	// Every fake row is chained, so the unchained phase finds nothing.
+	if strings.Contains(query, "seq IS NULL") {
+		results = nil
+	}
+	for _, m := range eventsPredicate.FindAllStringSubmatch(query, -1) {
+		col, op := m[1], m[2]
+		n, _ := strconv.Atoi(m[3])
+		v, err := argAny(args, n)
+		if err != nil {
+			return nil, err
+		}
+		var kept []auditEventRow
+		for _, e := range results {
+			if eventsMatch(e, col, op, v) {
+				kept = append(kept, e)
 			}
 		}
-		nextArg++
+		results = kept
 	}
 
-	// path filter
-	if strings.Contains(query, "AND path = $") {
-		if v, err := argAny(args, nextArg); err == nil {
-			if s, ok := v.(string); ok && s != "" {
-				var filtered []auditEventRow
-				for _, e := range results {
-					if e.path == s {
-						filtered = append(filtered, e)
-					}
-				}
-				results = filtered
-			}
-		}
-		nextArg++
-	}
+	sort.Slice(results, func(i, j int) bool { return results[i].seq > results[j].seq })
 
-	// status_code filter
-	if strings.Contains(query, "AND status_code = $") {
-		if v, err := argAny(args, nextArg); err == nil {
-			if code, ok := v.(int64); ok {
-				var filtered []auditEventRow
-				for _, e := range results {
-					if e.statusCode == code {
-						filtered = append(filtered, e)
-					}
-				}
-				results = filtered
-			}
-		}
-		nextArg++
-	}
-
-	// from (timestamp >=) filter
-	if strings.Contains(query, "AND timestamp >=") {
-		if v, err := argAny(args, nextArg); err == nil {
-			if from, ok := v.(time.Time); ok {
-				var filtered []auditEventRow
-				for _, e := range results {
-					if !e.timestamp.Before(from) {
-						filtered = append(filtered, e)
-					}
-				}
-				results = filtered
-			}
-		}
-		nextArg++
-	}
-
-	// to (timestamp <=) filter
-	if strings.Contains(query, "AND timestamp <=") {
-		if v, err := argAny(args, nextArg); err == nil {
-			if to, ok := v.(time.Time); ok {
-				var filtered []auditEventRow
-				for _, e := range results {
-					if e.timestamp.Equal(to) || e.timestamp.Before(to) {
-						filtered = append(filtered, e)
-					}
-				}
-				results = filtered
-			}
-		}
-		nextArg++
-	}
-
-	// Sort by timestamp DESC.
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].timestamp.After(results[j].timestamp)
-	})
-
-	// LIMIT — always the last arg.
-	for i := nextArg; i <= len(args); i++ {
-		if v, err := argAny(args, i); err == nil {
-			if lim, ok := v.(int64); ok && lim > 0 && int(lim) < len(results) {
+	if m := regexp.MustCompile(`LIMIT \$(\d+)`).FindStringSubmatch(query); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		if v, err := argAny(args, n); err == nil {
+			if lim, ok := v.(int64); ok && lim >= 0 && int(lim) < len(results) {
 				results = results[:lim]
-				break
-			}
-			if f, ok := v.(float64); ok && int(f) < len(results) {
-				results = results[:int(f)]
-				break
 			}
 		}
 	}
+	return c.buildEventRows(results)
+}
 
-	rows, err := c.buildEventRows(results)
-	if err != nil {
-		return nil, err
+func eventsMatch(e auditEventRow, col, op string, v any) bool {
+	switch col {
+	case "method", "path", "user_id":
+		s, _ := v.(string)
+		got := map[string]string{"method": e.method, "path": e.path, "user_id": e.userID}[col]
+		return got == s
+	case "status_code":
+		n, _ := v.(int64)
+		return e.statusCode == n
+	case "seq":
+		n, _ := v.(int64)
+		return e.seq < n
+	case "timestamp":
+		t, _ := v.(time.Time)
+		if op == ">=" {
+			return !e.timestamp.Before(t)
+		}
+		return !e.timestamp.After(t)
 	}
-	return rows, nil
+	return false
 }
 
 func (c *fakeConn) queryTenantLookup(args []driver.NamedValue) (driver.Rows, error) {
@@ -431,7 +399,7 @@ func fakeKeyID(keyHashHex string) uuid.UUID {
 }
 
 func (c *fakeConn) buildEventRows(events []auditEventRow) (driver.Rows, error) {
-	columns := []string{"id", "tenant_id", "timestamp", "method", "path", "status_code", "user_id", "ip_address", "user_agent", "duration_ms", "metadata"}
+	columns := []string{"id", "tenant_id", "timestamp", "method", "path", "status_code", "user_id", "ip_address", "user_agent", "duration_ms", "metadata", "seq", "micros"}
 	var data [][]driver.Value
 	for _, e := range events {
 		data = append(data, []driver.Value{
@@ -446,9 +414,11 @@ func (c *fakeConn) buildEventRows(events []auditEventRow) (driver.Rows, error) {
 			e.userAgent,
 			e.durationMs,
 			e.metadata,
+			e.seq,
+			e.timestamp.UnixMicro(),
 		})
 	}
-	return &fakeRows{columns: columns, data: data}, nil
+	return &fakeRows{columns: columns, data: data, failAt: c.store.eventsRowsFailAt, failErr: c.store.eventsRowsErr}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -524,11 +494,18 @@ type fakeRows struct {
 	columns []string
 	data    [][]driver.Value
 	pos     int
+	// failErr, when set, is returned by Next instead of the row at index failAt, which is
+	// how a result set that breaks part way through reads to database/sql.
+	failAt  int
+	failErr error
 }
 
 func (r *fakeRows) Columns() []string { return r.columns }
 func (r *fakeRows) Close() error      { return nil }
 func (r *fakeRows) Next(dest []driver.Value) error {
+	if r.failErr != nil && r.pos == r.failAt {
+		return r.failErr
+	}
 	if r.pos >= len(r.data) {
 		return io.EOF
 	}
@@ -677,12 +654,13 @@ func TestCreateAndQueryEvents(t *testing.T) {
 		t.Fatalf("expected at least 2 events, got %d", len(events))
 	}
 
-	// Events should be ordered by timestamp DESC.
+	// Events are in chain order: seq descending (cleat#4543; it was timestamp
+	// descending before, and the two disagree for a row that was retried).
 	for i := 1; i < len(events); i++ {
-		ts1, _ := time.Parse(time.RFC3339Nano, events[i-1]["timestamp"].(string))
-		ts2, _ := time.Parse(time.RFC3339Nano, events[i]["timestamp"].(string))
-		if ts1.Before(ts2) {
-			t.Errorf("events not in descending order at index %d", i)
+		s1, _ := events[i-1]["seq"].(float64)
+		s2, _ := events[i]["seq"].(float64)
+		if s1 <= s2 {
+			t.Errorf("events not in descending seq order at index %d (%v then %v)", i, s1, s2)
 		}
 	}
 }
@@ -1090,5 +1068,88 @@ func TestAL_PluginInfo(t *testing.T) {
 	}
 	if info.Version == "" {
 		t.Error("version should not be empty")
+	}
+}
+
+// An error that ends the row loop (a dropped connection, a deadlock victim) is a 500, not a
+// short page: a client that took a short page for the whole trail would stop early. The
+// real stores cannot be made to fail part way through a result set on demand, so this one
+// runs on the fake driver. Falsified by dropping the rows.Err() check in queryEventsPage.
+func TestEventsAnswer500WhenTheRowsFailPartWay(t *testing.T) {
+	store := newFakeDBStore()
+	db := sql.OpenDB(&fakeConnector{store: store})
+	t.Cleanup(func() { db.Close() })
+	p := &Plugin{
+		db:     &engine.SQLDBAdapter{DB: db},
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		config: Config{RetentionDays: 90},
+	}
+	mux := http.NewServeMux()
+	if err := p.RegisterRoutes(mux); err != nil {
+		t.Fatal(err)
+	}
+
+	tenant, other := uuid.New(), uuid.New()
+	var mine, theirs []string
+	add := func(tenant uuid.UUID, seq int64, ids *[]string) {
+		id := uuid.New()
+		*ids = append(*ids, id.String())
+		store.events = append(store.events, auditEventRow{id: id, tenantID: tenant, seq: seq, timestamp: time.Now(),
+			method: "GET", path: "/x", statusCode: 200, metadata: []byte("{}")})
+	}
+	for i := int64(1); i <= 5; i++ {
+		add(tenant, i, &mine)
+	}
+	for i := int64(1); i <= 3; i++ {
+		add(other, i, &theirs)
+	}
+	get := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/audit/events?limit=2", nil)
+		req = req.WithContext(auth.WithTenantID(req.Context(), tenant))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	store.eventsRowsFailAt, store.eventsRowsErr = 2, fmt.Errorf("connection reset (test)")
+	rec := get()
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500 when the rows fail part way", rec.Code)
+	}
+	if got, want := strings.TrimSpace(rec.Body.String()), `{"error":"failed to read audit events"}`; got != want {
+		t.Errorf("body %s, want %s", got, want)
+	}
+	for _, id := range append(append([]string{}, mine...), theirs...) {
+		if strings.Contains(rec.Body.String(), id) {
+			t.Errorf("a failed read answered with row %s: a partial page", id)
+		}
+	}
+	if h := rec.Header().Get(hdrEventsNextCursor); h != "" {
+		t.Errorf("a failed read set %s", hdrEventsNextCursor)
+	}
+
+	// The positive control: the same request without the failure is a page of the
+	// tenant's own newest 2 rows, with a cursor, and none of the other tenant's.
+	store.eventsRowsErr = nil
+	rec = get()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d without the failure, want 200", rec.Code)
+	}
+	var got []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != mine[4] || got[1].ID != mine[3] {
+		t.Errorf("page %v, want the tenant's newest two %v", got, mine[3:])
+	}
+	if rec.Header().Get(hdrEventsNextCursor) == "" {
+		t.Errorf("no %s with 3 rows left", hdrEventsNextCursor)
+	}
+	for _, id := range theirs {
+		if strings.Contains(rec.Body.String(), id) {
+			t.Errorf("the other tenant's row %s was returned", id)
+		}
 	}
 }
