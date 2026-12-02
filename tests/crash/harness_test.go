@@ -715,17 +715,13 @@ func startWorkerProcess(t *testing.T, bin, taskQueue, svcURL, workerDB, migrateD
 		"--task-queue", taskQueue,
 		"--bench-svc-url", svcURL,
 		"--poll", "200ms",
-		// This suite's time bounds are reclaim windows. With the 30 s default, the survivor's next
-		// claim can come up to one period after a reclaim, which pushes a recovery past them.
-		// READ: the reaper at cmd/cleat-worker/setup.go:6674 logs the reclaim and does not signal
-		// parentWakeCh, timerWakeCh or notifyCh, so idleTicks is not reset (setup.go:3580-3590).
-		// MEASURED 2026-12-02: CI run 46888713166, job 143523639034 at c6d91dca,
-		// tests/crash payload_decrypt_failure_test.go:110, both subtests of
-		// TestAWorkerThatCannotDecryptAReplayReleasesTheRun failed at 1m0s ("the wrong-key worker
-		// never logged ... within 1m0s"); with this flag the same scenario passes. Protects every
-		// kill-and-reclaim case in this suite (cleat#3552). A case can still override it through
-		// extraFlags, which comes later.
-		"--idle-pass-period", "0",
+		// No --idle-pass-period: this suite runs the shipped default (30 s). cleat#3552 pinned it to 0 because a reclaim woke no
+		// dispatch loop, so a survivor's next claim could come up to one period after its reaper reclaimed a run.
+		// MEASURED 2026-12-02: CI run 46888713166, job 143523639034 at c6d91dca, tests/crash payload_decrypt_failure_test.go:110,
+		// TestAWorkerThatCannotDecryptAReplayReleasesTheRun failed at 1m0s ("the wrong-key worker never logged ... within 1m0s") with the period at its default.
+		// READ: since cleat#4719 reapOnce (cmd/cleat-worker/setup.go) sends reclaimWakeCh, which the idle select in dispatchLoop reads, so a survivor whose
+		// own reaper reclaims a run claims it at once. READ: a survivor that did NOT reclaim it is not woken (the send is to its own worker's channel only) and polls on its own cadence.
+		// A case can still override the period through extraFlags, which comes later.
 		"--concurrency", "1",
 		// This suite exercises the worker's OWN migration step (see above), and a
 		// worker no longer migrates unless asked (cleat#2117). It also applies only

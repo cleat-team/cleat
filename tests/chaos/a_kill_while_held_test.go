@@ -143,9 +143,15 @@ func executeKilledWhileHeld(t *testing.T, env *env, residency bool) heldOutcome 
 	}
 	out.Applied = out.Held
 	out.Events = eventCount(env.db, run)
+	reclaimsBefore, _, _ := reclaimState(env.db, run)
 	first.kill()
 	ageLease(t, env.db, run)
-
+	// Wait for the warm reaper's reclaim before the executor starts: started now, it would reach the 30 s idle period (--poll 100ms) before the reclaim and claim up to a period late (cleat#4719).
+	if d, seen := reclaimedAfter(t, env.db, run, reclaimsBefore, time.Now()); seen {
+		t.Logf("the run was reclaimed or left 'running' %s after the lease was aged", d.Round(100*time.Millisecond))
+	} else {
+		t.Logf("the run neither was reclaimed nor left 'running' within %s; starting the second worker anyway", reclaimObserveBudget)
+	}
 	second := startWorker(t, env.bin, queue, env.svc.srv.URL, residencyOff...) // residency off: the second half is the ordinary reclaim, not a second variable
 	wantTerminal := func(s string) bool { return s != "ready" && s != "running" }
 	status, msg, result, ok := awaitStatus(env.db, run, runBudget, wantTerminal)

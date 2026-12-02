@@ -186,6 +186,7 @@ func execute(t *testing.T, env *env, sc scenario, f *fault) outcome {
 			out.Applied = true
 			_, atBoundary, _ := connSnapshot(env.db)
 			t.Logf("%s (at the boundary, the first worker alive)", atBoundary)
+			reclaimsBefore, _, _ := reclaimState(env.db, run) // before the kill, so a reclaim cannot be missed (a failed read leaves 0, the count a fresh run has)
 			out.Events = eventCount(env.db, run)
 			if f.Then == "dbwrite" {
 				// The event write is refused while the call proceeds: the worker performs the effect, cannot record it, and (if it does not stop)
@@ -209,6 +210,17 @@ func execute(t *testing.T, env *env, sc scenario, f *fault) outcome {
 			if f.Then == "terminate" {
 				terminate(t, env.db, run)
 				wantTerminal = func(s string) bool { return s == "terminated" || s == "failed" || s == "done" || s == "completed" }
+			}
+			if f.Then != "terminate" {
+				// The warm reaper reclaims the aged lease at its next tick; the worker that executes the run is started once it has, so it claims on its first tick
+				// and not after an idle period (cleat#4719). A terminated run is claimable directly (terminate above; READ: terminate writes the terminal status itself) and is never
+				// reclaimed, so it starts at once. A dbwrite run is suspended/failed by the worker itself and is not 'running' either (READ: engine/lifecycle.go stopAfterFailedEventWrite),
+				// which reclaimedAfter treats as done at once.
+				if d, seen := reclaimedAfter(t, env.db, run, reclaimsBefore, time.Now()); seen {
+					t.Logf("the run was reclaimed or left 'running' %s after the lease was aged", d.Round(100*time.Millisecond))
+				} else {
+					t.Logf("the run neither was reclaimed nor left 'running' within %s; starting the second worker anyway", reclaimObserveBudget)
+				}
 			}
 			second = startWorker(t, env.bin, queue, env.svc.srv.URL, flagsOf(f)...)
 		case <-first.exited:

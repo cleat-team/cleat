@@ -2696,6 +2696,14 @@ type Worker struct {
 	timerWakeCh chan struct{}
 	timerNudge  *dispatchNudger
 
+	// reclaimWakeCh is signaled (non-blocking, one token) by reapOnce after a tick whose reclaim committed at least one run.
+	// READ: the only receive is the idle `select` in dispatchLoop (grep -n 'reclaimWakeCh' cmd/cleat-worker/setup.go: this field, the send in reapOnce, that case).
+	// READ (develop 2e073edf, the reaper section of reapOnce): before cleat#4719 reapOnce signaled none of parentWakeCh, notifyCh or timerWakeCh, so an idle worker claimed the run its own
+	// reaper had just made ready up to one --idle-pass-period later; MEASURED 2026-12-02, CI job 143523639034 (run 46888713166, c6d91dca), TestAWorkerThatCannotDecryptAReplayReleasesTheRun at 1m0s.
+	// READ: the send is in reapOnce, which runs on this worker's own reaper; no other worker's channel is touched, so another idle worker finds the run at its own next poll (UNMEASURED which claims first in a fleet).
+	// READ: a nil channel in a select is never ready and a send to nil in a select with default takes the default, so a Worker built without it needs nothing.
+	reclaimWakeCh chan struct{}
+
 	// slotFreedCh is signaled (non-blocking, one token) when an execution
 	// leaves w.inflight. A dispatch loop that found no free slot waits on it
 	// instead of sleeping a whole --poll: a plain sleep cannot be woken by
@@ -3585,6 +3593,8 @@ func (w *Worker) dispatchLoop() {
 				idleTicks = 0 // PostgreSQL NOTIFY: reset backoff, poll immediately
 			case <-w.timerWakeCh:
 				idleTicks = 0 // a timer this worker suspended came due (cleat#4491): poll now, not at the next rung of the ladder
+			case <-w.reclaimWakeCh:
+				idleTicks = 0 // this worker's reaper reclaimed a run (cleat#4719): claim now, not after the idle sleep
 			case <-time.After(sleep):
 			}
 			continue
@@ -6684,6 +6694,12 @@ func (w *Worker) reapOnce() {
 		// has no Metrics handle, and this is the one funnel every
 		// dialect's reaper returns through.
 		w.Metrics.RecordReaperInstancesClaimed(w.ctx, int64(reaped))
+		// READ: after every store call above returned, and each dialect's reap commits before it returns: PostgresStore.ReapStaleInstances (engine/store_lifecycle.go:2081),
+		// MySQLStore.ReapStaleInstances (engine/mysql_lifecycle.go:1249, `return int(n), tx.Commit()`), MSSQLStore.ReapStaleInstances (engine/mssql_operations.go:36). So the claim this wakes can see the run (cleat#4719).
+		select {
+		case w.reclaimWakeCh <- struct{}{}:
+		default:
+		}
 	}
 	// A full tick is the signal worth surfacing, and it is the only
 	// place this is observable: the sweep bounded at the limit looks
