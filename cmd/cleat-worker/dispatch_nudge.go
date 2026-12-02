@@ -18,7 +18,7 @@ import (
 // database that is down, once per timer, for as long as it stayed down.
 const (
 	// dispatchNudgeHorizon bounds how far ahead a nudge is scheduled. A timer is held in memory until it fires, one per suspension, so a run that sleeps for a day must not
-	// pin one; and the ladder's lateness (at most the top rung: maxIdleTicks x --poll, or --idle-pass-period when the backoff counts passes, so the nudge matters more there) is at most about 3% of a sleep this long at the default 30 s period (30 s of 15 minutes, DERIVED from this constant), and less for a longer sleep.
+	// pin one; and the ladder's lateness (at most the top rung: maxIdleTicks x --poll, or --idle-pass-period when the backoff counts passes, so the nudge matters more there; --idle-pass-period applies to PostgreSQL and SQL Server and has no effect on MySQL, which claims only its own tenant, and without a nudge a new run in an idle tenant waits up to one period on SQL Server and on PostgreSQL when its listener is down or disabled) is at most about 3% of a sleep this long at the default 30 s period (30 s of 15 minutes, DERIVED from this constant), and less for a longer sleep.
 	dispatchNudgeHorizon = 15 * time.Minute
 	// dispatchNudgeMax bounds the timers pending at once. A worker suspending runs this fast is not idle, and a busy loop resets its own backoff by finding work, so the nudge
 	// has nothing to add; past the bound the ladder serves as it always did.

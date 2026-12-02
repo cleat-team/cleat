@@ -2047,8 +2047,8 @@ costs nothing. `0` uses the default.
 
 An idle worker sleeps only after a completed empty pass over every tenant it
 claims for. That is every tenant, the worker's own included, and a deployment
-with one tenant (READ: `listTenantsToServe` lists every tenant, and a one-tenant
-tick completes a pass). A pass that is not finished goes straight on to the next
+with one tenant (READ: `listTenantsToServe` returns `ListTenantIDs`, every
+non-suspended tenant, and a one-tenant tick completes a pass). A pass that is not finished goes straight on to the next
 `--claim-tenants-per-tick` tenants with no sleep. The first five completed empty
 passes sleep 1x to 5x `--poll`; from the sixth on the sleep is this period.
 Before cleat#3552 the worker slept after every chunk of tenants, so one pass
@@ -2064,9 +2064,17 @@ How it behaves (DERIVED from `recordTick` and the dispatch loop's idle branch):
   once per pass, the worker never completes a pass and sweeps every tenant
   back to back. That is what serves a lone busy tenant.
 - A wake (a PostgreSQL NOTIFY, a finished child, a timer this worker suspended)
-  starts a new pass: the next chunk, then the rest of the pass with no sleep
-  unless a chunk finds work. On PostgreSQL every NOTIFY to an idle worker costs
-  up to one pass of about N / `--claim-tenants-per-tick` ticks.
+  resets the backoff to its first step, so it costs up to SIX passes, not one:
+  a whole pass, a sleep of 1x `--poll`, another pass, and so on through the
+  5x `--poll` step, then a sixth pass before the worker sleeps the period. At
+  the defaults that is about 6 x N / `--claim-tenants-per-tick` ticks within
+  about 7.5 s of sleeping, plus the passes' own time (DERIVED from the idle
+  branch of `dispatchLoop`, which sets `idleTicks = 0` on every wake; the T2
+  test `TestTheIdleBackoffCountsPassesInTheLoop` pins six passes of three ticks
+  twice over). On PostgreSQL every run that finishes a step anywhere in the
+  cluster sends a NOTIFY on the shared channel and wakes every idle worker, so
+  in a cluster with steady activity an idle worker may never reach the period
+  sleep and sweeps every tenant every few seconds (DERIVED, NOT measured).
 - The dispatch loop's health check allows `period/6 + --poll` per interval in
   this mode, so a wedged dispatch loop is reported after about one period plus
   6x `--poll` (33 s at the defaults), not 3 s (READ: `dispatchHealthInterval`).

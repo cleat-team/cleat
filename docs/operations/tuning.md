@@ -175,7 +175,11 @@ MySQL, which is single-tenant and claims only its own tenant. It covers every
 tenant the worker claims for, its own included, and a deployment with one tenant.
 On SQL Server, and on PostgreSQL when the listener is down or disabled, a new run
 in an idle tenant waits up to one period (MEASURED on cleat#3552, N=200: mean
-16 s, worst 30 s, against 38 s before). The idle cost grows as N divided by the
+16 s, worst 30 s, against 38 s before; the PostgreSQL figures are from ONE run
+and most SQL Server idle trials ran under host load above 4, see the
+`--idle-pass-period` entry in `docs/reference/worker-config.md` for the
+caveats and the issue comments they come from). A wake (a PostgreSQL NOTIFY)
+costs up to six passes, not one: it resets the backoff to its first step. The idle cost grows as N divided by the
 period (DERIVED); a deployment that wants a flat cost sets a longer period. In
 this mode the dispatch tick, which also drives the memory controller and its
 gauges, runs once per period on a worker below its `--concurrency` limit that

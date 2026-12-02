@@ -241,6 +241,28 @@ func TestIdleSleepIsTheLadderThenThePeriod(t *testing.T) {
 	}
 }
 
+// The literal rows are an oracle that does not share the implementation's condition.
+func TestIdleSleepLiteralRows(t *testing.T) {
+	for _, r := range []struct {
+		rung   int
+		poll   time.Duration
+		period time.Duration
+		byPass bool
+		want   time.Duration
+	}{
+		{1, 500 * time.Millisecond, 30 * time.Second, true, 500 * time.Millisecond},
+		{5, 500 * time.Millisecond, 30 * time.Second, true, 2500 * time.Millisecond},
+		{6, 500 * time.Millisecond, 30 * time.Second, true, 30 * time.Second},
+		{7, 3 * time.Second, 0, true, 18 * time.Second},
+		{3, 500 * time.Millisecond, 30 * time.Second, false, 1500 * time.Millisecond},
+		{9, 500 * time.Millisecond, 30 * time.Second, false, 3 * time.Second},
+	} {
+		if got := idleSleep(r.rung, r.poll, r.period, r.byPass); got != r.want {
+			t.Errorf("idleSleep(%d, %v, %v, %v) = %v, want %v", r.rung, r.poll, r.period, r.byPass, got, r.want)
+		}
+	}
+}
+
 func TestAByPassDispatchLoopIsNotStaleWhileItSleepsThePeriod(t *testing.T) {
 	if got := dispatchHealthInterval(500*time.Millisecond, 30*time.Second, true); got != 5500*time.Millisecond {
 		t.Errorf("by-pass interval = %v, want 5.5s", got)
