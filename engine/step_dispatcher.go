@@ -253,7 +253,7 @@ type stepSpec struct {
 	//
 	// WHAT IS LEFT UNREAD, AS FOR OverPending (cleat#4285). The foreign record is history the call leaves UNREAD. When it is a call the guest's BODY recorded after
 	// the empties, replayRun refuses it as a divergence before anything is consumed (staleCallAfterPending); what is still left unread, reported with a count, is a
-	// defer drain's record, a record expanded from a compaction and a record that is no call's effect.
+	// defer drain's record and a record expanded from a compaction (an operator's admin_action row is consumed by the eager skip, cleat#4535).
 	ResumesFreshAtForeign bool
 	// ForeignFirst answers a call whose FIRST record belongs to another call (a record of another TYPE for a single-record step, a record whose Role is
 	// foreign for a multi-record one), WITHOUT consuming it and without leaving replay, instead of reporting a divergence. ok false means "not
@@ -523,8 +523,10 @@ func (s *execSession) step(ctx context.Context, m api.Module, sp *stepSpec, args
 		}
 		if overPending {
 			// An operator's audit row after the step's own pending record: the answer would be written over that record, which a later row now follows
-			// (cleat#4535). Refused before anything is consumed, as staleCallDivergence is.
-			if j := s.operatorAuditRowAfter(s.stepCount); j >= 0 {
+			// (cleat#4535). Refused before anything is consumed, as staleCallDivergence is. NOT in a defer segment: a run force-failed while it waits on a
+			// child carries exactly this history ([await pending, force_fail]), and the segment must re-suspend here so the host drains the defers
+			// (backend_wasmtime.go, inDeferDrain); a divergence would leave the guest to run them itself, where stopBeforeNewWork refuses every call.
+			if j := s.operatorAuditRowAfter(s.stepCount); j >= 0 && (s.engine == nil || !s.engine.deferPhase) {
 				return s.pendingThenOperatorRowDivergence(ctx, m, sp, s.stepCount, j, args.outPtr, args.outMaxLen)
 			}
 			if later := s.staleCallAfterPending(s.stepCount + 1); later >= 0 {

@@ -419,7 +419,7 @@ func (e *Engine) executeWithBackend(
 		dp.setDeferPhase(true)
 	}
 
-	// Consume any operator audit rows at the start of the history before the guest runs (cleat#4535). A step-callback quit has already cancelled execCtx.
+	// Consume any operator audit rows at the start of the history before the guest runs (cleat#4535). A step-callback quit has already cancelled execCtx; context.Canceled is what a quit inside Execute returns too.
 	if !session.skipOperatorAuditRows(execCtx) {
 		return "", session.history, nil, nil, nil, context.Canceled
 	}

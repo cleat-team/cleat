@@ -199,3 +199,17 @@ func TestAPendingChildAwaitFollowedByAnOperatorRowIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// T8 (defer segment): a run force-failed while it waits on a child is replayed as a defer segment over [await pending, force_fail]. The refusal does not
+// apply there: the step re-suspends (the child-await suspend word), so the host drains the defers. A divergence would leave the guest to run them itself,
+// where every call is refused.
+func TestAPendingChildAwaitFollowedByForceFailIsNotRefusedInADeferSegment(t *testing.T) {
+	hist := []EventRecord{{EventType: EventTypeAwaitChild, RunID: "c1"}, opAuditRow(adminActionForceFail, 0)}
+	row := childAwaitRow{
+		name: "defer segment", call: callOfAwaitChild, ids: []string{"c1"}, hist: hist,
+		outcomes: map[string]ChildOutcome{"c1": {Completed: false}},
+		mod:      func(s *execSession) { s.engine.deferPhase = true },
+		want:     childAwaitWant{sentinel: true, step: 1, replaying: false, gets: 1, getOrder: []string{"c1"}, reason: "await_child(c1)", recs: []childAwaitRec{{typ: EventTypeAwaitChild, runID: "c1"}}},
+	}
+	runChildAwaitRow(t, row)
+}

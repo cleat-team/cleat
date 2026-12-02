@@ -56,10 +56,9 @@ import (
 //
 // step IS THE CALLER'S s.stepCount, NOT DERIVED HERE. Both call sites already
 // read it to build the recorded EventRecord's own Step field a few lines
-// later; passing the same value in is what keeps CallContext.Step and the
-// event actually recorded for this call from being able to drift, the same
-// reason callService takes step as a parameter rather than reading
-// s.stepCount itself. cleat#2614.
+// later; passing the same value in keeps the two from being derived
+// separately, the same reason callService takes step as a parameter rather
+// than reading s.stepCount itself. cleat#2614.
 //
 // This function maps it to the GUEST step (guestStepAt): CallContext.Step equals the recorded Step until an operator's audit row precedes the call, and then
 // it differs on purpose, staying equal to the step the same call carried before the operator acted (cleat#4535).
