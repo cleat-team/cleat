@@ -11,6 +11,7 @@ hm_avail_kib() { df -k "$HM_DF_PATH" | awk 'NR==2{print $4}'; }
 # Refuses (exit 2) to start a container when less than 55 GiB is free.
 hm_disk_gate() {
   local kib; kib=$(hm_avail_kib)
+  case "$kib" in ''|*[!0-9]*) echo "UNMEASURED: cannot read free disk of $HM_DF_PATH (a check that cannot look is not a pass)" >&2; exit 2;; esac
   if [ "$kib" -lt $((55 * 1048576)) ]; then
     echo "UNMEASURED: disk gate: $((kib / 1048576)) GiB free, need 55" >&2; exit 2
   fi
@@ -33,6 +34,7 @@ hm_disk_watch() {
   while [ "$t" -lt "$max" ]; do
     docker inspect "$name" >/dev/null 2>&1 || return 0
     kib=$(hm_avail_kib)
+    case "$kib" in ''|*[!0-9]*) echo "UNMEASURED: disk watch cannot read free disk of $HM_DF_PATH; removing $name" >&2; echo "unreadable at $(date -u +%FT%TZ)" > "$HM_DIR/disk-stop"; docker rm -f -v "$name" >/dev/null 2>&1; return 0;; esac
     if [ "$kib" -lt $((floor * 1048576)) ]; then
       echo "${kib} KiB free (< ${floor} GiB) at $(date -u +%FT%TZ)" > "$HM_DIR/disk-stop"
       docker rm -f -v "$name" >/dev/null 2>&1

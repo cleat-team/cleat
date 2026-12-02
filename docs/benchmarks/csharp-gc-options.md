@@ -30,9 +30,10 @@ below uses this session's shipped row, 57.44, not the issue's.
 - **The instrument** is carried from the branch (READ; see the table in `testdata/heldmem-gc/README.md`): the guest is held through the real residency path
   in one process, N instances, the Pss read from `/proc/self/smaps_rollup`, the held count checked equal to N. One container, one process per run. A run is
   discarded if `Swap`/`SwapPss` (the process) or the container's `memory.swap.current` is non-zero: **0 of 170 rows were** (2 of the 170 are failure rows, section 5.3) (MEASURED, `raw.jsonl`).
+- **Swap, the VM-level reading.** Every row records `vm_swap_used_kib_before` and `vm_swap_used_kib_after` from the container's `/proc/meminfo` (SwapTotal minus SwapFree, the Docker VM's, not the container's): **34724 KiB on all 170 rows, identical before and after every run** (MEASURED, `raw.jsonl`). It was not a discard criterion because the VM's swap is not the container's: the cgroup's `memory.swap.current` (`cgroup_swap_before`/`_after`) reads 0 on every row and so does the process's `Swap`/`SwapPss`. Read literally, "the container's memory shows swap" would discard every row; the constant before/after value is the reason for reading it as pre-existing VM swap that no run touched.
 - **The churn** is the stage-0 pattern: 256 MiB in 4 MiB chunks, one byte per 4 KiB page, each kept in a static until replaced, then dropped
-  (`churn_big=256`). Every measurement row uses it; no row is a re-run of the branch's other patterns (1 MiB or 16 KiB blocks), which that README says show no
-  growth and were not the old basis.
+  (`churn_big=256`). Every measurement row uses it; no measurement row is a re-run of the branch's other patterns (1 MiB or 16 KiB blocks), which that README says show no
+  growth and were not the old basis. The only `churn_small=16` rows are the gen0 behavioural control rows (`shipped`, `gen0_256k`, `gen0_1m`, section 5.2).
 - **"Completed"** in hold mode: a held guest is cancelled and never returns `{"kept":...}`; a churn that fails or traps errors before the park, so the run
   would be a failure row. Completed therefore means held after the churn with its post-churn report present (`completed k of k` in the fit output).
   One `mode=block` row at N=1 per reported conserve value did return normally after release.
@@ -43,15 +44,15 @@ below uses this session's shipped row, 57.44, not the issue's.
   `GCToEEInterface::GetIntConfigValue` calls `ReadConfigValue(privateKey, &v)` with the default `decimal=false` (`gcenv.ee.cpp:771`; `RhConfig.h` default). MEASURED: each
   variant's dump shows the parsed value (`0x9` read as 9, `0x40000` as 262144, `0x500000` as 5242880, section 4).
 - **Spelling is exact.** READ, `RhConfig.cpp:181-187`: `GetEmbeddedVariable(..., caseSensitive=true, ...)` compares with `strcmp`. The table's key is `GCGen0MaxBudget`
-  (`gcconfig.h:101`); the task's `GCgen0MaxBudget` would silently match nothing and read as "no effect". It was not used.
+  (`gcconfig.h:101`); the issue's `GCgen0MaxBudget` would silently match nothing and read as "no effect". It was not used.
 - **The GC source** was read at the commit the pinned package was built from: `<repository ... commit="8449ba666dd991e495d8363d9852f18eb86a1aa1">` in
-  `microsoft.dotnet.ilcompiler.llvm/10.0.0-rc.1.26306.1`'s nuspec (READ from the task's NuGet volume), file paths under `src/coreclr/` of `dotnet/runtimelab`
+  `microsoft.dotnet.ilcompiler.llvm/10.0.0-rc.1.26306.1`'s nuspec (READ from this task's NuGet volume), file paths under `src/coreclr/` of `dotnet/runtimelab`
   at that commit. The line numbers below are that commit's.
 - **The engine** in the test binary is develop at `7c2904e2bfd864e9bd04f6710c3a548d5af80c46` (the branch's merge-base with `origin/develop`).
 - **Images** (MEASURED, `docker image inspect --format '{{index .RepoDigests 0}}'`): `mcr.microsoft.com/dotnet/sdk@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb`
   (the builds) and `golang@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34` (`golang:1.27.4-bookworm`, the test binary and every run). Neither was removed: they are shared images.
 - **The Docker VM**: 11.7 GiB, 10 CPUs (MEASURED, `docker info`). N=32 fits (32 x 60 MiB + 300 MiB is under half). Each row records the load average and the number of other running
-  containers; **other containers while a row ran: 0 for every row**, and the 1-minute load average was 1.5 to 8.1 on 10 CPUs, never above the CPU count (MEASURED, `raw.jsonl` fields `other_containers`, `load_avg`). No row is tagged loaded.
+  containers; **other containers while a row ran: 0 for every row**, and the 1-minute load average was 1.5 to 8.1 on 10 CPUs, never above the CPU count (MEASURED, `raw.jsonl` fields `other_containers`, `load_avg`). The per-row "loaded" tag planned for this measurement was not implemented; no row exceeded the CPU count (the maximum 1-minute load was 8.06 on 10 CPUs).
 
 ## 3. What this GC can do on WASI, said before any result
 
@@ -76,7 +77,7 @@ MEASURED 2026-12-02, `raw.jsonl` probe rows (the shipped build is the negative c
 | build | `GCConserveMem` | `GCGen0MaxBudget` | `LOHThreshold` | `GCHeapHardLimit` | `loh_probe_gen` | control verdict |
 |---|---|---|---|---|---|---|
 | shipped | 0 | 6291456 | 85000 | 0 | 2 | |
-| default segments | 0 | 6291456 | 85000 | 0 | 2 | (bonus: the gen0 default is 6 MiB at both segment sizes, which is what concurrent GC being on or off would give; `ConcurrentGC` reads False) |
+| default segments | 0 | **8388608** | 85000 | 0 | 2 | (bonus check, MEASURED `raw.jsonl` probe row of the default build: the effective gen0 maximum budget follows the segment size, 8 MiB at default segments against 6 MiB at the shipped 8 MiB segments; it is the only one of the 30 dumped keys that differs from the shipped build's. `ConcurrentGC` reads False in both, so the derived 6 MiB against 8 MiB for concurrent GC off held) |
 | `cons9` (`0x9`) | **9** | 6291456 | 85000 | 0 | 2 | reached the GC |
 | `cons5` (`0x5`) | **5** | 6291456 | 85000 | 0 | 2 | reached the GC |
 | `gen0_256k` (`0x40000`) | 0 | **262144** | 85000 | 0 | 2 | reached the GC (dump only; the behavioural control did not differ, 5.2) |
@@ -96,8 +97,8 @@ reading, that the key was parsed and ignored for another reason, is not separabl
 ## 5. One table per setting
 
 Per-instance Pss is the fit slope (or, for a screen, the two-point slope between N=4 and N=16, labelled). `RSS16` is the mean RSS delta per instance at N=16. Every row below completed
-(held after the churn) unless it says otherwise. Churn time is the guest's `churn_ms` (a Stopwatch around the 4 MiB churn loop only; a near-zero figure on a row without that churn means no churn ran there).
-`gen2` is `GC.CollectionCount(2)` at the park call, a process-global count compared only at the same N of the same variant.
+(held after the churn) unless it says otherwise. Churn time is the mean of the guest's `churn_ms` (a Stopwatch around the 4 MiB churn loop only; a near-zero figure on a row without that churn means no churn ran there).
+`gen2` is `GC.CollectionCount(2)` at the park call, a count that stayed at the same value (60 or 63) at N=4, 8, 16 and 32, consistent with a per-guest GC; compared only at the same N of the same variant.
 
 ### 5.1 `GCConserveMemory` (the only setting that moved the number)
 
@@ -107,9 +108,9 @@ Per-instance Pss is the fit slope (or, for a screen, the two-point slope between
 | `0x9` | `build cons9 -p:HmConserve=0x9` | `fit cons9 256` | **32.94** | 33.32 | 1.0000 | 1.03 | 4,8,16,32 x 2 (+1 extra at N=4, N=16) | 10 of 10 | 34 | dump 9; gen2 **63** at N=4 and N=16 (shipped 60) |
 | `0x5` | `build cons5 -p:HmConserve=0x5` | `fit cons5 256` | **32.93** | 33.31 | 1.0000 | 0.82 | same | 10 of 10 | 38 | dump 5; gen2 **63** (shipped 60) |
 
-Screen rows (MEASURED, `screen`): `cons9` 33.19 at N=4 and 33.08 at N=16; `cons5` 33.38 and 33.10; shipped 57.78 and 57.57 (raw per-instance deltas, 2-point screen).
+Screen rows (MEASURED, `screen`): `cons9` 33.19 at N=4 and 33.08 at N=16; `cons5` 33.38 and 33.10; shipped: the only screen row is 57.72 at N=4 (no shipped N=16 screen was run); the means of its fit rows are 57.78 at N=4 (57.72, 57.80, 57.82) and 57.57 at N=16 (57.56, 57.58) (DERIVED, mean of per-instance deltas, not screen rows).
 `loh_size` after the churn is 4194352 for shipped, `cons9` and `cons5` alike. **Conserve 9 and 5 are indistinguishable** (32.94 against 32.93); other values (1-4, 6-8) are UNMEASURED: the
-task's cap of ten builds was reached.
+cap of ten builds set for this measurement was reached.
 
 - **Difference from this session's shipped row:** 57.44 minus 32.94 = **24.50 MiB per instance lower** (RSS16: 57.79 minus 33.32 = 24.47). Against the charge of 59 MiB: **26.06 MiB under** (59 minus 32.94). Against 16.70 (idle): 16.24 MiB above.
 - **Cost, completion and time:** the 256 MiB churn completed on every row (10 of 10 each; and the N=1 `mode=block` rows returned normally after release: `cons9` 34.34, `cons5` 34.52 MiB, one instance, shared part included). Churn time 34 ms and 38 ms
@@ -124,7 +125,7 @@ task's cap of ten builds was reached.
 |---|---|---|---|---|---|---|---|---|---|---|
 | shipped (default 6 MiB) | | | 57.44 | 57.79 | | | | | 41 | dump 6291456 |
 | `0x40000` (256 KiB) | `build gen0_256k -p:HmGen0Max=0x40000` | `fit gen0_256k 256` | **57.41** | 57.79 | 1.0000 | 0.78 | 4,8,16,32 x 2 (+1 extra at N=4, N=16) | 10 of 10 | 40 | dump 262144; `gen0_collections` 102 under `churn_small=16` at N=1, same as shipped |
-| `0x100000` (1 MiB) | `build gen0_1m -p:HmGen0Max=0x100000` | `screen gen0_1m 256` | 57.50 (2-point screen) | | no R2 | | N=4 and N=16, 1 each | 2 of 2 | 38 | dump 1048576 |
+| `0x100000` (1 MiB) | `build gen0_1m -p:HmGen0Max=0x100000` | `screen gen0_1m 256` | 57.50 (2-point screen) | 57.80 (the single N=16 reading) | no R2 | | N=4 and N=16, 1 each | 2 of 2 | 38 | dump 1048576 |
 
 Change from shipped: **-0.03 MiB** (256 KiB) and +0.06 (1 MiB, screen): no effect on the number. The setting reached the GC (the dump), so this is "no effect" on this metric, not "not shown to reach". The stage-0 churn
 allocates only objects above the large-object threshold, so the gen0 budget has nothing to act on there; the behavioural control (`run <label> 1 churn_small=16`, 16 MiB of ordinary garbage in 16 KiB blocks, N=1) **did not differ**: `gen0_collections` printed **102** for the shipped build, `gen0_256k` and `gen0_1m` alike (MEASURED, `raw.jsonl`). So the dump shows the setting reached the GC (and its effective, written-back value), and no printed behaviour differs: the effective budget on this target is not governed by the maximum at these values (about 160 KiB of allocation per collection in all three, which is below even 256 KiB). **The gen0 setting's behaviour under a real small-object workload is UNMEASURED.**
@@ -149,9 +150,9 @@ Preceded by section 4: not read on a 32-bit host (READ `gc.cpp:53682-53686`), du
 | value | build | run | per-instance Pss | RSS16 | R2 | max resid | N x reps | completed | churn ms | control |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `0x1000000` (16 MiB) | `build hl16m -p:HmHardLimit=0x1000000` | `fit hl16m 256` | **57.41** | 57.79 | 1.0000 | 0.69 | 4,8,16,32 x 2 (+1 extra at N=4, N=16) | 10 of 10 | 44 | dump 0: **no effect shown: not read by this GC on a 32-bit host** |
-| `0x4000000` (64 MiB) | `build hl64m -p:HmHardLimit=0x4000000` | `screen hl64m 256` | 57.52 (2-point screen) | | no R2 | | N=4 and N=16 | 2 of 2 | 31 | dump 0: same |
+| `0x4000000` (64 MiB) | `build hl64m -p:HmHardLimit=0x4000000` | `screen hl64m 256` | 57.52 (2-point screen) | 57.81 (single N=16 reading) | no R2 | | N=4 and N=16 | 2 of 2 | 31 | dump 0: same |
 
-Change from shipped: -0.03 MiB. The 16 MiB row completed a 256 MiB churn under a "16 MiB hard limit", which a limit that was read would not allow: that is the second, behavioural, sign that the limit was not applied. The first value was
+Change from shipped: -0.03 MiB. The verdict rests on the source reading and the dump reading 0. (An earlier draft offered the completed churn as a second sign; it is dropped: the churn keeps about two 4 MiB chunks live at once, not 256 MiB, so a limit that was read could plausibly let it complete.) The first value was
 planned as 16 MiB and the second (planned as 32 MiB, only if the first showed the limit was read) was built as 64 MiB because builds cost seconds; both were built, so none was cut.
 
 ## 6. The combined row
@@ -199,7 +200,7 @@ Compacting or decommitting before a run is parked (issue direction 2); pre-initi
 - The probe (dump and LOH check) runs only in a separate N=1, churn-0 row per build, so measurement rows keep the branch's allocation pattern.
 - The two 700 ms fixed sleeps in the harness are kept for comparability with the known positives; each is a fixed, bounded delay, not an open-ended wait on a condition.
 - One extra repetition exists at N=4 in the first fit of each baseline and at N=16 of some variants (a sanity run taken before the batch): fits include them.
-- A second hard-limit value was built although cut 0 of the plan allowed skipping it, and one conserve and one gen0 screen-only value are 2-point screens.
+- A second hard-limit value was built although the plan for this measurement allowed skipping it; only `gen0_1m` and `hl64m` are screen-only (2-point), and both conserve values have 10-row fits.
 - Rows were kept regardless of the machine's load (up to 8.1 on 10 CPUs); none was above the CPU count.
 - Each row's context fields record the load average and the count of other containers only, not their names (the repository is public).
 - One short-lived, unnamed read-only container (`docker run --rm ... cat nuspec`) read the pinned package's nuspec from the task's NuGet volume; it was removed on exit.

@@ -6,13 +6,14 @@
 # Exit: 0 a row was appended; 1 the run failed (a failure row was appended); 2 UNMEASURED (no docker, disk gate, floor reached, own container present).
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); root=$(cd "$here/../.." && pwd)
-# shellcheck source=lib.sh
+# shellcheck source=testdata/heldmem-gc/lib.sh
 . "$here/lib.sh"
 command -v docker >/dev/null 2>&1 || { echo "UNMEASURED: docker is not on PATH" >&2; exit 2; }
 raw="$root/docs/benchmarks/csharp-gc-options/raw.jsonl"
 GO_IMAGE=golang:1.27.4-bookworm
+name=""
 # shellcheck disable=SC2329  # invoked by the trap
-name=""; cleanup() { hm_watch_stop; [ -n "$name" ] && docker rm -f -v "$name" >/dev/null 2>&1; }
+cleanup() { hm_watch_stop; [ -n "$name" ] && docker rm -f -v "$name" >/dev/null 2>&1; }
 trap cleanup EXIT INT TERM
 
 if [ "${1:-}" = "--build-binary" ]; then
@@ -104,7 +105,7 @@ if rc!=0 or row is None:
     r={**ctx,"n":int(n),"failed":True,"exit":rc,"tail":"\n".join(log.strip().splitlines()[-20:]),**info}
     open(raw,"a").write(json.dumps(r)+"\n"); print("FAILED row appended:",cmd,"exit",rc); sys.exit(1)
 r={**row,**ctx}
-swap=[r["held"].get("Swap",0),r["held"].get("SwapPss",0),r["base"].get("Swap",0)]
+swap=[r["held"].get("Swap",0),r["held"].get("SwapPss",0),r["base"].get("Swap",0),r["base"].get("SwapPss",0)]
 cg=[ctx["cgroup_swap_before"],ctx["cgroup_swap_after"]]
 if any(swap) or any(c.isdigit() and int(c)>0 for c in cg): r["discarded"]="swap"
 open(raw,"a").write(json.dumps(r)+"\n")

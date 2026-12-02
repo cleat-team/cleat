@@ -10,11 +10,12 @@ feature/resident-memory-percent-design`). Each file, and what was changed:
 
 | file | from (on that branch) | changed |
 |---|---|---|
-| `guest/Program.cs` | `testdata/heldmem/cs-churn/Program.cs` | added: `churn_ms` (a Stopwatch around the stage-0 churn loop only), `gen1_collections`, `gen2_collections`, `loh_size` (LOH size after the last GC the churn caused, not a peak), `loh_after`, and the `"probe":"1"` input (LOH-placement check, then the whole `GC.GetConfigurationVariables()` dictionary). Removed: the two `AppContext.GetData("...HeapHardLimit")` prints (they read the runtimeconfig route, which does not reach this GC, so they printed `null` on every build). The allocation pattern of a measurement row is unchanged. |
+| `guest/Program.cs` | `testdata/heldmem/cs-churn/Program.cs` | added: `churn_ms` (a Stopwatch around the stage-0 churn loop only), `gen1_collections`, `gen2_collections`, `loh_size` (LOH size after the last GC the churn caused, not a peak), `loh_after`, and the `"probe":"1"` input (LOH-placement check, then the whole `GC.GetConfigurationVariables()` dictionary). Removed: the two `AppContext.GetData("...HeapHardLimit")` prints (they read the runtimeconfig route; this guest sets no runtimeconfig option, so they printed `null` on every build, and whether that route reaches this GC for this key is not established here). The allocation pattern of a measurement row is unchanged. |
 | `guest/heldmem_gc.csproj` | `testdata/heldmem/cs/defer_order.csproj` | the `RuntimeHostConfigurationOption` item is replaced by `IlcArg --runtimeopt:` items driven by `HmSegment`, `HmConserve`, `HmGen0Max`, `HmLoh`, `HmHardLimit`; the host pack follows the build platform (arm64 here). It does not import `Cleat.Sdk.props` (that file adds `GCSegmentSize` unconditionally, so a default-segment build would be impossible); with no `Hm*` property set it carries exactly the props' one flag, `GCSegmentSize=0x800000`. |
 | `guest/nuget.config` | `packages/cleat-csharp/nuget.config` | none |
 | `held_mem_measure_test.go.txt` | `engine/held_mem_measure_test.go` | C# case only; `compiles_core` removed; `variant`/`probe` fields; `Swap`/`SwapPss` read; `info`..`info4` logged as `HELDMEM_GUEST_INFO` when they arrive. The two 700 ms sleeps are kept (they measured the known positives). |
 | `hm_fit.py` | `testdata/heldmem/analysis/hm_fit.py` | grouped by variant; excludes and counts failed/discarded/probe rows; 1-point and 2-point groups never reach the fit; `--self-test`. |
+| `engine/backend_wasmtime.go`, `engine/component_cgo.go` patches | the same branch | **not carried, not needed**: the harness compiles against unpatched develop. The carried test depends on `compilesOf`, which develop defines in `engine/a_component_is_compiled_once_test.go`; if a later engine renames it, `run.sh --build-binary` fails to compile. The patch's other use (`compiles_core`) was removed, and `run.sh` sets neither `HELDMEM_COW` nor `HELDMEM_GUEST_ENV`. |
 | `lib.sh`, `build-guest.sh`, `run.sh`, `batch.sh` | new (the branch's `hm_batch*.sh` call a script that is not in the tree) | the disk gate, the one-container rule, the disk watch, the build and run drivers |
 
 The harness is a `.go.txt` so that no tree-scanning guard sees it as a test; `run.sh --build-binary` copies it to
@@ -37,7 +38,7 @@ python3 testdata/heldmem-gc/hm_fit.py --self-test
 
 Needs Docker (arm64 Linux containers, native on an arm64 host), the SDK image pinned in `packages/cleat-csharp/toolchain.env`, and
 `golang:1.27.4-bookworm`. Builds and runs take seconds each (measured: a guest build 4-5 s once the volumes are warm; a run 3-20 s), so the
-plan's 8-12 minute build estimate did not apply and no variant or fit was cut.
+an estimate of 8-12 minutes per build made before measuring did not apply and no variant or fit was cut.
 
 ## Safety rules the drivers enforce
 

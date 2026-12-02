@@ -4,7 +4,7 @@
 # Exit: 0 built; 1 refused (compile error, not exactly one wasm); 2 UNMEASURED (no docker, disk gate, disk floor, own container present, bad hash).
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); root=$(cd "$here/../.." && pwd)
-# shellcheck source=lib.sh
+# shellcheck source=testdata/heldmem-gc/lib.sh
 . "$here/lib.sh"
 label=${1:?usage: build-guest.sh <label> [-p:Name=Value ...]}; shift
 command -v docker >/dev/null 2>&1 || { echo "UNMEASURED: docker is not on PATH" >&2; exit 2; }

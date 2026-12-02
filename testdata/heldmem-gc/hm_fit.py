@@ -99,7 +99,7 @@ def summarize(rows):
             r16 = [delta(r, "Rss") / r["n"] / KIB for r in rs if r["n"] == 16]
             if r16:
                 out.append(f"  RSS delta per instance at N=16: {mean(r16):.2f} MiB (mean of {len(r16)})")
-        # the controls: gen2_collections is a process-global count, so it is compared only at the same N of the same variant
+        # the controls: gen2_collections is a per-run count (constant across N in these rows), so it is compared only at the same N of the same variant
         for n in ns:
             at = [r for r in rs if r["n"] == n]
             g = lambda k, src: [info(r, src).get(k) for r in at if info(r, src).get(k) is not None]
