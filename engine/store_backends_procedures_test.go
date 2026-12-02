@@ -65,7 +65,8 @@ import (
 // into the regenerated 003 and deleted them, so it is one entry again.
 var postgresProcedureMigrations = []string{
 	"003_procedures.sql",
-	"013_query_state_carries_a_version.sql", // cleat#4552: finalize_workflow_status bumps query_state_version
+	"013_query_state_carries_a_version.sql",          // cleat#4552: finalize_workflow_status bumps query_state_version
+	"016_the_change_feed_is_written_by_triggers.sql", // cleat#4553: finalize_workflow_status writes query_state_digest; the feed's trigger function and triggers
 }
 
 // ONE entry since the cleat#3348 re-compaction, for the same reason the

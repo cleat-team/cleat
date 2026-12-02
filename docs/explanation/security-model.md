@@ -258,7 +258,8 @@ func MiddlewareWithMux(db *sql.DB) func(http.Handler) http.Handler {
   ciphertext and reporting a false "no match" -- see
   `worker-config.md`'s "Encryption at Rest" section for the flag reference.
   `cleatctl reseal-payloads` re-seals all of the above during a key
-  rotation, including the six tables beyond `event_history` (cleat#3241).
+  rotation, including the tables beyond `event_history` (cleat#3241) and the
+  change feed's copy of a run's state (cleat#4553).
 - **No built-in secrets manager**: There is no integration with external secrets
   managers (HashiCorp Vault, AWS Secrets Manager, etc.).
 - **Plugin-level secrets**: Plugins can read secrets from the environment or

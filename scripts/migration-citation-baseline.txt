@@ -21,7 +21,6 @@ cmd/cleat-worker/setup.go	migrations/postgres/077
 cmd/cleat-worker/stream_sse.go	migration 076
 cmd/cleat-worker/tenant_isolation_mssql_test.go	migrations/mssql/055
 cmd/cleatctl/checkdb.go	migrations/postgres/033
-cmd/cleatctl/coretables.go	migrations/postgres/016
 cmd/cleatctl/cost.go	migration 101
 cmd/cleatctl/cost.go	migrations/postgres/101
 cmd/cleatctl/droptenant.go	migrations/mssql/074
@@ -34,7 +33,6 @@ cmd/cleatctl/ported.go	migrations/postgres/104
 cmd/cleatctl/queue.go	migration 093
 cmd/cleatctl/quota.go	migrations/mssql/075
 cmd/cleatctl/resealpayloads_sensitive_tables.go	016_workflow_leases_and_payloads.sql
-cmd/cleatctl/resealpayloads_sensitive_tables.go	migration 016
 cmd/cleatctl/retiresecret.go	migration 081
 cmd/cleatctl/retiresecret.go	migrations/mssql/075
 cmd/cleatctl/setsecret.go	migrations/mssql/075
@@ -71,7 +69,6 @@ docs/plugin-table-handling.md	migrations/postgres/059
 docs/plugin-table-handling.md	migrations/postgres/063
 docs/reference/database-backends.md	migrations/mysql/036
 docs/reference/database-backends.md	migrations/mysql/070
-docs/reference/multi-tenancy.md	migration 016
 docs/reference/workflow-lifecycle.md	038_defer_phase_marker.sql
 docs/reference/workflow-lifecycle.md	migration 101
 docs/reference/workflow-lifecycle.md	migrations/postgres/038
@@ -154,7 +151,6 @@ engine/plugindb_tenant.go	migration 077
 engine/plugindb_tenant.go	migrations/postgres/077
 engine/postgres_rls_reachability_test.go	migration 103
 engine/procedure_migration_list_test.go	migrations/postgres/032
-engine/query_builder.go	migration 016
 engine/rls_check.go	005_app_role.sql
 engine/rls_check_test.go	005_app_role.sql
 engine/rls_gap_concurrency_and_update_requests_test.go	031_rls_gap_concurrency_and_update_requests.sql
@@ -166,16 +162,13 @@ engine/search_does_not_scan_every_payload_test.go	migration 033
 engine/store_backends_test.go	migration 075
 engine/store_backends_test.go	migration 103
 engine/store_backends_test.go	migrations/postgres/032
-engine/store_children.go	migration 016
 engine/store_children.go	migration 018
 engine/store_children.go	migration 053
 engine/store_defer_phase.go	migration 020
 engine/store_deployment.go	migrations/mssql/036
-engine/store_lifecycle.go	migration 016
 engine/store_lifecycle.go	migration 018
 engine/store_lifecycle.go	migration 020
 engine/store_promises.go	037_json_column_checks.sql
-engine/store_signals.go	migration 016
 engine/store_types.go	migration 055
 engine/store_types.go	migrations/postgres/033
 engine/store_types.go	migrations/postgres/072
@@ -281,7 +274,6 @@ scripts/skip-ledger.d/a-finalized-result-survives-the-column.tsv	migrations/mysq
 scripts/skip-ledger.d/a-secret-never-crosses-tenants-at-the-store.tsv	migration 038
 scripts/skip-ledger.d/a-tenant-can-be-dropped-on-sql-server.tsv	migrations/mssql/074
 scripts/skip-ledger.d/mssql-block-predicates-are-asserted-live.tsv	migration 103
-scripts/skip-ledger.d/seed-workflow-lease.tsv	migration 016
 scripts/skip-ledger.tsv	migration 101
 specs/CleatDurableCallIntent.md	101_the_finalize_procedure_stops_deleting_failed_history.sql
 specs/CleatQueueAdmission.tla	migration 097

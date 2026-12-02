@@ -302,6 +302,7 @@ func TestSensitiveTableSpecsNamesExactlyTheKnownSensitiveTables(t *testing.T) {
 		"workflow_schedules":       true,
 		"idempotency_keys":         true,
 		"workflow_payloads":        true,
+		"workflow_changes":         true, // cleat#4553: the change feed's copy of a run's published state
 	}
 
 	got := make(map[string]bool, len(sensitiveTableSpecs))

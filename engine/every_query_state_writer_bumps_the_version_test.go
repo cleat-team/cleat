@@ -27,7 +27,7 @@ import (
 var queryStateAssign = regexp.MustCompile(`(?i)\bquery_state\s*=[^=]`)
 
 func TestEveryQueryStateWriterBumpsTheVersion(t *testing.T) {
-	problems, checked := scanQueryStateWriters(t)
+	problems, checked, _ := scanQueryStateWriters(t)
 
 	// The denominator, stated: a guard that read nothing agrees with every tree.
 	for _, want := range []string{
@@ -59,7 +59,7 @@ func TestEveryQueryStateWriterBumpsTheVersion(t *testing.T) {
 }
 
 // scanQueryStateWriters returns the offending statements ("file:line  excerpt") and, per file, how many writer statements it examined.
-func scanQueryStateWriters(t *testing.T) (problems []string, checked map[string]int) {
+func scanQueryStateWriters(t *testing.T) (problems []string, checked map[string]int, writers []qsWriter) {
 	t.Helper()
 	checked = map[string]int{}
 
@@ -84,12 +84,7 @@ func scanQueryStateWriters(t *testing.T) (problems []string, checked map[string]
 		// blanked to spaces, so every offset below still points at the same place in the file.
 		scan := blankCommentLines(src)
 
-		type lit struct{ start, end int } // byte offsets of a backtick literal's text
-		var lits []lit
-		pair := regexp.MustCompile("`([^`]*)`")
-		for _, m := range pair.FindAllStringSubmatchIndex(scan, -1) {
-			lits = append(lits, lit{m[2], m[3]})
-		}
+		lits := backtickLits(scan)
 		examined := map[int]bool{} // literal index -> examined
 		for i, l := range lits {
 			text := src[l.start:l.end]
@@ -98,6 +93,7 @@ func scanQueryStateWriters(t *testing.T) (problems []string, checked map[string]
 			}
 			examined[i] = true
 			checked[f]++
+			writers = append(writers, qsWriter{file: f, line: 1 + strings.Count(src[:l.start], "\n"), text: text, target: classifyQueryStateWriter(src, lits, i)})
 			if !strings.Contains(text, "query_state_version") {
 				problems = append(problems, f+":"+strconv.Itoa(1+strings.Count(src[:l.start], "\n"))+"  "+qsExcerpt(text))
 			}
@@ -143,12 +139,13 @@ func scanQueryStateWriters(t *testing.T) (problems []string, checked map[string]
 				continue
 			}
 			checked["migrations/"+dialect+"/"+last]++
+			writers = append(writers, qsWriter{file: "migrations/" + dialect + "/" + last, text: stmt, target: queryStateWriterTarget(stmt)})
 			if !strings.Contains(stmt, "query_state_version") {
 				problems = append(problems, "migrations/"+dialect+"/"+last+"  "+qsExcerpt(stmt))
 			}
 		}
 	}
-	return problems, checked
+	return problems, checked, writers
 }
 
 // isQueryStateUpdate reports whether the text assigns query_state. It does not require the words UPDATE and SET to sit in the same literal: a statement spliced from several literals
@@ -185,4 +182,123 @@ func blankCommentLines(src string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// qsLit is the byte range of a backtick literal's text, between its backticks.
+type qsLit struct{ start, end int }
+
+// backtickLits pairs the backticks of scan FIRST. Nothing is filtered while pairing: a bound applied here re-phases the rest of the file.
+func backtickLits(scan string) []qsLit {
+	var lits []qsLit
+	for _, m := range regexp.MustCompile("`([^`]*)`").FindAllStringSubmatchIndex(scan, -1) {
+		lits = append(lits, qsLit{m[2], m[3]})
+	}
+	return lits
+}
+
+// qsWriter is one statement that assigns query_state, with the table it writes ("" when the guard cannot tell).
+type qsWriter struct {
+	file   string
+	line   int
+	text   string
+	target string
+}
+
+var queryStateTarget = regexp.MustCompile(`(?i)\bUPDATE\s+(?:\w+\.)?(workflow_\w+)`)
+
+// queryStateWriterTarget is the table of the LAST `UPDATE <table>` in text: workflow_payloads on PostgreSQL, workflow_instances on MySQL and SQL Server. An optional schema qualifier
+// (SQL Server's `dbo.`) is allowed. "" when there is none.
+func queryStateWriterTarget(text string) string {
+	all := queryStateTarget.FindAllStringSubmatch(text, -1)
+	if len(all) == 0 {
+		return ""
+	}
+	return strings.ToLower(all[len(all)-1][1])
+}
+
+var spliceBetween = regexp.MustCompile("^\\s*\\+[^`;{}]*\\+\\s*$")
+
+// classifyQueryStateWriter finds the table literal i writes. A statement spliced from pieces (`UPDATE t SET a = ` + expr + `, query_state = ?`) carries its assignment in a piece that
+// names no table, so when literal i names none the walk goes back through a `+ expr +` splice to the piece before it, and repeats.
+func classifyQueryStateWriter(src string, lits []qsLit, i int) string {
+	for {
+		if target := queryStateWriterTarget(src[lits[i].start:lits[i].end]); target != "" {
+			return target
+		}
+		if i == 0 || !spliceBetween.MatchString(src[lits[i-1].end+1:lits[i].start-1]) {
+			return ""
+		}
+		i--
+	}
+}
+
+// TestEveryPostgresQueryStateWriterWritesTheDigest (cleat#4553, slice 1b): every statement that assigns query_state on workflow_payloads also assigns query_state_digest, so a writer that
+// forgets it fails here rather than costing a redundant feed row in production. DECIDED PER STATEMENT, BY THE TABLE IT WRITES, not per file: engine/store_defer_phase_failure.go holds the
+// PostgreSQL statement and the MySQL and SQL Server ones, and those two keep query_state on workflow_instances and have no such column.
+func TestEveryPostgresQueryStateWriterWritesTheDigest(t *testing.T) {
+	// Self-test on fixtures: these cannot be unmeasured.
+	for _, fx := range []struct {
+		name, src string
+		want      string // the target, or "problem" for a payload statement without the digest
+	}{
+		{"instances is exempt", "`UPDATE workflow_instances SET query_state = ?`", "workflow_instances"},
+		{"a schema qualifier is allowed", "`UPDATE dbo.workflow_instances SET query_state = @p1`", "workflow_instances"},
+		{"payloads without the digest", "`UPDATE workflow_payloads SET query_state = $2`", "problem"},
+		{"payloads with the digest", "`UPDATE workflow_payloads SET query_state = $2, query_state_digest = $3`", "ok"},
+		{"no UPDATE at all is unclassifiable", "`SET query_state = $2`", ""},
+		{"a spliced statement is classified through the splice", "`UPDATE workflow_instances SET a = ` + x + `, query_state = ?`", "workflow_instances"},
+	} {
+		lits := backtickLits(fx.src)
+		got := classifyQueryStateWriter(fx.src, lits, len(lits)-1)
+		switch fx.want {
+		case "problem", "ok":
+			bad := got == "workflow_payloads" && !strings.Contains(fx.src, "query_state_digest")
+			if got != "workflow_payloads" || bad != (fx.want == "problem") {
+				t.Errorf("fixture %q: classified %q, digest missing=%v", fx.name, got, bad)
+			}
+		default:
+			if got != fx.want {
+				t.Errorf("fixture %q: classified %q, want %q", fx.name, got, fx.want)
+			}
+		}
+	}
+
+	_, _, writers := scanQueryStateWriters(t)
+	required, exempt := map[string]int{}, map[string]int{}
+	var problems []string
+	for _, w := range writers {
+		where := w.file + ":" + strconv.Itoa(w.line)
+		switch w.target {
+		case "workflow_payloads":
+			required[w.file]++
+			if !strings.Contains(w.text, "query_state_digest") {
+				problems = append(problems, where+"  "+qsExcerpt(w.text))
+			}
+		case "workflow_instances":
+			exempt[w.file]++
+		default:
+			problems = append(problems, "UNMEASURED: cannot tell which table this statement writes ("+where+"  "+qsExcerpt(w.text)+"). This is a failure of the check, not a finding about the tree")
+		}
+	}
+	lastPG := "migrations/postgres/" + postgresProcedureMigrations[len(postgresProcedureMigrations)-1]
+	for _, f := range []string{"engine/store_publish_query_state.go", "engine/store_lifecycle.go", "engine/store_defer_phase_failure.go", lastPG} {
+		if required[f] == 0 {
+			t.Errorf("UNMEASURED: examined no workflow_payloads writer in %s, which holds one", f)
+		}
+	}
+	// store_defer_phase_failure.go is the known-positive: its MySQL and SQL Server statements are exempt while its PostgreSQL one is required.
+	// The other dialects' procedure migrations too: SQL Server's names its table `dbo.workflow_instances`, which only a pattern with an optional qualifier classifies.
+	lastMySQL := "migrations/mysql/" + mysqlProcedureMigrations[len(mysqlProcedureMigrations)-1]
+	lastMSSQL := "migrations/mssql/" + mssqlProcedureMigrations[len(mssqlProcedureMigrations)-1]
+	for _, f := range []string{"engine/mysql_publish_query_state.go", "engine/mssql_publish_query_state.go", "engine/store_defer_phase_failure.go", lastMySQL, lastMSSQL} {
+		if exempt[f] == 0 {
+			t.Errorf("UNMEASURED: examined no workflow_instances writer in %s, which holds one", f)
+		}
+	}
+	if len(problems) > 0 {
+		sort.Strings(problems)
+		t.Errorf("%d statement(s) assign workflow_payloads.query_state without query_state_digest in the same statement (cleat#4553):\n  %s\n\n"+
+			"A writer that omits the digest costs a redundant change-feed row for every write of an unchanged sealed state. See migrations/postgres/016.", len(problems), strings.Join(problems, "\n  "))
+	}
+	t.Logf("required (workflow_payloads): %v; exempt (workflow_instances): %v", required, exempt)
 }

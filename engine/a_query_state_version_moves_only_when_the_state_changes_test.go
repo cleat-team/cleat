@@ -172,7 +172,19 @@ func TestTheMigrationBackfillsTheVersionOfRunsThatAlreadyHoldState(t *testing.T)
 			switch s := store.(type) {
 			case *PostgresStore:
 				db, table, fileDir = s.db, "workflow_payloads", "postgres/013_query_state_carries_a_version.sql"
-				apply = func(src string) error { _, err := db.ExecContext(ctx, src); return err }
+				// 013 recreates the ten-argument finalize_workflow_status, which migration 016 DROPs and replaces with an eleven-argument one. Left beside it, every ten-argument
+				// call is ambiguous (MEASURED 2026-12-01: SQLSTATE 42725 in TestFinalizeWorkflowStatus_SQLFenceGuard, in a full run), so 016 is applied after it, as the runner would.
+				apply = func(src string) error {
+					if _, err := db.ExecContext(ctx, src); err != nil {
+						return err
+					}
+					later, err := os.ReadFile(filepath.Join("..", "migrations", "postgres", "016_the_change_feed_is_written_by_triggers.sql"))
+					if err != nil {
+						return err
+					}
+					_, err = db.ExecContext(ctx, string(later))
+					return err
+				}
 			case *MySQLStore:
 				db, table, fileDir = s.db, "workflow_instances", "mysql/014_query_state_carries_a_version.sql"
 				apply = func(src string) error {
