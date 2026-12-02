@@ -715,6 +715,17 @@ func startWorkerProcess(t *testing.T, bin, taskQueue, svcURL, workerDB, migrateD
 		"--task-queue", taskQueue,
 		"--bench-svc-url", svcURL,
 		"--poll", "200ms",
+		// This suite's time bounds are reclaim windows. With the 30 s default, the survivor's next
+		// claim can come up to one period after a reclaim, which pushes a recovery past them.
+		// READ: the reaper at cmd/cleat-worker/setup.go:6674 logs the reclaim and does not signal
+		// parentWakeCh, timerWakeCh or notifyCh, so idleTicks is not reset (setup.go:3580-3590).
+		// MEASURED 2026-12-02: CI run 46888713166, job 143523639034 at c6d91dca,
+		// tests/crash payload_decrypt_failure_test.go:110, both subtests of
+		// TestAWorkerThatCannotDecryptAReplayReleasesTheRun failed at 1m0s ("the wrong-key worker
+		// never logged ... within 1m0s"); with this flag the same scenario passes. Protects every
+		// kill-and-reclaim case in this suite (cleat#3552). A case can still override it through
+		// extraFlags, which comes later.
+		"--idle-pass-period", "0",
 		"--concurrency", "1",
 		// This suite exercises the worker's OWN migration step (see above), and a
 		// worker no longer migrates unless asked (cleat#2117). It also applies only
