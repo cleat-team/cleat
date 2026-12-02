@@ -3594,7 +3594,7 @@ func (w *Worker) dispatchLoop() {
 			case <-w.timerWakeCh:
 				idleTicks = 0 // a timer this worker suspended came due (cleat#4491): poll now, not at the next rung of the ladder
 			case <-w.reclaimWakeCh:
-				idleTicks = 0 // this worker's reaper reclaimed a run (cleat#4719): claim now, not after the idle sleep
+				idleTicks = 0 // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
 			case <-time.After(sleep):
 			}
 			continue

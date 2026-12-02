@@ -51,8 +51,8 @@ func reclaimFixture(t *testing.T) (*Worker, *tenantStoreFactory, *listingStore) 
 	return w, f, ls
 }
 
-// reapNow runs one reaper tick with the gate freshly open: reapingIsSafe admits a tick only if the worker confirmed database contact
-// within a few heartbeats, and this fixture waits far longer than that between ticks.
+// reapNow runs one reaper tick with the gate freshly open: READ: cmd/cleat-worker/setup.go reapingIsSafe admits a tick only if the worker confirmed database contact
+// within a few heartbeats (seedRecentlyConfirmedHealthy, reaper_recovery_grace_period_test.go:43, sets that), and this fixture waits far longer than that between ticks.
 func reapNow(w *Worker) {
 	seedRecentlyConfirmedHealthy(w)
 	w.reapOnce()

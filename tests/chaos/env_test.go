@@ -308,9 +308,9 @@ func launchWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) 
 		"--bench-svc-url", svcURL,
 		"--poll", "100ms",
 		// No --idle-pass-period: the suite runs the shipped default (30 s). cleat#3552 pinned it to 0 because a reclaim woke no loop.
-		// READ: since cleat#4719 reapOnce wakes the idle loop of ITS OWN worker (cmd/cleat-worker/setup.go, reclaimWakeCh). Here the reclaimer is the warm reaper
+		// READ: cmd/cleat-worker/setup.go reapOnce, since cleat#4719, wakes the idle loop of ITS OWN worker (cmd/cleat-worker/setup.go, reclaimWakeCh). Here the reclaimer is the warm reaper
 		// (warmReaper in this package), and the worker that must execute the run is a different one, which is not woken. So a case that reclaims starts that worker
-		// only after reclaimedAfter has seen the reclaim; READ: a freshly started worker claims on its first tick (the idle ladder starts at --poll), not after a period.
+		// only after reclaimedAfter has seen the reclaim; READ: cmd/cleat-worker/setup.go idleSleep, a freshly started worker claims on its first tick (the idle ladder starts at --poll), not after a period.
 		// Cases that seed a run straight into the database (testutil.SeedRun: plain INSERTs, no pg_notify) wake no idle worker, so they can wait up to one period at the default: UNMEASURED, a full-sweep run would measure it.
 		// A case can still override the period through extra, which comes later.
 		"--concurrency", "1",
@@ -432,7 +432,7 @@ const reclaimObserveBudget = 60 * time.Second
 // `before`, OR when the lease is no longer 'running': a run the worker itself suspended, released or failed (a refused event write, a terminate) is not 'running'
 // and the reaper's predicate never matches it (READ: engine/store_lifecycle.go ReapStaleInstances, status = 'running'; ReleaseWorkflow's doc, "UNREACHABLE BY THE REAPER"),
 // so waiting for reclaim_count there would burn the whole budget for a reclaim that cannot come. If neither happens within reclaimObserveBudget it returns false and the caller
-// starts its worker anyway. The wait exists because the worker that executes a reclaimed run is not the reclaimer (cleat#4719): started early, it would be idle on the
+// starts its worker anyway. The wait exists (READ: cmd/cleat-worker/setup.go idleSleep, reclaimWakeCh) because the worker that executes a reclaimed run is not the reclaimer (cleat#4719): started early, it would be idle on the
 // 30 s period when the reaper of the warm worker makes the run ready. A read error is logged as UNMEASURED and the wait goes on.
 func reclaimedAfter(t *testing.T, db *sql.DB, id string, before int, since time.Time) (time.Duration, bool) {
 	t.Helper()
