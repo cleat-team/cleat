@@ -21,7 +21,7 @@ go 1.27.0
 toolchain go1.27.4
 
 require (
-	github.com/cleat-team/cleat v0.6.0
+	github.com/cleat-team/cleat v0.6.1
 	github.com/cleat-team/cleat/cleat v0.0.0
 )
 

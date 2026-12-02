@@ -6,8 +6,8 @@ github.com/cenkalti/backoff/v5 v5.0.3 h1:ZN+IMa753KfX5hd8vVaMixjnqRZ3y8CuJKRKj1x
 github.com/cenkalti/backoff/v5 v5.0.3/go.mod h1:rkhZdG3JZukswDf7f0cwqPNk4K0sa+F97BxZthm/crw=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
-github.com/cleat-team/cleat v0.6.0 h1:A70ZeuYDnQvBri11B8vZp4RTk3CFrl9wJ9aVxmswAYM=
-github.com/cleat-team/cleat v0.6.0/go.mod h1:I1CueYCEnM7yLyqdmDnJbI5EdYPGrlSeG47meFlT7uI=
+github.com/cleat-team/cleat v0.6.1 h1:ZgNEyLAxtrPp8x/a0xMAHbuyYR5chLEwft6JPSd+qG4=
+github.com/cleat-team/cleat v0.6.1/go.mod h1:NzbCF+E+8y2r4svEsOqjK8LpcZsc3ZX/iNhuXx6mLtE=
 github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
 github.com/go-logr/logr v1.4.4/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
 github.com/go-logr/stdr v1.2.2 h1:hSWxHoqTgW2S2qGc0LTAI563KZ5YKYRhT3MFKZMbjag=
