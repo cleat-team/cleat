@@ -6,6 +6,9 @@ Cleat already has and links each one rather than repeating it. The worked exampl
 `order_approval` workflow whose states are
 `pending_review -> claimed -> approved | rejected`, plus `withdrawn` and `expired`.
 
+For the decisions around this pattern (reads, writes, time, failure, upgrades), see
+[Design an application on Cleat](design-an-application-on-cleat.md).
+
 The people act through **updates** (they need an answer: "claimed", or "no, it is claimed by
 jane"). The one fire-and-forget nudge, withdrawing the order, is a **signal**, named
 `withdraw` and deliberately not `cancel`, so it is not confused with the cancel endpoint

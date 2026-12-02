@@ -1,0 +1,3 @@
+# Needs the SDK from this repository's develop branch for json_text and JsonText, which no release carries yet.
+# Once a release carries them, pin that version here instead.
+cleat-sdk @ git+https://github.com/cleat-team/cleat#subdirectory=python-sdk
