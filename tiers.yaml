@@ -340,6 +340,15 @@ tier1:
     # reject for Rust/Java/AssemblyScript -- so this stays tier 2 rather than
     # gaining a second provisioning path.
     - "^TestARealPostgresDockerPauseDoesNotLetAnIdleWorkerReclaimALiveRun$"
+    # tier 2 -- environment. TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated
+    # needs a PostgreSQL cluster on which cleat_dispatcher was never created, and the
+    # tier-1 gate's cluster is shared with superuser schema tests that create it. It
+    # would therefore skip in the gate, where a skip is a failure, so it is filtered
+    # rather than allowlisted (the reasoning of the docker-pause entry above). READ:
+    # no CI job provides that cluster today, so it runs in no gate; it skips as
+    # UNMEASURED where CLEAT_TEST_POSTGRES_ROLELESS is unset, and closing that needs a
+    # workflow that starts a role-less cluster and runs this test first (cleat#4683).
+    - "^TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated$"
     # TestComponentPythonBinary was excluded here, as tier 3 -- component decomposition.
     # Removed 2026-09-01: the path it covered was deleted (IMPROVEMENT-PLAN 3.65), so the
     # test, wasm/component_test.go and wasm/component.go went with it and there is nothing

@@ -556,6 +556,11 @@ Every settled outcome also wakes the parent, fails stranded updates, and notifie
 observers. That was cleat#1976, and it was needed because four code paths can settle a run and only
 one of them did all three.
 
+A stranded update includes one whose handler's completion is already written to history but whose
+promise was not yet settled, because the promise is settled only after that write (cleat#4662): such
+an update is rejected with the terminal-status reason, although the history records it as completed.
+See `docs/how-to/call-an-update.md`, *If the store fails while the update completes*.
+
 ### Metrics
 
 | outcome | counter |

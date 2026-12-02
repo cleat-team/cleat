@@ -84,11 +84,11 @@ jq -r '.status, (.error_msg // empty)' <<<"$P"
 jq -r '.result // empty | fromjson' <<<"$P"     # the handler's answer
 ```
 
-**Read the answer from `result`.** Do not send an update and then read the run's query
-state, or list runs by state, to see its effect. The promise is settled in the middle of
-the segment and the state is written when the segment ends, so that read can return the
-state from before the handler ran
-([cleat#4546](https://github.com/cleat-team/cleat/issues/4546), open).
+**Read the answer from `result`.** It is the answer to ask for. The state the handler
+published is stored before the promise is settled (cleat#4546, fixed), so a read of the
+run's query state made after the promise settles sees it; but the promise is the
+handler's own answer, and a read of anything else is a read of something it did not
+return.
 
 **When the loop runs out**, there are three cases:
 
@@ -100,7 +100,11 @@ state from before the handler ran
   something that is not JSON (see below). Or, rarely, the run handled the update in the
   milliseconds between the request being stored and the promise being created, and the
   promise is then never settled (derived from the code, not measured). The worker log
-  carries `complete_update: settling the caller's promise` for a failed settle.
+  carries `complete_update: storing the outcome` for a failed settle. Or the store failed
+  while the update completed, and the promise waits for recovery (see
+  [If the store fails while the update completes](#if-the-store-fails-while-the-update-completes)):
+  seconds on a database that comes back, and about a reclaim timeout (about 47 s by default)
+  when the worker is lost.
 - Otherwise, report it and stop. Do not poll forever.
 
 ## Return an answer the caller can use
@@ -202,12 +206,52 @@ your own key (below).
 rejected, not refused: `workflow <id> reached terminal status "<s>" with this update still
 pending, so it can never be handled`.
 
+### If the store fails while the update completes
+
+The promise is settled only after the handler's completion is written to the run's
+history (cleat#4662). It used to be settled whatever that write did, so a caller could be
+told "resolved" for a completion the history did not hold.
+
+- **Default (per-step flush on).** If the write fails, the run suspends for 5 s
+  (`eventWriteRetryAfter`, `engine/lifecycle.go`) and is claimed again; after a lost
+  connection at the segment end it is released and reclaimed, repeatedly for as long as the
+  outage lasts. The completion is written, and
+  the promise then settles with the handler's **recorded** answer. The wait starts with the
+  worker's `--flush-retry-window` (default 750 ms; its help tells operators to raise it to
+  their failover budget, which can exceed a client's own timeout by itself), then the
+  suspension, then the reclaim: `--reclaim-timeout` is derived from `--heartbeat` and is
+  about 47 s at the 5 s default when a worker is lost.
+- **If the completion can never be written,** and the segment-end error is not a lost
+  connection, the run fails and the promise is rejected with the terminal-status reason
+  (above). A refusal whose message looks like a lost connection is released and the run is
+  reclaimed and replayed instead (`isConnectionError`, `cmd/cleat-worker/setup.go`), so a
+  permanent outage with such a message never fails the run: the caller waits until the
+  outage clears or the run ends.
+- **A run that ends while the promise is pending rejects it**, including a run terminated just
+  after its completion was written: the history then records the update as completed and the
+  promise says it was rejected. The same happens if a store refuses to settle the replayed
+  completion for good: the settle is retried once per execution, and the caller is not answered
+  until the run ends.
+- **With `--no-per-step-flush`, or an engine with no database,** the promise settles when the
+  handler returns, before the completion is durable.
+- **A run that continues as new because it reached its event quota** settles at once: the
+  completion is written by the transaction that ends the run.
+
+**Caller-side limits.** The worker has no server-side wait: the caller polls
+`GET /api/workflows/:id/promises`. The Python client's `CleatClient.update` waits 30 s by
+default and then raises `TimeoutError`, which means "not answered yet", not "not applied" (its
+docstring says so). The 5 s suspension and the release path fit inside it; the worker-loss
+path (about 47 s by default) does not. While the request is pending, a second update of the
+same name is refused with `409 update_already_pending`, so after a `TimeoutError` pass
+`retry_if_pending=True` or a longer `timeout` rather than resending. The Go client returns the
+promise id and does not wait.
+
 ### Updates are not idempotent
 
 A retry after a timeout is a second update. For at-most-once, put your own request key in
 the payload and have the handler skip a key it has already applied. That key also protects
-you if an update is ever handled twice, which is an open question in
-[cleat#4546](https://github.com/cleat-team/cleat/issues/4546).
+you if the guest's handler code runs again in a replay after a failure: a replay re-runs
+guest code, though its durable calls come from history and are not executed again.
 
 ## How soon it is handled
 
@@ -236,7 +280,6 @@ cleat#4511 below.
 
 - **`WaitForEvent`** does not handle an update until it returns
   ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539), open).
-- **cleat#4546** (above): a state read right after the promise settles can be stale.
 - **On 0.6.0**, [cleat#4511](https://github.com/cleat-team/cleat/issues/4511): an update
   that arrives while the run is suspended in one long wait is not handled until that wait
   ends. It is fixed in 0.6.1. Until then, wait in short slices, for example

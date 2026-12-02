@@ -41,23 +41,30 @@ func startNotifyListener(dsn, channel string, notifyCh chan<- struct{}, onNotify
 		// The NOTIFY listener loop. A panic here -- a malformed payload, a nil
 		// deref -- killed the worker process. cleat#1769.
 		defer recoverBackgroundGoroutine(logger, "", "pg-notify-listener")
-		for n := range listener.Notify {
-			if n == nil {
-				return
-			}
-			if onNotify != nil {
-				onNotify()
-			}
-			select {
-			case notifyCh <- struct{}{}:
-			default:
-				// Already pending — don't block.
-			}
-		}
+		forwardNotifications(listener.Notify, notifyCh, onNotify)
 	}()
 
 	return func() {
 		listener.Close()
 		<-done
+	}
+}
+
+// forwardNotifications drains notifications until the channel is closed.
+//
+// A nil notification is not the end. lib/pq sends one on Listener.Notify after EVERY reconnect, to say that notifications may have been lost while the connection was down (lib/pq doc.go,
+// "Notifications"; notify.go sends it right after ListenerEventReconnected). This loop used to return on it, so the first dropped listener connection ended the forwarding for the life of the
+// process: no dispatch wake-up and no held-run nudge after that, and pq's own loop would block once the Notify buffer filled (cleat#4690). The listener is the one thing that can tell the
+// worker it may have missed a wake-up, so a nil is treated as exactly that: one nudge and one dispatch wake-up, the same as a real notification.
+func forwardNotifications(in <-chan *pq.Notification, notifyCh chan<- struct{}, onNotify func()) {
+	for range in {
+		if onNotify != nil {
+			onNotify()
+		}
+		select {
+		case notifyCh <- struct{}{}:
+		default:
+			// Already pending: don't block.
+		}
 	}
 }

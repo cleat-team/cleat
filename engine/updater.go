@@ -208,25 +208,42 @@ func (s *execSession) DurableCompleteUpdate(ctx context.Context, m api.Module, r
 }
 
 // completeUpdateStep is DurableCompleteUpdate as a step. It refuses like any call that starts new work (stopBeforeNewWork) and answers the stop word after a suspension, as
-// the old code did. On a replay it consumes the record and DELIBERATELY does not settle again: the promise was settled on the original run. Re-settling was once said to report
-// not-found (#818); it did not, it REWROTE the promise (TestAReplayedUpdateCompletionDoesNotRewriteItsPromise measures it), and since cleat#4662 it changes nothing (the promise UPDATEs carry `status = 'pending'`). Decode touches nothing,
-// which is what the dispatcher requires of it. It records BEFORE the store writes, so the outcome is in the history either way. A result that is not a JSON document
-// is recorded as the failure it is, and a write that fails FAILS the update with the store's reason instead of leaving it pending (writeUpdateOutcome, cleat#4611); a store that is
-// missing answers success, as it always did.
+// the old code did. A fresh completion records update_completed and settles the caller's promise only once that record is durable (cleat#4662): the outcome used to be settled
+// whatever the write did, so a caller could be told "resolved" for a completion the history did not hold. A write that failed stops this execution instead, and whatever persists
+// the event settles it from the record on the replay (settleReplayedCompletion, through Reinvoke). Decode touches nothing, which is what the dispatcher requires of it, and answers 0
+// for a completion nothing re-invokes. Re-settling a promise from a replay was once said to report not-found (#818); it REWROTE the promise
+// (TestAReplayedUpdateCompletionDoesNotRewriteItsPromise measures it), and since cleat#4662 it changes nothing (the promise UPDATEs carry `status = 'pending'`). A result that is
+// not a JSON document is recorded as the failure it is, and a settle that fails FAILS the update with the store's reason instead of leaving it pending (writeUpdateOutcome,
+// cleat#4611); a store that is missing answers success, as it always did.
 var completeUpdateStep = stepSpec{
 	Name:    "complete_update",
 	Result:  layoutSimple,
 	Effect:  effectEffect,
 	Records: recordsOne,
 	Want:    EventTypeUpdateCompleted,
-	// The one path that records nothing: the run's claim moved to another worker while its state was being published, so this execution settles nothing and is stopped; the new
+	// Two paths record nothing (completeUpdateNothingReplayed, below, is the second). Fence lost: the run's claim moved to another worker while its state was being published, so this execution settles nothing and is stopped; the new
 	// owner replays the request (cleat#4546).
-	RecordsNothingOn:   []string{completeUpdateNothingFenceLost},
+	RecordsNothingOn:   []string{completeUpdateNothingFenceLost, completeUpdateNothingReplayed},
 	NoIdentity:         "the old code consumed any update_completed record at the step without comparing the request id; comparing it is a tightening, and a separate ruling (cleat#4152 W1)",
 	NoDivergenceDetail: "its old message was the shared one: the step and both event types; " + divergenceSweepNote,
 	Decode:             func(*stepCtx, *EventRecord) int64 { return 0 },
+	// A replayed completion settles its request from the record when the request is still pending (cleat#4662). Decode stays pure; the settle is Fresh's work, because Fresh is where
+	// the dispatcher's refusals apply. A stopping or suspended session answers false and takes Decode, so a replay is never cut short by a refusal. The record is stashed on the
+	// session, not on the step context, so the dispatcher is not touched.
+	Reinvoke: func(c *stepCtx, rec *EventRecord) bool {
+		s := c.s
+		if s.engine.updateStore == nil || s.stopBeforeNewWork() || s.suspendedAlready() {
+			return false
+		}
+		cp := *rec
+		s.reinvokedCompletion = &cp
+		return true
+	},
 	Fresh: func(c *stepCtx) int64 {
 		s, ctx := c.s, c.ctx
+		if c.Reinvoking() {
+			return s.settleReplayedCompletion(c)
+		}
 		requestID, result, errMsg := c.args.s1, c.args.s2, c.args.s3
 		name, rowID, promiseID := splitUpdateRequestKey(requestID)
 		if rowID == "" {
@@ -260,7 +277,7 @@ var completeUpdateStep = stepSpec{
 			result = ""
 		}
 
-		c.Record(EventRecord{
+		persistence := c.Record(EventRecord{
 			Step:              s.stepCount,
 			EventType:         EventTypeUpdateCompleted,
 			UpdateHandlerName: name,
@@ -274,8 +291,99 @@ var completeUpdateStep = stepSpec{
 		if s.engine.updateStore == nil {
 			return 0
 		}
+		// eventNotAttempted settles, as the code always did: there is no database (nothing can become durable), or per-step flush is off (the operator chose segment-end durability for
+		// every event, and a settle held for a segment end this step cannot observe would never come), and a replay never reaches here (Reinvoking returned above).
+		//
+		// The outcome used to be settled here whatever the write did, so a caller could be told "resolved" for a completion the history did not hold (cleat#4662). A write that failed
+		// stops this execution instead: the event is in the session's history, the segment-end write persists it, and the replay settles the request from the record
+		// (settleReplayedCompletion). A run that ends with the request still pending rejects it (the worker's terminal sweep, failStrandedUpdates).
+		//
+		// One exception: a run that is ending in a continue-as-new. The worker appends this session's new events, this one among them, in the transaction that ends the run and creates
+		// the next, with no quota check, and nothing replays the old run afterwards, so a settle held here would never come. That path settles at once, as it always did.
+		if persistence == eventFlushFailed && !s.suspendedForContinueAsNew() {
+			// A refused write that is not a lost fence has already set the 5 s suspension operators alert on (stopAfterFailedEventWrite). This reason is set only when nothing else set one:
+			// a lost fence (stopAfterFailedEventWrite is not called for it), or a quota refusal whose continuation did not arm. It is not a second, competing suspension.
+			if s.suspendErr == nil {
+				s.suspendErr = &SuspendError{Reason: "the completion of an update could not be written; it is settled once it is", Until: time.Now().Add(eventWriteRetryAfter)}
+			}
+			return callSuspendSentinel
+		}
 		return s.writeUpdateOutcome(ctx, name, rowID, promiseID, result, errMsg)
 	},
+}
+
+// completeUpdateNothingReplayed is the reason complete_update records nothing when it settles a replayed completion.
+const completeUpdateNothingReplayed = "a replayed completion settles its request from the record when the request is still pending; the event is already in history, so nothing is recorded"
+
+// settleReplayedCompletion settles the request a replayed update_completed record names, when that request is still pending, from the RECORDED outcome (cleat#4662). It answers 0, which
+// is what Decode answers, so the replayed guest sees what it always saw.
+//
+// Why a replay settles at all: the promise is settled only after the completion is durable, so a completion whose write failed and was persisted later (by the segment-end write) was
+// never settled by the run that recorded it. Without this the request would stay pending and be delivered a second time. The settle is from the record and never from the replayed
+// handler's answer (c.args): the handler may return something else on a replay, and the history is the truth. The record names the request, not the guest's argument: complete_update
+// compares no identity (NoIdentity), so a record that belongs to another request settles the request IT names, and the guest's own request stays pending and is delivered or rejected
+// later.
+//
+// A request that is no longer pending was settled by the original run: nothing is written. The pending set is read once per execution, and only a successful read is cached; a read
+// that fails settles anyway, because the promise UPDATEs are guarded and a repeat is a no-op (ErrPromiseAlreadySettled, SettleUpdateOutcome). It is keyed by the request row id, not
+// by updateRequestKey. A request settled here is dropped from the cached set, so a second completion of the same row in an old history does not settle it again.
+//
+// A settle that fails is logged and leaves the request pending; it is deliberately NOT writeUpdateOutcome, which would REJECT the caller's promise, contradicting a history that records
+// the update as completed. The cost: a store that refuses the settle permanently refuses it again on every later replay, and the caller is not answered until the run ends, when the
+// terminal sweep rejects the request. writeUpdateOutcome's reason for failing an update (a pending request is redelivered and its handler re-run in a loop, cleat#4611) does not apply,
+// because this execution notes the request as completed.
+//
+// The query state is not published first, as the fresh path does: mid-replay the session's state is older than the state stored at the last segment end.
+//
+// The request is noted under BOTH its recorded key and the `u3:` key of its row, because withoutCompletedHere compares updateRequestKey, and a record written before cleat#1416 carries
+// another form. The fresh path notes only the key the guest passed, which has the same mismatch for a legacy key; that is not changed here.
+func (s *execSession) settleReplayedCompletion(c *stepCtx) int64 {
+	rec := s.reinvokedCompletion
+	s.reinvokedCompletion = nil
+	c.RecordsNothing(completeUpdateNothingReplayed)
+	if rec == nil {
+		return 0
+	}
+	ctx := c.ctx
+	name, rowID, promiseID := splitUpdateRequestKey(rec.UpdateRequestID)
+	if rowID == "" {
+		rowID = name
+	}
+	s.noteCompletedHere(rec.UpdateRequestID)
+	s.noteCompletedHere(updateRequestKey(UpdateRequestInfo{UpdateName: name, RequestID: rowID, PromiseID: promiseID}))
+
+	pending, ok := s.pendingRowIDs(ctx)
+	if ok && !pending[rowID] {
+		return 0
+	}
+	if err := s.settleUpdate(ctx, rowID, promiseID, rec.UpdateResponse, rec.UpdateError); err != nil {
+		s.engine.log().ErrorContext(ctx, "complete_update: settling a replayed completion from its record",
+			"workflow_id", s.engine.workflowID, "update_name", name, "promise_id", promiseID, "error", err)
+		return 0
+	}
+	if ok {
+		pending[rowID] = false
+	}
+	return 0
+}
+
+// pendingRowIDs is the set of request-row ids the store lists as pending, read once per execution. ok is false when the read failed, which is not cached.
+func (s *execSession) pendingRowIDs(ctx context.Context) (map[string]bool, bool) {
+	if s.pendingRowsLoaded {
+		return s.pendingRowSet, true
+	}
+	list, err := s.engine.updateStore.GetPendingUpdateRequests(ctx, s.engine.workflowID)
+	if err != nil {
+		s.engine.log().ErrorContext(ctx, "complete_update: reading the pending update requests of a replayed completion",
+			"workflow_id", s.engine.workflowID, "error", err)
+		return nil, false
+	}
+	set := make(map[string]bool, len(list))
+	for _, p := range list {
+		set[p.RequestID] = true
+	}
+	s.pendingRowSet, s.pendingRowsLoaded = set, true
+	return set, true
 }
 
 // completeUpdateNothingFenceLost is the reason complete_update records nothing when publishing the query state found the run's claim gone.
