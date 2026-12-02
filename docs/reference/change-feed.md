@@ -63,23 +63,24 @@ proj = {}    # run_id -> {"change_seq", "status", "state"}
 gone = {}    # run_id -> change_seq of the tombstone that removed it
 
 def apply(row):
-    run = row["run_id"]
+    run, seq = row["run_id"], row["change_seq"]
     if row["kind"] == "deleted":
         proj.pop(run, None)                     # unconditional: no state_version, no comparison
-        gone[run] = max(gone.get(run, 0), row["change_seq"])
-    elif row["kind"] == "created":
-        gone.pop(run, None)                     # a re-created run: applied unconditionally
-        proj[run] = row
-    else:
-        if run in gone and row["change_seq"] < gone[run]:
+        gone[run] = max(gone.get(run, 0), seq)
+        return
+    if run in gone:
+        if row["kind"] == "created":
+            del gone[run]                       # after a tombstone, a created row clears it (design section 5)
+        elif seq < gone[run]:
             return                              # older than the tombstone: the run stays removed
-        if run in proj and row["change_seq"] <= proj[run]["change_seq"]:
-            return                              # an older or repeated change
-        proj[run] = row                         # the later change wins, whatever order it arrived in
+    if run in proj and seq <= proj[run]["change_seq"]:
+        return                                  # an older or repeated change, a created row included
+    proj[run] = row                             # the later change wins, whatever order it arrived in
 ```
 
 * A deletion is applied without any comparison (MEASURED by `TestTheConsumerRuleOnChangeSeq`, subtest "a deletion is applied unconditionally and carries no state").
-* A change that arrives after its run's tombstone, with a lower `change_seq`, does not bring the run back; a `created` row does (the same test).
+* A `created` row is compared by `change_seq` like any other row. The feed can deliver a run's `created` row after a `changed` row with a higher `change_seq`: a transaction that wrote something else first holds the lower transaction id, then changes the run once its creation has committed (INFERRED from the trigger in migration `016_the_change_feed_is_written_by_triggers.sql`, which takes `change_seq` under the run's head-row lock, and from the feed's transaction-id order; not measured: `TestAnInvertedPairOnOneRunConvergesToTheLaterChange` inverts two `changed` rows).
+* A change that arrives after its run's tombstone, with a lower `change_seq`, does not bring the run back (MEASURED by the same subtest of `TestTheConsumerRuleOnChangeSeq`). A `created` row after a tombstone clears the tombstone record (design section 5) and is then compared like any other row, so it is applied: the tombstone already removed the run from the projection. No test measures that comparison: the test's consumer applies a `created` row without one, and its `created` row is an earlier change relabelled. The ordering in the bullet above could also deliver a tombstone before its run's `created` row, and this rule would then bring a deleted run back (INFERRED, as above; not measured). Design section 5 says an inverted older change cannot be a `created` row (also INFERRED there), so the two readings disagree and neither is measured. Tracked in cleat#4720.
 * The consumer keeps one `(run_id, change_seq)` entry per deleted run until a `created` row or a resync clears it (INFERRED from the design, section 5; not measured).
 
 ## Errors
