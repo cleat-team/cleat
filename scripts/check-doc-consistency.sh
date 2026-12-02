@@ -17,6 +17,8 @@
 # None of that is catchable by a test suite; the document is not executable.
 # This script makes the two numbers that matter checkable.
 #
+# It also runs scripts/check-app-design-docs.py over the app-design guide and skill (cleat#4696).
+#
 # Usage: scripts/check-doc-consistency.sh
 
 set -uo pipefail
@@ -137,10 +139,25 @@ if ! python3 scripts/check-host-call-counts.py; then
   fail=1
 fi
 
+# --- 5. The app-design guide and agent skill name only things that exist ---
+# cleat#4696. Links, file paths, backticked names and the stated version in
+# docs/how-to/design-an-application-on-cleat.md and skills/cleat-app-design/.
+# Self-test and mutation test first: a guard whose rules can be skipped without
+# a test going red is a guard nobody can trust.
+app_fail=0
+python3 scripts/check-app-design-docs.py --self-test || app_fail=1
+python3 scripts/check-app-design-docs.py --mutation-test || app_fail=1
+python3 scripts/check-app-design-docs.py || app_fail=1
+
 if [ "$fail" -ne 0 ]; then
   echo >&2
   echo "ABI.md is a public contract implemented by SDKs in other languages." >&2
   echo "Update it alongside the code, or update the code." >&2
+fi
+if [ "$app_fail" -ne 0 ]; then
+  echo "The app-design guide or skill names something that does not exist, or a stale version; fix the doc or the name." >&2
+fi
+if [ "$fail" -ne 0 ] || [ "$app_fail" -ne 0 ]; then
   exit 1
 fi
 
