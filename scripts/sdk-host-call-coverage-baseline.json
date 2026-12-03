@@ -10,9 +10,9 @@
     "executed": 10
   },
   "rust": {
-    "covered": 59,
-    "surface": 76,
-    "executed": 28
+    "covered": 60,
+    "surface": 77,
+    "executed": 29
   },
   "java": {
     "covered": 66,

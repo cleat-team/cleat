@@ -173,6 +173,12 @@ tier1:
     - "^TestRustUpdateHandlerRoundTrip$"
     - "^TestRustGuestOfTheCurrentSDKWritesTheHistoryTheOldSDKWrote$"
     - "^TestRustHistoryRecordedByTheOldSDKReplaysOnTheCurrentOne$"
+    # tier 2 -- rust. cleat#4539: an update during a Rust wait_for_event is handled at its own wake. All four build examples/rust-workflow (its update_during_wait_for_event entry) and
+    # would skip in the tier-1 gate (no cargo there), where a skip is a failure.
+    - "^TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake$"
+    - "^TestRustAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline$"
+    - "^TestRustAWaitForEventHostFailureReadsAsItDidBefore$"
+    - "^TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour$"
     # tier 2 -- rust. The other side of 3.88's threshold: a policy too long to hold a
     # worker for must suspend rather than reach the host loop. Same toolchain dependency
     # as the entry above -- both build examples/rust-workflow.
