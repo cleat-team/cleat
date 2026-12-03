@@ -64,6 +64,25 @@ whether a given upgrade may be rolled is something that release's notes have to 
 other step, treat a rolling upgrade as untested unless the notes for that release say
 it is supported.
 
+**Finish upgrading every worker before you deploy workflows built with an SDK release that carries
+cleat#4539, in Go, Rust, Java or TypeScript.** Such a workflow imports a host function,
+`cleat_wait_for_event_resumable`, that an older worker does not have. For Go, Rust and Java it is the
+workflow's `WaitForEvent` that imports it; for TypeScript the runtime plugin imports it, so every
+TypeScript workflow built with that release is affected, whether or not it calls `waitForEvent`. The
+host registers only the imports a module asks for, so on an older worker such a module fails to
+instantiate, and a half-rolled fleet is where that happens. This is **read**, not run against an
+old worker. The places read are:
+- the Rust SDK's `wait_for_event` in `crates/cleat-sdk/src/host_calls.rs`;
+- the Java SDK's `waitForEventMs`, whose import is in `crates/cleat-java/src/main/java/cleat/HostCalls.java`;
+- the TypeScript runtime plugin in `crates/cleat-js-plugin/src/groups/plugins.rs`;
+- the Go SDK's `WaitForEventResumable` in `cleat/runtime.go`.
+
+A workflow built before that release links only `cleat_wait_for_event`, and it keeps the old behaviour
+on a newer worker. That is **read**, resting on the engine test
+`TestAGuestThatLinksOnlyTheOldImportIsNeverHandedTheOutcome`, which **measures** it for a module that
+links only the old import. It is **unmeasured** with a Rust, Java or TypeScript guest built before the
+change, because none is in the tree.
+
 ### Manual rolling restart
 
 If you manage workers directly (systemd, supervisor, or bare processes):
