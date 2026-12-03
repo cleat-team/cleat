@@ -40,11 +40,27 @@ Each returns the new epoch. The owner of the tables, a superuser and `cleat_app`
 
 Each call first takes an exclusive advisory lock, which waits for every holder of the shared side. The triggers take the shared side whenever a write could emit, so a switch never overlaps a write that read the old setting (MEASURED with an explicit lock holder by `TestEnablingTheChangeFeedWaitsForAnInFlightWriter`, and with a real write by `TestEnablingTheChangeFeedWaitsForARealWriterThatReadItOff`). A call whose `change_feed_meta` row is missing raises SQLSTATE `55000` and changes nothing (migration 015; MEASURED by `TestTheChangeFeedSwitchRefusesAMissingMetaRow`).
 
-The retention setter (`admin.change_feed_set_retention`, `cleatctl change-feed set-retention`), `reset-epoch` and the restore runbook come with the next slice.
+### Setting the retention
+
+    cleatctl change-feed set-retention 7d [--schema=NAME]
+    SELECT admin.change_feed_set_retention('<schema>', interval '7 days');
+
+`<duration>` is a Go duration (`168h`) or whole days (`7d`); zero, a negative value and anything below one microsecond are refused before any SQL runs. The command prints the value the database stored, which is the one to trust: the function returns it. A NULL, zero or negative interval is refused with SQLSTATE `22023`, as is one so large that the sweep's `now() - retention` would overflow (MEASURED by `TestTheChangeFeedRetentionSetterRefusesABadCall`).
+
+It takes **no** switch lock, because a retention change affects no writer, and it changes neither `enabled` nor the epoch (MEASURED by `TestTheChangeFeedRetentionSetterStoresAndReturnsTheValue`). The sweeper reads the value on every sweep, so a new value takes effect at the next sweep: a sweep already running keeps the one it read (MEASURED for the next sweep by `TestTheNextSweepUsesTheNewRetention`; that a running sweep keeps its value is READ from `SweepChangeFeed`, not measured). The value is stored as days and seconds, and a day is a calendar day, so under a time zone with daylight saving `7d` can be 167 or 169 hours (READ: PostgreSQL's interval arithmetic; not measured here). `cleat_app` and a superuser may call it; `PUBLIC` and tenant roles may not (MEASURED by `TestTheChangeFeedRetentionSetterAndResetEpochAreOperatorActions`).
+
+### Resetting the epoch
+
+    cleatctl change-feed reset-epoch [--yes] [--schema=NAME]
+    SELECT admin.change_feed_reset_epoch('<schema>');
+
+It takes the same exclusive lock as `enable` and `disable`, and in one transaction empties `workflow_changes`, `workflow_change_marks` and `workflow_change_heads` and sets a new epoch. **It does not change `enabled`: the feed stays on or off as it was** (MEASURED by `TestResettingTheEpochEmptiesTheFeedAndKeepsTheSwitch`), and the command prints the switch before and after. A failure after the first statement leaves the old state entirely (MEASURED by `TestAResetEpochThatFailsAfterItsFirstStatementLeavesTheOldState`), and it waits for an in-flight writer as `enable` does (MEASURED by `TestResettingTheEpochWaitsForAnInFlightWriter`). The command asks you to type `reset-epoch` to confirm unless `--yes` is given.
+
+The heads are emptied, not only their `last_xact` cleared, because a statement that updates them would be subject to the heads table's row-level security and either raise or clear one tenant's heads (MEASURED by `TestTheMigrationSetAppliesWithoutASuperuser`, the change feed's admin functions subtest, under a mutant that used `UPDATE`). Consumers lose nothing: every cursor answers `410`, and a resync seeds every run at `change_seq` 0. The cost, UNMEASURED (measure by writing an unchanged sealed state for one run before and after a reset and counting its `workflow_changes` rows), is that each run's first write of an unchanged sealed state afterwards emits one more row, never a lost one.
 
 ## Retention
 
-**One value per database: `change_feed_meta.retention`, 7 days by default (migration 014). That default is a proposal; it is not derived from any measurement** (design section 11, answer 9). There is no setter yet: it comes with the next slice, together with `reset-epoch`.
+**One value per database: `change_feed_meta.retention`, 7 days by default (migration 014). That default is a proposal; it is not derived from any measurement** (design section 11, answer 9). It is set with `cleatctl change-feed set-retention` or `admin.change_feed_set_retention` (see "Setting the retention" above).
 
 **When it runs.** In the worker's retention loop, once at start and then every 24 hours (READ: `retentionLoop`, `runRetentionSweepAt` in `cmd/cleat-worker/setup.go`). It covers the worker's own tenant and, with `--claim-across-tenants`, every other tenant the worker serves, in the same pass that applies the run-retention flags to them (when those flags are all 0, the pass exists only for the feed). **It does not depend on those flags**: a worker whose three flags (`--retention-days`, `--completed-workflow-retention-days`, `--dead-letter-retention-days`) are all 0 still runs the loop, so the loop now runs on every PostgreSQL worker, and `cleat_retention_last_run_timestamp` moves on workers where it did not, whether or not the feed is on (MEASURED by `TestTheRetentionLoopSweepsTheChangeFeedWhateverTheRunRetentionFlags`). With the feed off a tick reads `change_feed_meta`, finds it off and deletes nothing. The feed's retention is not the operator's flags: a run purged by `--completed-workflow-retention-days` writes a `deleted` row, which the feed keeps for its own window.
 
@@ -66,7 +82,15 @@ The retention setter (`admin.change_feed_set_retention`, `cleatctl change-feed s
 * A sharded worker does not sweep: its store has no sweeper (the sharded-worker refusal is a later slice).
 * **No index serves the sweep's `changed_at` scan**, and this slice adds no migration. Its cost on a large feed is UNMEASURED; the first sweep after a long time on a busy tenant is the one to watch.
 
-**A restore into another cluster, until `reset-epoch` ships.** The restored `workflow_change_marks` carries the old cluster's transaction ids. `after=latest` still answers `200`, but the cursor it returns sits below the restored mark, so every read from it answers `410` and a resync never advances. The restored rows carry old-cluster ids too, which are above the new cluster's visibility bound, so the sweeper never deletes them (INFERRED from design section 4; not measured). Recover with `admin.change_feed_disable` then `admin.change_feed_enable`, which truncate `workflow_change_marks` with the other two tables (READ: migration 015, which redefines both functions).
+## Restoring
+
+**After any restore, or any failover that lost commits, run `cleatctl change-feed reset-epoch` before consumers resync, whether or not the epoch probe detected the restore.** If the probe is refused to the application role (SQLSTATE `42501`) nothing is detected at all, and this is the only remedy.
+
+Why. The restored `workflow_change_marks` carries the old cluster's transaction ids. `after=latest` still answers `200`, but the cursor it returns sits below the restored mark, so every read from it answers `410` and a resync never advances (MEASURED by `TestAResetEpochLeavesAFreshCursorReadable`: with a mark above the cluster's bound a fresh cursor answers `410`, and after the reset it reads; under a mutant that leaves the marks, it still answers `410`). The restored rows carry old-cluster ids too, which are above the new cluster's visibility bound, so the sweeper never deletes them, and they can become visible later and move a resynced projection back to an old state (both UNMEASURED: the restore test of slice 3c would measure them).
+
+Every consumer then gets `410` and resyncs as the next section describes. Unlike `admin.change_feed_disable` followed by `admin.change_feed_enable`, `reset-epoch` keeps the switch as it was.
+
+**The restore test the design left UNMEASURED (backup, write, restore into a second cluster, write, an old cursor gets `410`) is still unmeasured.** It is slice 3c, and needs a second cluster or a point-in-time restore: a restore into a second database of the same cluster keeps the cluster's identity. The 7-day default retention remains a proposal that is not derived from any measurement.
 
 ## Resync after a `410`
 

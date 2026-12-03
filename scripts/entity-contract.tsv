@@ -68,7 +68,7 @@ admin.registered_plugins	not-an-entity	infrastructure; workers record their plug
 admin.plugin_dep_overrides	not-an-entity	append-only audit record of one use of the plugin-dependency override (cleat#3600)
 admin.rls_predicate_form	not-an-entity	SQL Server only; single-row config, CHECK (only_row = 1), read from engine/mssql_schedules.go
 public.payload_encryption_ever_enabled	not-an-entity	PostgreSQL only; single-row marker, CHECK (singleton), cleat#2324, read from engine/store_payload_encryption_state.go
-public.change_feed_meta	not-an-entity	cleat#4553; PostgreSQL only in this build; single-row settings marker (enabled, epoch, retention), CHECK (id), written only by admin.change_feed_enable/_disable
+public.change_feed_meta	not-an-entity	cleat#4553; PostgreSQL only in this build; single-row settings marker (enabled, epoch, retention), CHECK (id), written only by the admin.change_feed_* functions (enable, disable, set_retention, reset_epoch)
 public.workflow_changes	not-an-entity	cleat#4553; PostgreSQL only in this build; the change feed's outbox of run changes -- a run's history, not an entity, and it outlives the run by design
 public.workflow_change_heads	not-an-entity	cleat#4553; PostgreSQL only in this build; per-run feed bookkeeping (last change_seq) -- the run's, not a new entity
 public.workflow_change_marks	not-an-entity	cleat#4553; PostgreSQL only in this build; per-tenant feed low-water position -- infrastructure

@@ -86,6 +86,10 @@ var portedOn = map[string][]string{
 	// re-seal on the other two, and a port would be a sweep over nothing.
 	"reseal-payloads": {"postgres"},
 
+	// change-feed, cleat#4553: PostgreSQL only. The change feed exists only there (migrations 014-017); MySQL and SQL Server have no
+	// change_feed_meta and no admin.change_feed_* functions.
+	"change-feed": {"postgres"},
+
 	// reseal-secrets, cleat#1991: all three, from the start, because tenant
 	// secrets exist on all three and a rotation that worked on one would leave the
 	// others with no way to retire a key. It reads tenant by tenant under each
