@@ -7663,13 +7663,15 @@ func (w *Worker) memoryReloadLoop() {
 	}
 }
 
-// retentionLoop runs the two independent retention sweeps on a shared
+// retentionLoop runs the independent retention sweeps on a shared
 // 24-hour ticker: event-history retention (retentionDays, on by default --
-// see --retention-days) and completed-workflow retention
+// see --retention-days), completed-workflow retention
 // (completedWorkflowRetentionDays, off by default -- see
-// --completed-workflow-retention-days). Either can be disabled independently
-// by passing 0; the loop itself only exits (does nothing, ever) if both are
-// disabled, since there is nothing left for it to do.
+// --completed-workflow-retention-days), dead-letter retention, and (cleat#4553)
+// the change feed's sweep. Each run-retention arm can be disabled independently
+// by passing 0; the loop itself only exits (does nothing, ever) if all three
+// flags are <= 0 AND the store is not an engine.ChangeFeedSweeper (every
+// PostgreSQL store is), since only then is there nothing left for it to do.
 //
 // Why the default differs between the two: --retention-days was written to
 // delete event_history rows -- the step-by-step replay log of a workflow that
