@@ -116,6 +116,8 @@ var goFixtureExpectations = map[string]string{
 	"updatedispatch": "",
 	// cleat#4511: one long AwaitSignals in a loop, with an update handler. One entry point, one host call each, so it must verify cleanly.
 	"updatelongwait": "",
+	// cleat#4539: an update handler and one WaitForEvent against a claim-shaped plugin (and, with {"mode":"own"}, the same two rows written by hand). Must verify cleanly.
+	"updatewaitforevent": "",
 	// cleat#4611: update handlers returning JSON, plain text and an error, with a run counter. Must verify cleanly.
 	"updateresults": "",
 	// cleat#4611: the same handlers, waiting for a signal so an update can arrive through the API. Must verify cleanly.
