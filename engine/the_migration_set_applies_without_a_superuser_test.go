@@ -393,6 +393,31 @@ func applyTheMigrationSetAsAManagedRole(t *testing.T, admin *sql.DB, adminDSN st
 			t.Errorf("after disable: enabled = %v, epoch changed = %v; want off and a new epoch", enabled, epoch() != e1)
 		}
 
+		// cleat#4553 slice 3b: reset_epoch and set_retention under row-level security. Both tenants hold a row in every table, so a USING clause has rows to evaluate.
+		seed()
+		e2, enabledBefore := epoch(), enabled
+		if _, err := db.Exec(`SELECT admin.change_feed_reset_epoch('public')`); err != nil {
+			t.Fatalf("admin.change_feed_reset_epoch as a non-superuser owner: %v", err)
+		}
+		for _, tenant := range []string{tenantA, tenantB} {
+			for _, tbl := range changeFeedTables {
+				if n := countAs(tenant, tbl); n != 0 {
+					t.Errorf("after reset_epoch, %s holds %d row(s) visible to %s, want 0", tbl, n, tenant)
+				}
+			}
+		}
+		_ = db.QueryRow(`SELECT enabled FROM change_feed_meta`).Scan(&enabled)
+		if epoch() == e2 || enabled != enabledBefore {
+			t.Errorf("after reset_epoch: epoch changed = %v, enabled = %v (was %v); want a new epoch and the switch as it was", epoch() != e2, enabled, enabledBefore)
+		}
+		if _, err := db.Exec(`SELECT admin.change_feed_set_retention('public', '1 day')`); err != nil {
+			t.Fatalf("admin.change_feed_set_retention as a non-superuser owner: %v", err)
+		}
+		var ret string
+		if err := db.QueryRow(`SELECT retention::text FROM change_feed_meta`).Scan(&ret); err != nil || ret != "1 day" {
+			t.Errorf("retention = %q (err %v), want 1 day", ret, err)
+		}
+
 		seed()
 		if _, err := db.Exec(`SELECT admin.drop_tenant($1, 'public')`, tenantA); err != nil {
 			t.Fatalf("admin.drop_tenant as a non-superuser owner: %v", err)

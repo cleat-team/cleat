@@ -53,7 +53,7 @@ func TestTheChangeFeedRetentionSetterRefusesABadCall(t *testing.T) {
 			t.Errorf("retention %s: err = %v, want 22023 with the function's message (not the table check's 23514)", v, err)
 		}
 	}
-	err := db.QueryRow(`SELECT admin.change_feed_set_retention($1, '1000000000 years')`, schema).Scan(new(any))
+	err := db.QueryRow(`SELECT admin.change_feed_set_retention($1, '100000 years')`, schema).Scan(new(any))
 	if sqlState(err) != "22023" || err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Errorf("an overflowing retention: err = %v, want 22023 'too large'", err)
 	}
