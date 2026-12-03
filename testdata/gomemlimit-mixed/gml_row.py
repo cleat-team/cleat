@@ -487,18 +487,19 @@ class Row:
         k = self.a.k
         self.deploy("longhist", os.path.join(G, "wasm/longhist/main.wasm"))
         self.spot("empty-post-deploy")
-        ids = [self.start("longhist", {"k": k, "kib": 1024}, "long_hist") for _ in range(10)]
+        ids = [self.start("longhist", {"k": k, "kib": int(os.environ.get("GML_KIB", "1024"))}, "long_hist") for _ in range(10)]
 
         def suspended():
-            n = 0
-            for i in ids:
-                c, r = http("GET", "%s/api/workflows/%s" % (self.api, i), self.key, timeout=10)
-                if c == 200 and isinstance(r, dict) and str(r.get("status", "")).lower() == "suspended":
-                    n += 1
+            # A suspended run is a lease with status 'ready', no worker assigned and a wake time well in the future (the 10 min signal wait).
+            o = self.psql("SELECT count(*) FROM workflow_leases l JOIN workflow_payloads p ON p.id = l.id WHERE p.def_name='longhist' AND l.status='ready' "
+                          "AND l.assigned_to IS NULL AND l.next_wake_at > now() + interval '1 minute'")
+            n = int(o) if o.isdigit() else -1
             self.summ["suspended_seen"] = n
+            self.summ["statuses_seen"] = {"suspended_by_lease": n}
             return n == len(ids)
-        if not self.wait_for("10 longhist runs to be suspended", suspended, 300):
-            self.summ["status"], self.summ["reason"] = "failed", "not all 10 suspended in 300 s (seen %s)" % self.summ.get("suspended_seen")
+        _errq = lambda: self.psql("SELECT right(error_msg,260) FROM workflow_payloads WHERE def_name='longhist' AND error_msg IS NOT NULL LIMIT 1")
+        if not self.wait_for("10 longhist runs to be suspended", suspended, int(os.environ.get("GML_SUSPEND_BOUND", "300"))):
+            self.summ["status"], self.summ["reason"] = "failed", "not all 10 suspended in 300 s (statuses %s) first error: %s" % (self.summ.get("statuses_seen"), _errq())
             return
         pre = self.spot("loaded-pre-signal")
         t0 = now()

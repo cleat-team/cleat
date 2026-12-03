@@ -14,12 +14,21 @@ func LongHist(h cleat.HostCalls, k int, kib int) (string, error) {
 	total := 0
 	for i := 0; i < k; i++ {
 		i := i
-		v, err := h.SideEffect(func() (string, error) {
-			// a 64-byte pattern carrying the index, repeated to kib KiB
-			unit := "longhist-" + strconv.Itoa(i) + "-0123456789abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJ"
-			unit = (unit + strings.Repeat("x", 64))[:64]
-			return strings.Repeat(unit, kib*16), nil
-		})
+		// The generated adapter's output buffer starts at 64 KiB and doubles, up to 2 MiB, each time the host reports that a value did not
+		// fit; the call that finds it too small returns an error and later calls use the larger buffer. So retry until it fits.
+		var v string
+		var err error
+		for attempt := 0; attempt < 8; attempt++ {
+			v, err = h.SideEffect(func() (string, error) {
+				// a 64-byte pattern carrying the index, repeated to kib KiB
+				unit := "longhist-" + strconv.Itoa(i) + "-0123456789abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJ"
+				unit = (unit + strings.Repeat("x", 64))[:64]
+				return strings.Repeat(unit, kib*16), nil
+			})
+			if err == nil {
+				break
+			}
+		}
 		if err != nil {
 			return "", err
 		}
