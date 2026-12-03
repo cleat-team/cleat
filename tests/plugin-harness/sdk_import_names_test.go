@@ -313,11 +313,11 @@ var sdkUnreachedBaseline = map[string][]string{
 	// When one does, delete its entry rather than re-labelling it -- this list
 	// is shrink-only.
 	//
-	// cleat_wait_for_event_resumable (cleat#4539, part 1) is in java and python below for a different reason: the Go SDK's half of the interruption landed
-	// first, and each other SDK's half is a separate task that deletes its entry when its binding lands. Until then a guest in that SDK links only
+	// cleat_wait_for_event_resumable (cleat#4539, part 1) is in python for a different reason: the Go SDK's half of the interruption landed
+	// first, and each other SDK's half is a separate task that deletes its entry when its binding lands (java's and rust's have landed). Until then a guest in that SDK links only
 	// cleat_wait_for_event, which is never handed the interrupted outcome (call-error code 9), so the gap costs it nothing but the old behaviour.
 	"rust": {"cleat_interrupt_requested"},
-	"java": {"cleat_interrupt_requested", "cleat_wait_for_event_resumable"},
+	"java": {"cleat_interrupt_requested"},
 
 	// rust and java: the cron trio is deliberately absent from their entries above, because both
 	// bound it in 3.242 -- which is what this baseline existed to make

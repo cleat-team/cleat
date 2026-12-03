@@ -9,6 +9,10 @@ package engine
 // inserted before it commits, so a position the database could hand out to a transaction that has not committed yet
 // would be skipped for ever by a consumer that moved past it. The bound is read in the SAME statement as the rows, from
 // the same snapshot, so a commit that lands between "the page" and "the bound" cannot move one without the other.
+//
+// A cursor strictly below the tenant's low-water mark (workflow_change_marks, written by the sweeper in
+// store_change_feed_sweep.go) is refused with ErrChangeFeedCursorExpired. The mark is read in the same statement as the
+// bound and the rows, so all three come from one snapshot.
 
 import (
 	"context"
@@ -83,7 +87,8 @@ type feedRowSource interface {
 // ErrChangeFeedDisabled is returned by a read while the per-database switch is off.
 var ErrChangeFeedDisabled = errors.New("change_feed_disabled")
 
-// ErrChangeFeedCursorExpired is returned for a cursor of another epoch, or one above the feed's high-water mark.
+// ErrChangeFeedCursorExpired is returned for a cursor of another epoch, one above the feed's high-water mark, or one
+// below the tenant's low-water mark (the retention sweeper deleted rows at or below that mark).
 var ErrChangeFeedCursorExpired = errors.New("change_feed_cursor_expired")
 
 // ChangeFeedReader is implemented by *PostgresStore only. ShardedStore, MySQLStore and MSSQLStore do not implement it.
@@ -92,6 +97,26 @@ type ChangeFeedReader interface {
 }
 
 var _ ChangeFeedReader = (*PostgresStore)(nil)
+
+// ChangeFeedSweep is what one sweep of one tenant did.
+type ChangeFeedSweep struct {
+	Enabled      bool               // false: the feed is off; nothing was deleted
+	Cutoff       time.Time          // now() - change_feed_meta.retention, read in the sweep's transaction
+	Bound        uint64             // pg_snapshot_xmin(pg_current_snapshot()) read at the start; only rows with xid < Bound are eligible
+	Swept        bool               // a position P was found, and the rows at or below it were deleted
+	P            ChangeFeedPosition // the highest eligible position this sweep found, when Swept, else zero
+	LowWater     ChangeFeedPosition // the tenant's STORED mark after this sweep, read back in the same transaction. It can be above P (the upsert never lowers it). Zero when the tenant has no mark row.
+	RowsDeleted  int64
+	HeadsDeleted int64
+}
+
+// ChangeFeedSweeper is implemented by *PostgresStore only, as ChangeFeedReader is. The worker reaches it by a type
+// assertion. ShardedStore, MySQLStore and MSSQLStore do not implement it.
+type ChangeFeedSweeper interface {
+	SweepChangeFeed(ctx context.Context) (ChangeFeedSweep, error)
+}
+
+var _ ChangeFeedSweeper = (*PostgresStore)(nil)
 
 // changeFeedProbeLogged remembers, per connection pool, the probe branch last logged for it.
 var changeFeedProbeLogged sync.Map // *sql.DB -> string
@@ -123,10 +148,12 @@ func effectiveEpoch(metaEpoch, identity string) string {
 }
 
 const readChangesSQL = `
-WITH b AS (SELECT enabled, epoch::text AS epoch,
+WITH b AS (SELECT m.enabled, m.epoch::text AS epoch,
                   pg_snapshot_xmin(pg_current_snapshot()) AS bound,
-                  pg_snapshot_xmax(pg_current_snapshot()) AS hi
-             FROM change_feed_meta),
+                  pg_snapshot_xmax(pg_current_snapshot()) AS hi,
+                  k.low_water_xid AS lw_xid, k.low_water_seq AS lw_seq
+             FROM change_feed_meta m
+             LEFT JOIN workflow_change_marks k ON k.tenant_id = $1),
      p AS (SELECT c.run_id, c.change_seq, c.state_version, c.status, c.kind,
                   c.run_created_at, c.changed_at, c.state::text AS state, c.xid, c.seq
              FROM workflow_changes c, b
@@ -135,7 +162,7 @@ WITH b AS (SELECT enabled, epoch::text AS epoch,
               AND c.xid < b.bound
             ORDER BY c.xid, c.seq
             LIMIT $5)
-SELECT b.enabled, b.epoch, b.bound::text, b.hi::text,
+SELECT b.enabled, b.epoch, b.bound::text, b.hi::text, b.lw_xid::text, b.lw_seq,
        p.run_id, p.change_seq, p.state_version, p.status, p.kind,
        p.run_created_at, p.changed_at, p.state, p.xid::text AS xid_text, p.seq
   FROM b LEFT JOIN p ON true
@@ -199,11 +226,13 @@ func (s *PostgresStore) ReadChanges(ctx context.Context, req ChangeFeedRead) (Ch
 		var (
 			enabled                          bool
 			metaEpoch, boundS, hiS           string
+			lwXIDS                           sql.NullString
+			lwSeq                            sql.NullInt64
 			runID, status, kind, state, xidS sql.NullString
 			changeSeq, stateVersion, seq     sql.NullInt64
 			createdAt, changedAt             sql.NullTime
 		)
-		if err := src.Scan(&enabled, &metaEpoch, &boundS, &hiS, &runID, &changeSeq, &stateVersion, &status, &kind,
+		if err := src.Scan(&enabled, &metaEpoch, &boundS, &hiS, &lwXIDS, &lwSeq, &runID, &changeSeq, &stateVersion, &status, &kind,
 			&createdAt, &changedAt, &state, &xidS, &seq); err != nil {
 			src.Close()
 			return zero, fmt.Errorf("read change feed: scan: %w", err)
@@ -231,6 +260,21 @@ func (s *PostgresStore) ReadChanges(ctx context.Context, req ChangeFeedRead) (Ch
 						req.afterPage(bound, hi, 0) // an expired cursor still reports the bound and high-water it was judged against
 					}
 					return zero, ErrChangeFeedCursorExpired
+				}
+				// Below the tenant's low-water mark: the sweeper deleted rows at or below it. A cursor AT the mark has consumed it.
+				if lwXIDS.Valid && lwSeq.Valid {
+					lwXID, lerr := strconv.ParseUint(lwXIDS.String, 10, 64)
+					if lerr != nil {
+						src.Close()
+						return zero, fmt.Errorf("read change feed: low-water %q: %w", lwXIDS.String, lerr)
+					}
+					if p := req.After.Pos; p.XID < lwXID || (p.XID == lwXID && p.Seq < lwSeq.Int64) {
+						src.Close()
+						if req.afterPage != nil {
+							req.afterPage(bound, hi, 0)
+						}
+						return zero, ErrChangeFeedCursorExpired
+					}
 				}
 			}
 		}

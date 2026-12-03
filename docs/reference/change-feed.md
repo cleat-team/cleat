@@ -2,7 +2,7 @@
 
 **PostgreSQL only, and off until a database administrator switches it on** (cleat#4553). A deployment on MySQL, SQL Server or a sharded worker answers `501`. This page is what a consumer may rely on; each claim names the test that shows it, or says it is read from the code or not measured. The design is `docs/design/change-feed.md`; switching the feed on and what writes it is `docs/operations/change-feed.md`.
 
-This release serves the read **without `wait`**: a consumer polls. Long-poll, server-sent events, the retention sweeper and the retention `410` are later slices of cleat#4553 and are not in this page.
+This release serves the read **without `wait`**: a consumer polls. Long-poll and server-sent events are later slices of cleat#4553 and are not in this page. Rows are deleted after the feed's retention (7 days by default, a proposal that is not derived from any measurement; the setter comes with the next slice), and a cursor older than that answers `410`.
 
 ## The request
 
@@ -50,7 +50,7 @@ A cursor is opaque. Pass it back unchanged. It is bound to the feed's epoch, to 
 
 A **long-running transaction anywhere on the server, in any database, holds the bound back**, and so holds every consumer's page back until it ends (MEASURED, with the holder in the same database and in another one, by `TestAFeedReadIsHeldBackByAnOpenTransactionThatHoldsAnXid`). A consumer sees an empty page with an unchanged `next`, not an error.
 
-A cursor the feed issued is always accepted, even on an idle database: `after=latest` and an immediate second poll return `200` with an empty page (MEASURED by `TestAnIdleDatabaseAnswersALatestCursorWithAnEmptyPage`; the output of the run is in the pull request).
+A cursor the feed issued is never expired at the moment it is issued, even on an idle database: `after=latest` and an immediate second poll return `200` with an empty page (MEASURED by `TestAnIdleDatabaseAnswersALatestCursorWithAnEmptyPage` and `TestTheChangeFeedRouteAnswers410ForACursorBelowTheLowWaterMark`). **Once the retention sweep has passed a cursor's position, that cursor answers `410`** (MEASURED by `TestTheChangeFeedRouteAnswers410ForACursorBelowTheLowWaterMark`). This holds for a database that has not been restored from a backup: see the restore paragraph below.
 
 ## The consumer rule
 
@@ -90,16 +90,19 @@ def apply(row):
 | `400` | | A missing or malformed parameter, a cursor this server did not issue, or one issued for another definition or tenant. |
 | `404` | | The definition does not exist **or is internal**: the same bytes for both (MEASURED by `TestAnAbsentAndAnInternalDefinitionAreTheSame404`), so the route is not a way to learn which names exist. A consumer that was reading a name and now gets `404` can read none of its runs (every version was purged, which the database refuses while any run of it exists, or the definition was made internal); it drops that name's projection. READ: `PurgeWorkflowDef`, `engine/store_deployment.go`, and the tombstone trigger, migration 016; INFERRED, not measured. |
 | `409` | `change_feed_disabled` | The feed is switched off for this database (MEASURED by `TestADisabledFeedRefusesEveryRead`, `TestTheChangeFeedRouteMapsDisabledAndExpired`). |
-| `410` | `change_feed_cursor_expired` | The cursor is from another epoch (the feed was switched off and on, or the database server was replaced), or is ahead of the feed's high-water mark. **Resync** (below). A cursor **equal to** the high-water mark is accepted; one above it is `410` (MEASURED by `TestACursorAtTheHighWaterIsReadAndOneAboveIsExpired`). This release does not yet return a `410` for a cursor older than the retention window; the sweeper is a later slice. |
+| `410` | `change_feed_cursor_expired` | **Resync** (below). Every case: (1) the cursor is from another epoch (the feed was switched off and on, or the database server was replaced); (2) it is ahead of the feed's high-water mark; (3) **it is below the tenant's low-water mark**: the retention sweep deleted rows at or past its position (MEASURED by `TestASweepDeletesAPrefixInCursorOrderSoACursorBetweenTwoInterleavedRowsIsExpired` and `TestTheChangeFeedRouteAnswers410ForACursorBelowTheLowWaterMark`). A cursor **equal to** the high-water mark is accepted, one above it is `410` (MEASURED by `TestACursorAtTheHighWaterIsReadAndOneAboveIsExpired`); a cursor **at** the low-water mark is accepted, because it has consumed the row there. The mark is per tenant and not per definition, so a definition whose own rows were never swept can still get `410`: that errs toward a `410`, never toward a silent skip. |
 | `501` | | The store cannot read the feed: a sharded worker, MySQL or SQL Server (MEASURED by `TestAShardedWorkerIsRefusedWith501`). |
 
 ## Resync
 
 On a `410`:
 
-1. `GET /api/workflows/changes?def_name=…&after=latest` and keep the `next` it returns.
-2. Read the definition's runs with `GET /api/workflows?def_name=…&include=state` and replace the projection with them.
-3. Consume from the kept `next`.
+1. `GET /api/workflows/changes?def_name=…&after=latest` and keep the `next` it returns. Take it **first**, so nothing that changes while you list is missed.
+2. Read the definition's runs with `GET /api/workflows?def_name=…&include=state`, and build a fresh projection from them, or mark-and-sweep the existing one (delete what the list no longer holds).
+3. Seed each run with `change_seq = 0` and the `state_version` the list gave (design section 6, step 3).
+4. Consume from the kept `next`.
+
+The long form, with the reason for each step, is "Resync after a `410`" in `docs/operations/change-feed.md`.
 
 **Replace the stored `change_seq` of every run, not just the state.** The remedy below empties the feed's bookkeeping, so a run's `change_seq` can restart lower than the one the consumer holds, and a consumer that kept its old value would ignore every change until the new counter passed it (INFERRED from migrations 015 and 016, which truncate `workflow_change_heads`; not measured).
 
@@ -111,7 +114,7 @@ The epoch is the feed's own identifier combined with the database server's ident
 * Each worker logs `change feed epoch probe: allowed` or `change feed epoch probe: refused (42501) …` at Info when its probe changes (once for a pool in steady state). **Every worker serving one database must read the probe under the same privilege.** Two workers on one database, one allowed and one refused, compute two different epochs, and a consumer behind a load balancer gets `410` whenever consecutive polls land on different kinds of worker, for as long as the mix lasts (INFERRED from the two epochs differing, which is measured; the loop itself is not measured).
 * The timeline comes from the last checkpoint, so it can lag a promotion until the next checkpoint, and a second `410` may follow it (INFERRED; not measured).
 
-**A restore is detected, and a resync after it is not yet safe.** This release does not empty the feed's tables when it detects a changed epoch (that is a later slice), so rows restored from the old server can become visible later and move a freshly resynced projection back to an old state, with no second `410` (INFERRED from the design, sections 4 and 5; not measured). **Until then, after any restore an operator runs, before consumers resync:**
+**A restore is detected, and a resync after it is not yet safe.** This release does not empty the feed's tables when it detects a changed epoch (that is a later slice), so rows restored from the old server can become visible later and move a freshly resynced projection back to an old state, with no second `410` (INFERRED from the design, sections 4 and 5; not measured). The restored low-water mark is a second reason: `after=latest` still answers `200`, but the cursor it returns sits below the restored mark, so every read from it answers `410` and a resync never advances; and the sweeper never deletes the restored rows, which carry old-cluster transaction ids above the new cluster's visibility bound (INFERRED from design section 4; not measured). **Until then, after any restore an operator runs, before consumers resync:**
 
     SELECT admin.change_feed_disable('<schema>');
     SELECT admin.change_feed_enable('<schema>');

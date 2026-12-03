@@ -102,7 +102,7 @@ var javaCallsTheHostCanRefuse = []sdkRefusableCall{
 	{"awaitPromiseMs", "AwaitPromise"},
 	// waitForEventMs, not waitForEvent: the latter delegates, so the stop guard
 	// lives in the _ms form -- the same shape as awaitSignalsMs above.
-	{"waitForEventMs", "waitForEventLoop"}, // the loop moved out of WaitForEvent (cleat#4539); test data only, HostCalls.java is the Java half's task
+	{"waitForEventMs", "waitForEventLoop"}, // the host loop moved out of WaitForEvent (cleat#4539). Java's loop is IN waitForEventMs: the call, throwIfStopped and the first decode all sit in that one method, on `result`
 	{"acquireLockMs", "AcquireLock"},
 	// deleteCron joined in cleat#4083: a terminated workflow's defer segment
 	// could delete a schedule the workflow never reached. The refusal reads as

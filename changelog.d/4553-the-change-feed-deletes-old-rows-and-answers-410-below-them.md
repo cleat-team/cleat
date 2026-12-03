@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **The change feed deletes rows older than its retention, and a cursor older than that answers `410 change_feed_cursor_expired` (cleat#4553, PostgreSQL only).** The worker's retention loop now sweeps each tenant's feed in cursor order: it deletes every row at or below the newest row that is past `change_feed_meta.retention` and below the visibility bound, and records that position as the tenant's low-water mark in the same transaction. The retention is 7 days by default, a proposal that is not derived from any measurement, and has no setter yet. The sweep runs whatever `--retention-days`, `--completed-workflow-retention-days` and `--dead-letter-retention-days` are, so the retention loop now also starts on a PostgreSQL worker whose three flags are all 0. A consumer that gets the `410` resyncs as `docs/operations/change-feed.md` describes.
