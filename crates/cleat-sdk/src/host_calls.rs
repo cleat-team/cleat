@@ -966,6 +966,8 @@ impl HostCalls {
     ///
     /// First call: `deadline_ms = 0`, `start_attempt = 0`. `timeout_ms` is the budget of the whole wait, passed on every
     /// call (READ: engine/wait_for_event.go waitForEventLoop checks it on every call).
+    // The parameters are the import's own (READ: ABI.md 2.61): the five of wait_for_event_ms plus deadline_ms and start_attempt.
+    #[allow(clippy::too_many_arguments)]
     pub fn wait_for_event_resumable_ms(
         &self,
         plugin: &str,
