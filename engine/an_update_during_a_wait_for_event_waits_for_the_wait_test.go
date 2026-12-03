@@ -11,7 +11,7 @@ package engine
 // row. That limit was pinned here by TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenTheWaitReturns, as the spike's measurement, and its
 // comment said a fix must invert it; this change did, in place, and the test is now TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake. Its wake
 // expectation, uwfeInterruptedUpdateWake, is what the history looks like after: the update's wake appends the delivery and then the loop's next claim and await.
-// NOT covered, and still waiting for the wait to return: an update that is pending when a slice EXPIRES (the frontier check, the next part of cleat#4539).
+// An update that is pending when a slice EXPIRES (the frontier check) was not covered by part 1; part 2 (check F) covers it, in check_f_interrupts_a_wait_for_event_end_to_end_test.go.
 //
 // The unit-level sibling, TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow, pins that a poll in front of the claim row still
 // consumes nothing, on a HAND-BUILT history. This file is the same story with a real guest, and it measures when the update is handled.

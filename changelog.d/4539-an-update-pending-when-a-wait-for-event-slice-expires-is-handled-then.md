@@ -1,0 +1,7 @@
+---
+section: fixed
+---
+- **An update pending when a slice of a Go `WaitForEvent` expired was handled only when the wait returned (cleat#4539, part 2).** The host now tells the SDK at that
+  wake, before the next wait is recorded, so the handler runs then and the caller's promise resolves; the wait still ends at its **original deadline**. The same
+  applies to an update already pending when the wait starts. A run the worker holds in memory is not covered by this entry (cleat#4539 stays open for it). A history written this way replays from the history alone, with the update store emptied or holding another request. Go guests only; the Rust, Java,
+  TypeScript and Python SDKs are unchanged.
