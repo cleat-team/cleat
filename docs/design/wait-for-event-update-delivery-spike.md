@@ -62,13 +62,134 @@ The designs, as the task describes them.
 - **P, engine-only.** Extend the `OverWait` hook so a poll crosses a loop prefix `[plugin_call found:false, await_signals]*` that ends in an unanswered, unexpired `await_signals`, consumes it, and delivers at the frontier, recorded with the existing `UpdateInterruptsWait` marker. The replay arm crosses a variable number of pairs. The carried deadline becomes the loop's deadline and attempt count.
 - **H, host-side interruption.** At each wake the host loop checks for a pending update. If there is one it returns an "interrupted: update pending" outcome to the SDK with the deadline and next attempt number. The SDK runs its ordinary `DispatchUpdates()` (a poll at the real frontier) and calls the host again. On replay the host decides from the history and never reads the store for a recorded decision.
 
-*Sections 4 (side by side), 5 (the prototype's evidence) and 7 (what P would need) are filled in below as they were measured; a row marked UNMEASURED was not run.*
+*Sections 4.1 to 4.4 below are the side-by-side; section 5 is the prototype's evidence, 5.5 the guards (item 6); section 7 is what P would need (item 7).*
 
-PENDING-SECTIONS
+### 4.1 What each design changes
+
+| | P | H |
+|---|---|---|
+| Where the change is | the engine only (READ, section 7) | a new host import and a new outcome (engine), plus a half in every SDK |
+| Guests already built | served: they link no new import, and the hook crosses their history | they link only `cleat_wait_for_event` and are never handed the outcome (MEASURED, section 5, the old-guest test); an update then waits as today |
+| Rows written | the existing marker (`UpdateInterruptsWait`) on the delivery, plus whatever P needs to tell a guest's own pair from the loop's | the existing marker, or an unmarked `update_received` after the claim (check F); no new row type and no new persisted field (MEASURED, section 5) |
+| ABI | none | one import `cleat_wait_for_event_resumable` (13 parameters) and one call-error code (9); `ABI.md` gains a section |
+
+### 4.2 What each risks
+
+**P**
+
+- **The two shapes are the same rows (MEASURED, section 3).** A hook that crosses `[plugin_call found:false, await_signals]*` cannot tell the loop's pairs from a guest's own by the recorded fields, when the guest picks the loop's first slice. Where the guest's own pairs sit in front of a poll, the hook would consume a guest's own claim row before the guest's `PluginCall` replays it (derived from section 3's measurement of where polls sit; not run).
+- **Replay position accounting (READ).** The replay arm crosses a variable number of pairs, and operator audit rows (cleat#4535) are skipped at consumption, so the arm must count visible rows.
+- **A new persisted field, if one is chosen to tell the shapes apart (READ, section 7)**, has an old-worker consequence. UNMEASURED: nothing was run against an old worker.
+
+**H**
+
+- **The handler case (READ-derived; MEASURED by the gate's mutant).** Inside an update handler's own `WaitForEvent`, the open-update gate stops an interruption, so a second update arriving during that wait is handled when that wait returns, as today. Without the gate, the handler's own pending request interrupts its own wait: mutant, `TestCleat4539PrototypeHAHandlersOwnWaitIsNotInterruptedByItsOwnRequest` red with `the handler's own wait was interrupted by its own request`.
+- **Two decisions that can disagree (MEASURED).** If check I and `pollOverWait` each read the clock, the slice deadline passing between them leaves the await row unconsumed. Mutant (handoff removed): `delivered=false … history [plugin_call await_signals]`. With the handoff, a stop arriving in that window is ordered after the delivery (READ-derived, not run).
+- **An SDK that is handed the outcome and does not poll** would meet the unconsumed await row on its next call. READ-derived for the Go SDK half (it always polls: `cleat/runtime_signals.go`); UNMEASURED for Rust, Java and TypeScript, which are not built.
+- **Check F's window (MEASURED).** With F disabled, an update pending at a slice-expiry wake is handled at +60000 (`TestCleat4539PrototypeHAnUpdatePendingAtASliceExpiryWake`), the same as on develop. With F built it is handled at the wake itself (+6000).
+- **A guest built with the H SDK on a worker that lacks the import (READ-derived).** The host registers the imports a module asks for (`skipIfNotNeeded`) and registers none it does not know, so such a guest would fail to instantiate. UNMEASURED: no old worker was run.
+- **It makes `wait_for_event.go` not composite (MEASURED, section 5.5):** `TestWaitForEventStaysComposite` fails, because the loop now reads the session for a replay decision. The guard's own message says what a fix is: give the call a step spec.
+
+### 4.3 What each costs, in files and guards
+
+**H as built on the prototype (MEASURED, `git diff --stat`):** 13 source files (engine 8: `an_update_interrupts_a_wait.go`, `backend_wasmtime.go`, `callerrors.go`, `imports.go`, `types.go`, `wait_for_event.go`, `wasmtime_hostfuncs_workflow.go`, and the new `wait_for_event_interrupt.go`; `cleat/` 2: `runtime.go`, `runtime_signals.go`; `wasm/` 3: `adapter_metadata.go`, `generator.go`, `usage.go`), plus `ABI.md`. Not built: Rust (`crates/cleat-sdk/src/host_calls.rs`, `updates.rs`; `crates/cleat-js-plugin/src/groups/plugins.rs`, `updates.rs`), Java (`crates/cleat-java/src/main/java/cleat/HostCalls.java`) and TypeScript (`packages/cleat-ts/groups/plugins.ts`) name the call (READ: `grep -rln wait_for_event crates packages`); what each would change is UNMEASURED.
+
+**P (READ, section 7):** `an_update_interrupts_a_wait.go`, `updater.go`, `step_dispatcher.go`, `step_dispatcher_run.go` and `replayer.go`; `store_events.go` and `compaction.go` (both directions) if a field is added. No SDK, ABI or `ABI.md` change.
+
+**Guards H trips as built (MEASURED, section 5.5):** eight tripped. Three were fixed on the prototype with one change each (an `ABI.md` section, one row in `generated_adapter_compiles_test.go`'s table, one entry in `cleattest`'s unwired map). Five were left failing, as findings: `TestWaitForEventStaysComposite`, the three stop-site guards (`TestEveryHostStopSiteIsClassifiedForTheStoppableSet`, `TestTheThreeStopSurfacesAgree`, `TestEverySDKCoversEveryHostStopSite`) and `TestPythonWasmAbiBoundary`.
+
+### 4.4 What is UNMEASURED, for each
+
+- **P:** everything that needs P built. Whether the marker alone can tell a guest's own pair from the loop's (needs a P prototype); what an old worker does with a P-written history (needs a run against an old worker); the counts in section 7 are READ.
+- **H:** the Rust, Java and TypeScript halves; a real worker with a real store; the held-resident path; an old worker given a new guest; the defer-segment and stop paths by a test (READ only, section 5.5); the handler case on a real run (measured at session level only).
+- **Both:** a real worker and a real store (all numbers are on a virtual clock).
+
+## 5. The prototype's evidence (item 5)
+
+**Branch `feature/cleat-4539-spike-h-prototype`, head `b86e70b7744e77808c56923e64de4f7462db8b5f`.** Not merged, no pull request. The push was accepted. The variant built is **H1 with the frontier check F**, an open-update gate and the one-decision handoff.
+
+**Design as built (READ: `engine/wait_for_event.go`, `engine/wait_for_event_interrupt.go`, `engine/an_update_interrupts_a_wait.go`).**
+
+- A new import `cleat_wait_for_event_resumable` takes `timeout_ms`, `deadline_ms` and `start_attempt`. The old export calls the same loop with `resumable=false`, so a guest that links only the old import is never handed the outcome.
+- Check I (inside a slice): the claim answered `found:false`, the await row is the last row and unexpired, no update is open, a request is pending. The loop returns call-error 9 **without consuming** the await row; the SDK's poll then lands on the wait row and `pollOverWait` delivers it, marked. The decision is handed to `pollOverWait` (`s.waitInterrupt`) so the delivery does not read the clock, the stop flag or the store again.
+- Check F (at the frontier): a fresh claim answered `found:false` and a request is pending; the loop returns before recording an await, and the SDK's poll is a plain fresh poll.
+- Replay keys, read from the history and never the store: F is "the claim is followed by an `update_received`"; I is "the claim is followed by an `await_signals` which is followed by an `update_received` marked `UpdateInterruptsWait`".
+- **Deviations, recorded.** (1) The outcome carries the **absolute durable deadline `D`**, not the remaining budget: a remaining value re-added to a later durable clock overshoots by the time between the claim and the resume. (2) It is written as decimal text `D,K` (`K` is the next attempt), not JSON, so the generated guest adapter parses it without a JSON decoder. (3) "Go SDK" was read as `cleat/` plus its generator in `wasm/`.
+
+### 5.1 The same T0, inverted: red on develop, green on the prototype (MEASURED, 2026-12-02)
+
+`TestCleat4539PrototypeHAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake` (file `engine/cleat4539_prototype_h_e2e_test.go`, which uses only the driver of the pin and so compiles on develop).
+
+- **On develop** (the spike branch plus that one file, `go test ./engine/ -run TestCleat4539PrototypeHAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake -count=1 -v`, unfiltered): `a-event`: `handledAtMs=4000, want createdAtMs=2000: the update waited for the wait (cleat#4539)`, then `--- FAIL`. `b`: `handledAtMs=60001, want createdAtMs=50000`. The `=== RUN` lines are present and there is no `[build failed]`.
+- **On the prototype**, the same command: `PASS`. `a-event`: created +2000, handled +2000, the update's wake appended `[update_received update_completed plugin_call await_signals]`, the resumed await's `TimeoutMs=4000`, ending at +6001, the interrupted slice's own deadline. `b`: created +50000, handled +50000, the resumed await ends at +60001, the original budget, and the wait returns at +60001.
+
+The develop pin is red on the prototype by design (its update-wake precondition names develop's shape: 0 rows). The prototype removes the pin's test function in its own commit, as the pin's comment tells a fix to do, and keeps the old-guest test for the same expectations.
+
+### 5.2 The deadline test and its mutant (MEASURED)
+
+`TestCleat4539PrototypeHAnInterruptedWaitEndsAtItsOriginalDeadline`: an update at +40000 (slice 2, which ends at +42003) is handled at +40000, and the timeout reaches the guest at +60001, not near +100000. The first resumed await's `TimeoutMs` is 2002.
+
+**Mutant:** in `cleat/runtime_signals.go`, `deadlineMs, attempt = 0*d, k` (the resumed call restarts its budget). The test goes red, **by the driver's precondition**, before the timeout assertion: `the await at row 12 has TimeoutMs 57998, want 17998 (attempt 4, budget 60001 …)`. That is the same fault read at the first await after the restart, and it is why this mutant is not shown red on the assertion the plan named. Restore verified with `git diff --exit-code HEAD -- cleat/runtime_signals.go`, then green.
+
+(An earlier mutant that dropped the argument by deleting the variable did not compile (`declared and not used: d`); it printed `[build failed]` in the test's output and was rewritten to keep the tree compiling.)
+
+### 5.3 The old guest and its mutant (MEASURED)
+
+`TestCleat4539PrototypeHAGuestBuiltBeforeTheOutcomeIsNeverHandedIt`: `engine/testdata/updatewaitforevent_develop.wasm` (4,910,115 bytes, built from develop `215e80e2` plus the spike's fixture, on the prototype branch only) runs on the prototype's host with an update pending. It behaves as on develop: the update's wake appends 0 rows and the update is handled at +4000, with the wait.
+
+**Mutant:** the old export passes `resumable=true`. Red, visibly: `PRECONDITION FAILED: segment 1 at V=2000 … appended [update_received update_completed], 0 claim call(s), 1 promise(s) resolved, done=true`: the old guest was handed the outcome, did not know it, and the run ended. Restore verified by content, then green.
+
+### 5.4 `h-expiry`, the session-level tests and their mutants (MEASURED)
+
+- **F built:** an update created at +5900 with no wake of its own is handled at the slice-expiry wake at +6000, which appended `[plugin_call update_received update_completed plugin_call await_signals]` with 2 claim calls. **F disabled (mutant):** `wake +18001 … 0 promise(s) resolved`, `wake +42002 … 0`, `wake +60000 appended [plugin_call update_received update_completed], 1 promise(s) resolved`: handled at +60000, as READ-predicted. Restored by content.
+- **`D` and `K`** (`TestCleat4539PrototypeHTheOutcomeCarriesTheSameDeadlineAndAttemptOnReplayAndOnAResumedCall`): the fresh interruption, its replay with the store emptied, and a resumed call with a clock 3000 ms later all report the same `D` and `K` (`K=1`). **Mutant** (ignore the passed deadline): `the resumed call reports D=…638702, want the passed deadline …635702 unchanged`.
+- **One decision** (`…TheDeliveryHonoursTheDecisionEvenIfTheSliceExpiresBetweenTheTwo`): the clock moved past the slice's end between check I and the poll, and the poll still delivered. **Mutant** (handoff removed): `delivered=false … the await row is still unconsumed at the step … (history [plugin_call await_signals])`.
+- **The open-update gate** (`…AHandlersOwnWaitIsNotInterruptedByItsOwnRequest`): with one request open and still pending, the loop suspends as on develop, history `[plugin_call await_signals]`. **Mutant** (gate dropped): `the handler's own wait was interrupted by its own request`.
+
+Every mutant was applied to the working tree only and restored from the commit; each restore was checked by `git diff --exit-code HEAD -- <file>`, and the unmutated run was shown green after it.
+
+### 5.5 The guards H must pass, on the prototype (item 6)
+
+MEASURED 2026-12-02 on the prototype at `b86e70b7`: `go test ./engine/ -count=1 -json -timeout 40m` with no DSN, then the other trees named below. One line per guard; "passes" means it was in the run and did not fail, and the run's failures are listed in full.
+
+| guard | on H as built |
+|---|---|
+| `engine/abi_pack_property_test.go` (`TestTheABIProperty…`, `TestThePackExtractParityCheckCanFail`) | passes |
+| `engine/callerrors_test.go` (`TestCallErrorConstantsMatchGuestTable`), `cleat/callerror_contract_test.go` | passes. Note what that proves: both compare three named constants (`Unknown`, `Unavailable`, `InvalidRequest`); the new code 9 is in neither table, so neither checks it |
+| `engine/java_sdk_stop_bit_parity_test.go`, `engine/rust_sdk_stop_bit_parity_test.go` | pass |
+| `engine/an_event_is_stoppable_only_if_a_host_site_can_refuse_it_test.go` (`TestEveryHostStopSiteIsClassifiedForTheStoppableSet`) | **fails**: `host stop site(s) interruptForUpdate, waitForEventLoop are in neither stopSiteEvents nor stopSiteNotStoppable`, and `entries for WaitForEvent name no host stop site any more`. Cause: the loop body, which consults `stopBeforeNewWork`, moved out of the method the table names |
+| `engine/stop_correspondence_guard_test.go` (`TestTheThreeStopSurfacesAgree`) | **fails**: `engine method "interruptForUpdate" can answer a guest with the stop sentinel … and is not in stopSurfaces` (and `waitForEventLoop`); `stopSurfaces names "WaitForEvent", which no longer consults stopBeforeNewWork`. Same cause |
+| `engine/sdk_stop_site_coverage_test.go` (`TestEverySDKCoversEveryHostStopSite`) | **fails**: `java: the host can refuse interruptForUpdate and this SDK's list does not cover it` (and `waitForEventLoop`), and `java: entry "waitForEventMs" names host site "WaitForEvent", which does not consult stopBeforeNewWork`. Same cause. A fix would add the new method names to the three tables and the Rust, Java and TypeScript lists, which are not built here |
+| `engine/a_signal_wait_has_one_site_that_supplies_its_recheck_test.go` | passes |
+| `engine/a_wait_for_event_stays_composite_test.go` (`TestWaitForEventStaysComposite`) | **fails**: `wait_for_event.go is no longer composite: uses s.interruptForUpdate … s.waitInterrupt: not something a composite call takes from the session`. Cause: the loop now reads the session for a replay decision. The guard's own text says a replay decision is a step and should have a spec |
+| the other `a_wait_for_event_*` guards, `engine/hostabi_runtime_parity_test.go`, `engine/guest_duration_bounds_test.go`, `engine/a_step_spec_declares_the_layout_its_guest_decodes_test.go`, `engine/a_spec_result_matches_the_abi_return_packing_test.go` | pass (the parity test sees the new import registered on both runtimes) |
+| `engine` `TestPythonWasmAbiBoundary` | **fails**: `the engine exports 1 host function(s) the Python SDK does not bind … cleat_wait_for_event_resumable`. A fix is a Python binding or a baseline entry with a reason; neither was made |
+| `cmd/cleat/` whole (`TestEveryHostCallIsExercisedByTheCompileFixture` and the SDK wiring and fixture tests) | **failed once, then passes**: `testdata/allhostcalls/main.go does not call 1 host method(s): [WaitForEventResumable]`. Fixed with one table row in `generated_adapter_compiles_test.go`; `go test ./cmd/cleat/ -count=1` then `ok` (265.978 s) |
+| `cleat/` module whole | **failed once, then passes**: `cleattest does not implement HostCallsOptions.WaitForEventResumable`. Fixed with one entry in the test's map; then `ok` |
+| `wasm/` whole | passes (`ok … 87.611s`) |
+| `scripts/check-doc-consistency.sh` | **failed once, then passes** (exit 0 after): `engine/imports.go exports host calls ABI.md does not document: cleat_wait_for_event_resumable`. Fixed with an `ABI.md` section 2.60a |
+
+**The whole `engine` package, no DSN (MEASURED):** 12 test failures, 1 package failure (the package's own `FAIL` line, which carries those 12), 0 `build failed`. Seven are `no backend ran, so this test measured nothing`, all needing a database and identical on develop's run of the spike branch: `TestAHeldSignalWaitInARealGuestIsWokenByARealDeliveryAndTheGuestContinuesInPlace`, `TestAHeldSignalWaitIsWokenByARealDeliveryAndTheRecheckDoesNotConsumeIt`, `TestASignalLandingAfterTheLastRecheckIsNotLostWhenTheHoldIsSentBack`, `TestAReReplayedRunReplaysPastItsOperatorRowsOnEveryDialect`, `TestAnUpdateThatArrivesWhileARunIsSuspendedInOneLongWaitIsHandledOnEveryDialect`, `TestAnUpdatePayloadReadsBackTheSameOnEveryDialect`, `TestAnUpdateResultReadsBackTheSameOnEveryDialect`. **The other five are H's guard failures in the table above**: `TestWaitForEventStaysComposite`, `TestEveryHostStopSiteIsClassifiedForTheStoppableSet`, `TestTheThreeStopSurfacesAgree`, `TestEverySDKCoversEveryHostStopSite`, `TestPythonWasmAbiBoundary`. They were left failing on purpose: each is a finding about what H costs, and fixing the stop-site tables would need the three unbuilt SDKs. UNMEASURED: whether keeping the stop check inside the method named `WaitForEvent` would pass the three stop-site guards.
+
+
+**`refuseIfSuspendedWith` and the defer-segment paths (READ).** `refuseIfSuspendedWith` (`engine/durablecalls.go`) refuses a call made after the run has already suspended. The interruption is returned only when `s.suspendErr == nil`, and it records nothing of its own: the interrupted iteration's claim row is already written, and the outcome is not a suspension. Both checks test `stopBeforeNewWork()` (a defer segment, a stopping worker, an unwritten event) before returning the outcome, and a fresh `WaitForEvent` is refused at its entry in a defer segment, so the loop is not reached. The SDK's poll after the outcome carries the poll's own refusals. **No test of this was built (UNMEASURED); a test with a defer-phase session and a pending request would measure it.**
+
 
 ## 6. Who chooses, and the prototype branch
 
 **A maintainer chooses between P and H.** Nothing in this record states a preference. **A maintainer deletes the branch `feature/cleat-4539-spike-h-prototype` after that choice is made**, so an unmerged branch is not left orphaned. The branch has no pull request and is never merged.
+
+## 7. What P would need (item 7, READ, nothing built)
+
+Beyond what H touches (none of the following is touched by H):
+
+- `engine/an_update_interrupts_a_wait.go`: `pollOverWait` and `unansweredWaitRow`, which today require the row at the poll's step to be a wait row; P would cross `[plugin_call found:false, await_signals]*`.
+- `engine/updater.go` (`pollUpdateStep`, the `ForeignFirst` rule and `Fresh`), `engine/step_dispatcher.go` and `engine/step_dispatcher_run.go` (the OverWait hook consumes one row today; P consumes N).
+- `engine/replayer.go` (`nextVisible`, `consumeReplayRecord`): the replay arm crosses a variable number of pairs, and operator audit rows (cleat#4535) are skipped when a row is consumed.
+- `waitCarry`: it carries one deadline today; P must carry the loop's deadline and attempt count. The attempt count can be derived from the number of pairs crossed if every pair is the loop's, which is the question section 3 leaves open.
+- **If a persisted field or marker is added to tell a guest's own pair from the loop's:** `engine/store_events.go` (the marker travels in the event's `payload` JSON column: `update_interrupts_wait` is written at `store_events.go:379` and read at `:904`; no dialect's events file mentions it, and READ finds no migration column for it), `engine/compaction.go` in both directions (`uiw` is mirrored at `:271`, `:743`, `:965`), and the precedent test `TheMarkerIsInTheChecksumOnlyWhenSetAndSurvivesTheStoreAndCompaction`. Whether a payload-borne field needs a migration on any dialect is READ as no; UNMEASURED on all three.
+- **The rollback property (READ-derived, UNMEASURED).** An old worker replaying a P-written history meets a marked `update_received` after a `[plugin_call, await_signals]` pair that its loop expects to be followed by `plugin_call`. Its poll crosses only one wait row at the history's last position, so the old worker's loop would diverge. A field the old worker does not know is dropped on read and the checksum chain then differs (the same precedent test). Nothing was run against an old worker.
+- The hazard of section 3.
 
 ## 8. Not done
 
