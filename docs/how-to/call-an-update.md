@@ -52,15 +52,24 @@ databases.
 
 ## Get the answer
 
-The answer is the promise's outcome. There is no single-promise endpoint, so list the
-run's promises and pick yours:
+The answer is the promise's outcome. Read the one promise, and ask the worker to hold the
+request until it settles:
 
 ```bash
-curl -s -H "Authorization: Bearer $CLEAT_API_KEY" "$CLEAT/api/workflows/$RUN/promises" |
-  jq --arg id "$PROMISE" '.[] | select(.promise_id == $id)'
+curl -s -H "Authorization: Bearer $CLEAT_API_KEY" \
+  "$CLEAT/api/workflows/$RUN/promises/$PROMISE?wait=10000"
 ```
 
-The list is a bare JSON array holding **every** promise of the run. Each element has:
+`GET /api/workflows/:id/promises/:promiseId` answers `200` with ONE object. `wait` is in
+**milliseconds**, an integer from 0 to 30000, and defaults to 0, which reads once and does not
+hold. The answer comes as soon as the promise is `resolved` or `rejected`, or when the bound
+passes with the promise still `pending`. `wait=10s` is not accepted: it is a `400` that names
+the range. A promise that is not this run's, or that does not exist, is a `404` at once, never
+after the bound.
+
+The object has these fields (they are the fields of an element of the run's list, so
+`GET /api/workflows/:id/promises`, which stays and returns **every** promise of the run as a
+bare JSON array, is the way to see them all):
 
 | field | |
 |---|---|
@@ -71,18 +80,31 @@ The list is a bare JSON array holding **every** promise of the run. Each element
 | `error_msg` | the rejection text; omitted when empty |
 | `created_at`, `resolved_at` | `resolved_at` is omitted until settled |
 
-Poll with a bound, and stop when it is no longer `pending`:
+A `200` with `status: pending` is an answer, not a failure: the promise was still pending when
+the bound passed. A pending answer carries `X-Run-Status`, the run's status when it was read.
+Ask again while the promise is pending and the run has not settled, with a bound of your own,
+and **look at the status code before you read `status`**, because a `404` or a `400` body has
+no `status`:
 
 ```bash
-for i in $(seq 60); do
-  P=$(curl -s -H "Authorization: Bearer $CLEAT_API_KEY" "$CLEAT/api/workflows/$RUN/promises" |
-      jq -c --arg id "$PROMISE" '.[] | select(.promise_id == $id)')
-  [ -n "$P" ] && [ "$(jq -r .status <<<"$P")" != pending ] && break
-  sleep 1
+for i in $(seq 6); do
+  CODE=$(curl -s -D "$TMPDIR/h" -o "$TMPDIR/b" -w '%{http_code}' -H "Authorization: Bearer $CLEAT_API_KEY" \
+    "$CLEAT/api/workflows/$RUN/promises/$PROMISE?wait=30000")
+  [ "$CODE" = 200 ] || break                                         # 404, 400, 429, 5xx: not an answer
+  [ "$(jq -r .status "$TMPDIR/b")" != pending ] && break             # settled
+  case "$(tr -d '\r' < "$TMPDIR/h" | awk -F': ' 'tolower($1)=="x-run-status"{print $2}')" in
+    done|failed|cancelled|terminated|dead_lettered) break ;;             # the run is over; see below
+  esac
 done
-jq -r '.status, (.error_msg // empty)' <<<"$P"
-jq -r '.result // empty | fromjson' <<<"$P"     # the handler's answer
+[ "$CODE" = 200 ] || { echo "no answer: HTTP $CODE: $(cat "$TMPDIR/b")"; exit 1; }
+jq -r '.status, (.error_msg // empty)' "$TMPDIR/b"
+jq -r '.result // empty | fromjson' "$TMPDIR/b"     # the handler's answer
 ```
+
+A `429` with `Retry-After: 1` and `detail: promise_waiters_exceeded` means this worker is
+already holding as many promise waits as it allows (256 by default, a guess and not a
+measurement); ask again after the delay. A wait costs the worker a goroutine and, on every
+wake that finds the promise pending, two short queries; it does not use LISTEN/NOTIFY.
 
 **Read the answer from `result`.** It is the answer to ask for. The state the handler
 published is stored before the promise is settled (cleat#4546, fixed), so a read of the
@@ -90,12 +112,12 @@ run's query state made after the promise settles sees it; but the promise is the
 handler's own answer, and a read of anything else is a read of something it did not
 return.
 
-**When the loop runs out**, there are three cases:
+**When you stop asking**, the three answers mean:
 
-- **Your `promise_id` is not in the list.** The server creates the promise after it
-  stores the request, and only logs a warning if that fails; the `202` is still sent. The
-  outcome is unknown: stop polling.
-- **It is in the list, still `pending`.** The run may not have reached a dispatch point
+- **`404`.** The promise is not in this run, or it does not exist. The server creates the
+  promise after it stores the request, and only logs a warning if that fails; the `202` is still
+  sent. The outcome is unknown: stop asking.
+- **`200` with `status: pending`.** The run may not have reached a dispatch point
   yet (see [How soon it is handled](#how-soon-it-is-handled)). Or the handler returned
   something that is not JSON (see below). Or, rarely, the run handled the update in the
   milliseconds between the request being stored and the promise being created, and the
@@ -105,7 +127,19 @@ return.
   [If the store fails while the update completes](#if-the-store-fails-while-the-update-completes)):
   seconds on a database that comes back, and about a reclaim timeout (about 47 s by default)
   when the worker is lost.
-- Otherwise, report it and stop. Do not poll forever.
+- **`200` with `status: resolved` or `rejected`.** That is the answer.
+
+**A pending promise on a run that is over.** When the run has settled (`done`, `failed`,
+`cancelled`, `terminated`, `dead_lettered`), the worker rejects the run's pending update promises
+just after it writes the final status. A wait that sees a settled run with the promise still
+pending therefore holds for about a second more (a guess, not a measurement) and then answers
+`200` with the promise as it is then, with `X-Run-Status` naming the status. A promise still
+pending after that will not settle by itself: a promise the workflow created itself, or one left
+by a defer phase that expired. Stop asking. A run in `terminating` can still settle it, so a
+wait on one goes on to its bound. `wait=0` never holds, so it gets no grace: read a pending
+promise on a settled run once more after a moment before you treat it as never settling.
+
+Otherwise, report it and stop. Do not ask forever.
 
 ## Return an answer the caller can use
 
@@ -238,8 +272,9 @@ told "resolved" for a completion the history did not hold.
 - **A run that continues as new because it reached its event quota** settles at once: the
   completion is written by the transaction that ends the run.
 
-**Caller-side limits.** The worker has no server-side wait: the caller polls
-`GET /api/workflows/:id/promises`. The Python client's `CleatClient.update` waits 30 s by
+**Caller-side limits.** The worker's server-side wait is
+`GET /api/workflows/:id/promises/:promiseId?wait=<ms>`, bounded at 30 s per request, so a caller that
+waits longer asks again. The Python client's `CleatClient.update` waits 30 s by
 default and then raises `TimeoutError`, which means "not answered yet", not "not applied" (its
 docstring says so). The 5 s suspension and the release path fit inside it; the worker-loss
 path (about 47 s by default) does not. While the request is pending, a second update of the

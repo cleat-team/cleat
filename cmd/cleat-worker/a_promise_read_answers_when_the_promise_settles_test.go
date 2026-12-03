@@ -151,6 +151,16 @@ func waitForWaiters(t *testing.T, api *apiServer, kind string, want int64) {
 	}
 }
 
+// assertParked fails when a wait that was meant to be holding has been answered: a 429 is answered at once, so a short look is enough to tell a parked wait from a refused one.
+func assertParked(t *testing.T, kind string, done chan *httptest.ResponseRecorder) {
+	t.Helper()
+	select {
+	case rec := <-done:
+		t.Fatalf("the %s wait that should be parked was answered %d %s", kind, rec.Code, rec.Body.String())
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
 func decodePromise(t *testing.T, rec *httptest.ResponseRecorder) engine.PromiseInfo {
 	t.Helper()
 	var p engine.PromiseInfo
@@ -318,8 +328,9 @@ func TestThePromiseWaitCapIsItsOwn(t *testing.T) {
 		_, stopV := startWait(t, api, "/api/workflows/wf-1?min_state_version=5&wait_ms=30000")
 		defer stopV()
 		waitForWaiters(t, api, "version", 1)
-		_, stopP := startWait(t, api, "/api/workflows/wf-1/promises/p-1?wait=30000")
+		doneP, stopP := startWait(t, api, "/api/workflows/wf-1/promises/p-1?wait=30000")
 		defer stopP()
+		assertParked(t, "promise", doneP)
 		waitForWaiters(t, api, "promise", 1)
 	})
 	t.Run("a parked promise wait does not fill the version cap", func(t *testing.T) {
@@ -327,8 +338,9 @@ func TestThePromiseWaitCapIsItsOwn(t *testing.T) {
 		_, stopP := startWait(t, api, "/api/workflows/wf-1/promises/p-1?wait=30000")
 		defer stopP()
 		waitForWaiters(t, api, "promise", 1)
-		_, stopV := startWait(t, api, "/api/workflows/wf-1?min_state_version=5&wait_ms=30000")
+		doneV, stopV := startWait(t, api, "/api/workflows/wf-1?min_state_version=5&wait_ms=30000")
 		defer stopV()
+		assertParked(t, "version", doneV)
 		waitForWaiters(t, api, "version", 1)
 	})
 }
@@ -408,7 +420,7 @@ func TestAPendingPromiseOnASettledRunIsAnsweredAfterTheGrace(t *testing.T) {
 		if rec.Code != 200 || decodePromise(t, rec).Status != "pending" || rec.Header().Get("X-Run-Status") != "done" {
 			t.Fatalf("answered %d %s X-Run-Status %q, want 200 pending with done", rec.Code, rec.Body.String(), rec.Header().Get("X-Run-Status"))
 		}
-		if took < promiseSettledRunGrace || took >= 2*time.Second {
+		if took < time.Second || took >= 2*time.Second {
 			t.Errorf("answered after %v, want in [1s, 2s): the grace after the run is first seen settled, not the 5s bound and not at the first wake", took)
 		}
 	})
