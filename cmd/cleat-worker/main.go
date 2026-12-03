@@ -1600,6 +1600,22 @@ func main() {
 		logger.Error("--service-endpoints is not usable", "error", seErr)
 		os.Exit(1)
 	}
+	// --services-file is merged HERE, before any caller is built and before
+	// --ambiguity-lookup and --idempotency-key-ops are validated, so every one
+	// of them resolves against the merged set.
+	if *servicesFileFlag != "" {
+		fileDecls, err := loadServicesFile(*servicesFileFlag)
+		if err != nil {
+			logger.Error("--services-file is not usable", "error", err)
+			os.Exit(1)
+		}
+		merged, err := mergeServiceDecls(serviceEndpoints, fileDecls)
+		if err != nil {
+			logger.Error("--services-file is not usable", "error", err)
+			os.Exit(1)
+		}
+		serviceEndpoints = merged
+	}
 	if len(serviceEndpoints) > 0 {
 		names := make([]string, 0, len(serviceEndpoints))
 		for n := range serviceEndpoints {
