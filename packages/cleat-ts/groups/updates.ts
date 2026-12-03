@@ -11,8 +11,9 @@
 // that can suspend the workflow -- `sleep`, `waitForSignal`, the wait inside `child`, `awaitPromise` -- and `dispatchUpdates()` is
 // there for a workflow that wants more. `waitForEvent` dispatches on entry and again between its slices, when the host interrupts
 // the wait for a pending update (cleat#4539; groups/plugins.ts). An update is therefore handled at the next such point and not the
-// instant it arrives; for a run waiting in `waitForEvent` that point is the wake that follows the update (READ: groups/plugins.ts; UNMEASURED
-// for the case where another drain is already running, in which case the resume waits for that drain to end first).
+// instant it arrives; for a run waiting in `waitForEvent` that point is the wake that follows the update (READ: groups/plugins.ts). When
+// that wake falls in the gap of a drain already running, the resume still polls synchronously and hands the delivery to that drain
+// (`dispatchResumeThen`), so the poll stays the next host call.
 //
 // THE POLL IS SYNCHRONOUS, and that is what keeps a workflow that never receives an update unchanged: `__cleat_poll_update()`
 // answers `null` when nothing is pending, and then the call proceeds in the same tick with no extra `await`. Only a delivery
@@ -75,6 +76,7 @@ function poll(): Polled {
   // An error from the host (a defer phase refuses new work; an unreadable envelope) is "nothing to deliver": the call this was
   // placed before goes ahead, as it does in Rust, where `poll_update` reporting an error ends the dispatch loop.
   if (r.err !== undefined || r.ok === null || r.ok === undefined) return { none: true };
+  delivered++;
   return { delivery: r.ok };
 }
 
@@ -102,23 +104,17 @@ async function runOne(d: Delivery): Promise<void> {
   await helpers.settle<null>(__cleat_complete_update(d.request_id, failure === "" ? result : "", failure)).catch(() => undefined);
 }
 
-// Number of updates delivered so far, and the drain in progress (if any). Read by waitForEvent's resume path (cleat#4539).
+// Number of updates delivered so far (counted when a poll answers with one), read by waitForEvent's resume path (cleat#4539).
 let delivered = 0;
-let activeDrain: Promise<void> | undefined;
 export function deliveredCount(): number {
   return delivered;
 }
-/** undefined when no drain is running; otherwise resolves when the drain in progress (if any) has ended, i.e. after its last poll answered `none`. */
-export function drainSettled(): Promise<void> | undefined {
-  return activeDrain;
-}
+// Deliveries polled by a waitForEvent resume while a drain was running, in poll order. The drain takes them before it polls
+// itself, so each is still run bracketed by its own received/completed pair and never nested inside another handler.
+const handoff: Delivery[] = [];
 
 function drain(first: Delivery): Promise<void> {
-  const p: Promise<void> = drainInner(first).finally(() => {
-    if (activeDrain === p) activeDrain = undefined;
-  });
-  activeDrain = p;
-  return p;
+  return drainInner(first);
 }
 
 async function drainInner(first: Delivery): Promise<void> {
@@ -126,9 +122,9 @@ async function drainInner(first: Delivery): Promise<void> {
   try {
     let next: Polled = { delivery: first };
     while ("delivery" in next) {
-      delivered++;
       await runOne(next.delivery);
-      next = poll();
+      const handed = handoff.shift();
+      next = handed !== undefined ? { delivery: handed } : poll();
     }
     if ("suspended" in next) await new Promise<void>(() => {}); // never settles, as every call made after a suspension
   } finally {
@@ -146,6 +142,20 @@ export function dispatchThen<T>(call: () => Promise<T>): Promise<T> {
   if ("none" in p) return call();
   if ("suspended" in p) return new Promise<T>(() => {});
   return drain(p.delivery).then(call);
+}
+
+/**
+ * `dispatchThen` for the resume of an interrupted `waitForEvent`. Differs only while a drain is running: there the host's poll
+ * is still made NOW, synchronously, so it is the next host call after the interruption (ABI.md 2.61) however many calls the
+ * workflow makes in the same tick, and the delivery it returns is queued for the running drain instead of run here. Waiting for
+ * the drain's own poll instead would let a same-tick durable call take that step and leave the history unreplayable.
+ */
+export function dispatchResumeThen<T>(call: () => Promise<T>): Promise<T> {
+  if (!dispatching) return dispatchThen(call);
+  const p = poll();
+  if ("suspended" in p) return new Promise<T>(() => {});
+  if ("delivery" in p) handoff.push(p.delivery);
+  return call();
 }
 
 export function makeUpdates(h: Helpers): UpdatesCtx {

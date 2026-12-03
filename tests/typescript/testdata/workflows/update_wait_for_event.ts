@@ -10,6 +10,9 @@ import { workflow } from "@cleat/ts";
 //   "late"     a raw call of the new binding AFTER a call that suspended the segment (README convention 3).
 //   "sametick" ctx.waitForEvent NOT awaited, and a host call in the same tick as it. See
 //              TestTypeScriptAHostCallInTheSameTickAsAnInterruptedWaitForEventDoesNotDiverge.
+//   "gap"      two updates pending at once; while the first one's drain runs, a second ctx.waitForEvent and a ctx.pluginCall are
+//              started in the same tick, in the gap after the first update's completion and before the drain's next poll (input
+//              `gapTicks` microtask hops after the handler returns). See TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext.
 
 declare function __cleat_wait_for_event(plugin: string, func: string, input: string, namesJson: string, timeoutMs: number): string;
 declare function __cleat_wait_for_event_resumable(
@@ -22,11 +25,31 @@ declare function __cleat_wait_for_event_resumable(
   attempt: string,
 ): string;
 
-export const updateDuringWaitForEvent = workflow<{ mode?: string }, unknown>(async (ctx, input) => {
+export const updateDuringWaitForEvent = workflow<{ mode?: string; gapTicks?: number }, unknown>(async (ctx, input) => {
   const mode = input?.mode ?? "";
   let applied = 0;
+  let gap: Promise<unknown> | undefined;
   await ctx.registerUpdateHandler<unknown, { n: number }>("bump", () => {
     applied++;
+    if (mode === "gap" && applied === 1) {
+      let left = input?.gapTicks ?? 4;
+      const tick = (): void => {
+        if (--left > 0) {
+          Promise.resolve().then(tick);
+          return;
+        }
+        const w = ctx.waitForEvent("claimplug", "claim", ["__evt:claim"], { timeoutMs: 60_000 }).then(
+          () => ({ gapWait: "event" }),
+          (e) => ({ gapWait: String(e) }),
+        );
+        const x = ctx.pluginCall("demo", "echo", { after: "gap" }).then(
+          () => ({ gapEcho: "ok" }),
+          (e) => ({ gapEcho: String(e) }),
+        );
+        gap = Promise.all([w, x]);
+      };
+      Promise.resolve().then(tick);
+    }
     return { n: applied };
   });
 
@@ -75,5 +98,6 @@ export const updateDuringWaitForEvent = workflow<{ mode?: string }, unknown>(asy
   }
   // A dispatch point AFTER the wait: an update that arrived during it is handled here at the latest.
   await ctx.dispatchUpdates();
-  return { n: applied, event, failed, error };
+  const g = gap === undefined ? {} : await gap;
+  return { n: applied, event, failed, error, gap: g };
 });

@@ -608,6 +608,81 @@ func TestTypeScriptAHostCallInTheSameTickAsAnInterruptedWaitForEventDoesNotDiver
 	tsAtOriginalDeadline(t, m)
 }
 
+// A waitForEvent STARTED IN THE GAP of a running drain, with a durable call in the same tick (cleat#4539 review round 2). Two updates are pending at once, so the
+// resume's drain runs the first handler; the handler starts, `gapTicks` microtask hops after it returns, a second wait and an echo call. ABI.md 2.61 requires the
+// poll to be the next host call after the second wait's interruption, so the SDK polls synchronously and hands the delivery to the drain; waiting for the drain's
+// own poll instead lets the echo take that step, and the next replay then finds a plugin_call where check F expects an update_received.
+//
+// MEASURED as a mutant, not claimed: on fc2a98f0 (the resume waits for the drain) this test fails; see the PR body for the red line.
+func TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext(t *testing.T) {
+	wasm, rt, wt := tsSetup(t)
+	var found bool
+	for ticks := 1; ticks <= 14 && !found; ticks++ {
+		w := tsNewWorld(t, wasm, rt, wt, "gap")
+		w.input = fmt.Sprintf(`{"mode":"gap","gapTicks":%d}`, ticks)
+		var v int64
+		for k := 0; k < tsMaxWakes; k++ {
+			if k == 1 {
+				w.us.addUpdate("r-gap-1", "p-gap-1", "bump", `{}`)
+				w.us.addUpdate("r-gap-2", "p-gap-2", "bump", `{}`)
+				v = 2000
+			}
+			wk, done := w.segment(v)
+			if done {
+				break
+			}
+			next := int64(-1)
+			if dl, ok := tsFrontierDeadline(w.hist, w.virt); ok {
+				next = dl
+			}
+			if next < 0 {
+				t.Fatalf("PRECONDITION FAILED: ticks=%d the guest is suspended and nothing wakes it; rows %s", ticks, tsRowTypes(w.hist))
+			}
+			if next < v+wk.Eps {
+				next = v + wk.Eps
+			}
+			v = next
+		}
+		// The window is found, not assumed: a second plugin_call to claimplug recorded right after an update_completed marks "started in the gap".
+		inGap := false
+		for i := 1; i+1 < len(w.hist); i++ {
+			if w.hist[i].EventType == engine.EventTypePluginCall && w.hist[i].PluginName == "claimplug" && w.hist[i-1].EventType == engine.EventTypeUpdateCompleted {
+				inGap = true
+			}
+		}
+		if !inGap {
+			continue
+		}
+		found = true
+		if w.us.resolved() != 2 {
+			t.Errorf("ticks=%d: %d update(s) resolved, want 2; rows %s", ticks, w.us.resolved(), tsRowTypes(w.hist))
+		}
+		var got struct {
+			Gap []map[string]string `json:"gap"`
+		}
+		if err := json.Unmarshal([]byte(w.result), &got); err != nil {
+			t.Fatalf("ticks=%d: result %q: %v", ticks, w.result, err)
+		}
+		if len(got.Gap) != 2 {
+			t.Fatalf("ticks=%d: result %q has no two-part gap outcome", ticks, w.result)
+		}
+		gapWait, gapEcho := got.Gap[0]["gapWait"], got.Gap[1]["gapEcho"]
+		if strings.Contains(gapWait, "diverg") || gapEcho != "ok" {
+			t.Errorf("ticks=%d: the gap wait diverged on replay: result %s; rows %s", ticks, w.result, tsRowTypes(w.hist))
+		}
+		if !strings.Contains(gapWait, "no event for claimplug/claim within") {
+			t.Errorf("ticks=%d: the gap wait did not end by its timeout: %q; rows %s", ticks, gapWait, tsRowTypes(w.hist))
+		}
+		if c := int(w.claims.Load()); c > 40 {
+			t.Errorf("ticks=%d: %d claims, want a bounded number", ticks, c)
+		}
+		t.Logf("MEASURED ticks=%d claims=%d result=%s rows=%s", ticks, w.claims.Load(), w.result, tsRowTypes(w.hist))
+	}
+	if !found {
+		t.Fatalf("PRECONDITION FAILED: no gapTicks in 1..14 started the wait in the drain's gap")
+	}
+}
+
 // The late-call guard (README convention 3) for the NEW binding: a segment records nothing past the call that suspended it. The fixture's "late" mode calls the
 // RAW global __cleat_wait_for_event_resumable after ctx.sleep(60000), so the call does not pass through dispatchThen's guarded poll.
 //
