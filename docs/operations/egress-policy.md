@@ -258,6 +258,22 @@ cleat-worker --service-endpoints orders=http://orders.internal:8000
 - Link-local and metadata addresses are refused, with the "cannot be exempted"
   wording (`TestARegisteredEndpointStillCannotReachInstanceMetadata`,
   `TestARegisteredEndpointIsStillSubjectToTheEgressFloor`).
+- **A service can also be declared in a `--services-file`**
+  ([the schema](../reference/worker-config.md#--services-file)), with a path
+  template and an operations allowlist. **In this release a file entry has the
+  same exemption as a `--service-endpoints` entry: exempt by host name for every
+  exemptible range.** The design's per-service `private` and `loopback` (both
+  default `false`) do not exist yet, so the file form does not narrow the
+  exemption. MEASURED for loopback, and for `169.254.169.254` still being refused
+  with the "cannot be exempted" wording
+  (`TestAServicesFileEntryIsCalledThroughTheProductionGuard`); READ for the
+  private ranges (`service_egress.go`, not changed by the file).
+- An operation outside an entry's `operations` is refused before any request is
+  sent, in all three callers (`TestATemplateServiceCallReachesOnlyItsDeclaredOperations`,
+  `TestAReplayOutsideOperationsIsRefusedBeforeDialling`,
+  `TestAResolveCallOutsideOperationsIsRefusedBeforeDialling`).
+- Workers that serve one tenant must carry identical declarations. The boot line
+  `service declarations` carries a hash of them; compare it across workers.
 - A success reply (`200`, `201`, `203` or `204`) larger than 1 MiB is a
   permanent error that names the cap, as `cleat_fetch`'s is
   (`TestARegisteredServiceCallRefusesABodyOverTheCap`). On the

@@ -912,6 +912,57 @@ the compacted state.
 
 ## Networking
 
+### --services-file
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | Path to a JSON file declaring services: url, grants, an optional path template and an operations allowlist |
+
+A workflow calls `h.DurableCall("priorauth", "GetCoverage", req)`, and the worker POSTs it to an address the **operator** declared; the workflow never
+supplies one. `--service-endpoints` declares the address alone (`name=url,name=url`, no row of its own). This file
+declares the address and what may be called there. The two are merged at boot, before `--ambiguity-lookup` and `--idempotency-key-ops` are
+validated, and a name in both is refused.
+
+```
+cleat-worker --services-file /etc/cleat/services.json
+```
+
+```json
+{"services": {
+  "billing":   {"url": "https://billing.internal", "grants": "open"},
+  "priorauth": {"url": "https://priorauth.internal/api", "grants": "open",
+                "path_template": "/v1/{operation}", "operations": ["GetCoverage"]}}}
+```
+
+| field | |
+|---|---|
+| `url` | required. `http` or `https`, with a host. **User-info, a query and a fragment are refused**: a URL is logged and hashed. |
+| `grants` | required. Only `"open"` is accepted in this release. `"required"` (default-deny) is refused at boot, because the file must never state a default-deny the worker does not apply. |
+| `path_template` | optional. Default route: `{url}/call/{service}/{operation}`. With a template: `{url}` + the template with `{operation}` replaced by the escaped operation. It must start with `/`, contain exactly one `{operation}`, no `?`, `#`, `%`, `\`, space or control character, no other brace, and no `.` or `..` segment. **`operations` is then required.** |
+| `operations` | optional without a template. An allowlist: each entry within `[a-zA-Z0-9._-]`, not exactly `.` or `..`, no duplicate, not empty. A call to an operation outside it is a permanent error raised **before any request is sent**, in the call, the `--idempotency-key-ops` replay and the `--ambiguity-lookup` lookup. |
+
+A service name in the file may contain only `[a-zA-Z0-9_-]` (the characters a workflow can name) and no dot.
+
+**What is refused at boot, each naming the entry:** a field this release does not know (`DisallowUnknownFields`; a field a later release adds, such as
+`private`, `loopback`, `ca_file`, `timeout`, `max_response_bytes` or a credential field, is refused by name and says it arrives later), a key
+spelled with the wrong case, a key that appears twice, a `null` value, data after the object, a file that cannot be read, is empty or names no
+service. The loader's error text never contains the URL of an entry that carries user-info or a query. The released `--service-endpoints` messages
+are unchanged.
+
+**`--ambiguity-lookup` and the file.** The lookup operation now goes through the same URL builder as a call, which escapes it. A lookup operation
+that the escape would change (`/`, `?`, `#`, `%`, `;`, a space ...) or that is exactly `.` or `..` is refused at boot. For a service with an
+`operations` list, every `--ambiguity-lookup` operation and lookup operation, and every `--idempotency-key-ops` operation, must be listed.
+
+**The boot line.** The worker logs one Info line, `service declarations`, with `count`, the sorted names with each `grants` mode, and `hash`: a
+SHA-256 over a canonical encoding of the resolved set (sorted by name; url, grants, path template, operations and whether the entry came from the
+flag). **Every worker that serves a tenant must carry identical declarations; compare the hash.** A legacy URL's user-info password is removed
+before hashing; a legacy URL's query is hashed as written.
+
+**Egress.** In this release a file entry has the same egress exemption as a `--service-endpoints` entry: see
+[a registered service on a private address](../operations/egress-policy.md#a-registered-service-on-a-private-address).
+
+---
+
 ### --max-stream-readers
 
 | Type | Default | Description |
