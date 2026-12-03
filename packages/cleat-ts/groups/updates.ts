@@ -9,7 +9,9 @@
 // PROGRAM POSITION, not at a moment in time, because replay re-executes the guest and matches each host call against the recorded
 // history in order (engine/updater.go). So, exactly as the Rust and Go SDKs do, `dispatchThen` asks immediately BEFORE each call
 // that can suspend the workflow -- `sleep`, `waitForSignal`, the wait inside `child`, `awaitPromise` -- and `dispatchUpdates()` is
-// there for a workflow that wants more. An update is therefore handled at the next such point and not the instant it arrives.
+// there for a workflow that wants more. `waitForEvent` dispatches on entry and again between its slices, when the host interrupts
+// the wait for a pending update (cleat#4539; groups/plugins.ts). An update is therefore handled at the next such point and not the
+// instant it arrives; for a run waiting in `waitForEvent` that point is the wake that follows the update.
 //
 // THE POLL IS SYNCHRONOUS, and that is what keeps a workflow that never receives an update unchanged: `__cleat_poll_update()`
 // answers `null` when nothing is pending, and then the call proceeds in the same tick with no extra `await`. Only a delivery

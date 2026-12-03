@@ -1,20 +1,36 @@
 // The `plugins` group of host-call bindings (cleat#3827 group I).
 //
-// Three calls that share one registry: the plugin's `plugin_call`, `plugin_call_streaming`, and the engine's
-// `cleat_wait_for_event` -- the last because its claim loop calls the plugin path on every attempt, so it is scripted
-// through the same registry. Conventions: groups/README.md.
+// Four calls that share one registry: the plugin's `plugin_call`, `plugin_call_streaming`, and the engine's
+// `cleat_wait_for_event` and `cleat_wait_for_event_resumable` -- the last two because the claim loop calls the plugin path
+// on every attempt, so they are scripted through the same registry. `waitForEvent` calls the resumable one (cleat#4539).
+// Conventions: groups/README.md.
 
 import type { Helpers } from "./helpers";
 import { dispatchThen } from "./updates";
 
 declare function __cleat_plugin_call(plugin: string, func: string, input: string): string;
 declare function __cleat_plugin_call_streaming(plugin: string, func: string, input: string): string;
+// No longer called by `waitForEvent`. It stays declared because the binding is still installed and bound in
+// host-calls.d/plugins.json (TestEveryHostCallIsBoundOrListed fails a bound global this package does not declare), and
+// because the test fixture's "old" mode calls it to compare the two.
 declare function __cleat_wait_for_event(
   plugin: string,
   func: string,
   input: string,
   namesJson: string,
   timeoutMs: number,
+): string;
+// ONE resumable call, never a loop (cleat#4539, ABI.md 2.61). `deadlineMs` and `attempt` are decimal strings, "0" and "0" on
+// the first call and what the host returned on every later one. Envelope: {"ok":{"event":s}} |
+// {"ok":{"interrupted":{"deadlineMs":s,"attempt":s}}} | {"err":s} | {"suspended":true}.
+declare function __cleat_wait_for_event_resumable(
+  plugin: string,
+  func: string,
+  input: string,
+  namesJson: string,
+  timeoutMs: number,
+  deadlineMs: string,
+  attempt: string,
 ): string;
 
 export interface WaitForEventOptions {
@@ -71,6 +87,21 @@ export interface PluginsCtx {
    * mirrors its own export. What follows is that `waitForEvent` and `waitForSignal` cannot be caught by one shape.
    *
    * On replay every claim attempt is recorded, so the same claims are answered and the wait does not re-poll live.
+   *
+   * UPDATES (cleat#4539). An update that arrives while the workflow waits here is handled at the wake that follows it, not
+   * when the wait returns: the host interrupts the wait, the SDK runs the handler, and the wait resumes with its ORIGINAL
+   * deadline, so it still ends when it was asked to. On a worker of this release (part 2, check F) an update that is
+   * pending when a slice expires, or already pending when the wait starts, is handled at that wake too; on a worker
+   * that has only part 1 it is handled when the wait returns (READ: ABI.md 2.61). Inside an update handler the wait is
+   * not interrupted, so another update is handled when that wait returns. A workflow built with this SDK needs a worker
+   * of this release.
+   *
+   * A durable call the workflow makes in the same tick as this wait, at the wake that handles an update, is recorded after the
+   * update's `update_received` and before its `update_completed` (MEASURED:
+   * TestTypeScriptAHostCallInTheSameTickAsAnInterruptedWaitForEventDoesNotDiverge). If that call is itself a WAIT (an
+   * un-awaited `waitForSignal`, say), it suspends the run while the update is still open, and the resumed `waitForEvent` can
+   * report its timeout after the original deadline rather than at it. That case is UNMEASURED; do not rely on the deadline
+   * holding under concurrent same-tick waits.
    */
   waitForEvent<T = unknown>(
     plugin: string,
@@ -83,6 +114,12 @@ export interface PluginsCtx {
 // The host keeps re-claiming rather than polling at a fixed rate, so this is the caller's total budget, not one
 // attempt's wait. Matches waitForSignal's default.
 const DEFAULT_EVENT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+
+// The interrupted outcome, read from the binding's envelope. undefined for every other envelope (event, err, suspended).
+function interruption(raw: string): { deadlineMs: string; attempt: string } | undefined {
+  const r = JSON.parse(raw) as { ok?: { interrupted?: { deadlineMs: string; attempt: string } }; err?: string; suspended?: true };
+  return r.suspended || r.err !== undefined ? undefined : r.ok?.interrupted;
+}
 
 export function makePlugins(h: Helpers): PluginsCtx {
   return {
@@ -108,19 +145,23 @@ export function makePlugins(h: Helpers): PluginsCtx {
           new Error(`waitForEvent: timeoutMs must be a finite, non-negative number, got ${String(opts?.timeoutMs)}`),
         );
       }
-      return dispatchThen(() =>
-        h
-          .settle(
-            __cleat_wait_for_event(
-              plugin,
-              func,
-              h.encode(opts?.input ?? null),
-              JSON.stringify(Array.isArray(signalNames) ? signalNames : [signalNames]),
-              timeoutMs,
-            ),
-          )
-          .then(h.parseJSON),
-      ) as Promise<never>;
+      return dispatchThen(() => {
+        // Encoded ONCE, after the entry dispatch exactly as before: every call of one wait passes the same input and names.
+        const input = h.encode(opts?.input ?? null);
+        const names = JSON.stringify(Array.isArray(signalNames) ? signalNames : [signalNames]);
+        const step = (deadlineMs: string, attempt: string): Promise<unknown> => {
+          const raw = __cleat_wait_for_event_resumable(plugin, func, input, names, timeoutMs, deadlineMs, attempt);
+          const i = interruption(raw);
+          // Decided SYNCHRONOUSLY, with no await between the call and the poll: ABI.md 2.61 requires the poll to be the next
+          // host call after the interruption, because the host leaves the interrupted slice's await row unconsumed for it.
+          // dispatchThen's poll is synchronous, so it is that next call even when the workflow made a call of its own in the
+          // same tick. A `.then` here would let such a call reach the engine first and diverge (TestTypeScriptAHostCallInTheSame
+          // TickAsAnInterruptedWaitForEventDoesNotDiverge). Every other envelope goes through settle, exactly as before.
+          if (i !== undefined) return dispatchThen(() => step(i.deadlineMs, i.attempt));
+          return h.settle<{ event: string }>(raw).then((r) => h.parseJSON(r.event));
+        };
+        return step("0", "0");
+      }) as Promise<never>;
     },
   };
 }
