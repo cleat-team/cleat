@@ -68,7 +68,7 @@ func replayCaller(t *testing.T, base string, ops string) *dbServiceCaller {
 		t.Fatalf("parseIdempotencyKeyOps: %v", err)
 	}
 	return &dbServiceCaller{
-		serviceEndpoints:  map[string]string{"payment": base},
+		serviceEndpoints:  endpointsFor(map[string]string{"payment": base}),
 		idempotencyKeyOps: m,
 		egress:            allowLoopbackForTest(),
 	}
@@ -85,7 +85,7 @@ func TestARegisteredServiceCallDoesNotFollowARedirect(t *testing.T) {
 			b := newCountingServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) })
 			a := redirectingServer(t, code, b.URL)
 			c := &dbServiceCaller{
-				serviceEndpoints: map[string]string{"billing": a.URL},
+				serviceEndpoints: endpointsFor(map[string]string{"billing": a.URL}),
 				egress:           allowLoopbackForTest(),
 				traceID:          "0af7651916cd43dd8448eb211c80319c",
 			}
@@ -115,7 +115,7 @@ func TestARegisteredServiceCallDoesNotFollowARedirect(t *testing.T) {
 	}
 	t.Run("known positive: a direct answer works", func(t *testing.T) {
 		a := newCountingServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) })
-		c := &dbServiceCaller{serviceEndpoints: map[string]string{"billing": a.URL}, egress: allowLoopbackForTest()}
+		c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"billing": a.URL}), egress: allowLoopbackForTest()}
 		got, err := c.CallWithIdempotencyKey(context.Background(), "billing", "charge", `{}`, "key-abc")
 		if err != nil || got != `{"ok":true}` {
 			t.Fatalf("got %q, %v", got, err)
@@ -176,7 +176,7 @@ func TestARegisteredServiceCallReadsOnlyAFinalResultAsSuccess(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			c := &dbServiceCaller{serviceEndpoints: map[string]string{"billing": srv.URL}, egress: allowLoopbackForTest()}
+			c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"billing": srv.URL}), egress: allowLoopbackForTest()}
 			got, err := c.CallWithIdempotencyKey(context.Background(), "billing", "charge", `{}`, "k")
 			if tc.wantErr {
 				if err == nil {
@@ -215,7 +215,7 @@ func TestARegisteredServiceCallReadsOnlyAFinalResultAsSuccess(t *testing.T) {
 			defer conn.Close()
 			_, _ = conn.Write([]byte("HTTP/1.1 204 No Content\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"))
 		})
-		c := &dbServiceCaller{serviceEndpoints: map[string]string{"billing": srv.URL}, egress: allowLoopbackForTest()}
+		c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"billing": srv.URL}), egress: allowLoopbackForTest()}
 		got, err := c.CallWithIdempotencyKey(context.Background(), "billing", "charge", `{}`, "k")
 		if err != nil || got != "null" {
 			t.Fatalf("got %q, %v", got, err)
@@ -239,7 +239,7 @@ func TestARegisteredServiceCallRefusesADotSegmentName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before := srv.count()
 			c := &dbServiceCaller{
-				serviceEndpoints: map[string]string{"billing": srv.URL},
+				serviceEndpoints: endpointsFor(map[string]string{"billing": srv.URL}),
 				benchSvcURL:      srv.URL, // a dotted service cannot be registered; this reaches it
 				egress:           allowLoopbackForTest(),
 			}
@@ -260,7 +260,7 @@ func TestARegisteredServiceCallRefusesADotSegmentName(t *testing.T) {
 	}
 	for _, op := range []string{"a.b", "...", "..x", "x.."} {
 		t.Run("known positive "+op, func(t *testing.T) {
-			c := &dbServiceCaller{serviceEndpoints: map[string]string{"billing": srv.URL}, egress: allowLoopbackForTest()}
+			c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"billing": srv.URL}), egress: allowLoopbackForTest()}
 			if _, err := c.CallWithIdempotencyKey(ctx, "billing", op, `{}`, "k"); err != nil {
 				t.Fatalf("%v", err)
 			}
@@ -332,7 +332,7 @@ func TestARegisteredServiceCallRefusesABodyOverTheCap(t *testing.T) {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(strings.Repeat(string(fill), n)))
 		})
-		return &dbServiceCaller{serviceEndpoints: map[string]string{"billing": srv.URL}, egress: allowLoopbackForTest()}
+		return &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"billing": srv.URL}), egress: allowLoopbackForTest()}
 	}
 	call := func(c *dbServiceCaller) (string, error) {
 		return c.CallWithIdempotencyKey(context.Background(), "billing", "charge", `{}`, "k")

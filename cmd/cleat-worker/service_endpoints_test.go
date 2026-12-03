@@ -11,13 +11,13 @@ func TestParseServiceEndpoints(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got["billing"] != "https://billing.internal" {
-			t.Errorf("billing = %q", got["billing"])
+		if got["billing"].base != "https://billing.internal" {
+			t.Errorf("billing = %q", got["billing"].base)
 		}
 		// The trailing slash is trimmed so forwardToService's `{base}/call/...`
 		// does not produce a double slash.
-		if got["crm"] != "http://crm.internal:8080/api" {
-			t.Errorf("crm = %q", got["crm"])
+		if got["crm"].base != "http://crm.internal:8080/api" {
+			t.Errorf("crm = %q", got["crm"].base)
 		}
 	})
 

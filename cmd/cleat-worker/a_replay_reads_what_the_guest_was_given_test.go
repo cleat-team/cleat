@@ -116,7 +116,7 @@ func TestReplayReadsWhatTheGuestWasGiven(t *testing.T) {
 				logs := &syncBuffer{}
 				w := newRealDeferPhaseWorker(t, db, store, logs)
 				w.id = fmt.Sprintf("replay-reads-%s-%d", suffix, segments)
-				w.serviceEndpoints = map[string]string{"info": svc.URL}
+				w.serviceEndpoints = endpointsFor(map[string]string{"info": svc.URL})
 				w.egress = &engine.EgressGuard{AllowLoopback: true, TenantOptional: func(context.Context) bool { return true }}
 				claimed := claimOne(t, ctx, store, w.id, id)
 				w.inflight.Store(id, claimed)

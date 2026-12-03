@@ -162,7 +162,7 @@ func TestIdempotencyKeyReplayEndToEnd_ResolvesACrashedCall(t *testing.T) {
 	logsA := &syncBuffer{}
 	workerA := newRealDeferPhaseWorker(t, db, store, logsA)
 	workerA.id = "idempotency-key-replay-acceptance-worker-a"
-	workerA.serviceEndpoints = map[string]string{"billing": svc.URL}
+	workerA.serviceEndpoints = endpointsFor(map[string]string{"billing": svc.URL})
 	workerA.idempotencyKeyOps = ops
 	workerA.egress = &engine.EgressGuard{
 		AllowLoopback:  true,
@@ -190,7 +190,7 @@ func TestIdempotencyKeyReplayEndToEnd_ResolvesACrashedCall(t *testing.T) {
 	logsB := &syncBuffer{}
 	workerB := newRealDeferPhaseWorker(t, db, store, logsB)
 	workerB.id = "idempotency-key-replay-acceptance-worker-b"
-	workerB.serviceEndpoints = map[string]string{"billing": svc.URL}
+	workerB.serviceEndpoints = endpointsFor(map[string]string{"billing": svc.URL})
 	workerB.idempotencyKeyOps = ops
 	workerB.egress = &engine.EgressGuard{
 		AllowLoopback:  true,

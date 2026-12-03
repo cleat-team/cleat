@@ -48,7 +48,7 @@ func TestANamedServiceReachesItsRegisteredEndpoint(t *testing.T) {
 	defer srv.Close()
 
 	c := &dbServiceCaller{
-		serviceEndpoints: map[string]string{"billing": srv.URL},
+		serviceEndpoints: endpointsFor(map[string]string{"billing": srv.URL}),
 		egress:           allowLoopbackForTest(),
 		traceID:          "0af7651916cd43dd8448eb211c80319c",
 	}
@@ -97,7 +97,7 @@ func TestARegisteredEndpointWinsOverTheCatchAll(t *testing.T) {
 	defer catchAll.Close()
 
 	c := &dbServiceCaller{
-		serviceEndpoints: map[string]string{"billing": named.URL},
+		serviceEndpoints: endpointsFor(map[string]string{"billing": named.URL}),
 		benchSvcURL:      catchAll.URL,
 		egress:           allowLoopbackForTest(),
 	}
@@ -160,7 +160,7 @@ func TestAnUnregisteredServiceSaysHowToRegisterOne(t *testing.T) {
 func TestARegisteredEndpointIsStillSubjectToTheEgressFloor(t *testing.T) {
 	// Registered, and still refused: checkAddr tests the RANGE before the host,
 	// so naming a host cannot turn the metadata address into a grant.
-	c := &dbServiceCaller{serviceEndpoints: map[string]string{"billing": "http://169.254.169.254"}}
+	c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"billing": "http://169.254.169.254"})}
 
 	_, err := c.Call(context.Background(), "billing", "charge", `{}`)
 	if err == nil {
@@ -188,7 +188,7 @@ func TestARegisteredEndpointOnLoopbackIsReachable(t *testing.T) {
 	// No egress field, so the caller builds its own guard -- the production one,
 	// not a loopback-exempted test guard. That is the point: this must work
 	// without a test-only escape hatch.
-	c := &dbServiceCaller{serviceEndpoints: map[string]string{"billing": srv.URL}}
+	c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"billing": srv.URL})}
 
 	if _, err := c.Call(context.Background(), "billing", "charge", `{}`); err != nil {
 		t.Fatalf("a registered endpoint on loopback was refused: %v -- this is the "+
@@ -206,7 +206,7 @@ func TestARegisteredEndpointOnLoopbackIsReachable(t *testing.T) {
 // dialled, so there is no way to spend the exemption on a host of one's own
 // choosing.
 func TestAGuestCannotReachAHostTheOperatorDidNotRegister(t *testing.T) {
-	c := &dbServiceCaller{serviceEndpoints: map[string]string{"billing": "http://127.0.0.1:1"}}
+	c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"billing": "http://127.0.0.1:1"})}
 
 	_, err := c.Call(context.Background(), "http://169.254.169.254", "charge", `{}`)
 	if err == nil {
