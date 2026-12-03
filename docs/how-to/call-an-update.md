@@ -299,28 +299,85 @@ pending updates before it suspends.
 |---|---|
 | Python | `sleep`/`sleep_ms`, `await_signals`/`await_signals_ms`, `await_child`, `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` |
 | Java | `cleatSleep`/`cleatSleepMs`, `awaitSignals`/`awaitSignalsMs`, `awaitChild`, `awaitPromise`/`awaitPromiseMs`, `waitForEventMs` (see cleat#4539 below), and a hand call to `dispatchUpdates()` |
+| Rust | `cleat_sleep`/`cleat_sleep_ms`, `await_child`, `await_signals`/`await_signals_ms`, `wait_for_event`/`wait_for_event_ms` (on entry, and at each wake inside it; see cleat#4539 below), `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` (read: `crates/cleat-sdk/README.md`) |
 | Go | `DurableSleep`, `AwaitSignals`, `AwaitPromise`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`, `WaitForEvent` (before the call, and at each wake inside it; see cleat#4539 below) |
 
 A tight loop of durable calls that never suspends handles no updates. In Python,
-`await_all_children` and `await_any_child` are not dispatch points, and in Java
-`awaitAllChildren` is not. Calling
-`h.dispatch_updates()` (Python) or `dispatchUpdates()` (Java) before them handles only updates **already pending**; one that
+`await_all_children` and `await_any_child` are not dispatch points, in Java
+`awaitAllChildren` is not, and in Rust `await_all_children`, `await_any_child`,
+`Plugins::await_event` and `Plugins::await_webhook` are not (read: the Rust SDK's README, `crates/cleat-sdk/README.md`). Calling
+`h.dispatch_updates()` (Python, Rust) or `dispatchUpdates()` (Java) before them handles only updates **already pending**; one that
 arrives during the wait still waits for the run's next dispatch point.
 
 A run already suspended in a dispatching wait is woken, handles the update, and keeps the
 wait's original deadline. A wait that is being held in memory (due within
 `--resident-window-floor`, 10 s by default, up to `--resident-window-cap`, 5 min) handles
-the update when it ends. A durable sleep is a dispatch point, and it was not affected by
+the update when it ends. `WaitForEvent` is the exception to "when it ends": the worker holds one
+slice of the wait at a time, never the whole call. So in Go, an update that arrives during a held
+slice is handled at that slice's end, up to one slice late (the first slice is 6 s at default flags, **read**: `eventRecheckMs` in
+`engine/wait_for_event.go`, so it is inside the 10 s window and eligible to be held for every wait, whatever its total
+timeout; residency off, a full memory budget or a worker over `--memory-soft-limit` refuses the hold), and the wait still ends at its original
+deadline. One that is pending when a held slice expires is handled at that expiry. Both are
+**measured** in an engine test with a real resident set and a Go guest, for the wait's first slice
+(`TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd` and
+`TestAnUpdatePendingWhenAHeldWaitForEventSliceExpiresIsHandledAtThatExpiry`, cleat#4749). A real
+worker and store, and a held later slice, are **unmeasured**. The late case is tracked in
+[cleat#4750](https://github.com/cleat-team/cleat/issues/4750). The worker holds only Go, Python and
+C# runs (**read**: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so a Rust, Java or
+TypeScript run never meets this (**read**). A durable sleep is a dispatch point, and it was not affected by
 cleat#4511 below.
 
 ## Known issues
 
-- **`WaitForEvent`**: in **Go**, an update that arrives while the run is inside a slice of the wait is
-  handled at the wake that follows it, and the wait keeps its original deadline; one that is pending
-  when a slice expires is still handled only when the wait returns. In **Rust, Java, TypeScript and
-  Python**, on a worker, an update that arrives while the run is in the wait is not handled until it
-  returns ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539), open; those SDKs' halves are
-  separate changes).
+- **`WaitForEvent`** ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539), open): on a
+  worker of this release, in **Go, Rust, Java and TypeScript**, an update that arrives while the run
+  is inside a slice of the wait is handled at the wake that follows it, and the wait keeps its
+  original deadline. For Go this is **engine-measured**, by
+  `TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake` and
+  `TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline`. For Rust, Java and TypeScript it is
+  **measured for this SDK**, by `TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
+  `TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake` and
+  `TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. An update pending at the
+  instant a slice expires is handled at that wake too. This is the engine's check F
+  ([cleat#4746](https://github.com/cleat-team/cleat/pull/4746)), **engine-measured** with a Go guest and a
+  real cgo guest (`TestAnUpdatePendingWhenASliceExpiresIsHandledAtThatWake`). It is **read, not
+  measured,** for Rust, Java and TypeScript: no test of it runs a guest built with that SDK. An update
+  already pending when the wait starts is handled before the wait. For Go that is **measured for this
+  SDK** (`TestWaitForEventPollsForUpdatesBeforeItCallsTheEngineHook`, `cleat`, which shows the
+  order a worker's guest sees, and `TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim`,
+  `cleat/cleattest`, which runs the fallback loop; no engine test with a real Go guest places the
+  update before the call). For TypeScript it is **measured for this SDK**
+  (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For Rust and Java it is **read**:
+  each SDK's README says it dispatches on entry. In **Python**, an update that arrives during
+  `Plugins.await_event` is not handled until it returns, and then at the run's next dispatch point
+  (**read**: that method is one plugin call that does not dispatch,
+  `python-sdk/cleat_sdk/plugins.py`). A workflow that calls `WaitForEvent` (and every TypeScript
+  workflow) built with this release's SDK needs a worker of this release; see
+  [Upgrading](../operations/upgrading.md#worker-binary-upgrade-rolling-restart). Where an update is
+  still handled late, or a wait does not return, is said in the limits below and, for a run the worker
+  holds, in [How soon it is handled](#how-soon-it-is-handled).
+
+  **Limits of `ctx.waitForEvent` in the TypeScript SDK** (each stated in the method's documentation,
+  `packages/cleat-ts/groups/plugins.ts`; these are limits, not promises):
+  - An update handler that itself waits on a durable call (a `sleep`, a promise) delays the resumed
+    wait until that handler finishes, so the wait can end after the deadline you passed; the timeout
+    is still reported. **Unmeasured**: no test has a handler that suspends.
+  - Two `waitForEvent` calls outstanding at once take turns: the second is resumed only after the
+    first returns. The turn-taking is **measured for this SDK**
+    (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`, case (d)). So a second wait
+    whose deadline is earlier than the first's can end late, when the first returns: **unmeasured**.
+  - A wait inside an update handler is not interrupted, so another update is handled when that wait
+    returns; likewise a wait started by code outside the handler while that handler's
+    update is still open is not interrupted (**read**: `waitInterruptMayApply`,
+    `engine/wait_for_event_interrupt.go`); it is **unmeasured** when the next update is handled there.
+  - A handler that awaits the promise of a `waitForEvent` started outside it, in the gap between two
+    updates' handlers, after that wait was interrupted, never finishes: the handler waits for the wait,
+    and the wait's resume waits for the handlers to finish. The SDK neither detects nor bounds it.
+    **Unmeasured**: no test runs it.
+
+  The third is the engine's rule, so a wait inside an update handler is not interrupted in any SDK
+  (**read**: the same predicate, which requires that no update is open). The other limits are documented for the
+  TypeScript SDK.
 - **On 0.6.0**, [cleat#4511](https://github.com/cleat-team/cleat/issues/4511): an update
   that arrives while the run is suspended in one long wait is not handled until that wait
   ends. It is fixed in 0.6.1. Until then, wait in short slices, for example

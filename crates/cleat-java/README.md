@@ -264,8 +264,9 @@ Java the dispatch points are `cleatSleep`/`cleatSleepMs`, `awaitSignals`/`awaitS
 On a worker of this release, an update that arrives while the run is suspended inside one of
 the wait's slices is handled at the wake that follows it, and the wait then goes on to the
 deadline it was first given ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539)).
-Until the engine's second part of cleat#4539 (its frontier check) lands, an update that is
-already pending at the instant a slice expires is still handled only when the wait returns.
+An update that is already pending at the instant a slice expires is handled at that wake
+too, on a worker of this release (the engine's check F, cleat#4746: measured there with a Go
+and a cgo guest; read, not measured, with a Java guest).
 The held-wait exception described for other SDKs does not arise here, because the worker holds
 only Go, Python and C# runs in memory, never a Java one. A workflow that calls
 `waitForEvent`/`waitForEventMs` and is built with this SDK imports

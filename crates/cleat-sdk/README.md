@@ -291,9 +291,12 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
   this release, `wait_for_event` also dispatches at the wake that follows an
   update arriving while the run is suspended inside one of the wait's slices,
   and the wait still ends at the deadline it was given (cleat#4539). An update
-  that is already pending when a slice expires is still handled only when the
-  wait returns, until the engine's frontier check (part 2 of cleat#4539) lands,
-  and so is one for a run the worker holds in memory. A workflow built with
+  that is already pending when a slice expires is handled at that wake too, on a
+  worker of this release (the engine's check F, cleat#4746: measured there with
+  a Go and a cgo guest; read, not measured, with a Rust guest). The worker holds
+  only Go, Python and C# runs in memory, never a Rust one, so the held-run
+  exception does not arise here (read: `cmd/cleat-worker/config.go`,
+  `--resident-max-runs`). A workflow built with
   this SDK needs a worker of this release.
   `await_all_children`, `await_any_child`,
   `Plugins::await_event` and `Plugins::await_webhook` do **not** dispatch: a

@@ -318,9 +318,13 @@ func (h *HostCallsImpl) DurableAwaitSignals(signalNames []string, timeoutMs int6
 // cleat_wait_for_event_resumable when an update is pending at a wake INSIDE a slice of the wait, this
 // dispatches it (a poll at the real frontier, which lands on the wait's own await row), and calls the
 // host again with the ORIGINAL deadline and the attempt to continue from. The wait therefore ends at
-// the deadline the guest asked for however many updates interrupt it. NOT covered: an update that is
-// pending when a slice EXPIRES is still handled only when the wait returns (the frontier check, the
-// next part of cleat#4539). READ: the poll BEFORE the first claim cannot reach the wait's row, because
+// the deadline the guest asked for however many updates interrupt it. Part 2, the engine's check F
+// (cleat#4746), covers an update pending when a slice EXPIRES: the host returns "interrupted" at that
+// wake, before the next await is recorded, and this dispatches it the same way (MEASURED by the engine
+// with a Go and a cgo guest: TestAnUpdatePendingWhenASliceExpiresIsHandledAtThatWake; READ for this
+// SDK's end: the same interrupted branch). NOT covered: an update that ARRIVES during a slice the
+// worker HOLDS is handled only at that slice's end, up to one slice late (MEASURED, cleat#4749;
+// cleat#4750). READ: the poll BEFORE the first claim cannot reach the wait's row, because
 // on each wake the run replays from the top and that poll meets the loop's first recorded
 // plugin_call, which it answers nothing on without consuming it (pollUpdateStep's ForeignFirst in
 // engine/updater.go); the interruption is what puts a poll at the right place. READ: in the fallback below

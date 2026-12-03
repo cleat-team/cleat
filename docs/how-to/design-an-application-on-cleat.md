@@ -149,7 +149,7 @@ the other half of the trade: the code after the wait sees a decision that an upd
 wait ends, so the length of a wait bounds how soon that code acts on it. If the run must act sooner, end the wait with a
 signal, or choose a wait length on purpose.
 
-Two exceptions, where an update is handled only when the wait ends:
+Two exceptions, where an update is handled only when the wait ends (for a held Go `WaitForEvent`, when its slice ends):
 
 1. **A wait the worker holds in memory.** The worker holds a wait that is due within its residency
    window, and residency is on by default. Such a wait is not woken by the update. Measured in
@@ -159,12 +159,18 @@ Two exceptions, where an update is handled only when the wait ends:
    window is set by [`--resident-window-floor`](../reference/worker-config.md#--resident-window-floor)
    and [`--resident-window-cap`](../reference/worker-config.md#--resident-window-cap). The boundary of
    the window was not located in that measurement, so this page gives none.
-2. **`WaitForEvent`** (#4539, open): on a worker, an update that arrives while the run is in the wait is not
-   handled until the wait returns; one already pending when the workflow calls it is handled
-   before the claim (the Go SDK from 0.7.0). The issue
-   records a workaround it did not measure: wait in your own loop of `AwaitSignals` slices around the
-   plugin's claim call, as sliced waits are not affected. The issue gives no measurement of it; the
-   slices are subject to exception 1 above when they are short.
+2. **The event wait in Python, or a Go `WaitForEvent` slice the worker holds.** On a worker of this
+   release, in a wait the worker does not hold, an update that arrives during a `WaitForEvent` in Go, Rust, Java or TypeScript is handled at
+   the wake that follows it, and the wait keeps its deadline. This is engine-measured for Go and
+   measured for the Rust, Java and TypeScript SDKs by each one's own test; the tests are named in
+   [Call an update](call-an-update.md#known-issues). In Python, an update that arrives during the event
+   wait (`await_event`) is not handled until it returns (read). What remains in Go is the held case
+   (#4539, open for it): a slice the worker holds takes an update that arrives during it only at that
+   slice's end, up to one slice late. That is measured for a held first slice with a Go guest, a real
+   resident set and fake stores
+   (`TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd`, #4749;
+   tracked in #4750). Only Go, Python and C# runs are held (read), so a Rust, Java or TypeScript run
+   never meets it. The TypeScript SDK has further limits, listed on the same page.
 
 **A held wait no longer takes a concurrency slot.** Before the fix for #4684, a worker whose
 `--concurrency` slots were all held runs claimed nothing: at the default 10, 10 held runs and 0 of

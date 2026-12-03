@@ -1315,8 +1315,9 @@ public class HostCalls {
      * that case as call-error code 9 with the pair {@code D,K}: the wait's
      * absolute deadline and the attempt to continue from. This method then
      * dispatches the pending updates and calls again with both. An update that
-     * is already pending when a slice expires is handled only when the wait
-     * returns, until the engine's second part of cleat#4539 lands.
+     * is already pending when a slice expires is handled at that wake too, on a
+     * worker with the engine's check F (cleat#4746; measured there with a Go and
+     * a cgo guest, read, not measured, with a Java guest).
      *
      * @see #waitForEvent(String, String, String, String[], long)
      */

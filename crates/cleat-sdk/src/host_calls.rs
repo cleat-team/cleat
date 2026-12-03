@@ -886,9 +886,9 @@ impl HostCalls {
     /// "interrupted", this polls (and the poll lands on the wait's own await row), then calls again with the original
     /// deadline, so the wait still ends at the deadline it was given (READ: ABI.md 2.61; engine/wait_for_event_interrupt.go.
     /// MEASURED 2026-12-03: go test ./engine/ -run '^TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake$' -count=1).
-    /// NOT covered: an update that is pending when a slice EXPIRES is still handled only when the wait returns, until the
-    /// engine's frontier check (part 2 of cleat#4539) lands (READ: engine/wait_for_event_interrupt.go, check I runs only between
-    /// a claim that found nothing and the await). With external dispatch on, or inside an update handler, this calls
+    /// An update pending when a slice EXPIRES is handled at that wake too, on a worker with the engine's check F (part 2 of
+    /// cleat#4539, cleat#4746): the host returns "interrupted" before the next await is recorded and the same branch handles it
+    /// (READ: engine/wait_for_event_interrupt.go; MEASURED by the engine with a Go and a cgo guest, UNMEASURED with a Rust guest). With external dispatch on, or inside an update handler, this calls
     /// `cleat_wait_for_event` and keeps the old behaviour (READ: updates::dispatch_is_inert; MEASURED 2026-12-03:
     /// go test ./engine/ -run '^TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour$' -count=1).
     pub fn wait_for_event_ms(

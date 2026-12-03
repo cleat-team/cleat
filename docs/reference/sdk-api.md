@@ -807,17 +807,58 @@ if it is due within the residency window (`--resident-window-floor`, 10 seconds
 by default, up to `--resident-window-cap`, 5 minutes), so the delay is at most
 that window; measured on a real worker with default flags, an update sent 2.0
 seconds into an 8-second held wait was handled at 8.2 seconds, while a 20-second
-wait and a one-hour wait, which are not held, handled one within 0.3 seconds. And in
-`WaitForEvent`, **in Go**, an update already pending when the workflow calls it is
-handled before the claim, and on a worker one that arrives while the run is inside
-a slice of the wait is handled at the wake that follows it: the host hands the SDK
-an "an update is pending" outcome, the SDK dispatches, and the wait goes on to its
-original deadline (cleat#4539, part 1). One that is pending at the instant a slice
-expires is still handled only when the wait returns (cleat#4539, still open). The
-Rust, Java, TypeScript and Python SDKs have not taken this step yet: for them, on a
-worker, an update that arrives while the run is inside `WaitForEvent` is not handled until
-the wait returns, and the sentence above this one describing the held-wait exception
-applies to every SDK.
+wait and a one-hour wait, which are not held, handled one within 0.3 seconds.
+
+The first exception differs for `WaitForEvent`. A Go
+`WaitForEvent` is held one slice at a time, never as a whole call, so for it "when the wait ends"
+means when the held slice ends. An update that arrives during a held slice is handled at that
+slice's end, up to one slice late. One pending when the held slice expires is handled at that
+expiry. In both cases the wait still ends at its original deadline. This is **measured** for a
+held first slice (Go guest, real resident set, fake stores) by
+`TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd` and
+`TestAnUpdatePendingWhenAHeldWaitForEventSliceExpiresIsHandledAtThatExpiry` (cleat#4749); a real
+worker and store, and a held later slice, are **unmeasured**; the late case is
+[cleat#4750](https://github.com/cleat-team/cleat/issues/4750). The worker holds only Go, Python and
+C# runs (**read**: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so this exception does
+not arise for Rust, Java or TypeScript (**read**).
+
+The second exception is the event wait **in Python** (`Plugins.await_event`; in Rust,
+`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either, **read**: the Rust SDK's README). An update that arrives
+during it is not handled until it returns, and then at the run's next dispatch point. This is
+**read**: the method is one plugin call that does not dispatch, in `python-sdk/cleat_sdk/plugins.py`.
+
+Outside those two, in **Go, Rust, Java and TypeScript**, on a worker of this release, an update that
+arrives while the run is inside a slice of `WaitForEvent` is handled at the wake that follows it: the
+host hands the SDK an "an update is pending" outcome, the SDK dispatches, and the wait goes on to
+its original deadline (cleat#4539 part 1). For Go this is **engine-measured**
+(`TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
+`TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline`). For Rust, Java and TypeScript it is
+**measured for this SDK**, by `TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
+`TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake` and
+`TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`.
+
+An update already pending when the workflow calls `WaitForEvent` is handled before the wait. For Go
+this is **measured for this SDK**
+(`TestWaitForEventPollsForUpdatesBeforeItCallsTheEngineHook`, `cleat`; also `TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim`, `cleat/cleattest`, which runs the fallback loop). For TypeScript it is
+**measured for this SDK** (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For Rust
+and Java it is **read**: each SDK's README says it dispatches on entry.
+
+One pending at the instant a slice expires is handled at that wake too. This is the engine's check
+F, cleat#4746. It is **engine-measured** with a Go guest and a real cgo guest, by
+`TestAnUpdatePendingWhenASliceExpiresIsHandledAtThatWake`, and **read, not measured,** for Rust,
+Java and TypeScript.
+
+The TypeScript SDK's `waitForEvent` has four limits (limits, not promises):
+- A handler that itself suspends can delay the resumed wait past its deadline; the timeout is still
+  reported (**unmeasured**).
+- Two waits at once take turns, so one with an earlier deadline can end late (the turn-taking is
+  **measured for this SDK**; the late end is **unmeasured**).
+- A wait inside a handler, or one started outside a handler while that handler's update is open, is
+  not interrupted (**read**: `waitInterruptMayApply`, `engine/wait_for_event_interrupt.go`).
+- A handler awaiting a wait started outside it, in the gap between two handlers, never finishes; this
+  is neither detected nor bounded (**unmeasured**).
+
+See `docs/how-to/call-an-update.md`, "Known issues".
 
 There is no `RegisterQueryHandler` -- it was removed 2026-08-09 (see
 `docs/determinism.md`, "Why there is no RegisterQueryHandler"). It recorded a
