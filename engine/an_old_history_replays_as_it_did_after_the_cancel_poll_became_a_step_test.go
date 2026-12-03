@@ -123,7 +123,9 @@ func TestEveryEventTypeThatExistedBeforeKeepsItsChecksum(t *testing.T) {
 		rec := EventRecord{Step: 1, EventType: et}
 		v := reflect.ValueOf(&rec).Elem()
 		for i := 0; i < rt.NumField(); i++ {
-			if !rt.Field(i).IsExported() || rt.Field(i).Name == "Step" || rt.Field(i).Name == "EventType" {
+			// Caller did not exist on 1ac9a90e, so the record measured there never set it; it was added by cleat#4514, whose own goldens are in
+			// engine/event_caller_checksum_test.go. Never re-measure the two goldens above with the new code.
+			if !rt.Field(i).IsExported() || rt.Field(i).Name == "Step" || rt.Field(i).Name == "EventType" || rt.Field(i).Name == "Caller" {
 				continue
 			}
 			setProbeValue(v.Field(i))

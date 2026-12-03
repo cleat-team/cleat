@@ -378,6 +378,25 @@ type EventRecord struct {
 	// guest code runs (cleat#4511, "Rolling back").
 	UpdateInterruptsWait bool `json:"update_interrupts_wait,omitempty"`
 
+	// Caller is, on a signal_received that DELIVERED a signal or on an update_received, the TEXT of an opaque JSON document naming who made the request,
+	// {"sub":"<subject>"} in this release (cleat#4514; docs/design/attested-actor.md rows 1, 4 and 8). "" means no caller: every event written before
+	// cleat#4514, a run-to-run SEND, and any request the edge resolved no subject for.
+	//
+	// The engine never decodes it, so a later claim added inside the same document verifies without a second read-side release (design row 8). It is a
+	// JSON STRING inside the payload and the compaction state, never a nested object: the payload and the compaction state are jsonb on PostgreSQL (the
+	// compaction state is json on MySQL), and a jsonb value is normalised on the way out (object keys reordered and re-spaced, MEASURED in
+	// engine/event_caller_store_test.go's PostgreSQL arm), while verification recomputes each checksum from the DECODED record, so a nested object would
+	// fail verification once rewritten. A jsonb string keeps its characters.
+	//
+	// The same convention as UpdateInterruptsWait: inside the checksum payload and only when set, so every event written before it keeps its checksum. A
+	// worker that does not know the key reads the row without it and recomputes a different checksum, so it fails verification; the decoder half of that
+	// is MEASURED in engine/event_caller_checksum_test.go, and an old binary verifying a row a new worker wrote is UNMEASURED.
+	//
+	// Egress: classified as data in eventDataFields, so the history API runs it through Redact. A {"sub":...} document has nothing Redact rewrites and
+	// comes out byte for byte (engine/event_caller_egress_test.go); a later claim under a secret-named key is scrubbed without revisiting that table. The
+	// stored event is not redacted: only the egress copy is.
+	Caller string `json:"caller,omitempty"`
+
 	// CancelPollOrdinal is, on a cancellation_observed, how many cancel polls this execution had made at the same step position before the one that
 	// answered true (cleat#4691). A guest that polls in a sleep loop makes several polls at ONE step position (a poll that answers false records nothing,
 	// and Sleep records nothing), and only the last answered true: a replay that handed the record to the first would answer true too early.
