@@ -1670,6 +1670,16 @@ func main() {
 		logger.Info("idempotency-key replay registered", "operations", strings.Join(keys, ","), "retention", idempotencyKeyRetention.String())
 	}
 
+	// After --service-endpoints, --services-file, --ambiguity-lookup and
+	// --idempotency-key-ops are ALL parsed. Unconditional and a top-level
+	// statement of main, so it runs when either flag is unset; the assignment
+	// form is what TestMainChecksTheServiceFlagsAgainstTheDeclarations scans for.
+	svcFlagErr := validateServiceFlagsAgainstDecls(serviceEndpoints, ambiguityLookup, idempotencyKeyOps)
+	if svcFlagErr != nil {
+		logger.Error("service flags are not usable", "error", svcFlagErr)
+		os.Exit(1)
+	}
+
 	egressAllow := &engine.TenantEgressStore{DB: db, Dialect: engine.Dialect(*driver)}
 
 	// cleat#1565: egress needs BOTH the operator's permission and the

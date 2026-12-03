@@ -380,3 +380,79 @@ func validateOperationsList(name string, ops []string) ([]string, error) {
 	sort.Strings(out)
 	return out, nil
 }
+
+// validateLookupOperationEscaping refuses a --ambiguity-lookup lookup operation
+// that this release would send to a DIFFERENT path than the one before it:
+// iff url.PathEscape(op) != op, or op is exactly "." or "..".
+//
+// ResolveCall used to interpolate the lookup operation raw; it now builds its
+// URL through serviceDecl.requestURL like the other two callers, which escape.
+// The predicate is exactly the set of values that changes, so every value it
+// admits goes to a byte-identical path by construction. "." and ".." are
+// refused for the reason refuseDotSegments gives (a server may resolve them one
+// level up). This IS a new boot refusal of a value the released flag accepted;
+// the upgrade fragment says so.
+func validateLookupOperationEscaping(lookups map[string]ambiguityLookupEntry) error {
+	keys := make([]string, 0, len(lookups))
+	for k := range lookups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		op := lookups[k].LookupOperation
+		if esc := url.PathEscape(op); esc != op || op == "." || op == ".." {
+			return fmt.Errorf("--ambiguity-lookup %s=%s.%s: lookup operation %q would be sent to a different path by this release (%q); "+
+				"rename it, or ask on cleat#4515", k, lookups[k].Service, op, op, esc)
+		}
+	}
+	return nil
+}
+
+// validateDeclaredOperationsCoverFlags refuses an --ambiguity-lookup or
+// --idempotency-key-ops operation that names a service whose operations list
+// does not contain it: the operator's own flag would be refused at runtime.
+func validateDeclaredOperationsCoverFlags(decls map[string]serviceDecl, lookups map[string]ambiguityLookupEntry, idemOps map[string]bool) error {
+	lkeys := make([]string, 0, len(lookups))
+	for k := range lookups {
+		lkeys = append(lkeys, k)
+	}
+	sort.Strings(lkeys)
+	for _, k := range lkeys {
+		e := lookups[k]
+		d, ok := decls[e.Service]
+		if !ok || d.operations == nil {
+			continue
+		}
+		for _, op := range []string{e.Operation, e.LookupOperation} {
+			if err := d.permits(e.Service, op); err != nil {
+				return fmt.Errorf("--ambiguity-lookup %q: service %q lists operations %v, which does not include %q", k, e.Service, d.operations, op)
+			}
+		}
+	}
+	ikeys := make([]string, 0, len(idemOps))
+	for k := range idemOps {
+		ikeys = append(ikeys, k)
+	}
+	sort.Strings(ikeys)
+	for _, k := range ikeys {
+		svc, op, _ := strings.Cut(k, ".")
+		d, ok := decls[svc]
+		if !ok || d.operations == nil {
+			continue
+		}
+		if err := d.permits(svc, op); err != nil {
+			return fmt.Errorf("--idempotency-key-ops %q: service %q lists operations %v, which does not include %q", k, svc, d.operations, op)
+		}
+	}
+	return nil
+}
+
+// validateServiceFlagsAgainstDecls is the ONE boot entry point main calls, and
+// it calls it unconditionally: an --ambiguity-lookup-only deployment is
+// ordinary, so it must not sit inside either flag's own "if set" block.
+func validateServiceFlagsAgainstDecls(decls map[string]serviceDecl, lookups map[string]ambiguityLookupEntry, idemOps map[string]bool) error {
+	if err := validateLookupOperationEscaping(lookups); err != nil {
+		return err
+	}
+	return validateDeclaredOperationsCoverFlags(decls, lookups, idemOps)
+}

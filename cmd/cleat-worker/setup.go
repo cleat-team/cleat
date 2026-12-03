@@ -391,6 +391,17 @@ func (c *dbServiceCaller) CallWithIdempotencyKey(ctx context.Context, service, o
 }
 
 func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJSON, idempotencyKey string) (string, error) {
+	// THE OPERATIONS ALLOWLIST COMES FIRST, before a tenant secret is
+	// substituted into a request that is then refused and before any dial.
+	// http.fetch keeps its precedence over a service of the same name, as it
+	// does below. cleat#4515.
+	if !(service == "http" && operation == "fetch") {
+		if d, ok := c.serviceEndpoints[service]; ok {
+			if err := d.permits(service, operation); err != nil {
+				return "", err
+			}
+		}
+	}
 	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
 	if err != nil {
 		return "", err
@@ -626,6 +637,12 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 			service, operation, service)
 	}
 
+	// Bounded by operations: at call time as well as at boot, because this
+	// method does not trust that boot validation ran.
+	if err := d.permits(service, e.LookupOperation); err != nil {
+		return "", engine.AmbiguityCannotSay, err
+	}
+
 	target := d.requestURL(service, e.LookupOperation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader("{}"))
 	if err != nil {
@@ -714,6 +731,11 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	}
 
 	if err := refuseDotSegments(service, operation); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
+	}
+	// An operation outside the declared list is "cannot say" with that error,
+	// before any secret is resolved and before any dial.
+	if err := d.permits(service, operation); err != nil {
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
