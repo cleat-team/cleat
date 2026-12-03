@@ -55,7 +55,7 @@ Every open question in this document is a row here, each with a recommendation a
 |---|---|---|
 | 1 | **Neither `kvstore` nor `eventstore` registers a host function.** Neither plugin has a `RegisterHostFunctions`. | READ, `grep -rln 'func .*RegisterHostFunctions' plugins/*/` at `307cec13` lists thirteen files (auditlog, blobstore, email, eventtriggers, featureflags, kafkaconnect, llm, notifications, pagerdutyalert, pgvector, scheduler, slacknotify, webhookingest) and neither plugin is among them. `jobqueue` is absent too. |
 | 2 | `scheduler`'s `RegisterHostFunctions` registers nothing: it returns nil. | READ, `plugins/scheduler/host_functions.go:12-16` |
-| 3 | The issue's table (audit-log and notifications have functions; the rest have none) is **out of date**: twelve plugins register functions, of which `kvstore`, `eventstore` and `jobqueue` are the storage and queue plugins that do not. The names registered (`grep -n 'Name:' plugins/*/host_functions.go`): auditlog `record_event`; blobstore `put`, `get`; email `send`, `send_template`, `check_status`; eventtriggers `await_event`; featureflags `evaluate_flag`; kafkaconnect `produce`; llm `chat`, `chat_stream`, `embed`, `list_models`; notifications `send_webhook`; pagerdutyalert `trigger_incident`, `resolve_incident`; pgvector `search`, `upsert`, `delete`; slacknotify `send_message`; webhookingest `await_webhook`. | READ, the command above at `307cec13` |
+| 3 | The issue's table (audit-log and notifications have functions; the rest have none) is **out of date**: twelve plugins register functions, and `kvstore`, `eventstore` and `jobqueue` are not among them. The names registered (`grep -n 'Name:' plugins/*/host_functions.go`): auditlog `record_event`; blobstore `put`, `get`; email `send`, `send_template`, `check_status`; eventtriggers `await_event`; featureflags `evaluate_flag`; kafkaconnect `produce`; llm `chat`, `chat_stream`, `embed`, `list_models`; notifications `send_webhook`; pagerdutyalert `trigger_incident`, `resolve_incident`; pgvector `search`, `upsert`, `delete`; slacknotify `send_message`; webhookingest `await_webhook`. | READ, the command above at `307cec13` |
 | 4 | Only three plugins use `plugin.RegisterTyped` (auditlog, email and webhookingest, seven call sites between them); the rest use a plain `scope.Register`, which `cleat-gen plugin-client` cannot see. These are the three plugins `cleat/pluginclients/` holds. | READ, `grep -rn 'plugin.RegisterTyped' plugins --include='*.go' \| grep -v _test \| wc -l` prints 7 at `307cec13`, and `... | cut -d: -f1 | sort | uniq -c` gives auditlog 2, email 3, webhookingest 2; `cmd/cleat-gen/pluginclient.go` header |
 | 5 | **The Python `Plugins` class has no audit method and no email method.** It wraps blobstore, `await_event`, `evaluate_flag`, `produce`, `send_webhook`, incident, `send_message`, `await_webhook`, llm and pgvector. | READ, `python-sdk/cleat_sdk/plugins.py:335` (`class Plugins`) and its `def` lines (:403 to :1043); `grep -n 'audit\|email\|record_event\|send_template' python-sdk/cleat_sdk/plugins.py` prints nothing |
 | 6 | The HTTP surface of `kvstore`: `GET`, `PUT` and `DELETE /kv/{key}` and `GET /kv`. An `If-Match` header carries the expected integer version (`409` on a mismatch); no `If-Match` is an unconditional upsert; `413` over `MaxValueSize` (default 1 MiB). | READ, `plugins/kvstore/routes.go:20-23` (routes), `handlePut` (`If-Match`, 409, 413), `plugins/kvstore/plugin.go:42,74-75` |
@@ -151,7 +151,7 @@ Function names are scoped to their plugin (the registry is per plugin), so `get`
 | Plugin | Function | Request fields | Response fields |
 |---|---|---|---|
 | `kvstore` | `get` | `key` | `found`, `value` (absent when not found or `too_large`), `version`, `too_large`, `size` |
-| `kvstore` | `put` | `key`, `value`, `expected_version` (optional) | `written` (true when it wrote), `created`, `version`, `conflict`, `current_version`, `too_large` is **not** a response field: an oversize request is an error |
+| `kvstore` | `put` | `key`, `value`, `expected_version` (optional) | `written` (true when it wrote), `created`, `version`, `conflict`, `current_version`; an oversize request is an error, not a field |
 | `kvstore` | `delete` | `key` | `deleted` (the key existed and is gone), `found` |
 | `kvstore` | `list` | `prefix`, `limit`, `after` (cursor) | `entries` (`key`, `version`, `size`; **no value**), `next` |
 | `eventstore` | `append` | `stream_id`, `event` | `sequence` |
@@ -347,7 +347,7 @@ Rows 5, 5b, 5c, 8a, 11, 12 and 13 are the owner's. Each is given with its option
 
 **The contrast to state.** When payload encryption is configured, plugin input and output in the history are sealed (READ, `engine/mysql_events.go:630-634` decrypts `PluginInput` and `PluginOutput`; the encrypting side and the other two dialects' equivalents were not read, **UNMEASURED**), while `kv_store` and the `eventstore` tables are **plaintext** (row 46). So a sealed deployment gains a plaintext copy of data its history keeps sealed.
 
-**What redaction does and does not do.** Redaction happens where data leaves the system (row 44, `engine/egress_redaction.go:7-15`): the history and event APIs, the stream, logs and the terminal mask a field whose name contains a secret-like word, while a store hands back what it stored. So a replayed `get` returns the value unredacted to the workflow, and a stored field with a name like `token` or `password` is masked in the history API while it sits raw in the table. The field list that `Redact` matches was not re-read here (**UNMEASURED**; `grep -n 'token\|password' engine/redact*.go`). The comment on `FuncOptions.SecretOnlyFields` says redaction "runs on every read of PluginOutput", which `egress_redaction.go` contradicts; this document follows the latter.
+**What redaction does and does not do.** Redaction happens where data leaves the system (row 44, `engine/egress_redaction.go:7-15`): the history and event APIs, the stream, logs and the terminal mask a field whose name contains a secret-like word, while a store hands back what it stored. So a replayed `get` returns the value unredacted to the workflow, and a stored field with a name like `token` or `password` is masked in the history API while it sits raw in the table. The field list that `Redact` matches was not re-read here (**UNMEASURED**; `grep -n 'token\|password' engine/redact.go`). The comment on `FuncOptions.SecretOnlyFields` says redaction "runs on every read of PluginOutput", which `egress_redaction.go` contradicts; this document follows the latter.
 
 **`SecretOnlyFields` does not apply** (row 45): it covers top-level input fields that must be exactly one `${secret:NAME}` reference, it forbids re-invoke, and a return value has no equivalent. A `put` of a secret has no mechanism to keep the value out of history.
 
@@ -410,3 +410,102 @@ Rows 5, 5b, 5c, 8a, 11, 12 and 13 are the owner's. Each is given with its option
 
 ---
 
+## 10. What other durable-execution systems offer
+
+Every claim below was **READ** on the vendor's own public documentation page on **2026-12-03**, with its URL, and quoted briefly. A claim not found on those pages is **UNVERIFIED** and is not used in any argument. No account, login or private data was used, and nothing from cleat was sent. The vendors' words, not cleat's own notes, are the source.
+
+### 10.1 Temporal (docs.temporal.io)
+
+| Claim | URL | Quote |
+|---|---|---|
+| Workflow state is recovered by replaying a durable event log. | https://docs.temporal.io/encyclopedia/event-history.md | "a complete and durable log of everything that has happened in the lifecycle of a Workflow Execution" |
+| Replay checks regenerated commands against the history. | https://docs.temporal.io/workflow-execution | "During a Replay the Commands that are generated are checked against an existing Event History." |
+| Workflow-local state is private to one execution. | https://docs.temporal.io/workflow-execution | "Each Temporal Workflow Execution has exclusive access to its local state." |
+| History has hard limits. | https://docs.temporal.io/workflow-execution/limits.md | "limited to 51,200 Events or 50 MB" |
+| Queries read, Signals and Updates write; Queries add nothing to history. | https://docs.temporal.io/encyclopedia/workflow-message-passing.md | "Signals are asynchronous write requests."; "Queries are efficient–they never add entries to the Workflow Event History" |
+| Search Attributes are metadata in the visibility store, unencrypted, and lag the workflow. | https://docs.temporal.io/search-attribute.md | "Each Search Attribute is a key-value pair metadata object included in a Workflow Execution's Visibility information."; "Search Attributes are not encrypted in the system." |
+| Activities are at-least-once; idempotency is the called service's job. | https://docs.temporal.io/activity-definition | "Because Activities may be retried, these functions may be executed more than once."; "use a combination of the Workflow Run ID and the Activity ID as an idempotency key" |
+| A Side Effect's result is recorded, and a failed one may run more than once. | https://docs.temporal.io/workflow-execution/event.md | "A Side Effect does not re-execute upon replay, but instead returns the recorded result." |
+| The Namespace is the unit of isolation, and is still multi-tenant. | https://docs.temporal.io/namespaces.md | "A Namespace is a unit of isolation within the Temporal Platform"; "A single Namespace is still multi-tenant." |
+| **Workflow Streams** exist: a durable event channel hosted inside a Workflow, in **Public Preview** (page last updated 2026-10-06). | https://docs.temporal.io/workflow-streams.md | "A Workflow Stream is a durable event channel hosted inside a Workflow."; "The stream lives inside a Workflow, not on a separate broker." |
+| One stream per workflow, replay-safe, carried across Continue-As-New. | same | "A Workflow can have at most one stream."; "it is replay-safe and is carried across Continue-As-New via Workflow Stream state" |
+| Publishing is deduplicated by `(publisher_id, sequence)`, with a window. | same | "Each `(publisher_id, sequence)` batch lands in the log at most once"; the dedup state is retained for 15 minutes by default |
+| Loss and reprocessing are named windows. | same | "Events still in a publisher's in-memory buffer are lost if the process crashes before they ship." |
+| Scale and a limit. | same | "modest fan-out: tens of publishers and subscribers per Workflow"; "Subscribing from inside the Workflow that hosts the stream isn't supported." |
+
+**UNVERIFIED for Temporal:** a Memo page (none found in the pages and `llms.txt` fetched); an explicit delivery guarantee for Signals (not found on the message-passing or streams pages); a workflow-callable general key-value store (none found; Queries over workflow state and Search Attributes are the nearest things and none is described as one); Task Queues are for dispatching work to workers and not described as a user message queue.
+
+### 10.2 DBOS (docs.dbos.dev)
+
+| Claim | URL | Quote |
+|---|---|---|
+| Events are key-value pairs attached to a workflow (`set_event`, `get_event`). | https://docs.dbos.dev/python/tutorials/workflow-communication.md | "Workflows can publish events, which are key-value pairs associated with the workflow." |
+| A `get_event` inside a workflow is persisted, so a replay sees the same value. | same | "if `get_event` is called in a workflow, the retrieved value is persisted ... even if the event is later updated" |
+| `send` and `recv` queue messages per topic; delivery from a workflow is exactly once, from outside it needs an idempotency key. | same | "If you're sending a message from a workflow, DBOS guarantees exactly-once delivery."; "you can pass an `idempotency_key` to `DBOS.send` to guarantee exactly-once delivery" |
+| Streams are append-only; a write from a workflow is exactly once, from a step at least once. | same | "DBOS streams are immutable and append-only."; "Writes to a stream from a workflow happen exactly-once."; "Writes to a stream from a step happen at-least-once" |
+| Step retries are visible to stream readers. | same | "Readers will see all values written to the stream from all tries of the step" |
+| Steps are at-least-once but are not re-executed after completing. | https://docs.dbos.dev/python/tutorials/workflow-tutorial.md | "[Steps] are tried _at least once_ but are never re-executed after they complete." |
+| A datasource transaction runs exactly once even when the workflow is retried. | https://docs.dbos.dev/python/tutorials/transaction-tutorial.md | "ensuring that each database operation inside a workflow runs exactly once even if the workflow is interrupted and retried" |
+| A workflow id behaves as an idempotency key. | https://docs.dbos.dev/python/tutorials/workflow-tutorial.md | "if a workflow is called multiple times with the same ID, it executes only once" |
+| Applications sharing one system database are isolated in execution, not in addressing. | https://docs.dbos.dev/explanations/sharing-a-system-database.md | "Applications sharing a system database are isolated from one another by default"; "Workflow IDs are also unique across the entire system database ... sending messages or reading events and streams work across applications" |
+| Queues carry a deduplication id. | https://docs.dbos.dev/python/tutorials/queue-tutorial.md | "only one workflow with a specific deduplication ID can be enqueued in the specified queue" |
+
+**UNVERIFIED for DBOS:** a per-tenant isolation statement inside one application (searched the queue, sharing, sharding, architecture, FAQ and authentication pages; the isolation unit found is the application); a page named multi-tenancy; a general key-value store beyond per-workflow events.
+
+### 10.3 What the comparison does and does not show for the decision
+
+- **It shows** that both vendors expose durable state to a running workflow **scoped to a workflow**: Temporal's Workflow Stream and DBOS's events, messages and streams. Neither documents a general, **cross-workflow, tenant-scoped** key-value store of the kind `kvstore` is. `kvstore` and `eventstore` are therefore not a copy of a vendor feature; the nearest analogue is DBOS's `set_event` and Temporal's stream, each attached to one workflow.
+- **It shows** the shape of the guarantee both vendors give and this document recommends: a write made from the workflow's own deterministic path is exactly once (DBOS: "Writes to a stream from a workflow happen exactly-once"), while a write made from work that can be retried is at least once and the user must dedupe (DBOS and Temporal both say so about steps and activities). That is the crash window in section 5; cleat's host call is the second kind, which is why the dedup token in section 5 is needed.
+- **It shows** that both vendors state windows and limits openly (Temporal's 15-minute dedup state and its history limits, the loss window for an unshipped event), which argues for stating cleat's retention (row 8a) and cap (row 5) in the wrapper documentation.
+- **It does not show** that cleat must add these functions, or how to scope them to a tenant: neither vendor's isolation is described in tenant terms in the pages read. A competitor having a feature is not a reason by itself. **Recommendation (row 17):** the comparison decides nothing; it is prior art, and the argument for the functions is the issue's (a workflow cannot keep a small piece of durable shared state without an external service) and the maintainers' decision that they are to be callable in 0.7.0.
+- **It does not show** behaviour: nothing here was tested against either product.
+
+---
+
+## 11. Slicing into pull requests
+
+Smallest first, each reversible. A slice is reversible if it adds files and registrations only, or if its migration is additive (a new table, no change to an existing one). **No slice starts before this document has merged and a maintainer has answered section 1.**
+
+| Slice | Content | Files | Guards it trips | Depends on | Serial conflicts | Needs answered |
+|---|---|---|---|---|---|---|
+| S1 | The Python `audit_record_event` and the wrapper census for Python, Rust and Java with their baselines | `python-sdk/cleat_sdk/plugins.py`, a census script under `scripts/` and its Lint wiring, three baseline files | the census it adds; the Python SDK's own tests | nothing | `python-sdk/cleat_sdk/plugins.py` is also touched by the attested-actor design's Python accessor (cleat#4514, slice S2): the two edit different methods in one file, so land them serially. `plugins/auditlog/` is untouched (the audit-split work owns it) | 15, 16 |
+| S2 | The tenant helper and the `kvstore` reads (`get`, `list`) | `plugins/kvstore/host_functions.go` (new), `plugins/kvstore/plugin.go` | the plugin-call guards in `engine/` (a registered function is replayed as recorded); the skip ledger for any dialect-gated test; `check-generated-plugin-clients.sh` if a client is generated | S1 (census baseline lists the new pairs) | none open | 2, 4, 5, 5a, 5b, 5c, 6, 9, 10 |
+| S3 | The `kvstore` dedup table (three dialects) and the `kvstore` writes (`put`, `delete`), and the `kvstore` background sweep | `plugins/kvstore/migrations.go`, `plugins/kvstore/queries.go`, `plugins/kvstore/host_functions.go`, `plugins/kvstore/background.go` (new) | `engine/every_tenant_id_plugin_table_declares_its_scope_test.go` (the new table has a `tenant_id`), `engine/every_registered_plugin_table_matches_the_live_schema_test.go`, `plugin/no_two_plugins_declare_the_same_table_test.go` (a unique table name), the skip ledger | S2 | none open | 7, 7a, 7b, 7c, 8, 8a, 11, 13 |
+| S4 | `eventstore` `read`, then `append` with its dedup table (three dialects), the `appendOnce` change and the sweep statement | `plugins/eventstore/host_functions.go` (new), `plugins/eventstore/routes.go` (`appendOnce`), `plugins/eventstore/migrations.go`, `plugins/eventstore/queries.go`, `plugins/eventstore/background.go` | the same table guards; the skip ledger; `eventstore`'s own concurrency tests (the append path changes) | S2's helper pattern; S3's dedup design | none open | 3, 7, 7c, 8a, 12 |
+| S5 | The wrappers for the other SDKs and their censuses | `crates/cleat-sdk/src/plugins.rs`, `crates/cleat-java/src/main/java/cleat/Plugins.java`, the TypeScript and C# typed layers if asked | the census; each SDK's own tests; for TypeScript and C# the cross-language guards | S2 to S4 (the pairs exist) | `packages/cleat-ts/groups/plugins.ts` has no other open edit | 15 |
+| S6 | Documentation | the plugin and wrapper docs, `ABI.md` **only if** a slice adds an import (none does) | `scripts/check-doc-consistency.sh` | S2 to S5 | none | none |
+
+**What the plugin-table guards read** is each guard's header, not just its name: the first two are the guards for a table with a `tenant_id` column (row-level scope declaration, and the live-schema check, PostgreSQL only); which guard checks a plugin migration's **version** number is **UNMEASURED** (the repository's migration-number scripts read the core SQL files, not a plugin's Go `Migration` values; `ls scripts/ | grep -i migrat` and each script's header settle it). **ABI.md is untouched**: row 15.
+
+**`wasm/generator.go` is untouched by every slice** (row 34), so it does not conflict with the work on cleat#4539, which edits it.
+
+**`jobqueue` comes later**, in its own document: it is a dispatcher with claim and lease semantics, so a workflow-callable function there has to say what a replayed enqueue does to a job that already ran, which is a different question from state. The change feed is cleat#4553; neither slice depends on it.
+
+---
+
+## 12. Not measured, and what would measure it
+
+Every INFERRED and UNMEASURED item in this document, each with the command or test that would settle it. Nothing below was run.
+
+| # | Item | Label | What would measure it |
+|---|---|---|---|
+| 1 | `encoding/json` escapes `<`, `>`, `&` in a `RawMessage` and compacts whitespace as row 38 says | INFERRED | a three-line Go program: `json.Marshal(struct{V json.RawMessage}{...})` over a value of 60 KiB of `<` and over a whitespace-padded value, printing both lengths |
+| 2 | PostgreSQL `JSONB` does not preserve whitespace or key order (row 10) | INFERRED | `INSERT` a padded object into `kv_store` on a scratch PostgreSQL and `SELECT value` |
+| 3 | What an over-long key does on MySQL and SQL Server, and the MySQL character set the tables use | UNMEASURED | `PUT /kv/<300 bytes>` against each dialect; `SHOW CREATE TABLE kv_store` on the MySQL test database |
+| 4 | What the host does with a Java request over 64 KiB (row 39) | UNMEASURED | a Java workflow calling `put` with a 70 KiB value, asserting the host's error |
+| 5 | Which generated stub a Go guest's `plugin_call` uses and whether it reads the growing buffer | UNMEASURED | `grep -n 'plugin_call' wasm/*.go`, and a Go workflow calling `get` on a 100 KiB value |
+| 6 | Whether a non-UUID tenant can reach `WithTenantID` from the worker (row 27) | UNMEASURED | trace the sources of `wf.TenantID` (`cmd/cleat-worker/setup.go:4134`) and what admits a tenant id: `grep -rn 'TenantID' cmd/cleat-worker/*.go \| grep -v _test` |
+| 7 | That PostgreSQL's policy refuses a statement with no tenant in session (row 28) | INFERRED | a call with no tenant against a migrated PostgreSQL, asserting the error text names `cleat.tenant_id` |
+| 8 | What a run does after a per-invocation bound fires (fails, or retries so the loop resumes) (row 43) | UNMEASURED | a workflow looping on a recorded host call past `--wasm-wall-clock-ceiling`, then `GET` its status and history |
+| 9 | Whether a workflow id can be reused after its row is deleted (row 7b) | UNMEASURED | `grep -rn 'workflow_instances' engine/*.go \| grep -i 'insert\|delete'` and where the id is generated |
+| 10 | How a fault is placed between a plugin function's commit and the history record | UNMEASURED | read `engine/fault_injector.go` and `tests/crash/crash_test.go:197`; if no hook exists between `freshPluginCallInternal`'s function call and its record, a slice adds one |
+| 11 | Which guard checks a plugin migration's version number | UNMEASURED | `ls scripts/ \| grep -i migrat` and each script's header; `grep -rn 'Version' plugin/migration*_test.go` |
+| 12 | Whether the audit middleware wraps plugin routes (section 8) | INFERRED | read where `plugins/auditlog/middleware.go` is installed in `cmd/cleat-worker/main.go` |
+| 13 | The encrypting side of history sealing, and the other two dialects (section 8) | UNMEASURED | `grep -rn 'PluginInput' engine/*.go \| grep -i 'seal\|encrypt'` |
+| 14 | `Redact`'s field list (section 8) | UNMEASURED | read `engine/redact.go` |
+| 15 | That neither storage plugin audits anything, exactly | READ at planning | `grep -rn -i audit plugins/kvstore/*.go plugins/eventstore/*.go \| grep -v _test`, which should print nothing |
+| 16 | The behaviour of every vendor product | UNMEASURED | a trial of each product; this document read documentation only |
+| 17 | A MySQL `put` that is a same-value write reports rows **changed**, not matched | READ in CLAUDE.md, not run for the new function | when S3 writes `put` for MySQL, a test of a same-value write asserts it does not report a conflict |
+| 18 | The per-plugin `Name` census is current | READ at `307cec13` | re-run `grep -n 'Name:' plugins/*/host_functions.go` |
+
+The vendor pages read, each on 2026-12-03: `docs.temporal.io` (`/encyclopedia/event-history.md`, `/workflow-execution`, `/workflow-execution/limits.md`, `/encyclopedia/workflow-message-passing.md`, `/search-attribute.md`, `/activity-definition`, `/workflow-execution/event.md`, `/namespaces.md`, `/workflow-streams.md`) and `docs.dbos.dev` (`/python/tutorials/workflow-communication.md`, `/python/tutorials/workflow-tutorial.md`, `/python/tutorials/transaction-tutorial.md`, `/explanations/sharing-a-system-database.md`, `/python/tutorials/queue-tutorial.md`, `/architecture.md`).
