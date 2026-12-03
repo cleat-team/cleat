@@ -429,50 +429,5 @@ func uwfeSetup(t *testing.T) ([]byte, *Runtime, *wasmtimeBackend) {
 	return wasm, rt, wt
 }
 
-func TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenTheWaitReturns(t *testing.T) {
-	wasm, rt, wt := uwfeSetup(t)
-	rows := []struct {
-		name     string
-		schedule []uwfeEvent
-	}{
-		{"a-event", []uwfeEvent{{2000, uwfeKindUpdate}, {4000, uwfeKindEvent}}},
-		{"a-timeout", []uwfeEvent{{2000, uwfeKindUpdate}}},
-		{"b", []uwfeEvent{{50000, uwfeKindUpdate}}},
-	}
-	for _, r := range rows {
-		r := r
-		t.Run(r.name, func(t *testing.T) {
-			m := uwfeScenario(t, wasm, rt, wt, "", r.schedule, uwfeDevelopUpdateWake)
-			uwfeReport(t, r.name, m)
-			notHandling := 0
-			for _, wk := range m.wakes {
-				if wk.V >= m.createdAtMs && wk.V < m.handledAtMs {
-					notHandling++
-				}
-			}
-			if notHandling < 1 {
-				t.Errorf("THE KNOWN LIMIT OF cleat#4539 IS GONE: the update created at +%dms was handled at +%dms, with no wake in between that left it waiting. An engine change fixed it; delete or invert this test deliberately. Rows %s",
-					m.createdAtMs, m.handledAtMs, uwfeRowTypes(m.hist))
-			}
-			if m.handledAtMs != m.waitReturnedAtMs {
-				t.Errorf("handledAtMs=%d, waitReturnedAtMs=%d: on develop the update is handled at the wake where the wait returns (cleat#4539). Rows %s", m.handledAtMs, m.waitReturnedAtMs, uwfeRowTypes(m.hist))
-			}
-			n := 0
-			for _, e := range evTypesOf(m.hist) {
-				if e == EventTypeUpdateReceived {
-					n++
-				}
-			}
-			if n != 1 {
-				t.Errorf("%d update_received row(s), want exactly 1; rows %s", n, uwfeRowTypes(m.hist))
-			}
-			// The last two assertions stop the pin passing for a guest that crashed: the update was applied once and the guest completed.
-			if !strings.Contains(m.result, `"n":1`) || (r.name == "a-event" && (!strings.Contains(m.result, `"event":"{`) || strings.Contains(m.result, `"failed":true`))) {
-				t.Errorf("the guest's result is %q, want n=1 (and, for the event row, a claimed event)", m.result)
-			}
-			if len(m.wakes) == 0 || !m.wakes[len(m.wakes)-1].Done {
-				t.Errorf("the guest did not complete; wakes %d", len(m.wakes))
-			}
-		})
-	}
-}
+// PROTOTYPE BRANCH: the pin TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenTheWaitReturns was removed here, as its comment tells a fix to do
+// (it is red on this branch, by design). The driver above stays; the old-guest test in cleat4539_prototype_h_e2e_test.go keeps its expectations alive for a guest that cannot be handed the outcome.
