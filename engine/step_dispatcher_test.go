@@ -224,6 +224,19 @@ func TestEverySpecIsRegisteredAndNoPureSpecRecords(t *testing.T) {
 			stepSpec{Result: layoutSimple, NoIdentity: "x", NoDivergenceDetail: "a fake call: nothing to describe", Name: "x", Want: fakeEvent, Effect: effectEffect, Records: recordsOne, StaysInReplayAtFrontier: true, Decode: noop, Fresh: nofresh},
 			"stays in replay at the frontier",
 		},
+		// Peek (cleat#4539): answers a replayed record itself and consumes none, so it carries no Decode, records nothing and stays in replay at the frontier.
+		"Peek with a Decode": {
+			stepSpec{Result: layoutSimple, NoIdentity: "x", NoDivergenceDetail: "a fake call: nothing to describe", Name: "x", Want: fakeEvent, Effect: effectEffect, Records: recordsNone, StaysInReplayAtFrontier: true, Peek: noop, Decode: noop, Fresh: nofresh},
+			"has a Peek",
+		},
+		"Peek that records": {
+			stepSpec{Result: layoutSimple, NoIdentity: "x", NoDivergenceDetail: "a fake call: nothing to describe", Name: "x", Want: fakeEvent, Effect: effectEffect, Records: recordsOne, Peek: noop, Fresh: nofresh},
+			"has a Peek",
+		},
+		"Peek that leaves replay at the frontier": {
+			stepSpec{Result: layoutSimple, NoIdentity: "x", NoDivergenceDetail: "a fake call: nothing to describe", Name: "x", Want: fakeEvent, Effect: effectEffect, Records: recordsNone, Peek: noop, Fresh: nofresh},
+			"has a Peek",
+		},
 		"stays in replay but is Pure": {
 			stepSpec{Result: layoutSimple, NoIdentity: "x", NoDivergenceDetail: "a fake call: nothing to describe", Name: "x", Want: fakeEvent, Effect: effectPure, Records: recordsNone, StaysInReplayAtFrontier: true, Decode: noop, Fresh: nofresh},
 			"stays in replay at the frontier",
@@ -425,6 +438,12 @@ func TestRegisterStepSpecRejectsAMalformedOrRepeatedSpecAndAcceptsAValidOne(t *t
 		return ""
 	}
 	var list []*stepSpec
+	peek := good("peek")
+	peek.Decode, peek.Records, peek.StaysInReplayAtFrontier, peek.Peek = nil, recordsNone, true, func(*stepCtx, *EventRecord) int64 { return 0 }
+	if m := panics(func() { registerStepSpecInto(&list, peek) }); m != "" {
+		t.Fatalf("a valid Peek spec was refused: %s", m)
+	}
+	list = nil
 	a, b := good("a"), good("b")
 	if m := panics(func() { registerStepSpecInto(&list, a) }); m != "" {
 		t.Fatalf("a valid spec was refused: %s", m)
