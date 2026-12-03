@@ -445,9 +445,10 @@ func heldUpdateRow(t *testing.T, name string, place func(r *heldUwfeRun) int64) 
 			}
 		}
 		time.Sleep(time.Until(r.t0.Add(time.Duration(at) * time.Millisecond)))
+		// Read the hold's own recheck counter BEFORE the add: a recheck between a read and the add is not counted as growth afterwards.
+		recheckAtAdd = int64(r.counter(t, "cleat_resident_rechecks_total", `kind="signals"`, `result="none"`))
 		r.us.add(heldUpdateInfo())
 		placedAt = time.Since(r.t0).Milliseconds()
-		recheckAtAdd = int64(r.counter(t, "cleat_resident_rechecks_total", `kind="signals"`, `result="none"`))
 		r.waitDone(t, "the held slice to expire")
 	} else {
 		r.waitDone(t, "the held slice to expire")
@@ -482,7 +483,7 @@ func heldAssertUpdateRow(t *testing.T, r *heldUwfeRun, tl heldTail, placedAt, re
 		if addAt < 0 {
 			t.Fatalf("PRECONDITION FAILED: no add in the sequence log %v", snap)
 		}
-		claimsBefore, reads, polls, nextClaim := 0, 0, 0, -1
+		claimsBefore, reads, nextClaim := 0, 0, -1
 		for i, e := range snap {
 			switch {
 			case i < addAt && e.what == "claim":
@@ -491,24 +492,20 @@ func heldAssertUpdateRow(t *testing.T, r *heldUwfeRun, tl heldTail, placedAt, re
 				nextClaim = i
 			case i > addAt && nextClaim < 0 && e.what == "read":
 				reads++
-			case i > addAt && nextClaim < 0 && e.what == "poll":
-				polls++
 			}
 		}
 		// 1. Placed during the hold: exactly one claim (the loop's first) precedes the add, and the next claim, the one after the slice, follows it.
 		if claimsBefore != 1 || nextClaim < 0 {
 			t.Fatalf("PRECONDITION FAILED: placed after the hold ended: %d claim(s) before the add (want exactly 1), next claim at log index %d; log %v", claimsBefore, nextClaim, snap)
 		}
-		// 1b. A late add (a delayed test goroutine) leaves no signal-store poll between it and the next claim: that is the placement, not the hold.
-		if polls < 1 {
-			t.Fatalf("PRECONDITION FAILED: no signal-store poll follows the add before the next claim (placed +%dms, slice-0 deadline +%dms): the add landed too late in the hold to observe it; log %v", placedAt, slice0, snap)
+		// 1b. The add must have been early enough for the hold to recheck the signal store at least once after it. Only the hold increments rechecks{none}; the
+		// signal-store poll after the hold returns (deliverIfWaiting) is NOT evidence, since every add placed before the deadline has one.
+		if after := int64(r.counter(t, "cleat_resident_rechecks_total", `kind="signals"`, `result="none"`)); after <= recheckAtAdd {
+			t.Fatalf("PRECONDITION FAILED: rechecks{none} did not grow after the add (%d before, %d after; placed +%dms, slice-0 deadline +%dms): the add landed after the hold's last recheck, so this run cannot say whether the hold kept looking; log %v", recheckAtAdd, after, placedAt, slice0, snap)
 		}
 		// 2. The hold did not read the update store, and kept rechecking the signal store while the update sat there.
 		if reads != 0 {
 			t.Errorf("between the add and the next claim the log has %d read(s) of the update store, want 0: the hold must have rechecked the SIGNAL store only", reads)
-		}
-		if after := int64(r.counter(t, "cleat_resident_rechecks_total", `kind="signals"`, `result="none"`)); after <= recheckAtAdd {
-			t.Errorf("rechecks{none} is %d after the hold, %d at the add: the hold did not keep rechecking after the update arrived", after, recheckAtAdd)
 		}
 		// 3. The update did not end the hold.
 		if w, d := r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="woke"`), r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="deadline"`); w != 0 || d != 1 {
