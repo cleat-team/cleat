@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 )
@@ -16,6 +17,9 @@ func TestAWokenRunWaitingAtTheGateIsNoLongerCountedOrChargedByTheResidentGauges(
 	set := newTestResidentSet(t, residentTestConfig(clock, func(c *ResidencyConfig) { c.Metrics = m; c.MemoryBudgetBytes = 100 << 20 }))
 	entered, release := make(chan struct{}), make(chan struct{})
 	var gc gateCounts
+	var once sync.Once
+	releaseGate := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseGate)
 	out := park(set.ForRun(gc.info(func(ctx context.Context, woke bool) error {
 		if !woke {
 			return nil
@@ -67,7 +71,7 @@ func TestAWokenRunWaitingAtTheGateIsNoLongerCountedOrChargedByTheResidentGauges(
 		t.Errorf("HoldEnded was called %d times (%d with a wake) while the run waited at the gate, want 1 and 1", ended, woke)
 	}
 
-	close(release)
+	releaseGate()
 	mustOutcome(t, out, parkDeadline, "the wake after the gate")
 	if got := residentCounter(t, m, "cleat_resident_runs"); got != 0 {
 		t.Errorf("cleat_resident_runs reads %d after the run passed the gate, want exactly 0 (not -1: the gauge must come down once)", got)
