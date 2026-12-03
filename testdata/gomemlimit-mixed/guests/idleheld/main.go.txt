@@ -1,0 +1,31 @@
+// Measurement guest for cleat#4395. Built out of tree by build.sh; this .txt is not Go source to any tree guard.
+//
+// IdleHeld allocates and TOUCHES hold_mib MiB (0 = none) so the memory is resident, then waits on a signal nobody sends, in wait_s second
+// slices, until the run is cancelled. While the worker holds the run, the memory stays in this guest's linear memory.
+package idleheld
+
+import (
+	"time"
+
+	"github.com/cleat-team/cleat/cleat"
+)
+
+var ballast []byte
+
+func IdleHeld(h cleat.HostCalls, hold_mib int, wait_s int) (string, error) {
+	if hold_mib > 0 {
+		ballast = make([]byte, hold_mib<<20)
+		for i := 0; i < len(ballast); i += 4096 {
+			ballast[i] = 1
+		}
+	}
+	if wait_s <= 0 {
+		wait_s = 8
+	}
+	for {
+		r := h.AwaitSignals([]string{"never"}, time.Duration(wait_s)*time.Second)
+		if !r.TimedOut {
+			return "signalled", nil
+		}
+	}
+}

@@ -1,0 +1,15 @@
+"""Measurement guest for cleat#4395. hold=false returns at once (this run is the one that triggers the Python compile); hold=true waits in
+8 s slices on a signal nobody sends, so the worker can hold the run. It makes no durable call, so it needs no service. SuspendSentinel is
+never caught, the same rule as await_signals_outcomes_workflow.py."""
+
+from cleat_sdk import HostCalls, cleat_entry
+
+
+@cleat_entry("heldpy")
+def heldpy(h: HostCalls, hold: bool) -> str:
+    if not hold:
+        return "done"
+    while True:
+        got = h.await_signals_ms(["never"], 8000)
+        if not got.timed_out:
+            return "signalled"

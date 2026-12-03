@@ -260,9 +260,17 @@ answers the loop sooner and writes more history.
 Java the dispatch points are `cleatSleep`/`cleatSleepMs`, `awaitSignals`/`awaitSignalsMs`,
 `awaitChild`, `awaitPromise`/`awaitPromiseMs`, `waitForEvent`/`waitForEventMs`, and a hand call to
 `dispatchUpdates()`; each drains every pending update, in order, before it suspends.
-`awaitAllChildren` is **not** a dispatch point. `waitForEventMs` dispatches before it waits
-but does not handle an update that arrives during the wait
-([cleat#4539](https://github.com/cleat-team/cleat/issues/4539)). A run suspended in a
+`awaitAllChildren` is **not** a dispatch point. `waitForEventMs` dispatches before it waits.
+On a worker of this release, an update that arrives while the run is suspended inside one of
+the wait's slices is handled at the wake that follows it, and the wait then goes on to the
+deadline it was first given ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539)).
+Until the engine's second part of cleat#4539 (its frontier check) lands, an update that is
+already pending at the instant a slice expires is still handled only when the wait returns.
+The held-wait exception described for other SDKs does not arise here, because the worker holds
+only Go, Python and C# runs in memory, never a Java one. A workflow that calls
+`waitForEvent`/`waitForEventMs` and is built with this SDK imports
+`cleat_wait_for_event_resumable`, so it needs a worker of this release or later; one built
+with an earlier SDK links only `cleat_wait_for_event` and keeps the old behaviour. A run suspended in a
 dispatching wait is woken by an update, handles it, and keeps the wait's original
 deadline, so a `while (!decided) hc.cleatSleep(N)` loop sees the decision when the current
 slice ends, up to `N` seconds later. On a `v0.6.0` worker an update that arrives during a

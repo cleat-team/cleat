@@ -1,0 +1,11 @@
+module gml/GUESTNAME
+
+go 1.27.0
+
+require github.com/cleat-team/cleat/cleat v0.0.0
+
+replace (
+	github.com/cleat-team/cleat => WORKTREE
+	github.com/cleat-team/cleat/cleat => WORKTREE/cleat
+	github.com/cleat-team/cleat/cleat/backendkit => WORKTREE/cleat/backendkit
+)
