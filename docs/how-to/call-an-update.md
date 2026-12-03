@@ -365,7 +365,7 @@ cleat#4511 below.
     (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`, case (d)). So a second wait
     whose deadline is earlier than the first's can end late, when the first returns: **unmeasured**.
   - A wait inside an update handler is not interrupted, so another update is handled when that wait
-    returns; the same holds for a wait started by code outside the handler while that handler's
+    returns; likewise a wait started by code outside the handler while that handler's
     update is still open is not interrupted (**read**: `waitInterruptMayApply`,
     `engine/wait_for_event_interrupt.go`); when the next update is handled there is **unmeasured**.
   - A handler that awaits the promise of a `waitForEvent` started outside it, in the gap between two
