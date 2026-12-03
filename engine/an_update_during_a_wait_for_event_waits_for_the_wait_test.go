@@ -91,7 +91,7 @@ type uwfeUpdateWakeExpect func(w uwfeWake) string
 
 func uwfeDevelopUpdateWake(w uwfeWake) string {
 	if len(w.Rows) != 0 || w.Claims != 0 || w.Resolved != 0 || w.Done {
-		return fmt.Sprintf("want 0 rows appended, 0 claim calls, nothing resolved, still suspended (develop)")
+		return "want 0 rows appended, 0 claim calls, nothing resolved, still suspended (develop)"
 	}
 	return ""
 }
@@ -227,7 +227,6 @@ func uwfeScenario(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, m
 	m := uwfeMeasure{}
 	pending := append([]uwfeEvent(nil), schedule...)
 	var v, lastEnd int64
-	updateWake := -1 // index in m.wakes of the wake created for the update
 	var done bool
 
 	for k := 0; k < uwfeMaxWakes; k++ {
@@ -264,7 +263,6 @@ func uwfeScenario(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, m
 			m.maxEps = wk.Eps
 		}
 		m.wakes = append(m.wakes, wk)
-		idx := len(m.wakes) - 1
 		if wk.Eps >= uwfeEpsLimitMs {
 			t.Fatalf("PRECONDITION FAILED: segment %d took %dms, the virtual schedule needs < %dms", k, wk.Eps, uwfeEpsLimitMs)
 		}
@@ -278,9 +276,6 @@ func uwfeScenario(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, m
 			}
 		}
 		uwfeCheckSegment(t, &m, w, k, nHist, wk, isUpdateWake, expectUpdateWake)
-		if isUpdateWake {
-			updateWake = idx
-		}
 		if m.handledAtMs == 0 && len(w.us.resolved) > 0 {
 			m.handledAtMs = v
 		}
@@ -306,7 +301,6 @@ func uwfeScenario(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, m
 		}
 		v = next
 	}
-	_ = updateWake
 	if !done {
 		t.Fatalf("PRECONDITION FAILED: the guest had not completed after %d wakes; rows %s", uwfeMaxWakes, uwfeRowTypes(w.hist))
 	}
