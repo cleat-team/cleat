@@ -6,6 +6,7 @@ package engine
 // so it compiles on develop as well: the same T0, with its expectation INVERTED, is red on develop and green on the prototype.
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -72,5 +73,41 @@ func TestCleat4539PrototypeHAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnW
 				t.Errorf("guest result %q, want n=1", m.result)
 			}
 		})
+	}
+}
+
+// The deadline test: an update that arrives at 40 s of the 60 s wait (slice 2, nominally [18000, 42000)) is handled at its own wake, and the wait still ends at the
+// ORIGINAL start + 60 s, not 40 s + 60 s. The interruption, the handler and the resumed call all happen in the one segment at 40000.
+func TestCleat4539PrototypeHAnInterruptedWaitEndsAtItsOriginalDeadline(t *testing.T) {
+	wasm, rt, wt := uwfeSetup(t)
+	m := uwfeScenario(t, wasm, rt, wt, "", []uwfeEvent{{40000, uwfeKindUpdate}}, uwfeAnyUpdateWake)
+	uwfeReport(t, "deadline-40000", m)
+	if m.handledAtMs != 40000 {
+		t.Errorf("handledAtMs=%d, want 40000 (the update's own wake)", m.handledAtMs)
+	}
+	lo, hi := m.budgetMs, m.budgetMs+m.maxEps+1
+	if m.waitReturnedAtMs < lo || m.waitReturnedAtMs > hi {
+		t.Errorf("the timeout reached the guest at +%dms, want within [%d, %d] (the ORIGINAL budget); a wait restarted at the interruption would end near +100000", m.waitReturnedAtMs, lo, hi)
+	}
+	if i := uwfeFirstIdx(m.hist, EventTypeUpdateReceived); i >= 0 && i+3 < len(m.hist) {
+		t.Logf("the first resumed await: TimeoutMs=%d recorded at +%d", m.hist[i+3].TimeoutMs, m.virt[i+3])
+	}
+}
+
+// The old guest: built on develop's SDK (engine/testdata/updatewaitforevent_develop.wasm, built from develop 215e80e2 plus the spike's fixture), it links only
+// cleat_wait_for_event, so the prototype's host never hands it the new outcome, even with an update pending. The update then waits as today: the pin's expectations hold.
+func TestCleat4539PrototypeHAGuestBuiltBeforeTheOutcomeIsNeverHandedIt(t *testing.T) {
+	wasm, err := os.ReadFile("testdata/updatewaitforevent_develop.wasm")
+	if err != nil {
+		t.Fatalf("reading the old guest: %v", err)
+	}
+	_, rt, wt := uwfeSetup(t)
+	m := uwfeScenario(t, wasm, rt, wt, "", []uwfeEvent{{2000, uwfeKindUpdate}, {4000, uwfeKindEvent}}, uwfeDevelopUpdateWake)
+	uwfeReport(t, "old-guest a-event", m)
+	if m.handledAtMs != m.waitReturnedAtMs || m.handledAtMs == m.createdAtMs {
+		t.Errorf("handledAtMs=%d waitReturnedAtMs=%d createdAtMs=%d: an old guest must wait as it does on develop", m.handledAtMs, m.waitReturnedAtMs, m.createdAtMs)
+	}
+	if strings.Contains(m.result, `"failed":true`) || !strings.Contains(m.result, `"n":1`) {
+		t.Errorf("the old guest's result is %q: it must complete with the event and n=1", m.result)
 	}
 }
