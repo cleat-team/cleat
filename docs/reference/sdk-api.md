@@ -808,9 +808,16 @@ by default, up to `--resident-window-cap`, 5 minutes), so the delay is at most
 that window; measured on a real worker with default flags, an update sent 2.0
 seconds into an 8-second held wait was handled at 8.2 seconds, while a 20-second
 wait and a one-hour wait, which are not held, handled one within 0.3 seconds. And in
-`WaitForEvent`, an update already pending when the workflow calls it is handled
-before the claim, but on a worker one that arrives while the run is inside the
-wait is not handled until the wait returns (cleat#4539, open).
+`WaitForEvent`, **in Go**, an update already pending when the workflow calls it is
+handled before the claim, and on a worker one that arrives while the run is inside
+a slice of the wait is handled at the wake that follows it: the host hands the SDK
+an "an update is pending" outcome, the SDK dispatches, and the wait goes on to its
+original deadline (cleat#4539, part 1). One that is pending at the instant a slice
+expires is still handled only when the wait returns (cleat#4539, still open). The
+Rust, Java, TypeScript and Python SDKs have not taken this step yet: for them, on a
+worker, an update that arrives while the run is inside `WaitForEvent` is not handled until
+the wait returns, and the sentence above this one describing the held-wait exception
+applies to every SDK.
 
 There is no `RegisterQueryHandler` -- it was removed 2026-08-09 (see
 `docs/determinism.md`, "Why there is no RegisterQueryHandler"). It recorded a

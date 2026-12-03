@@ -56,8 +56,9 @@ func TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim(t *testing.T) 
 // returns (READ: cleat/runtime_signals.go, the fallback loop). On a worker, the replayed poll lands at the claim row instead; the engine-path equivalent is pinned on a
 // hand-built history by TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow, and by
 // TestAnOldWaitForEventHistoryReplaysUnderAPollBeforeTheCall, which shows the replayed poll landing at the claim row. A real worker is UNMEASURED.
-// This pins the fallback loop's shape, not the engine cause: the engine fix (step 2) does not touch cleattest's loop, so this test will NOT go red when it lands.
-// The pin that announces the fix is the engine's TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow.
+// This pins the fallback loop's shape, not the engine cause: the engine's interruption of a wait (cleat#4539 part 1) leaves cleattest's loop alone, because
+// cleattest leaves WaitForEventResumable unset and an in-process host never interrupts a wait, so this test stays green after it. The engine's own coverage is
+// TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake.
 func TestKnownLimit4539AnUpdateArrivingDuringWaitForEventIsHandledAfterItReturnsWhenTheReClaimAfterTheWakeSucceeds(t *testing.T) {
 	env := NewTestEnv()
 	h := env.H()
