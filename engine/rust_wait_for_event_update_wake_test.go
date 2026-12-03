@@ -52,7 +52,7 @@ func rustUwfeResult(t *testing.T, res string) (n int64, failed bool, errText str
 	return r.N, r.Failed, r.Error
 }
 
-// T0: MEASURED by this test. The update is handled at the wake that follows it, not when the wait returns, and the wait still ends at its original deadline.
+// T0: pinned by this test (TestRust...; command in the PR body). The update is handled at the wake that follows it, not when the wait returns, and the wait still ends at its original deadline.
 func TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake(t *testing.T) {
 	wasm, rt, wt := rustUwfeSetup(t)
 	rows := []struct {
@@ -115,7 +115,7 @@ func rustUwfeSecondUpdateWake(w uwfeWake) string {
 	return ""
 }
 
-// T1: MEASURED by this test. Two interruptions in one wait: each update is handled at its own wake, each resumed call carries D and K, and the wait ends at the
+// T1: pinned by this test (TestRust...; command in the PR body). Two interruptions in one wait: each update is handled at its own wake, each resumed call carries D and K, and the wait ends at the
 // original deadline. The two updates are at +2000 (slice 1) and +20000 (the slice that runs 18000-42000 on the virtual clock).
 func TestRustAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline(t *testing.T) {
 	wasm, rt, wt := rustUwfeSetup(t)
@@ -163,7 +163,7 @@ func TestRustAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline(t *test
 	}
 }
 
-// T2: MEASURED by this test, for ONE host failure (a claim output with no boolean `found`, READ: engine/wait_for_event.go). The failure the new import reports reads
+// T2: pinned by this test (TestRust...; command in the PR body), for ONE host failure (a claim output with no boolean `found`, READ: engine/wait_for_event.go). The failure the new import reports reads
 // exactly as the one the old import reports. It does not drive uwfeScenario: the fresh segment fails the call and completes in segment 0, which the driver's
 // k==0 check does not allow.
 func TestRustAWaitForEventHostFailureReadsAsItDidBefore(t *testing.T) {
@@ -190,7 +190,7 @@ func TestRustAWaitForEventHostFailureReadsAsItDidBefore(t *testing.T) {
 	}
 }
 
-// T4: MEASURED by this test. With external dispatch on (what cleat-js-plugin sets) the wait uses the old import and the update is handled only when the wait returns,
+// T4: pinned by this test (TestRust...; command in the PR body). With external dispatch on (what cleat-js-plugin sets) the wait uses the old import and the update is handled only when the wait returns,
 // as before this change. The guest's own handler never runs in this mode, so n stays 0 and the update is never resolved by it.
 func TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour(t *testing.T) {
 	wasm, rt, wt := rustUwfeSetup(t)
