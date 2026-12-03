@@ -1,4 +1,4 @@
-cleat #4543, #3707: design document: a tenant's policy over audit read logging and workflow retention, and the audit log's split into a domain stream and an access log (cleat#4543 and cleat#3707, designed together)
+cleat #4543, #3707: design document: a tenant's policy over audit read logging and workflow retention, and the audit log's split into a domain stream and an access log (designed together)
 
 A design document for the maintainers to read and decide on. It changes no behaviour and adds one file under `docs/design/`. The questions a maintainer must answer, each with a recommended answer, are the first lines of the document.
 

@@ -1,4 +1,4 @@
-# Contract: cleat #4543, #3707: design document: a tenant's policy over audit read logging and workflow retention, and the audit log's split into a domain stream and an access log (cleat#4543 and cleat#3707, designed together)
+# Contract: cleat #4543, #3707: design document: a tenant's policy over audit read logging and workflow retention, and the audit log's split into a domain stream and an access log (designed together)
 
 The base is current `develop`. The PR targets `develop`, milestone 0.7.0. Nothing touches `release/v0.6.1` or any release branch.
 
