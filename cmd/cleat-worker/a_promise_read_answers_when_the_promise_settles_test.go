@@ -9,7 +9,7 @@ package main
 //   - a bad wait is a 400, and wait=0 does not hold;
 //   - the cap is its own counter (neither kind of wait starves the other), and the slot comes back by every road;
 //   - a client that leaves ends the wait;
-//   - a pending promise on a settled run is answered after a short grace, with the run's status, and a run in its defer phase ("terminating") is waited on;
+//   - a pending promise on a settled run is answered after a short grace, with the run's status, and a run in its defer phase ("terminating") is waited on (READ: engine/query_state_version.go Unreachable);
 //   - the new route shadows neither the list nor resolve/reject.
 //
 // No database: the store is a mockStore whose promise and run reads are scripted.
@@ -80,7 +80,7 @@ func (p *promiseScript) server() (*apiServer, *mockStore) {
 		defer p.mu.Unlock()
 		v, ok := p.promises[[2]string{run, pid}]
 		if !ok {
-			return "pending", "", "", nil // as the real stores do for a row that does not exist
+			return "pending", "", "", nil // READ: engine/store_promises.go GetPromise does this for a row that does not exist
 		}
 		return v.Status, v.Result, v.ErrorMsg, nil
 	}

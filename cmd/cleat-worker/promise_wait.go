@@ -12,9 +12,9 @@ import (
 // cleat#4513. GET /api/workflows/:id/promises/:promiseId reads ONE promise, as an element of GET /api/workflows/:id/promises, and with `wait=<ms>` holds the request until the promise
 // is no longer pending or the bound passes. An update answers 202 with a promise id; this is how the caller learns the outcome in one request.
 //
-// Nothing wakes an HTTP request when a promise settles (ResolvePromise and RejectPromise wake the RUN's worker, not a waiting request), so the wait polls the promise row, in the shape
+// Nothing wakes an HTTP request when a promise settles (READ: ResolvePromise and RejectPromise, engine/store_promises.go, write the row and wake the RUN's worker, not a waiting request), so the wait polls the promise row, in the shape
 // of state_version_wait.go and with the same constants copied, not shared. A waiter costs a goroutine that is almost always asleep and, on a wake that finds the promise still
-// pending, TWO short queries (the promise row and the run's row), one more than a min_state_version wait. No LISTEN/NOTIFY.
+// pending, TWO short queries (the promise row and the run's row; READ: the loop below), one more than a min_state_version wait. Not measured: see the PR for cleat#4552's poll-cost measurement. No LISTEN/NOTIFY.
 //
 // What a caller can be told:
 //
@@ -24,7 +24,7 @@ import (
 //	429  too many promise waits are parked already; Retry-After says when to ask again.
 //	400  wait is not an integer from 0 to 30000.
 const (
-	// maxPromiseWait is the most a caller may ask to wait, the change feed's maximum (docs/design/change-feed.md section 7). The unit is milliseconds.
+	// maxPromiseWaitMs is the most a caller may ask to wait, the change feed's maximum (docs/design/change-feed.md section 7). The unit is milliseconds.
 	maxPromiseWaitMs = 30000
 
 	// The poll interval, copied from stateVersionPollFirst and stateVersionPollMax.
@@ -32,7 +32,7 @@ const (
 	promisePollMax   = 100 * time.Millisecond
 
 	// promiseSettledRunGrace is how long a wait goes on after it first sees the run settled with the promise still pending. The sweep that rejects a stranded update promise
-	// runs AFTER the run's final status is written, so answering at the first sight of a settled run would race it. THE NUMBER IS A GUESS, not a measurement.
+	// runs AFTER the run's final status is written (READ: cmd/cleat-worker/setup.go notifyTerminal and failStrandedUpdates, called from it), so answering at the first sight of a settled run would race it. THE NUMBER IS A GUESS, not a measurement.
 	promiseSettledRunGrace = time.Second
 
 	// maxPromiseWaiters is how many requests one worker parks in a promise wait at once; the next gets a 429. THE NUMBER IS A GUESS, a round figure as maxStateVersionWaiters.
@@ -56,7 +56,7 @@ func (s *apiServer) promiseWaitParam(w http.ResponseWriter, r *http.Request) (wa
 }
 
 // findPromise is ListPromises filtered on the id. It is the one read that can say a promise is not this run's: GetPromise answers ("pending", "", "", nil) for a row that does not
-// exist, on all three stores, so it cannot tell a missing promise from a pending one.
+// exist (READ: engine/store_promises.go GetPromise on ErrNoRows; the MySQL and SQL Server methods in mysql_ops.go and mssql_signals_promises.go likewise, not run), so it cannot tell a missing promise from a pending one.
 func findPromise(ctx context.Context, st engine.WorkflowStore, id, promiseID string) (engine.PromiseInfo, bool, error) {
 	all, err := st.ListPromises(ctx, id)
 	if err != nil {
@@ -167,6 +167,8 @@ func (s *apiServer) handleGetPromise(w http.ResponseWriter, r *http.Request, id,
 			return
 		case <-tick.C:
 		}
+		// READ: engine/store_promises.go GetPromise returns the decrypt error of a result it cannot open, where ListPromises (findPromise) logs and continues. So a promise that settles
+		// mid-wait with such a result is a 500/503 here and a 200 from the immediate read and the list. Not fixed; see the PR's findings.
 		status, _, _, err := st.GetPromise(ctx, id, promiseID)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -189,7 +191,7 @@ func (s *apiServer) handleGetPromise(w http.ResponseWriter, r *http.Request, id,
 			s.writeError(w, http.StatusNotFound, "workflow not found")
 			return
 		}
-		// A settled run cannot settle the promise any more, except by the sweep that follows its final status; "terminating" can still, in its defer phase, so it is not settled here.
+		// A settled run cannot settle the promise any more, except by the sweep that follows its final status; "terminating" can still, in its defer phase, so it is not settled here (READ: engine/query_state_version.go Unreachable is isSettledStatus).
 		if known && info.Unreachable() {
 			if settledAt.IsZero() {
 				settledAt = time.Now()

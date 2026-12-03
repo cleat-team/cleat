@@ -87,18 +87,19 @@ and **look at the status code before you read `status`**, because a `404` or a `
 no `status`:
 
 ```bash
+D=$(mktemp -d)
 for i in $(seq 6); do
-  CODE=$(curl -s -D "$TMPDIR/h" -o "$TMPDIR/b" -w '%{http_code}' -H "Authorization: Bearer $CLEAT_API_KEY" \
+  CODE=$(curl -s -D "$D/h" -o "$D/b" -w '%{http_code}' -H "Authorization: Bearer $CLEAT_API_KEY" \
     "$CLEAT/api/workflows/$RUN/promises/$PROMISE?wait=30000")
   [ "$CODE" = 200 ] || break                                         # 404, 400, 429, 5xx: not an answer
-  [ "$(jq -r .status "$TMPDIR/b")" != pending ] && break             # settled
-  case "$(tr -d '\r' < "$TMPDIR/h" | awk -F': ' 'tolower($1)=="x-run-status"{print $2}')" in
+  [ "$(jq -r .status "$D/b")" != pending ] && break             # settled
+  case "$(tr -d '\r' < "$D/h" | awk -F': ' 'tolower($1)=="x-run-status"{print $2}')" in
     done|failed|cancelled|terminated|dead_lettered) break ;;             # the run is over; see below
   esac
 done
-[ "$CODE" = 200 ] || { echo "no answer: HTTP $CODE: $(cat "$TMPDIR/b")"; exit 1; }
-jq -r '.status, (.error_msg // empty)' "$TMPDIR/b"
-jq -r '.result // empty | fromjson' "$TMPDIR/b"     # the handler's answer
+[ "$CODE" = 200 ] || echo "no answer: HTTP $CODE: $(cat "$D/b")"
+jq -r '.status, (.error_msg // empty)' "$D/b"
+jq -r '.result // empty | fromjson' "$D/b"     # the handler's answer
 ```
 
 A `429` with `Retry-After: 1` and `detail: promise_waiters_exceeded` means this worker is
