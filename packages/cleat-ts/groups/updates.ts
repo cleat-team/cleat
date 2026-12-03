@@ -9,7 +9,11 @@
 // PROGRAM POSITION, not at a moment in time, because replay re-executes the guest and matches each host call against the recorded
 // history in order (engine/updater.go). So, exactly as the Rust and Go SDKs do, `dispatchThen` asks immediately BEFORE each call
 // that can suspend the workflow -- `sleep`, `waitForSignal`, the wait inside `child`, `awaitPromise` -- and `dispatchUpdates()` is
-// there for a workflow that wants more. An update is therefore handled at the next such point and not the instant it arrives.
+// there for a workflow that wants more. `waitForEvent` dispatches on entry and again between its slices, when the host interrupts
+// the wait for a pending update (cleat#4539; groups/plugins.ts). An update is therefore handled at the next such point and not the
+// instant it arrives; for a run waiting in `waitForEvent` that point is the wake that follows the update (READ: groups/plugins.ts). When
+// that wake falls in the gap of a drain already running, the resume still polls synchronously and hands the delivery to that drain
+// (`dispatchResumeThen`), so the poll stays the next host call; the resumed wait itself is made only after the drain has ended.
 //
 // THE POLL IS SYNCHRONOUS, and that is what keeps a workflow that never receives an update unchanged: `__cleat_poll_update()`
 // answers `null` when nothing is pending, and then the call proceeds in the same tick with no extra `await`. Only a delivery
@@ -72,6 +76,7 @@ function poll(): Polled {
   // An error from the host (a defer phase refuses new work; an unreadable envelope) is "nothing to deliver": the call this was
   // placed before goes ahead, as it does in Rust, where `poll_update` reporting an error ends the dispatch loop.
   if (r.err !== undefined || r.ok === null || r.ok === undefined) return { none: true };
+  delivered++;
   return { delivery: r.ok };
 }
 
@@ -99,13 +104,45 @@ async function runOne(d: Delivery): Promise<void> {
   await helpers.settle<null>(__cleat_complete_update(d.request_id, failure === "" ? result : "", failure)).catch(() => undefined);
 }
 
-async function drain(first: Delivery): Promise<void> {
+// Number of updates delivered so far (counted when a poll answers with one), read by waitForEvent's resume path (cleat#4539).
+let delivered = 0;
+export function deliveredCount(): number {
+  return delivered;
+}
+// Deliveries polled by a waitForEvent resume while a drain was running, in poll order. The drain takes them before it polls
+// itself, so each is still run bracketed by its own received/completed pair and never nested inside another handler.
+const handoff: Delivery[] = [];
+
+// Settles one microtask hop AFTER the running drain's own promise, because it is derived from it with .then. ORDER (MEASURED: T-gap (d),
+// TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext): a caller chained directly on drain(...) -- the wait whose interruption started this
+// drain -- resumes BEFORE a wait that joined it through whenIdle. Resolving this in drainInner's `finally` instead would settle it before `p` and flip that
+// order: the joining wait would resume first, and the starting wait would be held behind it past its own deadline. It never settles if the drain ended in
+// a suspension, as every call made after one.
+let drainDone: Promise<void> = Promise.resolve();
+
+function drain(first: Delivery): Promise<void> {
+  const p = drainInner(first); // sets `dispatching` synchronously, before its first await
+  drainDone = p.then(
+    () => undefined,
+    () => undefined,
+  );
+  return p;
+}
+
+// Calls `call` only when no drain is running, and re-checks after each drain ends: a callback released by the same drain end can start a new drain
+// before this one's turn (READ: dispatchResumeThen below; the re-check is exercised by T-gap (h), mutant N2).
+function whenIdle<T>(call: () => Promise<T>): Promise<T> {
+  return dispatching ? drainDone.then(() => whenIdle(call)) : call();
+}
+
+async function drainInner(first: Delivery): Promise<void> {
   dispatching = true;
   try {
     let next: Polled = { delivery: first };
     while ("delivery" in next) {
       await runOne(next.delivery);
-      next = poll();
+      const handed = handoff.shift();
+      next = handed !== undefined ? { delivery: handed } : poll();
     }
     if ("suspended" in next) await new Promise<void>(() => {}); // never settles, as every call made after a suspension
   } finally {
@@ -123,6 +160,37 @@ export function dispatchThen<T>(call: () => Promise<T>): Promise<T> {
   if ("none" in p) return call();
   if ("suspended" in p) return new Promise<T>(() => {});
   return drain(p.delivery).then(call);
+}
+
+/**
+ * `dispatchThen` for the resume of an interrupted `waitForEvent`. The host's poll is ALWAYS made now, synchronously, so it is the next host call after the
+ * interruption (ABI.md 2.61) however many calls the workflow makes in the same tick. What differs is when the resumed call is made.
+ *
+ * THE RESUMED CALL IS MADE ONLY WHEN NO DRAIN IS RUNNING (cleat#4539). The engine does not interrupt a wait while an update is open in this execution
+ * (READ: engine/wait_for_event_interrupt.go, waitInterruptMayApply: no open update), and the update the poll just delivered stays open until its handler has
+ * run. A resumed call made right after the poll was therefore made with that update open, could not be interrupted for the rest of the wait, and handled the
+ * next update only when the wait returned (MEASURED: T-gap (a), (b), (e), (h) red on the synchronous resume, mutant N1). So the call waits for the drain
+ * (`whenIdle`), and the delivery a running drain has not yet taken is handed to it.
+ *
+ * COST, labelled: a wait resumed after a drain is made after the update's handler has returned. A handler that itself suspends on a durable call delays
+ * the resumed wait past its deadline (UNMEASURED: no test has a suspending handler). Concurrent waits take turns (READ: the binding's `guarded` and the
+ * engine's refusal of work after a suspension; MEASURED: T-gap (d)): the one whose interruption started the drain resumes first.
+ *
+ * DEADLOCK, documented and not detected: a handler that awaits the promise of a `waitForEvent` started outside it, in a drain gap, after that wait was
+ * interrupted. The drain waits on the handler, the handler on the wait, and the wait's resume on the drain. A wait made INSIDE a handler cannot reach it,
+ * because the host never interrupts a wait while an update is open (READ: waitInterruptMayApply).
+ */
+export function dispatchResumeThen<T>(call: () => Promise<T>): Promise<T> {
+  const p = poll(); // ALWAYS synchronous: the next host call after code 9
+  if ("suspended" in p) return new Promise<T>(() => {});
+  if (!dispatching) {
+    if ("none" in p) return call(); // an idle resume: the same tick
+    return drain(p.delivery).then(() => whenIdle(call));
+  }
+  // READ (drainInner): a handoff is always consumed, because a drain yields only at `await runOne`, after which it shifts `handoff` before it polls,
+  // or at the never-settling suspension await, after which a poll answers `suspended`.
+  if ("delivery" in p) handoff.push(p.delivery);
+  return whenIdle(call);
 }
 
 export function makeUpdates(h: Helpers): UpdatesCtx {

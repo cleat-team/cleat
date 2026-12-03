@@ -1,12 +1,14 @@
-//! The `plugins` group of host-call bindings (cleat#3827 group I): `plugin_call`, `plugin_call_streaming` and
-//! `cleat_wait_for_event`.
+//! The `plugins` group of host-call bindings (cleat#3827 group I): `plugin_call`, `plugin_call_streaming`,
+//! `cleat_wait_for_event` and `cleat_wait_for_event_resumable` (cleat#4539).
 //!
 //! `wait_for_event` shares the registry rather than the shape: `engine/wait_for_event.go` runs a claim loop that calls
 //! `s.PluginCall` on every attempt, so the same scripted function answers it. Conventions:
 //! `packages/cleat-ts/groups/README.md`.
 
+use cleat_sdk::host_calls::WaitForEventOutcome;
 use cleat_sdk::HostCalls;
 use javy_plugin_api::javy::quickjs::{prelude::Func, Object};
+use serde_json::json;
 
 use crate::{guarded, pair};
 
@@ -41,13 +43,12 @@ pub(crate) fn install(g: &Object<'_>) {
     // first attempt, so an unguarded wait records a plugin_call past a suspension exactly as an unguarded plugin_call
     // would.
     //
-    // THIS GUARD IS CURRENTLY UNREACHABLE THROUGH `ctx.waitForEvent`, and it stays anyway. That path goes through
-    // `dispatchThen` (groups/plugins.ts), whose update poll is itself guarded: once a segment has suspended, the poll
-    // answers "suspended" and the call is never made, so removing this guard changes nothing a workflow can observe
-    // today. Measured by cleat-review on #4037 -- a late call with this guard removed still passes. It is kept because
-    // the export is reachable without the TypeScript wrapper, and because the invariant belongs to the binding: a future
-    // caller that does not go through `dispatchThen` would get the unguarded behaviour this prevents. The absence of a
-    // test that can see it is recorded here rather than papered over with one that passes for another reason.
+    // `ctx.waitForEvent` no longer calls this binding (it calls `__cleat_wait_for_event_resumable`, below), so this one
+    // is reached only by a caller of the raw global. It stays installed because it is bound in the inventory
+    // (`host-calls.d/plugins.json`) and because a guest built before cleat#4539 links only this import and keeps its old
+    // behaviour: the host never answers it with the interrupted outcome. It calls `wait_for_event_ms` (the Rust SDK's
+    // loop), which under this plugin's external dispatch makes the single old call. Keep its guard: the invariant
+    // belongs to the binding.
     g.set(
         "__cleat_wait_for_event",
         Func::from(
@@ -69,6 +70,64 @@ pub(crate) fn install(g: &Object<'_>) {
                     ) {
                         Ok(v) => pair((v, None)),
                         Err(e) => pair((String::new(), Some(e.to_string()))),
+                    }
+                })
+            },
+        ),
+    )
+    .unwrap();
+
+    // ONE resumable call (cleat#4539, ABI.md 2.61), never a loop: the update handlers are JavaScript, so the loop and the
+    // poll between its calls live in `groups/plugins.ts`. Never call `wait_for_event_ms` here: under external dispatch it
+    // makes the old single call and a guest would never see the interruption.
+    //
+    // The deadline and the attempt cross the boundary as decimal STRINGS, so no f64 question arises and JavaScript only
+    // hands back what the host gave. Envelope, in the style of the siblings (`ok`/`err`/`suspended`):
+    //   {"ok":{"event":s}}  the wait is over; `s` is exactly what `__cleat_wait_for_event` returns
+    //   {"ok":{"interrupted":{"deadlineMs":s,"attempt":s}}}  the host interrupted the wait for a pending update
+    //   {"err":s}           every failure, with the same text the old binding gives
+    //   {"suspended":true}  the stop bit, via the SDK flag `wait_for_event_resumable_ms` sets before decoding
+    // Guarded like its siblings: a late call after a suspension is answered "suspended" without reaching the host.
+    // TWO layers refuse such a late call: this guard, and the engine's step dispatcher (cleat#4285, refuseIfSuspendedWith).
+    // MEASURED 2026-12-03 on this head, `go test ./tests/typescript/ -run '^TestTypeScriptAWaitForEventResumableCallAfterASuspensionRecordsNothing$'
+    // -count=1`, one mutant at a time: removing this guard alone is green, removing the dispatcher's refusal alone is green, and removing both is red
+    // ("the segment recorded plugin_call AFTER the call that suspended it"). So that test sees this guard only while the dispatcher's refusal is also gone.
+    g.set(
+        "__cleat_wait_for_event_resumable",
+        Func::from(
+            |plugin: String,
+             function: String,
+             input: String,
+             names_json: String,
+             timeout_ms: f64,
+             deadline_ms: String,
+             start_attempt: String|
+             -> String {
+                guarded(|| {
+                    let (Ok(d), Ok(k)) = (deadline_ms.parse::<i64>(), start_attempt.parse::<i64>()) else {
+                        return json!({ "err": format!(
+                            "waitForEvent: the deadline {deadline_ms:?} and attempt {start_attempt:?} handed back to the host are not base-10 integers"
+                        ) });
+                    };
+                    let names: Vec<String> = serde_json::from_str(&names_json).unwrap_or_default();
+                    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                    match HostCalls.wait_for_event_resumable_ms(
+                        &plugin,
+                        &function,
+                        &input,
+                        &refs,
+                        timeout_ms as i64,
+                        d,
+                        k,
+                    ) {
+                        Ok(WaitForEventOutcome::Event(v)) => json!({ "ok": { "event": v } }),
+                        Ok(WaitForEventOutcome::Interrupted { deadline_ms, attempt }) => json!({
+                            "ok": { "interrupted": {
+                                "deadlineMs": deadline_ms.to_string(),
+                                "attempt": attempt.to_string(),
+                            } }
+                        }),
+                        Err(e) => json!({ "err": e.to_string() }),
                     }
                 })
             },
