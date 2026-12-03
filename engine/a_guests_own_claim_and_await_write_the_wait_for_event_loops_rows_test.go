@@ -92,7 +92,7 @@ func TestAnUpdateCreatedWhileAGuestsOwnClaimAndAwaitAreSuspendedIsDeliveredButNo
 		mode          string
 		wantDelivered bool
 	}{
-		{"", false},   // the loop: the only poll sits in front of the first claim row
+		{"", true},    // PROTOTYPE BRANCH: design H interrupts the loop, so the SDK polls at the frontier (on develop this row is false: the only poll sits in front of the first claim row)
 		{"own", true}, // the SDK's AwaitSignals dispatch point puts a poll in front of the last row, a wait row
 	} {
 		tc := tc
