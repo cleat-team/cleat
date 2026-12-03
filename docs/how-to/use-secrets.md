@@ -13,11 +13,17 @@ credential in `kvstore`.
 head -c 32 /dev/urandom | base64
 ```
 
-Give it to every worker and to `cleatctl` as `CLEAT_SECRET_MASTER_KEY`.
+Give it to every worker and to `cleatctl` as `CLEAT_SECRET_MASTER_KEY`, or write it to a
+file and set `CLEAT_SECRET_MASTER_KEY_FILE` to its path ([Read the key from a
+file](#read-the-key-from-a-file)).
 
 **From the environment, never a flag.** A flag value appears in `ps`, in
 `/proc/<pid>/cmdline` to any local user, and in whatever records the command
-line — a container spec, a systemd unit, a shell history.
+line — a container spec, a systemd unit, a shell history. "The environment" may carry
+the key itself or the path of a file that holds it; either way the key is never on
+the command line. `cleatctl` reads the same four variables, and their `_FILE` forms,
+in `set-secret`, `reseal-secrets`, `set-deployment-secret` and
+`reseal-deployment-secrets`; `retire-secret` needs no key.
 
 **Keep it.** Secrets are sealed under a key derived from it, so losing it means
 losing every stored value. There is no recovery path, deliberately.
@@ -32,6 +38,149 @@ since either can be revived and needs the key to be read again.
 If the worker cannot read the secrets table at all, it also refuses, and says
 so. Without a key it cannot tell whether it would fail on its first plugin
 call, so it does not assume it would not.
+
+## Read the key from a file
+
+Each of the four variables below has a `_FILE` form: set it to a path, and the
+content of that file is used in place of the inline value. A running process cannot
+change its own environment, so the file form is what lets a worker pick up a new key
+without a restart.
+
+| inline | file form | the file holds |
+|---|---|---|
+| `CLEAT_SECRET_MASTER_KEY` | `CLEAT_SECRET_MASTER_KEY_FILE` | the base64 key |
+| `CLEAT_SECRET_MASTER_KEY_VERSION` | `CLEAT_SECRET_MASTER_KEY_VERSION_FILE` | the integer version |
+| `CLEAT_SECRET_MASTER_KEY_PREVIOUS` | `CLEAT_SECRET_MASTER_KEY_PREVIOUS_FILE` | the previous base64 key |
+| `CLEAT_SECRET_MASTER_KEY_PREVIOUS_VERSION` | `CLEAT_SECRET_MASTER_KEY_PREVIOUS_VERSION_FILE` | its integer version |
+
+**These are not the payload-encryption variables.** The key that encrypts workflow
+payloads is a separate key, set by worker **flags** (`--encryption-key-file` and its
+siblings), not by these variables; see
+[Rotate the payload encryption key](rotate-payload-encryption-key.md).
+
+**One form per name, never both.** If a name and its `_FILE` form are both set to
+something other than whitespace, cleat refuses rather than picking one:
+
+```
+both CLEAT_SECRET_MASTER_KEY and CLEAT_SECRET_MASTER_KEY_FILE are set; set exactly one
+```
+
+At boot a worker logs `the secret master key configuration is unusable` and exits;
+`cleatctl` prints the error. Different names may use different forms: the key from a
+file and the version inline is fine. A path that cannot be read is an error too:
+`read CLEAT_SECRET_MASTER_KEY_FILE: open <path>: no such file or directory`.
+
+**What is trimmed.** Leading and trailing whitespace in the file, a trailing newline
+included, is removed, so the output of `base64` or `echo` can be written as it is. A
+space or a tab *inside* the key is not removed and fails as
+`secret master key is not valid base64`. A line break inside it is skipped by the
+base64 decoder, so a key wrapped across lines, or a file with CRLF line endings,
+is accepted. An empty or whitespace-only key file counts as not set. An empty
+current-version file means version 1; an empty previous-version file, with a
+previous key set, is the half-configuration error described under
+[Rotate the master key](#rotate-the-master-key). Any other version file holds a bare
+positive integer, and anything else is refused:
+`CLEAT_SECRET_MASTER_KEY_VERSION must be a positive integer, got "two"`.
+
+### Reloading without a restart
+
+The files are read again at boot and on every `SIGHUP`, and one reload swaps the key
+ring for both tenant secrets and deployment secrets. On a worker with payload
+encryption configured, the same signal reloads the payload key first; if that is
+refused, the secret key is not reloaded either, and the only log line is about the
+payload key (read `reloadKeyRingsOnSIGHUP`, `sighup_reload.go:111-127`). Look for a
+`payload encryption key` error.
+
+- **Replace a file by writing a new file and renaming it over the old one**, so a
+  reload never reads half a key.
+- **A new key needs a new version number.** A running worker refuses a reload that
+  gives an already-live version different key bytes (`reload refused: key version 1
+  is already live under different key bytes …`) and keeps its live ring. A restart
+  does not make that check, so always write a new version number.
+- **The reload is refused, and the live ring kept, if the new ring cannot open every
+  stored secret.** So empty the `_PREVIOUS` files only after `reseal-secrets` and
+  `reseal-deployment-secrets` both report nothing left. A configuration error on reload logs
+  `SIGHUP: the secret master key configuration is unusable, keeping the live ring`
+  and the worker keeps running; at boot the same error stops it.
+- **Only file content is picked up.** Switching a name between inline and `_FILE`,
+  pointing a `_FILE` at another path, or setting a `_FILE` variable that was not set
+  at boot all need a restart. **So set all four `_FILE` variables at boot**, pointing
+  at files that may start empty.
+- **Write the four files in this order, and send `SIGHUP` only after the last one:**
+  previous key, previous version, current version, current key. Each in-between state
+  is refused rather than read as a valid ring, so a restart or a `cleatctl` command
+  that happens mid-way fails loudly instead of reading the new key under the old
+  version number. Do not run `cleatctl` against these files, or restart a worker,
+  until all four are written. To drop the previous key, empty both `_PREVIOUS` files,
+  then signal.
+- **A worker with no key** can be given one this way only on a deployment that holds
+  no secrets yet: with tenant secrets stored, a worker without a key refuses to start (see
+  [Set up a master key, once](#set-up-a-master-key-once)). Start it with
+  `CLEAT_SECRET_MASTER_KEY_FILE` pointing at an existing empty file, then write the
+  key and send `SIGHUP`.
+- **Check that it took effect.** A successful reload logs `SIGHUP: key reload complete`
+  with `secret_key_versions`. Read the versions in that line: a reload of files that
+  have not changed yet also logs "complete", with the old versions.
+
+Steps 1 and 4 of [Rotate the master key](#rotate-the-master-key) can each be done by
+rewriting the files as described above and sending `SIGHUP` to every worker. The
+fleet-wide gate in step 2 applies unchanged.
+
+### File permissions
+
+Recommended, not enforced (cleat does not check the file's mode): readable only by
+the process that needs it. Own it by the worker's user with mode `0400`, or by root
+and a group the worker's user is in with mode `0440`. The worker image runs as a
+non-root user, so a file readable by root only fails at boot with
+`read CLEAT_SECRET_MASTER_KEY_FILE: open …: permission denied`. Keep the file out of
+the image and out of the repository.
+
+### Example: a Kubernetes Secret mounted as files
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cleat-master-key
+stringData:
+  master-key: "<base64 of 32 random bytes>"
+  master-key-version: "1"
+  previous-key: ""          # present but empty until the first rotation
+  previous-key-version: ""
+---
+# in the worker's pod spec
+spec:
+  securityContext:
+    fsGroup: 2000           # group-owns the mounted files, so a non-root worker can read them
+  volumes:
+    - name: secret-key
+      secret:
+        secretName: cleat-master-key
+        defaultMode: 0440
+  containers:
+    - name: cleat-worker
+      volumeMounts:
+        - {name: secret-key, mountPath: /etc/cleat/secret-key, readOnly: true}
+      env:
+        - {name: CLEAT_SECRET_MASTER_KEY_FILE, value: /etc/cleat/secret-key/master-key}
+        - {name: CLEAT_SECRET_MASTER_KEY_VERSION_FILE, value: /etc/cleat/secret-key/master-key-version}
+        - {name: CLEAT_SECRET_MASTER_KEY_PREVIOUS_FILE, value: /etc/cleat/secret-key/previous-key}
+        - {name: CLEAT_SECRET_MASTER_KEY_PREVIOUS_VERSION_FILE, value: /etc/cleat/secret-key/previous-key-version}
+```
+
+Notes (Kubernetes behaviour, from its own documentation):
+
+- Mount the whole volume, not with `subPath`: a `subPath` mount is not updated when the
+  Secret changes.
+- The kubelet updates mounted files after a delay and does not signal the process.
+  Check the **version** file, which is a number and not a secret, and send the signal
+  yourself: `kubectl exec <pod> -- sh -c 'kill -HUP 1'`. Then confirm the new versions
+  in the `SIGHUP: key reload complete` line. Do not print the key file to check it.
+- Keep the previous-key entries in the Secret and empty them to retire the key:
+  deleting an entry removes the file, and the next read is
+  `read …_PREVIOUS_FILE: open …: no such file or directory`, a refused reload.
+- One Secret swaps all its files together, so the write order above is the
+  orchestrator's concern there; it still applies to files written by hand.
 
 ## Write a secret
 
@@ -78,6 +227,8 @@ never rotated is on version 1 without saying so: every stored secret carries
 | `CLEAT_SECRET_MASTER_KEY_PREVIOUS` | the key being retired: **read only**, never used to write |
 | `CLEAT_SECRET_MASTER_KEY_PREVIOUS_VERSION` | its version; **required** with the previous key |
 
+Each also has a `_FILE` form; see [Read the key from a file](#read-the-key-from-a-file).
+
 Half a configuration is an error, not a default: a previous key with no version,
 a version with no key, and two versions holding the same key are all refused at
 startup, because each has an obvious reading that is not yours and guessing would
@@ -88,7 +239,8 @@ To move from version 1 to version 2:
 1. Generate the new key. Give **every worker** `CLEAT_SECRET_MASTER_KEY=<new>`,
    `CLEAT_SECRET_MASTER_KEY_VERSION=2`, `CLEAT_SECRET_MASTER_KEY_PREVIOUS=<old>`,
    `CLEAT_SECRET_MASTER_KEY_PREVIOUS_VERSION=1`, and give `cleatctl` the same.
-   Each worker logs the versions it can open (never the keys).
+   (Each variable may use its `_FILE` form instead.) Each worker logs the versions
+   it can open (never the keys).
 2. **You do not have to time this by hand.** Every worker publishes the key
    versions it can open in `admin.workers`, and a write at version *v* —
    `set-secret` under the new key, and every row `reseal-secrets` moves — is
@@ -98,7 +250,9 @@ To move from version 1 to version 2:
    attempt.
 3. `cleatctl reseal-secrets --dry-run` reads and verifies every secret and writes
    nothing. Then run it without `--dry-run`.
-4. When it reports nothing left on version 1, remove the `_PREVIOUS` variables.
+4. When `reseal-secrets` (and `reseal-deployment-secrets`, if this deployment holds
+   deployment secrets) report nothing left on version 1, remove the `_PREVIOUS`
+   variables (or, with the `_FILE` forms, empty the `_PREVIOUS` files).
 
 `reseal-secrets` is online and can be interrupted and re-run. It verifies the new
 ciphertext opens **before** it writes, and its write is conditional on the row
@@ -110,8 +264,8 @@ it reports by tenant and name and never skips.
 
 **A worker with no master key blocks every write.** It would fail the first
 workflow that resolves the secret, so `set-secret` is refused while one is live,
-and says which. Configure `CLEAT_SECRET_MASTER_KEY` on it, or wait for it to stop
-(a stopped worker leaves the registry within seconds).
+and says which. Configure `CLEAT_SECRET_MASTER_KEY` (or its `_FILE` form) on it, or wait
+for it to stop (a stopped worker leaves the registry within seconds).
 
 **Waiting.** A worker holds a database lock while it starts (it publishes its keys
 and reads every stored secret under it), and a write holds it briefly. Each waits
