@@ -2,7 +2,8 @@
 """Parsers and arithmetic for the cleat#4395 GOMEMLIMIT measurement. No database and no Docker.
 
     gml_parse.py --self-test            run the fixtures below (exit 0 pass, 1 finding, 2 could not read what it measures)
-    gml_parse.py --table raw.jsonl      print the summary tables the document quotes
+    gml_parse.py --table raw.jsonl [--load L]   print the summary tables the document quotes
+    gml_parse.py --phases raw.jsonl     print the large-heap rows split at the signal (recording phase against resume)
 
 Exit codes: 0 passed; 1 a finding (an assertion failed: go and look at the thing it names); 2 UNMEASURED (an input was absent or malformed: the
 check is broken, the subject may be fine).
@@ -233,6 +234,14 @@ def self_test():
     _eq("compile line", cl, {"compile_ms": 1012, "artifact_bytes": 52428800, "child_max_rss_kib": 570916}, fails)
     cj = parse_compile_line('{"msg":"component compiled in a child process","compile_ms":1012,"artifact_bytes":52428800,"child_max_rss_kib":570916}')
     _eq("compile line (JSON log)", cj, cl, fails)
+    # phase_values: final > pre (the resume set the peak), final == pre (the resume is only bounded), killed row with no pre-signal reading
+    PRE = {"cg_peak": 1000 * MIB, "go_inuse_mib": 11.0, "rss_anon_kib": 180 * 1024, "nongo_low_mib": 160.0, "nongo_high_mib": 169.0, "ws_ratio": 0.09}
+    up = phase_values({"row": "a", "status": "ok", "cg_peak_mib": 1700.0, "max_ws_ratio_all": 0.7}, PRE, {"max_ws_ratio": 0.5})
+    _eq("phase: final > pre -> resume high-water is the final", (up[2], up[3], up[4], up[6]), (1000.0, 1700.0, "1700.0", 180.0), fails)
+    eq = phase_values({"row": "b", "status": "ok", "cg_peak_mib": 1000.0, "max_ws_ratio_all": 0.4}, PRE, None)
+    _eq("phase: final == pre -> bounded, never 0 added", eq[4], "<= 1000.0", fails)
+    kd = phase_values({"row": "c", "status": "killed", "cg_peak_mib": 1419.0}, None, None)
+    _eq("phase: killed row has no resume figure and no pre-signal fields", (kd[2], kd[4], kd[5], kd[6]), (None, None, None, None), fails)
     # wrong input must be UNMEASURED (exit 2), each named
     for label, fn, want in [
         ("trailer without HeapReleased", lambda: parse_heap_trailer(TRAILER.replace("# HeapReleased = 10000000\n", "")), "HeapReleased absent"),
@@ -275,7 +284,7 @@ COLS = {
               "cg_peak_mib", "max_ws_ratio_all", "soft_crossed", "oom_kill", "gc_cycles_during", "gc_cpu_share_during", "gc_cpu_share_with_idle_during",
               "gc_cycles_idle_min", "gctrace_pct_cumulative", "worker_cpu_s", "burst_s", "burst_core_s", "driver_bound", "held_go_max", "held_py_max",
               "runs_completed", "runs_failed", "child_max_rss_kib", "compiles_seen", "threads_max"],
-    "bigheap": ["row", "rep", "status", "max_go_inuse_mib", "max_go_held_mib", "max_rss_anon_mib", "max_other_anon_mib", "go_inuse_loaded_mib", "rss_anon_loaded_mib",
+    "bigheap": ["row", "rep", "status", "max_go_inuse_mib", "max_go_held_mib", "max_rss_anon_mib", "max_other_anon_mib",
                 "cg_peak_mib", "max_ws_ratio_all", "soft_crossed", "pressure_seen", "oom_kill", "gc_cycles_during", "gc_cpu_share_during", "resume_s",
                 "resume_core_s", "worker_cpu_s", "runs_completed", "reason"],
     "softcross": ["row", "status", "runs_started", "runs_held", "stop_reason", "max_ws_ratio_all", "share_ws_ge_080", "max_pressure", "min_conc_limit",
@@ -284,23 +293,72 @@ COLS = {
 }
 
 
+def _read_rows(path):
+    try:
+        with open(path) as f:
+            return [json.loads(line) for line in f if line.strip()]
+    except (OSError, ValueError) as e:
+        raise Unmeasured("UNMEASURED: cannot read %s as JSON lines: %s (a failure of the check, not a finding about the rows)" % (path, e))
+
+
 def table(path, load=None):
-    rows = []
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    for ld in ([load] if load else list(COLS)):
+    rows = _read_rows(path)
+    loads = [load] if load else list(COLS)
+    if load and load not in COLS:
+        raise Unmeasured("UNMEASURED: unknown --load %r (known: %s)" % (load, ", ".join(COLS)))
+    printed = 0
+    for ld in loads:
         summ = [r for r in rows if r.get("phase") == "summary" and r.get("load") == ld]
         if not summ:
             continue
+        printed += 1
         cols = COLS[ld]
         print("\n### %s\n" % ld)
         print("| " + " | ".join(cols) + " |")
         print("|" + "---|" * len(cols))
         for r in summ:
             print("| " + " | ".join(_fmt(r.get(c), 2 if isinstance(r.get(c), float) and abs(r.get(c)) < 1 else 1) for c in cols) + " |")
+    if not printed:
+        raise Unmeasured("UNMEASURED: no summary rows selected from %s for load %s" % (path, load or "(any)"))
+    return 0
+
+
+def phase_values(s, pre, dur):
+    """One `bigheap` row split at the signal. `memory.peak` is a high-water mark, so final = max(recording, resume): the RESUME's own high-water is
+    the final value only when final > the pre-signal peak (the resume set it); when final == pre the resume's high-water is only bounded above by it
+    (`<= N`). The difference final - pre is NOT what the resume used (a lower recording peak inflates it), so it is not computed."""
+    pp = pre["cg_peak"] / MIB if pre and pre.get("cg_peak") is not None else None
+    fp = s.get("cg_peak_mib")
+    if pp is None or fp is None:
+        rhw = None
+    elif fp > pp + 0.05:
+        rhw = "%.1f" % fp
+    else:
+        rhw = "<= %.1f" % pp
+    rss = pre["rss_anon_kib"] / 1024.0 if pre and pre.get("rss_anon_kib") is not None else None
+    return [s["row"], s.get("status"), pp, fp, rhw, pre.get("go_inuse_mib") if pre else None, rss,
+            pre.get("nongo_low_mib") if pre else None, pre.get("nongo_high_mib") if pre else None,
+            pre.get("ws_ratio") if pre else None, dur.get("max_ws_ratio") if dur else None, s.get("max_ws_ratio_all")]
+
+
+PHASE_COLS = ["row", "status", "recording_peak_mib", "final_peak_mib", "resume_high_water_mib", "pre_go_inuse_mib", "pre_rss_anon_mib",
+              "pre_nongo_low_mib", "pre_nongo_high_mib", "pre_ws_ratio", "resume_max_ws_ratio", "max_ws_ratio_all"]
+
+
+def phases(path):
+    """Per `bigheap` row: the recording phase's memory.peak (the reading taken once all ten runs are suspended, BEFORE the signal), the row's final
+    memory.peak, the resume's own high-water where it is known, and the split of the worker process at the pre-signal reading."""
+    rows = [r for r in _read_rows(path) if r.get("load") == "bigheap"]
+    summ = [r for r in rows if r.get("phase") == "summary"]
+    if not summ:
+        raise Unmeasured("UNMEASURED: no bigheap summary rows in %s" % path)
+    print("| " + " | ".join(PHASE_COLS) + " |")
+    print("|" + "---|" * len(PHASE_COLS))
+    for s in summ:
+        pre = [r for r in rows if r["row"] == s["row"] and r.get("phase") == "loaded-pre-signal"]
+        dur = [r for r in rows if r["row"] == s["row"] and r.get("phase") == "during"]
+        v = phase_values(s, pre[0] if pre else None, dur[0] if dur else None)
+        print("| " + " | ".join(x if isinstance(x, str) else _fmt(x, 2 if isinstance(x, float) and abs(x) < 1 else 1) for x in v) + " |")
     return 0
 
 
@@ -310,8 +368,10 @@ def main(argv):
             return self_test()
         if "--table" in argv:
             return table(argv[argv.index("--table") + 1], argv[argv.index("--load") + 1] if "--load" in argv else None)
-    except Unmeasured as e:
-        print(str(e))
+        if "--phases" in argv:
+            return phases(argv[argv.index("--phases") + 1])
+    except (Unmeasured, IndexError) as e:
+        print(str(e) if isinstance(e, Unmeasured) else "UNMEASURED: missing argument")
         return 2
     print(__doc__)
     return 2

@@ -10,6 +10,7 @@ GOMEMLIMIT is set only in the environment of the measured container, from --limi
 """
 import argparse
 import base64
+import calendar
 import concurrent.futures as cf
 import json
 import os
@@ -144,7 +145,7 @@ class Row:
     def ident(self, phase):
         a = self.a
         lim = None if a.limit == "unset" else int(a.limit.replace("MiB", ""))
-        return {"utc": utc(), "base_sha": self.sha, "image_id": self.image_id, "image_digest": self.image_digest, "row": a.label, "load": a.load,
+        return {"utc": utc(), "base_sha": self.sha, "image_id": self.image_id, "image_digest": self.image_digest, "image_tag": self.image, "row": a.label, "load": a.load,
                 "limit_label": a.limit_label or a.limit, "gomemlimit_mib": lim, "rep": a.rep, "compile_mode": a.compile, "concurrency": 10,
                 "extra_flags": self.extra, "phase": phase}
 
@@ -200,13 +201,14 @@ class Row:
             if c == 200:
                 break
             if sh(["docker", "inspect", "-f", "{{.State.Running}}", self.wk]).stdout.strip() != "true":
-                raise RuntimeError("worker exited at start: " + sh(["docker", "logs", "--tail", "15", self.wk]).stderr[-600:])
+                raise RuntimeError("worker exited at start: " + sh(["docker", "logs", "--tail", "15", self.wk]).stderr[-600:].replace(self.pw, "***"))
             time.sleep(1)
         else:
             raise RuntimeError("worker /metrics not up after 90 s")
         ins = sh(["docker", "inspect", "-f", "{{.State.StartedAt}}|{{.Image}}", self.wk]).stdout.strip()
         started, _ = ins.split("|")
-        self.proc_start = time.mktime(time.strptime(started[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        # calendar.timegm reads the struct as UTC; time.mktime(...) - time.timezone is an hour out under DST and would leave the GC window empty.
+        self.proc_start = float(calendar.timegm(time.strptime(started[:19], "%Y-%m-%dT%H:%M:%S")))
         self.proc_start = self.proc_start + 0.0  # container start; gctrace '@Ts' is seconds from process start (within ~0.1 s)
 
     def port(self, p):
@@ -262,7 +264,6 @@ class Row:
             r["refusals_pressure"] = r["refusals"].get("pressure", 0.0)
             r["compile_refused"] = sum(v for k, v in m.items() if k.startswith("cleat_workflow_releases_total") and "component_compile_refused" in k)
             r["precompile_fallbacks"] = gp.metric_sum(m, "cleat_component_precompile_fallbacks_total")
-        r["raw_heap"] = body if (c == 200 and isinstance(body, str) and False) else None
         return r
 
     def sampler(self):
@@ -295,7 +296,7 @@ class Row:
 
     def spot(self, phase, **kw):
         r = self.read()
-        d = self.emit(phase, **{k: v for k, v in r.items() if k != "raw_heap"})
+        d = self.emit(phase, **r)
         d.update(kw)
         return r
 
@@ -522,8 +523,7 @@ class Row:
         self.summ["k"] = k
         if not done:
             self.summ["status"], self.summ["reason"] = "failed", "%d of 10 completed in 300 s" % self.summ["runs_completed"]
-        # the sample with the largest HeapInuse, saved for pprof attribution
-        c, body = http("GET", self.pprof + "/debug/pprof/heap", timeout=30)
+        # No heap profile is saved: the transient is over before the readings above, so a profile taken here would not attribute it (UNMEASURED).
 
     def load_softcross(self):
         self.deploy("idleheld", os.path.join(G, "wasm/idleheld/main.wasm"))
@@ -539,9 +539,6 @@ class Row:
             ratio = s["ws_ratio"]
             if ratio >= 0.82:
                 reason = "ratio %.3f >= 0.82" % ratio
-                break
-            if ratio >= 0.90:
-                reason = "ratio >= 0.90 hard stop"
                 break
             mx = s["cg_max"] / MIB
             gap = (0.84 * mx - s["cg_ws"] / MIB)
@@ -589,7 +586,7 @@ class Row:
         time.sleep(0.5)
         S = self.summ
         w = [s for s in self.samples if "error" not in s]
-        loaded = [r for r in self.rows if r["phase"].startswith("loaded-") and "rss_anon_kib" in r]
+        loaded = [r for r in self.rows if re.match(r"loaded-\d", r["phase"]) and "rss_anon_kib" in r]
         last = w[-1] if w else {}
         summ = {"load": a.load}
         if loaded:
@@ -667,7 +664,7 @@ def main():
     os.makedirs(G, exist_ok=True)
     row = Row(a)
     row.sha = sh(["git", "rev-parse", "HEAD"]).stdout.strip()
-    insp = sh(["docker", "image", "inspect", "-f", "{{.Id}}|{{index .RepoDigests 0}}", "ghcr.io/cleat-team/cleat-worker:develop-" + row.sha]).stdout.strip()
+    insp = sh(["docker", "image", "inspect", "-f", "{{.Id}}|{{range .RepoDigests}}{{.}}{{end}}", row.image]).stdout.strip()
     row.image_id, row.image_digest = (insp.split("|") + ["", ""])[:2]
     row.extra = None
     status, reason, rc = "ok", None, 0

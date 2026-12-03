@@ -36,3 +36,10 @@ python3 -I testdata/gomemlimit-mixed/gml_parse.py --self-test
 - One row removes its own worker, PostgreSQL and network on every exit path (`docker rm -f -v`, `docker network rm`). The database password is
   generated per row, never printed and never written to a row.
 - The worker runs with `--memory 2g --memory-swap 2g`, so a heap-heavy row ends in an OOM kill, recorded in `memory.events`, and not in swap.
+
+## What the row fields mean
+
+`base_sha` in `raw.jsonl` is `git rev-parse HEAD` of the checkout the driver ran in, not the base the image was built from: in the committed rows it is
+the branch's own docs commit for 25 of 28 summary rows, and `image_id`/`image_digest` are empty on those rows (the driver then inspected a
+`develop-<checkout sha>` tag that does not exist for a branch commit). The driver now inspects the tag in `$TMPDIR/gml/image-tag` and records it as `image_tag`;
+the committed rows were not regenerated, and all of them ran the one image named in the document header. `gml_parse.py --phases` splits the large-heap rows at the signal.
