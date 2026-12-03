@@ -1,6 +1,6 @@
-# The change feed (switching it on, and what writes it)
+# The change feed (switching it on, what writes it, retention and resync)
 
-The route that reads the feed, `GET /api/workflows/changes` (without `wait`), is described in [the reference page](../reference/change-feed.md). This page is the operator's side: the switch, and what writes the feed.
+The route that reads the feed, `GET /api/workflows/changes` (without `wait`), is described in [the reference page](../reference/change-feed.md). This page is the operator's side: the switch, what writes the feed, how long it keeps rows, and what to do after a `410`.
 
 Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server and MySQL have none of this.
 
@@ -40,7 +40,45 @@ Each returns the new epoch. The owner of the tables, a superuser and `cleat_app`
 
 Each call first takes an exclusive advisory lock, which waits for every holder of the shared side. The triggers take the shared side whenever a write could emit, so a switch never overlaps a write that read the old setting (MEASURED with an explicit lock holder by `TestEnablingTheChangeFeedWaitsForAnInFlightWriter`, and with a real write by `TestEnablingTheChangeFeedWaitsForARealWriterThatReadItOff`). A call whose `change_feed_meta` row is missing raises SQLSTATE `55000` and changes nothing (migration 015; MEASURED by `TestTheChangeFeedSwitchRefusesAMissingMetaRow`).
 
-`reset-epoch` and the restore runbook come with later slices.
+The retention setter (`admin.change_feed_set_retention`, `cleatctl change-feed set-retention`), `reset-epoch` and the restore runbook come with the next slice.
+
+## Retention
+
+**One value per database: `change_feed_meta.retention`, 7 days by default (migration 014). That default is a proposal; it is not derived from any measurement** (design section 11, answer 9). There is no setter yet: it comes with the next slice, together with `reset-epoch`.
+
+**When it runs.** In the worker's retention loop, once at start and then every 24 hours (READ: `retentionLoop`, `runRetentionSweepAt` in `cmd/cleat-worker/setup.go`). It covers the worker's own tenant and, with `--claim-across-tenants`, every other tenant the worker serves, in the same pass that applies the run-retention flags to them. **It does not depend on those flags**: a worker whose three flags (`--retention-days`, `--completed-workflow-retention-days`, `--dead-letter-retention-days`) are all 0 still runs the loop, so the loop now runs on every PostgreSQL worker, and `cleat_retention_last_run_timestamp` moves on workers where it did not, whether or not the feed is on (MEASURED by `TestTheRetentionLoopSweepsTheChangeFeedWhateverTheRunRetentionFlags`). With the feed off a tick reads `change_feed_meta`, finds it off and deletes nothing. The feed's retention is not the operator's flags: a run purged by `--completed-workflow-retention-days` writes a `deleted` row, which the feed keeps for its own window.
+
+**The rule, and why the mark is a position and not a time.** For each tenant, in one transaction, the sweep finds P, the highest position among the tenant's rows that are older than `now() - retention` **and** below the visibility bound the read uses; deletes **every** row of the tenant at or below P, including rows that are newer by time; and sets the tenant's low-water mark to P, never lowering it. A cursor below the mark answers `410`. The mark is a position because on PostgreSQL time order and position order can disagree: a row with a later time can have a lower transaction id than a row with an earlier time. A mark at "the lowest row kept" would let a cursor sit between a deleted row and a kept one and skip the deleted row with no `410` (MEASURED by `TestASweepDeletesAPrefixInCursorOrderSoACursorBetweenTwoInterleavedRowsIsExpired`). A row written by a transaction still open is never deleted, and the mark never passes it (MEASURED by `TestASweepNeverPassesARowOfAnOpenTransaction`). The delete and the mark commit together (MEASURED by `TestASweepThatFailsBetweenTheDeleteAndTheMarkLeavesNeitherDone`).
+
+**What it costs while it runs.** The sweep's transaction holds a transaction id from its `DELETE` to its commit. While it is open, the visibility bound cannot pass that id, so every consumer on the cluster gets an empty page with an unchanged `next` (the effect of a long transaction described in the reference page). And `admin.change_feed_disable` / `_enable` wait for it (their `TRUNCATE` needs an exclusive lock), so a switch during a sweep also makes every write that emits a feed row wait (INFERRED from PostgreSQL lock semantics and migrations 015's `TRUNCATE`; not measured). Both last as long as the delete does.
+
+**Several workers.** Every worker runs the loop, so a tenant is swept once a day by each worker that serves it. The mark never goes down, so concurrent sweeps agree (MEASURED for the clause by `TestASweepNeverLowersTheLowWaterMark`; the race between two real sweepers is INFERRED). Two deletes over overlapping rows can deadlock; the loser logs an Error and tries again at the next tick, 24 hours later (INFERRED).
+
+**Other tenants depend on the worker's own sweep.** `change_feed_meta` is one row per database, so the worker's own sweep reads the switch for all of them. If the own sweep fails, the other tenants' feeds are not swept in that tick, and their run-retention arms still are; the only signal is the Error `retention: change feed sweep`, once per tick (MEASURED by `TestTheRetentionLoopSweepsTheChangeFeedWhateverTheRunRetentionFlags`, the subtest of a failing own feed sweep).
+
+**Heads.** `workflow_change_heads` has no `deleted` column: a head is swept when its run no longer exists and its `changed_at` is older than the cutoff. The head of a live run is never deleted, because that would restart its `change_seq` (MEASURED by `TestASweepDeletesATombstoneHeadOlderThanTheCutoffAndKeepsTheRest`). If a run id is reused after its head was swept, the trigger recreates the head and the new run's rows start again at `change_seq` 1 (READ: migration 016, the head's `INSERT ... ON CONFLICT DO NOTHING`). A consumer applies a `created` row whatever its `change_seq` (design section 5); one that does not drops the new run's rows silently. UNMEASURED end to end.
+
+**Isolation.** A sweep of one tenant touches no other tenant's rows, mark or heads (MEASURED by `TestASweepForOneTenantTouchesNoOtherTenantsRowsMarksOrHeads`, on a connection that bypasses row-level security, so that only the sweep's own `tenant_id` predicate protects the other tenant).
+
+**What it does not cover.**
+
+* The admin retention sweep and its preview (`runRetentionSweepWindow`, `previewRetentionSweepWindow`) neither sweep the feed nor report it. The feed is swept by the worker loop only.
+* A sharded worker does not sweep: its store has no sweeper (the sharded-worker refusal is a later slice).
+* **No index serves the sweep's `changed_at` scan**, and this slice adds no migration. Its cost on a large feed is UNMEASURED; the first sweep after a long time on a busy tenant is the one to watch.
+
+**A restore into another cluster, until `reset-epoch` ships.** The restored `workflow_change_marks` carries the old cluster's transaction ids. `after=latest` still answers `200`, but the cursor it returns sits below the restored mark, so every read from it answers `410` and a resync never advances. The restored rows carry old-cluster ids too, which are above the new cluster's visibility bound, so the sweeper never deletes them (INFERRED from design section 4; not measured). Recover with `admin.change_feed_disable` then `admin.change_feed_enable`, which truncate `workflow_change_marks` with the other two tables (READ: migration 015, which redefines both functions).
+
+## Resync after a `410`
+
+A consumer lands here when a read answers `410 change_feed_cursor_expired`: the cursor is from another epoch, is ahead of the feed's high-water mark, or is below the tenant's low-water mark (it fell behind retention, or the feed was reset). The procedure is design section 6:
+
+1. **Take `after=latest` first** and keep its `next`, so that nothing that changes while you list is missed.
+2. **List the definition's runs with state:** page `GET /api/workflows?def_name=...&include=state`.
+3. **Build a fresh projection from the list, or mark-and-sweep the existing one:** mark every run of the old projection, unmark each listed run as you apply it, and delete what is still marked (those runs are gone).
+4. **Seed each run with `change_seq = 0` and the `state_version` the list gave.** Replace the stored `change_seq`, not just the state: the feed's bookkeeping may have restarted lower than the value the consumer holds.
+5. **Consume from the cursor of step 1.** A `created` row is applied whatever its `change_seq` (design section 5).
+
+Taking the cursor first is what makes the list safe to read late: a change committed after the cursor is delivered again by the feed and is applied or ignored by the consumer rule. A cursor taken after the list can miss changes made during it.
 
 ## A dropped tenant
 
