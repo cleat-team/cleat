@@ -7697,7 +7697,10 @@ func (w *Worker) memoryReloadLoop() {
 // only one of them is safe to default on.
 func (w *Worker) retentionLoop(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int) {
 	defer w.wg.Done()
-	if retentionDays <= 0 && completedWorkflowRetentionDays <= 0 && deadLetterRetentionDays <= 0 {
+	// The change feed's sweeper (cleat#4553) is independent of the three run-retention flags: the loop also runs when
+	// all three are 0 if the store can sweep the feed. That is every PostgreSQL worker, whether or not the feed is on:
+	// with it off, a tick reads change_feed_meta, finds it off and deletes nothing.
+	if retentionDays <= 0 && completedWorkflowRetentionDays <= 0 && deadLetterRetentionDays <= 0 && !w.changeFeedSweepable() {
 		return
 	}
 	interval := w.retentionInterval
@@ -8231,12 +8234,33 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 				"worker_id", w.id, "count", deleted, "older_than", cutoff)
 		}
 	}
+	// The change feed's own retention (cleat#4553): independent of the three flags above, and of whether any of them
+	// failed. Its failure does NOT set ownFailed: that flag's one consumer is the gate in front of the other tenants'
+	// pass, and a feed fault that keeps happening (a scan that times out, repeated deadlocks between workers) must not
+	// also stop every other tenant's run retention. A failed sweep leaves feedOn false, which skips the other tenants'
+	// feed arm and nothing else.
+	feedOn := false
+	if sw, ok := w.store.(engine.ChangeFeedSweeper); ok {
+		r, err := sw.SweepChangeFeed(w.ctx)
+		if err != nil {
+			w.logger.ErrorContext(w.ctx, "retention: change feed sweep", "worker_id", w.id, "error", err)
+		} else {
+			feedOn = r.Enabled
+			if r.RowsDeleted > 0 || r.HeadsDeleted > 0 {
+				w.logger.InfoContext(w.ctx, "retention: swept the change feed", "worker_id", w.id,
+					"rows", r.RowsDeleted, "heads", r.HeadsDeleted, "low_water_xid", r.LowWater.XID, "low_water_seq", r.LowWater.Seq, "bound", r.Bound)
+			}
+		}
+	}
 	// The other tenants, each through its own store (cleat#3572), after the
 	// worker's own arms and only if none of them failed: a failure of THIS
 	// worker's database stops the sweep here, and everything below is about other
-	// tenants.
-	if !ownFailed {
-		w.retentionOfOtherTenants(sweptAt, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays)
+	// tenants. The change feed's arm is not one of these: its failure skips only
+	// the other tenants' feed sweep (feedOn is false), so a fault in the feed
+	// cannot stop run retention.
+	anyFlag := retentionDays > 0 || completedWorkflowRetentionDays > 0 || deadLetterRetentionDays > 0
+	if !ownFailed && (anyFlag || feedOn) {
+		w.retentionOfOtherTenants(sweptAt, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays, feedOn)
 	}
 	w.Metrics.SetRetentionLastRunTimestamp(w.ctx, time.Now().Unix())
 }
@@ -8264,8 +8288,12 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 // failing for a tenant does not stop that tenant's other arms or any other tenant.
 // What was removed is counted across tenants into the same counters, with no
 // per-tenant label.
-func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int) {
-	var events, cleared, completed, deadLettered int64
+//
+// The change feed's arm (cleat#4553) is gated on sweepFeed, the feed's own switch, and
+// not on the flags: its retention is change_feed_meta.retention, one value per
+// database. It runs in this same pass, so a tick opens each tenant's store once.
+func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, sweepFeed bool) {
+	var events, cleared, completed, deadLettered, feedRows, feedHeads int64
 	w.sweepOtherTenants("retention", func(ctx context.Context, _ string, st engine.WorkflowStore) (int64, error) {
 		var first error
 		note := func(err error) {
@@ -8292,8 +8320,19 @@ func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, compl
 			deadLettered += n
 			note(err)
 		}
+		if sweepFeed {
+			if sw, ok := st.(engine.ChangeFeedSweeper); ok {
+				r, err := sw.SweepChangeFeed(ctx)
+				feedRows += r.RowsDeleted
+				feedHeads += r.HeadsDeleted
+				note(err)
+			}
+		}
 		return 0, first
 	})
+	if feedRows > 0 || feedHeads > 0 {
+		w.logger.InfoContext(w.ctx, "retention: swept the change feed of other tenants", "worker_id", w.id, "rows", feedRows, "heads", feedHeads)
+	}
 	if events > 0 {
 		w.Metrics.RecordEventsDeleted(w.ctx, events)
 		w.logger.InfoContext(w.ctx, "retention: deleted expired event rows of other tenants", "worker_id", w.id, "count", events)
@@ -8309,6 +8348,12 @@ func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, compl
 	if deadLettered > 0 {
 		w.logger.InfoContext(w.ctx, "retention: deleted dead-lettered workflows of other tenants", "worker_id", w.id, "count", deadLettered)
 	}
+}
+
+// changeFeedSweepable reports whether the worker's own store can sweep the change feed (*engine.PostgresStore only).
+func (w *Worker) changeFeedSweepable() bool {
+	_, ok := w.store.(engine.ChangeFeedSweeper)
+	return ok
 }
 
 func (w *Worker) memoryCleanupLoop(maxSamples int) {
