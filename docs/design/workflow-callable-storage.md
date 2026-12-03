@@ -142,3 +142,170 @@ Every open question in this document is a row here, each with a recommendation a
 
 ---
 
+## 4. Decision: the functions, their shapes, and response size
+
+Function names are scoped to their plugin (the registry is per plugin), so `get` in `kvstore` does not collide with `get` in `blobstore` (READ, `plugins/pgvector/host_functions.go:14-15`). All six are registered with `plugin.RegisterTyped`, so `cleat-gen plugin-client` can generate the Go client (rows 31, 4).
+
+### 4.1 The functions
+
+| Plugin | Function | Request fields | Response fields |
+|---|---|---|---|
+| `kvstore` | `get` | `key` | `found`, `value` (absent when not found or `too_large`), `version`, `too_large`, `size` |
+| `kvstore` | `put` | `key`, `value`, `expected_version` (optional) | `written` (true when it wrote), `created`, `version`, `conflict`, `current_version`, `too_large` is **not** a response field: an oversize request is an error |
+| `kvstore` | `delete` | `key` | `deleted` (the key existed and is gone), `found` |
+| `kvstore` | `list` | `prefix`, `limit`, `after` (cursor) | `entries` (`key`, `version`, `size`; **no value**), `next` |
+| `eventstore` | `append` | `stream_id`, `event` | `sequence` |
+| `eventstore` | `read` | `stream_id`, `from_sequence`, `limit`, `max_bytes` (optional, never above the cap) | `events` (`sequence`, `event`, `created_at`, or `too_large` and `size`), `next` |
+
+`list` returns **no values**: a page of values can reach 1000 MiB through the HTTP shape (1000 items at `MaxValueSize` 1 MiB; DERIVED from rows 6 and 11), far above the 2 MiB host ceiling, and a workflow that wants a value calls `get`. `list` escapes `%` and `_` in the prefix, because the HTTP route does not (row 11); the escaping is a design point so a workflow's prefix is a prefix.
+
+`eventstore` has no `stream` function. The SSE stream is a long-lived HTTP response polled once a second, and a host call returns one recorded answer; the stream has no meaning for a workflow (row 3). A workflow that wants to wait for the next event polls `read` from a cursor, or uses `await_event`.
+
+### 4.2 How a workflow tells outcomes apart
+
+A function's Go error becomes errCode 1 with its message (row 20), and **there is no typed error code**. A workflow that must tell a conflict from a missing key would parse the message, and a message is not a contract. So:
+
+| Failure | Becomes | Why |
+|---|---|---|
+| a missing key on `get` | `found: false` | an answer, recorded and replayed as one |
+| a version mismatch on `put` | `conflict: true`, `current_version: N`, no write | a workflow's normal control flow, not a failure; the HTTP `409` is the same fact |
+| a missing key on `delete` | `deleted: false` | the same |
+| a value or page over the cap | `too_large: true`, `size: N`, no value | section 4.3 |
+| a missing or unusable tenant, an over-long key, a request over the cap, an invalid input | an **error** | the call is wrong, not the world; retrying it unchanged does not help |
+| a database failure | an **error** | transient; the engine's retry policy applies |
+
+**Options.** (a) typed fields as above; (b) every failure an error, with the HTTP status in the message; (c) a mix, errors for conflicts. **Recommendation (row 4): (a).** Cost: the response types carry optional fields, which every wrapper must model, and a workflow that ignores `conflict` loses a write silently, so each wrapper documents it. A conflict returned as an error would instead be retried by a durable-call retry policy and fail again every time.
+
+### 4.3 Response and request size (rows 5, 5a, 5b, 5c)
+
+Three quantities exist and the document keeps them apart (rows 35 to 37): the **2 MiB** host ceiling, the **1 MiB** entry-point region, and the **per-SDK first-call buffer**, of which the smallest is Java's fixed **64 KiB**. `MaxValueSize` and `MaxEventSize` are 1 MiB, so a value written through HTTP can exceed every SDK's first-call buffer and Java's permanently. A `get` that returns it fails with errCode 7 on every attempt in Java and on the first call in Go, Rust and TypeScript (DERIVED from rows 35 and 37); that is the defect to name.
+
+**The length that matters is the encoded response, not the stored value** (row 38). So the recommended rule is: the function marshals its response, measures the result against the cap, and only then decides `too_large`. For a page it adds entries while the encoded page stays under the budget. A rule stated on the stored length leaves exactly the defect it is meant to close.
+
+**The request is a second bound.** A function receives a decoded `Req` (row 21); it can measure its own re-encoded request plus the static names, which bounds the decoded payload, not what the guest sent. The Java truncation (row 39) is an SDK defect this document names and does not design around; the Java test below settles the wire case.
+
+| Option | Cost |
+|---|---|
+| (i) a host-call cap at or below the smallest first-call buffer, with a typed `too_large` (**recommended**) | a value over the cap is unreadable from a workflow (it is still readable over HTTP), so the cap is a product limit the owner sets; one new response field |
+| (ii) keep 1 MiB and accept errCode 7 | the named defect: a Java `get` fails forever |
+| (iii) a `max_bytes` request field each wrapper fills from its own buffer | per-SDK code, and a recorded answer that depends on which SDK asked |
+| (iv) make Java's buffer grow | an SDK change, and Go, Rust and TypeScript still fail the first oversize call |
+| (v) lower `MaxValueSize` for HTTP as well | a behaviour change for HTTP clients; not a storage-plugin decision alone |
+| (vi) a ranged read (`offset`, `length`) | new API and several calls per value |
+
+**Recommendation: (i)**, decided on the encoded length after `json.Marshal`, for a value and for a page; the cap is the owner's (row 5). `size` is the encoded length the function measured, not a stored length, which differs per dialect (row 10). **Key and stream id (row 5c):** at most 255 UTF-8 bytes, refused before any statement. The 255 counts characters on MySQL and UTF-16 code units on SQL Server, and every code point takes at least as many UTF-8 bytes as either, so 255 bytes fits all three (DERIVED). What an over-long key does on MySQL (an error under strict `sql_mode`, truncation otherwise) and on SQL Server is **UNMEASURED**; the function-level check makes it moot for host calls, and HTTP `PUT /kv/{key}` has no such check (row 9).
+
+**Tests (proposed) and the mutant each turns red.**
+- *Known-positive, `MaxValueSize`:* write a value of `MaxValueSize` through HTTP `PUT`, then call `get` from a Java and from a Python workflow. Expect `too_large` with `size`. Mutant: remove the size check; the Java test goes red with errCode 7.
+- *Known-positive, encoding:* a value whose stored length is under the cap but which is made of `<` characters (20 KiB of `<` inside one string encodes to about 120 KiB), read from a Java workflow. Expect `too_large`, not errCode 7. Mutant: measure the **stored** length instead of the encoded one; this test goes red with errCode 7 while the `MaxValueSize` test stays green, which is what shows the pair discriminates.
+- *Page:* `list` over keys whose values total more than 2 MiB returns no value bytes; `read` stops at the encoded byte budget with a `next` cursor, including a page of `<`-filled events. Mutant: stop on item count only.
+- *Request bound:* `put` with an encoded request over the cap is refused by the function. What a Java guest sends for an input over 64 KiB is **UNMEASURED**; a Java workflow calling `put` with a 70 KiB value and asserting the host's error settles it.
+- *Key length (row 5c):* a 256-byte key is refused with the same error on all three dialects and writes nothing; a key of 63 four-byte code points plus three ASCII bytes (255 bytes) succeeds on all three. The MySQL tables declare no character set, so they take the database's default, and under a three-byte character set a four-byte code point is refused at any length: the test either pins the character set it expects or is **UNMEASURED** on MySQL until `SHOW CREATE TABLE kv_store` is read on the test database. Mutant: remove the check; the 256-byte case then passes on PostgreSQL and errors differently on the other two.
+
+---
+
+## 5. Decision: replay policy per function
+
+**The heart of it.** Every host call from a workflow is a recorded step, executed at least once (rows 17, 18): the function runs, the worker dies, the event is not recorded, and the step runs again on resume. A plugin call has no write-ahead intent, so the crash window is a **re-execution**, not an ambiguity.
+
+### 5.1 The reads
+
+`get`, `list` and `read` write nothing, so re-running is safe (`Idempotent: true`); but a re-run on replay would hand the workflow a value it never branched on, because the world changes between the run and its replay, so `SameValueOnReplay: false` and a replay serves the recorded answer. That is how `pgvector.search` is registered, for the same reason (row 23). **Recommendation (row 6).** *Test:* register the function, replay a run whose `get` result has since changed, and assert the workflow sees the recorded value. Mutant: set `SameValueOnReplay: true`; the replay then sees the new value and the test goes red.
+
+### 5.2 The writes, and what a re-execution does without protection
+
+| Function | A crash-window re-execution without dedup |
+|---|---|
+| `put` (unconditional) | the version is bumped twice, the second `updated_at` overwrites the first |
+| `put` with `expected_version` | the first execution succeeded (version 3 to 4); the re-run finds version 4 and reports `conflict`, although the write happened |
+| `delete` | the second run reports `deleted: false` for a key the first run deleted |
+| `append` | a **second event** at the next sequence |
+
+None is safe to re-run, so none is `Idempotent`, and none can be re-invoked on replay (a write issued during a reconstruction of a past execution is a live write; this is why `pgvector.delete` is registered without the flag, row 23).
+
+### 5.3 Options
+
+| Option | What it is | Cost |
+|---|---|---|
+| (a) at-least-once, documented, a caller-supplied idempotency key | the workflow passes a key; the function dedups on it | every caller must remember; a forgotten key is a silent double write; the key must be unique per step, which the workflow cannot easily derive |
+| (b) **a dedup token derived in the plugin from `CallContext`, stored with the first result** | as `record_event` derives its row id from `(tenant, WorkflowID, RunID, Step)` | a dedup table per plugin and per dialect (a new migration in each plugin, three dialects), a retention sweep, and a change to `appendOnce` for `eventstore` |
+| (c) refuse the non-idempotent functions from a workflow | the workflow may read, not write | meets the issue's "keep a small piece of durable shared state" with half the answer |
+
+**Recommendation (row 7): (b).** Option (a) alone is rejected (row 8): it leaves the double write the default. A caller-supplied key may be added later as an override, as `record_event` has `EventID`, but never as the only protection.
+
+### 5.4 How option (b) is built, and the properties it needs
+
+- **The token** is derived **by the plugin**, not by the engine, from `CallContext`: a namespaced hash of tenant, function name, `WorkflowID`, `RunID` and `Step`, as `recordEventStepID` does with its own namespace prefix so it cannot collide with another key source (READ, row 22). `RunID` equals the workflow id today (row 19), so the token is effectively `(tenant, workflow, step)`.
+- **Why it is stable across a crash and an operator action:** `Step` is `guestStepAt(step)`, which does not count operator audit rows (row 19, cleat#4535), so an operator who inserts an audit row before the re-executed write does not shift the step and the token still matches.
+- **The table**, one per plugin (each plugin owns its tables and migrations): `(tenant_id, token)` primary key, the first result as JSON, `created_at`. A column would not do: a column on `kv_store` keeps only the last writer, and a column on the events table covers `append` but not `put` or `delete`. It carries a `tenant_id`, so the tenant-scope declaration guard applies (section 11).
+- **Atomicity is the property that makes it work.** The token lookup, the write and the token insert commit in **one** transaction (`PluginDB.Begin`, READ at `plugin/plugin.go:142`, used by `eventstore` append and by auditlog). If they commit separately, a crash between them leaves the write done and the token missing, and the re-run writes again.
+- **The concurrent duplicate.** Two executions of one step can race (a worker thought dead is still running, a retry beside the original). Both miss the token; the second's token insert fails on the primary key. It must classify that error as a duplicate key **per dialect** (PostgreSQL 23505, MySQL 1062, SQL Server 2627 and 2601), roll back its whole transaction (the write included), read the stored result in a fresh statement and return it. No exported classifier exists in `plugin/`; per-plugin ones exist (`plugins/ratelimiter/middleware.go:298`, `plugins/tenantquota/middleware.go:280`) and the engine's are not importable by a plugin (`engine/mysql_store.go:24`, `engine/mssql_errors.go:101`). **Recommend a private per-plugin copy of the dialect switch that matches 2601 as well as 2627.** A classifier is only a fix if the token-insert path calls it, so the test below must reach it; a function that is present, tested and called by nothing answers "does this handle X?" with yes.
+- **Why a stored first result and not just a flag:** the re-execution returns the first answer unchanged (`version: 4`), so the workflow sees one consistent history.
+
+### 5.5 What a non-writing or failed result does (row 7c)
+
+A write that did not write (a `conflict`, a `delete` of a missing key, a refused oversize request, any error) has no side effect to protect. **Recommendation: store a token only when the call wrote.** After a crash the first answer was never recorded, so a re-execution may answer differently from the lost first run without contradicting anything a workflow saw; an outcome that was recorded is never re-run, because the recorded answer is served. The alternative, storing every outcome, freezes a `conflict` for the life of the token, writes a row for a call that changed nothing, and gains nothing a workflow can observe. The cost of the recommendation is the case a reader will ask about: a `put` that conflicts, crashes, and re-runs may *succeed* on the second run. That is correct, and the document says so.
+
+### 5.6 The `eventstore.append` change is not free
+
+Row 7 is true for `kvstore` with a new statement in a transaction the function can open. **It is not implementable for `eventstore.append` against the code as it stands**, and slice S4 must price it:
+
+1. **`appendOnce` owns its transaction.** It calls `p.db.Begin(ctx)` and commits before returning (row 13). A host function cannot add the token insert to a transaction it never sees. The slice needs either `appendOnce` taking a dedup step to run inside its transaction, or an append-with-token variant that shares the head-lock and insert code.
+2. **A token collision looks like a stale sequence to the existing code.** `isPKConflict` matches any duplicate-key text (row 14), and `appendOnce` answers it by resyncing the stream head and inserting the event again at `MAX+1`. If the token insert's error reached that check, the path would write a **second event** at a new sequence instead of rolling back. The token insert therefore runs **before** the head upsert and the event insert, its error is wrapped in a sentinel, and the sentinel is checked with `errors.Is` before any text match.
+3. **The HTTP-level retry loop would swallow it.** `isRetryableAppendError` returns true for every duplicate-key error, and `handleAppend` retries up to `maxAppendAttempts = 32` before a 500 (rows 13, 14). The host-function path does not use that loop for a token collision: it returns the stored result. It may reuse the loop for a deadlock or serialisation failure, which carry no information about who should win.
+
+Ordering the token insert first also takes the cheap failure first: a duplicate never locks `event_stream_head`.
+
+### 5.7 Empty `RunID`, workflow-id reuse and continue-as-new (rows 7a, 7b)
+
+- **Empty `RunID` (row 7a):** no dedup, as `record_event` does, because a harness or an embedder that builds `CallContext` leaves it empty. The wrapper's documentation says so; a test pins it.
+- **Retry and re-replay (row 7b):** `RetryWorkflow` (`engine/admin_ops.go:214`) and `ReReplay` (`:116`) both resume from the existing history, so a recorded step is served and only an unrecorded one re-runs, which is the case to dedup (READ).
+- **Continue-as-new:** the successor is a new instance row with a **fresh id**, with the predecessor recorded in `continued_from` (READ, `engine/continue_as_new_chain_test.go:53`). DERIVED: its `RunID` differs, so it cannot hit its predecessor's token, and its `Step` restarting is harmless.
+- **Workflow-id reuse** (a client-supplied id, a deleted row): **UNMEASURED**; `grep -rn` for where `workflow_instances.id` is generated and whether a deleted id can be re-admitted settles it. If an id can be reused, a new run of the old id would hit an old token until the token's retention expires; that is why row 8a's retention matters.
+- **Is there a reset-to-step?** `grep -rniE 'reset|rewind' engine/admin_ops.go cmd/cleatctl/*.go` found none apart from `changefeed reset-epoch`, which is unrelated (READ at planning, to be re-run).
+
+### 5.8 Tests (proposed), each with its mutant
+
+Model them on the crash drivers: `engine/fault_injector.go` (`FaultWorkerCrash`) and the process-kill tests in `tests/crash/` (`TestCrashWithIdempotencyKeysDoesNotDuplicate`, `tests/crash/crash_test.go:197`, drives a kill between a call and its record for a `cleat_call`). **How a fault is placed between a plugin function's commit and the history record is UNMEASURED**; section 12 gives the question.
+
+1. **Crash after the transaction commits, before the history record.** The re-run returns the stored result: one version bump, no false conflict, one event. Mutant: skip the token lookup; every case in the test goes red.
+2. **Fault inside the transaction, between the write and the token insert.** Nothing commits, and the re-run writes once. Mutant: split the transaction (commit the write, then insert the token in a second transaction); this test goes red with a double write while test 1 stays green.
+3. **Empty `RunID`:** no dedup, pinned. Mutant: dedup on an empty `RunID`; two distinct harness calls collapse into one and the test goes red.
+4. **Concurrent duplicate:** N executions of one step (the same `CallContext`) race on one write, **over several rounds** (for example six rounds of eight): expect one write and N identical results on each dialect. The window is milliseconds wide: a measured race of the same shape was caught by one round of eight about 40% of the time and by six rounds ten times in ten (CLAUDE.md, the rule on mechanisms wired to nothing), so the rounds are the argument, not padding. Mutant: return the duplicate-key error as a plain failure; the test goes red with an error result. A second mutant removes 2601 from the SQL Server classifier.
+5. **Operator audit row:** record a step, insert an operator audit row before it, re-execute the write: it still hits the stored token. Mutant: use the recorded step instead of `guestStepAt`; the test goes red with a second write.
+6. **`append` token collision:** a duplicate token returns the stored sequence and writes **no** second event, and `event_stream_head` does not advance. Mutant: let the collision reach `isPKConflict`; the test goes red with two events.
+
+---
+
+## 6. Decision: tenant isolation and the dialect rule
+
+**What the database does, and what it does not** (rows 24 to 30). On PostgreSQL and SQL Server the workflow's tenant reaches the plugin through the bridge and row-level security applies when the tenant is a UUID. On MySQL there is no such transaction; isolation rests on the `tenant_id` in every statement. A tenant that is empty or not a UUID reaches a function with no `tenantctx` (row 26); on PostgreSQL and SQL Server the policy then refuses the statement, and on MySQL nothing does.
+
+**The question (row 9): where does a storage function refuse a call whose tenant is missing or unparseable, per dialect?**
+
+| Option | Where | Cost |
+|---|---|---|
+| (1) inline in each function | the function, before any statement | no new API; thirteen plugins already write it this way (below), so the wording drifts |
+| (2) **a private helper per storage plugin** (recommended) | one function in each of `kvstore` and `eventstore`, called first by every host function | two small copies, no public API, one place per plugin to test |
+| (3) a new public helper in `plugin/` | `plugin/`, every plugin | public API, which could later replace the inline sites, but that is a separate change |
+| (4) refuse at the engine | `tenantScopedContext` or `beginTenantTx` | **out of scope**: this document does not propose a change to either (below) |
+
+**Recommendation (row 9): (2).** The helper reads `CallContext.TenantID` and parses it as a UUID, and returns an error naming the plugin before any statement runs, on **every** dialect. `auditlog` does exactly this (`no tenant context`, `tenant %q is not a UUID`); the census of inline refusals is the command `grep -rn 'no tenant context\|is not a UUID' plugins --include='*.go' | grep -v _test`, which printed 26 lines across 13 plugin directories on 2026-12-03 (a count of a growing population, so the document gives the command and not a figure for later use; the per-file counts sum to the line count). Because the session's tenant feeds both `CallContext.TenantID` and `tenantctx`, a tenant the helper accepts is one `tenantScopedContext` also accepted, so the policy's tenant and the statement's `tenant_id` agree (DERIVED from rows 24 and 26).
+
+**What backs it per dialect.**
+
+| Dialect | Refusal in the function | Backing |
+|---|---|---|
+| PostgreSQL | yes | the row-level policy on `kv_store` and the event tables (declared `TenantScoped`), as a second layer |
+| SQL Server | yes | the session-context policy, as a second layer |
+| MySQL | yes | **nothing beyond the statements' own `tenant_id`**; the function's refusal and the `WHERE tenant_id` are the whole defence |
+
+**Nothing here proposes or specifies a change to `tenantScopedContext`, `beginTenantTx` or MySQL isolation.** The storage function's own refusal is the only mitigation this document designs; the maintainers decide on the rest.
+
+**Tests (proposed).**
+- *No usable tenant:* a call with no tenant, and one with a non-UUID tenant, is refused and **writes nothing** (count rows before and after), on each dialect. Mutant: remove the helper call; on PostgreSQL and SQL Server the policy then refuses it instead (so the test must assert the **function's** error text, or it passes for the wrong reason), and on MySQL the call writes a row with a zero tenant and the test goes red.
+- *Cross-tenant known-positive:* seed a row of **another** tenant, then `get`, `put`, `delete`, `list` and `append` as the tenant under test, and assert the other tenant's row is neither read nor changed. Seed the row the policy must **exclude**, never one it would admit; and the tables must be non-empty, because a policy's `USING` clause is never evaluated over zero rows and a read then succeeds whatever the policy is. On MySQL it is statement-level. Mutant on MySQL: remove `tenant_id` from one statement.
+- *Skip ledger:* a test written for one dialect needs a ledger fragment in `scripts/skip-ledger.d/` (one file per declaration), and the test is run once per dialect with only that dialect's DSN set.
+
+---
+
