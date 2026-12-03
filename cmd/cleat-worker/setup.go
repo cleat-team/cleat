@@ -456,7 +456,32 @@ func (c *dbServiceCaller) resolveSecrets(ctx context.Context, service, operation
 	return resolved, nil
 }
 
+// refuseDotSegments refuses a service or operation name that is exactly "."
+// or "..": interpolated into {base}/call/{service}/{operation} it is a path
+// dot-segment, which a server may resolve one level up on the operator's own
+// host. validServiceName ([a-zA-Z0-9._-]+) admits both, and url.PathEscape
+// changes neither (every admitted character is unreserved, RFC 3986), so this
+// is the bound and the escape is not. Dots inside a name ("a.b", "...", "..x")
+// stay allowed. Permanent: the same name is refused next time. cleat#4515.
+func refuseDotSegments(service, operation string) error {
+	for _, n := range [...]string{service, operation} {
+		if n == "." || n == ".." {
+			return engine.NewPermanentError(service+"."+operation, "", fmt.Errorf(
+				"service %q operation %q: a name that is exactly %q is a path dot-segment and is refused before dialling",
+				service, operation, n))
+		}
+	}
+	return nil
+}
+
 // forwardToService POSTs a durable call to a registered service.
+//
+// WHAT IT TAKES FOR A RESULT (cleat#4515): 200, 201, 203 and 204 return the
+// body (an empty 204 returns the JSON literal null, so a typed call
+// unmarshals into a zero value); a success body over serviceResponseMaxBytes,
+// a 3xx (never followed), 202 and every other 2xx are PERMANENT errors; a name
+// that is exactly "." or ".." is refused before dialling; every other status
+// goes to serviceStatusError, whose classification is unchanged.
 //
 // TAKES THE BASE URL RATHER THAN READING c.benchSvcURL, which is the whole of
 // the change that turns a benchmarking hook into an extension point. Everything
@@ -464,8 +489,11 @@ func (c *dbServiceCaller) resolveSecrets(ctx context.Context, service, operation
 // header, the idempotency key, and an error classification that decides whether
 // the engine retries.
 func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service, operation, requestJSON, idempotencyKey string) (string, error) {
-	url := fmt.Sprintf("%s/call/%s/%s", baseURL, service, operation)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(requestJSON))
+	if err := refuseDotSegments(service, operation); err != nil {
+		return "", err
+	}
+	target := fmt.Sprintf("%s/call/%s/%s", baseURL, url.PathEscape(service), url.PathEscape(operation))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
 		return "", engine.NewPermanentError(service+"."+operation, "", fmt.Errorf("create request: %w", err))
 	}
@@ -500,6 +528,10 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 	// pool PER TENANT, not a shared one.
 	client := &http.Client{
 		Timeout: c.serviceCallTimeout,
+		// NOT FOLLOWED. The service chose the redirect target and the operator
+		// did not, and on 307/308 net/http would re-send the method, the body,
+		// Idempotency-Key and traceparent to it.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		// THE ENDPOINT IN HAND, not c.benchSvcURL. This forwarder now serves
 		// every registered service, so exempting the bench URL would grant a
 		// host this call is not dialling and refuse the one it is: every
@@ -514,15 +546,41 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 		return "", engine.NewTransientError(service+"."+operation, "", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, serviceResponseMaxBytes+1))
 	if err != nil {
 		return "", engine.NewTransientError(service+"."+operation, "", fmt.Errorf("read response: %w", err))
 	}
-	if resp.StatusCode != http.StatusOK {
+	op := service + "." + operation
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		// Permanent. Names the status and the word redirect; Location is NOT
+		// copied, because the service chose it and this text is written into
+		// history.
+		return "", engine.NewPermanentError(op, "", fmt.Errorf(
+			"service %s.%s answered %d, a redirect; a registered service call does not follow redirects",
+			service, operation, resp.StatusCode))
+	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusCreated,
+		resp.StatusCode == http.StatusNonAuthoritativeInfo, resp.StatusCode == http.StatusNoContent:
+		if len(body) > serviceResponseMaxBytes {
+			return "", engine.NewPermanentError(op, "", fmt.Errorf(
+				"response body from service %s.%s is larger than the %d-byte cap", service, operation, serviceResponseMaxBytes))
+		}
+		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
+			body = []byte("null") // a typed call unmarshals this into its zero value; "" fails to
+		}
+		slog.Debug("BENCH-SVC-CALL", "duration_ms", time.Since(t0).Milliseconds(), "body_bytes", len(body))
+		return string(body), nil
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		// 202 is "accepted", not a result; 205, 206, 207... are not a final result either.
+		return "", engine.NewPermanentError(op, "", fmt.Errorf(
+			"service %s.%s answered %d, which is not a result: a durable call takes 200, 201, 203 or 204",
+			service, operation, resp.StatusCode))
+	default:
+		if len(body) > serviceResponseMaxBytes {
+			body = body[:serviceResponseMaxBytes] // an error status keeps the cut it always had
+		}
 		return "", serviceStatusError(resp.StatusCode, body)
 	}
-	slog.Debug("BENCH-SVC-CALL", "duration_ms", time.Since(t0).Milliseconds(), "body_bytes", len(body))
-	return string(body), nil
 }
 
 // ResolveCall implements engine.AmbiguityResolver. cleat#1984.
@@ -538,8 +596,8 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 // answer "what happened to idempotency key X" implements that as another
 // route on itself, under the SAME service a workflow's own call reached. This
 // is a sibling of forwardToService rather than a reuse of it because
-// forwardToService collapses every non-200 into one classified error, and the
-// contract here is the status code itself (see the table below), not a
+// forwardToService collapses every status outside its success set into one
+// classified error, and the contract here is the status code itself (see the table below), not a
 // retry/non-retry classification of it.
 //
 // | status | outcome |
@@ -547,6 +605,9 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 // | 200 | AmbiguityResolved, response = body |
 // | 404 | AmbiguityNotSent -- the service has no record; never arrived |
 // | anything else, including a transport error or timeout | AmbiguityCannotSay |
+//
+// A 3xx is not followed (cleat#4515) and reaches "anything else": a redirect
+// to a host that answers 404 is not "not sent" from a host never sent the call.
 func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, idempotencyKey string) (string, engine.AmbiguityOutcome, error) {
 	e, ok := c.ambiguityLookup[service+"."+operation]
 	if !ok {
@@ -579,8 +640,9 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 	// durableCallClientTimeout's doc for why the timeout is derived rather
 	// than its own literal.
 	client := &http.Client{
-		Timeout:   c.serviceCallTimeout,
-		Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
+		Timeout:       c.serviceCallTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -591,7 +653,7 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: %w", service, operation, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, serviceResponseMaxBytes))
 	if err != nil {
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: read response: %w", service, operation, err)
 	}
@@ -629,9 +691,14 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 //
 // | status | outcome |
 // |---|---|
-// | 200 | IdempotencyReplayResolved, response = body |
+// | 200, 201, 203, 204 | IdempotencyReplayResolved, response = body (an empty 204 is "null", as forwardToService returns it; a body over serviceResponseMaxBytes is CannotSay, not a cut Resolved) |
 // | 409 | IdempotencyReplayRetryLater -- a request under this key is still being processed (Stripe's documented meaning for a concurrent same-key request) |
-// | anything else -- a 4xx other than 409 (e.g. a cached 402), 5xx, a transport error, or a timeout | IdempotencyReplayCannotSay |
+// | anything else -- 202, a 3xx (not followed), a 4xx other than 409 (e.g. a cached 402), 5xx, a transport error, or a timeout | IdempotencyReplayCannotSay |
+//
+// A service or operation named exactly "." or ".." is refused (CannotSay with
+// a permanent error) for a CONFIGURED operation, before any secret is resolved
+// and before dialling. An unconfigured operation still returns CannotSay with
+// a nil error, as above.
 func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, operation, requestJSON, idempotencyKey string) (string, engine.IdempotencyReplayOutcome, error) {
 	if !c.idempotencyKeyOps[service+"."+operation] {
 		return "", engine.IdempotencyReplayCannotSay, nil
@@ -643,6 +710,10 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		// validation ran, same reasoning as ResolveCall's identical guard.
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: no endpoint registered for service %q",
 			service, operation, service)
+	}
+
+	if err := refuseDotSegments(service, operation); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
 	// requestJSON is the ORIGINAL request the workflow wrote, which may
@@ -658,8 +729,8 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
-	url := fmt.Sprintf("%s/call/%s/%s", baseURL, service, operation)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(requestJSON))
+	target := fmt.Sprintf("%s/call/%s/%s", baseURL, url.PathEscape(service), url.PathEscape(operation))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: create request: %w", service, operation, err)
 	}
@@ -673,8 +744,9 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	// pooled, and durableCallClientTimeout's doc for why the timeout is
 	// derived rather than its own literal.
 	client := &http.Client{
-		Timeout:   c.serviceCallTimeout,
-		Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
+		Timeout:       c.serviceCallTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -684,12 +756,19 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: %w", service, operation, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, serviceResponseMaxBytes+1))
 	if err != nil {
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: read response: %w", service, operation, err)
 	}
 	switch resp.StatusCode {
-	case http.StatusOK:
+	case http.StatusOK, http.StatusCreated, http.StatusNonAuthoritativeInfo, http.StatusNoContent:
+		if len(body) > serviceResponseMaxBytes {
+			return "", engine.IdempotencyReplayCannotSay, fmt.Errorf(
+				"idempotency-key replay for %s.%s: response body is larger than the %d-byte cap", service, operation, serviceResponseMaxBytes)
+		}
+		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
+			body = []byte("null")
+		}
 		return string(body), engine.IdempotencyReplayResolved, nil
 	case http.StatusConflict:
 		return "", engine.IdempotencyReplayRetryLater, nil
@@ -698,7 +777,8 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	}
 }
 
-// serviceStatusError turns a non-200 from a called service into a classified
+// serviceStatusError turns a status outside forwardToService's success set and
+// outside 2xx and 3xx (those are decided there, cleat#4515) into a classified
 // error, preferring what the service SAID over what its status implies.
 //
 // TWO CHANNELS, IN ORDER.
@@ -788,6 +868,14 @@ func (c *dbServiceCaller) egressGuard(ctx context.Context) *engine.EgressGuard {
 // takes its own cap (--workflow-fetch-max-response-bytes) and refuses an
 // oversized body instead.
 const httpFetchMaxBody = 1 << 20
+
+// serviceResponseMaxBytes is the response-body cap for a call to a registered
+// service. forwardToService and ReplayUnderOriginalKey read one byte past it,
+// so "exactly the cap" and "more than the cap" can be told apart, as
+// guardedFetch does, and refuse a success body over it. ResolveCall still cuts
+// its lookup's body at this cap SILENTLY and records the cut body as resolved:
+// cleat#4515 S1 leaves that unchanged (TestResolveCall_BodyIsLimited pins it).
+const serviceResponseMaxBytes = 1 << 20
 
 func (c *dbServiceCaller) handleHTTPFetch(ctx context.Context, requestJSON, idempotencyKey string) (string, error) {
 	var req fetchRequest

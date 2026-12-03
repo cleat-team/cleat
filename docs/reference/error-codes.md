@@ -181,10 +181,26 @@ service orders.GetOrder not configured: no endpoint registered. Register one wit
 The guest sees this text prefixed with `call: `. The fix is a
 `--service-endpoints orders=https://...` entry on the worker (a restart with
 the flag, no rebuild), or a plugin. The worker POSTs the request JSON to
-`{base}/call/{service}/{operation}`. A `200` body is returned, and is cut at
-1 MiB without an error. Any other status makes the call raise in the
-workflow. A plain `h.DurableCall()` makes one attempt. `h.DurableCallWithRetry()`
-retries 408, 429 and 5xx, and stops at any other 4xx. The registered host may
+`{base}/call/{service}/{operation}`. A `200`, `201`, `203` or `204` reply is a
+result and its body is returned; an empty `204` returns `null`
+(`TestARegisteredServiceCallReadsOnlyAFinalResultAsSuccess`). These raise a
+**permanent** error, which `h.DurableCallWithRetry()` does not retry:
+
+- a service or operation named exactly `.` or `..`, refused before dialling
+  (`TestARegisteredServiceCallRefusesADotSegmentName`);
+- a `202` or another `2xx` that is not a result: `205`, `206` and the rest
+  (`TestARegisteredServiceCallReadsOnlyAFinalResultAsSuccess`);
+- a success reply whose body is over 1048576 bytes
+  (`TestARegisteredServiceCallRefusesABodyOverTheCap`);
+- any `3xx`, which is not followed, and whose `Location` is not copied into the
+  error (`TestARegisteredServiceCallDoesNotFollowARedirect`).
+
+Any other status makes the call raise in the workflow, as `serviceStatusError`
+decides it (READ): a service's structured error body states its own
+`retryable`, a 408, a 429 and a 5xx are retryable, and any other 4xx is
+permanent. A plain `h.DurableCall()` makes one attempt. `h.DurableCallWithRetry()`
+retries what is retryable. How many times the engine retries is UNMEASURED
+here: it needs a cross-package harness this change did not build. The registered host may
 be on a private address, see
 [A registered service on a private address](../operations/egress-policy.md#a-registered-service-on-a-private-address).
 
