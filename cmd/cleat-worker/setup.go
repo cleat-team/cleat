@@ -777,7 +777,8 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	}
 }
 
-// serviceStatusError turns a non-200 from a called service into a classified
+// serviceStatusError turns a status outside forwardToService's success set and
+// outside 2xx and 3xx (those are decided there, cleat#4515) into a classified
 // error, preferring what the service SAID over what its status implies.
 //
 // TWO CHANNELS, IN ORDER.
