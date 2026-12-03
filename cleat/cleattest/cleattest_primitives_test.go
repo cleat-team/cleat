@@ -1287,6 +1287,7 @@ func TestEveryHostCallIsWired(t *testing.T) {
 		// hook: a host that knows better overrides it, and the engine's WASM
 		// export does.
 		"WaitForEvent": "falls back to the composed loop over PluginCall and DurableAwaitSignals",
+		"WaitForEventResumable": "PROTOTYPE (cleat#4539, design H): unset, WaitForEvent falls back to the composed loop; nothing in-process ever interrupts",
 	}
 
 	opts := NewTestEnv().hostCallsOptions()

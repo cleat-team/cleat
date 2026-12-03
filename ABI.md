@@ -2243,3 +2243,23 @@ whole budget and then report a timeout for what is a plugin defect.
 `await_signals`, `signal_received`, `plugin_call` -- because every attempt routes through the
 fresh/replay dispatcher and every wait through `cleat_await_signals`' own replay arm. No new event
 type is introduced.
+
+#### 2.60a `cleat_wait_for_event_resumable` (PROTOTYPE, cleat#4539, design H; not merged)
+
+`cleat_wait_for_event` plus two parameters, and one more outcome. The host returns **call-error code 9 with error code 0** ("an update is pending") instead of suspending, and the SDK runs its ordinary update dispatch before calling again.
+
+```
+(func (import "env" "cleat_wait_for_event_resumable")
+  (param i32 i32 i32 i32 i32 i32 i32 i32 i64 i64 i64 i32 i32)
+  (result i64))
+```
+
+| Param | Type | Description |
+|---|---|---|
+| `plugin_ptr`..`names_len` | `i32` x8 | as `cleat_wait_for_event` |
+| `timeout_ms` | `i64` | total budget, used only when `deadline_ms` is 0 |
+| `deadline_ms` | `i64` | 0 on a first call; on a resumed call, the absolute durable deadline the previous outcome returned, used unchanged |
+| `start_attempt` | `i64` | the recheck schedule's index to continue from (0 on a first call) |
+| `out_ptr`, `out_max_len` | `i32` | output buffer |
+
+On call-error code 9 the buffer holds `D,K` in decimal: the absolute durable deadline and the next attempt. A guest that links only `cleat_wait_for_event` is never handed code 9.

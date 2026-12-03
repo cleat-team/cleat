@@ -121,6 +121,7 @@ func TestEveryHostCallIsExercisedByTheCompileFixture(t *testing.T) {
 	// whose scan no longer reaches the field, which is the failure the compositeRequires table exists to prevent.
 	viaMethod := map[string]struct{ method, importName string }{
 		"SideEffectRecorded": {"SideEffect", "cleat_side_effect_recorded"}, // cleat#4113
+		"WaitForEventResumable": {"WaitForEvent", "cleat_wait_for_event_resumable"}, // PROTOTYPE (cleat#4539, design H): reached through the SDK's WaitForEvent
 	}
 	_, _, _, _, fixtureUsage, _ := analyze(filepath.Join(testdataDir(t), "allhostcalls"))
 
