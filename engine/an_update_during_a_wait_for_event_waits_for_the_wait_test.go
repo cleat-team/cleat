@@ -5,8 +5,9 @@ package engine
 // cleat#4539, the spike's T0: an update that arrives while a run is suspended INSIDE WaitForEvent, driven end to end by a REAL guest on real wasmtime
 // (testdata/updatewaitforevent) against a claim-shaped plugin function, and measured.
 //
-// THIS FILE PINS A KNOWN LIMITATION OF cleat#4539. On develop the update is handled only when the wait returns (the event arrives, or the budget is spent):
-// the loop in wait_for_event.go records a plugin_call (the claim) and then an await_signals, and the SDK's poll sits in front of the FIRST plugin_call, where
+// THIS FILE PINS A KNOWN LIMITATION OF cleat#4539. On develop the update is handled only when the wait returns (the event arrives, or the budget is spent;
+// MEASURED by TestKnownLimitCleat4539... in this file, `go test ./engine/ -run TestKnownLimitCleat4539 -count=1 -v`). The mechanism is READ at develop
+// 215e80e2: the loop in wait_for_event.go records a plugin_call (the claim) and then an await_signals, and the SDK's poll sits in front of the FIRST plugin_call, where
 // it answers "nothing found" without consuming anything (ForeignFirst, updater.go). pollOverWait delivers only across a WAIT row, and a plugin_call is not one.
 // An engine change that fixes #4539 makes TestKnownLimitCleat4539... FAIL, on purpose: delete it or invert it in that change, deliberately.
 //
@@ -67,21 +68,19 @@ type uwfeWake struct {
 	V, Eps   int64
 	Rows     []EventType // the rows this segment APPENDED
 	Claims   int         // calls the claim function served in this segment
-	Resolved int         // promises resolved at the end of the segment
+	Resolved int         // promises resolved so far: a CUMULATIVE count (len(w.us.resolved)), not this segment's
 	Done     bool
-	Note     string
 }
 
 // uwfeMeasure is everything a row asserts on.
 type uwfeMeasure struct {
 	createdAtMs, handledAtMs, waitReturnedAtMs int64
-	budgetMs                                   int64 // virt[update_handler] + 60000: the loop's deadline is taken at its first host call, after that row
+	budgetMs                                   int64 // virt[update_handler] + 60000: the loop's deadline is taken at its first host call, after that row (READ: deadline := s.nowMs + timeoutMs, wait_for_event.go)
 	wakes                                      []uwfeWake
 	hist                                       []EventRecord
 	virt                                       []int64
 	maxEps, sumDelta                           int64
 	result                                     string
-	updateWakeNotes                            []string
 }
 
 // uwfeUpdateWakeExpect is what a segment that wakes the run for the update (and nothing else) must have done. It is a parameter of the driver and NOT a constant
@@ -379,7 +378,7 @@ func uwfeCheckSegment(t *testing.T, m *uwfeMeasure, w *uwfeWorld, k, nHist int, 
 			}
 			checkAwait(nHist, nHist+1)
 		case rows[0] == EventTypePluginCall && wk.Done && !uwfeHas(rows, EventTypeAwaitSignals):
-			// The wake that ends the wait by timeout: its first appended row is the claim (the claim comes before the remaining-budget check,
+			// The wake that ends the wait by timeout: its first appended row is the claim (READ at 215e80e2: the claim comes before the remaining-budget check,
 			// wait_for_event.go), then the guest's own dispatch point records the update it had waiting.
 			if wk.Claims != 1 {
 				fail("the wake that ends the wait by timeout must make 1 claim call")
@@ -434,7 +433,6 @@ func TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenT
 		{"b", []uwfeEvent{{50000, uwfeKindUpdate}}},
 	}
 	for _, r := range rows {
-		r := r
 		t.Run(r.name, func(t *testing.T) {
 			m := uwfeScenario(t, wasm, rt, wt, "", r.schedule, uwfeDevelopUpdateWake)
 			uwfeReport(t, r.name, m)

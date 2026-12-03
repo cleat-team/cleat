@@ -4,12 +4,13 @@
 // It registers an update handler that counts the updates it has applied, then waits for an external event through a claim-shaped plugin function
 // (claimplug/claim answers {"found":false} until the test sets a flag). testdata/updatelongwait waits with ONE AwaitSignals and testdata/updatedispatch
 // waits in one-second AwaitSignals slices; neither goes through the loop in engine/wait_for_event.go, whose claim row (a plugin_call) sits in front of every
-// wait row, so neither could show what that loop does with an update.
+// wait row (READ, at develop 215e80e2), so neither could show what that loop does with an update.
 //
 // Input {"mode":"own"} writes the loop's two rows BY HAND instead: a dispatch point, the claim, then an AwaitSignals of the loop's first slice. The
 // hazard test compares the rows the two modes record (cleat#4539, the spike's item 4).
 //
-// The guest sees how many updates were handled only after its wait returns, because the SDK dispatches updates at the dispatch points it has.
+// The guest sees how many updates were handled only after its wait returns, because the SDK dispatches updates at the dispatch points it has (READ:
+// cleat/runtime_signals.go; the test in engine/an_update_during_a_wait_for_event_waits_for_the_wait_test.go is the MEASUREMENT of when an update is handled).
 package updatewaitforevent
 
 import (

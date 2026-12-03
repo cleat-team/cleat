@@ -85,17 +85,17 @@ func TestAGuestsOwnClaimAndAwaitWriteTheRowsTheWaitForEventLoopWrites(t *testing
 	}
 }
 
-// Part 2: where a poll sits today, measured. An update is created once each shape has suspended, and the run is woken at V=2000.
+// Part 2: where a poll sits today, measured. It pins develop's outcome ({"", false}, {"own", true}); a fix to cleat#4539 flips the loop row and turns this red
+// for that reason: delete or invert it deliberately, as the pin in an_update_during_a_wait_for_event_waits_for_the_wait_test.go says. An update is created once each shape has suspended, and the run is woken at V=2000.
 func TestAnUpdateCreatedWhileAGuestsOwnClaimAndAwaitAreSuspendedIsDeliveredButNotWhileWaitForEventIs(t *testing.T) {
 	wasm, rt, wt := uwfeSetup(t)
 	for _, tc := range []struct {
 		mode          string
 		wantDelivered bool
 	}{
-		{"", false},   // the loop: the only poll sits in front of the first claim row
-		{"own", true}, // the SDK's AwaitSignals dispatch point puts a poll in front of the last row, a wait row
+		{"", false},   // the loop: the only poll sits in front of the first claim row (MEASURED by this test; READ: ForeignFirst, updater.go)
+		{"own", true}, // the SDK's AwaitSignals dispatch point puts a poll in front of the last row, a wait row (READ: cleat/runtime_signals.go; MEASURED by this test)
 	} {
-		tc := tc
 		name := "waitforevent"
 		if tc.mode == "own" {
 			name = "own"
