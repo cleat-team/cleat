@@ -1,18 +1,17 @@
 package engine
 
-// Check I of cleat_wait_for_event_resumable (cleat#4539, design H): an update that arrives INSIDE a slice of a wait_for_event is handled at the wake that follows it.
+// Checks I and F of cleat_wait_for_event_resumable (cleat#4539, design H): an update that is pending at a wake of a wait_for_event is handled at that wake.
 //
-// The loop records [plugin_call found:false, await_signals] pairs. Check I runs between the two, as a step that READS the await row the loop is about to record
-// or replay, and answers callErrorUpdatePending when an update is pending. It consumes nothing, so the SDK's poll then lands on that await row and pollOverWait
-// delivers the update, marked UpdateInterruptsWait; the SDK then calls the host again with the original deadline and the next attempt.
+// The loop records [plugin_call found:false, await_signals] pairs. The step runs between the two, after a claim that found nothing, and answers
+// callErrorUpdatePending when an update is pending. It consumes nothing; both checks hand their decision to the poll that follows, which does not decide again.
 //
-//   - Fresh: the await row is the LAST visible row, unanswered and unexpired, no update is open in this execution, and a request is pending (the store is read).
-//   - Replay: the await row is followed by an update_received marked UpdateInterruptsWait. The history decides and the store is not read, so a store that was emptied,
-//     or that now holds a different request, changes nothing.
+//   - Check I (an update that arrived INSIDE a slice). Fresh: the await row is the LAST visible row, unanswered and unexpired. Replay: the await row is followed by an
+//     update_received marked UpdateInterruptsWait. The poll lands on the await row and pollOverWait delivers the update, marked.
+//   - Check F (an update pending when a slice EXPIRES, or already pending when the wait starts): no await is recorded yet, the claim is the last row. Fresh: the
+//     spec's Fresh. Replay: the claim is followed directly by an UNMARKED update_received. The poll is a plain poll at the frontier and delivers from F's read.
+//   - Replay reads the history and never the store, so a store that was emptied, or that now holds a different request, changes nothing. Check F's replay does not
+//     even ask for a store; check I's still declines on a host with none, as in part 1.
 //   - Neither applies while an update is open in this execution: a wait made inside an update handler is that handler's own, and is not interrupted by its own request.
-//
-// There is no check at the frontier here (an update pending when a slice EXPIRES, before any await is recorded): that is the next part of cleat#4539, and its slot is
-// the spec's Fresh, which answers 0. Nothing below depends on it being absent.
 //
 // THE FILE'S LAYOUT IS DICTATED BY THE STOP-SITE SCAN (stop_correspondence_guard_test.go hostStopSitesIn): it names only `func (s *execSession) X(` methods and charges
 // the text between one method and the next to the first, so the package-level function that decides comes BEFORE every method in this file, as pollOverWait does.
@@ -24,31 +23,75 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
-// waitInterruptDecision is what check I decided, handed to pollOverWait so the delivery does not decide again on a clock, a stop flag or a store that moved
+// waitInterruptDecision is what check I or check F decided, handed to the poll (pollOverWait, pollUpdateStep.Fresh) so the delivery does not decide again on a clock, a stop flag or a store that moved
 // between the two.
 type waitInterruptDecision struct {
 	step    int
 	pending []UpdateRequestInfo
 }
 
-// peekWaitInterrupt is the Peek of waitForEventResumableStep: check I. rec is the record at the step, which is not consumed. It answers 0 (decline: the loop goes on
-// to the await) or the packed callErrorUpdatePending, whose buffer holds "D,K": the absolute durable deadline and the attempt to continue from.
-func peekWaitInterrupt(c *stepCtx, rec *EventRecord) int64 {
+// waitInterruptMayApply is the gate both checks share, on replay and fresh: no update is open in this execution and the session has not suspended. It does NOT ask
+// for a store: check F's replay arm reads only the history, so a host with no update store (cleatctl replay) replays an F history instead of diverging on it.
+func waitInterruptMayApply(s *execSession) bool {
+	return len(s.openUpdates) == 0 && s.suspendErr == nil
+}
+
+// waitInterruptPending is what both checks ask FRESH: the worker is not stopping, and a request this execution has not completed is pending.
+//
+// stopBeforeNewWork is written as an assignment and not as `if s.stopBeforeNewWork() {`, which java_sdk_stop_bit_parity_test.go counts: that count is of the places
+// where the HOST REFUSES A GUEST CALL. This declines and answers no stop word; the await or poll this falls through to is the site, and refuses on its own.
+func waitInterruptPending(c *stepCtx) ([]UpdateRequestInfo, bool) {
 	s := c.s
+	stopped := s.stopBeforeNewWork()
+	if stopped {
+		return nil, false
+	}
+	return s.pendingUpdatesForInterrupt(c.ctx)
+}
+
+// packWaitInterrupt writes "D,K" (decimal text the generated guest adapter parses without a JSON decoder) and packs callErrorUpdatePending.
+func packWaitInterrupt(c *stepCtx) int64 {
 	deadline, attempt := c.args.i1, c.args.i2
-	// The open-update gate, and the cases check I does not apply to: no store, a suspended session, a row that is not a signal wait.
-	if len(s.openUpdates) != 0 || s.engine.updateStore == nil || s.suspendErr != nil || rec.EventType != EventTypeAwaitSignals {
+	written, _ := c.s.writeResult(c.ctx, c.m, c.args.outPtr, strconv.FormatInt(deadline, 10)+","+strconv.FormatInt(attempt, 10), c.args.outMaxLen)
+	return packDurableCallResult(int(written), callErrorUpdatePending, 0)
+}
+
+// decideWaitInterrupt hands the decision to the poll that follows (pollOverWait for check I, pollUpdateStep.Fresh for check F) and packs "D,K".
+func decideWaitInterrupt(c *stepCtx, pending []UpdateRequestInfo) int64 {
+	c.s.waitInterrupt = &waitInterruptDecision{step: c.s.stepCount, pending: pending}
+	return packWaitInterrupt(c)
+}
+
+// peekWaitInterrupt is the Peek of waitForEventResumableStep. rec is the record at the step, which is not consumed. It answers 0 (decline: the loop goes on) or the
+// packed callErrorUpdatePending, whose buffer holds "D,K": the absolute durable deadline and the attempt to continue from.
+func peekWaitInterrupt(c *stepCtx, rec *EventRecord) int64 {
+	if !waitInterruptMayApply(c.s) {
 		return 0
 	}
-	pack := func() int64 {
-		// "D,K": decimal text the generated guest adapter parses without a JSON decoder.
-		written, _ := s.writeResult(c.ctx, c.m, c.args.outPtr, strconv.FormatInt(deadline, 10)+","+strconv.FormatInt(attempt, 10), c.args.outMaxLen)
-		return packDurableCallResult(int(written), callErrorUpdatePending, 0)
+	switch rec.EventType {
+	case EventTypeAwaitSignals:
+		return checkIAt(c, rec)
+	case EventTypeUpdateReceived:
+		// Check F, replayed: the claim is followed directly by an UNMARKED delivery. The history decides: the store is not read, and no decision is handed on (the
+		// poll replays the recorded row through Decode). A marked row is check I's and follows its await row, never a claim.
+		if !rec.UpdateInterruptsWait {
+			return packWaitInterrupt(c)
+		}
+	}
+	return 0
+}
+
+// checkIAt is check I, on the await row the loop is about to record or replay. The store term is here and not in the shared gate, so it covers both of check I's
+// arms as it always did, and F's replay arm does not inherit it.
+func checkIAt(c *stepCtx, rec *EventRecord) int64 {
+	s := c.s
+	if s.engine.updateStore == nil {
+		return 0
 	}
 	// Replay: decided from the history. An operator's audit row is invisible to the guest, so only visible rows count (cleat#4535).
 	if nn := s.nextVisible(s.stepCount + 1); nn < len(s.history) {
 		if h := &s.history[nn]; h.EventType == EventTypeUpdateReceived && h.UpdateInterruptsWait {
-			return pack()
+			return packWaitInterrupt(c)
 		}
 		return 0
 	}
@@ -56,21 +99,27 @@ func peekWaitInterrupt(c *stepCtx, rec *EventRecord) int64 {
 	if !unansweredWaitRow(rec, s.engine.realNowMs()) {
 		return 0
 	}
-	// Written as an assignment and not as `if s.stopBeforeNewWork() {`, which java_sdk_stop_bit_parity_test.go counts: that count is of the places where the HOST
-	// REFUSES A GUEST CALL. This declines and answers no stop word; the await this falls through to is the site, and refuses on its own.
-	stopped := s.stopBeforeNewWork()
-	if stopped {
-		return 0
-	}
-	pending, ok := s.pendingUpdatesForInterrupt(c.ctx)
+	pending, ok := waitInterruptPending(c)
 	if !ok {
 		return 0
 	}
-	s.waitInterrupt = &waitInterruptDecision{step: s.stepCount, pending: pending}
-	return pack()
+	return decideWaitInterrupt(c, pending)
 }
 
-// waitForEventResumableStep is check I as a step. See peekWaitInterrupt.
+// freshWaitInterrupt is the spec's Fresh: check F, at the frontier. The claim that just answered found:false is the last row and no await is recorded yet. The poll
+// that follows delivers from THIS read (pollUpdateStep.Fresh), so it cannot find nothing and leave the next claim at the step F's replay reads.
+func freshWaitInterrupt(c *stepCtx) int64 {
+	if !waitInterruptMayApply(c.s) || c.s.engine.updateStore == nil {
+		return 0
+	}
+	pending, ok := waitInterruptPending(c)
+	if !ok {
+		return 0
+	}
+	return decideWaitInterrupt(c, pending)
+}
+
+// waitForEventResumableStep is checks I and F as a step. See the header.
 var waitForEventResumableStep = stepSpec{
 	Name:   "wait_for_event_resumable", // resolves to cleat_wait_for_event_resumable in abiImportFor
 	Effect: effectEffect,
@@ -87,8 +136,8 @@ var waitForEventResumableStep = stepSpec{
 	NoDivergenceDetail: "the call is new in cleat#4539 and had no divergence message before; it consumes no record, so it cannot diverge; " +
 		divergenceSweepNote,
 	Peek: peekWaitInterrupt,
-	// The frontier is check F's slot (the next part of cleat#4539); here it never interrupts.
-	Fresh: func(*stepCtx) int64 { return 0 },
+	// The frontier: check F.
+	Fresh: freshWaitInterrupt,
 }
 
 func init() { registerStepSpec(&waitForEventResumableStep) }
