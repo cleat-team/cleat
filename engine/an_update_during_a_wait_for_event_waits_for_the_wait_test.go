@@ -5,14 +5,16 @@ package engine
 // cleat#4539, the spike's T0: an update that arrives while a run is suspended INSIDE WaitForEvent, driven end to end by a REAL guest on real wasmtime
 // (testdata/updatewaitforevent) against a claim-shaped plugin function, and measured.
 //
-// THIS FILE PINS A KNOWN LIMITATION OF cleat#4539. On develop the update is handled only when the wait returns (the event arrives, or the budget is spent;
-// MEASURED by TestKnownLimitCleat4539... in this file, `go test ./engine/ -run TestKnownLimitCleat4539 -count=1 -v`). The mechanism is READ at develop
-// 215e80e2: the loop in wait_for_event.go records a plugin_call (the claim) and then an await_signals, and the SDK's poll sits in front of the FIRST plugin_call, where
-// it answers "nothing found" without consuming anything (ForeignFirst, updater.go). pollOverWait delivers only across a WAIT row, and a plugin_call is not one.
-// An engine change that fixes #4539 makes TestKnownLimitCleat4539... FAIL, on purpose: delete it or invert it in that change, deliberately.
+// THIS FILE PINS THE FIX OF cleat#4539 (part 1: check I, inside a slice). BEFORE the fix, on develop at 215e80e2, the update was handled only when the wait returned
+// (the event arrived, or the budget was spent): the loop in wait_for_event.go records a plugin_call (the claim) and then an await_signals, the SDK's poll sat in
+// front of the FIRST plugin_call, where it answers "nothing found" without consuming anything (ForeignFirst, updater.go), and pollOverWait delivers only across a WAIT
+// row. That limit was pinned here by TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenTheWaitReturns, as the spike's measurement, and its
+// comment said a fix must invert it; this change did, in place, and the test is now TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake. Its wake
+// expectation, uwfeInterruptedUpdateWake, is what the history looks like after: the update's wake appends the delivery and then the loop's next claim and await.
+// NOT covered, and still waiting for the wait to return: an update that is pending when a slice EXPIRES (the frontier check, the next part of cleat#4539).
 //
-// The unit-level sibling, TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow, pins the same claim on a HAND-BUILT history.
-// This file is the same claim with a real guest, and it measures how long the update waits.
+// The unit-level sibling, TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow, pins that a poll in front of the claim row still
+// consumes nothing, on a HAND-BUILT history. This file is the same story with a real guest, and it measures when the update is handled.
 //
 // TIME. No row sleeps. The test keeps a VIRTUAL clock per workflow, and each wake is one Replay of the history the previous segment wrote, as on a worker.
 // Two clocks decide what a replay does, and neither has a seam that serves a test (READ, at the head this was written against):
@@ -91,6 +93,16 @@ type uwfeUpdateWakeExpect func(w uwfeWake) string
 func uwfeDevelopUpdateWake(w uwfeWake) string {
 	if len(w.Rows) != 0 || w.Claims != 0 || w.Resolved != 0 || w.Done {
 		return "want 0 rows appended, 0 claim calls, nothing resolved, still suspended (develop)"
+	}
+	return ""
+}
+
+// uwfeInterruptedUpdateWake is the update's own wake after cleat#4539 part 1: the delivery is appended at the await row the host left unconsumed, then the loop's
+// resumed claim and await, and the run is suspended again.
+func uwfeInterruptedUpdateWake(w uwfeWake) string {
+	want := []EventType{EventTypeUpdateReceived, EventTypeUpdateCompleted, EventTypePluginCall, EventTypeAwaitSignals}
+	if fmt.Sprint(w.Rows) != fmt.Sprint(want) || w.Claims != 1 || w.Resolved != 1 || w.Done {
+		return fmt.Sprintf("want %v appended, 1 claim call, 1 promise resolved, still suspended", want)
 	}
 	return ""
 }
@@ -341,9 +353,13 @@ func uwfeCheckSegment(t *testing.T, m *uwfeMeasure, w *uwfeWorld, k, nHist int, 
 	rows := wk.Rows
 	// The claim and the await that follows it: the await's TimeoutMs is the schedule's slice, or what is left of the budget when that is smaller.
 	checkAwait := func(claimIdx, awaitIdx int) {
+		// The loop's attempt is the number of its SLICES before this claim. A claim that follows a delivery's update_completed is the resumed call's re-claim of
+		// the slice the update interrupted (its await takes that slice's deadline), so it is not a slice of its own: counting it would put every later slice one
+		// step further along the schedule than the loop is. (If a row is added where a slice after an interruption is not clipped by the budget, this is the line
+		// that decides, not eventRecheckDelayMs.)
 		attempt := 0
-		for _, r := range w.hist[:claimIdx] {
-			if r.EventType == EventTypePluginCall {
+		for i, r := range w.hist[:claimIdx] {
+			if r.EventType == EventTypePluginCall && !(i > 0 && w.hist[i-1].EventType == EventTypeUpdateCompleted) {
 				attempt++
 			}
 		}
@@ -422,7 +438,27 @@ func uwfeSetup(t *testing.T) ([]byte, *Runtime, *wasmtimeBackend) {
 	return wasm, rt, wt
 }
 
-func TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenTheWaitReturns(t *testing.T) {
+// uwfeCheckInterruption asserts what check I leaves in the history around the delivery: the resumed await takes the interrupted slice's own deadline (the wait
+// carry), so its TimeoutMs is the interrupted slice's remainder at the instant the resumed await was recorded. eps tolerates the segment's own wall time.
+func uwfeCheckInterruption(t *testing.T, m uwfeMeasure) {
+	t.Helper()
+	j := uwfeIndexOf(m.hist, EventTypeUpdateReceived) - 1
+	if j < 0 || m.hist[j].EventType != EventTypeAwaitSignals || len(m.hist) < j+5 || m.hist[j+2].EventType != EventTypeUpdateCompleted ||
+		m.hist[j+3].EventType != EventTypePluginCall || m.hist[j+4].EventType != EventTypeAwaitSignals {
+		t.Fatalf("PRECONDITION FAILED: the delivery is not [await_signals update_received update_completed plugin_call await_signals]; rows %s", uwfeRowTypes(m.hist))
+	}
+	if !m.hist[j+1].UpdateInterruptsWait {
+		t.Errorf("the update_received row is not marked UpdateInterruptsWait; rows %s", uwfeRowTypes(m.hist))
+	}
+	sliceEnd := m.virt[j] + m.hist[j].TimeoutMs
+	want := sliceEnd - m.virt[j+4]
+	got := m.hist[j+4].TimeoutMs
+	if d := got - want; d > m.maxEps+5 || d < -(m.maxEps+5) {
+		t.Errorf("the resumed await has TimeoutMs %d, want the interrupted slice's remainder %d (slice ends at +%d, the resumed await was recorded at +%d)", got, want, sliceEnd, m.virt[j+4])
+	}
+}
+
+func TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake(t *testing.T) {
 	wasm, rt, wt := uwfeSetup(t)
 	rows := []struct {
 		name     string
@@ -434,20 +470,14 @@ func TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenT
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			m := uwfeScenario(t, wasm, rt, wt, "", r.schedule, uwfeDevelopUpdateWake)
+			m := uwfeScenario(t, wasm, rt, wt, "", r.schedule, uwfeInterruptedUpdateWake)
 			uwfeReport(t, r.name, m)
-			notHandling := 0
-			for _, wk := range m.wakes {
-				if wk.V >= m.createdAtMs && wk.V < m.handledAtMs {
-					notHandling++
-				}
-			}
-			if notHandling < 1 {
-				t.Errorf("THE KNOWN LIMIT OF cleat#4539 IS GONE: the update created at +%dms was handled at +%dms, with no wake in between that left it waiting. An engine change fixed it; delete or invert this test deliberately. Rows %s",
+			if m.handledAtMs != m.createdAtMs {
+				t.Errorf("the update created at +%dms was handled at +%dms: with check I it is handled at the wake that follows its creation (cleat#4539). Rows %s",
 					m.createdAtMs, m.handledAtMs, uwfeRowTypes(m.hist))
 			}
-			if m.handledAtMs != m.waitReturnedAtMs {
-				t.Errorf("handledAtMs=%d, waitReturnedAtMs=%d: on develop the update is handled at the wake where the wait returns (cleat#4539). Rows %s", m.handledAtMs, m.waitReturnedAtMs, uwfeRowTypes(m.hist))
+			if m.handledAtMs >= m.waitReturnedAtMs {
+				t.Errorf("handled at +%dms, the wait returned at +%dms: the update must be handled while the wait is still going. Rows %s", m.handledAtMs, m.waitReturnedAtMs, uwfeRowTypes(m.hist))
 			}
 			n := 0
 			for _, e := range evTypesOf(m.hist) {
@@ -458,7 +488,8 @@ func TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenT
 			if n != 1 {
 				t.Errorf("%d update_received row(s), want exactly 1; rows %s", n, uwfeRowTypes(m.hist))
 			}
-			// The last two assertions stop the pin passing for a guest that crashed: the update was applied once and the guest completed.
+			uwfeCheckInterruption(t, m)
+			// The last assertions stop the pin passing for a guest that crashed: the update was applied once and the guest completed.
 			if !strings.Contains(m.result, `"n":1`) || (r.name == "a-event" && (!strings.Contains(m.result, `"event":"{`) || strings.Contains(m.result, `"failed":true`))) {
 				t.Errorf("the guest's result is %q, want n=1 (and, for the event row, a claimed event)", m.result)
 			}
@@ -466,5 +497,24 @@ func TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenT
 				t.Errorf("the guest did not complete; wakes %d", len(m.wakes))
 			}
 		})
+	}
+}
+
+// TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline: an update at +40000, in the third slice, is handled at +40000, and the wait's timeout still reaches
+// the guest at the ORIGINAL deadline (the budget's start plus 60000), not near +100000, which is where a resumed call that restarted its budget would put it.
+func TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline(t *testing.T) {
+	wasm, rt, wt := uwfeSetup(t)
+	m := uwfeScenario(t, wasm, rt, wt, "", []uwfeEvent{{40000, uwfeKindUpdate}}, uwfeInterruptedUpdateWake)
+	uwfeReport(t, "deadline", m)
+	if m.handledAtMs != m.createdAtMs {
+		t.Errorf("the update created at +%dms was handled at +%dms, want its own wake. Rows %s", m.createdAtMs, m.handledAtMs, uwfeRowTypes(m.hist))
+	}
+	uwfeCheckInterruption(t, m)
+	// The wait returned (timed out, nothing claimed) at the wake that ends the budget: m.budgetMs is the original deadline on the virtual clock.
+	if d := m.waitReturnedAtMs - m.budgetMs; d < 0 || d > m.maxEps+uwfeInSliceMargin {
+		t.Errorf("the wait returned at +%dms, the original deadline is +%dms (off by %dms): an interrupted wait must end at its original deadline. Rows %s", m.waitReturnedAtMs, m.budgetMs, d, uwfeRowTypes(m.hist))
+	}
+	if !strings.Contains(m.result, `"failed":true`) || !strings.Contains(m.result, `"n":1`) {
+		t.Errorf("the guest's result is %q, want the wait to have timed out (failed:true) with the update applied once (n:1)", m.result)
 	}
 }
