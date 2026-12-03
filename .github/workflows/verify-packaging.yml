@@ -16,7 +16,7 @@
 #
 # WHAT EACH JOB DOES
 #   brew-macos       the tap's formula, built from source on a macOS runner: `brew tap`, `brew install --build-from-source`, `brew test`, then the three
-#                    commands a user runs (`cleat --version`, `cleat-worker --verify-backend`, `cleat setup-wasmtime --check`).
+#                    commands a user runs (`cleat version`, `cleat-worker --verify-backend`, `cleat setup-wasmtime --check`).
 #   brew-linux       the same on a Linux runner; Homebrew is installed with its own documented script when the image has none.
 #   setup-wasmtime-macos   the steps of ci.yml's `setup-wasmtime end to end` job, on a macOS runner (that job runs on ubuntu only).
 #
@@ -96,15 +96,15 @@ jobs:
           {
             echo "### Commands after install (macOS)"
             echo '```'
-            echo "\$ cleat --version"
-            cleat --version
+            echo "\$ cleat version"
+            cleat version
             echo "\$ cleat-worker --verify-backend"
             cleat-worker --verify-backend
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           # `tee` hides a failure of the group from `pipefail` only when the group's last command succeeds; the two commands above are the job's
           # assertions, so they are run once more here for their status.
-          cleat --version >/dev/null
+          cleat version >/dev/null
           cleat-worker --verify-backend >/dev/null
           # In an empty directory there is no project to check: the status is RECORDED, not asserted.
           set +e
@@ -178,15 +178,15 @@ jobs:
           {
             echo "### Commands after install (Linux)"
             echo '```'
-            echo "\$ cleat --version"
-            cleat --version
+            echo "\$ cleat version"
+            cleat version
             echo "\$ cleat-worker --verify-backend"
             cleat-worker --verify-backend
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
           # `tee` hides a failure of the group from `pipefail` only when the group's last command succeeds; the two commands above are the job's
           # assertions, so they are run once more here for their status.
-          cleat --version >/dev/null
+          cleat version >/dev/null
           cleat-worker --verify-backend >/dev/null
           # In an empty directory there is no project to check: the status is RECORDED, not asserted.
           set +e
