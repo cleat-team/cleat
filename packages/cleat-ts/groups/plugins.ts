@@ -11,8 +11,9 @@ import { deliveredCount, dispatchThen, dispatchResumeThen } from "./updates";
 declare function __cleat_plugin_call(plugin: string, func: string, input: string): string;
 declare function __cleat_plugin_call_streaming(plugin: string, func: string, input: string): string;
 // No longer called by `waitForEvent`. It stays declared because the binding is still installed and bound in
-// host-calls.d/plugins.json (TestEveryHostCallIsBoundOrListed fails a bound global this package does not declare), and
-// because the test fixture's "old" mode calls it to compare the two.
+// host-calls.d/plugins.json, and because the test fixture's "old" mode calls it to compare the two. READ:
+// tests/typescript/typescript_bindings_test.go, TestEveryHostCallIsBoundOrListed (a bound global this package does not declare would fail it);
+// not run with this declaration removed, so UNMEASURED.
 declare function __cleat_wait_for_event(
   plugin: string,
   func: string,
@@ -107,7 +108,8 @@ export interface PluginsCtx {
    * - Inside an update handler the wait is not interrupted (READ: engine/wait_for_event_interrupt.go, waitInterruptMayApply: no update is open),
    *   so another update is handled when that wait returns. The same holds for a wait started by code outside the handler while a handler's
    *   update is still open, such as a branch that continues in the same microtask turn after the handler resolves a promise it awaits
-   *   (OBSERVED, not asserted: the gap test's `in-bracket` ticks).
+   *   (READ: the same predicate. The gap test's `in-bracket` ticks MEASURE that this shape occurs, by logging where the gap wait's first claim
+   *   falls; no assertion shows when the next update is handled there, so that part is UNMEASURED).
    * - A handler that awaits the promise of a `waitForEvent` started outside it, in the gap of a running drain, after that wait was interrupted,
    *   cannot finish: the drain waits on the handler, the handler on the wait, and the wait's resume on the drain. The SDK neither detects nor
    *   bounds it. UNMEASURED.
@@ -161,20 +163,24 @@ export function makePlugins(h: Helpers): PluginsCtx {
         );
       }
       return dispatchThen(() => {
-        // Encoded ONCE, after the entry dispatch exactly as before: every call of one wait passes the same input and names.
+        // Encoded ONCE, after the entry dispatch exactly as before. READ: every call of one wait passes the same input and names, and the
+        // entry dispatch is `dispatchThen` above, which this loop never re-enters (`step` calls `dispatchResumeThen`, not `dispatchThen`).
+        // Not checked by a run that counts entry polls, so UNMEASURED.
         const input = h.encode(opts?.input ?? null);
         const names = JSON.stringify(Array.isArray(signalNames) ? signalNames : [signalNames]);
-        // Consecutive resumes that delivered no update. The host interrupts only for a pending update, so a long run of
-        // these means the host and the SDK disagree; fail instead of recursing until the stack overflows.
+        // Consecutive resumes that delivered no update. READ: the host interrupts only for a pending update (ABI.md 2.61), so a long run of
+        // these means the host and the SDK disagree; the bound makes the wait fail instead of recursing without end. UNMEASURED: no test
+        // reaches the bound.
         let idle = 0;
         const step = (deadlineMs: string, attempt: string): Promise<unknown> => {
           const raw = __cleat_wait_for_event_resumable(plugin, func, input, names, timeoutMs, deadlineMs, attempt);
           const i = interruption(raw);
-          // Decided SYNCHRONOUSLY, with no await between the call and the poll: ABI.md 2.61 requires the poll to be the next
-          // host call after the interruption, because the host leaves the interrupted slice's await row unconsumed for it.
-          // dispatchThen's poll is synchronous, so it is that next call even when the workflow made a call of its own in the
-          // same tick. A `.then` here would let such a call reach the engine first and diverge (TestTypeScriptAHostCallInTheSame
-          // TickAsAnInterruptedWaitForEventDoesNotDiverge). Every other envelope goes through settle, exactly as before.
+          // Decided SYNCHRONOUSLY, with no await between the call and the poll. READ: ABI.md 2.61 requires the poll to be the next
+          // host call after the interruption, because the host leaves the interrupted slice's await row unconsumed for it; and
+          // dispatchResumeThen's poll is synchronous, so it is that next call even when the workflow made a call of its own in the
+          // same tick. MEASURED, with the decision moved into a `.then` (mutant M4): `go test ./tests/typescript/ -run
+          // TestTypeScriptAHostCallInTheSameTickAsAnInterruptedWaitForEventDoesNotDiverge` goes red. Every other envelope goes through
+          // settle, exactly as before.
           if (i !== undefined) {
             const before = deliveredCount();
             // dispatchResumeThen polls synchronously even while a drain is running and queues the delivery for it, so the poll is
@@ -182,7 +188,7 @@ export function makePlugins(h: Helpers): PluginsCtx {
             // no update is open when it is made (READ: groups/updates.ts, dispatchResumeThen).
             return dispatchResumeThen(() => {
               idle = deliveredCount() === before ? idle + 1 : 0;
-              if (idle > MAX_IDLE_RESUMES) {
+              if (idle >= MAX_IDLE_RESUMES) {
                 return Promise.reject(new Error(`waitForEvent: the host interrupted the wait ${idle} times in a row with no update to deliver`));
               }
               return step(i.deadlineMs, i.attempt);

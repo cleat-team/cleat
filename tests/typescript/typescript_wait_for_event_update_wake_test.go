@@ -832,6 +832,7 @@ func TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext(t *testing.T)
 	start := time.Now()
 	nF := 0
 	var shapes []string
+	lastRows := ""
 	for ticks := 1; ticks <= 14; ticks++ {
 		run := tsGapDrive(t, wasm, rt, wt, ticks, 120_000, true)
 		h, virt, w := run.w.hist, run.w.virt, run.w
@@ -843,9 +844,10 @@ func TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext(t *testing.T)
 			shape = "in-bracket"
 		}
 		shapes = append(shapes, fmt.Sprintf("%d:%s", ticks, shape))
+		lastRows = run.rows
 		t.Logf("ticks=%d shape=%s", ticks, shape)
 		if run.inBracket {
-			t.Logf("OBSERVED in-bracket ticks=%d: r-gap-1 completed at V=%d", ticks, run.completedAt["r-gap-1"])
+			t.Logf("MEASURED in-bracket ticks=%d: r-gap-1 completed at V=%d", ticks, run.completedAt["r-gap-1"])
 		}
 		if run.fRow < 0 {
 			continue
@@ -903,7 +905,11 @@ func TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext(t *testing.T)
 		if run.inject3At == 0 {
 			t.Fatalf("PRECONDITION FAILED: ticks=%d r-gap-3 was never injected (no gap-wait await at or after the main wait's deadline with room for it); wakes %v; rows %s", ticks, run.wakes, run.rows)
 		}
-		if _, ok := run.completedAt["r-gap-0"]; !ok {
+		injected0 := false
+		for _, u := range run.injected {
+			injected0 = injected0 || u.reqID == "r-gap-0"
+		}
+		if !injected0 {
 			t.Fatalf("PRECONDITION FAILED: ticks=%d r-gap-0 was never injected (V=4000 is not inside a slice); wakes %v; rows %s", ticks, run.wakes, run.rows)
 		}
 		if !run.receivedMarked["r-gap-3"] {
@@ -930,7 +936,7 @@ func TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext(t *testing.T)
 	}
 	t.Logf("shapes %s; wall %s", strings.Join(shapes, " "), time.Since(start).Round(time.Millisecond))
 	if nF == 0 {
-		t.Fatalf("UNMEASURED: no gapTicks in 1..14 produced the check-F shape (a {w:gap} claim followed by an unmarked update_received of r-gap-2); per tick: %s", strings.Join(shapes, " "))
+		t.Fatalf("UNMEASURED: no gapTicks in 1..14 produced the check-F shape (a {w:gap} claim followed by an unmarked update_received of r-gap-2); per tick: %s; rows of the last tick: %s", strings.Join(shapes, " "), lastRows)
 	}
 }
 

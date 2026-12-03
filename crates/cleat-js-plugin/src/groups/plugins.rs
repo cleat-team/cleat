@@ -45,10 +45,10 @@ pub(crate) fn install(g: &Object<'_>) {
     //
     // `ctx.waitForEvent` no longer calls this binding (it calls `__cleat_wait_for_event_resumable`, below), so this one
     // is reached only by a caller of the raw global. It stays installed because it is bound in the inventory
-    // (`host-calls.d/plugins.json`) and because a guest built before cleat#4539 links only this import and keeps its old
-    // behaviour: the host never answers it with the interrupted outcome. It calls `wait_for_event_ms` (the Rust SDK's
-    // loop), which under this plugin's external dispatch makes the single old call. Keep its guard: the invariant
-    // belongs to the binding.
+    // (`host-calls.d/plugins.json`). READ: a guest built before cleat#4539 links only this import (the host registers only the
+    // imports a module asks for), and the engine answers an import of that name without the interrupted outcome (ABI.md 2.61); the
+    // new test's "old" mode MEASURES the old binding's behaviour on this head. It calls `wait_for_event_ms` (the Rust SDK's loop),
+    // which READ: under this plugin's external dispatch makes the single old call. Keep its guard: the invariant belongs to the binding.
     g.set(
         "__cleat_wait_for_event",
         Func::from(
@@ -78,8 +78,8 @@ pub(crate) fn install(g: &Object<'_>) {
     .unwrap();
 
     // ONE resumable call (cleat#4539, ABI.md 2.61), never a loop: the update handlers are JavaScript, so the loop and the
-    // poll between its calls live in `groups/plugins.ts`. Never call `wait_for_event_ms` here: under external dispatch it
-    // makes the old single call and a guest would never see the interruption.
+    // poll between its calls live in `groups/plugins.ts`. Never call `wait_for_event_ms` here. READ: under external dispatch it
+    // makes the old single call, so a guest would never see the interruption. UNMEASURED: no mutant puts it there.
     //
     // The deadline and the attempt cross the boundary as decimal STRINGS, so no f64 question arises and JavaScript only
     // hands back what the host gave. Envelope, in the style of the siblings (`ok`/`err`/`suspended`):

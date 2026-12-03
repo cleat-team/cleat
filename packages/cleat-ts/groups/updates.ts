@@ -110,14 +110,17 @@ export function deliveredCount(): number {
   return delivered;
 }
 // Deliveries polled by a waitForEvent resume while a drain was running, in poll order. The drain takes them before it polls
-// itself, so each is still run bracketed by its own received/completed pair and never nested inside another handler.
+// itself. READ: `drainInner` shifts one before it calls `poll()`, and runs it with `await runOne`, so each is run to completion before the next
+// starts and is not nested inside another handler. MEASURED only in part: in the gap test's F rows the gap's echo `plugin_call` is recorded
+// inside r-gap-2's received/completed pair, so "bracketed by its own pair" holds for the update rows and not for every call between them.
 const handoff: Delivery[] = [];
 
 // Settles one microtask hop AFTER the running drain's own promise, because it is derived from it with .then. ORDER (MEASURED: T-gap (d),
 // TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext): a caller chained directly on drain(...) -- the wait whose interruption started this
 // drain -- resumes BEFORE a wait that joined it through whenIdle. Resolving this in drainInner's `finally` instead would settle it before `p` and flip that
-// order: the joining wait would resume first, and the starting wait would be held behind it past its own deadline. It never settles if the drain ended in
-// a suspension, as every call made after one.
+// order: the joining wait would resume first, and the starting wait would be held behind it past its own deadline. READ: `drainInner` parks on a
+// promise that never settles when its poll answers "suspended", so this promise never settles either, as every call made after a suspension.
+// UNMEASURED: no test ends a drain in a suspension and then makes a resumed call.
 let drainDone: Promise<void> = Promise.resolve();
 
 function drain(first: Delivery): Promise<void> {
@@ -130,7 +133,7 @@ function drain(first: Delivery): Promise<void> {
 }
 
 // Calls `call` only when no drain is running, and re-checks after each drain ends: a callback released by the same drain end can start a new drain
-// before this one's turn (READ: dispatchResumeThen below; the re-check is exercised by T-gap (h), mutant N2).
+// before this one's turn (READ: dispatchResumeThen below). MEASURED: without the re-check (mutant N2) the gap test goes red at (b), (d) and (e).
 function whenIdle<T>(call: () => Promise<T>): Promise<T> {
   return dispatching ? drainDone.then(() => whenIdle(call)) : call();
 }
