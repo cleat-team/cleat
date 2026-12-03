@@ -47,6 +47,7 @@ var eventDataFields = map[string]func(*EventRecord) *string{
 	"ReplacedErrorMsg": func(r *EventRecord) *string { return &r.ReplacedErrorMsg },
 	"Message":          func(r *EventRecord) *string { return &r.Message },
 	"LogKV":            func(r *EventRecord) *string { return &r.LogKV },
+	"Caller":           func(r *EventRecord) *string { return &r.Caller },
 }
 
 // RedactEventRecordForEgress returns a copy of rec with every data-bearing
