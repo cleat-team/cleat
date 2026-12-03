@@ -155,7 +155,7 @@ func (s *apiServer) handleChangeFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, engine.ErrChangeFeedCursorExpired):
 		s.writeChangeFeedError(w, http.StatusGone,
-			"the cursor is no longer valid (the feed was reset or restored, or the cursor is ahead of it): resync with after=latest, then read the list with include=state, then consume from the cursor `after=latest` returned",
+			"the cursor is no longer valid (the feed was reset or restored, the cursor is ahead of it, or it is older than the feed's retention): resync with after=latest, then read the list with include=state, then consume from the cursor `after=latest` returned",
 			"change_feed_cursor_expired")
 		return
 	case err != nil:
