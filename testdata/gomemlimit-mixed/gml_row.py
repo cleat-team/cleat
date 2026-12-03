@@ -664,7 +664,7 @@ def main():
     os.makedirs(G, exist_ok=True)
     row = Row(a)
     row.sha = sh(["git", "rev-parse", "HEAD"]).stdout.strip()
-    insp = sh(["docker", "image", "inspect", "-f", "{{.Id}}|{{range .RepoDigests}}{{.}}{{end}}", row.image]).stdout.strip()
+    insp = sh(["docker", "image", "inspect", "-f", "{{.Id}}|{{range $i, $d := .RepoDigests}}{{if $i}},{{end}}{{$d}}{{end}}", row.image]).stdout.strip()
     row.image_id, row.image_digest = (insp.split("|") + ["", ""])[:2]
     row.extra = None
     status, reason, rc = "ok", None, 0
