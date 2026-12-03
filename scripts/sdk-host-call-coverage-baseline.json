@@ -1,7 +1,7 @@
 {
   "go": {
     "covered": 49,
-    "surface": 50,
+    "surface": 49,
     "executed": 29
   },
   "python": {
