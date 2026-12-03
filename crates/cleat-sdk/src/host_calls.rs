@@ -57,6 +57,25 @@ fn stop_requested(result: i64) -> bool {
     false
 }
 
+/// What one call of [`HostCalls::wait_for_event_resumable_ms`] returned when it did not fail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitForEventOutcome {
+    /// The wait is over: the claimed event, exactly what `wait_for_event_ms` returns.
+    Event(String),
+    /// The host interrupted the wait for a pending update: call-error 9, errCode 0, "D,K" in the buffer (READ: ABI.md 2.61,
+    /// "The interrupted outcome"; engine/wait_for_event_interrupt.go). Poll updates, then call again with these two values.
+    Interrupted { deadline_ms: i64, attempt: i64 },
+}
+
+/// The call-error code of the interrupted outcome (READ: ABI.md 2.61; engine/callerrors.go callErrorUpdatePending).
+const CALL_ERROR_UPDATE_PENDING: u32 = 9;
+
+/// Parse the "D,K" the host writes on call-error 9: two base-10 i64s separated by a comma, no JSON (READ: ABI.md 2.61).
+fn parse_wait_interruption(text: &str) -> Option<(i64, i64)> {
+    let (d, k) = text.split_once(',')?;
+    Some((d.parse::<i64>().ok()?, k.parse::<i64>().ok()?))
+}
+
 /// What `await_signals` returned.
 ///
 /// A named struct rather than the `(String, String, bool, Option<String>)`
@@ -188,6 +207,19 @@ mod imports {
             input_ptr: *const u8, input_len: u32,
             names_ptr: *const u8, names_len: u32,
             timeout_ms: i64,
+            out_ptr: *mut u8, out_max_len: u32,
+        ) -> i64;
+
+        // durablewait_for_event_resumable (ABI 2.61): cleat_wait_for_event plus the original deadline and the attempt to
+        // continue from. READ: ABI.md 2.61 -- returns call-error 9 with errCode 0 when the host interrupts the wait.
+        pub fn cleat_wait_for_event_resumable(
+            plugin_ptr: *const u8, plugin_len: u32,
+            func_ptr: *const u8, func_len: u32,
+            input_ptr: *const u8, input_len: u32,
+            names_ptr: *const u8, names_len: u32,
+            timeout_ms: i64,
+            deadline_ms: i64,
+            start_attempt: i64,
             out_ptr: *mut u8, out_max_len: u32,
         ) -> i64;
 
@@ -848,6 +880,17 @@ impl HostCalls {
     }
 
     /// Wait for an external event in milliseconds. Mirrors Go's WaitForEvent.
+    ///
+    /// DISPATCH POINTS (cleat#4539). Updates are dispatched on entry. On a worker of this release, this also dispatches at the
+    /// wake that follows an update arriving while the run is suspended inside a slice of the wait: the host returns
+    /// "interrupted", this polls (and the poll lands on the wait's own await row), then calls again with the original
+    /// deadline, so the wait still ends at the deadline it was given (READ: ABI.md 2.61; engine/wait_for_event_interrupt.go.
+    /// MEASURED 2026-12-03: go test ./engine/ -run '^TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake$' -count=1).
+    /// NOT covered: an update that is pending when a slice EXPIRES is still handled only when the wait returns, until the
+    /// engine's frontier check (part 2 of cleat#4539) lands (READ: engine/wait_for_event_interrupt.go, check I runs only between
+    /// a claim that found nothing and the await). With external dispatch on, or inside an update handler, this calls
+    /// `cleat_wait_for_event` and keeps the old behaviour (READ: updates::dispatch_is_inert; MEASURED 2026-12-03:
+    /// go test ./engine/ -run '^TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour$' -count=1).
     pub fn wait_for_event_ms(
         &self,
         plugin: &str,
@@ -857,6 +900,25 @@ impl HostCalls {
         timeout_ms: i64,
     ) -> Result<String, CallError> {
         self.dispatch_updates(); // dispatch point; see updates::dispatch_updates
+        if !crate::updates::dispatch_is_inert() {
+            // The loop of ABI 2.61 (READ: ABI.md 2.61; the Go loop is cleat/runtime_signals.go WaitForEvent).
+            let (mut deadline_ms, mut attempt) = (0i64, 0i64);
+            loop {
+                match self.wait_for_event_resumable_ms(
+                    plugin, function, input_json, signal_names, timeout_ms, deadline_ms, attempt,
+                )? {
+                    WaitForEventOutcome::Event(e) => return Ok(e),
+                    WaitForEventOutcome::Interrupted { deadline_ms: d, attempt: k } => {
+                        // READ: ABI.md 2.61 -- this poll lands on the interrupted slice's await row and delivers the update.
+                        self.dispatch_updates();
+                        deadline_ms = d;
+                        attempt = k;
+                    }
+                }
+            }
+        }
+        // Inert dispatch (see updates::dispatch_is_inert): the single call to cleat_wait_for_event this function always made,
+        // which the host never interrupts (READ: ABI.md 2.61, last paragraph).
         // JSON-marshal the signal names array, matching Go's adapter behavior and
         // await_signals_ms above.
         let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| {
@@ -892,6 +954,70 @@ impl HostCalls {
             )));
         }
         Ok(memory::read_result(&out_buf, response_len))
+    }
+
+    /// One call of `cleat_wait_for_event_resumable` (ABI 2.61), WITHOUT the loop and WITHOUT dispatching updates.
+    ///
+    /// For a guest whose update handlers are not Rust closures (cleat-js-plugin: JavaScript dispatches them). On `Interrupted`
+    /// it must poll updates itself, then call again with `deadline_ms` and `attempt` unchanged. READ: engine/wait_for_event_interrupt.go
+    /// and ABI.md 2.61 -- the host leaves the interrupted slice's await row unconsumed for that poll. UNMEASURED: what a resumed
+    /// call made WITHOUT the poll does; the mutant of engine/rust_wait_for_event_update_wake_test.go's T4 records one case.
+    /// A Rust workflow calls `wait_for_event`, which calls this in a loop and dispatches updates between calls.
+    ///
+    /// First call: `deadline_ms = 0`, `start_attempt = 0`. `timeout_ms` is the budget of the whole wait, passed on every
+    /// call (READ: engine/wait_for_event.go waitForEventLoop checks it on every call).
+    // The parameters are the import's own (READ: ABI.md 2.61): the five of wait_for_event_ms plus deadline_ms and start_attempt.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wait_for_event_resumable_ms(
+        &self,
+        plugin: &str,
+        function: &str,
+        input_json: &str,
+        signal_names: &[&str],
+        timeout_ms: i64,
+        deadline_ms: i64,
+        start_attempt: i64,
+    ) -> Result<WaitForEventOutcome, CallError> {
+        let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| {
+            eprintln!("warning: failed to serialize signal names: {}", e);
+            "[]".to_string()
+        });
+        let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
+        let result = unsafe {
+            imports::cleat_wait_for_event_resumable(
+                plugin.as_ptr(), plugin.len() as u32,
+                function.as_ptr(), function.len() as u32,
+                input_json.as_ptr(), input_json.len() as u32,
+                names_json.as_ptr(), names_json.len() as u32,
+                timeout_ms,
+                deadline_ms,
+                start_attempt,
+                out_buf.as_mut_ptr(), memory::out_buf_cap(),
+            )
+        };
+        // Ask BEFORE decoding, for the reason given in wait_for_event_ms: a stop reads as an empty successful event once decoded.
+        if stop_requested(result) {
+            return Err(suspend());
+        }
+        let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
+        if call_error_code == CALL_ERROR_UPDATE_PENDING && err_code == 0 {
+            let text = memory::read_result(&out_buf, response_len);
+            return match parse_wait_interruption(&text) {
+                Some((d, k)) => Ok(WaitForEventOutcome::Interrupted { deadline_ms: d, attempt: k }),
+                None => Err(CallError::Failed(format!(
+                    "wait_for_event({}/{}): the host interrupted the wait for a pending update but its \"D,K\" payload {:?} is not two integers",
+                    plugin, function, text
+                ))),
+            };
+        }
+        if err_code != 0 {
+            return Err(CallError::Failed(memory::host_message_or(
+                &out_buf,
+                response_len,
+                format!("wait_for_event({}/{}) failed: host error code {}. The awaited function must be claim-shaped, and its source must match the registration.", plugin, function, err_code),
+            )));
+        }
+        Ok(WaitForEventOutcome::Event(memory::read_result(&out_buf, response_len)))
     }
 
     /// Set query state. Mirrors Go's SetQueryState.
@@ -2724,7 +2850,7 @@ mod refused_parameter_tests {
 
 #[cfg(test)]
 mod wait_ms_tests {
-    use super::wait_ms;
+    use super::{parse_wait_interruption, wait_ms};
     use std::time::Duration;
 
     // cleat#4144: a positive wait is never 0 and a huge one never wraps.
@@ -2747,5 +2873,14 @@ mod wait_ms_tests {
         assert_eq!(wait_ms(Duration::MAX), i64::MAX);
         // The old expression, for the record: its low 64 bits are not i64::MAX, and are not even positive for this value.
         assert_ne!(Duration::MAX.as_millis() as i64, i64::MAX);
+    }
+
+    #[test]
+    fn parse_wait_interruption_parses_the_hosts_d_k() {
+        assert_eq!(parse_wait_interruption("60000,3"), Some((60000, 3)));
+        assert_eq!(parse_wait_interruption("1764720000000,0"), Some((1764720000000, 0)));
+        for bad in ["", "5", "a,b", "1,2,3", " 1,2", "1,"] {
+            assert_eq!(parse_wait_interruption(bad), None, "{:?}", bad);
+        }
     }
 }

@@ -121,12 +121,26 @@ type uwfeWorld struct {
 	virt    []int64
 	nextSig int64
 	result  string
+	// entry is the guest's entry point. Empty means the Go fixture's. Shared with the Rust half of cleat#4539, which drives the same loop with a Rust guest.
+	entry string
+	// claimOut, when non-nil, replaces the claim function's answer. Nil in every test that predates the Rust half.
+	claimOut func() string
+}
+
+func (w *uwfeWorld) entryName() string {
+	if w.entry == "" {
+		return "UpdateDuringWaitForEvent"
+	}
+	return w.entry
 }
 
 func uwfeClaimRegistry(w *uwfeWorld) *PluginRegistry {
 	pr := NewPluginRegistry()
 	if err := pr.Register("claimplug", "claim", func(ctx context.Context, input string) (string, error) {
 		w.claims.Add(1)
+		if w.claimOut != nil {
+			return w.claimOut(), nil
+		}
 		if w.flag.Load() {
 			return `{"found":true,"payload":"E"}`, nil
 		}
@@ -145,9 +159,9 @@ func uwfeEngine(w *uwfeWorld, startMs int64) *Engine {
 // uwfeWarmUp runs the guest once on the backend with throwaway state, so the module is compiled before the first measured segment.
 func uwfeWarmUp(t *testing.T, w *uwfeWorld) {
 	t.Helper()
-	ww := &uwfeWorld{t: t, rt: w.rt, wt: w.wt, wasm: w.wasm, input: w.input, us: &fakeUpdateStore{}, aw: &awaitWorld{deliveries: map[string][]SignalDelivery{}}}
+	ww := &uwfeWorld{t: t, rt: w.rt, wt: w.wt, wasm: w.wasm, input: w.input, entry: w.entry, us: &fakeUpdateStore{}, aw: &awaitWorld{deliveries: map[string][]SignalDelivery{}}}
 	eng := uwfeEngine(ww, time.Now().UnixMilli())
-	res, _, susp, _, _, err := eng.Execute(context.Background(), w.wasm, "UpdateDuringWaitForEvent", json.RawMessage(w.input))
+	res, _, susp, _, _, err := eng.Execute(context.Background(), w.wasm, w.entryName(), json.RawMessage(w.input))
 	if err != nil || (susp == nil && res == "") {
 		t.Fatalf("PRECONDITION FAILED: the warm-up run ended with result %q, suspension %v, error %v", res, susp != nil, err)
 	}
@@ -172,9 +186,9 @@ func (w *uwfeWorld) segment(v int64) (uwfeWake, bool) {
 		err  error
 	)
 	if len(hist) == 0 {
-		res, out, susp, _, _, err = eng.Execute(context.Background(), w.wasm, "UpdateDuringWaitForEvent", json.RawMessage(w.input))
+		res, out, susp, _, _, err = eng.Execute(context.Background(), w.wasm, w.entryName(), json.RawMessage(w.input))
 	} else {
-		res, out, susp, _, _, err = eng.Replay(context.Background(), w.wasm, "UpdateDuringWaitForEvent", json.RawMessage(w.input), hist)
+		res, out, susp, _, _, err = eng.Replay(context.Background(), w.wasm, w.entryName(), json.RawMessage(w.input), hist)
 	}
 	eps := time.Now().UnixMilli() - a - v
 	if err != nil {
@@ -224,7 +238,13 @@ func uwfeIndexOf(h []EventRecord, typ EventType) int {
 // uwfeNewWorld builds a world for one guest mode and warms the backend up (see uwfeWarmUp).
 func uwfeNewWorld(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, mode string) *uwfeWorld {
 	t.Helper()
-	w := &uwfeWorld{t: t, rt: rt, wt: wt, wasm: wasm, input: fmt.Sprintf(`{"mode":%q}`, mode),
+	return uwfeNewWorldEntry(t, wasm, rt, wt, "", mode)
+}
+
+// uwfeNewWorldEntry is uwfeNewWorld for a guest whose entry point is not the Go fixture's (the Rust half of cleat#4539).
+func uwfeNewWorldEntry(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, entry, mode string) *uwfeWorld {
+	t.Helper()
+	w := &uwfeWorld{t: t, rt: rt, wt: wt, wasm: wasm, input: fmt.Sprintf(`{"mode":%q}`, mode), entry: entry,
 		us: &fakeUpdateStore{}, aw: &awaitWorld{deliveries: map[string][]SignalDelivery{}}}
 	uwfeWarmUp(t, w)
 	return w
@@ -234,7 +254,14 @@ func uwfeNewWorld(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, m
 // completes. Every segment is checked against what the loop must have recorded (READ, wait_for_event.go) and a mismatch is PRECONDITION FAILED with the rows.
 func uwfeScenario(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, mode string, schedule []uwfeEvent, expectUpdateWake uwfeUpdateWakeExpect) uwfeMeasure {
 	t.Helper()
-	w := uwfeNewWorld(t, wasm, rt, wt, mode)
+	return uwfeScenarioEntry(t, wasm, rt, wt, "", mode, schedule, expectUpdateWake)
+}
+
+// uwfeScenarioEntry is uwfeScenario for another guest entry point; the update events are numbered so that a second update has its own request id.
+func uwfeScenarioEntry(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, entry, mode string, schedule []uwfeEvent, expectUpdateWake uwfeUpdateWakeExpect) uwfeMeasure {
+	t.Helper()
+	w := uwfeNewWorldEntry(t, wasm, rt, wt, entry, mode)
+	nUpdates := 0
 	m := uwfeMeasure{}
 	pending := append([]uwfeEvent(nil), schedule...)
 	var v, lastEnd int64
@@ -256,7 +283,14 @@ func uwfeScenario(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, m
 			}
 			switch ev.kind {
 			case uwfeKindUpdate:
-				w.us.pending = append(w.us.pending, UpdateRequestInfo{RequestID: "r-4539", UpdateName: "bump", Payload: `{}`, PromiseID: "p-4539"})
+				// The first update keeps "r-4539" / "p-4539"; later ones are numbered, because a request id completed in this execution is never offered again
+				// (READ: pendingUpdatesForInterrupt drops it).
+				nUpdates++
+				rid, pid := "r-4539", "p-4539"
+				if nUpdates > 1 {
+					rid, pid = fmt.Sprintf("r-4539-%d", nUpdates), fmt.Sprintf("p-4539-%d", nUpdates)
+				}
+				w.us.pending = append(w.us.pending, UpdateRequestInfo{RequestID: rid, UpdateName: "bump", Payload: `{}`, PromiseID: pid})
 				m.createdAtMs = ev.atMs
 				isUpdateWake = true
 			case uwfeKindEvent:

@@ -150,6 +150,10 @@ thread_local! {
     /// asynchronous). The SDK's own dispatch points still run inside `sleep`, `await_signals`, `await_child`,
     /// `await_promise` and `wait_for_event`, and with no Rust handler registered they would POLL the host, find the
     /// update, and answer it "no update handler registered" before the guest's own dispatch ever saw it.
+    ///
+    /// With this set, `HostCalls::wait_for_event_ms` calls `cleat_wait_for_event`, which the host never interrupts
+    /// (READ: ABI.md 2.61, last paragraph), not the resumable import: a bridge that wants the interruption calls
+    /// `wait_for_event_resumable_ms` and polls updates itself.
     static EXTERNAL_DISPATCH: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -161,6 +165,19 @@ thread_local! {
 #[doc(hidden)]
 pub fn set_external_dispatch(on: bool) {
     EXTERNAL_DISPATCH.with(|e| e.set(on));
+}
+
+/// True when this SDK's dispatch points do nothing: a language bridge dispatches its own updates (EXTERNAL_DISPATCH), or a
+/// dispatch is already running, i.e. this is inside an update handler (DISPATCHING). READ: `dispatch_with` returns at once
+/// in both cases. `HostCalls::wait_for_event_ms` reads this. A resumed wait needs the poll that such a dispatch would not
+/// make (READ: engine/wait_for_event_interrupt.go leaves the interrupted await row for that poll), so when this is true it
+/// uses `cleat_wait_for_event`, which the host never interrupts (READ: ABI.md 2.61, last paragraph).
+///
+/// DISPATCHING is here as well as EXTERNAL_DISPATCH because the host today does not interrupt while an update is open in
+/// the execution (READ: engine/wait_for_event_interrupt.go peekWaitInterrupt, `len(s.openUpdates) != 0`); with this clause a
+/// wait inside a handler does not depend on that check staying true.
+pub(crate) fn dispatch_is_inert() -> bool {
+    EXTERNAL_DISPATCH.with(|e| e.get()) || DISPATCHING.with(|d| d.get())
 }
 
 /// The envelope `cleat_poll_update` writes. Mirrors `engine/updater.go`'s

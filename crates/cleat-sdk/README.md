@@ -287,9 +287,14 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
 - Updates run only at a *dispatch point*: `cleat_sleep` / `cleat_sleep_ms`,
   `await_child`, `await_signals` / `await_signals_ms`, `wait_for_event` /
   `wait_for_event_ms`, `await_promise` / `await_promise_ms`, or an explicit
-  `h.dispatch_updates()`. Dispatch happens on entry to the wait, so an update
-  sent to a run already waiting in `wait_for_event` is handled only when the
-  wait returns (cleat#4539; see `docs/reference/sdk-api.md`).
+  `h.dispatch_updates()`. Dispatch happens on entry to the wait. On a worker of
+  this release, `wait_for_event` also dispatches at the wake that follows an
+  update arriving while the run is suspended inside one of the wait's slices,
+  and the wait still ends at the deadline it was given (cleat#4539). An update
+  that is already pending when a slice expires is still handled only when the
+  wait returns, until the engine's frontier check (part 2 of cleat#4539) lands,
+  and so is one for a run the worker holds in memory. A workflow built with
+  this SDK needs a worker of this release.
   `await_all_children`, `await_any_child`,
   `Plugins::await_event` and `Plugins::await_webhook` do **not** dispatch: a
   workflow waiting in one of them answers no update until its next dispatch

@@ -377,3 +377,41 @@ fn claim_update(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, String
     h.dispatch_updates();
     Ok("{\"status\":\"done\"}".to_string())
 }
+
+#[derive(Deserialize, Default)]
+struct WaitForEventInput {
+    #[serde(default)]
+    mode: String,
+}
+
+/// The Rust twin of the Go fixture testdata/updatewaitforevent (cleat#4539). engine/rust_wait_for_event_update_wake_test.go measures
+/// when the update is handled; keep this entry point, it has no other caller.
+///
+/// mode "external" exists ONLY for that test's T4. It emulates cleat-js-plugin, which turns this SDK's dispatch off because JavaScript
+/// dispatches its updates. It lives in this crate because this is the only Rust guest the engine tests build (READ: engine
+/// buildRustWasm). A Rust workflow must never call set_external_dispatch (READ: its doc in crates/cleat-sdk/src/updates.rs).
+///
+/// The count is a captured `Rc<Cell<i64>>`, not a static: `cleat build --target rust` refuses a static atomic (READ: cmd/cleat/vet_rust.go, rule R007).
+#[cleat_entry]
+fn update_during_wait_for_event(h: &HostCalls, input: WaitForEventInput) -> Result<serde_json::Value, String> {
+    // Set on EVERY call, never inherited from an earlier one.
+    cleat_sdk::updates::set_external_dispatch(input.mode == "external");
+    let applied = std::rc::Rc::new(std::cell::Cell::new(0i64));
+    let a = applied.clone();
+    h.register_update_handler_fn(
+        "bump",
+        move |_p| {
+            a.set(a.get() + 1);
+            Json::raw(format!("{{\"n\":{}}}", a.get()))
+        },
+        None::<fn(&str) -> Result<(), String>>,
+    );
+    let (event, error) = match h.wait_for_event("claimplug", "claim", "{}", &["__evt:claim"], std::time::Duration::from_secs(60)) {
+        Ok(e) => (e, String::new()),
+        // #[cleat_entry]'s suspended flag decides the outcome, not this value.
+        Err(cleat_sdk::CallError::Suspended) => return Err("suspended".into()),
+        Err(e) => (String::new(), e.to_string()),
+    };
+    h.dispatch_updates();
+    Ok(serde_json::json!({"n": applied.get(), "event": event, "failed": !error.is_empty(), "error": error}))
+}
