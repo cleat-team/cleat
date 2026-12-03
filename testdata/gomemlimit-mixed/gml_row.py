@@ -80,12 +80,12 @@ def swap_baseline():
     return float(open(f).read())
 
 
-def gate(reading):
+def gate(reading, midrow=False):
     if reading["disk_free_gib"] < 55:
         raise Refuse("disk gate: %.1f GiB free, need 55" % reading["disk_free_gib"])
     if reading["host_avail_mib"] < 3 * 1024:
         raise Refuse("host available memory %d MiB < 3 GiB" % reading["host_avail_mib"])
-    if reading["host_pressure_level"] is not None and reading["host_pressure_level"] >= 2:
+    if reading["host_pressure_level"] is not None and reading["host_pressure_level"] >= (4 if midrow else 2):
         raise Refuse("kern.memorystatus_vm_pressure_level=%s" % reading["host_pressure_level"])
     if reading["swap_used_mib"] is not None and reading["swap_used_mib"] - swap_baseline() > 1024:
         raise Refuse("swap grew by more than 1 GiB over the phase-start reading")
@@ -277,7 +277,7 @@ class Row:
                     if hr["disk_free_gib"] < 50:
                         self.abort = "disk below 50 GiB"
                     try:
-                        gate(hr)
+                        gate(hr, midrow=True)  # a row already running tears down only at level 4 (critical); starting needs level < 2
                     except Refuse as e:
                         self.abort = str(e)
             except Exception as e:  # noqa: BLE001
