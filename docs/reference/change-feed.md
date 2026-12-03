@@ -2,7 +2,7 @@
 
 **PostgreSQL only, and off until a database administrator switches it on** (cleat#4553). A deployment on MySQL, SQL Server or a sharded worker answers `501`. This page is what a consumer may rely on; each claim names the test that shows it, or says it is read from the code or not measured. The design is `docs/design/change-feed.md`; switching the feed on and what writes it is `docs/operations/change-feed.md`.
 
-This release serves the read **without `wait`**: a consumer polls. Long-poll and server-sent events are later slices of cleat#4553 and are not in this page. Rows are deleted after the feed's retention (7 days by default, a proposal that is not derived from any measurement; the setter comes with the next slice), and a cursor older than that answers `410`.
+This release serves the read **without `wait`**: a consumer polls. Long-poll and server-sent events are later slices of cleat#4553 and are not in this page. Rows are deleted after the feed's retention (7 days by default, a proposal that is not derived from any measurement; an operator sets it with `cleatctl change-feed set-retention`), and a cursor older than that answers `410`.
 
 ## The request
 
@@ -114,12 +114,9 @@ The epoch is the feed's own identifier combined with the database server's ident
 * Each worker logs `change feed epoch probe: allowed` or `change feed epoch probe: refused (42501) …` at Info when its probe changes (once for a pool in steady state). **Every worker serving one database must read the probe under the same privilege.** Two workers on one database, one allowed and one refused, compute two different epochs, and a consumer behind a load balancer gets `410` whenever consecutive polls land on different kinds of worker, for as long as the mix lasts (INFERRED from the two epochs differing, which is measured; the loop itself is not measured).
 * The timeline comes from the last checkpoint, so it can lag a promotion until the next checkpoint, and a second `410` may follow it (INFERRED; not measured).
 
-**A restore is detected, and a resync after it is not yet safe.** This release does not empty the feed's tables when it detects a changed epoch (that is a later slice), so rows restored from the old server can become visible later and move a freshly resynced projection back to an old state, with no second `410` (INFERRED from the design, sections 4 and 5; not measured). The restored low-water mark is a second reason: `after=latest` still answers `200`, but the cursor it returns sits below the restored mark, so every read from it answers `410` and a resync never advances; and the sweeper never deletes the restored rows, which carry old-cluster transaction ids above the new cluster's visibility bound (INFERRED from design section 4; not measured). **Until then, after any restore an operator runs, before consumers resync:**
+**A restore is detected, and a resync after it is not yet safe.** This release does not empty the feed's tables when it detects a changed epoch (that is a later slice), so rows restored from the old server can become visible later and move a freshly resynced projection back to an old state, with no second `410` (INFERRED from the design, sections 4 and 5; not measured). The restored low-water mark is a second reason: `after=latest` still answers `200`, but the cursor it returns sits below the restored mark, so every read from it answers `410` and a resync never advances; and the sweeper never deletes the restored rows, which carry old-cluster transaction ids above the new cluster's visibility bound (INFERRED from design section 4; not measured). **After any restore, whether or not the probe detected it, an operator runs `cleatctl change-feed reset-epoch` (or `SELECT admin.change_feed_reset_epoch('<schema>')`) before consumers resync.**
 
-    SELECT admin.change_feed_disable('<schema>');
-    SELECT admin.change_feed_enable('<schema>');
-
-Each call empties the three feed tables and sets a new epoch (READ: migrations 014 and 015; MEASURED by `TestEnablingAndDisablingTheChangeFeedChangesTheEpoch`, and here by `TestACursorFromAnEarlierEpochIsExpired`). The same pair is the remedy when the probe is refused and nothing is detected.
+It empties the three feed tables and sets a new epoch (READ: migration 017; MEASURED by `TestResettingTheEpochEmptiesTheFeedAndKeepsTheSwitch`, and here by `TestACursorFromAnEarlierEpochIsExpired`). Unlike `admin.change_feed_disable` then `admin.change_feed_enable`, it keeps the switch as it was. It is also the remedy when the probe is refused and nothing is detected.
 
 ## Who may read it, and what is recorded
 

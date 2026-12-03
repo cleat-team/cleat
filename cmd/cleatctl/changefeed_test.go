@@ -130,7 +130,9 @@ func TestChangeFeedResetEpochChangesTheEpochAndNotTheSwitch(t *testing.T) {
 	if e, _ := epoch(); e != e0 {
 		t.Error("an unconfirmed reset-epoch changed the epoch")
 	}
-	out := captureStdout(t, func() { runChangeFeed(context.Background(), db, []string{"reset-epoch", "--yes", "--schema=" + schema}) })
+	out := captureStdout(t, func() {
+		runChangeFeed(context.Background(), db, []string{"reset-epoch", "--yes", "--schema=" + schema})
+	})
 	e1, on1 := epoch()
 	if e1 == e0 || !on1 {
 		t.Errorf("after reset-epoch --yes: epoch changed = %v, enabled = %v; want a new epoch and the switch still on", e1 != e0, on1)
