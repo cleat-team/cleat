@@ -336,6 +336,19 @@ func (h *HostCallsImpl) WaitForEvent(pluginName, functionName, inputJSON string,
 			"millisecond resolution -- a 0ms wait has no deadline to expire, so it would never "+
 			"return. Use at least 1ms.", timeout)
 	}
+	if h.waitForEventResumable != nil {
+		// PROTOTYPE (cleat#4539, design H): the host returns "interrupted" when an update is pending, this dispatches it (a poll at the real frontier), and the call
+		// resumes with the ORIGINAL deadline and the next attempt. A host that never interrupts makes this one call.
+		var deadlineMs, attempt int64
+		for {
+			out, interrupted, d, k, err := h.waitForEventResumable(pluginName, functionName, inputJSON, signalNames, ms, deadlineMs, attempt)
+			if !interrupted {
+				return out, err
+			}
+			h.DispatchUpdates()
+			deadlineMs, attempt = d, k
+		}
+	}
 	if h.waitForEvent != nil {
 		return h.waitForEvent(pluginName, functionName, inputJSON, signalNames, ms)
 	}

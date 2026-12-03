@@ -136,6 +136,20 @@ var importDefs = map[string]importDef{
 			{"event", kindOutString},
 		},
 	},
+	// PROTOTYPE (cleat#4539, design H): cleat_wait_for_event plus the deadline and the attempt to resume at.
+	"cleat_wait_for_event_resumable": {
+		ImportName: "cleat_wait_for_event_resumable",
+		Params: []paramSpec{
+			{"pluginName", kindInString},
+			{"functionName", kindInString},
+			{"inputJSON", kindInString},
+			{"signalNames", kindInString},
+			{"timeoutMs", kindInt64},
+			{"deadlineMs", kindInt64},
+			{"startAttempt", kindInt64},
+			{"event", kindOutString},
+		},
+	},
 	// The scope pair. cleat_set_scope takes both strings and hands back the
 	// PREVIOUS scope prefix; passing two empty strings is the documented
 	// "clear" call (engine/scope.go freshSetScope), so both inputs are

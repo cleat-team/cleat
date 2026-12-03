@@ -1486,6 +1486,9 @@ func (b *wasmtimeBackend) registerAllImports(linker *wasmtime.Linker, completeRe
 	if err := b.registerCleatWaitForEvent(linker); err != nil {
 		return err
 	}
+	if err := b.registerCleatWaitForEventResumable(linker); err != nil {
+		return err
+	}
 	if err := b.registerCleatSetQueryState(linker); err != nil {
 		return err
 	}

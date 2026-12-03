@@ -75,6 +75,9 @@ const (
 	// reason 7 is: free in both, so recognising it needs no knowledge of which
 	// result layout is being decoded.
 	callErrorOutputWriteFailed byte = 8
+	// callErrorUpdatePending is the PROTOTYPE's outcome of cleat_wait_for_event_resumable (cleat#4539, design H): not a failure. An update is pending; the output
+	// holds {"deadline_ms":D,"next_attempt":K}. Only a guest that linked the resumable import is ever handed it.
+	callErrorUpdatePending byte = 9
 )
 
 // callFailureCode is the code reported for a call that the *service* failed
