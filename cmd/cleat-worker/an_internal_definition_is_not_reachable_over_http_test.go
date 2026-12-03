@@ -79,6 +79,7 @@ var everyWorkflowRoute = []externalRoute{
 	{"handleGetQueryState", "read query state", http.MethodGet, "/api/workflows/RUN/query?key=k", false, ""},
 	{"handleGetDAG", "read the DAG", http.MethodGet, "/api/workflows/RUN/dag", false, ""},
 	{"handleListPromises", "list promises", http.MethodGet, "/api/workflows/RUN/promises", false, ""},
+	{"handleGetPromise", "read a promise", http.MethodGet, "/api/workflows/RUN/promises/P", false, ""},
 	{"handleResolvePromise", "resolve a promise", http.MethodPost, "/api/workflows/RUN/promises/P/resolve", false, `{"result":"r"}`},
 	{"handleRejectPromise", "reject a promise", http.MethodPost, "/api/workflows/RUN/promises/P/reject", false, `{"reason":"r"}`},
 	{"handleListRoutingRules", "list routing rules", http.MethodGet, "/api/workflows/DEF/routing", false, ""},

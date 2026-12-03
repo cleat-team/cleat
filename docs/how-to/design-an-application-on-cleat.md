@@ -127,8 +127,8 @@ Cleat today.
 
 ### Waiting for an update's result
 
-Today the caller reads the answer from the run's promises: see
-[get the answer](call-an-update.md#get-the-answer). A long-poll for it is proposed in #4513 (open).
+The caller reads the answer from the update's promise, and can hold the read open with `?wait=<ms>`: see
+[get the answer](call-an-update.md#get-the-answer).
 The start response carries `created_at` and `status` (#4548), so no second read is needed after a
 start, except when the status is `"unknown"` (the worker could not read the run back), which carries
 no `created_at`.

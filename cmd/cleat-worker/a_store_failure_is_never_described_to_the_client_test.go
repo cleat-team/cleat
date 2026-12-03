@@ -264,6 +264,7 @@ var routesThatAnswerAStoreError = []string{
 	"instances/instance events",
 	"workflows/cancel a run",
 	"workflows/list promises",
+	"workflows/read a promise",
 	"workflows/list routing rules",
 	"workflows/list tags",
 	"workflows/read allowed signals",

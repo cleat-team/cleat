@@ -97,6 +97,11 @@ type apiServer struct {
 	stateVersionWaiters   atomic.Int64
 	stateVersionWaiterCap int
 
+	// promiseWaiters counts the requests now parked in a promise wait (cleat#4513), and promiseWaiterCap overrides how many may be (0 is the constant maxPromiseWaiters). A counter of
+	// its own, not stateVersionWaiters, so neither kind of wait can starve the other. Only a test sets the cap.
+	promiseWaiters   atomic.Int64
+	promiseWaiterCap int
+
 	// libraryEntitlement is the one hook point for a per-tenant entitlement to install
 	// a library (cleat#3540, D45). nil allows every tenant every library.
 	libraryEntitlement libraryEntitlementCheck
@@ -972,6 +977,9 @@ func (s *apiServer) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && parts[1] == "promises" && r.Method == http.MethodGet:
 		// GET /api/workflows/:id/promises
 		s.handleListPromises(w, r, id)
+	case len(parts) == 3 && parts[1] == "promises" && r.Method == http.MethodGet:
+		// GET /api/workflows/:id/promises/:promiseId[?wait=<ms>] (cleat#4513). Three parts, so the >= 4 resolve/reject case below cannot see it.
+		s.handleGetPromise(w, r, id, parts[2])
 	case len(parts) >= 4 && parts[1] == "promises":
 		// /api/workflows/:id/promises/:promiseId/resolve|reject
 		if len(parts) == 4 {
