@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -455,4 +457,67 @@ func validateServiceFlagsAgainstDecls(decls map[string]serviceDecl, lookups map[
 		return err
 	}
 	return validateDeclaredOperationsCoverFlags(decls, lookups, idemOps)
+}
+
+// canonicalServiceDecl is one declaration as the hash sees it. THE HASH IS HOW
+// TWO WORKERS PROVE THEY CARRY THE SAME DECLARATIONS, so every field a later
+// slice adds to serviceDecl (S2b, S3 and S4) is added HERE, deliberately, and
+// not in a second encoding.
+type canonicalServiceDecl struct {
+	Name         string   `json:"name"`
+	URL          string   `json:"url"`
+	Grants       string   `json:"grants"`
+	PathTemplate string   `json:"path_template"`
+	Operations   []string `json:"operations"`
+	Legacy       bool     `json:"legacy"`
+}
+
+// serviceDeclsCanonical is the encoding the hash covers: the declarations
+// sorted by name, with operations sorted. A legacy URL's password is removed
+// first: the hash is logged, and a digest of a known URL plus a weak password
+// is something to brute-force the password from. Only the user-info PASSWORD
+// is removed; a legacy URL's query is hashed as written, and the docs say so.
+func serviceDeclsCanonical(decls map[string]serviceDecl) []byte {
+	names := make([]string, 0, len(decls))
+	for n := range decls {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	out := make([]canonicalServiceDecl, 0, len(names))
+	for _, n := range names {
+		d := decls[n]
+		base := d.base
+		if u, err := url.Parse(base); err == nil && u.User != nil {
+			base = u.Redacted()
+		}
+		var ops []string
+		if d.operations != nil {
+			ops = append([]string{}, d.operations...)
+			sort.Strings(ops)
+		}
+		out = append(out, canonicalServiceDecl{Name: n, URL: base, Grants: d.grants, PathTemplate: d.pathTemplate, Operations: ops, Legacy: d.legacy})
+	}
+	b, _ := json.Marshal(out)
+	return b
+}
+
+// serviceDeclsHash is "sha256:" and the hex SHA-256 of serviceDeclsCanonical.
+func serviceDeclsHash(decls map[string]serviceDecl) string {
+	sum := sha256.Sum256(serviceDeclsCanonical(decls))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// serviceDeclsSummary is "name(grants),..." sorted by name. A legacy name may
+// contain "(" or ",": it is read by a person, and the hash is what compares.
+func serviceDeclsSummary(decls map[string]serviceDecl) string {
+	names := make([]string, 0, len(decls))
+	for n := range decls {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, n := range names {
+		parts[i] = n + "(" + decls[n].grants + ")"
+	}
+	return strings.Join(parts, ",")
 }

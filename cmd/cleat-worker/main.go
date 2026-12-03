@@ -1616,14 +1616,9 @@ func main() {
 		}
 		serviceEndpoints = merged
 	}
-	if len(serviceEndpoints) > 0 {
-		names := make([]string, 0, len(serviceEndpoints))
-		for n := range serviceEndpoints {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		logger.Info("service endpoints registered", "services", strings.Join(names, ","))
-	}
+	// ALWAYS LOGGED, zero services included: the hash is what two workers
+	// compare to prove they carry the same declarations.
+	logger.Info("service declarations", "count", len(serviceEndpoints), "services", serviceDeclsSummary(serviceEndpoints), "hash", serviceDeclsHash(serviceEndpoints))
 
 	// cleat#1984. Parsed and validated at boot, same reasoning as
 	// --service-endpoints above: a malformed or wired-to-nothing lookup is a
