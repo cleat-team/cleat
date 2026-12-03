@@ -4,7 +4,11 @@
 # WHAT THIS IS FOR. The release builds the Homebrew tap's formula and pushes it, and nothing in this repository installs it: the `homebrew-bump` job of
 # release.yml renders a template and writes one file to cleat-team/homebrew-tap, and no workflow runs `brew install` or `brew test` on the result. The
 # `setup-wasmtime end to end` job of ci.yml runs on Linux only. This workflow runs what a person who installs cleat would run, on a clean runner, and
-# says what it saw. It is NOT part of any gate: it runs only when someone starts it, and it is not a required check.
+# says what it saw. It is part of no gate: it runs only when someone starts it.
+#
+# NOT A REQUIRED CHECK: Homebrew formula on macOS
+# NOT A REQUIRED CHECK: Homebrew formula on Linux
+# NOT A REQUIRED CHECK: setup-wasmtime end to end on macOS
 #
 # HOW TO RUN IT:  gh workflow run verify-packaging.yml --ref develop
 #   then read it with  gh run list --workflow verify-packaging.yml  and  gh run view <id> --log
