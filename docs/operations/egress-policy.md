@@ -258,8 +258,15 @@ cleat-worker --service-endpoints orders=http://orders.internal:8000
 - Link-local and metadata addresses are refused, with the "cannot be exempted"
   wording (`TestARegisteredEndpointStillCannotReachInstanceMetadata`,
   `TestARegisteredEndpointIsStillSubjectToTheEgressFloor`).
-- A `200` reply is read through a 1 MiB limit and cut there **without an
-  error**. `cleat_fetch`, by contrast, fails with an error that names its cap.
+- A success reply (`200`, `201`, `203` or `204`) larger than 1 MiB is a
+  permanent error that names the cap, as `cleat_fetch`'s is
+  (`TestARegisteredServiceCallRefusesABodyOverTheCap`). On the
+  `--idempotency-key-ops` replay path the same reply gives "cannot say" and not
+  a cut answer (`TestAReplayUnderTheOriginalKeyRefusesABodyOverTheCap`). An error
+  status is still cut at 1 MiB and classified by its status (same test), and a
+  lookup under `--ambiguity-lookup` still cuts a `200` there silently (READ,
+  `ResolveCall`). A redirect is never followed
+  (`TestARegisteredServiceCallDoesNotFollowARedirect`).
 
 ## What this is not
 
