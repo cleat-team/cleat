@@ -1,7 +1,7 @@
 # Held runs and `--concurrency`, measured on the merged fix (cleat#4684)
 
 Measured 2026-12-03 on one shared macOS arm64 host, PostgreSQL only. Refs cleat#4684 and cleat#3552. This document changes no product code. Every figure is **MEASURED**
-(command named, one run unless a row says otherwise) or **UNMEASURED** (with what would measure it). A claim marked **READ** was read in the code at the commit named.
+(command named, one run unless a row says otherwise) or **UNMEASURED** (with what would measure it). A claim marked **READ** was read in the code at the commit named, and one marked **derived** is arithmetic on figures given beside it.
 
 ## What was asked
 
@@ -18,18 +18,18 @@ on a worker with the fix, do held runs leave the worker's slots, and other tenan
   (one container, one fresh database per row). Guests: `IdleHeld` and `Quick` from `testdata/gomemlimit-mixed/` (`idle_held` with `{"hold_mib":0,"wait_s":8}`, and `testdata/hello/hello.go` `greet`), built by `build.sh go`.
   **They differ from the issue's `IdleHeld`:** this one registers no update handler and loops on an 8 s signal wait until cancelled, instead of 100,000 times.
 - **In-process rows (R2, R3, R4):** the real `Worker` dispatch loop, real wasmtime and real PostgreSQL inside a `go test` process, with `testdata/residentsleep` guests and a counting HTTP service behind the guest's call.
-  A guest cannot time itself (its clock is virtual, READ `engine/lifecycle.go`, the guest clock comes from recorded events), and a worker refuses guest egress to a loopback or private address unless the operator exempts it (READ `engine/egress_policy.go:59-60`, the loopback prefixes marked `exemptible`, and `cmd/cleat-worker/setup.go:296-301`, the `egress` field), so the observable is a call the guest makes. The tests are
+  A guest cannot time itself (its clock is virtual, READ `engine/lifecycle.go:255-262`, in `recordEvent`, the durable clock that feeds the guest's `Now()` comes from the run's seed and its recorded events), and a worker refuses guest egress to a loopback or private address unless the operator exempts it (READ `engine/egress_policy.go:59-60`, the loopback prefixes marked `exemptible`, and `cmd/cleat-worker/setup.go:296-301`, the `egress` field), so the observable is a call the guest makes. The tests are
   `cmd/cleat-worker/held_runs_gate_measure_test.go` and `cmd/cleat-worker/held_runs_other_tenants_measure_test.go` (build tag `heldmeasure`, in no CI build).
-  Their absolute delays are the test worker's (`pollInterval` 1 ms), so R2 and R4 are comparisons between two modes, not production figures.
+  Their absolute delays are the test worker's (`pollInterval` 1 ms, `newRealDeferPhaseWorker`, `cmd/cleat-worker/defer_phase_execute_test.go:304`), so R2 and R4 are comparisons between two modes, not production figures.
 - **Guest:** the table's `guest` column: R2 to R4 run `residentsleep` in process, R7 runs `heldpy`, the rest `idle_held` and `greet`.
-- **Load:** the host's 1-minute load at each row's start was 2.3 to 6.9 where read, never above 8. A row whose cell says **not read** has no reading, and it is not recoverable; nothing is claimed about its load. The one other container on the host (a PostgreSQL of another session) was observed once, at the start of the task, not per row. The host held one other container (a PostgreSQL of another session) besides this task's.
+- **Load:** the host's 1-minute load at each row's start was 2.3 to 6.9 where read, never above 8. A row whose cell says **not read** has no reading, and it is not recoverable; nothing is claimed about its load. The one other container on the host (a PostgreSQL of another session) was observed once, at the start of the task, not per row.
 
 ## The table
 
 `T` is the time from the start of the 1,000-run burst to the 1,000th `done`. **It includes the burst itself** (8 parallel API starters, 4.1 to 6.0 s of the 6.3 to 9.1 s), so it
 can see a worker that uses half its slots only through the drain after the burst. Quick starts 60 s (R7: 90 s) after the first `IdleHeld` start in every row, the control included.
 
-| row | build | guest | flags | held started | precondition (median `cleat_resident_runs`) | result | load | status |
+| row | build | guest | flags | held started | precondition (R1, R5, R6, R7: median `cleat_resident_runs`; R2 to R4: as the cell says) | result | load | status |
 |---|---|---|---|---|---|---|---|---|
 | R0 known positive | parent | idle_held / greet | `--concurrency 10` | 50 | 10 (settled) | **0 of 1,000 done at 125 s** (reproduces the issue's row A) | 3.3 | MEASURED |
 | R1-off (a) | head | idle_held / greet | `--concurrency 10 --resident-max-runs 0` | 50 | gauge series absent, max 0 over 20 s (residency off) | 1,000 done, T = 7.7 s | 3.2 | MEASURED |
@@ -73,8 +73,8 @@ Because T includes the burst, (a) bounds the drain after it only. A tighter test
   R5 kept measuring at 64 and 256 after the first arm failed at 16, which the task's "a failing row stops" does not ask for; the extra points are reported as they are. It did not run out of memory at 256 (558 MiB of 2 GiB).
 - **Store load (R6): reported, not judged** (the task names no threshold). `(2,985 - 210.7) / 239` is about 11.6 statements/s per held run. The top statements over the 256-held window (a separate run,
   `pg_stat_statements` reset at its start) were `BEGIN READ WRITE`, `SELECT set_config(...)`, `ROLLBACK` and the `workflow_signals` read, so one recheck is a four-statement transaction. That
-  read ran 34,590 times in 60 s, about 2.2 per held run per second, against a READ bound of about 2.125: `holdForSignal` (`engine/resident.go`, the doc comment above it) rechecks once straight away at the start of each hold and then every `RecheckInterval` (500 ms, `DefaultResidencyConfig`), and the `idle_held` guest starts a new hold every 8 s, so 2 + 1/8 per held run per second before any notify-driven recheck. The residual, about 0.07 per held run per second, is within that bound's reading and is **not attributed** (a `Nudge` wake is one candidate; not measured).
-- **Python (R7):** the same shape held (T 8.0 to 8.2 s held against 7.9 s off). 37 of 50 were held: the budget, 20 % of 2 GiB (the default, as the issue's row B), is 409.6 MiB, and the Python charge is 11 MiB (`defaultResidentInstanceBytes`, `engine/resident.go:32-45`), so 37 x 11 = 407 fits and 38 x 11 = 418 does not (derived, not measured).
+  read ran 34,590 times in 60 s, 34,590 / 60 / 256 = 2.25 per held run per second (2.26 over 255 held), against a READ bound of about 2.125: `holdForSignal` (`engine/resident.go`, the doc comment above it) rechecks once straight away at the start of each hold and then every `RecheckInterval` (500 ms, `DefaultResidencyConfig`), and the `idle_held` guest starts a new hold every 8 s, so 2 + 1/8 per held run per second before any notify-driven recheck. The residual, about 0.13 per held run per second (`python3 -c "print(34590/60/256, 34590/60/256-2.125)"` gives 2.252 and 0.127), is about 6 % **above** that bound: the measured rate exceeds the hold-side count, which the plan pre-stated as a result. It is one extra read per 8 s hold. It is **not attributed**; two candidates, neither READ at a place nor measured: a `Nudge` wake, and the guest's own wait call reading the store once before it asks to be held.
+- **Python (R7):** the same shape held (T 8.0 to 8.2 s held against 7.9 s off). 37 of 50 were held: the budget, 20 % of 2 GiB (the default, as the issue's row B), is 409.6 MiB, and the Python charge is 11 MiB (`defaultResidentInstanceBytes`, `engine/resident.go:32-45`), so 37 x 11 = 407 fits and 38 x 11 = 418 does not (**derived**).
 
 ## What each row did not measure
 
@@ -86,27 +86,36 @@ Because T includes the burst, (a) bounds the drain after it only. A tighter test
 
 ## Re-derivation
 
-The session's scratch driver was not kept. The recipe below is rewritten from the plan, not the driver's text; it is the same sequence, and its output has not been re-run to confirm the figures.
+The session's scratch driver was not kept, and **this recipe has not been run**. It is rewritten from the plan and from `testdata/gomemlimit-mixed/gml_row.py`, which the driver was modelled on, so it is
+not "the same sequence" as the driver: the figures above are not reproduced by it until someone runs it. Lines marked `# inferred` are not copied from `gml_row.py` (the done count there is `workflow_payloads`, the one used here).
+Lines marked `# gml_row.py` are copied from it (`:304-316`, `:328-329`, `:444-455`).
 
     # images: ghcr.io/cleat-team/cleat-worker:develop-<full sha>, --platform linux/arm64 (head 7915ae2b..., parent 2607d8ea...)
-    SFX=$(openssl rand -hex 3); N=cleat-4684-$SFX
+    SFX=$(openssl rand -hex 3); N=cleat-4684-$SFX; IMG=ghcr.io/cleat-team/cleat-worker:develop-<full sha>
+    PW=$(openssl rand -hex 8); ROW=r1a; C=10; H=50; ROWFLAGS=""          # per row; R5/R6: ROWFLAGS="--resident-memory-budget-mb 8000"
     docker network create $N-net
-    docker run -d --name $N-pg --network $N-net --memory 1g -p 127.0.0.1::5432 -e POSTGRES_USER=cleat -e POSTGRES_DB=cleat \
+    docker run -d --name $N-pg --network $N-net --memory 1g -e POSTGRES_USER=cleat -e POSTGRES_DB=cleat \
       -e POSTGRES_PASSWORD=$PW postgres:16 -c max_connections=300 -c shared_preload_libraries=pg_stat_statements
-    # per row (database r_$ROW):
+    # per row (database r_$ROW), inside the network the DSNs name the container, port 5432:
+    OWNER_DSN="postgres://cleat:$PW@$N-pg:5432/r_$ROW?sslmode=disable"; APP_DSN="postgres://cleat_app:$PW@$N-pg:5432/r_$ROW?sslmode=disable"   # inferred
     docker exec $N-pg psql -U cleat -c "CREATE DATABASE r_$ROW"
     docker run --rm --network $N-net $IMG --migrate-only --db "$OWNER_DSN"
-    #   then ALTER ROLE cleat_app LOGIN PASSWORD ..., and --generate-api-key <tenant> to get $KEY
+    docker exec $N-pg psql -U cleat -d r_$ROW -c "ALTER ROLE cleat_app LOGIN PASSWORD '$PW'"   # gml_row.py:177
+    #   then --generate-api-key <tenant> (flag as in gml_row.py) to get KEY
     docker run -d --name $N-w --network $N-net --memory 2g --memory-swap 2g --cpus 4 --platform linux/arm64 -p 127.0.0.1::8080 $IMG \
-      --db "$APP_DSN" --migrate-db "$OWNER_DSN" --api-addr :8080 --concurrency $C --rate-limit 0 $ROWFLAGS   # R5/R6: --resident-memory-budget-mb 8000
-    # deploy and start, as testdata/gomemlimit-mixed/gml_row.py does:
-    #   POST /api/definitions {wasm_bytes_base64}  ;  POST /api/workflows/<name>/start {"input":...,"entry_point":...}, Authorization: Bearer $KEY
-    for i in $(seq $H); do curl -s -XPOST -H "Authorization: Bearer $KEY" localhost:$PORT/api/workflows/idle_held/start -d '{"input":{"hold_mib":0,"wait_s":8}}'; done
+      --db "$APP_DSN" --migrate-db "$OWNER_DSN" --api-addr :8080 --concurrency $C --rate-limit 0 $ROWFLAGS   # inferred: the flag set is from the table
+    PORT=$(docker port $N-w 8080 | head -1 | sed 's/.*://')
+    # deploy: POST /api/definitions {"name": N, "wasm_bytes_base64": ...}, Authorization: Bearer $KEY   # gml_row.py:304-309
+    #   names idleheld (idleheld/main.wasm) and gmlhello (hello/hello.wasm); python row: heldpy   # gml_row.py:444-446
+    # start: POST /api/workflows/<name>/start {"input": ..., "entry_point": ...}, retried on 429   # gml_row.py:310-324
+    for i in $(seq $H); do curl -s -XPOST -H "Authorization: Bearer $KEY" localhost:$PORT/api/workflows/idleheld/start \
+      -d '{"input":{"hold_mib":0,"wait_s":8},"entry_point":"idle_held"}'; done     # gml_row.py:455
     sleep 60   # R7: 90
-    seq 1000 | xargs -P 8 -I{} curl -s -XPOST -H "Authorization: Bearer $KEY" localhost:$PORT/api/workflows/greet/start -d '{"input":{}}'
+    seq 1000 | xargs -P 8 -I{} curl -s -XPOST -H "Authorization: Bearer $KEY" localhost:$PORT/api/workflows/gmlhello/start \
+      -d '{"input":{"name":"w"},"entry_point":"greet"}'     # gml_row.py:457
     # once a second, until 1,000 done:
-    docker exec $N-pg psql -U cleat -d r_$ROW -Atc "select count(*) from workflow_leases where status='done'"   # idle_held never finishes inside the window, so every done lease is a greet run
-    docker exec $N-pg psql -U cleat -d r_$ROW -Atc "select status, coalesce(assigned_to,'')<>'', count(*) from workflow_leases group by 1,2"
+    docker exec $N-pg psql -U cleat -d r_$ROW -Atc "SELECT count(*) FROM workflow_payloads WHERE def_name='gmlhello' AND completed_at IS NOT NULL"   # gml_row.py:328-329
+    docker exec $N-pg psql -U cleat -d r_$ROW -Atc "select status, coalesce(assigned_to,'')<>'', count(*) from workflow_leases group by 1,2"   # inferred
     curl -s localhost:$PORT/metrics | grep '^cleat_resident_runs'
     # R5: threads
     docker exec $N-w cat /proc/1/status | grep '^Threads:'      # median of 10 reads, 1 s apart, at H = 0, 16, 64, 256; also docker inspect --format '{{.State.OOMKilled}}' $N-w
@@ -122,5 +131,5 @@ The session's scratch driver was not kept. The recipe below is rewritten from th
     # the gauge test (T2(d))
     go test ./engine/ -run '^TestAWokenRunWaitingAtTheGateIsNoLongerCountedOrChargedByTheResidentGauges$' -count=1 -v
 
-The in-process rows use `postgresHBRig` and not the multi-tenant setup of `tenant_scale_measure_test.go`, because the rig gives row-level security and a store per tenant, which R2 needs.
+The in-process rows use `postgresHBRig` (the rig `tenant_scale_measure_test.go` also uses) with the real `Worker` dispatch loop. They do not reuse that test's setup because it has no residency set and drives `reapOnce` and `claimGeneral` by hand, so it cannot hold a run.
 The "Ungated" delay figure an earlier draft quoted is withdrawn: its run was not recorded.
