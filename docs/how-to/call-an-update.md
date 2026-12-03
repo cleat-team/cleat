@@ -315,8 +315,8 @@ wait's original deadline. A wait that is being held in memory (due within
 the update when it ends. `WaitForEvent` is the exception to "when it ends": the worker holds one
 slice of the wait at a time, never the whole call. So in Go, an update that arrives during a held
 slice is handled at that slice's end, up to one slice late (the first slice is 6 s at default flags, **read**: `eventRecheckMs` in
-`engine/wait_for_event.go`, so it is inside the 10 s window and held for every wait, whatever its total
-timeout), and the wait still ends at its original
+`engine/wait_for_event.go`, so it is inside the 10 s window and eligible to be held for every wait, whatever its total
+timeout; residency off, a full memory budget or a worker over `--memory-soft-limit` refuses the hold), and the wait still ends at its original
 deadline. One that is pending when a held slice expires is handled at that expiry. Both are
 **measured** in an engine test with a real resident set and a Go guest, for the wait's first slice
 (`TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd` and
@@ -343,8 +343,10 @@ cleat#4511 below.
   real cgo guest (`TestAnUpdatePendingWhenASliceExpiresIsHandledAtThatWake`). It is **read, not
   measured,** for Rust, Java and TypeScript: no test of it runs a guest built with that SDK. An update
   already pending when the wait starts is handled before the wait. For Go that is **measured for this
-  SDK** (`TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim`, `cleat/cleattest`; no engine
-  test with a real Go guest places the update before the call). For TypeScript it is **measured for this SDK**
+  SDK** (`TestWaitForEventPollsForUpdatesBeforeItCallsTheEngineHook`, `cleat`, which shows the
+  order a worker's guest sees, and `TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim`,
+  `cleat/cleattest`, which runs the fallback loop; no engine test with a real Go guest places the
+  update before the call). For TypeScript it is **measured for this SDK**
   (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For Rust and Java it is **read**:
   each SDK's README says it dispatches on entry. In **Python**, an update that arrives during
   `Plugins.await_event` is not handled until it returns, and then at the run's next dispatch point
@@ -367,7 +369,7 @@ cleat#4511 below.
   - A wait inside an update handler is not interrupted, so another update is handled when that wait
     returns; likewise a wait started by code outside the handler while that handler's
     update is still open is not interrupted (**read**: `waitInterruptMayApply`,
-    `engine/wait_for_event_interrupt.go`); when the next update is handled there is **unmeasured**.
+    `engine/wait_for_event_interrupt.go`); it is **unmeasured** when the next update is handled there.
   - A handler that awaits the promise of a `waitForEvent` started outside it, in the gap between two
     updates' handlers, after that wait was interrupted, never finishes: the handler waits for the wait,
     and the wait's resume waits for the handlers to finish. The SDK neither detects nor bounds it.
