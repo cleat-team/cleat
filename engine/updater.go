@@ -142,13 +142,20 @@ var pollUpdateStep = stepSpec{
 		// A delivery across a wait (OverWait) has already read the store, and delivers from that read: a second one could answer differently.
 		pending := c.pending
 		if c.overWait == nil {
-			var err error
-			pending, err = s.engine.updateStore.GetPendingUpdateRequests(ctx, s.engine.workflowID)
-			if err != nil {
-				s.engine.log().ErrorContext(ctx, "poll_update: reading pending update requests",
-					"workflow_id", s.engine.workflowID, "error", err)
-				c.RecordsNothing(pollNothingUnreadable)
-				return 0
+			if d := s.waitInterrupt; d != nil && d.step == s.stepCount {
+				// Check F decided at this step (cleat#4539, wait_for_event_interrupt.go): deliver from its read. A second read could come back empty or fail, record
+				// nothing, and leave the next claim at the step F's replay reads, which would then diverge.
+				s.waitInterrupt = nil
+				pending = d.pending
+			} else {
+				var err error
+				pending, err = s.engine.updateStore.GetPendingUpdateRequests(ctx, s.engine.workflowID)
+				if err != nil {
+					s.engine.log().ErrorContext(ctx, "poll_update: reading pending update requests",
+						"workflow_id", s.engine.workflowID, "error", err)
+					c.RecordsNothing(pollNothingUnreadable)
+					return 0
+				}
 			}
 		}
 		if len(pending) == 0 {
