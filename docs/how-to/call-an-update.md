@@ -299,7 +299,7 @@ pending updates before it suspends.
 |---|---|
 | Python | `sleep`/`sleep_ms`, `await_signals`/`await_signals_ms`, `await_child`, `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` |
 | Java | `cleatSleep`/`cleatSleepMs`, `awaitSignals`/`awaitSignalsMs`, `awaitChild`, `awaitPromise`/`awaitPromiseMs`, `waitForEventMs` (see cleat#4539 below), and a hand call to `dispatchUpdates()` |
-| Rust | `cleat_sleep`/`cleat_sleep_ms`, `await_child`, `await_signals`/`await_signals_ms`, `wait_for_event`/`wait_for_event_ms` (on entry, and at each wake inside it; see cleat#4539 below), `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` |
+| Rust | `cleat_sleep`/`cleat_sleep_ms`, `await_child`, `await_signals`/`await_signals_ms`, `wait_for_event`/`wait_for_event_ms` (on entry, and at each wake inside it; see cleat#4539 below), `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` (read: `crates/cleat-sdk/README.md`) |
 | Go | `DurableSleep`, `AwaitSignals`, `AwaitPromise`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`, `WaitForEvent` (before the call, and at each wake inside it; see cleat#4539 below) |
 
 A tight loop of durable calls that never suspends handles no updates. In Python,
