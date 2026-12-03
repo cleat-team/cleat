@@ -31,7 +31,7 @@ python3 -I testdata/gomemlimit-mixed/gml_parse.py --self-test
 
 - It refuses (exit 2, `status: unmeasured` in the row) below 55 GiB free disk, with the host's available memory below 3 GiB, at a macOS memory
   pressure level of 2 or more, with swap grown by more than 1 GiB since the first row, or while more than one other PostgreSQL container runs.
-  The sampler re-checks every 10 s and tears the row down if any trips, or if free disk falls below 50 GiB.
+  While a row runs, the sampler re-reads the host about every 10 s and, below 55 GiB free disk, below 3 GiB available memory, at a pressure level of 4 or more, or with swap more than 1 GiB above the first row's reading, sets an abort that ends the row (`unmeasured`) at its next wait for runs; a trip after the row's last wait is not acted on, and pressure levels 2 and 3 and the other-PostgreSQL-container count are checked only before a row starts.
 - It refuses to start while any container with this task's name prefix exists, and touches only containers whose name starts with it.
 - One row removes its own worker, PostgreSQL and network on every exit path (`docker rm -f -v`, `docker network rm`). The database password is
   generated per row, never printed and never written to a row.
