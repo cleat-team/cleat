@@ -318,6 +318,44 @@ func (b *wasmtimeBackend) registerCleatWaitForEvent(linker *wasmtime.Linker) err
 	})
 }
 
+// registerCleatWaitForEventResumable registers cleat_wait_for_event_resumable (cleat#4539, ABI.md 2.61): cleat_wait_for_event plus the absolute deadline and the attempt to resume at.
+func (b *wasmtimeBackend) registerCleatWaitForEventResumable(linker *wasmtime.Linker) error {
+	if b.skipIfNotNeeded("cleat_wait_for_event_resumable") {
+		return nil
+	}
+	return b.hostFunc(linker, "env", "cleat_wait_for_event_resumable", func(caller *wasmtime.Caller,
+		pluginPtr, pluginLen, funcPtr, funcLen, inputPtr, inputLen, namesPtr, namesLen int32,
+		timeoutMs, deadlineMs, startAttempt int64, outPtr, outMaxLen int32) int64 {
+		h := b.handler
+		buf, _, err := callerMemBuf(caller)
+		if err != nil {
+			return errBadParamInt64
+		}
+		pluginName, ok := wasmtimeReadServiceName(buf, pluginPtr, pluginLen)
+		if !ok {
+			return errBadParamInt64
+		}
+		functionName, ok := wasmtimeReadServiceName(buf, funcPtr, funcLen)
+		if !ok {
+			return errBadParamInt64
+		}
+		inputJSON, ok := wasmtimeReadPayload(buf, inputPtr, inputLen, int32(MaxWasmStringLen))
+		if !ok {
+			return errBadParamInt64
+		}
+		signalNames, ok := wasmtimeReadStringValidated(buf, namesPtr, namesLen, int32(MaxWasmStringLen))
+		if !ok {
+			return errBadParamInt64
+		}
+		w, ok := h.(eventWaiter)
+		if !ok {
+			return errBadParamInt64
+		}
+		return w.WaitForEventResumable(ctxWithMem(context.Background(), buf), nil, pluginName, functionName,
+			inputJSON, signalNames, timeoutMs, deadlineMs, startAttempt, uint32(outPtr), uint32(outMaxLen))
+	})
+}
+
 func (b *wasmtimeBackend) registerCleatSetQueryState(linker *wasmtime.Linker) error {
 	if b.skipIfNotNeeded("set_query_state") {
 		return nil

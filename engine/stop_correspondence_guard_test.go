@@ -342,7 +342,8 @@ var stopSurfaces = map[string]stopSurface{
 		adapters: []string{"AwaitPromise"},
 		wit:      []string{"durable-await-promise"},
 	},
-	"WaitForEvent": {
+	"waitForEventLoop": {
+		// The loop both cleat_wait_for_event and cleat_wait_for_event_resumable run (WaitForEvent and WaitForEventResumable only delegate to it, cleat#4539).
 		// The claim/register/re-claim loop the application used to write by hand
 		// (cleat#2998). It consults stopBeforeNewWork for the same reason a
 		// fresh await does: it registers an awaiter and then suspends, so in a
@@ -360,7 +361,7 @@ var stopSurfaces = map[string]stopSurface{
 		// substitute for the guarantee a result<...> return provides, and there
 		// is no WIT return here to substitute for. The Python SDK does not bind
 		// this call at all -- see pythonUnboundBaseline.
-		adapters: []string{"WaitForEvent"},
+		adapters: []string{"WaitForEvent", "WaitForEventResumable"},
 		wit:      nil,
 		witWhy:   reasonNotInTheComponentWorld,
 	},

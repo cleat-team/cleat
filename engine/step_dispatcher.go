@@ -288,6 +288,12 @@ type stepSpec struct {
 	// answer, so a finished child's answer must never be empty. coerceResultJSON stores an empty result as {} and nonEmptyChildError keeps a failure's
 	// message non-empty; without either, a finished child would read as still pending and be answered over (noted by the reviewer of #4290).
 	OverPending func(a stepArgs, rec *EventRecord) bool
+	// Peek, for a SINGLE-record step that records nothing, answers a REPLAYED record WITHOUT consuming it, whatever the record's type (cleat#4539: wait_for_event_resumable
+	// reads the await row its own claim was followed by, and the row after it, and decides from them; the SDK's poll has to land on that await row next, so it may not be
+	// consumed). Its answer is returned as it is: nothing is consumed, nothing is recorded and replay is not left, and Want is never compared. It must not touch the world
+	// other than through what a hook may read (the stores, to decide), and it must not consume or record anything. At the frontier, with no record left, the step runs
+	// Fresh as any step does. A Peek step is not Pure, stays in replay at the frontier, records nothing and has no hook that consumes or decodes (validate()).
+	Peek func(c *stepCtx, rec *EventRecord) int64
 	// AfterSuspend is what the step answers, WITHOUT running or recording anything, when this execution has already suspended (cleat#4285): step
 	// applies that refusal to every non-Pure step after its other refusals, and this says which word. nil answers callSuspendSentinel, the stop word every
 	// stop site's SDK decoders test first. A spec whose call is not a stop site, so that its decoders do not know that word, answers what they do: the
@@ -359,7 +365,9 @@ func (sp *stepSpec) validate() error {
 		return fmt.Errorf("step spec %q has no Want: it names no event to consume on replay", sp.Name)
 	case sp.Fresh == nil:
 		return fmt.Errorf("step spec %q is missing its Fresh", sp.Name)
-	case sp.Role == nil && (sp.Decode == nil || sp.DecodeRun != nil || sp.EndsWithoutFinal):
+	case sp.Peek != nil && (sp.Role != nil || sp.Records != recordsNone || sp.Effect == effectPure || !sp.StaysInReplayAtFrontier || sp.Decode != nil || sp.DecodeRun != nil || sp.OverWait != nil || sp.OverPending != nil || sp.ForeignFirst != nil || sp.Reinvoke != nil || sp.Identity != nil):
+		return fmt.Errorf("step spec %q has a Peek, which answers every replayed record itself and consumes none: so it records nothing, is not Pure, stays in replay at the frontier, and has no hook that consumes or decodes", sp.Name)
+	case sp.Role == nil && sp.Peek == nil && (sp.Decode == nil || sp.DecodeRun != nil || sp.EndsWithoutFinal):
 		return fmt.Errorf("step spec %q is a single-record step and needs exactly a Decode (no DecodeRun, no EndsWithoutFinal)", sp.Name)
 	case sp.Role != nil && (sp.DecodeRun == nil || sp.Decode != nil):
 		return fmt.Errorf("step spec %q is a multi-record step (it has a Role) and needs exactly a DecodeRun, not a Decode", sp.Name)
@@ -451,6 +459,7 @@ func neverRefuse(*execSession) bool { return false }
 // step runs one host call as a step.
 //
 //	replay, at a record  -> the record must be Want, else a divergence; consume it; Decode
+//	                        (a Peek step answers the record itself and consumes nothing, whatever its type)
 //	replay, at the end   -> leave replay (asserting the history was all read), then as fresh
 //	any non-Pure step    -> refused (callSuspendSentinel) when its Refuse says so (nil: stopBeforeNewWork), on BOTH arrival paths
 //	fresh                -> Fresh
@@ -468,6 +477,9 @@ func (s *execSession) step(ctx context.Context, m api.Module, sp *stepSpec, args
 			}
 		} else if s.stepCount < len(s.history) {
 			rec := s.history[s.stepCount]
+			if sp.Peek != nil {
+				return sp.Peek(c, &rec)
+			}
 			// A poll that finds the row a wait suspended in (cleat#4511): see OverWait. A fresh delivery consumes that row and leaves replay below, with
 			// nothing left to read; a replayed one consumes it and goes on with the marked record that follows, as any recorded delivery.
 			deliveredFresh := false

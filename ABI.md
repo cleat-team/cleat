@@ -181,7 +181,7 @@ fills its fields before testing the sentinel.
 
 | host call | result layout | bit 31 lands in |
 |---|---|---|
-| `cleat_call`, `cleat_call_retry`, `cleat_call_heartbeat`, `plugin_call`, `plugin_call_streaming`, `cleat_wait_for_event` | `responseLen` 40-63, `callErrorCode` 8-39, `errCode` 0-7 | `callErrorCode` |
+| `cleat_call`, `cleat_call_retry`, `cleat_call_heartbeat`, `plugin_call`, `plugin_call_streaming`, `cleat_wait_for_event`, `cleat_wait_for_event_resumable` | `responseLen` 40-63, `callErrorCode` 8-39, `errCode` 0-7 | `callErrorCode` |
 | `cleat_child_workflow`, `cleat_child_workflow_with_options`, `cleat_side_effect`, `cleat_side_effect_recorded`, `cleat_fetch`, `cleat_schedule_cron`, `cleat_start_detached`, `cleat_create_promise`, `cleat_set_scope` | upper field 32-63, `errCode` 0-31 | `errCode` (top bit) |
 | `cleat_await_signals` | `sigNameLen` 48-63, `payloadLen` 32-47, `timedOut` 16-31, `errCode` 0-15 | `timedOut` |
 | `cleat_await_promise` | `resultLen` 32-63, `timedOut` 16-31, `errCode` 0-15 | `timedOut` |
@@ -2243,3 +2243,32 @@ whole budget and then report a timeout for what is a plugin defect.
 `await_signals`, `signal_received`, `plugin_call` -- because every attempt routes through the
 fresh/replay dispatcher and every wait through `cleat_await_signals`' own replay arm. No new event
 type is introduced.
+
+#### 2.61 `cleat_wait_for_event_resumable`
+
+`cleat_wait_for_event` (section 2.60) with two more parameters and one more outcome. Where `cleat_wait_for_event` waits through an update that arrives inside the wait and handles the update only when the wait returns, this call returns **call-error code 9 with error code 0** ("an update is pending", **not a failure**) at the wake that follows the update. The guest runs its ordinary update dispatch and calls again with the deadline and attempt it was handed, so the wait still ends at the deadline the guest first asked for.
+
+```
+(func (import "env" "cleat_wait_for_event_resumable")
+  (param i32 i32 i32 i32 i32 i32 i32 i32 i64 i64 i64 i32 i32)
+  (result i64))
+```
+
+| Param | Type | Description |
+|---|---|---|
+| `plugin_ptr` .. `names_len` | `i32` x8 | as `cleat_wait_for_event` |
+| `timeout_ms` | `i64` | total budget for the whole wait; used only when `deadline_ms` is 0 |
+| `deadline_ms` | `i64` | 0 on a first call; on a resumed call, the absolute durable deadline the previous outcome returned, used unchanged |
+| `start_attempt` | `i64` | the recheck schedule's index to continue from; 0 on a first call, and on a resumed call the `K` the previous outcome returned |
+| `out_ptr` | `i32` | Output buffer -- receives the claimed event, or `D,K` on code 9 |
+| `out_max_len` | `i32` | Output buffer capacity (1048576) |
+
+**Return packing:** the `cleat_call` layout -- `responseLen` 40-63, `callErrorCode` 8-39, `errCode` 0-7. A claim, a timeout and every failure are reported exactly as `cleat_wait_for_event` reports them.
+
+**The interrupted outcome.** `callErrorCode` 9 with `errCode` 0. The buffer holds `D,K` in decimal text, so the generated adapter parses it without a JSON decoder: `D` is the absolute durable deadline of the wait, which is unchanged however many times it is interrupted, and `K` is the attempt the next call continues from. The interrupted slice's await row is left unconsumed, so the guest's update poll lands on it and delivers the update, marked as one that interrupted a wait. The resumed call's first await takes the interrupted slice's deadline (the wait carry), so it finishes that slice, and the slice after it is `K+1`.
+
+**When it is returned** (a call that linked this import only). The claim found nothing, the await row for the slice is the last visible row of the history, unanswered and unexpired, no update is open in this execution, the worker is not stopping and the run is not in a defer segment, and an update request is pending. A wait made inside an update handler is that handler's own and is not interrupted by its own request. An update that is pending when a slice expires, before its await is recorded, is not covered by this section's call yet.
+
+**Replay** decides from the history and never reads the store: the interruption is replayed when the slice's `await_signals` row is followed by an `update_received` row marked as interrupting a wait. An operator's audit row does not count as a row. No new event type is introduced.
+
+**A guest that links only `cleat_wait_for_event` is never handed code 9**: the old export runs the same loop without the check. A guest built with an SDK that imports this call needs a worker that registers it (a module that imports what the worker lacks fails to instantiate).

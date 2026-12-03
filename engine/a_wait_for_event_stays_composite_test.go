@@ -16,16 +16,17 @@ import (
 // THE RULE, as a whitelist rather than a blacklist, because a list of forbidden names is the limit of the check and a new way to write a record would not be on it: the only things
 // wait_for_event.go may take from the session (held under ANY name: every *execSession receiver or parameter counts) are the fields and methods named in waitForEventSessionUses, it may not
 // hand the session to another function or alias it, and it may mention no EventType constant at all. `isReplay` may be read in ONE place, the
-// guard at the top of WaitForEvent, and nowhere else. A record is written through the session (recordEvent, history, stepCount, ...) or through an EventType, and neither is on the list.
+// guard at the top of waitForEventLoop (the loop WaitForEvent and WaitForEventResumable both run), and nowhere else. A record is written through the session (recordEvent, history, stepCount, ...) or through an EventType, and neither is on the list.
 
 var waitForEventSessionUses = map[string]bool{
-	"nowMs":               true, // the durable clock the deadline is derived from
-	"suspendErr":          true, // whether the await suspended the run
-	"PluginCall":          true, // the dispatcher's plugin call
-	"DurableAwaitSignals": true, // the dispatcher's await
-	"writeResult":         true, // the failure message into the caller's buffer
-	"stopBeforeNewWork":   true, // the one guard before fresh work
-	"isReplay":            true, // allowed ONCE: see waitForEventCompositeViolations
+	"nowMs":                 true, // the durable clock the deadline is derived from
+	"suspendErr":            true, // whether the await suspended the run
+	"PluginCall":            true, // the dispatcher's plugin call
+	"DurableAwaitSignals":   true, // the dispatcher's await
+	"writeResult":           true, // the failure message into the caller's buffer
+	"stopBeforeNewWork":     true, // the one guard before fresh work
+	"waitForEventInterrupt": true, // a step on the dispatcher (waitForEventResumableStep), as PluginCall and DurableAwaitSignals are (cleat#4539)
+	"isReplay":              true, // allowed ONCE: see waitForEventCompositeViolations
 }
 
 // waitForEventCompositeViolations reads Go source and returns what breaks the composite rule, sorted.

@@ -438,6 +438,34 @@ func registerHostFunctions(builder wazero.HostModuleBuilder, rt *Runtime) {
 		return uint64(w.WaitForEvent(ctx, m, pluginName, functionName, inputJSON, signalNames, timeoutMs, outPtr, outMaxLen))
 	}).Export("cleat_wait_for_event")
 
+	// cleat_wait_for_event_resumable (cleat#4539, ABI.md 2.61): cleat_wait_for_event plus the absolute deadline a resumed call continues from and the attempt to start at.
+	builder.NewFunctionBuilder().WithFunc(func(ctx context.Context, m api.Module,
+		pluginPtr, pluginLen, funcPtr, funcLen, inputPtr, inputLen, namesPtr, namesLen uint32,
+		timeoutMs, deadlineMs, startAttempt int64, outPtr, outMaxLen uint32) uint64 {
+		mem := m.Memory()
+		pluginName, ok := readServiceName(mem, pluginPtr, pluginLen)
+		if !ok {
+			return errBadParam
+		}
+		functionName, ok := readServiceName(mem, funcPtr, funcLen)
+		if !ok {
+			return errBadParam
+		}
+		inputJSON, ok := readWasmPayload(mem, inputPtr, inputLen, MaxWasmStringLen)
+		if !ok {
+			return errBadParam
+		}
+		signalNames, ok := readWasmStringValidated(mem, namesPtr, namesLen, MaxWasmStringLen)
+		if !ok {
+			return errBadParam
+		}
+		w, ok := handlerFromContext(ctx).(eventWaiter)
+		if !ok {
+			return errBadParam
+		}
+		return uint64(w.WaitForEventResumable(ctx, m, pluginName, functionName, inputJSON, signalNames, timeoutMs, deadlineMs, startAttempt, outPtr, outMaxLen))
+	}).Export("cleat_wait_for_event_resumable")
+
 	// set_query_state: (ptr,len x2) -> i64
 	builder.NewFunctionBuilder().WithFunc(func(ctx context.Context, m api.Module,
 		keyPtr, keyLen, valPtr, valLen uint32) uint64 {
