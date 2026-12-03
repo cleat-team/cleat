@@ -822,7 +822,8 @@ worker and store, and a held later slice, are **unmeasured**; the late case is
 C# runs (**read**: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so this exception does
 not arise for Rust, Java or TypeScript (**read**).
 
-The second exception is the event wait **in Python** (`Plugins.await_event`). An update that arrives
+The second exception is the event wait **in Python** (`Plugins.await_event`; in Rust,
+`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either, **read**: the Rust SDK's README, but a Rust run is never held). An update that arrives
 during it is not handled until it returns, and then at the run's next dispatch point. This is
 **read**: the method is one plugin call that does not dispatch, in `python-sdk/cleat_sdk/plugins.py`.
 
@@ -837,7 +838,8 @@ its original deadline (cleat#4539 part 1). For Go this is **engine-measured**
 `TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`.
 
 An update already pending when the workflow calls `WaitForEvent` is handled before the wait. For Go
-this is **engine-measured** (check F, and the Go SDK's poll before the claim). For TypeScript it is
+this is **measured for this SDK**
+(`TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim`, `cleat/cleattest`). For TypeScript it is
 **measured for this SDK** (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For Rust
 and Java it is **read**: each SDK's README says it dispatches on entry.
 

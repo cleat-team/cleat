@@ -75,13 +75,16 @@ old worker. The places read are:
 - the Rust SDK's `wait_for_event` in `crates/cleat-sdk/src/host_calls.rs`;
 - the Java SDK's `waitForEventMs`, whose import is in `crates/cleat-java/src/main/java/cleat/HostCalls.java`;
 - the TypeScript runtime plugin in `crates/cleat-js-plugin/src/groups/plugins.rs`;
-- the Go SDK's `WaitForEventResumable` in `cleat/runtime.go`.
+- the Go SDK's `WaitForEventResumable`, which the generator links when a workflow calls `WaitForEvent`
+  (`wasm/usage.go`, `wasm/generator.go`).
 
 A workflow built before that release links only `cleat_wait_for_event`, and it keeps the old behaviour
 on a newer worker. That is **read**, resting on the engine test
 `TestAGuestThatLinksOnlyTheOldImportIsNeverHandedTheOutcome`, which **measures** it for a module that
-links only the old import. It is **unmeasured** with a Rust, Java or TypeScript guest built before the
-change, because none is in the tree.
+links only the old import. It is **unmeasured** with a Rust or TypeScript guest built before the
+change, because none is in the tree. For Java it was **measured once**, in
+[cleat#4745](https://github.com/cleat-team/cleat/pull/4745), with a guest built from the pre-change SDK
+and an uncommitted driver; that is not reproducible from the tree.
 
 ### Manual rolling restart
 

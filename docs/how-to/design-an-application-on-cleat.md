@@ -149,7 +149,7 @@ the other half of the trade: the code after the wait sees a decision that an upd
 wait ends, so the length of a wait bounds how soon that code acts on it. If the run must act sooner, end the wait with a
 signal, or choose a wait length on purpose.
 
-Two exceptions, where an update is handled only when the wait ends:
+Two exceptions, where an update is handled only when the wait ends (for a held Go `WaitForEvent`, when its slice ends):
 
 1. **A wait the worker holds in memory.** The worker holds a wait that is due within its residency
    window, and residency is on by default. Such a wait is not woken by the update. Measured in
