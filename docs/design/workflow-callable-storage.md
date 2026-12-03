@@ -296,8 +296,8 @@ Model them on the crash drivers: `engine/fault_injector.go` (`FaultWorkerCrash`)
 
 | Dialect | Refusal in the function | Backing |
 |---|---|---|
-| PostgreSQL | yes | the row-level policy on `kv_store` and the event tables (declared `TenantScoped`), as a second layer |
-| SQL Server | yes | the session-context policy, as a second layer |
+| PostgreSQL | yes | the row-level policy installed from `TenantScoped` (READ, `plugin/migration.go:780-806`), as a second layer |
+| SQL Server | yes | a security policy over the session context (READ, `plugin/migration.go:784-785,954-974`), as a second layer |
 | MySQL | yes | **nothing beyond the statements' own `tenant_id`**; the function's refusal and the `WHERE tenant_id` are the whole defence |
 
 **Nothing here proposes or specifies a change to `tenantScopedContext`, `beginTenantTx` or MySQL isolation.** The storage function's own refusal is the only mitigation this document designs; the maintainers decide on the rest.
@@ -306,6 +306,107 @@ Model them on the crash drivers: `engine/fault_injector.go` (`FaultWorkerCrash`)
 - *No usable tenant:* a call with no tenant, and one with a non-UUID tenant, is refused and **writes nothing** (count rows before and after), on each dialect. Mutant: remove the helper call; on PostgreSQL and SQL Server the policy then refuses it instead (so the test must assert the **function's** error text, or it passes for the wrong reason), and on MySQL the call writes a row with a zero tenant and the test goes red.
 - *Cross-tenant known-positive:* seed a row of **another** tenant, then `get`, `put`, `delete`, `list` and `append` as the tenant under test, and assert the other tenant's row is neither read nor changed. Seed the row the policy must **exclude**, never one it would admit; and the tables must be non-empty, because a policy's `USING` clause is never evaluated over zero rows and a read then succeeds whatever the policy is. On MySQL it is statement-level. Mutant on MySQL: remove `tenant_id` from one statement.
 - *Skip ledger:* a test written for one dialect needs a ledger fragment in `scripts/skip-ledger.d/` (one file per declaration), and the test is run once per dialect with only that dialect's DSN set.
+
+---
+
+## 7. Decision: limits and lifetime
+
+Rows 5, 5b, 5c, 8a, 11, 12 and 13 are the owner's. Each is given with its options and a starting recommendation; the numbers are the owner's.
+
+| Limit | Today (READ) | Options | Recommendation |
+|---|---|---|---|
+| key and stream-id length (5c) | none in the function; the columns differ per dialect (row 9) | (a) none, (b) 255 UTF-8 bytes in the function | (b), so one call means one thing on three dialects |
+| value and event size (5, 5a) | 1 MiB for HTTP; the host ceiling is 2 MiB (rows 35, 37) | section 4.3, options (i) to (vi) | (i): a cap at or below 64 KiB with `too_large` |
+| page size (5b) | 50 or 100 default, 1000 maximum over HTTP | (a) copy HTTP, (b) 100 items and a byte budget | (b); a page stops at the first of the two limits and returns a cursor |
+| quota per tenant (11) | none for storage; `tenantquota` meters workflow starts only (row 40) | (a) none, (b) a key-count and byte quota checked on `put` and `append` | (b), values set by the owner; it bounds growth |
+| expiry and retention (12) | `kvstore` none; `eventstore` 30 days, a global hourly sweep across tenants (row 12) | (a) none for `kvstore`, `eventstore` unchanged; (b) a per-key `expires_at` | (a) in v1: `kvstore` has no expiry column, so (b) is a migration per dialect and a sweep the first slice should not carry |
+| dedup-row retention (8a) | not applicable yet | (a) sweep in each plugin's background job; (b) a lazy sweep on write | (a); the period is longer than a run can stay resumable, the owner sets the days |
+| write rate (13) | none | see below | see below |
+
+**The `eventstore` sweep is global.** `deleteEventsOlderThan` carries no tenant (row 30) and runs under `AcrossAllTenants`; a per-tenant retention would need a different statement and the cross-tenant bypass is exactly what the sweep needs. The document says so rather than hiding it, and does not propose changing the bypass. `event_stream_head` is never deleted, so a stream's head row outlives its events.
+
+**Dedup retention, priced.** `eventstore` adds one statement to its existing `Run` (`plugins/eventstore/background.go:21`). `kvstore` has **no background job today** (row 12), so its sweep is a new `background.go` implementing `plugin.HasBackground` (`plugin/plugin.go:690-693`) with an `AcrossAllTenants` scope like `eventstore`'s and a cross-tenant sweep test of the kind `kvstore`'s own sweep-scope test already models. The alternative, a lazy sweep on write, adds no file and leaves an idle tenant's table unbounded.
+
+**How a workflow that loops on `put` is stopped (row 13)** is a question, not an assumption. What is READ:
+
+- A run that executes without suspending is interrupted per invocation: 30 s of guest execution by default and a 5-minute wall-clock ceiling, host calls included (row 41). A tight `put` loop never suspends, so those bounds reach it by default.
+- What becomes of the run after the interrupt is **UNMEASURED** (row 43). If the run **fails**, the loop is stopped. If the invocation is retried from history, the recorded puts replay and the loop resumes where it stopped, so the loop continues. `grep -rn 'WasmWallClockCeiling\|ErrWasmTimeout' engine --include='*.go'` and a test that runs a looping workflow past the bound settle it.
+- A loop that suspends between writes (a durable sleep, a signal wait) gets a fresh segment each time, so the per-invocation bounds never accumulate. A per-segment duration bound is off by default (row 41).
+- At `--max-quota-events` the run **continues as new** with its original input rather than stopping (row 42), so a loop goes on across successive runs.
+- A quota bounds growth. It does not bound a loop that rewrites one key.
+
+**Nothing bounds the write rate of a looping workflow** (READ: no call count in `CallContext`, row 19; no storage-side rate). Options: (a) no limit in v1, with that residual stated in the document and the wrappers' documentation; (b) **a per-tenant write rate on the storage functions** (the owner sets it; a token bucket like `ratelimiter`'s, in the plugin's own table, three dialects); (c) a per-run call limit, which needs engine state a plugin cannot see.
+
+**Recommendation (row 13): (b) as the owner's choice; (a) is acceptable only with the residual written down.** *Test for (b):* a workflow looping on `put` to one key is refused after the rate. Mutant: disable the check; the loop's write count then exceeds the rate and the test goes red.
+
+---
+
+## 8. Decision: sealed payloads, history and audit
+
+**What a host call records.** The input and the output of every plugin call are recorded in the run's history, so a value written through `put` or `append` lands there **twice** (as input and, for `get` and `read`, as output), and in the storage table once. A secret stored as a value ends up in all of them.
+
+**The contrast to state.** When payload encryption is configured, plugin input and output in the history are sealed (READ, `engine/mysql_events.go:630-634` decrypts `PluginInput` and `PluginOutput`; the encrypting side and the other two dialects' equivalents were not read, **UNMEASURED**), while `kv_store` and the `eventstore` tables are **plaintext** (row 46). So a sealed deployment gains a plaintext copy of data its history keeps sealed.
+
+**What redaction does and does not do.** Redaction happens where data leaves the system (row 44, `engine/egress_redaction.go:7-15`): the history and event APIs, the stream, logs and the terminal mask a field whose name contains a secret-like word, while a store hands back what it stored. So a replayed `get` returns the value unredacted to the workflow, and a stored field with a name like `token` or `password` is masked in the history API while it sits raw in the table. The field list that `Redact` matches was not re-read here (**UNMEASURED**; `grep -n 'token\|password' engine/redact*.go`). The comment on `FuncOptions.SecretOnlyFields` says redaction "runs on every read of PluginOutput", which `egress_redaction.go` contradicts; this document follows the latter.
+
+**`SecretOnlyFields` does not apply** (row 45): it covers top-level input fields that must be exactly one `${secret:NAME}` reference, it forbids re-invoke, and a return value has no equivalent. A `put` of a secret has no mechanism to keep the value out of history.
+
+**What is audited.** Neither storage plugin audits anything (row 46). The audit-log plugin's middleware records each HTTP request (method, path, status, subject, no body) when it is installed; whether it wraps plugin routes is **INFERRED** from `plugins/auditlog/middleware.go:47-95` and not run, and **a host call does not pass through HTTP**, so no host-call equivalent exists.
+
+| Option | Cost |
+|---|---|
+| (a) document it, no audit row in v1 (**recommended**, row 14) | the history is the trail; a value is in history; no new write on each call |
+| (b) a `record_event` row per write | a second write per call, a second dedup, and it records the key but not the value; couples storage to the audit chain |
+| (c) seal the stored value with `Environment.Payloads` (row 14a) | a per-plugin change, and a migration only if the column type must change; and a sealed value cannot be filtered or listed by content |
+
+**Recommendation: (a) for v1, with the contrast stated in the document and in each wrapper's documentation** (a wrapper's docstring says "the value is stored in plaintext and recorded in the run's history"). (c) is a later per-plugin slice if the owner wants it.
+
+*Test:* a `put` of a value carrying a field named `password` is recorded in history; the history API masks it and the table holds it raw (a known-positive for the contrast). Mutant: none, it is a documented residual and the test pins the behaviour so a change is noticed.
+
+---
+
+## 9. Decision: SDK surface
+
+### 9.1 What exists, per SDK
+
+| SDK | File | Generated or hand-written | What makes a new registered function appear | Generation possible today |
+|---|---|---|---|---|
+| Go | `cleat/pluginclients/` (three clients) | **generated** by `cleat-gen plugin-client` from `plugin.RegisterTyped` | a regeneration; `scripts/check-generated-plugin-clients.sh` fails when a listed client is stale | **yes**, for `RegisterTyped` only; a plain `scope.Register` is invisible to it, and a plugin not in the script's `CLIENTS` array is not checked |
+| Python | `python-sdk/cleat_sdk/plugins.py:335` | hand-written | someone writing a method | no generator exists |
+| Rust | `crates/cleat-sdk/src/plugins.rs` | hand-written | someone writing a method | no generator exists |
+| Java | `crates/cleat-java/src/main/java/cleat/Plugins.java` | hand-written | someone writing a class and a method | no generator exists |
+| TypeScript | `packages/cleat-ts/groups/plugins.ts:55-61` | generic `pluginCall<T>` only | nothing: there is no per-function wrapper to miss | not applicable until a typed layer exists |
+| C# | `packages/cleat-csharp/src/Bindings/HostCalls.H.cs:33-42` | generic `PluginCall` only | nothing | not applicable until a typed layer exists |
+
+`wasm/generator.go` emits the generic `plugin_call` import only (row 34); it has nothing to do with wrappers and no slice here touches it, because no slice needs a new import.
+
+### 9.2 The options
+
+| Option | What it is | Cost |
+|---|---|---|
+| (A) **generate** the wrappers from the registrations (the issue's proposal) | extend `cleat-gen` (or add a manifest `cleat-gen` emits) so Python, Rust and Java wrappers come from `RegisterTyped` call sites | a type-to-type mapping per language (a Go struct to a Python dataclass, a Rust struct, a Java nested class with `fromJson`), a template and a drift check per language, and **every function must move to `RegisterTyped` first**: nine of the twelve registering plugins use a plain `scope.Register` and are invisible to the generator (row 4); a hand-maintained manifest is the alternative the generator's own header rules out after one drifted |
+| (B) **a census per SDK** (recommended) | a test that fails when a registered `(plugin, function)` pair has no wrapper, against a shrink-only baseline | no new language mapping; wrappers stay hand-written; the census guarantees **presence**, not shape |
+| (C) neither | wrappers as today | the gap in row 5 recurs with each new function |
+
+**Option (A) is priced and deferred**, not rejected: a generated Python client is the natural next step once the three hand-written SDKs share a manifest, and the census is what tells the maintainers when that is worth building. (A) also depends on moving nine registrations to `RegisterTyped`, which changes each plugin's input strictness (a typed `Req` refuses an unknown field, row 21); that is a separate and larger change.
+
+### 9.3 What the census counts, per SDK, and how it starts green
+
+- **Python, Rust, Java:** the set of registered `(plugin, Name)` pairs minus the pairs the wrapper calls. The test fails on a missing pair that is **not** in a per-SDK baseline file, and fails when a listed pair gains a wrapper, so the baseline cannot rot. It starts green on today's tree because the baseline holds today's gaps; slice S1 removes the audit pair from the Python baseline.
+- **Where it runs, because it reads two languages.** One side reads Go source and the other reads a Python, Rust or Java file. The recommended mechanism is **a script under `scripts/` wired into Lint**, in the style of `scripts/check-generated-plugin-clients.sh`, because a Go test would have to read a non-Go file and a per-SDK test would have to read Go. The Go side is read **structurally** (load the plugin packages with type information, as `cleat-gen` does, and read the `FuncOptions{Name: ...}` of each `Register` and `RegisterTyped` call), **not** by grepping `Name:`: that also matches struct fields and comments (`plugins/llm/host_functions.go:346` and `:355` carry a `Name:` that is not a registration), and a comment can quote a name. The SDK side is read by method name against a stated naming rule per language. This choice decides which guard S1 trips (section 11).
+- **Go:** the census counts only `RegisterTyped` registrations against the clients in `CLIENTS`; plugins not in the array go in the baseline.
+- **TypeScript and C#:** no census until a slice adds typed wrappers; the document says so rather than claiming coverage.
+- **Why a list of pairs and not a count.** `scripts/sdk-host-call-coverage-baseline.json` (read by `scripts/sdk-host-call-coverage.py`) covers host-call **imports** per SDK and stores counts; a count cannot say which pair went missing and a swap hides. The model for the shrink-only list is `scripts/plan-references-baseline.txt` (a list, no `--update` flag, fails when a listed entry starts resolving).
+
+### 9.4 The smallest slice (row 16)
+
+`Plugins.audit_record_event(event_type, details, event_id=None)` in Python. It calls the existing `record_event` with its **present input** (`event_type`, `details`, `event_id`; READ, `plugins/auditlog/host_functions.go`, `RecordEventInput`), so **it does not depend on the audit design's `actor` decision**. It touches only `python-sdk/cleat_sdk/plugins.py` and adds the census and its baseline.
+
+### 9.5 Tests (proposed)
+
+- **Known-positive:** register a scratch function in a test fixture; the census names it.
+- **Mutant:** delete one wrapper method that is not in the baseline; the census goes red naming that pair.
+- **Stale-entry check:** add a wrapper for a listed pair; the census asks for the baseline line to be deleted. Mutant: remove the stale-entry check; the test goes red because the grant that covers nothing is no longer reported.
 
 ---
 
