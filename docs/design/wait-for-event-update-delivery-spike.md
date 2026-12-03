@@ -15,7 +15,7 @@ Labels: **READ** means read in the code at develop `215e80e2`, except in section
 So a suspended run is claimable at once and replays. What an update then meets is the issue's cause, shown in section 2.
 `engine/an_update_in_one_long_wait_is_handled_on_every_dialect_test.go` already shows that wake end to end for a plain `AwaitSignals`.
 
-**UNMEASURED:** whether a worker that holds the run resident takes the same wake (`engine/park.go`, `docs/design/resident-suspended-runs.md`). A worker test with a wake source would measure it.
+The engine half of whether a worker that holds the run resident takes the same wake is **MEASURED** in section 8: a held slice is not woken by an update, and the update is handled at the slice's own end. The worker's wake path is **READ** there, not measured: no worker test was run.
 
 ## 2. T0: the end-to-end known-positive on develop (item 2, MEASURED)
 
@@ -39,7 +39,7 @@ The first-position claim in a-timeout's last wake is `[plugin_call, update_recei
 
 **The pin.** `TestKnownLimitCleat4539AnUpdateArrivingDuringWaitForEventIsHandledOnlyWhenTheWaitReturns` asserts, per row, at least one wake in which the update waited, `handledAt == waitReturnedAt`, exactly one `update_received`, and the guest completed with `n = 1` (so it does not pass for a guest that crashed). Its comment says it pins a known limitation of cleat#4539 and tells a fix to delete or invert it. Nothing sleeps; the only bound is the resident backend's 30 s execution fence.
 
-**Not shown here:** a real worker, a real store, or a held resident run (UNMEASURED; a worker test with a store would measure them). These are numbers on the engine's logic on a virtual clock.
+**Not shown here:** a real worker or a real store (UNMEASURED; a worker test with a store would measure them). A held resident run is measured in section 8, on the engine's own resident set and real time. These are numbers on the engine's logic on a virtual clock.
 
 Side note (MEASURED, same run): `WARN poll_update: a pending request this execution already completed is not offered again` is logged by the test's `fakeUpdateStore`, which removes a completed request from its queue without a stored outcome. It does not change a row.
 
@@ -198,7 +198,34 @@ Beyond what H touches. H already changes `engine/an_update_interrupts_a_wait.go`
 - **Guards P would touch (READ, UNMEASURED):** none is named by a run. P adds no import and no ABI change, so the ABI and parity guards of section 5.5 (`hostabi_runtime_parity_test.go`, the stop-site tables, `TestPythonWasmAbiBoundary`, `ABI.md`) are untouched. A persisted field would touch the precedent test `TheMarkerIsInTheChecksumOnlyWhenSetAndSurvivesTheStoreAndCompaction`, and the pin of section 2 and `TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow` go red by design when P works.
 - The hazard of section 3.
 
-## 8. Not done
+## 8. Held runs, measured 2026-12-03 (cleat#4747)
+
+**READ in this section means read at develop `f799b384`**; the legend at the top pins `215e80e2` and does not apply here. MEASURED means run, with the command given.
+
+**Command (MEASURED, 2026-12-03):**
+
+    go test ./engine/ -run '^(TestAHeldWaitForEventIsWokenInPlaceByItsEvent|TestKnownLimitCleat4747.*|TestAnUpdatePendingWhenAHeld.*|TestAParkedWaitForEventInTheHeldHarness.*)$' -count=1 -timeout 4m -v
+
+**Harness (`engine/a_held_wait_for_event_meets_an_update_test.go`).** The real guest `testdata/updatewaitforevent` on real wasmtime, a real `ResidentSet` wired as the worker wires it (`RecheckInterval` 50 ms, default window), real time for the first segment, fake stores, no database, no worker. "Held" is observed, not assumed: `ResidentSet.Len()==1` while the first `Execute` has not returned, and `cleat_resident_parks_total`, `cleat_resident_rechecks_total` and `cleat_resident_refusals_total` (all `kind="signals"`). Only **slice 0** (6000 ms) is held: at the default window of 10 s, slice 1 (12000 ms) is refused with reason `window` (`refusals{window}`=1) and the run suspends. Everything after the first `Execute` is a **parked replay**, and the table says so.
+
+| row | run | measured (ms since the run's start) | intended | result |
+|---|---|---|---|---|
+| a | **held**, no update, the awaited event delivered | held observed +5, delivered +5, `Execute` returned +52 (slice-0 deadline +6002); `parks{woke}`=1, `rechecks{found}`=1; rows `[... await_signals signal_received plugin_call]`, completed in place | woken in place | INTENDED = MEASURED |
+| b | **held**, update placed at +1006 inside slice 0 | slice-0 deadline +6001; handled at +6001 by the held execute, row `[plugin_call update_received update_completed plugin_call await_signals]`, **unmarked** (check F); `parks{deadline}`=1, `parks{woke}`=0; between the add and the next claim the log has 0 reads of the update store and 1 or more polls of the signal store; wait returned +60001 against a budget of +60001; one `update_received` | handled at the wake that follows its arrival (as row d-b, at +2001), by check I | **GAP**: handled at the slice's end, up to one slice (6000 ms at slice 0) late; the wait still ends at its original deadline |
+| c | **held**, update placed at +5505, 500 ms before the slice's end | handled at +6001, the same rows, unmarked; wait returned +60001 of +60001 | handled at that expiry, by check F | INTENDED = MEASURED, by the **same mechanism** as b (no wake exists for an update in a held run, so any update placed in a held slice is pending when it expires); b and c differ only in arrival time |
+| d-a | **parked** (residency off, `parks_total`=0), event at +2000 with a wake | `[signal_received plugin_call]` at +2000, completed | as part 1 | INTENDED = MEASURED |
+| d-b | parked, update at +2000 with a wake | handled at +2001, marked (check I), then the wait ends at +60001 of +60001 | as part 1 | INTENDED = MEASURED |
+| d-c | parked, update at +5900 with no wake | handled at the +6000 wake, unmarked (check F); wait ends +60000 of +60000 | as part 2 | INTENDED = MEASURED |
+
+**Why (READ).** `ResidentRun.Wait` admits only the timer and signal kinds (`engine/resident.go`); `holdForSignal` runs only `req.Recheck`, which for an await is `signalRecheckFor` (`engine/signaller.go`), a `PollSignal` per awaited name, so the hold never reads the update store. A slice of `WaitForEvent` is one `await_signals`. Check I (`checkIAt`, `engine/wait_for_event_interrupt.go`) is reached only from the step's Peek, which runs on a replayed row, and a held run does not replay; check F (`freshWaitInterrupt`) is the Fresh arm at the loop's next claim, which is where the update was handled.
+
+**Mutants (MEASURED, working tree only, reverted).** Residency off in row a: red at once, `the run was never held ... set.Len()==0, parks_total=0`. The update placed one slice later (after the held execute): b and c red on `update_received at row 6 (tail segment, virt +18005)`. Check I off: **b and c stay green** (they do not depend on check I) and d-b goes red. Check F off: b and c go red (`update_received ... (tail segment, virt +60002)`) and d-c goes red (`appended [plugin_call await_signals] ... want [... update_received ...]`).
+
+**The store and worker half is READ, not measured.** The harness has no worker and no store. `CreateUpdateRequest` makes a run claimable through `bumpLeasePromiseSeqAndWake` (`engine/store_promises.go`), which sets `next_wake_at` only `WHEN status IN ('ready', 'suspended')`. A held run's lease is neither: the claim sets `status = 'running'` (`engine/store_lifecycle.go:339`) and the held marker only sets `held_generation` on that lease, fenced on `assigned_to` (`engine/store_held_marker.go`). `pg_notify` reaches the worker's listener, which calls `ResidentSet.Nudge()` (`cmd/cleat-worker/main.go`), and a nudge only triggers the same signal-only recheck. So on a real worker nothing wakes a held run for an update either (READ-derived, UNMEASURED); this section measures that the hold itself returns only at its deadline.
+
+**Not shown:** holding slice 1 and later (needs a window of at least 12 s); a real worker or store; the Rust, Java and TypeScript halves. No product code changed.
+
+## 9. Not done
 
 - merging any engine or SDK change;
 - the P prototype;
