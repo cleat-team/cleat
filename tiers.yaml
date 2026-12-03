@@ -225,6 +225,8 @@ tier1:
     # there), where a skip is a failure.
     - "^TestJavaGuestOfTheNewSDKWritesTheHistoryTheOldSDKWrote$"
     - "^TestJavaHistoryRecordedByTheOldSDKReplaysOnTheNewOne$"
+    # cleat#4539, Java half: a Java guest's waitForEventMs handles an update at its own wake. Builds examples/saga-java-port (its UpdateDuringWaitForEvent entry); needs a JDK and Gradle.
+    - "^TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake$"
     # tier 2 -- python. cleat#4615: a Python guest's update handler through the real engine, and the history it writes against the one the SDK wrote before the handler's result got a type. All three
     # compile python-sdk/examples/update_claim_workflow.py with componentize-py and would skip in the tier-1 gate (it is not installed there), where a skip is a failure.
     - "^TestPythonUpdateHandlerRoundTrip$"
