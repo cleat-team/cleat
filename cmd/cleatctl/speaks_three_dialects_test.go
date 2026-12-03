@@ -125,6 +125,7 @@ func TestUnportedCommandsRefuseBeforeTheyMutateAnything(t *testing.T) {
 	}{
 		{"drop-tenant", []dialect{dialectMySQL}},
 		{"revoke-api-key", []dialect{dialectMySQL, dialectMSSQL}},
+		{"change-feed", []dialect{dialectMySQL, dialectMSSQL}},
 	} {
 		for _, d := range tc.refusedOn {
 			if isPortedFor(tc.cmd, d) {

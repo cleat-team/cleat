@@ -203,6 +203,8 @@ func main() {
 		runQueue(ctx, db, d, *dsn, args[1:])
 	case "reseal-payloads":
 		runResealPayloads(ctx, db, args[1:])
+	case "change-feed":
+		runChangeFeed(ctx, db, args[1:])
 	case "audit":
 		runAudit(ctx, db, d, args[1:])
 	case "reseal-secrets":
@@ -270,6 +272,8 @@ Commands:
   queue create <tenant> <name> --concurrency N  register one, admitting N at a time
   queue disable <tenant> <name>   retire it (its key reverts to a mutex, N=1)
   queue enable <tenant> <name>    put a retired queue back
+  change-feed set-retention <duration> [--schema=NAME]  set the change feed's retention (168h or 7d; PostgreSQL only)
+  change-feed reset-epoch [--yes] [--schema=NAME]       new epoch, empties the feed, keeps the switch; every consumer resyncs
   reseal-payloads --encryption-key-file <path> [--dry-run]
                                   bind pre-cleat#1776 payload ciphertexts to their tenant
   audit verify (--tenant <id> | --all-tenants) [--json] [--retention-days N]
