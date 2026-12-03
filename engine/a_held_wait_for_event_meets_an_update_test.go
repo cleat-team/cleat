@@ -376,8 +376,8 @@ func heldCountType(h []EventRecord, typ EventType) int {
 // Row a: held, no update.
 
 // TestAHeldWaitForEventIsWokenInPlaceByItsEvent: the harness holds a WaitForEvent at all, the awaited event wakes the hold in place and the guest carries on in the
-// SAME execution. waitHeld returns only after the hold's admission recheck, so the delivery lands after it and rechecks{found} is exactly 1 (a change to waitHeld
-// that delivered earlier would change that count and not the hold).
+// SAME execution. Len()==1 precedes the hold's first (admission) recheck, so the delivery may land on either side of it; rechecks{found} is exactly 1 either way,
+// because the hold returns at the first recheck that finds the event.
 func TestAHeldWaitForEventIsWokenInPlaceByItsEvent(t *testing.T) {
 	wasm, rt, wt := uwfeSetup(t)
 	r := startHeldUwfe(t, wasm, rt, wt, true)
@@ -454,7 +454,7 @@ func heldUpdateRow(t *testing.T, name string, place func(r *heldUwfeRun) int64) 
 		r.us.inner.pending = append(r.us.inner.pending, heldUpdateInfo()) // M-delay: one slice later, in the tail
 		placedAt = time.Since(r.t0).Milliseconds()
 	}
-	_ = name
+	t.Logf("row %s: update placed at +%dms", name, placedAt)
 	return r, r.tail(t, nil), placedAt, recheckAtAdd
 }
 
@@ -499,9 +499,13 @@ func heldAssertUpdateRow(t *testing.T, r *heldUwfeRun, tl heldTail, placedAt, re
 		if claimsBefore != 1 || nextClaim < 0 {
 			t.Fatalf("PRECONDITION FAILED: placed after the hold ended: %d claim(s) before the add (want exactly 1), next claim at log index %d; log %v", claimsBefore, nextClaim, snap)
 		}
+		// 1b. A late add (a delayed test goroutine) leaves no signal-store poll between it and the next claim: that is the placement, not the hold.
+		if polls < 1 {
+			t.Fatalf("PRECONDITION FAILED: no signal-store poll follows the add before the next claim (placed +%dms, slice-0 deadline +%dms): the add landed too late in the hold to observe it; log %v", placedAt, slice0, snap)
+		}
 		// 2. The hold did not read the update store, and kept rechecking the signal store while the update sat there.
-		if reads != 0 || polls < 1 {
-			t.Errorf("between the add and the next claim the log has %d read(s) and %d poll(s), want 0 and at least 1: the hold must have rechecked the SIGNAL store only", reads, polls)
+		if reads != 0 {
+			t.Errorf("between the add and the next claim the log has %d read(s) of the update store, want 0: the hold must have rechecked the SIGNAL store only", reads)
 		}
 		if after := int64(r.counter(t, "cleat_resident_rechecks_total", `kind="signals"`, `result="none"`)); after <= recheckAtAdd {
 			t.Errorf("rechecks{none} is %d after the hold, %d at the add: the hold did not keep rechecking after the update arrived", after, recheckAtAdd)
