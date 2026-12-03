@@ -265,21 +265,42 @@ def _fmt(v, nd=1):
     return str(v)
 
 
-def table(path):
+COLS = {
+    "kp-empty": ["limit_label", "status", "rss_anon_mib", "cg_anon_mib", "cg_current_mib", "cg_sum_anon_file_kernel_sock_mib", "cg_agrees"],
+    "kp-compile": ["row", "status", "baseline_rss_anon_mib", "max_rss_anon_mib", "peak_delta_rss_anon_mib", "max_go_inuse_mib", "rss_anon_loaded_mib",
+                   "go_inuse_loaded_mib", "go_held_loaded_mib", "nongo_low_loaded_mib", "nongo_high_loaded_mib", "max_other_anon_mib", "child_max_rss_kib",
+                   "artifact_bytes", "compile_ms", "compile_window_s", "cg_peak_mib"],
+    "mixed": ["row", "rep", "status", "rss_anon_loaded_mib_min", "rss_anon_loaded_mib", "go_inuse_loaded_mib_min", "go_inuse_loaded_mib", "go_held_loaded_mib",
+              "nongo_low_loaded_mib", "nongo_high_loaded_mib", "max_go_inuse_mib", "max_rss_anon_mib", "max_other_anon_mib", "cg_current_loaded_mib",
+              "cg_peak_mib", "max_ws_ratio_all", "soft_crossed", "oom_kill", "gc_cycles_during", "gc_cpu_share_during", "gc_cpu_share_with_idle_during",
+              "gc_cycles_idle_min", "gctrace_pct_cumulative", "worker_cpu_s", "burst_s", "burst_core_s", "driver_bound", "held_go_max", "held_py_max",
+              "runs_completed", "runs_failed", "child_max_rss_kib", "compiles_seen", "threads_max"],
+    "bigheap": ["row", "rep", "status", "max_go_inuse_mib", "max_go_held_mib", "max_rss_anon_mib", "max_other_anon_mib", "go_inuse_loaded_mib", "rss_anon_loaded_mib",
+                "cg_peak_mib", "max_ws_ratio_all", "soft_crossed", "pressure_seen", "oom_kill", "gc_cycles_during", "gc_cpu_share_during", "resume_s",
+                "resume_core_s", "worker_cpu_s", "runs_completed", "reason"],
+    "softcross": ["row", "status", "runs_started", "runs_held", "stop_reason", "max_ws_ratio_all", "share_ws_ge_080", "max_pressure", "min_conc_limit",
+                  "refusals_pressure_delta", "soft_crossed", "hard_crossed", "log_floor", "log_hard", "burst_done", "burst_core_s", "cg_peak_mib", "window_ok",
+                  "oom_kill", "gc_cycles_during", "reason"],
+}
+
+
+def table(path, load=None):
     rows = []
     with open(path) as f:
         for line in f:
             line = line.strip()
             if line:
                 rows.append(json.loads(line))
-    summ = [r for r in rows if r.get("phase") == "summary"]
-    cols = ["load", "limit_label", "rep", "status", "rss_anon_loaded_mib", "go_inuse_loaded_mib", "go_held_loaded_mib", "nongo_low_loaded_mib",
-            "nongo_high_loaded_mib", "max_rss_anon_mib", "cg_peak_mib", "max_ws_ratio", "soft_crossed", "hard_crossed", "oom_kill",
-            "gc_cycles_idle_min", "gc_cpu_share", "burst_core_s", "burst_s", "runs_completed", "runs_failed", "reason"]
-    print("| " + " | ".join(cols) + " |")
-    print("|" + "---|" * len(cols))
-    for r in summ:
-        print("| " + " | ".join(_fmt(r.get(c)) for c in cols) + " |")
+    for ld in ([load] if load else list(COLS)):
+        summ = [r for r in rows if r.get("phase") == "summary" and r.get("load") == ld]
+        if not summ:
+            continue
+        cols = COLS[ld]
+        print("\n### %s\n" % ld)
+        print("| " + " | ".join(cols) + " |")
+        print("|" + "---|" * len(cols))
+        for r in summ:
+            print("| " + " | ".join(_fmt(r.get(c), 2 if isinstance(r.get(c), float) and abs(r.get(c)) < 1 else 1) for c in cols) + " |")
     return 0
 
 
@@ -288,7 +309,7 @@ def main(argv):
         if "--self-test" in argv:
             return self_test()
         if "--table" in argv:
-            return table(argv[argv.index("--table") + 1])
+            return table(argv[argv.index("--table") + 1], argv[argv.index("--load") + 1] if "--load" in argv else None)
     except Unmeasured as e:
         print(str(e))
         return 2
