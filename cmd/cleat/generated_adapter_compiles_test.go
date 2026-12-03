@@ -120,7 +120,8 @@ func TestEveryHostCallIsExercisedByTheCompileFixture(t *testing.T) {
 	// calling that method, AND the usage scan of the fixture must have wired its import. Naming the method alone would pass a fixture
 	// whose scan no longer reaches the field, which is the failure the compositeRequires table exists to prevent.
 	viaMethod := map[string]struct{ method, importName string }{
-		"SideEffectRecorded": {"SideEffect", "cleat_side_effect_recorded"}, // cleat#4113
+		"SideEffectRecorded":    {"SideEffect", "cleat_side_effect_recorded"},       // cleat#4113
+		"WaitForEventResumable": {"WaitForEvent", "cleat_wait_for_event_resumable"}, // cleat#4539: reached through the SDK's WaitForEvent
 	}
 	_, _, _, _, fixtureUsage, _ := analyze(filepath.Join(testdataDir(t), "allhostcalls"))
 

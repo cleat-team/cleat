@@ -801,12 +801,13 @@ tier2:
            On MySQL and SQL Server those jobs deploy through deploy-workflow; cleatctl deploy
            workflow works there too since cleat#4004, and only cleatctl deploy plugin stays
            PostgreSQL-only (cleat#4005)"
-        - "host-call bindings: every host call is bound or deliberately unbound, and none is
-           pending, as of 2026-11-18. Four are deliberately unbound, each with a `permanent:`
+        - "host-call bindings: every host call is bound or deliberately unbound, and exactly one is
+           pending (cleat_wait_for_event_resumable, cleat#4539, bound by its TypeScript half),
+           as of 2026-12-03. Four are deliberately unbound, each with a `permanent:`
            reason in packages/cleat-ts/host-calls.json (cleat_poll_work, cleat_complete,
-           cleat_register_query_handler, cleat_interrupt_requested); the pending ones lived in
-           packages/cleat-ts/host-calls.d/*.json and every group there is empty. Re-derive it by
-           reading BOTH files and asserting that no `unbound` reason starts with `pending:`
+           cleat_register_query_handler, cleat_interrupt_requested); the pending one lives in
+           packages/cleat-ts/host-calls.d/plugins.json and every other group there is empty. Re-derive it by
+           reading BOTH files and listing the `unbound` reasons that start with `pending:` (expect only that one)
            (TestEveryHostCallIsBoundOrListed reads both and fails when a call is in neither
            list, so they cannot drift from the engine). This said 'the remaining host-call
            bindings, which include workflow updates' on 2026-11-17, and the groups of

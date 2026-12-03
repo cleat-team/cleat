@@ -638,6 +638,9 @@ var pythonUnboundBaseline = []string{
 	// segment. tests/plugin-harness/sdk_import_names_test.go records the same
 	// fact from the other source; the two move together.
 	"cleat_wait_for_event",
+	// cleat_wait_for_event_resumable (cleat#4539, part 1): the Python SDK's half of the interruption is a separate task, and a Python guest links only
+	// cleat_wait_for_event, so it is never handed callErrorUpdatePending. Delete this entry when the binding lands.
+	"cleat_wait_for_event_resumable",
 }
 
 // NOTE: this baseline and sdkUnreachedBaseline in

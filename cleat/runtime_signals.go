@@ -312,16 +312,18 @@ func (h *HostCallsImpl) DurableAwaitSignals(signalNames []string, timeoutMs int6
 // "__evt:"+eventType. timeout is the budget for the WHOLE wait, not per
 // attempt; the re-claim interval is the engine's business.
 //
-// A DISPATCH POINT BEFORE THE CALL ONLY (cleat#4539 step 1). READ (this function before
-// cleat#4539 step 1): it did not dispatch before the call, so on a worker an update already
-// pending when it was called was not handled until the wait returned. It now dispatches first, as
-// AwaitSignals does. On a worker, an update that ARRIVES during the wait is still handled only
-// when the wait returns, and cleat#4539 stays open for that. READ: on a worker, a wait that cannot
-// be answered suspends the run (engine/wait_for_event.go returns callSuspendSentinel), and each
-// wake replays the run from the top. This dispatch point then runs again, but its poll meets the
-// loop's first recorded plugin_call and answers nothing without consuming it (pollUpdateStep's
-// ForeignFirst in engine/updater.go). pollOverWait (engine/an_update_interrupts_a_wait.go)
-// delivers only across a wait row, and a plugin_call is not one. READ: in the fallback below
+// DISPATCH POINTS (cleat#4539). Step 1 added a dispatch before the call: before it, an update already
+// pending when this was called was not handled until the wait returned on a worker. Part 1 of the
+// host-side interruption added the second: on a worker, the host returns "interrupted" from
+// cleat_wait_for_event_resumable when an update is pending at a wake INSIDE a slice of the wait, this
+// dispatches it (a poll at the real frontier, which lands on the wait's own await row), and calls the
+// host again with the ORIGINAL deadline and the attempt to continue from. The wait therefore ends at
+// the deadline the guest asked for however many updates interrupt it. NOT covered: an update that is
+// pending when a slice EXPIRES is still handled only when the wait returns (the frontier check, the
+// next part of cleat#4539). READ: the poll BEFORE the first claim cannot reach the wait's row, because
+// on each wake the run replays from the top and that poll meets the loop's first recorded
+// plugin_call, which it answers nothing on without consuming it (pollUpdateStep's ForeignFirst in
+// engine/updater.go); the interruption is what puts a poll at the right place. READ: in the fallback below
 // (hosts with no engine hook, such as cleattest), when a claim finds nothing, AwaitSignals
 // dispatches on entry, after the claim and before its wait, so there an update that arrived
 // during a wait can be handled before this method returns.
@@ -335,6 +337,19 @@ func (h *HostCallsImpl) WaitForEvent(pluginName, functionName, inputJSON string,
 		return "", fmt.Errorf("WaitForEvent: a timeout of %s rounds to 0ms, and the durable wait has "+
 			"millisecond resolution -- a 0ms wait has no deadline to expire, so it would never "+
 			"return. Use at least 1ms.", timeout)
+	}
+	if h.waitForEventResumable != nil {
+		// The host returns "interrupted" when an update is pending at a wake: this dispatches it (a poll at the real frontier) and calls again with the ORIGINAL
+		// deadline and the next attempt. A host that never interrupts makes this one call.
+		var deadlineMs, attempt int64
+		for {
+			out, interrupted, d, k, err := h.waitForEventResumable(pluginName, functionName, inputJSON, signalNames, ms, deadlineMs, attempt)
+			if !interrupted {
+				return out, err
+			}
+			h.DispatchUpdates()
+			deadlineMs, attempt = d, k
+		}
 	}
 	if h.waitForEvent != nil {
 		return h.waitForEvent(pluginName, functionName, inputJSON, signalNames, ms)

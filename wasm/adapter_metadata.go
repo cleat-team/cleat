@@ -139,6 +139,42 @@ var adapterDefs = map[string]adapterDef{
 			"return unsafe.String(&eventBuf[0], int(responseLen)), nil",
 		),
 	},
+	// cleat#4539. The result is cleat_wait_for_event's, plus ONE more outcome: callErrCode 9 with errCode 0 is "an update is pending", and
+	// the buffer holds "D,K" (decimal deadline and next attempt).
+	"WaitForEventResumable": {
+		FieldName:  "WaitForEventResumable",
+		ReturnType: "(string, bool, int64, int64, error)",
+		Params: []adapterParam{
+			{"pluginName", "string"},
+			{"functionName", "string"},
+			{"inputJSON", "string"},
+			{"signalNames", "[]string"},
+			{"timeoutMs", "int64"},
+			{"deadlineMs", "int64"},
+			{"startAttempt", "int64"},
+		},
+		ResultStmts: withSuspendCheck(
+			"responseLen := uint32(uint64(result) >> 40)",
+			"callErrCode := byte(uint64(result) >> 8)",
+			"errCode := byte(result)",
+			"if errCode == 0 && callErrCode == 9 {",
+			"	var dl, na int64",
+			"	cur := &dl",
+			"	for _, c := range eventBuf[:responseLen] {",
+			"		if c == ',' {",
+			"			cur = &na",
+			"		} else if c >= '0' && c <= '9' {",
+			"			*cur = *cur*10 + int64(c-'0')",
+			"		}",
+			"	}",
+			`	return "", true, dl, na, nil`,
+			"}",
+			"if errCode != 0 || callErrCode != 0 {",
+			`	return "", false, 0, 0, fmt.Errorf("cleat_wait_for_event_resumable: %s", hostErrMessage(eventBuf[:], responseLen))`,
+			"}",
+			`return unsafe.String(&eventBuf[0], int(responseLen)), false, 0, 0, nil`,
+		),
+	},
 	// The scope pair. ClearScope deliberately has NO entry here: it is
 	// SetScope("", "") -- the documented empty-pair call -- so it is a Go-side
 	// wrapper like DurableFetch over DurableCall, and its hostFunctions row

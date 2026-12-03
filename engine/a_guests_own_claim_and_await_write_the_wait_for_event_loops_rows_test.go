@@ -85,15 +85,17 @@ func TestAGuestsOwnClaimAndAwaitWriteTheRowsTheWaitForEventLoopWrites(t *testing
 	}
 }
 
-// Part 2: where a poll sits today, measured. It pins develop's outcome ({"", false}, {"own", true}); a fix to cleat#4539 flips the loop row and turns this red
-// for that reason: delete or invert it deliberately, as the pin in an_update_during_a_wait_for_event_waits_for_the_wait_test.go says. An update is created once each shape has suspended, and the run is woken at V=2000.
-func TestAnUpdateCreatedWhileAGuestsOwnClaimAndAwaitAreSuspendedIsDeliveredButNotWhileWaitForEventIs(t *testing.T) {
+// Part 2: where a poll sits, measured. Both shapes now deliver ({"", true}, {"own", true}): the spike measured {"", false} on develop (the loop's only poll sat in
+// front of the first claim row, which it answers nothing on without consuming it), and cleat#4539 part 1 inverted that row, as the pin said a fix must. The loop
+// delivers because the host returns "an update is pending" at the wake, and the SDK's poll then lands on the await row (check I, wait_for_event_interrupt.go).
+// The guest's OWN claim and await still deliver through the SDK's AwaitSignals dispatch point. An update is created once each shape has suspended, and the run is woken at V=2000.
+func TestAnUpdateCreatedWhileAGuestsOwnClaimAndAwaitAreSuspendedIsDeliveredAndSoIsOneWhileWaitForEventIs(t *testing.T) {
 	wasm, rt, wt := uwfeSetup(t)
 	for _, tc := range []struct {
 		mode          string
 		wantDelivered bool
 	}{
-		{"", false},   // the loop: the only poll sits in front of the first claim row (MEASURED by this test; READ: ForeignFirst, updater.go)
+		{"", true},    // the loop: check I hands the SDK's poll the await row (READ: wait_for_event_interrupt.go; MEASURED by this test). It was false on develop before cleat#4539.
 		{"own", true}, // the SDK's AwaitSignals dispatch point puts a poll in front of the last row, a wait row (READ: cleat/runtime_signals.go; MEASURED by this test)
 	} {
 		name := "waitforevent"

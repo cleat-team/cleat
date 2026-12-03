@@ -749,6 +749,8 @@ type execSession struct {
 	waitCarry   *waitCarry
 	// openUpdates are the update requests delivered and not yet completed: a wait made while one is open is that update's HANDLER's, and does not take the carry.
 	openUpdates map[string]bool
+	// waitInterrupt is check I's decision (cleat#4539): pollOverWait honours it at the same step instead of deciding again.
+	waitInterrupt *waitInterruptDecision
 	// completedUpdates are the update requests this execution completed or settled from a record, whatever the store then did with it. poll_update never offers one of them again: a
 	// request whose outcome could not be written stays pending in the store, and offering it again would run its handler again, forever (cleat#4611). A replayed completion was once
 	// deliberately NOT counted, and the poll at the frontier of the replay then found the still-pending request and ran its handler a second time. Since cleat#4662 a promise is settled

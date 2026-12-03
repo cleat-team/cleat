@@ -23,6 +23,8 @@ import (
 // honest outcome for a double that has no opinion about waiting.
 type eventWaiter interface {
 	WaitForEvent(ctx context.Context, m api.Module, pluginName, functionName, inputJSON, signalNames string, timeoutMs int64, outPtr, outMaxLen uint32) int64
+	// WaitForEventResumable is cleat_wait_for_event_resumable (cleat#4539): the same loop, which may return callErrorUpdatePending to the guest.
+	WaitForEventResumable(ctx context.Context, m api.Module, pluginName, functionName, inputJSON, signalNames string, timeoutMs, deadlineMs, startAttempt int64, outPtr, outMaxLen uint32) int64
 }
 
 // eventRecheckMs is the FIRST re-claim's wait, and eventRecheckMaxMs is the longest
@@ -156,6 +158,15 @@ func eventRecheckDelayMs(attempt int) int64 {
 func (s *execSession) WaitForEvent(ctx context.Context, m api.Module,
 	pluginName, functionName, inputJSON, signalNames string, timeoutMs int64,
 	outPtr, outMaxLen uint32) int64 {
+	// The old export never passes resumable=true, so a guest built before cleat_wait_for_event_resumable existed is never handed callErrorUpdatePending.
+	return s.waitForEventLoop(ctx, m, pluginName, functionName, inputJSON, signalNames, timeoutMs, 0, 0, false, outPtr, outMaxLen)
+}
+
+// waitForEventLoop is the loop both imports run. resumable says the guest can be handed callErrorUpdatePending (check I, wait_for_event_interrupt.go); deadlineMs and
+// startAttempt are a resumed call's carried state, and zero for a first call.
+func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
+	pluginName, functionName, inputJSON, signalNames string, timeoutMs, deadlineMs int64, startAttempt int, resumable bool,
+	outPtr, outMaxLen uint32) int64 {
 
 	// A fresh WaitForEvent is new work, exactly as a fresh await is: it
 	// registers an awaiter and suspends. The guard is on the fresh path only,
@@ -169,8 +180,11 @@ func (s *execSession) WaitForEvent(ctx context.Context, m api.Module,
 
 	// Durable clock, so replay recomputes the same deadline. See the doc above.
 	deadline := s.nowMs + timeoutMs
+	if deadlineMs != 0 {
+		deadline = deadlineMs // a resumed call: the ORIGINAL absolute deadline, unchanged by the interruption
+	}
 
-	for attempt := 0; ; attempt++ {
+	for attempt := startAttempt; ; attempt++ {
 		// ---- 1. attempt the claim, through the recorded plugin path ----
 		//
 		// s.PluginCall is the dispatcher (fresh vs replay); calling it rather
@@ -228,6 +242,12 @@ func (s *execSession) WaitForEvent(ctx context.Context, m api.Module,
 		waitMs := eventRecheckDelayMs(attempt)
 		if remaining < waitMs {
 			waitMs = remaining
+		}
+		// Check I: between the claim that found nothing and the await that registers the wait (cleat#4539).
+		if resumable {
+			if r := s.waitForEventInterrupt(ctx, m, deadline, int64(attempt), outPtr, outMaxLen); r != 0 {
+				return r
+			}
 		}
 
 		// The wake's own name and payload are not wanted: this loop does not

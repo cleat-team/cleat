@@ -75,6 +75,12 @@ func pollOverWait(c *stepCtx, rec *EventRecord) overWaitKind {
 		}
 		return overWaitNone
 	}
+	// Check I already decided at this step (cleat#4539): honour it, and read neither the clock, the stop flag nor the store again, so the delivery cannot disagree.
+	if d := s.waitInterrupt; d != nil && d.step == s.stepCount {
+		s.waitInterrupt = nil
+		c.pending = d.pending
+		return overWaitFresh
+	}
 	// The wait row is the last row: the run suspended in it. Whether an update is pending decides; a poll that finds none answers nothing found and leaves
 	// the row for the wait that owns it, as it always did.
 	if !unansweredWaitRow(rec, s.engine.realNowMs()) {

@@ -88,6 +88,7 @@ var hostFunctions = []HostFunction{
 	{"cleat_schedule_invoke", "ScheduleInvoke"},
 	{"cleat_await_signals", "AwaitSignals"},
 	{"cleat_wait_for_event", "WaitForEvent"},
+	{"cleat_wait_for_event_resumable", "WaitForEventResumable"}, // reached through WaitForEvent (cleat#4539)
 	// Defer
 	{"cleat_defer", "DurableDefer"},
 	{"cleat_defer", "DurableDeferFunc"},
@@ -341,7 +342,7 @@ var compositeRequires = map[string][]string{
 	// the adapter fields stay nil, and WaitForEvent returns a ZERO VALUE at run
 	// time in a compiled workflow: the failure #775 records, present in the
 	// shipped artefact rather than at build time.
-	"WaitForEvent":           {"plugin_call", "cleat_await_signals", "cleat_now", "cleat_complete_update", "cleat_log", "cleat_poll_update"},
+	"WaitForEvent":           {"cleat_wait_for_event_resumable", "plugin_call", "cleat_await_signals", "cleat_now", "cleat_complete_update", "cleat_log", "cleat_poll_update"},
 	"AwaitSignalsWithQuorum": {"cleat_await_signals", "cleat_poll_update", "cleat_complete_update", "cleat_log"},
 	// Delegates to AwaitPromise, which is the dispatch point, so it reaches the
 	// update imports too. Merged into the existing row rather than added as a

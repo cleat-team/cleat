@@ -312,8 +312,12 @@ var sdkUnreachedBaseline = map[string][]string{
 	// buys deferred cleanup after a kill, and no other SDK has asked for it.
 	// When one does, delete its entry rather than re-labelling it -- this list
 	// is shrink-only.
-	"rust": {"cleat_interrupt_requested"},
-	"java": {"cleat_interrupt_requested"},
+	//
+	// cleat_wait_for_event_resumable (cleat#4539, part 1) is in rust, java and python below for a different reason: the Go SDK's half of the interruption landed
+	// first, and each other SDK's half is a separate task that deletes its entry when its binding lands. Until then a guest in that SDK links only
+	// cleat_wait_for_event, which is never handed the interrupted outcome (call-error code 9), so the gap costs it nothing but the old behaviour.
+	"rust": {"cleat_interrupt_requested", "cleat_wait_for_event_resumable"},
+	"java": {"cleat_interrupt_requested", "cleat_wait_for_event_resumable"},
 
 	// rust and java: the cron trio is deliberately absent from their entries above, because both
 	// bound it in 3.242 -- which is what this baseline existed to make
@@ -420,6 +424,9 @@ var sdkUnreachedBaseline = map[string][]string{
 		// Optional soft-kill poll, cleat#3922 -- see the note at the top of this
 		// map. Python keeps the hard kill until someone binds it.
 		"cleat_interrupt_requested",
+
+		// cleat#4539 part 1: see the note beside "rust" and "java" above. The Python SDK's half is a separate task; delete this entry when it lands.
+		"cleat_wait_for_event_resumable",
 
 		// The json pair. Not gaps: the
 		// `json` module is in the standard library and engine/lifecycle.go's

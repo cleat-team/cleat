@@ -7,5 +7,7 @@
     "__cleat_plugin_call_streaming": "plugin_call_streaming",
     "__cleat_wait_for_event": "cleat_wait_for_event"
   },
-  "unbound": {}
+  "unbound": {
+    "cleat_wait_for_event_resumable": "pending: the resumable form of cleat_wait_for_event, added for the Go SDK (cleat#4539); the TypeScript SDK has no binding for it yet; the TypeScript half of cleat#4539 moves this entry to bound"
+  }
 }

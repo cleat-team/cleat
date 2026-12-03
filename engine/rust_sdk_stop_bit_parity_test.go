@@ -109,7 +109,7 @@ var rustCallsTheHostCanRefuse = []sdkRefusableCall{
 	{"await_promise_ms", "AwaitPromise"},
 	// wait_for_event_ms, not wait_for_event: the latter delegates, so the stop
 	// guard lives in the _ms form -- the same shape as await_signals_ms above.
-	{"wait_for_event_ms", "WaitForEvent"},
+	{"wait_for_event_ms", "waitForEventLoop"}, // the loop moved out of WaitForEvent (cleat#4539); test data only, the Rust half is a separate task
 	{"acquire_lock_ms", "AcquireLock"},
 	{"poll_update", "DurablePollUpdate"},
 	{"complete_update", "DurableCompleteUpdate"},
