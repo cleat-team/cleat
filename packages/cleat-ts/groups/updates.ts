@@ -11,7 +11,8 @@
 // that can suspend the workflow -- `sleep`, `waitForSignal`, the wait inside `child`, `awaitPromise` -- and `dispatchUpdates()` is
 // there for a workflow that wants more. `waitForEvent` dispatches on entry and again between its slices, when the host interrupts
 // the wait for a pending update (cleat#4539; groups/plugins.ts). An update is therefore handled at the next such point and not the
-// instant it arrives; for a run waiting in `waitForEvent` that point is the wake that follows the update.
+// instant it arrives; for a run waiting in `waitForEvent` that point is the wake that follows the update (READ: groups/plugins.ts; UNMEASURED
+// for the case where another drain is already running, in which case the resume waits for that drain to end first).
 //
 // THE POLL IS SYNCHRONOUS, and that is what keeps a workflow that never receives an update unchanged: `__cleat_poll_update()`
 // answers `null` when nothing is pending, and then the call proceeds in the same tick with no extra `await`. Only a delivery
@@ -101,11 +102,31 @@ async function runOne(d: Delivery): Promise<void> {
   await helpers.settle<null>(__cleat_complete_update(d.request_id, failure === "" ? result : "", failure)).catch(() => undefined);
 }
 
-async function drain(first: Delivery): Promise<void> {
+// Number of updates delivered so far, and the drain in progress (if any). Read by waitForEvent's resume path (cleat#4539).
+let delivered = 0;
+let activeDrain: Promise<void> | undefined;
+export function deliveredCount(): number {
+  return delivered;
+}
+/** undefined when no drain is running; otherwise resolves when the drain in progress (if any) has ended, i.e. after its last poll answered `none`. */
+export function drainSettled(): Promise<void> | undefined {
+  return activeDrain;
+}
+
+function drain(first: Delivery): Promise<void> {
+  const p: Promise<void> = drainInner(first).finally(() => {
+    if (activeDrain === p) activeDrain = undefined;
+  });
+  activeDrain = p;
+  return p;
+}
+
+async function drainInner(first: Delivery): Promise<void> {
   dispatching = true;
   try {
     let next: Polled = { delivery: first };
     while ("delivery" in next) {
+      delivered++;
       await runOne(next.delivery);
       next = poll();
     }

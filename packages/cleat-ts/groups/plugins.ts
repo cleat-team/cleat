@@ -6,7 +6,7 @@
 // Conventions: groups/README.md.
 
 import type { Helpers } from "./helpers";
-import { dispatchThen } from "./updates";
+import { deliveredCount, dispatchThen, drainSettled } from "./updates";
 
 declare function __cleat_plugin_call(plugin: string, func: string, input: string): string;
 declare function __cleat_plugin_call_streaming(plugin: string, func: string, input: string): string;
@@ -88,16 +88,17 @@ export interface PluginsCtx {
    *
    * On replay every claim attempt is recorded, so the same claims are answered and the wait does not re-poll live.
    *
-   * UPDATES (cleat#4539). An update that arrives while the workflow waits here is handled at the wake that follows it, not
+   * UPDATES (cleat#4539; READ: ABI.md 2.61; MEASURED 2026-12-03, `go test ./engine/ -run TestTypeScript`, see the PR body). An update that arrives while the workflow waits here is handled at the wake that follows it, not
    * when the wait returns: the host interrupts the wait, the SDK runs the handler, and the wait resumes with its ORIGINAL
    * deadline, so it still ends when it was asked to. On a worker of this release (part 2, check F) an update that is
-   * pending when a slice expires, or already pending when the wait starts, is handled at that wake too; on a worker
-   * that has only part 1 it is handled when the wait returns (READ: ABI.md 2.61). Inside an update handler the wait is
+   * pending when a slice expires, or that becomes pending between the entry poll and the first claim, is handled at that
+   * wake too; on a worker that has only part 1 it is handled when the wait returns (READ: ABI.md 2.61). One already pending when the wait
+   * starts is delivered by the entry poll on any worker. Inside an update handler the wait is
    * not interrupted, so another update is handled when that wait returns. A workflow built with this SDK needs a worker
    * of this release.
    *
    * A durable call the workflow makes in the same tick as this wait, at the wake that handles an update, is recorded after the
-   * update's `update_received` and before its `update_completed` (MEASURED:
+   * update's `update_received` and before its `update_completed` (MEASURED 2026-12-03, `go test ./engine/ -run TestTypeScript`:
    * TestTypeScriptAHostCallInTheSameTickAsAnInterruptedWaitForEventDoesNotDiverge). If that call is itself a WAIT (an
    * un-awaited `waitForSignal`, say), it suspends the run while the update is still open, and the resumed `waitForEvent` can
    * report its timeout after the original deadline rather than at it. That case is UNMEASURED; do not rely on the deadline
@@ -113,6 +114,7 @@ export interface PluginsCtx {
 
 // The host keeps re-claiming rather than polling at a fixed rate, so this is the caller's total budget, not one
 // attempt's wait. Matches waitForSignal's default.
+const MAX_IDLE_RESUMES = 8;
 const DEFAULT_EVENT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 // The interrupted outcome, read from the binding's envelope. undefined for every other envelope (event, err, suspended).
@@ -149,6 +151,9 @@ export function makePlugins(h: Helpers): PluginsCtx {
         // Encoded ONCE, after the entry dispatch exactly as before: every call of one wait passes the same input and names.
         const input = h.encode(opts?.input ?? null);
         const names = JSON.stringify(Array.isArray(signalNames) ? signalNames : [signalNames]);
+        // Consecutive resumes that delivered no update. The host interrupts only for a pending update, so a long run of
+        // these means the host and the SDK disagree; fail instead of recursing until the stack overflows.
+        let idle = 0;
         const step = (deadlineMs: string, attempt: string): Promise<unknown> => {
           const raw = __cleat_wait_for_event_resumable(plugin, func, input, names, timeoutMs, deadlineMs, attempt);
           const i = interruption(raw);
@@ -157,7 +162,24 @@ export function makePlugins(h: Helpers): PluginsCtx {
           // dispatchThen's poll is synchronous, so it is that next call even when the workflow made a call of its own in the
           // same tick. A `.then` here would let such a call reach the engine first and diverge (TestTypeScriptAHostCallInTheSame
           // TickAsAnInterruptedWaitForEventDoesNotDiverge). Every other envelope goes through settle, exactly as before.
-          if (i !== undefined) return dispatchThen(() => step(i.deadlineMs, i.attempt));
+          if (i !== undefined) {
+            // While another drain is running dispatchThen skips its poll, and the resumed call would reach the host with the
+            // update still pending, which interrupts again, forever. So wait for that drain (its last poll is the host call
+            // that follows) and poll then.
+            const resume = (): Promise<unknown> => {
+              const before = deliveredCount();
+              return dispatchThen(() => {
+                idle = deliveredCount() === before ? idle + 1 : 0;
+                if (idle > MAX_IDLE_RESUMES) {
+                  return Promise.reject(new Error(`waitForEvent: the host interrupted the wait ${idle} times in a row with no update to deliver`));
+                }
+                return step(i.deadlineMs, i.attempt);
+              });
+            };
+            // No drain: poll synchronously (no await, so the poll stays the next host call, as ABI.md 2.61 requires).
+            const wait = drainSettled();
+            return wait === undefined ? resume() : wait.then(resume);
+          }
           return h.settle<{ event: string }>(raw).then((r) => h.parseJSON(r.event));
         };
         return step("0", "0");
