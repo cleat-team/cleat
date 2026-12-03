@@ -6,7 +6,7 @@ package engine
 // (an_update_during_a_wait_for_event_waits_for_the_wait_test.go, reused unedited).
 //
 // THE FALSE GREEN THIS FILE AVOIDS. An update created at +5900 that also WAKES the run at +5900 is delivered by check I inside the slice, and would pass with
-// check F disabled. So the driver here never wakes the run for the update: it puts the request in the store at +5900 and wakes only at each frontier await's own
+// check F disabled. So the driver here never wakes the run for the update: it puts the request in the store right after the first segment completes and wakes only at each frontier await's own
 // deadline. The first wake after the update is the slice's expiry, at which the await row has expired, check I cannot take it, and only F can.
 
 import (
@@ -94,7 +94,7 @@ func TestAnUpdatePendingWhenASliceExpiresIsHandledAtThatWake(t *testing.T) {
 var uwfeEventualSliceMs = eventRecheckDelayMs(0)
 
 // A history written by checks I and F replays whole, in a world whose update store is EMPTY, to the same result: nothing appended, no claim served, nothing
-// resolved. MEASURED LIMIT: this row does not turn red when check F's replay arm is made to read the store (the guest absorbs the divergence and still returns
+// resolved. MEASURED LIMIT (2026-12-03, mutant: F's replay arm made to read the store; `go test ./engine/ -run TestAnInterruptedHistoryReplaysTheSameWithTheStoreEmptied` stayed green): this row does not turn red when check F's replay arm is made to read the store (the guest absorbs the divergence and still returns
 // the same result string), so the guard for "the replay reads the history, not the store" is the session-level rows in
 // check_f_interrupts_a_wait_for_event_test.go, which read the divergence text. This row shows the real guest's histories replay without appending anything.
 func TestAnInterruptedHistoryReplaysTheSameWithTheStoreEmptied(t *testing.T) {

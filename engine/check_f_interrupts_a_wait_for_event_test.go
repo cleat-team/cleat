@@ -324,7 +324,8 @@ func TestCheckIIsReplayedTheSameWithADifferentRequestInTheStore(t *testing.T) {
 	}
 }
 
-// A host with no update store (cleatctl replay sets none) replays an F history; what it does with a check-I history is asserted as measured.
+// A host with no update store (cleatctl replay sets none) replays an F history. Check I's history is replayed on such a host too: row 8 `I`, MEASURED 2026-12-03, is that it does NOT
+// replay: checkIAt declines with no store, and the call ends in a replay divergence at step 2. The `I` subtest pins that measurement; it is a limit, not a goal.
 func TestAnInterruptedWaitForEventIsReplayedOnAHostWithNoUpdateStore(t *testing.T) {
 	h, outA := writeFHistory(t)
 	t.Run("F", func(t *testing.T) {
@@ -333,5 +334,26 @@ func TestAnInterruptedWaitForEventIsReplayedOnAHostWithNoUpdateStore(t *testing.
 			t.Errorf("D,K %q (want %q), delivered %+v found=%v", outB, outA, del, found)
 		}
 		checkReplayClean(t, s, h[:3])
+	})
+	t.Run("I", func(t *testing.T) {
+		clock := intT
+		sa := checkISession(t, &clock, &fakeUpdateStore{pending: []UpdateRequestInfo{intUpdate}}, nil)
+		callErr, _, _ := checkICall(sa, 60_000, 0, 0)
+		if callErr != callErrorUpdatePending {
+			t.Fatalf("PRECONDITION FAILED: check I did not interrupt (%d)", callErr)
+		}
+		del, found := intPoll(t, sa)
+		if !found {
+			t.Fatal("PRECONDITION FAILED: nothing delivered")
+		}
+		sa.DurableCompleteUpdate(context.Background(), nil, del.RequestID, `"ok"`, "")
+		h := append([]EventRecord(nil), sa.history...)
+		s := checkISession(t, &clock, &fakeUpdateStore{}, h)
+		s.engine.updateStore = nil
+		callErr, errCode, out := checkICall(s, 60_000, 0, 0)
+		t.Logf("MEASURED 2026-12-03: check I history on a host with no update store: callErr=%d errCode=%d out=%q rows=%s", callErr, errCode, out, checkIRows(s))
+		if callErr == callErrorUpdatePending || errCode == 0 || !strings.Contains(out, "replay divergence at step 2: expected plugin_call, got update_received") {
+			t.Errorf("check I on a host with no update store no longer diverges at step 2 (callErr %d, errCode %d, out %q): update ABI.md, which says it does", callErr, errCode, out)
+		}
 	})
 }
