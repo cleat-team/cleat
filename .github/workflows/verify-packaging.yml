@@ -1,0 +1,235 @@
+# ---------------------------------------------------------------------------
+# Verify packaging -- run by hand, on demand (cleat#4602, cleat#4609)
+#
+# WHAT THIS IS FOR. The release builds the Homebrew tap's formula and pushes it, and nothing in this repository installs it: the `homebrew-bump` job of
+# release.yml renders a template and writes one file to cleat-team/homebrew-tap, and no workflow runs `brew install` or `brew test` on the result. The
+# `setup-wasmtime end to end` job of ci.yml runs on Linux only. This workflow runs what a person who installs cleat would run, on a clean runner, and
+# says what it saw. It is NOT part of any gate: it runs only when someone starts it, and it is not a required check.
+#
+# HOW TO RUN IT:  gh workflow run verify-packaging.yml --ref develop
+#   then read it with  gh run list --workflow verify-packaging.yml  and  gh run view <id> --log
+# The runner labels are inputs, so a label GitHub renames does not need a change here.
+#
+# WHAT EACH JOB DOES
+#   brew-macos       the tap's formula, built from source on a macOS runner: `brew tap`, `brew install --build-from-source`, `brew test`, then the three
+#                    commands a user runs (`cleat --version`, `cleat-worker --verify-backend`, `cleat setup-wasmtime --check`).
+#   brew-linux       the same on a Linux runner; Homebrew is installed with its own documented script when the image has none.
+#   setup-wasmtime-macos   the steps of ci.yml's `setup-wasmtime end to end` job, on a macOS runner (that job runs on ubuntu only).
+#
+# WHAT IT DOES NOT DO. It changes nothing in any repository, uses no secret, and cannot publish anything: `contents: read` is all the token has. The
+# runner is a virtual machine that is thrown away, so the Homebrew on it is the throwaway. It tests the formula THE TAP SERVES NOW, which is what a user
+# installs, and the first step of each brew job records that formula's url and sha256 beside the latest release's tag, so a tap that is not at the latest
+# release says so instead of passing quietly.
+#
+# A job fails when a step a user depends on fails: the install, the test, `--version`, `--verify-backend`. `setup-wasmtime --check` is run in an empty
+# directory, where there is no project to check, so its exit status is RECORDED in the job summary and does not fail the job.
+# ---------------------------------------------------------------------------
+name: Verify packaging
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "Runner label for the macOS jobs"
+        type: string
+        default: macos-latest
+      linux_runner:
+        description: "Runner label for the Linux job"
+        type: string
+        default: ubuntu-26.04
+
+permissions:
+  contents: read
+
+jobs:
+  brew-macos:
+    name: Homebrew formula on macOS
+    runs-on: ${{ inputs.macos_runner }}
+    timeout-minutes: 75
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: The runner and the Homebrew on it
+        run: |
+          set -euo pipefail
+          uname -a
+          sw_vers
+          brew --version
+          echo "arch: $(uname -m)"
+
+      - name: Tap the formula and say which release it is
+        run: |
+          set -euo pipefail
+          brew tap cleat-team/tap
+          formula="$(brew --repository cleat-team/tap)/Formula/cleat.rb"
+          latest="$(gh release view --repo cleat-team/cleat --json tagName --jq .tagName)"
+          url="$(grep -m1 -E '^[[:space:]]*url "' "$formula" | sed -E 's/^[[:space:]]*url "([^"]*)".*/\1/')"
+          sha="$(grep -m1 -E '^[[:space:]]*sha256 "' "$formula" | sed -E 's/^[[:space:]]*sha256 "([^"]*)".*/\1/')"
+          {
+            echo "### Homebrew formula on macOS"
+            echo "- tap formula url: \`$url\`"
+            echo "- tap formula sha256: \`$sha\`"
+            echo "- latest release: \`$latest\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$url" in
+            *"/$latest.tar.gz") echo "- the tap is at the latest release" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "- THE TAP IS NOT AT THE LATEST RELEASE: this run tests what the tap serves, which is not $latest" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+          esac
+
+      - name: brew install --build-from-source
+        run: brew install --build-from-source --verbose cleat-team/tap/cleat
+
+      - name: brew test
+        run: brew test --verbose cleat-team/tap/cleat
+
+      - name: What a user runs
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          {
+            echo "### Commands after install (macOS)"
+            echo '```'
+            echo "\$ cleat --version"
+            cleat --version
+            echo "\$ cleat-worker --verify-backend"
+            cleat-worker --verify-backend
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          # `tee` hides a failure of the group from `pipefail` only when the group's last command succeeds; the two commands above are the job's
+          # assertions, so they are run once more here for their status.
+          cleat --version >/dev/null
+          cleat-worker --verify-backend >/dev/null
+          # In an empty directory there is no project to check: the status is RECORDED, not asserted.
+          set +e
+          out="$(cleat setup-wasmtime --check 2>&1)"; code=$?
+          {
+            echo '```'
+            echo "\$ cleat setup-wasmtime --check   (empty directory, no project: recorded, not asserted)"
+            echo "$out"
+            echo "exit status: $code"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+  brew-linux:
+    name: Homebrew formula on Linux
+    runs-on: ${{ inputs.linux_runner }}
+    timeout-minutes: 75
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      NONINTERACTIVE: "1"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: The runner
+        run: |
+          set -euo pipefail
+          uname -a
+          cat /etc/os-release | head -4
+          echo "arch: $(uname -m)"
+
+      # Homebrew's own documented installer, on a runner that is thrown away. It is run only when the image has no brew.
+      - name: Homebrew on this runner
+        run: |
+          set -euo pipefail
+          if ! command -v brew >/dev/null 2>&1 && [ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
+            /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+          fi
+          if [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"; fi
+          brew --version
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix)/sbin" >> "$GITHUB_PATH"
+
+      - name: Tap the formula and say which release it is
+        run: |
+          set -euo pipefail
+          brew tap cleat-team/tap
+          formula="$(brew --repository cleat-team/tap)/Formula/cleat.rb"
+          latest="$(gh release view --repo cleat-team/cleat --json tagName --jq .tagName)"
+          url="$(grep -m1 -E '^[[:space:]]*url "' "$formula" | sed -E 's/^[[:space:]]*url "([^"]*)".*/\1/')"
+          sha="$(grep -m1 -E '^[[:space:]]*sha256 "' "$formula" | sed -E 's/^[[:space:]]*sha256 "([^"]*)".*/\1/')"
+          {
+            echo "### Homebrew formula on Linux"
+            echo "- tap formula url: \`$url\`"
+            echo "- tap formula sha256: \`$sha\`"
+            echo "- latest release: \`$latest\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          case "$url" in
+            *"/$latest.tar.gz") echo "- the tap is at the latest release" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "- THE TAP IS NOT AT THE LATEST RELEASE: this run tests what the tap serves, which is not $latest" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+          esac
+
+      - name: brew install --build-from-source
+        run: brew install --build-from-source --verbose cleat-team/tap/cleat
+
+      - name: brew test
+        run: brew test --verbose cleat-team/tap/cleat
+
+      - name: What a user runs
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          {
+            echo "### Commands after install (Linux)"
+            echo '```'
+            echo "\$ cleat --version"
+            cleat --version
+            echo "\$ cleat-worker --verify-backend"
+            cleat-worker --verify-backend
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          # `tee` hides a failure of the group from `pipefail` only when the group's last command succeeds; the two commands above are the job's
+          # assertions, so they are run once more here for their status.
+          cleat --version >/dev/null
+          cleat-worker --verify-backend >/dev/null
+          # In an empty directory there is no project to check: the status is RECORDED, not asserted.
+          set +e
+          out="$(cleat setup-wasmtime --check 2>&1)"; code=$?
+          {
+            echo '```'
+            echo "\$ cleat setup-wasmtime --check   (empty directory, no project: recorded, not asserted)"
+            echo "$out"
+            echo "exit status: $code"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+  # The steps of ci.yml's `setup-wasmtime end to end` job, on macOS. llvm-objcopy is what strips the library's LLVM sections there (the formula does the
+  # same, through the same hook), so llvm is installed first and handed to the script by WASMTIME_ARCHIVE_OBJCOPY.
+  setup-wasmtime-macos:
+    name: setup-wasmtime end to end on macOS
+    runs-on: ${{ inputs.macos_runner }}
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: llvm, for llvm-objcopy
+        run: |
+          set -euo pipefail
+          brew install llvm
+          echo "WASMTIME_ARCHIVE_OBJCOPY=$(brew --prefix llvm)/bin/llvm-objcopy" >> "$GITHUB_ENV"
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      - name: Pack the library the cleat CLI carries
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" embed --out "$GITHUB_WORKSPACE/cmd/cleat/wasmtime_embedded"
+
+      - name: Build cleat with and without the embedded library
+        run: |
+          set -euo pipefail
+          go version
+          go build -tags cleat_embed_wasmtime -o "$RUNNER_TEMP/cleat-embedded" ./cmd/cleat
+          go build -o "$RUNNER_TEMP/cleat-plain" ./cmd/cleat
+
+      - name: End to end
+        run: bash "$GITHUB_WORKSPACE/scripts/e2e-setup-wasmtime.sh" "$RUNNER_TEMP/cleat-embedded" "$RUNNER_TEMP/cleat-plain"
