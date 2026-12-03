@@ -760,7 +760,10 @@ type UpdateRequestInfo struct {
 	Payload string `json:"payload"`
 
 	PromiseID string `json:"promise_id,omitempty"`
-	Status    string `json:"status"`
+	// Caller is the caller document's text, as CreateUpdateRequestWithCaller stored it, and "" when the row has none. Nothing in engine decodes it (design row 8: a later field inside
+	// the same document must verify without a second read-side release). `json:"-"` keeps it out of every marshalled form; showing it to a guest is a later task's job.
+	Caller string `json:"-"`
+	Status string `json:"status"`
 
 	// Result is JSON TEXT handed onward, NOT the caller's bytes: it is
 	// compacted (canonical spacing) and a string result KEEPS its quotes, so a
