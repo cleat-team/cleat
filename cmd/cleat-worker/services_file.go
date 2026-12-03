@@ -459,46 +459,46 @@ func validateServiceFlagsAgainstDecls(decls map[string]serviceDecl, lookups map[
 	return validateDeclaredOperationsCoverFlags(decls, lookups, idemOps)
 }
 
-// canonicalServiceDecl is one declaration as the hash sees it. THE HASH IS HOW
-// TWO WORKERS PROVE THEY CARRY THE SAME DECLARATIONS, so every field a later
-// slice adds to serviceDecl (S2b, S3 and S4) is added HERE, deliberately, and
-// not in a second encoding.
-type canonicalServiceDecl struct {
-	Name         string   `json:"name"`
-	URL          string   `json:"url"`
-	Grants       string   `json:"grants"`
-	PathTemplate string   `json:"path_template"`
-	Operations   []string `json:"operations"`
-	Legacy       bool     `json:"legacy"`
-}
-
-// serviceDeclsCanonical is the encoding the hash covers: the declarations
-// sorted by name, with operations sorted. A legacy URL's password is removed
-// first: the hash is logged, and a digest of a known URL plus a weak password
-// is something to brute-force the password from. Only the user-info PASSWORD
-// is removed; a legacy URL's query is hashed as written, and the docs say so.
+// THE HASH IS HOW TWO WORKERS PROVE THEY CARRY THE SAME DECLARATIONS, so every
+// field a later slice adds to serviceDecl (S2b, S3 and S4) is added to
+// serviceDeclsCanonical, deliberately, and not in a second encoding.
+//
+// The encoding is one line per declaration, each field %q-quoted, and not
+// JSON: this package's JSON-serialiser census (TestNoHandlerSerialisesJSONAroundTheResponseWriter)
+// is about HTTP bodies and event records, and this is neither.
+//
+// serviceDeclsCanonical sorts by name and sorts operations. A legacy URL's
+// password is removed first: the hash is logged, and a digest of a known URL
+// plus a weak password is something to brute-force the password from. Only the
+// user-info PASSWORD is removed; a legacy URL's query is hashed as written, and
+// the docs say so.
 func serviceDeclsCanonical(decls map[string]serviceDecl) []byte {
 	names := make([]string, 0, len(decls))
 	for n := range decls {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	out := make([]canonicalServiceDecl, 0, len(names))
+	var b bytes.Buffer
 	for _, n := range names {
 		d := decls[n]
 		base := d.base
 		if u, err := url.Parse(base); err == nil && u.User != nil {
 			base = u.Redacted()
 		}
-		var ops []string
+		ops := "null" // no list is not an empty list
 		if d.operations != nil {
-			ops = append([]string{}, d.operations...)
-			sort.Strings(ops)
+			sorted := append([]string{}, d.operations...)
+			sort.Strings(sorted)
+			quoted := make([]string, len(sorted))
+			for i, o := range sorted {
+				quoted[i] = fmt.Sprintf("%q", o)
+			}
+			ops = "[" + strings.Join(quoted, ",") + "]"
 		}
-		out = append(out, canonicalServiceDecl{Name: n, URL: base, Grants: d.grants, PathTemplate: d.pathTemplate, Operations: ops, Legacy: d.legacy})
+		fmt.Fprintf(&b, "name=%q url=%q grants=%q path_template=%q operations=%s legacy=%t\n",
+			n, base, d.grants, d.pathTemplate, ops, d.legacy)
 	}
-	b, _ := json.Marshal(out)
-	return b
+	return b.Bytes()
 }
 
 // serviceDeclsHash is "sha256:" and the hex SHA-256 of serviceDeclsCanonical.
