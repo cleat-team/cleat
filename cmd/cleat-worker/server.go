@@ -2766,7 +2766,10 @@ func (s *apiServer) handleRejectPromise(w http.ResponseWriter, r *http.Request, 
 // difference is why this is not just a tidy list:
 //
 //   - accepted while 'terminating': failStrandedUpdates runs on the transition
-//     to the final status and rejects it, so the caller learns.
+//     to the final status and rejects it, so the caller learns -- when the
+//     transition goes through notifyTerminal. It does not for a defer phase that
+//     expires (ExpireDeferPhases) or for adminForceResolve's one-phase arm on a
+//     run already 'terminating'; there the promise stays pending.
 //   - accepted while ALREADY final: nothing collects it. The sweep runs AS a
 //     workflow goes terminal, and that has happened. The promise never settles.
 //
@@ -2823,14 +2826,31 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 	// the request is well-formed and the state says no.
 	//
 	// A note on the race this does NOT close: a workflow can finish between this
-	// check and the insert. That window is small and self-correcting --
-	// failStrandedUpdates runs on the transition and collects anything pending
-	// at that moment. What is being closed is the case where the workflow was
-	// ALREADY terminal, which no sweep covers because the sweep has run.
+	// check and the insert. failStrandedUpdates rejects the promise only if the
+	// request and its promise both exist when the sweep runs. If the sweep runs
+	// between the insert and CreatePromise below, it completes the request, finds
+	// no promise, and the promise created afterwards stays pending. A request
+	// inserted after the sweep is not collected by failStrandedUpdates. It stays
+	// pending unless the run is redriven (failed, terminated and dead_lettered
+	// only: engine.IsRedrivableStatus), and whether a redriven run then handles it
+	// is not measured. (cleat#4551; read from this handler's order and
+	// failStrandedUpdates.)
+	//
+	// What is being closed is the case where the workflow was ALREADY terminal,
+	// which no sweep covers because the sweep has run.
 	if isTerminalStatus(wf.Status) {
-		s.writeError(w, 409, fmt.Sprintf(
-			"workflow is %s and cannot accept updates; it has no future segment to deliver one in",
-			wf.Status))
+		// cleat#4551: `detail` and `status` are the response fields a caller can
+		// branch on; the `error` text is unchanged. Not workflow_not_open, the
+		// signal code: the store accepts a signal to a failed, terminated or
+		// dead_lettered run (signalReplyBody above reports it as "stored"), and
+		// this refuses an update to it.
+		s.writeJSON(w, 409, map[string]string{
+			"error": fmt.Sprintf(
+				"workflow is %s and cannot accept updates; it has no future segment to deliver one in",
+				wf.Status),
+			"detail": "workflow_terminal",
+			"status": wf.Status,
+		})
 		return
 	}
 

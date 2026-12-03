@@ -220,7 +220,7 @@ expect(json.loads(parsed["approval"]) == {"approved": True}, "the resolved value
 step("resolve_promise")
 
 # an update to a finished run is refused, with the worker's words.
-e = expect_error(409, "", "an update to a finished run is refused", lambda: c.update(run, "bump", {}, timeout=5))
+e = expect_error(409, "workflow_terminal", "an update to a finished run is refused", lambda: c.update(run, "bump", {}, timeout=5))
 expect("cannot accept updates" in e.error, "the refusal says why", e.error)
 step("an update to a finished run is a 409")
 

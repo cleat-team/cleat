@@ -187,7 +187,7 @@ In the order the server checks:
 | `404` | `workflow not found` | no such run (an internal run reads the same) | check the id |
 | `503` with `Retry-After` | `… retry shortly` | the run, or the store, could not be read just now | retry after the `Retry-After` interval |
 | `500` | `the server could not complete this request`, with a `request_id` | any other store error | **do not retry in a loop**; give the `request_id` to an operator |
-| `409` | `workflow is <status> and cannot accept updates; it has no future segment to deliver one in` | the run is `done`, `failed`, `terminated`, `dead_lettered`, `cancelled` or `terminating`. Checked before the body is read | stop |
+| `409` | `workflow is <status> and cannot accept updates; it has no future segment to deliver one in` | the run is `done`, `failed`, `terminated`, `dead_lettered`, `cancelled` or `terminating`; the body also carries `"detail":"workflow_terminal"` and the run's `status` ([the codes](../reference/sdk-api.md#an-update-to-a-run-that-has-finished)). Checked before the body is read | stop |
 | `413` | body too large | the body exceeds the signal body limit | send less |
 | `409` | `update already pending with name: <name>`, `"detail":"update_already_pending"` | one request per name may be in flight | wait for it, or recover its promise (below) |
 
@@ -203,8 +203,9 @@ name can belong to another client that sent the same name, which is one more rea
 your own key (below).
 
 **After the 202**, the run can end before it handles the update. The promise is then
-rejected, not refused: `workflow <id> reached terminal status "<s>" with this update still
-pending, so it can never be handled`.
+rejected, not refused (unless the run ended by a path that never reaches the worker's terminal sweep, in which case it can stay `pending`; see the reference below): `update_stranded status=<s>: workflow <id> reached terminal status "<s>" with this
+update still pending, so it can never be handled`. Branch on the `update_stranded` prefix, not on the rest
+([the codes](../reference/sdk-api.md#an-update-to-a-run-that-has-finished)).
 
 ### If the store fails while the update completes
 

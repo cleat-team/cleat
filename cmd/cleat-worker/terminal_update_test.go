@@ -5,15 +5,22 @@ package main
 //
 // An update is delivered at a dispatch point inside a segment. A terminal
 // workflow has no future segment, so a request created after it finished can
-// never be delivered -- and nothing sweeps it: failStrandedUpdates runs AS a
-// workflow goes terminal, so a request created afterwards is collected by
-// nothing. The caller held a 202 and a promise id forever.
+// never be delivered -- and failStrandedUpdates does not sweep it: it runs AS a
+// workflow goes terminal, so a request created afterwards is not collected by
+// it. For a failed, terminated or dead_lettered run a redrive can still read the
+// request (engine.IsRedrivableStatus); whether it then handles it is
+// UNMEASURED (a redrive test would measure it). The caller held a 202 and a promise that nothing here settles.
 //
 // That is cleat#849's original complaint in residual form. The scheduling half
 // was fixed; accepting a request that provably cannot be delivered was not.
+//
+// cleat#4551: the refusal also carries a stable code (`detail`) and the run's
+// status (`status`), so a caller branches on a field and not on the text.
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,10 +44,13 @@ func updateTestStore(status string, created *bool) *mockStore {
 }
 
 func TestAnUpdateAgainstATerminalWorkflowIsRefused(t *testing.T) {
-	// Every status in which no further guest code can run. 'terminating' is
-	// included because the defer phase refuses new work -- see isTerminalStatus.
-	for _, status := range []string{"done", "failed", "terminated", "dead_lettered", "terminating"} {
+	// Every status isTerminalStatus accepts. 'terminating' is included because
+	// the defer phase refuses new work.
+	for _, status := range []string{"done", "failed", "terminated", "dead_lettered", "cancelled", "terminating"} {
 		t.Run(status, func(t *testing.T) {
+			if !isTerminalStatus(status) {
+				t.Fatalf("%q is not a status isTerminalStatus refuses; the table lists one the code does not", status)
+			}
 			created := false
 			api := newTestAPIServer(updateTestStore(status, &created))
 			rec := httptest.NewRecorder()
@@ -57,6 +67,25 @@ func TestAnUpdateAgainstATerminalWorkflowIsRefused(t *testing.T) {
 			if created {
 				t.Errorf("the request was written for a %s workflow; the refusal must come "+
 					"before the insert or the unsettleable promise exists anyway", status)
+			}
+
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("the 409 body is not a JSON object of strings: %v: %s", err, rec.Body.String())
+			}
+			wantErr := fmt.Sprintf("workflow is %s and cannot accept updates; it has no future segment to deliver one in", status)
+			if body["error"] != wantErr {
+				t.Errorf("error = %q, want %q (the prose is unchanged by cleat#4551); body: %s",
+					body["error"], wantErr, rec.Body.String())
+			}
+			if body["detail"] != "workflow_terminal" {
+				t.Errorf("detail = %q, want \"workflow_terminal\"; body: %s", body["detail"], rec.Body.String())
+			}
+			if body["status"] != status {
+				t.Errorf("status = %q, want %q; body: %s", body["status"], status, rec.Body.String())
+			}
+			if len(body) != 3 {
+				t.Errorf("the body has %d keys, want exactly error, detail and status: %s", len(body), rec.Body.String())
 			}
 		})
 	}

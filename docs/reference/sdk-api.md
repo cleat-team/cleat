@@ -734,6 +734,8 @@ under a name whose first is **still in flight** is normally refused with `409`:
 |---|---|---|
 | `update_already_pending` | a request under this name has not been handled yet | when it is |
 
+An update to a run that has finished is refused with a different code: see [An update to a run that has finished](#an-update-to-a-run-that-has-finished).
+
 That refusal is a **check, not a constraint** — the server reads the pending set
 and then inserts, and the two are not atomic. Two requests racing under one name
 may therefore both be accepted, and each gets its own `promise_id` and its own
@@ -837,6 +839,64 @@ runs already in flight. That is open on cleat#1308.
 ```go
 h.LogKV("payment processed", "amount", 5000, "currency", "USD")
 ```
+
+### An update to a run that has finished
+
+An update is refused in two places when its run has finished, and both carry a code a client branches on.
+**The prose may change; the code will not.** The `error` text, and the prose after the `update_stranded` prefix, may be
+reworded. The `detail` value, the prefix and the `status` field will not.
+
+**At admission: `409`, `detail: workflow_terminal`.** The body is
+
+```json
+{"error":"workflow is <status> and cannot accept updates; it has no future segment to deliver one in","detail":"workflow_terminal","status":"<status>"}
+```
+
+`status` is the run's state: `done`, `failed`, `terminated`, `dead_lettered`, `cancelled` or `terminating`.
+`terminating` is a run in its defer phase, which admits no new work and ends as one of the others, so a code named
+`workflow_terminal` can carry it. The refusal comes before the body is read and before any handler runs.
+
+This is not `workflow_not_open`, the code a signal gets. A signal to a `failed`, `terminated` or `dead_lettered` run is
+stored, because an operator can reopen those runs ([workflow-lifecycle.md](workflow-lifecycle.md)); an update to one is
+refused. An update is also not forwarded along a continue-as-new chain the way a signal is: an update addressed to a run
+that continued is refused with `workflow_terminal` and `status: "done"`, and the 409 does not name the current run.
+Address the current run by its own id.
+
+**After the 202: the promise is rejected, and `error_msg` starts `update_stranded status=<status>: `**, then the prose
+`workflow <id> reached terminal status "<status>" with this update still pending, so it can never be handled`. Here
+`status` is one of `done`, `failed`, `dead_lettered`, `terminated` or `cancelled`, never `terminating`. Parse it with
+`^update_stranded status=([a-z_]+): `. The prefix is reserved: an update handler should not start its own rejection with
+`update_stranded`. A promise has one string for a reason and no field for a code, so a prefix is what there is, as with
+`the update ran but its outcome could not be stored` above.
+
+An update accepted (`202`) before its run finished, and still not handled when it finishes, is rejected with
+`update_stranded` once the run finishes, when the run's end goes through the worker's terminal path. An update accepted in the instant the
+run finishes may instead stay `pending`. Some endings do not go through that path, so a promise accepted while the run
+was open can stay `pending` there as well: a terminate or cancel of a run with no defer phase to run, a defer phase that
+runs out of time, an operator's force-complete or force-fail of a run with no defer phase to run, and a parent's close
+policy failing children that owe no cleanup. A run that does owe a defer phase reaches the terminal path after it, and its
+promise is rejected.
+
+A client branching on both (Python, `client.update` posts the update and polls its promise):
+
+```python
+try:
+    result = client.update(workflow_id, "bump", {"by": 1})
+except CleatAPIError as e:
+    if e.detail == "workflow_terminal":
+        ...  # the run is over: stop. e.status is the HTTP status (409), not the run's state
+    else:
+        raise
+except UpdateRejected as e:
+    if e.error_msg.startswith("update_stranded "):
+        ...  # the run ended with this update pending
+    else:
+        raise
+```
+
+`CleatAPIError` exposes `detail`, the `error` text and the HTTP `status`; the body's `status` field (the run's state)
+is not exposed; the body is inside the exception's message. The Go `backendkit` client has no sentinel for `workflow_terminal`; the body
+is on `UpstreamStatusError.Body`.
 
 ---
 
