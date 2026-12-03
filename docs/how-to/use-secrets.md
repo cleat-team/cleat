@@ -58,8 +58,8 @@ payloads is a separate key, set by worker **flags** (`--encryption-key-file` and
 siblings), not by these variables; see
 [Rotate the payload encryption key](rotate-payload-encryption-key.md).
 
-**One form per name, never both.** If a name and its `_FILE` form are both set, cleat
-refuses rather than picking one:
+**One form per name, never both.** If a name and its `_FILE` form are both set to
+something other than whitespace, cleat refuses rather than picking one:
 
 ```
 both CLEAT_SECRET_MASTER_KEY and CLEAT_SECRET_MASTER_KEY_FILE are set; set exactly one
@@ -75,15 +75,21 @@ included, is removed, so the output of `base64` or `echo` can be written as it i
 space or a tab *inside* the key is not removed and fails as
 `secret master key is not valid base64`. A line break inside it is skipped by the
 base64 decoder, so a key wrapped across lines, or a file with CRLF line endings,
-is accepted. An empty or whitespace-only key file counts as not set; a version file
-holds a bare positive integer, and anything else is refused:
-`CLEAT_SECRET_MASTER_KEY_VERSION must be a positive integer, got "two"`. An empty
-current-version file means version 1.
+is accepted. An empty or whitespace-only key file counts as not set. An empty
+current-version file means version 1; an empty previous-version file, with a
+previous key set, is the half-configuration error described under
+[Rotate the master key](#rotate-the-master-key). Any other version file holds a bare
+positive integer, and anything else is refused:
+`CLEAT_SECRET_MASTER_KEY_VERSION must be a positive integer, got "two"`.
 
 ### Reloading without a restart
 
 The files are read again at boot and on every `SIGHUP`, and one reload swaps the key
-ring for both tenant secrets and deployment secrets.
+ring for both tenant secrets and deployment secrets. On a worker with payload
+encryption configured, the same signal reloads the payload key first; if that is
+refused, the secret key is not reloaded either, and the only log line is about the
+payload key (read `reloadKeyRingsOnSIGHUP`, `sighup_reload.go:111-127`). Look for a
+`payload encryption key` error.
 
 - **Replace a file by writing a new file and renaming it over the old one**, so a
   reload never reads half a key.
@@ -92,8 +98,8 @@ ring for both tenant secrets and deployment secrets.
   is already live under different key bytes …`) and keeps its live ring. A restart
   does not make that check, so always write a new version number.
 - **The reload is refused, and the live ring kept, if the new ring cannot open every
-  stored secret.** So empty the `_PREVIOUS` files only after `reseal-secrets` reports
-  nothing left. A configuration error on reload logs
+  stored secret.** So empty the `_PREVIOUS` files only after `reseal-secrets` and
+  `reseal-deployment-secrets` both report nothing left. A configuration error on reload logs
   `SIGHUP: the secret master key configuration is unusable, keeping the live ring`
   and the worker keeps running; at boot the same error stops it.
 - **Only file content is picked up.** Switching a name between inline and `_FILE`,
@@ -108,7 +114,7 @@ ring for both tenant secrets and deployment secrets.
   until all four are written. To drop the previous key, empty both `_PREVIOUS` files,
   then signal.
 - **A worker with no key** can be given one this way only on a deployment that holds
-  no secrets yet: with secrets stored, a worker without a key refuses to start (see
+  no secrets yet: with tenant secrets stored, a worker without a key refuses to start (see
   [Set up a master key, once](#set-up-a-master-key-once)). Start it with
   `CLEAT_SECRET_MASTER_KEY_FILE` pointing at an existing empty file, then write the
   key and send `SIGHUP`.
@@ -117,7 +123,7 @@ ring for both tenant secrets and deployment secrets.
   have not changed yet also logs "complete", with the old versions.
 
 Steps 1 and 4 of [Rotate the master key](#rotate-the-master-key) can each be done by
-rewriting the files in that order and sending `SIGHUP` to every worker. The
+rewriting the files as described above and sending `SIGHUP` to every worker. The
 fleet-wide gate in step 2 applies unchanged.
 
 ### File permissions
@@ -233,7 +239,8 @@ To move from version 1 to version 2:
 1. Generate the new key. Give **every worker** `CLEAT_SECRET_MASTER_KEY=<new>`,
    `CLEAT_SECRET_MASTER_KEY_VERSION=2`, `CLEAT_SECRET_MASTER_KEY_PREVIOUS=<old>`,
    `CLEAT_SECRET_MASTER_KEY_PREVIOUS_VERSION=1`, and give `cleatctl` the same.
-   (Each variable may use its `_FILE` form instead.) Each worker logs the versions it can open (never the keys).
+   (Each variable may use its `_FILE` form instead.) Each worker logs the versions
+   it can open (never the keys).
 2. **You do not have to time this by hand.** Every worker publishes the key
    versions it can open in `admin.workers`, and a write at version *v* —
    `set-secret` under the new key, and every row `reseal-secrets` moves — is
@@ -243,7 +250,9 @@ To move from version 1 to version 2:
    attempt.
 3. `cleatctl reseal-secrets --dry-run` reads and verifies every secret and writes
    nothing. Then run it without `--dry-run`.
-4. When it reports nothing left on version 1, remove the `_PREVIOUS` variables (or, with the `_FILE` forms, empty the `_PREVIOUS` files).
+4. When `reseal-secrets` (and `reseal-deployment-secrets`, if this deployment holds
+   deployment secrets) report nothing left on version 1, remove the `_PREVIOUS`
+   variables (or, with the `_FILE` forms, empty the `_PREVIOUS` files).
 
 `reseal-secrets` is online and can be interrupted and re-run. It verifies the new
 ciphertext opens **before** it writes, and its write is conditional on the row
@@ -255,8 +264,8 @@ it reports by tenant and name and never skips.
 
 **A worker with no master key blocks every write.** It would fail the first
 workflow that resolves the secret, so `set-secret` is refused while one is live,
-and says which. Configure `CLEAT_SECRET_MASTER_KEY` (or its `_FILE` form) on it, or wait for it to stop
-(a stopped worker leaves the registry within seconds).
+and says which. Configure `CLEAT_SECRET_MASTER_KEY` (or its `_FILE` form) on it, or wait
+for it to stop (a stopped worker leaves the registry within seconds).
 
 **Waiting.** A worker holds a database lock while it starts (it publishes its keys
 and reads every stored secret under it), and a write holds it briefly. Each waits
