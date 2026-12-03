@@ -6,6 +6,7 @@ package engine
 // so it compiles on develop as well: the same T0, with its expectation INVERTED, is red on develop and green on the prototype.
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -109,5 +110,36 @@ func TestCleat4539PrototypeHAGuestBuiltBeforeTheOutcomeIsNeverHandedIt(t *testin
 	}
 	if strings.Contains(m.result, `"failed":true`) || !strings.Contains(m.result, `"n":1`) {
 		t.Errorf("the old guest's result is %q: it must complete with the event and n=1", m.result)
+	}
+}
+
+// h-expiry: an update that is pending at a SLICE-EXPIRY wake. The wake is at the first await's own computed deadline W (6000 + the first segment's wall time), at which the
+// replayed await is expired by construction (realNowMs() >= stamp + timeout), so check I cannot fire there and only check F (at the frontier, after the fresh claim) can. The update
+// is created at W-100, after segment 0 ended, with NO wake of its own: it is coalesced into the slice-expiry wake, as a reclaim that lands after the slice ended would be.
+func TestCleat4539PrototypeHAnUpdatePendingAtASliceExpiryWake(t *testing.T) {
+	wasm, rt, wt := uwfeSetup(t)
+	w := uwfeNewWorld(t, wasm, rt, wt, "")
+	w0, _ := w.segment(0)
+	if fmt.Sprint(w0.Rows) != fmt.Sprint([]EventType{EventTypeUpdateHandler, EventTypePluginCall, EventTypeAwaitSignals}) {
+		t.Fatalf("PRECONDITION FAILED: segment 0 appended %v", w0.Rows)
+	}
+	W, ok := uwfeFrontierDeadline(w.hist, w.virt)
+	if !ok || W-100 < w0.Eps {
+		t.Fatalf("PRECONDITION FAILED: the first await's deadline %d (ok %v) leaves no room after segment 0 (%dms)", W, ok, w0.Eps)
+	}
+	w.us.pending = append(w.us.pending, UpdateRequestInfo{RequestID: "r-4539", UpdateName: "bump", Payload: `{}`, PromiseID: "p-4539"})
+	wk, _ := w.segment(W)
+	t.Logf("update created at +%dms, no wake of its own; the slice-expiry wake at +%dms appended %v, %d claim call(s), %d promise(s) resolved", W-100, W, wk.Rows, wk.Claims, wk.Resolved)
+	if wk.Resolved != 1 {
+		t.Errorf("the update was not handled at the slice-expiry wake +%d: appended %v", W, wk.Rows)
+		// Where it IS handled: wake at each following frontier deadline until it is.
+		for i := 0; i < 8 && wk.Resolved == 0 && !wk.Done; i++ {
+			next, ok := uwfeFrontierDeadline(w.hist, w.virt)
+			if !ok {
+				break
+			}
+			wk, _ = w.segment(next)
+			t.Logf("wake +%d appended %v, %d promise(s) resolved", next, wk.Rows, wk.Resolved)
+		}
 	}
 }
