@@ -10,8 +10,8 @@ package main
 // Nothing wakes an HTTP request when a change commits (READ: no LISTEN/NOTIFY anywhere in cmd/cleat-worker), so a waiter
 // polls. ONE POLL IS A FULL ReadChanges: an epoch probe on the pool (pg_control_system, pg_control_checkpoint) and then
 // one RLS transaction (engine/store_change_feed.go), about four round trips and two pool uses. That is materially more
-// than a promise wait's one or two short queries; what that costs at N waiters is MEASURED in the PR body, not derived
-// here. There is no probe cache: every poll re-reads, so an epoch change, a reset or a switch-off during a wait answers
+// than a promise wait's one or two short queries; what that costs at N waiters is MEASURED — the table is in
+// docs/operations/change-feed.md and in tiers.yaml's change-feed entry, and was not derived here. There is no probe cache: every poll re-reads, so an epoch change, a reset or a switch-off during a wait answers
 // at the next poll, not at the end of the wait.
 
 import (
@@ -34,7 +34,7 @@ const (
 
 	// maxChangeFeedWaiters is how many requests one worker parks in a change feed wait at once; the next gets a 429.
 	// THE NUMBER IS A GUESS, a round figure copied from maxPromiseWaiters and maxStateVersionWaiters. The slice-4
-	// measurement (cleat#4553's PR, and tiers.yaml's change-feed entry) found the 15-connection pool exhausted at 64
+	// measurement (docs/operations/change-feed.md, and tiers.yaml's change-feed entry) found the 15-connection pool exhausted at 64
 	// feed waiters and 256 costing about 12.5 s of process CPU per 20 s with an unrelated read's p95 at 243 ms; the
 	// cap is still shipped at 256, because a smaller one is the owner's call (cleat#4679). Per worker, not per tenant.
 	maxChangeFeedWaiters = 256
