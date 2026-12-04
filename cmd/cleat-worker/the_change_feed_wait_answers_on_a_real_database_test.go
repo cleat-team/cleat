@@ -214,8 +214,9 @@ func TestAChangeFeedWaitAnswersWhenARunStarts(t *testing.T) {
 // transaction holds the bound back must still be delivered, not skipped by a poll that moved its cursor.
 //
 // The geometry is recorded and asserted: the holder's xid H, the committed row's (W, seq) read back, W > H, and during the
-// hold pg_snapshot_xmin == H. If the geometry is not what this describes, the test says so rather than reporting a red it
-// cannot explain.
+// hold the bound (pg_snapshot_xmin) has not passed H. The inequality, not equality: the cluster is shared with other test
+// runs, whose older transactions only lower the bound, and the row is above it either way. If the geometry is not what this
+// describes, the test says so rather than reporting a red it cannot explain.
 func TestAChangeFeedWaitDoesNotSkipAChangeHeldBackByAnOpenTransaction(t *testing.T) {
 	const def = "feed-wait-stall-def"
 	h := newFeedPG(t, "cleat_wk_feedwait4553stall", def)
