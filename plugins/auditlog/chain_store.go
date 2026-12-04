@@ -238,8 +238,9 @@ func timestampArg(d plugin.Dialect, ts time.Time) any {
 
 // ---- the append ----
 
-// appendChained adds one event to its tenant's chain. ctx must carry the tenant
-// (plugin.ForTenant): the head and the row are both row-level-secured.
+// appendChained adds one event to its chain (e.stream's; empty means streamAccess). ctx
+// must carry the tenant (plugin.ForTenant): the head and the row are both
+// row-level-secured.
 func (p *Plugin) appendChained(ctx context.Context, e chainEvent) error {
 	if e.stream == "" {
 		e.stream = streamAccess

@@ -138,7 +138,9 @@ func (e *chainEnv) headPKColumns() []string {
 func (e *chainEnv) indexColumns(name string) []string {
 	switch e.d.dialect {
 	case plugin.DialectMySQL:
-		return e.queryStrings(`SELECT column_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND index_name = $1 ORDER BY seq_in_index`, name)
+		// queryStrings runs on the raw pool, not the adapter, so this uses MySQL's own
+		// placeholder rather than the $N the adapter would rebind.
+		return e.queryStrings(`SELECT column_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND index_name = ? ORDER BY seq_in_index`, name)
 	case plugin.DialectMSSQL:
 		return e.queryStrings(`SELECT c.name FROM sys.indexes i
 			JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
