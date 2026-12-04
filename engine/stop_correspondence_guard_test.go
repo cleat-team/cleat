@@ -317,7 +317,11 @@ var stopSurfaces = map[string]stopSurface{
 		wit:      nil,
 		witWhy:   reasonNotInTheComponentWorld,
 	},
-	"DurableAwaitSignals": {
+	// The ENGINE method is durableAwaitSignals, not the exported DurableAwaitSignals: since cleat#4750 the exported method is a one-line delegate, and the
+	// stop text (suspendingAwaitResult) lives in the unexported constructor both callers share — one construction of the await's stepArgs, so the wait carry
+	// (cleat#4511) cannot drift between the public import and the WaitForEvent loop. The host site and its ABI adapter are unchanged: DurableAwaitSignals still
+	// reaches this method for cleat_await_signals. The scan keys on the method that holds the text, which is why the key moved and the adapters did not.
+	"durableAwaitSignals": {
 		adapters: []string{"DurableAwaitSignals"},
 		// The WIT function returns result<signal-outcome, call-failure> since
 		// cleat#3786. It was

@@ -810,16 +810,19 @@ seconds into an 8-second held wait was handled at 8.2 seconds, while a 20-second
 wait and a one-hour wait, which are not held, handled one within 0.3 seconds.
 
 The first exception differs for `WaitForEvent`. A Go
-`WaitForEvent` is held one slice at a time, never as a whole call, so for it "when the wait ends"
-means when the held slice ends. An update that arrives during a held slice is handled at that
-slice's end, up to one slice late. One pending when the held slice expires is handled at that
-expiry. In both cases the wait still ends at its original deadline. This is **measured** for a
-held first slice (Go guest, real resident set, fake stores) by
-`TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd` and
-`TestAnUpdatePendingWhenAHeldWaitForEventSliceExpiresIsHandledAtThatExpiry` (cleat#4749); a real
-worker and store, and a held later slice, are **unmeasured**; the late case is
-[cleat#4750](https://github.com/cleat-team/cleat/issues/4750). The worker holds only Go, Python and
-C# runs (**read**: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so this exception does
+`WaitForEvent` is held one slice at a time, never as a whole call, and a held slice is woken by a
+pending update as any other held signal wait is ([cleat#4750](https://github.com/cleat-team/cleat/issues/4750)).
+An update that arrives during a held slice is therefore handled at its arrival, within one recheck of
+it (within one `--poll`, or within `NudgeMinInterval` of it on PostgreSQL, where the update's NOTIFY
+nudges the hold); the wait still ends at its original deadline and the update is applied once. One
+that arrives after the hold's last recheck and before the slice's deadline is handled at that
+slice's expiry. Both are **measured** for a held first slice (Go guest, real resident set, fake
+stores) by `TestAnUpdateDuringAHeldWaitForEventSliceIsHandledAtArrival` and
+`TestAnUpdatePlacedAfterTheLastRecheckOfAHeldWaitIsHandledAtTheSliceExpiry`; a real worker and
+store, a held later slice, and the nudge latency are **unmeasured**. The arrival handling needs a
+guest built with the resumable import: an older Go guest calls `cleat_wait_for_event`, is never handed
+the interruption, and its updates still wait for the slice's end. The worker holds only Go, Python
+and C# runs (**read**: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so this exception does
 not arise for Rust, Java or TypeScript (**read**).
 
 The second exception is the event wait **in Python** (`Plugins.await_event`; in Rust,

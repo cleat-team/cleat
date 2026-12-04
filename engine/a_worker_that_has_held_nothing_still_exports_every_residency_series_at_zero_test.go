@@ -30,7 +30,8 @@ func residentSeriesWanted() []string {
 			want = append(want, `cleat_resident_parks_total{kind="`+kind+`",outcome="`+outcome+`"`)
 		}
 	}
-	for _, outcome := range []string{"woke", "recheck_failed"} { // only a signal wait is rechecked, so only it can end these ways
+	// Only a signal wait is rechecked, so only it can end these ways; "update" is a resumable WaitForEvent slice's second recheck ending its hold (cleat#4750).
+	for _, outcome := range []string{"woke", "update", "recheck_failed"} {
 		want = append(want, `cleat_resident_parks_total{kind="signals",outcome="`+outcome+`"`)
 	}
 	timerReasons := []string{"language", "window", "count", "memory", "pressure", "draining", "code", "deadline"}
@@ -43,8 +44,10 @@ func residentSeriesWanted() []string {
 	for _, kind := range []string{"promise", "child", "update"} { // a kind with no wake source is refused for that and nothing else
 		want = append(want, `cleat_resident_refusals_total{kind="`+kind+`",reason="kind"`)
 	}
-	for _, result := range []string{"found", "none", "error"} {
-		want = append(want, `cleat_resident_rechecks_total{kind="signals",result="`+result+`"`)
+	for _, kind := range []string{"signals", "update"} { // "update": a held resumable WaitForEvent slice's update read (cleat#4750)
+		for _, result := range []string{"found", "none", "error"} {
+			want = append(want, `cleat_resident_rechecks_total{kind="`+kind+`",result="`+result+`"`)
+		}
 	}
 	for _, reason := range []string{"shutdown", "pressure", "code"} {
 		want = append(want, `cleat_resident_evictions_total{reason="`+reason+`"`)

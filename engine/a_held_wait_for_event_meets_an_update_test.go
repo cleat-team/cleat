@@ -6,13 +6,17 @@ package engine
 // runs the worker PARKS (suspends and replays). This file measures the same real guest (testdata/updatewaitforevent) with a real resident set, no database.
 //
 // WHAT THE CODE SAYS, READ at f799b384 and MEASURED by the rows below:
-//   - A held signal wait is woken by a recheck that reads ONLY the signal store: ResidentRun.Wait admits only the timer and signal kinds (resident.go), holdForSignal runs
-//     only req.Recheck, and for an await that is signalRecheckFor (signaller.go), a PollSignal per awaited name. Nothing in the hold reads the update store.
+//   - A held signal wait is woken by a recheck that reads the signal store: ResidentRun.Wait admits only the timer and signal kinds (resident.go), and holdForSignal runs
+//     req.Recheck — signalRecheckFor (signaller.go), a PollSignal per awaited name. Since cleat#4750 a wait that is a SLICE of a resumable WaitForEvent also runs
+//     req.RecheckUpdate on the same ticks, after the signal read finds nothing, and that read is a GetPendingUpdateRequests of the update store (updateRecheckFor). A plain
+//     await_signals and a wait that is not a resumable WaitForEvent's slice never read it at all.
 //   - One slice of a WaitForEvent is one await_signals (wait_for_event.go), so a slice IS a held signal wait. Check I (checkIAt, wait_for_event_interrupt.go) is reached
 //     only from the step's Peek, which runs on a REPLAYED await row; a held run does not replay, so check I cannot fire in it. Check F (freshWaitInterrupt) is the
-//     step's Fresh arm, which runs at the loop's next claim after the slice's expiry.
+//     step's Fresh arm, which runs at the loop's next claim: after the slice's expiry, and since cleat#4750 also after a hold that its update read ended early.
 //   - At the defaults the hold window is max(10 s, 10 x 500 ms) = 10 s (ResidencyConfig.window), so slice 0 (eventRecheckDelayMs(0) = 6000 ms) is held and slice 1
 //     (12000 ms) is REFUSED for the window and the run suspends there. Everything after the first Execute is therefore a PARKED replay (the tail), and the tables say so.
+//     That stays true when an update ends slice 0 early: the loop's next slice is still eventRecheckDelayMs(1), so at the defaults a held wait takes at most ONE
+//     update-ended hold.
 //
 // HARNESS. Real wasmtime, the real guest, the real resident set (the worker's own wiring, as runSignalGuest builds it), real time for the first segment, and
 // fakes for the stores. Real time and not a virtual clock, because recordEvent stamps fresh rows with time.Now() (lifecycle.go, callintent.go) and no seam moves
@@ -39,7 +43,9 @@ import (
 )
 
 // heldDelayMutant is the M-delay toggle of the PR (cleat#4747): when true the update is placed after the held execute has ended, in the tail (one slice later than
-// the row says), and the placement assertions, which are preconditions about the HOLD, are skipped. It is false in every commit.
+// the row says), and the placement assertions, which are preconditions about the HOLD, are skipped. It is false in every commit. Its meaning is unchanged by
+// cleat#4750 and its evidence still holds: a delayed add lands AFTER the hold that would have taken it at its arrival, so the row still distinguishes
+// arrival-handling from handling a slice later.
 const heldDelayMutant = false
 
 type heldEntry struct {
@@ -171,6 +177,13 @@ type heldUwfeRun struct {
 
 func startHeldUwfe(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, resident bool) *heldUwfeRun {
 	t.Helper()
+	return startHeldUwfeWith(t, wasm, rt, wt, resident, nil)
+}
+
+// startHeldUwfeWith is startHeldUwfe with one knob: tune may override any part of the residency policy before the set is built. Only row e uses it (a sparse
+// RecheckInterval, so no recheck can fall between its update's placement and the slice's deadline); every other row gets the defaults above.
+func startHeldUwfeWith(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, resident bool, tune func(*ResidencyConfig)) *heldUwfeRun {
+	t.Helper()
 	w := uwfeNewWorld(t, wasm, rt, wt, "") // warms the backend up: a compile is not a slice
 	r := &heldUwfeRun{w: w, done: make(chan struct{}), m: newReplayMetrics(t)}
 	r.t0 = time.Now()
@@ -180,6 +193,9 @@ func startHeldUwfe(t *testing.T, wasm []byte, rt *Runtime, wt *wasmtimeBackend, 
 	cfg := DefaultResidencyConfig() // the window stays at its default
 	cfg.MaxRuns = 2
 	cfg.RecheckInterval = 50 * time.Millisecond
+	if tune != nil {
+		tune(&cfg)
+	}
 	cfg.Metrics = r.m
 	set, err := NewResidentSet(cfg)
 	if err != nil {
@@ -421,8 +437,9 @@ func TestAHeldWaitForEventIsWokenInPlaceByItsEvent(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
-// Rows b and c: an update during a held slice, and one pending when it expires. In a held run no wake exists for an update, so these are ONE mechanism and differ
-// only in arrival time.
+// Rows b and c: an update during a held slice, and one placed late in it. Since cleat#4750 a held resumable WaitForEvent slice's recheck also reads the update store,
+// so both are handled at the update's ARRIVAL (within one recheck of it), not at the slice's end: these are ONE mechanism and differ only in arrival time. Row e, below,
+// is the placement that no recheck can reach, where check F still handles the update at the expiry.
 
 // heldUpdateRow runs one held row. place gives the instant (ms since t0) the update is put in the store.
 func heldUpdateRow(t *testing.T, name string, place func(r *heldUwfeRun) int64) (*heldUwfeRun, heldTail, int64, int64) {
@@ -449,9 +466,9 @@ func heldUpdateRow(t *testing.T, name string, place func(r *heldUwfeRun) int64) 
 		recheckAtAdd = int64(r.counter(t, "cleat_resident_rechecks_total", `kind="signals"`, `result="none"`))
 		r.us.add(heldUpdateInfo())
 		placedAt = time.Since(r.t0).Milliseconds()
-		r.waitDone(t, "the held slice to expire")
+		r.waitDone(t, "the held execute to return")
 	} else {
-		r.waitDone(t, "the held slice to expire")
+		r.waitDone(t, "the held execute to return")
 		r.us.inner.pending = append(r.us.inner.pending, heldUpdateInfo()) // M-delay: one slice later, in the tail
 		placedAt = time.Since(r.t0).Milliseconds()
 	}
@@ -503,13 +520,21 @@ func heldAssertUpdateRow(t *testing.T, r *heldUwfeRun, tl heldTail, placedAt, re
 		if after := int64(r.counter(t, "cleat_resident_rechecks_total", `kind="signals"`, `result="none"`)); after <= recheckAtAdd {
 			t.Fatalf("PRECONDITION FAILED: rechecks{none} did not grow after the add (%d before, %d after; placed +%dms, slice-0 deadline +%dms): the add landed after the hold's last recheck, so this run cannot say whether the hold kept looking; log %v", recheckAtAdd, after, placedAt, slice0, snap)
 		}
-		// 2. The hold did not read the update store, and kept rechecking the signal store while the update sat there.
-		if reads != 0 {
-			t.Errorf("between the add and the next claim the log has %d read(s) of the update store, want 0: the hold must have rechecked the SIGNAL store only", reads)
+		// 2. CLEAT#4750, INVERTED: the hold read the update store between the add and the next claim. On unchanged code this reads 0 (the hold rechecked the signal
+		// store only) and the row fails here -- that is the red the fix has to turn green.
+		if reads < 1 {
+			t.Errorf("between the add and the next claim the log has %d read(s) of the update store, want at least 1: a held resumable WaitForEvent slice's recheck reads the update store (cleat#4750)", reads)
 		}
-		// 3. The update did not end the hold.
-		if w, d := r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="woke"`), r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="deadline"`); w != 0 || d != 1 {
-			t.Errorf("parks{woke}=%d parks{deadline}=%d, want 0 and 1: the update must not have woken the hold", w, d)
+		// 3. INVERTED: the update ENDED the hold (not a signal, not the deadline). woke==0 and deadline==0 beside update==1 is what says the hold ended on the
+		// UPDATE read and not on a spurious signal or the slice's expiry.
+		if u, w, d := r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="update"`),
+			r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="woke"`),
+			r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="deadline"`); u != 1 || w != 0 || d != 0 {
+			t.Errorf("parks{update}=%d parks{woke}=%d parks{deadline}=%d, want 1, 0 and 0: the update must have ended the hold, with no signal and no expiry", u, w, d)
+		}
+		// And the read is recorded under its own kind: exactly one found. It reads 0 on unchanged code, which is part of the red.
+		if got := r.counter(t, "cleat_resident_rechecks_total", `kind="update"`, `result="found"`); got != 1 {
+			t.Errorf("rechecks{kind=\"update\",result=\"found\"}=%d, want 1: the recheck's update read found the request exactly once", got)
 		}
 	}
 
@@ -542,23 +567,173 @@ func heldAssertUpdateRow(t *testing.T, r *heldUwfeRun, tl heldTail, placedAt, re
 	}
 }
 
-// TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd is row b, MEASURED. INTENDED (cleat#4539, as the parked row d-b): the update
-// is handled at the wake that follows its arrival, by check I, marked, with the wait still ending at its original deadline. MEASURED: a run the resident set holds
-// does NOT take that wake: nothing wakes a held signal wait for an update (the hold's recheck reads only the signal store), check I is Peek-only and a held run does
-// not replay, so the update is handled at the slice's own deadline by check F, unmarked, up to one slice late (slice 0: 6000 ms). The wait still ends at its
-// original deadline, and the update is applied once. Slice 1 is refused for the window, so the run suspends there. cleat#4747 tracks the gap; a fix (a wake source
-// for updates, or a hold whose recheck also reads the update store for a resumable wait) must INVERT assertion 4.
-func TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd(t *testing.T) {
+// TestAnUpdateDuringAHeldWaitForEventSliceIsHandledAtArrival is row b, MEASURED (cleat#4750, option 1). It was
+// TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd, and the known limit it recorded is what this inverts: on unchanged code a held
+// run's hold recheck reads ONLY the signal store, so an update placed 1000 ms into slice 0 is handled at the slice's own deadline by check F, unmarked, up to one slice
+// late (6000 ms). Since cleat#4750 the recheck of a held RESUMABLE WaitForEvent slice also reads the update store, so the update ends the hold within one recheck of its
+// arrival (50 ms here), the await returns, and the loop's next claim runs check F — UNCHANGED — which takes the update: still unmarked (a held run cannot take check I)
+// and still inside the same held execution. The wait ends at its original deadline, the update is applied once, and slice 1 is refused for the window.
+//
+// WHICH ASSERTIONS CARRY THE INVERSION, because assertion 4's clip does not: it is the same five rows on both sides of the fix, one slice earlier. The inversion is
+// assertion 2 (update-store reads between the add and the next claim: 0 -> >=1), assertion 3 (parks deadline -> update, with woke and deadline both 0), and the new
+// rechecks{kind="update",result="found"}==1.
+func TestAnUpdateDuringAHeldWaitForEventSliceIsHandledAtArrival(t *testing.T) {
 	r, tl, placedAt, rc := heldUpdateRow(t, "b", func(r *heldUwfeRun) int64 { return r.heldObservedMs + 1000 })
 	heldAssertUpdateRow(t, r, tl, placedAt, rc)
 }
 
-// TestAnUpdatePendingWhenAHeldWaitForEventSliceExpiresIsHandledAtThatExpiry is row c, check F's own case on a held run: INTENDED = MEASURED, the update is handled at
-// the expiry by check F. It is the SAME mechanism as row b (no wake source exists for an update in a held run, so any update placed in a held slice is "pending when it
-// expires"); the two differ only in arrival time (here 500 ms before the slice's end). The placement is anchored on the hold's admission, never on r.out.
-func TestAnUpdatePendingWhenAHeldWaitForEventSliceExpiresIsHandledAtThatExpiry(t *testing.T) {
+// TestAnUpdatePlacedLateInAHeldWaitForEventSliceIsHandledAtArrival is row c: the same mechanism as row b, placed 500 ms before the slice's end. It was
+// TestAnUpdatePendingWhenAHeldWaitForEventSliceExpiresIsHandledAtThatExpiry, whose name asserted check F's expiry — which this placement no longer exercises, because
+// the recheck's next tick (50 ms here) still lands before the deadline and finds it. Row e is what keeps check F's held case pinned.
+func TestAnUpdatePlacedLateInAHeldWaitForEventSliceIsHandledAtArrival(t *testing.T) {
 	r, tl, placedAt, rc := heldUpdateRow(t, "c", func(r *heldUwfeRun) int64 { return r.heldObservedMs + eventRecheckDelayMs(0) - 500 })
 	heldAssertUpdateRow(t, r, tl, placedAt, rc)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Row e: an update placed after the hold's LAST recheck, before the slice's deadline. No recheck can reach it, so check F handles it at the expiry exactly as it did
+// before cleat#4750: this row is what keeps check F's HELD case pinned.
+
+// heldWaitForPollAfter returns the log instant of the first signal poll at or after afterMs, waiting for it. Used to anchor row e on an OBSERVED recheck rather than on
+// a computed one: the hold's first interval poll is a "poll" in the log on BOTH sides of cleat#4750 (the read the fix adds is a "read", which unchanged code does not
+// log at all, so it cannot be the anchor).
+func heldWaitForPollAfter(t *testing.T, r *heldUwfeRun, afterMs int64) int64 {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, e := range r.log.snapshot() {
+			if e.what == "poll" && e.atMs >= afterMs {
+				return e.atMs
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("PRECONDITION FAILED: no signal poll at or after +%dms within 10 s, so the hold never reached that recheck; log %v", afterMs, r.log.snapshot())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestAnUpdatePlacedAfterTheLastRecheckOfAHeldWaitIsHandledAtTheSliceExpiry is row e, MEASURED: an update placed after the hold's last recheck and before the slice's
+// deadline. No recheck runs between the two (the next tick falls after the deadline), so the hold ends on the DEADLINE and check F takes the update at the claim that
+// follows — unmarked, inside the held execute, exactly as row b did before cleat#4750.
+//
+// DETERMINISM. A 6 s slice at the harness's 50 ms rechecks leaves no gap: a tick always falls in the last 50 ms. So this row runs its OWN held execute with a sparse
+// RecheckInterval (3500 ms: ticks at ~+0 and ~+3500, the next at ~+7000, past the ~+6000 deadline) and places the update 600 ms after the OBSERVED first interval tick
+// (~+4100), leaving more than a second either side. No assertion is a wall-clock window: the pass/fail decisions are the log's read/claim ORDER, the parks outcome and
+// the row types; the times are printed.
+//
+// This row is GREEN on unchanged code by design (nothing read the update store in a hold then, so nothing could find it), so its falsification comes from the test-(a)
+// arm-1 mutant: make the recheck read the update store for every signal wait, and that read lands in this row's add-to-next-claim window and reds it.
+func TestAnUpdatePlacedAfterTheLastRecheckOfAHeldWaitIsHandledAtTheSliceExpiry(t *testing.T) {
+	wasm, rt, wt := uwfeSetup(t)
+	r := startHeldUwfeWith(t, wasm, rt, wt, true, func(c *ResidencyConfig) { c.RecheckInterval = 3500 * time.Millisecond })
+	r.waitHeld(t)
+	// The hold's first INTERVAL poll, not its admission recheck: both are "poll"s, and the admission one is at ~+0. The interval tick is the last recheck this
+	// placement has to clear.
+	tickAt := heldWaitForPollAfter(t, r, 3000)
+	time.Sleep(time.Until(r.t0.Add(time.Duration(tickAt+600) * time.Millisecond)))
+	// The add must land while the run is still held: after the deadline the hold is gone and the update is pending at the next claim instead, which is a
+	// different row (and would make the "no read in between" assertion true for the wrong reason).
+	if r.set.Len() != 1 {
+		t.Fatalf("PRECONDITION FAILED: the run is not held at the placement (+%dms after the observed recheck at +%dms); set.Len()=%d",
+			time.Since(r.t0).Milliseconds(), tickAt, r.set.Len())
+	}
+	r.us.add(heldUpdateInfo())
+	placedAt := time.Since(r.t0).Milliseconds()
+	if r.set.Len() != 1 {
+		t.Fatalf("PRECONDITION FAILED: the run left the hold at the placement (+%dms): a recheck found the update, so this is not the expiry case", placedAt)
+	}
+	r.waitDone(t, "the held slice to reach its deadline")
+	tl := r.tail(t, nil)
+
+	ai := r.awaitIdx(t)
+	vo := r.virtOut()
+	slice0 := vo[ai] + r.out[ai].TimeoutMs
+	idx, inHeld, hv := handledAt(tl.w.hist, tl.w.virt, len(r.out))
+	last := tl.wakes[len(tl.wakes)-1]
+	snap := r.log.snapshot()
+	addAt := -1
+	for i, e := range snap {
+		if e.what == "add" {
+			addAt = i
+			break
+		}
+	}
+	if addAt < 0 {
+		t.Fatalf("PRECONDITION FAILED: no add in the sequence log %v", snap)
+	}
+	claimsBefore, reads, nextClaim := 0, 0, -1
+	for i, e := range snap {
+		switch {
+		case i < addAt && e.what == "claim":
+			claimsBefore++
+		case i > addAt && nextClaim < 0 && e.what == "claim":
+			nextClaim = i
+		case i > addAt && nextClaim < 0 && e.what == "read":
+			reads++
+		}
+	}
+	readsTotal := 0
+	for _, e := range snap {
+		if e.what == "read" {
+			readsTotal++
+		}
+	}
+	t.Logf("row e (HELD, update after the last recheck): observed first interval recheck +%dms, update placed +%dms, slice-0 deadline +%dms, handled at row %d (heldSegment=%v) virt +%dms, wait returned (last wake) +%dms vs budget +%dms; "+
+		"update-store reads: %d in the add-to-next-claim window, %d over the whole run; parks{update}=%d parks{deadline}=%d; rows %s",
+		tickAt, placedAt, slice0, idx, inHeld, hv, last.V, tl.budgetMs, reads, readsTotal,
+		r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="update"`),
+		r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="deadline"`), uwfeRowTypes(tl.w.hist))
+	where := heldWhere(r, tl, slice0, last.V)
+
+	// 1. The placement was inside the hold, exactly one claim before it, and a claim follows it.
+	if claimsBefore != 1 || nextClaim < 0 {
+		t.Fatalf("PRECONDITION FAILED: %d claim(s) before the add (want exactly 1), next claim at log index %d; log %v", claimsBefore, nextClaim, snap)
+	}
+	// 2. THE MECHANISM: no recheck read the update store between the add and the next claim, so check F is what found it.
+	if reads != 0 {
+		t.Errorf("between the add and the next claim the log has %d read(s) of the update store, want 0: the update was placed after the hold's last recheck, so no recheck may have found it", reads)
+	}
+	// 3. The hold ended on the DEADLINE, not on the update read.
+	if u, d := r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="update"`), r.counter(t, "cleat_resident_parks_total", `kind="signals"`, `outcome="deadline"`); u != 0 || d != 1 {
+		t.Errorf("parks{update}=%d parks{deadline}=%d, want 0 and 1: the slice must have ended at its deadline, with check F taking the update", u, d)
+	}
+	if got := r.counter(t, "cleat_resident_rechecks_total", `kind="update"`, `result="found"`); got != 0 {
+		t.Errorf("rechecks{kind=\"update\",result=\"found\"}=%d, want 0: no recheck may have found this update", got)
+	}
+	// 4. Handled at the expiry by check F: the same clip row b wrote before cleat#4750, unmarked, once, in the held execute.
+	want := []EventType{EventTypePluginCall, EventTypeUpdateReceived, EventTypeUpdateCompleted, EventTypePluginCall, EventTypeAwaitSignals}
+	if idx < 0 || !inHeld || fmt.Sprint(evTypesOf(r.out[ai+1:])) != fmt.Sprint(want) {
+		t.Errorf("the update was not handled at the held slice's own end by the held execute: %s; rows the held execute wrote after the slice-0 await: %v, want %v", where, evTypesOf(r.out[ai+1:]), want)
+	}
+	if n := heldCountType(tl.w.hist, EventTypeUpdateReceived); n != 1 {
+		t.Errorf("%d update_received rows, want exactly 1; %s", n, where)
+	} else if tl.w.hist[idx].UpdateInterruptsWait {
+		t.Errorf("the update_received row is marked as check I's: a held run cannot take check I; %s", where)
+	}
+	// 5. Slice 1 is refused for the window, and the wait ends at its original deadline with the update applied once.
+	if !r.suspended {
+		t.Errorf("the first Execute completed: slice 1 should have been refused for the window and suspended")
+	}
+	if last5 := r.out[len(r.out)-1]; last5.EventType != EventTypeAwaitSignals || last5.TimeoutMs != eventRecheckDelayMs(1) {
+		t.Errorf("the held execute's last row is %v with TimeoutMs %d, want await_signals of the next slice (%d)", last5.EventType, last5.TimeoutMs, eventRecheckDelayMs(1))
+	}
+	if n := r.counter(t, "cleat_resident_refusals_total", `kind="signals"`, `reason="window"`); n != 1 {
+		t.Errorf("refusals{window}=%d, want 1 (slice 1 is longer than the 10 s window)", n)
+	}
+	heldAssertHeldEnd(t, tl, where)
+}
+
+// heldAssertHeldEnd: the held execute's wait ends at its original deadline and the update was applied once (rows b, c and e share it).
+func heldAssertHeldEnd(t *testing.T, tl heldTail, where string) {
+	t.Helper()
+	last := tl.wakes[len(tl.wakes)-1]
+	if d := last.V - tl.budgetMs; d < 0 || d > last.Eps+uwfeInSliceMargin+uwfeEpsLimitMs {
+		t.Errorf("the wait returned at V=%d, the original deadline is +%d (off by %d): an update must not move the wait's end; %s", last.V, tl.budgetMs, d, where)
+	}
+	if !strings.Contains(tl.w.result, `"failed":true`) || !strings.Contains(tl.w.result, `"n":1`) {
+		t.Errorf("the result is %q, want a timed-out wait with the update applied once", tl.w.result)
+	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -629,6 +804,50 @@ func TestAParkedWaitForEventInTheHeldHarnessMatchesParts1And2(t *testing.T) {
 		}
 		heldAssertParkedEnd(t, tl)
 	})
+}
+
+// TestTheHeldRunsHistoryReplaysToTheParkedControlsResult is (d): the history a HELD run writes, replayed by the harness's tail, reaches the same result as the
+// PARKED control that took the same update, and the update is delivered once. cleat#4750 moves WHEN the held run takes the update, not the rows it writes, so this
+// is the property that says a history recorded before the fix and one recorded after replay the same way — and it is the reason mechanism (A) was chosen over a
+// refusal-plus-replay, which would have written a MARKED delivery the parked path does not.
+//
+// MUTANT: make the held path write check I's MARKED update_received (the refusal mechanism's shape) -> the replay's pollOverWait/Decode no longer matches, and the
+// unmarked-or-once assertions below are red.
+func TestTheHeldRunsHistoryReplaysToTheParkedControlsResult(t *testing.T) {
+	wasm, rt, wt := uwfeSetup(t)
+	held := startHeldUwfe(t, wasm, rt, wt, true)
+	held.waitHeld(t)
+	at := held.heldObservedMs + 1000
+	time.Sleep(time.Until(held.t0.Add(time.Duration(at) * time.Millisecond)))
+	held.us.add(heldUpdateInfo())
+	held.waitDone(t, "the held execute to take the update")
+	heldTailRun := held.tail(t, nil)
+
+	parked := startHeldUwfe(t, wasm, rt, wt, false)
+	parked.waitDone(t, "the parked first Execute")
+	parkedTail := parked.tail(t, []heldEv{{2000, uwfeKindUpdate, true}})
+
+	for _, r := range []struct {
+		name       string
+		tl         heldTail
+		wantMarked bool // the parked control's update interrupts the slice it is waiting in (check I's mark); a held run's is check F's, unmarked
+	}{
+		{"held", heldTailRun, false},
+		{"parked", parkedTail, true},
+	} {
+		if n := heldCountType(r.tl.w.hist, EventTypeUpdateReceived); n != 1 {
+			t.Errorf("%s: %d update_received rows after the replay, want 1: the update must be delivered once", r.name, n)
+		} else if i := uwfeIndexOf(r.tl.w.hist, EventTypeUpdateReceived); r.tl.w.hist[i].UpdateInterruptsWait != r.wantMarked {
+			t.Errorf("%s: the update_received row is marked=%v, want %v (each path's own mechanism, replayed unchanged)", r.name, r.tl.w.hist[i].UpdateInterruptsWait, r.wantMarked)
+		}
+		if !strings.Contains(r.tl.w.result, `"n":1`) {
+			t.Errorf("%s: the result is %q, want the update applied once", r.name, r.tl.w.result)
+		}
+	}
+	if heldTailRun.w.result != parkedTail.w.result {
+		t.Errorf("the held run's replayed history ended %q and the parked control's ended %q, want the same result", heldTailRun.w.result, parkedTail.w.result)
+	}
+	t.Logf("held replayed result %q; parked result %q; held tail wakes %d, parked tail wakes %d", heldTailRun.w.result, parkedTail.w.result, len(heldTailRun.wakes), len(parkedTail.wakes))
 }
 
 // heldAssertParkedEnd: the wait ends at its original deadline and the update was applied once.
