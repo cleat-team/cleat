@@ -337,18 +337,18 @@ func TestNoHandlerSerialisesJSONAroundTheResponseWriter(t *testing.T) {
 		why   string
 	}
 	known := map[string]site{
-		"app.go: json.NewEncoder(w).Encode(map[string]string{\"error\": \"not found\"})":                                                    {1, "an error body"},
-		"internal_holds.go: _ = json.NewEncoder(rw).Encode(internalHoldsResponse{Held: held})":                                              {1, "concurrency-key holds, no event data"},
-		"api_admin_recovery_key.go: if b, err := json.Marshal(doc); err == nil {":                                                           {1, "noteRecoveryAudit: the audit row's metadata document ({reason, key_id|refused}), stored on the tenant's chain and hash-covered; not an HTTP response, carries no event record, and the reason was refused if it held a key-shaped string"},
-		"main.go: json.NewEncoder(w).Encode(statuses)":                                                                                      {1, "component health statuses"},
-		"server.go: json.NewEncoder(w).Encode(v)":                                                                                           {1, "writeJSON itself, the choke point"},
-		"server.go: json.NewEncoder(w).Encode(map[string]any{":                                                                              {1, "a fixed-shape response; read it before adding data to it"},
-		"setup.go: result, _ := json.Marshal(map[string]any{":                                                                               {1, "the durable fetch's result, handed back to the guest and recorded as the call's response; not an HTTP response"},
-		"setup.go: input, _ = json.Marshal(m)":                                                                                              {1, "a schedule's input with its entry point added, handed to the new workflow and stored as sent"},
-		"workflow_list_cursor.go: b, _ := json.Marshal(listCursor{":                                                                         {1, "nextListCursor: the X-Next-Cursor header value, a position (a run's created_at and id) and a hash of the listing's parameters, base64-encoded; not a response body, and carries no event record or published value"},
-		"changes_route.go: b, _ := json.Marshal(changeFeedCursor{":                                                                          {1, "encodeChangeFeedCursor: the `next` cursor value (an xid, a sequence, the feed's epoch and a hash of the tenant and definition), base64-encoded and returned inside the response body that writeJSON serialises; it carries no event record or published value"},
-		"changes_route.go: if doc, err := json.Marshal(changeFeedAuditDoc{DefName: defName, Limit: limit, After: afterKind}); err == nil {": {1, "handleChangeFeed: the audit row's metadata document ({def_name, limit, after}), stored on the caller's chain and hash-covered; not an HTTP response, and never the cursor or any state"},
-		"stream_sse.go: body, err := json.Marshal(payload)":                                                                                 {1, "sseWriter.event, the SSE sink; content is redacted in emit before it reaches here"},
+		"app.go: json.NewEncoder(w).Encode(map[string]string{\"error\": \"not found\"})":       {1, "an error body"},
+		"internal_holds.go: _ = json.NewEncoder(rw).Encode(internalHoldsResponse{Held: held})": {1, "concurrency-key holds, no event data"},
+		"api_admin_recovery_key.go: if b, err := json.Marshal(doc); err == nil {":              {1, "noteRecoveryAudit: the audit row's metadata document ({reason, key_id|refused}), stored on the tenant's chain and hash-covered; not an HTTP response, carries no event record, and the reason was refused if it held a key-shaped string"},
+		"main.go: json.NewEncoder(w).Encode(statuses)":                                         {1, "component health statuses"},
+		"server.go: json.NewEncoder(w).Encode(v)":                                              {1, "writeJSON itself, the choke point"},
+		"server.go: json.NewEncoder(w).Encode(map[string]any{":                                 {1, "a fixed-shape response; read it before adding data to it"},
+		"setup.go: result, _ := json.Marshal(map[string]any{":                                  {1, "the durable fetch's result, handed back to the guest and recorded as the call's response; not an HTTP response"},
+		"setup.go: input, _ = json.Marshal(m)":                                                 {1, "a schedule's input with its entry point added, handed to the new workflow and stored as sent"},
+		"workflow_list_cursor.go: b, _ := json.Marshal(listCursor{":                            {1, "nextListCursor: the X-Next-Cursor header value, a position (a run's created_at and id) and a hash of the listing's parameters, base64-encoded; not a response body, and carries no event record or published value"},
+		"changes_route.go: b, _ := json.Marshal(changeFeedCursor{":                             {1, "encodeChangeFeedCursor: the `next` cursor value (an xid, a sequence, the feed's epoch and a hash of the tenant and definition), base64-encoded and returned inside the response body that writeJSON serialises; it carries no event record or published value"},
+		"changes_route.go: if doc, err := json.Marshal(changeFeedAuditDoc{DefName: defName, Limit: limit, After: afterKind, Wait: int(wait.Milliseconds())}); err == nil {": {1, "handleChangeFeed: the audit row's metadata document ({def_name, limit, after, wait}), stored on the caller's chain and hash-covered; not an HTTP response, and never the cursor or any state"},
+		"stream_sse.go: body, err := json.Marshal(payload)": {1, "sseWriter.event, the SSE sink; content is redacted in emit before it reaches here"},
 	}
 	needles := []string{"json.NewEncoder(", "json.Marshal(", "json.MarshalIndent("}
 	files, err := filepath.Glob("*.go")

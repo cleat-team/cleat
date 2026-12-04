@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **`GET /api/workflows/changes` can be long-polled, on PostgreSQL (cleat#4553).** `wait=<ms>` (0 to 30000, default 0) holds the request until a page has rows or the bound passes; a wait that reaches its bound answers `200` with an empty page and the same kind of `next` any other page carries, so a consumer resuming from it misses nothing. `after=latest` never waits. A worker that is already holding as many feed waits as it allows answers `429` with `Retry-After: 1` and `detail: change_feed_waiters_exceeded`; the cap is per worker and finite. A feed that is switched off, an epoch reset or an expired cursor during a wait answers its `409` / `410` at the next poll rather than at the bound. The route's audit metadata now also records `wait` in milliseconds (a number only, never the cursor). Server-sent events are not in this release. See `docs/reference/change-feed.md`.

@@ -1,6 +1,7 @@
 package main
 
-// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL only, no `wait`).
+// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL only). Since slice 4 it
+// also takes `wait=<ms>`, whose wait and waiter cap live in change_feed_wait.go.
 // docs/reference/change-feed.md is the page a consumer reads; docs/design/change-feed.md is the specification.
 
 import (
@@ -74,6 +75,7 @@ type changeFeedAuditDoc struct {
 	DefName string `json:"def_name"`
 	Limit   int    `json:"limit"`
 	After   string `json:"after"` // "latest" or "cursor"
+	Wait    int    `json:"wait"`  // milliseconds asked for; a number only, never the cursor
 }
 
 type changeFeedWireRow struct {
@@ -104,8 +106,8 @@ func (s *apiServer) handleChangeFeed(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "def_name is required")
 		return
 	}
-	if _, has := q["wait"]; has {
-		s.writeError(w, http.StatusBadRequest, "wait is not supported yet (cleat#4553)")
+	wait, ok := s.changeFeedWaitParam(w, r)
+	if !ok {
 		return
 	}
 	limit := 100
@@ -134,7 +136,7 @@ func (s *apiServer) handleChangeFeed(w http.ResponseWriter, r *http.Request) {
 		after = &c
 	}
 	// Noted before any refusal below, so a refused request still records what was asked. Never the cursor value.
-	if doc, err := json.Marshal(changeFeedAuditDoc{DefName: defName, Limit: limit, After: afterKind}); err == nil {
+	if doc, err := json.Marshal(changeFeedAuditDoc{DefName: defName, Limit: limit, After: afterKind, Wait: int(wait.Milliseconds())}); err == nil {
 		auth.NoteAuditMetadata(r.Context(), string(doc))
 	}
 
@@ -146,20 +148,10 @@ func (s *apiServer) handleChangeFeed(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusNotImplemented, changeFeedUnavailableMessage)
 		return
 	}
-	page, err := reader.ReadChanges(r.Context(), engine.ChangeFeedRead{
+	page, ok := s.awaitChangeFeedPage(w, r, reader, engine.ChangeFeedRead{
 		DefName: defName, After: after, Latest: afterKind == "latest", Limit: limit, MaxStateBytes: maxListedStateBytes,
-	})
-	switch {
-	case errors.Is(err, engine.ErrChangeFeedDisabled):
-		s.writeChangeFeedError(w, http.StatusConflict, "the change feed is switched off for this database", "change_feed_disabled")
-		return
-	case errors.Is(err, engine.ErrChangeFeedCursorExpired):
-		s.writeChangeFeedError(w, http.StatusGone,
-			"the cursor is no longer valid (the feed was reset or restored, the cursor is ahead of it, or it is older than the feed's retention): resync with after=latest, then read the list with include=state, then consume from the cursor `after=latest` returned",
-			"change_feed_cursor_expired")
-		return
-	case err != nil:
-		s.writeStoreError(w, r, err)
+	}, wait)
+	if !ok {
 		return
 	}
 
