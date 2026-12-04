@@ -304,10 +304,8 @@ func TestTheChangeFeedWaitCapIsItsOwn(t *testing.T) {
 				s()
 			}
 		}()
-		var dones []chan *httptest.ResponseRecorder
 		for i := 0; i < 2; i++ {
-			done, stop := startFeedWait(t, api, "/api/workflows/changes?def_name=wfd&after="+feedCursor(t)+"&wait=30000")
-			dones = append(dones, done)
+			_, stop := startFeedWait(t, api, "/api/workflows/changes?def_name=wfd&after="+feedCursor(t)+"&wait=30000")
 			stops = append(stops, stop)
 		}
 		waitForChangeFeedWaiters(t, api, 2)
