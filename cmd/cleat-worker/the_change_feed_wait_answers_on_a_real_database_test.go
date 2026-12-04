@@ -273,9 +273,14 @@ func TestAChangeFeedWaitDoesNotSkipAChangeHeldBackByAnOpenTransaction(t *testing
 	if err != nil {
 		t.Fatalf("the bound %q is not a number: %v", xminS, err)
 	}
-	if xmin != H {
-		t.Fatalf("geometry is not the one this test describes: pg_snapshot_xmin is %d, not the holder's %d (another backend took an xid, or an older transaction is active); re-run rather than report a red this cannot explain", xmin, H)
+	// The property that makes the stall real is "the bound has NOT passed the holder", not "the bound IS the holder":
+	// this cluster is shared with other packages' test runs, and an older transaction elsewhere only lowers xmin, which
+	// still leaves W above it. READ: engine's own held-back read test asserts the same inequality (bound <= the holder's
+	// xid), not equality.
+	if xmin > H {
+		t.Fatalf("PRECONDITION: the bound %d has already passed the holder's xid %d before the hold; re-run rather than report a red this cannot explain", xmin, H)
 	}
+	t.Logf("geometry: bound=%d (must not exceed the holder's %d)", xmin, H)
 
 	// Several empty polls must pass while the bound is held back; a count is used, never a sleep.
 	waitForFeedReadsReal(t, h.reader, h.reader.readCount()+2)
