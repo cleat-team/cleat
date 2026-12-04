@@ -28,8 +28,10 @@ import (
 
 // apiKeyFixture is the placeholder .gitleaks.toml allowlists (the same value
 // auth/middleware_test.go uses). Deliberately not a realistic 64-hex
-// cleat_sk_ value: the generic-api-key rule reports one of those, and none of
-// these tests depends on the key's shape, only that a file holds a key.
+// cleat_sk_ value: the generic-api-key rule reported one of those at both
+// earlier heads of this branch (the Lint job's secret scan failed on exactly
+// this fixture), and none of these tests depends on the key's shape, only that
+// a file holds a key.
 const apiKeyFixture = "cleat_sk_testvalidkey123"
 
 // writeAPIKeyFixture writes a key file and then chmods it, so the mode is the

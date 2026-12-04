@@ -144,10 +144,10 @@ func createStartupAPIKeyFile(ctx context.Context, path string,
 // database restore must not brick a worker, and the file is only one of the keys
 // the API accepts.
 //
-// The hash comes from auth.HashAPIKey, the exported door to the one
-// sha256.Sum256 in auth that turns a key into a lookup hash (sha256Hash,
-// auth/middleware.go), so this cannot become a second hashing site with its
-// own static-analysis finding. The lookup itself goes through the exported
+// The hash comes from auth.HashAPIKey, the exported door to auth's sha256Hash
+// (auth/middleware.go) -- the sink whose CodeQL go/weak-sensitive-data-hashing
+// alert was reviewed and dismissed -- so this call site adds no second static
+// analysis finding of its own. The lookup itself goes through the exported
 // ResolveTenantFromAPIKey (auth/tenant_store.go), so the live-key semantics --
 // the disabled and expiry clauses, the per-dialect table, RLS and session
 // context -- cannot drift from the request path either.

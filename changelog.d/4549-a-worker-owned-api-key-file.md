@@ -6,5 +6,7 @@ section: added
   auto-generated one into its log, so a Docker Compose stack had to mint a key before the worker
   started and every app had to grep the log for it. A file readable by group or other is refused at
   startup, and a key in the file that no longer resolves is reported in the worker's log rather than
-  showing up only as a 401 in the app. The legacy log banner remains for a worker started without
-  the flag, now marked not for production.
+  showing up only as a 401 in the app; that check hashes the key through the newly exported
+  `auth.HashAPIKey`, the same reviewed lookup-hash path the request middleware uses, so the worker
+  adds no second hashing site. The legacy log banner remains for a worker started without the flag,
+  now marked not for production.
