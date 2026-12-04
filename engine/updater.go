@@ -182,6 +182,10 @@ var pollUpdateStep = stepSpec{
 			UpdateHandlerName: upd.UpdateName,
 			UpdatePayload:     upd.Payload,
 			UpdateRequestID:   updateRequestKey(upd),
+			// The caller recorded on the request row at admission (cleat#4514), copied onto the event BEFORE the handler runs and before the row is
+			// settled, so a replay reads it from history. Left exactly as the row gives it: "" writes no key, so the event keeps the checksum it had
+			// before this field existed.
+			Caller: upd.Caller,
 			// Marked when this delivery crossed the wait row the run had suspended in, so a replay can tell it from a poll that found an update after a wait
 			// that timed out (cleat#4511).
 			UpdateInterruptsWait: c.overWait != nil,
