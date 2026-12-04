@@ -765,7 +765,29 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 
 	tqParam := s.buildTaskQueueParam()
 
+	// OUTPUT ... INTO, for the same reason as claimWorkflowsOnce's step 4
+	// (cleat#4553, Msg 334). The ORDER BY below is the SELECTION, inside the
+	// id IN (...) subquery, and is untouched; nothing depends on the order the
+	// rows come back in (finishClaim's enforceClaimLimit split is arbitrary by
+	// design), so no ORDER BY is added to the trailing SELECT.
 	rows, err := tx.QueryContext(ctx, `
+		DECLARE @sticky TABLE (
+			id nvarchar(255) NOT NULL,
+			def_name nvarchar(255) NOT NULL,
+			def_version int NOT NULL,
+			status nvarchar(32) NOT NULL,
+			input nvarchar(max) NOT NULL,
+			assigned_to nvarchar(255) NULL,
+			next_wake_at datetimeoffset(7) NOT NULL,
+			tenant_uuid_text nvarchar(36) NULL,
+			created_at datetimeoffset(7) NOT NULL,
+			error_code nvarchar(255) NULL,
+			error_op nvarchar(255) NULL,
+			generation bigint NOT NULL,
+			priority int NOT NULL,
+			trace_id nvarchar(255) NULL,
+			pending_status nvarchar(32) NOT NULL
+		);
 		UPDATE workflow_instances
 		SET status = 'running',
 		    signal_seq_at_claim = signal_seq,
@@ -796,12 +818,13 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		       -- this TenantID string is not the one that created the row. The
 		       -- raw-bytes paragraph above says what CONVERT buys; this says why
 		       -- it is not the whole answer. cleat#2983.
-		       LOWER(CONVERT(NVARCHAR(36), INSERTED.tenant_id)) AS tenant_id,
+		       LOWER(CONVERT(NVARCHAR(36), INSERTED.tenant_id)),
 		       INSERTED.created_at,
 		       INSERTED.error_code, INSERTED.error_op, INSERTED.generation,
-		       COALESCE(INSERTED.priority, 0) AS priority,
+		       COALESCE(INSERTED.priority, 0),
 		       INSERTED.trace_id,
-		       COALESCE(INSERTED.pending_terminal_status, '') AS pending_terminal_status
+		       COALESCE(INSERTED.pending_terminal_status, '')
+		  INTO @sticky
 		WHERE id IN (
 			SELECT id
 			FROM workflow_instances WITH (READPAST, UPDLOCK, ROWLOCK)
@@ -820,7 +843,11 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 			  AND tenant_id = @p4
 			ORDER BY priority ASC, created_at
 			OFFSET 0 ROWS FETCH NEXT @p3 ROWS ONLY
-		)
+		);
+		SELECT id, def_name, def_version, status, input, assigned_to, next_wake_at,
+		       tenant_uuid_text, created_at, error_code, error_op, generation,
+		       priority, trace_id, pending_status
+		  FROM @sticky
 	`, workerID, tqParam, limit, s.tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("claim sticky workflows: %w", err)
