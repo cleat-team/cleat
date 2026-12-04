@@ -34,15 +34,18 @@ import (
 // delete. The next sweep takes the next batch.
 var retentionBatch int64 = 5000
 
-// retainTenant removes tenant's access-stream chained rows older than cutoff, as a
+// retainTenant removes tenant's chained rows of ONE stream older than cutoff, as a
 // prefix, and moves that chain's floor. It returns how many rows it deleted.
+//
+// The stream is a parameter because a tenant has two chains, each with its own head,
+// floor and retention window; sweeping one must never reach the other (cleat#4543).
 //
 // The tenant goes into the context HERE, not one function down: the ledger in
 // plugin/a_plugin_for_tenant_is_declared_test.go keys a tenant-naming call by
 // <file>:<enclosing function> and fails in both directions.
-func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time.Time) (int64, error) {
+func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time.Time, stream string) (int64, error) {
 	ctx = plugin.ForTenant(ctx, tenant)
-	return p.retainTenantStream(ctx, tenant, cutoff, streamAccess)
+	return p.retainTenantStream(ctx, tenant, cutoff, stream)
 }
 
 // retainTenantStream removes one chain's expired prefix. ctx must already carry the
@@ -184,7 +187,7 @@ func (p *Plugin) expiredPrefixEndOn(ctx context.Context, q rowQuerier, tenant uu
 // before the chain existed. They are not part of any chain, so removing them moves no
 // floor. ctx must already carry the tenant.
 //
-// There is deliberately no access-stream wrapper: a wrapper whose only callers are tests
+// There is deliberately no single-stream wrapper: a wrapper whose only callers are tests
 // is a mechanism wired to nothing (the shape scripts/check-test-only-code.sh exists to
 // report), and retainTenantStream calls this directly.
 func (p *Plugin) retainUnchainedStream(ctx context.Context, tenant uuid.UUID, cutoffMicros int64, stream string) (int64, error) {

@@ -76,7 +76,15 @@ type Plugin struct {
 
 // Config controls audit-log behaviour.
 type Config struct {
+	// RetentionDays is the access chain's retention window: the rows the HTTP middleware
+	// records. Default 90.
 	RetentionDays int `json:"retention_days"` // default 90
+
+	// DomainRetentionDays is the domain chain's own retention window: the rows a workflow's
+	// record_event writes. Default 90, set in Init beside RetentionDays; a value <= 0 means
+	// the default. It is a separate key rather than a share of retention_days so the two
+	// chains can age differently (cleat#4543, owner decision).
+	DomainRetentionDays int `json:"domain_retention_days"` // default 90
 
 	// The queue (queue.go). Each is used only when positive; the defaults are the ones the
 	// owner chose on cleat#2168: an enqueue waits up to 1s for room, a failed append is retried
@@ -119,9 +127,13 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 	if p.config.RetentionDays <= 0 {
 		p.config.RetentionDays = 90
 	}
+	if p.config.DomainRetentionDays <= 0 {
+		p.config.DomainRetentionDays = 90
+	}
 
 	p.logger.Info("audit-log: initialized",
 		"retention_days", p.config.RetentionDays,
+		"domain_retention_days", p.config.DomainRetentionDays,
 	)
 
 	p.eventsLost = env.EventsLost

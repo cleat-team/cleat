@@ -70,6 +70,9 @@ type ChainBreak struct {
 // ChainReport is the outcome of one verification.
 type ChainReport struct {
 	TenantID uuid.UUID `json:"tenant_id"`
+	// Stream is the chain this report is about: "access" or "domain". A tenant has two
+	// chains and each is reported separately (cleat#4543).
+	Stream string `json:"stream"`
 	// Checked is how many chained rows were verified.
 	Checked int64 `json:"checked"`
 	// FloorSeq is the seq retention has removed through: the chain is verified from
@@ -121,12 +124,10 @@ const verifyAttempts = 8
 // errChainMoved says an attempt is void because the floor moved while it ran.
 var errChainMoved = errors.New("the chain's floor moved during verification")
 
-// VerifyChain recomputes tenant's access chain and reports the first break, if any. db is
-// the plugin's database handle and dialect its dialect; the tenant is put in the context.
+// VerifyChainStream recomputes tenant's chain for ONE stream and reports the first break,
+// if any. db is the plugin's database handle and dialect its dialect; the tenant is put in
+// the context. An empty stream means "access"; any other name is an error.
 // It is safe on a chain that is live.
-//
-// It walks the `access` stream and keeps its signature: S1 changes no exported function,
-// because cmd/cleatctl and auth/ call these. Walking both chains is S2's.
 //
 // A chain being appended to and swept by retention is the normal case, and a verifier
 // that reads the head and then pages the rows in separate queries sees a moving target.
@@ -141,11 +142,15 @@ var errChainMoved = errors.New("the chain's floor moved during verification")
 //     accepted however the floor moved. A deadlock victim is repeated the same way. After
 //     verifyAttempts the chain is changing faster than it can be read, which is an error
 //     (the check could not be made), never a finding.
-func VerifyChain(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, opts VerifyOptions) (ChainReport, error) {
+func VerifyChainStream(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, stream string, opts VerifyOptions) (ChainReport, error) {
+	stream, err := parseStream(stream)
+	if err != nil {
+		return ChainReport{TenantID: tenant}, err
+	}
 	ctx = plugin.ForTenant(ctx, tenant)
 	var lastErr error
 	for attempt := 1; attempt <= verifyAttempts; attempt++ {
-		rep, err := verifyOnce(ctx, db, dialect, tenant, streamAccess, opts)
+		rep, err := verifyOnce(ctx, db, dialect, tenant, stream, opts)
 		if err == nil {
 			return rep, nil
 		}
@@ -159,7 +164,14 @@ func VerifyChain(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect
 		case <-time.After(time.Duration(attempt) * 25 * time.Millisecond):
 		}
 	}
-	return ChainReport{TenantID: tenant}, fmt.Errorf("audit verify: gave up after %d attempts, the chain kept changing under the verifier: %w", verifyAttempts, lastErr)
+	return ChainReport{TenantID: tenant, Stream: stream}, fmt.Errorf("audit verify: gave up after %d attempts, the chain kept changing under the verifier: %w", verifyAttempts, lastErr)
+}
+
+// VerifyChain keeps its signature for cmd/cleatctl and auth/: it verifies the access
+// stream, which is what those callers asked for before the chain had two streams. A
+// caller that wants the domain chain calls VerifyChainStream.
+func VerifyChain(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, opts VerifyOptions) (ChainReport, error) {
+	return VerifyChainStream(ctx, db, dialect, tenant, streamAccess, opts)
 }
 
 // isTransientDBError reports a deadlock or serialisation failure: the statement was chosen
@@ -196,11 +208,11 @@ func readHead(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, t
 }
 
 // verifyOnce verifies one chain. ctx must already carry the tenant (plugin.ForTenant):
-// VerifyChain sets it, and a direct caller must too -- on PostgreSQL an unmarked context
-// raises P0001 from the policy, and on SQL Server the policy filters every row and the
-// report comes back clean with Checked == 0.
+// VerifyChainStream sets it, and a direct caller must too -- on PostgreSQL an unmarked
+// context raises P0001 from the policy, and on SQL Server the policy filters every row and
+// the report comes back clean with Checked == 0.
 func verifyOnce(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, stream string, opts VerifyOptions) (ChainReport, error) {
-	rep := ChainReport{TenantID: tenant}
+	rep := ChainReport{TenantID: tenant, Stream: stream}
 
 	head, haveHead, err := readHead(ctx, db, dialect, tenant, stream)
 	if err != nil {

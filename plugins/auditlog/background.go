@@ -56,63 +56,92 @@ func (p *Plugin) Run(ctx context.Context) error {
 	}
 }
 
-// cleanupRetention deletes audit events older than the configured retention period,
-// one tenant at a time, and records what it removed from each chain (chain_retention.go).
-// Returns the number of deleted events.
+// retentionDaysFor is the retention window for one stream, with the 90-day default
+// applied. Init sets the default, but a Plugin built without Init (chain_db_test.go's
+// e.plugin(), any New()-without-Init caller) has DomainRetentionDays == 0, and a 0-day
+// cutoff would delete a whole chain. One definition, so the sweep and GET /audit/verify
+// cannot disagree.
+func (p *Plugin) retentionDaysFor(stream string) int {
+	days := p.config.RetentionDays
+	if stream == streamDomain {
+		days = p.config.DomainRetentionDays
+	}
+	if days <= 0 {
+		return 90
+	}
+	return days
+}
+
+// cleanupRetention deletes audit events older than their stream's configured retention,
+// one tenant and one stream at a time, and records what it removed from each chain
+// (chain_retention.go). Returns the number of deleted events.
+//
+// Each stream is swept with its own cutoff, from its own head and floor: a domain chain
+// with a shorter window must not be held back by the access chain's, and a sweep of one
+// must never delete a row of the other (the two chains number their rows independently).
 //
 // The DELETEs are per tenant because retention is a fact about a tenant's chain: the head
 // row's lock and the floor it records are that tenant's, and a statement across tenants
 // could hold neither. Only the enumeration crosses tenants (expiredTenants), and it reads
 // a list of ids, never a row.
 func (p *Plugin) cleanupRetention(ctx context.Context) (int64, error) {
-	retention := time.Duration(p.config.RetentionDays) * 24 * time.Hour
 	now := time.Now
 	if p.now != nil {
 		now = p.now
 	}
-	cutoff := now().Add(-retention)
+	// ONE reading for both arms, so the two cutoffs cannot disagree by the microseconds
+	// between two clock reads.
+	at := now()
 
-	tenants, err := p.expiredTenants(ctx, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("audit retention: %w", err)
-	}
 	var total int64
 	var firstErr error
-	for _, raw := range tenants {
-		tid, err := uuid.Parse(raw)
+	for _, stream := range []string{streamAccess, streamDomain} {
+		cutoff := at.Add(-time.Duration(p.retentionDaysFor(stream)) * 24 * time.Hour)
+		tenants, err := p.expiredTenants(ctx, cutoff, stream)
 		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("audit retention: %w", err)
+			}
 			continue
 		}
-		n, err := p.retainTenant(ctx, tid, cutoff)
-		total += n
-		if err != nil {
-			// One tenant's failure must not stop the others being swept.
-			p.logger.Error("audit-log: retention for a tenant failed", "tenant", tid, "error", err)
-			if firstErr == nil {
-				firstErr = err
+		for _, raw := range tenants {
+			tid, err := uuid.Parse(raw)
+			if err != nil {
+				continue
+			}
+			n, err := p.retainTenant(ctx, tid, cutoff, stream)
+			total += n
+			if err != nil {
+				// One tenant's failure must not stop the others being swept.
+				p.logger.Error("audit-log: retention for a tenant failed", "tenant", tid, "stream", stream, "error", err)
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
 	if total > 0 {
-		p.logger.Info("audit-log: deleted expired events", "count", total, "cutoff", cutoff)
+		p.logger.Info("audit-log: deleted expired events", "count", total, "at", at)
 	}
 	return total, firstErr
 }
 
-// expiredTenants lists the tenants that have at least one row older than cutoff. It asks
-// the audit table, not the tenant registry: retention used to purge by age whatever the
-// tenant's state, and a tenant removed from the registry leaves its audit rows behind
-// (there is no foreign key), so enumerating registered tenants would keep those forever.
-// It also visits only tenants with something to remove.
-func (p *Plugin) expiredTenants(ctx context.Context, cutoff time.Time) ([]string, error) {
+// expiredTenants lists the tenants that have at least one row of the named stream older
+// than cutoff. It asks the audit table, not the tenant registry: retention used to purge
+// by age whatever the tenant's state, and a tenant removed from the registry leaves its
+// audit rows behind (there is no foreign key), so enumerating registered tenants would
+// keep those forever. It also visits only tenants with something to remove.
+func (p *Plugin) expiredTenants(ctx context.Context, cutoff time.Time, stream string) ([]string, error) {
 	col := "tenant_id"
 	if p.dialect == plugin.DialectMSSQL {
 		col = "CONVERT(varchar(36), tenant_id)"
 	}
 	ctx = plugin.AcrossAllTenants(ctx, "audit retention: list the tenants that have expired rows")
+	// Placeholders are numbered in the order they appear in the text: MySQL binds `?` by
+	// appearance (see exportPage).
 	rows, err := p.db.Query(ctx, fmt.Sprintf(
-		`SELECT DISTINCT %s FROM audit_events WHERE %s < $1`,
-		col, epochMicrosExpr(p.dialect, "timestamp")), cutoff.UTC().UnixMicro())
+		`SELECT DISTINCT %s FROM audit_events WHERE %s < $1 AND stream = $2`,
+		col, epochMicrosExpr(p.dialect, "timestamp")), cutoff.UTC().UnixMicro(), stream)
 	if err != nil {
 		return nil, fmt.Errorf("list tenants with expired rows: %w", err)
 	}

@@ -128,14 +128,14 @@ var pluginForTenantLedger = map[string]bool{
 	// every audit write.
 	"plugins/auditlog/queue.go:(*Plugin).appendEvent": true,
 
-	// ExportTenant/retainTenant/VerifyChain: each takes an explicit tenant
+	// ExportTenant/retainTenant/VerifyChainStream: each takes an explicit tenant
 	// parameter from its own caller (an admin export request, the retention
 	// sweep's own AllTenantIDs loop, a verify request) rather than an HTTP
 	// request -- there is no request-scoped ctx to inherit on any of these
 	// paths, only the parameter.
 	"plugins/auditlog/export.go:ExportTenant":                    true,
 	"plugins/auditlog/chain_retention.go:(*Plugin).retainTenant": true,
-	"plugins/auditlog/verify.go:VerifyChain":                     true,
+	"plugins/auditlog/verify.go:VerifyChainStream":               true,
 
 	// slacknotify's interactive-message callback: Slack posts here directly
 	// with no cleat credential. tid is resolved from slack_workspace, keyed

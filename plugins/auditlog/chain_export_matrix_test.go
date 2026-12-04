@@ -523,7 +523,7 @@ func TestAnAnchorRecordedEarlierStillVerifiesAnHonestLaterExport(t *testing.T) {
 
 		// Retention removes rows 1..6, and the floor moves past the old anchors.
 		cutoff := e.tsOf(tenant, 6).Add(time.Microsecond)
-		if n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff); err != nil || n != 6 {
+		if n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff, streamAccess); err != nil || n != 6 {
 			t.Fatalf("the sweep removed %d rows, %v", n, err)
 		}
 		swept, cps, _ := export()
