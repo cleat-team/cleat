@@ -40,6 +40,7 @@ from .langchain.callbacks import CleatCallbackHandler
 from .langgraph.checkpoint import CleatCheckpointer
 from .local_host import LocalHostCalls
 from .plugins import (
+    AuditRecordEventResult,
     AwaitEventResult,
     AwaitWebhookResult,
     BlobGetResult,
@@ -66,6 +67,7 @@ __all__ = [
     "AGENT_WORKFLOW_NAME",
     "INFINITE_TIMEOUT_MS",
     "AgentConfig",
+    "AuditRecordEventResult",
     "AwaitEventResult",
     "AwaitWebhookResult",
     "BlobGetResult",

@@ -316,6 +316,20 @@ class PgVectorDeleteResult:
     """Number of rows deleted."""
 
 
+# -- audit-log -----------------------------------------------------------
+
+
+@dataclass
+class AuditRecordEventResult:
+    """Result of a :meth:`Plugins.audit_record_event` call."""
+
+    recorded: bool
+    """``True`` if the event is in the tenant's audit chain: either this call
+    appended it, or an event was already recorded under the same dedup key
+    (the default step-based key, or ``event_id`` when supplied) --
+    ``record_event`` is idempotent under that key."""
+
+
 @dataclass
 class StreamEvent:
     """A single event from a streaming plugin call."""
@@ -1064,3 +1078,49 @@ class Plugins:
             "external_id": id,
         }
         self._h.plugin_call("pgvector", "delete", inp)
+
+    # --------------------------------------------------------------------
+    # auditlog
+    # --------------------------------------------------------------------
+
+    def audit_record_event(
+        self,
+        event_type: str,
+        details: dict,
+        event_id: str | None = None,
+    ) -> AuditRecordEventResult:
+        """Append one event to the tenant's audit chain.
+
+        The call is synchronous: it commits before it returns, so the
+        workflow's history does not record an event that was only queued.
+        It needs a database and a tenant context at call time; this wrapper
+        changes neither.
+
+        Parameters
+        ----------
+        event_type : str
+            The caller's own label for what happened (for example
+            ``"tenant.suspended"``), stored as the audit row's ``path``.
+        details : dict
+            The caller's own JSON object, stored and hashed as the row's
+            ``metadata``.  Must be a JSON object.
+        event_id : str or None
+            Optional explicit dedup id.  When supplied it *overrides* the
+            default step-based dedup key; when ``None`` it is not sent and
+            the default key applies.
+
+        Returns
+        -------
+        AuditRecordEventResult
+            ``recorded`` is ``True`` when the event is in the chain.
+
+        Raises
+        ------
+        RuntimeError
+            If the plugin call fails.
+        """
+        inp: dict = {"event_type": event_type, "details": details}
+        if event_id is not None:
+            inp["event_id"] = event_id
+
+        return self._call(self._h, "audit-log", "record_event", inp, AuditRecordEventResult)

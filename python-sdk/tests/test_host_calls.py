@@ -40,6 +40,7 @@ try:
         SignalResult,
     )
     from cleat_sdk.plugins import (
+        AuditRecordEventResult,
         LLMChatResult,
         LLMEmbedResult,
         LLMListModelsResult,
@@ -1089,6 +1090,7 @@ class TestPluginMethodExistence:
         "pgvector_search",
         "pgvector_upsert",
         "pgvector_delete",
+        "audit_record_event",
     }
 
     def test_all_plugin_methods_present(self, plugins):
@@ -1331,6 +1333,88 @@ class TestPluginAIMethods:
                 "delete",
                 {"collection": "docs", "external_id": "ext-1"},
             )
+
+
+# ========================================================================
+# Plugins — auditlog wrapper
+# ========================================================================
+
+
+class TestPluginAuditMethods:
+    """``audit_record_event``, verified via mocked ``plugin_call``."""
+
+    def test_call_shape(self, plugins):
+        """The wrapper names ``audit-log``/``record_event`` and sends both fields.
+
+        The exact argument assertion is the wrong-name guard: the plugin is
+        registered as ``audit-log`` (with the hyphen), and a wrapper naming
+        ``auditlog`` would be the cleat#3789 defect.
+        """
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            return_value='{"recorded": true}',
+        ) as mock_call:
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"})
+            mock_call.assert_called_once_with(
+                "audit-log",
+                "record_event",
+                {"event_type": "tenant.suspended", "details": {"reason": "overdue"}},
+            )
+
+    def test_event_id_omitted_when_none(self, plugins):
+        """An explicit ``event_id=None`` is not sent, so the default key applies.
+
+        This is a different call from :meth:`test_call_shape`, which omits the
+        argument and takes the default: here the caller passes ``None`` on
+        purpose, and the key must still be absent rather than sent as JSON
+        ``null``.
+        """
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            return_value='{"recorded": true}',
+        ) as mock_call:
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"}, event_id=None)
+            mock_call.assert_called_once_with(
+                "audit-log",
+                "record_event",
+                {"event_type": "tenant.suspended", "details": {"reason": "overdue"}},
+            )
+
+    def test_event_id_sent_when_given(self, plugins):
+        """An explicit ``event_id`` overrides the default dedup key in the input."""
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            return_value='{"recorded": true}',
+        ) as mock_call:
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"}, event_id="evt-1")
+            mock_call.assert_called_once_with(
+                "audit-log",
+                "record_event",
+                {
+                    "event_type": "tenant.suspended",
+                    "details": {"reason": "overdue"},
+                    "event_id": "evt-1",
+                },
+            )
+
+    def test_result_round_trip(self, plugins):
+        """The JSON response is parsed into ``AuditRecordEventResult``."""
+        with mock.patch.object(plugins._h, "plugin_call", return_value='{"recorded": true}'):
+            result = plugins.audit_record_event("tenant.suspended", {"reason": "overdue"})
+        assert isinstance(result, AuditRecordEventResult)
+        assert result.recorded is True
+
+    def test_error_propagates(self, plugins):
+        """A host error propagates out of ``_call`` as ``RuntimeError``."""
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            side_effect=RuntimeError("plugin:audit-log record_event failed"),
+        ), pytest.raises(RuntimeError, match="record_event failed"):
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"})
 
 
 # ========================================================================
