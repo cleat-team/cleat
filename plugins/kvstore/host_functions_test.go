@@ -113,7 +113,7 @@ func (c *hostConnector) getRow(args []driver.NamedValue) (driver.Rows, error) {
 
 	c.store.mu.RLock()
 	defer c.store.mu.RUnlock()
-	r, ok := c.store.data[tid+":"+key]
+	r, ok := c.store.data[kvStoreKey(uuid.MustParse(tid), key)]
 	if !ok {
 		return &hostFakeRows{cols: []string{"value", "version"}}, nil
 	}
@@ -283,14 +283,18 @@ func hostCtx(tid uuid.UUID) context.Context {
 	return plugin.WithCallContext(context.Background(), &plugin.CallContext{TenantID: tid.String()})
 }
 
+// hostRecordingRegistry records what RegisterHostFunctions registers, without
+// running any of it.
 type hostRecordingRegistry struct {
 	names []string
 	opts  []plugin.FuncOptions
+	fns   []plugin.PluginFunc
 }
 
-func (r *hostRecordingRegistry) Register(opts plugin.FuncOptions, _ plugin.PluginFunc) error {
+func (r *hostRecordingRegistry) Register(opts plugin.FuncOptions, fn plugin.PluginFunc) error {
 	r.names = append(r.names, opts.Name)
 	r.opts = append(r.opts, opts)
+	r.fns = append(r.fns, fn)
 	return nil
 }
 
@@ -299,7 +303,7 @@ func (r *hostRecordingRegistry) Register(opts plugin.FuncOptions, _ plugin.Plugi
 // struct marshalled a second time here.
 func registeredFunc(t *testing.T, p *Plugin, name string) plugin.PluginFunc {
 	t.Helper()
-	reg := &hostRecordingFuncs{}
+	reg := &hostRecordingRegistry{}
 	if err := p.RegisterHostFunctions(reg); err != nil {
 		t.Fatalf("RegisterHostFunctions: %v", err)
 	}
@@ -309,17 +313,6 @@ func registeredFunc(t *testing.T, p *Plugin, name string) plugin.PluginFunc {
 		}
 	}
 	t.Fatalf("host function %q was not registered", name)
-	return nil
-}
-
-type hostRecordingFuncs struct {
-	names []string
-	fns   []plugin.PluginFunc
-}
-
-func (r *hostRecordingFuncs) Register(opts plugin.FuncOptions, fn plugin.PluginFunc) error {
-	r.names = append(r.names, opts.Name)
-	r.fns = append(r.fns, fn)
 	return nil
 }
 
