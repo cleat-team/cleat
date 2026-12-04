@@ -33,8 +33,10 @@ const (
 	changeFeedPollMax   = 100 * time.Millisecond
 
 	// maxChangeFeedWaiters is how many requests one worker parks in a change feed wait at once; the next gets a 429.
-	// THE NUMBER IS A GUESS, a round figure as maxPromiseWaiters and maxStateVersionWaiters, until the slice-4
-	// measurement in the PR body says otherwise. It is per worker, not per tenant, like the other two.
+	// THE NUMBER IS A GUESS, a round figure copied from maxPromiseWaiters and maxStateVersionWaiters. The slice-4
+	// measurement (cleat#4553's PR, and tiers.yaml's change-feed entry) found the 15-connection pool exhausted at 64
+	// feed waiters and 256 costing about 12.5 s of process CPU per 20 s with an unrelated read's p95 at 243 ms; the
+	// cap is still shipped at 256, because a smaller one is the owner's call (cleat#4679). Per worker, not per tenant.
 	maxChangeFeedWaiters = 256
 )
 

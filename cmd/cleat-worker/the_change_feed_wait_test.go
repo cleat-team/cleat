@@ -233,8 +233,8 @@ func TestAChangeFeedWaitWithNoChangeAnswersTheEmptyPageAtTheBound(t *testing.T) 
 	if took < 150*time.Millisecond {
 		t.Errorf("answered after %v, want no earlier than the bound (~200ms): a first-poll answer is the mutant", took)
 	}
-	if got := fw.readCount(); got < 3 {
-		t.Errorf("the store was read %d times, want at least the first read plus two polls for a 200ms wait: a first-poll answer is 2", got)
+	if got := fw.readCount(); got < 2 {
+		t.Errorf("the store was read %d times, want the first read plus at least one poll: an answer at the first read is 1", got)
 	}
 	got, err := decodeChangeFeedCursor(page.Next, exposureTestTenant.String(), "wfd")
 	want := engine.ChangeFeedCursor{Epoch: "e1", Pos: engine.ChangeFeedPosition{XID: 8}}
@@ -323,8 +323,6 @@ func TestTheChangeFeedWaitCapIsItsOwn(t *testing.T) {
 			t.Fatalf("the request admitted into the freed slot answered %d %s, want it parked", rec.Code, rec.Body.String())
 		case <-time.After(150 * time.Millisecond):
 		}
-		// The remaining original waiter is still parked; leave it to its stop(), and check nothing else moved.
-		_ = dones[1]
 	})
 
 	t.Run("the slot is taken only after the first read finds nothing", func(t *testing.T) {

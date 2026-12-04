@@ -228,8 +228,8 @@ func TestTheChangeFeedRouteNotesItsAuditMetadata(t *testing.T) {
 	if fmt.Sprint(doc) != fmt.Sprint(map[string]any{"def_name": "wfd", "limit": float64(100), "after": "cursor", "wait": float64(0)}) || len(doc) != 4 {
 		t.Errorf("metadata = %v, want {def_name: wfd, limit: 100, after: cursor, wait: 0}", doc)
 	}
+	cursorMeta := slot.Metadata()
 	// A wait is noted as the number of milliseconds asked for, and nothing else about it.
-	fs.reads = nil
 	code, body = getChangesCtx(t, api, "/api/workflows/changes?def_name=wfd&after=latest&wait=1500", func(ctx context.Context) context.Context {
 		ctx, slot = auth.WithAuditTarget(ctx)
 		return ctx
@@ -243,7 +243,7 @@ func TestTheChangeFeedRouteNotesItsAuditMetadata(t *testing.T) {
 	if doc["wait"] != float64(1500) || len(doc) != 4 {
 		t.Errorf("metadata = %v, want wait: 1500 and no other new key", doc)
 	}
-	if strings.Contains(slot.Metadata(), cur) {
+	if strings.Contains(cursorMeta, cur) {
 		t.Errorf("the metadata holds the cursor text")
 	}
 }
