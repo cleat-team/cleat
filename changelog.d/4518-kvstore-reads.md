@@ -1,0 +1,4 @@
+---
+section: added
+---
+- **A workflow can read the shared key-value store: `kvstore.get` returns a key's JSON value, version and encoded size, and `kvstore.list` pages a prefix's keys, versions and sizes (cleat#4518).** `get` answers `found: false` for a missing key; when the encoded response would exceed 32 KiB it answers `too_large: true` with the size and version and **no value**, never a truncated one. `list` returns at most 100 entries or one 24 KiB encoded page, whichever comes first, with a `next` cursor, and never carries values; an entry too large to carry is returned marked `too_large` with its size. A missing or unusable tenant, a key over 255 UTF-8 bytes, a cursor from another listing and any store error are errors; the store's own HTTP `PUT` path still accepts a key of any length.
