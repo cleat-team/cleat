@@ -940,25 +940,38 @@ cleat-worker --services-file /etc/cleat/services.json
 | `grants` | required. Only `"open"` is accepted in this release. `"required"` (default-deny) is refused at boot, because the file must never state a default-deny the worker does not apply. |
 | `path_template` | optional. Default route: `{url}/call/{service}/{operation}`. With a template: `{url}` + the template with `{operation}` replaced by the escaped operation. It must start with `/`, contain exactly one `{operation}`, no `?`, `#`, `%`, `\`, space or control character, no other brace, and no `.` or `..` segment. **`operations` is then required.** |
 | `operations` | optional without a template. An allowlist: each entry within `[a-zA-Z0-9._-]`, not exactly `.` or `..`, no duplicate, not empty. A call to an operation outside it is a permanent error raised **before any request is sent**, in the call, the `--idempotency-key-ops` replay and the `--ambiguity-lookup` lookup. |
+| `loopback` | optional, default `false`. Permit the declared host into the **loopback** class (`127.0.0.0/8`, `::1/128`). Without it a file entry resolving to loopback is refused, and the refusal names this field (`loopback: false`). A `--service-endpoints` entry keeps the class-blind exemption and ignores this. |
+| `private` | optional, default `false`. Permit the declared host into the **private** class (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7`). The two classes are separate: `private: true` does not admit loopback, and neither admits a non-exemptible range such as `169.254.0.0/16`. |
+| `ca_file` | optional. Path to a PEM bundle of extra CAs for this service's TLS connections; the system roots plus this bundle are trusted. Read at boot: a file that cannot be read, or that holds no PEM certificate, is a boot error naming the entry. A relative path resolves against the worker process's working directory, not this file's directory. The bundle's **content digest** is what the boot hash carries. |
+| `timeout` | optional. A duration (`100ms`, `2s`); the client timeout for calls to this service, and the call uses the smaller of it and the worker's own call timeout. It must be positive and no larger than that call timeout, or the worker refuses it at boot. There is no `0` spelling for "use the worker's timeout": omit the field. |
+| `max_response_bytes` | optional, default 1 MiB. The response-body cap for a call, an `--idempotency-key-ops` replay and an `--ambiguity-lookup` lookup to this service. A body over it is a permanent error on a call and "cannot say" on a replay; a lookup cuts silently. Must be positive; this release states no upper bound. |
 
 A service name in the file may contain only `[a-zA-Z0-9_-]` (the characters a workflow can name) and no dot.
 
-**What is refused at boot, each naming the entry:** a field this release does not know (`DisallowUnknownFields`; a field a later release adds, such as
-`private`, `loopback`, `ca_file`, `timeout`, `max_response_bytes` or a credential field, is refused by name and says it arrives later), a key
-spelled with the wrong case, a key that appears twice, a `null` value, data after the object, a file that cannot be read, is empty or names no
-service. The loader's error text never contains the URL of an entry that carries user-info or a query. The released `--service-endpoints` messages
-are unchanged.
+**What is refused at boot, each naming the entry:** a field this release does not know (`DisallowUnknownFields`; a credential field a later release
+adds is refused by name and says it arrives later), a key spelled with the wrong case, a key that appears twice, a `null` value, data after the
+object, a file that cannot be read, is empty or names no service. For the fields above: a non-boolean `loopback`/`private`, a `ca_file` that cannot
+be read or holds no PEM certificate, a `timeout` that is not a duration or is zero/negative, a `timeout` above the worker's own call timeout, and a
+`max_response_bytes` that is zero or negative. The loader's error text never contains the URL of an entry that carries user-info or a query. The
+released `--service-endpoints` messages are unchanged.
 
 **`--ambiguity-lookup` and the file.** The lookup operation now goes through the same URL builder as a call, which escapes it. A lookup operation
 that the escape would change (`/`, `?`, `#`, `%`, `;`, a space ...) or that is exactly `.` or `..` is refused at boot. For a service with an
 `operations` list, every `--ambiguity-lookup` operation and lookup operation, and every `--idempotency-key-ops` operation, must be listed.
 
-**The boot line.** The worker logs one Info line, `service declarations`, with `count`, the sorted names with each `grants` mode, and `hash`: a
-SHA-256 over a canonical encoding of the resolved set (sorted by name; url, grants, path template, operations and whether the entry came from the
-flag). **Every worker that serves a tenant must carry identical declarations; compare the hash.** A legacy URL's user-info password is removed
-before hashing; a legacy URL's query is hashed as written.
+**The boot line.** The worker logs one Info line, `service declarations`, with `count`, the sorted names with each entry's `grants`, `loopback`,
+`private`, CA digest, `timeout` and `max_response_bytes`, and `hash`: a SHA-256 over a canonical encoding of the resolved set (sorted by name; url,
+grants, path template, operations, loopback, private, the `ca_file` path and its content digest, timeout, `max_response_bytes`, and whether the
+entry came from the flag). **Every worker that serves a tenant must carry identical declarations; compare the hash.** A legacy URL's user-info
+password is removed before hashing; a legacy URL's query is hashed as written.
 
-**Egress.** In this release a file entry has the same egress exemption as a `--service-endpoints` entry: see
+**The hash changes on upgrade.** The canonical encoding gained these fields, so **every** deployment's boot hash differs from the previous release's,
+including one with no `--services-file` at all. During a rolling restart, old and new workers report different hashes for the same configuration, and
+that is not a declaration difference — it is the encoding, and it settles once every worker is on the new release.
+
+**Egress.** A file entry reaches a private address only when it says so: `loopback: true` admits `127.0.0.0/8` and `::1/128`, `private: true` admits
+`10/8`, `172.16/12`, `192.168/16`, `100.64/10` and `fc00::/7`, and neither admits a non-exemptible range. A `--service-endpoints` entry keeps the
+class-blind exemption by host name, as a documented compatibility exception. See
 [a registered service on a private address](../operations/egress-policy.md#a-registered-service-on-a-private-address).
 
 ---

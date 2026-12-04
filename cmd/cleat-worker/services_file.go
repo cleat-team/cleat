@@ -3,17 +3,21 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // --services-file: a JSON file of declared services, merged at boot with
@@ -33,8 +37,8 @@ import (
 
 // servicesFileTop and servicesFileEntry are the shapes this release accepts.
 // A field they do not name is a boot error (DisallowUnknownFields), so a typo
-// is never silently ignored. S2b, S3 and S4 add their fields HERE, and to
-// laterReleaseFields' test, deliberately.
+// is never silently ignored. S2b has added its fields HERE (and to
+// laterReleaseFields' test); S3 and S4 add theirs the same way, deliberately.
 type servicesFileTop struct {
 	Services json.RawMessage `json:"services"`
 }
@@ -44,6 +48,17 @@ type servicesFileEntry struct {
 	Grants       *string   `json:"grants"`        // pointer: missing is not ""
 	PathTemplate string    `json:"path_template"` // "" = the default route
 	Operations   *[]string `json:"operations"`    // pointer: absent is not []
+
+	// S2b. Both default false; see serviceDecl's fields.
+	Private  bool `json:"private"`
+	Loopback bool `json:"loopback"`
+
+	// ca_file is an optional PEM bundle of extra CAs for this service's TLS
+	// connections. timeout is a duration string ("100ms"); max_response_bytes
+	// is a pointer so "absent" is told apart from a 0 the loader must refuse.
+	CAFile           string `json:"ca_file"`
+	Timeout          string `json:"timeout"`
+	MaxResponseBytes *int64 `json:"max_response_bytes"`
 }
 
 // laterReleaseFields names the fields the design gives to later slices
@@ -51,11 +66,6 @@ type servicesFileEntry struct {
 // refusal that DisallowUnknownFields already produces: deleting a name changes
 // the wording, never whether the entry is refused.
 var laterReleaseFields = map[string]string{
-	"private":            "S2b",
-	"loopback":           "S2b",
-	"ca_file":            "S2b",
-	"timeout":            "S2b",
-	"max_response_bytes": "S2b",
 	"credential_header":  "S3",
 	"credential_file":    "S3",
 	"credential_env":     "S3",
@@ -307,7 +317,74 @@ func decodeServiceEntry(name string, raw json.RawMessage) (serviceDecl, error) {
 		}
 		d.operations = ops
 	}
+
+	// S2b. loopback and private admit the declared host into one range class
+	// each; both default false, which is what makes a file entry narrow the
+	// exemption the flag form has always had.
+	d.loopback = e.Loopback
+	d.private = e.Private
+
+	if e.CAFile != "" {
+		pool, digest, err := loadServiceCABundle(name, e.CAFile)
+		if err != nil {
+			return serviceDecl{}, err
+		}
+		d.caFile, d.caDigest, d.caPool = e.CAFile, digest, pool
+	}
+	if e.Timeout != "" {
+		dur, err := time.ParseDuration(e.Timeout)
+		if err != nil {
+			return serviceDecl{}, fmt.Errorf("service %q: timeout %q is not a duration (for example \"100ms\" or \"2s\")", name, e.Timeout)
+		}
+		// REFUSED, not read as "use the global": a duration of 0 (or below) would
+		// otherwise mean a silent no-op, which is the same trap max_response_bytes
+		// <= 0 refuses. An operator who wants the global OMITS the field.
+		if dur <= 0 {
+			return serviceDecl{}, fmt.Errorf("service %q: timeout %q must be positive; omit the field to use the worker's own call timeout", name, e.Timeout)
+		}
+		d.timeout = dur
+	}
+	if e.MaxResponseBytes != nil {
+		// The UPPER bound is representational, not the policy cap the design
+		// declines to state: forwardToService and ReplayUnderOriginalKey read
+		// limit+1 bytes, so a limit of MaxInt64 makes limit+1 negative and
+		// LimitReader returns EOF at once -- a 200 would be recorded as an empty
+		// successful body rather than refused. Refusing the top value keeps that
+		// arithmetic legible without inventing a policy bound.
+		if *e.MaxResponseBytes <= 0 || *e.MaxResponseBytes > math.MaxInt64-1 {
+			return serviceDecl{}, fmt.Errorf("service %q: max_response_bytes is %d; it must be positive and at most %d (the readers request one byte past the cap)", name, *e.MaxResponseBytes, int64(math.MaxInt64-1))
+		}
+		d.maxResponseBytes = *e.MaxResponseBytes
+	}
 	return d, nil
+}
+
+// loadServiceCABundle reads and parses a per-service CA bundle AT BOOT. A file
+// that cannot be read, or that contains no PEM certificate, is fatal and names
+// the entry: a TLS connection that then fails at the first call would be a far
+// worse place to learn it.
+//
+// The digest is of the file's CONTENT, which is what the boot hash carries: two
+// workers with the same path and different bytes are not the same
+// configuration. A relative path resolves against the worker process's working
+// directory, not the services file's directory -- there is no second resolution
+// rule.
+func loadServiceCABundle(name, path string) (*x509.CertPool, string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("service %q: ca_file %q cannot be read: %w", name, path, err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		// Fatal rather than a bundle-only fallback: the two would make the same
+		// configuration trust different roots on different hosts.
+		return nil, "", fmt.Errorf("service %q: ca_file %q: the system certificate pool is unavailable: %w", name, path, err)
+	}
+	if !pool.AppendCertsFromPEM(b) {
+		return nil, "", fmt.Errorf("service %q: ca_file %q contains no PEM certificate", name, path)
+	}
+	sum := sha256.Sum256(b)
+	return pool, "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // mergeServiceDecls is the union of the flag's and the file's declarations. A
@@ -449,6 +526,30 @@ func validateDeclaredOperationsCoverFlags(decls map[string]serviceDecl, lookups 
 	return nil
 }
 
+// validateServiceDeclLimits refuses a declaration whose per-service timeout
+// exceeds the worker's own call-timeout cap (durableCallClientTimeout of the
+// configured heartbeat). It is a boot check rather than a call-time one because
+// an operator cannot act on it once workflows are running, and a value above the
+// cap would otherwise be silently ignored -- serviceCallTimeoutFor takes the
+// smaller of the two.
+//
+// It lives here rather than in the loader so the loader's signature and its
+// tests are untouched; main.go calls it after the flags and the file are merged.
+func validateServiceDeclLimits(decls map[string]serviceDecl, cap time.Duration) error {
+	names := make([]string, 0, len(decls))
+	for n := range decls {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		d := decls[n]
+		if d.timeout > 0 && d.timeout > cap {
+			return fmt.Errorf("service %q: timeout %s is above this worker's call-timeout cap of %s (derived from --heartbeat); a workflow-blocking call may not be given a client deadline longer than the reclaim window", n, d.timeout, cap)
+		}
+	}
+	return nil
+}
+
 // validateServiceFlagsAgainstDecls is the ONE boot entry point main calls, and
 // it calls it unconditionally: an --ambiguity-lookup-only deployment is
 // ordinary, so it must not sit inside either flag's own "if set" block.
@@ -495,8 +596,14 @@ func serviceDeclsCanonical(decls map[string]serviceDecl) []byte {
 			}
 			ops = "[" + strings.Join(quoted, ",") + "]"
 		}
-		fmt.Fprintf(&b, "name=%q url=%q grants=%q path_template=%q operations=%s legacy=%t\n",
-			n, base, d.grants, d.pathTemplate, ops, d.legacy)
+		// S2b's five fields. ca_digest is the sha256 of the bundle's CONTENT and
+		// the authoritative half: two workers naming the same ca_file path with
+		// different bytes are not the same configuration, and a path-only entry
+		// would say they were. The path is carried too, so an operator can see
+		// which file was meant.
+		fmt.Fprintf(&b, "name=%q url=%q grants=%q path_template=%q operations=%s legacy=%t loopback=%t private=%t ca_file=%q ca_digest=%q timeout=%s max_response_bytes=%d\n",
+			n, base, d.grants, d.pathTemplate, ops, d.legacy,
+			d.loopback, d.private, d.caFile, d.caDigest, d.timeout, d.maxResponseBytes)
 	}
 	return b.Bytes()
 }
@@ -507,8 +614,15 @@ func serviceDeclsHash(decls map[string]serviceDecl) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// serviceDeclsSummary is "name(grants),..." sorted by name. A legacy name may
-// contain "(" or ",": it is read by a person, and the hash is what compares.
+// serviceDeclsSummary is "name(grants,loopback=…,private=…,ca=…,timeout=…,max=…),…"
+// sorted by name. A legacy name may contain "(" or ",": it is read by a person,
+// and the hash is what compares.
+//
+// It carries S2b's five fields so two operators comparing workers by eye can see
+// every per-service setting, not only grants. An unset ca_file renders "ca=-";
+// an unset timeout or max_response_bytes renders "default". The CA digest is
+// abbreviated here (the boot hash is the full value) so one entry stays on one
+// line.
 func serviceDeclsSummary(decls map[string]serviceDecl) string {
 	names := make([]string, 0, len(decls))
 	for n := range decls {
@@ -517,7 +631,25 @@ func serviceDeclsSummary(decls map[string]serviceDecl) string {
 	sort.Strings(names)
 	parts := make([]string, len(names))
 	for i, n := range names {
-		parts[i] = n + "(" + decls[n].grants + ")"
+		d := decls[n]
+		ca := "-"
+		if d.caDigest != "" {
+			const keep = len("sha256:") + 12
+			ca = d.caDigest
+			if len(ca) > keep {
+				ca = ca[:keep] + "…"
+			}
+		}
+		timeout := "default"
+		if d.timeout > 0 {
+			timeout = d.timeout.String()
+		}
+		max := "default"
+		if d.maxResponseBytes > 0 {
+			max = strconv.FormatInt(d.maxResponseBytes, 10)
+		}
+		parts[i] = fmt.Sprintf("%s(%s,loopback=%t,private=%t,ca=%s,timeout=%s,max=%s)",
+			n, d.grants, d.loopback, d.private, ca, timeout, max)
 	}
 	return strings.Join(parts, ",")
 }

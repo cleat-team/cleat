@@ -260,28 +260,50 @@ cleat-worker --service-endpoints orders=http://orders.internal:8000
   `TestARegisteredEndpointIsStillSubjectToTheEgressFloor`).
 - **A service can also be declared in a `--services-file`**
   ([the schema](../reference/worker-config.md#--services-file)), with a path
-  template and an operations allowlist. **In this release a file entry has the
-  same exemption as a `--service-endpoints` entry: exempt by host name for every
-  exemptible range.** The design's per-service `private` and `loopback` (both
-  default `false`) do not exist yet, so the file form does not narrow the
-  exemption. MEASURED for loopback, and for `169.254.169.254` still being refused
-  with the "cannot be exempted" wording
-  (`TestAServicesFileEntryIsCalledThroughTheProductionGuard`); READ for the
-  private ranges (`service_egress.go`, not changed by the file).
+  template, an operations allowlist and, since cleat#4515 S2b, per-class egress
+  fields. **A file entry is narrow by default: the declared host reaches loopback
+  only when the entry sets `loopback: true`, and RFC1918-and-like space only when
+  it sets `private: true`.** Both default `false`, and the two classes are
+  separate — `private: true` does not admit `127.0.0.1`. A refused entry's message
+  names the field that would admit it (`set loopback: true on the service …`),
+  because an operator who sees only "refused" cannot fix it. Neither field admits
+  a non-exemptible range: `169.254.169.254` is refused whatever they say, with the
+  "cannot be exempted" wording. MEASURED for loopback, the class split and
+  `169.254.169.254` (`TestAFileEntryOnLoopbackIsRefusedUnlessItSaysLoopback`,
+  `TestAFileEntryOnAPrivateAddressIsRefusedUnlessItSaysPrivate`,
+  `TestAFileEntryCannotReachMetadataWhateverItSays`,
+  `TestAServicesFileEntryIsCalledThroughTheProductionGuard`); the per-class
+  decision at the engine layer is MEASURED by
+  `TestAClassAwareExemptionAdmitsOnlyItsOwnClass`.
+- **A refusal on this path is transient, unlike a guest fetch's.** Every
+  `client.Do` error for a registered service is wrapped in
+  `engine.NewTransientError`, so a workflow's retry policy will retry a refused
+  dial; the "permanent, not transient" sentence in the guest-fetch section above
+  is about `h.fetch`, not this path. A file entry missing `loopback: true` or
+  `private: true` therefore shows up as a retried failure in the log rather than
+  a terminal one (pinned by
+  `TestAFileEntryOnLoopbackIsRefusedUnlessItSaysLoopback`).
+- **The `--service-endpoints` flag keeps the old, class-blind exemption**: a flag
+  entry is exempt **by host name** for every exemptible range, with no per-class
+  field. That is a documented compatibility exception (design rows 17 and 24), not
+  an oversight, so a deployment migrating from the flag to the file must set
+  `loopback`/`private` where it relied on the flag's blanket exemption. MEASURED
+  (`TestALegacyFlagEntryIsStillExemptByName`, `TestAllThreeCallersBuildTheSameURL`).
 - An operation outside an entry's `operations` is refused before any request is
   sent, in all three callers (`TestATemplateServiceCallReachesOnlyItsDeclaredOperations`,
   `TestAReplayOutsideOperationsIsRefusedBeforeDialling`,
   `TestAResolveCallOutsideOperationsIsRefusedBeforeDialling`).
 - Workers that serve one tenant must carry identical declarations. The boot line
   `service declarations` carries a hash of them; compare it across workers.
-- A success reply (`200`, `201`, `203` or `204`) larger than 1 MiB is a
-  permanent error that names the cap, as `cleat_fetch`'s is
-  (`TestARegisteredServiceCallRefusesABodyOverTheCap`). On the
-  `--idempotency-key-ops` replay path the same reply gives "cannot say" and not
-  a cut answer (`TestAReplayUnderTheOriginalKeyRefusesABodyOverTheCap`). An error
-  status is still cut at 1 MiB and classified by its status (same test), and a
-  lookup under `--ambiguity-lookup` still cuts a `200` there silently (READ,
-  `ResolveCall`). A redirect is never followed
+- A success reply (`200`, `201`, `203` or `204`) larger than the response-body
+  cap is a permanent error that names the cap, as `cleat_fetch`'s is
+  (`TestARegisteredServiceCallRefusesABodyOverTheCap`). The cap is **1 MiB by
+  default**; a declaration's `max_response_bytes` overrides it for that service.
+  On the `--idempotency-key-ops` replay path the same reply gives "cannot say" and
+  not a cut answer (`TestAReplayUnderTheOriginalKeyRefusesABodyOverTheCap`). An
+  error status is still cut at the cap and classified by its status (same test),
+  and a lookup under `--ambiguity-lookup` still cuts a `200` there silently, now
+  at the per-service limit (READ, `ResolveCall`). A redirect is never followed
   (`TestARegisteredServiceCallDoesNotFollowARedirect`).
 
 ## What this is not

@@ -663,8 +663,10 @@ var (
 			"Merged with --service-endpoints; a name in both is refused. url and grants are required "+
 			"(grants: only \"open\" in this release); path_template needs operations; an operation "+
 			"outside operations is refused before any request is sent. An unknown field is a boot "+
-			"error. In this release an entry has the same egress exemption as a --service-endpoints "+
-			"entry. Every error stops the worker at boot.")
+			"error. An entry reaches loopback or private (RFC1918-and-like) space only when it sets "+
+			"\"loopback\":true or \"private\":true; both default false, so a file entry is narrower "+
+			"than the class-blind exemption of a --service-endpoints entry. It may also set ca_file, "+
+			"timeout and max_response_bytes. Every error stops the worker at boot.")
 
 	benchSvcURL        = flag.String("bench-svc-url", "", "Base URL for bench-svc HTTP service (e.g., http://localhost:8080). When set, unknown service calls are forwarded to this endpoint.")
 	tenantPoolMaxConns = flag.Int("tenant-pool-max-conns", 25, "Max open connections per tenant pool. "+
