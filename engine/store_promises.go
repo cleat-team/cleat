@@ -318,10 +318,22 @@ func (s *PostgresStore) ListPromises(ctx context.Context, workflowID string) ([]
 // ErrScheduleExists next door is a different case and stays -- schedule names
 // ARE unique, by decision.
 
+// CreateUpdateRequest records an update request that carries no caller. It is CreateUpdateRequestWithCaller with "", so the caller column is NULL
+// and the rows are what they were before cleat#4514.
 func (s *PostgresStore) CreateUpdateRequest(ctx context.Context, workflowID, updateName, payload, promiseID string) error {
+	_, err := s.CreateUpdateRequestWithCaller(ctx, workflowID, updateName, payload, promiseID, "")
+	return err
+}
+
+// CreateUpdateRequestWithCaller records an update request and the caller that made it (docs/design/attested-actor.md row 2). caller is the TEXT of a
+// JSON document (Caller.Document()); "" records no caller, exactly as CreateUpdateRequest does.
+//
+// The caller is its own column, sealed like the payload beside it when sensitive-payload encryption is on, and it never touches the payload's bytes
+// (design row 2). It returns the request id the store made, which identifies the row for the audit join (design row 7).
+func (s *PostgresStore) CreateUpdateRequestWithCaller(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (requestID string, err error) {
 	tx, err := s.beginTxWithRLS(ctx)
 	if err != nil {
-		return fmt.Errorf("create update request: begin: %w", err)
+		return "", fmt.Errorf("create update request: begin: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -330,9 +342,9 @@ func (s *PostgresStore) CreateUpdateRequest(ctx context.Context, workflowID, upd
 	// is then rejected by the very column it exists to satisfy. That is the
 	// second half of 2.60c, which fixed it for signals and left this copy
 	// behind. IMPROVEMENT-PLAN 3.19.
-	requestID, err := newUpdateRequestID()
+	requestID, err = newUpdateRequestID()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// cleat#2312: payload is sensitive-at-rest. encodeJSONPayload guarantees
@@ -340,19 +352,26 @@ func (s *PostgresStore) CreateUpdateRequest(ctx context.Context, workflowID, upd
 	// already assumes.
 	tc, err := s.tenantCipherForWrite()
 	if err != nil {
-		return fmt.Errorf("create update request: derive tenant key: %w", err)
+		return "", fmt.Errorf("create update request: derive tenant key: %w", err)
 	}
 	sealedPayload, err := encryptJSONColumnForStorage(encodeJSONPayload(payload), tc)
 	if err != nil {
-		return fmt.Errorf("create update request: encrypt payload: %w", err)
+		return "", fmt.Errorf("create update request: encrypt payload: %w", err)
+	}
+	// The caller is a bare TEXT column sealed in the same wire shape as event_history's string columns (base64, no JSON wrapping). "" stays "" and
+	// binds SQL NULL below, never '' and never sealed.
+	sealedCaller, err := encryptTextColumnForStorage(caller, tc)
+	if err != nil {
+		return "", fmt.Errorf("create update request: encrypt caller: %w", err)
 	}
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, payload, promise_id, status, tenant_id)
-		VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-	`, workflowID, requestID, updateName, sealedPayload, promiseID, s.tenantID)
+		INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, payload, promise_id, status, tenant_id, caller)
+		VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)
+	`, workflowID, requestID, updateName, sealedPayload, promiseID, s.tenantID,
+		sql.NullString{String: sealedCaller, Valid: caller != ""})
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Wake the workflow, exactly as DeliverSignal does, with the same
@@ -367,10 +386,10 @@ func (s *PostgresStore) CreateUpdateRequest(ctx context.Context, workflowID, upd
 	// which for a workflow waiting on a signal or a long sleep may be never.
 	// Since cleat#3245 B3c the lease row holds the only copy written.
 	if err := bumpLeasePromiseSeqAndWake(ctx, tx, workflowID); err != nil {
-		return err
+		return "", err
 	}
 	pgNotify(ctx, tx, s.notifyChannel)
-	return tx.Commit()
+	return requestID, tx.Commit()
 }
 
 // bumpLeasePromiseSeqAndWakeByPromiseID is ResolvePromise/RejectPromise's
@@ -420,7 +439,7 @@ func (s *PostgresStore) GetPendingUpdateRequests(ctx context.Context, workflowID
 
 	rows, err := tx.QueryContext(ctx, `
 		SELECT workflow_id, COALESCE(request_id, update_name), update_name, COALESCE(payload::text, ''), COALESCE(promise_id, ''), status,
-		       COALESCE(result::text, ''), COALESCE(error_msg, ''), created_at
+		       COALESCE(result::text, ''), COALESCE(error_msg, ''), created_at, caller
 		FROM workflow_update_requests
 		WHERE workflow_id = $1 AND tenant_id = $2 AND status = 'pending'
 		ORDER BY priority ASC, created_at
@@ -433,8 +452,11 @@ func (s *PostgresStore) GetPendingUpdateRequests(ctx context.Context, workflowID
 	var requests []UpdateRequestInfo
 	for rows.Next() {
 		var r UpdateRequestInfo
+		// caller is scanned as a NullString, never COALESCEd to a literal: NULL means no caller, and the sealed value is unsealed below only when
+		// the column is present. cleat#4514.
+		var caller sql.NullString
 		if err := rows.Scan(&r.WorkflowID, &r.RequestID, &r.UpdateName, &r.Payload, &r.PromiseID,
-			&r.Status, &r.Result, &r.ErrorMsg, &r.CreatedAt); err != nil {
+			&r.Status, &r.Result, &r.ErrorMsg, &r.CreatedAt, &caller); err != nil {
 			return nil, err
 		}
 		// cleat#3903: the payload goes through decodeJSONPayload, on the RAW
@@ -507,6 +529,15 @@ func (s *PostgresStore) GetPendingUpdateRequests(ctx context.Context, workflowID
 			r.ErrorMsg = decrypted
 		} else {
 			return nil, fmt.Errorf("get pending update requests: %w", derr)
+		}
+		// cleat#4514: the caller is a bare TEXT column sealed in the same shape as error_msg, and NULL reads as "". It is never decoded or
+		// re-marshalled (design row 8: a later field inside the same document must verify without a second read-side release).
+		if caller.Valid {
+			decrypted, derr := s.decryptTextColumnFromStorage(caller.String, "caller")
+			if derr != nil {
+				return nil, fmt.Errorf("get pending update requests: %w", derr)
+			}
+			r.Caller = decrypted
 		}
 		requests = append(requests, r)
 	}

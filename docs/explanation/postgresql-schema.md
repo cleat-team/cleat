@@ -336,6 +336,7 @@ CREATE TABLE workflow_signals (
     delivered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     tenant_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     id BIGSERIAL,
+    caller TEXT,   -- cleat#4514: the caller document's text, sealed like payload; NULL = no caller
     PRIMARY KEY (id),
     FOREIGN KEY (workflow_id) REFERENCES workflow_instances(id) ON DELETE CASCADE
 );
@@ -343,6 +344,11 @@ CREATE TABLE workflow_signals (
 CREATE INDEX idx_workflow_signals_queue
     ON workflow_signals (workflow_id, signal_name);
 ```
+
+`caller` (cleat#4514) holds the authenticated caller as the TEXT of a JSON document (`{"sub":"..."}`), written at admission
+by `DeliverSignalReceiptWithCaller` and sealed like `payload` when sensitive-payload encryption is on; NULL means no
+caller, which is every row written before migration 018 and every plain `DeliverSignal`. The poller copies it onto the
+`signal_received` history event. READ: `engine/store_signals.go`.
 
 **The key is a surrogate id, not `(workflow_id, signal_name)`, and that is the
 whole of the table's semantics.** A signal is a *delivery*, and a name is not an
@@ -596,10 +602,15 @@ CREATE TABLE workflow_update_requests (
     error_msg TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at TIMESTAMPTZ,
+    caller TEXT,   -- cleat#4514: the caller document's text, sealed like payload; NULL = no caller
     PRIMARY KEY (workflow_id, request_id),
     FOREIGN KEY (workflow_id) REFERENCES workflow_instances(id) ON DELETE CASCADE
 );
 ```
+
+`caller` (cleat#4514) holds the authenticated caller as the TEXT of a JSON document, written at admission by
+`CreateUpdateRequestWithCaller` and sealed like `payload` when sensitive-payload encryption is on; NULL means no caller.
+The poller copies it onto the `update_received` history event. READ: `engine/store_promises.go`.
 
 The key was `(workflow_id, update_name)` until cleat#1416. Because completion is
 an `UPDATE … SET status = 'completed'` rather than a delete, that key consumed a
