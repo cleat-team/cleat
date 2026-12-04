@@ -657,6 +657,14 @@ var (
 			"service.operation: the operation is a route on the service. Every outbound call "+
 			"goes through the egress guard, so the host must also satisfy --egress-allowlist "+
 			"and the non-overridable floor. A malformed entry stops the worker at boot.")
+	servicesFileFlag = flag.String("services-file", "",
+		"Path to a JSON file declaring services: {\"services\":{\"<name>\":{\"url\":\"https://...\","+
+			"\"grants\":\"open\",\"path_template\":\"/v1/{operation}\",\"operations\":[\"GetCoverage\"]}}}. "+
+			"Merged with --service-endpoints; a name in both is refused. url and grants are required "+
+			"(grants: only \"open\" in this release); path_template needs operations; an operation "+
+			"outside operations is refused before any request is sent. An unknown field is a boot "+
+			"error. In this release an entry has the same egress exemption as a --service-endpoints "+
+			"entry. Every error stops the worker at boot.")
 
 	benchSvcURL        = flag.String("bench-svc-url", "", "Base URL for bench-svc HTTP service (e.g., http://localhost:8080). When set, unknown service calls are forwarded to this endpoint.")
 	tenantPoolMaxConns = flag.Int("tenant-pool-max-conns", 25, "Max open connections per tenant pool. "+

@@ -277,7 +277,7 @@ func testAmbiguityLookupEndToEnd(t *testing.T, caseName string, lookupStatus int
 	logsA := &syncBuffer{}
 	workerA := newRealDeferPhaseWorker(t, db, store, logsA)
 	workerA.id = "ambiguity-lookup-acceptance-worker-a-" + caseName
-	workerA.serviceEndpoints = map[string]string{"billing": svc.URL}
+	workerA.serviceEndpoints = endpointsFor(map[string]string{"billing": svc.URL})
 	workerA.ambiguityLookup = lookups
 	workerA.egress = &engine.EgressGuard{
 		AllowLoopback:  true,
@@ -307,7 +307,7 @@ func testAmbiguityLookupEndToEnd(t *testing.T, caseName string, lookupStatus int
 	logsB := &syncBuffer{}
 	workerB := newRealDeferPhaseWorker(t, db, store, logsB)
 	workerB.id = "ambiguity-lookup-acceptance-worker-b-" + caseName
-	workerB.serviceEndpoints = map[string]string{"billing": svc.URL}
+	workerB.serviceEndpoints = endpointsFor(map[string]string{"billing": svc.URL})
 	workerB.ambiguityLookup = lookups
 	workerB.egress = &engine.EgressGuard{
 		AllowLoopback:  true,

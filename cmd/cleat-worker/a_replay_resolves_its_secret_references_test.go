@@ -34,7 +34,7 @@ func TestReplayUnderOriginalKeyResolvesItsSecretReference(t *testing.T) {
 	}
 	c := &dbServiceCaller{
 		secrets:           nilDBSecretStore(t),
-		serviceEndpoints:  map[string]string{"stripe": srv.URL},
+		serviceEndpoints:  endpointsFor(map[string]string{"stripe": srv.URL}),
 		idempotencyKeyOps: ops,
 		egress:            allowLoopbackForTest(),
 	}
@@ -83,7 +83,7 @@ func TestAWorkerWithoutSecretsLeavesReplayRequestsAlone(t *testing.T) {
 		t.Fatalf("parseIdempotencyKeyOps: %v", err)
 	}
 	c := &dbServiceCaller{
-		serviceEndpoints:  map[string]string{"stripe": srv.URL},
+		serviceEndpoints:  endpointsFor(map[string]string{"stripe": srv.URL}),
 		idempotencyKeyOps: ops,
 		egress:            allowLoopbackForTest(),
 	}

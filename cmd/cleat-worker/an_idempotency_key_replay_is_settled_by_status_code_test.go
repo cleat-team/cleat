@@ -91,7 +91,7 @@ func TestReplayUnderOriginalKey_StatusCodeDecidesTheOutcome(t *testing.T) {
 				t.Fatalf("parseIdempotencyKeyOps: %v", err)
 			}
 			c := &dbServiceCaller{
-				serviceEndpoints:  map[string]string{"payment": srv.URL},
+				serviceEndpoints:  endpointsFor(map[string]string{"payment": srv.URL}),
 				idempotencyKeyOps: ops,
 				egress:            allowLoopbackForTest(),
 			}
@@ -137,7 +137,7 @@ func TestReplayUnderOriginalKey_UnconfiguredOperationCannotSay(t *testing.T) {
 		t.Fatalf("parseIdempotencyKeyOps: %v", err)
 	}
 	c := &dbServiceCaller{
-		serviceEndpoints:  map[string]string{"payment": srv.URL},
+		serviceEndpoints:  endpointsFor(map[string]string{"payment": srv.URL}),
 		idempotencyKeyOps: ops,
 		egress:            allowLoopbackForTest(),
 	}

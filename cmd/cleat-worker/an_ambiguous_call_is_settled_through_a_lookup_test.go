@@ -59,7 +59,7 @@ func TestResolveCall_StatusCodeDecidesTheOutcome(t *testing.T) {
 				t.Fatalf("parseAmbiguityLookup: %v", err)
 			}
 			c := &dbServiceCaller{
-				serviceEndpoints: map[string]string{"payment": srv.URL},
+				serviceEndpoints: endpointsFor(map[string]string{"payment": srv.URL}),
 				ambiguityLookup:  lookups,
 				egress:           allowLoopbackForTest(),
 			}
@@ -103,7 +103,7 @@ func TestResolveCall_UnconfiguredOperationCannotSay(t *testing.T) {
 		t.Fatalf("parseAmbiguityLookup: %v", err)
 	}
 	c := &dbServiceCaller{
-		serviceEndpoints: map[string]string{"payment": srv.URL},
+		serviceEndpoints: endpointsFor(map[string]string{"payment": srv.URL}),
 		ambiguityLookup:  lookups,
 		egress:           allowLoopbackForTest(),
 	}
@@ -141,7 +141,7 @@ func TestResolveCall_BodyIsLimited(t *testing.T) {
 		t.Fatalf("parseAmbiguityLookup: %v", err)
 	}
 	c := &dbServiceCaller{
-		serviceEndpoints: map[string]string{"payment": srv.URL},
+		serviceEndpoints: endpointsFor(map[string]string{"payment": srv.URL}),
 		ambiguityLookup:  lookups,
 		egress:           allowLoopbackForTest(),
 	}
@@ -169,7 +169,7 @@ func TestResolveCall_ARedirectIsNotFollowedAndCannotSay(t *testing.T) {
 	t.Run("redirect to a 404", func(t *testing.T) {
 		b := newCountingServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
 		a := redirectingServer(t, http.StatusFound, b.URL)
-		c := &dbServiceCaller{serviceEndpoints: map[string]string{"payment": a.URL}, ambiguityLookup: lookups, egress: allowLoopbackForTest()}
+		c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"payment": a.URL}), ambiguityLookup: lookups, egress: allowLoopbackForTest()}
 		_, outcome, err := c.ResolveCall(context.Background(), "payment", "charge", "key-abc")
 		if err != nil || outcome != engine.AmbiguityCannotSay {
 			t.Errorf("outcome %v err %v, want CannotSay and nil", outcome, err)
@@ -180,7 +180,7 @@ func TestResolveCall_ARedirectIsNotFollowedAndCannotSay(t *testing.T) {
 	})
 	t.Run("known positive: a direct 404 is NotSent", func(t *testing.T) {
 		a := newCountingServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
-		c := &dbServiceCaller{serviceEndpoints: map[string]string{"payment": a.URL}, ambiguityLookup: lookups, egress: allowLoopbackForTest()}
+		c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"payment": a.URL}), ambiguityLookup: lookups, egress: allowLoopbackForTest()}
 		_, outcome, _ := c.ResolveCall(context.Background(), "payment", "charge", "key-abc")
 		if outcome != engine.AmbiguityNotSent {
 			t.Errorf("outcome %v, want NotSent", outcome)

@@ -316,8 +316,9 @@ type dbServiceCaller struct {
 	// because the floor sits underneath it. cleat#1565.
 	operatorEgress *engine.HostAllowlist
 
-	// serviceEndpoints maps a service name to the base URL that serves it, from
-	// --service-endpoints. Empty means no service is registered and every named
+	// serviceEndpoints maps a service name to its declaration (base URL, grants,
+	// optional path template and operations list), from --service-endpoints and
+	// --services-file merged. Empty means no service is registered and every named
 	// call falls through to --bench-svc-url or to a permanent refusal.
 	//
 	// A MAP RATHER THAN A DB LOOKUP, deliberately, and this is the first half of
@@ -327,7 +328,7 @@ type dbServiceCaller struct {
 	// service_endpoints table is the half that makes the set changeable without
 	// a restart and different per tenant -- and it needs a cache, because this
 	// sits on the call path.
-	serviceEndpoints map[string]string
+	serviceEndpoints map[string]serviceDecl
 
 	// ambiguityLookup maps "service.operation" to the lookup mapping
 	// configured for it, from --ambiguity-lookup. Nil or empty means this
@@ -390,6 +391,17 @@ func (c *dbServiceCaller) CallWithIdempotencyKey(ctx context.Context, service, o
 }
 
 func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJSON, idempotencyKey string) (string, error) {
+	// THE OPERATIONS ALLOWLIST COMES FIRST, before a tenant secret is
+	// substituted into a request that is then refused and before any dial.
+	// http.fetch keeps its precedence over a service of the same name, as it
+	// does below. cleat#4515.
+	if !(service == "http" && operation == "fetch") {
+		if d, ok := c.serviceEndpoints[service]; ok {
+			if err := d.permits(service, operation); err != nil {
+				return "", err
+			}
+		}
+	}
 	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
 	if err != nil {
 		return "", err
@@ -401,11 +413,11 @@ func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJ
 	// nothing for a deployment that has none. --bench-svc-url stays what it was:
 	// a single forwarder for every service, which a benchmark wants and a real
 	// deployment does not.
-	if base, ok := c.serviceEndpoints[service]; ok {
-		return c.forwardToService(ctx, base, service, operation, requestJSON, idempotencyKey)
+	if d, ok := c.serviceEndpoints[service]; ok {
+		return c.forwardToService(ctx, d, service, operation, requestJSON, idempotencyKey)
 	}
 	if c.benchSvcURL != "" {
-		return c.forwardToService(ctx, c.benchSvcURL, service, operation, requestJSON, idempotencyKey)
+		return c.forwardToService(ctx, serviceDecl{base: c.benchSvcURL, grants: serviceGrantsOpen, legacy: true}, service, operation, requestJSON, idempotencyKey)
 	}
 	// Names the way out, because "not configured" without it sends a reader to
 	// look for a plugin they do not need to write.
@@ -488,11 +500,11 @@ func refuseDotSegments(service, operation string) error {
 // else here was already right for the job: the conventional route, the trace
 // header, the idempotency key, and an error classification that decides whether
 // the engine retries.
-func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service, operation, requestJSON, idempotencyKey string) (string, error) {
+func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, service, operation, requestJSON, idempotencyKey string) (string, error) {
 	if err := refuseDotSegments(service, operation); err != nil {
 		return "", err
 	}
-	target := fmt.Sprintf("%s/call/%s/%s", baseURL, url.PathEscape(service), url.PathEscape(operation))
+	target := d.requestURL(service, operation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
 		return "", engine.NewPermanentError(service+"."+operation, "", fmt.Errorf("create request: %w", err))
@@ -538,7 +550,7 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 		// --service-endpoints destination on a private address would be denied,
 		// which is most of them -- a sidecar on loopback, or a cluster-internal
 		// name, which is RFC1918 by construction.
-		Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
+		Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, d.base).DialContext},
 	}
 	t0 := time.Now()
 	resp, err := client.Do(req)
@@ -613,20 +625,26 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 	if !ok {
 		return "", engine.AmbiguityCannotSay, nil
 	}
-	baseURL, ok := c.serviceEndpoints[service]
+	d, ok := c.serviceEndpoints[service]
 	if !ok {
 		// Configured for a service this worker has no endpoint for at all --
 		// not reachable if --ambiguity-lookup and --service-endpoints are
 		// validated together at boot, but ResolveCall itself does not trust
 		// that validation ran (a future caller might construct this struct
 		// directly), so it degrades to "cannot say" rather than panicking on
-		// a nil baseURL.
+		// a zero declaration.
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: no endpoint registered for service %q",
 			service, operation, service)
 	}
 
-	url := fmt.Sprintf("%s/call/%s/%s", baseURL, service, e.LookupOperation)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
+	// Bounded by operations: at call time as well as at boot, because this
+	// method does not trust that boot validation ran.
+	if err := d.permits(service, e.LookupOperation); err != nil {
+		return "", engine.AmbiguityCannotSay, err
+	}
+
+	target := d.requestURL(service, e.LookupOperation)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader("{}"))
 	if err != nil {
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: create request: %w", service, operation, err)
 	}
@@ -642,7 +660,7 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 	client := &http.Client{
 		Timeout:       c.serviceCallTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport:     &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
+		Transport:     &http.Transport{DialContext: c.serviceEgressGuard(ctx, d.base).DialContext},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -703,7 +721,7 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	if !c.idempotencyKeyOps[service+"."+operation] {
 		return "", engine.IdempotencyReplayCannotSay, nil
 	}
-	baseURL, ok := c.serviceEndpoints[service]
+	d, ok := c.serviceEndpoints[service]
 	if !ok {
 		// Not reachable if --idempotency-key-ops and --service-endpoints are
 		// validated together at boot, but this method does not trust that
@@ -713,6 +731,11 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	}
 
 	if err := refuseDotSegments(service, operation); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
+	}
+	// An operation outside the declared list is "cannot say" with that error,
+	// before any secret is resolved and before any dial.
+	if err := d.permits(service, operation); err != nil {
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
@@ -729,7 +752,7 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
-	target := fmt.Sprintf("%s/call/%s/%s", baseURL, url.PathEscape(service), url.PathEscape(operation))
+	target := d.requestURL(service, operation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: create request: %w", service, operation, err)
@@ -746,7 +769,7 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	client := &http.Client{
 		Timeout:       c.serviceCallTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport:     &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
+		Transport:     &http.Transport{DialContext: c.serviceEgressGuard(ctx, d.base).DialContext},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -2344,9 +2367,10 @@ type Worker struct {
 	// caller, so the caller's own field is out of reach from there.
 	egress *engine.EgressGuard
 
-	// serviceEndpoints maps a service name to its base URL, from
-	// --service-endpoints. Passed to every dbServiceCaller this worker builds.
-	serviceEndpoints map[string]string
+	// serviceEndpoints maps a service name to its declaration, from
+	// --service-endpoints and --services-file. Passed to every dbServiceCaller
+	// this worker builds.
+	serviceEndpoints map[string]serviceDecl
 
 	// ambiguityLookup maps "service.operation" to its configured lookup
 	// mapping, from --ambiguity-lookup. Passed to every dbServiceCaller this

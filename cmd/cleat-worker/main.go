@@ -1600,14 +1600,25 @@ func main() {
 		logger.Error("--service-endpoints is not usable", "error", seErr)
 		os.Exit(1)
 	}
-	if len(serviceEndpoints) > 0 {
-		names := make([]string, 0, len(serviceEndpoints))
-		for n := range serviceEndpoints {
-			names = append(names, n)
+	// --services-file is merged HERE, before any caller is built and before
+	// --ambiguity-lookup and --idempotency-key-ops are validated, so every one
+	// of them resolves against the merged set.
+	if *servicesFileFlag != "" {
+		fileDecls, err := loadServicesFile(*servicesFileFlag)
+		if err != nil {
+			logger.Error("--services-file is not usable", "error", err)
+			os.Exit(1)
 		}
-		sort.Strings(names)
-		logger.Info("service endpoints registered", "services", strings.Join(names, ","))
+		merged, err := mergeServiceDecls(serviceEndpoints, fileDecls)
+		if err != nil {
+			logger.Error("--services-file is not usable", "error", err)
+			os.Exit(1)
+		}
+		serviceEndpoints = merged
 	}
+	// ALWAYS LOGGED, zero services included: the hash is what two workers
+	// compare to prove they carry the same declarations.
+	logger.Info("service declarations", "count", len(serviceEndpoints), "services", serviceDeclsSummary(serviceEndpoints), "hash", serviceDeclsHash(serviceEndpoints))
 
 	// cleat#1984. Parsed and validated at boot, same reasoning as
 	// --service-endpoints above: a malformed or wired-to-nothing lookup is a
@@ -1652,6 +1663,16 @@ func main() {
 		}
 		sort.Strings(keys)
 		logger.Info("idempotency-key replay registered", "operations", strings.Join(keys, ","), "retention", idempotencyKeyRetention.String())
+	}
+
+	// After --service-endpoints, --services-file, --ambiguity-lookup and
+	// --idempotency-key-ops are ALL parsed. Unconditional and a top-level
+	// statement of main, so it runs when either flag is unset; the assignment
+	// form is what TestMainChecksTheServiceFlagsAgainstTheDeclarations scans for.
+	svcFlagErr := validateServiceFlagsAgainstDecls(serviceEndpoints, ambiguityLookup, idempotencyKeyOps)
+	if svcFlagErr != nil {
+		logger.Error("service flags are not usable", "error", svcFlagErr)
+		os.Exit(1)
 	}
 
 	egressAllow := &engine.TenantEgressStore{DB: db, Dialect: engine.Dialect(*driver)}
