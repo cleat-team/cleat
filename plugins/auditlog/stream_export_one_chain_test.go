@@ -4,6 +4,7 @@ package auditlog
 // its checkpoint names the chain. A cursor is only valid on the chain that issued it.
 
 import (
+	"encoding/base64"
 	"net/url"
 	"sort"
 	"strings"
@@ -78,6 +79,17 @@ func TestAnExportNamesItsStreamAndCarriesOnlyItsRows(t *testing.T) {
 		}
 		if code, body := e.get(p, tenant, "/audit/export?cursor="+url.QueryEscape(accessCursor)); code != 200 {
 			t.Errorf("an access cursor on an access export: %d %s, want 200", code, body)
+		}
+
+		// An OLD-form export cursor carries no stream and reads as access. It keeps working on
+		// an access export and is refused on a domain one -- the same decision 4 the events
+		// cursor makes, pinned here for the export's own parser.
+		oldForm := base64.RawURLEncoding.EncodeToString([]byte("c:1"))
+		if code, body := e.get(p, tenant, "/audit/export?cursor="+url.QueryEscape(oldForm)); code != 200 {
+			t.Errorf("an old-form cursor on an access export: %d %s, want 200", code, body)
+		}
+		if code, body := e.get(p, tenant, "/audit/export?stream=domain&cursor="+url.QueryEscape(oldForm)); code != 400 || !strings.Contains(body, "another stream") {
+			t.Errorf("an old-form cursor on a domain export: %d %s, want 400 naming another stream", code, body)
 		}
 
 		// A stream that names no chain is a 400, not a silent default.
