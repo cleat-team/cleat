@@ -241,6 +241,20 @@ func (s *PostgresStore) DeliverSignalIdempotent(ctx context.Context, workflowID,
 // DeliverSignalReceipt implements SignalReceiptStore: a delivery, keyed when idempotencyKey is not empty, that says where the signal went (cleat#4340). An empty key delivers unconditionally and
 // records nothing -- see the interface doc for why "" is an absence rather than a value. The signal goes to the END of the addressed run's chain; see signal_forward.go.
 func (s *PostgresStore) DeliverSignalReceipt(ctx context.Context, workflowID, signalName, payload, idempotencyKey string) (SignalReceipt, error) {
+	r, err := s.DeliverSignalReceiptWithCaller(ctx, workflowID, signalName, payload, idempotencyKey, "")
+	// The plain path does not fill SignalID: SignalReceipt's own doc says only the WithCaller path does, and this keeps its receipt byte-identical to
+	// what it was before cleat#4514.
+	r.SignalID = 0
+	return r, err
+}
+
+// DeliverSignalReceiptWithCaller is DeliverSignalReceipt plus the caller that made the request (docs/design/attested-actor.md row 2). caller is the TEXT
+// of a JSON document (Caller.Document()); "" records no caller, exactly as DeliverSignalReceipt does.
+//
+// The caller is written on the row this delivery INSERTS, so a signal forwarded to a continued run's successor carries it to the run that holds it
+// (design row 2). It is its own column, sealed like the payload beside it, and never touches the payload's bytes. The returned SignalID is that row's
+// surrogate key, which is what the caller joins the audit row on (design row 7).
+func (s *PostgresStore) DeliverSignalReceiptWithCaller(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
 	// The chain's end as an UNLOCKED read finds it, taken BEFORE the transaction so the second connection it needs is not held while this call holds one. It is only where lockChainEnd starts: the
 	// answer is checked again under the lock.
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
@@ -291,7 +305,7 @@ func (s *PostgresStore) DeliverSignalReceipt(ctx context.Context, workflowID, si
 	if err != nil {
 		return SignalReceipt{}, fmt.Errorf("deliver signal: derive tenant key: %w", err)
 	}
-	to, err := s.deliverForwardedTx(ctx, tx, workflowID, hint, signalName, payload, tc)
+	to, signalID, err := s.deliverForwardedTx(ctx, tx, workflowID, hint, signalName, payload, caller, tc)
 	if err != nil {
 		// The idempotency key claimed above is rolled back with this transaction, so a refused delivery does not spend the token.
 		return SignalReceipt{}, err
@@ -307,11 +321,13 @@ func (s *PostgresStore) DeliverSignalReceipt(ctx context.Context, workflowID, si
 	if err := tx.Commit(); err != nil {
 		return SignalReceipt{}, err
 	}
-	return receiptFor(workflowID, to), nil
+	r := receiptFor(workflowID, to)
+	r.SignalID = signalID
+	return r, nil
 }
 
 // deliverForwardedTx stores a signal on the END of the chain the addressed run belongs to, under the lock that orders it against that run's continue-as-new (cleat#4340).
-func (s *PostgresStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, workflowID, hint, signalName, payload string, tc *tenantCipher) (string, error) {
+func (s *PostgresStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, workflowID, hint, signalName, payload, caller string, tc *tenantCipher) (string, int64, error) {
 	end, err := lockChainEnd(workflowID, hint,
 		func(run string) (string, bool, error) {
 			var status string
@@ -327,12 +343,13 @@ func (s *PostgresStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, work
 			return successorScan(tx.QueryRowContext(ctx, `SELECT id FROM workflow_leases WHERE continued_from = $1 AND tenant_id = $2`, run, s.tenantID))
 		})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if err := deliverSignalTx(ctx, tx, s.tenantID, end, signalName, payload, tc); err != nil {
-		return "", refusalFor(err, workflowID, end)
+	signalID, err := deliverSignalTx(ctx, tx, s.tenantID, end, signalName, payload, caller, tc)
+	if err != nil {
+		return "", 0, refusalFor(err, workflowID, end)
 	}
-	return end, nil
+	return end, signalID, nil
 }
 
 // isSignalsWorkflowFKViolationPG checks for a foreign-key violation
@@ -371,16 +388,21 @@ func (s *PostgresStore) DeliverSignal(ctx context.Context, workflowID, signalNam
 // copy of these two writes is exactly the shape this repo keeps paying for --
 // GetChildResult and GetChildCount held two definitions of "terminal" forty
 // lines apart, and only one of them decided anything (cleat#1213).
-func deliverSignalTx(ctx context.Context, tx *sql.Tx, tenantID, workflowID, signalName, payload string, tc *tenantCipher) error {
+func deliverSignalTx(ctx context.Context, tx *sql.Tx, tenantID, workflowID, signalName, payload, caller string, tc *tenantCipher) (int64, error) {
 	payload = encodeJSONPayload(payload)
 	// cleat#2312. encodeJSONPayload above guarantees non-empty valid JSON,
 	// so encryptJSONColumnForStorage's one empty-string special case never
 	// applies here.
 	sealedPayload, err := encryptJSONColumnForStorage(payload, tc)
 	if err != nil {
-		return fmt.Errorf("deliver signal: encrypt payload: %w", err)
+		return 0, fmt.Errorf("deliver signal: encrypt payload: %w", err)
 	}
 	payload = sealedPayload
+	// cleat#4514: the caller is a bare TEXT column, sealed in event_history's string-column wire shape. "" stays "" and binds SQL NULL below.
+	sealedCaller, err := encryptTextColumnForStorage(caller, tc)
+	if err != nil {
+		return 0, fmt.Errorf("deliver signal: encrypt caller: %w", err)
+	}
 	// It carried ON CONFLICT (workflow_id, signal_name) DO UPDATE until 3.215,
 	// which discarded the earlier payload with no error -- so a workflow
 	// collecting one approval per reviewer saw only the last. The conflict is
@@ -425,31 +447,37 @@ func deliverSignalTx(ctx context.Context, tx *sql.Tx, tenantID, workflowID, sign
 	// reopening the oracle: it is identical for "foreign tenant" and "does
 	// not exist" -- neither this check nor anything upstream of it can tell
 	// them apart -- so a caller still learns nothing about which is true.
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id)
-		SELECT $1, $2, $3, $4
+	// cleat#4514 moved this INSERT from ExecContext + RowsAffected()==0 to RETURNING id read through QueryRowContext, because the delivery must report
+	// the row's surrogate key (SignalReceipt.SignalID). Nothing about WHAT is decided changed, only where the answer arrives: with QueryRowContext a
+	// driver error is deferred to Scan, so the zero-row case arrives as sql.ErrNoRows and a foreign-key violation (SQLSTATE 23503, the purge-race
+	// window described above) as the pq error, both at the one Scan below. The classify branch is unchanged and still runs first for the zero-row case
+	// (cleat#4340); an ErrNoRows routed straight to ErrWorkflowNotFound would lose the settled-run refusal distinction.
+	var signalID int64
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id, caller)
+		SELECT $1, $2, $3, $4, $5
 		WHERE EXISTS (SELECT 1 FROM workflow_instances WHERE id = $1 AND tenant_id = $4)
 		  AND NOT EXISTS (SELECT 1 FROM workflow_leases WHERE id = $1 AND tenant_id = $4 AND status IN ('done', 'cancelled'))
-	`, workflowID, signalName, payload, tenantID)
+		RETURNING id
+	`, workflowID, signalName, payload, tenantID,
+		sql.NullString{String: sealedCaller, Valid: caller != ""}).Scan(&signalID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// Nothing was written, and which of two reasons it was decides the error (cleat#4340): no run of the caller's tenant by this id, or a run that is SETTLED and would have stored the signal where
+			// nothing reads it. The lease row holds the status, and a run with no lease row cannot be settled, so it stays NotFound as it was.
+			var status string
+			switch err := tx.QueryRowContext(ctx, `SELECT status FROM workflow_leases WHERE id = $1 AND tenant_id = $2`, workflowID, tenantID).Scan(&status); {
+			case errors.Is(err, sql.ErrNoRows):
+				return 0, ErrWorkflowNotFound
+			case err != nil:
+				return 0, fmt.Errorf("deliver signal: classify refusal: %w", err)
+			}
+			return 0, signalRefusal(workflowID, status, true)
+		}
 		if isSignalsWorkflowFKViolationPG(err) {
-			return ErrWorkflowNotFound
+			return 0, ErrWorkflowNotFound
 		}
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("deliver signal: rows affected: %w", err)
-	} else if n == 0 {
-		// Nothing was written, and which of two reasons it was decides the error (cleat#4340): no run of the caller's tenant by this id, or a run that is SETTLED and would have stored the signal where
-		// nothing reads it. The lease row holds the status, and a run with no lease row cannot be settled, so it stays NotFound as it was.
-		var status string
-		switch err := tx.QueryRowContext(ctx, `SELECT status FROM workflow_leases WHERE id = $1 AND tenant_id = $2`, workflowID, tenantID).Scan(&status); {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrWorkflowNotFound
-		case err != nil:
-			return fmt.Errorf("deliver signal: classify refusal: %w", err)
-		}
-		return signalRefusal(workflowID, status, true)
+		return 0, err
 	}
 	// Two writes, two different windows, and neither replaces the other.
 	//
@@ -494,9 +522,9 @@ func deliverSignalTx(ctx context.Context, tx *sql.Tx, tenantID, workflowID, sign
 	// function, like deliverSignalTx itself, which DeliverSignal and
 	// DeliverSignalIdempotent share.
 	if err := bumpLeaseSignalSeqAndWake(ctx, tx, workflowID); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return signalID, nil
 }
 
 // PollSignal satisfies the SignalStore interface by returning the oldest
@@ -526,12 +554,15 @@ func (s *PostgresStore) PollSignal(ctx context.Context, workflowID, signalName s
 	var id int64
 	var payload string
 	var deliveredAt time.Time
+	// caller is scanned raw, never COALESCEd to a literal: NULL means no caller (every row written before cleat#4514, and every plain write), and
+	// the sealed value is unsealed below only when the column is present.
+	var caller sql.NullString
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, payload, delivered_at FROM workflow_signals
+		SELECT id, payload, delivered_at, caller FROM workflow_signals
 		WHERE workflow_id = $1 AND signal_name = $2
 		ORDER BY id
 		LIMIT 1
-	`, workflowID, signalName).Scan(&id, &payload, &deliveredAt)
+	`, workflowID, signalName).Scan(&id, &payload, &deliveredAt, &caller)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SignalDelivery{}, false, tx.Rollback()
 	}
@@ -544,10 +575,21 @@ func (s *PostgresStore) PollSignal(ctx context.Context, workflowID, signalName s
 	if derr != nil {
 		return SignalDelivery{}, false, fmt.Errorf("poll signal: %w", derr)
 	}
+	// cleat#4514: the caller is a bare TEXT column sealed in the same shape as the payload, and NULL reads as "". It is never decoded or
+	// re-marshalled (design row 8).
+	var deliveryCaller string
+	if caller.Valid {
+		decryptedCaller, derr := s.decryptTextColumnFromStorage(caller.String, "caller")
+		if derr != nil {
+			return SignalDelivery{}, false, fmt.Errorf("poll signal: %w", derr)
+		}
+		deliveryCaller = decryptedCaller
+	}
 	return SignalDelivery{
 		ID:            id,
 		Payload:       decodeJSONPayload(decrypted),
 		DeliveredAtMs: deliveredAt.UnixMilli(),
+		Caller:        deliveryCaller,
 	}, true, tx.Commit()
 }
 

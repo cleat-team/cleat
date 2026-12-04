@@ -248,8 +248,11 @@ func MiddlewareWithMux(db *sql.DB) func(http.Handler) http.Handler {
   `event_history` columns (including a `child_workflow` event's `child_input`/
   `payload`, cleat#2328); `workflow_instances` (`input`, `result`, `error_msg`,
   `error_code`, `error_op`, `cancellation_reason`, `query_state`);
-  `workflow_signals.payload`; `workflow_promises.result`/`error_msg`;
-  `workflow_update_requests.payload`/`result`/`error_msg`;
+  `workflow_signals.payload` and `.caller`; `workflow_promises.result`/`error_msg`;
+  `workflow_update_requests.payload`/`result`/`error_msg` and `.caller`
+  (the caller columns: cleat#4514; READ, the write sites are
+  `encryptTextColumnForStorage` in `engine/store_promises.go` and
+  `engine/store_signals.go`);
   `workflow_schedules.input`; `idempotency_keys.error_msg` (cleat#2312); and
   `workflow_payloads.compaction_state`, which holds the compacted events' sensitive
   fields (cleat#3774; v0.4.0 and v0.5.0 wrote it in plaintext, see the CHANGELOG).

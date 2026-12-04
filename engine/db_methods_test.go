@@ -1434,7 +1434,8 @@ func TestPostgresStore_GetPendingUpdateRequests(t *testing.T) {
 			// "expected 1 request, got 0", which reads like a store bug.
 			match: "SELECT workflow_id, COALESCE(request_id",
 			data: [][]driver.Value{
-				{"wf-1", "ureq-1", "update-a", `{}`, "prom-1", "pending", "", "", createdAt},
+				// The 10th value (nil) is the caller column cleat#4514 added; NULL reads as "".
+				{"wf-1", "ureq-1", "update-a", `{}`, "prom-1", "pending", "", "", createdAt, nil},
 			},
 		},
 	}, nil)
@@ -2001,12 +2002,17 @@ func TestPostgresStore_CleanupMemorySamples_WithDefs(t *testing.T) {
 func TestPostgresStore_PollSignal(t *testing.T) {
 	db := newMockDBForPostgres(t, []mockRowsResult{
 		{
-			match: "SELECT id, payload, delivered_at FROM workflow_signals",
+			// cleat#4514 added ", caller" before FROM. The match is the whole
+			// SELECT and mockStmt.Query uses strings.Contains, so widening the
+			// projection without widening this string would stop the match and
+			// the mock would return no rows -- the failure would read as
+			// found=false, a phantom store bug.
+			match: "SELECT id, payload, delivered_at, caller FROM workflow_signals",
 			// delivered_at rides along so PollSignal can be answered from
 			// recorded state rather than from when the poll runs (#882). The
 			// instant here is arbitrary; what the store must do is carry it
 			// back, and execSession.signalIsVisibleNow does the comparing.
-			data: [][]driver.Value{{int64(42), `{"polled":true}`, time.UnixMilli(1_700_000_000_000)}},
+			data: [][]driver.Value{{int64(42), `{"polled":true}`, time.UnixMilli(1_700_000_000_000), nil}},
 		},
 	}, nil)
 	defer db.Close()
@@ -3718,23 +3724,6 @@ func TestPostgresStore_CheckCancellation_QueryError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// DeliverSignal (Postgres variant) — error path
-// ---------------------------------------------------------------------------
-
-func TestPostgresStore_DeliverSignal_ExecError(t *testing.T) {
-	db := newMockDBForPostgres(t, nil, []mockExecResult{
-		{match: "INSERT INTO workflow_signals", err: errors.New("insert failed")},
-	})
-	defer db.Close()
-
-	store := NewPostgresStore(db)
-	err := store.DeliverSignal(testCtx, "wf-1", "sig", `{}`)
-	if err == nil {
-		t.Fatal("expected error from insert failure")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // ConsumeSignal (Postgres variant) — error paths
 // ---------------------------------------------------------------------------
 
@@ -4701,10 +4690,16 @@ func TestPostgresStore_DeliverSignal_BeginError(t *testing.T) {
 	}
 }
 
+// cleat#4514 folded TestPostgresStore_DeliverSignal_ExecError into this test. The two were byte-identical (same
+// INSERT ErrExecResult, same bare err != nil assertion), and after the insert moved from ExecContext to
+// QueryRowContext(... RETURNING id).Scan there is no Exec on this path at all, so the err has to be injected through a
+// mockRowsResult and the old name ("Exec") would have been stale. Injecting it here is load-bearing, not cosmetic: an
+// unmatched Query returns zero rows, which maps to sql.ErrNoRows and then to ErrWorkflowNotFound, so the test would
+// otherwise keep passing while exercising the classify branch rather than the insert error it is named for.
 func TestPostgresStore_DeliverSignal_InsertError(t *testing.T) {
-	db := newMockDBForPostgres(t, nil, []mockExecResult{
+	db := newMockDBForPostgres(t, []mockRowsResult{
 		{match: "INSERT INTO workflow_signals", err: errors.New("insert failed")},
-	})
+	}, nil)
 	defer db.Close()
 
 	store := NewPostgresStore(db)
@@ -4715,8 +4710,11 @@ func TestPostgresStore_DeliverSignal_InsertError(t *testing.T) {
 }
 
 func TestPostgresStore_DeliverSignal_UpdateError(t *testing.T) {
-	db := newMockDBForPostgres(t, nil, []mockExecResult{
-		{match: "INSERT INTO workflow_signals", affected: 1},
+	// The INSERT must succeed (one returned id) or the UPDATE below is never reached and this test would pass on the
+	// zero-row -> ErrWorkflowNotFound path instead of on the update error it names.
+	db := newMockDBForPostgres(t, []mockRowsResult{
+		{match: "INSERT INTO workflow_signals", data: [][]driver.Value{{int64(1)}}},
+	}, []mockExecResult{
 		{match: "UPDATE workflow_leases", err: errors.New("update failed")},
 	})
 	defer db.Close()
@@ -4729,10 +4727,9 @@ func TestPostgresStore_DeliverSignal_UpdateError(t *testing.T) {
 }
 
 func TestPostgresStore_DeliverSignal_InvalidPayload(t *testing.T) {
-	db := newMockDBForPostgres(t, nil, []mockExecResult{
-		{match: "INSERT INTO workflow_signals", affected: 1},
-		{match: "UPDATE workflow_instances", affected: 1},
-	})
+	db := newMockDBForPostgres(t, []mockRowsResult{
+		{match: "INSERT INTO workflow_signals", data: [][]driver.Value{{int64(1)}}},
+	}, nil)
 	defer db.Close()
 
 	store := NewPostgresStore(db)
@@ -4743,10 +4740,9 @@ func TestPostgresStore_DeliverSignal_InvalidPayload(t *testing.T) {
 }
 
 func TestPostgresStore_DeliverSignal_CommitError(t *testing.T) {
-	db := newMockDBWithErrors(t, nil, []mockExecResult{
-		{match: "INSERT INTO workflow_signals", affected: 1},
-		{match: "UPDATE workflow_instances", affected: 1},
-	}, nil, errors.New("commit failed"))
+	db := newMockDBWithErrors(t, []mockRowsResult{
+		{match: "INSERT INTO workflow_signals", data: [][]driver.Value{{int64(1)}}},
+	}, nil, nil, errors.New("commit failed"))
 	defer db.Close()
 
 	store := NewPostgresStore(db)
@@ -5556,10 +5552,9 @@ func TestDecryptEventRecord_SuccessfulDecryption(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestPostgresStore_DeliverSignal_ValidJSON(t *testing.T) {
-	db := newMockDBForPostgres(t, nil, []mockExecResult{
-		{match: "INSERT INTO workflow_signals", affected: 1},
-		{match: "UPDATE workflow_instances", affected: 1},
-	})
+	db := newMockDBForPostgres(t, []mockRowsResult{
+		{match: "INSERT INTO workflow_signals", data: [][]driver.Value{{int64(1)}}},
+	}, nil)
 	defer db.Close()
 
 	store := NewPostgresStore(db)

@@ -12,8 +12,8 @@ import (
 // event_history's ten string columns and payload are sealed
 // (encodeEventForStorage), but workflow_instances.{input,result,error_msg,
 // error_code,error_op,cancellation_reason,query_state},
-// workflow_signals.payload, workflow_promises.{result,error_msg},
-// workflow_update_requests.{payload,result,error_msg},
+// workflow_signals.{payload,caller}, workflow_promises.{result,error_msg},
+// workflow_update_requests.{payload,result,error_msg,caller} (caller: cleat#4514),
 // workflow_schedules.input and idempotency_keys.error_msg were all stored
 // in plaintext regardless of the flag -- the docs said "workflow input,
 // output and error [are] encrypted at rest", which overstated what the

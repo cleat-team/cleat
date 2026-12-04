@@ -131,8 +131,13 @@ func (s tableSpec) sealsPlaintext(col string) bool {
 //
 //	git grep -n 'encrypt\(JSON\|Text\)ColumnForStorage' engine/*.go | grep -v _test
 //
-// and confirm against engine/sensitive_column_encryption_live_test.go's own
-// three test names, which exercise exactly these columns end to end.
+// and confirm the write sites end to end. Most of these columns are exercised
+// by engine/sensitive_column_encryption_live_test.go's three test names; the
+// two caller columns cleat#4514 added are confirmed by
+// TestPGCallerIsSealedLikeThePayload (engine/caller_postgres_test.go: a raw
+// SELECT caller shows no plaintext subject, and the store's readers return the
+// plaintext) and their rotation by
+// TestResealSensitiveTablesConvertsEachOfTheSix's two seeded caller values.
 //
 // workflow_instances is not in the list: since cleat#3245 B5 it holds no
 // sensitive column on PostgreSQL, and this command is PostgreSQL only.
@@ -143,7 +148,7 @@ var sensitiveTableSpecs = []tableSpec{
 	{
 		name:   "workflow_signals",
 		pkCols: []string{"id"},
-		cols:   []string{"payload"},
+		cols:   []string{"payload", "caller"},
 	},
 	{
 		name:   "workflow_promises",
@@ -153,7 +158,7 @@ var sensitiveTableSpecs = []tableSpec{
 	{
 		name:   "workflow_update_requests",
 		pkCols: []string{"workflow_id", "request_id"},
-		cols:   []string{"payload", "result", "error_msg"},
+		cols:   []string{"payload", "result", "error_msg", "caller"},
 	},
 	{
 		name:   "workflow_schedules",

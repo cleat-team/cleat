@@ -105,7 +105,7 @@ Written 2026-12-03, code read on `develop` at `702cd32f`. The code tasks this fe
 
 | fact | label, where |
 |---|---|
-| payload encryption is **PostgreSQL only**: 11 `event_history` columns, `workflow_signals.payload`, `workflow_update_requests.payload`/`result`/`error_msg`, `idempotency_keys.error_msg`, `workflow_payloads.compaction_state`, and others; `cleatctl reseal-payloads` walks that list | READ, `docs/explanation/security-model.md` |
+| payload encryption is **PostgreSQL only**: 11 `event_history` columns, `workflow_signals.payload`/`caller`, `workflow_update_requests.payload`/`result`/`error_msg`/`caller`, `idempotency_keys.error_msg`, `workflow_payloads.compaction_state`, and others; `cleatctl reseal-payloads` walks that list. The two `.caller` columns are cleat#4514's (this task's PostgreSQL store; the MySQL and SQL Server stores add their own) | READ, `docs/explanation/security-model.md` |
 | the whole event payload JSON is sealed as one value | READ, `engine/event_storage_encoding.go` `encodePayloadForStorageWith` |
 | the oauthprovider plugin answers 501 off PostgreSQL | READ, `plugins/oauthprovider/plugin.go` (a `StatusNotImplemented` write); UNMEASURED, the exact condition, section 9 |
 | `validateIDToken` verifies signature, issuer, `exp` (required) and audience (the login client's id), refetches the JWKS once on a failure and retries, and checks a nonce when one is passed; it sets no leeway option | READ, `plugins/oauthprovider/oidc.go` `validateIDToken` |

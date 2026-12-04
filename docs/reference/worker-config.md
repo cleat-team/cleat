@@ -824,9 +824,11 @@ worker encrypts these columns before writing them:
   that did not encrypt until cleat#2328).
 - `workflow_instances`: `input`, `result`, `error_msg`, `error_code`,
   `error_op`, `cancellation_reason`, `query_state`.
-- `workflow_signals.payload`.
+- `workflow_signals.payload`, `.caller` (the caller: cleat#4514; READ, the write
+  site is `encryptTextColumnForStorage` in `engine/store_signals.go`).
 - `workflow_promises.result`, `.error_msg`.
-- `workflow_update_requests.payload`, `.result`, `.error_msg`.
+- `workflow_update_requests.payload`, `.result`, `.error_msg`, `.caller`
+  (cleat#4514; READ, `engine/store_promises.go`).
 - `workflow_schedules.input`.
 - `idempotency_keys.error_msg`.
 
