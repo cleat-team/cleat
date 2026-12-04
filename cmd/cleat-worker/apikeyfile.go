@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/cleat-team/cleat/auth"
 )
 
 // --api-key-file: the worker owns its tenant API key.
@@ -143,17 +144,18 @@ func createStartupAPIKeyFile(ctx context.Context, path string,
 // database restore must not brick a worker, and the file is only one of the keys
 // the API accepts.
 //
-// The hash is computed here because auth.sha256Hash is unexported
-// (auth/middleware.go) and auth/ is outside this task. The lookup itself goes
-// through the exported ResolveTenantFromAPIKey (auth/tenant_store.go), so the
-// live-key semantics -- the disabled and expiry clauses, the per-dialect table,
-// RLS and session context -- cannot drift from the request path.
+// The hash comes from auth.HashAPIKey, the exported door to the one
+// sha256.Sum256 in auth that turns a key into a lookup hash (sha256Hash,
+// auth/middleware.go), so this cannot become a second hashing site with its
+// own static-analysis finding. The lookup itself goes through the exported
+// ResolveTenantFromAPIKey (auth/tenant_store.go), so the live-key semantics --
+// the disabled and expiry clauses, the per-dialect table, RLS and session
+// context -- cannot drift from the request path either.
 func reportAPIKeyFileLiveness(ctx context.Context, path, key, workerID string,
 	workerTenant uuid.UUID,
 	resolve func(context.Context, []byte) (uuid.UUID, error),
 	logger *slog.Logger) {
-	sum := sha256.Sum256([]byte(key))
-	tenant, err := resolve(ctx, sum[:])
+	tenant, err := resolve(ctx, auth.HashAPIKey(key))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		logger.ErrorContext(ctx,
