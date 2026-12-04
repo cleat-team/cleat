@@ -1320,6 +1320,109 @@ tier2:
            iterates specs/*.cfg only, so these two are never SANY/TLC-checked, in CI
            or otherwise — this entry's tier-2 status does not cover them."
 
+    - id: change-feed
+      status: SUPPORTED on postgres, and off until an administrator switches it on — NOT on mysql, sql server or a sharded worker
+      why: |
+        The change feed is a read-side outbox of a tenant's runs: a consumer polls
+        `GET /api/workflows/changes?def_name=&after=&limit=` and, since slice 4, may add
+        `wait=<ms>`. Written 2026-12-03 (cleat#4553 slices 1-4).
+
+        WHAT SHIPPED, each READ from the tree rather than run:
+          * slice 1: the three tables, the per-database switch and the epoch
+            (migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql), and
+            the triggers that write them from workflow_payloads and workflow_leases
+            (016_the_change_feed_is_written_by_triggers.sql).
+          * slice 2: the read, engine.ReadChanges (engine/store_change_feed.go) behind
+            GET /api/workflows/changes (cmd/cleat-worker/changes_route.go). A page holds
+            only rows whose transaction is older than pg_snapshot_xmin, and `next` never
+            passes that bound, so a consumer that moves its cursor cannot skip a row
+            whose writer has not committed.
+          * slice 3: retention and the low-water mark, with `reset-epoch`
+            (017_the_change_feed_has_a_retention_setter_and_reset_epoch.sql); a cursor
+            below the mark answers 410.
+          * slice 4: `wait` (0..30000 ms, absent 0, `after=latest` never waits), a full
+            ReadChanges per poll with no probe cache, and a per-worker waiter cap of
+            maxChangeFeedWaiters (256) whose next request answers 429 with
+            Retry-After: 1 and detail change_feed_waiters_exceeded. Its own counter, so
+            a feed wait cannot starve a promise wait or a min_state_version wait.
+
+        TIER 2, not tier 1, per design Question 16 ("tier 2 until slice 4 is measured"):
+        the feed exists on PostgreSQL only and is off until an administrator enables it,
+        so it cannot be green on every dialect the tier-1 contract names.
+
+        THE MEASUREMENT (design section 9's "poll cost at N waiters", and section 7's
+        crossing point). MEASURED 2026-12-03 on one machine — 10 cores, PostgreSQL 16.14
+        in a container, Go 1.27.4, one machine, loopback, one process, one worker store
+        with a 15-connection pool (db.SetMaxOpenConns(15)) — under a machine load average
+        of 12 to 22, because up to eight tasks share it. The harness is local-only and
+        pasted into the slice-4 PR body; the command was
+        `go test -tags measure ./cmd/cleat-worker/ -run 'TestMeasureIdleWaiters|TestMeasureEventsPerSecond' -count=1 -v`.
+
+        Idle waiters, each parked on wait=30000 with no change arriving, against a
+        control of the same count that does not poll; 20 s window, InUse is the MAX of
+        samples taken every 100 ms:
+
+          N    parked  InUse max/15  goroutines max  pg_stat_activity  CPU s/20s  unrelated read p50/p95/max
+          1    1       1/15          16              2                 0.68      9.3 / 12.8 / 77.9 ms
+          1c   0       0/15          13              2                 0.27      7.5 / 12.1 / 46.2 ms
+          16   16      7/15          98              4                 2.13      8.8 / 21.7 / 30.9 ms
+          16c  0       0/15          88              1                 0.29      5.7 / 12.3 / 55.2 ms
+          64   64      15/15         364             15                6.85      8.7 / 54.0 / 123.9 ms
+          64c  0       0/15          328             1                 0.40      8.3 / 12.5 / 29.4 ms
+          256  256     15/15         1326            15                12.54     20.0 / 242.9 / 325.9 ms
+          256c 0       0/15          1288            2                 0.36      7.4 / 16.6 / 63.9 ms
+
+        So the pool is exhausted at 64 feed waiters, and at 256 the unrelated read's p95
+        is 243 ms against the control's 16.6 ms. That is WORSE than cleat#4552's
+        min_state_version waiters (15/15 in use from 16 upward, and an unrelated-read
+        maximum of 83-126 ms at 256 with p95 4-6 ms), which is expected: a feed poll is a
+        full ReadChanges (epoch probe plus one RLS transaction, about four round trips and
+        two pool uses), where a state-version poll is one row. Item 5's decision follows:
+        maxChangeFeedWaiters stays 256, said out loud in the PR, because a smaller cap is
+        the owner's call.
+
+        The E sweep, one consumer re-requesting as soon as it is answered, against a
+        writer at E changes/s, with a writer-only CPU baseline per E subtracted so the
+        CPU per request is the serving cost (10 s window per phase):
+
+          E     requests  req/s  CPU writer-only  CPU full  CPU/request  overhead s CPU/s  % of one core
+          1     9         0.9    0.02 s           0.16 s    15.9 ms      0.0143            1.43 %
+          10    99        9.9    0.12 s           0.43 s    3.06 ms      0.0303            3.03 %
+          100   874       87.4   0.67 s           1.86 s    1.37 ms      0.1198            11.98 %
+
+        The stated share was 10 % of one worker's CPU. It is exceeded at E = 100
+        (11.98 %) and not at E = 10 (3.03 %), so the crossing lies between them — about
+        80 events/s per consumer by linear interpolation. SCOPE: the consumer client runs
+        in the same process, so the process CPU also carries the client's own cost; the
+        per-request figure is therefore an UPPER BOUND on the worker's serving cost, and
+        the crossing is a lower bound on E. The rows below E = 1 were not run.
+
+        SSE (slice 5) is NOT built. Whether it is built is decided by that number: the
+        crossing is roughly 80 events/s per consumer on this machine, so a consumer
+        below that rate is served acceptably by long-poll and SSE would not pay for
+        itself; above it, SSE is where the decision points. That reading is a
+        consequence of the measurement, not a decision — slice 5 is a later task.
+      open_items:
+        - "MySQL and SQL Server producers are separate tasks: the feed has no other
+           dialect yet, and a sharded worker cannot serve it (the tenant-scoped store a
+           sharded deployment hands out does not implement the feed's reader)."
+        - "SSE (slice 5) is not built. The E-sweep number it hangs on is now MEASURED:
+           long-poll's serving cost crosses 10 % of one worker's CPU at about 80
+           events/s per consumer on one 10-core machine (measured 3.03 % at 10/s and
+           11.98 % at 100/s). Building SSE is a decision for a later task, not a claim
+           this entry makes."
+        - "The tier stays 2: tier 1 would claim every named dialect, and the feed is
+           PostgreSQL only. Slice 4 is now measured, so Question 16's 'tier 2 until
+           slice 4 is measured' is satisfied, but the dialect limit is unchanged."
+        - "maxChangeFeedWaiters = 256 stays a GUESS as a number, though its cost is now
+           measured: at 256 the pool is exhausted (15/15) and an unrelated read's p95 is
+           243 ms against a 16.6 ms control, worse than cleat#4552's waiters. Item 5 of
+           the slice-4 task is to say so and still ship 256 — a smaller cap is the
+           owner's call, and cleat#4679 is where a poll limit is decided."
+        - "No measurement row was cut: all four idle-N rows and all three E rows ran.
+           The rows below E = 1 were not run, so the crossing is interpolated between 10
+           and 100 rather than probed."
+
   # What the gate runs. Read by scripts/tier2-gate.sh; the components above are prose and
   # nothing could execute them, which is why tier 2 spent its whole life as a claim.
   #

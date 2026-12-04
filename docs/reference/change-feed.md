@@ -2,7 +2,7 @@
 
 **PostgreSQL only, and off until a database administrator switches it on** (cleat#4553). A deployment on MySQL, SQL Server or a sharded worker answers `501`. This page is what a consumer may rely on; each claim names the test that shows it, or says it is read from the code or not measured. The design is `docs/design/change-feed.md`; switching the feed on and what writes it is `docs/operations/change-feed.md`.
 
-This release serves the read **without `wait`**: a consumer polls. Long-poll and server-sent events are later slices of cleat#4553 and are not in this page. Rows are deleted after the feed's retention (7 days by default, a proposal that is not derived from any measurement; an operator sets it with `cleatctl change-feed set-retention`), and a cursor older than that answers `410`.
+This release serves the read with an optional long-poll (`wait`, below): without it a consumer polls; with it the worker holds the request until there is something to answer or the bound passes. Server-sent events are a later slice of cleat#4553 and are not in this page. Rows are deleted after the feed's retention (7 days by default, a proposal that is not derived from any measurement; an operator sets it with `cleatctl change-feed set-retention`), and a cursor older than that answers `410`.
 
 ## The request
 
@@ -14,7 +14,7 @@ This release serves the read **without `wait`**: a consumer polls. Long-poll and
 | `after` | **Required.** `latest` to start (the cursor of "now"), or the `next` of the previous page, unchanged. Absent: `400`; there is no "from the beginning", because the feed holds only what has changed since it was switched on. |
 | `limit` | Rows per page. Default 100, a value below 1 or not a number keeps the default, a value over 1000 is 1000 (READ: the same rule as the run list, `handleWorkflowsList`; MEASURED by `TestTheChangeFeedRouteRefusesWhatItCannotHonour`). |
 | `redact=true` | Pass each state value through `engine.Redact`, as `/query` does (MEASURED by `TestTheChangeFeedRouteRedactsLikeTheQueryRoute`). |
-| `wait` | Not supported yet. Any value: `400` (MEASURED by the same test). |
+| `wait` | Milliseconds to hold the request for, 0 to 30000. Absent or `0` reads once and does not wait. A value that is not an integer in that range is `400` (MEASURED by `TestABadChangeFeedWaitIs400AndLatestNeverWaits`). `after=latest` **never waits**, whatever `wait` says: it answers the position at once (MEASURED by the same test). |
 
 The route is `/api/workflows/changes`, registered before `/api/workflows/{id}`, so `changes` is never read as a run id. `/api/workflows/changes/terminal` still reaches the run routes (MEASURED by `TestChangesIsNotARunID`).
 
@@ -38,6 +38,30 @@ The route is `/api/workflows/changes`, registered before `/api/workflows/{id}`, 
 * A page is cut when its states reach the same byte budget a run list uses (`maxListedStateBytes`), after at least one row; `next` is then the last row returned, so nothing is skipped (MEASURED by `TestAFeedPageIsCutAtTheStateBudgetWhileScanning`).
 
 Nothing the route writes to a log contains a state, a cursor or a key (MEASURED for the sentinel and the cursors by `TestASealedChangeFeedRowIsByteEqualToTheQueryRead`).
+
+## Waiting for a change
+
+With `wait=<ms>` and a cursor, the worker reads once and, if the page has rows, answers it at once. Otherwise it holds the request and re-reads the feed on a timer (10 ms backing off to 100 ms), until one of these happens:
+
+* **A page has rows.** `200` with the page, as soon as a change commits — not at the bound (MEASURED by `TestAChangeFeedWaitAnswersAsSoonAsAChangeCommits` on a store double, and by `TestAChangeFeedWaitAnswersWhenARunStarts` against a real PostgreSQL, where a run starts during the wait).
+* **The bound passes.** `200` with an **empty `changes` array and the last read's `next`**. `next` means exactly what it means on any other page (the bound, never below `after`), so a consumer that resumes from it misses nothing (MEASURED by `TestAChangeFeedWaitWithNoChangeAnswersTheEmptyPageAtTheBound`, which also asserts the answer is not early and the store was polled more than once).
+* **The worker is already holding as many feed waits as it allows.** `429`, `Retry-After: 1`, and body `{"detail":"change_feed_waiters_exceeded"}`. The cap is per worker, not per tenant, and is finite (256 by default, a number that is a guess until the slice-4 measurement; see the operations page). The slot is taken only by a request that will hold — a `wait=0` read and an `after=latest` read take none — and is released when the client leaves (MEASURED by `TestTheChangeFeedWaitCapIsItsOwn`).
+* **The feed is switched off, its epoch is reset, or the cursor expires mid-wait.** The next poll answers the same `409` / `410` the immediate read would, not the bound's empty page: an epoch change, a reset or a switch-off ends the wait at the next poll (MEASURED by `TestAChangeFeedWaitAnswersAnEpochChangeAtTheNextPoll`).
+* **The client goes away.** The worker stops polling and releases the slot (MEASURED by `TestTheChangeFeedWaitCapIsItsOwn`, the freed-slot case).
+
+A waiter reads only its own tenant's feed: another tenant's change neither wakes it nor appears in its answer (MEASURED by `TestAChangeFeedWaitIsNotWokenByAnotherTenantsChange`, with the same fixture as the writing tenant as the known-positive). Nothing wakes an HTTP request when a change commits: every poll is a full feed read, so a long wait costs database work per poll. The measured cost — 1.43 % of one worker core at 1 event/s per consumer, 3.03 % at 10/s, 11.98 % at 100/s, and a pool exhausted at 64 idle waiters — is in [the operations page](../operations/change-feed.md#waiters-the-cap-and-the-poll-cost) (MEASURED, one machine, 2026-12-03).
+
+A consumer loop with a wait:
+
+```python
+cursor = read("latest")["next"]          # "now": take a cursor, then wait from it
+while True:
+    page = get(f"?def_name={name}&after={cursor}&wait=30000")   # 429 -> sleep 1s and retry
+    cursor = page["next"]
+    for row in page["changes"]:
+        apply(row)
+    # An empty page means the bound passed with nothing new: ask again.
+```
 
 ## The cursor, and what `next` is
 

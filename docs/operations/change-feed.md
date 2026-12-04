@@ -1,6 +1,6 @@
 # The change feed (switching it on, what writes it, retention and resync)
 
-The route that reads the feed, `GET /api/workflows/changes` (without `wait`), is described in [the reference page](../reference/change-feed.md). This page is the operator's side: the switch, what writes the feed, how long it keeps rows, and what to do after a `410`.
+The route that reads the feed, `GET /api/workflows/changes`, is described in [the reference page](../reference/change-feed.md). This page is the operator's side: the switch, what writes the feed, how long it keeps rows, the cost of waiters, and what to do after a `410`.
 
 Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server and MySQL have none of this.
 
@@ -26,6 +26,26 @@ A sealed state is a fresh ciphertext on every write, so a write of an unchanged 
 **What a role that writes a run needs.** The triggers run as the role that wrote the run. With the switch off that role needs `SELECT` on `change_feed_meta`; with it on, also `INSERT`, `SELECT` and `UPDATE` on `workflow_changes` and `workflow_change_heads` and `USAGE` on the sequence. Migration 014 grants these to `cleat_app`, to the default tenant role and to every tenant role created from now on (MEASURED by `TestATenantRoleNeedsTheFeedGrantsToWriteARunOnceTheTriggersExist`).
 
 `cleatctl reseal-payloads` covers `workflow_changes.state`. A reseal rewrites `workflow_payloads.query_state` without a digest, so with the feed on it also writes one redundant row per resealed run (MEASURED by `TestResealPayloadsReachesTheChangeFeedCopy`).
+
+## Waiters: the cap and the poll cost
+
+A request with `wait=<ms>` holds a goroutine on the worker until there is something to answer or the bound passes; it does not hold a database connection between polls. Each poll is a **full feed read** — the epoch probe on the pool and one read transaction, about four round trips and two uses of the pool — so a parked waiter costs database work per poll. That is more than a `min_state_version` or promise wait, which polls one row with one or two short queries.
+
+**The cap is per worker, not per tenant**, and it is a counter of its own: a feed wait cannot starve a promise wait or a `min_state_version` wait, and the reverse. It is `maxChangeFeedWaiters`, **256, which is a guess** — the same round figure the other two waits use — until the slice-4 measurement says otherwise. Past the cap the route answers `429` with `Retry-After: 1` and `detail: change_feed_waiters_exceeded`; it is not a statement about any run or tenant. A smaller cap is an owner decision.
+
+**The measured cost, 2026-12-03** (MEASURED: one machine, 10 cores, PostgreSQL 16.14, Go 1.27.4, one process, one worker store with a 15-connection pool; machine load average 12–22; a 20 s window; `InUse` is the maximum of samples every 100 ms; the harness is in the slice-4 PR for cleat#4553):
+
+| idle waiters | `InUse` max | goroutines | PG activity | worker CPU / 20 s | unrelated read p50 / p95 / max |
+|---|---|---|---|---|---|
+| 1 | 1/15 | 16 | 2 | 0.68 s | 9.3 / 12.8 / 77.9 ms |
+| 16 | 7/15 | 98 | 4 | 2.13 s | 8.8 / 21.7 / 30.9 ms |
+| 64 | 15/15 | 364 | 15 | 6.85 s | 8.7 / 54.0 / 123.9 ms |
+| 256 | 15/15 | 1326 | 15 | 12.54 s | 20.0 / 242.9 / 325.9 ms |
+| 256, control (no polling) | 0/15 | 1288 | 2 | 0.36 s | 7.4 / 16.6 / 63.9 ms |
+
+**The pool is exhausted at 64 feed waiters, and at 256 an unrelated read's p95 is 243 ms against a 16.6 ms control.** That is worse than the `min_state_version` waiters measured on cleat#4552 (15/15 in use from 16 waiters, unrelated-read maximum 83–126 ms at 256, p95 4–6 ms), and it is expected: a feed poll is a full read, a state-version poll is one row. The cap is still 256 — a smaller one is the owner's call.
+
+The **events-per-second** measurement (one consumer re-requesting as soon as it is answered, against a writer, with a writer-only CPU baseline subtracted) read 1.43 % of one core at 1 event/s, 3.03 % at 10/s and 11.98 % at 100/s. The stated 10 % share is therefore crossed at about **80 events/s per consumer** by interpolation. A qualifier: the consumer client runs in the same process as the worker, so that cost is an upper bound on the worker's serving cost. This is the number the design left as "Not measured"; whether it is enough to build server-sent events is a later decision, not a claim of this release.
 
 ## Switching the feed
 
