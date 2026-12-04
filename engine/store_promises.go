@@ -389,7 +389,13 @@ func (s *PostgresStore) CreateUpdateRequestWithCaller(ctx context.Context, workf
 		return "", err
 	}
 	pgNotify(ctx, tx, s.notifyChannel)
-	return requestID, tx.Commit()
+	// The request id names a row, and the handler joins an audit row on it
+	// (design row 7). A commit failure rolls the row back, so return "" and not
+	// the id: an id alongside an error names a row that was never written.
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return requestID, nil
 }
 
 // bumpLeasePromiseSeqAndWakeByPromiseID is ResolvePromise/RejectPromise's

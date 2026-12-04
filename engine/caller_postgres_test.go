@@ -73,9 +73,9 @@ func TestPGCallerRoundTripsThroughTheInterface(t *testing.T) {
 	})
 }
 
-// TestPGCallerThePlainPathWritesNoCaller pins that the pre-caller methods record a NULL caller, never ”, and that the
-// plain receipt keeps SignalID 0 -- so a caller that never mentions the caller sees exactly the rows and receipt it saw
-// before cleat#4514.
+// TestPGCallerThePlainPathWritesNoCaller pins that the pre-caller methods record a NULL caller, never an empty string,
+// and that the plain receipt keeps SignalID 0 -- so a caller that never mentions the caller sees exactly the rows and
+// receipt it saw before cleat#4514.
 func TestPGCallerThePlainPathWritesNoCaller(t *testing.T) {
 	db := testDB(t)
 	defer db.Close()
