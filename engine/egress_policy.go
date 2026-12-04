@@ -26,7 +26,7 @@ import (
 // EgressRangeClass names which kind of exemptible range an address fell in.
 // The zero value is not a class: String() renders it "unknown", and the denial
 // text is only ever built from a class-carrying (exemptible) entry -- the table
-// test in a_file_entry_reaches_private_space_only_when_it_says_so_test.go pins
+// test in a_declared_service_narrows_the_exemption_by_range_class_test.go pins
 // that every exemptible entry carries one.
 //
 // It exists so a caller can narrow an exemption to one KIND of private address:
