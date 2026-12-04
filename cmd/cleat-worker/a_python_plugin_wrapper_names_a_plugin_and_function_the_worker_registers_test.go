@@ -37,8 +37,8 @@ import (
 //
 // The pairs are read from the wrapper's CALL ARGUMENTS, not from its method
 // name: the call argument is what reaches the worker, so it is the mapping,
-// while a method name would be a second, unstated convention. (Design
-// docs/design/workflow-callable-storage.md §9.3 says "by method name"; this
+// while a method name would be a second, unstated convention. (Section 9.3 of
+// docs/design/workflow-callable-storage.md says "by method name"; this
 // deviates deliberately and the PR records why.)
 
 type recordingRegistry struct{ names []string }
