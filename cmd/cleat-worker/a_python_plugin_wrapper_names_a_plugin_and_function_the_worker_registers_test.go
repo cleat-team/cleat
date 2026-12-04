@@ -311,9 +311,9 @@ func readBaseline(t *testing.T, rel string) []string {
 	return entries
 }
 
-// splitPair splits a "plugin/function" key. Both halves are returned as-is if
-// the key has no slash, so a malformed baseline line is reported as a dead
-// line rather than silently matching something.
+// splitPair splits a "plugin/function" key. A key with no slash is returned as
+// (pair, ""), so a malformed baseline line is reported as a dead line rather
+// than silently matching something.
 func splitPair(pair string) (plugin, function string) {
 	if i := strings.Index(pair, "/"); i >= 0 {
 		return pair[:i], pair[i+1:]

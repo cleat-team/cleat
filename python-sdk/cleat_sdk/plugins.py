@@ -316,7 +316,7 @@ class PgVectorDeleteResult:
     """Number of rows deleted."""
 
 
-# -- auditlog ------------------------------------------------------------
+# -- audit-log -----------------------------------------------------------
 
 
 @dataclass

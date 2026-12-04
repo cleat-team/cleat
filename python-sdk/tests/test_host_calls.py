@@ -1363,13 +1363,19 @@ class TestPluginAuditMethods:
             )
 
     def test_event_id_omitted_when_none(self, plugins):
-        """``event_id`` is not sent when it is ``None``, so the default key applies."""
+        """An explicit ``event_id=None`` is not sent, so the default key applies.
+
+        This is a different call from :meth:`test_call_shape`, which omits the
+        argument and takes the default: here the caller passes ``None`` on
+        purpose, and the key must still be absent rather than sent as JSON
+        ``null``.
+        """
         with mock.patch.object(
             plugins._h,
             "plugin_call",
             return_value='{"recorded": true}',
         ) as mock_call:
-            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"})
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"}, event_id=None)
             mock_call.assert_called_once_with(
                 "audit-log",
                 "record_event",
