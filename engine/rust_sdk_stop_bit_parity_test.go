@@ -102,7 +102,7 @@ var rustCallsTheHostCanRefuse = []sdkRefusableCall{
 	// plugin_call goes through step, so its refusal is the dispatcher's and the host method is the site (cleat#4152, G3).
 	{"plugin_call", "PluginCall"},
 	{"plugin_call_streaming", "PluginCallStreaming"},
-	{"await_signals_ms", "DurableAwaitSignals"},
+	{"await_signals_ms", "durableAwaitSignals"},
 	// AwaitPromise is a stop site through suspendingAwaitResult rather than
 	// stopBeforeNewWork (cleat#3383): a fresh await that has to wait answers with
 	// the sentinel, and bit 31 lands inside this layout's timed-out field.

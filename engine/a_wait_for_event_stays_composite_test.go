@@ -19,10 +19,13 @@ import (
 // guard at the top of waitForEventLoop (the loop WaitForEvent and WaitForEventResumable both run), and nowhere else. A record is written through the session (recordEvent, history, stepCount, ...) or through an EventType, and neither is on the list.
 
 var waitForEventSessionUses = map[string]bool{
-	"nowMs":                 true, // the durable clock the deadline is derived from
-	"suspendErr":            true, // whether the await suspended the run
-	"PluginCall":            true, // the dispatcher's plugin call
-	"DurableAwaitSignals":   true, // the dispatcher's await
+	"nowMs":               true, // the durable clock the deadline is derived from
+	"suspendErr":          true, // whether the await suspended the run
+	"PluginCall":          true, // the dispatcher's plugin call
+	"DurableAwaitSignals": true, // the dispatcher's await
+	// durableAwaitSignals is the SAME step reached with the resumable marker set (cleat#4750): it builds the identical awaitSignalsStep request and writes nothing of
+	// its own, so it adds no record and no replay decision -- the two things this whitelist exists to keep out of this file.
+	"durableAwaitSignals":   true,
 	"writeResult":           true, // the failure message into the caller's buffer
 	"stopBeforeNewWork":     true, // the one guard before fresh work
 	"waitForEventInterrupt": true, // a step on the dispatcher (waitForEventResumableStep), as PluginCall and DurableAwaitSignals are (cleat#4539)

@@ -120,7 +120,7 @@ func eventRecheckDelayMs(attempt int) int64 {
 // REPLAY: NO NEW MECHANISM, AND THE LOOP NEVER CHOOSES
 //
 // Every attempt routes through s.PluginCall, which IS the fresh/replay
-// dispatcher, and every wait routes through s.DurableAwaitSignals, whose
+// dispatcher, and every wait routes through s.durableAwaitSignals (DurableAwaitSignals with the resumable marker), whose
 // replay arm already reads history positionally. So this loop writes the same
 // record sequence the application loop wrote by hand --
 //
@@ -259,7 +259,9 @@ func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
 		// outPtr serves as BOTH of the await's buffers, a divergence message's and a delivery's (cleat#4368): the claim's output has been read by now and is rewritten
 		// by the next claim, so nothing here needs it. Passing none meant a divergence message had nowhere to go, and the wake's own name (13 bytes) overflowed a
 		// buffer of none and logged "host call output truncated needed=13 capacity=0" once per replayed wake.
-		aw := s.DurableAwaitSignals(ctx, m, signalNames, waitMs, outPtr, outMaxLen, outPtr, outMaxLen)
+		// durableAwaitSignals, not the public DurableAwaitSignals: `resumable` marks the await as a slice of THIS loop, whose hold may also be ended by a pending
+		// update (cleat#4750). The loop's check F is what takes that update at the next claim, so the marker is set here and nowhere else.
+		aw := s.durableAwaitSignals(ctx, m, signalNames, waitMs, outPtr, outMaxLen, outPtr, outMaxLen, resumable)
 		if aw == callSuspendSentinel {
 			// DurableAwaitSignals refused the wait outright (a defer segment, or
 			// a session that has already suspended) or, since cleat#3378,

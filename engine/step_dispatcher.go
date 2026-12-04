@@ -93,7 +93,9 @@ type stepArgs struct {
 	// buffer happens before the step).
 	i1 int64
 	// i2, i3 and i4 are the rest of a retry policy's integers (cleat#4152, G3): i1 is its maximum attempts, i2 the initial interval in milliseconds, i3 the
-	// backoff coefficient times 100 and i4 the maximum interval in milliseconds. A call with fewer integers leaves them zero.
+	// backoff coefficient times 100 and i4 the maximum interval in milliseconds. A call with fewer integers leaves them zero. For `awaitSignalsStep` (the only
+	// other reader), i2 is the await's resumable marker: 1 when the await is a slice of a resumable WaitForEvent and its hold may be update-woken, 0 otherwise
+	// (cleat#4750). No Identity, Role or DecodeRun reads it, so it changes no history meaning.
 	i2, i3, i4 int64
 	// outPtr and outMaxLen are where a divergence message is written, and where the call's own output goes; zero when it has none.
 	outPtr, outMaxLen uint32

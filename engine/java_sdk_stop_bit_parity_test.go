@@ -95,7 +95,7 @@ var javaCallsTheHostCanRefuse = []sdkRefusableCall{
 	// A second caller of the same import, so two entries share one host site.
 	{"pluginCallOutcome", "PluginCall"},
 	{"pluginCallStreaming", "PluginCallStreaming"},
-	{"awaitSignalsMs", "DurableAwaitSignals"},
+	{"awaitSignalsMs", "durableAwaitSignals"},
 	// AwaitPromise is a stop site through suspendingAwaitResult rather than
 	// stopBeforeNewWork (cleat#3383): a fresh await that has to wait answers with
 	// the sentinel, and bit 31 lands inside this layout's timed-out field.

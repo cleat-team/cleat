@@ -52,7 +52,9 @@ var stopSiteEvents = map[string]stopEvent{
 	"RejectPromise":            {typ: EventTypePromiseRejected, op: PromiseOpReject},
 	"childWorkflowWithVersion": {typ: EventTypeChildWorkflow},
 	"runDetached":              {typ: EventTypeRunDetached},
-	"DurableAwaitSignals":      {typ: EventTypeAwaitSignals},
+	// cleat#4750: the stop text lives in durableAwaitSignals, the method the exported DurableAwaitSignals reaches through the same s.step; the scan keys on
+	// the method whose body the charged region follows, which is the unexported one now.
+	"durableAwaitSignals": {typ: EventTypeAwaitSignals},
 }
 
 // stopSiteNotStoppable lists the sites whose event cannot be a stop point, each with the reason. A reason is the mechanism, so

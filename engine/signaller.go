@@ -13,12 +13,38 @@ import (
 // replay consumes; awaitSignalsStep says what the call is. It used to carry all of that in one 350-line function whose comments were the record of
 // nine bugs (cleat#933, #947, #975, #1331, #3378, #4105, #4144, #4153, #4157); each is kept next to the rule it produced, below.
 func (s *execSession) DurableAwaitSignals(ctx context.Context, m api.Module, signalNames string, timeoutMs int64, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32) int64 {
-	return s.step(ctx, m, &awaitSignalsStep, stepArgs{
-		s1: signalNames, i1: timeoutMs, carry: s.takeWaitCarry(),
+	return s.durableAwaitSignals(ctx, m, signalNames, timeoutMs, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen, false)
+}
+
+// durableAwaitSignals is DurableAwaitSignals with the await's resumable marker set, so a HELD await of a resumable WaitForEvent's slice is also woken by a pending update
+// (cleat#4750). Only waitForEventLoop calls it, because only that loop has check F behind the await to take the update an ended hold leaves pending.
+//
+// It is the ONE method that goes through the dispatcher, and the exported DurableAwaitSignals delegates to it: two methods both calling s.step with awaitSignalsStep would be
+// two host stop sites to the stop-site scans (stop_correspondence_guard_test.go hostStopSitesIn), and the second is not a host call any guest can reach. The construction of
+// the stepArgs — the wait carry (cleat#4511) and both buffer pairs — lives in awaitSignalsArgs, below, so a delegate cannot drift from it.
+func (s *execSession) durableAwaitSignals(ctx context.Context, m api.Module, signalNames string, timeoutMs int64,
+	sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32, resumable bool) int64 {
+	return s.step(ctx, m, &awaitSignalsStep, awaitSignalsArgs(signalNames, timeoutMs, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen, resumable, s.takeWaitCarry()))
+}
+
+// resumableMarker is stepArgs.i2 for awaitSignalsStep when its await is a slice of a resumable WaitForEvent (cleat#4750): the wait is then update-aware, and a hold of it also
+// reads the update store. It is host-internal plumbing and not a guest-visible argument, so it changes no ABI and no history meaning: awaitSignalsStep's Identity and Role
+// read only s1 and i1.
+const resumableMarker int64 = 1
+
+// awaitSignalsArgs is the ONE construction of the await's stepArgs, for both entries: the wait carry (cleat#4511) and both buffer pairs are passed once, here, so they cannot
+// drift between the public import and the WaitForEvent loop.
+func awaitSignalsArgs(signalNames string, timeoutMs int64, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32, resumable bool, carry *waitCarry) stepArgs {
+	args := stepArgs{
+		s1: signalNames, i1: timeoutMs, carry: carry,
 		// A divergence message goes to the payload buffer, as it always did; the signal's name has its own.
 		outPtr: payloadPtr, outMaxLen: payloadMaxLen,
 		out2Ptr: sigNamePtr, out2MaxLen: sigNameMaxLen,
-	})
+	}
+	if resumable {
+		args.i2 = resumableMarker
+	}
+	return args
 }
 
 // awaitSignalsStep is DurableAwaitSignals. Its history is, per call, one of:
@@ -144,9 +170,10 @@ var awaitSignalsStep = stepSpec{
 			}
 			req := parkRequest{
 				Kind: wakeSignal, Key: names, DeadlineMs: deadline,
-				Reason:  fmt.Sprintf("await_signals(%s, %dms) [replayed]", rec.SignalNames, rec.TimeoutMs),
-				Until:   time.UnixMilli(deadline),
-				Recheck: signalRecheckFor(s, names),
+				Reason:        fmt.Sprintf("await_signals(%s, %dms) [replayed]", rec.SignalNames, rec.TimeoutMs),
+				Until:         time.UnixMilli(deadline),
+				Recheck:       signalRecheckFor(s, names),
+				RecheckUpdate: updateRecheckFor(s, c.args.i2 == resumableMarker),
 			}
 			if rec.TimestampMs == 0 || rec.TimeoutMs <= 0 {
 				// The deadline above is INVENTED (a record with no timestamp, or no timeout, has none), and it lies at about now. It must not be
@@ -194,9 +221,10 @@ var awaitSignalsStep = stepSpec{
 		}
 		return awaitSuspendOrPark(c, deliverIfWaiting, parkRequest{
 			Kind: wakeSignal, Key: names, DeadlineMs: until.UnixMilli(),
-			Reason:  fmt.Sprintf("await_signals(%s, %dms)", names, timeoutMs),
-			Until:   until,
-			Recheck: signalRecheckFor(s, names),
+			Reason:        fmt.Sprintf("await_signals(%s, %dms)", names, timeoutMs),
+			Until:         until,
+			Recheck:       signalRecheckFor(s, names),
+			RecheckUpdate: updateRecheckFor(s, c.args.i2 == resumableMarker),
 		}, packAwaitSignalsResult(0, 0, true, 0))
 	},
 }
@@ -230,6 +258,34 @@ func signalRecheckFor(s *execSession, names string) func(ctx context.Context) (b
 	}
 }
 
+// updateRecheckFor is the SECOND read a held resumable WaitForEvent slice's recheck runs when the signal recheck found nothing (cleat#4750): is an update for this
+// workflow pending, and not one this execution already completed? It is nil unless the await carries the resumable marker and the engine has an update store, so a
+// plain await_signals and a wait that is not a resumable WaitForEvent's slice never read the update store at all.
+//
+// It is a READ and nothing else: no consume, no record, no guest memory. The claim that follows the ended hold (the loop's check F) does all three, which is why the
+// hold can end here without the update being lost or taken twice. It mirrors check F's own gates: an update open in this execution means a wait made inside that
+// handler, which is not interrupted by its own request, and a suspended session declines (waitInterruptMayApply).
+//
+// Unlike pendingUpdatesForInterrupt — which reads a store error as "nothing pending" and logs — this returns the error, so the hold ends as a refusal and the run
+// suspends rather than sitting out its whole deadline against a store that is down (the same reason signalRecheckFor returns its error).
+func updateRecheckFor(s *execSession, resumable bool) func(ctx context.Context) (bool, error) {
+	if !resumable || s.engine.updateStore == nil {
+		return nil
+	}
+	store := s.engine.updateStore
+	workflowID := s.engine.workflowID
+	return func(ctx context.Context) (bool, error) {
+		if len(s.openUpdates) > 0 || s.suspendErr != nil {
+			return false, nil
+		}
+		pending, err := store.GetPendingUpdateRequests(ctx, workflowID)
+		if err != nil {
+			return false, err
+		}
+		return len(s.withoutCompletedHere(pending)) > 0, nil
+	}
+}
+
 // awaitSuspendOrPark is the wait: park if this session may and there is a wake source, else suspend (production today: every wait suspends). timedOut is
 // the word the call hands back when the deadline has passed: await_signals and await_promise pack it differently, and the loop is the same.
 //
@@ -251,6 +307,12 @@ func awaitSuspendOrPark(c *stepCtx, deliverIfWaiting func() (int64, bool), req p
 		}
 		if r, ok := deliverIfWaiting(); ok {
 			return r
+		}
+		// cleat#4750, trap 1: an update ended the hold. Return the timeout word WITHOUT parking again. The loop goes round, claims, and its check F takes the
+		// update (still pending, so it answers at that claim); a re-park here would run the same recheck, find the same pending row, and re-admit the hold in a
+		// tight loop until the deadline. A delivery that landed with the update has already won above, exactly as at a real expiry.
+		if out == parkWokeUpdate {
+			return timedOut
 		}
 		if c.s.engine.realNowMs() >= req.DeadlineMs {
 			return timedOut

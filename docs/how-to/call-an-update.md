@@ -312,20 +312,29 @@ arrives during the wait still waits for the run's next dispatch point.
 A run already suspended in a dispatching wait is woken, handles the update, and keeps the
 wait's original deadline. A wait that is being held in memory (due within
 `--resident-window-floor`, 10 s by default, up to `--resident-window-cap`, 5 min) handles
-the update when it ends. `WaitForEvent` is the exception to "when it ends": the worker holds one
-slice of the wait at a time, never the whole call. So in Go, an update that arrives during a held
-slice is handled at that slice's end, up to one slice late (the first slice is 6 s at default flags, **read**: `eventRecheckMs` in
-`engine/wait_for_event.go`, so it is inside the 10 s window and eligible to be held for every wait, whatever its total
-timeout; residency off, a full memory budget or a worker over `--memory-soft-limit` refuses the hold), and the wait still ends at its original
-deadline. One that is pending when a held slice expires is handled at that expiry. Both are
-**measured** in an engine test with a real resident set and a Go guest, for the wait's first slice
-(`TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd` and
-`TestAnUpdatePendingWhenAHeldWaitForEventSliceExpiresIsHandledAtThatExpiry`, cleat#4749). A real
-worker and store, and a held later slice, are **unmeasured**. The late case is tracked in
-[cleat#4750](https://github.com/cleat-team/cleat/issues/4750). The worker holds only Go, Python and
-C# runs (**read**: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so a Rust, Java or
-TypeScript run never meets this (**read**). A durable sleep is a dispatch point, and it was not affected by
-cleat#4511 below.
+the update when it ends — except `WaitForEvent`, which the worker holds one slice at a time and
+whose held slice is now woken by a pending update like any other held signal wait
+([cleat#4750](https://github.com/cleat-team/cleat/issues/4750)). So in Go, an update that arrives
+during a held slice is handled at its arrival, within one recheck of it: within one `--poll` on a
+dialect without NOTIFY, and on PostgreSQL within `NudgeMinInterval` of the arrival, because the
+update's own NOTIFY nudges the hold (the wiring is **read**: `CreateUpdateRequest` calls `pgNotify`,
+`engine/store_promises.go`, and the worker's NOTIFY listener calls `ResidentSet.Nudge`). The wait
+still ends at its original deadline, and the update is applied once. An update that no recheck can
+reach — one that arrives after the hold's last recheck and before the slice's deadline — is handled
+at that slice's expiry. Both are **measured** in an engine test with a real resident set and a Go
+guest, for the wait's first slice
+(`TestAnUpdateDuringAHeldWaitForEventSliceIsHandledAtArrival` and
+`TestAnUpdatePlacedAfterTheLastRecheckOfAHeldWaitIsHandledAtTheSliceExpiry`, fake stores). A real
+worker and store, a held later slice, and the nudge latency itself are **unmeasured**. Two limits
+remain. The first slice is 6 s at default flags (**read**: `eventRecheckMs` in
+`engine/wait_for_event.go`), so it is inside the 10 s window and eligible to be held for every wait,
+whatever its total timeout; residency off, a full memory budget or a worker over
+`--memory-soft-limit` refuses the hold, and a slice past the window is not held. And the arrival
+handling needs a guest built with the resumable import (`cleat_wait_for_event_resumable`): an older
+Go guest calls `cleat_wait_for_event`, is never handed the interruption, and its updates still wait
+for the slice's end. The worker holds only Go, Python and C# runs (**read**: `--resident-max-runs`
+in `cmd/cleat-worker/config.go`), so a Rust, Java or TypeScript run never meets this (**read**). A
+durable sleep is a dispatch point, and it was not affected by cleat#4511 below.
 
 ## Known issues
 
