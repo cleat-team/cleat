@@ -823,22 +823,42 @@ func (s *ShardedStore) DeliverSignal(ctx context.Context, workflowID, signalName
 func (s *ShardedStore) DeliverSignalReceipt(ctx context.Context, workflowID, signalName, payload, idempotencyKey string) (SignalReceipt, error) {
 	var r SignalReceipt
 	err := s.onHolder(ctx, "deliver_signal", workflowID, func(shard *Shard) error {
-		if rs, ok := shard.Store.(SignalReceiptStore); ok {
-			var err error
-			r, err = rs.DeliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey)
+		var err error
+		r, err = deliverSignalReceiptOnShard(ctx, shard, workflowID, signalName, payload, idempotencyKey)
+		return err
+	})
+	return r, withContinuedTo(ctx, err, s.successorAcrossShards)
+}
+
+// deliverSignalReceiptOnShard is DeliverSignalReceipt's body on one shard: SignalReceiptStore, else SignalIdempotencyStore for a keyed delivery, else DeliverSignal.
+// DeliverSignalReceipt and DeliverSignalReceiptWithCaller's fallback both call it, so the two cannot drift.
+func deliverSignalReceiptOnShard(ctx context.Context, shard *Shard, workflowID, signalName, payload, idempotencyKey string) (SignalReceipt, error) {
+	if rs, ok := shard.Store.(SignalReceiptStore); ok {
+		return rs.DeliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey)
+	}
+	if idempotencyKey != "" {
+		si, ok := shard.Store.(SignalIdempotencyStore)
+		if !ok {
+			return SignalReceipt{}, fmt.Errorf("shard %q: %T cannot absorb a duplicate signal", shard.Config.Name, shard.Store)
+		}
+		replay, err := si.DeliverSignalIdempotent(ctx, workflowID, signalName, payload, idempotencyKey)
+		return SignalReceipt{DeliveredTo: workflowID, Replay: replay}, err
+	}
+	return SignalReceipt{DeliveredTo: workflowID}, shard.Store.DeliverSignal(ctx, workflowID, signalName, payload)
+}
+
+// DeliverSignalReceiptWithCaller routes as DeliverSignalReceipt does: onHolder (cleat#4500: a successor addressed by its own id is found on the shard that holds it), then withContinuedTo with
+// successorAcrossShards (cleat#4340). A shard whose store records callers gets the caller; otherwise it runs exactly DeliverSignalReceipt's own body (deliverSignalReceiptOnShard) and records no caller.
+func (s *ShardedStore) DeliverSignalReceiptWithCaller(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
+	var r SignalReceipt
+	err := s.onHolder(ctx, "deliver_signal", workflowID, func(shard *Shard) error {
+		var err error
+		if cs, ok := shard.Store.(CallerRecordingStore); ok {
+			r, err = cs.DeliverSignalReceiptWithCaller(ctx, workflowID, signalName, payload, idempotencyKey, caller)
 			return err
 		}
-		if idempotencyKey != "" {
-			si, ok := shard.Store.(SignalIdempotencyStore)
-			if !ok {
-				return fmt.Errorf("shard %q: %T cannot absorb a duplicate signal", shard.Config.Name, shard.Store)
-			}
-			replay, err := si.DeliverSignalIdempotent(ctx, workflowID, signalName, payload, idempotencyKey)
-			r = SignalReceipt{DeliveredTo: workflowID, Replay: replay}
-			return err
-		}
-		r = SignalReceipt{DeliveredTo: workflowID}
-		return shard.Store.DeliverSignal(ctx, workflowID, signalName, payload)
+		r, err = deliverSignalReceiptOnShard(ctx, shard, workflowID, signalName, payload, idempotencyKey)
+		return err
 	})
 	return r, withContinuedTo(ctx, err, s.successorAcrossShards)
 }
@@ -1795,6 +1815,19 @@ func (s *ShardedStore) CreateUpdateRequest(ctx context.Context, workflowID, upda
 		return fmt.Errorf("create_update_request: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
 	}
 	return shard.Store.CreateUpdateRequest(ctx, workflowID, updateName, payload, promiseID)
+}
+
+// CreateUpdateRequestWithCaller routes as CreateUpdateRequest does (getShard, not onHolder). A shard whose store records callers gets the caller; one that does not gets the plain
+// CreateUpdateRequest, records no caller, and the returned request id is "" (that store does not report the id it made).
+func (s *ShardedStore) CreateUpdateRequestWithCaller(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (string, error) {
+	shard := s.getShard(workflowID)
+	if shard == nil {
+		return "", fmt.Errorf("create_update_request: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
+	}
+	if cs, ok := shard.Store.(CallerRecordingStore); ok {
+		return cs.CreateUpdateRequestWithCaller(ctx, workflowID, updateName, payload, promiseID, caller)
+	}
+	return "", shard.Store.CreateUpdateRequest(ctx, workflowID, updateName, payload, promiseID)
 }
 
 // GetPendingUpdateRequests routes by workflow ID.

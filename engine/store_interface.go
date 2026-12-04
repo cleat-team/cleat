@@ -16,6 +16,9 @@ import (
 // overwrote the first, so "the approve signal" and "the approve delivery" were
 // the same row by construction.
 type SignalDelivery struct {
+	// Caller is the caller document's text, as DeliverSignalReceiptWithCaller stored it, and "" when the row has none. Nothing in engine decodes it (design row 8).
+	// `json:"-"` keeps it out of every marshalled form; showing it to a guest is a later task's job.
+	Caller string `json:"-"`
 	// ID orders the queue and identifies the row to ConsumeSignal. It is the
 	// table's surrogate key, monotonic per database.
 	ID int64
