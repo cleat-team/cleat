@@ -129,7 +129,7 @@ func ExportTenant(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialec
 	var headHash, floorHash string
 	bound := int64(math.MaxInt64)
 	err = plugin.ScanRow(db.QueryRow(ctx,
-		`SELECT seq, hash, floor_seq, floor_hash FROM audit_chain_heads WHERE tenant_id = $1`, tenant),
+		`SELECT seq, hash, floor_seq, floor_hash FROM audit_chain_heads WHERE tenant_id = $1 AND stream = $2`, tenant, streamAccess),
 		&headSeq, &headHash, &floorSeq, &floorHash)
 	switch {
 	case err == nil:
@@ -152,7 +152,7 @@ func ExportTenant(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialec
 
 	if phase == "u" || phase == "" {
 		for {
-			evs, more, err := exportPage(ctx, db, dialect, tenant, opts, false, afterMicros, afterID, 0, bound)
+			evs, more, err := exportPage(ctx, db, dialect, tenant, streamAccess, opts, false, afterMicros, afterID, 0, bound)
 			if err != nil {
 				return err
 			}
@@ -181,7 +181,7 @@ func ExportTenant(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialec
 		expectSeq = floorSeq + 1
 	}
 	for {
-		evs, more, err := exportPage(ctx, db, dialect, tenant, opts, true, 0, "", afterSeq, bound)
+		evs, more, err := exportPage(ctx, db, dialect, tenant, streamAccess, opts, true, 0, "", afterSeq, bound)
 		if err != nil {
 			return err
 		}
@@ -225,14 +225,14 @@ type exportRow struct {
 
 // exportPage reads one page. chained selects the phase; more says the page was full, so
 // another may follow.
-func exportPage(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, opts ExportOptions,
+func exportPage(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, stream string, opts ExportOptions,
 	chained bool, afterMicros int64, afterID string, afterSeq, bound int64) ([]exportRow, bool, error) {
 
 	ts := epochMicrosExpr(dialect, "timestamp")
 	var where []string
 	args := []any{tenant.String()}
 	next := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	where = append(where, "tenant_id = $1")
+	where = append(where, "tenant_id = $1", "stream = "+next(stream))
 
 	// Placeholders are numbered in the order they appear in the text: MySQL binds `?`
 	// by appearance, and the rebind turns $N into `?`.

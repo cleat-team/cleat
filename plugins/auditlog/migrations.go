@@ -222,5 +222,223 @@ func (p *Plugin) Migrations() []plugin.Migration {
 			`,
 			TenantScoped: []string{"audit_chain_heads"},
 		},
+		{
+			// Two chains per tenant: `access` (what the HTTP middleware records) and
+			// `domain` (what a workflow's record_event writes). cleat#4543 slice S1.
+			//
+			// S1 is the schema and the stream-aware statements only. Nothing writes a
+			// `domain` row yet, so every row and every append is `access` and nothing
+			// observable changes. That is what makes it safe to ship alone: no slice
+			// writes a `domain` row before every statement that reads, verifies,
+			// exports or deletes a chain is stream-aware.
+			//
+			// The head table's primary key widens from `tenant_id` to
+			// `(tenant_id, stream)`: two chains of one tenant need two heads, and the
+			// head row is also the chain's lock (see chain_store.go). The events index
+			// widens to match. Both keep the shape v3 gave them otherwise -- the events
+			// index keeps its `WHERE seq IS NOT NULL` filter on PostgreSQL and SQL
+			// Server (SQL Server treats NULLs in a unique index as equal) and is
+			// unfiltered on MySQL, as v3's is.
+			//
+			// run_id is nullable and unindexed: S2 reads it, and an index nobody has
+			// measured a query for is a cost with no evidence behind it. `stream` is
+			// TEXT on PostgreSQL, as v1's user_id is; on MySQL and SQL Server it is
+			// VARCHAR(16)/NVARCHAR(16) because it joins a unique index and MySQL cannot
+			// index TEXT without a prefix length.
+			//
+			// NOT TenantScoped: both tables' policies were declared by v2 and v3, and
+			// applyTenantScoping acts only on tables the CURRENT migration declares. The
+			// policies bind the tenant_id column, which this version does not change.
+			Version: 4,
+			Up: `
+				ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS stream TEXT NOT NULL DEFAULT 'access';
+				ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS run_id TEXT;
+
+				DROP INDEX IF EXISTS idx_audit_events_tenant_seq;
+				CREATE UNIQUE INDEX idx_audit_events_tenant_seq
+					ON audit_events (tenant_id, stream, seq) WHERE seq IS NOT NULL;
+
+				ALTER TABLE audit_chain_heads ADD COLUMN IF NOT EXISTS stream TEXT NOT NULL DEFAULT 'access';
+
+				ALTER TABLE audit_chain_heads
+					DROP CONSTRAINT IF EXISTS audit_chain_heads_pkey,
+					ADD CONSTRAINT audit_chain_heads_pkey PRIMARY KEY (tenant_id, stream);
+			`,
+			UpMySQL: `
+				SET @col := (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND column_name = 'stream');
+				SET @ddl := IF(@col = 0, 'ALTER TABLE audit_events ADD COLUMN stream VARCHAR(16) NOT NULL DEFAULT ''access''', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @col := (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND column_name = 'run_id');
+				SET @ddl := IF(@col = 0, 'ALTER TABLE audit_events ADD COLUMN run_id TEXT NULL', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @has := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND index_name = 'idx_audit_events_tenant_seq');
+				SET @wide := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND index_name = 'idx_audit_events_tenant_seq' AND column_name = 'stream');
+				SET @ddl := IF(@wide > 0, 'DO 0', IF(@has > 0, 'ALTER TABLE audit_events DROP INDEX idx_audit_events_tenant_seq', 'DO 0'));
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @has := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND index_name = 'idx_audit_events_tenant_seq');
+				SET @ddl := IF(@has = 0, 'CREATE UNIQUE INDEX idx_audit_events_tenant_seq ON audit_events (tenant_id, stream, seq)', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @col := (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'audit_chain_heads' AND column_name = 'stream');
+				SET @ddl := IF(@col = 0, 'ALTER TABLE audit_chain_heads ADD COLUMN stream VARCHAR(16) NOT NULL DEFAULT ''access''', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @wide := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_chain_heads' AND index_name = 'PRIMARY' AND column_name = 'stream');
+				SET @has := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_chain_heads' AND index_name = 'PRIMARY');
+				SET @ddl := IF(@wide > 0, 'DO 0', IF(@has > 0, 'ALTER TABLE audit_chain_heads DROP PRIMARY KEY, ADD PRIMARY KEY (tenant_id, stream)', 'ALTER TABLE audit_chain_heads ADD PRIMARY KEY (tenant_id, stream)'));
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+			`,
+			UpMSSQL: `
+				IF COL_LENGTH('audit_events', 'stream') IS NULL
+					ALTER TABLE audit_events ADD stream NVARCHAR(16) NOT NULL CONSTRAINT DF_audit_events_stream DEFAULT N'access';
+				IF COL_LENGTH('audit_events', 'run_id') IS NULL
+					ALTER TABLE audit_events ADD run_id NVARCHAR(MAX) NULL;
+
+				IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_audit_events_tenant_seq' AND object_id = OBJECT_ID('audit_events'))
+					AND NOT EXISTS (SELECT 1 FROM sys.index_columns ic
+									  JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+									  JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+									 WHERE i.name = 'idx_audit_events_tenant_seq' AND i.object_id = OBJECT_ID('audit_events')
+									   AND c.name = 'stream')
+					DROP INDEX idx_audit_events_tenant_seq ON audit_events;
+				IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_audit_events_tenant_seq' AND object_id = OBJECT_ID('audit_events'))
+					CREATE UNIQUE INDEX idx_audit_events_tenant_seq ON audit_events (tenant_id, stream, seq) WHERE seq IS NOT NULL;
+
+				IF COL_LENGTH('audit_chain_heads', 'stream') IS NULL
+					ALTER TABLE audit_chain_heads ADD stream NVARCHAR(16) NOT NULL CONSTRAINT DF_audit_chain_heads_stream DEFAULT N'access';
+
+				DECLARE @pkname sysname
+				SELECT @pkname = kc.name FROM sys.key_constraints kc
+				 WHERE kc.parent_object_id = OBJECT_ID('audit_chain_heads') AND kc.type = 'PK'
+				   AND kc.name <> 'pk_audit_chain_heads_tenant_stream'
+				IF @pkname IS NOT NULL EXEC('ALTER TABLE audit_chain_heads DROP CONSTRAINT [' + @pkname + ']')
+				IF NOT EXISTS (SELECT 1 FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('audit_chain_heads') AND type = 'PK')
+					ALTER TABLE audit_chain_heads ADD CONSTRAINT pk_audit_chain_heads_tenant_stream PRIMARY KEY (tenant_id, stream);
+			`,
+			// The Down REFUSES while any `stream = 'domain'` row exists, and otherwise
+			// restores v3's shape. The refusal lives here, in S1, so that S3 never
+			// edits an applied migration: a domain row exists only once S3 writes one,
+			// and reversal is possible only while none does.
+			//
+			// The guard is not a shipped constraint. PostgreSQL and MySQL add a CHECK,
+			// let its validation scan refuse, and drop it again in the same reversal;
+			// SQL Server raises from a row count, because its filter predicate applies
+			// even to `sa` and a read with no session tenant would see nothing.
+			Down: `
+				ALTER TABLE audit_events NO FORCE ROW LEVEL SECURITY;
+				ALTER TABLE audit_events ADD CONSTRAINT audit_events_no_domain_rows CHECK (stream = 'access');
+				ALTER TABLE audit_events DROP CONSTRAINT audit_events_no_domain_rows;
+				ALTER TABLE audit_events FORCE ROW LEVEL SECURITY;
+
+				DROP INDEX IF EXISTS idx_audit_events_tenant_seq;
+				CREATE UNIQUE INDEX idx_audit_events_tenant_seq
+					ON audit_events (tenant_id, seq) WHERE seq IS NOT NULL;
+
+				ALTER TABLE audit_events DROP COLUMN IF EXISTS stream;
+				ALTER TABLE audit_events DROP COLUMN IF EXISTS run_id;
+
+				ALTER TABLE audit_chain_heads DROP CONSTRAINT IF EXISTS audit_chain_heads_pkey;
+				ALTER TABLE audit_chain_heads DROP COLUMN IF EXISTS stream;
+				ALTER TABLE audit_chain_heads ADD CONSTRAINT audit_chain_heads_pkey PRIMARY KEY (tenant_id);
+			`,
+			// MySQL auto-commits DDL, so the ORDER is the safety here: both statements
+			// that can refuse for a data reason (the CHECK, and the head key swap) run
+			// before any column is dropped, so a failed reversal leaves a schema that
+			// can be retried. Step 1 clears a CHECK left behind by a process death
+			// between steps 2 and 3 (the constraint is named, so an operator can find
+			// it); step 2's `stream` guard is skipped when the column is already gone,
+			// which is the only way the column is absent while v4 is still recorded.
+			DownMySQL: `
+				SET @has := (SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema = DATABASE() AND table_name = 'audit_events' AND constraint_name = 'audit_events_no_domain_rows' AND constraint_type = 'CHECK');
+				SET @ddl := IF(@has > 0, 'ALTER TABLE audit_events DROP CHECK audit_events_no_domain_rows', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @col := (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND column_name = 'stream');
+				SET @ddl := IF(@col > 0, 'ALTER TABLE audit_events ADD CONSTRAINT audit_events_no_domain_rows CHECK (stream = ''access'')', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @has := (SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema = DATABASE() AND table_name = 'audit_events' AND constraint_name = 'audit_events_no_domain_rows' AND constraint_type = 'CHECK');
+				SET @ddl := IF(@has > 0, 'ALTER TABLE audit_events DROP CHECK audit_events_no_domain_rows', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @wide := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_chain_heads' AND index_name = 'PRIMARY' AND column_name = 'stream');
+				SET @has := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_chain_heads' AND index_name = 'PRIMARY');
+				SET @ddl := IF(@wide > 0, 'ALTER TABLE audit_chain_heads DROP PRIMARY KEY, ADD PRIMARY KEY (tenant_id)', IF(@has = 0, 'ALTER TABLE audit_chain_heads ADD PRIMARY KEY (tenant_id)', 'DO 0'));
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @wide := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND index_name = 'idx_audit_events_tenant_seq' AND column_name = 'stream');
+				SET @ddl := IF(@wide > 0, 'ALTER TABLE audit_events DROP INDEX idx_audit_events_tenant_seq', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @has := (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND index_name = 'idx_audit_events_tenant_seq');
+				SET @ddl := IF(@has = 0, 'CREATE UNIQUE INDEX idx_audit_events_tenant_seq ON audit_events (tenant_id, seq)', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @col := (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND column_name = 'run_id');
+				SET @ddl := IF(@col > 0, 'ALTER TABLE audit_events DROP COLUMN run_id', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @col := (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'audit_events' AND column_name = 'stream');
+				SET @ddl := IF(@col > 0, 'ALTER TABLE audit_events DROP COLUMN stream', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+				SET @col := (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'audit_chain_heads' AND column_name = 'stream');
+				SET @ddl := IF(@col > 0, 'ALTER TABLE audit_chain_heads DROP COLUMN stream', 'DO 0');
+				PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+			`,
+			// The guard cannot be a CHECK here: SQL Server's filter predicate applies
+			// to `sa` too, so a read with no session tenant sees zero rows and a
+			// guard built on it is silently inert. It reads through the plugin's own
+			// cross-tenant bypass key, and clears that key BEFORE it raises, so a
+			// fired guard leaves no bypass on the pinned session.
+			//
+			// The whole guard is ONE fragment (no `;` anywhere): splitStatements cuts
+			// on every literal semicolon, and a cut would take @domain_rows out of
+			// scope. RAISERROR rather than THROW for the same reason -- THROW requires
+			// the statement before it to be semicolon-terminated, and inserting that
+			// semicolon would split the fragment.
+			//
+			// The last five statements are one fragment on purpose: @pkname does not
+			// outlive its batch. The PK lookup drops WHICHEVER key exists -- the Up's
+			// `kc.name <> 'pk_audit_chain_heads_tenant_stream'` exclusion belongs to
+			// the Up only; repeating it here would skip the very key that references
+			// `stream` and then fail to drop the column (error 5074).
+			DownMSSQL: `
+				EXEC sp_set_session_context @key = N'cross_tenant', @value = N'audit-log migration 4 down'
+				DECLARE @domain_rows int
+				SELECT @domain_rows = COUNT(*) FROM audit_events WHERE stream = N'domain'
+				EXEC sp_set_session_context @key = N'cross_tenant', @value = NULL
+				IF @domain_rows > 0 RAISERROR(N'audit-log: migration 4 cannot be reversed while domain-stream rows exist', 16, 1)
+
+				IF EXISTS (SELECT 1 FROM sys.default_constraints WHERE name = 'DF_audit_events_stream' AND parent_object_id = OBJECT_ID('audit_events'))
+					ALTER TABLE audit_events DROP CONSTRAINT DF_audit_events_stream;
+				IF EXISTS (SELECT 1 FROM sys.default_constraints WHERE name = 'DF_audit_chain_heads_stream' AND parent_object_id = OBJECT_ID('audit_chain_heads'))
+					ALTER TABLE audit_chain_heads DROP CONSTRAINT DF_audit_chain_heads_stream;
+
+				IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_audit_events_tenant_seq' AND object_id = OBJECT_ID('audit_events'))
+					AND EXISTS (SELECT 1 FROM sys.index_columns ic
+								  JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+								  JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+								 WHERE i.name = 'idx_audit_events_tenant_seq' AND i.object_id = OBJECT_ID('audit_events')
+								   AND c.name = 'stream')
+					DROP INDEX idx_audit_events_tenant_seq ON audit_events;
+				IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_audit_events_tenant_seq' AND object_id = OBJECT_ID('audit_events'))
+					CREATE UNIQUE INDEX idx_audit_events_tenant_seq ON audit_events (tenant_id, seq) WHERE seq IS NOT NULL;
+
+				IF COL_LENGTH('audit_events', 'run_id') IS NOT NULL ALTER TABLE audit_events DROP COLUMN run_id;
+				IF COL_LENGTH('audit_events', 'stream') IS NOT NULL ALTER TABLE audit_events DROP COLUMN stream;
+
+				DECLARE @pkname sysname
+				SELECT @pkname = kc.name FROM sys.key_constraints kc
+				 WHERE kc.parent_object_id = OBJECT_ID('audit_chain_heads') AND kc.type = 'PK'
+				IF @pkname IS NOT NULL EXEC('ALTER TABLE audit_chain_heads DROP CONSTRAINT [' + @pkname + ']')
+				IF COL_LENGTH('audit_chain_heads', 'stream') IS NOT NULL ALTER TABLE audit_chain_heads DROP COLUMN stream
+				IF NOT EXISTS (SELECT 1 FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('audit_chain_heads') AND type = 'PK')
+					ALTER TABLE audit_chain_heads ADD CONSTRAINT pk_audit_chain_heads_tenant PRIMARY KEY (tenant_id);
+			`,
+		},
 	}
 }
