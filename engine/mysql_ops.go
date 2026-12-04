@@ -180,9 +180,21 @@ func (s *MySQLStore) ListPromises(ctx context.Context, workflowID string) ([]Pro
 
 // CreateUpdateRequest registers an incoming update request for a workflow.
 func (s *MySQLStore) CreateUpdateRequest(ctx context.Context, workflowID, updateName, payload, promiseID string) error {
+	_, err := s.createUpdateRequest(ctx, workflowID, updateName, payload, promiseID, "")
+	return err
+}
+
+// CreateUpdateRequestWithCaller implements CallerRecordingStore (cleat#4514): CreateUpdateRequest plus the caller, an opaque JSON document's text (Caller.Document()), and it returns
+// the request id the store made so the handler can join the audit row on it. "" records no caller, and the row is then identical to the plain method's -- a NULL caller column.
+func (s *MySQLStore) CreateUpdateRequestWithCaller(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (string, error) {
+	return s.createUpdateRequest(ctx, workflowID, updateName, payload, promiseID, caller)
+}
+
+// createUpdateRequest is the body of both entry points above, so the plain and WithCaller paths cannot drift. It returns the request id it wrote.
+func (s *MySQLStore) createUpdateRequest(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (string, error) {
 	requestID, err := newUpdateRequestID()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// A plain INSERT, not INSERT IGNORE. Under cleat#1416's key there is no
@@ -192,12 +204,14 @@ func (s *MySQLStore) CreateUpdateRequest(ctx context.Context, workflowID, update
 	// was discarded too, so RowsAffected == 0 was invisible and this returned
 	// nil -- the handler then answered 202 with a promise id for a request that
 	// did not exist, and the caller held a promise nothing could settle.
+	//
+	// caller is LAST in both the column and the value list, so the `?` order matches the text order: MySQL binds `?` by APPEARANCE, not by number (CLAUDE.md).
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, payload, promise_id, status, tenant_id)
-		VALUES (?, ?, ?, ?, ?, 'pending', ?)
-	`, workflowID, requestID, updateName, encodeJSONPayload(payload), promiseID, s.tenantID)
+		INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, payload, promise_id, status, tenant_id, caller)
+		VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+	`, workflowID, requestID, updateName, encodeJSONPayload(payload), promiseID, s.tenantID, mysqlNullableCaller(caller))
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Wake the workflow, exactly as DeliverSignal does, with the same
@@ -213,7 +227,10 @@ func (s *MySQLStore) CreateUpdateRequest(ctx context.Context, workflowID, update
 		    next_wake_at = CASE WHEN status IN ('ready', 'suspended') THEN NOW(6) ELSE next_wake_at END
 		WHERE id = ? AND tenant_id = ?
 	`, workflowID, s.tenantID)
-	return err
+	if err != nil {
+		return "", err
+	}
+	return requestID, nil
 }
 
 // GetPendingUpdateRequests returns all pending (not yet dispatched) update requests.
@@ -224,7 +241,8 @@ func (s *MySQLStore) GetPendingUpdateRequests(ctx context.Context, workflowID st
 		       status,
 		       COALESCE(CAST(result AS CHAR), ''),
 		       COALESCE(error_msg, ''),
-		       created_at
+		       created_at,
+		       COALESCE(caller, '')
 		FROM workflow_update_requests
 		WHERE workflow_id = ? AND status = 'pending' AND tenant_id = ?
 		ORDER BY created_at
@@ -238,7 +256,7 @@ func (s *MySQLStore) GetPendingUpdateRequests(ctx context.Context, workflowID st
 	for rows.Next() {
 		var r UpdateRequestInfo
 		if err := rows.Scan(&r.WorkflowID, &r.RequestID, &r.UpdateName, &r.Payload,
-			&r.PromiseID, &r.Status, &r.Result, &r.ErrorMsg, &r.CreatedAt); err != nil {
+			&r.PromiseID, &r.Status, &r.Result, &r.ErrorMsg, &r.CreatedAt, &r.Caller); err != nil {
 			return nil, err
 		}
 		// decodeJSONPayload, not compactJSONString: a payload that was not

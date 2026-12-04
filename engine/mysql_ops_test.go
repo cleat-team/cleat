@@ -278,7 +278,7 @@ func TestMySQLStore_GetPendingUpdateRequests_WithRows(t *testing.T) {
 			// "unexpected: []" rather than as a stale fixture.
 			match: "SELECT workflow_id, COALESCE(request_id",
 			data: [][]driver.Value{
-				{"wf-1", "ureq-1", "update-a", `{}`, "prom-1", "pending", "", "", createdAt},
+				{"wf-1", "ureq-1", "update-a", `{}`, "prom-1", "pending", "", "", createdAt, ""},
 			},
 		},
 	}, nil)
