@@ -200,14 +200,7 @@ func TestMSSQLAnAfterUpdateTriggerDoesNotRefuseTheFourWorkflowInstanceStatements
 			assertNotMsg334(t, err, "FinalizeDeferPhase")
 			t.Fatalf("FinalizeDeferPhase: %v", err)
 		}
-		var status string
-		var pending, assigned sql.NullString
-		if err := db.QueryRowContext(ctx, `
-			SELECT status, pending_terminal_status, assigned_to
-			FROM dbo.workflow_instances WHERE id = @p1
-		`, sql.Named("p1", id)).Scan(&status, &pending, &assigned); err != nil {
-			t.Fatalf("re-read %s: %v", id, err)
-		}
+		status, pending, assigned := readRunState4553(t, ctx, store, id)
 		if status != statusTerminated {
 			t.Errorf("%s: status %q after finalize, want %q", id, status, statusTerminated)
 		}
@@ -238,13 +231,7 @@ func TestMSSQLAnAfterUpdateTriggerDoesNotRefuseTheFourWorkflowInstanceStatements
 		if expired < 1 {
 			t.Fatalf("ExpireDeferPhases expired %d run(s), want at least %s", expired, id)
 		}
-		var pending sql.NullString
-		var status string
-		if err := db.QueryRowContext(ctx, `
-			SELECT status, pending_terminal_status FROM dbo.workflow_instances WHERE id = @p1
-		`, sql.Named("p1", id)).Scan(&status, &pending); err != nil {
-			t.Fatalf("re-read %s: %v", id, err)
-		}
+		status, pending, _ := readRunState4553(t, ctx, store, id)
 		if pending.Valid {
 			t.Errorf("%s: pending_terminal_status is %q after the expire sweep, want NULL", id, pending.String)
 		}
@@ -349,6 +336,29 @@ func seedDeferPhaseRun4553(t *testing.T, ctx context.Context, store *MSSQLStore,
 		t.Fatalf("seed %s: commit: %v", id, err)
 	}
 	return id, generation
+}
+
+// readRunState4553 reads status, pending_terminal_status and assigned_to
+// through a transaction opened by the store, NOT through the plain pool: the
+// table carries an RLS policy, and a connection with no SESSION_CONTEXT sees no
+// rows at all -- which reads as "the row vanished" rather than "the reader is
+// unscoped".
+func readRunState4553(t *testing.T, ctx context.Context, store *MSSQLStore, id string) (string, sql.NullString, sql.NullString) {
+	t.Helper()
+	tx, err := store.beginTxWithContext(ctx)
+	if err != nil {
+		t.Fatalf("re-read %s: begin: %v", id, err)
+	}
+	defer tx.Rollback()
+	var status string
+	var pending, assigned sql.NullString
+	if err := tx.QueryRowContext(ctx, `
+		SELECT status, pending_terminal_status, assigned_to
+		FROM workflow_instances WHERE id = @p1 AND tenant_id = @p2
+	`, sql.Named("p1", id), sql.Named("p2", DefaultTenantUUID)).Scan(&status, &pending, &assigned); err != nil {
+		t.Fatalf("re-read %s: %v", id, err)
+	}
+	return status, pending, assigned
 }
 
 // triggerWritesFor4553 counts the probe trigger's rows for the given ids.

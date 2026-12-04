@@ -27,8 +27,18 @@ func (s *MSSQLStore) finalizeDeferPhaseOnce(ctx context.Context, runID, workerID
 		return fmt.Errorf("finalize defer phase: append events: %w", err)
 	}
 
+	// OUTPUT ... INTO a table variable, then SELECT from it (cleat#4553): SQL
+	// Server refuses a bare OUTPUT against a table carrying an enabled trigger
+	// of that DML type (Msg 334), and the change feed's SQL Server producer is
+	// an AFTER UPDATE trigger on workflow_instances.
+	//
+	// A zero-row finalize must still reach Scan as sql.ErrNoRows, unwrapped, or
+	// ErrFenceLost is never returned and withRollbackGuaranteedRetry sees a
+	// wrapped error it cannot classify. The trailing SELECT does that: it is the
+	// batch's only result set, and an empty table variable gives it no rows.
 	var appliedStatus string
 	err = tx.QueryRowContext(ctx, `
+		DECLARE @applied TABLE (status nvarchar(32) NOT NULL);
 		UPDATE workflow_instances
 		SET status = pending_terminal_status,
 		    pending_terminal_status = NULL,
@@ -36,11 +46,13 @@ func (s *MSSQLStore) finalizeDeferPhaseOnce(ctx context.Context, runID, workerID
 		    completed_at = SYSUTCDATETIME(),
 		    assigned_to = NULL
 		OUTPUT INSERTED.status
+		  INTO @applied
 		WHERE id = @p1
 		  AND assigned_to = @p2
 		  AND generation = @p3
 		  AND pending_terminal_status IS NOT NULL
-		  AND tenant_id = @p4
+		  AND tenant_id = @p4;
+		SELECT status FROM @applied
 	`, sql.Named("p1", runID), sql.Named("p2", workerID),
 		sql.Named("p3", generation), sql.Named("p4", s.tenantID)).Scan(&appliedStatus)
 	if errors.Is(err, sql.ErrNoRows) {
