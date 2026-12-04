@@ -131,8 +131,7 @@ func TestMSSQLAnAfterUpdateTriggerDoesNotRefuseTheFourWorkflowInstanceStatements
 
 		claimed, err := store.ClaimWorkflows(ctx, "w-claim", 10)
 		if err != nil {
-			assertNotMsg334(t, err, "ClaimWorkflows")
-			t.Fatalf("ClaimWorkflows: %v", err)
+			fatalStoreError4553(t, err, "ClaimWorkflows")
 		}
 		got := map[string]bool{}
 		for _, wf := range claimed {
@@ -168,15 +167,13 @@ func TestMSSQLAnAfterUpdateTriggerDoesNotRefuseTheFourWorkflowInstanceStatements
 		ids := seedReadyRuns4553(t, ctx, store, defName, "sticky", 1)
 		id := ids[0]
 		if err := store.UpdateStickyWorker(ctx, id, "w-sticky"); err != nil {
-			assertNotMsg334(t, err, "UpdateStickyWorker")
-			t.Fatalf("UpdateStickyWorker: %v", err)
+			fatalStoreError4553(t, err, "UpdateStickyWorker")
 		}
 		before := triggerWritesFor4553(t, db, ids)
 
 		claimed, err := store.ClaimStickyWorkflows(ctx, "w-sticky", 10)
 		if err != nil {
-			assertNotMsg334(t, err, "ClaimStickyWorkflows")
-			t.Fatalf("ClaimStickyWorkflows: %v", err)
+			fatalStoreError4553(t, err, "ClaimStickyWorkflows")
 		}
 		if len(claimed) != 1 || claimed[0].ID != id {
 			t.Fatalf("ClaimStickyWorkflows returned %d run(s) (%v), want exactly %s",
@@ -197,8 +194,7 @@ func TestMSSQLAnAfterUpdateTriggerDoesNotRefuseTheFourWorkflowInstanceStatements
 		before := triggerWritesFor4553(t, db, []string{id})
 
 		if err := store.FinalizeDeferPhase(ctx, id, "w-fin", generation, nil); err != nil {
-			assertNotMsg334(t, err, "FinalizeDeferPhase")
-			t.Fatalf("FinalizeDeferPhase: %v", err)
+			fatalStoreError4553(t, err, "FinalizeDeferPhase")
 		}
 		status, pending, assigned := readRunState4553(t, ctx, store, id)
 		if status != statusTerminated {
@@ -223,8 +219,7 @@ func TestMSSQLAnAfterUpdateTriggerDoesNotRefuseTheFourWorkflowInstanceStatements
 
 		expired, err := store.ExpireDeferPhases(ctx)
 		if err != nil {
-			assertNotMsg334(t, err, "ExpireDeferPhases")
-			t.Fatalf("ExpireDeferPhases: %v", err)
+			fatalStoreError4553(t, err, "ExpireDeferPhases")
 		}
 		// The id, not the count, is the claim: a row left behind by a failing
 		// finalize arm would inflate a count.
@@ -245,18 +240,21 @@ func TestMSSQLAnAfterUpdateTriggerDoesNotRefuseTheFourWorkflowInstanceStatements
 	})
 }
 
-// assertNotMsg334 turns the known-positive's expected failure into a message
-// that names the statement under test and the server's own words.
+// fatalStoreError4553 fails the arm, naming the statement under test and, when
+// the driver carries one, SQL Server's own error NUMBER and message.
 //
-// Errors are matched by NUMBER, not by text: go-mssqldb's Error() prints
-// "mssql: <message>" and does not carry the number, and errors.As survives the
-// fmt.Errorf("... : %w", err) wrapping each store method applies.
-func assertNotMsg334(t *testing.T, err error, what string) {
+// The number is what makes a base-tree run legible: Msg 334 names the hazard
+// this whole file exists for, whereas go-mssqldb's Error() prints only
+// "mssql: <message>" and no number. errors.As is used rather than a text match
+// so the fmt.Errorf("... : %w", err) wrapping each store method applies does
+// not hide it.
+func fatalStoreError4553(t *testing.T, err error, what string) {
 	t.Helper()
 	var mssqlErr mssql.Error
 	if errors.As(err, &mssqlErr) {
-		t.Logf("%s failed with SQL Server error %d: %s", what, mssqlErr.Number, mssqlErr.Message)
+		t.Fatalf("%s failed with SQL Server error %d: %s", what, mssqlErr.Number, mssqlErr.Message)
 	}
+	t.Fatalf("%s: %v", what, err)
 }
 
 // seedReadyRuns4553 starts n ready runs and returns their ids.
