@@ -13,10 +13,10 @@ package auth
 //
 // This is NOT the only place in this package that turns a key into a lookup
 // hash. createAPIKey (tenant_store.go) and operator key creation
-// (operator_store.go) each sum a raw key themselves and carry no such
-// dismissal; they predate this door and were not routed through it. What this
-// offers is the reviewed sink, not a monopoly on API-key hashing -- a reader
-// looking for every hashing site must still find those two.
+// (operator_store.go) each sum a raw key themselves and do not come through
+// this door; what alert status those sites carry is not recorded here. What
+// this offers is the reviewed sink, not a monopoly on API-key hashing -- a
+// reader looking for every hashing site must still find those two.
 //
 // Callers pass a key minted by GenerateAPIKey (tenant_store.go): 256 bits from
 // crypto/rand, hex-encoded, never a user-chosen password. That is the caller's
