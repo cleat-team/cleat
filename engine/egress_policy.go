@@ -23,6 +23,40 @@ import (
 // entry per denied range, each carrying the reason it is there, and a test that
 // fails if the table and the enforced set diverge in either direction.
 
+// EgressRangeClass names which kind of exemptible range an address fell in.
+// The zero value is not a class: String() renders it "unknown", and the denial
+// text is only ever built from a class-carrying (exemptible) entry -- the table
+// test in a_file_entry_reaches_private_space_only_when_it_says_so_test.go pins
+// that every exemptible entry carries one.
+//
+// It exists so a caller can narrow an exemption to one KIND of private address:
+// a services-file entry permits loopback and RFC1918-and-like space separately
+// (cleat#4515 S2b). The engine knows the classes as words because a refusal
+// names the configuration field that would admit the host, and the schema's
+// field names are exactly "loopback" and "private".
+type EgressRangeClass int
+
+const (
+	// EgressRangeLoopback marks 127.0.0.0/8 and ::1/128.
+	EgressRangeLoopback EgressRangeClass = iota + 1
+	// EgressRangePrivate marks the RFC1918-and-like set: 10.0.0.0/8,
+	// 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 and fc00::/7.
+	EgressRangePrivate
+)
+
+// String returns "loopback" or "private" -- the schema word, so a refusal can
+// name the services-file field without the engine knowing that schema. The
+// zero value returns "unknown".
+func (c EgressRangeClass) String() string {
+	switch c {
+	case EgressRangeLoopback:
+		return "loopback"
+	case EgressRangePrivate:
+		return "private"
+	}
+	return "unknown"
+}
+
 // deniedRange is one CIDR the floor refuses, with the reason it exists.
 //
 // exemptible says whether an OPERATOR may name a host in this range as a
@@ -43,6 +77,12 @@ type deniedRange struct {
 	// prevent. whyNotExemptible says which for every false entry.
 	exemptible       bool
 	whyNotExemptible string
+
+	// class is the KIND of exemptible range, and is set on exactly the
+	// exemptible entries: loopback for 127.0.0.0/8 and ::1/128, private for
+	// the RFC1918-and-like set. A non-exemptible entry carries none, because
+	// no exemption can reach it and so no class is ever reported for it.
+	class EgressRangeClass
 }
 
 // deniedRanges is the floor. Every entry is refused for a guest-initiated
@@ -56,13 +96,13 @@ var deniedRanges = []deniedRange{
 	// EXEMPTIBLE: an operator can legitimately run a service here and mean to
 	// reach it. A self-hosted model server is the motivating case -- ollama's
 	// own default is http://localhost:11434 (cleat#1627).
-	{prefix: netip.MustParsePrefix("127.0.0.0/8"), why: "loopback: the worker's own API and admin surface", exemptible: true},
-	{prefix: netip.MustParsePrefix("::1/128"), why: "loopback, IPv6", exemptible: true},
-	{prefix: netip.MustParsePrefix("10.0.0.0/8"), why: "RFC1918 private: the network the worker sits in", exemptible: true},
-	{prefix: netip.MustParsePrefix("172.16.0.0/12"), why: "RFC1918 private", exemptible: true},
-	{prefix: netip.MustParsePrefix("192.168.0.0/16"), why: "RFC1918 private", exemptible: true},
-	{prefix: netip.MustParsePrefix("100.64.0.0/10"), why: "RFC6598 carrier-grade NAT: not public, and routable inside many hosts", exemptible: true},
-	{prefix: netip.MustParsePrefix("fc00::/7"), why: "IPv6 unique local, the RFC1918 equivalent", exemptible: true},
+	{prefix: netip.MustParsePrefix("127.0.0.0/8"), why: "loopback: the worker's own API and admin surface", exemptible: true, class: EgressRangeLoopback},
+	{prefix: netip.MustParsePrefix("::1/128"), why: "loopback, IPv6", exemptible: true, class: EgressRangeLoopback},
+	{prefix: netip.MustParsePrefix("10.0.0.0/8"), why: "RFC1918 private: the network the worker sits in", exemptible: true, class: EgressRangePrivate},
+	{prefix: netip.MustParsePrefix("172.16.0.0/12"), why: "RFC1918 private", exemptible: true, class: EgressRangePrivate},
+	{prefix: netip.MustParsePrefix("192.168.0.0/16"), why: "RFC1918 private", exemptible: true, class: EgressRangePrivate},
+	{prefix: netip.MustParsePrefix("100.64.0.0/10"), why: "RFC6598 carrier-grade NAT: not public, and routable inside many hosts", exemptible: true, class: EgressRangePrivate},
+	{prefix: netip.MustParsePrefix("fc00::/7"), why: "IPv6 unique local, the RFC1918 equivalent", exemptible: true, class: EgressRangePrivate},
 
 	// NOT EXEMPTIBLE. Each of these refuses something no operator configuring
 	// a plugin endpoint would ever mean, and the first is the address this
@@ -142,14 +182,35 @@ func (g *EgressGuard) checkAddr(host string, addr netip.Addr) error {
 		// exemptible. The check is on the RANGE first and the host second, so
 		// naming a host that resolves into the metadata range cannot become a
 		// grant by being named.
-		if d.exemptible && g.PluginHostExempt != nil && g.PluginHostExempt(host) {
-			return nil
+		if d.exemptible {
+			if g.PluginHostExemptFor != nil {
+				// A class-aware hook REPLACES the class-blind one, rather than
+				// narrowing it: a caller that permits one kind of private
+				// address must not silently inherit the wider exemption. A
+				// refusal names the field that would admit the host, because an
+				// operator told only "refused" cannot fix it.
+				if g.PluginHostExemptFor(host, d.class) {
+					return nil
+				}
+				return &EgressDeniedError{Host: host, IP: a.String(),
+					Reason: d.why + " -- the declaration does not permit the " + d.class.String() +
+						" range; set " + d.class.String() + ": true on the service to permit it"}
+			}
+			if g.PluginHostExempt != nil && g.PluginHostExempt(host) {
+				return nil
+			}
 		}
 		reason := d.why
-		if !d.exemptible && g.PluginHostExempt != nil && g.PluginHostExempt(host) {
-			// Named, and refused anyway. Say so, because the operator has
-			// evidence they configured this and would otherwise read the bare
-			// floor message as the exemption not being applied.
+		// Named, and refused anyway. Say so, because the operator has evidence
+		// they configured this and would otherwise read the bare floor message
+		// as the exemption not being applied.
+		//
+		// Query only: the class-aware closure may run twice here (once per
+		// class) and must have no side effects -- see PluginHostExemptFor's doc
+		// comment.
+		namedByNew := g.PluginHostExemptFor != nil &&
+			(g.PluginHostExemptFor(host, EgressRangeLoopback) || g.PluginHostExemptFor(host, EgressRangePrivate))
+		if !d.exemptible && (g.PluginHostExempt != nil && g.PluginHostExempt(host) || namedByNew) {
 			reason = d.why + " -- and this range cannot be exempted: " + d.whyNotExemptible
 		}
 		return &EgressDeniedError{Host: host, IP: a.String(), Reason: reason}
@@ -232,6 +293,18 @@ type EgressGuard struct {
 	// guest supplies should reach a private address whatever the operator has
 	// configured for plugins.
 	PluginHostExempt func(host string) bool
+
+	// PluginHostExemptFor is consulted INSTEAD of PluginHostExempt when
+	// non-nil, and only for ranges the table marks exemptible; every
+	// non-exemptible range is refused whatever it says. It exists so a
+	// services-file entry can permit loopback and private separately
+	// (cleat#4515 S2b); the legacy --service-endpoints flag keeps
+	// PluginHostExempt's class-blind behaviour.
+	//
+	// It is a QUERY: implementations must have no side effects, because the
+	// non-exemptible wording clause in checkAddr may call it twice per refused
+	// address (once per class).
+	PluginHostExemptFor func(host string, class EgressRangeClass) bool
 
 	// TenantOptional reports whether THIS call legitimately has no tenant, in
 	// which case the operator layer governs it alone.
