@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +23,10 @@ import (
 // engine/a_declared_service_narrows_the_exemption_by_range_class_test.go): the
 // worker package cannot inject a resolver into engine.EgressGuard, and an
 // httptest server binds loopback only. The two halves are stated separately
-// rather than claimed as one end-to-end test.
+// rather than claimed as one end-to-end test. The PRIVATE class is not left to
+// that split: TestAFileEntryOnAPrivateAddressIsRefusedUnlessItSaysPrivate drives
+// an IP-literal private address through the production closure end to end, so
+// both classes have a composed case as well as the engine's table coverage.
 
 func fileEntryCaller(t *testing.T, d serviceDecl) (*dbServiceCaller, *countingServer) {
 	t.Helper()
@@ -138,6 +143,65 @@ func TestAllThreeCallersNarrowTheFileEntryExemption(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "loopback") {
 			t.Errorf("replay: refusal %q does not name loopback", err)
+		}
+	})
+}
+
+// TestAFileEntryOnAPrivateAddressIsRefusedUnlessItSaysPrivate is the
+// private-class row of the hostile list, composed END TO END through the
+// production closure inside checkAddr. The engine table test drives the hook
+// synthetically and the dial tests above bind only loopback and metadata, so
+// without this the private class was covered at neither layer except by direct
+// construction pins -- and the composition is exactly what a later edit to
+// either half could break.
+//
+// An IP-LITERAL base is what makes this need no resolver: DialContext checks an
+// address literal before the lookup, so the probe on the exported Dial seam is
+// reached only when the floor permitted the address.
+func TestAFileEntryOnAPrivateAddressIsRefusedUnlessItSaysPrivate(t *testing.T) {
+	const addr = "10.0.0.5:80"
+
+	// probe replaces the Dial seam so the test can tell "the floor refused" from
+	// "the request went out". There is no server at the address; the injected
+	// error is what proves the dial was actually reached.
+	probe := func(calls *int) func(context.Context, string, string) (net.Conn, error) {
+		return func(context.Context, string, string) (net.Conn, error) {
+			*calls++
+			return nil, errors.New("dial probe fired")
+		}
+	}
+
+	t.Run("private false: refused, names private, zero dials", func(t *testing.T) {
+		c := &dbServiceCaller{}
+		g := c.declaredServiceEgressGuard(context.Background(), serviceDecl{base: "http://10.0.0.5:80"})
+		var calls int
+		g.Dial = probe(&calls)
+		_, err := g.DialContext(context.Background(), "tcp", addr)
+		if err == nil {
+			t.Fatal("a file entry with private: false reached 10.0.0.5")
+		}
+		var denied *engine.EgressDeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("err = %v, want an *engine.EgressDeniedError from the floor", err)
+		}
+		if !strings.Contains(err.Error(), "private") {
+			t.Errorf("refusal %q does not name the private field that would admit the host", err)
+		}
+		if calls != 0 {
+			t.Fatalf("the dial probe fired %d time(s); the refusal must precede the dial", calls)
+		}
+	})
+
+	t.Run("known-positive: private true reaches the dial", func(t *testing.T) {
+		c := &dbServiceCaller{}
+		g := c.declaredServiceEgressGuard(context.Background(), serviceDecl{base: "http://10.0.0.5:80", private: true})
+		var calls int
+		g.Dial = probe(&calls)
+		if _, err := g.DialContext(context.Background(), "tcp", addr); err == nil || !strings.Contains(err.Error(), "dial probe fired") {
+			t.Fatalf("err = %v, want the dial probe's own error -- private: true did not reach the dial", err)
+		}
+		if calls != 1 {
+			t.Fatalf("the dial probe fired %d time(s), want 1", calls)
 		}
 	})
 }

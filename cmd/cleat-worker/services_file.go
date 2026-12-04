@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"reflect"
@@ -36,8 +37,8 @@ import (
 
 // servicesFileTop and servicesFileEntry are the shapes this release accepts.
 // A field they do not name is a boot error (DisallowUnknownFields), so a typo
-// is never silently ignored. S2b, S3 and S4 add their fields HERE, and to
-// laterReleaseFields' test, deliberately.
+// is never silently ignored. S2b has added its fields HERE (and to
+// laterReleaseFields' test); S3 and S4 add theirs the same way, deliberately.
 type servicesFileTop struct {
 	Services json.RawMessage `json:"services"`
 }
@@ -344,8 +345,14 @@ func decodeServiceEntry(name string, raw json.RawMessage) (serviceDecl, error) {
 		d.timeout = dur
 	}
 	if e.MaxResponseBytes != nil {
-		if *e.MaxResponseBytes <= 0 {
-			return serviceDecl{}, fmt.Errorf("service %q: max_response_bytes is %d; it must be positive", name, *e.MaxResponseBytes)
+		// The UPPER bound is representational, not the policy cap the design
+		// declines to state: forwardToService and ReplayUnderOriginalKey read
+		// limit+1 bytes, so a limit of MaxInt64 makes limit+1 negative and
+		// LimitReader returns EOF at once -- a 200 would be recorded as an empty
+		// successful body rather than refused. Refusing the top value keeps that
+		// arithmetic legible without inventing a policy bound.
+		if *e.MaxResponseBytes <= 0 || *e.MaxResponseBytes > math.MaxInt64-1 {
+			return serviceDecl{}, fmt.Errorf("service %q: max_response_bytes is %d; it must be positive and at most %d (the readers request one byte past the cap)", name, *e.MaxResponseBytes, int64(math.MaxInt64-1))
 		}
 		d.maxResponseBytes = *e.MaxResponseBytes
 	}
@@ -365,13 +372,13 @@ func decodeServiceEntry(name string, raw json.RawMessage) (serviceDecl, error) {
 func loadServiceCABundle(name, path string) (*x509.CertPool, string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("service %q: ca_file %q cannot be read: %v", name, path, err)
+		return nil, "", fmt.Errorf("service %q: ca_file %q cannot be read: %w", name, path, err)
 	}
 	pool, err := x509.SystemCertPool()
 	if err != nil {
 		// Fatal rather than a bundle-only fallback: the two would make the same
 		// configuration trust different roots on different hosts.
-		return nil, "", fmt.Errorf("service %q: ca_file %q: the system certificate pool is unavailable: %v", name, path, err)
+		return nil, "", fmt.Errorf("service %q: ca_file %q: the system certificate pool is unavailable: %w", name, path, err)
 	}
 	if !pool.AppendCertsFromPEM(b) {
 		return nil, "", fmt.Errorf("service %q: ca_file %q contains no PEM certificate", name, path)

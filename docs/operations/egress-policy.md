@@ -270,10 +270,19 @@ cleat-worker --service-endpoints orders=http://orders.internal:8000
   a non-exemptible range: `169.254.169.254` is refused whatever they say, with the
   "cannot be exempted" wording. MEASURED for loopback, the class split and
   `169.254.169.254` (`TestAFileEntryOnLoopbackIsRefusedUnlessItSaysLoopback`,
+  `TestAFileEntryOnAPrivateAddressIsRefusedUnlessItSaysPrivate`,
   `TestAFileEntryCannotReachMetadataWhateverItSays`,
   `TestAServicesFileEntryIsCalledThroughTheProductionGuard`); the per-class
   decision at the engine layer is MEASURED by
   `TestAClassAwareExemptionAdmitsOnlyItsOwnClass`.
+- **A refusal on this path is transient, unlike a guest fetch's.** Every
+  `client.Do` error for a registered service is wrapped in
+  `engine.NewTransientError`, so a workflow's retry policy will retry a refused
+  dial; the "permanent, not transient" sentence in the guest-fetch section above
+  is about `h.fetch`, not this path. A file entry missing `loopback: true` or
+  `private: true` therefore shows up as a retried failure in the log rather than
+  a terminal one (pinned by
+  `TestAFileEntryOnLoopbackIsRefusedUnlessItSaysLoopback`).
 - **The `--service-endpoints` flag keeps the old, class-blind exemption**: a flag
   entry is exempt **by host name** for every exemptible range, with no per-class
   field. That is a documented compatibility exception (design rows 17 and 24), not

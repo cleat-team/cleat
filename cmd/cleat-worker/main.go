@@ -1620,7 +1620,9 @@ func main() {
 	// which is derived from --heartbeat and is the longest a workflow-blocking
 	// call may wait. Unconditional and a top-level statement of main, so it runs
 	// whether or not the flag is set; the assignment form is what
-	// TestMainChecksTheServiceFlagsAgainstTheDeclarations scans for.
+	// TestMainChecksTheDeclaredTimeoutCap scans for. (The neighbouring
+	// TestMainChecksTheServiceFlagsAgainstTheDeclarations scans for
+	// validateServiceFlagsAgainstDecls, a different call.)
 	svcLimitsErr := validateServiceDeclLimits(serviceEndpoints, durableCallClientTimeout(*heartbeatInterval))
 	if svcLimitsErr != nil {
 		logger.Error("a declared service exceeds the call-timeout cap", "error", svcLimitsErr)
