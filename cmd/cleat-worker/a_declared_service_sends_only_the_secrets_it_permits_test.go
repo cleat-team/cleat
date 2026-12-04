@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -95,9 +96,8 @@ func TestAPermittedReferenceProceedsToResolution(t *testing.T) {
 	t.Run("the literal reference arrives (pass-through)", func(t *testing.T) {
 		var gotBody string
 		srv := newCountingServer(t, func(w http.ResponseWriter, r *http.Request) {
-			b := make([]byte, 256)
-			n, _ := r.Body.Read(b)
-			gotBody = string(b[:n])
+			b, _ := io.ReadAll(r.Body)
+			gotBody = string(b)
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		})
 		c := allowlistCaller(t, srv.URL, []string{"token_a"})
