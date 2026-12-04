@@ -103,7 +103,8 @@ func (s *MSSQLStore) expireDeferPhasesOnce(ctx context.Context) (int, error) {
 	}
 	defer tx.Rollback()
 
-	// OUTPUT ... INTO, same reason as the two above (cleat#4553, Msg 334).
+	// OUTPUT ... INTO, same reason as the finalize above and the two claim
+	// statements in mssql_lifecycle.go (cleat#4553, Msg 334).
 	// scanExpiredDeferPhases reads the batch's one result set -- the trailing
 	// SELECT -- exactly as it read the bare OUTPUT before.
 	rows, err := tx.QueryContext(ctx, `
