@@ -103,7 +103,11 @@ func (s *MSSQLStore) expireDeferPhasesOnce(ctx context.Context) (int, error) {
 	}
 	defer tx.Rollback()
 
+	// OUTPUT ... INTO, same reason as the two above (cleat#4553, Msg 334).
+	// scanExpiredDeferPhases reads the batch's one result set -- the trailing
+	// SELECT -- exactly as it read the bare OUTPUT before.
 	rows, err := tx.QueryContext(ctx, `
+		DECLARE @expired TABLE (id nvarchar(255) NOT NULL, status nvarchar(32) NOT NULL);
 		UPDATE workflow_instances
 		SET status = pending_terminal_status,
 		    pending_terminal_status = NULL,
@@ -112,9 +116,11 @@ func (s *MSSQLStore) expireDeferPhasesOnce(ctx context.Context) (int, error) {
 		    assigned_to = NULL,
 		    generation = generation + 1
 		OUTPUT INSERTED.id, INSERTED.status
+		  INTO @expired
 		WHERE pending_terminal_status IS NOT NULL
 		  AND defer_phase_deadline < SYSUTCDATETIME()
-		  AND tenant_id = @p1
+		  AND tenant_id = @p1;
+		SELECT id, status FROM @expired
 	`, sql.Named("p1", s.tenantID))
 	if err != nil {
 		return 0, fmt.Errorf("expire defer phases: %w", err)
