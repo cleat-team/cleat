@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cleat-team/cleat/engine"
 )
 
 // --services-file: a JSON file of declared services, merged at boot with
@@ -59,27 +61,39 @@ type servicesFileEntry struct {
 	CAFile           string `json:"ca_file"`
 	Timeout          string `json:"timeout"`
 	MaxResponseBytes *int64 `json:"max_response_bytes"`
+
+	// S3. credential_header names the header the operator credential rides,
+	// and exactly one of credential_file / credential_env is its boot-time
+	// source. secrets is a pointer: absent (nil) is not an empty list ([]),
+	// and the two mean different things -- no allowlist versus an allowlist
+	// that names nothing.
+	CredentialHeader string    `json:"credential_header"`
+	CredentialFile   string    `json:"credential_file"`
+	CredentialEnv    string    `json:"credential_env"`
+	Secrets          *[]string `json:"secrets"`
 }
 
-// laterReleaseFields names the fields the design gives to later slices
-// (docs/design/declared-services.md sections 5-7). It is used ONLY to word a
+// laterReleaseFields names the fields this release of the worker does not
+// accept, with the recorded reason each is refused. It is used ONLY to word a
 // refusal that DisallowUnknownFields already produces: deleting a name changes
 // the wording, never whether the entry is refused.
+//
+// S3 removed the four fields it implements (credential_header, credential_file,
+// credential_env, secrets), which now load. tenant_auth_header stays refused
+// because the design does not yet say where the header's own secret name is
+// written (recorded question S-a in the slice's PR); "a later release" would be
+// the wrong wording, because this IS the release that carries S3.
 var laterReleaseFields = map[string]string{
-	"credential_header":  "S3",
-	"credential_file":    "S3",
-	"credential_env":     "S3",
-	"tenant_auth_header": "S3",
-	"secrets":            "S3",
+	"tenant_auth_header": "the design does not yet say where the header's secret name is written",
 }
 
 func laterReleaseRefusal(service, field string) (string, bool) {
-	slice, ok := laterReleaseFields[field]
+	reason, ok := laterReleaseFields[field]
 	if !ok {
 		return "", false
 	}
-	return fmt.Sprintf("service %q: field %q is not supported by this release of the worker; it arrives in a later release (cleat#4515, %s)",
-		service, field, slice), true
+	return fmt.Sprintf("service %q: field %q is not supported by this release of the worker: %s (cleat#4515)",
+		service, field, reason), true
 }
 
 // jsonFieldNames returns the json tag names of a struct, by reflection, so a
@@ -356,7 +370,159 @@ func decodeServiceEntry(name string, raw json.RawMessage) (serviceDecl, error) {
 		}
 		d.maxResponseBytes = *e.MaxResponseBytes
 	}
+
+	// S3, row 16. Exactly one source, and a header for it to ride: a source
+	// with no header (S-i, recorded) is the same operator mistake as a header
+	// with no source, and both are refused at boot rather than surfacing as a
+	// credential that silently never arrives.
+	hasFile := e.CredentialFile != ""
+	hasEnv := e.CredentialEnv != ""
+	switch {
+	case hasFile && hasEnv:
+		return serviceDecl{}, fmt.Errorf("service %q: credential_file and credential_env cannot both be set; give exactly one", name)
+	case (hasFile || hasEnv) && e.CredentialHeader == "":
+		return serviceDecl{}, fmt.Errorf("service %q: a credential source needs credential_header (the header name the credential rides)", name)
+	case e.CredentialHeader != "" && !hasFile && !hasEnv:
+		return serviceDecl{}, fmt.Errorf("service %q: credential_header needs exactly one of credential_file or credential_env", name)
+	}
+	if e.CredentialHeader != "" {
+		if err := checkServiceHeaderName(name, e.CredentialHeader); err != nil {
+			return serviceDecl{}, err
+		}
+		value, err := readServiceCredential(name, e.CredentialFile, e.CredentialEnv)
+		if err != nil {
+			return serviceDecl{}, err
+		}
+		// S-b, recorded: the design does not state the validity rule, so the
+		// refusal that cannot leak or loop is the boot refusal. A value that
+		// failed inside client.Do would be wrapped TRANSIENT by
+		// forwardToService and retried forever.
+		if err := checkServiceCredentialValue(value); err != nil {
+			return serviceDecl{}, fmt.Errorf("service %q: %w", name, err)
+		}
+		d.credentialHeader = e.CredentialHeader
+		d.credential = value
+	}
+
+	// S3, row 18 plus S-h and S-k. A nil pointer is absent (today's behaviour);
+	// a present list -- EMPTY INCLUDED -- is an allowlist, and its entries must
+	// be names the reference grammar can actually match, with no duplicate.
+	if e.Secrets != nil {
+		names := make([]string, len(*e.Secrets))
+		copy(names, *e.Secrets)
+		seen := make(map[string]bool, len(names))
+		for _, s := range names {
+			// One grammar: the name must be exactly what a ${secret:...}
+			// reference would collect. Never a second regex.
+			if got := engine.SecretRefNames("${secret:" + s + "}"); len(got) != 1 || got[0] != s {
+				return serviceDecl{}, fmt.Errorf("service %q: secrets entry %q is not a name a ${secret:...} reference can use", name, s)
+			}
+			if seen[s] {
+				return serviceDecl{}, fmt.Errorf("service %q: secrets lists %q twice", name, s)
+			}
+			seen[s] = true
+		}
+		sort.Strings(names)
+		d.secrets = names
+	}
 	return d, nil
+}
+
+// reservedServiceHeaderNames is the set §6 says the request builder sets
+// itself, so a file may not name one as the credential's header. Header names
+// are case-insensitive, so the comparison is too; the form written here is the
+// canonical one.
+var reservedServiceHeaderNames = []string{
+	"Idempotency-Key",
+	"traceparent",
+	"Content-Length",
+	"Content-Type",
+	"Host",
+	"X-Cleat-Tenant",
+	"X-Cleat-Run-Id",
+	"X-Cleat-Workflow",
+}
+
+// checkServiceHeaderName refuses a credential header name that the request
+// builder already owns (§6, design-decided) and one that is not an RFC 7230
+// token (S-j, recorded: §6 names the reserved set and is silent on syntax).
+// The token rule is a boot refusal rather than a call-time one because a name
+// that fails inside client.Do is wrapped TRANSIENT by forwardToService and
+// retried -- a loop the operator cannot see the end of.
+//
+// The message names the rule; the name itself is operator-written
+// configuration and is not a credential, so naming it is safe.
+func checkServiceHeaderName(service, header string) error {
+	for _, reserved := range reservedServiceHeaderNames {
+		if strings.EqualFold(reserved, header) {
+			return fmt.Errorf("service %q: credential_header %q is reserved: the request builder sets it itself", service, header)
+		}
+	}
+	if !isHTTPToken(header) {
+		return fmt.Errorf("service %q: credential_header %q is not a header name (RFC 7230 token: letters, digits and !#$%%&'*+-.^_`|~)", service, header)
+	}
+	return nil
+}
+
+// isHTTPToken reports whether s is an RFC 7230 token, the only shape a header
+// name may take.
+func isHTTPToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// readServiceCredential reads the one configured source, AT BOOT and on no
+// tenant path (row 16). The errors name the entry and the path or the variable,
+// never a value.
+func readServiceCredential(service, file, env string) (string, error) {
+	if file != "" {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return "", fmt.Errorf("service %q: credential_file %q cannot be read: %w", service, file, err)
+		}
+		return string(b), nil
+	}
+	v, ok := os.LookupEnv(env)
+	if !ok {
+		return "", fmt.Errorf("service %q: credential_env %q is not set in the worker's environment", service, env)
+	}
+	return v, nil
+}
+
+// checkServiceCredentialValue is S-b (recorded: the design does not state a
+// validity rule). A credential is refused at boot when it is empty, empty after
+// TrimSpace, or holds any control byte (including a trailing newline from a
+// file, and CR or NUL). The value is NOT trimmed: what the operator wrote is
+// what is sent, so a value that would arrive different from what they wrote is
+// a refusal rather than a silent edit.
+//
+// The error names the rule and, at most, the offending byte's value; never the
+// credential. A boot refusal is logged (main.go logs the loader's error), so a
+// message quoting the value would put the secret in the boot log.
+func checkServiceCredentialValue(v string) error {
+	switch {
+	case v == "":
+		return errors.New("the credential is empty")
+	case strings.TrimSpace(v) == "":
+		return errors.New("the credential is whitespace only")
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] == 0x7f {
+			return fmt.Errorf("the credential holds a control byte (0x%02x) at offset %d; a header value may not", v[i], i)
+		}
+	}
+	return nil
 }
 
 // loadServiceCABundle reads and parses a per-service CA bundle AT BOOT. A file
@@ -596,14 +762,32 @@ func serviceDeclsCanonical(decls map[string]serviceDecl) []byte {
 			}
 			ops = "[" + strings.Join(quoted, ",") + "]"
 		}
+		// S3's secrets list, rendered like operations: "null" when there is no
+		// allowlist, and "[]" for a present list that names nothing -- the two
+		// are different configurations and the hash must say so.
+		secs := "null"
+		if d.secrets != nil {
+			sorted := append([]string{}, d.secrets...)
+			sort.Strings(sorted)
+			quoted := make([]string, len(sorted))
+			for i, s := range sorted {
+				quoted[i] = fmt.Sprintf("%q", s)
+			}
+			secs = "[" + strings.Join(quoted, ",") + "]"
+		}
 		// S2b's five fields. ca_digest is the sha256 of the bundle's CONTENT and
 		// the authoritative half: two workers naming the same ca_file path with
 		// different bytes are not the same configuration, and a path-only entry
 		// would say they were. The path is carried too, so an operator can see
 		// which file was meant.
-		fmt.Fprintf(&b, "name=%q url=%q grants=%q path_template=%q operations=%s legacy=%t loopback=%t private=%t ca_file=%q ca_digest=%q timeout=%s max_response_bytes=%d\n",
+		//
+		// S3 carries the credential HEADER NAME and a PRESENCE FLAG, never the
+		// value and never the source path or env name: row 16 says the
+		// credential is "left out of the boot hash except as a presence flag".
+		fmt.Fprintf(&b, "name=%q url=%q grants=%q path_template=%q operations=%s legacy=%t loopback=%t private=%t ca_file=%q ca_digest=%q timeout=%s max_response_bytes=%d credential_header=%q credential_present=%t secrets=%s\n",
 			n, base, d.grants, d.pathTemplate, ops, d.legacy,
-			d.loopback, d.private, d.caFile, d.caDigest, d.timeout, d.maxResponseBytes)
+			d.loopback, d.private, d.caFile, d.caDigest, d.timeout, d.maxResponseBytes,
+			d.credentialHeader, d.credential != "", secs)
 	}
 	return b.Bytes()
 }
@@ -614,15 +798,17 @@ func serviceDeclsHash(decls map[string]serviceDecl) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// serviceDeclsSummary is "name(grants,loopback=…,private=…,ca=…,timeout=…,max=…),…"
+// serviceDeclsSummary is
+// "name(grants,loopback=…,private=…,ca=…,timeout=…,max=…,cred=…,secrets=…),…"
 // sorted by name. A legacy name may contain "(" or ",": it is read by a person,
 // and the hash is what compares.
 //
-// It carries S2b's five fields so two operators comparing workers by eye can see
-// every per-service setting, not only grants. An unset ca_file renders "ca=-";
-// an unset timeout or max_response_bytes renders "default". The CA digest is
-// abbreviated here (the boot hash is the full value) so one entry stays on one
-// line.
+// It carries S2b's five fields and S3's two so two operators comparing workers
+// by eye can see every per-service setting, not only grants. An unset ca_file
+// renders "ca=-"; an unset timeout or max_response_bytes renders "default". The
+// CA digest is abbreviated here (the boot hash is the full value) so one entry
+// stays on one line. S3: "cred=-" is no operator credential and "secrets=-" is
+// no allowlist; the credential VALUE never appears, only its header name.
 func serviceDeclsSummary(decls map[string]serviceDecl) string {
 	names := make([]string, 0, len(decls))
 	for n := range decls {
@@ -648,8 +834,21 @@ func serviceDeclsSummary(decls map[string]serviceDecl) string {
 		if d.maxResponseBytes > 0 {
 			max = strconv.FormatInt(d.maxResponseBytes, 10)
 		}
-		parts[i] = fmt.Sprintf("%s(%s,loopback=%t,private=%t,ca=%s,timeout=%s,max=%s)",
-			n, d.grants, d.loopback, d.private, ca, timeout, max)
+		// S3. "cred=-" means no operator credential; the header name is shown
+		// when there is one (the loader guarantees a source whenever a header
+		// is named, so a name means a value is present). The value itself is
+		// never shown. "secrets=-" is no allowlist; "secrets=[]" is an
+		// allowlist that names nothing.
+		cred := "-"
+		if d.credentialHeader != "" {
+			cred = d.credentialHeader
+		}
+		secrets := "-"
+		if d.secrets != nil {
+			secrets = "[" + strings.Join(d.secrets, ",") + "]"
+		}
+		parts[i] = fmt.Sprintf("%s(%s,loopback=%t,private=%t,ca=%s,timeout=%s,max=%s,cred=%s,secrets=%s)",
+			n, d.grants, d.loopback, d.private, ca, timeout, max, cred, secrets)
 	}
 	return strings.Join(parts, ",")
 }

@@ -294,6 +294,25 @@ type dbServiceCaller struct {
 	// way to answer a question this struct's lifetime already answers.
 	traceID string
 
+	// tenantID, runID and workflowName are the CALLER IDENTITY the worker puts
+	// on every declared-service request (cleat#4515 S3, row 17): X-Cleat-Tenant,
+	// X-Cleat-Run-Id and X-Cleat-Workflow. Like traceID they are FIELDS because
+	// this caller is already per-run.
+	//
+	// NOT READ FROM THE CONTEXT, deliberately, and the reason is one of the
+	// three callers: call/forwardToService and ReplayUnderOriginalKey are
+	// tenant-scoped by the engine, but ResolveCall is called with the
+	// un-scoped host-call context (engine/callintent.go). A ctx read would
+	// silently omit X-Cleat-Tenant on exactly the caller row 17 requires it on.
+	// The run IS the caller's context, and these three fields are it.
+	//
+	// runID is the workflow INSTANCE id (wf.ID), stable across replays, not the
+	// per-execution run id; workflowName is the definition name (wf.DefName).
+	// Both are recorded readings of a point the design leaves open (S-d).
+	tenantID     string
+	runID        string
+	workflowName string
+
 	// egress is the network policy for guest-initiated fetches. Nil means the
 	// strict default, which is what production builds -- main.go never sets
 	// this, and TestNoProductionCodeAllowsLoopbackEgress keeps it that way.
@@ -401,6 +420,11 @@ func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJ
 			if err := d.permits(service, operation); err != nil {
 				return "", err
 			}
+			// Row 18. BEFORE resolveSecrets, so a name the allowlist refuses
+			// is never resolved, never put into the request and never dialled.
+			if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
+				return "", err
+			}
 		}
 	}
 	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
@@ -469,6 +493,59 @@ func (c *dbServiceCaller) resolveSecrets(ctx context.Context, service, operation
 	return resolved, nil
 }
 
+// applyServiceHeaders sets the operator credential (when the declaration has
+// one) and the three caller-identity headers on a request that is about to be
+// dialled. It is the ONE function all three callers use -- forwardToService,
+// ResolveCall and ReplayUnderOriginalKey -- so a change to the identity set
+// covers all three rather than one (design section 5).
+//
+// SET, NEVER ADDED (row 17: "overwriting any other value"). An empty identity
+// value DELETES its header -- req.Header.Del(name) -- rather than skipping it:
+// the worker builds the request itself so today nothing is pre-set, but "omit"
+// must mean "absent from the wire" and not "leave whatever was there", or a
+// future caller that clones a request would send a forged identity.
+//
+// A value holding a control byte is refused PERMANENTLY, BEFORE the dial. A
+// header value that fails validation inside client.Do is wrapped TRANSIENT by
+// forwardToService and retried, which is a loop; refusing here is the one
+// refusal that cannot loop. The wrap carries no Op or WorkflowID so the message
+// is passed through unchanged (CleatError.Error's classification-only case).
+func (c *dbServiceCaller) applyServiceHeaders(req *http.Request, d serviceDecl) error {
+	if d.credentialHeader != "" {
+		if err := checkServiceHeaderValue("the operator credential", d.credential); err != nil {
+			return engine.NewPermanentError("", "", err)
+		}
+		req.Header.Set(d.credentialHeader, d.credential)
+	}
+	for _, h := range []struct{ name, value string }{
+		{"X-Cleat-Tenant", c.tenantID},
+		{"X-Cleat-Run-Id", c.runID},
+		{"X-Cleat-Workflow", c.workflowName},
+	} {
+		if h.value == "" {
+			req.Header.Del(h.name)
+			continue
+		}
+		if err := checkServiceHeaderValue(h.name, h.value); err != nil {
+			return engine.NewPermanentError("", "", err)
+		}
+		req.Header.Set(h.name, h.value)
+	}
+	return nil
+}
+
+// checkServiceHeaderValue refuses a value holding a control byte. It names the
+// header (or what the value is), never the value: an identity value is
+// workflow data and a credential is a secret, and a boot/call error is logged.
+func checkServiceHeaderValue(what, v string) error {
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] == 0x7f {
+			return fmt.Errorf("%s holds a control byte (0x%02x) at offset %d; a header value may not", what, v[i], i)
+		}
+	}
+	return nil
+}
+
 // refuseDotSegments refuses a service or operation name that is exactly "."
 // or "..": interpolated into {base}/call/{service}/{operation} it is a path
 // dot-segment, which a server may resolve one level up on the operator's own
@@ -516,6 +593,11 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 		// The conventional header name, as used by Stripe and others. A service
 		// that does not recognise it ignores it, so this is safe to always send.
 		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	// The operator credential and the three caller-identity headers (S3). A
+	// refusal here is PERMANENT and happens before the dial.
+	if err := c.applyServiceHeaders(req, d); err != nil {
+		return "", err
 	}
 	// GUARDED, AND PER CALL RATHER THAN POOLED, which reverses the trade this
 	// used to make. It held a package-level http.Client with a bare
@@ -665,6 +747,12 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
+	// The operator credential and the caller identity, the same helper the
+	// other two callers use (S3, row 17). A refusal is "cannot say" with
+	// nothing dispatched, the protocol's existing safe answer.
+	if err := c.applyServiceHeaders(req, d); err != nil {
+		return "", engine.AmbiguityCannotSay, err
+	}
 	// Same per-call, egress-guarded client as forwardToService -- see that
 	// method's comment for why this is not pooled, and
 	// durableCallClientTimeout's doc for why the timeout is derived rather
@@ -756,6 +844,13 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	if err := d.permits(service, operation); err != nil {
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
+	// Row 18 applies to the replay too: it re-sends the same body, so an
+	// allowlist that covered only the first dispatch could be walked around by
+	// replaying. Checked before resolveSecrets, so a refused name is never
+	// resolved or sent.
+	if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
+	}
 
 	// requestJSON is the ORIGINAL request the workflow wrote, which may
 	// carry a ${secret:name} reference exactly like a first dispatch does
@@ -779,6 +874,11 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	req.Header.Set("Content-Type", "application/json")
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	// The operator credential and the caller identity (S3, row 17), via the
+	// same helper as the other two callers. A refusal is "cannot say".
+	if err := c.applyServiceHeaders(req, d); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
 	}
 	// Same per-call, egress-guarded client as forwardToService and
 	// ResolveCall -- see forwardToService's comment for why this is not
@@ -4227,6 +4327,9 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		privateHosts:       w.privateHosts,
 		egress:             w.egress,
 		traceID:            traceID,
+		tenantID:           wf.TenantID,
+		runID:              wf.ID,
+		workflowName:       wf.DefName,
 		secrets:            w.secrets,
 		serviceCallTimeout: durableCallClientTimeout(w.heartbeatInterval),
 	}

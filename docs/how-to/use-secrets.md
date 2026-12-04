@@ -326,6 +326,85 @@ text rather than resolving it. One worker serves many tenants, so resolving
 against a default would risk sending another tenant's credential; literal text
 fails at the far end, loudly, against the right blast radius.
 
+## Send a secret to a declared service
+
+A **declared service** (a `--services-file` entry, or `--service-endpoints`)
+receives a body exactly as the workflow wrote it, references included, so a
+workflow can put `${secret:NAME}` in a service body just as it can in an
+`http.fetch` body. The worker resolves it on the way out, past the recorder, so
+the event history keeps the reference.
+
+**Limit which secrets may go to one service** with the entry's `secrets` list:
+
+```json
+{"services": {
+  "billing": {"url": "https://billing.internal", "grants": "open",
+              "secrets": ["billing_api_key"]}}}
+```
+
+With that list, a body referencing `${secret:billing_api_key}` is resolved and
+sent; a body referencing any other secret is refused **permanently, before any
+request is made**, in both the call and the `--idempotency-key-ops` replay. A
+body with two references is checked in full, not only the first. MEASURED:
+`TestAReferenceOutsideTheServicesSecretsAllowlistIsRefusedBeforeDialling`,
+`TestEverySecretInABodyIsChecked`, `TestAReplayAlsoHonoursTheSecretsAllowlist`.
+
+- **Omit `secrets`** and today's behaviour holds: any reference a workflow
+  writes is resolved. MEASURED: `TestNoSecretsListIsTodaysBehaviour`.
+- **`"secrets": []`** is an allowlist that names nothing: every reference is
+  refused. It is not the same as omitting the field. MEASURED:
+  `TestAnEmptySecretsListPermitsNoSecret`.
+- An entry in the list must be a name the reference grammar accepts (letters,
+  digits, `.`, `_`, `-`, 1-128 characters), with no duplicate. Both are boot
+  errors. READ, `decodeServiceEntry`.
+
+**The guest never chooses a header name.** A workflow chooses a service, an
+operation and a body; the header names come from the operator's declaration.
+That is what makes the next paragraph safe to reason about.
+
+### What a service learns about the caller
+
+Every request to a declared service carries three identity headers, set by the
+worker and **overwriting any value the request already held**:
+
+| header | value |
+|---|---|
+| `X-Cleat-Tenant` | the tenant the run belongs to |
+| `X-Cleat-Run-Id` | the workflow instance id |
+| `X-Cleat-Workflow` | the workflow definition name |
+
+A caller with no tenant (a tenantless call) sends no `X-Cleat-Tenant` header at
+all, rather than an empty one. READ, `applyServiceHeaders`.
+
+**Trust these headers only under the operator credential, or when you have bound
+the presented tenant credential to that same tenant.** The operator credential is
+an optional per-service credential the operator holds and tenants never see:
+`credential_header` names the header, and `credential_file` or `credential_env`
+supplies its value, read once at boot. Its value is never logged, never put in
+an error, never recorded and never hashed (the boot hash carries the header name
+and a presence flag only). READ, `readServiceCredential` and
+`serviceDeclsCanonical`.
+
+Why the distinction matters — **the forged-header example the design asks for**.
+Suppose an app accepts a request on a *tenant-supplied* credential alone and then
+trusts `X-Cleat-Tenant`. Tenant A can call the app by another route, present its
+own valid credential, and set `X-Cleat-Tenant: B`. The app accepts it and acts
+for B. That is not prevented by anything cleat does, because the header value is
+only as trustworthy as the credential beside it. Under the **operator**
+credential, the same request carries no `X-Cleat-Tenant`-bearing credential the
+tenant controls: the app refuses it for lack of the operator credential. Use the
+operator credential, or bind each tenant credential to exactly one tenant.
+
+A `credential_header` of `Authorization` is allowed; the reserved names are
+`Idempotency-Key`, `traceparent`, `Content-Length`, `Content-Type`, `Host`,
+`X-Cleat-Tenant`, `X-Cleat-Run-Id` and `X-Cleat-Workflow`, refused
+case-insensitively because the worker sets them itself. READ,
+`checkServiceHeaderName`.
+
+Redirects are refused, so no header — credential included — leaves the declared
+host. READ, the three `CheckRedirect` sites in `cmd/cleat-worker/setup.go`;
+MEASURED by `TestACredentialDoesNotLeaveTheDeclaredHost`.
+
 ## What is guaranteed, and how
 
 **The guest never holds the value.** A workflow writes a reference. Nothing

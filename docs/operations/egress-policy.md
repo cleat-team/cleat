@@ -293,6 +293,30 @@ cleat-worker --service-endpoints orders=http://orders.internal:8000
   sent, in all three callers (`TestATemplateServiceCallReachesOnlyItsDeclaredOperations`,
   `TestAReplayOutsideOperationsIsRefusedBeforeDialling`,
   `TestAResolveCallOutsideOperationsIsRefusedBeforeDialling`).
+- **Every declared-service request carries the operator credential and the three
+  caller-identity headers** (`X-Cleat-Tenant`, `X-Cleat-Run-Id`,
+  `X-Cleat-Workflow`), in all three callers — the call, the
+  `--ambiguity-lookup` lookup and the `--idempotency-key-ops` replay.
+  `credential_header` names the header and one of `credential_file` /
+  `credential_env` supplies its value, read once at boot; the value is never
+  logged, recorded, hashed (the hash carries the header name and a presence flag
+  only) or put in an error. The identity headers overwrite any value the request
+  already carried, and an empty identity value removes its header. READ,
+  `applyServiceHeaders`; MEASURED by
+  `TestADeclaredServiceSendsTheOperatorCredentialAndTheCallerIdentity`.
+- **Redirects are refused**, so the credential and the identity headers never
+  leave the declared host. READ, the three `CheckRedirect` sites in
+  `cmd/cleat-worker/setup.go`; MEASURED by
+  `TestACredentialDoesNotLeaveTheDeclaredHost`.
+- **A credential over plain `http://`** to a host that is not declared private
+  travels readable by anyone on the path. The design allows plain `http`
+  (row 15), so this is a property of the configuration to be aware of, not a
+  refusal: use `https` for a service reached across a network you do not trust.
+  This is the design's allowance, not a measurement.
+- **Which tenant secrets a service may receive** is bounded by its `secrets`
+  allowlist if it declares one; a reference outside the list is refused
+  permanently before any dial, on the call and the replay. MEASURED by
+  `TestAReferenceOutsideTheServicesSecretsAllowlistIsRefusedBeforeDialling`.
 - Workers that serve one tenant must carry identical declarations. The boot line
   `service declarations` carries a hash of them; compare it across workers.
 - A success reply (`200`, `201`, `203` or `204`) larger than the response-body
