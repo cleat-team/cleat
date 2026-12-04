@@ -30,6 +30,20 @@ func (s *MSSQLStore) DeliverSignalIdempotent(ctx context.Context, workflowID, si
 // DeliverSignalReceipt implements SignalReceiptStore: a delivery, keyed when idempotencyKey is not empty, that says where the signal went (cleat#4340). The signal goes to the END of the
 // addressed run's chain; see signal_forward.go and PostgresStore.DeliverSignalReceipt.
 func (s *MSSQLStore) DeliverSignalReceipt(ctx context.Context, workflowID, signalName, payload, idempotencyKey string) (SignalReceipt, error) {
+	r, err := s.deliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey, "")
+	// The plain receipt is what it was before the caller path existed: only DeliverSignalReceiptWithCaller fills SignalID (signal_forward.go says so).
+	r.SignalID = 0
+	return r, err
+}
+
+// DeliverSignalReceiptWithCaller implements CallerRecordingStore: DeliverSignalReceipt plus the caller, which is written on the row actually inserted so a forwarded signal carries it
+// to the successor.
+func (s *MSSQLStore) DeliverSignalReceiptWithCaller(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
+	return s.deliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey, caller)
+}
+
+// deliverSignalReceipt is the one delivery body; caller is "" for the plain path.
+func (s *MSSQLStore) deliverSignalReceipt(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
 	// A delivery is ONE transaction, so a deadlock victim (1205) is retried as a whole: SQL Server has rolled the victim back entirely, the idempotency key claimed inside it with it, so a replay
 	// is exactly-once safe (withRollbackGuaranteedRetry retries only errors the server guarantees it undid). It is bounded, mssqlTxRetries retries with a doubling delay, and a delivery that
 	// is still a victim after that returns the error as it always would have: the loop ends because the budget does, not because the deadlock stops.
@@ -39,7 +53,7 @@ func (s *MSSQLStore) DeliverSignalReceipt(ctx context.Context, workflowID, signa
 	var receipt SignalReceipt
 	err := withRollbackGuaranteedRetry(ctx, "deliver signal", mssqlTxRetries, mssqlTxRetryDelay, func() error {
 		var err error
-		receipt, err = s.deliverSignalReceiptOnce(ctx, workflowID, signalName, payload, idempotencyKey)
+		receipt, err = s.deliverSignalReceiptOnce(ctx, workflowID, signalName, payload, idempotencyKey, caller)
 		return err
 	})
 	if err != nil {
@@ -49,7 +63,7 @@ func (s *MSSQLStore) DeliverSignalReceipt(ctx context.Context, workflowID, signa
 }
 
 // deliverSignalReceiptOnce is one attempt: the whole delivery in one transaction.
-func (s *MSSQLStore) deliverSignalReceiptOnce(ctx context.Context, workflowID, signalName, payload, idempotencyKey string) (SignalReceipt, error) {
+func (s *MSSQLStore) deliverSignalReceiptOnce(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
 	// An UNLOCKED read of the chain's end, before the transaction so its second connection is not held while this call holds one; lockChainEnd checks it again under the lock.
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
@@ -99,7 +113,7 @@ func (s *MSSQLStore) deliverSignalReceiptOnce(ctx context.Context, workflowID, s
 		}
 	}
 
-	to, err := s.deliverForwardedTx(ctx, tx, workflowID, hint, signalName, payload)
+	to, id, err := s.deliverForwardedTx(ctx, tx, workflowID, hint, signalName, payload, caller)
 	if err != nil {
 		// The idempotency key claimed above rolls back with this transaction, so a refused delivery does not spend the token.
 		return SignalReceipt{}, err
@@ -114,12 +128,16 @@ func (s *MSSQLStore) deliverSignalReceiptOnce(ctx context.Context, workflowID, s
 	if err := tx.Commit(); err != nil {
 		return SignalReceipt{}, err
 	}
-	return receiptFor(workflowID, to), nil
+	// id is the signal row's surrogate key on the run that holds it, which a later PollSignal returns and the audit join uses (design row 7). It is set only here, after the commit, so a
+	// rolled-back attempt can never leave its id in the closure's receipt.
+	r := receiptFor(workflowID, to)
+	r.SignalID = id
+	return r, nil
 }
 
 // deliverForwardedTx stores a signal on the END of the chain the addressed run belongs to, under the lock that orders it against that run's continue-as-new (cleat#4340). The run's row is taken
 // with UPDLOCK, which a transaction holds to its end, so a continue that wants the row waits for this delivery and the carry-over that follows it sees the signal.
-func (s *MSSQLStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, workflowID, hint, signalName, payload string) (string, error) {
+func (s *MSSQLStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, workflowID, hint, signalName, payload, caller string) (string, int64, error) {
 	end, err := lockChainEnd(workflowID, hint,
 		func(run string) (string, bool, error) {
 			var status string
@@ -135,15 +153,18 @@ func (s *MSSQLStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, workflo
 			return successorScan(tx.QueryRowContext(ctx, `SELECT id FROM workflow_instances WHERE continued_from = @p1 AND tenant_id = @p2`, run, s.tenantID))
 		})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if err := s.deliverSignalTx(ctx, tx, end, signalName, payload); err != nil {
-		return "", refusalFor(err, workflowID, end)
+	id, err := s.deliverSignalTx(ctx, tx, end, signalName, payload, caller)
+	if err != nil {
+		return "", 0, refusalFor(err, workflowID, end)
 	}
-	return end, nil
+	return end, id, nil
 }
 
-func (s *MSSQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID, signalName, payload string) error {
+// deliverSignalTx inserts one delivery and returns its surrogate key (workflow_signals.id), which the delivery's receipt carries for the audit join. caller is the row's caller document's
+// text, or "" for no caller (a NULL column).
+func (s *MSSQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID, signalName, payload, caller string) (int64, error) {
 
 	// A plain INSERT, and it is worth saying what it replaced because the
 	// replaced statement was the subtlest tenant bug in this file.
@@ -174,11 +195,15 @@ func (s *MSSQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID
 	// now take the identical path: the EXISTS is false either way, nothing
 	// is written.
 	//
-	// RowsAffected()==0 now returns ErrWorkflowNotFound rather than nil --
-	// cleat#2227. See the identical comment on PostgresStore's deliverSignalTx
-	// (engine/store_signals.go) for why: it is loud again without reopening
-	// the oracle, because "foreign tenant" and "does not exist" still cannot
-	// be told apart here.
+	// A zero-row insert must be loud, not silent. It used to be detected
+	// through RowsAffected()==0, which returned ErrWorkflowNotFound rather
+	// than nil -- cleat#2227. It is detected now through sql.ErrNoRows from the
+	// OUTPUT INSERTED.id this statement reads back (the SignalID the audit
+	// join uses, design row 7), and reports the same error for the same
+	// reason. See the identical comment on PostgresStore's deliverSignalTx
+	// (engine/store_signals.go): it is loud again without reopening the
+	// oracle, because "foreign tenant" and "does not exist" still cannot be
+	// told apart here.
 	//
 	// The EXISTS predicate itself is a plain, non-locking read -- it takes no
 	// share lock on the workflow_instances row it checks, under RCSI. So a
@@ -186,33 +211,39 @@ func (s *MSSQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID
 	// signal can commit in the gap between the EXISTS check and this INSERT's
 	// own FK enforcement: the predicate was true when read, the row is gone
 	// by the time fk_signals_workflow is checked, and the INSERT fails with
-	// an FK violation instead of RowsAffected()==0. isMSSQLSignalsWorkflowFKViolation
+	// an FK violation instead of sql.ErrNoRows. isMSSQLSignalsWorkflowFKViolation
 	// catches that shape and reports it the same way -- see its own doc
 	// comment for why the race exists and who depends on the two being
 	// indistinguishable.
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id)
-		SELECT @p1, @p2, @p3, @p4
+	//
+	// OUTPUT INSERTED.id rather than SCOPE_IDENTITY(): the latter is a second
+	// statement and therefore a different scope. A bare OUTPUT is sound here
+	// because neither request table carries a trigger. The form is the one
+	// engine/mssql_consume_signal_unknown_outcome_test.go:194 already runs
+	// against this exact table.
+	var id int64
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id, caller)
+		OUTPUT INSERTED.id
+		SELECT @p1, @p2, @p3, @p4, @p5
 		WHERE EXISTS (SELECT 1 FROM workflow_instances WHERE id = @p1 AND tenant_id = @p4 AND status NOT IN ('done', 'cancelled'))
-	`, workflowID, signalName, encodeJSONPayload(payload), s.tenantID)
+	`, workflowID, signalName, encodeJSONPayload(payload), s.tenantID, nullStr(caller)).Scan(&id)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// Nothing was written: no run of this tenant by this id, or a SETTLED one (cleat#4340). See signalRefusal.
+			var status string
+			switch err := tx.QueryRowContext(ctx, `SELECT status FROM workflow_instances WHERE id = @p1 AND tenant_id = @p2`, workflowID, s.tenantID).Scan(&status); {
+			case errors.Is(err, sql.ErrNoRows):
+				return 0, ErrWorkflowNotFound
+			case err != nil:
+				return 0, fmt.Errorf("deliver signal: classify refusal: %w", err)
+			}
+			return 0, signalRefusal(workflowID, status, true)
+		}
 		if isMSSQLSignalsWorkflowFKViolation(err) {
-			return ErrWorkflowNotFound
+			return 0, ErrWorkflowNotFound
 		}
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("deliver signal: rows affected: %w", err)
-	} else if n == 0 {
-		// Nothing was written: no run of this tenant by this id, or a SETTLED one (cleat#4340). See signalRefusal.
-		var status string
-		switch err := tx.QueryRowContext(ctx, `SELECT status FROM workflow_instances WHERE id = @p1 AND tenant_id = @p2`, workflowID, s.tenantID).Scan(&status); {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrWorkflowNotFound
-		case err != nil:
-			return fmt.Errorf("deliver signal: classify refusal: %w", err)
-		}
-		return signalRefusal(workflowID, status, true)
+		return 0, err
 	}
 
 	// Scoped for the same reason as the INSERT above: without it, delivering
@@ -239,19 +270,19 @@ func (s *MSSQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID
 	// before this UPDATE ran, and erroring here landed on top of a write
 	// that had already happened. That revert is still correct, and is not
 	// the case cleat#2227 revisits: cleat#2218 already gates the INSERT
-	// above on its own EXISTS predicate, so cleat#2227's RowsAffected()==0
-	// check on THAT statement, not this UPDATE, means nothing was written
-	// at all -- an all-or-nothing failure, not one layered on a completed
-	// write.
+	// above on its own EXISTS predicate, so cleat#2227's zero-row check on
+	// THAT statement (RowsAffected()==0 then; sql.ErrNoRows from the OUTPUT
+	// today), not this UPDATE, means nothing was written at all -- an
+	// all-or-nothing failure, not one layered on a completed write.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
 		SET signal_seq = signal_seq + 1,
 		    next_wake_at = CASE WHEN status IN ('ready', 'suspended') THEN SYSUTCDATETIME() ELSE next_wake_at END
 		WHERE id = @p1 AND tenant_id = @p2
 	`, workflowID, s.tenantID); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return id, nil
 }
 
 // PollSignal returns the oldest unconsumed delivery with this name, without
@@ -267,11 +298,13 @@ func (s *MSSQLStore) PollSignal(ctx context.Context, workflowID, signalName stri
 	var id int64
 	var payload string
 	var deliveredAt time.Time
+	// ISNULL rather than a NULL scan target: it never returns NULL, so a plain string is sound, and a row with no caller reads "" exactly as the field's contract says.
+	var caller string
 	err = tx.QueryRowContext(ctx, `
-		SELECT TOP 1 id, payload, delivered_at FROM workflow_signals
+		SELECT TOP 1 id, payload, delivered_at, ISNULL(caller, N'') FROM workflow_signals
 		WHERE workflow_id = @p1 AND signal_name = @p2 AND tenant_id = @p3
 		ORDER BY id
-	`, workflowID, signalName, s.tenantID).Scan(&id, &payload, &deliveredAt)
+	`, workflowID, signalName, s.tenantID).Scan(&id, &payload, &deliveredAt, &caller)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SignalDelivery{}, false, nil
 	}
@@ -281,6 +314,7 @@ func (s *MSSQLStore) PollSignal(ctx context.Context, workflowID, signalName stri
 	return SignalDelivery{
 		ID:            id,
 		Payload:       decodeJSONPayload(payload),
+		Caller:        caller,
 		DeliveredAtMs: deliveredAt.UnixMilli(),
 	}, true, nil
 }
@@ -820,23 +854,30 @@ func (s *MSSQLStore) ListPromises(ctx context.Context, workflowID string) ([]Pro
 }
 
 func (s *MSSQLStore) CreateUpdateRequest(ctx context.Context, workflowID, updateName, payload, promiseID string) error {
+	_, err := s.CreateUpdateRequestWithCaller(ctx, workflowID, updateName, payload, promiseID, "")
+	return err
+}
+
+// CreateUpdateRequestWithCaller implements CallerRecordingStore: CreateUpdateRequest plus the caller, and it returns the request id the store made (for the audit join, design row 7).
+// caller is the row's caller document's text, or "" for no caller (a NULL column).
+func (s *MSSQLStore) CreateUpdateRequestWithCaller(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (string, error) {
 	requestID, err := newUpdateRequestID()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	tx, err := s.beginTxWithContext(ctx)
 	if err != nil {
-		return fmt.Errorf("create update request: begin: %w", err)
+		return "", fmt.Errorf("create update request: begin: %w", err)
 	}
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, payload, promise_id, status, tenant_id)
-		VALUES (@p1, @p2, @p3, @p4, @p5, 'pending', @p6)
-	`, workflowID, requestID, updateName, encodeJSONPayload(payload), promiseID, s.tenantID)
+		INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, payload, promise_id, status, tenant_id, caller)
+		VALUES (@p1, @p2, @p3, @p4, @p5, 'pending', @p6, @p7)
+	`, workflowID, requestID, updateName, encodeJSONPayload(payload), promiseID, s.tenantID, nullStr(caller))
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Wake the workflow, exactly as DeliverSignal does, with the same
@@ -852,9 +893,12 @@ func (s *MSSQLStore) CreateUpdateRequest(ctx context.Context, workflowID, update
 		    next_wake_at = CASE WHEN status IN ('ready', 'suspended') THEN SYSUTCDATETIME() ELSE next_wake_at END
 		WHERE id = @p1 AND tenant_id = @p2
 	`, workflowID, s.tenantID); err != nil {
-		return err
+		return "", err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return requestID, nil
 }
 
 func (s *MSSQLStore) GetPendingUpdateRequests(ctx context.Context, workflowID string) ([]UpdateRequestInfo, error) {
@@ -866,7 +910,7 @@ func (s *MSSQLStore) GetPendingUpdateRequests(ctx context.Context, workflowID st
 
 	rows, err := tx.QueryContext(ctx, `
 		SELECT workflow_id, ISNULL(request_id, update_name), update_name, payload, ISNULL(promise_id, ''), status,
-		       ISNULL(result, ''), ISNULL(error_msg, ''), created_at
+		       ISNULL(result, ''), ISNULL(error_msg, ''), created_at, ISNULL(caller, N'')
 		FROM workflow_update_requests
 		WHERE workflow_id = @p1 AND tenant_id = @p2 AND status = 'pending'
 		ORDER BY created_at
@@ -880,7 +924,7 @@ func (s *MSSQLStore) GetPendingUpdateRequests(ctx context.Context, workflowID st
 	for rows.Next() {
 		var req UpdateRequestInfo
 		if err := rows.Scan(&req.WorkflowID, &req.RequestID, &req.UpdateName, &req.Payload, &req.PromiseID,
-			&req.Status, &req.Result, &req.ErrorMsg, &req.CreatedAt); err != nil {
+			&req.Status, &req.Result, &req.ErrorMsg, &req.CreatedAt, &req.Caller); err != nil {
 			return nil, err
 		}
 		req.Payload = decodeJSONPayload(req.Payload)
