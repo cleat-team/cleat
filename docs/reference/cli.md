@@ -99,6 +99,57 @@ code they started on, or pass `--force` to replace the bytes on purpose.
 option). `cleatctl deploy workflow` always assigns the next version, so it cannot
 hit this. cleat#3497.
 
+**Python rebuilds, and the source digest.** A Python build is **not** byte-reproducible:
+componentize-py gives a different SHA-256 for every build of unchanged source
+(measured: five builds, five distinct digests and sizes, in `cmd/cleat/build_python.go`'s
+header). Before cleat#4545, that meant every Python rebuild counted as new bytes, so
+redeploying an unchanged version while a run was open was **always** refused -- the
+workaround was `--force` or a higher `--version`.
+
+`cleat build --target python` now stamps a `source_digest` into `cleat.metadata`, and
+deploy treats a redeploy as a **no-op** when the bytes differ but that digest matches
+what is deployed: the deployed bytes are kept, `cleat deploy` prints what happened and
+exits 0, `deploy-workflow` does the same, and the upload API answers
+`200 {"status":"unchanged"}` where it answered `409`. A **different** digest, or a
+digest missing on either side, is still refused exactly as before -- which is every
+non-Python target, and every build from before this change.
+
+The digest covers:
+
+- every `*.py` file under the entry file's directory, recursively, by content;
+- the entry file's base name and the entry function;
+- the cleat SDK version, read from the same checkout or installed package the build
+  compiles from;
+- the Python version (the interpreter that runs the build script, **not** the CPython
+  componentize-py bundles);
+- the componentize-py version.
+
+It does **not** cover: installed pip dependencies; a module imported from outside the
+entry directory; a symlinked **subdirectory** inside the entry directory (the walk reads
+regular files only, so a package reached through a symlink is not scanned); the SDK's own
+source or the WIT beyond their version strings; or a modified SDK checkout whose version
+was not bumped. A change in any of those changes
+the artifact without changing the digest, so it is **not** deployed by a same-digest
+redeploy -- use `--force`. A change to the artifact's **own metadata** (for example the
+source's `//cleat:exposure` declaration) is likewise not part of the digest; on
+identical bytes the ordinary upsert applies it, but on rebuilt bytes deploy answers
+"unchanged", so `--force` is how to apply it.
+
+If the build cannot determine the SDK, Python or componentize-py version it stamps
+**no** digest and warns; such a redeploy is refused exactly as before.
+
+The reproducible-build attempt the owner asked for was made and measured on 2026-12-04
+(componentize-py 0.25.1, Python 3.12.15, the `examples/python-hello` fixture). **None of
+the knobs made a build byte-identical**: three builds per configuration gave three
+distinct SHA-256s for the baseline, and still three distinct SHA-256s each with
+`SOURCE_DATE_EPOCH=0`, with `PYTHONHASHSEED=0`, and with a pinned `TMPDIR` parent (that
+last one rules out only the parent's location -- `cleat build` still creates a random
+directory inside it). Two causes are known from reading the build: `stamp_metadata.py`
+writes `created_at = now()` on every build, and the five-build measurement's **sizes**
+differ by about 84 KB, which a timestamp cannot explain. So the digest, not
+reproducibility, is the guarantee; the full measurement is in the cleat#4545 pull
+request.
+
 **When a running worker picks up replaced bytes.** A worker keeps each definition it
 has loaded in memory (and, with `--wasm-cache-dir`, on disk) and checks it against the
 database. A replacement of a different length is noticed on the next task, because the

@@ -52,6 +52,13 @@ import (
 // that version (cleat#3497). Each shard's own write checks only its own runs, so without a
 // read-only pass over all of them first, a replacement could land on a shard with none and be
 // refused on the next, leaving the shards holding different code for one version.
+//
+// cleat#4545 refines that refusal without removing it: bytes that differ while runs are open are
+// still refused UNLESS both sides carry the same non-empty source_digest, in which case that shard
+// answers "unchanged" and is not written. A shard with no row, or a different digest, still
+// refuses. Every shard unchanged makes the whole deploy a no-op; a mixed answer lets the writes go
+// ahead, and the shards then hold different bytes built from the same source (see
+// DeployWorkflowDef).
 
 // ShardedDefWriteError reports a definition write that did not reach every shard.
 type ShardedDefWriteError struct {
@@ -216,28 +223,54 @@ func (s *ShardedStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) 
 	defer release()
 
 	// cleat#3497 across every shard, before any is written. See the comment at the top of the file.
-	openRuns := 0
+	var openRuns, unchanged, consulted int
 	for _, sh := range all {
 		pf, ok := sh.Store.(defReplacementPreflight)
 		if !ok {
 			continue
 		}
+		consulted++
 		err := pf.preflightWorkflowDefReplacement(ctx, def)
 		var inUse *WorkflowDefInUseError
+		var already *WorkflowDefUnchangedError
 		switch {
 		case err == nil:
 		case errors.As(err, &inUse):
 			openRuns += inUse.OpenRuns
+		case errors.As(err, &already):
+			unchanged++
 		default:
 			return fmt.Errorf("deploy_workflow_def: shard %q: %w (no shard was written)", sh.Config.Name, err)
 		}
 	}
 	if openRuns > 0 {
+		// A refusal outranks a no-op: one shard with different or missing bytes under open
+		// runs means the deploy cannot proceed anywhere.
 		return &WorkflowDefInUseError{Name: def.Name, Version: def.Version, OpenRuns: openRuns}
+	}
+	// cleat#4545. Every shard that can answer said "same source under open runs" -> the deploy is
+	// a no-op and NOTHING is written anywhere. consulted == len(all) is load-bearing: a shard that
+	// cannot be asked has not agreed, so its own write decides and the fan-out below still runs.
+	if len(all) > 0 && consulted == len(all) && unchanged == consulted {
+		return &WorkflowDefUnchangedError{Name: def.Name, Version: def.Version, Digest: sourceDigestOf(def.WASMBytes)}
 	}
 
 	return s.fanOutDefWrite("deploy_workflow_def", def.Name, def.Version, true, func(sh *Shard) error {
-		return sh.Store.DeployWorkflowDef(ctx, def)
+		err := sh.Store.DeployWorkflowDef(ctx, def)
+		if errors.Is(err, ErrWorkflowDefUnchanged) {
+			// cleat#4545. A MIXED ANSWER REACHES HERE. A shard that answered "unchanged" in the
+			// pre-pass writes nothing, while a shard that answered "writable" writes the new
+			// bytes, so the shards can end holding different bytes for one version -- the SAME
+			// SOURCE, which is the identity this rule declares authoritative, and the header's
+			// warning is about different code. A run that starts between the pre-pass and this
+			// write lands here too, which is why it is not a ShardedDefWriteError.
+			//
+			// This shard's stored bytes were read once by the pre-pass and once by the check
+			// inside this write (~19 MB each). The second read is not redundant: it is the one
+			// that sees a run started since the pre-pass.
+			return nil
+		}
+		return err
 	})
 }
 

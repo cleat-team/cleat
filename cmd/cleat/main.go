@@ -19,6 +19,7 @@ import (
 	"flag"
 	"fmt"
 	"go/token"
+	"io"
 	"log/slog"
 	"time"
 
@@ -1187,6 +1188,9 @@ func runDeploy(args []string) {
 			fmt.Printf("  Metadata: %s v%d (ABI: %d, min ver: %d)\n",
 				meta.WorkflowName, meta.WorkflowVersion,
 				meta.ABIVersion, meta.MinCompatibleVersion)
+			if meta.SourceDigest != "" {
+				fmt.Printf("  Source digest: %s\n", meta.SourceDigest)
+			}
 		}
 		fmt.Println("Dry run: no changes were made.")
 		return
@@ -1323,9 +1327,8 @@ func runDeploy(args []string) {
 	// so `cleat deploy` and every store-backed deploy path refuse the same thing.
 	if cerr := engine.CheckWorkflowDefReplacementPostgres(context.Background(), tx, deployTenantID, name, version, wasmBytes, *forceFlag); cerr != nil {
 		_ = tx.Rollback()
-		fmt.Fprintf(os.Stderr, "Error: %v\n", cerr)
-		if errors.Is(cerr, engine.ErrWorkflowDefInUse) {
-			fmt.Fprintln(os.Stderr, engine.WorkflowDefInUseCLIAdvice)
+		if reportDeployCheckError(os.Stdout, os.Stderr, cerr) {
+			return
 		}
 		os.Exit(1)
 	}
@@ -1360,7 +1363,36 @@ func runDeploy(args []string) {
 		fmt.Printf("  Metadata: %s v%d (ABI: %d, min ver: %d, plugins: %v)\n",
 			meta.WorkflowName, meta.WorkflowVersion,
 			meta.ABIVersion, meta.MinCompatibleVersion, meta.PluginDeps)
+		if meta.SourceDigest != "" {
+			fmt.Printf("  Source digest: %s\n", meta.SourceDigest)
+		}
 	}
+}
+
+// reportDeployCheckError prints what `cleat deploy` says about a non-nil error from
+// CheckWorkflowDefReplacementPostgres. It returns true when that error is cleat#4545's
+// no-op -- a SUCCESS, so the caller returns 0 having written nothing -- and false when
+// it is a refusal, which the caller reports with exit 1.
+//
+// A function returning a bool, so the branch is testable without a database. An
+// errors.As arm placed after the refusal's os.Exit is unreachable, and a branch
+// forgotten entirely still compiles and still exits 1, leaving every other test in
+// this package green -- the "mechanism wired to nothing" shape.
+func reportDeployCheckError(stdout, stderr io.Writer, cerr error) bool {
+	var unchanged *engine.WorkflowDefUnchangedError
+	if errors.As(cerr, &unchanged) {
+		fmt.Fprintln(stdout, engine.WorkflowDefUnchangedCLIOutput(unchanged))
+		// The remedy this command actually has. cleatctl deploy has no --force and
+		// prints no such line (engine.WorkflowDefUnchangedCLIAdvice says why the
+		// shared text names no flag).
+		fmt.Fprintln(stdout, "Pass --force to deploy the new bytes anyway.")
+		return true
+	}
+	fmt.Fprintf(stderr, "Error: %v\n", cerr)
+	if errors.Is(cerr, engine.ErrWorkflowDefInUse) {
+		fmt.Fprintln(stderr, engine.WorkflowDefInUseCLIAdvice)
+	}
+	return false
 }
 
 // resolveDeployName picks the name `cleat deploy` registers a definition

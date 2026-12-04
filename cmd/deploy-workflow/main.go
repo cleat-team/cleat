@@ -259,14 +259,36 @@ func main() {
 		os.Exit(1)
 	}
 	if err := store.DeployWorkflowDef(ctx, def); err != nil {
-		fmt.Fprintf(os.Stderr, "error deploying %s v%d: %v\n", name, version, err)
-		if errors.Is(err, engine.ErrWorkflowDefInUse) {
-			fmt.Fprintln(os.Stderr, engine.WorkflowDefInUseCLIAdvice)
+		if reportDeployError(os.Stdout, os.Stderr, err, name, version) {
+			return
 		}
 		os.Exit(1)
 	}
 	fmt.Printf("Deployed %s v%d (%d bytes, SHA256=%x) to %s\n",
 		name, version, len(wasmBytes), hash[:8], *driver)
+}
+
+// reportDeployError prints what `deploy-workflow` says about a failed deploy. It
+// returns true when the error is cleat#4545's no-op -- a SUCCESS, so the caller returns
+// 0 having written nothing -- and false when it is a refusal, which the caller reports
+// with exit 1.
+//
+// A function returning a bool, so the branch is testable without a database: an
+// errors.As arm after the refusal's os.Exit is unreachable, and a forgotten branch
+// still compiles and still exits 1.
+func reportDeployError(stdout, stderr io.Writer, err error, name string, version int) bool {
+	var unchanged *engine.WorkflowDefUnchangedError
+	if errors.As(err, &unchanged) {
+		fmt.Fprintln(stdout, engine.WorkflowDefUnchangedCLIOutput(unchanged))
+		// This command takes --force; cleatctl deploy does not and prints no such line.
+		fmt.Fprintln(stdout, "Pass --force to deploy the new bytes anyway.")
+		return true
+	}
+	fmt.Fprintf(stderr, "error deploying %s v%d: %v\n", name, version, err)
+	if errors.Is(err, engine.ErrWorkflowDefInUse) {
+		fmt.Fprintln(stderr, engine.WorkflowDefInUseCLIAdvice)
+	}
+	return false
 }
 
 func mysqlBaseDSN(dsn string) string {

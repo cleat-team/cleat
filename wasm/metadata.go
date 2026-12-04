@@ -57,6 +57,18 @@ type Metadata struct {
 	// string is therefore meaningful, and omitempty keeps it off the wire for
 	// every build that predates this field.
 	Exposure string `json:"exposure,omitempty"`
+
+	// SourceDigest is a digest of the SOURCE a Python build was compiled from
+	// (cleat#4545): the staged *.py files, the entry file's name and function, the
+	// cleat SDK version, the Python version and the componentize-py version, hashed
+	// canonically at build time. It exists because componentize-py is not
+	// byte-reproducible -- five builds of unchanged source gave five SHA-256s -- so
+	// "did the source change?" cannot be asked of the bytes.
+	//
+	// Empty means no digest was computed: every build from before cleat#4545, and
+	// every target other than Python. Deploy treats empty as unknown and behaves
+	// exactly as it did before that issue.
+	SourceDigest string `json:"source_digest,omitempty"`
 }
 
 // EffectivePolicy returns the effective child binding policy after applying

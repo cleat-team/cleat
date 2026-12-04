@@ -1,12 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -307,9 +310,31 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 		defer os.Unsetenv(k)
 	}
 
+	// cleat#4545. Computed BEFORE the compile, so the digest is over the files as the
+	// build sees them. The SDK root is the BUILD's, not findPythonSDKDir's: that one
+	// looks beside the binary and at CWD/python-sdk and never walks up, so from a
+	// directory below the repo root it answers "" and this would record the installed
+	// cleat-sdk for bytes compiled from the checkout. The build resolves it again
+	// through the same function; a checkout appearing or vanishing between the two
+	// calls is not a case worth handling.
+	//
+	// A failure here is NOT fatal (see the warning after the build): an unstamped
+	// artifact behaves exactly as every build did before this issue.
+	sdkRoot, sdkErr := wasm.PythonSDKBuildRoot()
+	sourceDigest, digestErr := "", sdkErr
+	if sdkErr == nil {
+		sourceDigest, digestErr = pythonBuildDigest(pyFile, funcName, sdkRoot)
+	}
+
 	if err := wasm.BuildPythonWasmWithRuntime(entry, wasmOutput, runtime, false); err != nil {
 		fmt.Fprint(os.Stderr, pythonBuildFailureMessage(err))
 		os.Exit(1)
+	}
+
+	// After the build, so the warning never precedes the build's own, better failure
+	// message (pythonBuildFailureMessage already explains a missing SDK).
+	if digestErr != nil {
+		fmt.Fprintf(os.Stderr, "  Warning: not stamping a source digest (non-fatal): %v\n", digestErr)
 	}
 
 	// Copy the output .wasm to the requested directory. wasmOutput is
@@ -324,6 +349,18 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 		fmt.Fprintf(os.Stderr, "Looked in: %s\n", srcWasm)
 		fmt.Fprintf(os.Stderr, "Check file permissions and disk space.\n")
 		os.Exit(1)
+	}
+
+	// cleat#4545. digestErr is tested as well as the string: today the two cannot
+	// disagree, and that is what keeps a future pythonBuildDigest that returns a
+	// partial digest alongside an error from being stamped.
+	if digestErr == nil && sourceDigest != "" {
+		if stamped, serr := stampPythonSourceDigest(input, sourceDigest); serr != nil {
+			fmt.Fprintf(os.Stderr, "  Warning: could not stamp the source digest (non-fatal): %v\n", serr)
+		} else {
+			input = stamped
+			fmt.Printf("  Source digest: %s\n", sourceDigest)
+		}
 	}
 
 	dstWasm := filepath.Join(outDir, name+".wasm")
@@ -530,4 +567,310 @@ func findPythonSDKDir() string {
 		}
 	}
 	return ""
+}
+
+// ─────────────────────────────────────────────────────────────
+// cleat#4545: the Python source digest
+//
+// componentize-py is not byte-reproducible -- five builds of unchanged source
+// gave five distinct SHA-256s (see the measurement in runBuildPython above) --
+// so "did the source change?" cannot be asked of the artifact's bytes. The digest
+// below asks it of the inputs instead, and `cleat deploy` treats a redeploy onto a
+// version with open runs whose bytes differ but whose digest matches as a no-op
+// (engine/workflow_def_replacement.go).
+//
+// WHAT IT COVERS, and what it does not (stated in docs/reference/cli.md too):
+// every *.py under the entry file's directory, recursively, by content; the entry
+// file's base name and the entry function; the cleat SDK version of the SDK root
+// the BUILD resolved; the Python version; the componentize-py version. It does NOT
+// cover installed pip dependencies, a module imported from outside the entry
+// directory, a symlinked subdirectory inside the entry directory (the walk reads
+// regular files only), the SDK's own source or the WIT beyond their version
+// strings, or a modified SDK checkout whose version was not bumped. A change in any
+// of those can therefore produce the same digest. The arm it feeds only ever
+// replaces a REFUSAL, so it can never silently drop an ordinary redeploy.
+// ─────────────────────────────────────────────────────────────
+
+// pythonSourceDigestVersion is the first line of the hashed text, so a future
+// change to the format can never compare a new digest against an old one.
+const pythonSourceDigestVersion = "cleat-python-source-v1"
+
+// pythonToolchain is the three version strings the digest binds besides the source.
+type pythonToolchain struct {
+	SDK            string // cleat-sdk version
+	Python         string // the interpreter that runs build_wasm.py
+	ComponentizePy string // componentize-py version
+}
+
+// pythonSourceDigestText is the canonical text pythonSourceDigest hashes. Pure: files
+// is a map so the canonicalisation is testable without a filesystem.
+func pythonSourceDigestText(entryBase, funcName string, tc pythonToolchain, files map[string][]byte) string {
+	var b strings.Builder
+	b.WriteString(pythonSourceDigestVersion)
+	b.WriteByte('\n')
+	fmt.Fprintf(&b, "sdk=%s\n", tc.SDK)
+	fmt.Fprintf(&b, "python=%s\n", tc.Python)
+	fmt.Fprintf(&b, "componentize-py=%s\n", tc.ComponentizePy)
+	fmt.Fprintf(&b, "entry=%s:%s\n", entryBase, funcName)
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		sum := sha256.Sum256(files[p])
+		fmt.Fprintf(&b, "file\t%s\t%x\n", p, sum)
+	}
+	return b.String()
+}
+
+// pythonSourceDigest is pythonSourceDigestText's sha256, lowercase hex.
+func pythonSourceDigest(entryBase, funcName string, tc pythonToolchain, files map[string][]byte) string {
+	sum := sha256.Sum256([]byte(pythonSourceDigestText(entryBase, funcName, tc, files)))
+	return fmt.Sprintf("%x", sum)
+}
+
+// pythonSourceFiles reads every *.py under dir, recursively. The root is
+// symlink-resolved and returned, because the keys are relative to it: the same tree
+// reached through a symlink then yields the same keys and the same digest.
+//
+// Skipped: a directory named __pycache__, venv or node_modules, any dot-prefixed
+// entry, and anything that is not a regular file. Entries INSIDE the walk are not
+// followed when they are symlinks (WalkDir does not follow them), which also makes
+// a cycle impossible.
+//
+// An empty set is an ERROR, not an empty map: a digest over no files would make two
+// different sources compare equal, which is the one failure mode that silently keeps
+// old code running.
+func pythonSourceFiles(dir string) (files map[string][]byte, root string, err error) {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolving %s: %w", dir, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading %s: %w", resolved, err)
+	}
+	if !info.IsDir() {
+		return nil, "", fmt.Errorf("%s is not a directory", resolved)
+	}
+
+	files = make(map[string][]byte)
+	err = filepath.WalkDir(resolved, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		name := d.Name()
+		if path != resolved {
+			if strings.HasPrefix(name, ".") {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				switch name {
+				case "__pycache__", "venv", "node_modules":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+		}
+		if d.IsDir() {
+			return nil
+		}
+		// A symlink inside the walk reports IsDir()==false and is not a regular
+		// file: skipped rather than followed, so the scan cannot loop and cannot
+		// read outside the tree.
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if filepath.Ext(name) != ".py" {
+			return nil
+		}
+		rel, rerr := filepath.Rel(resolved, path)
+		if rerr != nil {
+			return rerr
+		}
+		content, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		files[filepath.ToSlash(rel)] = content
+		return nil
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("scanning %s: %w", resolved, err)
+	}
+	if len(files) == 0 {
+		return nil, "", fmt.Errorf("no *.py files under %s, so there is nothing to digest", resolved)
+	}
+	return files, resolved, nil
+}
+
+// pythonSDKVersionFromPyproject parses the `version = "..."` line out of a
+// pyproject.toml. Pure, so it can be tested against the checked-in
+// python-sdk/pyproject.toml with no shell-out and no toolchain. Anchored at the start
+// of a line so `required-version` in [tool.ruff] is not mistaken for it.
+func pythonSDKVersionFromPyproject(toml []byte) (string, error) {
+	for _, line := range strings.Split(string(toml), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "version") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "version"))
+		if !strings.HasPrefix(rest, "=") {
+			continue
+		}
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, "="))
+		if len(rest) >= 2 && (rest[0] == '"' || rest[0] == '\'') {
+			quote := rest[0]
+			if end := strings.IndexByte(rest[1:], quote); end >= 0 {
+				v := rest[1 : 1+end]
+				if v != "" {
+					return v, nil
+				}
+			}
+		}
+	}
+	return "", errors.New("pyproject.toml has no `version = \"...\"` line")
+}
+
+// pythonVersionFrom parses `python3 --version`. An unrecognised string is an error,
+// not an empty version: a digest with a missing component could make two different
+// toolchains compare equal.
+func pythonVersionFrom(out string) (string, error) {
+	fields := strings.Fields(out)
+	if len(fields) >= 2 && fields[0] == "Python" {
+		return fields[1], nil
+	}
+	return "", fmt.Errorf("cannot read a Python version from %q", strings.TrimSpace(out))
+}
+
+// componentizePyVersionFrom parses `componentize-py --version`. The script reads the
+// same line with `\s*componentize-py\s+(\S+)` (python-sdk/scripts/build_wasm.py).
+func componentizePyVersionFrom(out string) (string, error) {
+	fields := strings.Fields(out)
+	if len(fields) >= 2 && fields[0] == "componentize-py" {
+		return fields[1], nil
+	}
+	return "", fmt.Errorf("cannot read a componentize-py version from %q", strings.TrimSpace(out))
+}
+
+// execPythonToolchain reads the SDK version, the Python version and the
+// componentize-py version. Any of the three failing is an error: stamp nothing.
+//
+// sdkDir is the root the BUILD resolved -- wasm.PythonSDKBuildRoot() -- never
+// findPythonSDKDir's answer, which is a different lookup (why: see
+// PythonSDKBuildRoot). "" means "the build uses the installed package", the only
+// case in which the distribution is authoritative.
+//
+// A checkout whose pyproject.toml is unreadable does NOT fall back to the installed
+// distribution: the build uses the checkout, so the installed version would describe
+// a different SDK.
+func execPythonToolchain(sdkDir string) (pythonToolchain, error) {
+	var tc pythonToolchain
+
+	if sdkDir != "" {
+		toml, err := os.ReadFile(filepath.Join(sdkDir, "pyproject.toml"))
+		if err != nil {
+			return tc, fmt.Errorf("reading the SDK version from %s: %w", filepath.Join(sdkDir, "pyproject.toml"), err)
+		}
+		v, err := pythonSDKVersionFromPyproject(toml)
+		if err != nil {
+			return tc, fmt.Errorf("reading the SDK version from %s: %w", filepath.Join(sdkDir, "pyproject.toml"), err)
+		}
+		tc.SDK = v
+	} else {
+		out, err := exec.Command("python3", "-c",
+			`import importlib.metadata as m; print(m.version("cleat-sdk"))`).Output()
+		if err != nil {
+			return tc, fmt.Errorf("reading the installed cleat-sdk version: %w", err)
+		}
+		v := strings.TrimSpace(string(out))
+		if v == "" {
+			return tc, errors.New("reading the installed cleat-sdk version: empty output")
+		}
+		tc.SDK = v
+	}
+
+	out, err := exec.Command("python3", "--version").CombinedOutput()
+	if err != nil {
+		return tc, fmt.Errorf("reading the Python version: %w", err)
+	}
+	if tc.Python, err = pythonVersionFrom(string(out)); err != nil {
+		return tc, err
+	}
+
+	out, err = exec.Command("componentize-py", "--version").CombinedOutput()
+	if err != nil {
+		return tc, fmt.Errorf("reading the componentize-py version: %w", err)
+	}
+	if tc.ComponentizePy, err = componentizePyVersionFrom(string(out)); err != nil {
+		return tc, err
+	}
+
+	return tc, nil
+}
+
+// pythonToolchainLookup is the seam runBuildPython's digest uses. A var so a test
+// can drive the WHOLE build-side computation -- the pyproject parse, the file scan,
+// the entry-present check and the assembly -- with no componentize-py installed and
+// no child process. Production value: execPythonToolchain.
+var pythonToolchainLookup = execPythonToolchain
+
+// pythonBuildDigest computes exactly what runBuildPython stamps.
+//
+// ON EVERY ERROR IT RETURNS ("", err) -- never a partial digest with a non-nil
+// error -- because the call site stamps on the digest STRING, and a future edit that
+// kept the error and returned what it had scanned would be stamped by it. A digest
+// that omits its own entry file would measure nothing.
+func pythonBuildDigest(pyFile, funcName, sdkDir string) (string, error) {
+	abs, err := filepath.Abs(pyFile)
+	if err != nil {
+		return "", fmt.Errorf("resolving the entry file %s: %w", pyFile, err)
+	}
+	entry, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolving the entry file %s: %w", pyFile, err)
+	}
+
+	files, root, err := pythonSourceFiles(filepath.Dir(entry))
+	if err != nil {
+		return "", err
+	}
+	// The entry file must be one of the scanned files. A symlinked entry file, or
+	// one outside the directory its own symlink resolves into, otherwise produces a
+	// digest that omits the workflow's own source.
+	rel, err := filepath.Rel(root, entry)
+	if err != nil {
+		return "", fmt.Errorf("locating the entry file %s under %s: %w", entry, root, err)
+	}
+	rel = filepath.ToSlash(rel)
+	if _, ok := files[rel]; !ok {
+		return "", fmt.Errorf("the entry file %s (%s) is not among the scanned files under %s, so the digest would omit the workflow's own source", pyFile, rel, root)
+	}
+
+	tc, err := pythonToolchainLookup(sdkDir)
+	if err != nil {
+		return "", err
+	}
+
+	// The base name the USER gave, not the resolved target's: build_wasm.py names the
+	// component from Path(entry_file).stem, which is the argument it was handed, and it
+	// resolves only the directory (entry_dir). A symlinked entry file therefore still
+	// records the name it was invoked under.
+	return pythonSourceDigest(filepath.Base(abs), funcName, tc, files), nil
+}
+
+// stampPythonSourceDigest sets cleat.metadata's source_digest and leaves every other
+// key as built. SetMetadataField, never a ReadMetadata->WriteMetadata round-trip:
+// the latter drops sdk_version, sdk_language and created_at, which stamp_metadata.py
+// wrote and wasm.Metadata does not model.
+func stampPythonSourceDigest(component []byte, digest string) ([]byte, error) {
+	raw, err := json.Marshal(digest)
+	if err != nil {
+		return nil, err
+	}
+	return wasm.SetMetadataField(component, "source_digest", raw)
 }

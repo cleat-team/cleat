@@ -3282,6 +3282,95 @@ func (s *apiServer) handleDefinitions(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, response)
 }
 
+// deployErrorClassification is how the upload API answers one class of
+// DeployWorkflowDef error.
+type deployErrorClassification struct {
+	Status int
+	Body   map[string]any
+	LogMsg string
+}
+
+// classifyDeployError maps the errors DeployWorkflowDef answers specifically. ok=false
+// means "not one of these" and the caller keeps its existing 500 path. Pure, so every
+// status is testable without a store.
+//
+// Five arms: cleat#4545's no-op, which is a SUCCESS and therefore 200, and the four
+// refusals this handler has always answered with 409 -- in-use (cleat#3497),
+// deploy-in-progress (cleat#3547), library member (cleat#3540), and a name under a
+// published library's prefix (cleat#3629, D59). Dropping the fourth would turn that
+// refusal into a 500.
+//
+// The slog calls stay in the handler rather than here: a function returning a
+// classification cannot log with the request's name/version/error. LogMsg carries the
+// message text so the handler keeps one log line per outcome.
+func classifyDeployError(err error) (deployErrorClassification, bool) {
+	var unchanged *engine.WorkflowDefUnchangedError
+	if errors.As(err, &unchanged) {
+		body := map[string]any{
+			"status":  "unchanged",
+			"name":    unchanged.Name,
+			"version": unchanged.Version,
+		}
+		if unchanged.Digest != "" {
+			body["source_digest"] = unchanged.Digest
+		}
+		return deployErrorClassification{
+			Status: http.StatusOK,
+			Body:   body,
+			LogMsg: "deploy workflow def unchanged: the source digest matches what is deployed",
+		}, true
+	}
+	// cleat#3497: an explicit version whose bytes differ, with runs still open on
+	// it, is refused (engine/workflow_def_replacement.go). A conflict with the
+	// state of the definition, not a server fault. The way out is a build with a
+	// higher --version: the version of an upload is the binary's stamp, so a new
+	// version needs a new stamp, and leaving "version" out would only name the same
+	// version again. (Until cleat#3513 this handler took the next free number when
+	// "version" was left out and never read the stamp, which made a row no worker
+	// would run; the hint then said the opposite of this.) There is no force field
+	// on this API on purpose -- see the note above on not widening its surface;
+	// a deliberate hot-fix goes through `cleat deploy --force`.
+	if errors.Is(err, engine.ErrWorkflowDefInUse) {
+		return deployErrorClassification{
+			Status: http.StatusConflict,
+			Body:   map[string]any{"error": err.Error() + `; build the new bytes with a higher --version and upload them with that same "version", so the open runs keep the code they started on`},
+			LogMsg: "deploy workflow def refused: open runs on that version",
+		}, true
+	}
+	// cleat#3547: another deploy of this name and version holds the cross-shard deploy lock and
+	// did not finish within the bound. A conflict with a deploy in flight, not a server fault;
+	// the error says nothing was written and to run it again.
+	if errors.Is(err, engine.ErrWorkflowDefDeployInProgress) {
+		return deployErrorClassification{
+			Status: http.StatusConflict,
+			Body:   map[string]any{"error": err.Error()},
+			LogMsg: "deploy workflow def refused: another deploy of that version is in progress",
+		}, true
+	}
+	// cleat#3540: the tenant's row for this name and version was installed from
+	// a library, so it holds no bytes and cannot be given any. A conflict with
+	// the state of the definition, like the open-runs refusal above, and the
+	// error says what to do (install a newer library version), so it needs no
+	// hint appended.
+	if errors.Is(err, engine.ErrWorkflowDefIsLibraryMember) {
+		return deployErrorClassification{
+			Status: http.StatusConflict,
+			Body:   map[string]any{"error": err.Error()},
+			LogMsg: "deploy workflow def refused: installed from a library",
+		}, true
+	}
+	// cleat#3629 (owner decision D59): the name starts with a published library's prefix.
+	// A conflict with what is published, like the refusal above; the error says what to do.
+	if errors.Is(err, engine.ErrWorkflowNameUnderLibraryPrefix) {
+		return deployErrorClassification{
+			Status: http.StatusConflict,
+			Body:   map[string]any{"error": err.Error()},
+			LogMsg: "deploy workflow def refused: under a published library's prefix",
+		}, true
+	}
+	return deployErrorClassification{}, false
+}
+
 func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.scopedStore(w, r)
 	if !ok {
@@ -3424,44 +3513,17 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		// because each tenant has its own (tenant_id, name, version) row and a
 		// deploy simply creates or updates the caller's own. IMPROVEMENT-PLAN
 		// 3.77 / D7.
-		// cleat#3497: an explicit version whose bytes differ, with runs still open on
-		// it, is refused (engine/workflow_def_replacement.go). A conflict with the
-		// state of the definition, not a server fault. The way out is a build with a
-		// higher --version: the version of an upload is the binary's stamp, so a new
-		// version needs a new stamp, and leaving "version" out would only name the same
-		// version again. (Until cleat#3513 this handler took the next free number when
-		// "version" was left out and never read the stamp, which made a row no worker
-		// would run; the hint then said the opposite of this.) There is no force field
-		// on this API on purpose -- see the note above on not widening its surface;
-		// a deliberate hot-fix goes through `cleat deploy --force`.
-		if errors.Is(err, engine.ErrWorkflowDefInUse) {
-			slog.Warn("deploy workflow def refused: open runs on that version", "name", def.Name, "version", def.Version, "error", err)
-			s.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error() + `; build the new bytes with a higher --version and upload them with that same "version", so the open runs keep the code they started on`})
-			return
-		}
-		// cleat#3547: another deploy of this name and version holds the cross-shard deploy lock and
-		// did not finish within the bound. A conflict with a deploy in flight, not a server fault;
-		// the error says nothing was written and to run it again.
-		if errors.Is(err, engine.ErrWorkflowDefDeployInProgress) {
-			slog.Warn("deploy workflow def refused: another deploy of that version is in progress", "name", def.Name, "version", def.Version, "error", err)
-			s.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
-		}
-		// cleat#3540: the tenant's row for this name and version was installed from
-		// a library, so it holds no bytes and cannot be given any. A conflict with
-		// the state of the definition, like the open-runs refusal above, and the
-		// error says what to do (install a newer library version), so it needs no
-		// hint appended.
-		if errors.Is(err, engine.ErrWorkflowDefIsLibraryMember) {
-			slog.Warn("deploy workflow def refused: installed from a library", "name", def.Name, "version", def.Version, "error", err)
-			s.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
-		}
-		// cleat#3629 (owner decision D59): the name starts with a published library's prefix.
-		// A conflict with what is published, like the refusal above; the error says what to do.
-		if errors.Is(err, engine.ErrWorkflowNameUnderLibraryPrefix) {
-			slog.Warn("deploy workflow def refused: under a published library's prefix", "name", def.Name, "version", def.Version, "error", err)
-			s.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		//
+		// cleat#4545 could not fold these into one arm without turning the no-op into a
+		// failure: its answer is 200, and the four refusals are 409. classifyDeployError
+		// is exhaustive over them, so none falls into the 500 path below.
+		if c, ok := classifyDeployError(err); ok {
+			if c.Status == http.StatusOK {
+				slog.Info(c.LogMsg, "name", def.Name, "version", def.Version)
+			} else {
+				slog.Warn(c.LogMsg, "name", def.Name, "version", def.Version, "error", err)
+			}
+			s.writeJSON(w, c.Status, c.Body)
 			return
 		}
 		slog.Error("deploy workflow def failed", "error", err)

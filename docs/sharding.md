@@ -56,7 +56,7 @@ definition to one shard only, and a run on any other shard failed with
 
 | Operation | Behaviour |
 |-----------|-----------|
-| deploy | Written to every shard, the shard the name hashes to first, **under a lock on that shard** held until the last shard is written, so two deploys of one version queue instead of interleaving (cleat#3547; see below). |
+| deploy | Written to every shard, the shard the name hashes to first, **under a lock on that shard** held until the last shard is written, so two deploys of one version queue instead of interleaving (cleat#3547; see below). A shard whose stored `source_digest` matches the incoming one is not written (cleat#4545), so after a mixed answer the shards can hold different bytes for one version, built from the same source. |
 | deprecate | Written to every shard, the shard the name hashes to first, **under the same lock** as a deploy of that version (cleat#3547). |
 | purge | **Under the same lock**, taken before anything is asked. The DELETE is run on every shard and held open; if any shard refuses, they are all rolled back and nothing is removed anywhere. Otherwise they are committed, the other shards first and the name's own shard last (cleat#3687; see below for what that leaves). |
 | list | Each (name, version) once; where copies differ, the name's own shard wins. |
@@ -120,7 +120,12 @@ that hashes to a shard without the definition fails `workflow_payloads_def_fkey`
 The window is the time between the first and last commit, not the whole purge, and
 it needs a failed commit, a crash or a cancel, not just a run starting. A deploy that would replace a version's bytes under open runs
 (cleat#3497) is refused if **any** shard has such runs, and is checked on every
-shard before any is written. That pre-check exists for PostgreSQL; on MySQL and
+shard before any is written -- unless the incoming artifact and a shard's stored
+one carry the same non-empty `source_digest` (cleat#4545), in which case that
+shard answers "unchanged" instead of refusing and is not written. So the refusal
+is no longer unconditional: a shard whose digest matches does not block the
+deploy, and after a mixed answer the shards hold different bytes for one version,
+built from the same source. That pre-check exists for PostgreSQL; on MySQL and
 SQL Server each shard applies the rule to its own runs as it is written.
 
 `cleat deploy --db` writes by raw SQL to the one database it is given, so
