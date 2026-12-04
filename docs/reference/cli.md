@@ -101,8 +101,9 @@ hit this. cleat#3497.
 
 **Python rebuilds, and the source digest.** A Python build is **not** byte-reproducible:
 componentize-py gives a different SHA-256 for every build of unchanged source
-(measured: five builds, five distinct digests and sizes, in `cmd/cleat/build_python.go`'s
-header). Before cleat#4545, that meant every Python rebuild counted as new bytes, so
+(READ: the five-build measurement, five distinct digests and sizes, in
+`cmd/cleat/build_python.go`'s header; this document did not run it). Before cleat#4545,
+that meant every Python rebuild counted as new bytes, so
 redeploying an unchanged version while a run was open was **always** refused -- the
 workaround was `--force` or a higher `--version`.
 
@@ -122,7 +123,10 @@ The digest covers:
   compiles from;
 - the Python version (the interpreter that runs the build script, **not** the CPython
   componentize-py bundles);
-- the componentize-py version.
+- the componentize-py version;
+- the target runtime (`--runtime`): the default and `--runtime wasmtime` name the same
+  Component Model binary and share a digest, while `--runtime wazero` produces a
+  decomposed core module and gets a different one.
 
 It does **not** cover: installed pip dependencies; a module imported from outside the
 entry directory; a symlinked **subdirectory** inside the entry directory (the walk reads
@@ -130,10 +134,12 @@ regular files only, so a package reached through a symlink is not scanned); the 
 source or the WIT beyond their version strings; or a modified SDK checkout whose version
 was not bumped. A change in any of those changes
 the artifact without changing the digest, so it is **not** deployed by a same-digest
-redeploy -- use `--force`. A change to the artifact's **own metadata** (for example the
-source's `//cleat:exposure` declaration) is likewise not part of the digest; on
-identical bytes the ordinary upsert applies it, but on rebuilt bytes deploy answers
-"unchanged", so `--force` is how to apply it.
+redeploy -- use `--force`. A change to the artifact's **own metadata** is likewise not
+part of the digest; on identical bytes the ordinary upsert applies it, but on rebuilt
+bytes deploy answers "unchanged", so `--force` is how to apply it. The build-level
+metadata cases are `--exposure`, `--channel` and a changed `plugin_deps` stamp; a
+Python source's own `@cleat_entry(expose=...)` declaration lives in the `.py` file, so
+for Python that one **is** covered by the content hash.
 
 If the build cannot determine the SDK, Python or componentize-py version it stamps
 **no** digest and warns; such a redeploy is refused exactly as before.

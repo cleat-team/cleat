@@ -6,8 +6,8 @@ section: fixed
   gave five SHA-256s (READ: `cmd/cleat/build_python.go`'s header) -- so
   `cleat build --target python` now stamps a `source_digest` into `cleat.metadata`: the `*.py`
   files under the entry file's directory, sorted and content-hashed, plus the entry file's name
-  and function and the cleat SDK, Python and componentize-py versions, with the SDK version
-  read from the same checkout or installed package the build compiles from. Deploying a version
+  and function, the cleat SDK, Python and componentize-py versions, and the target runtime, with
+  the SDK version read from the same checkout or installed package the build compiles from. Deploying a version
   whose bytes differ but whose digest matches writes nothing to the definition: `cleat deploy`
   exits 0, `deploy-workflow` exits 0, and the upload API answers `200 {"status":"unchanged"}`
   where it answered 409. A different digest, or one missing on either side, is still refused.

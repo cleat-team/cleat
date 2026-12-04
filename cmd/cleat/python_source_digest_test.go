@@ -29,8 +29,8 @@ func TestPythonSourceDigestTextIsCanonical(t *testing.T) {
 	// equal TEXT for two maps is the proof that the canonicalisation sorts.
 	two := map[string][]byte{"pkg/mod.py": []byte("x = 1\n"), "hello_workflow.py": []byte("print('hi')\n")}
 
-	a := pythonSourceDigestText("hello_workflow.py", "hello", tc, one)
-	b := pythonSourceDigestText("hello_workflow.py", "hello", tc, two)
+	a := pythonSourceDigestText("hello_workflow.py", "hello", "", tc, one)
+	b := pythonSourceDigestText("hello_workflow.py", "hello", "", tc, two)
 	if a != b {
 		t.Fatalf("the canonical text depends on map order:\n%q\n%q", a, b)
 	}
@@ -39,7 +39,7 @@ func TestPythonSourceDigestTextIsCanonical(t *testing.T) {
 	}
 
 	changed := map[string][]byte{"hello_workflow.py": []byte("print('bye')\n"), "pkg/mod.py": []byte("x = 1\n")}
-	if got := pythonSourceDigest("hello_workflow.py", "hello", tc, changed); got == pythonSourceDigest("hello_workflow.py", "hello", tc, one) {
+	if got := pythonSourceDigest("hello_workflow.py", "hello", "", tc, changed); got == pythonSourceDigest("hello_workflow.py", "hello", "", tc, one) {
 		t.Error("a changed file byte did not change the digest")
 	}
 	for _, c := range []struct {
@@ -50,12 +50,48 @@ func TestPythonSourceDigestTextIsCanonical(t *testing.T) {
 		{"python", pythonToolchain{SDK: tc.SDK, Python: "3.12.16", ComponentizePy: tc.ComponentizePy}},
 		{"componentize-py", pythonToolchain{SDK: tc.SDK, Python: tc.Python, ComponentizePy: "0.25.2"}},
 	} {
-		if got := pythonSourceDigest("hello_workflow.py", "hello", c.tc, one); got == pythonSourceDigest("hello_workflow.py", "hello", tc, one) {
+		if got := pythonSourceDigest("hello_workflow.py", "hello", "", c.tc, one); got == pythonSourceDigest("hello_workflow.py", "hello", "", tc, one) {
 			t.Errorf("a changed %s version did not change the digest", c.name)
 		}
 	}
-	if got := pythonSourceDigest("hello_workflow.py", "goodbye", tc, one); got == pythonSourceDigest("hello_workflow.py", "hello", tc, one) {
+	if got := pythonSourceDigest("hello_workflow.py", "goodbye", "", tc, one); got == pythonSourceDigest("hello_workflow.py", "hello", "", tc, one) {
 		t.Error("a changed entry function did not change the digest")
+	}
+
+	// The target runtime selects the artifact's module kind, so it is a build input
+	// the digest must bind: a --runtime wazero rebuild of unchanged source onto a
+	// version deployed as a component must NOT read as "same source".
+	if got := pythonSourceDigest("hello_workflow.py", "hello", "wazero", tc, one); got == pythonSourceDigest("hello_workflow.py", "hello", "", tc, one) {
+		t.Error("--runtime wazero did not change the digest; a core module and a component would compare equal")
+	}
+	// "" and "wasmtime" name the same component (build_wasm.py sets the same flags for
+	// both), so they must NOT diverge -- an operator who spells out the default must not
+	// be told the source changed.
+	if got := pythonSourceDigest("hello_workflow.py", "hello", "wasmtime", tc, one); got != pythonSourceDigest("hello_workflow.py", "hello", "", tc, one) {
+		t.Error("the default runtime and --runtime wasmtime produced different digests, but they build the same component")
+	}
+}
+
+// TestPythonSourceDigestPathIsLengthFramed pins the file line's framing: a path that
+// contains a tab cannot make one line ambiguous with another. The collision this rules
+// out is a path whose own text contains the separator; a length prefix makes the path
+// boundary explicit whatever it contains.
+func TestPythonSourceDigestPathIsLengthFramed(t *testing.T) {
+	tc := digestFixtureToolchain()
+	line := func(files map[string][]byte) string {
+		for _, l := range strings.Split(pythonSourceDigestText("e.py", "f", "", tc, files), "\n") {
+			if strings.HasPrefix(l, "file\t") {
+				return l
+			}
+		}
+		t.Fatalf("no file line in the canonical text")
+		return ""
+	}
+	// A path with a tab in it must not be reported as if the tab were the field
+	// separator: the length prefix fixes where the path ends.
+	withTab := line(map[string][]byte{"a\tb.py": []byte("x")})
+	if !strings.Contains(withTab, "\t6\ta\tb.py\t") {
+		t.Errorf("the file line does not length-prefix the path: %q", withTab)
 	}
 }
 
@@ -145,7 +181,7 @@ func TestPythonSourceFilesFollowsASymlinkedEntryDirectory(t *testing.T) {
 		t.Fatalf("scanned %d and %d files through a symlink and the real path, want 1 and 1", len(viaLink), len(viaReal))
 	}
 	tc := digestFixtureToolchain()
-	if a, b := pythonSourceDigest("a.py", "f", tc, viaLink), pythonSourceDigest("a.py", "f", tc, viaReal); a != b {
+	if a, b := pythonSourceDigest("a.py", "f", "", tc, viaLink), pythonSourceDigest("a.py", "f", "", tc, viaReal); a != b {
 		t.Errorf("the same tree through a symlink gave digest %s and through its real path %s", a, b)
 	}
 }
@@ -214,7 +250,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 		return digestFixtureToolchain(), nil
 	}
 
-	d, err := pythonBuildDigest(example, "hello", sdkDir)
+	d, err := pythonBuildDigest(example, "hello", "", sdkDir)
 	if err != nil {
 		t.Fatalf("pythonBuildDigest: %v", err)
 	}
@@ -226,7 +262,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 	if received != sdkDir {
 		t.Errorf("pythonToolchainLookup received sdkDir %q, want %q", received, sdkDir)
 	}
-	again, err := pythonBuildDigest(example, "hello", sdkDir)
+	again, err := pythonBuildDigest(example, "hello", "", sdkDir)
 	if err != nil {
 		t.Fatalf("pythonBuildDigest (second call): %v", err)
 	}
@@ -237,7 +273,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 	pythonToolchainLookup = func(string) (pythonToolchain, error) {
 		return pythonToolchain{SDK: "9.9.9", Python: "3.12.15", ComponentizePy: "0.25.1"}, nil
 	}
-	other, err := pythonBuildDigest(example, "hello", sdkDir)
+	other, err := pythonBuildDigest(example, "hello", "", sdkDir)
 	if err != nil {
 		t.Fatalf("pythonBuildDigest with a different SDK: %v", err)
 	}
@@ -248,7 +284,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 	pythonToolchainLookup = func(string) (pythonToolchain, error) {
 		return pythonToolchain{}, errors.New("no componentize-py")
 	}
-	got, err := pythonBuildDigest(example, "hello", sdkDir)
+	got, err := pythonBuildDigest(example, "hello", "", sdkDir)
 	if err == nil {
 		t.Fatal("a failing toolchain lookup returned no error")
 	}
@@ -271,7 +307,7 @@ func TestPythonBuildDigestOverTheRealExample(t *testing.T) {
 		t.Fatalf("symlink entry: %v", err)
 	}
 	pythonToolchainLookup = func(string) (pythonToolchain, error) { return digestFixtureToolchain(), nil }
-	if got, err := pythonBuildDigest(entry, "hello", sdkDir); err == nil {
+	if got, err := pythonBuildDigest(entry, "hello", "", sdkDir); err == nil {
 		t.Errorf("an entry file that resolves outside the *.py scan returned digest %q and no error", got)
 	}
 }

@@ -95,7 +95,7 @@ type WorkflowDefUnchangedError struct {
 }
 
 func (e *WorkflowDefUnchangedError) Error() string {
-	return fmt.Sprintf("workflow %q version %d was built from the source already deployed (source digest %s), so its bytes were kept", e.Name, e.Version, e.Digest)
+	return fmt.Sprintf("workflow %q version %d carries the same source digest as the deployed one (source digest %s), so its bytes were kept", e.Name, e.Version, e.Digest)
 }
 
 // Is reports a match against ErrWorkflowDefUnchanged.
@@ -115,15 +115,16 @@ func (e *WorkflowDefUnchangedError) Is(target error) bool { return target == Err
 // Nothing in the workflow_defs row or the shards was written, and that is what the
 // sentence says.
 const WorkflowDefUnchangedCLIAdvice = "The deployed version was not changed: the rebuilt artifact carries the same source digest. " +
-	"The digest covers the workflow's own .py files, the entry point, and the cleat SDK, Python and componentize-py " +
-	"versions; it does NOT cover installed dependencies, a change to the artifact's own metadata, or the SDK/WIT " +
-	"content behind the version string. (An --allow-missing-plugins override record, if one was due, was written before this check.)"
+	"The digest covers the workflow's own .py files, the entry point, the cleat SDK, Python and componentize-py " +
+	"versions, and the target runtime; it does NOT cover installed dependencies, a change to the artifact's own " +
+	"metadata, or the SDK/WIT content behind the version string. (An --allow-missing-plugins override record, if " +
+	"one was due, was written before this check.)"
 
 // WorkflowDefUnchangedCLIOutput is the block every CLI prints for the no-op: what
 // happened, then the advice. A caller that has a remedy of its own (--force) appends
 // it after this.
 func WorkflowDefUnchangedCLIOutput(e *WorkflowDefUnchangedError) string {
-	return fmt.Sprintf("No change: workflow %q version %d was built from the same source (source digest %s).\n%s",
+	return fmt.Sprintf("No change: workflow %q version %d carries the same source digest as the deployed one (source digest %s).\n%s",
 		e.Name, e.Version, e.Digest, WorkflowDefUnchangedCLIAdvice)
 }
 

@@ -323,7 +323,7 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 	sdkRoot, sdkErr := wasm.PythonSDKBuildRoot()
 	sourceDigest, digestErr := "", sdkErr
 	if sdkErr == nil {
-		sourceDigest, digestErr = pythonBuildDigest(pyFile, funcName, sdkRoot)
+		sourceDigest, digestErr = pythonBuildDigest(pyFile, funcName, runtime, sdkRoot)
 	}
 
 	if err := wasm.BuildPythonWasmWithRuntime(entry, wasmOutput, runtime, false); err != nil {
@@ -582,12 +582,14 @@ func findPythonSDKDir() string {
 // WHAT IT COVERS, and what it does not (stated in docs/reference/cli.md too):
 // every *.py under the entry file's directory, recursively, by content; the entry
 // file's base name and the entry function; the cleat SDK version of the SDK root
-// the BUILD resolved; the Python version; the componentize-py version. It does NOT
-// cover installed pip dependencies, a module imported from outside the entry
-// directory, a symlinked subdirectory inside the entry directory (the walk reads
-// regular files only), the SDK's own source or the WIT beyond their version
-// strings, or a modified SDK checkout whose version was not bumped. A change in any
-// of those can therefore produce the same digest. The arm it feeds only ever
+// the BUILD resolved; the Python version; the componentize-py version; and the
+// target runtime (--runtime: "" and "wasmtime" name the same component, "wazero"
+// names a decomposed core module, so the two shapes get different digests). It
+// does NOT cover installed pip dependencies, a module imported from outside the
+// entry directory, a symlinked subdirectory inside the entry directory (the walk
+// reads regular files only), the SDK's own source or the WIT beyond their version
+// strings, or a modified SDK checkout whose version was not bumped. A change in
+// any of those can therefore produce the same digest. The arm it feeds only ever
 // replaces a REFUSAL, so it can never silently drop an ordinary redeploy.
 // ─────────────────────────────────────────────────────────────
 
@@ -602,15 +604,37 @@ type pythonToolchain struct {
 	ComponentizePy string // componentize-py version
 }
 
+// pythonDigestRuntime canonicalises --runtime to the artifact KIND it selects.
+// build_wasm.py treats "" and "wasmtime" identically (the component), so a build
+// that spells the default out and one that omits it must not produce different
+// digests, because their bytes are the same kind; "wazero" decomposes to a core
+// module and must differ. Any other value is passed through unchanged, so an
+// unknown runtime cannot silently share a digest with a known one.
+func pythonDigestRuntime(runtime string) string {
+	switch runtime {
+	case "", "wasmtime":
+		return "wasmtime"
+	default:
+		return runtime
+	}
+}
+
 // pythonSourceDigestText is the canonical text pythonSourceDigest hashes. Pure: files
 // is a map so the canonicalisation is testable without a filesystem.
-func pythonSourceDigestText(entryBase, funcName string, tc pythonToolchain, files map[string][]byte) string {
+//
+// The file line length-prefixes the path (`file\t<len>\t<path>\t<sha>`) so a path
+// containing a tab or a newline cannot make one line ambiguous with another. The
+// version and entry fields are single-line by construction (they are trimmed tool
+// output and a Python identifier), so they need no framing. v1 has never shipped,
+// which is why the format can still be tightened.
+func pythonSourceDigestText(entryBase, funcName, runtime string, tc pythonToolchain, files map[string][]byte) string {
 	var b strings.Builder
 	b.WriteString(pythonSourceDigestVersion)
 	b.WriteByte('\n')
 	fmt.Fprintf(&b, "sdk=%s\n", tc.SDK)
 	fmt.Fprintf(&b, "python=%s\n", tc.Python)
 	fmt.Fprintf(&b, "componentize-py=%s\n", tc.ComponentizePy)
+	fmt.Fprintf(&b, "runtime=%s\n", pythonDigestRuntime(runtime))
 	fmt.Fprintf(&b, "entry=%s:%s\n", entryBase, funcName)
 	paths := make([]string, 0, len(files))
 	for p := range files {
@@ -619,14 +643,14 @@ func pythonSourceDigestText(entryBase, funcName string, tc pythonToolchain, file
 	sort.Strings(paths)
 	for _, p := range paths {
 		sum := sha256.Sum256(files[p])
-		fmt.Fprintf(&b, "file\t%s\t%x\n", p, sum)
+		fmt.Fprintf(&b, "file\t%d\t%s\t%x\n", len(p), p, sum)
 	}
 	return b.String()
 }
 
 // pythonSourceDigest is pythonSourceDigestText's sha256, lowercase hex.
-func pythonSourceDigest(entryBase, funcName string, tc pythonToolchain, files map[string][]byte) string {
-	sum := sha256.Sum256([]byte(pythonSourceDigestText(entryBase, funcName, tc, files)))
+func pythonSourceDigest(entryBase, funcName, runtime string, tc pythonToolchain, files map[string][]byte) string {
+	sum := sha256.Sum256([]byte(pythonSourceDigestText(entryBase, funcName, runtime, tc, files)))
 	return fmt.Sprintf("%x", sum)
 }
 
@@ -819,13 +843,16 @@ func execPythonToolchain(sdkDir string) (pythonToolchain, error) {
 // no child process. Production value: execPythonToolchain.
 var pythonToolchainLookup = execPythonToolchain
 
-// pythonBuildDigest computes exactly what runBuildPython stamps.
+// pythonBuildDigest computes exactly what runBuildPython stamps. runtime is the
+// build's own --runtime value, because it selects the artifact's module kind
+// (component vs decomposed core module) and is therefore a build input the digest
+// must bind.
 //
 // ON EVERY ERROR IT RETURNS ("", err) -- never a partial digest with a non-nil
 // error -- because the call site stamps on the digest STRING, and a future edit that
 // kept the error and returned what it had scanned would be stamped by it. A digest
 // that omits its own entry file would measure nothing.
-func pythonBuildDigest(pyFile, funcName, sdkDir string) (string, error) {
+func pythonBuildDigest(pyFile, funcName, runtime, sdkDir string) (string, error) {
 	abs, err := filepath.Abs(pyFile)
 	if err != nil {
 		return "", fmt.Errorf("resolving the entry file %s: %w", pyFile, err)
@@ -860,7 +887,7 @@ func pythonBuildDigest(pyFile, funcName, sdkDir string) (string, error) {
 	// component from Path(entry_file).stem, which is the argument it was handed, and it
 	// resolves only the directory (entry_dir). A symlinked entry file therefore still
 	// records the name it was invoked under.
-	return pythonSourceDigest(filepath.Base(abs), funcName, tc, files), nil
+	return pythonSourceDigest(filepath.Base(abs), funcName, runtime, tc, files), nil
 }
 
 // stampPythonSourceDigest sets cleat.metadata's source_digest and leaves every other
