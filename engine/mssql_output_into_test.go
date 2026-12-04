@@ -507,6 +507,12 @@ var dmlTargetRe = regexp.MustCompile(
 // clause that can follow it.
 var outputClauseEnd = regexp.MustCompile(`(?is)\b(?:WHERE|FROM|SET|OPTION|WHEN|VALUES)\b`)
 
+var (
+	outputKeywordRe     = regexp.MustCompile(`(?i)\bOUTPUT\b`)
+	insertedOrDeletedRe = regexp.MustCompile(`(?i)\b(?:INSERTED|DELETED)\b`)
+	intoKeywordRe       = regexp.MustCompile(`(?i)\bINTO\b`)
+)
+
 // findBareOutputs reports every OUTPUT INSERTED|DELETED without an INTO on a
 // statement whose DML target is workflow_instances.
 //
@@ -514,6 +520,11 @@ var outputClauseEnd = regexp.MustCompile(`(?is)\b(?:WHERE|FROM|SET|OPTION|WHEN|V
 // this function strips SQL comments itself, first, because the claim queries
 // carry a long -- comment about UUID conversion that contains the word "into"
 // and would otherwise satisfy this guard for a statement with no INTO at all).
+//
+// Statements are split on ';', which would mis-split one carrying a semicolon
+// inside a string literal. The repo's SQL Server literals carry none, and the
+// failure direction is safe: a mis-split leaves the trailing fragment with no
+// DML verb at its start, so the target anchor drops it rather than passing it.
 func findBareOutputs(sql string) []bareOutput {
 	clean := stripSQLComments(sql)
 	var out []bareOutput
@@ -528,30 +539,25 @@ func findBareOutputs(sql string) []bareOutput {
 		if !strings.EqualFold(stmt[m[2]:m[3]], "workflow_instances") {
 			continue
 		}
-		target := strings.ToLower(stmt[m[2]:m[3]])
-		for {
-			idx := regexp.MustCompile(`(?i)\bOUTPUT\b`).FindStringIndex(stmt)
-			if idx == nil {
-				break
-			}
-			rest := stmt[idx[1]:]
-			end := len(rest)
-			if e := outputClauseEnd.FindStringIndex(rest); e != nil {
-				end = e[0]
-			}
-			clause := rest[:end]
-			if regexp.MustCompile(`(?i)\b(?:INSERTED|DELETED)\b`).MatchString(clause) &&
-				!regexp.MustCompile(`(?i)\bINTO\b`).MatchString(clause) {
-				out = append(out, bareOutput{
-					target: target,
-					clause: strings.Join(strings.Fields(clause), " "),
-					offset: stmtStart + idx[0],
-				})
-			}
-			// Only the first OUTPUT of a statement is meaningful; a second one
-			// cannot occur in valid DML and scanning past it would only
-			// duplicate findings.
-			break
+		// Only the first OUTPUT of a statement is examined: a second one
+		// cannot occur in valid DML, and scanning past it would only duplicate
+		// findings.
+		idx := outputKeywordRe.FindStringIndex(stmt)
+		if idx == nil {
+			continue
+		}
+		rest := stmt[idx[1]:]
+		end := len(rest)
+		if e := outputClauseEnd.FindStringIndex(rest); e != nil {
+			end = e[0]
+		}
+		clause := rest[:end]
+		if insertedOrDeletedRe.MatchString(clause) && !intoKeywordRe.MatchString(clause) {
+			out = append(out, bareOutput{
+				target: strings.ToLower(stmt[m[2]:m[3]]),
+				clause: strings.Join(strings.Fields(clause), " "),
+				offset: stmtStart + idx[0],
+			})
 		}
 	}
 	return out
