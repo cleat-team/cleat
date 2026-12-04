@@ -841,6 +841,34 @@ func (s *SecretStore) RetireSecret(ctx context.Context, tenantID, name string) (
 	return rowsAffected, nil
 }
 
+// SecretRefNames returns the secret names input references, de-duplicated and
+// in order of first appearance. It is the allowlist's view of the same grammar
+// secretRef matches -- there is deliberately no second regex, because a second
+// spelling of the grammar is a second thing to keep in step, and a reference
+// the scan recognises but the substitution does not (or the reverse) is a
+// permission that means something other than it says.
+//
+// A malformed reference is not a reference and contributes nothing: that is
+// secretRef's own contract, applied at match time so the literal text passes
+// through untouched.
+func SecretRefNames(input string) []string {
+	matches := secretRef.FindAllStringSubmatchIndex(input, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		name := input[m[2]:m[3]]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
 // ResolveSecretRefs replaces every ${secret:NAME} in input with its value.
 //
 // Returns the input unchanged, and touches no database, when it contains no

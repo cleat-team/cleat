@@ -945,29 +945,39 @@ cleat-worker --services-file /etc/cleat/services.json
 | `ca_file` | optional. Path to a PEM bundle of extra CAs for this service's TLS connections; the system roots plus this bundle are trusted. Read at boot: a file that cannot be read, or that holds no PEM certificate, is a boot error naming the entry. A relative path resolves against the worker process's working directory, not this file's directory. The bundle's **content digest** is what the boot hash carries. |
 | `timeout` | optional. A duration (`100ms`, `2s`); the client timeout for calls to this service, and the call uses the smaller of it and the worker's own call timeout. It must be positive and no larger than that call timeout, or the worker refuses it at boot. There is no `0` spelling for "use the worker's timeout": omit the field. |
 | `max_response_bytes` | optional, default 1 MiB. The response-body cap for a call, an `--idempotency-key-ops` replay and an `--ambiguity-lookup` lookup to this service. A body over it is a permanent error on a call and "cannot say" on a replay; a lookup cuts silently. Must be positive; this release states no upper bound. |
+| `credential_header` | optional. The header name the **operator credential** rides on every request to this service. Operator-named, and `Authorization` is allowed. It must be an RFC 7230 token and must not be one of the headers the worker sets itself (`Idempotency-Key`, `traceparent`, `Content-Length`, `Content-Type`, `Host`, `X-Cleat-Tenant`, `X-Cleat-Run-Id`, `X-Cleat-Workflow`), case-insensitively; both are boot errors. With no source it is a boot error too. READ, `checkServiceHeaderName`. |
+| `credential_file` | optional. A path the credential is read from **once at boot**. Exactly one of `credential_file` or `credential_env` is required when `credential_header` is set, and either one is a boot error without a `credential_header`. A file that cannot be read is a boot error naming the path. A relative path resolves against the worker process's working directory, not this file's directory (the same rule as `ca_file`). The value is **never** logged, put in an error, recorded or hashed: the boot hash carries the header name and a presence flag only. READ, `readServiceCredential` and `serviceDeclsCanonical`. |
+| `credential_env` | optional. The name of an environment variable the credential is read from once at boot. Same rules as `credential_file`. An unset variable is a boot error naming it. READ, `readServiceCredential`. |
+| `secrets` | optional. An allowlist of tenant secret names that this service's request bodies may reference. Absent means no allowlist (today's behaviour). Present means every `${secret:NAME}` in a request body must be listed, or the call is refused **permanently, before any dial**, in both the call and the `--idempotency-key-ops` replay. An entry must be a name the reference grammar can match (letters, digits, `.`, `_`, `-`, 1-128 characters) and must not repeat; an **empty list is accepted and permits nothing**, which is distinct from omitting the field. `--ambiguity-lookup` sends a fixed `{}` body and is not checked. MEASURED, `TestAReferenceOutsideTheServicesSecretsAllowlistIsRefusedBeforeDialling` and neighbours. |
 
 A service name in the file may contain only `[a-zA-Z0-9_-]` (the characters a workflow can name) and no dot.
 
-**What is refused at boot, each naming the entry:** a field this release does not know (`DisallowUnknownFields`; a credential field a later release
-adds is refused by name and says it arrives later), a key spelled with the wrong case, a key that appears twice, a `null` value, data after the
-object, a file that cannot be read, is empty or names no service. For the fields above: a non-boolean `loopback`/`private`, a `ca_file` that cannot
-be read or holds no PEM certificate, a `timeout` that is not a duration or is zero/negative, a `timeout` above the worker's own call timeout, and a
-`max_response_bytes` that is zero or negative. The loader's error text never contains the URL of an entry that carries user-info or a query. The
-released `--service-endpoints` messages are unchanged.
+**What is refused at boot, each naming the entry:** a field this release does not know (`DisallowUnknownFields`; `tenant_auth_header` is
+refused by name because the design does not yet say where that header's own secret name is written — see the design's open question, not a later
+release's feature), a key spelled with the wrong case, a key that appears twice, a `null` value, data after the object, a file that cannot be read,
+is empty or names no service. For the fields above: a non-boolean `loopback`/`private`, a `ca_file` that cannot be read or holds no PEM
+certificate, a `timeout` that is not a duration or is zero/negative, a `timeout` above the worker's own call timeout, a `max_response_bytes` that is
+zero or negative, and for the credential: a header without exactly one source, a source without a header, a reserved or non-token header name, a
+source that cannot be read, and a value that is empty, whitespace-only, or holds a control byte (a trailing newline in a file included — the value
+is refused rather than trimmed). A refused credential value is never quoted in the error, because the boot error is logged. The loader's error text
+never contains the URL of an entry that carries user-info or a query. The released `--service-endpoints` messages are unchanged.
 
 **`--ambiguity-lookup` and the file.** The lookup operation now goes through the same URL builder as a call, which escapes it. A lookup operation
 that the escape would change (`/`, `?`, `#`, `%`, `;`, a space ...) or that is exactly `.` or `..` is refused at boot. For a service with an
 `operations` list, every `--ambiguity-lookup` operation and lookup operation, and every `--idempotency-key-ops` operation, must be listed.
 
 **The boot line.** The worker logs one Info line, `service declarations`, with `count`, the sorted names with each entry's `grants`, `loopback`,
-`private`, CA digest, `timeout` and `max_response_bytes`, and `hash`: a SHA-256 over a canonical encoding of the resolved set (sorted by name; url,
-grants, path template, operations, loopback, private, the `ca_file` path and its content digest, timeout, `max_response_bytes`, and whether the
-entry came from the flag). **Every worker that serves a tenant must carry identical declarations; compare the hash.** A legacy URL's user-info
-password is removed before hashing; a legacy URL's query is hashed as written.
+`private`, CA digest, `timeout`, `max_response_bytes`, credential header name and `secrets` allowlist, and `hash`: a SHA-256 over a canonical
+encoding of the resolved set (sorted by name; url, grants, path template, operations, loopback, private, the `ca_file` path and its content digest,
+timeout, `max_response_bytes`, whether the entry came from the flag, the credential header name, whether a credential is present, and the `secrets`
+list). **Every worker that serves a tenant must carry identical declarations; compare the hash.** A legacy URL's user-info password is removed
+before hashing; a legacy URL's query is hashed as written. **The credential value never enters the hash** — only its header name and a presence
+flag — and neither does the `credential_file` path or the `credential_env` variable name.
 
-**The hash changes on upgrade.** The canonical encoding gained these fields, so **every** deployment's boot hash differs from the previous release's,
-including one with no `--services-file` at all. During a rolling restart, old and new workers report different hashes for the same configuration, and
-that is not a declaration difference — it is the encoding, and it settles once every worker is on the new release.
+**The hash changes on upgrade.** The canonical encoding gained these fields, so the boot hash differs from the previous release's for **every
+deployment that declares at least one service**, through either flag. (A deployment with no services at all canonicalises to zero bytes before and
+after, so its hash is unchanged.) During a rolling restart, old and new workers report different hashes for the same configuration, and that is not a
+declaration difference — it is the encoding, and it settles once every worker is on the new release.
 
 **Egress.** A file entry reaches a private address only when it says so: `loopback: true` admits `127.0.0.0/8` and `::1/128`, `private: true` admits
 `10/8`, `172.16/12`, `192.168/16`, `100.64/10` and `fc00::/7`, and neither admits a non-exemptible range. A `--service-endpoints` entry keeps the

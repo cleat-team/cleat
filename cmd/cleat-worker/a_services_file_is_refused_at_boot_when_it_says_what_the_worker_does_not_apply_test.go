@@ -57,6 +57,10 @@ func TestAServicesFileIsRefusedAtBoot(t *testing.T) {
 	if err := os.WriteFile(notPEM, []byte("this is not a certificate\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// S3's credential rows need a source that can be read: a variable present
+	// for the rows that test a different rule, and absent for the row that
+	// tests an unset one.
+	t.Setenv("CLEAT_TEST_SERVICE_CREDENTIAL", "credential-value")
 	for _, tc := range []struct{ name, file, wants string }{
 		{"unknown_field", `{"services":{"a":{` + ok + `,"privat":true}}}`, `unknown field "privat"`},
 		{"grants_twice_required_then_open", `{"services":{"a":{"url":"https://h","grants":"required","grants":"open"}}}`, "appears twice"},
@@ -118,6 +122,30 @@ func TestAServicesFileIsRefusedAtBoot(t *testing.T) {
 		{"max_response_bytes_negative", `{"services":{"a":{` + ok + `,"max_response_bytes":-1}}}`, "must be positive"},
 		{"ca_file_absent", `{"services":{"a":{` + ok + `,"ca_file":"` + missingCA + `"}}}`, "cannot be read"},
 		{"ca_file_not_pem", `{"services":{"a":{` + ok + `,"ca_file":"` + notPEM + `"}}}`, "contains no PEM certificate"},
+
+		// S3. The four fields load now, so their null and type-error cases live
+		// here instead of in TestAFieldFromALaterReleaseIsRefusedByName.
+		{"credential_header_null", `{"services":{"a":{` + ok + `,"credential_header":null}}}`, "is null"},
+		{"credential_file_null", `{"services":{"a":{` + ok + `,"credential_file":null}}}`, "is null"},
+		{"credential_env_null", `{"services":{"a":{` + ok + `,"credential_env":null}}}`, "is null"},
+		{"secrets_null", `{"services":{"a":{` + ok + `,"secrets":null}}}`, "is null"},
+		{"credential_header_not_string", `{"services":{"a":{` + ok + `,"credential_header":true}}}`, `servicesFileEntry.credential_header`},
+		{"secrets_not_list", `{"services":{"a":{` + ok + `,"secrets":true}}}`, `servicesFileEntry.secrets`},
+		{"secrets_entry_not_string", `{"services":{"a":{` + ok + `,"secrets":["a",1]}}}`, `servicesFileEntry.secrets`},
+		{"credential_header_no_source", `{"services":{"a":{` + ok + `,"credential_header":"X-Api-Key"}}}`, "needs exactly one of credential_file or credential_env"},
+		{"credential_file_without_header", `{"services":{"a":{` + ok + `,"credential_file":"` + notPEM + `"}}}`, "a credential source needs credential_header"},
+		{"credential_env_without_header", `{"services":{"a":{` + ok + `,"credential_env":"CLEAT_TEST_SERVICE_CREDENTIAL"}}}`, "a credential source needs credential_header"},
+		{"credential_both_sources", `{"services":{"a":{` + ok + `,"credential_header":"X-Api-Key","credential_env":"CLEAT_TEST_SERVICE_CREDENTIAL","credential_file":"` + notPEM + `"}}}`, "cannot both be set"},
+		{"credential_file_absent", `{"services":{"a":{` + ok + `,"credential_header":"X-Api-Key","credential_file":"` + missingCA + `"}}}`, "cannot be read"},
+		{"credential_env_absent", `{"services":{"a":{` + ok + `,"credential_header":"X-Api-Key","credential_env":"CLEAT_TEST_SERVICE_CREDENTIAL_UNSET"}}}`, "is not set"},
+		{"credential_header_reserved", `{"services":{"a":{` + ok + `,"credential_header":"X-Cleat-Tenant","credential_env":"CLEAT_TEST_SERVICE_CREDENTIAL"}}}`, "is reserved"},
+		{"credential_header_not_a_token", `{"services":{"a":{` + ok + `,"credential_header":"X Api Key","credential_env":"CLEAT_TEST_SERVICE_CREDENTIAL"}}}`, "is not a header name"},
+
+		// S-k (recorded): the list's own well-formedness. Both are boot
+		// refusals the design does not state; see the slice's S-k row.
+		{"secrets_entry_duplicate", `{"services":{"a":{` + ok + `,"secrets":["token_a","token_a"]}}}`, `lists "token_a" twice`},
+		{"secrets_entry_empty", `{"services":{"a":{` + ok + `,"secrets":[""]}}}`, "is not a name a ${secret:...} reference can use"},
+		{"secrets_entry_with_space", `{"services":{"a":{` + ok + `,"secrets":["token a"]}}}`, "is not a name a ${secret:...} reference can use"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := loadServicesFile(writeServicesFile(t, tc.file))
@@ -216,19 +244,22 @@ func TestTwoBadEntriesNameTheFirstInTheFile(t *testing.T) {
 	}
 }
 
-// TestAFieldFromALaterReleaseIsRefusedByName pins that none of S3's fields is
-// known to the loader yet. S3 edits THIS test when it adds one, and says so.
+// TestAFieldFromALaterReleaseIsRefusedByName pins that the one field this
+// release does not accept is refused, and named.
 //
-// S2b EDITED IT, for exactly its five fields: private, loopback, ca_file,
-// timeout and max_response_bytes now LOAD, so they left this map (and
-// laterReleaseFields) and their null/type-error cases moved to
-// TestAServicesFileIsRefusedAtBoot. The struct-vs-map cross-check below still
-// holds by construction: the five are struct fields and not map entries.
+// S3 EDITED IT, as S2b did before: its four fields (credential_header,
+// credential_file, credential_env, secrets) now LOAD, so they left this map
+// (and laterReleaseFields) and their null/type-error cases moved to
+// TestAServicesFileIsRefusedAtBoot. tenant_auth_header stays, refused because
+// the design does not yet say where its secret name is written (recorded
+// question S-a) -- not because it arrives "in a later release", which is the
+// release this PR is. The struct-vs-map cross-check below still holds by
+// construction: the four are struct fields and not map entries.
 func TestAFieldFromALaterReleaseIsRefusedByName(t *testing.T) {
 	// The list is written out HERE and not read from laterReleaseFields: a test
 	// that ranged over the map under test would pass with a name deleted from it.
-	for field, slice := range map[string]string{
-		"credential_header": "S3", "credential_file": "S3", "credential_env": "S3", "tenant_auth_header": "S3", "secrets": "S3",
+	for field, reason := range map[string]string{
+		"tenant_auth_header": "does not yet say",
 	} {
 		for _, val := range []string{`true`, `null`} {
 			t.Run(field+"/"+val, func(t *testing.T) {
@@ -237,7 +268,7 @@ func TestAFieldFromALaterReleaseIsRefusedByName(t *testing.T) {
 				if err == nil {
 					t.Fatalf("a file with %q loaded", field)
 				}
-				for _, w := range []string{`"` + field + `"`, "later release", slice} {
+				for _, w := range []string{`"` + field + `"`, "not supported by this release", reason} {
 					if !strings.Contains(err.Error(), w) {
 						t.Errorf("error %q does not contain %q", err, w)
 					}

@@ -120,6 +120,38 @@ func TestEveryDeclaredFieldChangesTheHash(t *testing.T) {
 			d.maxResponseBytes = 4096
 			m["c"] = d
 		},
+		// S3. The credential's VALUE must NOT change the hash (row 16:
+		// presence, not value) -- that pair is asserted positively below and
+		// deliberately not listed here, because a mutator for it would demand
+		// the opposite. What changes the hash is the header NAME and PRESENCE.
+		"credential_header": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.credentialHeader = "X-Api-Key"
+			m["c"] = d
+		},
+		"credential_present": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.credentialHeader = "X-Api-Key"
+			d.credential = "a-value"
+			m["c"] = d
+		},
+		"secrets_nil_vs_set": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.secrets = []string{"token_a"}
+			m["c"] = d
+		},
+		"secrets_nil_vs_empty": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.secrets = []string{}
+			m["c"] = d
+		},
+		"secrets_order": func(m map[string]serviceDecl) {
+			// Sorted in the canonical form, so the same set in two orders must
+			// hash the same; a mutator that changed membership does.
+			d := m["c"]
+			d.secrets = []string{"token_a", "token_b"}
+			m["c"] = d
+		},
 	} {
 		m := hashFixture()
 		mutate(m)

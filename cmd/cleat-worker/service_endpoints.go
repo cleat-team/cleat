@@ -57,6 +57,22 @@ type serviceDecl struct {
 	// maxResponseBytes is the per-service response-body cap. 0 means the
 	// default, serviceResponseMaxBytes. A services-file value must be positive.
 	maxResponseBytes int64
+
+	// credentialHeader is the header the operator credential rides, and
+	// credential is its value, read once at boot from credential_file or
+	// credential_env. "" in credentialHeader means this service has no
+	// operator credential. THE VALUE IS NEVER LOGGED, HASHED, RECORDED OR PUT
+	// IN AN ERROR: the boot hash carries credentialHeader and a presence flag
+	// only. cleat#4515 S3.
+	credentialHeader string
+	credential       string
+
+	// secrets is the optional per-service allowlist: every ${secret:NAME} a
+	// request body references must be named here, or the call is refused
+	// permanently before any dial. nil is today's behaviour (no allowlist); a
+	// NON-NIL empty slice is an allowlist that names nothing, which is not the
+	// same thing (S-h). cleat#4515 S3.
+	secrets []string
 }
 
 // responseLimit is the response-body cap this declaration gets: its own
@@ -92,6 +108,42 @@ func (d serviceDecl) permits(service, operation string) error {
 	return engine.NewPermanentError(service+"."+operation, "",
 		fmt.Errorf("service %q does not declare operation %q in its operations list; refused before dialling",
 			service, operation))
+}
+
+// permitsSecrets refuses, permanently and BEFORE any dial or secret resolution,
+// a request body that references a secret this service's allowlist does not
+// name. A nil list is today's behaviour: no allowlist, every reference
+// permitted (row 18, "When absent, today's behaviour holds"). A non-nil empty
+// list permits nothing, which is the plain meaning of an allowlist that names
+// no secret.
+//
+// EVERY reference is checked, not only the first: a body may carry several, and
+// stopping at the first permitted one would let the rest through. The scan is
+// engine.SecretRefNames -- the same grammar the substitution uses, never a
+// second regex.
+//
+// The message names the service, the secret and the allowlist; never a
+// resolved value (there is none yet) and never the request body.
+func (d serviceDecl) permitsSecrets(service, operation, requestJSON string) error {
+	if d.secrets == nil {
+		return nil
+	}
+	names := engine.SecretRefNames(requestJSON)
+	if len(names) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(d.secrets))
+	for _, s := range d.secrets {
+		allowed[s] = true
+	}
+	for _, n := range names {
+		if !allowed[n] {
+			return engine.NewPermanentError(service+"."+operation, "", fmt.Errorf(
+				"service %q: the request references secret %q, which its secrets allowlist %v does not name; refused before dialling",
+				service, n, d.secrets))
+		}
+	}
+	return nil
 }
 
 // validateServiceName is the name rule both --service-endpoints and
