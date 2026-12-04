@@ -93,7 +93,6 @@ func TestTheChangeFeedRouteRefusesWhatItCannotHonour(t *testing.T) {
 	for _, tc := range []struct{ name, q string }{
 		{"no def_name", "after=latest"},
 		{"no after", "def_name=wfd"},
-		{"wait", "def_name=wfd&after=latest&wait=1"},
 		{"a malformed cursor", "def_name=wfd&after=not-a-cursor"},
 		{"a cursor for another definition", "def_name=wfd&after=" + other},
 	} {
@@ -226,8 +225,23 @@ func TestTheChangeFeedRouteNotesItsAuditMetadata(t *testing.T) {
 	if err := json.Unmarshal([]byte(slot.Metadata()), &doc); err != nil {
 		t.Fatalf("the noted metadata %q is not JSON: %v", slot.Metadata(), err)
 	}
-	if fmt.Sprint(doc) != fmt.Sprint(map[string]any{"def_name": "wfd", "limit": float64(100), "after": "cursor"}) || len(doc) != 3 {
-		t.Errorf("metadata = %v, want {def_name: wfd, limit: 100, after: cursor}", doc)
+	if fmt.Sprint(doc) != fmt.Sprint(map[string]any{"def_name": "wfd", "limit": float64(100), "after": "cursor", "wait": float64(0)}) || len(doc) != 4 {
+		t.Errorf("metadata = %v, want {def_name: wfd, limit: 100, after: cursor, wait: 0}", doc)
+	}
+	// A wait is noted as the number of milliseconds asked for, and nothing else about it.
+	fs.reads = nil
+	code, body = getChangesCtx(t, api, "/api/workflows/changes?def_name=wfd&after=latest&wait=1500", func(ctx context.Context) context.Context {
+		ctx, slot = auth.WithAuditTarget(ctx)
+		return ctx
+	})
+	if code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if err := json.Unmarshal([]byte(slot.Metadata()), &doc); err != nil {
+		t.Fatalf("the noted metadata %q is not JSON: %v", slot.Metadata(), err)
+	}
+	if doc["wait"] != float64(1500) || len(doc) != 4 {
+		t.Errorf("metadata = %v, want wait: 1500 and no other new key", doc)
 	}
 	if strings.Contains(slot.Metadata(), cur) {
 		t.Errorf("the metadata holds the cursor text")

@@ -102,6 +102,11 @@ type apiServer struct {
 	promiseWaiters   atomic.Int64
 	promiseWaiterCap int
 
+	// changeFeedWaiters counts the requests now parked in a change feed wait (cleat#4553 slice 4), and changeFeedWaiterCap overrides how many may be (0 is the
+	// constant maxChangeFeedWaiters). A counter of its own, not promiseWaiters or stateVersionWaiters, so no kind of wait can starve another. Only a test sets the cap.
+	changeFeedWaiters   atomic.Int64
+	changeFeedWaiterCap int
+
 	// libraryEntitlement is the one hook point for a per-tenant entitlement to install
 	// a library (cleat#3540, D45). nil allows every tenant every library.
 	libraryEntitlement libraryEntitlementCheck
