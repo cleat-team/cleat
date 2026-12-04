@@ -261,6 +261,11 @@ cleat-worker --db "$CLEAT_APP_DSN" \
 export CLEAT_API_KEY='cleat_sk_...'   # paste the key it printed
 ```
 
+Running under Docker Compose, you do not mint a key at all: give the worker
+[`--api-key-file`](../reference/worker-config.md#--api-key-file) and it creates a 0600 file on first
+start and never prints the value — see
+[Running under Docker Compose](../how-to/deploy-workflows.md#running-under-docker-compose-migrate-then-the-worker-then-the-key).
+
 Then trigger a workflow execution via the REST API:
 
 ```bash

@@ -502,6 +502,63 @@ func main() {
 		os.Exit(runListPlugins(os.Stdout))
 	}
 
+	// --api-key-file is validated here, after the two modes that answer without a
+	// database or configuration and before anything that opens one. Refusing
+	// before the logger and before any database work is what makes "refused at
+	// startup" true: the create arm registers a live key before it writes the
+	// file, so a bookkeeping error found later would mint an unreachable key on
+	// every boot.
+	//
+	// An existing file is checked whenever the flag names it, because the
+	// operator asked for it to be used -- including without --api-addr. The
+	// directory checks belong to the create arm, which needs a worker serving an
+	// authenticated API (see the flag's own comment), so they are gated on the
+	// same condition.
+	var apiKeyFromFile string
+	if *apiKeyFile != "" {
+		k, err := readAPIKeyFile(*apiKeyFile)
+		switch {
+		case err == nil:
+			apiKeyFromFile = k
+		case errors.Is(err, fs.ErrNotExist):
+			// A dangling symlink stats as absent but cannot be created through:
+			// O_CREATE|O_EXCL fails EEXIST on the link, so without this clause
+			// every boot registers a key, fails to write, and asks for a restart
+			// that fails the same way. Name the link, once.
+			if li, lerr := os.Lstat(*apiKeyFile); lerr == nil {
+				fmt.Fprintf(os.Stderr, "refusing to start: --api-key-file %q is a symbolic link that does not resolve to a file (mode %s); remove it or point it at the key\n", *apiKeyFile, li.Mode())
+				os.Exit(1)
+			}
+			if *apiAddr != "" && *requireAuth {
+				dir := filepath.Dir(*apiKeyFile)
+				di, derr := os.Stat(dir)
+				switch {
+				case derr != nil:
+					fmt.Fprintf(os.Stderr, "refusing to start: --api-key-file %q: cannot use its directory %q: %v\n", *apiKeyFile, dir, derr)
+					os.Exit(1)
+				case !di.IsDir():
+					fmt.Fprintf(os.Stderr, "refusing to start: --api-key-file %q: %q is not a directory\n", *apiKeyFile, dir)
+					os.Exit(1)
+				}
+				// A directory the worker cannot write is the same hazard as a
+				// missing one: the create arm registers the key first, so EACCES
+				// at write time leaves a live key whose value is recorded nowhere,
+				// once per boot. Probe it now, with stdlib only, and refuse.
+				probe, perr := os.CreateTemp(dir, ".cleat-api-key-probe-*")
+				if perr != nil {
+					fmt.Fprintf(os.Stderr, "refusing to start: --api-key-file %q: cannot create a file in its directory %q: %v\n", *apiKeyFile, dir, perr)
+					os.Exit(1)
+				}
+				probeName := probe.Name()
+				probe.Close()
+				os.Remove(probeName)
+			}
+		default:
+			fmt.Fprintf(os.Stderr, "refusing to start: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
 	// Every mode below -- including --migrate-only and --generate-api-key,
 	// which need no backend of their own -- belongs to a worker that is about to
 	// be used to run workflows, and a binary with no wasmtime backend cannot. It
@@ -541,6 +598,16 @@ func main() {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	logger.InfoContext(context.Background(), "starting worker", "worker_id", workerID, "concurrency", *concurrency)
+
+	// The block that creates a key lives inside `if *apiAddr != ""` and
+	// `if *requireAuth`, so this flag does nothing without both. Say so once,
+	// where an operator will see it. The file's shape is still checked above,
+	// unconditionally: that half is a refusal, not a behaviour of the API.
+	if *apiKeyFile != "" && (*apiAddr == "" || !*requireAuth) {
+		logger.WarnContext(context.Background(),
+			"--api-key-file has no effect without an authenticated API: the worker only creates or uses the key file under --api-addr and --require-auth (the file's shape is still checked at startup)",
+			"worker_id", workerID, "path", *apiKeyFile, "api_addr", *apiAddr, "require_auth", *requireAuth)
+	}
 
 	if *disableChecksumVerification {
 		logger.InfoContext(context.Background(), "checksum verification disabled", "worker_id", workerID)
@@ -2904,35 +2971,49 @@ func main() {
 			// unqualified name resolves to dbo, and dbo is the one nothing
 			// writes. So this counted rows in an always-empty table and
 			// concluded a key needed generating on every start.
-			keyCountQuery := liveAPIKeyCountQuery(*driver)
-			var keyCount int
-			if err := db.QueryRowContext(ctx, keyCountQuery).Scan(&keyCount); err != nil {
-				// ERROR, not WARN: if this query fails the auth middleware
-				// reads the same table on every request, so the API is
-				// unusable rather than merely missing a convenience.
-				logger.ErrorContext(context.Background(),
-					"cannot read the API key table; authentication will not work and no startup key will be generated",
-					"worker_id", workerID, "query", keyCountQuery, "error", err)
-			} else if keyCount == 0 {
-				key := auth.GenerateAPIKey()
-				defaultTenantID := uuid.MustParse("00000000-0000-0000-0000-000000000000")
-				ts, tsErr := auth.NewTenantStoreForDialect(db, *driver)
-				switch {
-				case tsErr != nil:
-					logger.WarnContext(context.Background(), "cannot auto-generate an API key", "worker_id", workerID, "error", tsErr)
-				default:
-					if err := ts.CreateAPIKey(ctx, defaultTenantID, "auto-generated startup key", key); err != nil {
+			// The flag path takes over both arms: use the file when it exists,
+			// create and register one when it does not. The count query exists
+			// only for the legacy arm's gate, so it is not run when the flag is
+			// set -- otherwise its failure message would claim no key is being
+			// generated while the create arm is about to generate one.
+			tenantID := uuid.MustParse(defaultTenantID)
+			if *apiKeyFile != "" {
+				if apiKeyFromFile != "" {
+					// Never registers: the value came from the file, and
+					// re-inserting it would resurrect a deliberately revoked key
+					// (ResolveAPIKey cannot tell revoked from never-existed) and
+					// CreateAPIKey has no UNIQUE on key_hash.
+					reportAPIKeyFileLiveness(ctx, *apiKeyFile, apiKeyFromFile, workerID, tenantID,
+						authResolver.ResolveTenantFromAPIKey, logger)
+				} else if _, err := createStartupAPIKeyFile(ctx, *apiKeyFile, auth.GenerateAPIKey,
+					func(ctx context.Context, k string) error {
+						return authResolver.CreateAPIKey(ctx, tenantID, "created by --api-key-file", k)
+					}, os.Stdout); err != nil {
+					// The value is never printed in this mode, so a failed insert
+					// leaves nothing recoverable: continuing would hand every app
+					// a key that 401s.
+					logger.ErrorContext(ctx,
+						"cannot create the API key file; the worker will not start with a key it cannot register",
+						"worker_id", workerID, "path", *apiKeyFile, "error", err)
+					os.Exit(1)
+				}
+			} else {
+				keyCountQuery := liveAPIKeyCountQuery(*driver)
+				var keyCount int
+				if err := db.QueryRowContext(ctx, keyCountQuery).Scan(&keyCount); err != nil {
+					// ERROR, not WARN: if this query fails the auth middleware
+					// reads the same table on every request, so the API is
+					// unusable rather than merely missing a convenience.
+					logger.ErrorContext(context.Background(),
+						"cannot read the API key table; authentication will not work and no startup key will be generated",
+						"worker_id", workerID, "query", keyCountQuery, "error", err)
+				} else if keyCount == 0 {
+					key := auth.GenerateAPIKey()
+					if err := authResolver.CreateAPIKey(ctx, tenantID, "auto-generated startup key", key); err != nil {
 						logger.WarnContext(context.Background(), "failed to auto-generate API key", "worker_id", workerID, "error", err)
-						break
+					} else {
+						printAutoGeneratedKeyBanner(os.Stdout, key, tenantID)
 					}
-					fmt.Println()
-					fmt.Println("=== CLEAT API KEY (auto-generated — no keys were configured) ===")
-					fmt.Printf("Key:       %s\n", key)
-					fmt.Printf("Tenant ID: %s\n", defaultTenantID)
-					fmt.Println()
-					fmt.Println("Store this key securely. It will NOT be shown again.")
-					fmt.Printf("Use it in the Authorization header: Authorization: Bearer %s\n", key)
-					fmt.Println()
 				}
 			}
 		} else {

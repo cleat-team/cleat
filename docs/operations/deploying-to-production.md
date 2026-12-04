@@ -21,6 +21,11 @@ workers start. It is idempotent and safe to run concurrently. See
 [Upgrading](upgrading.md#migration-is-a-deploy-step) for how each deployment shape
 does it; `--migrate-on-start` is the opt-in for a single node.
 
+In a Docker Compose stack the order is the one-shot `migrate` service, then the worker with
+[`--api-key-file`](../reference/worker-config.md#--api-key-file) (no separate key-minting step), then
+the applications that read the same key file — see
+[Running under Docker Compose](../how-to/deploy-workflows.md#running-under-docker-compose-migrate-then-the-worker-then-the-key).
+
 ## Configuration
 
 ### Database URL

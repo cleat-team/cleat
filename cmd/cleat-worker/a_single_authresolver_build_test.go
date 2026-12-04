@@ -23,10 +23,11 @@ import (
 // The pattern is anchored on the DECLARATION -- `authResolver, ... :=` --
 // not on a bare call count of auth.NewTenantStoreForDialect(. That function
 // has other legitimate callers in this same file: three `store, tsErr :=`
-// bindings for CLI subcommands and one `ts, tsErr :=` binding for the
-// auto-generated-startup-key path (all building their own store for a
-// narrower purpose). A count of the bare call would need to track that
-// number as it changes for unrelated reasons; the declaration form does not,
+// bindings for CLI subcommands (each building its own store for a narrower
+// purpose; the auto-generated-startup-key binding that used to be a fourth
+// went away in cleat#4549 when that path took the shared authResolver). A
+// count of the bare call would need to track that number as it changes for
+// unrelated reasons; the declaration form does not,
 // because "authResolver" is only ever the name of the one resolver
 // pluginEnv, the host-binding check and the auth middleware all share.
 //
