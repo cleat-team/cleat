@@ -21,8 +21,10 @@ session, and empty on a route that needs no credential; on a `record_event` row,
 See *Attribution* below), `ip_address`, `user_agent`, `duration_ms` and `timestamp`, plus the chain columns
 `seq`, `prev_hash` and `row_hash`. `metadata` was always `{}` before cleat#2534; see
 *Recording from a workflow* below for the first thing that writes anything else there. Two HTTP routes
-also write a document there: the operator route `POST /api/admin/tenants/{tenant}/recovery-key`, and
-`GET /api/workflows/changes` (see the [change feed](change-feed.md)), which does so for a tenant's own request.
+also write a document there: the operator route `POST /api/admin/tenants/{tenant}/recovery-key`,
+`GET /api/workflows/changes` (see the [change feed](change-feed.md)), which does so for a tenant's own request,
+and the two request routes `POST /api/workflows/{id}/signal` and `POST /api/workflows/{id}/update/{name}`,
+which note the request id their history event can be joined on (see *Attribution* below).
 
 ## What is not recorded: the worker's own maintenance
 
@@ -511,10 +513,54 @@ the app asked for it:
   the API does not return the `oauth_identity` column that marks a key as OAuth-minted. So the
   description names a person only if you trust everyone who can mint keys on that tenant.
 - The request row for `POST /api/workflows/<id>/signal` or `.../update/<name>` carries the caller's
-  `user_id` and the run id in `path`. That links the caller's key to the run, and no further.
-- The `signal_received` and `update_received` history events carry no caller. A signal event records
-  `signal_name` and `signal_payload`; an update event records `update_handler_name`, `update_request_id`
-  and `update_payload`. The event record has no caller or subject field.
+  `user_id` and the run id in `path`. The two records it can be joined to are described under
+  *The caller on the history event, and the join* below.
+
+### The caller on the history event, and the join
+
+A signal or an update records the request's authenticated subject on the history event itself, as an opaque
+JSON document in the event's `caller` field (cleat#4514). READ: `engine/types.go`, `engine/updater.go`,
+`engine/signaller.go`. MEASURED end to end by `cmd/cleat-worker/caller_end_to_end_on_a_real_worker_test.go`,
+which drives the real worker over HTTP.
+
+- `update_received` and a DELIVERED `signal_received` carry `caller`, the TEXT of `{"sub":"<subject>"}` — the
+  same subject `user_id` holds for that request: `key:<key id>`, `operator:<key id>`, or the OAuth session's
+  subject. A run-to-run signal carries `{"sub":"workflow:<sending run id>"}` instead.
+- `GET /api/workflows/{id}/history` returns it as a string-valued `caller` key, redacted at egress like a
+  payload: a claim whose NAME looks like a secret (`secret`, `password`, `credential`, `authorization`,
+  `apikey`) has its VALUE replaced with `[REDACTED]`, and a document with no such key comes back byte for
+  byte. READ: `engine/egress_redaction.go`. MEASURED by `engine/event_caller_egress_test.go` and by the
+  history arm of the handler test.
+- It is the identity the EDGE resolved — the calling app's key, not an end user behind the app. Carrying that
+  end user as a verified fact is a later, separate change and is not built (slice S3 of the design).
+
+### Joining an audit row to its event
+
+The audit row's `metadata` carries the id of the row the handler wrote, so a reader can move between the chain
+and the run's own history (cleat#4514, design row 7):
+
+| route | the audit row's `metadata` | the event it joins |
+|---|---|---|
+| `POST /api/workflows/{id}/update/{name}` | `{"update_request_id":"<raw request id>"}` | the `update_received` event's `update_request_id`, a COMPOSITE key |
+| `POST /api/workflows/{id}/signal` | `{"signal_id":<id>,"delivered_to":"<run>"}`, each key omitted when unknown | the `workflow_signals` row whose `id` is `signal_id` |
+
+The two `update_request_id`s share a NAME and not a VALUE. The audit row stores the raw request id; the event
+stores `u3:<len(name)>:<name><len(request id)>:<request id><promise id>`. To extract the raw id from the
+event's key: skip `u3:`, read the decimal name length, the `:`, that many bytes of name, then the decimal
+request-id length, the `:`, and that many bytes. READ: `engine/updater.go`'s `updateRequestKey`. A key written
+before the `u3:` prefix existed carries no request id and cannot be joined.
+
+A signal's `workflow_signals` row is DELETED when the workflow consumes the delivery, so for a consumed signal
+the audit row is the only durable copy of the link. A replayed `Idempotency-Key` delivers nothing and notes
+nothing: its audit row still exists (the request was audited) but carries no `signal_id` and no
+`delivered_to`. Two different keys of one tenant sending the same `Idempotency-Key` are the same signal, so the
+second is answered `already` and notes nothing — nothing compares callers. MEASURED: the rotation arm of
+`cmd/cleat-worker/caller_end_to_end_on_a_real_worker_test.go`.
+
+**What is NOT built here.** The audit row's `actor` and `record_event` are unchanged: attributing a
+`record_event` call to an actor is shared with the tenant-policy design and is unanswered. A separate `caller`
+column on the idempotency-key record (design row 6) is not built either: refusing a key reused by a different
+caller needs a verified on-behalf-of subject, which this release does not have.
 
 **Verified and asserted.** Verified by cleat: the key id, the operator key id and the OAuth session's
 email. Asserted by the app: anything it puts in `record_event`'s `details`, which is checked to be a JSON
@@ -525,8 +571,10 @@ in the update (or signal) payload, and the workflow calls `record_event` with th
 is the app's assertion; the same log binds it to the app's key through the request row.
 See [Call an update from your app](../how-to/call-an-update.md) for the payload half.
 
-Carrying an end user's identity through to the log as a verified fact is a feature request, not
-something cleat does today: [cleat#4514](https://github.com/cleat-team/cleat/issues/4514).
+Carrying an end user's identity through to the log as a verified fact — rather than the app's own assertion in
+the payload — is still not something cleat does; the caller it now records on the event is the app's key. See
+*The caller on the history event, and the join* above for what is recorded today, and the design's
+[attested actor](../design/attested-actor.md) page for the later on-behalf-of slice.
 
 ## What a clean result means, and what it does not
 

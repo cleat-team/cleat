@@ -1718,6 +1718,10 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	payload := req.Payload
+	// The caller this request authenticated as, as the opaque document the store records on the
+	// request row and the poll copies onto the event (cleat#4514, design row 4). "" when the edge
+	// resolved no subject -- today's behaviour, which writes no column.
+	caller := requestCaller(r.Context())
 	// Check signal authorization for HTTP API callers.
 	// External callers have no defName; they must be allowed via "*" wildcard.
 	if s.worker.requireSignalAuth != nil && *s.worker.requireSignalAuth {
@@ -1755,7 +1759,7 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 	key := r.Header.Get("Idempotency-Key")
 	si, canAbsorb := st.(engine.SignalIdempotencyStore)
 	if key != "" && canAbsorb {
-		receipt, err := deliverSignalWithReceipt(r.Context(), st, si, id, req.SignalName, payload, key)
+		receipt, err := deliverSignalWithReceipt(r.Context(), st, si, id, req.SignalName, payload, key, caller)
 		already := receipt.Replay
 		if err != nil {
 			if s.writeSignalNotOpen(w, err) {
@@ -1782,11 +1786,12 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 		// This path was the CLOSEST to the policy already: right status, right
 		// shape, wrong place for the marker. start and reprocess had to change
 		// their status and their field names as well.
+		noteSignalAudit(r.Context(), receipt)
 		s.writeJSON(w, 200, withReplayFlag(s.signalReply(r.Context(), st, id, receipt), already))
 		return
 	}
 
-	receipt, err := deliverSignalWithReceipt(r.Context(), st, nil, id, req.SignalName, payload, "")
+	receipt, err := deliverSignalWithReceipt(r.Context(), st, nil, id, req.SignalName, payload, "", caller)
 	if err != nil {
 		if s.writeSignalNotOpen(w, err) {
 			return
@@ -1803,13 +1808,68 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 	// send the same signal deliberately twice. The flag is still present and
 	// false, because "this is not a replay" is an answer and an absent field is
 	// not.
+	noteSignalAudit(r.Context(), receipt)
 	s.writeJSON(w, 200, withReplayFlag(s.signalReply(r.Context(), st, id, receipt), false))
+}
+
+// requestCaller is the caller document for the request's authenticated subject ({"sub":"<subject>"}),
+// or "" when the edge resolved none -- which is today's behaviour, and writes no column. The handler
+// converts the subject into an engine.Caller because engine must not import auth; see the header
+// comment of auth/middleware.go, and engine.Caller's doc for the shape and the escaping rules.
+//
+// Under --require-auth=false the only identity the worker has is the OAuth plugin's session subject,
+// which it puts in this same context slot (auth.WithSubject), so it is carried here unchanged
+// (docs/design/attested-actor.md row 5). READ: plugins/oauthprovider/middleware.go's WithSubject call;
+// MEASURED for a real session by that package's TestOA_Middleware_ValidTokenSetsNeutralSubject.
+func requestCaller(ctx context.Context) string {
+	sub, ok := auth.SubjectFromContext(ctx)
+	if !ok {
+		return ""
+	}
+	return engine.Caller{Subject: sub}.Document()
+}
+
+// noteSignalAudit notes what the audit row can be joined on: the signal row's id and the run it was
+// delivered to (docs/design/attested-actor.md row 7).
+//
+// It is decided on Replay, never on the fields being empty. The SignalIdempotencyStore fallback
+// reports DeliveredTo: id with Replay: true, so a rule keyed on emptiness would write a note on a
+// replay -- and a replay delivers nothing, so there is no row to join.
+//
+// A store that does not implement CallerRecordingStore notes exactly {"delivered_to":"<run>"}: both
+// of deliverSignalWithReceipt's fallbacks fill DeliveredTo and neither can know a signal id. Nothing
+// is noted when neither field is known, and nothing is noted on an error path -- the caller reaches
+// this only after a successful delivery.
+func noteSignalAudit(ctx context.Context, r engine.SignalReceipt) {
+	if r.Replay {
+		return
+	}
+	doc := map[string]any{}
+	if r.SignalID > 0 {
+		doc["signal_id"] = r.SignalID
+	}
+	if r.DeliveredTo != "" {
+		doc["delivered_to"] = r.DeliveredTo
+	}
+	if len(doc) == 0 {
+		return
+	}
+	if b, err := json.Marshal(doc); err == nil {
+		auth.NoteAuditMetadata(ctx, string(b))
+	}
 }
 
 // deliverSignalWithReceipt delivers a signal and says where it went (cleat#4340): to the run it was addressed to, or, when that run had continued as new, to the END of its chain. A store that
 // cannot say (a test double, an older store) is asked the old way and reports the addressed run, which is what it did. si is the store's idempotency interface when the caller already holds it,
-// and may be nil for an unkeyed delivery.
-func deliverSignalWithReceipt(ctx context.Context, st engine.WorkflowStore, si engine.SignalIdempotencyStore, id, name, payload, key string) (engine.SignalReceipt, error) {
+// and may be nil for an unkeyed delivery. caller is the opaque caller document ("", or what requestCaller returned).
+//
+// CallerRecordingStore comes FIRST, and one branch covers both the keyed and the keyless delivery because the method takes the key either way: the real stores write the caller on the row they
+// insert, which is the only row that can carry it (a forwarded signal carries it to the successor), and they return the row's id, which the plain SignalReceiptStore path cannot. The branch
+// order is load-bearing: preferring SignalReceiptStore would reach the same delivery but lose SignalID, and with it the audit join.
+func deliverSignalWithReceipt(ctx context.Context, st engine.WorkflowStore, si engine.SignalIdempotencyStore, id, name, payload, key, caller string) (engine.SignalReceipt, error) {
+	if cs, ok := st.(engine.CallerRecordingStore); ok {
+		return cs.DeliverSignalReceiptWithCaller(ctx, id, name, payload, key, caller)
+	}
 	if rs, ok := st.(engine.SignalReceiptStore); ok {
 		return rs.DeliverSignalReceipt(ctx, id, name, payload, key)
 	}
@@ -2946,9 +3006,30 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 	// The pending guard above is what remains, and it is now the whole of the
 	// concurrency control: one request per name may be in flight, and the next
 	// one is accepted the moment that one is answered.
-	if err := st.CreateUpdateRequest(r.Context(), id, updateName, payload, promiseID); err != nil {
+	// Record who made the request (cleat#4514, design rows 2 and 4), and get back the request id the
+	// audit row is joined on (design row 7). A store that cannot record a caller is asked the old way
+	// and notes nothing: nothing it returns names the row.
+	caller := requestCaller(r.Context())
+	requestID := ""
+	if cs, ok := st.(engine.CallerRecordingStore); ok {
+		var cErr error
+		requestID, cErr = cs.CreateUpdateRequestWithCaller(r.Context(), id, updateName, payload, promiseID, caller)
+		if cErr != nil {
+			s.writeStoreError(w, r, cErr)
+			return
+		}
+	} else if err := st.CreateUpdateRequest(r.Context(), id, updateName, payload, promiseID); err != nil {
 		s.writeStoreError(w, r, err)
 		return
+	}
+	// The audit join: the raw request id, which is the id the row carries. The history event's
+	// update_request_id is the COMPOSITE key updateRequestKey builds, so the two share a name and not
+	// a value; docs/reference/audit-log.md gives the procedure that extracts this id from it. A store
+	// that records no caller returns no id, and nothing is noted.
+	if requestID != "" {
+		if b, nErr := json.Marshal(map[string]string{"update_request_id": requestID}); nErr == nil {
+			auth.NoteAuditMetadata(r.Context(), string(b))
+		}
 	}
 
 	// Create an associated promise record so the caller can poll for the result.
