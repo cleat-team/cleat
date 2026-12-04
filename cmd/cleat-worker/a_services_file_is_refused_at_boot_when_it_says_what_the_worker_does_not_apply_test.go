@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // writeServicesFile writes content to a file in a fresh temp dir.
@@ -43,6 +50,13 @@ func TestAServicesFileThatIsValidLoads(t *testing.T) {
 func TestAServicesFileIsRefusedAtBoot(t *testing.T) {
 	ok := `"url":"https://h","grants":"open"`
 	tmplOps := `"path_template":"/{operation}","operations":["A"]`
+	// S2b's ca_file boot checks need a path that is absent and a file that is
+	// not PEM; both are built here so the table stays a literal.
+	missingCA := filepath.Join(t.TempDir(), "absent.pem")
+	notPEM := filepath.Join(t.TempDir(), "not-a-cert.pem")
+	if err := os.WriteFile(notPEM, []byte("this is not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, file, wants string }{
 		{"unknown_field", `{"services":{"a":{` + ok + `,"privat":true}}}`, `unknown field "privat"`},
 		{"grants_twice_required_then_open", `{"services":{"a":{"url":"https://h","grants":"required","grants":"open"}}}`, "appears twice"},
@@ -83,6 +97,27 @@ func TestAServicesFileIsRefusedAtBoot(t *testing.T) {
 		{"operation_dot", `{"services":{"a":{` + ok + `,"path_template":"/{operation}","operations":["."]}}}`, "dot-segment"},
 		{"operation_dotdot", `{"services":{"a":{` + ok + `,"operations":[".."]}}}`, "dot-segment"},
 		{"operation_duplicate", `{"services":{"a":{` + ok + `,` + tmplOps + `,"operations":["A","A"]}}}`, "appears twice"},
+
+		// S2b. The five fields load now, so their null and type-error cases live
+		// here instead of in TestAFieldFromALaterReleaseIsRefusedByName.
+		{"private_null", `{"services":{"a":{` + ok + `,"private":null}}}`, "is null"},
+		{"loopback_null", `{"services":{"a":{` + ok + `,"loopback":null}}}`, "is null"},
+		{"ca_file_null", `{"services":{"a":{` + ok + `,"ca_file":null}}}`, "is null"},
+		{"timeout_null", `{"services":{"a":{` + ok + `,"timeout":null}}}`, "is null"},
+		{"max_response_bytes_null", `{"services":{"a":{` + ok + `,"max_response_bytes":null}}}`, "is null"},
+		{"private_not_bool", `{"services":{"a":{` + ok + `,"private":"yes"}}}`, `servicesFileEntry.private`},
+		{"loopback_not_bool", `{"services":{"a":{` + ok + `,"loopback":1}}}`, `servicesFileEntry.loopback`},
+		{"ca_file_not_string", `{"services":{"a":{` + ok + `,"ca_file":true}}}`, `servicesFileEntry.ca_file`},
+		{"timeout_not_string", `{"services":{"a":{` + ok + `,"timeout":true}}}`, `servicesFileEntry.timeout`},
+		{"max_response_bytes_not_number", `{"services":{"a":{` + ok + `,"max_response_bytes":true}}}`, `servicesFileEntry.max_response_bytes`},
+		{"timeout_unparseable", `{"services":{"a":{` + ok + `,"timeout":"10"}}}`, "not a duration"},
+		{"timeout_soon", `{"services":{"a":{` + ok + `,"timeout":"soon"}}}`, "not a duration"},
+		{"timeout_zero", `{"services":{"a":{` + ok + `,"timeout":"0s"}}}`, "must be positive"},
+		{"timeout_negative", `{"services":{"a":{` + ok + `,"timeout":"-5s"}}}`, "must be positive"},
+		{"max_response_bytes_zero", `{"services":{"a":{` + ok + `,"max_response_bytes":0}}}`, "must be positive"},
+		{"max_response_bytes_negative", `{"services":{"a":{` + ok + `,"max_response_bytes":-1}}}`, "must be positive"},
+		{"ca_file_absent", `{"services":{"a":{` + ok + `,"ca_file":"` + missingCA + `"}}}`, "cannot be read"},
+		{"ca_file_not_pem", `{"services":{"a":{` + ok + `,"ca_file":"` + notPEM + `"}}}`, "contains no PEM certificate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := loadServicesFile(writeServicesFile(t, tc.file))
@@ -122,6 +157,55 @@ func TestAServicesFileErrorNeverEchoesACredential(t *testing.T) {
 	}
 }
 
+// TestTheS2bFieldsLoadOntoTheDecl is the round trip the refusal table cannot
+// show: all five S2b fields, well-formed, land on the declaration. Fields are
+// asserted individually rather than with reflect.DeepEqual, because caPool holds
+// the system roots and does not compare cleanly.
+func TestTheS2bFieldsLoadOntoTheDecl(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	var pemBytes bytes.Buffer
+	if err := pem.Encode(&pemBytes, &pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caPath, pemBytes.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	file := fmt.Sprintf(`{"services":{"a":{"url":"https://h","grants":"open","private":true,"loopback":true,"ca_file":%q,"timeout":"100ms","max_response_bytes":4096}}}`, caPath)
+	decls, err := loadServicesFile(writeServicesFile(t, file))
+	if err != nil {
+		t.Fatalf("a file carrying all five S2b fields was refused: %v", err)
+	}
+	d := decls["a"]
+	if !d.private {
+		t.Error("private did not load")
+	}
+	if !d.loopback {
+		t.Error("loopback did not load")
+	}
+	if d.timeout != 100*time.Millisecond {
+		t.Errorf("timeout = %v, want 100ms", d.timeout)
+	}
+	if d.maxResponseBytes != 4096 {
+		t.Errorf("maxResponseBytes = %d, want 4096", d.maxResponseBytes)
+	}
+	if d.responseLimit() != 4096 {
+		t.Errorf("responseLimit() = %d, want the per-service 4096", d.responseLimit())
+	}
+	if d.caFile != caPath {
+		t.Errorf("caFile = %q, want %q", d.caFile, caPath)
+	}
+	sum := sha256.Sum256(pemBytes.Bytes())
+	if want := "sha256:" + hex.EncodeToString(sum[:]); d.caDigest != want {
+		t.Errorf("caDigest = %q, want %q (the CONTENT digest)", d.caDigest, want)
+	}
+	if d.caPool == nil {
+		t.Error("caPool is nil; the bundle was read but not turned into a pool")
+	}
+}
+
 func TestTwoBadEntriesNameTheFirstInTheFile(t *testing.T) {
 	f := writeServicesFile(t, `{"services":{"zz":{"url":"https://h"},"aa":{"url":"https://h"}}}`)
 	for i := 0; i < 20; i++ {
@@ -132,14 +216,18 @@ func TestTwoBadEntriesNameTheFirstInTheFile(t *testing.T) {
 	}
 }
 
-// TestAFieldFromALaterReleaseIsRefusedByName pins that none of S2b's or S3's
-// fields is known to the loader yet. S2b and S3 edit THIS test when they add a
-// field, and say so.
+// TestAFieldFromALaterReleaseIsRefusedByName pins that none of S3's fields is
+// known to the loader yet. S3 edits THIS test when it adds one, and says so.
+//
+// S2b EDITED IT, for exactly its five fields: private, loopback, ca_file,
+// timeout and max_response_bytes now LOAD, so they left this map (and
+// laterReleaseFields) and their null/type-error cases moved to
+// TestAServicesFileIsRefusedAtBoot. The struct-vs-map cross-check below still
+// holds by construction: the five are struct fields and not map entries.
 func TestAFieldFromALaterReleaseIsRefusedByName(t *testing.T) {
 	// The list is written out HERE and not read from laterReleaseFields: a test
 	// that ranged over the map under test would pass with a name deleted from it.
 	for field, slice := range map[string]string{
-		"private": "S2b", "loopback": "S2b", "ca_file": "S2b", "timeout": "S2b", "max_response_bytes": "S2b",
 		"credential_header": "S3", "credential_file": "S3", "credential_env": "S3", "tenant_auth_header": "S3", "secrets": "S3",
 	} {
 		for _, val := range []string{`true`, `null`} {

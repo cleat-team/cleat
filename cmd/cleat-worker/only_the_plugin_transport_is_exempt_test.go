@@ -99,14 +99,80 @@ func TestOnlyThePluginTransportCarriesThePrivateHostExemption(t *testing.T) {
 	}
 }
 
-// And the behavioural half, because the scan above is about text: the guard the
-// guest fetch path actually builds has no exemption in it.
+// TestOnlyTheServicesFileGuardCarriesTheClassAwareExemption is the class-aware
+// counterpart of the scan above. PluginHostExemptFor is a DISTINCT field, and
+// setsPluginHostExempt cannot see it: `PluginHostExemptFor: fn` leaves `For: fn`
+// after the prefix it looks for, which starts with neither `:` nor `=`. So the
+// old scan is blind to exactly the spelling a violation would use, and teaching
+// it the new identifier is why this test exists rather than a widened old one.
+//
+// The allowlist names service_egress.go ONLY, deliberately. TASK.md and design
+// §6 permit a setter in service_egress.go AND plugin_egress.go, but plugin
+// endpoints keep the class-blind PluginHostExempt for this release; a
+// class-aware setter there would be a behaviour change nobody asked for. It is
+// absent on purpose, not overlooked.
+func TestOnlyTheServicesFileGuardCarriesTheClassAwareExemption(t *testing.T) {
+	root := repoRootForExemptionScan(t)
+	out, err := exec.Command("git", "-C", root, "ls-files", "*.go").Output()
+	if err != nil {
+		t.Fatalf("git ls-files: %v", err)
+	}
+	files := strings.Fields(string(out))
+	if len(files) < 100 {
+		t.Fatalf("git ls-files matched %d Go files; the scan did not see the repo", len(files))
+	}
+
+	var setters []string
+	checked := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		body, rerr := os.ReadFile(filepath.Join(root, f))
+		if rerr != nil {
+			continue
+		}
+		checked++
+		if setsPluginHostExemptFor(string(body)) {
+			setters = append(setters, f)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no non-test Go files were read; the scan measured nothing")
+	}
+
+	want := map[string]string{
+		"cmd/cleat-worker/service_egress.go": "the services-file guard -- it narrows " +
+			"the private-host exemption per range class (cleat#4515 S2b)",
+	}
+	for _, f := range setters {
+		if _, ok := want[f]; !ok {
+			t.Errorf("PluginHostExemptFor is set in %s, which is not a transport allowed to "+
+				"carry the class-aware exemption.\nThe permitted file is %v. Every other guard "+
+				"serves guest-CHOSEN destinations, or keeps the class-blind exemption the "+
+				"--service-endpoints flag and the reaper depend on.", f, keysOf(want))
+		}
+	}
+	for f := range want {
+		if !slices.Contains(setters, f) {
+			t.Errorf("%s no longer sets PluginHostExemptFor; it is the one guard that must "+
+				"carry the class-aware exemption, because %s", f, want[f])
+		}
+	}
+}
+
+// And the behavioural half, because the scans above are about text: the guard the
+// guest fetch path actually builds has no exemption in it, class-aware or not.
 func TestTheGuestFetchGuardHasNoPrivateHostExemption(t *testing.T) {
 	c := &dbServiceCaller{}
 	g := c.egressGuard(context.Background())
 	if g.PluginHostExempt != nil {
 		t.Error("the guest fetch guard carries a private-host exemption; a workflow " +
 			"could then reach whatever the operator opened for plugins")
+	}
+	if g.PluginHostExemptFor != nil {
+		t.Error("the guest fetch guard carries a CLASS-AWARE private-host exemption; a " +
+			"workflow could then reach whatever the operator opened, narrowed only by class")
 	}
 }
 
@@ -183,6 +249,55 @@ func setsPluginHostExempt(src string) bool {
 		}
 	}
 	return false
+}
+
+// setsPluginHostExemptFor reports whether this source SETS the class-aware
+// field, as opposed to declaring it or writing about it. Same shape as
+// setsPluginHostExempt, and for the same reason: the assignment idiom and the
+// literal both have to be visible.
+func setsPluginHostExemptFor(src string) bool {
+	const field = "PluginHostExemptFor"
+	for _, line := range strings.Split(src, "\n") {
+		if i := strings.Index(line, "//"); i >= 0 {
+			line = line[:i]
+		}
+		i := strings.Index(line, field)
+		if i < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(line[i+len(field):])
+		if strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "=") {
+			return true
+		}
+	}
+	return false
+}
+
+// TestTheClassAwareExemptionScanSeesBothWaysAGuardFieldIsSet is the
+// known-positive for setsPluginHostExemptFor, written for the same reason the
+// older one was: a scan that quietly stops matching reports a clean tree.
+func TestTheClassAwareExemptionScanSeesBothWaysAGuardFieldIsSet(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want bool
+		why  string
+	}{
+		{"\tguard := &engine.EgressGuard{\n\t\tPluginHostExemptFor: d.permits,\n\t}", true,
+			"a struct literal, which is how service_egress.go sets it"},
+		{"\tg.PluginHostExemptFor = d.permits", true,
+			"an assignment"},
+		{"\tg.PluginHostExemptFor=d.permits", true, "no spaces"},
+		{"\tPluginHostExemptFor func(host string, class EgressRangeClass) bool", false,
+			"the DECLARATION in engine/egress_policy.go is not a hazard"},
+		{"\t// PluginHostExemptFor: nil means none, which is the default", false,
+			"a sentence about the field"},
+		{"\tPluginHostExempt: private.permits", false,
+			"the CLASS-BLIND field is a different identifier and is not this scan's subject"},
+	} {
+		if got := setsPluginHostExemptFor(tc.src); got != tc.want {
+			t.Errorf("setsPluginHostExemptFor(%q) = %v, want %v -- %s", tc.src, got, tc.want, tc.why)
+		}
+	}
 }
 
 // TestTheExemptionScanSeesBothWaysAGuardFieldIsSet is the KNOWN-POSITIVE the

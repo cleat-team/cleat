@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/x509"
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/cleat-team/cleat/engine"
 )
@@ -27,6 +29,43 @@ type serviceDecl struct {
 	operations []string
 	// legacy marks an entry that came from --service-endpoints.
 	legacy bool
+
+	// loopback and private permit the declared host into the corresponding
+	// exemptible range class (engine.EgressRangeClass): loopback for 127.0.0.0/8
+	// and ::1/128, private for RFC1918-and-like space. BOTH DEFAULT FALSE: a
+	// services-file entry reaches a private address only when it says so.
+	//
+	// A legacy flag entry keeps the class-blind exemption and never reads
+	// these; they live on the one record type so the guard can be built from
+	// it without a second struct. cleat#4515 S2b.
+	loopback bool
+	private  bool
+
+	// caFile is the path of an optional per-service CA bundle; caDigest is the
+	// sha256 of its CONTENT ("sha256:<hex>"), which is what the boot hash
+	// carries; caPool is the system roots plus that bundle. A nil caPool means
+	// no per-service CA was declared, and the client is built as it was.
+	caFile   string
+	caDigest string
+	caPool   *x509.CertPool
+
+	// timeout is the per-service client timeout, and 0 means "use the global"
+	// (the reclaim-derived c.serviceCallTimeout). A services-file value must be
+	// positive and no larger than that global; the loader refuses anything else.
+	timeout time.Duration
+
+	// maxResponseBytes is the per-service response-body cap. 0 means the
+	// default, serviceResponseMaxBytes. A services-file value must be positive.
+	maxResponseBytes int64
+}
+
+// responseLimit is the response-body cap this declaration gets: its own
+// max_response_bytes when set, else the default serviceResponseMaxBytes.
+func (d serviceDecl) responseLimit() int64 {
+	if d.maxResponseBytes > 0 {
+		return d.maxResponseBytes
+	}
+	return serviceResponseMaxBytes
 }
 
 // requestURL is the ONE place a service request URL is built: call,

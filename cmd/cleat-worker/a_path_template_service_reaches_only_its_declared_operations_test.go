@@ -70,10 +70,15 @@ func TestAPathTemplateIsCheckedAtBoot(t *testing.T) {
 func templateCaller(base string) *dbServiceCaller {
 	return &dbServiceCaller{
 		serviceEndpoints: map[string]serviceDecl{
-			"priorauth": {base: base, grants: serviceGrantsOpen, pathTemplate: "/{operation}", operations: []string{"GetCoverage"}},
+			// loopback: true because this is a FILE-shaped declaration (not
+			// legacy), and cleat#4515 S2b makes a file entry exempt for the
+			// loopback class only when it says so. The egress test seam is gone
+			// deliberately: these known-positives run through the production
+			// guard, so they also re-prove that a file entry with loopback: true
+			// is reachable.
+			"priorauth": {base: base, grants: serviceGrantsOpen, pathTemplate: "/{operation}", operations: []string{"GetCoverage"}, loopback: true},
 		},
 		idempotencyKeyOps: map[string]bool{"priorauth.GetCoverage": true, "priorauth.admin": true},
-		egress:            allowLoopbackForTest(),
 	}
 }
 
@@ -136,12 +141,13 @@ func TestAResolveCallOutsideOperationsIsRefusedBeforeDialling(t *testing.T) {
 	// Built directly, bypassing boot validation: ResolveCall does not trust it ran.
 	c := &dbServiceCaller{
 		serviceEndpoints: map[string]serviceDecl{
-			"priorauth": {base: srv.URL, grants: serviceGrantsOpen, pathTemplate: "/{operation}", operations: []string{"GetCoverage"}},
+			// loopback: true -- a file-shaped declaration reaches loopback only
+			// when it says so (cleat#4515 S2b); the production guard runs.
+			"priorauth": {base: srv.URL, grants: serviceGrantsOpen, pathTemplate: "/{operation}", operations: []string{"GetCoverage"}, loopback: true},
 		},
 		ambiguityLookup: map[string]ambiguityLookupEntry{
 			"priorauth.GetCoverage": {Service: "priorauth", Operation: "GetCoverage", LookupOperation: "ByKey"},
 		},
-		egress: allowLoopbackForTest(),
 	}
 	_, outcome, err := c.ResolveCall(context.Background(), "priorauth", "GetCoverage", "k")
 	if outcome != engine.AmbiguityCannotSay || err == nil || !strings.Contains(err.Error(), `"ByKey"`) {
@@ -164,7 +170,10 @@ func TestAResolveCallOutsideOperationsIsRefusedBeforeDialling(t *testing.T) {
 
 func TestAllThreeCallersBuildTheSameURL(t *testing.T) {
 	srv := newCountingServer(t, okHandler)
-	tmpl := serviceDecl{base: srv.URL + "/api", grants: serviceGrantsOpen, pathTemplate: "/{operation}", operations: []string{"GetCoverage", "GetCoverageByKey"}}
+	// tmpl is a FILE-shaped declaration, so it needs loopback: true to reach the
+	// loopback httptest server; dflt stays LEGACY, which is this test's own pin
+	// of the compatibility exception -- a flag entry is still exempt by name.
+	tmpl := serviceDecl{base: srv.URL + "/api", grants: serviceGrantsOpen, pathTemplate: "/{operation}", operations: []string{"GetCoverage", "GetCoverageByKey"}, loopback: true}
 	dflt := serviceDecl{base: srv.URL, grants: serviceGrantsOpen, legacy: true}
 	c := &dbServiceCaller{
 		serviceEndpoints: map[string]serviceDecl{"priorauth": tmpl, "billing": dflt},
@@ -174,7 +183,6 @@ func TestAllThreeCallersBuildTheSameURL(t *testing.T) {
 			"billing.refund":        {Service: "billing", Operation: "refund", LookupOperation: "get:by@key"},
 		},
 		idempotencyKeyOps: map[string]bool{"priorauth.GetCoverage": true, "billing.charge": true},
-		egress:            allowLoopbackForTest(),
 	}
 	ctx := context.Background()
 	check := func(name, want string, run func() error) {
@@ -282,14 +290,15 @@ func TestMainChecksTheServiceFlagsAgainstTheDeclarations(t *testing.T) {
 }
 
 // TestAServicesFileEntryIsCalledThroughTheProductionGuard is the loader -> caller
-// join: a file entry is exempt by host name like a flag entry (S2b adds the
-// narrowing), and the non-exemptible floor still applies to it.
+// join. cleat#4515 S2b's narrowing HAS arrived: a file entry reaches an
+// exemptible range only when the entry says so (loopback / private), while the
+// non-exemptible floor still refuses whatever it says.
 func TestAServicesFileEntryIsCalledThroughTheProductionGuard(t *testing.T) {
 	srv := newCountingServer(t, okHandler)
 	srv2 := newCountingServer(t, okHandler)
 	file := `{"services":{
-	  "priorauth":{"url":"` + srv.URL + `","grants":"open","path_template":"/{operation}","operations":["GetCoverage"]},
-	  "metadata":{"url":"http://169.254.169.254","grants":"open"}}}`
+	  "priorauth":{"url":"` + srv.URL + `","grants":"open","path_template":"/{operation}","operations":["GetCoverage"],"loopback":true},
+	  "metadata":{"url":"http://169.254.169.254","grants":"open","private":true,"loopback":true}}}`
 	fileDecls, err := loadServicesFile(writeServicesFile(t, file))
 	if err != nil {
 		t.Fatal(err)

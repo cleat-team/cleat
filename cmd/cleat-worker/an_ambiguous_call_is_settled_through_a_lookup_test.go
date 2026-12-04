@@ -126,8 +126,10 @@ func TestResolveCall_UnconfiguredOperationCannotSay(t *testing.T) {
 }
 
 // TestResolveCall_BodyIsLimited pins that a pathological lookup response
-// cannot exhaust memory -- the same 1MB cap forwardToService already applies
-// to an ordinary call's response.
+// cannot exhaust memory -- the default response-body cap forwardToService
+// already applies to an ordinary call's response. A declaration with
+// max_response_bytes uses its own limit here too (cleat#4515 S2b); this test's
+// declarations take the default.
 func TestResolveCall_BodyIsLimited(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

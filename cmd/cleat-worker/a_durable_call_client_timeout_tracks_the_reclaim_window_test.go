@@ -50,12 +50,15 @@ func TestDurableCallClientTimeoutNeverDropsBelowTheReclaimWindow(t *testing.T) {
 // source-level half, and the one that actually catches the mistake class:
 // a value-level test on durableCallClientTimeout alone cannot see whether
 // any of the five call sites still use a bare literal instead of calling it
-// (or, for askHolder, instead of deriving from dbCallDeadline). Four sites
-// must read c.serviceCallTimeout; the fifth (askHolder, the reaper's own
-// veto call -- part of the reclaim window's mechanism, not a client that
-// must survive it) must NOT: it derives from w.dbCallDeadline() instead, in
-// the opposite direction. See durableCallClientTimeout's and askHolder's own
-// doc comments in setup.go for why the two groups diverge.
+// (or, for askHolder, instead of deriving from dbCallDeadline). The four sites
+// derive from c.serviceCallTimeout: the three service callers through
+// c.serviceCallTimeoutFor(d) (which returns the smaller of a declaration's own
+// timeout and that field, cleat#4515 S2b) and guardedFetch through the bare
+// field. The fifth (askHolder, the reaper's own veto call -- part of the reclaim
+// window's mechanism, not a client that must survive it) must NOT: it derives
+// from w.dbCallDeadline() instead, in the opposite direction. See
+// durableCallClientTimeout's and askHolder's own doc comments in setup.go for
+// why the two groups diverge.
 //
 // A bare numeric literal anywhere in this set -- `Timeout: <N> * time.Second`
 // -- is the regression this test exists to catch, whichever of the five
@@ -75,10 +78,17 @@ func TestDurableCallClientSitesDeriveTheirTimeoutRatherThanHardcodingOne(t *test
 		// now a parse-and-delegate wrapper that holds no client at all.
 		"forwardToService", "ResolveCall", "ReplayUnderOriginalKey", "guardedFetch",
 	}
+	// THE SPELLING MOVED in cleat#4515 S2b: a declared service may carry its own
+	// timeout, so the three service callers now set `c.serviceCallTimeoutFor(d)`
+	// -- which returns the smaller of that value and c.serviceCallTimeout.
+	// guardedFetch (the guest fetch path, no declaration) keeps the bare field.
+	// Both spellings still derive from durableCallClientTimeout(heartbeat); the
+	// boot cap refuses a per-service value above it, so the derivation is intact.
+	derivesFromReclaimWindow := regexp.MustCompile(`Timeout:\s*c\.serviceCallTimeout(For\(d\))?`)
 	for _, fn := range mustDeriveFromReclaimWindow {
 		body := funcBody(t, text, fn)
-		if !regexp.MustCompile(`Timeout:\s*c\.serviceCallTimeout`).MatchString(body) {
-			t.Errorf("%s's http.Client does not set Timeout: c.serviceCallTimeout -- "+
+		if !derivesFromReclaimWindow.MatchString(body) {
+			t.Errorf("%s's http.Client does not set Timeout: c.serviceCallTimeout (or serviceCallTimeoutFor(d)) -- "+
 				"it must derive from durableCallClientTimeout(heartbeat) via that field, "+
 				"not a literal, or a legitimately slow durable call will fail at the client "+
 				"before the system's reclaim logic is ever consulted (cleat#3279)", fn)

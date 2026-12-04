@@ -1616,6 +1616,16 @@ func main() {
 		}
 		serviceEndpoints = merged
 	}
+	// A per-service timeout may not exceed the worker's own call-timeout cap,
+	// which is derived from --heartbeat and is the longest a workflow-blocking
+	// call may wait. Unconditional and a top-level statement of main, so it runs
+	// whether or not the flag is set; the assignment form is what
+	// TestMainChecksTheServiceFlagsAgainstTheDeclarations scans for.
+	svcLimitsErr := validateServiceDeclLimits(serviceEndpoints, durableCallClientTimeout(*heartbeatInterval))
+	if svcLimitsErr != nil {
+		logger.Error("a declared service exceeds the call-timeout cap", "error", svcLimitsErr)
+		os.Exit(1)
+	}
 	// ALWAYS LOGGED, zero services included: the hash is what two workers
 	// compare to prove they carry the same declarations.
 	logger.Info("service declarations", "count", len(serviceEndpoints), "services", serviceDeclsSummary(serviceEndpoints), "hash", serviceDeclsHash(serviceEndpoints))

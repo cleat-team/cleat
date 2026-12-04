@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -539,7 +540,10 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 	// written as though it will -- this becomes a hot path and the answer is a
 	// pool PER TENANT, not a shared one.
 	client := &http.Client{
-		Timeout: c.serviceCallTimeout,
+		// The smaller of the per-service timeout and the reclaim-derived
+		// global -- see serviceCallTimeoutFor. A declaration without the field
+		// is byte-for-byte today's behaviour.
+		Timeout: c.serviceCallTimeoutFor(d),
 		// NOT FOLLOWED. The service chose the redirect target and the operator
 		// did not, and on 307/308 net/http would re-send the method, the body,
 		// Idempotency-Key and traceparent to it.
@@ -550,7 +554,14 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 		// --service-endpoints destination on a private address would be denied,
 		// which is most of them -- a sidecar on loopback, or a cluster-internal
 		// name, which is RFC1918 by construction.
-		Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, d.base).DialContext},
+		//
+		// declaredServiceEgressGuard narrows a file entry's exemption per range
+		// class; a legacy entry keeps operatorServiceEgressGuard's class-blind
+		// behaviour.
+		Transport: &http.Transport{
+			DialContext:     c.declaredServiceEgressGuard(ctx, d).DialContext,
+			TLSClientConfig: tlsConfigFor(d),
+		},
 	}
 	t0 := time.Now()
 	resp, err := client.Do(req)
@@ -558,7 +569,8 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 		return "", engine.NewTransientError(service+"."+operation, "", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, serviceResponseMaxBytes+1))
+	limit := d.responseLimit()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return "", engine.NewTransientError(service+"."+operation, "", fmt.Errorf("read response: %w", err))
 	}
@@ -573,9 +585,9 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 			service, operation, resp.StatusCode))
 	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusCreated,
 		resp.StatusCode == http.StatusNonAuthoritativeInfo, resp.StatusCode == http.StatusNoContent:
-		if len(body) > serviceResponseMaxBytes {
+		if int64(len(body)) > limit {
 			return "", engine.NewPermanentError(op, "", fmt.Errorf(
-				"response body from service %s.%s is larger than the %d-byte cap", service, operation, serviceResponseMaxBytes))
+				"response body from service %s.%s is larger than the %d-byte cap", service, operation, limit))
 		}
 		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
 			body = []byte("null") // a typed call unmarshals this into its zero value; "" fails to
@@ -588,8 +600,8 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 			"service %s.%s answered %d, which is not a result: a durable call takes 200, 201, 203 or 204",
 			service, operation, resp.StatusCode))
 	default:
-		if len(body) > serviceResponseMaxBytes {
-			body = body[:serviceResponseMaxBytes] // an error status keeps the cut it always had
+		if int64(len(body)) > limit {
+			body = body[:int(limit)] // an error status keeps the cut it always had
 		}
 		return "", serviceStatusError(resp.StatusCode, body)
 	}
@@ -658,9 +670,12 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 	// durableCallClientTimeout's doc for why the timeout is derived rather
 	// than its own literal.
 	client := &http.Client{
-		Timeout:       c.serviceCallTimeout,
+		Timeout:       c.serviceCallTimeoutFor(d),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport:     &http.Transport{DialContext: c.serviceEgressGuard(ctx, d.base).DialContext},
+		Transport: &http.Transport{
+			DialContext:     c.declaredServiceEgressGuard(ctx, d).DialContext,
+			TLSClientConfig: tlsConfigFor(d),
+		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -671,7 +686,10 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: %w", service, operation, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, serviceResponseMaxBytes))
+	// The per-service limit, like the call and the replay: a lookup to a
+	// service capped at 4 KiB should not read 1 MiB. Still a SILENT cut --
+	// the lookup records the cut body as resolved, which is unchanged.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, d.responseLimit()))
 	if err != nil {
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: read response: %w", service, operation, err)
 	}
@@ -767,9 +785,12 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	// pooled, and durableCallClientTimeout's doc for why the timeout is
 	// derived rather than its own literal.
 	client := &http.Client{
-		Timeout:       c.serviceCallTimeout,
+		Timeout:       c.serviceCallTimeoutFor(d),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport:     &http.Transport{DialContext: c.serviceEgressGuard(ctx, d.base).DialContext},
+		Transport: &http.Transport{
+			DialContext:     c.declaredServiceEgressGuard(ctx, d).DialContext,
+			TLSClientConfig: tlsConfigFor(d),
+		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -779,15 +800,16 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: %w", service, operation, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, serviceResponseMaxBytes+1))
+	limit := d.responseLimit()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: read response: %w", service, operation, err)
 	}
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated, http.StatusNonAuthoritativeInfo, http.StatusNoContent:
-		if len(body) > serviceResponseMaxBytes {
+		if int64(len(body)) > limit {
 			return "", engine.IdempotencyReplayCannotSay, fmt.Errorf(
-				"idempotency-key replay for %s.%s: response body is larger than the %d-byte cap", service, operation, serviceResponseMaxBytes)
+				"idempotency-key replay for %s.%s: response body is larger than the %d-byte cap", service, operation, limit)
 		}
 		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
 			body = []byte("null")
@@ -892,13 +914,46 @@ func (c *dbServiceCaller) egressGuard(ctx context.Context) *engine.EgressGuard {
 // oversized body instead.
 const httpFetchMaxBody = 1 << 20
 
-// serviceResponseMaxBytes is the response-body cap for a call to a registered
-// service. forwardToService and ReplayUnderOriginalKey read one byte past it,
-// so "exactly the cap" and "more than the cap" can be told apart, as
-// guardedFetch does, and refuse a success body over it. ResolveCall still cuts
-// its lookup's body at this cap SILENTLY and records the cut body as resolved:
-// cleat#4515 S1 leaves that unchanged (TestResolveCall_BodyIsLimited pins it).
+// serviceResponseMaxBytes is the DEFAULT response-body cap for a call to a
+// registered service -- what a declaration without max_response_bytes gets. A
+// declaration with the field uses its own value (serviceDecl.responseLimit) in
+// all three readers. forwardToService and ReplayUnderOriginalKey read one byte
+// past the cap, so "exactly the cap" and "more than the cap" can be told apart,
+// as guardedFetch does, and refuse a success body over it. ResolveCall still
+// cuts its lookup's body SILENTLY and records the cut body as resolved -- now
+// at the per-service limit, not only this default
+// (TestResolveCall_BodyIsLimited pins the silent cut on a default-limit decl).
 const serviceResponseMaxBytes = 1 << 20
+
+// serviceCallTimeoutFor returns the client timeout for one declared service:
+// the smaller of the per-service timeout and the reclaim-derived global.
+//
+// NOT min(d.timeout, c.serviceCallTimeout), because zero means "unset" on both
+// sides, and min(0, global) is 0 -- which http.Client reads as NO timeout,
+// disabling the very bound this exists to impose. A zero decl timeout is the
+// global, exactly as today; a zero global (a bare test caller) yields the
+// decl's own timeout when set, else stays zero.
+//
+// The loader refuses timeout <= 0, so a negative value cannot arrive from a
+// file; the > 0 guard is for hand-built declarations, which bypass the loader.
+func (c *dbServiceCaller) serviceCallTimeoutFor(d serviceDecl) time.Duration {
+	t := c.serviceCallTimeout
+	if d.timeout > 0 && (t == 0 || d.timeout < t) {
+		t = d.timeout
+	}
+	return t
+}
+
+// tlsConfigFor is the per-call TLS configuration a declaration asks for: nil
+// unless it named a ca_file, in which case the system roots plus that bundle.
+// Nil is the zero value http.Transport already uses, so every existing caller
+// is unchanged.
+func tlsConfigFor(d serviceDecl) *tls.Config {
+	if d.caPool == nil {
+		return nil
+	}
+	return &tls.Config{RootCAs: d.caPool}
+}
 
 func (c *dbServiceCaller) handleHTTPFetch(ctx context.Context, requestJSON, idempotencyKey string) (string, error) {
 	var req fetchRequest

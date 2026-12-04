@@ -76,6 +76,46 @@ func (c *dbServiceCaller) serviceEgressGuard(ctx context.Context, endpoint strin
 	return operatorServiceEgressGuard(c.operatorEgress, endpoint)
 }
 
+// declaredServiceEgressGuard is the policy for a service DECLARED IN A SERVICES
+// FILE. It NARROWS the class-blind exemption serviceEgressGuard applies: the
+// declared host is permitted into the loopback class only when the entry says
+// loopback: true, and into the private class only when it says private: true.
+// Both default false, so a file entry reaches a private address only when it
+// says so. cleat#4515 S2b.
+//
+// A legacy --service-endpoints entry, and the reaper's ask to another worker,
+// keep operatorServiceEgressGuard exactly as it was -- which is why this is a
+// second method rather than a wider signature on the first. The exact-name
+// allowlist in plugins/every_plugin_routes_its_egress_through_the_guard_test.go
+// is taught this name in the same commit.
+//
+// A file declaration does NOT consult c.egress. That field is a test seam for
+// the class-blind guard, and letting it through here would let a test vouch for
+// a path whose whole subject is the narrowing -- the "assertion passes because
+// of a layer other than the one under test" failure. The tests that used the
+// seam on a file entry now run the production guard instead.
+func (c *dbServiceCaller) declaredServiceEgressGuard(ctx context.Context, d serviceDecl) *engine.EgressGuard {
+	if d.legacy {
+		return c.serviceEgressGuard(ctx, d.base)
+	}
+	hosts := serviceEndpointHosts(d.base)
+	return &engine.EgressGuard{
+		OperatorAllows: operatorAllowFunc(c.operatorEgress),
+		PluginHostExemptFor: func(host string, class engine.EgressRangeClass) bool {
+			// Query only, with no side effects: the engine may call this twice
+			// per refused address (once per class) for its wording clause.
+			switch class {
+			case engine.EgressRangeLoopback:
+				return d.loopback && hosts.permits(host)
+			case engine.EgressRangePrivate:
+				return d.private && hosts.permits(host)
+			}
+			return false
+		},
+		TenantOptional: func(context.Context) bool { return true },
+	}
+}
+
 // operatorServiceEgressGuard is serviceEgressGuard's construction, taking the
 // deployment's allowlist directly rather than through a dbServiceCaller, so a
 // caller that is not a forwarder can build the SAME policy instead of a second

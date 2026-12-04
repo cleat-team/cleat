@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func hashFixture() map[string]serviceDecl {
@@ -81,6 +82,44 @@ func TestEveryDeclaredFieldChangesTheHash(t *testing.T) {
 			m["c"] = d
 		},
 		"added_service": func(m map[string]serviceDecl) { m["d"] = serviceDecl{base: "https://d", grants: "open"} },
+		// S2b's five fields. The ca_file case is DIGEST-ONLY and comes in
+		// two variants that differ only in the CONTENT digest, with the
+		// PATH held equal: a mutant that leaves the digest out of the
+		// canonical form makes those two collide, which is what makes this
+		// a real test of "content digest, not only its path". A case that
+		// changed the path would still differ and prove nothing.
+		"loopback": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.loopback = true
+			m["c"] = d
+		},
+		"private": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.private = true
+			m["c"] = d
+		},
+		"ca_file_digest_a": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.caFile = "/etc/cleat/ca.pem"
+			d.caDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			m["c"] = d
+		},
+		"ca_file_digest_b": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.caFile = "/etc/cleat/ca.pem" // same PATH, different CONTENT digest
+			d.caDigest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			m["c"] = d
+		},
+		"timeout": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.timeout = 100 * time.Millisecond
+			m["c"] = d
+		},
+		"max_response_bytes": func(m map[string]serviceDecl) {
+			d := m["c"]
+			d.maxResponseBytes = 4096
+			m["c"] = d
+		},
 	} {
 		m := hashFixture()
 		mutate(m)
@@ -113,10 +152,39 @@ func TestTheServiceDeclarationsHashCarriesNoPassword(t *testing.T) {
 }
 
 func TestTheServiceDeclarationsSummaryIsSorted(t *testing.T) {
-	if got := serviceDeclsSummary(hashFixture()); got != "a(open),b(open),c(open)" {
-		t.Errorf("summary = %q", got)
+	got := serviceDeclsSummary(hashFixture())
+	// SORTEDNESS, not one exact string: the summary gained S2b's five fields per
+	// entry, and pinning the whole line would make the next field change break
+	// this test for the wrong reason.
+	ia, ib, ic := strings.Index(got, "a("), strings.Index(got, "b("), strings.Index(got, "c(")
+	if !(ia >= 0 && ia < ib && ib < ic) {
+		t.Errorf("summary %q is not in name order", got)
+	}
+	// Every field the summary carries, for a default entry. Asserted as
+	// fragments so one field's rendering can change alone.
+	for _, frag := range []string{"loopback=false", "private=false", "ca=-", "timeout=default", "max=default"} {
+		if !strings.Contains(got, frag) {
+			t.Errorf("summary %q does not carry %q for a default entry", got, frag)
+		}
 	}
 	if got := serviceDeclsSummary(nil); got != "" {
 		t.Errorf("empty summary = %q", got)
+	}
+}
+
+// A fully-set entry renders all five fields; asserted per fragment for the same
+// reason as above.
+func TestTheServiceDeclarationsSummaryCarriesEveryS2bField(t *testing.T) {
+	got := serviceDeclsSummary(map[string]serviceDecl{"s": {
+		base: "https://s", grants: "open", loopback: true, private: true,
+		caDigest: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		timeout:  100 * time.Millisecond, maxResponseBytes: 4096,
+	}})
+	for _, frag := range []string{
+		"loopback=true", "private=true", "ca=sha256:9f86d081884c…", "timeout=100ms", "max=4096",
+	} {
+		if !strings.Contains(got, frag) {
+			t.Errorf("summary %q does not carry %q", got, frag)
+		}
 	}
 }
