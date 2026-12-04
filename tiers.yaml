@@ -1354,8 +1354,11 @@ tier2:
         crossing point). MEASURED 2026-12-03 on one machine — 10 cores, PostgreSQL 16.14
         in a container, Go 1.27.4, one machine, loopback, one process, one worker store
         with a 15-connection pool (db.SetMaxOpenConns(15)) — under a machine load average
-        of 12 to 22, because up to eight tasks share it. The harness is local-only and
-        pasted into the slice-4 PR body; the command was
+        of 12 to 22, because up to eight tasks share it. REPRODUCTION IS UNMEASURED ON
+        THIS TREE: the harness is local-only (`//go:build measure`) and is pasted into
+        the slice-4 PR body rather than committed, so the command below selects nothing
+        on any checkout of this commit (`go test` prints `ok … [no tests to run]` and
+        exits 0). With the harness in place it was
         `go test -tags measure ./cmd/cleat-worker/ -run 'TestMeasureIdleWaiters|TestMeasureEventsPerSecond' -count=1 -v`.
 
         Idle waiters, each parked on wait=30000 with no change arriving, against a
@@ -1390,9 +1393,13 @@ tier2:
           10    99        9.9    0.12 s           0.43 s    3.06 ms      0.0303            3.03 %
           100   874       87.4   0.67 s           1.86 s    1.37 ms      0.1198            11.98 %
 
-        The stated share was 10 % of one worker's CPU. It is exceeded at E = 100
-        (11.98 %) and not at E = 10 (3.03 %), so the crossing lies between them — about
-        80 events/s per consumer by linear interpolation. SCOPE: the consumer client runs
+        The share chosen is 10 % of ONE CORE (the column is CPU-seconds per second,
+        which is a fraction of one core) — on this 10-core machine, 1 % of the worker's
+        whole CPU capacity. It is exceeded at E = 100 (11.98 %) and not at E = 10
+        (3.03 %), so the crossing lies between them — about 80 events/s per consumer by
+        linear interpolation. Measured instead against 10 % of the whole machine (one
+        core of the ten), the same interpolation puts the crossing near 800 events/s,
+        which was not probed. SCOPE: the consumer client runs
         in the same process, so the process CPU also carries the client's own cost; the
         per-request figure is therefore an UPPER BOUND on the worker's serving cost, and
         the crossing is a lower bound on E. The rows below E = 1 were not run.
@@ -1407,10 +1414,11 @@ tier2:
            dialect yet, and a sharded worker cannot serve it (the tenant-scoped store a
            sharded deployment hands out does not implement the feed's reader)."
         - "SSE (slice 5) is not built. The E-sweep number it hangs on is now MEASURED:
-           long-poll's serving cost crosses 10 % of one worker's CPU at about 80
-           events/s per consumer on one 10-core machine (measured 3.03 % at 10/s and
-           11.98 % at 100/s). Building SSE is a decision for a later task, not a claim
-           this entry makes."
+           long-poll's serving cost crosses 10 % of one core at about 80 events/s per
+           consumer on one 10-core machine (measured 3.03 % at 10/s and 11.98 % at
+           100/s); against 10 % of the whole machine the crossing is near 800/s, not
+           probed. Building SSE is a decision for a later task, not a claim this entry
+           makes."
         - "The tier stays 2: tier 1 would claim every named dialect, and the feed is
            PostgreSQL only. Slice 4 is now measured, so Question 16's 'tier 2 until
            slice 4 is measured' is satisfied, but the dialect limit is unchanged."

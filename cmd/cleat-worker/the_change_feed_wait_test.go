@@ -4,7 +4,7 @@ package main
 // concurrency-safe store double.
 //
 // No database here: the double scripts the page, so these tests pin the HTTP behaviour (when a wait answers, what the bound
-// answers, the cap, the slot's roads, the validation) and not the store's read. The three tests that need a real read are in
+// answers, the cap, the slot's roads, the validation) and not the store's read. The four tests that need a real read are in
 // the_change_feed_wait_answers_on_a_real_database_test.go.
 
 import (
@@ -86,6 +86,17 @@ func (f fixedStoreFactory) Dialect() engine.Dialect { return engine.DialectPostg
 // newFeedWaitAPI is newFeedAPI with the race-free factory, for any test that parks a request.
 func newFeedWaitAPI(st *feedWaitStore) *apiServer {
 	return &apiServer{store: st, worker: newTestWorker(&mockStore{}), maxBodySize: 1 << 20, factory: fixedStoreFactory{st: st}}
+}
+
+// getChangesRec is getChanges with the recorder, for an assertion on a response header (the 429's Retry-After).
+func getChangesRec(t *testing.T, api *apiServer, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	mux := registerRoutes(http.NewServeMux(), api)
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	ctx := auth.WithTenantID(req.Context(), exposureTestTenant)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req.WithContext(ctx))
+	return rec
 }
 
 // startFeedWait runs a waiting GET /api/workflows/changes in a goroutine; the returned func cancels it and waits for it to
@@ -270,9 +281,12 @@ func TestTheChangeFeedWaitCapIsItsOwn(t *testing.T) {
 		waitForChangeFeedWaiters(t, api, 2)
 
 		start := time.Now()
-		code, body := getChanges(t, api, "/api/workflows/changes?def_name=wfd&after="+feedCursor(t)+"&wait=30000")
-		if code != http.StatusTooManyRequests || feedDetail(t, body) != "change_feed_waiters_exceeded" {
-			t.Errorf("the third wait answered %d %s, want 429 with detail change_feed_waiters_exceeded", code, body)
+		rec := getChangesRec(t, api, "/api/workflows/changes?def_name=wfd&after="+feedCursor(t)+"&wait=30000")
+		if rec.Code != http.StatusTooManyRequests || feedDetail(t, rec.Body.String()) != "change_feed_waiters_exceeded" {
+			t.Errorf("the third wait answered %d %s, want 429 with detail change_feed_waiters_exceeded", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Retry-After"); got != "1" {
+			t.Errorf("the 429 carried Retry-After %q, want \"1\": a refused waiter has to be told how long to wait", got)
 		}
 		if elapsed := time.Since(start); elapsed > time.Second {
 			t.Errorf("the 429 took %v: the cap must answer at once, not hold", elapsed)

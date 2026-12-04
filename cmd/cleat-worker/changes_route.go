@@ -1,6 +1,7 @@
 package main
 
-// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL only, no `wait`).
+// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL only). Since slice 4 it
+// also takes `wait=<ms>`, whose wait and waiter cap live in change_feed_wait.go.
 // docs/reference/change-feed.md is the page a consumer reads; docs/design/change-feed.md is the specification.
 
 import (

@@ -224,7 +224,11 @@ func TestAChangeFeedWaitDoesNotSkipAChangeHeldBackByAnOpenTransaction(t *testing
 	ctx := context.Background()
 	cursor := h.latestCursor(t, tenant)
 
-	done, stop := h.startWaitAs(t, tenant, "/api/workflows/changes?def_name="+def+"&after="+cursor+"&wait=3000")
+	// The bound is long (15s) because the setup below -- a holder, a committed row, a bound read and two polls -- runs
+	// before the release; if it ever outran the bound, the bound's own empty answer would be read as a skipped change.
+	// The elapsed check before the release makes that case name itself.
+	done, stop := h.startWaitAs(t, tenant, "/api/workflows/changes?def_name="+def+"&after="+cursor+"&wait=15000")
+	waitStarted := time.Now()
 	defer stop()
 	waitForChangeFeedWaiters(t, h.api, 1)
 
@@ -286,6 +290,11 @@ func TestAChangeFeedWaitDoesNotSkipAChangeHeldBackByAnOpenTransaction(t *testing
 	// Several empty polls must pass while the bound is held back; a count is used, never a sleep.
 	waitForFeedReadsReal(t, h.reader, h.reader.readCount()+2)
 
+	// The setup must still be well inside the wait's own bound, or the bound's empty answer would be the next thing the
+	// select receives and the failure below would name a skipped change that was not skipped.
+	if elapsed := time.Since(waitStarted); elapsed >= 10*time.Second {
+		t.Fatalf("PRECONDITION: the setup took %v of the wait's 15s bound; a bound answer would be reported as a skipped change — re-run rather than report a red this cannot explain", elapsed)
+	}
 	select {
 	case rec := <-done:
 		t.Fatalf("the wait answered %d %s while the row was still below the bound, want it parked", rec.Code, rec.Body.String())
@@ -429,9 +438,10 @@ func TestAChangeFeedWaitIsNotWokenByAnotherTenantsChange(t *testing.T) {
 		factory: staticTenantFactory{byTenant: map[string]engine.WorkflowStore{tenantA: storeA, tenantB: storeB}}}
 	h := &feedPG{db: db, store: store, api: api, mux: registerRoutes(http.NewServeMux(), api), schema: schema, def: def}
 
-	// B parks on B's own cursor.
+	// B parks on B's own cursor. The bound is 5s and the "must not be woken at once" window below is 500ms: with the
+	// window well inside the bound, an answer during it cannot be B's own bound answer, so the failure names the cause.
 	cursorB := h.latestCursor(t, tenantB)
-	doneB, stopB := h.startWaitAs(t, tenantB, "/api/workflows/changes?def_name="+def+"&after="+cursorB+"&wait=1000")
+	doneB, stopB := h.startWaitAs(t, tenantB, "/api/workflows/changes?def_name="+def+"&after="+cursorB+"&wait=5000")
 	defer stopB()
 	waitForChangeFeedWaiters(t, h.api, 1)
 
@@ -451,8 +461,8 @@ func TestAChangeFeedWaitIsNotWokenByAnotherTenantsChange(t *testing.T) {
 		if rec.Code != http.StatusOK || len(page.Changes) != 0 {
 			t.Fatalf("tenant B's bound answer was %d %s, want 200 with an empty page: B never sees A's change", rec.Code, rec.Body.String())
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("tenant B's wait did not answer at its bound")
+	case <-time.After(8 * time.Second):
+		t.Fatalf("tenant B's wait did not answer within 8s of a 5s bound")
 	}
 
 	// The known-positive: the same fixture as tenant A shows a change.
