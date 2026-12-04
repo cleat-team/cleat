@@ -5,7 +5,6 @@ cmd/cleat/templates/fullstack/main.go	func SubmitOrder
 engine/adaptive_flush.go	func AdaptiveFlusher.GetRate
 engine/adaptive_flush.go	func AdaptiveFlusher.InBatchMode
 engine/app.go	func NewApp
-engine/caller.go	func Caller.Document
 engine/callerrors.go	func GuestCallErrorCodes
 engine/cron.go	func NextCronTime
 engine/encryption.go	func NewPayloadEncryption

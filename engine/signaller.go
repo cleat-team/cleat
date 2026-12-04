@@ -135,7 +135,10 @@ var awaitSignalsStep = stepSpec{
 			for _, name := range parseSignalNames(names) {
 				d, found, err := s.engine.signalStore.PollSignal(ctx, s.engine.workflowID, name)
 				if err == nil && found {
-					c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeSignalReceived, SignalName: name, SignalPayload: d.Payload})
+					// The caller recorded on the row at admission (cleat#4514), copied onto the event BEFORE the consume below deletes the row: after
+					// that the event is the only durable copy, and a replay reads the caller from it and never from the store. "" writes no key, so an
+					// unrecorded delivery keeps the checksum it had before this field existed.
+					c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeSignalReceived, SignalName: name, SignalPayload: d.Payload, Caller: d.Caller})
 					s.consumeDelivered(ctx, name, d)
 					return awaitDelivery(c, name, d.Payload), true
 				}
@@ -649,7 +652,15 @@ func (s *execSession) deliverSignal(ctx context.Context, targetRunID, signalName
 		// development engines, listed in the pull request.
 		return ""
 	}
-	err := s.engine.signalStore.DeliverSignal(ctx, targetRunID, signalName, payload)
+	// A run-to-run delivery records the sending run as the caller (docs/design/attested-actor.md, row 4). The store's WithCaller method is the same body as
+	// DeliverSignal (the caller is the only difference), so the outcome classification below is unchanged; a store without the interface, and a session with no
+	// run id (a test engine), fall back to the plain call and record no caller.
+	var err error
+	if cs, ok := s.engine.signalStore.(CallerRecordingStore); ok && s.workflowID != "" {
+		_, err = cs.DeliverSignalReceiptWithCaller(ctx, targetRunID, signalName, payload, "", Caller{Subject: "workflow:" + s.workflowID}.Document())
+	} else {
+		err = s.engine.signalStore.DeliverSignal(ctx, targetRunID, signalName, payload)
+	}
 	switch {
 	case err == nil:
 		return ""
