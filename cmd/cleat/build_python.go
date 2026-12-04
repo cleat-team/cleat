@@ -624,9 +624,11 @@ func pythonDigestRuntime(runtime string) string {
 //
 // The file line length-prefixes the path (`file\t<len>\t<path>\t<sha>`) so a path
 // containing a tab or a newline cannot make one line ambiguous with another. The
-// version and entry fields are single-line by construction (they are trimmed tool
-// output and a Python identifier), so they need no framing. v1 has never shipped,
-// which is why the format can still be tightened.
+// version fields are trimmed single-line tool output; on the entry line the
+// function name is a Python identifier and so contains no colon or tab, which
+// makes its last colon an unambiguous separator from the base name. The path is
+// the one field that can freely contain the separators, so it is framed. v1 has
+// never shipped, which is why the format can still be tightened.
 func pythonSourceDigestText(entryBase, funcName, runtime string, tc pythonToolchain, files map[string][]byte) string {
 	var b strings.Builder
 	b.WriteString(pythonSourceDigestVersion)
