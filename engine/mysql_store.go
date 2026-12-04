@@ -593,7 +593,7 @@ func (s *MySQLStore) DeliverSignalIdempotent(ctx context.Context, workflowID, si
 // mysqlNullableCaller is how every MySQL write records a caller: "" is SQL NULL, never an empty string, which is engine.Caller.Document's contract and what makes the plain path's row identical
 // to the WithCaller path's when no caller was resolved.
 func mysqlNullableCaller(caller string) sql.NullString {
-	return sql.NullString{String: caller, Valid: true}
+	return sql.NullString{String: caller, Valid: caller != ""}
 }
 
 // DeliverSignalReceipt implements SignalReceiptStore: a delivery, keyed when idempotencyKey is not empty, that says where the signal went (cleat#4340). The signal goes to the END of the
@@ -608,7 +608,7 @@ func (s *MySQLStore) DeliverSignalReceipt(ctx context.Context, workflowID, signa
 // DeliverSignalReceiptWithCaller implements CallerRecordingStore (cleat#4514): DeliverSignalReceipt plus the caller, an opaque JSON document's text, and a SignalID the handler joins the audit
 // row on. The caller is written on the row actually inserted, so a forwarded signal carries it to the successor. "" records no caller (a NULL column).
 func (s *MySQLStore) DeliverSignalReceiptWithCaller(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
-	return s.deliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey, "")
+	return s.deliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey, caller)
 }
 
 // deliverSignalReceipt is the body of both entry points above, so the plain and WithCaller paths cannot drift.
@@ -791,7 +791,7 @@ func (s *MySQLStore) PollSignal(ctx context.Context, workflowID, signalName stri
 	var deliveredAt time.Time
 	var caller string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, payload, delivered_at, caller FROM workflow_signals
+		SELECT id, payload, delivered_at, COALESCE(caller, '') FROM workflow_signals
 		WHERE workflow_id = ? AND signal_name = ? AND tenant_id = ?
 		ORDER BY id
 		LIMIT 1
