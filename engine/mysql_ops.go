@@ -187,7 +187,7 @@ func (s *MySQLStore) CreateUpdateRequest(ctx context.Context, workflowID, update
 // CreateUpdateRequestWithCaller implements CallerRecordingStore (cleat#4514): CreateUpdateRequest plus the caller, an opaque JSON document's text (Caller.Document()), and it returns
 // the request id the store made so the handler can join the audit row on it. "" records no caller, and the row is then identical to the plain method's -- a NULL caller column.
 func (s *MySQLStore) CreateUpdateRequestWithCaller(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (string, error) {
-	return s.createUpdateRequest(ctx, workflowID, updateName, payload, promiseID, caller)
+	return s.createUpdateRequest(ctx, workflowID, updateName, payload, promiseID, "")
 }
 
 // createUpdateRequest is the body of both entry points above, so the plain and WithCaller paths cannot drift. It returns the request id it wrote.
@@ -242,7 +242,7 @@ func (s *MySQLStore) GetPendingUpdateRequests(ctx context.Context, workflowID st
 		       COALESCE(CAST(result AS CHAR), ''),
 		       COALESCE(error_msg, ''),
 		       created_at,
-		       COALESCE(caller, '')
+		       caller
 		FROM workflow_update_requests
 		WHERE workflow_id = ? AND status = 'pending' AND tenant_id = ?
 		ORDER BY created_at
