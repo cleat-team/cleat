@@ -179,6 +179,16 @@ func sharedChainEnv(t *testing.T, d chainDialect) *chainEnv {
 
 func buildChainEnv(t *testing.T, d chainDialect, cleanup func(func())) *chainEnv {
 	t.Helper()
+	return buildChainEnvWith(t, d, cleanup, &Plugin{logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+}
+
+// buildChainEnvWith is buildChainEnv with the plugin whose migrations build the database
+// chosen by the caller. The pre-S1 tests need a database at version 3 (see newChainEnvAtV3
+// in stream_migration_test.go), and this is the ONE place that knows the DSN environment
+// variables, the CLEAT_TEST_DB fallback and the t.Skipf -- a second copy would be free to
+// lose the skip and measure nothing silently.
+func buildChainEnvWith(t *testing.T, d chainDialect, cleanup func(func()), p plugin.HasMigrations) *chainEnv {
+	t.Helper()
 	adminDSN := os.Getenv(d.env)
 	if adminDSN == "" && d.name == "postgres" {
 		// The CI job for ./plugins/... sets only CLEAT_TEST_DB, and the rest of this
@@ -208,7 +218,6 @@ func buildChainEnv(t *testing.T, d chainDialect, cleanup func(func())) *chainEnv
 	// cleat.assert_tenant_set(), and AllTenantIDs reads admin.tenants.
 	testutil.SetupFullSchema(t, owner, d.td)
 
-	p := &Plugin{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if err := plugin.RunMigrations(context.Background(), owner, d.dialect, nil,
 		[]*plugin.LoadedPlugin{{Plugin: p, Healthy: true}}, plugin.WithSchema("public")); err != nil {
 		t.Fatalf("the plugin's own migrations: %v", err)

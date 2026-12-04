@@ -64,8 +64,9 @@ type Plugin struct {
 	// eventsLost reports each lost event to the host; nil when nobody is counting.
 	eventsLost func(pluginName, reason string, n int64)
 
-	// headsSeen remembers the tenants whose chain head row this process has ensured
-	// exists, so the steady-state append does not repeat the insert. See ensureHead.
+	// headsSeen remembers the (tenant, stream) chains whose head row this process has
+	// ensured exists, so the steady-state append does not repeat the insert. See
+	// ensureHead.
 	headsSeen sync.Map
 
 	// now is the clock retention measures its cutoff from; nil means time.Now. A test

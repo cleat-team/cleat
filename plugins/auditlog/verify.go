@@ -121,9 +121,12 @@ const verifyAttempts = 8
 // errChainMoved says an attempt is void because the floor moved while it ran.
 var errChainMoved = errors.New("the chain's floor moved during verification")
 
-// VerifyChain recomputes tenant's chain and reports the first break, if any. db is the
-// plugin's database handle and dialect its dialect; the tenant is put in the context. It
-// is safe on a chain that is live.
+// VerifyChain recomputes tenant's access chain and reports the first break, if any. db is
+// the plugin's database handle and dialect its dialect; the tenant is put in the context.
+// It is safe on a chain that is live.
+//
+// It walks the `access` stream and keeps its signature: S1 changes no exported function,
+// because cmd/cleatctl and auth/ call these. Walking both chains is S2's.
 //
 // A chain being appended to and swept by retention is the normal case, and a verifier
 // that reads the head and then pages the rows in separate queries sees a moving target.
@@ -142,7 +145,7 @@ func VerifyChain(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect
 	ctx = plugin.ForTenant(ctx, tenant)
 	var lastErr error
 	for attempt := 1; attempt <= verifyAttempts; attempt++ {
-		rep, err := verifyOnce(ctx, db, dialect, tenant, opts)
+		rep, err := verifyOnce(ctx, db, dialect, tenant, streamAccess, opts)
 		if err == nil {
 			return rep, nil
 		}
@@ -177,10 +180,10 @@ type chainHead struct {
 	hash, floorHash        string
 }
 
-func readHead(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID) (chainHead, bool, error) {
+func readHead(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, stream string) (chainHead, bool, error) {
 	var h chainHead
 	err := plugin.ScanRow(db.QueryRow(ctx,
-		`SELECT seq, hash, floor_seq, floor_hash, floor_ts FROM audit_chain_heads WHERE tenant_id = $1`, tenant),
+		`SELECT seq, hash, floor_seq, floor_hash, floor_ts FROM audit_chain_heads WHERE tenant_id = $1 AND stream = $2`, tenant, stream),
 		&h.seq, &h.hash, &h.floorSeq, &h.floorHash, &h.floorTS)
 	switch {
 	case err == nil:
@@ -192,10 +195,14 @@ func readHead(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, t
 	return chainHead{}, false, fmt.Errorf("audit verify: read head: %w", err)
 }
 
-func verifyOnce(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, opts VerifyOptions) (ChainReport, error) {
+// verifyOnce verifies one chain. ctx must already carry the tenant (plugin.ForTenant):
+// VerifyChain sets it, and a direct caller must too -- on PostgreSQL an unmarked context
+// raises P0001 from the policy, and on SQL Server the policy filters every row and the
+// report comes back clean with Checked == 0.
+func verifyOnce(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, stream string, opts VerifyOptions) (ChainReport, error) {
 	rep := ChainReport{TenantID: tenant}
 
-	head, haveHead, err := readHead(ctx, db, dialect, tenant)
+	head, haveHead, err := readHead(ctx, db, dialect, tenant, stream)
 	if err != nil {
 		return rep, err
 	}
@@ -203,7 +210,7 @@ func verifyOnce(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect,
 	rep.HeadHash, rep.FloorHash = head.hash, head.floorHash
 
 	if err := db.QueryRow(ctx,
-		`SELECT COUNT(*) FROM audit_events WHERE tenant_id = $1 AND seq IS NULL`, tenant).Scan(&rep.Unchained); err != nil {
+		`SELECT COUNT(*) FROM audit_events WHERE tenant_id = $1 AND seq IS NULL AND stream = $2`, tenant, stream).Scan(&rep.Unchained); err != nil {
 		return rep, fmt.Errorf("audit verify: count unchained rows: %w", err)
 	}
 
@@ -219,8 +226,8 @@ func verifyOnce(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect,
 		var below int64
 		var lowest sql.NullInt64
 		if err := db.QueryRow(ctx,
-			`SELECT COUNT(*), MIN(seq) FROM audit_events WHERE tenant_id = $1 AND seq IS NOT NULL AND seq <= $2`,
-			tenant, head.floorSeq).Scan(&below, &lowest); err != nil {
+			`SELECT COUNT(*), MIN(seq) FROM audit_events WHERE tenant_id = $1 AND seq IS NOT NULL AND seq <= $2 AND stream = $3`,
+			tenant, head.floorSeq, stream).Scan(&below, &lowest); err != nil {
 			return rep, fmt.Errorf("audit verify: look for rows below the floor: %w", err)
 		}
 		if below > 0 {
@@ -270,12 +277,12 @@ func verifyOnce(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect,
 		SELECT seq, id, %s, method, path, status_code, user_id, ip_address, user_agent, duration_ms, metadata,
 		       prev_hash, row_hash
 		FROM audit_events
-		WHERE tenant_id = $1 AND seq IS NOT NULL AND seq > $2 AND seq <= $3
-		ORDER BY seq %s`, epochMicrosExpr(dialect, "timestamp"), plugin.LimitClause("$4", dialect))
+		WHERE tenant_id = $1 AND stream = $2 AND seq IS NOT NULL AND seq > $3 AND seq <= $4
+		ORDER BY seq %s`, epochMicrosExpr(dialect, "timestamp"), plugin.LimitClause("$5", dialect))
 
 scan:
 	for {
-		rows, err := db.Query(ctx, query, tenant, after, bound, verifyPageSize)
+		rows, err := db.Query(ctx, query, tenant, stream, after, bound, verifyPageSize)
 		if err != nil {
 			return rep, fmt.Errorf("audit verify: read rows: %w", err)
 		}
@@ -325,11 +332,11 @@ scan:
 	var maxBeyond sql.NullInt64
 	if haveHead {
 		if err := db.QueryRow(ctx,
-			`SELECT MAX(seq) FROM audit_events WHERE tenant_id = $1 AND seq > $2`, tenant, head.seq).Scan(&maxBeyond); err != nil {
+			`SELECT MAX(seq) FROM audit_events WHERE tenant_id = $1 AND seq > $2 AND stream = $3`, tenant, head.seq, stream).Scan(&maxBeyond); err != nil {
 			return rep, fmt.Errorf("audit verify: look for rows beyond the head: %w", err)
 		}
 	}
-	head2, haveHead2, err := readHead(ctx, db, dialect, tenant)
+	head2, haveHead2, err := readHead(ctx, db, dialect, tenant, stream)
 	if err != nil {
 		return rep, err
 	}

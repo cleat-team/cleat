@@ -112,7 +112,9 @@ func (p *Plugin) queryEventsPage(ctx context.Context, q url.Values, tid uuid.UUI
 	// Placeholders are numbered in the order they appear in the text: MySQL binds `?` by
 	// appearance (see exportPage).
 	next := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	where := []string{"tenant_id = $1"}
+	// The events routes read the access stream. S1 adds no stream parameter to a route;
+	// the cursor carries its stream in S2.
+	where := []string{"tenant_id = $1", "stream = " + next(streamAccess)}
 
 	if method := q.Get("method"); method != "" {
 		where = append(where, "method = "+next(method))
