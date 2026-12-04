@@ -206,7 +206,7 @@ func TestAChangeFeedWaitAnswersWhenARunStarts(t *testing.T) {
 			t.Fatalf("the wait answered %d %s, want 200 with the change for %s", rec.Code, rec.Body.String(), runID)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatalf("the wait did not answer within 3s of %s starting; it was still waiting for a row", runID)
+		h.explainUndelivered(t, tenant, runID, "the wait did not answer within 3s of "+runID+" starting")
 	}
 }
 
@@ -304,8 +304,37 @@ func TestAChangeFeedWaitDoesNotSkipAChangeHeldBackByAnOpenTransaction(t *testing
 			t.Fatalf("the wait answered %d %s after the bound passed, want 200 with the change for %s (a change committed during a wait must not be skipped)", rec.Code, rec.Body.String(), runID)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatalf("the wait did not deliver %s within 3s of the bound passing", runID)
+		h.explainUndelivered(t, tenant, runID, "the wait did not deliver "+runID+" within 3s of the bound passing")
 	}
+}
+
+// explainUndelivered makes a wait that answered empty, or did not answer, say WHICH case it is. The visibility bound is
+// cluster-wide, so another package's open transaction on the same server can hold a committed row below it; that is a
+// PRECONDITION failure rather than a defect in the wait. If the row IS below the bound, the wait lost a visible change and
+// the failure is the test's real subject.
+func (h *feedPG) explainUndelivered(t *testing.T, tenant, runID, what string) {
+	t.Helper()
+	var wxidS string
+	if err := h.db.QueryRow(`SELECT xid::text FROM workflow_changes WHERE tenant_id = $1 AND run_id = $2`,
+		tenant, runID).Scan(&wxidS); err != nil {
+		t.Fatalf("%s; and the committed row for %s could not be read back: %v", what, runID, err)
+	}
+	W, err := strconv.ParseUint(wxidS, 10, 64)
+	if err != nil {
+		t.Fatalf("%s; the row's xid %q is not a number: %v", what, wxidS, err)
+	}
+	var xminS string
+	if err := h.db.QueryRow(`SELECT pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&xminS); err != nil {
+		t.Fatalf("%s; and the bound could not be read: %v", what, err)
+	}
+	xmin, err := strconv.ParseUint(xminS, 10, 64)
+	if err != nil {
+		t.Fatalf("%s; the bound %q is not a number: %v", what, xminS, err)
+	}
+	if xmin <= W {
+		t.Fatalf("PRECONDITION: %s; the row's xid %d is not below the cluster-wide bound %d, so another transaction on this server is holding it back — re-run rather than report a red this cannot explain", what, W, xmin)
+	}
+	t.Fatalf("%s; the row's xid %d IS below the bound %d, so a visible change was not delivered", what, W, xmin)
 }
 
 // waitForFeedReadsReal spins until the counting store has been read at least n times, with a deadline.
@@ -441,6 +470,6 @@ func TestAChangeFeedWaitIsNotWokenByAnotherTenantsChange(t *testing.T) {
 			t.Fatalf("tenant A's wait answered %d %s, want 200 with %s: the fixture works, so B's refusal is a real refusal", rec.Code, rec.Body.String(), runA2)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatalf("tenant A's wait did not deliver %s within 3s: the fixture is broken, so B's empty answer proves nothing", runA2)
+		h.explainUndelivered(t, tenantA, runA2, "tenant A's wait did not deliver "+runA2+" within 3s, so B's empty answer proves nothing")
 	}
 }
