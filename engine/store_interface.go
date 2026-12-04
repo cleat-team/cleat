@@ -547,6 +547,11 @@ type WorkflowStore interface {
 	// ---- Version Management methods ----
 
 	// DeployWorkflowDef inserts or updates a workflow definition.
+	//
+	// It may return a *WorkflowDefUnchangedError (matched by errors.Is(err,
+	// ErrWorkflowDefUnchanged)), which is a SUCCESS: the bytes differ but the source
+	// digest matches what is deployed, so nothing was written and the deployed bytes
+	// were kept (cleat#4545). Callers must handle it before they report a failure.
 	DeployWorkflowDef(ctx context.Context, def *WorkflowDef) error
 
 	// ListWorkflowDefs returns all versions of a workflow, ordered by version DESC.

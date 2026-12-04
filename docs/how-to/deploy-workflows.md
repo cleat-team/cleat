@@ -17,6 +17,11 @@ cleat build -o ./out --target rust ./path/to/rust-workflow/
 cleat build -o ./out --target python ./path/to/python-workflow/
 ```
 
+A **Python** rebuild is not byte-reproducible, so a redeploy is handled by a source digest
+rather than by identical bytes; see "Redeploying a version" in
+`docs/reference/cli.md` for when that makes a redeploy a no-op and what the digest covers
+(cleat#4545).
+
 What `cleat build` does:
 
 1. Loads and analyzes the Go package (or other language source)
@@ -198,6 +203,13 @@ There is no `namespace` or `task_queue` field: neither is a concept this endpoin
 }
 ```
 
+That `201` is the answer for a new version and for a redeploy of identical bytes. A
+redeploy whose bytes differ but whose `source_digest` matches the stored one is a
+**no-op**: the response is `200 {"status": "unchanged", "name": ..., "version": ...}`
+(with `source_digest`), and the deployed bytes are kept. This is the Python rebuild case
+(cleat#4545); every other target, and every build from before that change, carries no
+digest and is answered exactly as before.
+
 ## Plugin dependencies are checked at deploy
 
 A definition can declare the plugins it needs (`plugin_deps`: plugin name to version constraint). A deploy
@@ -238,8 +250,10 @@ declares no plugin dependencies is not affected. Nothing the repository ships de
 
 **Sharded deployments.** The registry, and the override record, live in the worker's own database, which for a
 sharded worker is the **first shard's**: the same database worker registration writes and where the schema's
-other administrative tables are. A deploy asks that one registry once, before the first shard is written, then
-writes every shard or none: a refusal leaves nothing on any shard. A name registered only in another shard's
+other administrative tables are. A deploy asks that one registry once, before the first shard is written; a
+refusal leaves nothing on any shard. A shard whose stored `source_digest` matches the incoming one is **not
+written** (cleat#4545), so after a mixed answer a deploy can write some shards and not others, and the shards
+then hold different bytes built from the same source. A name registered only in another shard's
 registry does not count. A command-line deploy (`cleatctl`, `cleat deploy`, `deploy-workflow`) reads the registry of the
 database it is given, so **a CLI run against a non-first shard's DSN reads that shard's (empty) registry** and refuses
 every declared plugin; point it at the first shard's DSN, or use `--allow-missing-plugins`, which is recorded. Library
