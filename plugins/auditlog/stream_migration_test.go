@@ -69,6 +69,14 @@ const preS1HeadInsertSQL = `INSERT INTO audit_chain_heads (tenant_id, seq, hash)
 
 // ---- shape assertions ----
 
+// normaliseSQL strips the delimiters a dialect puts around an identifier, so one
+// assertion covers PostgreSQL and SQL Server: SQL Server renders the index predicate as
+// "([seq] IS NOT NULL)" where PostgreSQL renders "(seq IS NOT NULL)".
+func normaliseSQL(s string) string {
+	s = strings.NewReplacer("[", "", "]", "", "(", "", ")", "", `"`, "", "`", "").Replace(s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // queryStrings runs a catalogue query and returns its first column, one entry per row.
 func (e *chainEnv) queryStrings(query string, args ...any) []string {
 	e.t.Helper()
@@ -224,7 +232,7 @@ func assertV4Shape(t *testing.T, e *chainEnv) {
 	}
 	if e.d.dialect != plugin.DialectMySQL {
 		filter, ok := e.indexFilter("idx_audit_events_tenant_seq")
-		if !ok || !strings.Contains(strings.ToUpper(filter), "SEQ IS NOT NULL") {
+		if !ok || !strings.Contains(strings.ToUpper(normaliseSQL(filter)), "SEQ IS NOT NULL") {
 			t.Errorf("idx_audit_events_tenant_seq's filter is %q (present %v), want one on seq IS NOT NULL", filter, ok)
 		}
 	}
@@ -253,7 +261,7 @@ func assertV3Shape(t *testing.T, e *chainEnv) {
 	}
 	if e.d.dialect != plugin.DialectMySQL {
 		filter, ok := e.indexFilter("idx_audit_events_tenant_seq")
-		if !ok || !strings.Contains(strings.ToUpper(filter), "SEQ IS NOT NULL") {
+		if !ok || !strings.Contains(strings.ToUpper(normaliseSQL(filter)), "SEQ IS NOT NULL") {
 			t.Errorf("idx_audit_events_tenant_seq's filter is %q (present %v), want one on seq IS NOT NULL", filter, ok)
 		}
 	}

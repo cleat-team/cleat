@@ -180,15 +180,13 @@ func (p *Plugin) expiredPrefixEndOn(ctx context.Context, q rowQuerier, tenant uu
 	return upTo, nil
 }
 
-// retainUnchained removes tenant's expired access-stream rows that have no seq:
-// written before the chain existed. They are not part of any chain, so removing them
-// moves no floor.
-func (p *Plugin) retainUnchained(ctx context.Context, tenant uuid.UUID, cutoffMicros int64) (int64, error) {
-	return p.retainUnchainedStream(ctx, tenant, cutoffMicros, streamAccess)
-}
-
-// retainUnchainedStream is retainUnchained for one stream. ctx must already carry the
-// tenant.
+// retainUnchainedStream removes one chain's expired rows that have no seq: written
+// before the chain existed. They are not part of any chain, so removing them moves no
+// floor. ctx must already carry the tenant.
+//
+// There is deliberately no access-stream wrapper: a wrapper whose only callers are tests
+// is a mechanism wired to nothing (the shape scripts/check-test-only-code.sh exists to
+// report), and retainTenantStream calls this directly.
 func (p *Plugin) retainUnchainedStream(ctx context.Context, tenant uuid.UUID, cutoffMicros int64, stream string) (int64, error) {
 	n, err := p.db.Exec(ctx, fmt.Sprintf(
 		`DELETE FROM audit_events WHERE tenant_id = $1 AND seq IS NULL AND stream = $2 AND %s < $3`,

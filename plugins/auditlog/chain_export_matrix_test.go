@@ -635,7 +635,7 @@ func TestAnUnchainedCountRecordedEarlierIsACeilingAcrossASweep(t *testing.T) {
 		head := fmt.Sprintf("%d:%s", cp0.HeadSeq, cp0.HeadHash)
 		// A sweep removes the older legacy row only.
 		cutoff := time.Now().Add(-150 * 24 * time.Hour).UnixMicro()
-		if n, err := e.plugin().retainUnchained(plugin.ForTenant(context.Background(), tenant), tenant, cutoff); err != nil || n != 1 {
+		if n, err := e.plugin().retainUnchainedStream(plugin.ForTenant(context.Background(), tenant), tenant, cutoff, streamAccess); err != nil || n != 1 {
 			t.Fatalf("the sweep removed %d unchained rows, %v; want 1", n, err)
 		}
 		_, after := e.get(p, tenant, "/audit/export")
