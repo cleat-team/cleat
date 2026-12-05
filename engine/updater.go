@@ -67,6 +67,19 @@ type updateDelivery struct {
 	// would be an ABI change across five SDKs for a clarification, which is why
 	// this is a comment.
 	RequestID string `json:"request_id"`
+	// Caller is who sent this update, as the JSON document the history event
+	// carries (cleat#4514). It is RAW JSON embedded verbatim, not a string:
+	// history stores the document's TEXT (engine/types.go, EventRecord.Caller)
+	// and a guest reads the object here without unquoting it twice.
+	//
+	// LAST, deliberately. The Rust SDK finds a field by searching the envelope
+	// text for `"<key>":` (crates/cleat-sdk/src/updates.rs, json_string_field),
+	// so a caller document that itself contains `"name":` or `"request_id":`
+	// could only be read as those fields if it came first.
+	//
+	// Absent when the update has no caller, so such an update's envelope is
+	// byte-identical to the one this host wrote before the field existed.
+	Caller json.RawMessage `json:"caller,omitempty"`
 }
 
 // DurablePollUpdate delivers the next pending update request, or reports that
@@ -131,6 +144,10 @@ var pollUpdateStep = stepSpec{
 			Name:      rec.UpdateHandlerName,
 			Payload:   rec.UpdatePayload,
 			RequestID: rec.UpdateRequestID,
+			// From the EVENT, never the request row (design row 8): the row may
+			// have been edited or settled since, and a replay must hand the guest
+			// what the original run's guest saw.
+			Caller: c.s.callerField(c.ctx, rec.Caller),
 		})
 	},
 	Fresh: func(c *stepCtx) int64 {
@@ -199,6 +216,9 @@ var pollUpdateStep = stepSpec{
 			Name:      upd.UpdateName,
 			Payload:   upd.Payload,
 			RequestID: updateRequestKey(upd),
+			// The same text recorded on the event just above (cleat#4514), so a
+			// replay and the original run carry the same value.
+			Caller: s.callerField(ctx, upd.Caller),
 		})
 	},
 }
@@ -552,6 +572,40 @@ func (s *execSession) withoutCompletedHere(pending []UpdateRequestInfo) []Update
 }
 
 func init() { registerStepSpec(&completeUpdateStep) }
+
+// callerField is the envelope's caller value for a stored caller document. ""
+// and "null" (no caller) and a text that is not valid JSON all yield nil, which
+// omits the key. The last case matters: Caller is an unvalidated string on
+// UpdateRequestInfo and EventRecord, and json.Marshal of a json.RawMessage that
+// is not valid JSON fails the WHOLE envelope -- writeUpdateDelivery would then
+// log and return 0, the guest would be told "nothing found", and the update
+// would never be delivered. Dropping a document we cannot embed keeps the
+// delivery.
+//
+// It returns the same JSON VALUE the event carries, not necessarily the same
+// bytes: encoding/json validates and compacts a Marshaler's output, so
+// insignificant whitespace in the stored text is gone from the envelope.
+//
+// It does NOT check that the document is an object: the envelope carries what
+// the event carries, and both SDK accessors report a non-object as "no caller"
+// (cleat.UpdateCaller, cleat_sdk.host_calls.update_caller), so the two agree
+// about "is there one" whatever reaches them.
+func (s *execSession) callerField(ctx context.Context, text string) json.RawMessage {
+	// TrimSpace so a stored ` null ` is no caller too, matching Python's
+	// json.loads, which reads a JSON null as None whatever surrounds it.
+	if text == "" || strings.TrimSpace(text) == "null" {
+		return nil
+	}
+	if !json.Valid([]byte(text)) {
+		if s.engine != nil {
+			s.engine.log().WarnContext(ctx,
+				"poll_update: dropping a caller document that is not valid JSON",
+				"workflow_id", s.engine.workflowID, "caller_len", len(text))
+		}
+		return nil
+	}
+	return json.RawMessage(text)
+}
 
 func (s *execSession) writeUpdateDelivery(ctx context.Context, m api.Module, outPtr, outMaxLen uint32, d updateDelivery) int64 {
 	b, err := json.Marshal(d)

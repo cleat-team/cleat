@@ -158,3 +158,64 @@ class TestUpdateDispatch:
             f"the envelope is not compact: {envelope!r}"
         )
         assert envelope.startswith('{"name":"add"')
+
+    def test_an_enqueued_caller_reaches_the_handler(self) -> None:
+        # cleat#4514: the local host can send a caller, so update_caller is
+        # testable without a database or a component.
+        host = LocalHostCalls()
+        seen: list[tuple[str, str] | None] = []
+        host.register_update_handler(
+            "approve",
+            lambda p: (seen.append(host.update_caller()), raw_json('{"ok":true}'))[1],
+        )
+        host.enqueue_update("approve", "{}", "", caller='{"sub":"key:abc"}')
+
+        host.dispatch_updates()
+
+        assert seen == [("key:abc", '{"sub":"key:abc"}')], (
+            f"the enqueued caller did not reach the handler: {seen!r}"
+        )
+
+    def test_an_update_without_a_caller_after_one_with_a_caller_sees_none(self) -> None:
+        # The first delivery carries a caller; the second does not. Only a clear
+        # between them makes the second see None, so this is the harness half of
+        # the leak test.
+        host = LocalHostCalls()
+        first: list[tuple[str, str] | None] = []
+        second: list[tuple[str, str] | None] = []
+        host.register_update_handler(
+            "first",
+            lambda p: (first.append(host.update_caller()), json_text("ok"))[1],
+        )
+        host.register_update_handler(
+            "second",
+            lambda p: (second.append(host.update_caller()), json_text("ok"))[1],
+        )
+        host.enqueue_update("first", "{}", "", caller='{"sub":"key:abc"}')
+        host.enqueue_update("second", "{}", "")
+
+        host.dispatch_updates()
+
+        assert first == [("key:abc", '{"sub":"key:abc"}')], f"control: {first!r}"
+        assert second == [None], (
+            f"the second update carried no caller but saw {second!r} -- the "
+            "previous delivery's caller leaked into it"
+        )
+
+    def test_the_harness_writes_the_caller_last_and_compactly(self) -> None:
+        # The Rust SDK finds a field by searching the text for its key, so a
+        # caller document that came first could be read as the envelope.
+        host = LocalHostCalls()
+        host.enqueue_update(
+            "approve", "{}", "", caller='{"sub": "key:abc", "name": "WRONG"}'
+        )
+        envelope = host.poll_update()
+        assert '"caller":' in envelope, (
+            f"the harness envelope carries no caller: {envelope!r}"
+        )
+        assert envelope.index('"caller":') > envelope.rindex('"request_id":'), (
+            f"the harness put caller before request_id: {envelope!r}"
+        )
+        assert ", " not in envelope and '": ' not in envelope, (
+            f"the envelope is not compact: {envelope!r}"
+        )
