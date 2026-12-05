@@ -2639,7 +2639,8 @@ func (s *ShardedStore) GetTenantSettings(ctx context.Context) (TenantSettings, e
 			slog.Default().WarnContext(ctx,
 				"sharded store: shards disagree on tenant settings; using the first shard found "+
 					"and ignoring the rest -- an operator wrote tenant_settings inconsistently "+
-					"across shards, since nothing here fans a write out to all of them",
+					"across shards, since nothing here fans a LIMITS write out to all of them "+
+					"(a tenant POLICY write does; see WriteTenantPolicy)",
 				"tenant_settings_shard", foundOn, "ignored_shard", shard.Config.Name)
 		}
 	}
@@ -2647,6 +2648,150 @@ func (s *ShardedStore) GetTenantSettings(ctx context.Context) (TenantSettings, e
 		return result, nil
 	}
 	return TenantSettings{}, lastErr
+}
+
+// GetTenantPolicy reads the tenant's policy from the shards. It mirrors
+// GetTenantSettings: every shard is read, the first non-zero result in shard
+// order wins, and a disagreement is logged rather than refused. Merging field
+// by field is rejected for the same reason -- it would synthesize a policy that
+// existed as a coherent row on no shard.
+//
+// The difference from the limits is that WriteTenantPolicy DOES fan out, so a
+// disagreement here means a partial write failed (TenantPolicyShardWriteError)
+// or somebody edited one shard by hand -- either way worth an operator's
+// attention, which is what the warning is for.
+func (s *ShardedStore) GetTenantPolicy(ctx context.Context) (TenantPolicy, error) {
+	s.mu.RLock()
+	shards := s.shards
+	s.mu.RUnlock()
+
+	warnedIncapable := false
+	var lastErr error
+	found := false
+	var result TenantPolicy
+	var foundOn string
+	for _, shard := range shards {
+		reader, ok := shard.Store.(TenantPolicyReader)
+		if !ok {
+			if !warnedIncapable {
+				slog.Default().WarnContext(ctx,
+					"sharded store: shard cannot be asked for the tenant policy; every workflow on it "+
+						"silently gets no per-tenant read-logging level or retention window",
+					"shard", shard.Config.Name, "store_type", fmt.Sprintf("%T", shard.Store))
+				warnedIncapable = true
+			}
+			continue
+		}
+		policy, err := reader.GetTenantPolicy(ctx)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if policy == (TenantPolicy{}) {
+			continue
+		}
+		if !found {
+			found, result, foundOn = true, policy, shard.Config.Name
+			continue
+		}
+		if policy != result {
+			slog.Default().WarnContext(ctx,
+				"sharded store: shards disagree on the tenant policy; using the first shard found "+
+					"and ignoring the rest -- a policy write fans out to every shard, so this means a "+
+					"partial write failed or a shard was edited by hand",
+				"tenant_policy_shard", foundOn, "ignored_shard", shard.Config.Name)
+		}
+	}
+	if found {
+		return result, nil
+	}
+	return TenantPolicy{}, lastErr
+}
+
+// ReadTenantPolicyForUpdate reads the policy from the shard the reader would
+// choose, and fills Shards with EVERY shard's own revision. WriteTenantPolicy
+// needs one revision per shard, and a shard that cannot answer is an error
+// naming it rather than a missing entry: a missing entry would let the write
+// silently skip that shard.
+func (s *ShardedStore) ReadTenantPolicyForUpdate(ctx context.Context) (TenantPolicy, TenantPolicyRevision, error) {
+	s.mu.RLock()
+	shards := s.shards
+	s.mu.RUnlock()
+
+	revisions := make(map[string]TenantSettingsRevision, len(shards))
+	var result TenantPolicy
+	found := false
+	for _, shard := range shards {
+		writer, ok := shard.Store.(TenantPolicyWriter)
+		if !ok {
+			return TenantPolicy{}, TenantPolicyRevision{}, fmt.Errorf(
+				"read tenant policy for update: shard %q store %T does not support it", shard.Config.Name, shard.Store)
+		}
+		policy, rev, err := writer.ReadTenantPolicyForUpdate(ctx)
+		if err != nil {
+			return TenantPolicy{}, TenantPolicyRevision{}, fmt.Errorf(
+				"read tenant policy for update: shard %q: %w", shard.Config.Name, err)
+		}
+		// The per-shard call speaks TenantPolicyRevision; the map reuses the
+		// limits' revision type so a caller can hold both tiers' preconditions
+		// without a second struct. The two carry the same row's updated_at and
+		// existence, so the conversion is exact.
+		revisions[shard.Config.Name] = TenantSettingsRevision{UpdatedAt: rev.UpdatedAt, Existed: rev.Existed}
+		if !found && policy != (TenantPolicy{}) {
+			found, result = true, policy
+		}
+	}
+	return result, TenantPolicyRevision{Shards: revisions}, nil
+}
+
+// WriteTenantPolicy fans a policy write out to every shard, in shard order,
+// stopping at the first failure.
+//
+// There is no cross-shard transaction, so a partial failure leaves the shards
+// before the failure holding the new value and the rest holding the old one.
+// TenantPolicyShardWriteError names both sides. Re-running needs a FRESH
+// revision first: the written shards' updated_at moved, so the revision this
+// call was given conflicts on every one of them. Read again with
+// ShardedStore.ReadTenantPolicyForUpdate, then write with what it returns.
+//
+// A revision whose Shards is nil is refused: a single-dialect revision cannot
+// guard a fan-out, and accepting it would silently write every shard without a
+// precondition.
+func (s *ShardedStore) WriteTenantPolicy(ctx context.Context, p TenantPolicy, rev TenantPolicyRevision) error {
+	if rev.Shards == nil {
+		return fmt.Errorf("write tenant policy: a single-dialect revision cannot guard a fan-out; " +
+			"read it with ShardedStore.ReadTenantPolicyForUpdate")
+	}
+	s.mu.RLock()
+	shards := s.shards
+	s.mu.RUnlock()
+
+	written := make([]string, 0, len(shards))
+	for _, shard := range shards {
+		writer, ok := shard.Store.(TenantPolicyWriter)
+		if !ok {
+			return &TenantPolicyShardWriteError{
+				Written: written,
+				Failed:  shard.Config.Name,
+				Err:     fmt.Errorf("shard %q store %T does not support tenant policy writes", shard.Config.Name, shard.Store),
+			}
+		}
+		shardRev, ok := rev.Shards[shard.Config.Name]
+		if !ok {
+			return &TenantPolicyShardWriteError{
+				Written: written,
+				Failed:  shard.Config.Name,
+				Err: fmt.Errorf("no revision for this shard; re-read with " +
+					"ShardedStore.ReadTenantPolicyForUpdate and write again"),
+			}
+		}
+		if err := writer.WriteTenantPolicy(ctx, p,
+			TenantPolicyRevision{UpdatedAt: shardRev.UpdatedAt, Existed: shardRev.Existed}); err != nil {
+			return &TenantPolicyShardWriteError{Written: written, Failed: shard.Config.Name, Err: err}
+		}
+		written = append(written, shard.Config.Name)
+	}
+	return nil
 }
 
 // GetRunLimits routes by workflow ID, like every other per-workflow method:

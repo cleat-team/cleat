@@ -106,6 +106,12 @@ var (
 		"admin.change_feed_enable",
 		"admin.change_feed_reset_epoch",
 		"admin.change_feed_set_retention",
+		// Migration 022, cleat#3707 slice S5. The operator's setter for the tenant policy
+		// bounds: a SECURITY DEFINER routine whose EXECUTE is revoked from PUBLIC, so it is
+		// shared for the same reason the change feed's setters are. Pool-safe in the same way:
+		// it takes p_schema, qualifies the one table with format('%I.…', p_schema), and is
+		// pinned SET search_path = pg_catalog.
+		"admin.tenant_policy_set_bounds",
 		"admin.create_tenant_role",
 		"admin.drop_tenant",
 		"admin.get_due_schedules",

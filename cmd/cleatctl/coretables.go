@@ -43,6 +43,7 @@ var coreTables = []string{
 	"tenant_library_installs",
 	"tenant_secrets",
 	"tenant_settings",
+	"tenant_policy_bounds",
 	"change_feed_meta",
 	"workflow_change_heads",
 	"workflow_change_marks",

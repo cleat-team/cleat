@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -150,10 +152,15 @@ func TestAnExistingSubFloorValueIsCarriedThroughButNeverNewlyWritten(t *testing.
 	}
 }
 
-// The tenant setting has ONE Go writer, and it is Postgres-only: cleatctl set-tenant-setting is declared {"postgres"} in ported.go and
-// MySQLStore / MSSQLStore have a GetTenantSettings and nothing that writes. So the "three dialects" for this floor are one writer and
-// two readers, and this test is what keeps that true: a second writer (a MySQL or SQL Server store method, an HTTP handler, a new
-// INSERT) fails here until it carries the floor, instead of being discovered by a tenant that reaches the cliff.
+// The tenant setting has ONE Go writer of the execution LIMITS, and it is Postgres-only: cleatctl set-tenant-setting is declared
+// {"postgres"} in ported.go and MySQLStore / MSSQLStore have a GetTenantSettings and nothing that writes a limit. So the "three
+// dialects" for this floor are one writer and two readers, and this test is what keeps that true: a second LIMITS writer (a MySQL or
+// SQL Server store method, an HTTP handler, a new INSERT) fails here until it carries the floor, instead of being discovered by a
+// tenant that reaches the cliff.
+//
+// cleat#3707 slice S5 added three POLICY writers, which also write tenant_settings (different columns: the seven policy columns, never
+// wasm_instance_timeout_ms). They are named in wantSQL below and need no floor check, because the column the floor governs is not in
+// their statements. The distinction worth keeping is between "writes this table" and "writes this limit".
 //
 // Source scan, over non-test Go in engine/ and every directory that can reach the table. It is a TEXT scan of a format it does not
 // model, so it has a known-positive: the one writer that exists must be found, or the scan proves nothing.
@@ -188,8 +195,22 @@ func TestEveryWriterOfTenantSettingsIsKnown(t *testing.T) {
 		t.Errorf("WriteTenantSettings is defined in %v, want exactly [%s]. A new writer needs engine.CheckWasmInstanceTimeoutFloor on its "+
 			"wasm_instance_timeout_ms path and an entry here; an EMPTY list means this scan stopped seeing the file it exists for.", methods, known)
 	}
-	if len(sqls) != 1 || sqls[0] != known {
-		t.Errorf("tenant_settings is written by SQL in %v, want exactly [%s]. A new writer needs engine.CheckWasmInstanceTimeoutFloor on its "+
-			"wasm_instance_timeout_ms path and an entry here.", sqls, known)
+	// cleat#3707 slice S5 added three policy writers. They are listed because
+	// they write tenant_settings, and the list must stay exhaustive; they do
+	// NOT need the floor check, because they name only the seven policy
+	// columns and never wasm_instance_timeout_ms. A writer that names a limit
+	// column is a different thing and must carry the check -- do not add one
+	// to this list without answering that question.
+	wantSQL := []string{
+		"engine/mssql_tenant_policy.go",
+		"engine/mysql_tenant_policy.go",
+		"engine/store_tenant_policy.go",
+		"engine/store_tenant_settings_write.go",
+	}
+	sort.Strings(sqls)
+	if !slices.Equal(sqls, wantSQL) {
+		t.Errorf("tenant_settings is written by SQL in %v, want exactly %v. A new writer that names a limit column needs "+
+			"engine.CheckWasmInstanceTimeoutFloor on its wasm_instance_timeout_ms path and an entry here; a policy writer that "+
+			"names no limit column belongs here with that reason recorded.", sqls, wantSQL)
 	}
 }
