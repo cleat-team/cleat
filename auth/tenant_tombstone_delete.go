@@ -25,11 +25,12 @@ func deleteTombstoneStatement(dialect string) (string, error) {
 	switch dialect {
 	case DialectPostgres:
 		return `DELETE FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1
-			RETURNING name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash`, nil
+			RETURNING name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash`, nil
 	case DialectMSSQL:
 		return `DELETE FROM admin.tenant_tombstones
 			OUTPUT DELETED.name, LOWER(CONVERT(NVARCHAR(36), DELETED.org_id)), ISNULL(DELETED.created_by, N''),
-			       DELETED.dropped_by, DELETED.dropped_at, DELETED.audit_chain_seq, DELETED.audit_chain_hash
+			       DELETED.dropped_by, DELETED.dropped_at, DELETED.audit_chain_seq, DELETED.audit_chain_hash,
+			       DELETED.audit_domain_chain_seq, DELETED.audit_domain_chain_hash
 			WHERE dropped_tenant_id = @p1`, nil
 	default:
 		return "", fmt.Errorf("auth: tombstones exist for PostgreSQL and SQL Server only, not %s", dialect)
@@ -39,8 +40,8 @@ func deleteTombstoneStatement(dialect string) (string, error) {
 // DeleteTombstone removes a dropped tenant's tombstone, which is what allows its id to be provisioned again
 // (cleat#3552, B3b-2b), and returns what the tombstone held. ErrTombstoneNotFound when there is none.
 //
-// IT DISCARDS THE ONLY RECORD OF WHERE THE DROPPED TENANT'S AUDIT CHAIN ENDED. The chain itself was deleted
-// with the tenant, so after this nothing says where it stopped, and a copy of it taken earlier can no longer
+// IT DISCARDS THE ONLY RECORD OF WHERE THE DROPPED TENANT'S AUDIT CHAINS ENDED. Each chain was deleted with
+// the tenant, so after this nothing says where either stopped, and a copy of one taken earlier can no longer
 // be checked against its end. The returned Tombstone is the last place those facts exist: the caller must put
 // them somewhere that outlives this call (the HTTP route returns them in its reply and logs them).
 //

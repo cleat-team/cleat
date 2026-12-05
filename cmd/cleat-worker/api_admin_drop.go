@@ -110,9 +110,15 @@ func (s *apiServer) handleDropTenant(w http.ResponseWriter, r *http.Request, ten
 		"dropped_at":      t.DroppedAt.UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
 		"dropped_by":      t.DroppedBy,
 		"audit_chain":     nil,
+		// The domain chain's head, independently of the access pair: a tenant can have one and
+		// not the other, and each key says so on its own.
+		"audit_domain_chain": nil,
 	}
 	if t.AuditChainSeq != nil && t.AuditChainHash != nil {
 		body["audit_chain"] = map[string]any{"seq": *t.AuditChainSeq, "hash": *t.AuditChainHash}
+	}
+	if t.AuditDomainChainSeq != nil && t.AuditDomainChainHash != nil {
+		body["audit_domain_chain"] = map[string]any{"seq": *t.AuditDomainChainSeq, "hash": *t.AuditDomainChainHash}
 	}
 	s.writeJSON(w, http.StatusOK, body)
 }

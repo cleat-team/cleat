@@ -92,6 +92,9 @@ func (s *apiServer) handleDeleteTombstone(w http.ResponseWriter, r *http.Request
 	if t.AuditChainSeq != nil && t.AuditChainHash != nil {
 		attrs = append(attrs, "audit_chain_seq", *t.AuditChainSeq, "audit_chain_hash", *t.AuditChainHash)
 	}
+	if t.AuditDomainChainSeq != nil && t.AuditDomainChainHash != nil {
+		attrs = append(attrs, "audit_domain_chain_seq", *t.AuditDomainChainSeq, "audit_domain_chain_hash", *t.AuditDomainChainHash)
+	}
 	slog.Warn("admin: deleted a tenant tombstone; the id can be provisioned again and the audit chain anchor is gone", attrs...)
 
 	s.writeJSON(w, http.StatusOK, map[string]any{
@@ -111,12 +114,17 @@ func tombstoneJSON(t auth.Tombstone) map[string]any {
 		"dropped_by":  t.DroppedBy,
 		"dropped_at":  t.DroppedAt.UTC().Format(tombstoneTimeFormat),
 		"audit_chain": nil,
+		// Null independently of the access pair: a tenant can have a head in one stream and not the other.
+		"audit_domain_chain": nil,
 	}
 	if t.CreatedBy != "" {
 		body["created_by"] = t.CreatedBy
 	}
 	if t.AuditChainSeq != nil && t.AuditChainHash != nil {
 		body["audit_chain"] = map[string]any{"seq": *t.AuditChainSeq, "hash": *t.AuditChainHash}
+	}
+	if t.AuditDomainChainSeq != nil && t.AuditDomainChainHash != nil {
+		body["audit_domain_chain"] = map[string]any{"seq": *t.AuditDomainChainSeq, "hash": *t.AuditDomainChainHash}
 	}
 	return body
 }

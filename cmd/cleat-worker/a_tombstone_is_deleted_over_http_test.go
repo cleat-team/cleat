@@ -31,11 +31,15 @@ func tombPath(tenant string) string { return "/api/admin/tenants/" + tenant + "/
 
 func heldTombstone() auth.Tombstone {
 	seq, hash := int64(41), strings.Repeat("cd", 32)
+	domainSeq, domainHash := int64(9), strings.Repeat("ef", 32)
 	return auth.Tombstone{
 		TenantID: uuid.MustParse(tombTenantID), Name: "acme", OrgID: uuid.MustParse("bbbbbbbb-0000-4000-8000-000000000002"),
 		CreatedBy: "clew-service", DroppedBy: "operator:somebody",
-		DroppedAt:     time.Date(2026, 10, 30, 4, 0, 0, 123456000, time.UTC),
-		AuditChainSeq: &seq, AuditChainHash: &hash,
+		DroppedAt:            time.Date(2026, 10, 30, 4, 0, 0, 123456000, time.UTC),
+		AuditChainSeq:        &seq,
+		AuditChainHash:       &hash,
+		AuditDomainChainSeq:  &domainSeq,
+		AuditDomainChainHash: &domainHash,
 	}
 }
 
@@ -179,7 +183,8 @@ func TestTheTombstoneReplyCarriesEverythingTheRowHeld(t *testing.T) {
 	want := map[string]any{
 		"tenant_id": tombTenantID, "name": "acme", "org_id": "bbbbbbbb-0000-4000-8000-000000000002",
 		"created_by": "clew-service", "dropped_by": "operator:somebody", "dropped_at": "2026-10-30T04:00:00.123456Z",
-		"audit_chain": map[string]any{"seq": float64(41), "hash": strings.Repeat("cd", 32)},
+		"audit_chain":        map[string]any{"seq": float64(41), "hash": strings.Repeat("cd", 32)},
+		"audit_domain_chain": map[string]any{"seq": float64(9), "hash": strings.Repeat("ef", 32)},
 	}
 	wantJSON, _ := json.Marshal(want)
 	gotJSON, _ := json.Marshal(got.Tombstone)
@@ -190,12 +195,13 @@ func TestTheTombstoneReplyCarriesEverythingTheRowHeld(t *testing.T) {
 	// No chain and no creator: null, not "" and not zero.
 	bare := heldTombstone()
 	bare.CreatedBy, bare.AuditChainSeq, bare.AuditChainHash = "", nil, nil
+	bare.AuditDomainChainSeq, bare.AuditDomainChainHash = nil, nil
 	fp.tombstone = bare
 	w = doDrop(f.chainFixture, tombPath(tombTenantID), f.adminKey, tombTenantID)
 	got = tombstoneReply{}
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
-	if got.Tombstone["audit_chain"] != nil || got.Tombstone["created_by"] != nil {
-		t.Errorf("a tombstone with no chain and no creator = %v; want both null", got.Tombstone)
+	if got.Tombstone["audit_chain"] != nil || got.Tombstone["audit_domain_chain"] != nil || got.Tombstone["created_by"] != nil {
+		t.Errorf("a tombstone with no chain and no creator = %v; want all null", got.Tombstone)
 	}
 }
 
@@ -227,7 +233,8 @@ func TestTheTombstoneDeleteIsLoggedAndNamesNoAuditTarget(t *testing.T) {
 		t.Fatalf("UNMEASURED: the handler logged nothing, so the checks below prove nothing: %q", out)
 	}
 	for _, field := range []string{tombTenantID, "acme", "bbbbbbbb-0000-4000-8000-000000000002", "clew-service", "operator:somebody",
-		"2026-10-30T04:00:00.123456Z", "audit_chain_seq=41", "audit_chain_hash=" + strings.Repeat("cd", 32), "deleted_by="} {
+		"2026-10-30T04:00:00.123456Z", "audit_chain_seq=41", "audit_chain_hash=" + strings.Repeat("cd", 32),
+		"audit_domain_chain_seq=9", "audit_domain_chain_hash=" + strings.Repeat("ef", 32), "deleted_by="} {
 		if !strings.Contains(out, field) {
 			t.Errorf("the WARN line does not carry %q: %s", field, out)
 		}
@@ -267,11 +274,11 @@ func TestATombstoneIsDeletedOverHTTPAgainstRealDatabases(t *testing.T) {
 			target, bystander := uuid.New(), uuid.New()
 			orgID := uuid.New()
 			orgName := "b3b2b-http-" + uuid.NewString()
-			seed := func(id uuid.UUID, createdBy any, seq, hash any) {
+			seed := func(id uuid.UUID, createdBy any, seq, hash, domainSeq, domainHash any) {
 				t.Helper()
-				if _, err := db.ExecContext(ctx, `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash)
-					VALUES (`+ph(1)+`,`+ph(2)+`,`+ph(3)+`,`+ph(4)+`,`+ph(5)+`,`+ph(6)+`,`+ph(7)+`)`,
-					id.String(), "tomb-"+id.String(), orgID.String(), createdBy, "operator:seed", seq, hash); err != nil {
+				if _, err := db.ExecContext(ctx, `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash)
+					VALUES (`+ph(1)+`,`+ph(2)+`,`+ph(3)+`,`+ph(4)+`,`+ph(5)+`,`+ph(6)+`,`+ph(7)+`,`+ph(8)+`,`+ph(9)+`)`,
+					id.String(), "tomb-"+id.String(), orgID.String(), createdBy, "operator:seed", seq, hash, domainSeq, domainHash); err != nil {
 					t.Fatalf("seed tombstone (%s): %v", dialect, err)
 				}
 			}
@@ -290,27 +297,27 @@ func TestATombstoneIsDeletedOverHTTPAgainstRealDatabases(t *testing.T) {
 				}
 				_, _ = db.Exec(`DELETE FROM admin.orgs WHERE name = `+ph(1), orgName)
 			})
-			seed(target, "clew-service", int64(41), chainHash)
-			seed(bystander, nil, nil, nil)
+			seed(target, "clew-service", int64(41), chainHash, int64(9), domainChainHash)
+			seed(bystander, nil, nil, nil, nil, nil)
 
 			// The row, read with plain SQL, before anything happens.
 			var name, org, createdBy, droppedBy string
 			var createdByNull sql.NullString
 			var droppedAt time.Time
-			var seq sql.NullInt64
-			var hash sql.NullString
+			var seq, domainSeq sql.NullInt64
+			var hash, domainHash sql.NullString
 			orgCol := "org_id::text"
 			if dialect == auth.DialectMSSQL {
 				orgCol = "CONVERT(NVARCHAR(36), org_id)"
 			}
-			if err := db.QueryRowContext(ctx, `SELECT name, `+orgCol+`, created_by, dropped_by, dropped_at, audit_chain_seq, audit_chain_hash
+			if err := db.QueryRowContext(ctx, `SELECT name, `+orgCol+`, created_by, dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash
 				FROM admin.tenant_tombstones WHERE dropped_tenant_id = `+ph(1), target.String()).
-				Scan(&name, &org, &createdByNull, &droppedBy, &droppedAt, &seq, &hash); err != nil {
+				Scan(&name, &org, &createdByNull, &droppedBy, &droppedAt, &seq, &hash, &domainSeq, &domainHash); err != nil {
 				t.Fatalf("read the row before the delete: %v", err)
 			}
 			createdBy = createdByNull.String
-			if name == "" || droppedBy != "operator:seed" || createdBy != "clew-service" || !seq.Valid || !hash.Valid {
-				t.Fatalf("UNMEASURED: the seeded row is not the one the checks below describe: %q %q %q %v %v", name, droppedBy, createdBy, seq, hash)
+			if name == "" || droppedBy != "operator:seed" || createdBy != "clew-service" || !seq.Valid || !hash.Valid || !domainSeq.Valid || !domainHash.Valid {
+				t.Fatalf("UNMEASURED: the seeded row is not the one the checks below describe: %q %q %q %v %v %v %v", name, droppedBy, createdBy, seq, hash, domainSeq, domainHash)
 			}
 
 			// KNOWN POSITIVE: while the tombstone stands, the id cannot be provisioned.
@@ -331,12 +338,14 @@ func TestATombstoneIsDeletedOverHTTPAgainstRealDatabases(t *testing.T) {
 			}
 			tb := got.Tombstone
 			chain, _ := tb["audit_chain"].(map[string]any)
+			domainChain, _ := tb["audit_domain_chain"].(map[string]any)
 			orgGot, _ := uuid.Parse(tb["org_id"].(string))
 			orgWant, _ := uuid.Parse(org)
 			switch {
 			case tb["tenant_id"] != target.String() || tb["name"] != name || orgGot != orgWant || tb["created_by"] != createdBy ||
 				tb["dropped_by"] != droppedBy || tb["dropped_at"] != droppedAt.UTC().Format(tombstoneTimeFormat) ||
-				chain["seq"] != float64(seq.Int64) || chain["hash"] != strings.TrimSpace(hash.String):
+				chain["seq"] != float64(seq.Int64) || chain["hash"] != strings.TrimSpace(hash.String) ||
+				domainChain["seq"] != float64(domainSeq.Int64) || domainChain["hash"] != strings.TrimSpace(domainHash.String):
 				t.Errorf("the reply is not the row that was deleted:\n reply %v\n row   name=%q org=%s created_by=%q dropped_by=%q dropped_at=%s seq=%d hash=%s",
 					tb, name, org, createdBy, droppedBy, droppedAt.UTC().Format(tombstoneTimeFormat), seq.Int64, strings.TrimSpace(hash.String))
 			}
