@@ -76,7 +76,7 @@ func TestAServiceGrantRefusalIsNeverServedFromTheCache(t *testing.T) {
 			a := &ServiceGrantStore{DB: db, Dialect: tc.dialect, TTL: time.Minute, now: clock}
 			b := &ServiceGrantStore{DB: db, Dialect: tc.dialect, TTL: time.Minute, now: clock}
 
-			must := func(label string, got, want bool) {
+			must := func(label string, want bool) {
 				t.Helper()
 				got, err := b.Granted(ctx, grantTestTenant, svc)
 				if err != nil {
@@ -90,30 +90,30 @@ func TestAServiceGrantRefusalIsNeverServedFromTheCache(t *testing.T) {
 			// A refusal is a decision, and it is NOT cached: the grant is
 			// inserted between two calls at the SAME frozen instant and the
 			// second must see it.
-			must("before the grant", false, false)
+			must("before the grant", false)
 			grantRow(t, db, tc.dialect, tc.table, svc, true)
-			must("a refusal re-read within the TTL", true, true)
+			must("a refusal re-read within the TTL", true)
 
 			// An allowed answer IS served from the cache, which is what makes the
 			// revoke window below observable: the row is gone and B still allows.
-			must("cached allowed", true, true)
+			must("cached allowed", true)
 			grantRow(t, db, tc.dialect, tc.table, svc, false)
-			must("revoke inside the TTL still succeeds", true, true)
+			must("revoke inside the TTL still succeeds", true)
 
 			// Invalidate acts in the calling process only; B's cache is untouched.
 			a.Invalidate(grantTestTenant)
-			must("another process's Invalidate does not reach B", true, true)
+			must("another process's Invalidate does not reach B", true)
 
 			// Past the TTL the allowed answer is re-read, and the row is gone.
 			now = now.Add(2 * time.Minute)
-			must("past the TTL", false, false)
+			must("past the TTL", false)
 
 			// Invalidate in the CALLING process drops an allowed answer at once.
 			grantRow(t, db, tc.dialect, tc.table, svc, true)
-			must("granted again", true, true)
+			must("granted again", true)
 			grantRow(t, db, tc.dialect, tc.table, svc, false)
 			b.Invalidate(grantTestTenant)
-			must("Invalidate drops the allowed answer at the same instant", false, false)
+			must("Invalidate drops the allowed answer at the same instant", false)
 		})
 	}
 }
