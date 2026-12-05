@@ -1140,9 +1140,23 @@ original run is therefore not delivered at an earlier step.
 | `out_ptr` | `i32` | Output buffer pointer |
 | `out_max_len` | `i32` | Output buffer capacity |
 
-The buffer receives a JSON object `{"name","payload","request_id"}`. One buffer
-rather than three out-params: three lengths plus a found flag do not fit an
-`i64` alongside each other.
+The buffer receives a JSON object `{"name","payload","request_id"}`, **plus an
+optional `"caller"` key, always the last key, present only when the update has a
+recorded caller** (cleat#4514). One buffer rather than three out-params: three
+lengths plus a found flag do not fit an `i64` alongside each other.
+
+`caller` is opaque JSON the host writes, and a guest that does not know it
+**must ignore it**. In this release its value is an object `{"sub":"<subject>"}`
+— the authenticated subject the edge resolved when the request arrived (`key:<id>`
+for an API key, `operator:<id>`, an OAuth session's subject, or `workflow:<id>`
+for a run-to-run delivery). It is not a verified end user; see
+`docs/reference/sdk-api.md`. Verified-identity (`obo`) fields are reserved and
+are **not written in this release**.
+
+The key is **additive and optional**, so `CurrentABIVersion` is unchanged: it
+bumps for a new import, a changed arity or a changed layout, and this is none of
+those — a JSON key inside an existing call. A guest built against ABI 1 that
+ignores the key and one that reads it are both correct.
 
 **Return packing:**
 
@@ -2044,6 +2058,7 @@ The Rust implementation at `examples/rust-workflow/src/` serves as a reference f
 
 | Version | Date | Changes |
 |---|---|---|
+| — | 2026-12-05 | **`cleat_poll_update`'s envelope carries the caller.** The buffer is `{"name","payload","request_id"}` plus an optional `"caller"` key, always last, present only when the update has a recorded caller (cleat#4514). Additive and optional: a guest that ignores it is unaffected, and `CurrentABIVersion` is unchanged. The Go and Python SDKs gain `UpdateCaller()` / `update_caller()`; the other SDKs' accessors are not in this release. |
 | — | 2026-11-19 | **`cleat_signal_workflow` now reports a refused delivery** (cleat#4102). The signal store's error used to be logged and dropped and the call returned 0. It now returns `errCode` 3 (delivery failed, retryable) or 4 (target not found, terminal, identical for a foreign and a nonexistent target) in the existing result word, delivers BEFORE recording, and records the outcome so replay returns it; the authorization refusal (`errCode` 2) is recorded the same way. Delivery is at-least-once. No signature changes. |
 | — | 2026-11-19 | **`cleat_await_promise`: a `timeout_ms` of zero or less now means do not wait** (cleat#4144). It used to suspend the run with a deadline of now, so every wake suspended again (the cleat#1331 loop). An already-settled promise is still returned; a pending one reports `timedOut` at once. The outcome is recorded as one event and a replay returns it from the record, never from a fresh look at the store; the same now holds for a `cleat_await_signals` of zero or less, which used to record nothing and, on replay, ran every durable call recorded after the poll a second time (cleat#4153; both defects are in v0.5.0). No signature change. |
 | — | 2026-11-18 | **`cleat_delete_cron` now returns the stop sentinel** (cleat#4083). A defer segment's workflow body, past recorded history, deleted a schedule from a real store; `DeleteCron` now consults `stopBeforeNewWork` like `ScheduleCron`. Its layout is `errCode` only, so bit 31 is the top bit of `errCode` and a guest that decodes first reads a refused delete as an error code, or, in a one-byte decoder, as success. §2.56 is unchanged. Added to the table above; re-derived with the query below, which differed from the table by exactly this one call. |
