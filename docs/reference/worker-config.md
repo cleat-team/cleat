@@ -934,14 +934,14 @@ cleat-worker --services-file /etc/cleat/services.json
 ```json
 {"services": {
   "billing":   {"url": "https://billing.internal", "grants": "open"},
-  "priorauth": {"url": "https://priorauth.internal/api", "grants": "open",
+  "priorauth": {"url": "https://priorauth.internal/api", "grants": "required",
                 "path_template": "/v1/{operation}", "operations": ["GetCoverage"]}}}
 ```
 
 | field | |
 |---|---|
 | `url` | required. `http` or `https`, with a host. **User-info, a query and a fragment are refused**: a URL is logged and hashed. |
-| `grants` | required. Only `"open"` is accepted in this release. `"required"` (default-deny) is refused at boot, because the file must never state a default-deny the worker does not apply. |
+| `grants` | required. `"open"` means any tenant on the worker may call the service. `"required"` is **default-deny**: only a tenant the operator has granted the service with `cleatctl service-grant add` may call it; an ungranted tenant and a call with no tenant in context are refused permanently before any request, and a grant-table read failure is transient. A `--service-endpoints` entry is always `open` and this field does not apply to it. The mode is part of the boot hash, so two workers that differ only in a service's `grants` report different hashes. See [`docs/operations/egress-policy.md`](../operations/egress-policy.md#per-tenant-service-grants). |
 | `path_template` | optional. Default route: `{url}/call/{service}/{operation}`. With a template: `{url}` + the template with `{operation}` replaced by the escaped operation. It must start with `/`, contain exactly one `{operation}`, no `?`, `#`, `%`, `\`, space or control character, no other brace, and no `.` or `..` segment. **`operations` is then required.** |
 | `operations` | optional without a template. An allowlist: each entry within `[a-zA-Z0-9._-]`, not exactly `.` or `..`, no duplicate, not empty. A call to an operation outside it is a permanent error raised **before any request is sent**, in the call, the `--idempotency-key-ops` replay and the `--ambiguity-lookup` lookup. |
 | `loopback` | optional, default `false`. Permit the declared host into the **loopback** class (`127.0.0.0/8`, `::1/128`). Without it a file entry resolving to loopback is refused, and the refusal names this field (`loopback: false`). A `--service-endpoints` entry keeps the class-blind exemption and ignores this. |

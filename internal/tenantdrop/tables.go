@@ -121,6 +121,9 @@ var PostgresTables = []Table{
 	// by the coverage test rather than by reading the function -- it is deleted
 	// correctly and was simply never counted. cleat#1644.
 	{"admin.tenant_egress_allow", `SELECT count(*) FROM admin.tenant_egress_allow WHERE tenant_id = $1`},
+	// ON DELETE CASCADE from admin.tenants, like the egress allowlist above:
+	// a dropped tenant's service grants go with it. cleat#4515 S4.
+	{"admin.tenant_service_grants", `SELECT count(*) FROM admin.tenant_service_grants WHERE tenant_id = $1`},
 	// ON DELETE CASCADE from admin.tenants (slack_workspace_tenant_id_fkey in
 	// migrations/postgres/001_schema.sql) (cleat#2230). Listed for
 	// the count, as tenant_domains and tenant_secrets are above: a dropped

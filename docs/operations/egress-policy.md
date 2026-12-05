@@ -251,9 +251,12 @@ cleat-worker --service-endpoints orders=http://orders.internal:8000
 - The same exemption covers `--bench-svc-url` (a benchmarking flag that sends
   every unregistered service name to one URL), and the calls the worker makes to a
   registered service for `--ambiguity-lookup` and `--idempotency-key-ops`.
-- The tenant's allowlist is not consulted, so any tenant on the worker may call
-  any registered service. A **non-empty** `--egress-allowlist` still applies, and
-  the host must be on it.
+- The tenant's *egress* allowlist is not consulted, so any tenant on the worker
+  may call an **open** registered service (every `--service-endpoints` entry, and
+  a file entry saying `grants: open`). A **non-empty** `--egress-allowlist` still
+  applies, and the host must be on it. A file entry saying `grants: required` is
+  callable only by a tenant the operator has granted it — see **Per-tenant
+  service grants** below.
 - `--plugin-egress-allow-private` is not consulted and is not needed.
 - Link-local and metadata addresses are refused, with the "cannot be exempted"
   wording (`TestARegisteredEndpointStillCannotReachInstanceMetadata`,
@@ -329,6 +332,74 @@ cleat-worker --service-endpoints orders=http://orders.internal:8000
   and a lookup under `--ambiguity-lookup` still cuts a `200` there silently, now
   at the per-service limit (READ, `ResolveCall`). A redirect is never followed
   (`TestARegisteredServiceCallDoesNotFollowARedirect`).
+
+## Per-tenant service grants
+
+A service declared in a `--services-file` carries a `grants` mode (cleat#4515
+S4). `"grants":"required"` is **default-deny**: the tenant must have a row in
+`admin.tenant_service_grants` for that service name. `"grants":"open"`, and every
+`--service-endpoints` entry, is callable by any tenant on the worker. The mode is
+required, there is no default, and it is part of the boot hash — two workers that
+differ only in a service's `grants` report different `service declarations`
+hashes.
+
+Manage grants with `cleatctl`:
+
+```
+cleatctl service-grant list   <tenant-uuid>
+cleatctl service-grant add    <tenant-uuid> <service> [service...]
+cleatctl service-grant remove <tenant-uuid> <service> [service...]
+```
+
+The command cannot know which services a worker declares: it writes rows the
+worker matches by name, and a name no worker declares grants nothing. It refuses
+a name outside `[a-zA-Z0-9_-]` (in particular a dot, which separates a service
+from its operation) rather than storing a row the worker could never match.
+
+- **An ungranted tenant is refused permanently, before any request is sent.**
+  The refusal names the service (`tenant is not granted service "billing"`) and
+  is in the E005 permanent list in
+  [`docs/reference/error-codes.md`](../reference/error-codes.md). MEASURED with a
+  counting server that saw zero requests, plus a cross-tenant known-positive on
+  the same worker and service
+  (`TestAServiceFileEntryRequiresAGrantAndALegacyEntryDoesNot`).
+- **A call with no tenant in context is refused permanently.** A per-tenant grant
+  cannot be satisfied without a tenant, and guessing a default tenant would be
+  worse than refusing. MEASURED, zero requests
+  (`TestATenantlessCallToARequiredServiceIsRefused`).
+- **A grant-table read failure is transient and names the read.** An outage is
+  not a grant decision: the error says `reading the tenant's service grants` and
+  the retry after the outage succeeds. MEASURED
+  (`TestAGrantReadFailureIsTransientAndNamesTheRead`).
+- **The grant is checked before any secret is resolved and before any dial.**
+  MEASURED (`TestARefusedServiceCallResolvesNoSecret`).
+- **A grant takes effect on the next call on every worker; a revoke reaches
+  every worker within one grant-cache TTL, 30 s by default.** During that window
+  a call may still succeed — **this document promises nothing stronger.** The
+  asymmetry is deliberate: only an "allowed" answer is cached, a "not granted"
+  answer is always re-read before the call is refused, so a refusal is never
+  decided on stale data. MEASURED, both halves, with a frozen clock
+  (`TestAServiceGrantRefusalIsNeverServedFromTheCache`).
+- **A revoke between the first attempt and an `--idempotency-key-ops` replay
+  makes the replay answer "cannot say".** The call stays `[AMBIGUOUS]` until the
+  operator re-grants the service or resolves it; no request is re-sent. MEASURED,
+  zero requests (`TestARevokedGrantMakesTheReplayCannotSay`).
+- **The two other callers are not covered.** `--ambiguity-lookup` (`ResolveCall`)
+  is a lookup about a call already sent under a grant, and `--bench-svc-url` is
+  benchmark-only; neither consults the store (design rows 4 and 22). READ.
+- The service name is compared **exactly** on every dialect: PostgreSQL's
+  `text` equality is exact and MySQL/SQL Server carry an explicit binary column
+  collation, because the worker's declaration map is an exact Go map. A grant for
+  `billing` does not admit a separately declared `Billing`. MEASURED on
+  PostgreSQL and pinned statically for all three
+  (`TestAMiscasedServiceNameIsNotTheSameGrant`,
+  `TestTheGrantColumnsAreComparedExactlyInEveryDialect`).
+- `admin.tenant_service_grants` mirrors `admin.tenant_egress_allow`: a
+  `(tenant_id, service)` primary key, a foreign key to `admin.tenants` with
+  `ON DELETE CASCADE` (so dropping a tenant leaves no grant), and an explicit
+  `tenant_id` predicate on every read rather than a row-level policy. MEASURED:
+  the tenant-drop census asserts the seeded grant row is gone
+  (`TestEveryTenantOwnedTableIsEmptiedByDropTenant`).
 
 ## What this is not
 

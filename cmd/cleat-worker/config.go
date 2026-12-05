@@ -673,9 +673,10 @@ var (
 			"and the non-overridable floor. A malformed entry stops the worker at boot.")
 	servicesFileFlag = flag.String("services-file", "",
 		"Path to a JSON file declaring services: {\"services\":{\"<name>\":{\"url\":\"https://...\","+
-			"\"grants\":\"open\",\"path_template\":\"/v1/{operation}\",\"operations\":[\"GetCoverage\"]}}}. "+
+			"\"grants\":\"required\",\"path_template\":\"/v1/{operation}\",\"operations\":[\"GetCoverage\"]}}}. "+
 			"Merged with --service-endpoints; a name in both is refused. url and grants are required "+
-			"(grants: only \"open\" in this release); path_template needs operations; an operation "+
+			"(grants: \"open\" or \"required\"; \"required\" is default-deny and needs "+
+			"`cleatctl service-grant add`); path_template needs operations; an operation "+
 			"outside operations is refused before any request is sent. An unknown field is a boot "+
 			"error. An entry reaches loopback or private (RFC1918-and-like) space only when it sets "+
 			"\"loopback\":true or \"private\":true; both default false, so a file entry is narrower "+

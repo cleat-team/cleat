@@ -67,7 +67,7 @@ same tenant-bearing table count.**
 
 | | PostgreSQL | SQL Server | MySQL |
 |---|---|---|---|
-| tenant-bearing tables | 27 | 21 | 21 |
+| tenant-bearing tables | 30 | 22 | 22 |
 | RLS / filter predicates | **23** (`ENABLE` + `FORCE`) | **15** | **0** |
 | policies | 23 | 14 | — |
 | **write-blocking predicates** | n/a (`FORCE` covers writes) | **14** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
@@ -99,10 +99,30 @@ predicate form (`migrations/mssql/optional/cross_tenant_claim.sql`, which admits
 `cleat_admin` members; `--claim-across-tenants` does not need it) bypass BLOCK
 exactly as they bypass FILTER, since both share the one predicate function.
 
-**PostgreSQL's 23 of 27 is deliberate, not partial.** The four without RLS are
+**PostgreSQL's 23 of 30 is deliberate, not partial.** The five without RLS are
 the tenant registry itself — `admin.tenants`, `admin.tenant_api_keys`,
 `admin.tenant_roles`, `admin.tenant_egress_allow` — which live in the `admin`
-schema and describe tenants rather than belonging to one.
+schema and describe tenants rather than belonging to one, plus
+`admin.tenant_service_grants` (cleat#4515 S4), which carries an explicit
+`tenant_id` predicate on every read instead of a policy.
+
+**Re-derived 2026-12-04 (cleat#4515 S4).** The PostgreSQL cell is MEASURED on a
+live database built from `migrations/` to head; non-partition tables with a
+`tenant_id` column in `public` or `admin`:
+
+```sql
+SELECT count(*) FROM information_schema.columns c
+  JOIN pg_class k ON k.relname = c.table_name
+  JOIN pg_namespace n ON n.oid = k.relnamespace AND n.nspname = c.table_schema
+ WHERE c.column_name = 'tenant_id' AND c.table_schema IN ('public','admin')
+   AND k.relkind = 'r' AND NOT k.relispartition;   -- 30
+```
+
+That supersedes the 27 recorded on 2026-10-09, which had already drifted: the
+PostgreSQL-only change-feed tables (cleat#4553) landed after it was last
+measured. The SQL Server and MySQL cells are DERIVED, not measured — the same
+count on those dialects' migrations, moved by the one tenant-bearing table this
+release adds — and are confirmed only when the multi-database CI jobs run.
 
 **MySQL's zero is a property of MySQL.** There is no row-level security feature
 to use: `CREATE POLICY` is a syntax error on 8.4. Emulating it through a view

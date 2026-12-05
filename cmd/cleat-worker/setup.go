@@ -263,6 +263,15 @@ type loopContext struct {
 // dbServiceCaller
 // ---------------------------------------------------------------------------
 
+// serviceGrantChecker answers "may this tenant call this service?".
+//
+// *engine.ServiceGrantStore is the production implementation; the interface
+// exists so the call-path tests answer without a database, and so a store that
+// fails the test if called can prove a path does not consult it. cleat#4515 S4.
+type serviceGrantChecker interface {
+	Granted(ctx context.Context, tenant, service string) (bool, error)
+}
+
 // dbServiceCaller implements engine.ServiceCaller for the worker.
 type dbServiceCaller struct {
 	store       engine.WorkflowStore
@@ -329,6 +338,12 @@ type dbServiceCaller struct {
 	// guest-initiated fetch, which is the correct behaviour for a worker
 	// that was not given one: an absent policy is not permission.
 	egressAllow *engine.TenantEgressStore
+
+	// serviceGrants answers the per-tenant grant question for a service whose
+	// declaration says grants: required. Nil fails CLOSED: a required service is
+	// refused, never opened. An open service, and every legacy
+	// --service-endpoints entry, never consults it. cleat#4515 S4.
+	serviceGrants serviceGrantChecker
 
 	// operatorEgress is the DEPLOYMENT's egress policy, from
 	// --egress-allowlist. Nil or empty permits every public host -- the
@@ -410,6 +425,54 @@ func (c *dbServiceCaller) CallWithIdempotencyKey(ctx context.Context, service, o
 	return c.call(ctx, service, operation, requestJSON, idempotencyKey)
 }
 
+// requireGrant refuses a call to a grants: required service the tenant has not
+// been granted. cleat#4515 S4.
+//
+// PERMANENT for "no tenant" and "not granted" (neither can change without an
+// operator or the workflow changing, so a retry spends a budget on a typo).
+// TRANSIENT for a read failure: a database outage is not a grant decision, and
+// the retry after it succeeds. An open service, and every legacy
+// --service-endpoints entry, never consults the store.
+//
+// Called BEFORE resolveSecrets and before any dial in both callers, so a
+// refused call resolves no secret and sends no request.
+func (c *dbServiceCaller) requireGrant(ctx context.Context, d serviceDecl, service string) error {
+	switch d.grants {
+	case serviceGrantsOpen:
+		return nil
+	case serviceGrantsRequired:
+		// The check below.
+	default:
+		// The zero value must not mean permission. No production path reaches
+		// this -- parseServiceEndpoints sets "open", the file loader sets one of
+		// the two modes, and the --bench-svc-url fall-through sets "open" -- so
+		// this arm guards a future writer, not a deployment. It is a refusal
+		// rather than a return nil because an unknown grants mode is not a mode
+		// anybody decided.
+		return engine.NewPermanentError("", "", fmt.Errorf(
+			"service %q: grants mode %q is not one this worker applies", service, d.grants))
+	}
+	tid, ok := tenantctx.From(ctx) // ok, NOT uuid == uuid.Nil: the default tenant is ok=true
+	if !ok {
+		return engine.NewPermanentError("", "", fmt.Errorf(
+			"service %q requires a grant and this call has no tenant", service))
+	}
+	if c.serviceGrants == nil {
+		return engine.NewPermanentError("", "", fmt.Errorf(
+			"service %q requires a grant but this worker has no service-grant store", service))
+	}
+	granted, err := c.serviceGrants.Granted(ctx, tid.String(), service)
+	if err != nil {
+		return engine.NewTransientError("", "", fmt.Errorf(
+			"service %q: reading the tenant's service grants: %w", service, err))
+	}
+	if !granted {
+		return engine.NewPermanentError("", "", fmt.Errorf(
+			"tenant is not granted service %q", service))
+	}
+	return nil
+}
+
 func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJSON, idempotencyKey string) (string, error) {
 	// THE OPERATIONS ALLOWLIST COMES FIRST, before a tenant secret is
 	// substituted into a request that is then refused and before any dial.
@@ -417,6 +480,12 @@ func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJ
 	// does below. cleat#4515.
 	if !(service == "http" && operation == "fetch") {
 		if d, ok := c.serviceEndpoints[service]; ok {
+			// The GRANT comes first: an ungranted tenant learns nothing about
+			// the service's operations list, and no secret is resolved for a
+			// call that is going to be refused. cleat#4515 S4.
+			if err := c.requireGrant(ctx, d, service); err != nil {
+				return "", err
+			}
 			if err := d.permits(service, operation); err != nil {
 				return "", err
 			}
@@ -834,6 +903,14 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		// validation ran, same reasoning as ResolveCall's identical guard.
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: no endpoint registered for service %q",
 			service, operation, service)
+	}
+
+	// The grant is checked BEFORE any secret is resolved and before any dial,
+	// like the first dispatch. A refusal here leaves the call [AMBIGUOUS] --
+	// IdempotencyReplayCannotSay with the error -- until the operator re-grants
+	// or resolves it. cleat#4515 S4, design section 4.
+	if err := c.requireGrant(ctx, d, service); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
 	if err := refuseDotSegments(service, operation); err != nil {
@@ -2555,6 +2632,10 @@ type Worker struct {
 	// egressAllow answers "which hosts may this tenant's workflows reach".
 	// Nil denies every guest-initiated fetch. cleat#1565.
 	egressAllow *engine.TenantEgressStore
+
+	// serviceGrants answers "may this tenant call this service?" for a service
+	// declared grants: required. Nil fails CLOSED. cleat#4515 S4.
+	serviceGrants serviceGrantChecker
 
 	// operatorEgress answers "which hosts may this DEPLOYMENT reach at all".
 	// Egress needs both this and the tenant's permission. cleat#1565.
@@ -4323,6 +4404,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		ambiguityLookup:    w.ambiguityLookup,
 		idempotencyKeyOps:  w.idempotencyKeyOps,
 		egressAllow:        w.egressAllow,
+		serviceGrants:      w.serviceGrants,
 		operatorEgress:     w.operatorEgress,
 		privateHosts:       w.privateHosts,
 		egress:             w.egress,

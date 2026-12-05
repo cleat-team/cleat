@@ -193,7 +193,21 @@ result and its body is returned; an empty `204` returns `null`
 - a success reply whose body is over 1048576 bytes
   (`TestARegisteredServiceCallRefusesABodyOverTheCap`);
 - any `3xx`, which is not followed, and whose `Location` is not copied into the
-  error (`TestARegisteredServiceCallDoesNotFollowARedirect`).
+  error (`TestARegisteredServiceCallDoesNotFollowARedirect`);
+- a call to a service declared `grants: required` in the `--services-file` by a
+  tenant the operator has not granted it to (`cleatctl service-grant add`), and
+  any such call with no tenant in context — these carry no operation, so
+  `CleatError.Error` passes the message through **without** a `call: ` prefix
+  (`TestAServiceFileEntryRequiresAGrantAndALegacyEntryDoesNot`,
+  `TestATenantlessCallToARequiredServiceIsRefused`; READ, `engine/errors.go`);
+- a `grants: required` call on a worker built with no service-grant store, and a
+  `grants` mode that is neither `open` nor `required` — neither is reachable from
+  a configuration the worker accepts, so these say the worker was built wrong
+  rather than that the tenant is ungranted.
+
+A read failure of the grant table is **transient** and names the read: an outage
+is not a grant decision, and the retry after it succeeds
+(`TestAGrantReadFailureIsTransientAndNamesTheRead`).
 
 Any other status makes the call raise in the workflow, as `serviceStatusError`
 decides it (READ): a service's structured error body states its own
