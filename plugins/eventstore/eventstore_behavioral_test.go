@@ -694,16 +694,53 @@ func TestES_Append_InvalidJSON(t *testing.T) {
 }
 
 // ===========================================================================
-// RegisterHostFunctions — not implemented by eventstore, verify no crash
+// RegisterHostFunctions — read, and later append
 // ===========================================================================
 
+// esFuncRegistry records each registered function AND its options: the flag
+// assertions below read opts["read"].Idempotent, which a registry that kept
+// only the func would silently drop.
 type esFuncRegistry struct {
 	funcs map[string]plugin.PluginFunc
+	opts  map[string]plugin.FuncOptions
 }
 
 func (r *esFuncRegistry) Register(opts plugin.FuncOptions, fn plugin.PluginFunc) error {
 	r.funcs[opts.Name] = fn
+	r.opts[opts.Name] = opts
 	return nil
+}
+
+func newESFuncRegistry() *esFuncRegistry {
+	return &esFuncRegistry{
+		funcs: make(map[string]plugin.PluginFunc),
+		opts:  make(map[string]plugin.FuncOptions),
+	}
+}
+
+// TestES_RegisterHostFunctionsRegistersRead pins row 6 of the design's answer
+// table: read is Idempotent and not SameValueOnReplay, so a replay serves the
+// recorded answer instead of a page the stream may since have grown.
+func TestES_RegisterHostFunctionsRegistersRead(t *testing.T) {
+	p, _, _ := newESPlugin(t)
+	reg := newESFuncRegistry()
+	if err := p.RegisterHostFunctions(reg); err != nil {
+		t.Fatalf("RegisterHostFunctions: %v", err)
+	}
+	if _, ok := reg.funcs["read"]; !ok {
+		t.Fatalf("read was not registered; got %v", keysOf(reg.funcs))
+	}
+	if o := reg.opts["read"]; !o.Idempotent || o.SameValueOnReplay {
+		t.Errorf("read options: Idempotent=%v SameValueOnReplay=%v, want true/false", o.Idempotent, o.SameValueOnReplay)
+	}
+}
+
+func keysOf(m map[string]plugin.PluginFunc) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 // ===========================================================================

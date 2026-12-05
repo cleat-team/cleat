@@ -85,7 +85,10 @@ func (p *Plugin) Migrations() []plugin.Migration {
 			//     would silently widen every SSE read to every tenant, which is
 			//     the class of answer this mechanism exists to make impossible.
 			//
-			// eventstore registers no host calls, so the cleat#1492 path that
+			// eventstore registered no host calls when this migration was
+			// written; the host functions added by cleat#4518 S4 run on a
+			// context the engine tenant-scopes
+			// (engine/plugin_call_context.go), so the cleat#1492 path that
 			// featureflags needed does not arise here.
 			Version:      2,
 			TenantScoped: []string{"event_stream"},
