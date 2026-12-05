@@ -601,6 +601,23 @@ func (p *Plugin) append(ctx context.Context, in AppendInput) (AppendOutput, erro
 		return AppendOutput{}, fmt.Errorf("eventstore: append: quota: tenant is at %d events / %d bytes", count, used)
 	}
 
+	// The write rate (row 13), after the quota and before the write. Like the
+	// quota refusal, a re-execution answers its stored result rather than
+	// refusing a write that happened (D3).
+	if !p.allowAppend(tid) {
+		if dedup {
+			var out AppendOutput
+			ok, rerr := p.replayIfStored(ctx, tid, token, &out)
+			if rerr != nil {
+				return AppendOutput{}, fmt.Errorf("eventstore: append: %w", rerr)
+			}
+			if ok {
+				return out, nil
+			}
+		}
+		return AppendOutput{}, fmt.Errorf("eventstore: append: rate_limited: tenant is over %g writes/s", appendRatePerSecond)
+	}
+
 	var seq int64
 	var lastErr error
 	backoff := 5 * time.Millisecond
@@ -727,4 +744,59 @@ func (p *Plugin) replayIfStored(ctx context.Context, tid uuid.UUID, token string
 		return false, fmt.Errorf("decoding the stored result: %w", err)
 	}
 	return true, nil
+}
+
+// ---------------------------------------------------------------------------
+// The write rate (design row 13)
+// ---------------------------------------------------------------------------
+
+// appendRatePerSecond is the owner's per-tenant write rate (row 13, answered
+// 2026-12-04): 50 writes a second, burst 50. A var so a test can tighten it.
+var appendRatePerSecond = 50.0
+
+// rateBucket is one tenant's token bucket: capacity and refill are both
+// appendRatePerSecond, so a steady 50/s is admitted and a burst of 50 is
+// allowed after an idle period.
+type rateBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// allowAppend takes one token from the tenant's bucket and reports whether the
+// append may proceed.
+//
+// HONEST SCOPE: the bucket bounds ONE WORKER PROCESS. N worker processes bound
+// a tenant at N x appendRatePerSecond. A shared bucket would need a table and a
+// statement per append; row 13 licenses deferring that only with this residual
+// written down, and the cross-process claim is UNMEASURED. The map grows one
+// small entry per tenant that has ever appended.
+func (p *Plugin) allowAppend(tid uuid.UUID) bool {
+	p.rateMu.Lock()
+	defer p.rateMu.Unlock()
+
+	now := time.Now
+	if p.now != nil {
+		now = p.now
+	}
+	t := now()
+	if p.rateBuckets == nil {
+		p.rateBuckets = make(map[uuid.UUID]*rateBucket)
+	}
+	b := p.rateBuckets[tid]
+	if b == nil {
+		b = &rateBucket{tokens: appendRatePerSecond, last: t}
+		p.rateBuckets[tid] = b
+	}
+	if elapsed := t.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens += elapsed * appendRatePerSecond
+		if b.tokens > appendRatePerSecond {
+			b.tokens = appendRatePerSecond
+		}
+	}
+	b.last = t
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
