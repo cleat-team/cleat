@@ -76,8 +76,8 @@ func (p *Plugin) Run(ctx context.Context) error {
 	}
 }
 
-// sweep deletes every token older than dedupRetention across every tenant and
-// returns how many rows it removed.
+// sweep deletes every token older than dedupRetentionDays (30 days) across
+// every tenant and returns how many rows it removed.
 //
 // THE CONTEXT IS MARKED HERE, not in Run. plugins/tenantlifecycle's sweep
 // records why (cleat#2340): a direct sweep(ctx) call is the natural way to unit
