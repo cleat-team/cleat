@@ -303,16 +303,17 @@ reproducible once a future migration exists.
 | candidate | index build (ms) | stmt 2 median ms | stmt 2 buffers | stmt 2 removed by filter | stmt 3 ms | transaction ms | plan |
 |---|---|---|---|---|---|---|---|
 | *(none — the baseline)* | — | 32.1 | 17,944 | 874,992 | 26.9 | 150.0 | `Sort` over `Parallel Seq Scan` |
-| `(tenant_id, xid, seq)` | 332 | 33.3 | 17,944 | 874,998 | 26.4 | 201.8 | still `Sort` over a scan — **not used for the order** |
+| `(tenant_id, xid, seq)` | 332 | 33.3 | 17,944 | 874,998 | 26.4 | 201.8 | **not used at all** — the plan is identical to the baseline |
 | `(tenant_id, changed_at, xid, seq)` | 286 | **22.6** | **3,800** | **0** | 32.2 | 166.1 | `Parallel Index Only Scan` on it, then `Sort` |
 
 **Neither candidate meets a bar, so neither ships.** The `changed_at`-leading index is the one that helps: it removes
 the 874,992-row filter rejection and cuts statement 2's buffers 4.7× and its time 1.4×, because the index carries the
 cutoff predicate — **but it cannot serve `ORDER BY xid::text DESC`, so the sort remains**, and the result is still 22.6
-ms and 3,800 buffers against bars of 250 ms and 50,000. The `tenant_id`-leading candidate changes nothing at one tenant
-(the same scan order as the primary key, and the statement does not order by `xid` numerically) and made the transaction
-*slower* in this run (201.8 ms against 150.0 ms) — consistent with a wider index the planner scans without using for the
-order.
+ms and 3,800 buffers against bars of 250 ms and 50,000. The `tenant_id`-leading candidate is **not used**: the plan is
+the same `Sort` over a `Parallel Seq Scan` as the baseline, with the same 17,944 buffers and a cost estimate within
+0.03 %, so its 33.3 ms (and the transaction's 201.8 ms) is run-to-run noise on a shared machine, not a cost of the
+index. The direction is the one the issue predicted — a tenant-leading index cannot help at one tenant — though the
+baseline here is a sequential scan rather than the primary key, because the order is textual.
 
 **The `CREATE INDEX` build times for the operator-facing upgrade cost**: 332 ms and 286 ms at 1,000,000 rows; **1,994 ms**
 and **1,361 ms** at 5,000,000 rows (MEASURED, timed around the statement on `first_5m`'s table, then dropped). No
