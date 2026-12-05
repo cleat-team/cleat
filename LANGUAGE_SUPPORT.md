@@ -205,6 +205,15 @@ drives the pipeline.
   integrations are built, not just planned.
 - Cron scheduling shipped 2026-08-09 (#450) — Python workflows can register
   cron triggers via the `durable-cron` WIT interface.
+- An update that arrives while a Python workflow is inside
+  `wait_for_event`/`wait_for_event_ms` is handled at the wake that follows it,
+  and the wait still ends at its original deadline (cleat#4539). A Python run is
+  held in memory, and since cleat#4750 a held `WaitForEvent` slice's recheck also
+  reads pending updates, so an update that arrives during a held slice is handled
+  at its arrival within one recheck; one placed after the hold's last recheck is
+  handled at the slice's expiry. **MEASURED** for a Go guest in cleat#4750;
+  **READ** for Python (the SDK's unit tests fake the binding, and no Python guest
+  executes an interrupted wait yet).
 
 **Known residual gaps** (see `tiers.yaml`'s `sdk-python` note, carried from
 its tier-2 history):

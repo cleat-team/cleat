@@ -105,6 +105,11 @@ DURABLE_LEAVES: set[str] = {
     "send_signal_and_wait",
     "reply_to_signal",
     "await_signals_with_quorum",
+    # The waits (cleat#4539). Both are durable leaves: a helper whose only host
+    # call is a wait is a leaf caller, which puts it in the determinism scope
+    # exactly as await_signals does.
+    "wait_for_event",
+    "wait_for_event_ms",
     # Child workflows
     "child_workflow",
     "child_workflow_with_options",

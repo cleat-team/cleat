@@ -354,20 +354,19 @@ var stopSurfaces = map[string]stopSurface{
 		// defer segment it would leave a terminated workflow waiting for a
 		// signal instead of finishing its cleanup.
 		//
-		// No WIT function, and the constant matters: cleat_wait_for_event has
-		// never been declared in cleat.wit, so a component guest cannot call it
-		// and there is no signature that could carry the refusal --
-		// reasonNotInTheComponentWorld. (The other shape was a call the world DOES
-		// declare and declared with out-pointers -- DurableAwaitSignals until
-		// cleat#3786, §3.267 -- and it is not this one.)
+		// Both WIT functions it serves are declared now (cleat#4539, the Python
+		// half): cleat:host-calls/durable-wait's durable-wait-for-event and
+		// durable-wait-for-event-resumable, both result<string, call-failure>.
+		// Until that commit the loop had no declaration to name and carried
+		// reasonNotInTheComponentWorld; the Python SDK binds both calls, so
+		// neither the "not in the component world" reason nor the old
+		// "the Python SDK does not bind this call at all" note is true any more.
 		//
 		// No `py`, which follows rather than being an omission: `py` exists to
-		// substitute for the guarantee a result<...> return provides, and there
-		// is no WIT return here to substitute for. The Python SDK does not bind
-		// this call at all -- see pythonUnboundBaseline.
+		// substitute for the guarantee a result<...> return provides, and both
+		// functions carry that return already.
 		adapters: []string{"WaitForEvent", "WaitForEventResumable"},
-		wit:      nil,
-		witWhy:   reasonNotInTheComponentWorld,
+		wit:      []string{"durable-wait-for-event", "durable-wait-for-event-resumable"},
 	},
 }
 

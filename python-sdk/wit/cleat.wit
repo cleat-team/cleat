@@ -51,6 +51,10 @@ interface outcomes {
     /// dispatch used to drop it along with the error itself, so a Python
     /// workflow could not have told the two apart even if it had seen the
     /// failure. Zero means the host offered no classification.
+    ///
+    /// Nine is the interrupted wait of ``durable-wait`` (ABI.md 2.61): an
+    /// OUTCOME, not a failure -- the guest dispatches its updates and calls
+    /// again. Every other value is a failure.
     record call-error {
         code: u32,
         message: string,
@@ -537,6 +541,46 @@ interface durable-cron {
     durable-list-crons: func() -> string;
 }
 
+/// Wait for an external event that a plugin claims (ABI.md 2.60 and 2.61).
+///
+/// ``ok`` carries the claimed event's JSON output. ``err(call-failure.suspended)``
+/// is the engine stopping the workflow: the guest must unwind. ``err(failed(...))``
+/// is a host error -- a claim whose output is not claim-shaped, a write that failed,
+/// or the timeout being exhausted, which ABI.md 2.60 reports as a failed call.
+///
+/// THE RESUMABLE FORM HAS ONE MORE OUTCOME, AND IT IS NOT A FAILURE. It returns
+/// ``err(failed(call-error{code: 9, message: "D,K"}))``: ``code`` is the packed
+/// ABI's ``callErrorCode`` (``callErrorUpdatePending``, engine/callerrors.go) and
+/// ``message`` is two base-10 integers separated by a comma, not JSON. ``D`` is the
+/// absolute durable deadline of the whole wait, unchanged however many times it is
+/// interrupted; ``K`` is the attempt the next call continues from. The guest runs
+/// its ordinary update dispatch and then calls again with ``D`` and ``K``, so the
+/// wait still ends at the deadline it first asked for.
+interface durable-wait {
+    use outcomes.{call-failure};
+
+    /// Wait for an external event. The host never interrupts this one.
+    durable-wait-for-event: func(
+        plugin: string,
+        function: string,
+        input: string,
+        names: string,
+        timeout-ms: u64,
+    ) -> result<string, call-failure>;
+
+    /// The resumable form (ABI.md 2.61): the same wait, which may return the
+    /// interrupted outcome described above.
+    durable-wait-for-event-resumable: func(
+        plugin: string,
+        function: string,
+        input: string,
+        names: string,
+        timeout-ms: u64,
+        deadline-ms: u64,
+        start-attempt: u64,
+    ) -> result<string, call-failure>;
+}
+
 /// World definition for a cleat workflow WASM component.
 ///
 /// A cleat workflow component imports all host-call interfaces and
@@ -559,6 +603,7 @@ world cleat-workflow {
     import durable-extended-lifecycle;
     import durable-fetch;
     import durable-cron;
+    import durable-wait;
 
     /// What the guest did with the segment.
     ///

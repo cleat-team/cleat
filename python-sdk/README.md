@@ -72,7 +72,7 @@ The decorator generates a WASM export wrapper conforming to the Cleat ABI (`(arg
 
 ## HostCalls overview
 
-The `HostCalls` class binds 49 WASM host function imports, grouped by category below.
+The `HostCalls` class binds 51 WASM host function imports, grouped by category below.
 The number is derived, not counted by hand -- see "Deriving the surface" at the end
 of this file, because it was 36 here for long enough to be copied into three more
 places.
@@ -102,6 +102,7 @@ places.
 - `await_signals(signal_names, timeout_seconds) -> SignalResult` -- wait for external signals; `0` or less does not wait (a signal already waiting is returned, otherwise `timed_out` at once), `None` waits without a limit, and `await_signals_ms` is the milliseconds form (`None` or `INFINITE_TIMEOUT_MS` for no limit)
 - `poll_signal(name) -> (payload, found)` -- non-blocking signal check
 - `poll_cancellation() -> (cancelled, reason)` -- check for cancellation
+- `wait_for_event(plugin, function, input_json, signal_names, timeout_seconds) -> str` -- wait for an event a plugin claims (ABI.md 2.60/2.61); an update that arrives during the wait is handled at the wake that follows it, and the wait still ends at its original deadline (cleat#4539). There is **no unlimited form**: `None` is refused with a `ValueError` because the host's deadline arithmetic wraps. `wait_for_event_ms` is the milliseconds form
 
 ### Child Workflows
 - `child_workflow(name, input) -> str` -- start child workflow, returns run ID
@@ -464,7 +465,7 @@ not an event: it is the value the run held at its last segment boundary.
 
 ## Unit Differences (Cleat vs. Other Frameworks)
 
-The Python SDK's timeouts are in **seconds**, the same as Temporal's and DBOS's Python APIs. Each call that takes a timeout has a `_ms` variant (`sleep_ms`, `await_signals_ms`, `await_promise_ms`) for the millisecond form, and the WASM host ABI underneath uses `i64` milliseconds throughout. The two are easy to mix up, and the cost is not a failure: `h.sleep(5000)` is a legal call that suspends the workflow for about 83 minutes.
+The Python SDK's timeouts are in **seconds**, the same as Temporal's and DBOS's Python APIs. Each call that takes a timeout has a `_ms` variant (`sleep_ms`, `await_signals_ms`, `await_promise_ms`, `wait_for_event_ms`) for the millisecond form, and the WASM host ABI underneath uses `i64` milliseconds throughout. The two are easy to mix up, and the cost is not a failure: `h.sleep(5000)` is a legal call that suspends the workflow for about 83 minutes.
 
 | Framework | Sleep Unit | Example |
 |-----------|-----------|---------|
@@ -858,7 +859,7 @@ Decorator similar to `@cleat_entry` but for entity workflows (virtual objects). 
 
 ### `HostCalls`
 
-Core class binding the 49 WASM host function imports (derived -- see "Deriving the
+Core class binding the 51 WASM host function imports (derived -- see "Deriving the
 surface"). Each method handles the pointer+length string protocol and bit-packed `i64` result decoding per the Cleat ABI. The host runtime guarantees deterministic replay — all side effects are recorded in the event history.
 
 ### Result types
@@ -973,17 +974,27 @@ print(len({a.asname for n in ast.walk(t) if isinstance(n, ast.ImportFrom)
 EOF
 ```
 
-Parse, do not grep. A regex over `_import_*` returns **52**, and three of those are
-names inside comments stating the import does **not** exist:
+Parse, do not grep. A regex over `_import_*` also finds names in comments that state
+an import does **not** exist, and a stub for a call that was never imported, so it
+always returns more names than the parse. Derive both and diff them:
 
 ```
-# There is no _import_cleat_register_query_handler here (removed 2026-08-09).
-# There is no _import_cleat_send_signal_and_wait or
-# _import_cleat_reply_to_signal here (removed 2026-09-06, ...)
+python3 - <<'EOF'
+import ast, pathlib, re
+src = pathlib.Path('python-sdk/cleat_sdk/host_calls.py').read_text()
+t = ast.parse(src)
+bound = {a.asname for n in ast.walk(t) if isinstance(n, ast.ImportFrom)
+         for a in n.names if a.asname and a.asname.startswith('_import_')}
+loose = set(re.findall(r'\b(_import_[a-z0-9_]+)\b', src))
+print(len(bound), 'bound;', len(loose), 'matched; not bindings:', sorted(loose - bound))
+EOF
 ```
 
-A text search cannot tell a binding from a sentence denying one.
+A text search cannot tell a binding from a sentence denying one. (Measured
+2026-12-04 with the waits bound: `51 bound; 55 matched`, four not bindings -- three
+comment denials plus `_import_cleat_extend_timeout`, a stub for a call that was
+never imported.)
 
-The WIT world in `wit/cleat.wit` declares **50** functions across 17 imported
-interfaces. The SDK binds 49 of them; the unbound one is
+The WIT world in `wit/cleat.wit` declares **52** functions across 18 imported
+interfaces. The SDK binds 51 of them; the unbound one is
 `durable-register-query-handler`, matching the removal note above.

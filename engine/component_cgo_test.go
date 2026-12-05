@@ -107,6 +107,7 @@ func TestCbTypeConstants(t *testing.T) {
 		cbTypePollChild, cbTypeAwaitAnyChild, cbTypeRunDetached, cbTypeDeferPhase,
 		cbTypeChildWorkflowWithOptions,
 		cbTypeCreatePromise, cbTypeAwaitPromise, cbTypeResolvePromise, cbTypeRejectPromise,
+		cbTypeWaitForEvent, cbTypeWaitForEventResumable,
 		cbTypeSetQueryState, cbTypeRegisterUpdateHandler, cbTypeRegisterQueryHandler,
 		cbTypeDurableSend, cbTypeScheduleInvoke, cbTypeWorkflowID, cbTypeRunID,
 		cbTypePluginCall, cbTypePluginCallStreaming, cbTypeAcquireLock, cbTypeReleaseLock,

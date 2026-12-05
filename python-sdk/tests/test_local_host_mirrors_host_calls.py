@@ -32,6 +32,13 @@ KNOWN_MISSING = {
     # one is right is a decision about what `cleat run` means rather than an
     # omission.
     "host_fetch",
+    # wait_for_event / wait_for_event_ms: the local host has no plugin claim/wait
+    # loop. Its plugin_call returns a canned {"status": "ok"} with no ``found``
+    # field (local_host.py), so a faithful local wait could never claim and would
+    # spin to the timeout. Supporting `cleat run` needs a local claim/wait
+    # simulation, which is its own change.
+    "wait_for_event",
+    "wait_for_event_ms",
 }
 
 
