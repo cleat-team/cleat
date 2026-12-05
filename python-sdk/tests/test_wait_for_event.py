@@ -5,8 +5,9 @@ cleat#4539, the Python half.  The host answers a resumable wait with call-error
 failure -- and the SDK dispatches the updates and calls again with the deadline
 ``D`` and the attempt ``K`` it was handed.  These tests fake the binding, so
 they pin the SDK's own loop; the engine's decoding of the packed word is pinned
-by ``engine/component_wait_for_event_dispatch_test.go``, and no Python guest
-executes an interrupted wait end to end yet (UNMEASURED -- see the PR).
+by ``engine/component_wait_for_event_dispatch_test.go``, and a real component
+built from ``examples/update_during_wait_for_event_workflow.py`` is driven end
+to end by ``engine/python_wait_for_event_update_wake_test.go``.
 """
 
 import pytest
@@ -55,6 +56,15 @@ def _scripted(monkeypatch: pytest.MonkeyPatch, log: list, responses: list):
     ``"D,K"`` text of an interruption.  It never answers code 9 for ever: the
     method loops until an event or an exception, and a fake that always
     interrupts would spin (CONTRACT.md's bounded-test rule).
+
+    How it tells the two apart, and the cost of it: ANY string containing a
+    comma is answered as an interruption.  The real host never sends an event
+    through this call as a bare string -- a claimed event arrives as the
+    ``ok`` case, not as ``"D,K"`` -- so this is exact for what the binding
+    delivers.  The limitation is for a test AUTHOR: a claimed event whose JSON
+    contains a comma cannot be scripted through this helper.  Return it from a
+    hand-written fake instead, as ``test_the_interrupted_payload_is_not_an_event``
+    does for its own case.
     """
     remaining = list(responses)
 
@@ -177,11 +187,39 @@ def test_an_unlimited_timeout_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
         (h.wait_for_event, None),
         (h.wait_for_event_ms, None),
         (h.wait_for_event_ms, hc.INFINITE_TIMEOUT_MS),
+        # Above the 100-year cap but still a valid int64: the value that passes a "not None, not i64::MAX" check and then breaks
+        # on the first interruption, because the host packs its absolute deadline and that sum wraps negative.
+        (h.wait_for_event_ms, hc._MAX_WAIT_TIMEOUT_MS + 1),
     ):
         with pytest.raises(ValueError, match="no unlimited form"):
             fn("webhook", "claim", {}, ["event"], arg)
     assert calls == [], "a refused timeout must not reach the binding"
 
-    # A finite timeout still does.
+    # The cap itself is allowed, and so is any finite timeout.
+    assert h.wait_for_event_ms("webhook", "claim", {}, ["event"], hc._MAX_WAIT_TIMEOUT_MS) == "{}"
     assert h.wait_for_event_ms("webhook", "claim", {}, ["event"], 1000) == "{}"
-    assert len(calls) == 1
+    assert len(calls) == 2
+
+
+def test_an_interruption_with_a_signed_value_is_a_call_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A negative D or K cannot be handed back: the WIT parameters are u64, where a negative int is an uncatchable OverflowError trap.
+
+    The host never writes one (packWaitInterrupt formats its own computed deadline), so this is the defensive half of the same rule:
+    refuse the text at the parse, where the failure is a CleatCallError the guest can catch, rather than at the boundary where it is a trap.
+    """
+    for text in ("-5,3", "1700000000000,-1", "+-1,2"):
+        h = _host(monkeypatch, [])
+        # BOUNDED on purpose: the second call answers a claimed event, so a version that ACCEPTS the signed text returns
+        # instead of spinning on an interruption it keeps failing to recognise. (An always-interrupting fake hung this test
+        # for the full 120s timeout when the sign guard was removed -- a mutant that cannot terminate is not a clean red.)
+        answers = [_interruption(text), None]
+
+        def call(*_a, _answers=answers):
+            nxt = _answers.pop(0)
+            return "{}" if nxt is None else nxt()
+
+        monkeypatch.setattr(_RESUMABLE, call)
+        with pytest.raises(hc.CleatCallError) as exc:
+            h.wait_for_event_ms("webhook", "claim", {}, ["event"], 1000)
+        assert "non-negative" in str(exc.value)
+        assert text in str(exc.value)

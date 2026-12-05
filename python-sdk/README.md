@@ -102,7 +102,7 @@ places.
 - `await_signals(signal_names, timeout_seconds) -> SignalResult` -- wait for external signals; `0` or less does not wait (a signal already waiting is returned, otherwise `timed_out` at once), `None` waits without a limit, and `await_signals_ms` is the milliseconds form (`None` or `INFINITE_TIMEOUT_MS` for no limit)
 - `poll_signal(name) -> (payload, found)` -- non-blocking signal check
 - `poll_cancellation() -> (cancelled, reason)` -- check for cancellation
-- `wait_for_event(plugin, function, input_json, signal_names, timeout_seconds) -> str` -- wait for an event a plugin claims (ABI.md 2.60/2.61); an update that arrives during the wait is handled at the wake that follows it, and the wait still ends at its original deadline (cleat#4539). There is **no unlimited form**: `None` is refused with a `ValueError` because the host's deadline arithmetic wraps. `wait_for_event_ms` is the milliseconds form
+- `wait_for_event(plugin, function, input_json, signal_names, timeout_seconds) -> str` -- wait for an event a plugin claims (ABI.md 2.60/2.61); an update that arrives during the wait is handled at the wake that follows it, and the wait still ends at its original deadline (cleat#4539). There is **no unlimited form** and no timeout above 100 years: `None` is refused with a `ValueError` because the host packs the wait's absolute deadline to resume it, and a deadline that large wraps negative — so the resumed wait would end at once, and a negative deadline traps at the `u64` boundary. `wait_for_event_ms` is the milliseconds form
 
 ### Child Workflows
 - `child_workflow(name, input) -> str` -- start child workflow, returns run ID
@@ -620,7 +620,7 @@ def approval_workflow(h: HostCalls, input: str) -> str:
 | Update handler | `register_update_handler` | External client RPC with validation |
 
 **Key differences:**
-- Signals are recorded in event history and survive replay; update handlers are registered up front and run at the workflow's next dispatch point (`sleep`, `await_signals`, `await_child`, `await_promise`, or `dispatch_updates()`)
+- Signals are recorded in event history and survive replay; update handlers are registered up front and run at the workflow's next dispatch point (`sleep`, `await_signals`, `await_child`, `await_promise`, `wait_for_event`/`wait_for_event_ms`, or `dispatch_updates()`)
 - Update handlers support validators that run before the handler
 - Signals support non-blocking polling (`poll_signal`); update handlers are always registered upfront
 - Use signals for cross-workflow communication; use update handlers for external client interactions

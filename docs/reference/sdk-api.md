@@ -840,16 +840,20 @@ wait goes on to its original deadline (cleat#4539 part 1). For Go this is **engi
 `TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline`). For Rust, Java and TypeScript it is
 **measured for this SDK**, by `TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
 `TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake` and
-`TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. For Python it is **read
-from the SDK and covered by its unit tests with a faked binding**
-(`python-sdk/tests/test_wait_for_event.py`); no Python guest executes an interrupted wait yet, so it
-is **UNMEASURED** end to end.
+`TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. For Python it is
+**measured for this SDK**, by `TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`
+and `TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline`, which run a real
+component built from `python-sdk/examples/update_during_wait_for_event_workflow.py`; the SDK's own
+loop is pinned by its unit tests with a faked binding (`python-sdk/tests/test_wait_for_event.py`).
 
 An update already pending when the workflow calls `WaitForEvent` is handled before the wait. For Go
 this is **measured for this SDK**
 (`TestWaitForEventPollsForUpdatesBeforeItCallsTheEngineHook`, `cleat`; also `TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim`, `cleat/cleattest`, which runs the fallback loop). For TypeScript it is
-**measured for this SDK** (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For Rust
-and Java it is **read**: each SDK's README says it dispatches on entry.
+**measured for this SDK** (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For
+Python it is **read** from the SDK — `wait_for_event_ms` calls `dispatch_updates()` before its first
+claim — and pinned by its unit test's call log, which records the dispatch before the first binding
+call (`test_an_interrupted_wait_dispatches_and_resumes_with_the_carried_deadline`). For Rust and
+Java it is **read**: each SDK's README says it dispatches on entry.
 
 One pending at the instant a slice expires is handled at that wake too. This is the engine's check
 F, cleat#4746. It is **engine-measured** with a Go guest and a real cgo guest, by

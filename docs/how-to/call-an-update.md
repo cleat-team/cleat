@@ -346,10 +346,12 @@ durable sleep is a dispatch point, and it was not affected by cleat#4511 below.
   `TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline`. For Rust, Java and TypeScript it is
   **measured for this SDK**, by `TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
   `TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake` and
-  `TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. For Python it is **read
-  from the SDK and covered by its unit tests with a faked binding**
-  (`python-sdk/tests/test_wait_for_event.py`); no Python guest executes an interrupted wait yet, so it
-  is **UNMEASURED** end to end. Python runs are held, and a Python guest built with this SDK links the
+  `TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. For Python it is
+  **measured for this SDK**, by `TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`
+  and `TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline`, which run a real
+  component built from `python-sdk/examples/update_during_wait_for_event_workflow.py`; the SDK's own
+  loop is pinned by its unit tests with a faked binding (`python-sdk/tests/test_wait_for_event.py`).
+  Python runs are held, and a Python guest built with this SDK links the
   resumable import, so cleat#4750's held-slice behaviour applies to it (read: `updateRecheckFor`'s
   `resumable` gate, `engine/signaller.go`). An update pending at the
   instant a slice expires is handled at that wake too. This is the engine's check F

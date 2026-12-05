@@ -557,6 +557,23 @@ def _error_code_name(code: int) -> str:
 # Passed to the host as i64::MAX when no timeout is desired.
 INFINITE_TIMEOUT_MS: int = 9223372036854775807  # i64::MAX / 2^63 - 1
 
+# The longest timeout a ``wait_for_event`` may hand the host: 100 years, in milliseconds.
+#
+# The host clamps every OTHER guest-supplied duration to this value before it meets ``time.Millisecond`` (engine/guest_duration.go,
+# ``maxGuestWaitMs``), because a larger one wraps when multiplied. ``wait_for_event``'s deadline is not clamped there -- it is
+# ``s.nowMs + timeoutMs`` -- and for a FIRST call it needs no clamp: the only use of that sum is ``remaining := deadline - s.nowMs``,
+# which wraps back to the timeout the caller asked for, so the wait goes on (engine/guest_duration_bounds_test.go's
+# ``TestWaitForEventWithAnEnormousTimeoutWaitsInsteadOfTimingOutAtOnce`` pins exactly that, including i64::MAX).
+#
+# What a wrapped deadline breaks is the RESUMED call, and that is why this bound exists. Interrupting the wait packs the same
+# absolute deadline as the ``"D,K"`` outcome (engine/wait_for_event_interrupt.go, ``packWaitInterrupt``), and a resume with a
+# non-zero D makes it THE deadline (engine/wait_for_event.go, ``if deadlineMs != 0``). A wrapped NEGATIVE D then makes
+# ``remaining`` negative, so the resumed call times out at once -- and Python cannot even hand it back: the WIT's ``deadline-ms``
+# is a ``u64``, and a negative int is an uncatchable ``OverflowError`` trap at that boundary. A timeout at or below 100 years
+# cannot wrap a clock reading, so refusing anything above it is what keeps an "unlimited" wait from being accepted here and then
+# failing on its first interruption.
+_MAX_WAIT_TIMEOUT_MS: int = 100 * 365 * 24 * 60 * 60 * 1000
+
 
 def _seconds_to_timeout_ms(seconds: float | None) -> int:
     """Seconds to the milliseconds a wait is given, without letting a POSITIVE timeout become 0.
@@ -671,15 +688,21 @@ def _parse_wait_interruption(text: str) -> _WaitEventOutcome:
     head, sep, tail = text.partition(",")
     if sep:
         try:
-            return _WaitEventOutcome(interrupted=True, deadline_ms=int(head), attempt=int(tail))
+            deadline_ms, attempt = int(head), int(tail)
         except ValueError:
             pass
+        else:
+            # Both are handed back to the host as u64 WIT parameters, where a negative value is an uncatchable OverflowError trap
+            # rather than an exception this module could turn into a CleatCallError. The host never writes one (packWaitInterrupt
+            # formats its own computed deadline and attempt), so refusing a sign costs nothing and keeps the failure catchable.
+            if deadline_ms >= 0 and attempt >= 0:
+                return _WaitEventOutcome(interrupted=True, deadline_ms=deadline_ms, attempt=attempt)
     raise CleatCallError(
         service="event",
         operation="wait_for_event",
         message=(
             "the host interrupted the wait for a pending update, but its "
-            f'"D,K" payload {text!r} is not two integers'
+            f'"D,K" payload {text!r} is not two non-negative integers'
         ),
         call_error_code=_CALL_ERROR_UPDATE_PENDING,
     )
@@ -689,20 +712,25 @@ def _finite_wait_timeout_ms(timeout_ms: int | None) -> int:
     """The timeout a ``wait_for_event`` may hand the host: finite, or refused.
 
     THERE IS NO UNLIMITED FORM, and this is where that decision is code rather
-    than prose. The host computes its deadline as ``s.nowMs + timeoutMs`` in
-    plain int64 arithmetic with no saturation (engine/wait_for_event.go), so a
-    timeout near i64::MAX wraps NEGATIVE, ``remaining <= 0``, and the wait ends
-    AT ONCE -- the opposite of unlimited. ``await_signals`` can offer ``None``
-    because its loop reads the value as a duration; this one cannot, so ``None``
-    and :data:`INFINITE_TIMEOUT_MS` are refused here with the reason, rather
-    than accepted by Python (which does not enforce the annotation) and turned
-    into an immediate timeout. cleat#4539.
+    than prose. ``await_signals`` can offer ``None`` because its loop reads the
+    value as a duration; this one cannot, so ``None``, :data:`INFINITE_TIMEOUT_MS`
+    and anything above ``_MAX_WAIT_TIMEOUT_MS`` are refused here with the
+    reason, rather than accepted by Python (which does not enforce the
+    annotation) and failing later in a way nobody can read.
+
+    Read ``_MAX_WAIT_TIMEOUT_MS`` for the mechanism. In one line: the host
+    packs this wait's absolute deadline for a resume, a very large timeout makes
+    that sum wrap negative, and a negative deadline ends the RESUMED call at
+    once -- or traps at the ``u64`` boundary. The FIRST call is not the problem.
+    cleat#4539.
     """
-    if timeout_ms is None or timeout_ms >= INFINITE_TIMEOUT_MS:
+    if timeout_ms is None or timeout_ms > _MAX_WAIT_TIMEOUT_MS:
         raise ValueError(
-            "wait_for_event has no unlimited form: pass a finite timeout (0 or less "
-            "means do not wait). An unlimited timeout wraps the host's deadline "
-            "computation and returns at once with a spurious timeout (cleat#4539)."
+            "wait_for_event has no unlimited form and no timeout above 100 years: pass a "
+            "finite timeout (0 or less means do not wait). The host packs the wait's "
+            "absolute deadline to resume it, and a timeout that large wraps that deadline "
+            "negative, so the wait would end at once on the first interruption "
+            "(cleat#4539)."
         )
     return _host_timeout_ms(timeout_ms)
 
@@ -2771,10 +2799,12 @@ class HostCalls:
         Raises
         ------
         ValueError
-            If ``timeout_seconds`` is ``None`` (or large enough to become
-            :data:`INFINITE_TIMEOUT_MS`).  **There is no unlimited form:** the
-            host adds the timeout to its clock without saturating, so an
-            "infinite" one wraps and the wait returns at once (cleat#4539).
+            If ``timeout_seconds`` is ``None`` (or long enough to exceed the
+            100-year cap :func:`_finite_wait_timeout_ms` enforces).  **There is
+            no unlimited form:** the host packs the wait's absolute deadline to
+            resume it after an interruption, and a timeout that large wraps that
+            deadline negative, so the resumed wait would end at once (and a
+            negative deadline is a trap at the ``u64`` boundary). cleat#4539.
         SuspendSentinel
             If the engine stops the workflow; the guest unwinds.
         CleatCallError
@@ -2815,8 +2845,9 @@ class HostCalls:
         Raises
         ------
         ValueError
-            If ``timeout_ms`` is ``None`` or :data:`INFINITE_TIMEOUT_MS`.  There
-            is no unlimited form (see :func:`_finite_wait_timeout_ms`).
+            If ``timeout_ms`` is ``None``, :data:`INFINITE_TIMEOUT_MS`, or above
+            the 100-year cap.  There is no unlimited form (see
+            :func:`_finite_wait_timeout_ms`).
         SuspendSentinel, CleatCallError
             As :meth:`wait_for_event`.
         """

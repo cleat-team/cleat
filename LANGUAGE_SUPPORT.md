@@ -212,8 +212,11 @@ drives the pipeline.
   reads pending updates, so an update that arrives during a held slice is handled
   at its arrival within one recheck; one placed after the hold's last recheck is
   handled at the slice's expiry. **MEASURED** for a Go guest in cleat#4750;
-  **READ** for Python (the SDK's unit tests fake the binding, and no Python guest
-  executes an interrupted wait yet).
+  **READ** for Python (the SDK's unit tests fake the binding). The interruption
+  itself is **MEASURED for Python** by
+  `TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake` and
+  `TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline`, which
+  drive a real component built from `python-sdk/examples/update_during_wait_for_event_workflow.py`.
 
 **Known residual gaps** (see `tiers.yaml`'s `sdk-python` note, carried from
 its tier-2 history):
