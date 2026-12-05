@@ -15,15 +15,15 @@ Every API call carries `Authorization: Bearer <the key minted for this row>`: th
 --require-auth on (cmd/cleat-worker/config.go:199) and only /healthz, /livez, /readyz and /metrics answer
 without a credential (auth/middleware.go), so a deploy, a start or an update without it is a 401.
 
-Exit: 0 the row ran (its own status says ok/failed/unmeasured), 2 UNMEASURED (a gate or precondition
-refused; the row is still appended). The database password and the API key are scrubbed from everything
-this driver prints or records.
+Exit: 0 the row ran and its status is ok, 1 the row failed (an unexpected error or an interrupt), 2
+UNMEASURED (a gate or precondition refused; the row is still appended). The three statuses are distinct
+because a failed row and an unmeasured one send the reader to different places. The database password and
+the API key are scrubbed from everything this driver prints or records.
 """
 import argparse
 import base64
 import concurrent.futures as cf
 import json
-import math
 import os
 import re
 import secrets
@@ -94,8 +94,12 @@ def host_readings():
 
 
 def gate(reading, midrow=False):
-    if reading["disk_free_gib"] < 55:
-        raise Refuse("disk gate: %.1f GiB free, need 55" % reading["disk_free_gib"])
+    """The disk floor is 55 GiB at row start and 50 GiB mid-row: CONTRACT.md says do not start below 55 and
+    remove the container and stop if free disk falls below 50. A mid-row check uses the lower floor so a
+    row already running is torn down only at the contract's stop line."""
+    floor = 50 if midrow else 55
+    if reading["disk_free_gib"] < floor:
+        raise Refuse("disk gate: %.1f GiB free, need %d" % (reading["disk_free_gib"], floor))
     if reading["host_avail_mib"] < 3 * 1024:
         raise Refuse("host available memory %d MiB < 3 GiB" % reading["host_avail_mib"])
     if reading["host_pressure_level"] is not None and reading["host_pressure_level"] >= (4 if midrow else 2):
@@ -104,12 +108,38 @@ def gate(reading, midrow=False):
         raise Refuse("swap grew by more than 1 GiB over the phase-start reading")
 
 
+# CONTRACT.md caps this task at ONE database container on a host that allows two database task containers.
+# That budget is about DATABASE containers, not PostgreSQL ones: a mysql:8 or an mssql/server container is
+# another task's database and counts against the same two. A postgres-only match (this used to be
+# "\tpostgres") reads such a host as zero and lets this harness become the third.
+DB_IMAGE_MARKERS = ("postgres", "mysql", "mariadb", "mssql", "sqlserver", "cockroach", "oracle",
+                    "mongo", "redis", "cassandra", "clickhouse", "tidb")
+
+
+def is_db_image(image):
+    low = image.lower()
+    return any(m in low for m in DB_IMAGE_MARKERS)
+
+
 def other_containers():
-    names = sh(["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"]).stdout.splitlines()
-    own = [n for n in names if n.startswith(NAME_PREFIX)]
-    other = [n for n in names if not n.startswith(NAME_PREFIX)]
-    pg = [n for n in other if "\tpostgres" in n]
-    return own, len(other), len(pg)
+    """(own, n_other, n_db): own = this task's containers, n_other = every other container on the host,
+    n_db = the other DATABASE containers (any engine, not PostgreSQL only)."""
+    own, other, db = [], [], []
+    for line in sh(["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"]).stdout.splitlines():
+        # Whitespace, not a literal tab: `--format` renders \t as a tab, but a host that renders it
+        # differently must not silently read every image as empty (which would make n_db always 0). A
+        # container name and an image reference each contain no whitespace.
+        parts = line.split()
+        if not parts:
+            continue
+        name, image = parts[0], (parts[1] if len(parts) > 1 else "")
+        if name.startswith(NAME_PREFIX):
+            own.append(name)
+        else:
+            other.append(name)
+            if is_db_image(image):
+                db.append(name)
+    return own, len(other), len(db)
 
 
 # ------------------------------------------------------------------ http / metrics
@@ -184,6 +214,7 @@ class Row:
         self.pw = secrets.token_hex(12)
         self.key = None
         self.proc = None
+        self.created = False  # True once THIS row's container exists, so down() can check its removal
         self.summary = {}
         self.t0 = now()
         self.started_at = None
@@ -208,6 +239,7 @@ class Row:
             raise Refuse("another container of this task is running (never two rows at once): %d" % len(own))
         sh(["docker", "run", "-d", "--name", self.pg, "--memory", "1g", "-e", "POSTGRES_USER=cleat",
             "-e", "POSTGRES_DB=cleat", "-e", "POSTGRES_PASSWORD=" + self.pw, "-p", "127.0.0.1::5432", "postgres:16"], check=True)
+        self.created = True
         t = now() + 60
         while now() < t:
             if sh(["docker", "exec", self.pg, "pg_isready", "-h", "127.0.0.1", "-U", "cleat", "-d", "cleat"]).returncode == 0:
@@ -284,7 +316,11 @@ class Row:
             except subprocess.TimeoutExpired:
                 self.proc.kill()  # only this pid, never a pattern
                 self.proc.wait(timeout=10)
-        sh(["docker", "rm", "-f", "-v", self.pg])
+        # check=True: a removal that FAILED must be recorded as failed, not as the "cleanup: ok" the
+        # committed row would otherwise carry. Only a container this row created is removed, so a row
+        # refused before `docker run` does not turn a missing container into a spurious failure.
+        if self.created:
+            sh(["docker", "rm", "-f", "-v", self.pg], check=True)
 
     # ---- readings
     def deploy(self, name, path):
@@ -344,13 +380,17 @@ class Row:
 
 
 def main():
+    # gate() creates $TMPDIR/idlescale/swap-baseline on its first call, so the directory must exist before
+    # --gate-only too; without this the cheap pre-flight raises FileNotFoundError and exits 1 with a
+    # traceback instead of printing "gate closed: ..." and exiting 2.
+    os.makedirs(I, exist_ok=True)
     if "--gate-only" in sys.argv[1:]:
         try:
             hr = host_readings()
-            own, n_other, n_pg = other_containers()
+            own, n_other, n_db = other_containers()
             gate(hr)
-            if own or n_pg > 1:
-                raise Refuse("own containers=%d other postgres=%d" % (len(own), n_pg))
+            if own or n_db > 1:
+                raise Refuse("own containers=%d other database containers=%d" % (len(own), n_db))
             print("gate open", json.dumps(hr))
             return 0
         except Refuse as e:
@@ -394,11 +434,15 @@ def main():
     signal.signal(signal.SIGTERM, bye)
     try:
         hr = host_readings()
-        own, n_other, n_pg = other_containers()
+        own, n_other, n_db = other_containers()
+        # N = 10,000 is a quiet-host measurement (the report's §6 rule): on a busy host the row is bounded
+        # out and recorded UNMEASURED rather than run, so the rule is enforced here and not only in prose.
+        if a.n >= 10000 and hr["load_avg_1m"] > 3:
+            raise Refuse("N=%d needs a quiet host: 1-minute load %.2f > 3" % (a.n, hr["load_avg_1m"]))
         gate(hr)
-        if n_pg > 1:
-            raise Refuse("more than one other PostgreSQL container (%d): wait, do not stop one" % n_pg)
-        base.update({"other_containers_n": n_other, "other_pg_n": n_pg})
+        if n_db > 1:
+            raise Refuse("more than one other database container (%d): wait, do not stop one" % n_db)
+        base.update({"other_containers_n": n_other, "other_db_n": n_db})
         R.up()
         base.update({"container": R.pg, "pg_image_id": R.image_id, "pg_image_digest": R.image_digest})
         R.start_worker()
@@ -464,6 +508,10 @@ def main():
         gauges = []
         t = now() + a.idle_seconds
         while now() < t:
+            # Mid-row disk/memory guard (50 GiB floor): a row that writes while other tasks write is
+            # exactly the case CONTRACT.md's stop line is for, and this loop is where a four-minute row
+            # spends its first 60 s. It raises Refuse, which the finally below tears down like any other.
+            gate(host_readings(), midrow=True)
             n, ok = resident_runs(R.api)
             gauges.append(n if ok else None)
             rss_peak = max(rss_peak, int(sh(["ps", "-o", "rss=", "-p", str(R.proc.pid)]).stdout.strip() or 0) / 1024.0)
@@ -479,7 +527,13 @@ def main():
         issued, ok202, errors, promise_ids = 0, 0, 0, []
         gap = a.update_seconds / a.updates
         t0 = now()
+        last_gate = t0
         for k in range(a.updates):
+            # The trickle is the writing phase; the same 50 GiB mid-row floor applies here. The update pace
+            # is ~0.5 s, so the host reading runs every ~5 s rather than on every request.
+            if now() - last_gate >= 5:
+                gate(host_readings(), midrow=True)
+                last_gate = now()
             target = ids[k % len(ids)]
             c, r = http("POST", "%s/api/workflows/%s/update/bump" % (R.api, target), R.key,
                         raw_body=json.dumps({"i": k}), timeout=30)
@@ -551,10 +605,12 @@ def main():
     except Refuse as e:
         status, reason, rc = "unmeasured", "UNMEASURED: " + str(e), 2
     except KeyboardInterrupt:
-        status, reason, rc = "failed", "interrupted", 2
+        # A failed row exits 1, like any other failure, not 2: 2 is reserved for UNMEASURED. A re-run
+        # driver using `||` must not read an interrupted row as the same thing as a refused one.
+        status, reason, rc = "failed", "interrupted", 1
     except Exception as e:  # noqa: BLE001
         import traceback
-        status, reason = "failed", "%s: %s @%s" % (type(e).__name__, str(e)[:300], traceback.format_exc().splitlines()[-3].strip())
+        status, reason, rc = "failed", "%s: %s @%s" % (type(e).__name__, str(e)[:300], traceback.format_exc().splitlines()[-3].strip()), 1
     finally:
         try:
             R.down()

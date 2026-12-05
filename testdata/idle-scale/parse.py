@@ -203,6 +203,18 @@ def self_test():
         raw, mult, bar = ceiling_ms(400.0)
         assert bar == 800, "ceiling_ms(400.0) must round 800 up to 800 (already a multiple of 50)"
 
+    def table_refuses_a_bad_wake_row():
+        # --table must REFUSE an unusable WAKE row, not print it: this is the path a reader actually runs.
+        s31 = [float(x) for x in range(1, 32)]
+        try:
+            render([{"phase": "wake", "lang": "go", "backend": "wasmtime", "samples": 31,
+                     "samples_ms": s31, "p50_ms": 16.0, "p99_ms": 31.0, "max_ms": 31.0}])
+        except Unmeasured as e:
+            assert "samples" in str(e) and "100" in str(e), \
+                "the refusal must name the sample count it needs; got %r" % (str(e),)
+            return
+        raise AssertionError("--table rendered a 31-sample WAKE row; a p99 over fewer than 100 samples is noise")
+
     for name, fn in [
         ("p99 of 1..100 is 99", p99_is_99),
         ("the wake row's sample count is its denominator", wake_samples_are_the_denominator),
@@ -216,6 +228,7 @@ def self_test():
         ("an unreadable gauge is UNMEASURED", unreadable_gauge_unmeasured),
         ("an unmeasured row is never a pass", unmeasured_row_never_a_pass),
         ("the ceiling carries its multiplier and its rounding", ceiling_carries_multiplier_and_rounding),
+        ("the table refuses a bad WAKE row", table_refuses_a_bad_wake_row),
     ]:
         _case(name, fn, fails)
     if fails:
@@ -223,7 +236,7 @@ def self_test():
         for f in fails:
             print("  " + f)
         return 1
-    print("idle-scale parse self-test: ok (%d cases)" % 12)
+    print("idle-scale parse self-test: ok (%d cases)" % 13)
     return 0
 
 
@@ -272,6 +285,12 @@ def render(rows):
             out.append("| " + " | ".join(str(v) for v in vals) + " |")
     wake = [r for r in rows if r.get("phase") == "wake"]
     if wake:
+        # A WAKE row is REFUSED, not printed, when wake_check finds it unusable: fewer than 100 samples,
+        # a backend other than wasmtime, or percentiles that do not re-derive from its own timings. Without
+        # this call the check ran only under --self-test and --table would publish a bad row as if fine.
+        problems = ["%s: %s" % (r.get("lang") or "?", ", ".join(p)) for r in wake if (p := wake_check(r))]
+        if problems:
+            raise Unmeasured("UNMEASURED: a WAKE row cannot be published: " + "; ".join(problems))
         out.append("")
         out.append("| " + " | ".join(WAKE_COLS) + " |")
         out.append("|" + "---|" * len(WAKE_COLS))

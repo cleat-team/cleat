@@ -1,6 +1,12 @@
 //go:build wakecost
 
-// Package scale's wake-cost measurement for cleat#4554, behind the `wakecost` build tag.
+// The idle-run wake-cost measurement for cleat#4554, behind the `wakecost` build tag.
+//
+// It lives in the cleat/ module rather than tests/scale/ because it uses this package's WasmTestEnv, and
+// the root module must not require (or import) the SDK module: `scripts/check-go-mod-tidy.sh` failed with
+// `+ github.com/cleat-team/cleat/cleat v0.6.1` when the same file imported wasmtest from tests/scale. The
+// root go.mod header and engine/sdk_resolution_test.go say why that require is wrong; testdata/ is the
+// only root-module place tidy tolerates an SDK import. Running from this module needs no go.mod change.
 //
 // It measures ONE thing, separately per language: instantiate + replay to the wait point of a guest that
 // is suspended in one hour-long signal wait. What that instrument INCLUDES: module instantiate and replay
@@ -14,10 +20,14 @@
 // formula returns index 30, the maximum, so a 31-sample row labelled p99 would publish the slowest replay
 // as a percentile. Each WAKE row carries `samples` and `max_ms` so a reader can check both.
 //
-// Run with CGO ON (the default) and the wasmtime archive prepared:
+// Run with CGO ON (the default) and the wasmtime archive prepared. The command runs INSIDE the cleat/
+// module, so the path is ./cleat/wasmtest/ from the repo root (or ./wasmtest/ from cleat/):
 //
 //	IDLESCALE_PY_WASM=$TMPDIR/idlescale/wasm/py/idle_updates.wasm \
-//	  go test ./tests/scale/ -tags wakecost -run TestIdleWakeCost -count=1 -timeout 10m -v
+//	  go test ./cleat/wasmtest/ -tags wakecost -run TestIdleWakeCost -count=1 -timeout 10m -v
+//
+// No CI job passes `-tags wakecost`, so this file is compiled by no CI job; the commands that do compile
+// it are listed in testdata/idle-scale/README.md.
 //
 // The Python arm's component is built by `testdata/idle-scale/build.sh python`; its entry is the fixed
 // `idle_updates` (testdata/idle-scale/guests/idle_updates.py.txt). The Go arm builds testdata/updatelongwait
@@ -26,7 +36,7 @@
 //
 // This test cannot skip, and deliberately: the build tag is the request to measure, so a missing component
 // or a missing backend is t.Fatalf, not t.Skip. That is also why no skip-ledger fragment is declared for it.
-package scale
+package wasmtest
 
 import (
 	"context"
@@ -42,7 +52,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cleat-team/cleat/cleat/wasmtest"
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/wasm"
 )
@@ -54,12 +63,17 @@ func TestIdleWakeCost(t *testing.T) {
 	t.Run("python", func(t *testing.T) { measureWake(t, "python") })
 }
 
-// requireWasmtime proves the backend BEFORE any timing. NewWasmTestEnv registers a backend only through
-// wasmtimeBackendOptions(), which returns nil on a constructor error and always nil under !cgo; with no
-// backend, Engine.resolveBackend returns (nil, nil) and the guest runs on the wazero dev runtime -- the path
-// `cleat run` uses and the worker never does -- with the await_signals assertion still green. It is the same
-// constructor wasmtimeBackendOptions calls, so the probe and the env cannot succeed and fail independently.
-func requireWasmtime(t *testing.T, wasmBytes []byte) {
+// requireWasmtime proves the backend BEFORE any timing and returns the constructed backend's own Name().
+// NewWasmTestEnv registers a backend only through wasmtimeBackendOptions(), which returns nil on a
+// constructor error and always nil under !cgo; with no backend, Engine.resolveBackend returns (nil, nil) and
+// the guest runs on the wazero dev runtime -- the path `cleat run` uses and the worker never does -- with the
+// await_signals assertion still green. It is the same constructor wasmtimeBackendOptions calls, so the probe
+// and the env cannot succeed and fail independently.
+//
+// The returned name is a READING of a real backend object, not a string literal: the row records what the
+// constructor produced, and parse.wake_check refuses any value other than "wasmtime", so the table check and
+// the row can disagree if the backend ever stops being wasmtime.
+func requireWasmtime(t *testing.T, wasmBytes []byte) string {
 	t.Helper()
 	wt, err := engine.NewWasmtimeBackend(context.Background())
 	if err != nil {
@@ -72,6 +86,7 @@ func requireWasmtime(t *testing.T, wasmBytes []byte) {
 		t.Fatalf("wakecost: the guest's own metadata says language %q, which engine.WasmtimeLanguages (%v) does "+
 			"not cover; the env would run it on wazero, not wasmtime", lang, engine.WasmtimeLanguages)
 	}
+	return wt.Name()
 }
 
 func projectRoot(t *testing.T) string {
@@ -142,8 +157,8 @@ func measureWake(t *testing.T, lang string) {
 		wasmBytes = b
 	}
 
-	requireWasmtime(t, wasmBytes)
-	env := wasmtest.NewWasmTestEnv(t)
+	backendName := requireWasmtime(t, wasmBytes)
+	env := NewWasmTestEnv(t)
 	t.Cleanup(env.Close)
 
 	// The guest must actually reach the wait: without this assertion the number could be the cost of a guest
@@ -181,7 +196,7 @@ func measureWake(t *testing.T, lang string) {
 		"lang": lang, "n": len(times), "samples": len(times), "entry": entry,
 		"p50_ms": percentile(times, 0.50), "p99_ms": percentile(times, 0.99),
 		"max_ms": slices.Max(times), "min_ms": slices.Min(times),
-		"wasm_bytes": len(wasmBytes), "compiled": "warm", "db": "none", "backend": "wasmtime",
+		"wasm_bytes": len(wasmBytes), "compiled": "warm", "db": "none", "backend": backendName,
 		"samples_ms": times,
 	}
 	line, err := json.Marshal(row)

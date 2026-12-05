@@ -3,8 +3,9 @@
 **A report, not a gate.** The ceiling in §4 is an acceptance bar for the "one run per business object"
 profile. Nothing fails CI on it.
 
-Measured 2026-12-04/05 by `testdata/idle-scale/row.py` and `tests/scale/idle_wake_cost_test.go`
-(`-tags wakecost`) at `38268ed786ade633fc7169edac0fc0848007b8fd`. Every claim carries **READ** (read in
+Measured 2026-12-04/05 by `testdata/idle-scale/row.py` and `idle_wake_cost_test.go` (`-tags wakecost`;
+it has since moved from `tests/scale/` to `cleat/wasmtest/`, see §7) at
+`38268ed786ade633fc7169edac0fc0848007b8fd`. Every claim carries **READ** (read in
 code or a document at a named place, not run), **MEASURED** (run here; the command and its output are in
 the PR body and re-derivable from §8), or **UNMEASURED** (not measured; what would measure it is named).
 Rows that could not establish their preconditions are published as UNMEASURED with the reading that
@@ -91,7 +92,8 @@ the backend probe fails loudly **before the first WAKE row**, naming the constru
 - **Denominator**: `settled of issued`, printed with every p50/p99. A promise still pending at the 30 s
   settle bound is a **censored tail**: the report would print `p99 >= 30 000 ms (n pending)` beside the
   settled p99 rather than shortening the distribution. No row hit that case — all 200 settled in each,
-  and the last promise settled within 0.12–0.23 s of the final update. `unaccounted` (an update that
+  and the last promise settled within 0.08–0.23 s of the final update (`trickle.settle_s` is 0.1701 s
+  for go-n100, 0.0767 s for go-n1000, 0.2318 s for py-n100 and 0.1187 s for py-n1000). `unaccounted` (an update that
   answered 202 but whose promise row is absent, because `CreatePromise` is warn-only at
   `cmd/cleat-worker/server.go`) is reported as a finding; it was 0 in every row.
 - **Idle CPU**: `ps -o time=` on the local worker process, across a 60 s window with N runs suspended and
@@ -227,6 +229,17 @@ none did.
    convention.
 3. **The Python component is built in `cleat-py-toolchain`** because `componentize-py` cannot run on darwin;
    the component itself runs and replays on darwin, so the Python rows use a local worker like the Go rows.
+4. **The wake-cost test lives in `cleat/wasmtest/`, not `tests/scale/`.** It uses `wasmtest.WasmTestEnv`,
+   and `tests/scale` is in the root module, which must not import the SDK module — importing it there made
+   `scripts/check-go-mod-tidy.sh` demand `github.com/cleat-team/cleat/cleat` in the root `go.mod` (the very
+   thing the root `go.mod` header and `engine/sdk_resolution_test.go` forbid). The `cleat/` module already
+   requires the root module, so no `go.mod` changed. The measurement is unchanged; the row's `backend`
+   field now records the constructed backend's own `Name()` instead of a string literal (same value,
+   `wasmtime`), so `parse.wake_check` can disagree with it.
+5. **The four rows were measured before the mid-row disk guard was wired.** That guard is a safety check
+   (it takes a host reading every ~5 s during the idle and trickle phases and tears the row down below
+   50 GiB); it changes no measured quantity and no row here was torn down. It is listed as a deviation
+   rather than silently described as part of the measurement.
 
 **Not done**
 
@@ -262,10 +275,11 @@ python3 testdata/idle-scale/row.py --lang python --n 100  --label py-n100   --up
   --update-seconds 100 --idle-seconds 60 --wait-ms 3600000 --out docs/benchmarks/idle-long-lived-runs/raw.jsonl
 python3 testdata/idle-scale/row.py --lang python --n 1000 --label py-n1000 --updates 200 \
   --update-seconds 100 --idle-seconds 60 --wait-ms 3600000 --out docs/benchmarks/idle-long-lived-runs/raw.jsonl
-# The test runs with CWD=tests/scale, so IDLESCALE_RAW must be absolute.
+# The test lives in the cleat/ module (the root module must not import the SDK) and runs with
+# CWD=cleat/wasmtest, so IDLESCALE_RAW must be absolute.
 IDLESCALE_PY_WASM="$I/wasm/py/idle_updates.wasm" \
 IDLESCALE_RAW="$PWD/docs/benchmarks/idle-long-lived-runs/raw.jsonl" \
-  go test ./tests/scale/ -tags wakecost -run TestIdleWakeCost -count=1 -timeout 10m -v
+  go test ./cleat/wasmtest/ -tags wakecost -run TestIdleWakeCost -count=1 -timeout 10m -v
 python3 testdata/idle-scale/parse.py --table docs/benchmarks/idle-long-lived-runs/raw.jsonl
 ```
 

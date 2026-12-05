@@ -30,7 +30,7 @@ python)
     -v "$I/bin/cleat-linux":/usr/local/bin/cleat:ro -v "$I/py":/py -w /src \
     cleat-py-toolchain:latest cleat build --target python --entry /py/idle_updates.py:idle_updates -o /py/out 2>&1 | tail -30
   [ "${PIPESTATUS[0]}" = 0 ] || { echo "FAILED: python build failed" >&2; exit 1; }
-  # One stable artifact path: IDLESCALE_PY_WASM (tests/scale/idle_wake_cost_test.go) defaults to exactly this.
+  # One stable artifact path: IDLESCALE_PY_WASM (cleat/wasmtest/idle_wake_cost_test.go) defaults to exactly this.
   src=$(find "$I/py/out" -name '*.wasm' | head -1)
   [ -n "$src" ] || { echo "FAILED: no .wasm under $I/py/out" >&2; exit 1; }
   cp "$src" "$I/wasm/py/idle_updates.wasm"
