@@ -32,7 +32,7 @@ func TestAPutRefusesBeforeAnyStatement(t *testing.T) {
 		{"an empty key", hostCtx(tid), PutInput{Key: "", Value: json.RawMessage(`1`)}, "kvstore: put: invalid_input: key is required"},
 		{"a 256-byte key", hostCtx(tid), PutInput{Key: strings.Repeat("k", 256), Value: json.RawMessage(`1`)}, "kvstore: put: too_long: key is 256 bytes (255 max)"},
 		{"an absent value", hostCtx(tid), PutInput{Key: "k"}, "kvstore: put: invalid_input: value is required"},
-		{"a request over 32 KiB", hostCtx(tid), PutInput{Key: "k", Value: bigValue}, "kvstore: put: too_large: encoded request is"},
+		{"a request over 32 KiB", hostCtx(tid), PutInput{Key: "k", Value: bigValue}, "kvstore: put: too_large: re-marshalled request is"},
 		{"expected_version 0", hostCtx(tid), PutInput{Key: "k", Value: json.RawMessage(`1`), ExpectedVersion: intPtr(0)}, "kvstore: put: invalid_input: expected_version must be >= 1"},
 	}
 	for _, tc := range cases {

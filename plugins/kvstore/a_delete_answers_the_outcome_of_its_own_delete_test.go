@@ -57,6 +57,23 @@ func TestADeleteAnswersTheOutcomeOfItsOwnDelete(t *testing.T) {
 				t.Fatalf("a deleted:false delete left %d token row(s), want 0 (row 7c): "+
 					"a crash and re-run would then replay the false answer", n)
 			}
+
+			// Design 5.5, asserted directly: because the missing-key delete
+			// stored no token, the same step can legitimately answer deleted:true
+			// on a re-execution once the key exists.
+			seedDialectKV(t, p, tid, k, `{"v":"back"}`)
+			out, err = p.delete(dedupCtx(tid, wf, run, 2), DeleteInput{Key: k})
+			if err != nil {
+				t.Fatalf("re-execution of a deleted:false step: %v", err)
+			}
+			if !out.Deleted {
+				t.Fatalf("re-execution of a step that answered deleted:false answered deleted:false again; "+
+					"a stored false answer would replay forever (design 5.5): %+v", out)
+			}
+
+			if n := countDedupTokenRows(t, p, tid, writeToken(tid, "delete", wf, run, 2)); n != 1 {
+				t.Fatalf("the re-execution's deleted:true left %d token row(s), want 1", n)
+			}
 		})
 	}
 }

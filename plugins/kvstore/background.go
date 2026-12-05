@@ -28,9 +28,13 @@ var _ plugin.HasBackground = (*Plugin)(nil)
 // growth is bounded by retention plus one interval.
 var dedupSweepInterval = time.Hour
 
-// dedupRetention is the owner's value (row 8a, answered 2026-12-04): dedup
-// rows are kept 30 days.
-const dedupRetention = 30 * 24 * time.Hour
+// dedupRetentionDays is the owner's value (row 8a, answered 2026-12-04): dedup
+// rows are kept 30 days. It is the single source for both the Go duration
+// below and the three SQL arms in queries.go, so a change to one cannot leave
+// the other behind.
+const dedupRetentionDays = 30
+
+const dedupRetention = dedupRetentionDays * 24 * time.Hour
 
 // Run sweeps expired dedup tokens on dedupSweepInterval and returns nil when
 // ctx is done, in eventstore's shape.
@@ -84,10 +88,14 @@ func (p *Plugin) Run(ctx context.Context) error {
 // superuser. It is observable only through testutil.OpenPostgresRLSTestDB,
 // which is why the sweep's tests use that connection.
 //
-// The cutoff is computed in Go and bound, rather than written as a dialect
-// interval expression: portable across all three, and UTC regardless of the
-// session's time zone (a dialect's own now() is evaluated in the session's
-// zone, which need not be UTC).
+// THE CUTOFF IS A SQL-SIDE INTERVAL EXPRESSION, one arm per dialect
+// (queries.go's deleteExpiredDedupTokensSQL), not a Go time bound. A bound
+// time.Time reaches MySQL as a UTC wall-clock literal that MySQL reinterprets
+// in the session's time zone, which shifts the effective age threshold by the
+// session offset -- enough to sweep a token hours before its retention.
+// Evaluating the interval in the session that holds the column makes the
+// comparison session-consistent on every dialect; plugins/eventstore/queries.go
+// uses the same shape for its retention.
 //
 // IN-FLIGHT TOKENS ARE SAFE BY CONSTRUCTION, not by a lock: created_at
 // defaults at INSERT, so a token written now can never match a 30-day-old
@@ -98,6 +106,5 @@ func (p *Plugin) Run(ctx context.Context) error {
 func (p *Plugin) sweep(ctx context.Context) (int64, error) {
 	ctx = plugin.AcrossAllTenants(ctx,
 		"kvstore dedup sweep: retention deletes expired dedup tokens by age across every tenant")
-	cutoff := time.Now().UTC().Add(-dedupRetention)
-	return p.db.Exec(ctx, deleteExpiredDedupTokensSQL, cutoff)
+	return p.db.Exec(ctx, deleteExpiredDedupTokensSQL.For(p.dialect))
 }

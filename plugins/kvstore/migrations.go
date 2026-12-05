@@ -169,6 +169,16 @@ func (p *Plugin) Migrations() []plugin.Migration {
 			// (background.go), which is why it has a DEFAULT rather than being
 			// supplied by the writer: a row with no timestamp could never be
 			// swept.
+			//
+			// idx_kv_dedup_created_at indexes the sweep's ONLY predicate.
+			// Every guarded write inserts a row and keeps it 30 days, so this
+			// is by design the largest table the plugin owns, and without the
+			// index each sweep is a full scan holding one long DELETE
+			// transaction on PostgreSQL. plugins/blobstore/migrations.go
+			// indexes expires_at for the same sweep shape. On MySQL the index
+			// is inline in CREATE TABLE (MySQL has no CREATE INDEX IF NOT
+			// EXISTS); on PostgreSQL and SQL Server it is a separately guarded
+			// statement, matching each arm's existing idempotency guard.
 			Version: 4,
 			Up: `
 				CREATE TABLE IF NOT EXISTS kv_dedup (
@@ -178,6 +188,8 @@ func (p *Plugin) Migrations() []plugin.Migration {
 					created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
 					PRIMARY KEY (tenant_id, token)
 				);
+
+				CREATE INDEX IF NOT EXISTS idx_kv_dedup_created_at ON kv_dedup (created_at);
 			`,
 			UpMySQL: `
 				CREATE TABLE IF NOT EXISTS kv_dedup (
@@ -185,7 +197,8 @@ func (p *Plugin) Migrations() []plugin.Migration {
 					token       VARCHAR(64) NOT NULL,
 					result      LONGTEXT NULL,
 					created_at  TIMESTAMP(6) NOT NULL DEFAULT NOW(6),
-					PRIMARY KEY (tenant_id, token)
+					PRIMARY KEY (tenant_id, token),
+					INDEX idx_kv_dedup_created_at (created_at)
 				);
 			`,
 			UpMSSQL: `
@@ -197,6 +210,8 @@ func (p *Plugin) Migrations() []plugin.Migration {
 					created_at  DATETIMEOFFSET NOT NULL DEFAULT SYSUTCDATETIME(),
 					PRIMARY KEY (tenant_id, token)
 				);
+				IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_kv_dedup_created_at' AND object_id = OBJECT_ID('kv_dedup'))
+				CREATE INDEX idx_kv_dedup_created_at ON kv_dedup (created_at);
 			`,
 			TenantScoped: []string{"kv_dedup"},
 			Down: `

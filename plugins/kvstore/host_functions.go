@@ -790,7 +790,13 @@ func (p *Plugin) put(ctx context.Context, in PutInput) (PutOutput, error) {
 		return PutOutput{}, fmt.Errorf("kvstore: put: encoding the request: %w", err)
 	}
 	if len(req) > maxEncodedWriteRequestBytes {
-		return PutOutput{}, fmt.Errorf("kvstore: put: too_large: encoded request is %d bytes (%d max)",
+		// N is the RE-MARSHALLED form of the decoded input, not the raw wire
+		// request. json.Marshal HTML-escapes <, > and &, so a small request
+		// carrying those can measure larger here (52 bytes for a 32-byte wire
+		// request, measured at planning). The bound therefore fails closed on
+		// that input rather than on its wire size; the wire-size case is
+		// UNMEASURED.
+		return PutOutput{}, fmt.Errorf("kvstore: put: too_large: re-marshalled request is %d bytes (%d max)",
 			len(req), maxEncodedWriteRequestBytes)
 	}
 
@@ -809,6 +815,14 @@ func (p *Plugin) put(ctx context.Context, in PutInput) (PutOutput, error) {
 	// every non-committing exit path (including a returned error).
 	defer func() { _ = tx.Rollback() }()
 
+	// THE TOKEN INSERT IS BEFORE writePut, and that placement is what the T8c
+	// mutant moves. Moving this block to immediately AFTER the writePut call
+	// (but before the !wrote check) is the mutant that stays GREEN: a conditional
+	// loser inserts its token after its own failed write, hits the duplicate,
+	// rolls back and replays, so an answer-only test cannot see the ordering.
+	// Moving it instead to AFTER the !wrote return is a different mutant, and it
+	// goes RED: the loser answers conflict without ever reaching the insert,
+	// which is design 5.4's false-conflict hazard.
 	if dedup {
 		if _, err := tx.Exec(ctx, insertDedupTokenSQL, tid, token); err != nil {
 			if !isDuplicateKeyError(err, p.dialect) {

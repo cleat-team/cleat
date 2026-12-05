@@ -74,21 +74,35 @@ func TestARunTickSweepsExpiredTokens(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- p.Run(ctx) }()
 
+	// stop cancels Run and waits for it, exactly once. Registered as a cleanup
+	// as well as called on the success path: if countDedupTokenRows Fatals
+	// inside the loop below, the polling goroutine would otherwise keep a 5ms
+	// ticker sweeping for the rest of the run. The receive from done is why this
+	// is guarded -- a second receive would block forever.
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run returned %v, want nil on ctx.Done()", err)
+		}
+	}
+	t.Cleanup(stop)
+
 	deadline := time.Now().Add(15 * time.Second)
 	for countDedupTokenRows(t, p, tid, token) != 0 {
 		if time.Now().After(deadline) {
-			cancel()
-			<-done
+			stop()
 			t.Fatalf("a %v tick did not sweep a 31-day-old token within 15s; Run is not "+
 				"reaching a sweep that names itself cross-tenant", dedupSweepInterval)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("Run returned %v, want nil on ctx.Done()", err)
-	}
+	stop()
 }
 
 // TestTheSweepKeepsATokenYoungerThanTheRetention calls sweep DIRECTLY with an

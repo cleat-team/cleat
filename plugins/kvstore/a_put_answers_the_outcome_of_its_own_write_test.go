@@ -165,6 +165,23 @@ func TestAPutAnswersTheOutcomeOfItsOwnWrite(t *testing.T) {
 					}
 				}
 			})
+
+			// Design 5.5, asserted directly rather than through its mechanism:
+			// because the conflict stored no token, the SAME step can run again
+			// and write. This is the property row 7c's rollback exists for -- the
+			// absence above is only interesting because of it.
+			t.Run("a conflicted step can write on a re-execution", func(t *testing.T) {
+				out, err := p.put(dedupCtx(tid, wf, run, 5),
+					PutInput{Key: kMismatch, Value: json.RawMessage(`{"v":"retried"}`), ExpectedVersion: intPtr(1)})
+				if err != nil {
+					t.Fatalf("re-execution after a conflict: %v", err)
+				}
+				want := PutOutput{Written: true, Version: 2, Found: true}
+				if out != want {
+					t.Fatalf("re-execution after a conflict = %+v, want %+v; a stored conflict token "+
+						"would replay it forever (design 5.5)", out, want)
+				}
+			})
 		})
 	}
 }
