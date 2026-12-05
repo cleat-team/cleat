@@ -890,7 +890,8 @@ public class Plugins {
     public static class KvstoreGetResult {
         public final boolean found;
         /**
-         * READ (JsonHelper.stringify): equivalent re-serialized JSON, including quotes for strings.
+         * READ (JsonHelper): re-serialized JSON, including quotes for strings.
+         * Uses long integers and double decimals; numeric precision and formatting can differ.
          * Empty for absent or JSON null; branch on found/tooLarge rather than this text.
          * Non-empty text can be written back; use "null" to write back a JSON-null value.
          */
@@ -1005,8 +1006,9 @@ public class Plugins {
     public static class EventstoreReadEntry {
         public final long sequence;
         /**
-         * READ (JsonHelper.stringify): equivalent re-serialized JSON, including quotes for strings.
-         * Empty for absent or JSON null; branch on found/tooLarge rather than this text.
+         * READ (JsonHelper): re-serialized JSON, including quotes for strings.
+         * Uses long integers and double decimals; numeric precision and formatting can differ.
+         * Empty for absent or JSON null; branch on tooLarge rather than this text.
          * Non-empty text can be written back; use "null" to write back a JSON-null value.
          */
         public final String eventJson;

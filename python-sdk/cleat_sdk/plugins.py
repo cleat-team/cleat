@@ -356,6 +356,7 @@ class KvstoreGetResult:
     too_large: bool = False
     size: int = 0                # READ: encoded value length; on too_large, the magnitude
 
+
 @dataclass
 class KvstoreListEntry:
     """READ (storage host response structs): typed KvstoreListEntry."""
@@ -365,12 +366,14 @@ class KvstoreListEntry:
     size: int = 0
     too_large: bool = False
 
+
 @dataclass
 class KvstoreListResult:
     """READ (storage host response structs): typed KvstoreListResult."""
 
     entries: list[KvstoreListEntry] = field(default_factory=list)   # READ: converted by kvstore_list
     next: str = ""
+
 
 @dataclass
 class KvstorePutResult:
@@ -383,11 +386,13 @@ class KvstorePutResult:
     current_version: int = 0
     found: bool = False
 
+
 @dataclass
 class KvstoreDeleteResult:
     """READ (storage host response structs): typed KvstoreDeleteResult."""
 
     deleted: bool = False
+
 
 @dataclass
 class EventstoreReadEntry:
@@ -399,12 +404,14 @@ class EventstoreReadEntry:
     too_large: bool = False
     size: int = 0
 
+
 @dataclass
 class EventstoreReadResult:
     """READ (storage host response structs): typed EventstoreReadResult."""
 
     events: list[EventstoreReadEntry] = field(default_factory=list)
     next: int = 0
+
 
 @dataclass
 class EventstoreAppendResult:
@@ -1236,7 +1243,7 @@ class Plugins:
         The value is stored in plaintext and recorded in the run's history.
         No storage-side write-rate limit is imposed.
         """
-        inp: dict = {"key": key, "value": value}   # value is ALWAYS sent: absent is refused, JSON null is legal
+        inp: dict = {"key": key, "value": value}   # READ: value is ALWAYS sent: absent is refused, JSON null is legal
         if expected_version is not None:
             inp["expected_version"] = expected_version
         return self._call(self._h, "kvstore", "put", inp, KvstorePutResult)
