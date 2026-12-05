@@ -900,6 +900,58 @@ runs already in flight. That is open on cleat#1308.
 h.LogKV("payment processed", "amount", 5000, "currency", "USD")
 ```
 
+```go
+UpdateCaller() (subject, document string, ok bool)
+```
+
+Who sent the update the running handler is serving (cleat#4514).
+
+`subject` is the authenticated subject the edge resolved when the request
+arrived: `key:<id>` for an API key, `operator:<id>`, an OAuth session's subject,
+or `workflow:<id>` for a run-to-run delivery. `document` is the caller's JSON
+text (`{"sub":"<subject>"}` today), for a later field read from the same
+document. `ok` is false when there is no caller.
+
+**What the value is and is not, in plain words:** it identifies the key or
+login that sent the update, **not a verified end user**. An app that forwards
+all of its own users through one API key sees the same `key:<id>` for every one
+of them. A check on this field proves which key or login made the request and
+nothing about the person behind it. (Verified on-behalf-of identity does not
+exist in this release; fields for it are reserved in the document and not
+written.)
+
+**When it is set.** Inside an update handler and inside its validator — the
+whole delivery is "the update this run is serving". It is set only when the
+delivery carried a caller, and it is cleared when the delivery ends: on success,
+on a refusal, on a handler error and on a panic. So it is `ok == false` outside
+a handler, and for an update that carried no caller — including the update
+immediately after one that did, because the previous delivery's clear has
+already run (read: `runUpdate` in `cleat/runtime_updates.go`; measured by
+`TestTheSecondOfTwoUpdatesWithoutACallerSeesNone`, `TestUpdateCallerOutsideAHandlerIsNone`,
+`TestAHandlerThatPanicsStillClearsTheCaller` and `TestAFailedHandlerStillClearsTheCaller`).
+
+**The replay guarantee.** The value comes from the history event recorded when
+the update was delivered, never from the request row: an edited or settled row
+cannot change what a replay's handler sees (read: the two fill sites in
+`engine/updater.go`; measured by `TestAReplayTakesTheCallerFromTheEventAndNeverFromTheRow`).
+
+**The low-level path does not set it.** `PollUpdate()` / `poll_update()` return
+the envelope and nothing else; only `DispatchUpdates()` / `dispatch_updates()`
+know which update a handler is serving. A workflow using the low-level pair gets
+`ok == false`.
+
+Only a JSON **object** is a caller: `null`, an array, a string and a number are
+"no caller" in both SDKs (measured: `TestANonObjectCallerDocumentIsNoCaller`,
+`test_a_non_object_caller_document_is_no_caller`).
+
+**Python:** `h.update_caller()` returns `(subject, document)` or `None`, with the
+same semantics (measured: `python-sdk/tests/test_update_caller.py`).
+
+**Not in this release:** a signal has no caller accessor (a signal's guest is
+handed a name and a payload only), and the Rust, Java, TypeScript and C# SDKs
+have no accessor yet. They ignore the envelope key, which is additive and
+optional (read: their decoders; not exercised by this task).
+
 ### An update to a run that has finished
 
 An update is refused in two places when its run has finished, and both carry a code a client branches on.
