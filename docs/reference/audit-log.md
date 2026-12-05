@@ -311,6 +311,10 @@ complete export per tenant per chain, one after another.
 still **one chain per call**; the CLI's default is the difference. A tenant whose export stopped early
 is the one **missing a checkpoint for either stream**.
 
+**`verify-export` (below) reads ONE chain per file**, because it requires exactly one checkpoint. Write
+the file with `--stream access` or `--stream domain` when it is going to be checked offline; a default
+two-chain file is refused with exit `2` (`TRUNCATED: 2 checkpoint line(s), want exactly 1`), not verified.
+
 **An export is raw, and sensitive.** Every row is written exactly as it was stored and hashed. It is
 **not redacted**, by decision (D49-1a): a redacted export cannot be verified against the chain, and the
 export exists to be verified. Which fields can carry content:
@@ -338,10 +342,13 @@ chain is a `400` before any record is sent (the two chains number their rows ind
 before this endpoint knew about streams carries none and reads as `access`. READ: `ExportTenant`, `plugins/auditlog/export.go`.
 
 **A short export must not read as a complete one.** A chain's last line is always its `checkpoint`
-record. A chain without one is truncated. If the server fails after it has started sending, it
-aborts the connection instead of ending the stream cleanly, and `cleatctl` prints `INCOMPLETE`
-with the tenant, the stream and the number of records written and exits `2`; the tenant's remaining
-chains are not written, so a file never mixes a complete chain with a truncated one under one tenant.
+record, so a chain that is missing one is the chain that is truncated. If the server fails after it
+has started sending, it aborts the connection instead of ending the stream cleanly, and `cleatctl`
+prints `INCOMPLETE` with the tenant, the stream and the number of records written and exits `2`. The
+tenant's remaining chains are then not written, so a truncated chain is never followed by the
+tenant's other, complete chain. An earlier chain may already have completed and written its own
+checkpoint; that says nothing about the chain after it, and a consumer must require a checkpoint for
+**each** stream it expects, not one for the tenant.
 
 Rows written before the chain existed come first (ordered by timestamp, then id), then the chained
 rows by `seq`. Chained rows appended after the export began are not in it: they are the next
@@ -389,7 +396,10 @@ Offline verification:
 
     python3 plugins/auditlog/testdata/audit_chain_reference.py verify-export [options] < export.jsonl
 
-It needs no database and shares no code with cleat. `verify-export --help` prints the full rules. It
+It needs no database and shares no code with cleat. **It verifies ONE chain per file and requires
+exactly one checkpoint**, so export with `--stream access` or `--stream domain` for this workflow; a
+file written with the default (both chains, two checkpoints) is refused with exit `2`, which is a
+failure of the check rather than a finding about the log. `verify-export --help` prints the full rules. It
 recomputes every chained record's hash from its own fields; refuses duplicate ids, a `seq` that does not
 strictly increase, consecutive records that do not link, and an unchained record after a chained one (an
 export sends the unchained ones first); and requires exactly one checkpoint whose `events` matches. What
@@ -472,9 +482,7 @@ code and finding each must give.
 
 ## Verifying
 
-    cleatctl --db "$DSN" audit verify --tenant <tenant-id>
-    cleatctl --db "$DSN" audit verify --all-tenants [--json]
-    cleatctl --db "$DSN" audit verify (--tenant <id> | --all-tenants) [--stream access|domain] [--retention-days N] [--domain-retention-days N]
+    cleatctl --db "$DSN" audit verify (--tenant <id> | --all-tenants) [--json] [--stream access|domain] [--retention-days N] [--domain-retention-days N]
     GET /audit/verify
 
 `GET /audit/verify` does the same for the caller's tenant, and answers `200` with `"ok": false` and the

@@ -20,7 +20,7 @@ import (
 //
 //  1. lock the tenant's admin.tenants row, so that a resume, a second drop or a suspend cannot interleave;
 //  2. check the preconditions the lock makes stable: the tenant is suspended, and it has no unsettled run;
-//  3. read where the tenant's own audit chain ends, because the drop is about to delete it;
+//  3. read where each of the tenant's own audit chains ends, because the drop is about to delete them;
 //  4. write the tombstone;
 //  5. call admin.drop_tenant, which deletes the tenant.
 //
@@ -28,7 +28,7 @@ import (
 // tombstone, and a drop that succeeds leaves the tombstone and no tenant. The tombstone is the one record of
 // the drop that is atomic with it. The audit log's row for the request is enqueued after the handler
 // returns (plugins/auditlog/middleware.go), so a crash in between loses it; the tombstone holds the
-// principal, the time and the end of the dropped chain without it.
+// principal, the time and the end of each of the dropped tenant's chains without it.
 //
 // WHAT THIS DOES NOT DO, so a reader does not credit it with more. It does not stop a run that is already
 // executing: it REFUSES while any run is unsettled, and the operator settles or cancels them first. It does

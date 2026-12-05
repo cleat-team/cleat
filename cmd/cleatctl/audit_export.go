@@ -33,6 +33,10 @@ import (
 // tenants is several complete exports one after another, and a tenant whose export
 // stopped early is the one missing a checkpoint FOR EITHER STREAM.
 //
+// The offline verifier (plugins/auditlog/testdata/audit_chain_reference.py verify-export)
+// reads ONE chain per file and requires exactly one checkpoint, so a file for that workflow
+// is written with --stream access or --stream domain, not with the default.
+//
 // --cursor resumes ONE chain of ONE tenant and therefore needs --stream: the cursor
 // carries its stream, but the CLI cannot read it back out of the cursor (parseCursor is the
 // plugin's and unexported), so the caller says which chain.
@@ -136,10 +140,12 @@ func runAuditExport(ctx context.Context, db *sql.DB, d dialect, args []string) {
 
 	done, failed := 0, 0
 	for _, t := range tenants {
-		// One export per chain, in the fixed order access then domain. On the first failure the
-		// tenant's remaining chains are SKIPPED: a file that mixes a complete chain with a
-		// truncated one under one tenant is what the one-checkpoint-per-tenant rule existed to
-		// prevent, and the operator resumes the failed chain explicitly.
+		// One export per chain, in the fixed order access then domain. Each chain ends with its
+		// own checkpoint, so a chain that failed is the one with no checkpoint for its stream.
+		// On the first failure the tenant's remaining chains are SKIPPED, so a TRUNCATED chain is
+		// never followed by the tenant's other, complete chain; an earlier chain may still have
+		// completed, and its checkpoint does not vouch for the next one. The operator resumes the
+		// failed chain explicitly.
 		tenantFailed := false
 		for _, stream := range streams {
 			sopts := opts

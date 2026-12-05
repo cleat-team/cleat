@@ -165,6 +165,15 @@ func runAuditVerify(ctx context.Context, db *sql.DB, d dialect, args []string) {
 		}
 		return *retentionDays
 	}
+	// A retention flag describes one stream; with --stream picking only the other one it has no
+	// effect at all. Say so, so an operator who passed both does not read the flag as having
+	// been applied to a chain that was not checked against it.
+	if len(streams) == 1 && streams[0] == auditStreamAccess && *domainRetentionDays > 0 {
+		fmt.Fprint(os.Stderr, "NOTE: --domain-retention-days was given but --stream access checks only the access chain, so it had no effect\n")
+	}
+	if len(streams) == 1 && streams[0] == auditStreamDomain && *retentionDays > 0 {
+		fmt.Fprint(os.Stderr, "NOTE: --retention-days was given but --stream domain checks only the domain chain, so it had no effect\n")
+	}
 
 	pdb := &engine.SQLDBAdapter{DB: db, Dialect: d.query}
 	var tenants []uuid.UUID
@@ -259,6 +268,13 @@ func printChainReport(rep auditlog.ChainReport) {
 		tail = fmt.Sprintf(" (%d row(s) predate the chain and are not covered by it)", rep.Unchained)
 	}
 	if rep.OK() {
+		// HeadSeq is zero only when there is no head row: no chain in this stream, which is
+		// every tenant's domain chain until a later slice writes a domain row. Say so rather
+		// than printing the empty range "seq 1..0", which is now the common default line.
+		if rep.HeadSeq == 0 {
+			fmt.Printf("OK      tenant %s stream %s  no chain%s\n", rep.TenantID, rep.Stream, tail)
+			return
+		}
 		fmt.Printf("OK      tenant %s stream %s  %d row(s) verified, seq %d..%d%s\n",
 			rep.TenantID, rep.Stream, rep.Checked, rep.FloorSeq+1, rep.HeadSeq, tail)
 		return

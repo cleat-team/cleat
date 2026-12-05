@@ -42,7 +42,7 @@ import (
 // the tenant the handler names, and this tenant's chain is deleted with it; naming it would put the record
 // of the drop on a chain that no longer exists, or start a new chain for a dead id. With no target the row
 // goes on the DEFAULT tenant's chain, attributed to the operator, where it survives. The tombstone records
-// where the dropped chain ended.
+// where each of the dropped tenant's chains ended.
 //
 // THE AUDIT ROW IS NOT ATOMIC WITH THE DROP. The audit middleware enqueues it after this handler returns,
 // so a crash between the commit and the enqueue loses it. The tombstone is the atomic record.
