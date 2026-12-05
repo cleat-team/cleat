@@ -1,0 +1,4 @@
+---
+section: upgrade
+---
+- **A Python workflow built with this release's SDK needs a worker of this release or later (cleat#4539).** Its SDK now binds `cleat_wait_for_event` and `cleat_wait_for_event_resumable`, so a component built with it imports them; the host registers only the imports a module asks for, so a worker that lacks them fails to instantiate such a module. **Every Python workflow built with this release is affected, whether or not it calls `wait_for_event`**, because `python-sdk/cleat_sdk/host_calls.py` imports every binding at module level (MEASURED 2026-12-04: a component built from a workflow that calls no wait still reports `import cleat:host-calls/durable-wait;` under `wasm-tools component wit`). Upgrade workers before deploying Python workflows built with this SDK. A workflow built before this release links only `cleat_wait_for_event` and keeps the old behaviour on a worker of this release.

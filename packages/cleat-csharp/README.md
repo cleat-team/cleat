@@ -188,7 +188,9 @@ runs each entry point on the wasmtime backend with the engine's default memory l
 
 ## What `HostCalls` binds
 
-Every function in `python-sdk/wit/cleat.wit` is bound except `durable-register-query-handler`. The authority is `tiers.yaml`
+Every function in `python-sdk/wit/cleat.wit` is either bound or listed in `tests/csharp/unbound.d/`:
+`durable-register-query-handler` (permanent, `e.txt`) and `durable-wait-for-event` /
+`durable-wait-for-event-resumable` (cleat#4539, the C# half not wired yet, `wait.txt`). The authority is `tiers.yaml`
 (entry `sdk-csharp`); `tests/csharp/unbound_drift_test.go` fails if a function is neither bound nor listed in
 `tests/csharp/unbound.d/`. `HostCalls` is a `partial class` with one file per group in `src/Bindings/`:
 

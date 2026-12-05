@@ -65,16 +65,22 @@ other step, treat a rolling upgrade as untested unless the notes for that releas
 it is supported.
 
 **Finish upgrading every worker before you deploy workflows built with an SDK release that carries
-cleat#4539, in Go, Rust, Java or TypeScript.** Such a workflow imports a host function,
+cleat#4539, in Go, Rust, Java, TypeScript or Python.** Such a workflow imports a host function,
 `cleat_wait_for_event_resumable`, that an older worker does not have. For Go, Rust and Java it is the
 workflow's `WaitForEvent` that imports it; for TypeScript the runtime plugin imports it, so every
-TypeScript workflow built with that release is affected, whether or not it calls `waitForEvent`. The
+TypeScript workflow built with that release is affected, whether or not it calls `waitForEvent`; for
+Python the SDK's module-level import block pulls in every binding, so every Python workflow built with
+that release is affected too, whether or not it calls `wait_for_event`. (That is **measured**
+2026-12-04: a component built from `python-sdk/examples/hello_workflow.py`, which calls no wait,
+reports `import cleat:host-calls/durable-wait;` under `wasm-tools component wit`.) The
 host registers only the imports a module asks for, so on an older worker such a module fails to
 instantiate, and a half-rolled fleet is where that happens. This is **read**, not run against an
 old worker. The places read are:
 - the Rust SDK's `wait_for_event` in `crates/cleat-sdk/src/host_calls.rs`;
 - the Java SDK's `waitForEventMs`, whose import is in `crates/cleat-java/src/main/java/cleat/HostCalls.java`;
 - the TypeScript runtime plugin in `crates/cleat-js-plugin/src/groups/plugins.rs`;
+- the Python SDK's module-level `from wit_world.imports.durable_wait import (...)` in
+  `python-sdk/cleat_sdk/host_calls.py`, generated from `python-sdk/wit/cleat.wit`;
 - the Go SDK's `WaitForEventResumable`, which the generator links when a workflow calls `WaitForEvent`
   (`wasm/usage.go`, `wasm/generator.go`).
 
