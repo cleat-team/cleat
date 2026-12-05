@@ -530,6 +530,7 @@ impl<'a> Plugins<'a> {
     /// 24 KiB page budget and 32 KiB encoded response cap. too_large is a response
     /// field, not an error; size then measures the entry itself rather than its value.
     /// A too_large entry may omit key and version.
+    /// A nonpositive limit uses the host default.
     pub fn kvstore_list(&self, prefix: &str, limit: i64, after: &str) -> (KvstoreListResult, Option<String>) {
         let mut m = serde_json::Map::new();
         if !prefix.is_empty() { m.insert("prefix".into(), prefix.into()); }
@@ -547,6 +548,8 @@ impl<'a> Plugins<'a> {
     /// expected_version is omitted only for None; zero is sent and refused by the host.
     /// Inspect written, found and conflict (with current_version) for conditional writes.
     /// The value is stored in plaintext and recorded in the run's history.
+    /// The host caps the re-encoded request and encoded response at 32 KiB;
+    /// exceeding the request cap fails with too_large.
     /// No storage-side write-rate limit is imposed.
     pub fn kvstore_put(&self, key: &str, value: &serde_json::Value, expected_version: Option<i64>) -> (KvstorePutResult, Option<String>) {
         let mut m = serde_json::Map::new();
@@ -578,6 +581,7 @@ impl<'a> Plugins<'a> {
     /// as from_sequence; zero means end. too_large omits event and reports the
     /// entry's encoded size (which can be below max_bytes due to page overhead).
     /// Retry with a larger max_bytes up to the cap to recover such an event.
+    /// Nonpositive limit and max_bytes use the host defaults.
     /// Absent event and JSON null both decode to None. Events are stored in
     /// plaintext and recorded in the run's history.
     pub fn eventstore_read(&self, stream_id: &str, from_sequence: i64, limit: i64, max_bytes: i64) -> (EventstoreReadResult, Option<String>) {
@@ -596,7 +600,13 @@ impl<'a> Plugins<'a> {
     /// second event. The host deduplicates by (tenant, function, workflow, run,
     /// step); an empty RunID means no dedup. Stream IDs are at most 255 UTF-8 bytes.
     /// The event is stored in plaintext and recorded in the run's history.
-    /// No storage-side write-rate limit is imposed. Returns the sequence.
+    /// The host caps the re-encoded request and encoded response at 32 KiB;
+    /// exceeding the request cap fails with too_large. Events also obey MaxEventSize
+    /// (default 1 MiB; plugins/eventstore/plugin.go). New appends are limited to
+    /// 50 writes/s per tenant (burst 50), with rate_limited on refusal. The tenant
+    /// quota is 100,000 events / 256 MiB of stored events, with quota on refusal;
+    /// this is a soft growth bound under concurrent appends. Stored-byte accounting
+    /// uses the database representation and differs by dialect. Returns the sequence.
     pub fn eventstore_append(&self, stream_id: &str, event: &serde_json::Value) -> (EventstoreAppendResult, Option<String>) {
         let mut m = serde_json::Map::new();
         m.insert("stream_id".into(), stream_id.into());

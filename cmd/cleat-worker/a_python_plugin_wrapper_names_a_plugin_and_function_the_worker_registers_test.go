@@ -127,16 +127,16 @@ var pluginWrapperSources = []wrapperSource{
 	{
 		sdk:      "java",
 		file:     filepath.Join("crates", "cleat-java", "src", "main", "java", "cleat", "Plugins.java"),
-		calls:    []*regexp.Regexp{regexp.MustCompile(`host\.pluginCall\(\s*"([^"]+)"\s*,\s*"([^"]+)"`)},
-		minCalls: []int{18},
+		calls:    []*regexp.Regexp{regexp.MustCompile(`host\.pluginCall\(\s*"([^"]+)"\s*,\s*"([^"]+)"`), regexp.MustCompile(`host\.pluginCallStreaming\(\s*"([^"]+)"\s*,\s*"([^"]+)"`)},
+		minCalls: []int{18, 0},
 		baseline: filepath.Join("cmd", "cleat-worker", "plugin_wrapper_census_baseline_java.txt"),
 	},
 
 	{
 		sdk:      "rust",
 		file:     filepath.Join("crates", "cleat-sdk", "src", "plugins.rs"),
-		calls:    []*regexp.Regexp{regexp.MustCompile(`self\.host\.plugin_call\(\s*"([^"]+)",\s*"([^"]+)"`)},
-		minCalls: []int{18},
+		calls:    []*regexp.Regexp{regexp.MustCompile(`self\.host\.plugin_call\(\s*"([^"]+)",\s*"([^"]+)"`), regexp.MustCompile(`self\.host\.plugin_call_streaming\(\s*"([^"]+)",\s*"([^"]+)"`)},
+		minCalls: []int{18, 0},
 		baseline: filepath.Join("cmd", "cleat-worker", "plugin_wrapper_census_baseline_rust.txt"),
 	},
 }
@@ -191,6 +191,33 @@ func TestEveryPluginWrapperNamesAPluginAndFunctionTheWorkerRegisters(t *testing.
 	// The census's own controls. They hang under this test, not under names
 	// of their own, because the census is what `-run 'TestEveryPluginWrapper'`
 	// selects, and a separate top-level test would silently not run there.
+
+	// READ: both streaming APIs can name a pair currently in the baseline.
+	for _, fixture := range []struct {
+		sdk, call string
+	}{
+		{"java", `host.pluginCallStreaming("llm", "chat_stream", input)`},
+		{"rust", `self.host.plugin_call_streaming("llm", "chat_stream", &input)`},
+	} {
+		t.Run(fixture.sdk+"_streaming_stale_entry", func(t *testing.T) {
+			pairs := map[string]bool{}
+			for _, src := range pluginWrapperSources {
+				if src.sdk != fixture.sdk {
+					continue
+				}
+				for _, re := range src.calls {
+					for _, match := range re.FindAllStringSubmatch(fixture.call, -1) {
+						pairs[match[1]+"/"+match[2]] = true
+					}
+				}
+			}
+			got := censusFailures(map[string]map[string]bool{"llm": {"chat_stream": true}}, pairs, []string{"llm/chat_stream"})
+			want := []string{"delete this line: llm/chat_stream (a wrapper names it)"}
+			if !equalStrings(got, want) {
+				t.Fatalf("streaming census failures = %v, want %v", got, want)
+			}
+		})
+	}
 
 	t.Run("census_known_positive", func(t *testing.T) {
 		// A pair the wrappers do not name must be reported. Registered

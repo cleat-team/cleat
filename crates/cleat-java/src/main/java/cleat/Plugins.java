@@ -869,11 +869,6 @@ public class Plugins {
         }
     }
 
-    // ========================================================================
-    // HostCalls wrapper
-    // ========================================================================
-
-
     private static long asLong(Object v) {
         return v instanceof Number ? ((Number) v).longValue() : 0L;
     }
@@ -953,6 +948,7 @@ public class Plugins {
             Object raw = m.get("entries");
             if (raw instanceof List) {
                 for (Object item : (List<?>) raw) {
+                    // READ: tolerate malformed non-object elements by omitting them.
                     if (!(item instanceof Map)) { continue; }
                     Map<?, ?> e = (Map<?, ?>) item;
                     entries.add(new KvstoreListEntry(asString(e.get("key")), asLong(e.get("version")), asLong(e.get("size")), asBoolean(e.get("too_large"))));
@@ -1048,6 +1044,7 @@ public class Plugins {
             Object raw = m.get("events");
             if (raw instanceof List) {
                 for (Object item : (List<?>) raw) {
+                    // READ: tolerate malformed non-object elements by omitting them.
                     if (!(item instanceof Map)) { continue; }
                     Map<?, ?> e = (Map<?, ?>) item;
                     events.add(new EventstoreReadEntry(asLong(e.get("sequence")), e.get("event") == null ? "" : JsonHelper.stringify(e.get("event")), asString(e.get("created_at")), asBoolean(e.get("too_large")), asLong(e.get("size"))));
@@ -1086,6 +1083,10 @@ public class Plugins {
             return new AuditRecordEventResult(asBoolean(m.get("recorded")));
         }
     }
+
+    // ========================================================================
+    // HostCalls wrapper
+    // ========================================================================
 
     private final HostCalls host;
 
@@ -1527,6 +1528,7 @@ public class Plugins {
      * 24 KiB page budget and 32 KiB encoded response cap. too_large is a response
      * field, not an error; size then measures the entry itself rather than its value.
      * A too_large entry may omit key and version.
+     * A nonpositive limit uses the host default.
      * @param prefix optional key prefix
      * @param limit page size; nonpositive uses the host default
      * @param after opaque next cursor
@@ -1557,6 +1559,8 @@ public class Plugins {
      * expectedVersion is omitted only for a null argument; zero is sent and refused by the host.
      * Inspect written, found and conflict (with current_version) for conditional writes.
      * The value is stored in plaintext and recorded in the run's history.
+     * The host caps the re-encoded request and encoded response at 32 KiB;
+     * exceeding the request cap fails with too_large.
      * No storage-side write-rate limit is imposed.
      * The payload argument must be valid JSON text, including quotes for strings.
      * Null/empty text is refused; pass "null" for a JSON null. Malformed JSON reaches the host.
@@ -1615,6 +1619,7 @@ public class Plugins {
      * as from_sequence; zero means end. too_large omits event and reports the
      * entry's encoded size (which can be below max_bytes due to page overhead).
      * Retry with a larger max_bytes up to the cap to recover such an event.
+     * Nonpositive limit and max_bytes use the host defaults.
      * Absent event and JSON null both decode to empty text. Events are stored in
      * plaintext and recorded in the run's history.
      * @param streamId stream identifier
@@ -1646,7 +1651,13 @@ public class Plugins {
      * second event. The host deduplicates by (tenant, function, workflow, run,
      * step); an empty RunID means no dedup. Stream IDs are at most 255 UTF-8 bytes.
      * The event is stored in plaintext and recorded in the run's history.
-     * No storage-side write-rate limit is imposed. Returns the sequence.
+     * The host caps the re-encoded request and encoded response at 32 KiB;
+     * exceeding the request cap fails with too_large. Events also obey MaxEventSize
+     * (default 1 MiB; plugins/eventstore/plugin.go). New appends are limited to
+     * 50 writes/s per tenant (burst 50), with rate_limited on refusal. The tenant
+     * quota is 100,000 events / 256 MiB of stored events, with quota on refusal;
+     * this is a soft growth bound under concurrent appends. Stored-byte accounting
+     * uses the database representation and differs by dialect. Returns the sequence.
      * The payload argument must be valid JSON text, including quotes for strings.
      * Null/empty text is refused; pass "null" for a JSON null. Malformed JSON reaches the host.
      * @param streamId stream identifier
