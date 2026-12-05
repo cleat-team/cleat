@@ -3,7 +3,8 @@
 The `audit-log` plugin records one row in `audit_events` for every API request: who, what,
 when, from where, and the status returned. Since cleat#2047 each tenant's rows also form a
 **hash chain**, so an edit to a row, or a row removed from the middle or the end, can be
-detected afterwards.
+detected afterwards. Since cleat#4543 each tenant has **two** chains, one for HTTP requests
+and one for a workflow's own events: see [The chain](#the-chain).
 
 This page says what that does and does not establish. Read the second half before you
 describe the log to an auditor.
@@ -72,9 +73,14 @@ optional -- `record_event` is deduplicated **by default** (see *The AtLeastOnce 
 below), and `event_id` overrides the default key with a caller-chosen one.
 
 This call is **synchronous**, not queued: unlike an HTTP request's audit row (see *Delivery*
-below), it does not return until the row has committed. It uses the exact same transaction and
-per-tenant head lock a queued HTTP append would (`chain_store.go`'s `appendChained`), so the
-two interleave safely with no second append path.
+below), it does not return until the row has committed. It uses the same transaction **shape** a
+queued HTTP append does (`chain_store.go`'s `appendChained`), but on the **domain** chain's head
+lock -- a different lock from the one an access append takes, so a domain append does not queue
+behind HTTP traffic. The two still interleave safely with no second append path. READ
+(`lockHeadSQL`, `chain_store.go`); MEASURED on PostgreSQL by
+`TestADomainHeadLockDoesNotBlockAnAccessAppend`, which holds the domain head's lock in one
+transaction and appends to the access chain from another; UNMEASURED on MySQL and SQL Server
+locally (the test is dialect-gated and runs in CI).
 
 **Field reuse.** A workflow-sourced row has no HTTP request to describe, so it reuses the
 request-shaped columns rather than adding new ones: `method` is always the fixed string
@@ -82,6 +88,12 @@ request-shaped columns rather than adding new ones: `method` is always the fixed
 and `status_code`, `duration_ms`, `ip_address` and `user_agent` are all present but empty/zero
 (`Valid: true` with no meaningful value, not `NULL`) -- the same shape they would have for any
 row, just uninformative here. `details` becomes `metadata`.
+
+Since cleat#4543 such a row also has `stream = 'domain'` and puts the call context's **run id**
+in the `run_id` column; `user_id` still holds the workflow's id. A run's id equals its
+workflow's id in this engine today, so the two columns carry the same value -- they are separate
+columns because they answer different questions when the engine ever makes them distinct. READ:
+`recordEvent`, `plugins/auditlog/host_functions.go`; `plugin.CallContext`.
 
 **The marker is not merely conventional -- it has to be syntactically impossible as an HTTP
 method.** This plugin's own middleware records every non-infrastructure request's `r.Method`
@@ -215,8 +227,9 @@ row in `audit_chain_heads`, its own `seq` numbering, its own lock and its own fl
 transaction: lock the chain's head, hash the new row over the previous row's hash, insert it at
 `seq + 1`, and move the head. Two workers appending to one chain queue on that chain's head's lock;
 `UNIQUE (tenant_id, stream, seq)` makes a fork impossible to store even if something bypassed the lock.
-Tenants never contend with each other. READ: the schema is plugin migration 4 (`plugins/auditlog/migrations.go`);
-until slice S3, no production code writes a `domain` row.
+Tenants never contend with each other. READ: the schema is plugin migration 4 (`plugins/auditlog/migrations.go`).
+Since cleat#4543 `record_event` writes the `domain` chain and every HTTP row the middleware records
+the `access` chain; before that slice no production code wrote a `domain` row.
 
 `row_hash = SHA-256(domain || prev_hash || fields)`, where the fields are, in order, `tenant_id`,
 `seq`, `id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`, `user_agent`,
@@ -264,14 +277,41 @@ nobody vouched for.
 domain chain and then, as its last phases, the access chain's pre-split `workflow:record_event` rows: those
 rows cannot move to the domain chain, because a moved row breaks its hash. A `run_id=` read therefore
 returns the run's post-split workflow rows and its pre-split ones together, so a run that straddles the
-split reads whole. The break the design describes -- a non-domain read no longer returning workflow events
-written after the split -- **takes effect at slice S3**, when production first writes a `domain` row; this
-page does not claim it today. READ: `phasesFor` and `phaseStream`, `plugins/auditlog/routes.go`.
+split reads whole. READ: `phasesFor` and `phaseStream`, `plugins/auditlog/routes.go`.
+
+**The break, in effect since cleat#4543.** A read that does not select the domain stream **stops returning
+workflow events written after this release**. `GET /audit/events` with `path=`, `user_id=` or no filter
+reads the access chain only, so those events are no longer in its answer. The replacement is the same
+filter plus `stream=domain`, or a filter that implies the domain chain (`run_id=`, or
+`method=workflow:record_event`). Events written **before** the split stay in the access chain and are still
+returned, as the last phases of a domain read -- so a run that straddles the split reads whole, but a plain
+read loses its post-split half. MEASURED on PostgreSQL by
+`TestTheBreakAPlainReadNoLongerReturnsAPostSplitWorkflowEvent`; UNMEASURED on MySQL and SQL Server locally
+(CI).
+
+**The break also reaches `GET /audit/export`.** The HTTP export is **one chain per call and defaults to
+`access`** (`ExportOptions.Stream`, `plugins/auditlog/export.go`), so after this release a default HTTP
+export stops containing post-split workflow rows. The replacement is `?stream=domain`, one chain per call,
+or two calls for a tenant's whole log. `cleatctl audit export` is unaffected: with no `--stream` it already
+writes both chains (see [Exporting](#exporting)). READ: `plugins/auditlog/export.go`,
+`docs/reference/audit-log.md`'s *Exporting* section.
 
 **`run_id` is the workflow's id.** A pre-split `record_event` row stores the calling workflow's id in
-`user_id`. A post-split domain row stores it in the `run_id` column, which slice S1 added and nothing writes
-yet. A run's id equals its workflow's id in this engine today; it would stop meaning "this run" if the two
-were ever made distinct.
+`user_id`. A post-split domain row stores it in the `run_id` column, which `record_event` fills from the
+call context's run id (cleat#4543). A run's id equals its workflow's id in this engine today; it would stop
+meaning "this run" if the two were ever made distinct. Two limits are worth knowing before relying on it:
+
+- **`run_id` is not covered by `row_hash`.** The hash's fields (above) do not include `stream` or `run_id`,
+  so a verifier cannot detect a change to `run_id`; someone with database write access could alter it
+  without a verify finding. Hashing it would change the pinned format. READ: `chainRecord`,
+  `plugins/auditlog/chain.go`; the test vectors pin the field list.
+- **`run_id` is not indexed**, so a `run_id=` read scans the tenant's domain rows. READ: plugin migration 4
+  declares the column and creates no index for it.
+
+`run_id` is also a **filter, not an output**: `GET /audit/events` and `GET /audit/export` serialize the
+request-shaped columns and `seq`, and neither carries `run_id` or `stream`. So a reader who filtered with
+`run_id=` cannot see the value in the answer, and a `stream=domain` export drops the column the producer
+fills. READ: `auditEvent`, `plugins/auditlog/routes.go`; `exportEvent`, `plugins/auditlog/export.go`.
 
 **`user_id` and `run_id` compare under the column's collation.** On PostgreSQL the match is exact. On SQL Server
 the default collation is case-insensitive (see [database backends](database-backends.md)) and ignores trailing

@@ -425,7 +425,8 @@ func TestTheV4DownRefusesWhileADomainRowExists(t *testing.T) {
 			tenant := uuid.New()
 			ctx := plugin.ForTenant(context.Background(), tenant)
 
-			// A domain row, by hand -- nothing in S1 writes one. The id is explicit on
+			// A domain row, by hand -- nothing in S1 wrote one (S3's record_event does; see
+			// TestTheV4DownRefusesAfterARealRecordEvent for the producer's own path). The id is explicit on
 			// every dialect: MySQL's audit_events.id is CHAR(36) with no default, so
 			// leaving it out there reds with "Field 'id' doesn't have a default value",
 			// which is a red for the wrong reason.
@@ -453,6 +454,32 @@ func TestTheV4DownRefusesWhileADomainRowExists(t *testing.T) {
 				t.Fatalf("re-applying the Up after the Down: %v", err)
 			}
 			assertV4Shape(t, e)
+		})
+	}
+}
+
+// TestTheV4DownRefusesAfterARealRecordEvent reaches the v4 Down's guard through the real
+// producer: the row that blocks the Down is written by recordEvent, not by an INSERT in the
+// test. It is the same guard S1's test exercises; this one pins that S3's producer is enough
+// to trip it, which nothing did before S3 -- no production code wrote a domain row.
+func TestTheV4DownRefusesAfterARealRecordEvent(t *testing.T) {
+	for _, d := range chainDialects {
+		t.Run(d.name, func(t *testing.T) {
+			e := newChainEnv(t, d)
+			tenant := uuid.New()
+			ctx := plugin.ForTenant(context.Background(), tenant)
+
+			p := e.plugin()
+			if _, err := p.recordEvent(recordEventCallCtx(tenant, "wf-down", 0),
+				RecordEventInput{EventType: "tenant.suspended"}); err != nil {
+				t.Fatalf("recordEvent: %v", err)
+			}
+
+			err := execDown(ctx, e.owner, d.dialect, migrationText(d.dialect, true))
+			if err == nil {
+				t.Fatalf("the Down succeeded while a domain row written by record_event existed")
+			}
+			assertGuardRefusal(t, e, err)
 		})
 	}
 }

@@ -49,6 +49,15 @@ func recordEventCallCtxNoRunID(tenant uuid.UUID, workflowID string) context.Cont
 	return plugin.ForTenant(ctx, tenant)
 }
 
+// recordEventCallCtxWithRun builds the same context with DISTINCT workflow and run ids, so a
+// test can tell which column each one reaches. The engine sets both to the workflow's id today
+// (plugin.CallContext); this is the only shape that can falsify a swap.
+func recordEventCallCtxWithRun(tenant uuid.UUID, workflowID, runID string, step int) context.Context {
+	ctx := plugin.WithCallContext(context.Background(),
+		&plugin.CallContext{TenantID: tenant.String(), WorkflowID: workflowID, RunID: runID, Step: step})
+	return plugin.ForTenant(ctx, tenant)
+}
+
 // ---------------------------------------------------------------------------
 // Against real databases
 // ---------------------------------------------------------------------------
@@ -69,10 +78,10 @@ func TestRecordEventAppendsToTheCallersTenantChain(t *testing.T) {
 			t.Fatalf("recordEvent output = %+v, want Recorded=true", out)
 		}
 
-		var method, path, userID, metadata string
+		var method, path, userID, metadata, stream, runID string
 		e.scan(tenant,
-			`SELECT method, path, user_id, metadata FROM audit_events WHERE tenant_id = $1`,
-			[]any{tenant.String()}, &method, &path, &userID, &metadata)
+			`SELECT method, path, user_id, metadata, stream, run_id FROM audit_events WHERE tenant_id = $1`,
+			[]any{tenant.String()}, &method, &path, &userID, &metadata, &stream, &runID)
 		if method != workflowEventMethod {
 			t.Errorf("method = %q, want %q", method, workflowEventMethod)
 		}
@@ -85,13 +94,70 @@ func TestRecordEventAppendsToTheCallersTenantChain(t *testing.T) {
 		if !strings.Contains(metadata, "trial_expired") {
 			t.Errorf("metadata = %q, want it to hold the supplied details", metadata)
 		}
+		if stream != streamDomain {
+			t.Errorf("stream = %q, want %q (S3: record_event writes the domain chain)", stream, streamDomain)
+		}
+		if runID != "wf-123" {
+			t.Errorf("run_id = %q, want the call context's run id", runID)
+		}
 
-		rep := e.verify(tenant)
+		rep := verifyStream(t, e, p, tenant, streamDomain)
 		if !rep.OK() {
 			t.Fatalf("verify reported a break: %+v", rep.Break)
 		}
 		if rep.Checked != 1 {
 			t.Fatalf("verify checked %d rows, want 1", rep.Checked)
+		}
+	})
+}
+
+// TestRecordEventWritesADomainRowWithItsRunIDOnTheDomainChain is TASK's test (a). It uses a
+// context whose workflow and run ids DIFFER, because the engine sets them equal today
+// (plugin.CallContext, RunID "always set to the workflow id") and equality cannot prove which
+// field reaches which column.
+func TestRecordEventWritesADomainRowWithItsRunIDOnTheDomainChain(t *testing.T) {
+	forEachChainDialect(t, func(t *testing.T, e *chainEnv) {
+		p := e.plugin()
+		tenant := uuid.New()
+		const workflowID, runID = "wf-a", "run-a"
+
+		if _, err := p.recordEvent(recordEventCallCtxWithRun(tenant, workflowID, runID, 0),
+			RecordEventInput{EventType: "tenant.suspended"}); err != nil {
+			t.Fatalf("recordEvent: %v", err)
+		}
+
+		id := recordEventStepID(tenant, workflowID, runID, 0)
+		var stream, method, userID, storedRunID string
+		e.scan(tenant,
+			`SELECT stream, method, user_id, run_id FROM audit_events WHERE tenant_id = $1 AND id = $2`,
+			[]any{tenant.String(), id.String()}, &stream, &method, &userID, &storedRunID)
+		if stream != streamDomain {
+			t.Errorf("stream = %q, want %q", stream, streamDomain)
+		}
+		if method != workflowEventMethod {
+			t.Errorf("method = %q, want %q", method, workflowEventMethod)
+		}
+		if userID != workflowID {
+			t.Errorf("user_id = %q, want the workflow id %q", userID, workflowID)
+		}
+		if storedRunID != runID {
+			t.Errorf("run_id = %q, want the call context's run id %q", storedRunID, runID)
+		}
+
+		rep := verifyStream(t, e, p, tenant, streamDomain)
+		if !rep.OK() || rep.Checked != 1 || rep.HeadSeq != 1 {
+			t.Fatalf("the domain chain: %+v (break %+v), want ok, 1 checked, head 1", rep, rep.Break)
+		}
+
+		// The access chain got none of it.
+		var accessRows int
+		e.scan(tenant, `SELECT COUNT(*) FROM audit_events WHERE tenant_id = $1 AND stream = 'access'`,
+			[]any{tenant.String()}, &accessRows)
+		if accessRows != 0 {
+			t.Errorf("%d access rows, want 0: a workflow's own event belongs to the domain chain", accessRows)
+		}
+		if got := verifyStream(t, e, p, tenant, streamAccess); got.Checked != 0 {
+			t.Errorf("the access chain verified %d rows, want 0", got.Checked)
 		}
 	})
 }
@@ -113,9 +179,14 @@ func TestRecordEventDefaultsDetailsToAnEmptyObject(t *testing.T) {
 			t.Errorf("metadata = %q, want the default empty object", metadata)
 		}
 
-		rep := e.verify(tenant)
+		// The row is on the domain chain. An access-chain verify here would report Checked == 0
+		// while still OK(), so this test would pass without covering its own row.
+		rep := verifyStream(t, e, p, tenant, streamDomain)
 		if !rep.OK() {
 			t.Fatalf("verify reported a break: %+v", rep.Break)
+		}
+		if rep.Checked != 1 {
+			t.Fatalf("verify checked %d rows, want 1", rep.Checked)
 		}
 	})
 }
@@ -136,7 +207,7 @@ func TestRecordEventTwoCallsChainCorrectly(t *testing.T) {
 			}
 		}
 
-		rep := e.verify(tenant)
+		rep := verifyStream(t, e, p, tenant, streamDomain)
 		if !rep.OK() {
 			t.Fatalf("verify reported a break: %+v", rep.Break)
 		}
@@ -168,7 +239,7 @@ func TestRecordEventWithoutAnEventIDIsIdempotentByStep(t *testing.T) {
 			}
 		}
 
-		rep := e.verify(tenant)
+		rep := verifyStream(t, e, p, tenant, streamDomain)
 		if !rep.OK() {
 			t.Fatalf("verify reported a break: %+v", rep.Break)
 		}
@@ -195,7 +266,15 @@ func TestRecordEventWithoutRunIDIsNotDeduped(t *testing.T) {
 			}
 		}
 
-		rep := e.verify(tenant)
+		// No RunID means no run id to record either: the run_id column is NULL, not "".
+		var storedRunID sql.NullString
+		e.scan(tenant, `SELECT run_id FROM audit_events WHERE tenant_id = $1 AND seq = 1`,
+			[]any{tenant.String()}, &storedRunID)
+		if storedRunID.Valid {
+			t.Errorf("run_id = %q, want NULL for a call with no RunID", storedRunID.String)
+		}
+
+		rep := verifyStream(t, e, p, tenant, streamDomain)
 		if !rep.OK() {
 			t.Fatalf("verify reported a break: %+v", rep.Break)
 		}
@@ -226,7 +305,7 @@ func TestRecordEventWithAnEventIDIsIdempotent(t *testing.T) {
 			}
 		}
 
-		rep := e.verify(tenant)
+		rep := verifyStream(t, e, p, tenant, streamDomain)
 		if !rep.OK() {
 			t.Fatalf("verify reported a break: %+v", rep.Break)
 		}
@@ -251,7 +330,7 @@ func TestRecordEventDifferentEventIDsAppendSeparately(t *testing.T) {
 			}
 		}
 
-		rep := e.verify(tenant)
+		rep := verifyStream(t, e, p, tenant, streamDomain)
 		if !rep.OK() {
 			t.Fatalf("verify reported a break: %+v", rep.Break)
 		}
@@ -307,6 +386,52 @@ func TestRecordEventDetectsACollidedDedupKey(t *testing.T) {
 		}
 		if rep.Checked != 1 || rep.HeadSeq != 1 {
 			t.Fatalf("verify: %+v, want exactly the ONE seeded row", rep)
+		}
+	})
+}
+
+// TestAReplayAcrossTheUpgradeFindsThePreSplitAccessRow is TASK's test (d). Before S3 a
+// record_event row landed in the access chain; a step replayed after the upgrade must find
+// that row (the dedup lookup is stream-agnostic, because the id is unique per tenant) rather
+// than insert a second row and collide on the primary key.
+func TestAReplayAcrossTheUpgradeFindsThePreSplitAccessRow(t *testing.T) {
+	forEachChainDialect(t, func(t *testing.T, e *chainEnv) {
+		p := e.plugin()
+		tenant := uuid.New()
+		const workflowID = "wf-r"
+
+		// The id the OLD producer derived for this step: same-shape context, RunID == WorkflowID.
+		id := recordEventStepID(tenant, workflowID, workflowID, 0)
+		// Seed it the way the old producer wrote it: no stream, so it is an access row.
+		if err := p.appendChained(plugin.ForTenant(context.Background(), tenant), chainEvent{
+			tenantID: tenant, id: id, method: workflowEventMethod, path: "tenant.suspended",
+			userID: workflowID,
+		}); err != nil {
+			t.Fatalf("seeding the pre-split access row: %v", err)
+		}
+
+		out, err := p.recordEvent(recordEventCallCtx(tenant, workflowID, 0),
+			RecordEventInput{EventType: "tenant.suspended"})
+		if err != nil {
+			t.Fatalf("the replay across the upgrade failed: %v", err)
+		}
+		if !out.Recorded {
+			t.Fatalf("recordEvent output = %+v, want Recorded=true", out)
+		}
+
+		var rows, domainRows int
+		e.scan(tenant, `SELECT COUNT(*) FROM audit_events WHERE tenant_id = $1`,
+			[]any{tenant.String()}, &rows)
+		e.scan(tenant, `SELECT COUNT(*) FROM audit_events WHERE tenant_id = $1 AND stream = 'domain'`,
+			[]any{tenant.String()}, &domainRows)
+		if rows != 1 {
+			t.Fatalf("%d rows for the tenant, want 1: the replay must not append a second", rows)
+		}
+		if domainRows != 0 {
+			t.Fatalf("%d domain rows, want 0: the replay found the pre-split access row", domainRows)
+		}
+		if got := verifyStream(t, e, p, tenant, streamAccess); !got.OK() || got.Checked != 1 {
+			t.Fatalf("the access chain: %+v (break %+v), want ok with the one pre-split row", got, got.Break)
 		}
 	})
 }

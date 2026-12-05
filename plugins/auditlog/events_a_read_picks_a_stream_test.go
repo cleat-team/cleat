@@ -4,10 +4,11 @@ package auditlog
 // read follows with the access chain's pre-split workflow rows. The cursor names the chain
 // it was issued on.
 //
-// No production code writes a domain row yet, so these tests write them through the real
-// append path (chainEvent{stream: streamDomain}) and fill run_id by UPDATE -- run_id is
-// outside the row hash, so the row still verifies. The pre-split access rows that have no
-// seq are inserted directly, because that is the shape the chain's migration left behind.
+// These tests write domain rows through the real append path (chainEvent{stream:
+// streamDomain}) and fill run_id by UPDATE -- run_id is outside the row hash, so the row
+// still verifies. Since S3 record_event is a production writer of the domain chain, and the
+// tests at the end of this file use it. The pre-split access rows that have no seq are
+// inserted directly, because that is the shape the chain's migration left behind.
 
 import (
 	"encoding/base64"
@@ -316,6 +317,50 @@ func TestAnEventsCursorRoundTripsEveryForm(t *testing.T) {
 	}
 }
 
+// TestARecordEventRunThatStraddlesTheSplitReadsWhole is TASK's test (e): a run whose
+// workflow events were written by the OLD producer (access chain) and by record_event after
+// S3 (domain chain) is returned whole by one paged run_id read. The post-split call's
+// WorkflowID differs from its RunID so the legacy phase's user_id predicate cannot be what
+// returns it: only the domain chain's run_id column can.
+func TestARecordEventRunThatStraddlesTheSplitReadsWhole(t *testing.T) {
+	forEachChainDialect(t, func(t *testing.T, e *chainEnv) {
+		p := e.plugin()
+		tenant := uuid.New()
+		run := uuid.NewString()
+		const workflowID = "wf-straddles"
+
+		pre := workflowRow(e, p, tenant, run, "pre-split")
+		if _, err := p.recordEvent(recordEventCallCtxWithRun(tenant, workflowID, run, 0),
+			RecordEventInput{EventType: "post-split"}); err != nil {
+			t.Fatalf("recordEvent: %v", err)
+		}
+		post := recordEventStepID(tenant, workflowID, run, 0).String()
+
+		var got []gotEvent
+		cur := ""
+		for page := 0; page < 10; page++ {
+			q := url.Values{"run_id": {run}, "limit": {"1"}}
+			if cur != "" {
+				q.Set("cursor", cur)
+			}
+			evs, next := mustGet(e, p, tenant, "/audit/events?"+q.Encode())
+			got = append(got, evs...)
+			if next == "" {
+				break
+			}
+			cur = next
+		}
+		if !checkExactlyOnce(t, "a record_event run across the split", []string{pre, post}, got) {
+			return
+		}
+		// Chain order: the domain chain's rows are the first phases, the pre-split access
+		// rows the legacy phases at the end.
+		if ids := idsOf(got); len(ids) == 2 && (ids[0] != post || ids[1] != pre) {
+			t.Errorf("the run's rows came back as %v, want [post-split, pre-split]", ids)
+		}
+	})
+}
+
 // TestARunThatStraddlesTheSplitReadsWhole is TASK's test (f): a run whose rows span the
 // split is returned whole, paged by a cursor that names its chain and phase at each
 // boundary.
@@ -363,6 +408,67 @@ func TestARunThatStraddlesTheSplitReadsWhole(t *testing.T) {
 		}
 		if raw := cursorRaw(t, pageCursors[2]); !strings.HasPrefix(raw, "lc:") || !strings.HasSuffix(raw, ":domain") {
 			t.Errorf("page 3's cursor is %q, want an lc: cursor for the legacy phase", raw)
+		}
+	})
+}
+
+// TestTheBreakAPlainReadNoLongerReturnsAPostSplitWorkflowEvent is TASK's test (g): the
+// documented break, pinned. After S3 a read that does not select the domain stream stops
+// returning workflow events written by record_event; a pre-split access row sits beside the
+// post-split one so the absence cannot be explained by an empty table.
+func TestTheBreakAPlainReadNoLongerReturnsAPostSplitWorkflowEvent(t *testing.T) {
+	forEachChainDialect(t, func(t *testing.T, e *chainEnv) {
+		p := e.plugin()
+		tenant := uuid.New()
+		run := uuid.NewString()
+
+		pre := workflowRow(e, p, tenant, run, "tenant.suspended")
+		if _, err := p.recordEvent(recordEventCallCtx(tenant, run, 0),
+			RecordEventInput{EventType: "tenant.suspended"}); err != nil {
+			t.Fatalf("recordEvent: %v", err)
+		}
+		post := recordEventStepID(tenant, run, run, 0).String()
+
+		// Reads that do not select the domain stream no longer return the post-split event.
+		for _, c := range []struct {
+			label  string
+			params url.Values
+		}{
+			{"path", url.Values{"path": {"tenant.suspended"}}},
+			{"user_id", url.Values{"user_id": {run}}},
+			{"no filter", url.Values{}},
+		} {
+			got, _ := mustGet(e, p, tenant, "/audit/events?"+c.params.Encode())
+			ids := idsOf(got)
+			if !contains(ids, pre) {
+				t.Errorf("%s: did not return the pre-split row %s (the table is not empty)", c.label, pre)
+			}
+			if contains(ids, post) {
+				t.Errorf("%s: returned the post-split workflow event %s, which the break removes from a plain read", c.label, post)
+			}
+		}
+
+		// The replacement: the same filter plus stream=domain. It also returns the pre-split
+		// row, because a domain read ends with the access chain's legacy phases -- correct,
+		// and S2 pins it. Assert the post-split row is present; do NOT assert the pre-split
+		// row is absent.
+		got, _ := mustGet(e, p, tenant, "/audit/events?path=tenant.suspended&stream=domain")
+		if !contains(idsOf(got), post) {
+			t.Errorf("stream=domain&path= did not return the post-split row %s", post)
+		}
+
+		// Filters that imply the domain stream are not broken by the split.
+		for _, c := range []struct {
+			label  string
+			params url.Values
+		}{
+			{"run_id", url.Values{"run_id": {run}}},
+			{"method", url.Values{"method": {workflowEventMethod}}},
+		} {
+			got, _ := mustGet(e, p, tenant, "/audit/events?"+c.params.Encode())
+			if !contains(idsOf(got), post) {
+				t.Errorf("%s: did not return the post-split row %s", c.label, post)
+			}
 		}
 	})
 }
