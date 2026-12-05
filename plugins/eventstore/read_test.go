@@ -57,6 +57,17 @@ func TestAReadPageStopsOnTheEncodedSize(t *testing.T) {
 			if pageOne.Next == 0 {
 				t.Fatalf("the first page stopped with no next cursor")
 			}
+			// The page must fit the BUDGET, not merely the item bound: the
+			// 32 KiB invariant truncation alone would also keep the item count
+			// under ten, so this is the assertion that separates a byte stop
+			// from an item stop.
+			enc, err := json.Marshal(pageOne)
+			if err != nil {
+				t.Fatalf("encoding the first page: %v", err)
+			}
+			if len(enc) > readPageByteBudget {
+				t.Fatalf("the first page encodes %d bytes, over the %d-byte budget", len(enc), readPageByteBudget)
+			}
 
 			// Walk the rest and assert the union is exactly 1..10, once each.
 			seen := map[int64]int{}
