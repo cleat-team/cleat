@@ -767,6 +767,61 @@ That produces a bare component with **no** `cleat.metadata` (the name, version a
 entry points `cleat build` stamps in). `python-sdk/scripts/build_wasm.py` is the
 supported wrapper, and what `cleat build` runs.
 
+### Two build paths, one guarantee
+
+There are two supported ways to finish a build, and they are kept in parity:
+
+| path | what it does |
+|---|---|
+| `cleat build --target python -o out ./workflow.py` | The Go CLI: determinism check, compile, metadata, source digest, schema sidecar, in one command. |
+| `python-sdk/scripts/build_wasm.py --entry ./workflow.py:place_order -o out/place_order.wasm`, then `python -m cleat_sdk.build --wasm out/place_order.wasm --entry workflow.py:place_order` | Python only: the first command compiles, the second stamps the same metadata, source digest and sidecar. **No Go toolchain is needed** for either. |
+
+**What `python -m cleat_sdk.build` does not do.** It does not compile and it
+does not run the determinism check (READ: `cmd/cleat/build_python.go` calls
+`runVetPython`, which shells `python3 -m cleat_sdk.vet` — `cmd/cleat/main.go:973`).
+Run `python -m cleat_sdk.vet workflow.py`
+yourself before building.
+
+**One error-path difference.** If stamping itself fails, `python -m
+cleat_sdk.build` exits 1 with nothing stamped, while the compile script's own
+`--name`/`--version` stamping prints a non-fatal warning and exits 0 with an
+unstamped artifact (READ: `build.py`'s `stamp_metadata`;
+`python-sdk/scripts/build_wasm.py`'s "metadata stamping failed (non-fatal)").
+The Python module exists to stamp one module, so it does not report success over
+an unstamped one; use it, not the compile script's stamping flags, when the
+stamp is the point.
+
+**The parity guarantee.** Both paths run on one fixture
+(`cmd/cleat/testdata/python_parity/workflow.py`) and must produce byte-identical
+`cleat.metadata` and an identical `<wasm>.schema.json`. A drift in either turns
+`TestAPythonBuildAndThePythonSDKStampTheSameArtifacts` red
+(READ: `cmd/cleat/a_python_build_and_the_python_sdk_stamp_the_same_artifacts_test.go`).
+The test covers the stamping stage, not the compile itself.
+
+**`--channel` resolves as the `CLEAT_DATABASE_URL` half of the CLI's rule**: an
+empty `--channel` means `stable` when `CLEAT_DATABASE_URL` is set and `latest`
+otherwise, so a Python-only build stamps the same `child_binding_policy` a
+`cleat build` with no `--db` would (READ: `cmd/cleat/main.go`, the post-parse
+resolution, which is `dbConnStr != "" || os.Getenv("CLEAT_DATABASE_URL") != ""`
+— the module has no `--db` flag, so only the second half applies).
+`CLEAT_CHILD_BINDING_POLICY` in your environment is **not** an input — the CLI
+overwrites it, and so does `build.py`.
+
+**`SOURCE_DATE_EPOCH` pins `created_at`.** Both paths honour it through the same
+`stamp_metadata.py` (READ: `python-sdk/scripts/stamp_metadata.py`), so
+setting it makes the metadata reproducible:
+
+```bash
+SOURCE_DATE_EPOCH=1700000000 python -m cleat_sdk.build --wasm out/place_order.wasm \
+    --entry workflow.py:place_order
+```
+
+**One documented difference in the digest.** The `python=` field records the
+interpreter the Go build shells through (`python3` on `PATH`) on the Go path,
+and the interpreter you ran `python -m cleat_sdk.build` with on the Python path
+(READ: `build_python.go`'s `execPythonToolchain` and `build.py`'s `toolchain`).
+The documented form, `python3 -m cleat_sdk.build`, makes them agree.
+
 ### Handling Imports in WASM Context
 
 When your workflow is compiled to WASM, `componentize-py` bundles a minimal CPython interpreter. Import behavior differs from native Python:
@@ -825,7 +880,7 @@ cleat build --target python --allow-unmeasured-componentize-py --entry my_workfl
 
 - **Python 3.10+** -- the SDK uses `typing.get_type_hints` and `inspect.signature` for parameter introspection
 - **componentize-py ==0.25.1** -- required for WASM compilation, pinned to the version CI tests and the standard-library tables were measured on (`pip install componentize-py==0.25.1`); other versions are not measured, and may contain different standard-library modules. `cleat build --target python` therefore **refuses** to build when the installed one differs (or its version cannot be read), naming both versions and the `pip install` that fixes it; `--allow-unmeasured-componentize-py` (or `CLEAT_ALLOW_UNMEASURED_COMPONENTIZE_PY=1`) builds anyway, with a warning
-- **Cleat CLI** (`cleat build`) -- the supported way to build a workflow
+- **Cleat CLI** (`cleat build`) -- one supported way to build a workflow; it compiles and stamps in one command. A Python-only alternative (`build_wasm.py` then `python -m cleat_sdk.build`) needs no Go toolchain -- see [Two build paths, one guarantee](#two-build-paths-one-guarantee)
 - **WIT files** -- shipped inside the package (`cleat_sdk/wit/`); nothing to copy
 
 Optional dependencies for development:
