@@ -575,6 +575,32 @@ func (p *Plugin) append(ctx context.Context, in AppendInput) (AppendOutput, erro
 		token = appendToken(tid, "append", cc.WorkflowID, cc.RunID, cc.Step)
 	}
 
+	// The quota (row 11), checked before the write and after the token is
+	// derived, in ONE statement per dialect. It is a soft growth bound, not a
+	// lock: two concurrent appends can both pass it.
+	//
+	// A RE-EXECUTION WHOSE WRITE ALREADY HAPPENED must answer its stored
+	// result, not a refusal for a write that committed (decision D3): if the
+	// tenant has crossed the bound since the first execution, replay the token
+	// first and refuse only when there is none.
+	count, used, uerr := p.usage(ctx, tid)
+	if uerr != nil {
+		return AppendOutput{}, fmt.Errorf("eventstore: append: reading quota: %w", uerr)
+	}
+	if count+1 > appendEventQuota || used+int64(len(in.Event)) > appendByteQuota {
+		if dedup {
+			var out AppendOutput
+			ok, rerr := p.replayIfStored(ctx, tid, token, &out)
+			if rerr != nil {
+				return AppendOutput{}, fmt.Errorf("eventstore: append: %w", rerr)
+			}
+			if ok {
+				return out, nil
+			}
+		}
+		return AppendOutput{}, fmt.Errorf("eventstore: append: quota: tenant is at %d events / %d bytes", count, used)
+	}
+
 	var seq int64
 	var lastErr error
 	backoff := 5 * time.Millisecond
@@ -634,4 +660,71 @@ func (p *Plugin) replayStoredResult(ctx context.Context, tid uuid.UUID, token st
 		return fmt.Errorf("replaying a re-execution: decoding the stored result: %w", err)
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// The per-tenant quota (design row 11)
+// ---------------------------------------------------------------------------
+
+// The owner's quota (row 11, answered 2026-12-04), checked on append before the
+// write. Vars rather than constants so a test can lower them.
+//
+// "KEYS" ARE EVENTS, not streams: every append adds exactly one event row, so
+// an event count is the growth bound; every stream created by append has at
+// least one event, so a 100,000-event ceiling also bounds streams to 100,000. A
+// stream count alone bounds neither.
+//
+// The byte quantity is per dialect and the arms are not byte-identical:
+// PostgreSQL measures the rendered JSONB text, MySQL the UTF-8 bytes of the
+// LONGTEXT, SQL Server the UTF-16 bytes of the NVARCHAR. No cross-dialect byte
+// identity is claimed.
+var (
+	appendEventQuota int64 = 100_000   // row 11
+	appendByteQuota  int64 = 256 << 20 // 268,435,456 bytes
+)
+
+// eventStreamUsage is the quota's ONE statement per dialect -- never a scan in
+// Go. The casts keep the scan types stable: PostgreSQL's SUM(bigint) is
+// numeric, and SQL Server's SUM(int) is int, which a tenant far over the quota
+// would overflow; CAST(... AS BIGINT) removes that.
+var eventStreamUsage = plugin.Query{
+	Default: `SELECT COUNT(*), CAST(COALESCE(SUM(octet_length(event::text)), 0) AS BIGINT)
+FROM event_stream WHERE tenant_id = $1`,
+	MySQL: `SELECT COUNT(*), CAST(COALESCE(SUM(LENGTH(event)), 0) AS SIGNED)
+FROM event_stream WHERE tenant_id = $1`,
+	MSSQL: `SELECT COUNT_BIG(*), COALESCE(SUM(CAST(DATALENGTH(event) AS BIGINT)), 0)
+FROM event_stream WHERE tenant_id = $1`,
+}
+
+// usage runs eventStreamUsage for one tenant and returns (events, stored
+// bytes).
+func (p *Plugin) usage(ctx context.Context, tid uuid.UUID) (count, bytes int64, err error) {
+	err = plugin.ScanRow(p.db.QueryRow(ctx, eventStreamUsage.For(p.dialect), tid), &count, &bytes)
+	return count, bytes, err
+}
+
+// replayIfStored reads a token's stored answer into dst when one EXISTS and
+// reports whether it did.
+//
+// Absence is the EXPECTED answer on the quota refusal path (decision D3): the
+// first execution may never have reached the write, in which case the refusal
+// is correct. A row with a NULL result also reports false, never a zero answer.
+// This is the OPPOSITE contract from replayStoredResult, and only this one is
+// correct here.
+func (p *Plugin) replayIfStored(ctx context.Context, tid uuid.UUID, token string, dst any) (bool, error) {
+	var raw plugin.JSONColumn
+	err := plugin.ScanRow(p.db.QueryRow(ctx, selectDedupResultSQL, tid, token), &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the dedup token: %w", err)
+	}
+	if len(raw.Raw) == 0 {
+		return false, nil
+	}
+	if err := json.Unmarshal(raw.Raw, dst); err != nil {
+		return false, fmt.Errorf("decoding the stored result: %w", err)
+	}
+	return true, nil
 }

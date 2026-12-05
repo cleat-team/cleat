@@ -444,7 +444,27 @@ func (c *refusingConn) ExecContext(context.Context, string, []driver.NamedValue)
 	c.noteStatement()
 	return nil, errors.New("unexpected Exec call")
 }
-func (c *refusingConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+func (c *refusingConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
 	c.noteStatement()
+	// The quota check reads one usage row before Begin. Answering it lets the
+	// accepted cases reach Begin, which is what the positive control needs;
+	// every other query is refused.
+	if strings.Contains(q, "FROM event_stream") {
+		return &oneUsageRow{}, nil
+	}
 	return nil, errors.New("unexpected Query call")
+}
+
+// oneUsageRow is the (count, bytes) row eventStreamUsage returns.
+type oneUsageRow struct{ done bool }
+
+func (*oneUsageRow) Columns() []string { return []string{"count", "bytes"} }
+func (*oneUsageRow) Close() error      { return nil }
+func (r *oneUsageRow) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	dest[0], dest[1] = int64(0), int64(0)
+	return nil
 }
