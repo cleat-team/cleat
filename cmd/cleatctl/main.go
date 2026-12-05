@@ -281,8 +281,8 @@ Commands:
   change-feed reset-epoch [--yes] [--schema=NAME]       new epoch, empties the feed, keeps the switch; every consumer resyncs
   reseal-payloads --encryption-key-file <path> [--dry-run]
                                   bind pre-cleat#1776 payload ciphertexts to their tenant
-  audit verify (--tenant <id> | --all-tenants) [--json] [--retention-days N]
-                                  recompute the audit-log hash chain; exit 1 on a break, 2 if unmeasured
+  audit verify (--tenant <id> | --all-tenants) [--json] [--stream access|domain] [--retention-days N] [--domain-retention-days N]
+                                  recompute the audit-log hash chains (both by default); exit 1 on a break, 2 if unmeasured
   reseal-secrets [--dry-run]      re-encrypt tenant secrets under the current master key
   set-deployment-secret --name <name> [--from-file <path>]
                                   write one deployment-wide credential, encrypted

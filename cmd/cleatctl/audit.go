@@ -45,11 +45,16 @@ import (
 // cleat's HTTP auth has no notion of a platform operator to gate that on. A tenant
 // verifies its own chain over HTTP (GET /audit/verify).
 
-const auditUsage = `Usage: cleatctl audit verify (--tenant <uuid> | --all-tenants) [--json] [--retention-days N]
-       cleatctl audit export (--tenant <uuid> | --all-tenants) [--from <rfc3339>] [--to <rfc3339>] [--out <file>]
+const auditUsage = `Usage: cleatctl audit verify (--tenant <uuid> | --all-tenants) [--json] [--stream access|domain] [--retention-days N] [--domain-retention-days N]
+       cleatctl audit export (--tenant <uuid> | --all-tenants) [--stream access|domain] [--from <rfc3339>] [--to <rfc3339>] [--out <file>]
 
-Recomputes a tenant's audit-log hash chain and reports the first place it does not
+Recomputes a tenant's audit-log hash chains and reports the first place one does not
 verify. Reads only.
+
+A tenant has TWO chains, access and domain. With no --stream, both are verified and each
+chain is reported and counted on its own, so N tenants give 2N chains in the denominator;
+--stream picks one. Each chain is checked against its OWN retention, and the flag for a
+chain is --retention-days for access and --domain-retention-days for domain.
 
 audit export writes every row exactly as it was stored and hashed. It is NOT redacted,
 because a redacted export cannot be verified against the chain. A row a workflow
@@ -58,14 +63,21 @@ in path and metadata; a row recorded for an HTTP request carries no payload or b
 Treat the output file as sensitive, like a secret.
 
 Flags:
-  --tenant <uuid>   Verify one tenant's chain.
+  --tenant <uuid>   Verify one tenant's chains.
   --all-tenants     Verify every tenant that has a chain, including one whose head
                     row is missing.
   --json            Print the reports as a JSON array.
+  --stream access|domain
+                    Verify one chain. With none, both are verified.
   --retention-days N
-                    The audit-log plugin's retention_days. With it, a floor that covers
-                    rows too young to have expired is reported (floor_unexpired). Without
-                    it that is not checked, and a floor moved forward by hand passes.
+                    The audit-log plugin's retention_days for the ACCESS chain. With it, a
+                    floor that covers rows too young to have expired is reported
+                    (floor_unexpired). Without it that is not checked, and a floor moved
+                    forward by hand passes.
+  --domain-retention-days N
+                    The same for the DOMAIN chain (the plugin's domain_retention_days).
+                    Separate, because the two chains expire on different schedules and one
+                    flag cannot describe both.
 
 Exit status:
   0  every chain verified
@@ -78,10 +90,33 @@ rewrite the chain head; it does not mean every request was recorded. See
 docs/reference/audit-log.md.
 `
 
-// auditVerifyChain is auditlog.VerifyChain, held in a variable so a test can make one
-// tenant's read fail: the run's status when only SOME tenants could be read is a rule of
-// this command, and nothing else can produce that state on demand.
-var auditVerifyChain = auditlog.VerifyChain
+// The two audit streams a tenant can have, spelled here because the plugin's constants are
+// unexported and plugins/auditlog is another slice's. The values are what its `stream`
+// column holds.
+const (
+	auditStreamAccess = "access"
+	auditStreamDomain = "domain"
+)
+
+// auditStreamChoice turns the --stream flag into the list of chains to act on: empty means
+// both, in the fixed order access then domain; a named stream means itself; anything else is
+// a usage error. `verify` and `export` share it, so one bad value is refused the same way by
+// both.
+func auditStreamChoice(v string) ([]string, error) {
+	switch v {
+	case "":
+		return []string{auditStreamAccess, auditStreamDomain}, nil
+	case auditStreamAccess, auditStreamDomain:
+		return []string{v}, nil
+	default:
+		return nil, fmt.Errorf("--stream %q is not a chain: use access or domain, or leave it off for both", v)
+	}
+}
+
+// auditVerifyChain is auditlog.VerifyChainStream, held in a variable so a test can make one
+// tenant's chain unreadable: the run's status when only SOME chains could be read is a rule
+// of this command, and nothing else can produce that state on demand.
+var auditVerifyChain = auditlog.VerifyChainStream
 
 func runAudit(ctx context.Context, db *sql.DB, d dialect, args []string) {
 	switch {
@@ -102,7 +137,9 @@ func runAuditVerify(ctx context.Context, db *sql.DB, d dialect, args []string) {
 	tenantFlag := fs.String("tenant", "", "verify one tenant's chain")
 	all := fs.Bool("all-tenants", false, "verify every tenant that has a chain")
 	asJSON := fs.Bool("json", false, "print the reports as JSON")
-	retentionDays := fs.Int("retention-days", 0, "the audit-log plugin's retention_days; lets verify report a floor over unexpired rows")
+	streamFlag := fs.String("stream", "", "verify one chain: access or domain; with none, both")
+	retentionDays := fs.Int("retention-days", 0, "the audit-log plugin's retention_days for the access chain")
+	domainRetentionDays := fs.Int("domain-retention-days", 0, "the audit-log plugin's domain_retention_days for the domain chain")
 	if err := fs.Parse(args); err != nil {
 		osExit(2)
 		return
@@ -111,6 +148,22 @@ func runAuditVerify(ctx context.Context, db *sql.DB, d dialect, args []string) {
 		fmt.Fprint(os.Stderr, "error: exactly one of --tenant and --all-tenants is required\n\n"+auditUsage)
 		osExit(2)
 		return
+	}
+	streams, err := auditStreamChoice(*streamFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n\n%s", err, auditUsage)
+		osExit(2)
+		return
+	}
+	// Each chain is verified against its own retention: one flag cannot describe both, because
+	// the plugin configures them separately. 0 means "not checked", exactly as --retention-days
+	// has always meant; cleatctl cannot read the plugin's config, so defaulting one to the other
+	// would claim a value the operator never gave.
+	retentionFor := func(stream string) int {
+		if stream == auditStreamDomain {
+			return *domainRetentionDays
+		}
+		return *retentionDays
 	}
 
 	pdb := &engine.SQLDBAdapter{DB: db, Dialect: d.query}
@@ -140,21 +193,27 @@ func runAuditVerify(ctx context.Context, db *sql.DB, d dialect, args []string) {
 		unchecked              []string
 		ok, broken, unmeasured int
 	)
+	// Counters count CHAINS, not tenants: with no --stream each tenant contributes two, and the
+	// denominator says so, so "all clean" cannot be read off a run that looked at half of them.
 	for _, t := range tenants {
-		rep, err := auditVerifyChain(ctx, pdb, d.query, t, auditlog.VerifyOptions{RetentionDays: *retentionDays})
-		if err != nil {
-			unmeasured++
-			fmt.Fprintf(os.Stderr, "UNMEASURED tenant %s: %v\n", t, err)
-			continue
-		}
-		reports = append(reports, rep)
-		if rep.FloorSeq > 0 && !rep.FloorAgeChecked {
-			unchecked = append(unchecked, fmt.Sprintf("%s (floor at seq %d)", t, rep.FloorSeq))
-		}
-		if rep.OK() {
-			ok++
-		} else {
-			broken++
+		for _, stream := range streams {
+			rep, err := auditVerifyChain(ctx, pdb, d.query, t, stream, auditlog.VerifyOptions{RetentionDays: retentionFor(stream)})
+			if err != nil {
+				// An error on one chain does not abandon the other: the tenant's other chain is
+				// still a fact the operator can use, and the run is already 2.
+				unmeasured++
+				fmt.Fprintf(os.Stderr, "UNMEASURED tenant %s stream %s: %v\n", t, stream, err)
+				continue
+			}
+			reports = append(reports, rep)
+			if rep.FloorSeq > 0 && !rep.FloorAgeChecked {
+				unchecked = append(unchecked, fmt.Sprintf("%s (stream %s, floor at seq %d)", t, stream, rep.FloorSeq))
+			}
+			if rep.OK() {
+				ok++
+			} else {
+				broken++
+			}
 		}
 	}
 
@@ -176,17 +235,18 @@ func runAuditVerify(ctx context.Context, db *sql.DB, d dialect, args []string) {
 		if len(shown) > 5 {
 			shown = append(append([]string{}, unchecked[:5]...), fmt.Sprintf("and %d more", len(unchecked)-5))
 		}
-		fmt.Fprintf(os.Stderr, "NOTE: %d tenant(s) have a retention floor and --retention-days was not given, so the age of the floor was not checked: %s\n",
+		fmt.Fprintf(os.Stderr, "NOTE: %d chain(s) have a retention floor and the flag for that stream was not given "+
+			"(--retention-days for access, --domain-retention-days for domain), so the age of the floor was not checked: %s\n",
 			len(unchecked), strings.Join(shown, ", "))
 	}
 	// The denominator is stated beside the verdict, so "all clean" cannot be read off a
-	// run that looked at nothing.
+	// run that looked at nothing. It counts chains: N tenants over both streams is 2N.
 	fmt.Fprintf(os.Stderr, "verified %d of %d tenant chain(s): %d ok, %d broken, %d unmeasured\n",
-		ok+broken, len(tenants), ok, broken, unmeasured)
+		ok+broken, len(tenants)*len(streams), ok, broken, unmeasured)
 
 	switch {
 	case unmeasured > 0:
-		fmt.Fprint(os.Stderr, "UNMEASURED: the run could not read every tenant. That is a failure of the check, not a finding about the log.\n")
+		fmt.Fprint(os.Stderr, "UNMEASURED: the run could not read every chain. That is a failure of the check, not a finding about the log.\n")
 		osExit(2)
 	case broken > 0:
 		osExit(1)
@@ -199,10 +259,10 @@ func printChainReport(rep auditlog.ChainReport) {
 		tail = fmt.Sprintf(" (%d row(s) predate the chain and are not covered by it)", rep.Unchained)
 	}
 	if rep.OK() {
-		fmt.Printf("OK      tenant %s  %d row(s) verified, seq %d..%d%s\n",
-			rep.TenantID, rep.Checked, rep.FloorSeq+1, rep.HeadSeq, tail)
+		fmt.Printf("OK      tenant %s stream %s  %d row(s) verified, seq %d..%d%s\n",
+			rep.TenantID, rep.Stream, rep.Checked, rep.FloorSeq+1, rep.HeadSeq, tail)
 		return
 	}
-	fmt.Printf("BROKEN  tenant %s  %s at seq %d: %s%s\n",
-		rep.TenantID, rep.Break.Kind, rep.Break.Seq, rep.Break.Detail, tail)
+	fmt.Printf("BROKEN  tenant %s stream %s  %s at seq %d: %s%s\n",
+		rep.TenantID, rep.Stream, rep.Break.Kind, rep.Break.Seq, rep.Break.Detail, tail)
 }

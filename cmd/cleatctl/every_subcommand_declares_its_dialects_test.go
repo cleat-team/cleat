@@ -77,10 +77,12 @@ var unrestrictedSubcommands = map[string]string{
 	// on the first version of this command. cleat#2534.
 	"set-tenant-trial": "ported to all three; tenant_trials is control-plane like tenant_quota, and every statement goes through d.rebindArgs",
 
-	// All three, and the SQL is not this package's: it calls auditlog.VerifyChain and
+	// All three, and the SQL is not this package's: it calls auditlog.VerifyChainStream and
 	// auditlog.ChainedTenants, whose statements carry a per-dialect arm each and are
 	// exercised on PostgreSQL, MySQL and SQL Server by plugins/auditlog's
 	// TestEveryTamperWithAChainIsReported and TestChainedTenantsListsEveryTenantThatHasAChain.
+	// Both chains (access and domain) are covered: with no --stream, verify and export act
+	// on each in turn (cleat#4543).
 	// The audit tables are control-plane (the plugin's migrations run against the base
 	// database), so no tenantScopedDB is needed on MySQL. This package's own test,
 	// TestAuditVerifyExitStatusesAreDistinct, covers the exit statuses on PostgreSQL only.
