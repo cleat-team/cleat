@@ -194,7 +194,7 @@ retention steady state (an 8-day span with the cutoff at 7 days deletes about on
 |---|---|---|---|---|---|
 | `first_100k` | 100,000 | 30 d | 1 | first | yes |
 | `first_1m` | 1,000,000 | 30 d | 1 | first | yes |
-| `steady_1m_dayafter` | 233,278 | — | 1 | steady | yes — on the table the committed first sweep left |
+| `steady_1m_dayafter` | 233,278 | — | 1 | steady | yes — on the table the committed first sweep left (its row prints `span=8d`, the steady-state label; the table is the 30-day seed's remains) |
 | **`steady_1m`** | **1,000,000** | **8 d** | **1** | **steady** | **yes — THE BAR** |
 | `steady_1m_20tenants` | 1,000,000 (50,000 each) | 8 d | 20 | steady | yes, tenant 1 |
 | `steady_1m_200tenants` | 1,000,000 (5,000 each) | 8 d | 200 | steady | yes, tenant 1 |
@@ -377,8 +377,9 @@ CLEAT_FEED_MEASURE_INDEX_BUILD_TIME=both \
 docker rm -f -v "$NAME"
 ```
 
-The run takes about 140 s and peaks at 774 MiB RSS (MEASURED, `/usr/bin/time -l`, 2026-12-05). It creates and drops its
-own scratch databases; it touches no other database.
+The run takes about 140 s and peaks at 773,586,944 bytes of RSS — 738 MiB (MEASURED, `/usr/bin/time -l`, 2026-12-05). It
+creates and drops its own scratch databases; it touches no other database. `CLEAT_FEED_MEASURE_SKIP` takes case ids, and
+`real` is Stage 1's id.
 
 ```sh
 # the statement-fidelity check alone, no container (its mutant reddens it):
