@@ -1,0 +1,30 @@
+"""Measurement guest for cleat#4554: one long signal wait, an update handler registered, and nothing else.
+
+The wait is an hour by default -- far beyond --resident-window-cap (5 min) -- so the run is SUSPENDED in the
+store, not held on the worker, and an update's NOTIFY is the only thing that wakes it. Mirrors
+testdata/updatelongwait/main.go, the Go fixture this harness reuses for the Go half.
+"""
+
+import json
+
+from cleat_sdk import HostCalls, cleat_entry, raw_json
+
+applied = 0
+
+
+@cleat_entry("idle_updates")
+def idle_updates(h: HostCalls, wait_ms: int) -> str:
+    global applied
+    if wait_ms <= 0:
+        wait_ms = 3600000
+
+    def bump(payload: str):
+        global applied
+        applied += 1
+        return raw_json(json.dumps({"n": applied}))
+
+    h.register_update_handler("bump", bump)
+    while True:
+        if not h.await_signals_ms(["done"], wait_ms).timed_out:
+            break
+    return json.dumps({"n": applied})
