@@ -20,7 +20,7 @@ import (
 //
 //  1. lock the tenant's admin.tenants row, so that a resume, a second drop or a suspend cannot interleave;
 //  2. check the preconditions the lock makes stable: the tenant is suspended, and it has no unsettled run;
-//  3. read where the tenant's own audit chain ends, because the drop is about to delete it;
+//  3. read where each of the tenant's own audit chains ends, because the drop is about to delete them;
 //  4. write the tombstone;
 //  5. call admin.drop_tenant, which deletes the tenant.
 //
@@ -28,7 +28,7 @@ import (
 // tombstone, and a drop that succeeds leaves the tombstone and no tenant. The tombstone is the one record of
 // the drop that is atomic with it. The audit log's row for the request is enqueued after the handler
 // returns (plugins/auditlog/middleware.go), so a crash in between loses it; the tombstone holds the
-// principal, the time and the end of the dropped chain without it.
+// principal, the time and the end of each of the dropped tenant's chains without it.
 //
 // WHAT THIS DOES NOT DO, so a reader does not credit it with more. It does not stop a run that is already
 // executing: it REFUSES while any run is unsettled, and the operator settles or cancels them first. It does
@@ -91,11 +91,27 @@ type Tombstone struct {
 	DroppedBy string
 	DroppedAt time.Time
 
-	// AuditChainSeq and AuditChainHash are where the dropped tenant's own audit chain ended. Nil when the
-	// tenant had no chain: the audit plugin was not installed, or never recorded a row for it.
+	// AuditChainSeq and AuditChainHash are where the dropped tenant's ACCESS audit chain ended. Nil when
+	// the tenant had no chain in that stream: the audit plugin was not installed, or never recorded a row
+	// for it. The names are unchanged since cleat#3552 and now mean the access stream specifically;
+	// renaming them would buy nothing and churn a compatibility surface.
 	AuditChainSeq  *int64
 	AuditChainHash *string
+
+	// AuditDomainChainSeq and AuditDomainChainHash are where the tenant's DOMAIN audit chain ended. Nil
+	// when it had no domain chain, which is every tenant until a production path writes a domain row
+	// (slice S3). They hold the same kind of value the access pair does: a chain position and a hash,
+	// taken from the head row rather than from any row's contents.
+	AuditDomainChainSeq  *int64
+	AuditDomainChainHash *string
 }
+
+// The two audit streams a tenant can have. The plugin's own constants are unexported and out of this
+// task's scope, so the names are spelled here; they are the values the plugin's `stream` column holds.
+const (
+	auditStreamAccess = "access"
+	auditStreamDomain = "domain"
+)
 
 // DropResult is the outcome of DropTenant.
 type DropResult struct {
@@ -119,18 +135,18 @@ func dropStatements(dialect string) (dropStmts, error) {
 	case DialectPostgres:
 		return dropStmts{
 			lockTenant:    `SELECT name, org_id::text, COALESCE(created_by, ''), suspended FROM admin.tenants WHERE tenant_id = $1 FOR UPDATE`,
-			readTombstone: `SELECT name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1`,
-			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash)
-				VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7) RETURNING dropped_at`,
+			readTombstone: `SELECT name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1`,
+			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash)
+				VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, $9) RETURNING dropped_at`,
 			unsettled: tenantdrop.UnsettledPostgres,
 		}, nil
 	case DialectMSSQL:
 		return dropStmts{
 			lockTenant:    `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), suspended FROM admin.tenants WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1`,
-			readTombstone: `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash FROM admin.tenant_tombstones WHERE dropped_tenant_id = @p1`,
-			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash)
+			readTombstone: `SELECT name, LOWER(CONVERT(NVARCHAR(36), org_id)), ISNULL(created_by, N''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash FROM admin.tenant_tombstones WHERE dropped_tenant_id = @p1`,
+			insertTombstone: `INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash)
 				OUTPUT INSERTED.dropped_at
-				VALUES (@p1, @p2, @p3, NULLIF(@p4, N''), @p5, @p6, @p7)`,
+				VALUES (@p1, @p2, @p3, NULLIF(@p4, N''), @p5, @p6, @p7, @p8, @p9)`,
 			unsettled: tenantdrop.UnsettledMSSQL,
 		}, nil
 	default:
@@ -199,8 +215,13 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 		return DropResult{}, &DropRefusedError{Reason: DropRefusedUnsettledRuns, Unsettled: unsettled}
 	}
 
-	// 3. Where the tenant's own audit chain ends.
-	seq, hash, err := s.readChainHead(ctx, tx, req.TenantID)
+	// 3. Where each of the tenant's audit chains ends. One read per stream: an unqualified read of a
+	// two-stream head table returns an arbitrary one of the two.
+	seq, hash, err := s.readChainHead(ctx, tx, req.TenantID, auditStreamAccess)
+	if err != nil {
+		return DropResult{}, err
+	}
+	domainSeq, domainHash, err := s.readChainHead(ctx, tx, req.TenantID, auditStreamDomain)
 	if err != nil {
 		return DropResult{}, err
 	}
@@ -212,7 +233,7 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	}
 	var droppedAt time.Time
 	if err := tx.QueryRowContext(ctx, st.insertTombstone,
-		req.TenantID.String(), name, oid.String(), createdBy, req.DroppedBy, seq, hash).Scan(&droppedAt); err != nil {
+		req.TenantID.String(), name, oid.String(), createdBy, req.DroppedBy, seq, hash, domainSeq, domainHash).Scan(&droppedAt); err != nil {
 		return DropResult{}, fmt.Errorf("auth: write the tombstone: %w", err)
 	}
 
@@ -244,6 +265,7 @@ func (s *TenantStore) DropTenant(ctx context.Context, req DropRequest) (DropResu
 	return DropResult{Tombstone: Tombstone{
 		TenantID: req.TenantID, Name: name, OrgID: oid, CreatedBy: createdBy,
 		DroppedBy: req.DroppedBy, DroppedAt: droppedAt, AuditChainSeq: seq, AuditChainHash: hash,
+		AuditDomainChainSeq: domainSeq, AuditDomainChainHash: domainHash,
 	}}, nil
 }
 
@@ -325,13 +347,17 @@ func (s *TenantStore) beginDropTx(ctx context.Context, tenantID uuid.UUID) (*sql
 	}
 }
 
-// readChainHead reads where the tenant's audit chain ends. Both returns are nil when it has none.
+// readChainHead reads where ONE stream of the tenant's audit chain ends. Both returns are nil when it
+// has no head row in that stream, or the plugin's tables are absent.
+//
+// The caller names the stream: a tenant has two chains after slice S1, and an unqualified read of the
+// head table returns an arbitrary one of the two.
 //
 // The audit log is a plugin, so its tables exist only where the plugin ran its migrations. On PostgreSQL
 // the schema is read from admin.plugin_tables, the same registry admin.drop_tenant deletes by, so this
 // reads exactly what the drop is about to remove; on SQL Server the plugin's tables are unqualified and
 // OBJECT_ID resolves them the way the plugin does.
-func (s *TenantStore) readChainHead(ctx context.Context, tx *sql.Tx, tenantID uuid.UUID) (*int64, *string, error) {
+func (s *TenantStore) readChainHead(ctx context.Context, tx *sql.Tx, tenantID uuid.UUID, stream string) (*int64, *string, error) {
 	var seq sql.NullInt64
 	var hash sql.NullString
 	switch s.dialect {
@@ -349,8 +375,8 @@ func (s *TenantStore) readChainHead(ctx context.Context, tx *sql.Tx, tenantID uu
 			return nil, nil, fmt.Errorf("auth: find the audit chain table: %w", err)
 		}
 		err = tx.QueryRowContext(ctx,
-			fmt.Sprintf(`SELECT seq, hash FROM %s.audit_chain_heads WHERE tenant_id = $1`, quoteIdent(schema.String)),
-			tenantID.String()).Scan(&seq, &hash)
+			fmt.Sprintf(`SELECT seq, hash FROM %s.audit_chain_heads WHERE tenant_id = $1 AND stream = $2`, quoteIdent(schema.String)),
+			tenantID.String(), stream).Scan(&seq, &hash)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, nil
 		}
@@ -362,8 +388,8 @@ func (s *TenantStore) readChainHead(ctx context.Context, tx *sql.Tx, tenantID uu
 			`IF OBJECT_ID(N'audit_chain_heads', N'U') IS NULL
 				SELECT CAST(NULL AS bigint), CAST(NULL AS char(64))
 			ELSE
-				EXEC sp_executesql N'SELECT seq, hash FROM audit_chain_heads WHERE tenant_id = @t', N'@t uniqueidentifier', @t = @p1`,
-			tenantID.String()).Scan(&seq, &hash)
+				EXEC sp_executesql N'SELECT seq, hash FROM audit_chain_heads WHERE tenant_id = @t AND stream = @s', N'@t uniqueidentifier, @s nvarchar(16)', @t = @p1, @s = @p2`,
+			tenantID.String(), stream).Scan(&seq, &hash)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, nil
 		}
@@ -393,16 +419,17 @@ func readTombstone(ctx context.Context, tx *sql.Tx, st dropStmts, tenantID uuid.
 }
 
 // scanTombstone reads one tombstone row from a statement that selects, in this order, name, org_id, created_by,
-// dropped_by, dropped_at, audit_chain_seq and audit_chain_hash. The read and the delete share it so that the row
-// a caller was shown before a delete and the row the delete returns are scanned the same way. It returns the
-// driver's error as it is: each caller says which statement failed, because "read the tombstone" on a failed
-// DELETE sends whoever is debugging it to the wrong statement.
+// dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq and
+// audit_domain_chain_hash. The read and the delete share it so that the row a caller was shown before a delete
+// and the row the delete returns are scanned the same way. It returns the driver's error as it is: each caller
+// says which statement failed, because "read the tombstone" on a failed DELETE sends whoever is debugging it to
+// the wrong statement.
 func scanTombstone(scan func(dest ...any) error, tenantID uuid.UUID) (Tombstone, bool, error) {
 	t := Tombstone{TenantID: tenantID}
 	var orgID string
-	var seq sql.NullInt64
-	var hash sql.NullString
-	err := scan(&t.Name, &orgID, &t.CreatedBy, &t.DroppedBy, &t.DroppedAt, &seq, &hash)
+	var seq, domainSeq sql.NullInt64
+	var hash, domainHash sql.NullString
+	err := scan(&t.Name, &orgID, &t.CreatedBy, &t.DroppedBy, &t.DroppedAt, &seq, &hash, &domainSeq, &domainHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Tombstone{}, false, nil
 	}
@@ -418,6 +445,13 @@ func scanTombstone(scan func(dest ...any) error, tenantID uuid.UUID) (Tombstone,
 	if hash.Valid {
 		h := strings.TrimSpace(hash.String)
 		t.AuditChainHash = &h
+	}
+	if domainSeq.Valid {
+		t.AuditDomainChainSeq = &domainSeq.Int64
+	}
+	if domainHash.Valid {
+		h := strings.TrimSpace(domainHash.String)
+		t.AuditDomainChainHash = &h
 	}
 	return t, true, nil
 }
