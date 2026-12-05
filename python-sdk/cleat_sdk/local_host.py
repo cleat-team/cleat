@@ -129,11 +129,14 @@ class LocalHostCalls:
         self._update_handlers: dict[
             str, tuple[Callable[[str], JsonText | None], Callable[[str], bool] | None]
         ] = {}
-        # Workflow updates; see enqueue_update.
-        self._pending_updates: list[tuple[str, str, str, str]] = []
+        # Workflow updates; see enqueue_update. Each pending entry is
+        # (name, payload, request_id, promise_id, caller_text).
+        self._pending_updates: list[tuple[str, str, str, str, str]] = []
         self._completed_updates: list[tuple[str, str, str, str]] = []
         self._update_counter = 0
         self._dispatching_updates = False
+        # Who sent the update the running handler is serving; see update_caller.
+        self._update_caller: tuple[str, str] | None = None
         self._scope_prefix: str = ""
         self._workflow_id: str = "local-wf-id"
         self._run_id: str = "local-run-id"
@@ -1201,35 +1204,71 @@ class LocalHostCalls:
     # be redelivered.
     # ------------------------------------------------------------------
 
-    def enqueue_update(self, name: str, payload: str, promise_id: str = "") -> str:
+    def enqueue_update(
+        self, name: str, payload: str, promise_id: str = "", caller: str = ""
+    ) -> str:
         """Make an update request pending, as ``POST /update/:name`` does.
 
         ``promise_id`` may be empty for a request with no caller waiting on it.
+        ``caller`` is the caller document's JSON TEXT (``{"sub":"<subject>"}``),
+        or "" for no caller (cleat#4514), mirroring the engine's
+        ``UpdateRequestInfo.Caller``.
 
         Returns the request id.
         """
         self._update_counter += 1
         request_id = f"upd-{name}-{self._update_counter}"
-        self._pending_updates.append((name, payload, request_id, promise_id))
+        self._pending_updates.append((name, payload, request_id, promise_id, caller))
         return request_id
 
     def completed_updates(self) -> list[tuple[str, str, str, str]]:
         """The updates handled so far, as ``(name, request_id, result, error)``."""
         return list(self._completed_updates)
 
+    @staticmethod
+    def _parse_caller(caller: str) -> dict | None:
+        """Parse a caller document's text, or None when there is no caller.
+
+        Only a JSON OBJECT is a caller: "", "null", invalid text and a non-object
+        document are all "no caller", which is what the engine's callerField and
+        the Go and Python accessors say for the same value.
+        """
+        if not caller or caller == "null":
+            return None
+        try:
+            obj = json.loads(caller)
+        except ValueError:
+            return None
+        return obj if isinstance(obj, dict) else None
+
     def poll_update(self) -> str:
-        """Return the next pending update as a JSON envelope, or ""."""
+        """Return the next pending update as a JSON envelope, or "".
+
+        The envelope is ``{"name", "payload", "request_id"}``, plus an optional
+        trailing ``"caller"`` object when the update has a recorded caller
+        (cleat#4514).
+        """
         if not self._pending_updates:
             return ""
-        name, payload, request_id, _ = self._pending_updates[0]
-        return json.dumps(
-            {"name": name, "payload": payload, "request_id": request_id},
-            separators=(",", ":"),
-        )
+        name, payload, request_id, _, caller = self._pending_updates[0]
+        env: dict[str, Any] = {
+            "name": name,
+            "payload": payload,
+            "request_id": request_id,
+        }
+        caller_obj = self._parse_caller(caller)
+        if caller_obj is not None:
+            # Last, and json.dumps preserves insertion order: the Rust SDK finds
+            # a field by searching the text for its key, so a caller document
+            # that came first could be read as the envelope.
+            env["caller"] = caller_obj
+        return json.dumps(env, separators=(",", ":"))
 
     def complete_update(self, request_id: str, result: str, err: str) -> None:
         """Record an outcome and settle the caller's promise."""
-        for i, (name, _payload, rid, promise_id) in enumerate(self._pending_updates):
+        for i, (name, _payload, rid, promise_id, _caller) in enumerate(
+            self._pending_updates
+        ):
             if rid != request_id:
                 continue
             del self._pending_updates[i]
@@ -1257,25 +1296,54 @@ class LocalHostCalls:
         self._dispatching_updates = True
         try:
             while self._pending_updates:
-                name, payload, request_id, _ = self._pending_updates[0]
-                if name not in self._update_handlers:
-                    self.complete_update(
-                        request_id, "", f"cleat: no update handler registered for {name!r}"
+                name, payload, request_id, _, caller = self._pending_updates[0]
+                # Set only when this delivery HAS a caller and cleared in a
+                # finally: the clear -- not a caller-less delivery writing a zero
+                # -- is what makes the next update see none, and the finally
+                # covers a validator refusal, an unregistered handler, a raising
+                # handler and a complete_update that raises (cleat#4514).
+                caller_obj = self._parse_caller(caller)
+                if caller_obj is not None:
+                    subject = caller_obj.get("sub")
+                    self._update_caller = (
+                        subject if isinstance(subject, str) else "",
+                        json.dumps(caller_obj, separators=(",", ":")),
                     )
-                    continue
                 try:
-                    if not self._validate_update(name, payload):
+                    if name not in self._update_handlers:
                         self.complete_update(
-                            request_id, "", f"update {name!r} failed validation"
+                            request_id,
+                            "",
+                            f"cleat: no update handler registered for {name!r}",
                         )
                         continue
-                    result = self._handle_update(name, payload)
-                except Exception as exc:  # noqa: BLE001 -- the caller is owed an answer
-                    self.complete_update(request_id, "", str(exc))
-                    continue
-                self.complete_update(request_id, result if result is not None else "", "")
+                    try:
+                        if not self._validate_update(name, payload):
+                            self.complete_update(
+                                request_id, "", f"update {name!r} failed validation"
+                            )
+                            continue
+                        result = self._handle_update(name, payload)
+                    except Exception as exc:  # noqa: BLE001 -- the caller is owed an answer
+                        self.complete_update(request_id, "", str(exc))
+                        continue
+                    self.complete_update(
+                        request_id, result if result is not None else "", ""
+                    )
+                finally:
+                    self._update_caller = None
         finally:
             self._dispatching_updates = False
+
+    def update_caller(self) -> tuple[str, str] | None:
+        """Who sent the update the running handler is serving (cleat#4514).
+
+        Mirrors ``HostCalls.update_caller``: ``(subject, document)`` or ``None``,
+        ``None`` outside a handler and for an update that carried no caller --
+        including the update after one that did.  The low-level
+        :meth:`poll_update` path never sets it.
+        """
+        return self._update_caller
 
     # There is no register_query_handler / _handle_query here (removed
     # 2026-08-09). register_query_handler recorded a handler name but nothing

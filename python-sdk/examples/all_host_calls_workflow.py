@@ -114,6 +114,7 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.poll_update()
     h.complete_update("req", '{"ok":true}', "")
     h.dispatch_updates()
+    h.update_caller()
     h.defer("cleanup")
     h.defer_func(lambda: None)
     h.run_detached("detached-workflow", "{}")
