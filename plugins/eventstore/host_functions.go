@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"strconv"
 	"strings"
@@ -215,6 +216,14 @@ type ReadEntry struct {
 
 	// TooLarge reports that the entry could not be delivered within the page
 	// budget; Event is omitted and Size is the magnitude.
+	//
+	// One narrow band looks surprising and is deliberate: Size can be BELOW the
+	// caller's max_bytes. Size is the entry's own encoded length, while the page
+	// measurement that rejected it also carries the envelope and the cursor, so
+	// an entry of 24,500 bytes against a 24,576-byte budget can come back
+	// TooLarge with Size 24,500. At that max_bytes its body is unreachable --
+	// the caller recovers it by retrying with a larger max_bytes, up to the
+	// 32 KiB response cap (row 5a/5b).
 	TooLarge bool `json:"too_large,omitempty"`
 
 	// Size is the entry's OWN encoded length as it would have been emitted
@@ -404,12 +413,23 @@ func (p *Plugin) read(ctx context.Context, in ReadInput) (ReadOutput, error) {
 		return ReadOutput{}, fmt.Errorf("eventstore: read: encoding the response: %w", err)
 	}
 	if len(b) > maxEncodedResponseBytes && len(out.Events) > 0 {
-		out.Events = out.Events[:len(out.Events)-1]
-		if len(out.Events) > 0 {
-			out.Next = out.Events[len(out.Events)-1].Sequence
-		} else {
-			out.Next = 0
+		logger := p.logger
+		if logger == nil {
+			logger = slog.Default()
 		}
+		logger.Error("eventstore: read: page exceeded the response cap; truncating",
+			"stream_id", in.StreamID, "encoded", len(b), "cap", maxEncodedResponseBytes,
+			"entries", len(out.Events))
+		out.Events = out.Events[:len(out.Events)-1]
+		if len(out.Events) == 0 {
+			// A one-entry page that cannot be delivered under the cap. Next = 0
+			// would tell the caller the stream ENDED with that event unread, so
+			// refuse instead of returning a page that silently loses an event.
+			return ReadOutput{}, fmt.Errorf(
+				"eventstore: read: a one-event page for stream %q exceeds the %d-byte response cap; this is an invariant violation, not a page bound",
+				in.StreamID, maxEncodedResponseBytes)
+		}
+		out.Next = out.Events[len(out.Events)-1].Sequence
 	}
 	return out, nil
 }
@@ -431,7 +451,7 @@ func tooLargeReadEntry(r ReadEntry, next int64) (ReadEntry, error) {
 	}
 	if len(b) > maxEncodedResponseBytes {
 		return ReadEntry{}, fmt.Errorf(
-			"eventstore: read: an entry of %d bytes cannot be resumed past within the %d-byte response cap",
+			"eventstore: read: an entry of %d bytes cannot be delivered, even in its too-large form, within the %d-byte response cap",
 			entry.Size, maxEncodedResponseBytes)
 	}
 	return entry, nil
@@ -473,8 +493,6 @@ const (
 	// no retry loop at all -- so this is DERIVED arithmetic on a chosen bound.
 	maxHostAppendAttempts = 32
 )
-
-// ApiInput placeholder
 
 // AppendInput is what a workflow supplies to append.
 type AppendInput struct {

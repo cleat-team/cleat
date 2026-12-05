@@ -97,6 +97,199 @@ func TestAReadPageStopsOnTheEncodedSize(t *testing.T) {
 	}
 }
 
+// TestAReadPageStopsAtTheItemBound pins row 5b's ITEM bound, which the byte
+// test cannot: 150 tiny events (a few KB in total, far under any budget) with
+// Limit 100 must return exactly 100 and a next cursor, and walking the stream
+// with the same limit must deliver every sequence exactly once.
+//
+// The mutant is to delete the `len(entries) == limit` break: the one-row
+// lookahead is then appended too, the page returns 101 entries and reports
+// next = 0, so both the count and the walk go red.
+func TestAReadPageStopsAtTheItemBound(t *testing.T) {
+	const total = 150
+	for _, be := range testutil.NewPluginTestBackends(t) {
+		be := be
+		t.Run(be.Name, func(t *testing.T) {
+			t.Cleanup(be.Cleanup) // registered before the row cleanups, so it runs last
+			p := newTestPlugin(t, be)
+			tid := uuid.New()
+			streamID := "item-bound-" + uuid.NewString()
+			t.Cleanup(func() { cleanupESTenant(t, p, tid) })
+
+			for i := int64(1); i <= total; i++ {
+				seedESEvent(t, p, tid, streamID, i, `{"n":`+strconv.FormatInt(i, 10)+`}`)
+			}
+
+			ctx := dedupCtx(tid, "wf-item", "run-item", 1)
+			page, err := p.read(ctx, ReadInput{StreamID: streamID, Limit: 100})
+			if err != nil {
+				t.Fatalf("first page: %v", err)
+			}
+			if len(page.Events) != 100 {
+				t.Fatalf("the first page returned %d events, want exactly 100 (row 5b's item bound)", len(page.Events))
+			}
+			if page.Next == 0 {
+				t.Fatalf("the first page stopped at the item bound with no next cursor")
+			}
+			// The events are tiny: this page is far under the byte budget, so
+			// the stop above was the item bound and not a byte stop.
+			if enc, err := json.Marshal(page); err != nil {
+				t.Fatalf("encoding the first page: %v", err)
+			} else if len(enc) > readPageByteBudget {
+				t.Fatalf("the item-bound page encodes %d bytes, over the %d-byte budget; this test would not isolate the item bound", len(enc), readPageByteBudget)
+			}
+
+			seen := map[int64]int{}
+			for _, e := range page.Events {
+				seen[e.Sequence]++
+			}
+			next := page.Next
+			for pages := 0; next != 0; pages++ {
+				if pages > 5 {
+					t.Fatalf("paging did not terminate; next=%d after %d pages", next, pages)
+				}
+				pg, err := p.read(ctx, ReadInput{StreamID: streamID, FromSequence: next, Limit: 100})
+				if err != nil {
+					t.Fatalf("page from %d: %v", next, err)
+				}
+				for _, e := range pg.Events {
+					seen[e.Sequence]++
+				}
+				next = pg.Next
+			}
+			for i := int64(1); i <= total; i++ {
+				if seen[i] != 1 {
+					t.Errorf("sequence %d was delivered %d times, want exactly 1", i, seen[i])
+				}
+			}
+		})
+	}
+}
+
+// TestAReadHonoursTheMaxBytesBudget pins the caller-supplied budget: with a
+// 3000-byte budget and twelve ~1 KiB events, the page stops well before the
+// default 24 KiB budget would, fits the requested budget, and continues with a
+// cursor that loses nothing.
+//
+// The mutant is to ignore in.MaxBytes (budget := readPageByteBudget): the page
+// then carries all twelve events and the "< 12" assertion goes red. It also
+// asserts the encoded page against the REQUESTED budget, which is what a
+// returned page must honour.
+func TestAReadHonoursTheMaxBytesBudget(t *testing.T) {
+	const total = 12
+	const maxBytes = 3000
+	for _, be := range testutil.NewPluginTestBackends(t) {
+		be := be
+		t.Run(be.Name, func(t *testing.T) {
+			t.Cleanup(be.Cleanup)
+			p := newTestPlugin(t, be)
+			tid := uuid.New()
+			streamID := "maxbytes-" + uuid.NewString()
+			t.Cleanup(func() { cleanupESTenant(t, p, tid) })
+
+			pad := strings.Repeat("a", 1000)
+			for i := int64(1); i <= total; i++ {
+				seedESEvent(t, p, tid, streamID, i, `{"n":`+strconv.FormatInt(i, 10)+`,"pad":"`+pad+`"}`)
+			}
+
+			ctx := dedupCtx(tid, "wf-maxbytes", "run-maxbytes", 1)
+			page, err := p.read(ctx, ReadInput{StreamID: streamID, MaxBytes: maxBytes})
+			if err != nil {
+				t.Fatalf("first page: %v", err)
+			}
+			if len(page.Events) >= total {
+				t.Fatalf("the %d-byte budget returned all %d events; it was ignored", maxBytes, len(page.Events))
+			}
+			if len(page.Events) == 0 {
+				t.Fatalf("the %d-byte budget returned no events (one ~1 KiB event fits)", maxBytes)
+			}
+			enc, err := json.Marshal(page)
+			if err != nil {
+				t.Fatalf("encoding the first page: %v", err)
+			}
+			if len(enc) > maxBytes {
+				t.Fatalf("the page encodes %d bytes, over the requested %d-byte budget", len(enc), maxBytes)
+			}
+			if page.Next == 0 {
+				t.Fatalf("the page stopped on the byte budget with no next cursor")
+			}
+
+			seen := map[int64]int{}
+			for _, e := range page.Events {
+				seen[e.Sequence]++
+			}
+			next := page.Next
+			for pages := 0; next != 0; pages++ {
+				if pages > 20 {
+					t.Fatalf("paging did not terminate; next=%d after %d pages", next, pages)
+				}
+				pg, err := p.read(ctx, ReadInput{StreamID: streamID, FromSequence: next, MaxBytes: maxBytes})
+				if err != nil {
+					t.Fatalf("page from %d: %v", next, err)
+				}
+				for _, e := range pg.Events {
+					seen[e.Sequence]++
+				}
+				next = pg.Next
+			}
+			for i := int64(1); i <= total; i++ {
+				if seen[i] != 1 {
+					t.Errorf("sequence %d was delivered %d times, want exactly 1", i, seen[i])
+				}
+			}
+		})
+	}
+}
+
+// TestAReadClampsTheByteBudgetToTheResponseCap pins the clamp at
+// host_functions.go: `max_bytes` above the 32 KiB response cap is reduced to
+// the cap, so the page never encodes more than maxEncodedResponseBytes.
+//
+// It matters that this is the CLAMP and not the truncation tail: the tail
+// removes at most ONE entry and never re-checks, so if the clamp were removed
+// a budget of 1 MiB over twenty ~4 KiB events would return a page of ~76 KiB,
+// still over the cap. The mutant is to delete
+// `if budget > maxEncodedResponseBytes { budget = maxEncodedResponseBytes }`,
+// and this test's encoded-size assertion is what goes red.
+func TestAReadClampsTheByteBudgetToTheResponseCap(t *testing.T) {
+	const total = 20
+	for _, be := range testutil.NewPluginTestBackends(t) {
+		be := be
+		t.Run(be.Name, func(t *testing.T) {
+			t.Cleanup(be.Cleanup)
+			p := newTestPlugin(t, be)
+			tid := uuid.New()
+			streamID := "clamp-" + uuid.NewString()
+			t.Cleanup(func() { cleanupESTenant(t, p, tid) })
+
+			pad := strings.Repeat("a", 4000)
+			for i := int64(1); i <= total; i++ {
+				seedESEvent(t, p, tid, streamID, i, `{"n":`+strconv.FormatInt(i, 10)+`,"pad":"`+pad+`"}`)
+			}
+
+			ctx := dedupCtx(tid, "wf-clamp", "run-clamp", 1)
+			page, err := p.read(ctx, ReadInput{StreamID: streamID, MaxBytes: 1 << 20})
+			if err != nil {
+				t.Fatalf("first page with an over-cap MaxBytes: %v", err)
+			}
+			enc, err := json.Marshal(page)
+			if err != nil {
+				t.Fatalf("encoding the first page: %v", err)
+			}
+			if len(enc) > maxEncodedResponseBytes {
+				t.Fatalf("the page encodes %d bytes, over the %d-byte response cap; max_bytes was not clamped",
+					len(enc), maxEncodedResponseBytes)
+			}
+			if len(page.Events) >= total {
+				t.Fatalf("the page returned all %d events; the cap did not bound it", len(page.Events))
+			}
+			if page.Next == 0 {
+				t.Fatalf("the capped page stopped with no next cursor")
+			}
+		})
+	}
+}
+
 // TestAReadReturnsTooLargeForOneEventOverTheBudget pins row 5a: an event whose
 // own encoded size cannot fit the page budget comes back as a TooLarge entry
 // carrying its size and NO body, and the following event is reachable via next.

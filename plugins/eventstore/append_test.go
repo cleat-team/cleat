@@ -296,7 +296,12 @@ func TestAnAppendDoesNotCrossTenants(t *testing.T) {
 		t.Run(be.Name, func(t *testing.T) {
 			t.Cleanup(be.Cleanup) // registered before the row cleanups, so it runs last
 			p := newTestPlugin(t, be)
-			tidA, tidB := uuid.New(), uuid.New()
+			// FIXED tenant ids, not uuid.New(): the plan's mutant for this test
+			// hard-codes tenant B's UUID into appendOnce's head upsert and
+			// insertEvent, which is only expressible if B's id is a constant.
+			// They are still distinct and never shared with another test.
+			tidA := uuid.MustParse("11111111-1111-4111-8111-111111111111")
+			tidB := uuid.MustParse("22222222-2222-4222-8222-222222222222")
 			streamID := "shared-append-" + uuid.NewString()
 			t.Cleanup(func() {
 				cleanupESTenant(t, p, tidA)

@@ -148,6 +148,16 @@ func (c *esConn) ExecContext(_ context.Context, query string, args []driver.Name
 		return &esResult{0}, nil
 	case strings.Contains(q, "DELETE FROM event_stream"):
 		return c.execDelete(args)
+	// BEFORE the event_stream case, for the same prefix reason as the DELETE
+	// case above: "INSERT INTO event_stream_dedup" CONTAINS
+	// "INSERT INTO event_stream", so a token insert driven through this fake
+	// would otherwise reach execAppend, read the token as a stream id and
+	// misreport it as an event write. This fake has NO dedup token model (no
+	// INSERT/UPDATE/SELECT round trip), so it refuses loudly and names what to
+	// build rather than pretending. Every fake-based test today passes token
+	// "" and never reaches here.
+	case strings.Contains(q, "INSERT INTO event_stream_dedup"):
+		return nil, fmt.Errorf("esConn: the fake has no dedup token model; add INSERT/UPDATE/SELECT for event_stream_dedup before driving appendOnce with a token")
 	case strings.Contains(q, "INSERT INTO event_stream"):
 		return c.execAppend(args)
 	default:

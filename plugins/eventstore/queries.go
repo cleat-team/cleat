@@ -131,10 +131,11 @@ var selectStreamHead = plugin.Query{
 	Default: `SELECT head_sequence FROM event_stream_head WHERE tenant_id = $1 AND stream_id = $2`,
 }
 
-// The append dedup token's two write statements. They are plain constants, not
-// a plugin.Query, because their text is identical on all three dialects: no
-// LIMIT, ON CONFLICT, RETURNING, OUTPUT or interval literal. Placeholder
-// numbers run in TEXT ORDER, because MySQL's rebind maps them to positional ?
+// The append dedup token's statements -- two writes and one read. They are
+// plain constants, not a plugin.Query, because their text is identical on all
+// three dialects: no LIMIT, ON CONFLICT, RETURNING, OUTPUT or interval literal.
+// Placeholder numbers run in TEXT ORDER, because MySQL's rebind maps them to
+// positional ?
 // in the order they appear -- a numbering that disagreed with that order would
 // bind correctly on PostgreSQL and SQL Server and silently swap the arguments
 // on MySQL.
