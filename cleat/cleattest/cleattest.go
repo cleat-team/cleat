@@ -1573,11 +1573,19 @@ func (e *TestEnv) pollUpdateImpl() (string, bool, error) {
 		return "", false, nil
 	}
 	u := e.pendingUpdates[0]
-	b, err := json.Marshal(map[string]string{
-		"name":       u.Name,
-		"payload":    u.Payload,
-		"request_id": u.RequestID,
-	})
+	// A struct, not a map: encoding/json sorts map keys, so a map would put
+	// "caller" first -- the one order the engine's envelope forbids, because the
+	// Rust SDK finds a field by searching the text for its key (cleat#4514).
+	var caller json.RawMessage
+	if u.Caller != "" && u.Caller != "null" && json.Valid([]byte(u.Caller)) {
+		caller = json.RawMessage(u.Caller)
+	}
+	b, err := json.Marshal(struct {
+		Name      string          `json:"name"`
+		Payload   string          `json:"payload"`
+		RequestID string          `json:"request_id"`
+		Caller    json.RawMessage `json:"caller,omitempty"`
+	}{u.Name, u.Payload, u.RequestID, caller})
 	if err != nil {
 		return "", false, err
 	}
@@ -1613,12 +1621,20 @@ func (e *TestEnv) completeUpdateImpl(requestID, result, errMsg string) error {
 // POST /api/workflows/:id/update/:name does. promiseID may be empty for a
 // request with no caller waiting on it.
 func (e *TestEnv) EnqueueUpdate(name, payload, promiseID string) string {
+	return e.EnqueueUpdateWithCaller(name, payload, promiseID, "")
+}
+
+// EnqueueUpdateWithCaller is EnqueueUpdate for a request that carries a caller
+// (cleat#4514): caller is the caller document's JSON TEXT, {"sub":"<subject>"},
+// or "" for no caller. Go has no default arguments, hence the sibling rather
+// than an option.
+func (e *TestEnv) EnqueueUpdateWithCaller(name, payload, promiseID, caller string) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.updateCounter++
 	requestID := fmt.Sprintf("upd-%s-%d", name, e.updateCounter)
 	e.pendingUpdates = append(e.pendingUpdates, PendingUpdate{
-		Name: name, Payload: payload, RequestID: requestID, PromiseID: promiseID,
+		Name: name, Payload: payload, RequestID: requestID, PromiseID: promiseID, Caller: caller,
 	})
 	return requestID
 }
@@ -1638,6 +1654,9 @@ type PendingUpdate struct {
 	Payload   string
 	RequestID string
 	PromiseID string
+	// Caller is the caller document's text ({"sub":"<subject>"}), or "" for a
+	// request with no caller (cleat#4514).
+	Caller string
 }
 
 // UpdateOutcome is one handled update: exactly one of Result and Error is
