@@ -630,8 +630,9 @@ func writeToken(tid uuid.UUID, fn, workflowID, runID string, step int) string {
 // mysql.MySQLError.Number are FIELDS, which a structural interface cannot
 // name, so those two drivers are imported here. Two neighbouring plugins
 // avoided all three imports (blobstore names the mssql type structurally;
-// eventstore matches error text), and this file takes two of them because the
-// alternative is exactly the text matching CLAUDE.md records as unsound:
+// eventstore matched error text until cleat#4518 S4 gave it this same typed
+// classifier), and this file takes two of them because the alternative is
+// exactly the text matching CLAUDE.md records as unsound:
 // engine/mssql_errors.go lists "workflow input rejected: amount 2601
 // exceeds..." classified as a duplicate key, because 2601 appears in the
 // message. A number in an error message is not distinctive; the typed field is.

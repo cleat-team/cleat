@@ -16,6 +16,16 @@ import (
 // than degrading it. cleat#1512.
 var cleanupInterval = time.Hour
 
+// dedupRetentionDays is the owner's value (design row 8a, answered
+// 2026-12-04): append dedup tokens are kept 30 days. It is the single source
+// for the three SQL arms in queries.go, so a change cannot leave one behind.
+//
+// There is deliberately no Go time.Duration beside it: the sweep's cutoff is a
+// SQL-side interval expression, one arm per dialect, so production has no
+// consumer for a duration -- only the tests do, and they derive one from this
+// constant in the test file.
+const dedupRetentionDays = 30
+
 // Run starts the periodic cleanup goroutine. It sweeps on cleanupInterval and
 // respects context cancellation. Returns when ctx is done.
 func (p *Plugin) Run(ctx context.Context) error {
@@ -62,10 +72,18 @@ func (p *Plugin) Run(ctx context.Context) error {
 		case <-ticker.C:
 			start := time.Now()
 			n := p.cleanup(ctx)
+			// ONE statement, in its own function, not folded into cleanup: a
+			// dedup token is not an event, and cleanup's own unmarked-context
+			// behaviour is pinned by a test this must not disturb.
+			d, derr := p.sweepDedupTokens(ctx)
+			if derr != nil {
+				p.logger.Error("eventstore: dedup sweep failed", "error", derr)
+			}
 			p.logger.Info("eventstore: work cycle completed",
 				"plugin", p.Info().Name,
 				"duration_ms", time.Since(start).Milliseconds(),
 				"deleted_events", n,
+				"deleted_dedup_tokens", d,
 			)
 		}
 	}
@@ -97,4 +115,28 @@ func (p *Plugin) cleanup(ctx context.Context) int64 {
 		)
 	}
 	return result
+}
+
+// sweepDedupTokens deletes every append dedup token older than
+// dedupRetentionDays across every tenant and returns how many rows it removed.
+//
+// THE CONTEXT IS MARKED HERE, not in Run. A direct sweepDedupTokens(ctx) call
+// is the natural way to unit test the scan, and marking only in Run would leave
+// that call unscoped -- on SQL Server it matches nothing and reports success,
+// on PostgreSQL the policy refuses it. Marking inside the function makes every
+// caller correct by construction, including Run. cleat#2340, and the same
+// shape kvstore's sweep uses.
+//
+// The PostgreSQL half of that failure is invisible on the ordinary test
+// connection, which is a superuser and bypasses row-level security
+// unconditionally; it is observable only through testutil.OpenPostgresRLSTestDB,
+// which is why the marking test uses that connection.
+//
+// In-flight tokens are safe by construction, not by a lock: created_at defaults
+// at INSERT, so a token written now can never match a 30-day-old cutoff, and an
+// uncommitted row is invisible to this statement on every dialect.
+func (p *Plugin) sweepDedupTokens(ctx context.Context) (int64, error) {
+	ctx = plugin.AcrossAllTenants(ctx,
+		"eventstore dedup sweep: retention deletes expired append dedup tokens by age across every tenant")
+	return p.db.Exec(ctx, deleteExpiredDedupTokensSQL.For(p.dialect))
 }

@@ -11,6 +11,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/cleat-team/cleat/plugin"
 )
@@ -38,6 +42,15 @@ type Plugin struct {
 	logger  *slog.Logger
 	config  Config
 	dialect plugin.Dialect
+
+	// The append rate limiter (design row 13): a per-tenant token bucket whose
+	// clock and buckets are lazily initialised under rateMu, so a zero-value
+	// Plugin -- which both Init and the test helper build -- works without an
+	// initialiser. now is nil in production, meaning time.Now; a test injects a
+	// fake clock so the limiter is exercised without sleeping.
+	now         func() time.Time
+	rateMu      sync.Mutex
+	rateBuckets map[uuid.UUID]*rateBucket
 }
 
 // Config controls eventstore parameters.

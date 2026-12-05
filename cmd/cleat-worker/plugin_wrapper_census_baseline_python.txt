@@ -20,6 +20,8 @@
 email-notify/check_status
 email-notify/send
 email-notify/send_template
+eventstore/append
+eventstore/read
 kvstore/delete
 kvstore/get
 kvstore/list

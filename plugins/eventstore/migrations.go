@@ -85,7 +85,10 @@ func (p *Plugin) Migrations() []plugin.Migration {
 			//     would silently widen every SSE read to every tenant, which is
 			//     the class of answer this mechanism exists to make impossible.
 			//
-			// eventstore registers no host calls, so the cleat#1492 path that
+			// eventstore registered no host calls when this migration was
+			// written; the host functions added by cleat#4518 S4 run on a
+			// context the engine tenant-scopes
+			// (engine/plugin_call_context.go), so the cleat#1492 path that
 			// featureflags needed does not arise here.
 			Version:      2,
 			TenantScoped: []string{"event_stream"},
@@ -236,6 +239,85 @@ func (p *Plugin) Migrations() []plugin.Migration {
 				DROP TABLE event_stream_head;
 			`,
 			TenantScoped: []string{"event_stream_head"},
+		},
+		{
+			// The append dedup token, and the token SWEEP's only table.
+			// cleat#4518 S4.
+			//
+			// One row per (tenant, token): a token is a namespaced hash of the
+			// caller's (tenant, function, workflow, run, step), derived in
+			// host_functions.go. The row is inserted as the FIRST statement of
+			// appendOnce's transaction with a NULL result, and updated with the
+			// assigned sequence once the event is written; both commit together,
+			// so a committed row's result is never NULL. A duplicate insert is
+			// how a re-execution is recognised -- it means the step already ran,
+			// and the stored answer is replayed instead of writing a second
+			// event.
+			//
+			// MIRRORS kv_dedup (plugins/kvstore/migrations.go, Version 4),
+			// deliberately: the same token construction (SHA-256 hex, 64 ASCII
+			// bytes), the same 30-day retention swept by the plugin's existing
+			// Run (background.go's sweepDedupTokens), and the same per-dialect
+			// types. The MySQL result column is LONGTEXT rather than JSON for
+			// the reason v3 records above: MySQL's JSON type narrows large
+			// numbers on the way in, and this column stores a JSON answer.
+			//
+			// THE VERSION IS RECORDED ONCE AND NEVER EDITED. A recorded
+			// migration never runs again, so editing this one would protect
+			// databases created after the edit and leave every existing one
+			// without the table. No guard checks this number; it was read at the
+			// head (Versions 1-4 existed) and must stay 5 forever.
+			//
+			// The age index is the sweep's ONLY predicate. On MySQL it is inline
+			// because MySQL has no CREATE INDEX IF NOT EXISTS; on PostgreSQL and
+			// SQL Server it is a separately guarded statement, matching each
+			// arm's idempotency guard.
+			Version: 5,
+			Up: `
+				CREATE TABLE IF NOT EXISTS event_stream_dedup (
+					tenant_id   UUID NOT NULL,
+					token       VARCHAR(64) NOT NULL,
+					result      JSONB NULL,
+					created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+					PRIMARY KEY (tenant_id, token)
+				);
+
+				CREATE INDEX IF NOT EXISTS idx_event_stream_dedup_created_at
+					ON event_stream_dedup (created_at);
+			`,
+			UpMySQL: `
+				CREATE TABLE IF NOT EXISTS event_stream_dedup (
+					tenant_id   CHAR(36) NOT NULL,
+					token       VARCHAR(64) NOT NULL,
+					result      LONGTEXT NULL,
+					created_at  TIMESTAMP(6) NOT NULL DEFAULT NOW(6),
+					PRIMARY KEY (tenant_id, token),
+					INDEX idx_event_stream_dedup_created_at (created_at)
+				);
+			`,
+			UpMSSQL: `
+				IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'event_stream_dedup')
+				CREATE TABLE event_stream_dedup (
+					tenant_id   UNIQUEIDENTIFIER NOT NULL,
+					token       NVARCHAR(64) NOT NULL,
+					result      NVARCHAR(MAX) NULL,
+					created_at  DATETIMEOFFSET NOT NULL DEFAULT SYSUTCDATETIME(),
+					PRIMARY KEY (tenant_id, token)
+				);
+				IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'idx_event_stream_dedup_created_at' AND object_id = OBJECT_ID('event_stream_dedup'))
+				CREATE INDEX idx_event_stream_dedup_created_at ON event_stream_dedup (created_at);
+			`,
+			Down: `
+				DROP TABLE IF EXISTS event_stream_dedup;
+			`,
+			DownMySQL: `
+				DROP TABLE IF EXISTS event_stream_dedup;
+			`,
+			DownMSSQL: `
+				IF EXISTS (SELECT 1 FROM sys.tables WHERE name = 'event_stream_dedup')
+				DROP TABLE event_stream_dedup;
+			`,
+			TenantScoped: []string{"event_stream_dedup"},
 		},
 	}
 }

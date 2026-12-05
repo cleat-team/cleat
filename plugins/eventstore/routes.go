@@ -3,6 +3,7 @@ package eventstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -66,11 +67,25 @@ func isPKConflict(err error) bool {
 // cleat#2268 round 2). The known cost: an unrelated error whose message
 // happens to contain "1205" or "1213" -- a stream id embedded in a
 // constraint-violation message, say -- gets retried for a few seconds
-// before surfacing as the same final error, not an incorrect one. A
-// driver-typed check would close that gap at the cost of importing
-// lib/pq, go-sql-driver/mysql and the mssql driver's error types directly
-// into this plugin for three string comparisons' worth of precision.
+// before surfacing as the same final error, not an incorrect one.
+//
+// A RETRY IS A HEURISTIC AND A DUPLICATE IS NOT, which is why this function
+// keeps text matching while isDuplicateKeyError (host_functions.go) reads the
+// driver's typed field. A false retry costs a bounded second attempt that
+// surfaces the same final error; a false DUPLICATE would replay another
+// step's stored answer, so that classifier pays the imports. cleat#4518 S4
+// made the package pay them for the dedup token's insert; that did not make
+// this function's text match wrong, it made the difference between the two
+// worth writing down.
 func isRetryableAppendError(err error) bool {
+	// BEFORE isPKConflict, deliberately: the sentinel WRAPS the driver's
+	// duplicate text, so a text match would answer true for exactly the error
+	// that must never be retried -- a re-executed step's dedup token collision.
+	// This predicate is the http path's outer loop, and the host append never
+	// enters it; a duplicate there is answered by replaying the stored result.
+	if errors.Is(err, errDuplicateAppendToken) {
+		return false
+	}
 	if isPKConflict(err) {
 		return true
 	}
@@ -168,7 +183,9 @@ func (p *Plugin) handleAppend(w http.ResponseWriter, r *http.Request) {
 	backoff := 5 * time.Millisecond
 	const maxBackoff = 100 * time.Millisecond
 	for attempt := 1; attempt <= maxAppendAttempts; attempt++ {
-		err = p.appendOnce(r.Context(), tid, streamID, body, &sequence)
+		// "" means no dedup: the HTTP path is unchanged and does not carry a
+		// token (design row 7a / 5.2).
+		err = p.appendOnce(r.Context(), tid, streamID, body, "", &sequence)
 		if err == nil {
 			break
 		}
@@ -256,10 +273,32 @@ func (p *Plugin) handleAppend(w http.ResponseWriter, r *http.Request) {
 // the result back with a plain SELECT in the same transaction -- see
 // selectStreamHead's comment for why that read is safe. Postgres and MSSQL
 // get the new value directly from the upsert statement.
-func (p *Plugin) appendOnce(ctx context.Context, tenantID uuid.UUID, streamID string, body []byte, sequence *int64) error {
+// THE DEDUP TOKEN, when non-empty, is inserted as this transaction's FIRST
+// statement and updated with the assigned sequence before Commit. Empty means
+// NO dedup (design row 7a): the append proceeds unguarded, which is how the
+// HTTP path and a harness that builds its own CallContext behave. The token
+// insert goes BEFORE the head upsert so a duplicate never takes
+// event_stream_head's row lock, and its error is wrapped in
+// errDuplicateAppendToken and checked with errors.Is before any text match --
+// reaching isPKConflict would answer a duplicate by resyncing the head and
+// writing a SECOND event at MAX+1 (design 5.6).
+func (p *Plugin) appendOnce(ctx context.Context, tenantID uuid.UUID, streamID string, body []byte, token string, sequence *int64) error {
 	tx, err := p.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
+	}
+
+	if token != "" {
+		if _, err := tx.Exec(ctx, insertDedupTokenSQL, tenantID, token); err != nil {
+			// PostgreSQL poisons the transaction on any statement error
+			// (25P02), so roll back before anything else -- including the
+			// caller's replay read, which runs on p.db rather than this tx.
+			_ = tx.Rollback()
+			if isDuplicateKeyError(err, p.dialect) {
+				return fmt.Errorf("%w: %v", errDuplicateAppendToken, err)
+			}
+			return fmt.Errorf("inserting the append dedup token: %w", err)
+		}
 	}
 
 	var head int64
@@ -335,6 +374,18 @@ func (p *Plugin) appendOnce(ctx context.Context, tenantID uuid.UUID, streamID st
 			tenantID, streamID, *sequence, string(body)); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("resync: insert after resync: %w", err)
+		}
+	}
+
+	if token != "" {
+		b, err := json.Marshal(AppendOutput{Sequence: *sequence})
+		if err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("encoding the append result for the dedup token: %w", err)
+		}
+		if _, err := tx.Exec(ctx, updateDedupResultSQL, plugin.JSONColumn{Raw: b}, tenantID, token); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("storing the result on the append dedup token: %w", err)
 		}
 	}
 
