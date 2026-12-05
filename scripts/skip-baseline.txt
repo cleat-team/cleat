@@ -337,6 +337,7 @@ engine	buildStaleComponent	1
 engine	emptyScratchDB	1
 engine	forEachBackend	1
 engine	mssqlDropTenantDB	2
+engine	mssqlFeedRequire	1
 engine	mssqlTenantTestPool	2
 engine	mysqlDSNWithInterpolateParams	1
 engine	mysqlIntegrationStore	2

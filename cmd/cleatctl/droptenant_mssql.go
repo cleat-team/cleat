@@ -32,12 +32,14 @@ import (
 // *sql.DB the key would be set on one pooled connection and the counts issued
 // on whichever came free. Hence db.Conn, held for the life of the command.
 //
-// THE TABLE SET IS DERIVED, not listed. migrations/mssql/074 sweeps every table
-// carrying a tenant_id column, so asking sys.columns the same question is what
-// makes the preview describe the deletion. dropTenantTables -- the hand-written
-// list the PostgreSQL path uses -- has drifted three times (cleat#1644 is the
-// third and is still open), and a preview built from a list that has drifted
-// under-reports exactly the tables nobody remembered.
+// THE TABLE SET IS DERIVED, not listed. admin.drop_tenant, in
+// migrations/mssql/003_procedures.sql (redefined by 026 for the change feed's
+// ordering), sweeps every table carrying a tenant_id column, so asking
+// sys.columns the same question is what makes the preview describe the
+// deletion. dropTenantTables -- the hand-written list the PostgreSQL path uses
+// -- has drifted three times (cleat#1644 is the third and is still open), and a
+// preview built from a list that has drifted under-reports exactly the tables
+// nobody remembered.
 
 // mssqlTenantTables is tenantdrop.MSSQLTables in this command's counting shape. The
 // derivation, and the reason it is derived rather than listed, moved with it.

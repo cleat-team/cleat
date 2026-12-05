@@ -24,7 +24,6 @@ cmd/cleatctl/checkdb.go	migrations/postgres/033
 cmd/cleatctl/cost.go	migration 101
 cmd/cleatctl/cost.go	migrations/postgres/101
 cmd/cleatctl/droptenant.go	migrations/mssql/074
-cmd/cleatctl/droptenant_mssql.go	migrations/mssql/074
 cmd/cleatctl/droptenant_test.go	032_drop_tenant_deletes_tenant_data.sql
 cmd/cleatctl/every_subcommand_declares_its_dialects_test.go	008_operator_api_keys.sql
 cmd/cleatctl/every_subcommand_declares_its_dialects_test.go	migration 069
@@ -83,7 +82,6 @@ engine/a_retired_secret_stops_resolving_test.go	migrations/mssql/073
 engine/a_retired_secret_stops_resolving_test.go	migrations/mssql/075
 engine/a_schedule_idempotency_key_tells_a_retry_from_a_collision_test.go	migrations/mssql/067
 engine/a_secret_never_crosses_tenants_at_the_store_test.go	migration 038
-engine/a_tenant_can_be_dropped_on_sql_server_test.go	074_a_dropped_tenants_rows_go_with_it.sql
 engine/a_tenant_can_be_dropped_on_sql_server_test.go	migration 066
 engine/a_tenant_can_be_dropped_on_sql_server_test.go	migration 074
 engine/a_tenant_policy_keeps_its_index_and_its_boundary_test.go	migration 063

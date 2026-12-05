@@ -91,6 +91,14 @@ var ErrChangeFeedDisabled = errors.New("change_feed_disabled")
 // below the tenant's low-water mark (the retention sweeper deleted rows at or below that mark).
 var ErrChangeFeedCursorExpired = errors.New("change_feed_cursor_expired")
 
+// SQL SERVER HAS THE TABLES AND THE SWITCH, AND NOTHING ELSE YET (cleat#4553, the producers half).
+// migration 026 creates dbo.workflow_changes, dbo.workflow_change_heads, dbo.workflow_change_marks and the one-row
+// dbo.change_feed_meta switch, with their TenantFilter_* policies and admin.change_feed_enable /
+// admin.change_feed_disable. THE FEED IS OFF. No statement trigger produces a row yet, so nothing is written on this
+// dialect, and *MSSQLStore implements neither ChangeFeedReader nor ChangeFeedSweeper below, so the read route still
+// answers 501 there. (READ at 7a60a886; migration 026 is this change and adds no CREATE TRIGGER, so this paragraph is
+// true of it too.)
+
 // ChangeFeedReader is implemented by *PostgresStore only. ShardedStore, MySQLStore and MSSQLStore do not implement it.
 type ChangeFeedReader interface {
 	ReadChanges(ctx context.Context, req ChangeFeedRead) (ChangeFeedPage, error)
