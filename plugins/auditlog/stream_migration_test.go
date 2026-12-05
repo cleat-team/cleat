@@ -425,7 +425,8 @@ func TestTheV4DownRefusesWhileADomainRowExists(t *testing.T) {
 			tenant := uuid.New()
 			ctx := plugin.ForTenant(context.Background(), tenant)
 
-			// A domain row, by hand -- nothing in S1 writes one. The id is explicit on
+			// A domain row, by hand -- nothing in S1 wrote one (S3's record_event does; see
+			// TestTheV4DownRefusesAfterARealRecordEvent for the producer's own path). The id is explicit on
 			// every dialect: MySQL's audit_events.id is CHAR(36) with no default, so
 			// leaving it out there reds with "Field 'id' doesn't have a default value",
 			// which is a red for the wrong reason.

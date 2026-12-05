@@ -6,6 +6,7 @@ package auditlog
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -121,6 +122,50 @@ func TestVerifyWithNoParameterReportsTheDomainChain(t *testing.T) {
 		}
 		if got := both.Chains[streamAccess]; got.Checked != 0 || got.Break != nil {
 			t.Errorf("the empty access report: %+v, want 0 checked and no break", got)
+		}
+	})
+}
+
+// TestVerifyWithNoParameterIsCleanForBothChainsAfterRealTraffic is TASK's test (f): after
+// interleaved HTTP rows, record_event rows and one pre-split access row for one tenant,
+// GET /audit/verify with no parameter is clean on both chains -- and both counts are the
+// counts, not merely "not zero". The three record_event calls carry distinct steps: one
+// shared step would collapse them to a single domain row through the default dedup, and the
+// domain count would fail for a reason unrelated to this change.
+func TestVerifyWithNoParameterIsCleanForBothChainsAfterRealTraffic(t *testing.T) {
+	forEachChainDialect(t, func(t *testing.T, e *chainEnv) {
+		p := e.plugin()
+		tenant := uuid.New()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+
+		for i := 0; i < 3; i++ {
+			if err := p.appendEvent(queuedAuditEvent{
+				tenantID: tenant, userID: "user-1", method: "GET",
+				path: fmt.Sprintf("/api/%d", i), statusCode: 200, ts: now.Add(time.Duration(i) * time.Second),
+			}, false); err != nil {
+				t.Fatalf("appendEvent %d: %v", i, err)
+			}
+			if _, err := p.recordEvent(recordEventCallCtx(tenant, "wf-verify", i),
+				RecordEventInput{EventType: fmt.Sprintf("tenant.event%d", i)}); err != nil {
+				t.Fatalf("recordEvent %d: %v", i, err)
+			}
+		}
+		// A pre-split workflow row: it lives in the access chain and is counted there.
+		workflowRow(e, p, tenant, "run-pre", "pre-split")
+
+		code, body := e.get(p, tenant, "/audit/verify")
+		var both verifyBothView
+		if err := json.Unmarshal([]byte(body), &both); err != nil || code != 200 {
+			t.Fatalf("GET /audit/verify: %d %s (%v)", code, body, err)
+		}
+		if !both.OK {
+			t.Errorf("both chains after real traffic: ok false (%s)", body)
+		}
+		if got := both.Chains[streamAccess]; got.Checked != 4 || got.Stream != streamAccess || got.Break != nil {
+			t.Errorf("the access report: %+v, want 4 checked (three HTTP + the pre-split row), stream access, no break", got)
+		}
+		if got := both.Chains[streamDomain]; got.Checked != 3 || got.Stream != streamDomain || got.Break != nil {
+			t.Errorf("the domain report: %+v, want 3 checked (three record_event rows), stream domain, no break", got)
 		}
 	})
 }
