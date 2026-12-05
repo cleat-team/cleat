@@ -307,15 +307,16 @@ class Row:
         raise RuntimeError("start still failing after 6 attempts")
 
     def start_batch(self, name, inp, entry, count):
-        ids, errors = [], 0
+        ids, errors, last = [], 0, None
         with cf.ThreadPoolExecutor(8) as ex:
             futs = [ex.submit(self.start_run, name, inp, entry) for _ in range(count)]
             for f in futs:
                 try:
                     ids.append(f.result())
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
                     errors += 1
-        return ids, errors
+                    last = str(e)[:200]
+        return ids, errors, last
 
     def lease_sql(self, defname):
         return ("SELECT count(*) FILTER (WHERE l.status = 'ready' AND l.next_wake_at > now() + interval '30 minutes' "
@@ -427,12 +428,13 @@ def main():
             raise RuntimeError("the first run did not reach its wait within %d s (last lease %r): %s" % (bound, last, R.scrub(R.tail(15))))
         compile_s = now() - t0
         # Step 10: the remaining N-1, 8 parallel starters. 200/201 = started; 429/5xx retried; anything else fails.
-        ids, errors = R.start_batch(defname, {"wait_ms": a.wait_ms}, entry, a.n - 1)
+        ids, errors, last_err = R.start_batch(defname, {"wait_ms": a.wait_ms}, entry, a.n - 1)
         ids = [first_id] + ids
         base["start_201"] = len(ids)
         base["start_errors"] = errors
         if errors or len(ids) != a.n:
-            raise RuntimeError("only %d of %d runs started (%d errors); a burst that half-fails is not measured" % (len(ids), a.n, errors))
+            raise RuntimeError("only %d of %d runs started (%d errors, last: %s); a burst that half-fails is not measured"
+                               % (len(ids), a.n, errors, last_err))
         # Step 11: every run suspended in the long wait. Bound 15 min, printed when it expires.
         t = now() + 900
         snap, rr, readable = None, None, False
@@ -520,13 +522,16 @@ def main():
                         "settle_bound_ms": SETTLE_BOUND_S * 1000})
         # The known positive: a labelled few promises must carry the handler's own JSON, not just "resolved".
         checked, bad = 0, []
-        for rec in records[:5]:
+        for rec in records:
+            if checked >= 5:
+                break
             if rec["status"] != "resolved" or not rec["result"]:
                 continue
             try:
                 v = json.loads(rec["result"])
             except ValueError:
                 bad.append(rec["result"])
+                checked += 1
                 continue
             checked += 1
             if not isinstance(v, dict) or "n" not in v or v["n"] < 1:

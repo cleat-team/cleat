@@ -128,7 +128,11 @@ func measureWake(t *testing.T, lang string) {
 		wasmBytes = buildGoGuest(t, guest)
 	} else {
 		entry = "idle_updates" // fixed by the fixture's @cleat_entry; not overridable
-		def := filepath.Join(os.Getenv("TMPDIR"), "idlescale", "wasm", "py", "idle_updates.wasm")
+		tmp := os.Getenv("TMPDIR")
+		if tmp == "" {
+			tmp = "/tmp"
+		}
+		def := filepath.Join(tmp, "idlescale", "wasm", "py", "idle_updates.wasm")
 		path := envOr("IDLESCALE_PY_WASM", def)
 		b, err := os.ReadFile(path)
 		if err != nil {
