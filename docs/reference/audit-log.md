@@ -298,12 +298,18 @@ are not returned. To collect incrementally, use the export's cursor.
 ## Exporting
 
     GET /audit/export?from=<rfc3339>&to=<rfc3339>&cursor=<cursor>&format=jsonl
-    cleatctl --db "$DSN" audit export (--tenant <tenant-id> | --all-tenants) [--from T] [--to T] [--out FILE]
+    cleatctl --db "$DSN" audit export (--tenant <tenant-id> | --all-tenants) [--stream access|domain] [--from T] [--to T] [--out FILE]
 
 The HTTP endpoint streams the caller's tenant as JSON Lines. Any authenticated caller of the tenant
 may call it, exactly as `GET /audit/events`. There is no cross-tenant HTTP endpoint: an operator uses
 `cleatctl audit export --all-tenants`, which connects to the database directly, and writes one
-complete stream per tenant, one after another.
+complete export per tenant per chain, one after another.
+
+**`cleatctl` writes BOTH chains by default**, because a tenant has two: with no `--stream` it exports
+`access` then `domain`, so a tenant's records end with **two** checkpoint lines, each carrying its own
+`stream`. `--stream access` or `--stream domain` writes one. The HTTP endpoint is unchanged and is
+still **one chain per call**; the CLI's default is the difference. A tenant whose export stopped early
+is the one **missing a checkpoint for either stream**.
 
 **An export is raw, and sensitive.** Every row is written exactly as it was stored and hashed. It is
 **not redacted**, by decision (D49-1a): a redacted export cannot be verified against the chain, and the
@@ -331,10 +337,11 @@ anything else is a `400`. **One export is one chain**, and the checkpoint names 
 chain is a `400` before any record is sent (the two chains number their rows independently). A cursor issued
 before this endpoint knew about streams carries none and reads as `access`. READ: `ExportTenant`, `plugins/auditlog/export.go`.
 
-**A short export must not read as a complete one.** The last line is always a `checkpoint`
-record. A stream without one is truncated. If the server fails after it has started sending, it
+**A short export must not read as a complete one.** A chain's last line is always its `checkpoint`
+record. A chain without one is truncated. If the server fails after it has started sending, it
 aborts the connection instead of ending the stream cleanly, and `cleatctl` prints `INCOMPLETE`
-with the tenant and the number of records written and exits `2`.
+with the tenant, the stream and the number of records written and exits `2`; the tenant's remaining
+chains are not written, so a file never mixes a complete chain with a truncated one under one tenant.
 
 Rows written before the chain existed come first (ordered by timestamp, then id), then the chained
 rows by `seq`. Chained rows appended after the export began are not in it: they are the next
@@ -363,9 +370,11 @@ Records:
   canonical JSON), so a consumer can verify a record from the record alone.
 - `cursor` is a position, not data, and is not covered by the hash. Pass the cursor of the last
   record you received as `cursor=` (`--cursor` on `cleatctl`, single tenant) to resume after it.
-  It is opaque: it is not a format to build.
-- `checkpoint.stream` names the chain this file is a checkpoint of (`access` or `domain`); one export is
-  one chain.
+  On `cleatctl` it also needs `--stream`, because the cursor resumes one chain and the CLI cannot
+  read the chain back out of it. It is opaque: it is not a format to build.
+- `checkpoint.stream` names the chain this file is a checkpoint of (`access` or `domain`); one
+  **call** is one chain (the route's rule). The CLI writes two calls per tenant by default, so its
+  output has two checkpoints per tenant.
 - `checkpoint.events` counts the records of this call, and `unchained` how many of them carry no `seq`.
   `head_seq` and `head_hash` are the tenant's chain head when the export began, and `floor_seq` and
   `floor_hash` where retention has moved the start; these are what an external anchor would record.
@@ -465,6 +474,7 @@ code and finding each must give.
 
     cleatctl --db "$DSN" audit verify --tenant <tenant-id>
     cleatctl --db "$DSN" audit verify --all-tenants [--json]
+    cleatctl --db "$DSN" audit verify (--tenant <id> | --all-tenants) [--stream access|domain] [--retention-days N] [--domain-retention-days N]
     GET /audit/verify
 
 `GET /audit/verify` does the same for the caller's tenant, and answers `200` with `"ok": false` and the
@@ -480,9 +490,17 @@ retention window -- `retention_days` for access, `domain_retention_days` for dom
 ages faster does not report `floor_unexpired` on an intact log. READ: `handleVerify`, `plugins/auditlog/export_routes.go`.
 
 The command recomputes every row from the recorded floor to the head and reports the **first**
-break for each tenant. It reads and never writes. `--all-tenants` also visits a tenant whose head
+break for each chain. It reads and never writes. `--all-tenants` also visits a tenant whose head
 row is missing, which is itself a break. It needs the same kind of `--db` role as the other
 `cleatctl` commands.
+
+**`cleatctl` verifies both chains by default too.** With no `--stream` it verifies `access` and
+`domain` for each tenant, so N tenants give **2N** chains in the denominator line
+(`verified 4 of 4 tenant chain(s)`), and each report line names its `stream`. `--stream access` or
+`--stream domain` checks one chain. Each chain is checked against its own retention flag:
+`--retention-days` for access and `--domain-retention-days` for domain. An error reading one chain
+does not abandon the other: that pair is counted unmeasured, the other chain is still reported, and
+the run exits `2`.
 
 | exit | meaning |
 |---|---|
@@ -681,9 +699,10 @@ registered. It no longer uses one cross-tenant `DELETE`.
 tenant's `audit_events` and `audit_chain_heads` rows with the rest of its data (cleat#1289; measured on
 PostgreSQL 17 and SQL Server 2022 on 2026-11-12, cleat#3716: a tenant with 3 recorded requests had 0 rows and no
 head after the drop, while the default tenant's rows were untouched). What the drop leaves is the tombstone
-(`admin.tenant_tombstones`): the dropping principal, the time, and the chain's last `seq` and `hash`, which the
-drop response also returns. That lets an export taken **before** the drop be checked against where the chain
-ended, and it is all that is left: after the drop there is nothing to export. If a tenant's audit history has to
+(`admin.tenant_tombstones`): the dropping principal, the time, and each chain's last `seq` and `hash`
+(`audit_chain` for access, `audit_domain_chain` for domain, `null` when that chain never existed), which the
+drop response also returns. That lets an export of either chain taken **before** the drop be checked against
+where it ended, and it is all that is left: after the drop there is nothing to export. If a tenant's audit history has to
 be kept past its removal, export it with `cleatctl audit export` first. By owner decision D77 (2026-11-12) a
 tenant's audit history does not outlive the tenant; that is reopened only if a stated compliance requirement needs
 it kept after offboarding (cleat#3716).

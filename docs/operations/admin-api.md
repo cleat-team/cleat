@@ -324,13 +324,16 @@ need that history, run `cleatctl audit export` for the tenant **before** the dro
 
 ```json
 {"tenant_id": "...", "dropped": true, "already_dropped": false, "dropped_at": "2026-10-30T04:00:00.000000Z",
- "dropped_by": "clew-service", "audit_chain": {"seq": 41, "hash": "…"}}
+ "dropped_by": "clew-service", "audit_chain": {"seq": 41, "hash": "…"},
+ "audit_domain_chain": {"seq": 9, "hash": "…"}}
 ```
 
 **The tombstone.** The same transaction writes a row to `admin.tenant_tombstones` (`007_a_dropped_tenant_leaves_a_tombstone.sql`, PostgreSQL and SQL
-Server) holding the tenant's name, org, creator, who dropped it, when, and where its own audit chain ended
-(`audit_chain` is `null` when the tenant had none). The audit log's row for the request is enqueued after the handler
-returns, so a crash in between can lose it; the tombstone cannot be lost without the drop. It does three things:
+Server) holding the tenant's name, org, creator, who dropped it, when, and where **each** of its audit chains ended
+(`audit_chain` and `audit_domain_chain` are each `null` when the tenant had no chain in that stream; the first is the
+**access** head, which is every chain that exists until a later slice writes a `domain` row). The audit log's row for
+the request is enqueued after the handler returns, so a crash in between can lose it; the tombstone cannot be lost
+without the drop. It does three things:
 
 - **A repeat is safe.** Repeating a drop that succeeded answers `200` with `"already_dropped": true` and changes nothing,
   so a caller whose response was lost can repeat the request. Who may see that is decided as for the tenant: a
@@ -342,8 +345,9 @@ returns, so a crash in between can lose it; the tombstone cannot be lost without
 
 **What the audit log records.** The request is recorded on the **default** tenant's chain, attributed to the operator, with
 the dropped tenant's id in the path. It is deliberately not recorded on the dropped tenant's own chain: that chain is
-deleted with the tenant, so a row there would be recorded and then removed. The tombstone holds the head of the deleted
-chain (its last `seq` and `hash`), so a copy of the chain taken earlier can still be checked against where it ended.
+deleted with the tenant, so a row there would be recorded and then removed. The tombstone holds the head of **each** of
+the deleted tenant's chains (each one's last `seq` and `hash`), so a copy of either chain taken earlier can still be
+checked against where it ended.
 
 **What the reply does not promise.** The tenant's keys and rows are gone when it returns. The one thing a worker still
 holds for it is the egress allowlist, which is cached per tenant: a dropped tenant's entry is honoured until its TTL
@@ -379,14 +383,16 @@ is read.
 {"tenant_id": "...", "tombstone_deleted": true,
  "tombstone": {"tenant_id": "...", "name": "acme", "org_id": "...", "created_by": "clew-service",
                "dropped_by": "operator:...", "dropped_at": "2026-10-30T04:00:00.123456Z",
-               "audit_chain": {"seq": 41, "hash": "…"}}}
+               "audit_chain": {"seq": 41, "hash": "…"},
+               "audit_domain_chain": {"seq": 9, "hash": "…"}}}
 ```
 
-`created_by` and `audit_chain` are `null` when the tombstone had none.
+`created_by`, `audit_chain` and `audit_domain_chain` are each `null` when the tombstone had none.
 
-**THIS DISCARDS THE AUDIT CHAIN ANCHOR, and you must archive the response.** The tombstone is the only record of where
-the dropped tenant's own audit chain ended (`audit_chain.seq` and `hash`); the chain itself was deleted with the tenant.
-After the delete nothing says where it stopped, so a copy of that chain taken earlier can no longer be checked against
+**THIS DISCARDS THE AUDIT CHAIN ANCHORS, and you must archive the response.** The tombstone is the only record of where
+each of the dropped tenant's audit chains ended (each chain's `seq` and `hash`, in `audit_chain` and
+`audit_domain_chain`); the chains themselves were deleted with the tenant.
+After the delete nothing says where either stopped, so a copy of a chain taken earlier can no longer be checked against
 its end. The reply carries everything the row held, and the worker logs the same fields at `WARN` (ids, a name, a chain
 position and a hash: observability data, not secrets), but neither is a durable record, so keep the response.
 
