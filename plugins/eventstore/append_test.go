@@ -303,6 +303,10 @@ func TestAnAppendDoesNotCrossTenants(t *testing.T) {
 			tidA := uuid.MustParse("11111111-1111-4111-8111-111111111111")
 			tidB := uuid.MustParse("22222222-2222-4222-8222-222222222222")
 			streamID := "shared-append-" + uuid.NewString()
+			// The ids are fixed, so clear any rows a KILLED earlier run left
+			// behind before seeding; t.Cleanup handles the ordinary paths.
+			cleanupESTenant(t, p, tidA)
+			cleanupESTenant(t, p, tidB)
 			t.Cleanup(func() {
 				cleanupESTenant(t, p, tidA)
 				cleanupESTenant(t, p, tidB)
