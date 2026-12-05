@@ -39,6 +39,7 @@ public.workflow_schedules	member
 public.workflow_routing	member
 public.workflow_tags	member
 public.tenant_settings	member
+public.tenant_policy_bounds	not-an-entity	cleat#3707 S5 part A; one database-wide single-row table (CHECK on the key) holding the operator's audit read-logging floor and a retention floor and ceiling per arm; no tenant_id and no row-level policy, so it is not tenant-scoped; written only through admin.tenant_policy_set_bounds (PostgreSQL and SQL Server; MySQL expresses no privilege half), and nothing reads it yet (S6 does)
 public.tenant_secrets	member
 public.deployment_secrets	member	cleat#1992 part 1; the operator-wide sibling of tenant_secrets, same shape, no tenant dimension
 admin.tenant_egress_allow	member	migration 079; absent from the issue's list of eleven
