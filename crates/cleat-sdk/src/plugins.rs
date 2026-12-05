@@ -168,6 +168,74 @@ pub struct Plugins<'a> {
     host: &'a HostCalls,
 }
 
+/// READ (plugins/kvstore/host_functions.go): result from kvstore_get.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KvstoreGetResult {
+    pub found: bool,
+    /// READ: absent and JSON null both decode to None; branch on found/too_large.
+    #[serde(default)] pub value: Option<serde_json::Value>,
+    #[serde(default)] pub version: i64,
+    #[serde(default)] pub too_large: bool,
+    #[serde(default)] pub size: i64,
+}
+
+/// READ (storage host response structs): One entry in a kvstore_list page. Never carries a value.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KvstoreListEntry {
+    #[serde(default)] pub key: String,
+    #[serde(default)] pub version: i64,
+    pub size: i64,
+    #[serde(default)] pub too_large: bool,
+}
+
+/// READ (storage host response structs): Result from kvstore_list.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KvstoreListResult {
+    #[serde(default)] pub entries: Vec<KvstoreListEntry>,
+    #[serde(default)] pub next: String,
+}
+
+/// READ (storage host response structs): Result from kvstore_put.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KvstorePutResult {
+    pub written: bool,
+    #[serde(default)] pub created: bool,
+    #[serde(default)] pub version: i64,
+    #[serde(default)] pub conflict: bool,
+    #[serde(default)] pub current_version: i64,
+    pub found: bool,
+}
+
+/// READ (storage host response structs): Result from kvstore_delete.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KvstoreDeleteResult { pub deleted: bool }
+
+/// READ (storage host response structs): One event in an eventstore_read page.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EventstoreReadEntry {
+    pub sequence: i64,
+    /// READ: absent and JSON null both decode to None; branch on too_large.
+    #[serde(default)] pub event: Option<serde_json::Value>,
+    pub created_at: String,
+    #[serde(default)] pub too_large: bool,
+    #[serde(default)] pub size: i64,
+}
+
+/// READ (storage host response structs): Result from eventstore_read.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EventstoreReadResult {
+    #[serde(default)] pub events: Vec<EventstoreReadEntry>,
+    #[serde(default)] pub next: i64,
+}
+
+/// READ (storage host response structs): Result from eventstore_append.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EventstoreAppendResult { pub sequence: i64 }
+
+/// READ (storage host response structs): Result from audit_record_event.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuditRecordEventResult { pub recorded: bool }
+
 impl<'a> Plugins<'a> {
     /// Create a new Plugins wrapper around the given host.
     pub fn new(host: &'a HostCalls) -> Self {
@@ -441,6 +509,115 @@ impl<'a> Plugins<'a> {
             Err(e) => (Vec::new(), Some(format!("parse error (plugin response): {}", e))),
         }
     }
+    /// READ (plugins/kvstore/host_functions.go): read a key (at most 255 UTF-8 bytes).
+    ///
+    /// Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+    /// The encoded response is capped at 32 KiB. Branch on found and too_large;
+    /// size is the encoded value length, and value is absent if missing or too large.
+    /// JSON null and absent both decode to None. Values are stored in plaintext
+    /// and recorded in the run's history.
+    pub fn kvstore_get(&self, key: &str) -> (KvstoreGetResult, Option<String>) {
+        let mut m = serde_json::Map::new();
+        m.insert("key".into(), key.into());
+        let (resp, err) = self.host.plugin_call("kvstore", "get", &serde_json::Value::Object(m).to_string());
+        default_on_error::<KvstoreGetResult>(resp, err, KvstoreGetResult::default)
+    }
+
+    /// READ (plugins/kvstore/host_functions.go): list value-free key metadata.
+    ///
+    /// Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+    /// Pass next unchanged as after. Pages contain at most 100 entries, with a
+    /// 24 KiB page budget and 32 KiB encoded response cap. too_large is a response
+    /// field, not an error; size then measures the entry itself rather than its value.
+    /// A too_large entry may omit key and version.
+    pub fn kvstore_list(&self, prefix: &str, limit: i64, after: &str) -> (KvstoreListResult, Option<String>) {
+        let mut m = serde_json::Map::new();
+        if !prefix.is_empty() { m.insert("prefix".into(), prefix.into()); }
+        if limit > 0 { m.insert("limit".into(), limit.into()); }
+        if !after.is_empty() { m.insert("after".into(), after.into()); }
+        let (resp, err) = self.host.plugin_call("kvstore", "list", &serde_json::Value::Object(m).to_string());
+        default_on_error::<KvstoreListResult>(resp, err, KvstoreListResult::default)
+    }
+
+    /// READ (plugins/kvstore/host_functions.go): store a JSON value, including serde_json::Value::Null.
+    ///
+    /// Idempotent: false, SameValueOnReplay: false; a second execution bumps the
+    /// version twice. The host deduplicates by (tenant, function, workflow, run,
+    /// step); an empty RunID means no dedup. Keys are at most 255 UTF-8 bytes.
+    /// expected_version is omitted only for None; zero is sent and refused by the host.
+    /// Inspect written, found and conflict (with current_version) for conditional writes.
+    /// The value is stored in plaintext and recorded in the run's history.
+    /// No storage-side write-rate limit is imposed.
+    pub fn kvstore_put(&self, key: &str, value: &serde_json::Value, expected_version: Option<i64>) -> (KvstorePutResult, Option<String>) {
+        let mut m = serde_json::Map::new();
+        m.insert("key".into(), key.into());
+        m.insert("value".into(), value.clone());
+        if let Some(v) = expected_version { m.insert("expected_version".into(), v.into()); }
+        let (resp, err) = self.host.plugin_call("kvstore", "put", &serde_json::Value::Object(m).to_string());
+        default_on_error::<KvstorePutResult>(resp, err, KvstorePutResult::default)
+    }
+
+    /// READ (plugins/kvstore/host_functions.go): delete a key, returning deleted only.
+    ///
+    /// Idempotent: false, SameValueOnReplay: false; a second execution answers
+    /// deleted: false for a key the first removed. The host deduplicates by
+    /// (tenant, function, workflow, run, step); an empty RunID means no dedup.
+    /// Keys are at most 255 UTF-8 bytes. No storage-side write-rate limit is imposed.
+    pub fn kvstore_delete(&self, key: &str) -> (KvstoreDeleteResult, Option<String>) {
+        let mut m = serde_json::Map::new();
+        m.insert("key".into(), key.into());
+        let (resp, err) = self.host.plugin_call("kvstore", "delete", &serde_json::Value::Object(m).to_string());
+        default_on_error::<KvstoreDeleteResult>(resp, err, KvstoreDeleteResult::default)
+    }
+
+    /// READ (plugins/eventstore/host_functions.go): read events after from_sequence (exclusive).
+    ///
+    /// Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+    /// Stream IDs are at most 255 UTF-8 bytes. Pages contain at most 100 events,
+    /// with a default 24 KiB budget and a 32 KiB encoded response cap. Pass next
+    /// as from_sequence; zero means end. too_large omits event and reports the
+    /// entry's encoded size (which can be below max_bytes due to page overhead).
+    /// Retry with a larger max_bytes up to the cap to recover such an event.
+    /// Absent event and JSON null both decode to None. Events are stored in
+    /// plaintext and recorded in the run's history.
+    pub fn eventstore_read(&self, stream_id: &str, from_sequence: i64, limit: i64, max_bytes: i64) -> (EventstoreReadResult, Option<String>) {
+        let mut m = serde_json::Map::new();
+        m.insert("stream_id".into(), stream_id.into());
+        if from_sequence > 0 { m.insert("from_sequence".into(), from_sequence.into()); }
+        if limit > 0 { m.insert("limit".into(), limit.into()); }
+        if max_bytes > 0 { m.insert("max_bytes".into(), max_bytes.into()); }
+        let (resp, err) = self.host.plugin_call("eventstore", "read", &serde_json::Value::Object(m).to_string());
+        default_on_error::<EventstoreReadResult>(resp, err, EventstoreReadResult::default)
+    }
+
+    /// READ (plugins/eventstore/host_functions.go): append a JSON event, including serde_json::Value::Null.
+    ///
+    /// Idempotent: false, SameValueOnReplay: false; a second execution appends a
+    /// second event. The host deduplicates by (tenant, function, workflow, run,
+    /// step); an empty RunID means no dedup. Stream IDs are at most 255 UTF-8 bytes.
+    /// The event is stored in plaintext and recorded in the run's history.
+    /// No storage-side write-rate limit is imposed. Returns the sequence.
+    pub fn eventstore_append(&self, stream_id: &str, event: &serde_json::Value) -> (EventstoreAppendResult, Option<String>) {
+        let mut m = serde_json::Map::new();
+        m.insert("stream_id".into(), stream_id.into());
+        m.insert("event".into(), event.clone());
+        let (resp, err) = self.host.plugin_call("eventstore", "append", &serde_json::Value::Object(m).to_string());
+        default_on_error::<EventstoreAppendResult>(resp, err, EventstoreAppendResult::default)
+    }
+
+    /// READ (plugins/auditlog/host_functions.go): synchronously commits before returning.
+    /// Idempotent: false, SameValueOnReplay: false (zero-valued registration).
+    /// Deduplicates by default using a step-based key; event_id overrides that key.
+    /// Details must be an object; absent and JSON null both mean no details.
+    pub fn audit_record_event(&self, event_type: &str, details: &serde_json::Value, event_id: Option<&str>) -> (AuditRecordEventResult, Option<String>) {
+        let mut m = serde_json::Map::new();
+        m.insert("event_type".into(), event_type.into());
+        if !details.is_null() { m.insert("details".into(), details.clone()); }
+        if let Some(v) = event_id.filter(|v| !v.is_empty()) { m.insert("event_id".into(), v.into()); }
+        let (resp, err) = self.host.plugin_call("audit-log", "record_event", &serde_json::Value::Object(m).to_string());
+        default_on_error::<AuditRecordEventResult>(resp, err, AuditRecordEventResult::default)
+    }
+
 }
 
 /// Helper: if there is an error, return a default-constructed result struct

@@ -44,6 +44,8 @@ pub use host_calls::{ChildWorkflowOptions, FetchResult, HostCalls, RetryPolicy, 
 pub use saga::{Saga, SagaStep};
 pub use updates::Json;
 pub use plugins::{
+    AuditRecordEventResult, EventstoreAppendResult, EventstoreReadEntry, EventstoreReadResult,
+    KvstoreDeleteResult, KvstoreGetResult, KvstoreListEntry, KvstoreListResult, KvstorePutResult,
     AwaitEventResult, AwaitWebhookResult, BlobGetResult, BlobPutResult,
     EvaluateFlagResult, LlmChatMessage, LlmChatResult, LlmTool, LlmToolCall,
     LlmUsageInfo, Plugins, ProduceResult, ResolveIncidentResult,
