@@ -1447,6 +1447,8 @@ class HostCalls:
         # Reentrancy guard for dispatch_updates; see there.
         self._dispatching_updates = False
         self._scope_prefix: str = ""
+        # Who sent the update the running handler is serving; see update_caller.
+        self._update_caller: tuple[str, str] | None = None
 
     # --------------------------------------------------------------------
     # Internal helpers
@@ -3074,7 +3076,9 @@ class HostCalls:
     def poll_update(self) -> str:
         """Return the next pending update as a JSON envelope, or "".
 
-        The envelope is ``{"name", "payload", "request_id"}``.
+        The envelope is ``{"name", "payload", "request_id"}``, plus an optional
+        trailing ``"caller"`` object when the update has a recorded caller
+        (cleat#4514).
 
         Low-level: prefer :meth:`dispatch_updates`, which pairs this with
         handler lookup, validation, and the guarantee that every delivered
@@ -3158,11 +3162,20 @@ class HostCalls:
                     return
                 if not isinstance(payload, str):
                     payload = ""
-                self._run_update(name, payload, request_id)
+                # The caller is optional and additive (cleat#4514). Only a JSON
+                # OBJECT is a caller; null, a list, a string and a number are
+                # "no caller", which is what the Go accessor's stateFromCaller
+                # says for the same envelope.
+                caller = d.get("caller")
+                if not isinstance(caller, dict):
+                    caller = None
+                self._run_update(name, payload, request_id, caller)
         finally:
             self._dispatching_updates = False
 
-    def _run_update(self, name: str, payload: str, request_id: str) -> None:
+    def _run_update(
+        self, name: str, payload: str, request_id: str, caller: dict | None
+    ) -> None:
         """Apply one delivered update and report the outcome.
 
         Every path completes the request.  An unregistered handler, a validator
@@ -3171,6 +3184,28 @@ class HostCalls:
         holding a promise nothing settles, which is the defect updates exist to
         end.
         """
+        # Set only when this delivery HAS a caller, and cleared in a finally:
+        # the clear -- not a caller-less delivery writing a zero -- is what makes
+        # the next update see none, and the finally is what covers a validator
+        # refusal, an unregistered handler, a raising handler and a
+        # complete_update that raises (cleat#4514).
+        if caller is not None:
+            subject = caller.get("sub")
+            self._update_caller = (
+                subject if isinstance(subject, str) else "",
+                # ensure_ascii=False so ``document`` carries UTF-8 text, as the
+                # Go accessor's raw envelope bytes do: the default would escape
+                # a non-ASCII subject to \uXXXX and the two twins' documents
+                # would differ for it.
+                json.dumps(caller, separators=(",", ":"), ensure_ascii=False),
+            )
+        try:
+            self._serve_update(name, payload, request_id)
+        finally:
+            self._update_caller = None
+
+    def _serve_update(self, name: str, payload: str, request_id: str) -> None:
+        """Run one update's handler and complete its request; see _run_update."""
         if name not in self._update_handlers:
             self.complete_update(
                 request_id, "", f"cleat: no update handler registered for {name!r}"
@@ -3185,6 +3220,29 @@ class HostCalls:
             self.complete_update(request_id, "", str(exc))
             return
         self.complete_update(request_id, result if result is not None else "", "")
+
+    def update_caller(self) -> tuple[str, str] | None:
+        """Who sent the update the running handler is serving (cleat#4514).
+
+        Returns ``(subject, document)``, or ``None``.  ``subject`` is the
+        authenticated subject the edge resolved when the request arrived --
+        ``key:<id>`` for an API key, ``operator:<id>``, an OAuth session's
+        subject, or ``workflow:<id>`` for a run-to-run delivery.  It is **not** a
+        verified end user: an app that forwards its own users through one API key
+        sees the same ``key:<id>`` for all of them, so a check on this field
+        proves which key or login sent the update and nothing about the person
+        behind it.  ``document`` is the caller object re-encoded compactly (the
+        original text is not kept by ``json.loads``), for a later claim that
+        reads another field.
+
+        ``None`` outside a handler, and for an update that carried no caller --
+        including the update after one that did.  A handler that raises still
+        leaves ``None`` afterwards.
+
+        The low-level :meth:`poll_update` path never sets it: only
+        :meth:`dispatch_updates` knows which update a handler is serving.
+        """
+        return self._update_caller
 
     # There is no register_query_handler / _handle_query here (removed
     # 2026-08-09). register_query_handler recorded a handler name with the

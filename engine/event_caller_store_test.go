@@ -312,8 +312,8 @@ func TestEventCallerSurvivesTheStoreAndCompactionAndReplaysAMixedHistory(t *test
 			if s.lastChecksum != last {
 				t.Fatalf("lastChecksum after replaying the rebuilt history = %q, want the stored checksum of the last row %q", s.lastChecksum, last)
 			}
-			// What reaches the guest does not depend on the caller: nothing on the replay path reads it (READ: engine/updater.go Decode). For every update the
-			// poll replays the same name and payload as the same record with its caller cleared, and every delivery keeps its name and payload.
+			// The replay path reads the caller (cleat#4514, engine/updater.go Decode): it is the ONE field that moves when the record's caller is cleared. Every
+			// other field the guest is handed must not, which is what this arm still proves -- and the caller it is handed must be the record's, verbatim.
 			updates := 0
 			for _, ev := range full {
 				switch ev.EventType {
@@ -324,8 +324,15 @@ func TestEventCallerSurvivesTheStoreAndCompactionAndReplaysAMixedHistory(t *test
 					clock := intT
 					a, _ := intPoll(t, intSession(t, []EventRecord{ev}, &fakeUpdateStore{}, &clock))
 					b, _ := intPoll(t, intSession(t, []EventRecord{cleared}, &fakeUpdateStore{}, &clock))
-					if a != b {
-						t.Errorf("step %d: the guest was handed %+v with a caller and %+v without", ev.Step, a, b)
+					if a.Name != b.Name || a.Payload != b.Payload || a.RequestID != b.RequestID {
+						t.Errorf("step %d: a replayed delivery changed a field other than the caller when the record's caller was cleared: %+v vs %+v", ev.Step, a, b)
+					}
+					// encoding/json compacts a json.RawMessage, and these documents are already compact, so the comparison is byte for byte.
+					if string(a.Caller) != ev.Caller {
+						t.Errorf("step %d: the guest was handed caller %q, want the record's %q", ev.Step, a.Caller, ev.Caller)
+					}
+					if len(b.Caller) != 0 {
+						t.Errorf("step %d: a record with no caller produced envelope caller %q, want none", ev.Step, b.Caller)
 					}
 				case EventTypeSignalReceived:
 					if ev.Op == "" && (ev.SignalName != want[ev.Step].SignalName || ev.SignalPayload != want[ev.Step].SignalPayload) {

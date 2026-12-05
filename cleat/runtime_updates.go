@@ -13,14 +13,21 @@ type updateDelivery struct {
 	Name      string `json:"name"`
 	Payload   string `json:"payload"`
 	RequestID string `json:"request_id"`
+	// Caller is the caller document (cleat#4514), raw JSON, and is the LAST key
+	// on the wire. Read it through UpdateCaller rather than directly: that is
+	// where "the update the running handler is serving" is defined.
+	Caller json.RawMessage `json:"caller,omitempty"`
 }
 
 // PollUpdate returns the next pending update as a JSON envelope
-// {"name","payload","request_id"}, or found=false when there is none.
+// {"name","payload","request_id"}, plus an optional trailing "caller" object
+// when the update has a recorded caller (cleat#4514), or found=false when there
+// is none.
 //
 // Low-level: prefer DispatchUpdates. Delivery is durable, so an update returned
 // here is recorded as having been delivered whether or not you complete it --
-// see engine/updater.go.
+// see engine/updater.go. This low-level path does not set UpdateCaller: only
+// DispatchUpdates knows which update a handler is serving.
 func (h *HostCallsImpl) PollUpdate() (string, bool, error) {
 	if h.pollUpdate == nil {
 		return "", false, errors.New("durable: PollUpdate can only be called from within a workflow function (the HostCalls runtime was not initialized). Ensure this call is inside a cleat_entry / #[cleat_entry] / @CleatEntry / @cleatEntry function.")
@@ -120,6 +127,16 @@ func (h *HostCallsImpl) DispatchUpdates() {
 // holding a promise nothing settles, which is the defect this whole feature
 // was built to stop being.
 func (h *HostCallsImpl) runUpdate(d updateDelivery) {
+	// Register the clear FIRST, so a handler that panics cannot leave the caller
+	// set for the next update DispatchUpdates delivers. The slot is set only
+	// when the delivery HAS a caller: an unconditional set would make a
+	// caller-less delivery write a zero, which would hide (and make untestable)
+	// exactly the leak the defer is here to prevent.
+	defer func() { h.updateCaller = updateCallerState{} }()
+	if st := stateFromCaller(d.Caller); st.ok {
+		h.updateCaller = st
+	}
+
 	entry, ok := h.updateHandlers[d.Name]
 	if !ok {
 		h.completeOrLog(d, "",
@@ -142,6 +159,58 @@ func (h *HostCallsImpl) runUpdate(d updateDelivery) {
 		return
 	}
 	h.completeOrLog(d, result.String(), "")
+}
+
+// updateCallerState is who sent the update a dispatch is serving.
+type updateCallerState struct {
+	subject  string
+	document string
+	ok       bool
+}
+
+// stateFromCaller reads a delivered caller document. Only a JSON OBJECT is a
+// caller: null, an array, a string and a number are "no caller", which is what
+// Python's isinstance(caller, dict) says for the same envelope. The two
+// accessors are documented as twins, so they must not disagree about "is there
+// one".
+func stateFromCaller(raw json.RawMessage) updateCallerState {
+	if len(raw) == 0 {
+		return updateCallerState{}
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return updateCallerState{} // not an object, or the four bytes `null`
+	}
+	st := updateCallerState{document: string(raw), ok: true}
+	var probe struct {
+		Sub string `json:"sub"`
+	}
+	if json.Unmarshal(raw, &probe) == nil {
+		st.subject = probe.Sub
+	}
+	return st
+}
+
+// UpdateCaller reports who sent the update the running handler is serving.
+//
+// The subject is the authenticated subject the edge resolved when the request
+// arrived -- key:<id> for an API key, operator:<id>, an OAuth session's subject,
+// or workflow:<id> for a run-to-run delivery. It is NOT a verified end user: an
+// app that forwards its own users through one API key sees one key:<id> for all
+// of them. A check on this field proves which key or login sent the update and
+// nothing about the person behind it.
+//
+// document is the caller's JSON text ({"sub":"<subject>"} today), for a later
+// claim that reads another field without a new accessor; subject is its "sub"
+// when it has one and "" otherwise.
+//
+// ok is false outside a handler, and for an update that carried no caller --
+// including the update after one that did. A handler that returns an error or
+// panics still sees none afterwards: the state is cleared on every exit from
+// the delivery. The low-level PollUpdate path never sets it; only
+// DispatchUpdates knows which update a handler is serving.
+func (h *HostCallsImpl) UpdateCaller() (subject, document string, ok bool) {
+	return h.updateCaller.subject, h.updateCaller.document, h.updateCaller.ok
 }
 
 // completeOrLog completes the request and says so when it cannot.

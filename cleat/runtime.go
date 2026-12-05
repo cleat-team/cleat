@@ -896,6 +896,10 @@ type HostCallsImpl struct {
 	sideEffectRecorded func() (string, bool, error)
 
 	updateHandlers map[string]updateHandlerEntry
+	// updateCaller is who sent the update the running handler is serving; see
+	// UpdateCaller and runUpdate. One slot is enough: the reentrancy guard
+	// means one dispatch runs at a time.
+	updateCaller updateCallerState
 
 	// Scope management for virtual object instances.
 	scopePrefix  string // "vo:<type>:<key>:" prefix, empty if no scope
