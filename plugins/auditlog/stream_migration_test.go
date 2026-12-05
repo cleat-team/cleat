@@ -458,6 +458,32 @@ func TestTheV4DownRefusesWhileADomainRowExists(t *testing.T) {
 	}
 }
 
+// TestTheV4DownRefusesAfterARealRecordEvent reaches the v4 Down's guard through the real
+// producer: the row that blocks the Down is written by recordEvent, not by an INSERT in the
+// test. It is the same guard S1's test exercises; this one pins that S3's producer is enough
+// to trip it, which nothing did before S3 -- no production code wrote a domain row.
+func TestTheV4DownRefusesAfterARealRecordEvent(t *testing.T) {
+	for _, d := range chainDialects {
+		t.Run(d.name, func(t *testing.T) {
+			e := newChainEnv(t, d)
+			tenant := uuid.New()
+			ctx := plugin.ForTenant(context.Background(), tenant)
+
+			p := e.plugin()
+			if _, err := p.recordEvent(recordEventCallCtx(tenant, "wf-down", 0),
+				RecordEventInput{EventType: "tenant.suspended"}); err != nil {
+				t.Fatalf("recordEvent: %v", err)
+			}
+
+			err := execDown(ctx, e.owner, d.dialect, migrationText(d.dialect, true))
+			if err == nil {
+				t.Fatalf("the Down succeeded while a domain row written by record_event existed")
+			}
+			assertGuardRefusal(t, e, err)
+		})
+	}
+}
+
 // assertGuardRefusal checks WHICH error refused the Down. "The error names the
 // constraint" is not enough: the Down's own DROP CONSTRAINT, run without its ADD, fails
 // with SQLSTATE 42704 and names the constraint too, so a text-only assertion cannot tell
