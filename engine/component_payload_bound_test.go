@@ -51,6 +51,8 @@ var payloadSites = []payloadSite{
 	{"dispatchSideEffect", "call", []any{"v"}, []int{0}},
 	{"dispatchFetch", "call", []any{"GET", "http://x", "{}", ""}, []int{1, 2, 3}},
 	{"dispatchScheduleCron", "call", []any{"nightly", "* * * * *", "UTC", "{}"}, []int{1, 2, 3}},
+	{"dispatchWaitForEvent", "call", []any{"p", "f", "{}", "[]", uint64(0)}, []int{2, 3}},
+	{"dispatchWaitForEventResumable", "call", []any{"p", "f", "{}", "[]", uint64(0), uint64(0), uint64(0)}, []int{2, 3}},
 }
 
 func TestEveryComponentPayloadArgumentIsBoundedByTheConfiguredLimit(t *testing.T) {

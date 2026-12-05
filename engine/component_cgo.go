@@ -811,6 +811,10 @@ const (
 	cbTypeResolvePromise // (string,string) -> u64
 	cbTypeRejectPromise  // (string,string) -> u64
 
+	// durable-wait interface (cleat#4539)
+	cbTypeWaitForEvent          // (string,string,string,string,u64) -> result<string, call-failure>
+	cbTypeWaitForEventResumable // (string,string,string,string,u64,u64,u64) -> result<string, call-failure>
+
 	// durable-state interface
 	cbTypeSetQueryState // (string,string) -> u64
 
@@ -1546,6 +1550,10 @@ func goComponentCallback(
 		return entry.backend.dispatchCreatePromise(args, nargs, results, nresults)
 	case cbTypeAwaitPromise:
 		return entry.backend.dispatchAwaitPromise(args, nargs, results, nresults)
+	case cbTypeWaitForEvent:
+		return entry.backend.dispatchWaitForEvent(args, nargs, results, nresults)
+	case cbTypeWaitForEventResumable:
+		return entry.backend.dispatchWaitForEventResumable(args, nargs, results, nresults)
 	case cbTypeResolvePromise:
 		return entry.backend.dispatchResolvePromise(args, nargs, results, nresults)
 	case cbTypeRejectPromise:

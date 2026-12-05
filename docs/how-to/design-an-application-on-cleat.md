@@ -160,11 +160,13 @@ Two exceptions, where an update is handled only when the wait ends (for a held G
    and [`--resident-window-cap`](../reference/worker-config.md#--resident-window-cap). The boundary of
    the window was not located in that measurement, so this page gives none.
 2. **The event wait in Python, or a Go `WaitForEvent` slice the worker holds.** On a worker of this
-   release, in a wait the worker does not hold, an update that arrives during a `WaitForEvent` in Go, Rust, Java or TypeScript is handled at
+   release, in a wait the worker does not hold, an update that arrives during a `WaitForEvent` in Go, Rust, Java, TypeScript or Python is handled at
    the wake that follows it, and the wait keeps its deadline. This is engine-measured for Go and
-   measured for the Rust, Java and TypeScript SDKs by each one's own test; the tests are named in
-   [Call an update](call-an-update.md#known-issues). In Python, an update that arrives during the event
-   wait (`await_event`) is not handled until it returns (read). What remains in Go is the held case
+   measured for the Rust, Java, TypeScript and Python SDKs by each one's own test; the tests are named in
+   [Call an update](call-an-update.md#known-issues). In Python, `HostCalls.wait_for_event`/
+   `wait_for_event_ms` handle one at the wake that follows it, measured through a real component
+   (`TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`) -- cleat#4539. `Plugins.await_event` remains the Python
+   exception: an update that arrives during it is not handled until it returns (read). What remains in Go is the held case
    (#4539, open for it): a slice the worker holds takes an update that arrives during it only at that
    slice's end, up to one slice late. That is measured for a held first slice with a Go guest, a real
    resident set and fake stores

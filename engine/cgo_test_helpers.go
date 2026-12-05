@@ -576,6 +576,8 @@ func (b *wasmtimeBackend) cgotestDispatchPayload(name, answers string, args ...a
 		"dispatchSideEffect":               b.dispatchSideEffect,
 		"dispatchFetch":                    b.dispatchFetch,
 		"dispatchScheduleCron":             b.dispatchScheduleCron,
+		"dispatchWaitForEvent":             b.dispatchWaitForEvent,
+		"dispatchWaitForEventResumable":    b.dispatchWaitForEventResumable,
 	}
 	dispatch := table[name]
 	if dispatch == nil {

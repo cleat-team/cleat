@@ -238,6 +238,11 @@ tier1:
     - "^TestPythonUpdateHandlerRoundTrip$"
     - "^TestPythonGuestOfTheCurrentSDKWritesTheHistoryTheOldSDKWrote$"
     - "^TestPythonHistoryRecordedByTheOldSDKReplaysOnTheCurrentOne$"
+    # cleat#4539, Python half: a Python guest's wait_for_event handles an update at its own wake. Both compile
+    # python-sdk/examples/update_during_wait_for_event_workflow.py with componentize-py and drive a real component through the
+    # engine, and both are selected by Cross-Language E2E's TestPython prefix, where componentize-py is installed.
+    - "^TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake$"
+    - "^TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline$"
     #
     # ------------------------------------------------------------------------
     # 2026-09-03, IMPROVEMENT-PLAN 3.109. Everything below builds a tier-2
@@ -847,9 +852,13 @@ tier2:
         of 2026-11-19.
 
         What the claim rests on (re-derive from the tree; do not trust this sentence): every
-        function in python-sdk/wit/cleat.wit is bound by the SDK except durable-register-query-
-        handler, which no SDK has and which stays listed in tests/csharp/unbound.d/ on purpose
-        (tests/csharp/unbound_drift_test.go fails if a function is neither bound nor listed);
+        function in python-sdk/wit/cleat.wit is either bound by the SDK or listed in
+        tests/csharp/unbound.d/ (tests/csharp/unbound_drift_test.go fails if a function is
+        neither bound nor listed). What is unbound is what tests/csharp/unbound.d/ lists:
+        durable-register-query-handler, which no SDK has and which stays in e.txt on purpose, and
+        durable-wait-for-event with durable-wait-for-event-resumable, which cleat#4539 added for
+        Python and which the C# SDK has not wired -- wait.txt. Read those files for the set; a
+        count here is a census of a growing population;
         each binding group is driven through the real engine and wasmtime backend by a
         conformance component (packages/cleat-csharp/conformance/), and the Go-side tests are
         every function named TestCSharp* in tests/csharp/ (`grep -h '^func TestCSharp'

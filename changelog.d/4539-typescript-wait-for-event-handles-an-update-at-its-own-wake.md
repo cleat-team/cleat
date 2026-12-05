@@ -9,4 +9,4 @@ section: fixed
   open, is not interrupted and the next update is handled when it returns. On a worker of this release, an update that is pending at the moment a slice expires, or that is pending when a wait
   starts, is handled at that wake too (the engine's check, cleat#4746; MEASURED with this SDK for a wait started inside a running update drain, by the TypeScript end-to-end test; READ, not measured, for slice expiry). **Upgrade workers before deploying
   workflows built with this SDK:** the runtime plugin now imports `cleat_wait_for_event_resumable`, and a worker that lacks it fails to instantiate the module. A TypeScript workflow built before this
-  release keeps the old behaviour on a worker of this release. The Python SDK is unchanged by it; each other SDK's half is its own entry.
+  release keeps the old behaviour on a worker of this release. Each other SDK's half is its own entry.

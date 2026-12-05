@@ -297,7 +297,7 @@ pending updates before it suspends.
 
 | SDK | dispatch points |
 |---|---|
-| Python | `sleep`/`sleep_ms`, `await_signals`/`await_signals_ms`, `await_child`, `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` |
+| Python | `sleep`/`sleep_ms`, `await_signals`/`await_signals_ms`, `await_child`, `await_promise`/`await_promise_ms`, `wait_for_event`/`wait_for_event_ms` (see cleat#4539 below), and a hand call to `dispatch_updates()` |
 | Java | `cleatSleep`/`cleatSleepMs`, `awaitSignals`/`awaitSignalsMs`, `awaitChild`, `awaitPromise`/`awaitPromiseMs`, `waitForEventMs` (see cleat#4539 below), and a hand call to `dispatchUpdates()` |
 | Rust | `cleat_sleep`/`cleat_sleep_ms`, `await_child`, `await_signals`/`await_signals_ms`, `wait_for_event`/`wait_for_event_ms` (on entry, and at each wake inside it; see cleat#4539 below), `await_promise`/`await_promise_ms`, and a hand call to `dispatch_updates()` (read: `crates/cleat-sdk/README.md`) |
 | Go | `DurableSleep`, `AwaitSignals`, `AwaitPromise`, `AwaitChild`, `AwaitAllChildren`, `AwaitAnyChild`, `WaitForEvent` (before the call, and at each wake inside it; see cleat#4539 below) |
@@ -339,14 +339,21 @@ durable sleep is a dispatch point, and it was not affected by cleat#4511 below.
 ## Known issues
 
 - **`WaitForEvent`** ([cleat#4539](https://github.com/cleat-team/cleat/issues/4539), open): on a
-  worker of this release, in **Go, Rust, Java and TypeScript**, an update that arrives while the run
-  is inside a slice of the wait is handled at the wake that follows it, and the wait keeps its
+  worker of this release, in **Go, Rust, Java, TypeScript and Python**, an update that arrives while
+  the run is inside a slice of the wait is handled at the wake that follows it, and the wait keeps its
   original deadline. For Go this is **engine-measured**, by
   `TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake` and
   `TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline`. For Rust, Java and TypeScript it is
   **measured for this SDK**, by `TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
   `TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake` and
-  `TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. An update pending at the
+  `TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. For Python it is
+  **measured for this SDK**, by `TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`
+  and `TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline`, which run a real
+  component built from `python-sdk/examples/update_during_wait_for_event_workflow.py`; the SDK's own
+  loop is pinned by its unit tests with a faked binding (`python-sdk/tests/test_wait_for_event.py`).
+  Python runs are held, and a Python guest built with this SDK links the
+  resumable import, so cleat#4750's held-slice behaviour applies to it (read: `updateRecheckFor`'s
+  `resumable` gate, `engine/signaller.go`). An update pending at the
   instant a slice expires is handled at that wake too. This is the engine's check F
   ([cleat#4746](https://github.com/cleat-team/cleat/pull/4746)), **engine-measured** with a Go guest and a
   real cgo guest (`TestAnUpdatePendingWhenASliceExpiresIsHandledAtThatWake`). It is **read, not
@@ -357,11 +364,15 @@ durable sleep is a dispatch point, and it was not affected by cleat#4511 below.
   `cleat/cleattest`, which runs the fallback loop; no engine test with a real Go guest places the
   update before the call). For TypeScript it is **measured for this SDK**
   (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For Rust and Java it is **read**:
-  each SDK's README says it dispatches on entry. In **Python**, an update that arrives during
-  `Plugins.await_event` is not handled until it returns, and then at the run's next dispatch point
-  (**read**: that method is one plugin call that does not dispatch,
-  `python-sdk/cleat_sdk/plugins.py`). A workflow that calls `WaitForEvent` (and every TypeScript
-  workflow) built with this release's SDK needs a worker of this release; see
+  each SDK's README says it dispatches on entry. In **Python**, `HostCalls.wait_for_event`/
+  `wait_for_event_ms` handle an arriving update at the wake that follows it (cleat#4539, above),
+  but an update that arrives during `Plugins.await_event` is not handled until it returns, and then
+  at the run's next dispatch point (**read**: that method is one plugin call that does not dispatch,
+  `python-sdk/cleat_sdk/plugins.py`). `Plugins.await_event` is the Python exception. A workflow built
+  with this release's SDK needs a worker of this release if it calls `WaitForEvent` -- and every
+  TypeScript and every Python workflow does, whether it calls the wait or not, because their runtime
+  imports every binding (for Python, measured 2026-12-04 with `wasm-tools component wit` on a
+  component built from a workflow that calls no wait); see
   [Upgrading](../operations/upgrading.md#worker-binary-upgrade-rolling-restart). Where an update is
   still handled late, or a wait does not return, is said in the limits below and, for a run the worker
   holds, in [How soon it is handled](#how-soon-it-is-handled).

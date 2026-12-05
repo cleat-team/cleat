@@ -825,26 +825,35 @@ the interruption, and its updates still wait for the slice's end. The worker hol
 and C# runs (**read**: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so this exception does
 not arise for Rust, Java or TypeScript (**read**).
 
-The second exception is the event wait **in Python** (`Plugins.await_event`; in Rust,
-`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either, **read**: the Rust SDK's README). An update that arrives
-during it is not handled until it returns, and then at the run's next dispatch point. This is
-**read**: the method is one plugin call that does not dispatch, in `python-sdk/cleat_sdk/plugins.py`.
+The second exception is `Plugins.await_event` **in Python** (`Plugins.await_event` is a typed
+wrapper over one plugin call; in Rust, `Plugins::await_event` and `Plugins::await_webhook` do not
+dispatch either, **read**: the Rust SDK's README). An update that arrives during it is not handled
+until it returns, and then at the run's next dispatch point. This is **read**: the method is one
+plugin call that does not dispatch, in `python-sdk/cleat_sdk/plugins.py`. It is **not** the Python
+event wait below: `HostCalls.wait_for_event`/`wait_for_event_ms` do dispatch at the wake.
 
-Outside those two, in **Go, Rust, Java and TypeScript**, on a worker of this release, an update that
-arrives while the run is inside a slice of `WaitForEvent` is handled at the wake that follows it: the
-host hands the SDK an "an update is pending" outcome, the SDK dispatches, and the wait goes on to
-its original deadline (cleat#4539 part 1). For Go this is **engine-measured**
+Outside those two, in **Go, Rust, Java, TypeScript and Python**, on a worker of this release, an
+update that arrives while the run is inside a slice of `WaitForEvent` is handled at the wake that
+follows it: the host hands the SDK an "an update is pending" outcome, the SDK dispatches, and the
+wait goes on to its original deadline (cleat#4539 part 1). For Go this is **engine-measured**
 (`TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
 `TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline`). For Rust, Java and TypeScript it is
 **measured for this SDK**, by `TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
 `TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake` and
-`TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`.
+`TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. For Python it is
+**measured for this SDK**, by `TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`
+and `TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline`, which run a real
+component built from `python-sdk/examples/update_during_wait_for_event_workflow.py`; the SDK's own
+loop is pinned by its unit tests with a faked binding (`python-sdk/tests/test_wait_for_event.py`).
 
 An update already pending when the workflow calls `WaitForEvent` is handled before the wait. For Go
 this is **measured for this SDK**
 (`TestWaitForEventPollsForUpdatesBeforeItCallsTheEngineHook`, `cleat`; also `TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim`, `cleat/cleattest`, which runs the fallback loop). For TypeScript it is
-**measured for this SDK** (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For Rust
-and Java it is **read**: each SDK's README says it dispatches on entry.
+**measured for this SDK** (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For
+Python it is **read** from the SDK — `wait_for_event_ms` calls `dispatch_updates()` before its first
+claim — and pinned by its unit test's call log, which records the dispatch before the first binding
+call (`test_an_interrupted_wait_dispatches_and_resumes_with_the_carried_deadline`). For Rust and
+Java it is **read**: each SDK's README says it dispatches on entry.
 
 One pending at the instant a slice expires is handled at that wake too. This is the engine's check
 F, cleat#4746. It is **engine-measured** with a Go guest and a real cgo guest, by

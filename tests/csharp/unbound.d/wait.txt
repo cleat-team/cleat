@@ -1,0 +1,11 @@
+# Group W (cleat#4539, the Python half).
+# WIT functions the C# SDK has NOT wired and has NOT decided against.
+#
+# `durable-wait` reached python-sdk/wit/cleat.wit, which the C# SDK also
+# consumes (tiers.yaml, sdk-csharp, Route B). Python bound both functions in
+# cleat#4539; C# has not, and this is a gap opened by another stream's change
+# rather than the permanent "deliberately will not" list in e.txt.
+# tests/csharp/unbound_drift_test.go fails if a function is neither wired nor
+# listed. Delete this file when the C# SDK binds them.
+durable-wait-for-event
+durable-wait-for-event-resumable

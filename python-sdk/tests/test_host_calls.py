@@ -841,6 +841,8 @@ class TestHostCallsMethodExistence:
         "reply_to_signal",
         "await_signals_with_quorum",
         "signal_workflow",
+        "wait_for_event",
+        "wait_for_event_ms",
         # Child workflows
         "child_workflow",
         "child_workflow_with_options",

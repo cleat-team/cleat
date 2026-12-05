@@ -81,6 +81,10 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.send_signal_and_wait("run-1", "s", {"a": 1}, 1)
     h.send_signal_and_wait_ms("run-1", "s", {"a": 1}, 1000)
     h.reply_to_signal("corr", {"a": 1})
+    # cleat#4539: the wait a plugin claims. Compile-only here (this fixture is
+    # never executed), which is what makes componentize-py check the binding.
+    h.wait_for_event("webhook", "await_event", {"id": 1}, ["event"], 1)
+    h.wait_for_event_ms("webhook", "await_event", {"id": 1}, ["event"], 1000)
 
     # ---- children ----
     h.child_workflow("child", {"a": 1})
