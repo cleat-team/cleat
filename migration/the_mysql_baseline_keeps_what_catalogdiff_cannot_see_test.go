@@ -100,6 +100,10 @@ var mysqlBaselineCollationExceptions = map[string]string{
 	"workflow_memory_stats.def_name":       "utf8mb4_0900_bin",
 	"event_history.child_name":             "utf8mb4_0900_bin",
 	"plugin_dep_overrides.definition_name": "utf8mb4_0900_bin",
+	// cleat#4553, migration 018. The change feed's outbox copies workflow_instances.def_name,
+	// which 012 made exact above; a feed row that folded case would name a different workflow
+	// than the run it describes.
+	"workflow_changes.def_name": "utf8mb4_0900_bin",
 
 	// cleat#4515 S4, migration 017. A service GRANT must not be wider on one dialect than
 	// another: PostgreSQL's text comparison is exact and the worker's declaration map is an

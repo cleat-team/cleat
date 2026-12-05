@@ -67,7 +67,7 @@ same tenant-bearing table count.**
 
 | | PostgreSQL | SQL Server | MySQL |
 |---|---|---|---|
-| tenant-bearing tables | 30 | 29 | 25 |
+| tenant-bearing tables | 30 | 29 | 28 |
 | RLS / filter predicates | **23** (`ENABLE` + `FORCE`) | **18** | **0** |
 | policies | 23 | 18 | — |
 | **write-blocking predicates** | n/a (`FORCE` covers writes) | **18** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
@@ -124,7 +124,11 @@ PostgreSQL in that release, and on SQL Server in migration 026 (this one,
 cleat#4553's SQL Server producer slice). The SQL Server and MySQL cells are
 DERIVED, not measured — the same count on those dialects' migrations, tables
 with a `tenant_id` column in `dbo`/`admin` and in MySQL's single schema, 29 and
-25 at 2026-12-05 — and are confirmed only when the multi-database CI jobs run.
+28 at 2026-12-05 — and are confirmed only when the multi-database CI jobs run. MySQL's three
+are migration 018's `workflow_changes`, `workflow_change_heads` and `workflow_change_marks`
+(cleat#4553); the switch and the counter carry no `tenant_id`. MEASURED 2026-12-05 on MySQL 8.4.11:
+`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND column_name = 'tenant_id'`
+read 25 on the chain to 017 and 28 after 018.
 The live form of that count on SQL Server is:
 
 ```sql
