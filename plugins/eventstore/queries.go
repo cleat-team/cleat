@@ -127,6 +127,26 @@ var selectStreamHead = plugin.Query{
 	Default: `SELECT head_sequence FROM event_stream_head WHERE tenant_id = $1 AND stream_id = $2`,
 }
 
+// The append dedup token's two write statements. They are plain constants, not
+// a plugin.Query, because their text is identical on all three dialects: no
+// LIMIT, ON CONFLICT, RETURNING, OUTPUT or interval literal. Placeholder
+// numbers run in TEXT ORDER, because MySQL's rebind maps them to positional ?
+// in the order they appear -- a numbering that disagreed with that order would
+// bind correctly on PostgreSQL and SQL Server and silently swap the arguments
+// on MySQL.
+//
+// insertDedupTokenSQL is the FIRST statement of a guarded append (appendOnce,
+// routes.go): `result` is left NULL until the event has a sequence, and the
+// token update and the event insert commit together, so a committed token row
+// never has a NULL result. It is inserted before the head upsert on purpose --
+// a duplicate must never take event_stream_head's row lock, and its error must
+// never reach isPKConflict, which would answer it by writing a second event at
+// MAX+1 (design 5.6).
+const (
+	insertDedupTokenSQL  = `INSERT INTO event_stream_dedup (tenant_id, token) VALUES ($1, $2)` //nolint:gosec // G101: a statement naming a column, not a credential.
+	updateDedupResultSQL = `UPDATE event_stream_dedup SET result = $1 WHERE tenant_id = $2 AND token = $3`
+)
+
 var deleteEventsOlderThan = plugin.Query{
 	Default: `DELETE FROM event_stream
 WHERE created_at < NOW() - make_interval(days => $1)`,

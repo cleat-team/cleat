@@ -12,10 +12,14 @@ package eventstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/cleat-team/cleat/plugin"
 )
@@ -61,6 +65,90 @@ func (p *Plugin) RegisterHostFunctions(scope plugin.FuncRegistry) error {
 	return plugin.RegisterTyped(scope, plugin.FuncOptions{
 		Name: "read", Idempotent: true, SameValueOnReplay: false,
 	}, p.read)
+}
+
+// AppendOutput is the wire answer for append: the sequence the event was
+// written at. appendOnce marshals it into the token's stored result, and
+// append returns it (or the stored one, on a re-execution).
+type AppendOutput struct {
+	Sequence int64 `json:"sequence"`
+}
+
+// errDuplicateAppendToken marks a dedup token collision: this step has already
+// run and committed. appendOnce returns it WRAPPED around the driver's
+// duplicate error, and both consumers check it with errors.Is before any text
+// match -- isRetryableAppendError answers false (a retry would write a second
+// event) and append replays the stored result instead of writing.
+var errDuplicateAppendToken = errors.New("eventstore: duplicate append dedup token")
+
+// sqlErrorNumberer is go-mssqldb's mssql.Error, named structurally rather than
+// imported, exactly as plugins/kvstore/host_functions.go does: mssql.Error's
+// own doc invites it, and errors.As matches on method set.
+type sqlErrorNumberer interface {
+	SQLErrorNumber() int32
+}
+
+// isDuplicateKeyError reports whether err is a primary-key or unique-constraint
+// violation on d. It is called from exactly ONE place -- the dedup token's
+// INSERT in appendOnce -- and deliberately not from the event insert:
+// misclassifying a write failure as a duplicate would replay another step's
+// stored answer.
+//
+// The text fallbacks exist because lib/pq's Error() prints the server Message
+// and not the SQLSTATE, so a wrapped or re-shaped error may not carry
+// *pq.Error at all. No bare "23505"/"2627"/"2601" text fallback: those digits
+// appear in ordinary business data (engine/mssql_errors.go records "amount
+// 2601 exceeds..." classified as a duplicate key), which is the
+// misclassification the typed field exists to avoid.
+func isDuplicateKeyError(err error, d plugin.Dialect) bool {
+	if err == nil {
+		return false
+	}
+	var (
+		pgErr *pq.Error
+		myErr *mysql.MySQLError
+		msErr sqlErrorNumberer
+	)
+	postgres := func() bool {
+		if errors.As(err, &pgErr) && string(pgErr.Code) == "23505" {
+			return true
+		}
+		return strings.Contains(err.Error(), "duplicate key")
+	}
+	mysqlArm := func() bool {
+		if errors.As(err, &myErr) && myErr.Number == 1062 {
+			return true
+		}
+		return strings.Contains(err.Error(), "duplicate entry") ||
+			strings.Contains(err.Error(), "Duplicate entry")
+	}
+	mssqlArm := func() bool {
+		// 2627 is a primary-key / unique-constraint violation; 2601 is a
+		// duplicate-key-row violation of a unique INDEX. A table with a unique
+		// index and no explicit constraint reports 2601, so only checking 2627
+		// would miss the ordinary case on one schema shape.
+		if errors.As(err, &msErr) && (msErr.SQLErrorNumber() == 2627 || msErr.SQLErrorNumber() == 2601) {
+			return true
+		}
+		msg := err.Error()
+		return strings.Contains(msg, "cannot insert duplicate key") ||
+			strings.Contains(msg, "duplicate key row") ||
+			strings.Contains(msg, "violation of primary key") ||
+			strings.Contains(msg, "violation of unique key")
+	}
+
+	switch d {
+	case plugin.DialectPostgres:
+		return postgres()
+	case plugin.DialectMySQL:
+		return mysqlArm()
+	case plugin.DialectMSSQL:
+		return mssqlArm()
+	default:
+		// No dialect in the context: accept any of them rather than refusing a
+		// duplicate the caller would then surface as a failure.
+		return postgres() || mysqlArm() || mssqlArm()
+	}
 }
 
 // requireTenant is this plugin's one copy of the tenant refusal (design row 9:

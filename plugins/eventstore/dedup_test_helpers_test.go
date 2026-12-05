@@ -132,3 +132,16 @@ func cleanupESTenant(t *testing.T, p *Plugin, tid uuid.UUID) {
 		}
 	}
 }
+
+// dedupResult reads one token row's stored result. It is the value appendOnce
+// writes with updateDedupResultSQL, which is what a re-execution replays.
+func dedupResult(t *testing.T, p *Plugin, tid uuid.UUID, token string) []byte {
+	t.Helper()
+	var col plugin.JSONColumn
+	if err := plugin.ScanRow(p.db.QueryRow(tenantCtx(tid),
+		`SELECT result FROM event_stream_dedup WHERE tenant_id = $1 AND token = $2`,
+		tid, token), &col); err != nil {
+		t.Fatalf("reading the stored result of token %s: %v", token, err)
+	}
+	return col.Raw
+}
