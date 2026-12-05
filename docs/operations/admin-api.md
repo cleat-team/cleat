@@ -200,6 +200,13 @@ reader returns **501**; a failed bounds read returns **500**, with no fallback.
 | `retention_completed_forever` | boolean or null |
 | `retention_dead_letter_forever` | boolean or null |
 
+**READ** (`engine/tenant_policy.go`, design sections 5.1–5.3): the three retention
+arms cover events and compaction state, completed runs, and dead-lettered runs.
+The designed logging levels are `all` (record every request) and `writes_only`
+(permit skipping only a tenant's successful GET/HEAD; keep operator requests and
+refusals). **UNMEASURED** enforcement: S4 must add and test that decision; storing
+either level here does not change logging today.
+
 **READ** (`tenantPolicyWriteRequest.apply`): absent fields keep their stored value.
 For each retention arm, presenting either field replaces that arm: days selects a
 finite window; `forever: true` selects forever; null or `forever: false` clears it.
