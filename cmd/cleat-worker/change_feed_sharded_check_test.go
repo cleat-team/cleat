@@ -143,3 +143,80 @@ func TestTwoShardsWithTheFeedOnAreReportedInOneErrorWithAStatementEach(t *testin
 		t.Errorf("message lacks both shards and statements: %s", msg)
 	}
 }
+
+func TestAShardedWorkerReportsAShardItCannotReadAndChecksTheRest(t *testing.T) {
+	gone, gs := shardFeedDB(t, "cfshard_err", false)
+	on, schema := shardFeedDB(t, "cfshard_eron", true)
+	if err := gone.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logger, buf := capturedShardLogger()
+	// MEASURED by M3c: the broken pool comes first so an early return hides beta.
+	reportChangeFeedOnShards(context.Background(), logger, "worker", []shardMigrationTarget{
+		{name: "gone", db: gone, schema: gs}, {name: "beta", db: on, schema: schema},
+	})
+	records := shardLogRecords(t, buf)
+	warnings := shardRecordsAt(records, "WARN")
+	errors := shardRecordsAt(records, "ERROR")
+	if len(records) != 2 || len(warnings) != 1 || len(errors) != 1 {
+		t.Fatalf("want WARN then ERROR, got %s", buf.String())
+	}
+	if warnings[0]["shard"] != "gone" || warnings[0]["error"] == nil || warnings[0]["error"] == "" {
+		t.Errorf("warning lacks shard or failure: %v", warnings[0])
+	}
+	msg, _ := warnings[0]["msg"].(string)
+	if strings.Contains(msg, "gone") {
+		t.Errorf("shard name belongs in its field, got %s", msg)
+	}
+	assertShardLogStrings(t, errors[0], "shards", []string{"beta"})
+	if !strings.Contains(errors[0]["msg"].(string), "beta") {
+		t.Error("error message does not name beta")
+	}
+}
+
+func TestTheShardCheckReadsTheSchemaTheShardIsConfiguredWith(t *testing.T) {
+	db, schema := shardFeedDB(t, "cfshard_sch", false)
+	if schema != "public" {
+		t.Fatalf("precondition: default schema = %q, want public", schema)
+	}
+	const alternate = "cleat_cf_shard_alt"
+	var path string
+	var enabled bool
+	if err := db.QueryRow(`SHOW search_path`).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT enabled FROM public.change_feed_meta`).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("preconditions: search_path=%q, public feed enabled=%v", path, enabled)
+	if strings.Contains(path, alternate) || enabled {
+		t.Fatal("preconditions: alternate schema must not be searched; public feed must be off")
+	}
+	// READ (changeFeedEnabledIn): this fixture needs only the one column the check reads.
+	if _, err := db.Exec(`CREATE SCHEMA ` + pq.QuoteIdentifier(alternate)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec(`DROP SCHEMA ` + pq.QuoteIdentifier(alternate) + ` CASCADE`); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := db.Exec(`CREATE TABLE ` + pq.QuoteIdentifier(alternate) + `.change_feed_meta (enabled boolean NOT NULL); INSERT INTO ` + pq.QuoteIdentifier(alternate) + `.change_feed_meta VALUES (true)`); err != nil {
+		t.Fatal(err)
+	}
+	logger, buf := capturedShardLogger()
+	reportChangeFeedOnShards(context.Background(), logger, "worker", []shardMigrationTarget{{name: "alternate", db: db, schema: alternate}})
+	records := shardLogRecords(t, buf)
+	if len(records) != 1 || records[0]["level"] != "ERROR" {
+		t.Fatalf("want ERROR from configured schema, got %s", buf.String())
+	}
+	assertShardLogStrings(t, records[0], "shards", []string{"alternate"})
+	assertShardLogStrings(t, records[0], "schemas", []string{alternate})
+	assertShardLogStrings(t, records[0], "disable", []string{"SELECT admin.change_feed_disable(" + pq.QuoteLiteral(alternate) + ")"})
+	// MEASURED control: the same pool, with its empty-schema default, still reads the off public switch.
+	logger, buf = capturedShardLogger()
+	reportChangeFeedOnShards(context.Background(), logger, "worker", []shardMigrationTarget{{name: "default", db: db}})
+	if len(shardLogRecords(t, buf)) != 0 {
+		t.Fatalf("want no line for public, got %s", buf.String())
+	}
+}
