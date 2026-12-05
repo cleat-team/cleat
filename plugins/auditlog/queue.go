@@ -263,6 +263,9 @@ func (p *Plugin) appendEvent(ev queuedAuditEvent, retry bool) error {
 		tenantID: ev.tenantID, userID: ev.userID, method: ev.method, path: ev.path,
 		statusCode: ev.statusCode, ipAddress: ev.ipAddress, userAgent: ev.userAgent,
 		durationMs: int(ev.duration.Milliseconds()), id: ev.id, ts: ev.ts, retry: retry, metadata: ev.metadata,
+		// The middleware's rows are the access chain, named explicitly rather than left to
+		// appendChained's default, and they carry no run id.
+		stream: streamAccess,
 	})
 }
 

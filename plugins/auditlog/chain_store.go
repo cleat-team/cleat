@@ -38,9 +38,9 @@ const zeroHashHex = "00000000000000000000000000000000000000000000000000000000000
 
 // A tenant has two chains, each with its own head, seq numbering and hash: `access` is
 // what the HTTP middleware records, `domain` what a workflow's record_event writes
-// (cleat#4543). Every production caller in S1 passes streamAccess -- nothing writes a
-// domain row yet -- so the split is visible in the schema and the statements and not in
-// any output. streamDomain is here for the tests and for S2/S3.
+// (cleat#4543). In S1 the split was visible in the schema and the statements and in no
+// output, because every production caller passed streamAccess; since S3 record_event
+// writes streamDomain, and the middleware's rows name streamAccess explicitly.
 const (
 	streamAccess = "access"
 	streamDomain = "domain"
@@ -85,10 +85,17 @@ type chainEvent struct {
 	// lost (a dropped connection, a client timeout) is not appended a second time.
 	retry bool
 
-	// stream selects the chain this event joins. Empty means streamAccess; no production
-	// caller sets it in S1. The stream is NOT part of the row hash (see chainRecord): it
+	// stream selects the chain this event joins. Empty means streamAccess. In S1 no
+	// production caller set it; since S3 record_event sets streamDomain and queue.go names
+	// streamAccess explicitly. The stream is NOT part of the row hash (see chainRecord): it
 	// would stop every row written before this slice verifying.
 	stream string
+
+	// runID is the run this event belongs to, written to the nullable run_id column. It is
+	// NOT covered by the row hash (see chainRecord in chain.go): a verifier cannot detect a
+	// change to it, and docs/reference/audit-log.md says so. Empty means NULL, which is what
+	// every access row writes.
+	runID string
 }
 
 // errAlreadyRecorded reports that a retry found its own event already committed. It is a
@@ -212,10 +219,15 @@ func lockHeadSQL(d plugin.Dialect) string {
 // insertChainedSQL deliberately omits row_hash: the hash has to cover the metadata as
 // the database stores it, which is only knowable after this INSERT -- see appendOnce
 // and cleat#2589. row_hash is nullable (migration v3) for exactly this window.
+//
+// run_id is the LAST column and the last argument because the behavioural test double
+// parses this INSERT's arguments by fixed index (auditlog_behavioral_test.go,
+// execInsertAuditEvent): inserting it anywhere else shifts those indices and breaks tests
+// for a reason unrelated to the change.
 const insertChainedSQL = `INSERT INTO audit_events
 	(id, tenant_id, timestamp, method, path, status_code, user_id, ip_address, user_agent, duration_ms, metadata,
-	 seq, prev_hash, stream)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`
+	 seq, prev_hash, stream, run_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`
 
 // selectStoredMetadataSQL reads a row's metadata back exactly as stored -- the same
 // value verify.go and export.go hash -- so appendOnce can hash what a later verify will
@@ -247,6 +259,8 @@ func (p *Plugin) appendChained(ctx context.Context, e chainEvent) error {
 	}
 	e.method, e.path = fitText(sanitizeText(e.method), maxMethodRunes, maxMethodUnits), fitText(sanitizeText(e.path), maxPathRunes, maxPathUnits)
 	e.userID = fitText(sanitizeText(e.userID), maxFreeTextRunes, maxFreeTextUnits)
+	// Storability only: run_id is unbounded and outside the hash, so it needs no fitText.
+	e.runID = sanitizeText(e.runID)
 	e.ipAddress = fitText(sanitizeText(e.ipAddress), maxFreeTextRunes, maxFreeTextUnits)
 	e.userAgent = fitText(sanitizeText(e.userAgent), maxFreeTextRunes, maxFreeTextUnits)
 
@@ -307,12 +321,17 @@ func (p *Plugin) appendOnce(ctx context.Context, e chainEvent) (err error) {
 	var prev [chainHashLen]byte
 	copy(prev[:], prevBytes)
 
-	// The head's lock is held, so nothing else can commit for this tenant between this read
-	// and the insert: if the event is not here now it is not going to appear.
+	// The head's lock serialises this chain: nothing else can commit to *this* stream for
+	// the tenant between the read and the insert. The lookup is stream-agnostic on purpose
+	// (the id is unique per tenant, audit_events.id is the primary key): a replay must find
+	// its own earlier attempt whichever stream an earlier release wrote it to. A row
+	// committed on the *other* chain with this id inside that window is therefore not seen
+	// here -- and the INSERT then fails on the primary key, which is a refusal rather than
+	// a duplicate.
 	if e.retry && e.id != uuid.Nil {
 		var one int
 		switch err := plugin.ScanRow(tx.QueryRow(ctx,
-			`SELECT 1 FROM audit_events WHERE tenant_id = $1 AND id = $2 AND stream = $3`, e.tenantID, e.id.String(), e.stream), &one); {
+			`SELECT 1 FROM audit_events WHERE tenant_id = $1 AND id = $2`, e.tenantID, e.id.String()), &one); {
 		case err == nil:
 			return errAlreadyRecorded
 		case !errors.Is(err, sql.ErrNoRows):
@@ -354,7 +373,8 @@ func (p *Plugin) appendOnce(ctx context.Context, e chainEvent) (err error) {
 	_, err = tx.Exec(ctx, insertChainedSQL,
 		rec.ID.String(), rec.TenantID, timestampArg(p.dialect, ts), rec.Method, rec.Path,
 		rec.StatusCode.Int64, rec.UserID.String, rec.IPAddress.String, rec.UserAgent.String, rec.DurationMs.Int64,
-		rec.Metadata.String, rec.Seq, strings.ToLower(hex.EncodeToString(prev[:])), e.stream)
+		rec.Metadata.String, rec.Seq, strings.ToLower(hex.EncodeToString(prev[:])), e.stream,
+		sql.NullString{String: e.runID, Valid: e.runID != ""})
 	if err != nil {
 		return fmt.Errorf("audit chain: insert row: %w", err)
 	}

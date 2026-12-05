@@ -100,9 +100,11 @@ type RecordEventOutput struct {
 // recordEvent appends one row to the calling workflow's tenant's audit chain,
 // SYNCHRONOUSLY: unlike an HTTP request's audit row (queue.go), this bypasses
 // the async queue entirely and calls appendChained directly -- the same
-// transaction, and the same per-tenant head lock, a queued HTTP append would
-// use (chain_store.go), so the two interleave safely with no second append
-// path and no Go-side lock of their own.
+// transaction SHAPE a queued HTTP append uses (chain_store.go), but on the
+// DOMAIN chain's head lock, a different lock from the one an access append
+// takes, so a domain append does not queue behind access traffic. The two still
+// interleave safely, with no second append path and no Go-side lock of their
+// own.
 //
 // It must not return until the append has committed: a workflow's durable
 // event history records that this call happened, and if the row were only
@@ -200,8 +202,10 @@ func (p *Plugin) recordEvent(ctx context.Context, input RecordEventInput) (Recor
 		tenantID: tenantID,
 		method:   workflowEventMethod,
 		path:     input.EventType,
-		userID:   cc.WorkflowID,
+		userID:   cc.WorkflowID, // unchanged: row 8 has no actor column, and user_id keeps the workflow id
 		metadata: details,
+		stream:   streamDomain, // S3: a workflow's own events are the domain chain
+		runID:    cc.RunID,     // the run_id column; equal to WorkflowID in this engine today
 	}
 	switch {
 	case input.EventID != "":

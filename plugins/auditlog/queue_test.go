@@ -8,6 +8,7 @@ package auditlog
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,42 @@ import (
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/google/uuid"
 )
+
+// TestTheMiddlewaresRowsStayOnTheAccessChain is TASK's test (b): the queue's own append path
+// names the access chain, so a middleware row cannot follow record_event onto the domain chain
+// when the default changes or is misread. No async rig and no sleep: appendEvent is the exact
+// call the queue makes.
+func TestTheMiddlewaresRowsStayOnTheAccessChain(t *testing.T) {
+	forEachChainDialect(t, func(t *testing.T, e *chainEnv) {
+		p := e.plugin()
+		tenant := uuid.New()
+
+		if err := p.appendEvent(queuedAuditEvent{
+			tenantID: tenant, userID: "user-1", method: "GET", path: "/api/x",
+			statusCode: 200, ts: time.Now().UTC().Truncate(time.Microsecond),
+		}, false); err != nil {
+			t.Fatalf("appendEvent: %v", err)
+		}
+
+		var stream string
+		var runID sql.NullString
+		e.scan(tenant, `SELECT stream, run_id FROM audit_events WHERE tenant_id = $1`,
+			[]any{tenant.String()}, &stream, &runID)
+		if stream != streamAccess {
+			t.Errorf("stream = %q, want %q", stream, streamAccess)
+		}
+		if runID.Valid {
+			t.Errorf("run_id = %q, want NULL: an HTTP request is not a workflow run", runID.String)
+		}
+
+		var domainRows int
+		e.scan(tenant, `SELECT COUNT(*) FROM audit_events WHERE tenant_id = $1 AND stream = 'domain'`,
+			[]any{tenant.String()}, &domainRows)
+		if domainRows != 0 {
+			t.Errorf("%d domain rows, want 0", domainRows)
+		}
+	})
+}
 
 // faultDB wraps a PluginDB and misbehaves on demand.
 type faultDB struct {
