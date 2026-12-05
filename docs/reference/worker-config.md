@@ -631,7 +631,9 @@ A worker with residency on (`--resident-max-runs` above 0) reports every residen
 | bool | `true` | Require API key authentication for HTTP API |
 
 When enabled, all API routes require a `Authorization: Bearer <key>` header.
-Auto-generates an API key on first startup if no keys exist.
+Auto-generates an API key on first startup if no keys exist, and **prints it into the log**. That
+printed form is not for production: set [`--api-key-file`](#--api-key-file) to have the worker keep
+its key in a 0600 file and never print it.
 
 ---
 
@@ -2352,6 +2354,84 @@ starting the worker.
 Example:
 
     cleat-worker --db "postgres://..." --generate-api-key "00000000-0000-0000-0000-000000000000"
+
+### --api-key-file
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | Path to the tenant API key: read when the file exists, created mode 0600 when it does not, and never printed |
+
+The worker owns its tenant API key. With this flag, at startup:
+
+- **The file exists** → the worker reads it once and logs the path, never the value. It does not
+  authenticate with the key itself: the file is written for the applications that read the same
+  path. The worker does check that the key still resolves on its connection, and logs an error
+  naming the path and how to recover if it does not (revoked, expired, or a restored database).
+- **The file is absent** → the worker generates a key for its own (default) tenant, registers it,
+  and writes it to the path mode `0600`. The value is never printed; the log says only that a key
+  was created and where. If registering fails, the worker exits without leaving a file.
+- **The file is readable by group or other** (any bit in `0077`) → startup is **refused**, naming
+  the path and the mode. `0600` or stricter (`0400`) is accepted.
+
+The key is for the worker's **own tenant**, which is the default tenant: there is no `--tenant-id`.
+The flag needs `--api-addr` and `--require-auth` (on by default), because the key exists to
+authenticate that API; without them the worker warns that the flag has no effect and creates
+nothing. The file's shape is still checked in that case, so an unreadable or group-readable file
+is refused even when the key would not be used.
+
+**Ownership matters as much as the mode.** The file must be owned by the user the worker runs as,
+with no group or other bit. `0600` on a file another user owns is still unreadable to the worker.
+On Kubernetes, a Secret mounted with `defaultMode:` is root-owned, so under the Helm chart's
+defaults (`runAsUser: 1000`) the worker cannot read it; and the `0440` + `fsGroup` pattern this
+repo documents for [`CLEAT_SECRET_MASTER_KEY_FILE`](../how-to/use-secrets.md#file-permissions) is
+refused by this check, because a group bit is exactly what it refuses. A shape that produces the
+required ownership is an initContainer that copies the Secret into an `emptyDir` as the worker's
+uid:
+
+```yaml
+initContainers:
+  - name: api-key
+    image: <the worker image>
+    command: ["install", "-m", "0400", "-o", "1000", "-g", "1000", "/secret/api-key", "/run/cleat/api-key"]
+    volumeMounts:
+      - {name: api-key-secret, mountPath: /secret, readOnly: true}
+      - {name: api-key, mountPath: /run/cleat}
+```
+
+That ownership and `defaultMode`/`fsGroup` behaviour is read from Kubernetes' and Docker's
+documentation, not measured against a cluster; check it with
+`kubectl exec <pod> -- stat -c '%u %a' /run/cleat/api-key` (want `1000 400`) before relying on it.
+The same rule catches the more common shapes: a bind-mounted file is owned by whoever created it
+on the host, and a fresh named Docker volume is mounted root-owned while the worker image runs as
+the unprivileged `cleat` user.
+
+Other properties, each of which an operator will otherwise learn the hard way:
+
+- **The directory must already exist and be writable by the worker.** The worker creates the file,
+  not the directory; a missing or unwritable directory is refused at startup, naming it, before any
+  database work. That ordering is deliberate: the worker registers the key before it writes the
+  file, so failing later would mint a live key whose value is recorded nowhere, once per boot.
+- **The file is the only copy of the key.** The database stores only its SHA-256. Persist the path
+  on a volume, and treat losing the file as losing the key: generate a new one with
+  `--generate-api-key` and write it to the path, or delete the file and restart so the worker
+  creates and registers one.
+- **One writer.** Two workers starting against the same absent path race; the loser exits asking
+  for a restart, which then finds the file and uses it.
+- **The file is read once, at startup.** Nothing re-reads it on `SIGHUP` (only the payload and
+  secret key rings reload: see [use-secrets.md](../how-to/use-secrets.md)). The consumers that read the same
+  path, such as the fullstack proxy's `CLEAT_API_KEY_FILE`, also read it at startup, so rotating
+  the key means *replace the file and restart the worker and its consumers*.
+
+**What the liveness check proves, and what it does not.** At startup with an existing file the
+worker asks the database the same question its auth middleware asks of a bearer token: does this
+key resolve to a live key for this tenant? It hashes the value with surrounding whitespace trimmed
+(what `$(cat <path>)` and the proxy present), so a file written with `echo` verifies the same way it
+authenticates. A failure is logged as an error naming the path, because every app reading the same
+file would otherwise get `401` with nothing in the worker's log to explain it. It cannot prove the
+key works for *your* app; it proves the key resolves on this worker's connection, for this tenant.
+The operator's own check is one command:
+
+    curl -H "Authorization: Bearer $(cat <path>)" http://<worker>:8080/api/workflows
 
 ## Observability / OpenTelemetry
 

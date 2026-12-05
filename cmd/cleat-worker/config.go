@@ -227,6 +227,20 @@ var (
 
 	requireSignalAuth = flag.Bool("require-signal-auth", false, "Require signal authorization: checks caller identity against target's allowed_signals (set it with PUT /api/workflows/{id}/allowed-signals). Off by default: workflows start with an empty list, so enabling this denies every signal until callers are granted")
 	generateAPIKeyFor = flag.String("generate-api-key", "", "Generate a new API key for the given tenant UUID and exit")
+	// --api-key-file exists because a worker with no key printed an auto-generated
+	// one into its log, so a compose stack had to mint a key before the worker
+	// started and every app grepped the log for it (cleat#4549). The worker owns
+	// the file instead: it reads it when it exists, creates it mode 0600 when it
+	// does not, and never prints the value.
+	//
+	// The key belongs to the worker's OWN tenant, which is the default tenant --
+	// there is no --tenant-id. Creating it needs a worker that serves an
+	// authenticated API: --api-addr (no default) and --require-auth (on by
+	// default), because the key exists to authenticate that API.
+	apiKeyFile = flag.String("api-key-file", "",
+		"Path to the tenant API key: read when the file exists, created mode 0600 when it does not, "+
+			"and never printed. A file readable by group or other is refused at startup. "+
+			"Applies to the worker's own (default) tenant and needs --api-addr.")
 	// --create-tenant is the other half of --generate-api-key, which mints a key
 	// for a tenant UUID it does not create. admin.tenant_api_keys.tenant_id
 	// REFERENCES admin.tenants(tenant_id), so minting against an id that does not
