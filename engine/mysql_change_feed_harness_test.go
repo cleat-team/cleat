@@ -34,6 +34,18 @@ func mysqlChangeFeedDSN(t *testing.T) (base string, ok bool) {
 	return base, base != ""
 }
 
+// mysqlChangeFeedSkipIfUnset is the ONE skip site for the MySQL change feed tests: an unset DSN skips, and a DSN that is set but unreachable is a FAILURE
+// at the caller's Ping. Every test reaches it (through mysqlChangeFeedDB, or directly where it builds its own database name), which is what keeps the skip
+// ledger one line per job rather than one per test.
+func mysqlChangeFeedSkipIfUnset(t *testing.T) string {
+	t.Helper()
+	base, ok := mysqlChangeFeedDSN(t)
+	if !ok {
+		t.Skip("CLEAT_TEST_MYSQL not set, skipping the MySQL change feed tests")
+	}
+	return base
+}
+
 var mysqlFeedDBCounter atomic.Int64
 
 // mysqlChangeFeedDB creates a private database of this test's own, applies the shipped MySQL migration chain to it (only the migrations numbered up to
@@ -43,10 +55,7 @@ var mysqlFeedDBCounter atomic.Int64
 // unreachable distinction testutil.BootstrapScratchDB draws).
 func mysqlChangeFeedDB(t *testing.T, throughVersion int) (*sql.DB, *MySQLStore, string) {
 	t.Helper()
-	base, ok := mysqlChangeFeedDSN(t)
-	if !ok {
-		t.Skip("CLEAT_TEST_MYSQL not set, skipping the MySQL change feed tests")
-	}
+	base := mysqlChangeFeedSkipIfUnset(t)
 
 	admin, err := sql.Open("mysql", base)
 	if err != nil {

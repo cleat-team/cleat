@@ -339,7 +339,7 @@ engine	forEachBackend	1
 engine	mssqlDropTenantDB	2
 engine	mssqlFeedRequire	1
 engine	mssqlTenantTestPool	2
-engine	mysqlChangeFeedDB	1
+engine	mysqlChangeFeedSkipIfUnset	1
 engine	mysqlDSNWithInterpolateParams	1
 engine	mysqlIntegrationStore	2
 engine	needPython	1

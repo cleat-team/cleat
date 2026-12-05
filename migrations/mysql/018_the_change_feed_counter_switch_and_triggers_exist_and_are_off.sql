@@ -1,8 +1,7 @@
 -- cleat#4553 (MySQL, producers): the change feed's counter, switch, tables and row triggers, with the feed OFF.
 -- See docs/design/change-feed.md sections 4, 5 and 10 and docs/operations/change-feed.md.
 --
--- THIS FILE IS THE FIRST HALF: tables, counter, switch procedures. The capture procedure and the three row triggers are appended below by the same change (cleat#4553),
--- and with them applied nothing reads or sweeps the feed on this dialect. THE FEED IS OFF (change_feed_switch.enabled = 0) and MUST NOT BE SWITCHED ON outside a test:
+-- This file creates the tables, the counter, the switch procedures, the capture procedure and the three row triggers on workflow_instances. Nothing reads or sweeps the feed on this dialect. THE FEED IS OFF (change_feed_switch.enabled = 0) and MUST NOT BE SWITCHED ON outside a test:
 -- an enabled feed that nothing sweeps grows without bound.
 --
 -- Position (design section 4). change_feed_counter.pos is bumped by `UPDATE change_feed_counter SET pos = pos + 1` inside the emitting transaction and the row's
@@ -161,3 +160,99 @@ BEGIN
     SELECT v_epoch AS epoch;
 END ;;
 DELIMITER ;
+
+-- -------------------------------------------------------------------------------------------------------------------------------------------
+-- The producer half: the capture procedure and the three row triggers on workflow_instances.
+--
+-- `SELECT ... FOR SHARE` inside a trigger is MEASURED accepted on MySQL 8.4.11 (2026-12-05); `LOCK IN SHARE MODE` was measured only at top level and is
+-- the deprecated spelling, so this file uses FOR SHARE. The shared lock is taken BEFORE `enabled` is read, so an emitting write holds it until it
+-- commits even with the feed off, and an enable issued after it waits for it.
+--
+-- The emit test lives in the AFTER UPDATE trigger body, so a claim (a `ready` <-> `running` status change), a heartbeat and every other UPDATE that
+-- changes neither the status nor the state return before change_feed_capture is called and take no lock at all.
+--
+-- JSON comparison is `NOT (OLD.query_state <=> NEW.query_state)` on the COLUMN, which MySQL compares semantically: a whitespace and key-order rewrite
+-- of the same document compares equal and emits nothing (MEASURED 2026-12-05). Comparing the column to a text literal would be a string comparison and
+-- would emit on every reordering.
+--
+-- A missing switch row means "off", never an error: the capture path runs inside every write to workflow_instances, so it must not be able to refuse one.
+-- The scoped CONTINUE HANDLER makes that independent of how 8.4 treats a no-row SELECT ... INTO.
+--
+-- A cascaded foreign-key action does not fire a trigger. No foreign key onto workflow_instances deletes or updates one of its rows: the six that
+-- reference it are child tables with ON DELETE CASCADE, so a cascade flows out of a run, never into one (READ 2026-12-05).
+
+DROP PROCEDURE IF EXISTS change_feed_capture;
+DELIMITER ;;
+CREATE PROCEDURE change_feed_capture(
+    IN p_kind             varchar(16),
+    IN p_tenant_id        char(36),
+    IN p_run_id           varchar(255),
+    IN p_def_name         varchar(255),
+    IN p_status           varchar(50),
+    IN p_state            longtext,
+    IN p_state_version    bigint,
+    IN p_run_created_at   timestamp(6)
+)
+BEGIN
+    DECLARE v_enabled tinyint DEFAULT NULL;
+    DECLARE v_pos     bigint;
+    DECLARE v_seq     bigint;
+
+    -- The shared lock comes FIRST, before `enabled` is read: a writer that read "off" must hold the lock until it commits, so an enable waits for it.
+    -- A missing row means "off", not an error (the capture path runs inside every write to workflow_instances).
+    BEGIN
+        DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_enabled = NULL;
+        SELECT enabled INTO v_enabled FROM change_feed_switch WHERE id = 1 FOR SHARE;
+    END;
+
+    IF v_enabled IS NOT NULL AND v_enabled = 1 THEN
+        UPDATE change_feed_counter SET pos = pos + 1 WHERE id = 1;
+        SELECT pos INTO v_pos FROM change_feed_counter WHERE id = 1;
+
+        INSERT INTO workflow_change_heads (tenant_id, run_id, change_seq)
+        VALUES (p_tenant_id, p_run_id, 0)
+        ON DUPLICATE KEY UPDATE change_seq = change_seq;
+        SELECT change_seq INTO v_seq FROM workflow_change_heads
+         WHERE tenant_id = p_tenant_id AND run_id = p_run_id FOR UPDATE;
+        SET v_seq = v_seq + 1;
+        UPDATE workflow_change_heads
+           SET change_seq = v_seq, last_status = p_status, changed_at = NOW(6)
+         WHERE tenant_id = p_tenant_id AND run_id = p_run_id;
+
+        INSERT INTO workflow_changes
+            (pos, tenant_id, run_id, def_name, change_seq, state_version,
+             status, kind, run_created_at, changed_at, state)
+        VALUES
+            (v_pos, p_tenant_id, p_run_id, p_def_name, v_seq, p_state_version,
+             p_status, p_kind, p_run_created_at, NOW(6), p_state);
+    END IF;
+END ;;
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS change_feed_created;
+CREATE TRIGGER change_feed_created AFTER INSERT ON workflow_instances
+FOR EACH ROW
+CALL change_feed_capture('created', NEW.tenant_id, NEW.id, NEW.def_name, NEW.status,
+                         NEW.query_state, NEW.query_state_version, NEW.created_at);
+
+DROP TRIGGER IF EXISTS change_feed_changed;
+DELIMITER ;;
+CREATE TRIGGER change_feed_changed AFTER UPDATE ON workflow_instances
+FOR EACH ROW
+BEGIN
+    -- ready <-> running is the one exempt status pair: a claim, a sticky claim and a release are not changes a consumer can act on. Every other status
+    -- change emits, terminating -> running included.
+    IF ((NOT (OLD.status <=> NEW.status)
+         AND NOT (OLD.status IN ('ready','running') AND NEW.status IN ('ready','running')))
+        OR NOT (OLD.query_state <=> NEW.query_state)) THEN
+        CALL change_feed_capture('changed', NEW.tenant_id, NEW.id, NEW.def_name, NEW.status,
+                                 NEW.query_state, NEW.query_state_version, NEW.created_at);
+    END IF;
+END ;;
+DELIMITER ;
+
+DROP TRIGGER IF EXISTS change_feed_deleted;
+CREATE TRIGGER change_feed_deleted AFTER DELETE ON workflow_instances
+FOR EACH ROW
+CALL change_feed_capture('deleted', OLD.tenant_id, OLD.id, OLD.def_name,
+                         NULL, NULL, OLD.query_state_version, OLD.created_at);
