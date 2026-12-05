@@ -169,7 +169,7 @@ The heads are emptied, not only their `last_xact` cleared, because a statement t
 
 * The admin retention sweep and its preview (`runRetentionSweepWindow`, `previewRetentionSweepWindow`) neither sweep the feed nor report it (READ: the `ChangeFeedSweeper` calls in `cmd/cleat-worker/setup.go` are in `runRetentionSweepAt` and its helpers, not in those two functions). The feed is swept by the worker loop only.
 * A sharded worker does not sweep: its store has no sweeper (the sharded-worker refusal is a later slice).
-* **No index serves the sweep's `changed_at` scan**, and this slice adds no migration. Its cost on a large feed is UNMEASURED; the first sweep after a long time on a busy tenant is the one to watch.
+* **No index serves the sweep's `changed_at` scan**, and this slice adds no migration: its step-2 statement orders by the `xid::text` output column, so the plan is a sort, and the cost was measured at 1,000,000 rows for one tenant as 32 ms for statement 2 and 150 ms for the whole transaction ([the measurement](../benchmarks/change-feed-sweeper-scan.md)); at 5,000,000 rows statement 2 was 395 ms, so the first sweep after a long time on a very large tenant is still the one to watch.
 
 ## Restoring
 
