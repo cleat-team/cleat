@@ -20,5 +20,7 @@
 email-notify/check_status
 email-notify/send
 email-notify/send_template
+kvstore/delete
 kvstore/get
 kvstore/list
+kvstore/put

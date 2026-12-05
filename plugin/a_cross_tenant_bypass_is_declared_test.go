@@ -137,6 +137,12 @@ var crossTenantLedger = map[string]bypassKind{
 	// directly with an unmarked ctx and get zero rows back with no error --
 	// see sweep's own doc comment.
 	"plugins/tenantlifecycle/background.go:(*Plugin).sweep": kindGlobalSweep,
+	// cleat#4518 S3: expired dedup tokens are deleted by AGE with no tenant
+	// dimension -- "which tokens anywhere have expired" is the predicate. The
+	// bypass lives in sweep, not Run, for the cleat#2340 reason above: a direct
+	// sweep(ctx) call is how the scan is unit-tested, and marking only in Run
+	// would leave that call unscoped.
+	"plugins/kvstore/background.go:(*Plugin).sweep": kindGlobalSweep,
 
 	// One transaction claims and advances every tenant's due rows.
 	"plugins/eventtriggers/background.go:(*Plugin).Run": kindClaimAcrossTenants,
