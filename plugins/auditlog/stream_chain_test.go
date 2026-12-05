@@ -128,9 +128,11 @@ func TestADomainHeadLockDoesNotBlockAnAccessAppend(t *testing.T) {
 		tenant := uuid.New()
 		now := time.Now().UTC().Truncate(time.Microsecond)
 
-		// BOTH heads must exist before the lock is taken. With only the domain head present, a
-		// lock that wrongly keys on the tenant alone still grabs one row, the access head is
-		// created afterwards by ensureHead, and the test measures nothing while reading green.
+		// BOTH heads must exist before the lock is taken, and through this same plugin instance,
+		// so appendChained's ensureHead is a cached no-op rather than an INSERT that could
+		// itself wait on a lock. With only the domain head present, a lock that wrongly keys on
+		// the tenant alone still grabs one row, the access head is created afterwards by
+		// ensureHead, and the test measures nothing while reading green.
 		appendStream(t, p, tenant, streamAccess, now)
 		appendStream(t, p, tenant, streamDomain, now)
 
