@@ -58,6 +58,51 @@ func TestAnUpdateWithNoCallerWritesTheEnvelopeItAlwaysWrote(t *testing.T) {
 	}
 }
 
+func TestAStoredJSONNullIsNoCallerEither(t *testing.T) {
+	// callerField drops "" and a JSON null, and trims first so a stored
+	// ` null ` is dropped too -- matching Python's json.loads, which reads a
+	// null as None whatever surrounds it.
+	//
+	// Both accessors report "no caller" either way, so nothing downstream can
+	// tell whether the key was dropped or written as null. That is exactly why
+	// this needs an assertion: without it the whole first `if` in callerField,
+	// TrimSpace included, can be deleted and every other test stays green.
+	for _, tc := range []struct {
+		name   string
+		caller string
+	}{
+		{"bare null", "null"},
+		{"padded null", " null "},
+		{"newlines around null", "\n\tnull\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upd := UpdateRequestInfo{UpdateName: "add", Payload: `{"n":5}`, PromiseID: "prom-1", Caller: tc.caller}
+			s := newUpdateSession(t, &fakeUpdateStore{pending: []UpdateRequestInfo{upd}}, nil)
+
+			got, n, found := pollBytes(t, s, 1<<16)
+			if !found {
+				t.Fatal("a pending update was not delivered")
+			}
+			want, err := json.Marshal(envelopeWithoutCaller{
+				Name:      upd.UpdateName,
+				Payload:   upd.Payload,
+				RequestID: updateRequestKey(upd),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Errorf("a stored caller %q wrote %q, want exactly the no-caller envelope %q.\n\n"+
+					"A stored null is no caller: writing `\"caller\":null` hands the guest a caller key "+
+					"that both accessors then report as none.", tc.caller, string(got), string(want))
+			}
+			if n != uint32(len(want)) {
+				t.Errorf("wrote %d bytes, want %d", n, len(want))
+			}
+		})
+	}
+}
+
 func TestAFreshDeliveryCarriesTheRequestRowsCallerAndRecordsItOnTheEvent(t *testing.T) {
 	upd := UpdateRequestInfo{UpdateName: "approve", Payload: `{}`, PromiseID: "prom-1", Caller: `{"sub":"key:abc"}`}
 	s := newUpdateSession(t, &fakeUpdateStore{pending: []UpdateRequestInfo{upd}}, nil)

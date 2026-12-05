@@ -3193,7 +3193,11 @@ class HostCalls:
             subject = caller.get("sub")
             self._update_caller = (
                 subject if isinstance(subject, str) else "",
-                json.dumps(caller, separators=(",", ":")),
+                # ensure_ascii=False so ``document`` carries UTF-8 text, as the
+                # Go accessor's raw envelope bytes do: the default would escape
+                # a non-ASCII subject to \uXXXX and the two twins' documents
+                # would differ for it.
+                json.dumps(caller, separators=(",", ":"), ensure_ascii=False),
             )
         try:
             self._serve_update(name, payload, request_id)

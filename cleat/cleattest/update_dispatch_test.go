@@ -284,3 +284,38 @@ func TestCleattestWritesTheCallerLast(t *testing.T) {
 		t.Errorf("the harness put caller before request_id: %s", envelope)
 	}
 }
+
+// TestCleattestDropsAStoredJSONNullCaller pins the harness's edge-input match
+// with the engine: callerField trims before comparing to "null", so a stored
+// ` null ` writes no key either. Both accessors report "no caller" whatever the
+// bytes say, so the envelope itself is the thing to assert -- and without this,
+// dropping the TrimSpace leaves every other harness test green.
+func TestCleattestDropsAStoredJSONNullCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		caller string
+	}{
+		{"empty", ""},
+		{"bare null", "null"},
+		{"padded null", " null "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := NewTestEnv()
+			h := env.H()
+			h.RegisterUpdateHandler("approve", func(string) (cleat.JSONResult, error) {
+				return cleat.RawJSON(`{}`)
+			}, nil)
+			env.EnqueueUpdateWithCaller("approve", "{}", "", tc.caller)
+
+			envelope, found, err := h.PollUpdate()
+			if err != nil || !found {
+				t.Fatalf("PollUpdate = (%q, %v, %v), want a delivered update", envelope, found, err)
+			}
+			if strings.Contains(envelope, `"caller"`) {
+				t.Errorf("a stored caller %q reached the harness envelope: %s.\n\n"+
+					"The engine's callerField trims before comparing to null, so this input "+
+					"writes no caller key there; the harness must write the same bytes.", tc.caller, envelope)
+			}
+		})
+	}
+}

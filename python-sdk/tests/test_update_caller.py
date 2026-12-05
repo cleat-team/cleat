@@ -62,6 +62,32 @@ def test_update_caller_inside_a_handler_is_the_delivered_caller(
     )
 
 
+def test_a_non_ascii_subject_keeps_its_utf8_text_in_the_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``document`` is re-encoded, not the envelope's original text, so it needs
+    # ensure_ascii=False to match the Go accessor's UTF-8 bytes: the default
+    # would render this subject as "José" and the twins' documents would
+    # differ for the same caller.
+    h = _host(
+        monkeypatch,
+        [
+            '{"name":"approve","payload":"{}","request_id":"r1",'
+            '"caller":{"sub":"José"}}'
+        ],
+    )
+    seen: list[tuple[str, str] | None] = []
+    h.register_update_handler(
+        "approve", lambda payload: (seen.append(h.update_caller()), raw_json("{}"))[1]
+    )
+
+    h.dispatch_updates()
+
+    assert seen == [("José", '{"sub":"José"}')], (
+        f"the document escaped a non-ASCII subject: {seen!r}"
+    )
+
+
 def test_update_caller_outside_a_handler_is_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

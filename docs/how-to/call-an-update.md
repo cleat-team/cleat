@@ -357,15 +357,21 @@ or login sent the update and nothing about the person behind it.
 
 It is available inside the handler and inside its validator, and is "none"
 outside a handler and for an update that carried no caller, including the
-update after one that did. It reads from the history event recorded at
-delivery, so a replay hands the handler the same value the original run saw.
+update after one that did (read: `runUpdate` in `cleat/runtime_updates.go`;
+measured by `TestTheSecondOfTwoUpdatesWithoutACallerSeesNone`). It reads from
+the history event recorded at delivery, so a replay hands the handler the same
+value the original run saw (read: the two fill sites in `engine/updater.go`;
+measured by `TestAReplayTakesTheCallerFromTheEventAndNeverFromTheRow`).
 
 **The limits, in plain words.** A **signal** has no such accessor: a signal's
-guest is handed a name and a payload, and nothing else. The Rust, Java,
-TypeScript and C# SDKs have **no accessor yet** in this release; they ignore the
-key, which is additive. And the low-level `poll_update()` / `PollUpdate()` path
-does not set it — only `dispatch_updates()` / `DispatchUpdates()` know which
-update a handler is serving.
+guest is handed a name and a payload, and nothing else (read: the design,
+`docs/design/attested-actor.md` section 6). The Rust, Java, TypeScript and C#
+SDKs have **no accessor yet** in this release; they ignore the key, which is
+additive (read: each SDK's decoder; unmeasured by this task). And the low-level
+`poll_update()` / `PollUpdate()` path does not set it — only
+`dispatch_updates()` / `DispatchUpdates()` know which update a handler is
+serving (read: `PollUpdate` leaves the state untouched, `cleat/runtime_updates.go`;
+no test exercises the low-level pair, so unmeasured).
 
 ## Known issues
 

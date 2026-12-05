@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -1576,8 +1577,13 @@ func (e *TestEnv) pollUpdateImpl() (string, bool, error) {
 	// A struct, not a map: encoding/json sorts map keys, so a map would put
 	// "caller" first -- the one order the engine's envelope forbids, because the
 	// Rust SDK finds a field by searching the text for its key (cleat#4514).
+	//
+	// The trim matches the engine's callerField, which drops a stored ` null `
+	// as well as "null": the harness exists to mirror the real envelope, and for
+	// that one input an untrimmed comparison would write a caller key the engine
+	// omits. (Python's local_host trims in _parse_caller for the same reason.)
 	var caller json.RawMessage
-	if u.Caller != "" && u.Caller != "null" && json.Valid([]byte(u.Caller)) {
+	if u.Caller != "" && strings.TrimSpace(u.Caller) != "null" && json.Valid([]byte(u.Caller)) {
 		caller = json.RawMessage(u.Caller)
 	}
 	b, err := json.Marshal(struct {

@@ -1231,9 +1231,10 @@ class LocalHostCalls:
 
         Only a JSON OBJECT is a caller: "", "null", invalid text and a non-object
         document are all "no caller", which is what the engine's callerField and
-        the Go and Python accessors say for the same value.
+        the Go and Python accessors say for the same value. Whitespace around a
+        `` null `` is ignored, because the engine's callerField trims first.
         """
-        if not caller or caller == "null":
+        if not caller or caller.strip() == "null":
             return None
         try:
             obj = json.loads(caller)
