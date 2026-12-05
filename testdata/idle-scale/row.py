@@ -125,10 +125,11 @@ def other_containers():
     """(own, n_other, n_db): own = this task's containers, n_other = every other container on the host,
     n_db = the other DATABASE containers (any engine, not PostgreSQL only)."""
     own, other, db = [], [], []
-    for line in sh(["docker", "ps", "--format", "{{.Names}}\t{{.Image}}"]).stdout.splitlines():
-        # Whitespace, not a literal tab: `--format` renders \t as a tab, but a host that renders it
-        # differently must not silently read every image as empty (which would make n_db always 0). A
-        # container name and an image reference each contain no whitespace.
+    for line in sh(["docker", "ps", "--format", "{{.Names}} {{.Image}}"]).stdout.splitlines():
+        # A space separates the fields, not \t: a template that rendered the escape literally would
+        # leave the image empty, and an empty image makes every database container read as absent --
+        # the exact under-count this gate exists to prevent. A name and an image reference contain no
+        # whitespace, so one space is unambiguous.
         parts = line.split()
         if not parts:
             continue
