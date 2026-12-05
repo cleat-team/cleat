@@ -634,3 +634,60 @@ where
         Err(e) => (default(), Some(format!("parse error (plugin response): {}", e))),
     }
 }
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn storage_responses_decode() {
+        let get: KvstoreGetResult = serde_json::from_str(r#"{"found":true,"value":{"version":99},"version":3,"size":14}"#).unwrap();
+        assert!(get.found);
+        assert_eq!(get.value.unwrap()["version"], 99);
+        assert_eq!((get.version, get.size, get.too_large), (3, 14, false));
+        for response in [r#"{"found":false}"#, r#"{"found":true,"value":null}"#] {
+            let get: KvstoreGetResult = serde_json::from_str(response).unwrap();
+            assert!(get.value.is_none());
+            assert_eq!((get.version, get.size), (0, 0));
+        }
+        let large: KvstoreGetResult = serde_json::from_str(r#"{"found":true,"version":3,"too_large":true,"size":40000}"#).unwrap();
+        assert!(large.too_large && large.value.is_none());
+        assert_eq!(large.size, 40000);
+        let list: KvstoreListResult = serde_json::from_str(r#"{"entries":[{"key":"k","version":3,"size":14},{"size":40000,"too_large":true}],"next":"opaque"}"#).unwrap();
+        assert_eq!(list.next, "opaque");
+        assert_eq!((&*list.entries[0].key, list.entries[0].version, list.entries[0].size), ("k", 3, 14));
+        assert!(list.entries[1].too_large && list.entries[1].key.is_empty());
+        let put: KvstorePutResult = serde_json::from_str(r#"{"written":false,"conflict":true,"current_version":3,"found":true}"#).unwrap();
+        assert!(!put.written && !put.created && put.conflict && put.found);
+        assert_eq!((put.version, put.current_version), (0, 3));
+        let created: KvstorePutResult = serde_json::from_str(r#"{"written":true,"created":true,"version":1,"found":true}"#).unwrap();
+        assert!(created.written && created.created && created.found && !created.conflict);
+        let delete: KvstoreDeleteResult = serde_json::from_str(r#"{"deleted":true}"#).unwrap();
+        assert!(delete.deleted);
+        let read: EventstoreReadResult = serde_json::from_str(r#"{"events":[{"sequence":8,"event":{"next":99},"created_at":"now"},{"sequence":9,"created_at":"then","too_large":true,"size":40000}],"next":9}"#).unwrap();
+        assert_eq!(read.next, 9);
+        assert_eq!(read.events[0].event.as_ref().unwrap()["next"], 99);
+        assert_eq!((read.events[0].sequence, read.events[0].size), (8, 0));
+        assert_eq!(read.events[0].created_at, "now");
+        assert!(read.events[1].too_large && read.events[1].event.is_none());
+        assert_eq!(read.events[1].size, 40000);
+        let empty: EventstoreReadResult = serde_json::from_str(r#"{"events":[]}"#).unwrap();
+        assert!(empty.events.is_empty());
+        assert_eq!(empty.next, 0);
+        let append: EventstoreAppendResult = serde_json::from_str(r#"{"sequence":10}"#).unwrap();
+        assert_eq!(append.sequence, 10);
+        let audit: AuditRecordEventResult = serde_json::from_str(r#"{"recorded":true}"#).unwrap();
+        assert!(audit.recorded);
+    }
+
+    #[test]
+    fn storage_response_errors() {
+        let (result, error) = default_on_error::<KvstoreGetResult>("{}".into(), None, KvstoreGetResult::default);
+        assert!(!result.found);
+        assert!(error.unwrap().contains("found"));
+        let (_, error) = default_on_error::<EventstoreAppendResult>("not JSON".into(), None, EventstoreAppendResult::default);
+        assert!(error.unwrap().contains("parse error"));
+        let (_, error) = default_on_error::<KvstorePutResult>("{}".into(), Some("refused".into()), KvstorePutResult::default);
+        assert_eq!(error.as_deref(), Some("refused"));
+    }
+}
