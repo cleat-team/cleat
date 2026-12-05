@@ -10,10 +10,16 @@ package eventstore
 // routes in routes.go are unchanged and do not use the token.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,9 +68,14 @@ func (p *Plugin) RegisterHostFunctions(scope plugin.FuncRegistry) error {
 	if scope == nil {
 		return fmt.Errorf("eventstore: nil function registry")
 	}
-	return plugin.RegisterTyped(scope, plugin.FuncOptions{
+	if err := plugin.RegisterTyped(scope, plugin.FuncOptions{
 		Name: "read", Idempotent: true, SameValueOnReplay: false,
-	}, p.read)
+	}, p.read); err != nil {
+		return err
+	}
+	return plugin.RegisterTyped(scope, plugin.FuncOptions{
+		Name: "append", Idempotent: false, SameValueOnReplay: false,
+	}, p.append)
 }
 
 // AppendOutput is the wire answer for append: the sequence the event was
@@ -424,4 +435,203 @@ func tooLargeReadEntry(r ReadEntry, next int64) (ReadEntry, error) {
 			entry.Size, maxEncodedResponseBytes)
 	}
 	return entry, nil
+}
+
+// ---------------------------------------------------------------------------
+// append
+// ---------------------------------------------------------------------------
+
+const (
+	// maxEncodedWriteRequestBytes is the owner's cap (design row 5, answered
+	// 2026-12-04): an append's REQUEST, measured after json.Marshal of the
+	// decoded input. 32 KiB, the same owner value as maxEncodedResponseBytes.
+	//
+	// It is measured on the re-encoded request, not on the guest's wire bytes,
+	// and the two are not the same quantity in either direction: json.Marshal
+	// HTML-escapes <, > and &, so a small request carrying those measures
+	// larger here (keeper: kvstore MEASURED 32 wire bytes -> 52 re-marshalled).
+	// The bound therefore fails closed on that input; the wire-size case is
+	// UNMEASURED (design section 12 item 4).
+	maxEncodedWriteRequestBytes = 32 * 1024
+
+	// appendTokenNamespace is this plugin's own fixed prefix, deliberately
+	// distinct from kvstore's and auditlog's token namespaces. Two key sources
+	// sharing a prefix can collide by NUL-concatenation ambiguity -- one field
+	// containing a NUL hashes like two fields -- so a separate namespace
+	// removes the question.
+	appendTokenNamespace = "cleat-eventstore-append-token-v1\x00" //nolint:gosec // G101: a hash domain-separation prefix, not a credential.
+
+	// maxHostAppendAttempts mirrors handleAppend's maxAppendAttempts
+	// (routes.go). Duplicated rather than hoisted because CONTRACT limits
+	// routes.go to appendOnce and isRetryableAppendError.
+	//
+	// The backoff schedule is the same one routes.go uses: start at 5ms, sleep
+	// half plus a jittered half, double, cap at 100ms. It is a CHOSEN shape,
+	// not measured here: 32 attempts of that schedule spend under ~3s of sleep
+	// before the final error, which is bounded against a workflow's per-call
+	// budget. There is no measured precedent to cite -- kvstore's host path has
+	// no retry loop at all -- so this is DERIVED arithmetic on a chosen bound.
+	maxHostAppendAttempts = 32
+)
+
+// ApiInput placeholder
+
+// AppendInput is what a workflow supplies to append.
+type AppendInput struct {
+	StreamID string `json:"stream_id"`
+
+	// Event is the JSON value to append. A JSON null is a legitimate value and
+	// is stored; an ABSENT event is refused. The distinction is real:
+	// {"stream_id":"s"} leaves Event nil, while {"stream_id":"s","event":null}
+	// leaves the four bytes `null`.
+	Event json.RawMessage `json:"event"`
+}
+
+// appendToken is a namespaced SHA-256 (hex, 64 ASCII bytes) of the tenant, the
+// function name, the workflow id, the run id and the step.
+//
+// THE FUNCTION NAME IS IN THE HASH, so read and append at one step never share
+// a token -- and a future write function cannot collide with either. The
+// namespace is this plugin's own, so no other key source can collide by
+// NUL-concatenation ambiguity (see appendTokenNamespace).
+//
+// cc.Step is ALREADY the guest step -- engine/plugin_call_context.go sets it
+// to guestStepAt(step) before a plugin sees it -- so this hashes it verbatim
+// and must not re-derive it.
+//
+// EMPTY RunID MEANS NO DEDUP (design row 7a): the callers test that before
+// calling this, and an append with an empty RunID proceeds unguarded. A
+// harness that builds its own CallContext leaves RunID empty, so refusing such
+// a call would break every writing harness.
+func appendToken(tid uuid.UUID, fn, workflowID, runID string, step int) string {
+	var buf bytes.Buffer
+	buf.WriteString(appendTokenNamespace)
+	buf.WriteString(tid.String())
+	buf.WriteByte(0)
+	buf.WriteString(fn)
+	buf.WriteByte(0)
+	buf.WriteString(workflowID)
+	buf.WriteByte(0)
+	buf.WriteString(runID)
+	buf.WriteByte(0)
+	buf.WriteString(strconv.Itoa(step))
+	sum := sha256.Sum256(buf.Bytes())
+	return hex.EncodeToString(sum[:])
+}
+
+// append writes one event to a stream, deduplicated by
+// (tenant, function, workflow, run, step) when the caller supplies a RunID.
+//
+// THE TOKEN MAKES A RE-EXECUTION SAFE, not the declaration: the call is
+// recorded as not Idempotent because a second run is a real second effect. On a
+// token collision appendOnce returns errDuplicateAppendToken having written
+// nothing, and this function replays the stored answer instead of writing a
+// second event. Empty RunID means no dedup (row 7a).
+//
+// The event is stored in PLAINTEXT. The run's history is sealed; this table is
+// not (row 14a), and S5's wrappers inherit that.
+func (p *Plugin) append(ctx context.Context, in AppendInput) (AppendOutput, error) {
+	tid, err := p.requireTenant(ctx, "append")
+	if err != nil {
+		return AppendOutput{}, err
+	}
+	if p.db == nil {
+		return AppendOutput{}, fmt.Errorf("eventstore: append: no database")
+	}
+
+	// Statement-free refusals. They run before Begin so a refusal costs no
+	// statement on any dialect, which TestAppendRefusesBeforeAnyStatement pins
+	// with a fake whose Begin refuses.
+	if in.StreamID == "" {
+		return AppendOutput{}, fmt.Errorf("eventstore: append: invalid_input: stream_id is required")
+	}
+	if len(in.StreamID) > maxStreamIDBytes {
+		return AppendOutput{}, fmt.Errorf("eventstore: append: too_long: stream_id is %d bytes (%d max)",
+			len(in.StreamID), maxStreamIDBytes)
+	}
+	if in.Event == nil {
+		return AppendOutput{}, fmt.Errorf("eventstore: append: invalid_input: event is required")
+	}
+	if len(in.Event) > p.config.MaxEventSize {
+		return AppendOutput{}, fmt.Errorf("eventstore: append: too_large: event is %d bytes (%d max)",
+			len(in.Event), p.config.MaxEventSize)
+	}
+	// The request cap is measured on the RE-MARSHALLED form of the decoded
+	// input; json.Marshal HTML-escapes <, > and &, so this is conservative for
+	// a request full of them. The wire-size case is UNMEASURED.
+	req, err := json.Marshal(in)
+	if err != nil {
+		return AppendOutput{}, fmt.Errorf("eventstore: append: encoding the request: %w", err)
+	}
+	if len(req) > maxEncodedWriteRequestBytes {
+		return AppendOutput{}, fmt.Errorf("eventstore: append: too_large: re-marshalled request is %d bytes (%d max)",
+			len(req), maxEncodedWriteRequestBytes)
+	}
+
+	cc := plugin.CallContextFromContext(ctx)
+	dedup := cc != nil && cc.RunID != ""
+	token := ""
+	if dedup {
+		token = appendToken(tid, "append", cc.WorkflowID, cc.RunID, cc.Step)
+	}
+
+	var seq int64
+	var lastErr error
+	backoff := 5 * time.Millisecond
+	const maxBackoff = 100 * time.Millisecond
+	for attempt := 1; attempt <= maxHostAppendAttempts; attempt++ {
+		lastErr = p.appendOnce(ctx, tid, in.StreamID, in.Event, token, &seq)
+		if lastErr == nil {
+			return AppendOutput{Sequence: seq}, nil
+		}
+		// BEFORE the text-based retry test: a token collision wraps the
+		// driver's duplicate text, which isRetryableAppendError would answer
+		// true for, and a retry would write a second event.
+		if errors.Is(lastErr, errDuplicateAppendToken) {
+			var out AppendOutput
+			if rerr := p.replayStoredResult(ctx, tid, token, &out); rerr != nil {
+				return AppendOutput{}, fmt.Errorf("eventstore: append: %w", rerr)
+			}
+			return out, nil
+		}
+		if !isRetryableAppendError(lastErr) {
+			return AppendOutput{}, fmt.Errorf("eventstore: append: %w", lastErr)
+		}
+		if attempt < maxHostAppendAttempts {
+			//nolint:gosec // G404: retry-backoff jitter, not a security context.
+			jitter := time.Duration(rand.Int64N(int64(backoff)))
+			time.Sleep(backoff/2 + jitter)
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+	}
+	return AppendOutput{}, fmt.Errorf("eventstore: append: gave up after %d attempts: %w", maxHostAppendAttempts, lastErr)
+}
+
+// replayStoredResult reads a committed token's stored answer into dst, on the
+// caller's original (tenant-marked) context, after the failed transaction has
+// been rolled back.
+//
+// None of its three failure states returns a ZERO answer to the workflow. A
+// zero AppendOutput handed back as a replay would read as "sequence 0", which
+// is the class CLAUDE.md records as a mechanism that reads as done while
+// answering the wrong thing.
+func (p *Plugin) replayStoredResult(ctx context.Context, tid uuid.UUID, token string, dst any) error {
+	var raw plugin.JSONColumn
+	err := plugin.ScanRow(p.db.QueryRow(ctx, selectDedupResultSQL, tid, token), &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("replaying a re-execution: the dedup token row vanished between the collision and the read (it cannot be swept for 30 days, so this is a bug): %w", err)
+	}
+	if err != nil {
+		return fmt.Errorf("replaying a re-execution: reading the dedup token: %w", err)
+	}
+	if len(raw.Raw) == 0 {
+		return fmt.Errorf("replaying a re-execution: the dedup token has no stored result, which cannot happen because the token update and the event insert commit together")
+	}
+	if err := json.Unmarshal(raw.Raw, dst); err != nil {
+		return fmt.Errorf("replaying a re-execution: decoding the stored result: %w", err)
+	}
+	return nil
 }

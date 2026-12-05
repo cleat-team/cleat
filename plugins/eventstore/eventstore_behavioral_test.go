@@ -718,20 +718,28 @@ func newESFuncRegistry() *esFuncRegistry {
 	}
 }
 
-// TestES_RegisterHostFunctionsRegistersRead pins row 6 of the design's answer
-// table: read is Idempotent and not SameValueOnReplay, so a replay serves the
-// recorded answer instead of a page the stream may since have grown.
-func TestES_RegisterHostFunctionsRegistersRead(t *testing.T) {
+// TestES_RegisterHostFunctionsRegistersReadAndAppend pins the two
+// declarations: read is Idempotent and not SameValueOnReplay (row 6), so a
+// replay serves the recorded answer instead of a page the stream may since have
+// grown; append is NOT Idempotent (design 5.2), because a second run is a real
+// second effect and the dedup token -- not the declaration -- is what makes a
+// re-execution safe.
+func TestES_RegisterHostFunctionsRegistersReadAndAppend(t *testing.T) {
 	p, _, _ := newESPlugin(t)
 	reg := newESFuncRegistry()
 	if err := p.RegisterHostFunctions(reg); err != nil {
 		t.Fatalf("RegisterHostFunctions: %v", err)
 	}
-	if _, ok := reg.funcs["read"]; !ok {
-		t.Fatalf("read was not registered; got %v", keysOf(reg.funcs))
+	for _, name := range []string{"read", "append"} {
+		if _, ok := reg.funcs[name]; !ok {
+			t.Fatalf("%s was not registered; got %v", name, keysOf(reg.funcs))
+		}
 	}
 	if o := reg.opts["read"]; !o.Idempotent || o.SameValueOnReplay {
 		t.Errorf("read options: Idempotent=%v SameValueOnReplay=%v, want true/false", o.Idempotent, o.SameValueOnReplay)
+	}
+	if o := reg.opts["append"]; o.Idempotent || o.SameValueOnReplay {
+		t.Errorf("append options: Idempotent=%v SameValueOnReplay=%v, want false/false", o.Idempotent, o.SameValueOnReplay)
 	}
 }
 

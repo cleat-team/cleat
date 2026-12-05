@@ -145,6 +145,11 @@ var selectStreamHead = plugin.Query{
 const (
 	insertDedupTokenSQL  = `INSERT INTO event_stream_dedup (tenant_id, token) VALUES ($1, $2)` //nolint:gosec // G101: a statement naming a column, not a credential.
 	updateDedupResultSQL = `UPDATE event_stream_dedup SET result = $1 WHERE tenant_id = $2 AND token = $3`
+
+	// selectDedupResultSQL reads one tenant's token. The tenant predicate is
+	// load-bearing on MySQL, where it is the only scoping layer, and a second
+	// layer on PostgreSQL and SQL Server.
+	selectDedupResultSQL = `SELECT result FROM event_stream_dedup WHERE tenant_id = $1 AND token = $2`
 )
 
 var deleteEventsOlderThan = plugin.Query{

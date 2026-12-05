@@ -22,7 +22,7 @@ func TestAnAppendWithNoTokenWritesOneEventAndNoTokenRow(t *testing.T) {
 	for _, be := range testutil.NewPluginTestBackends(t) {
 		be := be
 		t.Run(be.Name, func(t *testing.T) {
-			defer be.Cleanup()
+			t.Cleanup(be.Cleanup) // registered before the row cleanups, so it runs last
 			p := newTestPlugin(t, be)
 			tid := uuid.New()
 			streamID := "notoken-" + uuid.NewString()
@@ -52,7 +52,7 @@ func TestAnAppendStoresTheSequenceOnItsToken(t *testing.T) {
 	for _, be := range testutil.NewPluginTestBackends(t) {
 		be := be
 		t.Run(be.Name, func(t *testing.T) {
-			defer be.Cleanup()
+			t.Cleanup(be.Cleanup) // registered before the row cleanups, so it runs last
 			p := newTestPlugin(t, be)
 			tid := uuid.New()
 			streamID := "token-" + uuid.NewString()
