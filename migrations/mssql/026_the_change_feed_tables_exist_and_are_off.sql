@@ -13,6 +13,12 @@
 -- The last three carry tenant_id and a TenantFilter_* policy (FILTER plus the three BLOCKs),
 -- the same shape dbo.workflow_instances gets from migrations/mssql/003_procedures.sql.
 --
+-- workflow_changes.def_name CARRIES 011's BINARY COLLATION (Latin1_General_100_BIN2), as every
+-- stored definition name on this dialect does. The read path filters the feed by def_name, so a
+-- case-insensitive column would answer another spelling's changes, and
+-- TestEveryStringColumnNamedForAWorkflowDefinitionIsExactAfter011 asks the catalog for exactly
+-- this: a name-like column a later migration added and left case-insensitive fails there.
+--
 -- POSITION IS pos rowversion, AND THERE IS NO xid OR seq. SQL Server's position is the row's
 -- rowversion, which the engine assigns; a reader (a later task) takes rows with
 -- pos > @cursor AND pos < MIN_ACTIVE_ROWVERSION(). No writer here reads it, so this file only
@@ -89,7 +95,7 @@ GO
 IF OBJECT_ID(N'dbo.workflow_changes', N'U') IS NULL
 CREATE TABLE dbo.workflow_changes (
     tenant_id      uniqueidentifier  NOT NULL,
-    def_name       nvarchar(255)     NOT NULL,
+    def_name       nvarchar(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
     run_id         nvarchar(255)     NOT NULL,
     change_seq     bigint            NOT NULL,
     state_version  bigint            NOT NULL CONSTRAINT df_workflow_changes_state_version DEFAULT (0),
