@@ -14,8 +14,7 @@ import (
 // (migrations/mysql/001_schema.sql) refuses a second tenant outright. A table
 // that can only hold one tenant's row has no cross-tenant read to prevent, so
 // there is no row-level policy here and `tenant_id = ?` is the only scoping
-// there is. (The comment this replaces once cited
-// migrations/mysql/038_single_tenant_guard.sql, which does not exist.)
+// there is.
 //
 // Nothing reads these values yet: S4 reads the read-logging level and S6 reads
 // the retention windows.
