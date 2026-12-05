@@ -99,6 +99,13 @@ var ErrChangeFeedCursorExpired = errors.New("change_feed_cursor_expired")
 // answers 501 there. (READ at 7a60a886; migration 026 is this change and adds no CREATE TRIGGER, so this paragraph is
 // true of it too.)
 
+// MYSQL HAS THE COUNTER, SWITCH, TABLES AND ROW TRIGGERS, AND NOTHING ELSE YET (cleat#4553, the producers half).
+// migration 018 creates change_feed_counter, change_feed_switch, workflow_changes, workflow_change_heads and
+// workflow_change_marks, with change_feed_capture and three row triggers on workflow_instances. THE FEED IS OFF: the
+// switch ships disabled, nothing sweeps it on MySQL, and an enabled feed nothing sweeps grows without bound, so it must
+// not be switched on outside a test. *MySQLStore implements neither ChangeFeedReader nor ChangeFeedSweeper below, so
+// the read route still answers 501 there. (READ at 2e648da4; migration 018 is this change.)
+
 // ChangeFeedReader is implemented by *PostgresStore only. ShardedStore, MySQLStore and MSSQLStore do not implement it.
 type ChangeFeedReader interface {
 	ReadChanges(ctx context.Context, req ChangeFeedRead) (ChangeFeedPage, error)
