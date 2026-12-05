@@ -29,12 +29,16 @@ var _ plugin.HasBackground = (*Plugin)(nil)
 var dedupSweepInterval = time.Hour
 
 // dedupRetentionDays is the owner's value (row 8a, answered 2026-12-04): dedup
-// rows are kept 30 days. It is the single source for both the Go duration
-// below and the three SQL arms in queries.go, so a change to one cannot leave
-// the other behind.
+// rows are kept 30 days. It is the single source for the three SQL arms in
+// queries.go, so a change cannot leave one behind.
+//
+// There is deliberately no Go time.Duration beside it any more. The sweep's
+// cutoff is a SQL-side interval expression, one arm per dialect
+// (deleteExpiredDedupTokensSQL in queries.go), so production has no consumer
+// for a duration -- only the tests do, and they derive one from this constant
+// in dedup_test_helpers_test.go. This const is read by production code; that
+// derived duration is not, which is why it lives with the tests.
 const dedupRetentionDays = 30
-
-const dedupRetention = dedupRetentionDays * 24 * time.Hour
 
 // Run sweeps expired dedup tokens on dedupSweepInterval and returns nil when
 // ctx is done, in eventstore's shape.

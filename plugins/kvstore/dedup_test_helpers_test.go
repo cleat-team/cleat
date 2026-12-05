@@ -5,10 +5,20 @@ package kvstore
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/google/uuid"
 )
+
+// dedupRetention is the sweep's retention as a Go duration, for tests that seed
+// a row a day either side of the cutoff. It lives here, not beside
+// dedupRetentionDays in background.go, because production has no consumer for
+// it: the sweep's cutoff is a SQL-side interval expression, one arm per dialect
+// (deleteExpiredDedupTokensSQL in queries.go), so a duration is only ever
+// something a test needs. Derived from dedupRetentionDays so the owner's 30 days
+// stays single-sourced.
+const dedupRetention = dedupRetentionDays * 24 * time.Hour
 
 // dedupCtx is the context a writing host call carries on the direct-call path:
 // the tenant's session scope (plugin.ForTenant, which engine.beginTenantTx
