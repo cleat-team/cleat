@@ -2,7 +2,7 @@
 
 The route that reads the feed, `GET /api/workflows/changes`, is described in [the reference page](../reference/change-feed.md). This page is the operator's side: the switch, what writes the feed, how long it keeps rows, the cost of waiters, and what to do after a `410`.
 
-Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server has its tables and switch but is off and unread (see [SQL Server](#sql-server) below), and MySQL has none of this.
+Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server has its tables and switch but is off and unread (see [SQL Server](#sql-server) below), and MySQL has its counter, switch, tables and row triggers but is off and unread too (see [MySQL](#mysql) below).
 
 The design is `docs/design/change-feed.md`.
 
@@ -17,6 +17,63 @@ Migration 026 (cleat#4553) creates the tables and the switch; it installs no `CR
 **Every writer must carry a tenant `SESSION_CONTEXT`.** Once a trigger exists it runs in the caller's security context with the caller's `SESSION_CONTEXT`, and the feed tables carry a `TenantFilter_*` security policy that blocks an INSERT whose `tenant_id` does not match it (SQL Server error 33504). That applies to `sa` too: a connection with no tenant set is refused, not silently filtered. This is the same requirement `workflow_instances` already has.
 
 **A dropped tenant.** `admin.drop_tenant` deletes the tenant's three feed tables after its `workflow_instances` rows, so the tombstones the drop's own delete will emit are removed too.
+
+## MySQL
+
+**MySQL has the feed's counter, switch, three tenant tables and row triggers, and the feed is OFF. Nothing reads it and nothing sweeps it on this dialect, so DO NOT SWITCH IT ON OUTSIDE A TEST: an enabled feed that nothing sweeps grows without bound**, because `workflow_changes` keeps every row forever and no retention setter exists on MySQL. The read method, `GET /api/workflows/changes` and the sweeper are PostgreSQL-only today; the route answers `501` for a MySQL store, exactly as before.
+
+Migration 018 (cleat#4553) creates `change_feed_switch`, `change_feed_counter`, `workflow_changes`, `workflow_change_heads` and `workflow_change_marks`, the `change_feed_capture` procedure and three row triggers on `workflow_instances`. (READ at `2e648da4`: `migrations/mysql/018_the_change_feed_counter_switch_and_triggers_exist_and_are_off.sql`.) With the switch off an emitting write takes the switch row's shared lock and then returns, so a run's writes are unchanged and nothing is recorded.
+
+**What is produced, with the switch on.** One row per run whose row the transaction changes: these are row triggers and MySQL does not coalesce, so a transaction that touches several runs writes one row for each (a parent-close `TerminateWorkflow` that closes three children writes three). Its creation emits, every status change emits except one whose old and new values are both in `ready`/`running`, and every genuinely changed `query_state` emits (compared semantically, so a whitespace or key-order rewrite emits nothing). A deletion emits one tombstone carrying no status and no state. A heartbeat emits nothing, and so does a claim or release that moves a run between `ready` and `running`. **But a claim, reap or release of a run that owes a defer phase moves it between `terminating` and `running`, which is not the exempt pair, so those emit** — the exception the PostgreSQL section below records, MEASURED on MySQL by `TestTheChangeFeedDeferPhaseClaimAndReapEmitOnMySQL`. `pos` is allocated from the counter inside the writing transaction and held to commit, so positions are a contiguous run in commit order.
+
+**The server requirement, and it is a precondition of the migration.** `CREATE TRIGGER` fails with error 1419 for any account without `SUPER` while the binary log is on, which it is by default on 8.4.11 (MEASURED 2026-12-05). The migration account must hold `SUPER`, or the server must set `log_bin_trust_function_creators = 1`. Every worker re-runs this migration on each tenant database it creates, so the requirement applies to every deployment that creates tenant databases, not only to the first one. The requirement is not new to cleat -- 003_procedures.sql already creates a trigger -- but it now gates this file.
+
+**The DEFINER consequence.** A trigger and a stored procedure run as the account that ran the migration, not as the writer, so the application role needs no privileges on the feed tables (the reverse of PostgreSQL). Dropping that account breaks every subsequent write to `workflow_instances`; keep it.
+
+**Apply the migration before the worker serves traffic.** The file is safe to run twice, but a re-run is not free: it drops and recreates `change_feed_capture` and the triggers, and a write in that window either fails with error 1305 (procedure absent) or succeeds while emitting nothing (trigger absent). Both are brief and both are avoidable by migrating first.
+
+**The cost of the counter.** With the switch ON, the counter serialises every emitting transaction in the database. MEASURED 2026-12-05 on one machine and one MySQL 8.4.11 container: three configurations (`absent`, a chain built from migrations 001..017 with no feed tables; `off`, the full chain with the switch at its shipped default; `on`, the full chain after `change_feed_enable()`) **alternated three times in the same container**, 200-operation claim/heartbeat runs and 10 operations per writer otherwise. The tables give the **median of the three alternations and the min..max spread of those three runs**. This machine is shared and was loaded (load average 3.38 at the start, 12 sessions): the spread is the measurement, not an error bar to be ignored.
+
+Throughput, operations per second:
+
+| operation | writers | no feed tables (`absent`) | 018 applied, switch OFF | switch ON |
+|---|---|---|---|---|
+| `PublishQueryState` | 1 | 543.4 [522.8–674.2] | 639.8 [313.5–703.2] | 549.1 [300.5–601.1] |
+| `PublishQueryState` | 16 | 3330.6 [1965.5–3655.0] | 3026.2 [2786.7–3142.1] | **663.9 [401.0–671.3]** |
+| `PublishQueryState` | 64 | 1903.6 [585.5–2146.2] | 2105.2 [2091.7–2323.0] | **598.3 [521.3–718.7]** |
+| `FinalizeWorkflowSegment` | 1 | 285.8 [257.4–307.2] | 235.2 [195.1–243.4] | 175.4 [175.2–258.5] |
+| `FinalizeWorkflowSegment` | 16 | 813.8 [711.3–1023.4] | 905.8 [751.8–974.9] | **401.8 [301.3–460.0]** |
+| `FinalizeWorkflowSegment` | 64 | 1031.4 [896.0–1266.4] | 850.7 [813.0–923.0] | **322.8 [40.8–475.2]** |
+| claim | 1 | 259.4 [252.4–273.7] | 251.1 [176.6–283.0] | 267.7 [213.6–282.0] |
+| heartbeat | 1 | 694.6 [672.9–795.5] | 611.6 [384.3–694.1] | 621.2 [617.3–631.1] |
+
+Latency p50 / p99 in milliseconds, median [min–max] of the three alternations:
+
+| operation | writers | `absent` p50 / p99 | switch OFF p50 / p99 | switch ON p50 / p99 |
+|---|---|---|---|---|
+| `PublishQueryState` | 1 | 1.4 [1.4–1.5] / 3.3 [1.9–5.5] | 1.5 [1.4–2.2] / 1.8 [1.7–3.5] | 1.8 [1.6–3.1] / 2.2 [2.0–4.6] |
+| `PublishQueryState` | 16 | 4.4 [3.9–5.5] / 8.2 [7.7–21.6] | 4.5 [4.5–5.3] / 8.7 [7.8–9.3] | **23.9 [23.1–37.7] / 30.0 [28.9–56.4]** |
+| `PublishQueryState` | 64 | 10.0 [7.2–10.5] / 209.6 [208.1–1033.1] | 9.3 [6.7–10.3] / 209.0 [207.2–215.0] | **102.8 [83.1–117.9] / 160.7 [133.0–279.3]** |
+| `FinalizeWorkflowSegment` | 1 | 3.4 [3.2–3.8] / 4.2 [3.4–4.7] | 4.0 [3.9–4.2] / 5.7 [5.1–10.9] | 4.1 [3.8–5.5] / 6.4 [5.0–13.4] |
+| `FinalizeWorkflowSegment` | 16 | 18.6 [15.0–21.9] / 25.6 [20.4–27.2] | 16.5 [15.8–20.0] / 24.7 [21.4–30.6] | **37.8 [34.1–38.8] / 50.3 [38.8–106.4]** |
+| `FinalizeWorkflowSegment` | 64 | 24.3 [24.2–28.0] / 235.3 [229.1–435.1] | 28.3 [24.2–30.8] / 277.9 [250.2–632.3] | **149.6 [134.7–664.1] / 659.3 [144.1–10772.7]** |
+
+Reading the throughput table against the spreads rather than the medians alone:
+
+- **With the switch ON, the cost is real and its size varies by writer count.** At 16 and 64 writers the `on` spread is disjoint from the `off` spread in all four rows, and `on` is **22% to 44%** of `off` — not one fixed fraction, so do not read a single multiplier. It is roughly flat from 16 to 64 writers for `PublishQueryState` (664 → 598/s) and falls about a fifth for `FinalizeWorkflowSegment` (402 → 323/s): the counter is one row every emitting transaction must hold to commit, exactly as the design says.
+- **At one writer the switch costs nothing measurable**: the `off` and `on` spreads overlap for both operations, which is what "no contention to lose" looks like.
+- **With the switch OFF the trigger overhead is small and only partly resolvable.** Seven of the eight `absent`/`off` pairs overlap. The one that does not is `FinalizeWorkflowSegment` at 1 writer (286 → 235/s), about **18% lower with the switch off**; at 64 writers the medians are 17% apart (1031 → 851/s) but their spreads overlap, so that row does not settle it. So the shipped default is not literally free — a finalize appears to pay roughly a fifth for the switch-row lock and the disabled check — but for the other rows the effect is inside this machine's noise, and it is reported here rather than as "nothing measurable".
+- **p99 at 64 writers is dominated by queueing at the offered load, not by the feed.** `PublishQueryState`@64 reads 209 ms p99 with and without the feed tables and 161 ms with the switch on: the `on` run drains the same 640 operations through a serialised counter, so its p50 is 11× worse (103 ms against 9–10 ms) while its p99 is not. Read the p50 column for the counter's cost and treat a lower p99 in the `on` column as slower draining, not as an improvement.
+
+One machine, one container, and a shared one: this is not a production forecast.
+
+**Liveness caveat, UNMEASURED.** An enable waits for in-flight emitting writers (that is the guarantee the shared lock gives), and whether sustained emitting load can hold it past `innodb_lock_wait_timeout` (50 s by default) has not been measured.
+
+**The switch.** There is no `cleatctl` command for MySQL yet; call `CALL change_feed_enable()` or `CALL change_feed_disable()` directly, and only against a database you are testing. Every call generates a new epoch and empties the three tenant tables with `DELETE` (never `TRUNCATE`, which would implicitly commit and release the switch lock). The counter is not reset, so positions stay monotonic across epochs.
+
+**A dropped tenant.** A MySQL tenant is a database of its own: `DropTenantDatabase` issues `DROP DATABASE IF EXISTS`, so the feed's tables go with it. There is no per-table delete and no ordering to get wrong. (READ, `engine/mysql_store.go`.)
+
+**Tier.** MySQL's feed is **tier 2**: the producers exist and are measured, and the read route, the sweeper and the retention setter do not. `tiers.yaml`'s `change-feed` entry says PostgreSQL is supported and MySQL is not, which stays substantively true while the route answers `501`.
 
 ## What the migration adds, on PostgreSQL
 

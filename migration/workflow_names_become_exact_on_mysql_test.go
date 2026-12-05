@@ -44,6 +44,13 @@ var mysqlNamesColumns = []string{
 	"idempotency_keys.def_name", "event_history.child_name", "plugin_dep_overrides.definition_name",
 }
 
+// mysqlFullChainNameColumns is mysqlNamesColumns plus the name-like columns LATER migrations add, for the one query that
+// reads the WHOLE chain. mysqlNamesColumns itself stays at the ten 012 converted: mysqlCollations and the bounded-chain
+// callers (mysqlChainBefore(12), mysqlChainThrough(12)) run against schemas where a later table does not exist, so growing
+// that list would make them report UNMEASURED over a table they cannot see. cleat#4553 adds workflow_changes.def_name in
+// migration 018.
+var mysqlFullChainNameColumns = append(append([]string{}, mysqlNamesColumns...), "workflow_changes.def_name")
+
 var mysqlNamesForeignKeys = []string{"fk_instances_def", "fk_workflow_routing_def", "fk_workflow_tags_def"}
 
 // mysqlOrphanQuery is the text CHANGELOG.md gives an operator. It is a constant here so the test runs the same bytes.
@@ -496,8 +503,8 @@ func TestEveryMySQLStringColumnNamedForAWorkflowDefinitionIsExactAfter012(t *tes
 			t.Errorf("%s.%s is %s: a definition-name column that 012 left folding case and accent (add it to the migration, or explain it here)", tbl, col, coll)
 		}
 	}
-	if seen != len(mysqlNamesColumns) {
-		t.Fatalf("UNMEASURED: the catalog query found %d name-like columns, want %d; the probe is not looking at the schema it was written for", seen, len(mysqlNamesColumns))
+	if seen != len(mysqlFullChainNameColumns) {
+		t.Fatalf("UNMEASURED: the catalog query found %d name-like columns, want %d; the probe is not looking at the schema it was written for", seen, len(mysqlFullChainNameColumns))
 	}
 }
 
