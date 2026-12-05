@@ -1,0 +1,1 @@
+test-go/plugins	2	^TestAReExecutionReturnsTheStoredResult/(mysql|mssql)$	Guard cleat#4518 S3: a re-execution of one step returns the stored put and delete answers with one write and one token row. Dialect-gated on testutil.TestDB, so mysql and mssql each skip once in the PostgreSQL-only test-go/plugins job; measured 2026-12-05 by name with only CLEAT_TEST_POSTGRES set.

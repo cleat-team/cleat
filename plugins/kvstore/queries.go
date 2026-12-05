@@ -52,6 +52,39 @@ VALUES (source.tenant_id, source.[key], source.value)
 OUTPUT INSERTED.version;`,
 }
 
+// The four dedup statements. They are plain constants, not a plugin.Query,
+// because their text is identical on all three dialects: none carries a
+// construct the dialects spell differently (no LIMIT, ON CONFLICT, RETURNING,
+// OUTPUT or interval literal). The adapter rebinds $N for MySQL and SQL Server,
+// and placeholder numbers run in TEXT ORDER ($1, $2, $3 read left to right),
+// because the MySQL rebind maps them to positional ? in the order they appear.
+// A numbering that disagreed with that order would bind correctly on
+// PostgreSQL and SQL Server and silently swap the arguments on MySQL.
+const (
+	// insertDedupTokenSQL is FIRST statement of a guarded write. `result` is
+	// left NULL until the write has an answer; a committed token with a NULL
+	// result cannot happen by construction (the token update and the write
+	// share one transaction) and replayStoredResult treats it as an error
+	// rather than returning a zero answer.
+	insertDedupTokenSQL = `INSERT INTO kv_dedup (tenant_id, token) VALUES ($1, $2)` //nolint:gosec // G101: a statement naming a column, not a credential.
+
+	// updateDedupResultSQL stores the whole response struct, not just a
+	// version: a replay must answer created/found/conflict as the first call
+	// did, and a stored version alone would make a replay of a create answer
+	// created:false.
+	updateDedupResultSQL = `UPDATE kv_dedup SET result = $1 WHERE tenant_id = $2 AND token = $3`
+
+	// selectDedupResultSQL reads one tenant's token. The tenant predicate is
+	// load-bearing on MySQL, where it is the only scoping layer, and a second
+	// layer on PostgreSQL and SQL Server.
+	selectDedupResultSQL = `SELECT result FROM kv_dedup WHERE tenant_id = $1 AND token = $2`
+
+	// deleteExpiredDedupTokensSQL is the sweep (background.go). The cutoff is
+	// computed in Go and bound, so it needs no dialect interval expression and
+	// is UTC regardless of the session's time zone.
+	deleteExpiredDedupTokensSQL = `DELETE FROM kv_dedup WHERE created_at < $1` //nolint:gosec // G101: a statement, not a credential.
+)
+
 var updateKVReturning = plugin.Query{
 	Default: `UPDATE kv_store
 SET value = $1, version = version + 1, updated_at = now()
