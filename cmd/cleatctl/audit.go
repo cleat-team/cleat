@@ -268,11 +268,16 @@ func printChainReport(rep auditlog.ChainReport) {
 		tail = fmt.Sprintf(" (%d row(s) predate the chain and are not covered by it)", rep.Unchained)
 	}
 	if rep.OK() {
-		// HeadSeq is zero only when there is no head row: no chain in this stream, which is
-		// every tenant's domain chain until a later slice writes a domain row. Say so rather
-		// than printing the empty range "seq 1..0", which is now the common default line.
+		// HeadSeq is zero in two states: no head row at all (HeadHash empty), which is every
+		// tenant's domain chain until a later slice writes a domain row; and a head row created
+		// before any chained row, whose hash is the genesis value. Both have nothing to verify,
+		// and "seq 1..0" is not a range worth printing.
 		if rep.HeadSeq == 0 {
-			fmt.Printf("OK      tenant %s stream %s  no chain%s\n", rep.TenantID, rep.Stream, tail)
+			what := "no chain"
+			if rep.HeadHash != "" {
+				what = "no chained rows"
+			}
+			fmt.Printf("OK      tenant %s stream %s  %s%s\n", rep.TenantID, rep.Stream, what, tail)
 			return
 		}
 		fmt.Printf("OK      tenant %s stream %s  %d row(s) verified, seq %d..%d%s\n",

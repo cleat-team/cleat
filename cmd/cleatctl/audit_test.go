@@ -132,10 +132,14 @@ func TestAuditVerifyExitStatusesAreDistinct(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	// 2. AN UNTOUCHED CHAIN: exit 0, and the output says what was checked.
+	// 2. AN UNTOUCHED CHAIN: exit 0, and the output says what was checked. The tenant has no
+	// domain chain, and its report line says "no chain" rather than the empty range "seq 1..0".
 	code, stdout, stderr := runAuditCapturing(t, db, "verify", "--tenant", good.String())
 	if code != 0 || !strings.Contains(stdout, "OK") || !strings.Contains(stdout, fmt.Sprintf("%d row(s) verified", n)) {
 		t.Errorf("an untouched chain: exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "stream domain  no chain") {
+		t.Errorf("a tenant with no domain chain: want a `stream domain  no chain` line, not `seq 1..0`\nstdout: %s", stdout)
 	}
 
 	// 3. THE KNOWN POSITIVE: edit one row, and the command must say exit 1 and name it.
