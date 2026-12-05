@@ -100,6 +100,16 @@ var mysqlBaselineCollationExceptions = map[string]string{
 	"workflow_memory_stats.def_name":       "utf8mb4_0900_bin",
 	"event_history.child_name":             "utf8mb4_0900_bin",
 	"plugin_dep_overrides.definition_name": "utf8mb4_0900_bin",
+
+	// cleat#4515 S4, migration 017. A service GRANT must not be wider on one dialect than
+	// another: PostgreSQL's text comparison is exact and the worker's declaration map is an
+	// exact Go map, so under the folding default a grant for "billing" would also admit a
+	// separately declared "Billing" here and nowhere else. This is the same choice 008 makes
+	// for registered_plugins.plugin_name, and utf8mb4_bin rather than utf8mb4_0900_bin
+	// follows it for the same reason it was available there: PAD SPACE cannot change an
+	// answer, because the worker's name rule and cleatctl's own charset both refuse a space,
+	// so no name that can be called or granted carries one.
+	"tenant_service_grants.service": "utf8mb4_bin",
 }
 
 func TestTheMySQLBaselineKeepsWhatCatalogdiffCannotSee(t *testing.T) {
