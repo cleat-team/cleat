@@ -304,7 +304,7 @@ func TestAGapCreatedByASweepDuringVerifyIsNotReported(t *testing.T) {
 
 		v := e.plugin()
 		v.db = &hookDB{PluginDB: v.db, at: 1, fn: func() {
-			if n, err := sweeper.retainTenant(context.Background(), tenant, cutoff); err != nil || n != 6 {
+			if n, err := sweeper.retainTenant(context.Background(), tenant, cutoff, streamAccess); err != nil || n != 6 {
 				t.Errorf("the sweep removed %d rows, %v; want 6", n, err)
 			}
 		}}
@@ -388,7 +388,7 @@ func TestRowsSurvivingBelowAFloorAreReported(t *testing.T) {
 		sweeper.now = func() time.Time { return time.Now().Add(100 * 24 * time.Hour) }
 		e.record(p, honest, 10)
 		e.record(p, honest, 4)
-		if n, err := sweeper.retainTenant(context.Background(), honest, e.tsOf(honest, 10).Add(time.Microsecond)); err != nil || n != 10 {
+		if n, err := sweeper.retainTenant(context.Background(), honest, e.tsOf(honest, 10).Add(time.Microsecond), streamAccess); err != nil || n != 10 {
 			t.Fatalf("the sweep removed %d rows, %v; want 10", n, err)
 		}
 		rep, err := VerifyChain(context.Background(), p.db, e.d.dialect, honest, VerifyOptions{})

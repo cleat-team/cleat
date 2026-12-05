@@ -532,7 +532,7 @@ func TestChainOrderIsNotTimestampOrder(t *testing.T) {
 		// Retention removes a prefix by seq, and a row whose timestamp is older than a later row's
 		// is not removed before it.
 		cutoff := base.Add(35 * time.Second)
-		n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff)
+		n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff, streamAccess)
 		if err != nil {
 			t.Fatal(err)
 		}

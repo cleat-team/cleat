@@ -148,7 +148,7 @@ func TestRetentionRemovesAPrefixAndRecordsTheFloor(t *testing.T) {
 		e.recordAll(p, tenant, 20)
 		cutoff := e.tsOf(tenant, 13) // rows 1..12 are older than this, 13 is not
 
-		n, err := p.retainTenant(context.Background(), tenant, cutoff)
+		n, err := p.retainTenant(context.Background(), tenant, cutoff, streamAccess)
 		if err != nil || n != 12 {
 			t.Fatalf("retainTenant removed %d rows, %v; want 12", n, err)
 		}
@@ -167,7 +167,7 @@ func TestRetentionRemovesAPrefixAndRecordsTheFloor(t *testing.T) {
 		}
 
 		// A second sweep with the same cutoff has nothing to do.
-		if n, err := p.retainTenant(context.Background(), tenant, cutoff); err != nil || n != 0 {
+		if n, err := p.retainTenant(context.Background(), tenant, cutoff, streamAccess); err != nil || n != 0 {
 			t.Fatalf("a repeat sweep removed %d rows, %v; want 0", n, err)
 		}
 		if len(*errs) > 0 {
@@ -183,7 +183,7 @@ func TestRetentionOfEveryRowLeavesAChainThatCanBeExtended(t *testing.T) {
 		p := e.watchedPlugin()
 		tenant := uuid.New()
 		e.recordAll(p, tenant, 6)
-		if n, err := p.retainTenant(context.Background(), tenant, time.Now().Add(time.Hour)); err != nil || n != 6 {
+		if n, err := p.retainTenant(context.Background(), tenant, time.Now().Add(time.Hour), streamAccess); err != nil || n != 6 {
 			t.Fatalf("removed %d, %v; want 6", n, err)
 		}
 		rep := e.mustVerifyOK(tenant, "after removing everything")
@@ -207,7 +207,7 @@ func TestRetentionRemovesAtMostOneBatchPerSweep(t *testing.T) {
 		e.recordAll(p, tenant, 10)
 		future := time.Now().Add(time.Hour)
 		for i, want := range []int64{4, 4, 2, 0} {
-			n, err := p.retainTenant(context.Background(), tenant, future)
+			n, err := p.retainTenant(context.Background(), tenant, future, streamAccess)
 			if err != nil || n != want {
 				t.Fatalf("sweep %d removed %d, %v; want %d", i+1, n, err, want)
 			}
@@ -227,7 +227,7 @@ func TestRetentionDoesNotMoveTheFloorOverAGap(t *testing.T) {
 		e.mustChange(tenant, `DELETE FROM audit_events WHERE tenant_id = $1 AND seq = 5`, tenant.String())
 		cutoff := e.tsOf(tenant, 13)
 
-		n, err := p.retainTenant(context.Background(), tenant, cutoff)
+		n, err := p.retainTenant(context.Background(), tenant, cutoff, streamAccess)
 		if err != nil || n != 0 {
 			t.Fatalf("retention removed %d rows, %v; want 0 -- it must not act on a chain with a gap in the prefix", n, err)
 		}
@@ -253,7 +253,7 @@ func TestRetentionSkipsATenantWhoseNewFloorRowIsGone(t *testing.T) {
 		cutoff := e.tsOf(tenant, 13) // rows 1..12 are expired, so 12 would be the new floor
 		e.mustChange(tenant, `DELETE FROM audit_events WHERE tenant_id = $1 AND seq = 12`, tenant.String())
 
-		n, err := p.retainTenant(context.Background(), tenant, cutoff)
+		n, err := p.retainTenant(context.Background(), tenant, cutoff, streamAccess)
 		if err != nil || n != 0 {
 			t.Fatalf("retention removed %d rows, err %v; want 0 and NO error for a chain whose new-floor row is gone", n, err)
 		}
@@ -275,7 +275,7 @@ func TestAFloorThatDoesNotMatchTheRowsIsReported(t *testing.T) {
 		tenant := uuid.New()
 		T := tenant.String()
 		e.recordAll(p, tenant, 12)
-		if n, err := p.retainTenant(context.Background(), tenant, e.tsOf(tenant, 7)); err != nil || n != 6 {
+		if n, err := p.retainTenant(context.Background(), tenant, e.tsOf(tenant, 7), streamAccess); err != nil || n != 6 {
 			t.Fatalf("setup: removed %d, %v", n, err)
 		}
 		e.mustVerifyOK(tenant, "the honest floor")

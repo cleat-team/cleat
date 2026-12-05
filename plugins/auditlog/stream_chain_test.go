@@ -88,7 +88,7 @@ func TestRetentionPrunesOneStream(t *testing.T) {
 		appendStream(t, p, tenant, streamAccess, fresh)
 
 		cutoff := time.Now().UTC().Add(-24 * time.Hour)
-		n, err := p.retainTenant(context.Background(), tenant, cutoff)
+		n, err := p.retainTenant(context.Background(), tenant, cutoff, streamAccess)
 		if err != nil {
 			t.Fatalf("retainTenant: %v", err)
 		}

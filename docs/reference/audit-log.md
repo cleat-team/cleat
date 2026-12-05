@@ -202,13 +202,21 @@ plugin config is one flat object shared by every plugin (defaults 4, 1,000, 1,00
 negative value means the default; a value above its cap (buffer 1,000,000, 64 workers, enqueue wait 30s, retry
 deadline 1h, shutdown drain 25s) is held at the cap.
 
+`retention_days` and `domain_retention_days` are the other two config keys, both defaulting to `90` and both
+taking "a zero or negative value means the default". `retention_days` governs the **access** chain (the rows
+the HTTP middleware records); `domain_retention_days` governs the **domain** chain (the rows a workflow's
+`record_event` writes). They are separate so the two chains can age differently (READ, `plugins/auditlog/plugin.go`
+`Config`); see [Retention](#retention).
+
 ## The chain
 
-Each tenant has its own chain and its own head row in `audit_chain_heads`. An append is one
-transaction: lock the head, hash the new row over the previous row's hash, insert it at
-`seq + 1`, and move the head. Two workers appending for one tenant queue on the head's lock;
-`UNIQUE (tenant_id, seq)` makes a fork impossible to store even if something bypassed the lock.
-Tenants never contend with each other.
+Each tenant has **two** chains -- an `access` chain and a `domain` chain -- and each has its own head
+row in `audit_chain_heads`, its own `seq` numbering, its own lock and its own floor. An append is one
+transaction: lock the chain's head, hash the new row over the previous row's hash, insert it at
+`seq + 1`, and move the head. Two workers appending to one chain queue on that chain's head's lock;
+`UNIQUE (tenant_id, stream, seq)` makes a fork impossible to store even if something bypassed the lock.
+Tenants never contend with each other. READ: the schema is plugin migration 4 (`plugins/auditlog/migrations.go`);
+until slice S3, no production code writes a `domain` row.
 
 `row_hash = SHA-256(domain || prev_hash || fields)`, where the fields are, in order, `tenant_id`,
 `seq`, `id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`, `user_agent`,
@@ -243,7 +251,8 @@ matches nothing answers `[]`.
 | `status` | exact match on `status_code`; a value that is not an integer is ignored |
 | `from`, `to` | RFC 3339, inclusive, on the row's timestamp; a malformed value is ignored |
 | `user_id` | exact match on the `user_id` column. What that column holds on each kind of row is in [Attribution](#attribution-who-the-log-says-made-a-request): `key:<key id>` for a request made with a tenant key, the workflow's id on a `record_event` row, empty where nobody vouched for the request |
-| `run_id` | **a run's audit trail**: the `record_event` rows (`method` is `workflow:record_event`) whose `user_id` is that id. It combines with the other filters, so `run_id=<id>&path=<event type>` narrows it to one event type |
+| `run_id` | **a run's audit trail**: the domain chain's `run_id` column in the domain phase, and the pre-split `record_event` rows whose `user_id` is that id in the legacy phase (see *Two streams* below). It combines with the other filters, so `run_id=<id>&path=<event type>` narrows it to one event type |
+| `stream` | `access` or `domain`; anything else is a `400`. With none given the default is chosen per filter: `run_id=` or `method=workflow:record_event` implies `domain`, anything else implies `access`. An explicit `stream=access` beside `run_id=` or `method=workflow:record_event` is a `400` (they read the domain chain), and an explicitly empty `stream=` follows the same default rule as an absent one. READ: `resolveEventsStream`, `plugins/auditlog/routes.go` |
 | `limit` | at most this many rows; the default is 100 and the most is 1,000. A value that is not a positive integer means the default |
 | `cursor` | the `X-Next-Cursor` of the previous page |
 
@@ -251,9 +260,18 @@ Unknown parameters are ignored. A `user_id` or `run_id` that is present and empt
 absent one: `run_id=` answers `[]`, because a workflow's id is never empty, and `user_id=` answers the rows
 nobody vouched for.
 
-**`run_id` is the workflow's id.** `record_event` stores the calling workflow's id in `user_id`, and a run's id
-equals its workflow's id in this engine today, so `run_id` is a filter on `user_id` over `record_event` rows.
-It would stop meaning "this run" if the two were ever made distinct.
+**Two streams.** A tenant's log is two chains (see [The chain](#the-chain)). `stream=domain` reads the
+domain chain and then, as its last phases, the access chain's pre-split `workflow:record_event` rows: those
+rows cannot move to the domain chain, because a moved row breaks its hash. A `run_id=` read therefore
+returns the run's post-split workflow rows and its pre-split ones together, so a run that straddles the
+split reads whole. The break the design describes -- a non-domain read no longer returning workflow events
+written after the split -- **takes effect at slice S3**, when production first writes a `domain` row; this
+page does not claim it today. READ: `phasesFor` and `phaseStream`, `plugins/auditlog/routes.go`.
+
+**`run_id` is the workflow's id.** A pre-split `record_event` row stores the calling workflow's id in
+`user_id`. A post-split domain row stores it in the `run_id` column, which slice S1 added and nothing writes
+yet. A run's id equals its workflow's id in this engine today; it would stop meaning "this run" if the two
+were ever made distinct.
 
 **`user_id` and `run_id` compare under the column's collation.** On PostgreSQL the match is exact. On SQL Server
 the default collation is case-insensitive (see [database backends](database-backends.md)) and ignores trailing
@@ -267,8 +285,12 @@ now appears where it was appended, not where its timestamp would put it.
 
 **Paging.** When more rows follow a page, the response carries `X-Next-Cursor`. Send it back as `cursor`, with
 the same filters, to read the next page; the last page has no header. The cursor is opaque, is bound to the
-tenant that was given it, and does not carry the filters. A cursor that was not issued by this endpoint (the
-export's cursor included) is a `400`, as is another tenant's. Paging never returns a row twice. A row that
+tenant **and the stream** it was given for, and does not carry the filters. A cursor that was not issued by
+this endpoint (the export's cursor included) is a `400`, as is another tenant's, as is a cursor from the
+other stream: the two chains number their rows independently, so continuing one chain's position on the
+other would be a wrong answer rather than an error. A cursor issued before this endpoint knew about streams
+carries none and reads as `access`, so it is refused on a read that now resolves to `domain` -- start again
+without a cursor. Paging never returns a row twice. A row that
 existed when page 1 was read is returned on a later page unless a retention sweep deletes it first: retention
 removes the oldest rows by `seq`, which are the ones later pages are heading for. Rows appended after page 1
 are not returned. To collect incrementally, use the export's cursor.
@@ -304,6 +326,11 @@ exports, where any exist, are redacted under D49-1a; this one is the integrity a
 not an ignored filter (`GET /audit/events` ignores one). An export of a range has gaps in `seq`
 where the range excluded rows; consecutive records still link.
 
+`stream` selects the chain: `access` (the default, and what an explicitly empty value means) or `domain`;
+anything else is a `400`. **One export is one chain**, and the checkpoint names it. A cursor from the other
+chain is a `400` before any record is sent (the two chains number their rows independently). A cursor issued
+before this endpoint knew about streams carries none and reads as `access`. READ: `ExportTenant`, `plugins/auditlog/export.go`.
+
 **A short export must not read as a complete one.** The last line is always a `checkpoint`
 record. A stream without one is truncated. If the server fails after it has started sending, it
 aborts the connection instead of ending the stream cleanly, and `cleatctl` prints `INCOMPLETE`
@@ -326,7 +353,7 @@ Records:
      "timestamp":"2026-09-24T01:02:03.456789Z","method":"GET","path":"/workflows",
      "status_code":200,"user_id":"...","ip_address":"...","user_agent":"...","duration_ms":12,
      "metadata":{},"prev_hash":"<64 hex>","hash":"<64 hex>"}
-    {"type":"checkpoint","tenant_id":"...","head_seq":15,"head_hash":"<64 hex>",
+    {"type":"checkpoint","stream":"access","tenant_id":"...","head_seq":15,"head_hash":"<64 hex>",
      "floor_seq":0,"floor_hash":"<64 hex>","from":null,"to":null,"after_seq":null,
      "events":15,"unchained":0}
 
@@ -337,6 +364,8 @@ Records:
 - `cursor` is a position, not data, and is not covered by the hash. Pass the cursor of the last
   record you received as `cursor=` (`--cursor` on `cleatctl`, single tenant) to resume after it.
   It is opaque: it is not a format to build.
+- `checkpoint.stream` names the chain this file is a checkpoint of (`access` or `domain`); one export is
+  one chain.
 - `checkpoint.events` counts the records of this call, and `unchained` how many of them carry no `seq`.
   `head_seq` and `head_hash` are the tenant's chain head when the export began, and `floor_seq` and
   `floor_hash` where retention has moved the start; these are what an external anchor would record.
@@ -438,9 +467,17 @@ code and finding each must give.
     cleatctl --db "$DSN" audit verify --all-tenants [--json]
     GET /audit/verify
 
-`GET /audit/verify` does the same for the caller's tenant, using the plugin's own `retention_days`,
-and answers `200` with `"ok": false` and the break when the chain does not verify: a finding is not
-an HTTP error, and a `500` means the check could not be made.
+`GET /audit/verify` does the same for the caller's tenant, and answers `200` with `"ok": false` and the
+break when a chain does not verify: a finding is not an HTTP error, and a `500` means the check could not be
+made.
+
+**It verifies both chains.** With no parameter it checks the access and the domain chain and answers
+`{"ok": bool, "chains": {"access": <report>, "domain": <report>}}`, where `ok` is true only when both are.
+With `stream=access` or `stream=domain` it checks that one chain and answers the older shape plus a `stream`
+field: `{"ok": bool, "tenant_id": ..., "stream": ..., "checked": ..., ...}`. Anything else is a `400`, and an
+explicitly empty `stream=` is treated as absent (both chains). Each chain is checked against **its own**
+retention window -- `retention_days` for access, `domain_retention_days` for domain -- so a domain chain that
+ages faster does not report `floor_unexpired` on an intact log. READ: `handleVerify`, `plugins/auditlog/export_routes.go`.
 
 The command recomputes every row from the recorded floor to the head and reports the **first**
 break for each tenant. It reads and never writes. `--all-tenants` also visits a tenant whose head
@@ -617,11 +654,17 @@ the report, and are outside the guarantee.
 
 ## Retention
 
-Retention removes an expired **prefix** of a tenant's chain, at most 5,000 rows per tenant per
-sweep, and records what it removed in the head row: `floor_seq` and `floor_hash` (the hash of
-the last row deleted), in the same transaction, under the head's lock. The verifier starts at
+Retention removes an expired **prefix of each chain**, at most 5,000 rows per tenant per chain per
+sweep, and records what it removed in that chain's head row: `floor_seq` and `floor_hash` (the hash of
+the last row deleted), in the same transaction, under that head's lock. The verifier starts at
 `floor_seq + 1` and requires the first surviving row to link to `floor_hash`. Rows removed
 without the floor moving are reported as `missing`.
+
+**Each chain is swept with its own window.** The access chain's rows are removed when they are older than
+`retention_days` and the domain chain's when they are older than `domain_retention_days`; both default to
+90, and a zero or negative value means the default. One sweep reads its clock once and derives both cutoffs
+from that reading, and it deletes from one chain at a time, so neither chain's window can remove the
+other's rows. READ: `cleanupRetention`, `plugins/auditlog/background.go`.
 
 Retention does not re-verify what it deletes. An expired row that had been tampered with can be
 removed by a sweep, after which the chain verifies clean from the new floor: the deleted prefix is
