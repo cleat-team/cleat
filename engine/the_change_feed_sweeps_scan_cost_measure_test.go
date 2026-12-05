@@ -265,9 +265,9 @@ func sweepTenantUUID(n int) string {
 	return fmt.Sprintf("00000000-0000-0000-0000-%012d", n)
 }
 
-// dropCandidateIndexes is a PRECONDITION, not tidying: once migrations/postgres/024 is on develop, bootstrapScratchDB
-// applies it to every scratch database, so without the drop the "before" rows would already carry the chosen index and
-// the page's "without the index" figure could not be re-derived by the command the page publishes. Under Shape A the
+// dropCandidateIndexes is a PRECONDITION, not tidying: if a later migration ever ships one of these two index names,
+// bootstrapScratchDB applies it to every scratch database, so without the drop the "before" rows would already carry it
+// and the page's "without the index" figure could not be re-derived by the command the page publishes. Until then the
 // drops match nothing and the row still prints candidate_indexes=none.
 func dropCandidateIndexes(t *testing.T, db *sql.DB) {
 	t.Helper()
