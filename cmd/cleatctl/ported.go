@@ -164,6 +164,7 @@ var portedOn = map[string][]string{
 	"allow-public-exposure":  {"postgres", "mssql"},
 	"revoke-public-exposure": {"postgres", "mssql"},
 	"set-tenant-setting":     {"postgres"},
+	"set-policy-bounds":      {"postgres", "mysql", "mssql"},
 
 	// deploy and versions (cleat#3994). MEASURED 2026-11-17 against real MySQL 8.4 and SQL Server
 	// 2022 databases: `deploy workflow` and every `versions` subcommand succeed, and deploy.go
