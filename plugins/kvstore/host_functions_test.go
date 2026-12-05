@@ -326,15 +326,18 @@ func TestKvstoreRegisterHostFunctions(t *testing.T) {
 	if err := p.RegisterHostFunctions(reg); err != nil {
 		t.Fatalf("RegisterHostFunctions: %v", err)
 	}
-	if want := []string{"get", "list"}; !reflect.DeepEqual(reg.names, want) {
+	if want := []string{"get", "list", "put", "delete"}; !reflect.DeepEqual(reg.names, want) {
 		t.Fatalf("registered %v, want %v", reg.names, want)
 	}
+	// Idempotent is PER NAME: the reads are idempotent (row 6), the writes are
+	// not (design 5.2). SameValueOnReplay is false for all four.
+	idempotent := map[string]bool{"get": true, "list": true, "put": false, "delete": false}
 	for _, o := range reg.opts {
-		if !o.Idempotent {
-			t.Errorf("%s: Idempotent = false, want true (design row 6)", o.Name)
+		if o.Idempotent != idempotent[o.Name] {
+			t.Errorf("%s: Idempotent = %v, want %v", o.Name, o.Idempotent, idempotent[o.Name])
 		}
 		if o.SameValueOnReplay {
-			t.Errorf("%s: SameValueOnReplay = true, want false (design row 6)", o.Name)
+			t.Errorf("%s: SameValueOnReplay = true, want false", o.Name)
 		}
 	}
 
@@ -359,7 +362,7 @@ func TestKvstoreRequireTenant(t *testing.T) {
 		{"valid", &plugin.CallContext{TenantID: tid.String()}, ""},
 	}
 	for _, tc := range cases {
-		for _, fn := range []string{"get", "list"} {
+		for _, fn := range []string{"get", "list", "put", "delete"} {
 			t.Run(tc.name+"/"+fn, func(t *testing.T) {
 				ctx := context.Background()
 				if tc.cc != nil {
@@ -398,6 +401,14 @@ func TestKvstoreRefusesTheTenantBeforeAnyStatement(t *testing.T) {
 		!strings.Contains(err.Error(), "kvstore: list: no tenant context") {
 		t.Fatalf("list error = %v, want kvstore: list: no tenant context", err)
 	}
+	if _, err := p.put(context.Background(), PutInput{Key: "k", Value: json.RawMessage(`1`)}); err == nil ||
+		!strings.Contains(err.Error(), "kvstore: put: no tenant context") {
+		t.Fatalf("put error = %v, want kvstore: put: no tenant context", err)
+	}
+	if _, err := p.delete(context.Background(), DeleteInput{Key: "k"}); err == nil ||
+		!strings.Contains(err.Error(), "kvstore: delete: no tenant context") {
+		t.Fatalf("delete error = %v, want kvstore: delete: no tenant context", err)
+	}
 	if n := conn.queryCount(); n != 0 {
 		t.Fatalf("%d statement(s) reached the database; the tenant refusal must run first", n)
 	}
@@ -412,6 +423,14 @@ func TestKvstoreRefusesTheTenantBeforeTheNilDatabase(t *testing.T) {
 	if _, err := p.list(context.Background(), ListInput{}); err == nil ||
 		!strings.Contains(err.Error(), "no tenant context") {
 		t.Fatalf("list error = %v, want the tenant refusal, not no database", err)
+	}
+	if _, err := p.put(context.Background(), PutInput{Key: "k", Value: json.RawMessage(`1`)}); err == nil ||
+		!strings.Contains(err.Error(), "no tenant context") {
+		t.Fatalf("put error = %v, want the tenant refusal, not no database", err)
+	}
+	if _, err := p.delete(context.Background(), DeleteInput{Key: "k"}); err == nil ||
+		!strings.Contains(err.Error(), "no tenant context") {
+		t.Fatalf("delete error = %v, want the tenant refusal, not no database", err)
 	}
 }
 
@@ -428,6 +447,14 @@ func TestKvstoreRefusesANilDatabase(t *testing.T) {
 	if _, err := p.list(ctx, ListInput{}); err == nil ||
 		!strings.Contains(err.Error(), "kvstore: list: no database") {
 		t.Fatalf("list error = %v, want kvstore: list: no database", err)
+	}
+	if _, err := p.put(ctx, PutInput{Key: "k", Value: json.RawMessage(`1`)}); err == nil ||
+		!strings.Contains(err.Error(), "kvstore: put: no database") {
+		t.Fatalf("put error = %v, want kvstore: put: no database", err)
+	}
+	if _, err := p.delete(ctx, DeleteInput{Key: "k"}); err == nil ||
+		!strings.Contains(err.Error(), "kvstore: delete: no database") {
+		t.Fatalf("delete error = %v, want kvstore: delete: no database", err)
 	}
 }
 
