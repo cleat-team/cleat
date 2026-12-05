@@ -94,6 +94,7 @@ Re-derive it with the committed generator, which takes the base as an env knob; 
 `p_xid=`/`p_seq=` and `control=stmt3|deleted=`, and it is the only case that runs:
 
 ```sh
+# $PORT is the container's ephemeral port, as in Re-derivation below.
 CLEAT_TEST_POSTGRES="postgres://postgres:postgres@127.0.0.1:$PORT/cleat?sslmode=disable" \
 CLEAT_FEED_MEASURE_ONLY=digit_boundary CLEAT_FEED_MEASURE_XID_BASE=1000000 \
   go test ./engine/ -tags pgfeedmeasure -run '^TestTheChangeFeedSweepsScanCost$' -count=1 -v -timeout 30m
