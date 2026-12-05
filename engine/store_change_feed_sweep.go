@@ -9,7 +9,7 @@ package engine
 // deletes EVERY row of the tenant at or below P (newer by time or not), and sets the mark to P, in one transaction. A
 // cursor strictly below the mark is then refused by ReadChanges, so no cursor sits between a deleted row and a kept one.
 //
-// COST OF THE TRANSACTION (measured at 1,000,000 rows for one tenant: 150 ms for steps 2, 3 and 6 together, and
+// COST OF THE TRANSACTION (measured at 1,000,000 rows for one tenant: 154 ms for steps 2, 3 and 6 together, and
 // docs/benchmarks/change-feed-sweeper-scan.md carries the method and the plans. The visibility effect below is INFERRED
 // from PostgreSQL's lock and visibility semantics and is UNMEASURED). From its first write to its commit the sweep holds a transaction id. While it is open the
 // cluster-wide visibility bound cannot pass that id, so every consumer on the server gets an empty page with an

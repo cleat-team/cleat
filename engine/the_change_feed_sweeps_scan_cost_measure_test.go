@@ -23,6 +23,9 @@ package engine
 //   CLEAT_TEST_POSTGRES (or CLEAT_TEST_DB)  the container this run names (required)
 //   CLEAT_FEED_MEASURE_SELFTEST_ONLY=1      run only the statement-fidelity check, no database (for the mutant)
 //   CLEAT_FEED_MEASURE_SKIP=<id,id>         cut these case ids; each prints UNMEASURED (cut) and is excluded
+//   CLEAT_FEED_MEASURE_ONLY=<id,id>         run ONLY these case ids (everything else, Stage 1 included, prints UNMEASURED)
+//   CLEAT_FEED_MEASURE_XID_BASE=<n>         run the digit_boundary case with xid base n (1000000 re-derives the page's
+//                                           text-order result); off by default, because its seed crosses a digit width
 //   CLEAT_FEED_MEASURE_INDEX_BUILD_TIME=<name|both>  at first_5m, time CREATE INDEX for that candidate name
 
 import (
@@ -30,6 +33,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"regexp"
@@ -43,8 +47,9 @@ import (
 
 const (
 	// statePadBytes is CHOSEN, not measured: Stage 1 publishes one query_state per run whose `pad` field is this long, so
-	// the feed rows carry a state width in the range a real workflow's query_state reaches. The page prints both this
-	// value and the UNPADDED p50 of the two smaller states, so the width Stage 2 copies is not a hidden choice.
+	// the feed rows carry a state width in the range a real workflow's query_state reaches (it is what gives Stage 1 a
+	// p90 far above its p50, which Stage 2 then copies as a distribution). The page prints this value, the p50, the p90
+	// and the unpadded p50, so the widths Stage 2 copies are not hidden choices.
 	statePadBytes = 200
 
 	// inversionPeriod is CHOSEN (design section 6 names the phenomenon, not a rate). It is prime, so it is coprime to
@@ -62,6 +67,37 @@ const (
 	// "the plan is a sort, not a backward walk"); this constant does not hide it, it stops it distorting the seed.
 	sweepXIDBase = uint64(20_000_000)
 )
+
+// The sweeper's three measured statements, verbatim from engine/store_change_feed_sweep.go, and the check that they are
+// still the statements it runs. The comparison collapses whitespace, so it is independent of the source's indentation
+// and does not pin a line number that an earlier edit can shift.
+const sweepFindPSQL = `SELECT xid::text, seq FROM workflow_changes
+		  WHERE tenant_id = $1 AND changed_at < $2 AND xid < $3::text::xid8
+		  ORDER BY xid DESC, seq DESC LIMIT 1`
+
+const sweepDeletePrefixSQL = `DELETE FROM workflow_changes WHERE tenant_id = $1 AND (xid, seq) <= ($2::text::xid8, $3::bigint)`
+
+const sweepDeleteHeadsSQL = `DELETE FROM workflow_change_heads h
+		  WHERE h.tenant_id = $1 AND h.changed_at < $2
+		    AND NOT EXISTS (SELECT 1 FROM workflow_payloads p WHERE p.tenant_id = h.tenant_id AND p.id = h.run_id)`
+
+func collapseWhitespace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// assertStatementsMatchTheSweeper is the known-positive that the thing measured is the thing shipped: a change to the
+// sweeper's SQL makes the measurement fail instead of silently measuring a statement that no longer runs.
+func assertStatementsMatchTheSweeper(t *testing.T) {
+	t.Helper()
+	src, err := os.ReadFile("store_change_feed_sweep.go") // go test's working directory is the package directory
+	if err != nil {
+		t.Fatalf("reading the sweeper: %v", err)
+	}
+	collapsed := collapseWhitespace(string(src))
+	for _, s := range []string{sweepFindPSQL, sweepDeletePrefixSQL, sweepDeleteHeadsSQL} {
+		if !strings.Contains(collapsed, collapseWhitespace(s)) {
+			t.Fatalf("the measurement's statement is not the sweeper's any more: %q", firstLine(s))
+		}
+	}
+}
 
 var (
 	sweepExecTimeRe   = regexp.MustCompile(`Execution Time: ([0-9.]+) ms`)
@@ -312,13 +348,29 @@ func disableAutovacuum(t *testing.T, db *sql.DB) {
 	}
 }
 
+// sweepRealShape is Stage 1's measured row shape, which Stage 2 copies. low and high are length(state::text) less the
+// 9 bytes of the generator's JSON wrapper. highEvery is how many rows carry `high`, derived from the measured mean:
+// a uniform p50 seed would stand in for a distribution whose mean is about 4.9x its p50, and statement 2 is a
+// sequential scan, so its buffers scale with the mean width rather than the p50.
+type sweepRealShape struct {
+	low, high, highEvery, rowsPerRun int64
+}
+
+// stage1FallbackShape is the shape the page records for Stage 1, used only when CLEAT_FEED_MEASURE_ONLY cuts Stage 1
+// (the digit_boundary case does not need the real stage, and re-running it should not need 2,000 store calls).
+var stage1FallbackShape = sweepRealShape{low: 5, high: 226, highEvery: 4, rowsPerRun: 4}
+
 // seedSynthetic builds the feed at the shape Stage 1 reported. Order: instances → payloads → heads → feed rows →
 // ANALYZE. The feed switch is never turned on here (a synthetic workflow_payloads insert with it on would fire the
 // 016 trigger and write real feed rows); the measured statements do not read the switch.
-func seedSynthetic(t *testing.T, db *sql.DB, rows int64, spanDays, tenants int, stateBytes, rowsPerRun int64, base uint64) {
+func seedSynthetic(t *testing.T, db *sql.DB, rows int64, spanDays, tenants int, shape sweepRealShape, base uint64) {
 	t.Helper()
+	rowsPerRun := shape.rowsPerRun
 	if rows%rowsPerRun != 0 {
 		t.Fatalf("SEED: %d rows is not a multiple of rows_per_run=%d", rows, rowsPerRun)
+	}
+	if shape.highEvery < 1 {
+		t.Fatalf("SEED: highEvery=%d is not a positive stride", shape.highEvery)
 	}
 	runs := rows / rowsPerRun
 	step := func(name, query string, args ...any) {
@@ -355,6 +407,8 @@ SELECT ('00000000-0000-0000-0000-' || lpad(((r % $2) + 1)::text, 12, '0'))::uuid
 
 	// seq is written explicitly (OVERRIDING SYSTEM VALUE) so the (xid, seq) order is exactly generate_series order,
 	// whatever the parallel plan does. The inversion period MUST be coprime to rowsPerRun*tenants: 97 is prime.
+	// The state width is Stage 1's DISTRIBUTION, not its p50: one row in highEvery is `high` bytes and the rest `low`,
+	// so the mean width matches the measured mean. A seq scan's buffers scale with the mean, not the median.
 	step("changes", `
 INSERT INTO workflow_changes
        (tenant_id, def_name, run_id, change_seq, status, kind, changed_at, state, xid, seq)
@@ -366,29 +420,32 @@ SELECT ('00000000-0000-0000-0000-' || lpad(((((g - 1) / $2) % $3) + 1)::text, 12
        (ARRAY['running','done',NULL]::text[])[1 + (g - 1) % 3],
        (ARRAY['created','changed','changed','changed','deleted']::text[])[1 + (g - 1) % 5],
        now() - ($4::int * interval '1 day') * (1.0 - (g - 1)::float8 / $1),
-       jsonb_build_object('k', repeat('x', $5::int)),
-       (($6::bigint + g - CASE WHEN g % 97 = 0 THEN 5000 ELSE 0 END)::bigint)::text::xid8,
+       jsonb_build_object('k', repeat('x', CASE WHEN (g - 1) % $7 = $7 - 1 THEN $6::int ELSE $5::int END)),
+       (($8::bigint + g - CASE WHEN g % 97 = 0 THEN 5000 ELSE 0 END)::bigint)::text::xid8,
        g
-  FROM generate_series(1, $1) g`, rows, rowsPerRun, tenants, spanDays, stateBytes, int64(base))
+  FROM generate_series(1, $1) g`, rows, rowsPerRun, tenants, spanDays, shape.low, shape.high, shape.highEvery, int64(base))
 
 	step("sequence", `SELECT setval('workflow_changes_seq_seq', (SELECT max(seq) FROM workflow_changes))`)
 }
 
-func printSeedRow(t *testing.T, db *sql.DB, id string, rows int64, tenants int, spanDays int, rowsPerRun, stateBytes int64, seedMs int64, base uint64) {
+func printSeedRow(t *testing.T, db *sql.DB, id string, rows int64, tenants int, spanDays int, shape sweepRealShape, seedMs int64, base uint64, allowMixedDigits bool) {
 	t.Helper()
-	var minLen, maxLen sql.NullInt64
-	if err := db.QueryRow(`SELECT min(length(state::text)), max(length(state::text)) FROM workflow_changes`).Scan(&minLen, &maxLen); err != nil {
+	var minLen, maxLen, meanLen sql.NullFloat64
+	if err := db.QueryRow(`SELECT min(length(state::text)), max(length(state::text)), avg(length(state::text)) FROM workflow_changes`).
+		Scan(&minLen, &maxLen, &meanLen); err != nil {
 		t.Fatalf("reading the state width: %v", err)
 	}
 	var minDigits, maxDigits int64
 	if err := db.QueryRow(`SELECT min(length(xid::text)), max(length(xid::text)) FROM workflow_changes`).Scan(&minDigits, &maxDigits); err != nil {
 		t.Fatalf("reading the xid width: %v", err)
 	}
-	t.Logf("PGFEEDSWEEP|seed=%s|rows=%d|tenants=%d|span=%dd|rows_per_run=%d|statebytes_target=%d|state_len_min=%d|state_len_max=%d|xid_digits_min=%d|xid_digits_max=%d|seed_ms=%d|base_xid=%d|changes_bytes=%d|analyzed=yes",
-		id, rows, tenants, spanDays, rowsPerRun, stateBytes, minLen.Int64, maxLen.Int64, minDigits, maxDigits, seedMs, base,
+	t.Logf("PGFEEDSWEEP|seed=%s|rows=%d|tenants=%d|span=%dd|rows_per_run=%d|state_low=%d|state_high=%d|state_high_every=%d|state_len_min=%.0f|state_len_max=%.0f|state_len_mean=%.1f|xid_digits_min=%d|xid_digits_max=%d|seed_ms=%d|base_xid=%d|changes_bytes=%d|analyzed=yes",
+		id, rows, tenants, spanDays, shape.rowsPerRun, shape.low, shape.high, shape.highEvery, minLen.Float64, maxLen.Float64, meanLen.Float64,
+		minDigits, maxDigits, seedMs, base,
 		sweepCount(t, db, `SELECT pg_total_relation_size('workflow_changes')`))
 	// PRECONDITION for the arithmetic: text order equals numeric order only while every xid has the same digit count.
-	if minDigits != maxDigits {
+	// The digit_boundary case CROSSES a digit width on purpose, which is the defect it measures, so it is exempt.
+	if minDigits != maxDigits && !allowMixedDigits {
 		t.Fatalf("PRECONDITION: the seeded xids span %d..%d decimal digits, so statement 2's TEXT order (ORDER BY xid DESC resolves to the xid::text output column) does not agree with statement 3's numeric comparison; the deletion this case reports would not be the intended prefix", minDigits, maxDigits)
 	}
 }
@@ -456,6 +513,16 @@ type sweepCase struct {
 	txnReps       int
 	cutoffAdvance time.Duration // steady_1m_dayafter only: the next day's pass
 	boundRows     int64         // rows the BOUND must clear; defaults to rows. The day-after case reads a smaller table whose xids are still the original seed's.
+	baseOverride  uint64        // digit_boundary only: its seed crosses a decimal digit boundary on purpose
+}
+
+// caseBase is the xid base this case seeds above. Every case but digit_boundary uses the run's one base, so the
+// visibility-bound precondition in runRealStage covers them.
+func caseBase(base uint64, cfg sweepCase) uint64 {
+	if cfg.baseOverride != 0 {
+		return cfg.baseOverride
+	}
+	return base
 }
 
 type sweepCaseRow struct {
@@ -682,7 +749,7 @@ func sweepDiscarded(reps int) int {
 // controlBinding is the known-positive that the parameter values reach the planner and the executor. Control 3
 // (changed_at, which has statistics) decides; control 2 (xid8, which may have none) is recorded beside it — a weak
 // discriminator must not halt a correct run.
-func controlBinding(t *testing.T, ctx context.Context, db *sql.DB, conn *sql.Conn, tenant string, cutoff time.Time, bound string) {
+func controlBinding(t *testing.T, ctx context.Context, conn *sql.Conn, tenant string, cutoff time.Time, bound string) {
 	t.Helper()
 	estBound1, planBound1 := explainEstimate(t, ctx, conn, sweepFindPSQL, tenant, cutoff, "1")
 	estReal, planReal := explainEstimate(t, ctx, conn, sweepFindPSQL, tenant, cutoff, bound)
@@ -700,20 +767,21 @@ func controlBinding(t *testing.T, ctx context.Context, db *sql.DB, conn *sql.Con
 }
 
 // runSeededCase prepares one synthetic database and measures it.
-func runSeededCase(t *testing.T, cfg sweepCase, rowsPerRun, stateBytes int64, base uint64) {
+func runSeededCase(t *testing.T, cfg sweepCase, shape sweepRealShape, base uint64) {
 	t.Helper()
 	if cutByEnv(cfg.id) {
 		t.Logf("PGFEEDSWEEP|case=%s|UNMEASURED (cut: %s; re-run without it in CLEAT_FEED_MEASURE_SKIP)", cfg.id, cfg.id)
 		return
 	}
+	base = caseBase(base, cfg)
 	db := bootstrapScratchDB(t, "cleat_feed_measure_"+cfg.id)
 	dropCandidateIndexes(t, db)
 	disableAutovacuum(t, db)
 	start := time.Now()
-	seedSynthetic(t, db, cfg.rows, cfg.spanDays, cfg.tenants, stateBytes, rowsPerRun, base)
+	seedSynthetic(t, db, cfg.rows, cfg.spanDays, cfg.tenants, shape, base)
 	seedMs := time.Since(start).Milliseconds()
 	vacuumAnalyze(t, db, "workflow_changes", "workflow_change_heads", "workflow_payloads", "workflow_instances")
-	printSeedRow(t, db, cfg.id, cfg.rows, cfg.tenants, cfg.spanDays, rowsPerRun, stateBytes, seedMs, base)
+	printSeedRow(t, db, cfg.id, cfg.rows, cfg.tenants, cfg.spanDays, shape, seedMs, base, cfg.baseOverride != 0)
 	controlInversions(t, db, cfg.id, cfg.tenants)
 	if cfg.id == "first_100k" {
 		ctx := context.Background()
@@ -726,11 +794,11 @@ func runSeededCase(t *testing.T, cfg sweepCase, rowsPerRun, stateBytes int64, ba
 		if err := db.QueryRow(`SELECT now() - retention FROM change_feed_meta`).Scan(&cutoff); err != nil {
 			t.Fatalf("reading the cutoff: %v", err)
 		}
-		controlBinding(t, ctx, db, conn, sweepTenantUUID(1), cutoff, strconv.FormatUint(base+uint64(cfg.rows)+1000, 10))
+		controlBinding(t, ctx, conn, sweepTenantUUID(1), cutoff, strconv.FormatUint(base+uint64(cfg.rows)+1000, 10))
 	}
-	measureCase(t, db, cfg, rowsPerRun, base)
+	measureCase(t, db, cfg, shape.rowsPerRun, base)
 	if cfg.id == "steady_1m" {
-		measureIndexCandidates(t, db, cfg, rowsPerRun, base)
+		measureIndexCandidates(t, db, cfg, shape.rowsPerRun, base)
 	}
 	// Shape B's operator-facing upgrade cost: the CREATE INDEX build time at 5,000,000 rows. It is produced only when
 	// asked for by name, because it is expensive and only one candidate ships.
@@ -759,6 +827,15 @@ func runSeededCase(t *testing.T, cfg sweepCase, rowsPerRun, stateBytes int64, ba
 }
 
 func cutByEnv(id string) bool {
+	if only := strings.TrimSpace(os.Getenv("CLEAT_FEED_MEASURE_ONLY")); only != "" {
+		keep := false
+		for _, c := range strings.Split(only, ",") {
+			if strings.TrimSpace(c) == id {
+				keep = true
+			}
+		}
+		return !keep
+	}
 	for _, c := range strings.Split(os.Getenv("CLEAT_FEED_MEASURE_SKIP"), ",") {
 		if strings.TrimSpace(c) == id {
 			return true
@@ -845,7 +922,10 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 			var txMs float64
 			start := time.Now()
 			inSweepTx(t, ctx, conn, tenant, func() {
-				_ = explainAnalyze(t, ctx, conn, sweepFindPSQL, tenant, cutoff, bound)
+				// ONE execution of statement 2, whose own result feeds statement 3 — the same protocol as the
+				// baseline transaction in measureCase, so the two transaction columns are comparable. (An earlier
+				// revision ran an EXPLAIN ANALYZE here as well, charging both candidates an extra statement-2
+				// execution the baseline did not pay.)
 				var x sql.NullString
 				var s sql.NullInt64
 				if err := conn.QueryRowContext(ctx, sweepFindPSQL, tenant, cutoff, bound).Scan(&x, &s); err == nil {
@@ -898,7 +978,7 @@ func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 		runtime.GOOS, runtime.GOARCH, runtime.Version(), pgVersion, sweepLoadAverage())
 
 	// ---- Stage 1: REAL rows, written by the 016 triggers.
-	stateBytes, rowsPerRun, base := runRealStage(t)
+	shape, base := runRealStage(t)
 
 	// ---- Stage 2: SYNTHETIC, labelled.
 	cases := []sweepCase{
@@ -907,6 +987,17 @@ func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 		{id: "steady_1m_20tenants", rows: 1_000_000, spanDays: 8, tenants: 20, delReps: 5, txnReps: 5},
 		{id: "steady_1m_200tenants", rows: 1_000_000, spanDays: 8, tenants: 200, delReps: 5, txnReps: 5},
 		{id: "first_5m", rows: 5_000_000, spanDays: 30, tenants: 1, firstSweep: true, delReps: 1, txnReps: 1},
+	}
+	// The digit_boundary case is opt-in: its seed deliberately crosses a decimal digit width, which the other cases
+	// assert cannot happen to them. It is the re-derivation of the page's "the plan is a sort" consequence, and it
+	// needs only its own small table — `CLEAT_FEED_MEASURE_ONLY=digit_boundary` keeps the run to seconds.
+	if raw := strings.TrimSpace(os.Getenv("CLEAT_FEED_MEASURE_XID_BASE")); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || n == 0 {
+			t.Fatalf("CLEAT_FEED_MEASURE_XID_BASE=%q is not a positive xid", raw)
+		}
+		cases = append(cases, sweepCase{id: "digit_boundary", rows: 100_000, spanDays: 30, tenants: 1,
+			firstSweep: true, delReps: 1, txnReps: 1, baseOverride: n})
 	}
 	// first_1m runs with its day-after case inside ONE subtest: a second bootstrapScratchDB with the same name would
 	// DROP the database and rebuild it, destroying the committed first sweep the day-after case is defined on.
@@ -920,12 +1011,12 @@ func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 		dropCandidateIndexes(t, db)
 		disableAutovacuum(t, db)
 		start := time.Now()
-		seedSynthetic(t, db, cfg.rows, cfg.spanDays, cfg.tenants, stateBytes, rowsPerRun, base)
+		seedSynthetic(t, db, cfg.rows, cfg.spanDays, cfg.tenants, shape, base)
 		seedMs := time.Since(start).Milliseconds()
 		vacuumAnalyze(t, db, "workflow_changes", "workflow_change_heads", "workflow_payloads", "workflow_instances")
-		printSeedRow(t, db, cfg.id, cfg.rows, cfg.tenants, cfg.spanDays, rowsPerRun, stateBytes, seedMs, base)
+		printSeedRow(t, db, cfg.id, cfg.rows, cfg.tenants, cfg.spanDays, shape, seedMs, base, false)
 		controlInversions(t, db, cfg.id, cfg.tenants)
-		measureCase(t, db, cfg, rowsPerRun, base)
+		measureCase(t, db, cfg, shape.rowsPerRun, base)
 
 		// ---- §2.6.2: ONE committed first sweep, so the day-after case has the table it is defined on.
 		commitFirstSweep(t, db, sweepTenantUUID(1), base+uint64(cfg.rows)+1000)
@@ -939,13 +1030,13 @@ func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 		// would put it below them and the case would find no P.
 		dayAfter := sweepCase{id: "steady_1m_dayafter", rows: left, spanDays: 8, tenants: 1,
 			cutoffAdvance: 24 * time.Hour, delReps: 5, txnReps: 5, boundRows: cfg.rows}
-		measureCase(t, db, dayAfter, rowsPerRun, base)
+		measureCase(t, db, dayAfter, shape.rowsPerRun, base)
 	})
 
 	for _, cfg := range cases {
 		cfg := cfg
 		t.Run(cfg.id, func(t *testing.T) {
-			runSeededCase(t, cfg, rowsPerRun, stateBytes, base)
+			runSeededCase(t, cfg, shape, base)
 		})
 	}
 }
@@ -1000,14 +1091,17 @@ func commitFirstSweep(t *testing.T, db *sql.DB, tenant string, bound uint64) {
 }
 
 // runRealStage creates runs through the store with the feed on, so the 016 triggers write the rows, then reports the
-// rows' SHAPE — the only numbers Stage 2 copies. It returns Stage 1's p50 state width (less the 9 bytes of the
-// generator's JSON wrapper), the rows-per-run mode, and the xid base the synthetic seed sits above.
-func runRealStage(t *testing.T) (stateBytes, rowsPerRun int64, base uint64) {
+// rows' SHAPE — the only numbers Stage 2 copies. It returns that shape (the p50 and p90 state widths less the 9 bytes
+// of the generator's JSON wrapper, the stride that reproduces their mean, and the rows-per-run mode) and the xid base
+// the synthetic seed sits above.
+func runRealStage(t *testing.T) (shape sweepRealShape, base uint64) {
 	t.Helper()
 	if cutByEnv("real") {
-		t.Log("PGFEEDSWEEP|stage=real|UNMEASURED (cut)")
-		// fall back to the plan's defaults so the synthetic cases can still run
-		return 210, 4, sweepXIDBase
+		t.Logf("PGFEEDSWEEP|stage=real|UNMEASURED (cut: synthetic cases copy the page's recorded shape "+
+			"low=%d high=%d every=%d rows_per_run=%d)", stage1FallbackShape.low, stage1FallbackShape.high,
+			stage1FallbackShape.highEvery, stage1FallbackShape.rowsPerRun)
+		// Fall back to the page's recorded shape so the synthetic cases can still run.
+		return stage1FallbackShape, sweepXIDBase
 	}
 	store, db, schema := newFeedStore(t, "cleat_feed_measure_real", false)
 	enableFeed(t, db, schema)
@@ -1101,13 +1195,31 @@ SELECT count(*) FILTER (WHERE prev IS NOT NULL AND changed_at < prev) FROM o`).S
 	if mode%inversionPeriod == 0 {
 		t.Fatalf("rows_per_run=%d shares a factor with the inversion period %d; the inversions would land in a subset of tenants", mode, inversionPeriod)
 	}
-	sb := int64(p50) - 9 // {"k": "…"} around repeat('x', n) is 9 bytes of jsonb text
-	if sb < 1 {
-		sb = 1
+	// {"k": "…"} around repeat('x', n) is 9 bytes of jsonb text.
+	low, high := int64(p50)-9, int64(p90)-9
+	if low < 1 {
+		low = 1
 	}
+	if high < low {
+		high = low
+	}
+	// Stage 2 copies the DISTRIBUTION, not just the median: one row in highEvery carries the p90 width and the rest
+	// the p50 width, so the mean width — which is what a sequential scan's buffers scale with — matches the measured
+	// mean. Without statistics to fit, the fraction comes from the three percentiles themselves.
+	highEvery := int64(1)
+	if meanLen > p50 && p90 > p50 {
+		highEvery = int64(math.Round((p90 - p50) / (meanLen - p50)))
+	}
+	if highEvery < 2 {
+		highEvery = 2
+	}
+	// +9 for the generator's {"k": "…"} wrapper, so this is comparable with the measured length(state::text) mean.
+	t.Logf("PGFEEDSWEEP|stage=real|shape_copied|state_low=%d|state_high=%d|state_high_every=%d|seed_text_mean=%.1f|"+
+		"measured_text_mean=%.1f|rows_per_run=%d", low, high, highEvery,
+		(float64(highEvery-1)*float64(low)+float64(high))/float64(highEvery)+9, meanLen, mode)
 	xmin := feedXmin(t, db)
 	if sweepXIDBase <= xmin {
 		t.Fatalf("PRECONDITION: the seed base %d is not above the live visibility bound %d", sweepXIDBase, xmin)
 	}
-	return sb, mode, sweepXIDBase
+	return sweepRealShape{low: low, high: high, highEvery: highEvery, rowsPerRun: mode}, sweepXIDBase
 }

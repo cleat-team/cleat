@@ -20,14 +20,14 @@ The bars were fixed **before** the measurement and are proposals, not derived fr
 
 | bar | fixed value | measured at the bar case | met? |
 |---|---|---|---|
-| (a) statement 2 (find P) execution time | > 250 ms | **32.1 ms** (median of 4, first discarded) | **no** (13 % of the bar) |
-| (b) the whole sweep transaction (2+3+6) | > 5 s | **150.0 ms** (median of 4) | **no** (3 %) |
-| (c) statement 2 buffers (shared hit + read) | > 50,000 | **17,944** (9,354 hit + 8,590 read) | **no** (36 %) |
+| (a) statement 2 (find P) execution time | > 250 ms | **37.0 ms** (median of 4, first discarded) | **no** (15 % of the bar) |
+| (b) the whole sweep transaction (2+3+6) | > 5 s | **153.5 ms** (median of 4) | **no** (3 %) |
+| (c) statement 2 buffers (shared hit + read) | > 50,000 | **25,086** (7,797 hit + 17,289 read) | **no** (50 %) |
 
 **Shape A: no index ships.** No bar is met, and none is within 20 % of its value, so the "ambiguous" rule in the task
-does not apply either. The cost does grow with the feed: at 5,000,000 rows the same statement 2 takes **395.0 ms** and
-**89,373 buffers**, both past bars (a) and (c) — the bars are fixed at 1,000,000, so that is reported and decides
-nothing (section 4).
+does not apply either — bar (c) is the closest at 50 %, and the band that would make it ambiguous is 40,000–60,000.
+The cost does grow with the feed: at 5,000,000 rows the same statement 2 takes **421.3 ms** and **125,086 buffers**,
+both past bars (a) and (c) — the bars are fixed at 1,000,000, so that is reported and decides nothing (section 4).
 
 ## 1. Known positives, first
 
@@ -41,12 +41,12 @@ restored run is green. Without it a change to the sweeper would leave the page m
 
 **1b. The seed puts the boundary where it says.** MEASURED, every seeded case: `first_1m` 1,000,000 rows and statement 2's
 `Rows Removed by Filter` 233,331, i.e. the 7/30 of a 30-day span newer than the 7-day cutoff; `steady_1m` 1,000,000 rows
-and 874,992 removed (7/8 of an 8-day span); `first_5m` 5,000,000 rows and 1,166,622 removed. Statement 3 deletes the
-matching prefix: 766,721 rows (76.67 % of `first_1m`), 125,059 (12.51 % of `steady_1m`), 3,833,430 (76.67 % of
+and 874,992 removed (7/8 of an 8-day span); `first_5m` 5,000,000 rows and 1,166,613 removed. Statement 3 deletes the
+matching prefix: 766,722 rows (76.67 % of `first_1m`), 125,060 (12.51 % of `steady_1m`), 3,833,437 (76.67 % of
 `first_5m`).
 
 **1c. Statement 6's denominator, tenant-scoped.** MEASURED on every run, `deleted` beside the tenant's own head count:
-500 / 2,500 / 50,000 on the fresh one-tenant seeds, 50,000 of 250,000 (`first_1m`), 2,500 of 12,500
+5,000 / 50,000 / 250,000 on the fresh one-tenant seeds (`first_100k` / `first_1m` / `first_5m`), 2,500 of 12,500
 (`steady_1m_20tenants`) and 250 of 1,250 (`steady_1m_200tenants`) — **20.00 % in every case**. On `steady_1m_dayafter`,
 whose table the committed first sweep already stripped, `deleted=0 heads_rows_t1=200000` — the correct steady-state
 answer, not a failed control. (The whole-table denominator is a different population on a multi-tenant table and would
@@ -63,12 +63,12 @@ and `ORDER BY xid` resolves to the **SELECT-list output column** named `xid`, wh
 PostgreSQL therefore sorts the decimal **strings**, and the primary key `(xid, seq)` cannot serve that order. The plan at
 the bar case (MEASURED, `EXPLAIN (ANALYZE, BUFFERS, SETTINGS)`, first repetition):
 
-    Limit  (cost=26677.85..26677.97 rows=1 width=40) (actual time=30.457..32.294 rows=1 loops=1)
-      Buffers: shared hit=8970 read=8974 written=96
-      ->  Gather Merge  (cost=26677.85..39095.78 rows=106432 width=40) (actual time=30.456..32.293 rows=1 loops=1)
+    Limit  (cost=33801.71..33801.83 rows=1 width=40) (actual time=41.981..43.951 rows=1 loops=1)
+      Buffers: shared hit=7413 read=17673 written=71
+      ->  Gather Merge  (cost=33801.71..45796.35 rows=102804 width=40) (actual time=41.980..43.950 rows=1 loops=1)
             Workers Planned: 2
             Workers Launched: 2
-            ->  Sort  (cost=25677.83..25810.87 rows=53216 width=40) (actual time=25.721..25.721 rows=1 loops=3)
+            ->  Sort  (cost=32801.69..32930.19 rows=51402 width=40) (actual time=35.559..35.559 rows=1 loops=3)
                   Sort Key: ((xid)::text) DESC, seq DESC
                   Sort Method: top-N heapsort  Memory: 25kB
                   ->  Parallel Seq Scan on workflow_changes  (...)
@@ -90,6 +90,15 @@ not change statement 2's **plan**, which sorts in either regime. Fixing the stat
 giving the output column a different name) is a change to the sweeper's SQL, which this task does not make — it is under
 "Not done" in the pull request.
 
+Re-derive it with the committed generator, which takes the base as an env knob; the case's own row prints
+`p_xid=`/`p_seq=` and `control=stmt3|deleted=`, and it is the only case that runs:
+
+```sh
+CLEAT_TEST_POSTGRES="postgres://postgres:postgres@127.0.0.1:$PORT/cleat?sslmode=disable" \
+CLEAT_FEED_MEASURE_ONLY=digit_boundary CLEAT_FEED_MEASURE_XID_BASE=1000000 \
+  go test ./engine/ -tags pgfeedmeasure -run '^TestTheChangeFeedSweepsScanCost$' -count=1 -v -timeout 30m
+```
+
 **1e. The parameter values reach the planner, and the cutoff is one of them.** MEASURED: statement 2 with `$3 = 1`
 returns 0 rows and with the real bound 1 row, and the two plans differ (`same_plan=false`); with `$2 = now() - 60 days`
 and `$2 = now() + 1 day` the plans differ. `plan_cache_mode=auto` is printed on every row, and parameters bind through
@@ -97,16 +106,16 @@ and `$2 = now() + 1 day` the plans differ. `plan_cache_mode=auto` is printed on 
 `pg_prepared_statements` is never used (the plan's PREPARE alternative would have risked a generic plan).
 
 **1f. The per-tenant inversion control.** MEASURED on every seeded case; every tenant with ≥ 500 rows lies in
-[0.5 %, 2.0 %]. The one-tenant cases: 1.030 %. The 20-tenant case: **every** tenant 1.030 % (`inversions=515` of 50,000
-each). The 200-tenant case: min 0.980 %, median 1.040 %, max 1.040 %. A global fraction reads ≈1 % even when every
-inversion sits in one tenant, which is the aliasing this control exists to catch (and did catch, in an earlier
-revision: `g % 100` at 20 tenants put every inversion in tenant 20).
+[0.5 %, 2.0 %]. The one-tenant cases: 1.031 %. The 20-tenant case: **every** tenant 1.030–1.032 %
+(`inversions=515` or `516` of 50,000 each). The 200-tenant case: min 0.980 %, median 1.040 %, max 1.040 %. A global
+fraction reads ≈1 % even when every inversion sits in one tenant, which is the aliasing this control exists to catch
+(and did catch, in an earlier revision: `g % 100` at 20 tenants put every inversion in tenant 20).
 
 ## 2. Method
 
-**The three statements.** Verbatim from `engine/store_change_feed_sweep.go` (read at `e6c4ca13`: step 2 at `:68-71`,
-step 3 at `:83-85`, step 6 at `:133-136`), held once in `engine/the_change_feed_sweep_statements_test.go` and checked
-against the sweeper on every run:
+**The three statements.** Verbatim from `engine/store_change_feed_sweep.go` (read at `e6c4ca13`; the PR's comment edit
+to that file's header shifts the lines, and the fidelity check compares text rather than line numbers), held in the
+measurement file itself and checked against the sweeper on every run:
 
     -- statement 2, find P
     SELECT xid::text, seq FROM workflow_changes
@@ -128,16 +137,20 @@ FROM generate_series` into `workflow_changes`, copying Stage 1's row shape. **Th
 (histogram `4:2000` — every run, no spread), `length(state::text)` **p50 14**, p90 235, max 235, mean 68.8
 (`pad_bytes_chosen=200`; the **unpadded** p50 is also 14 — the small states dominate), **1** distinct `def_name` (the
 harness deploys one definition), 2 distinct `kind`, **0** adjacent `(xid asc)` pairs whose `changed_at` goes backwards,
-table 2,826,240 bytes, wall 18.9 s. The feed is **unsealed** (`newFeedStore(…, false)`), so that width is an unsealed
+table 2,818,048 bytes, wall 16.5 s. The feed is **unsealed** (`newFeedStore(…, false)`), so that width is an unsealed
 state's.
 
-**Stage 2's parameters, and which are chosen.** `rows_per_run=4` is Stage 1's measured mode. `$statebytes=5` is
-`p50(state text) - 9` (the 9 bytes of the generator's `{"k": "…"}` wrapper), so the generated rows' `length(state::text)`
-is 14 — the same as Stage 1's real p50, and the seed row prints `state_len_min=14 state_len_max=14` as the control.
-**30 days of span and a 1-in-97 inversion are CHOSEN**, not from the design: section 6 of `docs/design/change-feed.md`
-describes the inversion phenomenon and gives no rate or span. 97 is prime, so it is coprime to `rowsPerRun·tenants` for
-every tenant count used (asserted in the test). `def_name` is spread over 10 definitions (Stage 1 wrote one); the
-statements never filter on it, so it only widens the poll index.
+**Stage 2's parameters, and which are chosen.** `rows_per_run=4` is Stage 1's measured mode. The **state width copies
+Stage 1's distribution, not its median**: one row in four carries the p90 width and the rest the p50 width, each less
+the 9 bytes of the generator's `{"k": "…"}` wrapper, so the generated rows' mean `length(state::text)` is **69.2**
+against Stage 1's **68.8** (the seed row prints `state_len_min=14 state_len_max=235 state_len_mean=69.2` as the
+control). The stride is derived from the three measured percentiles — `(p90 - p50) / (mean - p50)` = 4.0 — rather than
+hardcoded. This matters because statement 2 is a sequential scan: its buffers scale with the **mean** row width, not
+the median, and a uniform p50 seed understates them (an earlier revision seeded 14 bytes uniformly and read 17,944
+buffers, 72 % of this run's 25,086). **30 days of span and a 1-in-97 inversion are CHOSEN**, not from the design:
+section 6 of `docs/design/change-feed.md` describes the inversion phenomenon and gives no rate or span. 97 is prime, so
+it is coprime to `rowsPerRun·tenants` for every tenant count used (asserted in the test). `def_name` is spread over 10
+definitions (Stage 1 wrote one); the statements never filter on it, so it only widens the poll index.
 
 **The generator, in full** (committed in `seedSynthetic`; order instances → payloads → heads → feed rows → ANALYZE):
 
@@ -163,7 +176,8 @@ SELECT ('00000000-0000-0000-0000-' || lpad(((r % $2) + 1)::text, 12, '0'))::uuid
   FROM generate_series(0, $1 - 1) r;
 
 -- 4. feed rows. seq is explicit (OVERRIDING SYSTEM VALUE) so (xid, seq) order is generate_series order.
---    $1 rows, $2 rowsPerRun, $3 tenants, $4 spanDays, $5 stateBytes, $6 xid base.
+--    $1 rows, $2 rowsPerRun, $3 tenants, $4 spanDays, $5 state p50, $6 state p90, $7 high-width stride, $8 xid base.
+--    One row in $7 carries the p90 width, the rest the p50: Stage 1's distribution, so the mean width matches.
 INSERT INTO workflow_changes
        (tenant_id, def_name, run_id, change_seq, status, kind, changed_at, state, xid, seq)
 OVERRIDING SYSTEM VALUE
@@ -174,8 +188,8 @@ SELECT ('00000000-0000-0000-0000-' || lpad(((((g - 1) / $2) % $3) + 1)::text, 12
        (ARRAY['running','done',NULL]::text[])[1 + (g - 1) % 3],
        (ARRAY['created','changed','changed','changed','deleted']::text[])[1 + (g - 1) % 5],
        now() - ($4::int * interval '1 day') * (1.0 - (g - 1)::float8 / $1),
-       jsonb_build_object('k', repeat('x', $5::int)),
-       (($6::bigint + g - CASE WHEN g % 97 = 0 THEN 5000 ELSE 0 END)::bigint)::text::xid8,
+       jsonb_build_object('k', repeat('x', CASE WHEN (g - 1) % $7 = $7 - 1 THEN $6::int ELSE $5::int END)),
+       (($8::bigint + g - CASE WHEN g % 97 = 0 THEN 5000 ELSE 0 END)::bigint)::text::xid8,
        g
   FROM generate_series(1, $1) g;
 
@@ -210,14 +224,16 @@ writing statement's repetitions — on the table it dirtied — and **none** bet
 nothing). A rolled-back `DELETE` leaves no dead tuples but does clear the visibility map, which is what the VACUUM
 settles.
 
-**The first sweeps run one repetition, not five**, where their `DELETE` does: the task calls the first sweep "the worst
-case, run once", and 5 × 770 k / 3.83 M deletes plus a VACUUM each is outside the budget. Those rows print `reps=1
-discarded=0`. Statement 6 still runs 5.
+**The large first sweeps run one repetition, not five**, where their `DELETE` does: the task calls the first sweep "the
+worst case, run once", and 5 × 770 k / 3.83 M deletes plus a VACUUM each is outside the budget. Those rows print
+`reps=1 discarded=0`. `first_100k` is small enough to run five, and does. Statement 6 still runs 5 everywhere.
 
 **Statement 3's P is read once, before the timed transaction.** In the timed transaction (bar (b)) statement 2 runs and
 **its own result feeds statement 3** — one execution, exactly as the sweeper does — so the untimed pre-read is not
 charged to bar (b). The transaction row prints both the wall time and the sum of its statements' execution times as a
-second derivation that can disagree (they agree within 1 % on every row).
+second derivation that can disagree: the wall exceeds the sum by 2–3 ms on every row, which is the `BEGIN`,
+`set_config` and `ROLLBACK` overhead. As a percentage that is under 6 % except the 200-tenant transaction (9.4 ms
+against 7.7 ms), where those fixed milliseconds are most of the scale.
 
 **The visibility bound.** `$3` is set above every seeded xid (`base + rows + 1000`, printed `bound=` on every row) and
 the seed's base is 20,000,000, far above a fresh container's live `pg_snapshot_xmin`. No transaction ids are burned. In
@@ -238,34 +254,38 @@ tables so a background autovacuum cannot move pages mid-table. Every row prints 
 
 ## 3. Results
 
-Buffers are `shared hit` + `shared read`; `deleted` is the rows the DELETE removed; `removed_by_filter` is the plan's
-`Rows Removed by Filter` (loops-corrected). Medians of 4. Machine load average at the bar case: 5.89, 3.89, 2.94 over 1,
-5 and 15 minutes — **a shared machine, so times are not comparable across runs**.
+**Times** are medians of 4 (the first, cold-cache repetition discarded). **`buffers`** (`shared hit` + `shared read`)
+is read from the **last** repetition, not a median: `EXPLAIN` returns one plan per execution, and the counter is
+near-deterministic, but it is not the same repetition the median time comes from — so §1d's pasted first-repetition
+plan shows a slightly different hit/read split (7,413 / 17,673) from the table's (7,797 / 17,289) with the same total.
+`deleted` is the rows the DELETE removed; `removed_by_filter` is the plan's `Rows Removed by Filter` (loops-corrected).
+Machine load average at the bar case: 3.67, 3.14, 2.85 over 1, 5 and 15 minutes — **a shared machine, so times are not
+comparable across runs**.
 
 ### 3.1 The bar case and the other steady states
 
 | case | rows | stmt | median ms | buffers (hit+read) | deleted | removed by filter | plan |
 |---|---|---|---|---|---|---|---|
-| `steady_1m` (BAR) | 1,000,000 | 2 | **32.1** | **17,944** (9,354 / 8,590) | 0 | 874,992 | `Limit` → `Gather Merge` → `Sort` → `Parallel Seq Scan` |
-| `steady_1m` | 1,000,000 | 3 | 26.9 | 130,099 | 125,059 | 0 | `Bitmap Heap Scan` on `workflow_changes_pkey` |
-| `steady_1m` | 1,000,000 | 6 | 78.8 | 57,429 | 50,000 | 0 | `Hash Anti Join` over 2 `Seq Scan`s |
-| `steady_1m` | — | **2+3+6** | **150.0** | — | — | — | the whole transaction |
-| `steady_1m_20tenants` | 1,000,000 | 2 | 12.7 | 13,145 | 0 | 43,748 | `Bitmap Heap Scan` on `idx_workflow_changes_poll` + `Sort` |
-| `steady_1m_20tenants` | 1,000,000 | 3 | 3.4 | 10,035 | 6,255 | 0 | `Delete` |
-| `steady_1m_20tenants` | 1,000,000 | 6 | 11.1 | 9,982 | 2,500 | 190,000 | `Hash Anti Join` |
-| `steady_1m_20tenants` | — | 2+3+6 | 41.0 | — | — | — | |
+| `steady_1m` (BAR) | 1,000,000 | 2 | **37.0** | **25,086** (7,797 / 17,289) | 0 | 874,992 | `Limit` → `Gather Merge` → `Sort` → `Parallel Seq Scan` |
+| `steady_1m` | 1,000,000 | 3 | 27.4 | 131,884 | 125,060 | 0 | `Bitmap Heap Scan` on `workflow_changes_pkey` |
+| `steady_1m` | 1,000,000 | 6 | 91.4 | 57,429 | 50,000 | 0 | `Hash Anti Join` over 2 `Seq Scan`s |
+| `steady_1m` | — | **2+3+6** | **153.5** | — | — | — | the whole transaction |
+| `steady_1m_20tenants` | 1,000,000 | 2 | 10.6 | 13,142 | 0 | 43,748 | `Bitmap Heap Scan` on `idx_workflow_changes_poll` + `Sort` |
+| `steady_1m_20tenants` | 1,000,000 | 3 | 3.1 | 10,029 | 6,255 | 0 | `Delete` |
+| `steady_1m_20tenants` | 1,000,000 | 6 | 10.2 | 9,982 | 2,500 | 190,000 | `Hash Anti Join` |
+| `steady_1m_20tenants` | — | 2+3+6 | 48.1 | — | — | — | |
 | `steady_1m_200tenants` | 1,000,000 | 2 | 0.8 | 1,314 | 0 | 4,372 | `Bitmap Heap Scan` on the poll index + `Sort` |
-| `steady_1m_200tenants` | 1,000,000 | 3 | 0.3 | 1,006 | 628 | 0 | `Delete` |
-| `steady_1m_200tenants` | 1,000,000 | 6 | 6.0 | 4,038 | 250 | 199,000 | `Hash Anti Join` |
-| `steady_1m_200tenants` | — | 2+3+6 | 9.2 | — | — | — | |
-| `steady_1m_dayafter` | 233,278 | 2 | 18.5 | 17,944 (905 / 17,039) | 0 | 199,995 | `Sort` over a `Seq Scan` |
-| `steady_1m_dayafter` | 233,278 | 3 | 6.3 | 34,761 | 33,334 | 0 | `Delete` |
-| `steady_1m_dayafter` | 233,278 | 6 | 57.3 | 4,851 | **0** | 0 | `Hash Anti Join` |
-| `steady_1m_dayafter` | — | 2+3+6 | 84.4 | — | — | — | |
+| `steady_1m_200tenants` | 1,000,000 | 3 | 0.4 | 1,006 | 628 | 0 | `Delete` |
+| `steady_1m_200tenants` | 1,000,000 | 6 | 5.9 | 4,038 | 250 | 199,000 | `Hash Anti Join` |
+| `steady_1m_200tenants` | — | 2+3+6 | 9.4 | — | — | — | |
+| `steady_1m_dayafter` | 233,278 | 2 | 32.6 | 25,086 (795 / 24,291) | 0 | 199,995 | `Sort` over a `Seq Scan` |
+| `steady_1m_dayafter` | 233,278 | 3 | 47.8 | 59,217 | 33,334 | 0 | `Delete` |
+| `steady_1m_dayafter` | 233,278 | 6 | 63.9 | 4,851 | **0** | 0 | `Hash Anti Join` |
+| `steady_1m_dayafter` | — | 2+3+6 | 130.9 | — | — | — | |
 
 **The multi-tenant result is the opposite of the expectation stated before the measurement.** At a fixed table size the
 primary key has no tenant prefix, so statement 2 was expected to be roughly tenant-count-invariant while a
-`tenant_id`-leading index would fall as 1/T. Measured, statement 2's cost **falls** as tenants rise — 32.1 ms at 1
+`tenant_id`-leading index would fall as 1/T. Measured, statement 2's cost **falls** as tenants rise — 37.0 ms at 1
 tenant against 0.8 ms at 200 — because the planner switches from a `Parallel Seq Scan` over the whole table to a
 `Bitmap Heap Scan` on `idx_workflow_changes_poll (tenant_id, def_name, xid, seq)`, which fetches only the tenant's
 5,000 rows and then sorts them. The poll index does not serve the `ORDER BY`, but it serves the `tenant_id` filter. The
@@ -275,24 +295,29 @@ prediction was wrong; the numbers are what is reported.
 
 | case | rows | stmt | median ms | buffers | deleted | plan |
 |---|---|---|---|---|---|---|
-| `first_100k` | 100,000 | 2 | 16.4 | 1,783 | 0 | `Sort` over `Parallel Seq Scan` |
-| `first_100k` | 100,000 | 3 | 16.3 | 79,918 | 76,718 | `Seq Scan` + filter |
-| `first_100k` | 100,000 | 6 | 5.1 | 5,744 | 5,000 | `Hash Anti Join` |
-| `first_100k` | — | 2+3+6 | 38.7 | — | — | |
-| `first_1m` | 1,000,000 | 2 | 72.3 | 17,944 (9,529 / 8,415) | 0 | `Sort` over `Parallel Seq Scan` |
-| `first_1m` | 1,000,000 | 3 | 347.4 (reps=1) | 798,314 | 766,721 | `Delete` |
-| `first_1m` | 1,000,000 | 6 | 81.7 | 57,429 | 50,000 | `Hash Anti Join` |
-| `first_1m` | — | 2+3+6 | 438.6 (reps=1) | — | — | |
-| `first_5m` | 5,000,000 | 2 | **395.0** | **89,373** (9,524 / 79,849) | 0 | `Sort` over `Parallel Seq Scan` |
-| `first_5m` | 5,000,000 | 3 | 1,876.1 (reps=1) | 3,991,214 | 3,833,430 | `Delete` |
-| `first_5m` | 5,000,000 | 6 | 500.8 | 287,138 | 250,000 | `Hash Anti Join` |
-| `first_5m` | — | 2+3+6 | 3,230.5 (reps=1) | — | — | |
+| `first_100k` | 100,000 | 2 | 19.9 | 2,496 | 0 | `Sort` over `Parallel Seq Scan` |
+| `first_100k` | 100,000 | 3 | 16.9 | 81,177 | 76,718 | `Seq Scan` + filter |
+| `first_100k` | 100,000 | 6 | 5.3 | 5,744 | 5,000 | `Hash Anti Join` |
+| `first_100k` | — | 2+3+6 | 40.9 | — | — | |
+| `first_1m` | 1,000,000 | 2 | 75.3 | 25,086 (7,709 / 17,377) | 0 | `Sort` over `Parallel Seq Scan` |
+| `first_1m` | 1,000,000 | 3 | 620.8 (reps=1) | 810,932 | 766,722 | `Delete` |
+| `first_1m` | 1,000,000 | 6 | 82.6 | 57,429 | 50,000 | `Hash Anti Join` |
+| `first_1m` | — | 2+3+6 | 516.9 (reps=1) | — | — | |
+| `first_5m` | 5,000,000 | 2 | **421.3** | **125,086** (570 / 124,516) | 0 | `Sort` over `Parallel Seq Scan` |
+| `first_5m` | 5,000,000 | 3 | 2,789.4 (reps=1) | 4,054,314 | 3,833,437 | `Delete` |
+| `first_5m` | 5,000,000 | 6 | 516.1 | 287,138 | 250,000 | `Hash Anti Join` |
+| `first_5m` | — | 2+3+6 | 3,748.6 (reps=1) | — | — | |
 
-**Where the bars would be crossed.** At 5,000,000 rows statement 2 is 395.0 ms (bar (a) is 250 ms) and 89,373 buffers
-(bar (c) is 50,000); the first-sweep transaction is 3,230.5 ms, still under bar (b)'s 5 s. The cost between 1 M and 5 M
-grew 12.3× in time and 5× in buffers at 5× the rows, so the time growth is superlinear on this machine (the sort's
+**Where the bars would be crossed.** At 5,000,000 rows statement 2 is 421.3 ms (bar (a) is 250 ms) and 125,086 buffers
+(bar (c) is 50,000); the first-sweep transaction is 3,748.6 ms, still under bar (b)'s 5 s. The cost between 1 M and 5 M
+grew 11.4× in time and 5× in buffers at 5× the rows, so the time growth is superlinear on this machine (the sort's
 input grows; the bar-case 1 M plan read partly from cache). **The bars are fixed at 1,000,000 and this task does not
 move them**; a feed that reaches five million rows is a case for the maintainer, not for this measurement.
+
+`first_5m`'s row comes from a second run of that case alone, because the first run was invoked without
+`CLEAT_FEED_MEASURE_INDEX_BUILD_TIME` and the build timings below would otherwise have come from a different table
+instance. Its seed is the same shape (`state_len_mean=69.2`) and it prints `stage=real|UNMEASURED (cut)`, so the
+recorded Stage 1 shape was copied.
 
 ### 3.3 The candidate indexes, measured at the bar case before any choice
 
@@ -302,22 +327,30 @@ reproducible once a future migration exists.
 
 | candidate | index build (ms) | stmt 2 median ms | stmt 2 buffers | stmt 2 removed by filter | stmt 3 ms | transaction ms | plan |
 |---|---|---|---|---|---|---|---|
-| *(none — the baseline)* | — | 32.1 | 17,944 | 874,992 | 26.9 | 150.0 | `Sort` over `Parallel Seq Scan` |
-| `(tenant_id, xid, seq)` | 332 | 33.3 | 17,944 | 874,998 | 26.4 | 201.8 | **not used at all** — the plan is identical to the baseline |
-| `(tenant_id, changed_at, xid, seq)` | 286 | **22.6** | **3,800** | **0** | 32.2 | 166.1 | `Parallel Index Only Scan` on it, then `Sort` |
+| *(none — the baseline)* | — | 37.0 | 25,086 | 874,992 | 27.4 | 153.5 | `Sort` over `Parallel Seq Scan` |
+| `(tenant_id, xid, seq)` | 332 | 38.3 | 25,086 | 874,986 | 27.9 | 164.1 | **not used at all** — the plan is identical to the baseline |
+| `(tenant_id, changed_at, xid, seq)` | 233 | **20.1** | **4,730** | **0** | 28.6 | 141.8 | `Parallel Index Only Scan` on it, then `Sort` |
+
+**Both transaction columns use one statement-2 execution each** — the plain `QueryRowContext` whose result feeds
+statement 3, the same call the sweeper makes — so they are comparable. An earlier revision ran an extra
+`EXPLAIN ANALYZE` of statement 2 inside each candidate transaction and not in the baseline, which charged both
+candidates a full extra statement-2 execution (about 30 ms at this size) the baseline did not pay; the candidates'
+transaction numbers here are lower than that revision's for that reason, not because the indexes changed.
 
 **Neither candidate meets a bar, so neither ships.** The `changed_at`-leading index is the one that helps: it removes
-the 874,992-row filter rejection and cuts statement 2's buffers 4.7× and its time 1.4×, because the index carries the
-cutoff predicate — **but it cannot serve `ORDER BY xid::text DESC`, so the sort remains**, and the result is still 22.6
-ms and 3,800 buffers against bars of 250 ms and 50,000. The `tenant_id`-leading candidate is **not used**: the plan is
-the same `Sort` over a `Parallel Seq Scan` as the baseline, with the same 17,944 buffers and a cost estimate within
-0.03 %, so its 33.3 ms (and the transaction's 201.8 ms) is run-to-run noise on a shared machine, not a cost of the
+the 874,992-row filter rejection and cuts statement 2's buffers 5.3× and its time 1.8×, because the index carries the
+cutoff predicate — **but it cannot serve `ORDER BY xid::text DESC`, so the sort remains**, and the result is still 20.1
+ms and 4,730 buffers against bars of 250 ms and 50,000. The `tenant_id`-leading candidate is **not used**: the plan is
+the same `Sort` over a `Parallel Seq Scan` as the baseline, with the same 25,086 buffers and a cost estimate within
+0.03 % (33,813.34 against 33,801.71), so its 38.3 ms is inside the baseline's own spread (35.6–38.8) and its 164.1 ms
+transaction overlaps the baseline's 149.6–158.5 at the edge — run-to-run noise on a shared machine, not a cost of the
 index. The direction is the one the issue predicted — a tenant-leading index cannot help at one tenant — though the
 baseline here is a sequential scan rather than the primary key, because the order is textual.
 
-**The `CREATE INDEX` build times for the operator-facing upgrade cost**: 332 ms and 286 ms at 1,000,000 rows; **1,994 ms**
-and **1,361 ms** at 5,000,000 rows (MEASURED, timed around the statement on `first_5m`'s table, then dropped). No
-migration ships, so these are recorded for whoever revisits the bar.
+**The `CREATE INDEX` build times for the operator-facing upgrade cost**: 332 ms and 233 ms at 1,000,000 rows; **2,214 ms**
+and **1,381 ms** at 5,000,000 rows (MEASURED, timed around the statement on `first_5m`'s table in the second run of
+that case, then dropped). The index entries do not carry `state`, so the wider seed does not change them; the heap
+scan the build performs does. No migration ships, so these are recorded for whoever revisits the bar.
 
 ## 4. What this did not measure
 
@@ -328,10 +361,11 @@ migration ships, so these are recorded for whoever revisits the bar.
 * **The seed is a freshly built, compact table.** A production steady-state table has been swept daily for months, so
   bloat and free space move some of statement 2's heap accesses from `shared hit` to `shared read`. Bar (c) counts hit +
   read, so the **verdict is robust to that; the time is optimistic.**
-* **The feed is unsealed and its state is small.** Stage 1's p50 `length(state::text)` is 14 bytes (p90 235, mean 68.8),
-  so the generated rows are 14 bytes of state. A deployment whose states are uniformly at the p90 is about 2.5× the
-  pages per row; statement 2 would read more buffers and more time. What would measure it: the same case with
-  `$statebytes=226`.
+* **The feed is unsealed, and its state width is Stage 1's distribution.** The seed copies p50 14 / p90 235 (one row in
+  four at the p90), and its mean `length(state::text)` is 69.2 against Stage 1's 68.8, so statement 2's buffers are read
+  at the measured mean width. A deployment whose state is **sealed**, or uniformly at the p90, is wider still: at the
+  p90 width uniformly, the page's own estimate is about 2.5× the pages per row, which would read more buffers than the
+  bar case's 25,086. What would measure it: seeding `state_high_every = 1` in `runRealStage`'s derived shape.
 * **The RLS-enforced plan.** The production plan with the policy's `tenant_id = cleat.assert_tenant_id()` qual is
   INFERRED, not measured.
 * **The commit and fsync part of the transaction.** The measured transaction rolls back, so it is a floor; the real one
@@ -348,19 +382,24 @@ migration ships, so these are recorded for whoever revisits the bar.
    `steady_1m_dayafter` (233,278 rows held).
 2. **The xid base is 20,000,000**, chosen so every seeded xid has eight decimal digits — see 1d. This is a property of
    the seed, not of the sweeper; the plan is a sort either way.
-3. **Two test files, not one.** `engine/the_change_feed_sweep_statements_test.go` is untagged (the three statements and
-   the fidelity helper, so a future plan-shape test can share them) and the measurement is behind
-   `//go:build pgfeedmeasure`. The contract's "one new measurement file" did not foresee the two-build split.
+3. **The bar-case seed copies Stage 1's state-width DISTRIBUTION, not a uniform width.** One row in four carries the
+   p90 width, so the mean is 69.2 bytes against Stage 1's 68.8; a uniform p50 seed would read 17,944 buffers — 72 %
+   of this run's 25,086, and 36 % of bar (c)'s value rather than 50 % — and would make bar (c) look further from its
+   bar than the measured mean width supports. Bar (c) is therefore read at the measured mean width, and a uniformly
+   p90 (or sealed) feed would read more — §4 says what would measure it.
 4. **A build-tagged file needs no skip-ledger fragment**: it has no skip site and fails rather than skipping when the DSN
    is unset.
-5. **The first sweeps run one repetition** (§2), and their medians are the single run.
+5. **The large first sweeps (`first_1m`, `first_5m`) run one repetition** (§2), and their medians are the single run;
+   `first_100k` runs five.
 6. **Both candidate indexes are always measured at the bar case** — there is no env gate; the decision needs them, and
    the extra work is a few seconds.
 7. **The 5 M `CREATE INDEX` build time** is produced only when `CLEAT_FEED_MEASURE_INDEX_BUILD_TIME` names a candidate
-   (this run used `both`); otherwise the row says UNMEASURED.
-8. **`removed_by_filter` is loops-corrected** so a parallel node's per-loop count is not read as a total.
-9. **`SETTINGS` printed one non-default setting**, `search_path = 'public, pg_temp'`, set by the scratch-database
-   applier. No planner setting was changed.
+   (this run used `both`, in a second run of `first_5m` alone); otherwise the row says UNMEASURED.
+8. **The digit-boundary case is opt-in** (`CLEAT_FEED_MEASURE_ONLY=digit_boundary` + `CLEAT_FEED_MEASURE_XID_BASE`), so
+   the default run does not carry a seed whose digit widths cross; §1d gives its command.
+9. **`removed_by_filter` is loops-corrected** so a parallel node's per-loop count is not read as a total.
+10. **`SETTINGS` printed one non-default setting**, `search_path = 'public, pg_temp'`, set by the scratch-database
+    applier. No planner setting was changed.
 
 ## Re-derivation
 
@@ -378,9 +417,10 @@ CLEAT_FEED_MEASURE_INDEX_BUILD_TIME=both \
 docker rm -f -v "$NAME"
 ```
 
-The run takes about 140 s and peaks at 773,586,944 bytes of RSS — 738 MiB (MEASURED, `/usr/bin/time -l`, 2026-12-05). It
-creates and drops its own scratch databases; it touches no other database. `CLEAT_FEED_MEASURE_SKIP` takes case ids, and
-`real` is Stage 1's id.
+The run takes about 149 s and peaks at 692,142,080 bytes of RSS — 660 MiB (MEASURED, `/usr/bin/time -l`, 2026-12-05). It
+creates and drops its own scratch databases; it touches no other database. `CLEAT_FEED_MEASURE_SKIP` cuts case ids,
+`CLEAT_FEED_MEASURE_ONLY` keeps only the ids it names (and cuts Stage 1, which then reports that it copied the recorded
+shape), and `real` is Stage 1's id.
 
 ```sh
 # the statement-fidelity check alone, no container (its mutant reddens it):
