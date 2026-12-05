@@ -1,0 +1,25 @@
+# READ (the census test beside this file):
+# Registered plugin functions the Java SDK's typed wrappers do not name.
+#
+# SHRINK-ONLY. The census in
+# a_python_plugin_wrapper_names_a_plugin_and_function_the_worker_registers_test.go
+# fails on any registered (plugin, function) pair that no wrapper calls and that
+# is NOT listed here, and fails when a listed pair gains a wrapper or stops being
+# registered -- so this file cannot rot in either direction. It is also the
+# reason that check can gate on the inverse direction at all.
+#
+# NO --update FLAG, deliberately: one would let a NEW gap be absorbed here in a
+# single command, which is the failure this check exists to catch. When the
+# census prints "delete this line", delete it by hand; when it prints
+# "registered pair with no wrapper", write a wrapper or add the line by hand in
+# the PR that registers the pair, with a justification. "Never grows" therefore
+# means "never grows by silence" -- a newly registered pair is listed on purpose,
+# not absorbed by a tool.
+#
+# One "plugin/function" per line, matching the names as the worker registers
+# them, sorted for clean diffs (nothing asserts the order).
+email-notify/check_status
+email-notify/send
+email-notify/send_template
+llm/chat_stream
+llm/list_models

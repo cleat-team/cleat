@@ -92,10 +92,10 @@ func registeredPluginFunctions(t *testing.T) map[string]map[string]bool {
 
 // wrapperSource is one SDK's typed plugin wrappers: the file that holds them,
 // every literal call shape that names a (plugin, function) pair in it, and the
-// baseline the inverse census reads. It is keyed by SDK so a later slice adds
-// Rust or Java by adding an entry rather than by editing the checks.
+// baseline the inverse census reads. READ: adding a typed SDK requires a table
+// entry rather than a separate copy of the checks.
 type wrapperSource struct {
-	sdk      string           // "python", "java"; later "rust"
+	sdk      string           // "python", "rust", "java"
 	file     string           // repo-root-relative
 	calls    []*regexp.Regexp // each must capture the plugin then the function
 	minCalls []int            // per-pattern extractor floors, same length as calls
@@ -109,9 +109,9 @@ type wrapperSource struct {
 //
 // Python names pairs through three literal call shapes; the cleat#3789
 // extractor knew only the first, which left llm/list_models and
-// llm/chat_stream unchecked and would report both as inverse gaps. Java's and
-// Rust's inverse censuses are a later slice (design row 18): Java has no
-// baseline yet, and Rust is not read at all.
+// llm/chat_stream unchecked and would report both as inverse gaps.
+// READ (design row 15 / section 9.3):
+// Python, Rust and Java each have a shrink-only inverse baseline.
 var pluginWrapperSources = []wrapperSource{
 	{
 		sdk:  "python",
@@ -121,16 +121,23 @@ var pluginWrapperSources = []wrapperSource{
 			regexp.MustCompile(`self\._h\.plugin_call\("([^"]+)",\s*"([^"]+)"`),
 			regexp.MustCompile(`self\._h\.plugin_call_streaming\("([^"]+)",\s*"([^"]+)"`),
 		},
-		minCalls: []int{13, 3, 1},
+		minCalls: []int{19, 3, 1},
 		baseline: filepath.Join("cmd", "cleat-worker", "plugin_wrapper_census_baseline_python.txt"),
 	},
 	{
 		sdk:      "java",
 		file:     filepath.Join("crates", "cleat-java", "src", "main", "java", "cleat", "Plugins.java"),
-		calls:    []*regexp.Regexp{regexp.MustCompile(`host\.pluginCall\("([^"]+)", "([^"]+)"`)},
-		minCalls: []int{12},
-		// S5 adds Java's baseline together with its inverse census.
-		baseline: "",
+		calls:    []*regexp.Regexp{regexp.MustCompile(`host\.pluginCall\(\s*"([^"]+)"\s*,\s*"([^"]+)"`)},
+		minCalls: []int{18},
+		baseline: filepath.Join("cmd", "cleat-worker", "plugin_wrapper_census_baseline_java.txt"),
+	},
+
+	{
+		sdk:      "rust",
+		file:     filepath.Join("crates", "cleat-sdk", "src", "plugins.rs"),
+		calls:    []*regexp.Regexp{regexp.MustCompile(`self\.host\.plugin_call\(\s*"([^"]+)",\s*"([^"]+)"`)},
+		minCalls: []int{18},
+		baseline: filepath.Join("cmd", "cleat-worker", "plugin_wrapper_census_baseline_rust.txt"),
 	},
 }
 
