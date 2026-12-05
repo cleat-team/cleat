@@ -1,16 +1,18 @@
 package auditlog
 
 // S1's chain tests (cleat#4543): two streams of one tenant have two chains, two heads,
-// two locks and two floors, and every statement reads only its own. Nothing writes a
-// domain row in production yet, so these tests are the only callers of streamDomain --
-// they append through the real path, which is why ensureHead and headsSeen are keyed on
-// (tenant, stream) here rather than in S3.
+// two locks and two floors, and every statement reads only its own. In S1 no production
+// code wrote a domain row, so these tests were the only callers of streamDomain; since S3
+// record_event is a production caller. They append through the real path, which is why
+// ensureHead and headsSeen are keyed on (tenant, stream).
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
+	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/google/uuid"
 )
@@ -112,6 +114,62 @@ func TestRetentionPrunesOneStream(t *testing.T) {
 		}
 		if domain := verifyStream(t, e, p, tenant, streamDomain); !domain.OK() || domain.Checked != 3 || domain.FloorSeq != 0 {
 			t.Errorf("the untouched domain chain: %+v (break %+v), want ok, 3 checked, floor 0", domain, domain.Break)
+		}
+	})
+}
+
+// TestADomainHeadLockDoesNotBlockAnAccessAppend is the first MEASUREMENT of the design's
+// hot-path claim (tenant-policy-audit-and-retention.md, its sections 4.6 and 10, which mark
+// it UNMEASURED): a domain append takes the DOMAIN chain's head lock, so it cannot queue an
+// HTTP append behind it. It measures that only -- not throughput, not latency under load.
+func TestADomainHeadLockDoesNotBlockAnAccessAppend(t *testing.T) {
+	forEachChainDialect(t, func(t *testing.T, e *chainEnv) {
+		p := e.plugin()
+		tenant := uuid.New()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+
+		// BOTH heads must exist before the lock is taken. With only the domain head present, a
+		// lock that wrongly keys on the tenant alone still grabs one row, the access head is
+		// created afterwards by ensureHead, and the test measures nothing while reading green.
+		appendStream(t, p, tenant, streamAccess, now)
+		appendStream(t, p, tenant, streamDomain, now)
+
+		// A second pool: the locking transaction must not share a connection with the append.
+		db, err := sql.Open(e.d.driver, e.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lockDB := &engine.SQLDBAdapter{DB: db, Dialect: e.d.dialect}
+		t.Cleanup(func() { _ = db.Close() })
+		ctx := plugin.ForTenant(context.Background(), tenant)
+		tx, err := lockDB.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the locking transaction: %v", err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback() }) // the lock lives as long as the transaction
+
+		var seq int64
+		var hash string
+		if err := plugin.ScanRow(tx.QueryRow(ctx, lockHeadSQL(e.d.dialect), tenant, streamDomain), &seq, &hash); err != nil {
+			t.Fatalf("lock the domain head: %v", err)
+		}
+		if seq != 1 {
+			t.Fatalf("the locked head is at seq %d, want 1: this is not the domain head", seq)
+		}
+
+		// The append is synchronous, so no goroutine is needed: if it blocks, this call blocks.
+		ctxAppend, cancel := context.WithTimeout(plugin.ForTenant(context.Background(), tenant), 10*time.Second)
+		defer cancel()
+		if err := p.appendChained(ctxAppend, chainEvent{tenantID: tenant, stream: streamAccess,
+			method: "GET", path: "/while-domain-is-locked", statusCode: 200}); err != nil {
+			t.Fatalf("the access append did not complete while the domain head lock was held (10s): %v", err)
+		}
+
+		var accessSeq int64
+		e.scan(tenant, `SELECT seq FROM audit_events WHERE tenant_id = $1 AND stream = 'access' AND path = '/while-domain-is-locked'`,
+			[]any{tenant.String()}, &accessSeq)
+		if accessSeq != 2 {
+			t.Errorf("the new access row is at seq %d, want 2 (the access chain's second row)", accessSeq)
 		}
 	})
 }
