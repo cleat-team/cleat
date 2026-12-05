@@ -2063,6 +2063,8 @@ func main() {
 		os.Exit(0)
 	}
 
+	reportChangeFeedOnShards(ctx, logger, workerID, shardMigrationTargets)
+
 	// cleat#2324: now that the schema is current (migrated or verified
 	// above), ask whether this database has ever had payload encryption
 	// configured, and refuse to proceed if this worker has no key ring --
