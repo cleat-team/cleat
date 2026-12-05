@@ -591,7 +591,9 @@ func init() { registerStepSpec(&completeUpdateStep) }
 // (cleat.UpdateCaller, cleat_sdk.host_calls.update_caller), so the two agree
 // about "is there one" whatever reaches them.
 func (s *execSession) callerField(ctx context.Context, text string) json.RawMessage {
-	if text == "" || text == "null" {
+	// TrimSpace so a stored ` null ` is no caller too, matching Python's
+	// json.loads, which reads a JSON null as None whatever surrounds it.
+	if text == "" || strings.TrimSpace(text) == "null" {
 		return nil
 	}
 	if !json.Valid([]byte(text)) {
