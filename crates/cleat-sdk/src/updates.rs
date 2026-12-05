@@ -620,4 +620,38 @@ mod tests {
         let text = " [ 1 ,\n 2 ] ";
         assert_eq!(Json::raw(text).unwrap().document(), text);
     }
+
+    // cleat#4514. The envelope may carry a `caller` object after the three
+    // fields. `json_string_field` finds a key by SEARCHING THE TEXT for
+    // `"<key>":`, so the ordering the engine guarantees is what keeps a caller
+    // document that itself contains "name" or "request_id" from being read as
+    // the envelope. These two tests measure that claim, which design §9 lists
+    // as unmeasured for this SDK.
+
+    #[test]
+    fn a_caller_after_the_envelope_keys_does_not_shadow_them() {
+        let d = parse_delivery(
+            r#"{"name":"add","payload":"{}","request_id":"u3:3:add4:req1p-1","caller":{"sub":"key:abc","name":"WRONG","request_id":"WRONG"}}"#,
+        )
+        .expect("should decode");
+        assert_eq!(d.name, "add", "the caller's own name was read as the envelope's");
+        assert_eq!(d.request_id, "u3:3:add4:req1p-1", "the caller's own request_id was read as the envelope's");
+        assert_eq!(d.payload, "{}");
+    }
+
+    // HAZARD RECORD, not an endorsement. A caller placed FIRST is read as the
+    // envelope, because the decoder searches the text. This pins that behaviour
+    // at this commit; if json_string_field is ever replaced with a real parse,
+    // the assertion below must change (to d.name == "add") in the same PR as
+    // that fix. It exists so the engine's "caller is the last key" rule
+    // (engine/update_caller_envelope_test.go) is tied to a measured consequence
+    // in the SDK that motivated it.
+    #[test]
+    fn a_caller_before_the_envelope_keys_is_read_as_the_envelope_the_hazard_item_1d_prevents() {
+        let d = parse_delivery(
+            r#"{"caller":{"sub":"key:abc","name":"WRONG","request_id":"WRONG"},"name":"add","payload":"{}","request_id":"u3:3:add4:req1p-1"}"#,
+        )
+        .expect("should decode");
+        assert_eq!(d.name, "WRONG", "this is why the engine puts the caller last");
+    }
 }
