@@ -85,7 +85,7 @@ func TestTenantPolicyRouteOnEveryDialect(t *testing.T) {
 		t.Run(string(d), func(t *testing.T) {
 			db := testutil.TestDB(t, d)
 			resetPolicyBounds(t, db)
-			t.Cleanup(func() { resetPolicyBounds(t, db); testutil.CleanupAllTestData(t, db, d) })
+			t.Cleanup(func() { resetPolicyBounds(t, db); resetDefaultTenantPolicy(t, db, d) })
 			st := policyStore(db, d, engine.DefaultTenantUUID)
 			f := policyRoute(t, map[string]engine.WorkflowStore{engine.DefaultTenantUUID: st})
 			get := func() map[string]any { return policyObject(t, policyCall(t, f.handler, f.key, "GET", nil, "")) }
@@ -229,7 +229,7 @@ func TestTenantPolicyCrossTenantKnownPositive(t *testing.T) {
 		t.Run(string(d), func(t *testing.T) {
 			db := testutil.TestDB(t, d)
 			resetPolicyBounds(t, db)
-			t.Cleanup(func() { resetPolicyBounds(t, db); testutil.CleanupAllTestData(t, db, d) })
+			t.Cleanup(func() { resetPolicyBounds(t, db); resetDefaultTenantPolicy(t, db, d) })
 			id := uuid.NewString()
 			var err error
 			if d == testutil.DialectPostgres {
@@ -321,5 +321,19 @@ func TestTenantPolicyConcurrentStoreConflictIs409(t *testing.T) {
 	rec := policyCall(t, f.handler, f.key, "PUT", map[string]any{"revision": nil, "audit_read_logging": "all"}, "")
 	if rec.Code != 409 {
 		t.Fatalf("concurrent conflict: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func resetDefaultTenantPolicy(t *testing.T, db *sql.DB, d testutil.Dialect) {
+	t.Helper()
+	placeholder := "$1"
+	switch d {
+	case testutil.DialectMySQL:
+		placeholder = "?"
+	case testutil.DialectMSSQL:
+		placeholder = "@p1"
+	}
+	if _, err := db.Exec("DELETE FROM tenant_settings WHERE tenant_id = "+placeholder, engine.DefaultTenantUUID); err != nil {
+		t.Error(err)
 	}
 }

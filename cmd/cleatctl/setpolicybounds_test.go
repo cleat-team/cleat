@@ -60,7 +60,7 @@ func TestSetPolicyBoundsOnEveryDialect(t *testing.T) {
 		t.Run(tc.d.name, func(t *testing.T) {
 			db := testutil.TestDB(t, tc.td)
 			seedPolicyBounds(t, db)
-			t.Cleanup(func() { seedPolicyBounds(t, db); testutil.CleanupAllTestData(t, db, tc.td) })
+			t.Cleanup(func() { seedPolicyBounds(t, db); clearDefaultTenantPolicy(t, db, tc.td) })
 			read := func() policyBoundsRow {
 				row, err := readPolicyBounds(context.Background(), db, tc.d)
 				if err != nil {
@@ -201,5 +201,19 @@ func TestSetPolicyBoundsHonoursANonDefaultSchema(t *testing.T) {
 	code, out = capturePolicyCommand(t, db, dialectPostgres, "--schema", schema, "--show")
 	if code != 0 || !strings.Contains(out, `"retention_events_floor_days": 7`) {
 		t.Fatalf("show exit %d %s", code, out)
+	}
+}
+
+func clearDefaultTenantPolicy(t *testing.T, db *sql.DB, d testutil.Dialect) {
+	t.Helper()
+	placeholder := "$1"
+	switch d {
+	case testutil.DialectMySQL:
+		placeholder = "?"
+	case testutil.DialectMSSQL:
+		placeholder = "@p1"
+	}
+	if _, err := db.Exec("DELETE FROM tenant_settings WHERE tenant_id = "+placeholder, engine.DefaultTenantUUID); err != nil {
+		t.Error(err)
 	}
 }

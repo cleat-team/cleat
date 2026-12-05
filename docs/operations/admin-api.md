@@ -211,6 +211,10 @@ either level here does not change logging today.
 For each retention arm, presenting either field replaces that arm: days selects a
 finite window; `forever: true` selects forever; null or `forever: false` clears it.
 Days and forever cannot both be present and non-null, **even with forever false**.
+READ: PUT is a partial update: filter the GET response to the fields being changed
+and the revision before sending it; for a finite window send days and omit
+the response's `forever: false`. Omit bounds and response metadata. Sending `forever: false` alone clears that
+arm, including any existing finite window; omit the arm to keep it.
 The response has null days and null forever for an unset arm, null days and true
 forever for forever, or positive days and false forever for a finite window.
 

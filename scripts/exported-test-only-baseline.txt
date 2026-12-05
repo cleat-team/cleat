@@ -33,12 +33,10 @@ engine/idempotency.go	func Engine.CallerHonoursIdempotencyKeys
 engine/mssql_errors.go	func MSSQLConnectionString
 engine/mssql_lifecycle.go	func MSSQLStore.StartNewRunWithConcurrencyKey
 engine/mssql_store.go	func MSSQLStoreFactory.TenantPoolCount
-engine/mssql_tenant_policy.go	func MSSQLStore.GetTenantPolicyBounds
 engine/mysql_lifecycle.go	func MySQLStore.StartNewRunWithConcurrencyKey
 engine/mysql_store.go	func MySQLStore.NoTenantSuspension
 engine/mysql_store.go	func MySQLStoreFactory.DropTenantDatabase
 engine/mysql_store.go	func MySQLStoreFactory.TenantPoolCount
-engine/mysql_tenant_policy.go	func MySQLStore.GetTenantPolicyBounds
 engine/plugin_call_guard.go	func NewPluginCallGuard
 engine/plugin_loader.go	func PluginLoader.DeployPluginWithCapabilities
 engine/plugin_loader.go	func PluginLoader.ListPluginVersions
@@ -62,7 +60,6 @@ engine/service_grants_store.go	func ServiceGrantStore.Invalidate
 engine/sharded_store.go	func ShardedStore.LoadEventHistoryBatch
 engine/sharded_store.go	func ShardedStore.StartNewRunWithConcurrencyKey
 engine/store_lifecycle.go	func PostgresStore.StartNewRunWithConcurrencyKey
-engine/store_tenant_policy.go	func PostgresStore.GetTenantPolicyBounds
 engine/store_types.go	func RetiredAt
 engine/tenant_egress_store.go	func TenantEgressStore.Invalidate
 engine/testutil/library_publisher.go	func OpenLibraryLoginDB
