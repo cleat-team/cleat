@@ -10,7 +10,7 @@ The design is `docs/design/change-feed.md`.
 
 **SQL Server has the feed's three tenant tables and its per-database switch, and the feed is OFF. Nothing writes it, nothing reads it and nothing sweeps it on this dialect, so DO NOT SWITCH IT ON OUTSIDE A TEST.** An enabled feed that nothing sweeps grows without bound: `workflow_changes` keeps every row forever and no retention setter exists here. The statement triggers, the read method, `GET /api/workflows/changes`, the retention setter and the sweeper are all PostgreSQL-only today; the route answers `501` for a SQL Server store, exactly as before.
 
-Migration 026 (cleat#4553) creates the tables and the switch; it installs no `CREATE TRIGGER`, so **nothing is produced yet**. When the trigger slice lands, a run's creation, a change of its `status` and a deletion will write one row per run per transaction, with `pos` a `rowversion`, and a claim or heartbeat will write nothing. (READ at `55ee7aef`: `migrations/mssql/026_the_change_feed_tables_exist_and_are_off.sql`.)
+Migration 026 (cleat#4553) creates the tables and the switch; it installs no `CREATE TRIGGER`, so **nothing is produced yet**. When the trigger slice lands, a run's creation, a change of its `status` and a deletion will write one row per run per transaction, with `pos` a `rowversion`, and a claim or heartbeat will write nothing. (READ at `4a5d937b`: `migrations/mssql/026_the_change_feed_tables_exist_and_are_off.sql`.)
 
 **The switch.** `admin.change_feed_enable` and `admin.change_feed_disable` take the row's X lock (waiting for any in-flight writer that read it), flip `enabled`, generate a new epoch and `TRUNCATE` the three tables. There is no operator CLI for it yet; call the procedure directly, and only against a database you are testing. With the feed off a writer is unaffected, because no trigger reads the switch until the trigger slice lands.
 
@@ -18,7 +18,7 @@ Migration 026 (cleat#4553) creates the tables and the switch; it installs no `CR
 
 **A dropped tenant.** `admin.drop_tenant` deletes the tenant's three feed tables after its `workflow_instances` rows, so the tombstones the drop's own delete will emit are removed too.
 
-## What the migration adds
+## What the migration adds, on PostgreSQL
 
 | Table | Holds |
 |---|---|

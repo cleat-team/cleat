@@ -47,8 +47,9 @@ func TestMSSQLPlainPredicateReplayFilesMatchesTheRealTree(t *testing.T) {
 		// cleat#4553: creates three security policies on dbo.fn_tenant_filter and redefines admin.drop_tenant (to delete the
 		// feed tables after workflow_instances). Both are what the derivation selects on, and both are why it must be
 		// replayed: a restore that dropped the policies to let 003 run would otherwise leave the three tables unprotected.
-		// Every statement in 026 is guarded (IF OBJECT_ID/IF NOT EXISTS/IF COL_LENGTH/CREATE OR ALTER) so the replay is a
-		// no-op, which TestTheChangeFeedMigrationAppliesToSQLServerAndIsRerunnable also exercises from the migration's side.
+		// Every statement in 026 that would fail on a second run is guarded (IF OBJECT_ID/IF NOT EXISTS/sys.indexes/
+		// CREATE OR ALTER, plus the guarded DROP + CREATE for admin.drop_tenant), so the replay is a no-op, which
+		// TestTheChangeFeedMigrationAppliesToSQLServerAndIsRerunnable also exercises from the migration's side.
 		"026_the_change_feed_tables_exist_and_are_off.sql",
 	}
 	if len(got) != len(want) {

@@ -58,9 +58,11 @@
 -- three security policies and redefines a routine 003 bundles), so
 -- engine/testutil/mssql_admin.go replays it verbatim after every MSSQLDropTenantFilterPolicies
 -- in a suite. An unguarded statement here would break every later test's teardown in that
--- process. Every statement below is therefore guarded: IF OBJECT_ID / IF NOT EXISTS around each
--- CREATE, a sys.indexes guard around the index, CREATE OR ALTER for the two switch procedures,
--- and a guarded DROP + CREATE for admin.drop_tenant. (READ at 7a60a886:
+-- process. Every statement below that would fail on a second run is therefore guarded: IF
+-- OBJECT_ID / IF NOT EXISTS around each CREATE, a sys.indexes guard around the index, CREATE OR
+-- ALTER for the two switch procedures, and a guarded DROP + CREATE for admin.drop_tenant. The
+-- GRANT / DENY / REVOKE statements at the end are not guarded; they are idempotent, so a replay
+-- re-applies them harmlessly rather than failing. (READ at 7a60a886:
 -- engine/testutil/mssql_admin_replay_list.go, engine/testutil/mssql_admin.go.)
 --
 -- The migration number was picked at push time (the next free one above 025).
@@ -283,8 +285,9 @@ BEGIN
 
         BEGIN TRANSACTION;
 
-        -- The five foreign-key-ordered tables. See the header for the query
-        -- that re-derives this set from sys.foreign_keys.
+        -- The five foreign-key-ordered core tables -- workflow_defs is last,
+        -- after the change feed's three. See the header for the query that
+        -- re-derives this set from sys.foreign_keys.
         DELETE FROM dbo.workflow_tags       WHERE tenant_id = @tenant_id;
         DELETE FROM dbo.workflow_routing    WHERE tenant_id = @tenant_id;
         DELETE FROM dbo.event_history       WHERE tenant_id = @tenant_id;

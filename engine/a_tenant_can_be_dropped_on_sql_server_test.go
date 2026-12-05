@@ -241,8 +241,9 @@ func splitName(qualified string) string {
 // does, and it is here because "(0 rows affected)" is the one outcome that is
 // indistinguishable from "already clean" -- a reader who does not know this
 // will conclude the rows are gone. If a future SQL Server makes that DELETE
-// raise instead, this test goes red and the header of migration 074 needs
-// rewriting; that is the intended signal, not a regression.
+// raise instead, this test goes red and the comment documenting the trap
+// (cmd/cleatctl/droptenant_mssql.go, and IMPROVEMENT-PLAN.md's account of it)
+// needs rewriting; that is the intended signal, not a regression.
 func TestADeleteWithoutTheTenantKeyRemovesNothingOnSQLServer(t *testing.T) {
 	db, ctx := mssqlDropTenantDB(t)
 	const tenant = "02d51635-0000-4000-8000-00000000f001"
@@ -294,7 +295,8 @@ func TestADeleteWithoutTheTenantKeyRemovesNothingOnSQLServer(t *testing.T) {
 		`DELETE FROM dbo.mssql_drop_tenant_probe WHERE tenant_id = @p1`, tenant)
 	if err != nil {
 		t.Fatalf("the hand-typed DELETE raised rather than silently doing nothing -- which would "+
-			"be an improvement, but migration 074's header says otherwise and needs updating: %v", err)
+			"be an improvement, but the comment on cmd/cleatctl/droptenant_mssql.go says otherwise "+
+			"and needs updating: %v", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
@@ -302,8 +304,8 @@ func TestADeleteWithoutTheTenantKeyRemovesNothingOnSQLServer(t *testing.T) {
 	}
 	if affected != 0 {
 		t.Errorf("a DELETE issued with no tenant key affected %d rows, want 0. If the filter "+
-			"predicate no longer hides rows from DELETE, the trap migration 074 documents is "+
-			"gone and its header is wrong", affected)
+			"predicate no longer hides rows from DELETE, the trap admin.drop_tenant "+
+			"(migrations/mssql/003_procedures.sql) documents is gone and its comment is wrong", affected)
 	}
 	if got := mssqlCountIn(t, ctx, seed, "dbo.mssql_drop_tenant_probe", tenant); got != 1 {
 		t.Errorf("after a DELETE that reported 0 rows affected, the row count is %d, want 1 -- "+
@@ -431,7 +433,7 @@ func TestATenantCanBeDroppedOnSQLServer(t *testing.T) {
 	if len(survived) > 0 {
 		t.Errorf("admin.drop_tenant left the dropped tenant's rows in %v.\n\n"+
 			"Every table listed carries a tenant_id column, so it holds rows owned by one "+
-			"tenant, and migration 074's sweep is supposed to reach all of them. A table "+
+			"tenant, and admin.drop_tenant's sweep is supposed to reach all of them. A table "+
 			"appearing here is either a new one the sweep's predicate does not match or an "+
 			"ordering failure -- check whether it has a foreign key, in which case it belongs "+
 			"in the explicit list at the top of the procedure rather than in the sweep.", survived)
