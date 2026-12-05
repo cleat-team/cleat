@@ -214,7 +214,9 @@ func TestTheMySQLChangeFeedCounterCost(t *testing.T) {
 				}
 			}
 			ps := float64(claimed) / time.Since(begin).Seconds()
-			fmt.Printf("MYSQLFEED|round=%d|cfg=%s|op=claim|writers=1|p50_us=0|p99_us=0|per_s=%.1f\n", round, cfg.name, ps)
+			// Latency is not sampled per operation here: the loop is sequential and per_s carries the cost. Say so rather than printing `0`, which reads
+			// as a measured zero.
+			fmt.Printf("MYSQLFEED|round=%d|cfg=%s|op=claim|writers=1|p50_us=not_measured|p99_us=not_measured|per_s=%.1f\n", round, cfg.name, ps)
 			note(perSec, cfg.name, "claim", 1, ps)
 
 			// Heartbeat: 200 heartbeats on the run the claim loop above already claimed (a second claim of the same run would fail -- it is running).
@@ -228,7 +230,7 @@ func TestTheMySQLChangeFeedCounterCost(t *testing.T) {
 				}
 			}
 			ps = float64(claims) / time.Since(begin).Seconds()
-			fmt.Printf("MYSQLFEED|round=%d|cfg=%s|op=heartbeat|writers=1|p50_us=0|p99_us=0|per_s=%.1f\n", round, cfg.name, ps)
+			fmt.Printf("MYSQLFEED|round=%d|cfg=%s|op=heartbeat|writers=1|p50_us=not_measured|p99_us=not_measured|per_s=%.1f\n", round, cfg.name, ps)
 			note(perSec, cfg.name, "heartbeat", 1, ps)
 
 			// Close this configuration's pool before the next one opens: nine configurations over three alternations, each with a pool of up to 80

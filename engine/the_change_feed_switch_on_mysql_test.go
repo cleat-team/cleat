@@ -113,6 +113,32 @@ func TestTheChangeFeedSwitchOnMySQL(t *testing.T) {
 
 	// Restore the row so the harness's cleanup (and any later assertion) is not reading a half-dismantled schema.
 	h.mustExec("restore the switch row", `INSERT INTO change_feed_switch (id, epoch) VALUES (1, UUID())`)
+
+	// A missing COUNTER row: enable refuses too, and the switch stays off. With the feed on, every emitting write bumps the counter and inserts its new
+	// position; a missing row would leave the capture procedure's `SELECT pos INTO v_pos` with no value and fail the run's write with error 1048 on
+	// `pos NOT NULL`. Refusing to enable is how that is kept out of a run's write path rather than discovered there.
+	epochBeforeCounter := h.epoch()
+	h.mustExec("delete the counter row", `DELETE FROM change_feed_counter WHERE id = 1`)
+	var counterEpoch string
+	err := h.db.QueryRowContext(h.ctx, "CALL change_feed_enable()").Scan(&counterEpoch)
+	if err == nil {
+		t.Fatalf("change_feed_enable returned %q with no counter row, want a refusal", counterEpoch)
+	}
+	var counterErr *mysql.MySQLError
+	if !errors.As(err, &counterErr) {
+		t.Fatalf("change_feed_enable failed with %T (%v), want a MySQL error", err, err)
+	}
+	if string(counterErr.SQLState[:]) != "45000" {
+		t.Fatalf("change_feed_enable failed with SQLSTATE %q (%v), want 45000", string(counterErr.SQLState[:]), err)
+	}
+	if h.enabled() {
+		t.Fatal("the switch turned on despite the refusal: a database with no counter row would now fail every emitting write")
+	}
+	if got := h.epoch(); got != epochBeforeCounter {
+		t.Fatalf("the epoch changed from %q to %q on a refused enable", epochBeforeCounter, got)
+	}
+	h.mustExec("restore the counter row", `INSERT INTO change_feed_counter (id, pos) VALUES (1, 41)`)
+
 	if h.count() != 0 {
 		t.Fatalf("workflow_changes holds %d row(s) with the switch off, want 0", h.count())
 	}

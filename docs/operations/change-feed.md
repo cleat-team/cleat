@@ -24,7 +24,7 @@ Migration 026 (cleat#4553) creates the tables and the switch; it installs no `CR
 
 Migration 018 (cleat#4553) creates `change_feed_switch`, `change_feed_counter`, `workflow_changes`, `workflow_change_heads` and `workflow_change_marks`, the `change_feed_capture` procedure and three row triggers on `workflow_instances`. (READ at `2e648da4`: `migrations/mysql/018_the_change_feed_counter_switch_and_triggers_exist_and_are_off.sql`.) With the switch off an emitting write takes the switch row's shared lock and then returns, so a run's writes are unchanged and nothing is recorded.
 
-**What is produced, with the switch on.** One row per transaction that changes a run: its creation, every status change except a `ready` <-> `running` claim or release, and every genuinely changed `query_state` (compared semantically, so a whitespace or key-order rewrite emits nothing). A deletion emits one tombstone carrying no status and no state. A claim, a release and a heartbeat emit nothing. `pos` is allocated from the counter inside the writing transaction and held to commit, so positions are a contiguous run in commit order.
+**What is produced, with the switch on.** One row per run whose row the transaction changes: these are row triggers and MySQL does not coalesce, so a transaction that touches several runs writes one row for each (a parent-close `TerminateWorkflow` that closes three children writes three). Its creation emits, every status change emits except one whose old and new values are both in `ready`/`running`, and every genuinely changed `query_state` emits (compared semantically, so a whitespace or key-order rewrite emits nothing). A deletion emits one tombstone carrying no status and no state. A heartbeat emits nothing, and so does a claim or release that moves a run between `ready` and `running`. **But a claim, reap or release of a run that owes a defer phase moves it between `terminating` and `running`, which is not the exempt pair, so those emit** — the exception the PostgreSQL section below records, MEASURED on MySQL by `TestTheChangeFeedDeferPhaseClaimAndReapEmitOnMySQL`. `pos` is allocated from the counter inside the writing transaction and held to commit, so positions are a contiguous run in commit order.
 
 **The server requirement, and it is a precondition of the migration.** `CREATE TRIGGER` fails with error 1419 for any account without `SUPER` while the binary log is on, which it is by default on 8.4.11 (MEASURED 2026-12-05). The migration account must hold `SUPER`, or the server must set `log_bin_trust_function_creators = 1`. Every worker re-runs this migration on each tenant database it creates, so the requirement applies to every deployment that creates tenant databases, not only to the first one. The requirement is not new to cleat -- 003_procedures.sql already creates a trigger -- but it now gates this file.
 
@@ -32,19 +32,40 @@ Migration 018 (cleat#4553) creates `change_feed_switch`, `change_feed_counter`, 
 
 **Apply the migration before the worker serves traffic.** The file is safe to run twice, but a re-run is not free: it drops and recreates `change_feed_capture` and the triggers, and a write in that window either fails with error 1305 (procedure absent) or succeeds while emitting nothing (trigger absent). Both are brief and both are avoidable by migrating first.
 
-**The cost of the counter.** With the switch ON, the counter serialises every emitting transaction in the database. MEASURED 2026-12-05 on one machine and one MySQL 8.4.11 container, median of three alternations, 200-operation claim/heartbeat runs and 20 operations per writer otherwise:
+**The cost of the counter.** With the switch ON, the counter serialises every emitting transaction in the database. MEASURED 2026-12-05 on one machine and one MySQL 8.4.11 container: three configurations (`absent`, a chain built from migrations 001..017 with no feed tables; `off`, the full chain with the switch at its shipped default; `on`, the full chain after `change_feed_enable()`) **alternated three times in the same container**, 200-operation claim/heartbeat runs and 10 operations per writer otherwise. The tables give the **median of the three alternations and the min..max spread of those three runs**. This machine is shared and was loaded (load average 3.38 at the start, 12 sessions): the spread is the measurement, not an error bar to be ignored.
+
+Throughput, operations per second:
 
 | operation | writers | no feed tables (`absent`) | 018 applied, switch OFF | switch ON |
 |---|---|---|---|---|
-| `PublishQueryState` | 1 | 721/s (p50 1.3 ms) | 672/s (p50 1.4 ms) | 619/s (p50 1.5 ms) |
-| `PublishQueryState` | 16 | 3419/s (p50 4.1 ms) | 3237/s (p50 4.4 ms) | **557/s (p50 23.7 ms)** |
-| `PublishQueryState` | 64 | 1364/s (p50 7.3 ms) | 2203/s (p50 7.6 ms) | **657/s (p50 91 ms)** |
-| `FinalizeWorkflowSegment` | 16 | 1026/s | 977/s | **452/s** |
-| `FinalizeWorkflowSegment` | 64 | 1129/s | 1092/s | **451/s** |
-| claim | 1 | 267/s | 272/s | 270/s |
-| heartbeat | 1 | 797/s | 603/s | 766/s |
+| `PublishQueryState` | 1 | 543.4 [522.8–674.2] | 639.8 [313.5–703.2] | 549.1 [300.5–601.1] |
+| `PublishQueryState` | 16 | 3330.6 [1965.5–3655.0] | 3026.2 [2786.7–3142.1] | **663.9 [401.0–671.3]** |
+| `PublishQueryState` | 64 | 1903.6 [585.5–2146.2] | 2105.2 [2091.7–2323.0] | **598.3 [521.3–718.7]** |
+| `FinalizeWorkflowSegment` | 1 | 285.8 [257.4–307.2] | 235.2 [195.1–243.4] | 175.4 [175.2–258.5] |
+| `FinalizeWorkflowSegment` | 16 | 813.8 [711.3–1023.4] | 905.8 [751.8–974.9] | **401.8 [301.3–460.0]** |
+| `FinalizeWorkflowSegment` | 64 | 1031.4 [896.0–1266.4] | 850.7 [813.0–923.0] | **322.8 [40.8–475.2]** |
+| claim | 1 | 259.4 [252.4–273.7] | 251.1 [176.6–283.0] | 267.7 [213.6–282.0] |
+| heartbeat | 1 | 694.6 [672.9–795.5] | 611.6 [384.3–694.1] | 621.2 [617.3–631.1] |
 
-Two readings of that table. **With the switch off the triggers cost nothing measurable** -- the `absent` and `off` columns agree within the run-to-run spread, which is what the shipped default is. **With the switch on, throughput at 16 and 64 writers falls to roughly one fifth and stays flat as writers are added**, which is the counter doing exactly what the design says: every emitting transaction serialises on one row. Latency at 1 writer is unaffected (about 1.5 ms p50) because there is no contention to lose. One machine, one container: it is not a production forecast.
+Latency p50 / p99 in milliseconds, median [min–max] of the three alternations:
+
+| operation | writers | `absent` p50 / p99 | switch OFF p50 / p99 | switch ON p50 / p99 |
+|---|---|---|---|---|
+| `PublishQueryState` | 1 | 1.4 [1.4–1.5] / 3.3 [1.9–5.5] | 1.5 [1.4–2.2] / 1.8 [1.7–3.5] | 1.8 [1.6–3.1] / 2.2 [2.0–4.6] |
+| `PublishQueryState` | 16 | 4.4 [3.9–5.5] / 8.2 [7.7–21.6] | 4.5 [4.5–5.3] / 8.7 [7.8–9.3] | **23.9 [23.1–37.7] / 30.0 [28.9–56.4]** |
+| `PublishQueryState` | 64 | 10.0 [7.2–10.5] / 209.6 [208.1–1033.1] | 9.3 [6.7–10.3] / 209.0 [207.2–215.0] | **102.8 [83.1–117.9] / 160.7 [133.0–279.3]** |
+| `FinalizeWorkflowSegment` | 1 | 3.4 [3.2–3.8] / 4.2 [3.4–4.7] | 4.0 [3.9–4.2] / 5.7 [5.1–10.9] | 4.1 [3.8–5.5] / 6.4 [5.0–13.4] |
+| `FinalizeWorkflowSegment` | 16 | 18.6 [15.0–21.9] / 25.6 [20.4–27.2] | 16.5 [15.8–20.0] / 24.7 [21.4–30.6] | **37.8 [34.1–38.8] / 50.3 [38.8–106.4]** |
+| `FinalizeWorkflowSegment` | 64 | 24.3 [24.2–28.0] / 235.3 [229.1–435.1] | 28.3 [24.2–30.8] / 277.9 [250.2–632.3] | **149.6 [134.7–664.1] / 659.3 [144.1–10772.7]** |
+
+Reading the throughput table against the spreads rather than the medians alone:
+
+- **With the switch ON, the cost is real and its size varies by writer count.** At 16 and 64 writers the `on` spread is disjoint from the `off` spread in all four rows, and `on` is **22% to 44%** of `off` — not one fixed fraction, so do not read a single multiplier. It is roughly flat from 16 to 64 writers for `PublishQueryState` (664 → 598/s) and falls about a fifth for `FinalizeWorkflowSegment` (402 → 323/s): the counter is one row every emitting transaction must hold to commit, exactly as the design says.
+- **At one writer the switch costs nothing measurable**: the `off` and `on` spreads overlap for both operations, which is what "no contention to lose" looks like.
+- **With the switch OFF the trigger overhead is small and only partly resolvable.** Seven of the eight `absent`/`off` pairs overlap. The one that does not is `FinalizeWorkflowSegment` at 1 writer (286 → 235/s), about **18% lower with the switch off**; at 64 writers the medians are 17% apart (1031 → 851/s) but their spreads overlap, so that row does not settle it. So the shipped default is not literally free — a finalize appears to pay roughly a fifth for the switch-row lock and the disabled check — but for the other rows the effect is inside this machine's noise, and it is reported here rather than as "nothing measurable".
+- **p99 at 64 writers is dominated by queueing at the offered load, not by the feed.** `PublishQueryState`@64 reads 209 ms p99 with and without the feed tables and 161 ms with the switch on: the `on` run drains the same 640 operations through a serialised counter, so its p50 is 11× worse (103 ms against 9–10 ms) while its p99 is not. Read the p50 column for the counter's cost and treat a lower p99 in the `on` column as slower draining, not as an improvement.
+
+One machine, one container, and a shared one: this is not a production forecast.
 
 **Liveness caveat, UNMEASURED.** An enable waits for in-flight emitting writers (that is the guarantee the shared lock gives), and whether sustained emitting load can hold it past `innodb_lock_wait_timeout` (50 s by default) has not been measured.
 

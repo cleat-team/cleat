@@ -14,6 +14,12 @@
 -- its exclusive lock before it deletes anything. The shared lock is taken before `enabled` is read, so a writer that reads "off" still holds the lock until it
 -- commits and an enable issued after it waits for it.
 --
+-- MEASURED 2026-12-05 on 8.4.11, and it is why change_feed_capture must NOT write change_feed_switch: a `SELECT ... FOR SHARE` inside a stored routine that
+-- also writes the same table takes an EXCLUSIVE lock at the READ (MySQL pre-acquires it), not at the later write. Two concurrent writers then serialise on
+-- the switch row and never co-hold S, so the S->X upgrade cannot occur and a test that adds such a write to this procedure to "prove" the deadlock stays
+-- green. The same read followed by a call to a SEPARATE routine that updates the row keeps S and does deadlock with 1213 --
+-- engine/the_change_feed_switch_waits_for_writers_on_mysql_test.go records that construction as the falsification.
+--
 -- The enable and disable DELETE, never TRUNCATE. MySQL TRUNCATE is DDL and implicitly commits: it would commit the caller's transaction and release the switch
 -- row's exclusive lock, which is the guarantee "enable waits for in-flight writers" rests on. MEASURED 2026-12-05 on MySQL 8.4.11 (a CALL that truncates commits
 -- the caller's open transaction; a CALL that deletes does not). A reader who knows PostgreSQL 014/015 will otherwise "correct" this back into a race.
@@ -116,6 +122,7 @@ DELIMITER ;;
 CREATE PROCEDURE change_feed_enable()
 BEGIN
     DECLARE v_enabled tinyint DEFAULT NULL;
+    DECLARE v_counter bigint  DEFAULT NULL;
     DECLARE v_epoch   char(36);
     START TRANSACTION;
     SELECT enabled INTO v_enabled FROM change_feed_switch WHERE id = 1 FOR UPDATE;
@@ -123,6 +130,16 @@ BEGIN
         ROLLBACK;
         SIGNAL SQLSTATE '45000'
             SET MESSAGE_TEXT = 'change_feed_enable: change_feed_switch has no row; this database is not fully migrated';
+    END IF;
+    -- The counter row too, and for the same reason: with the switch on, an emitting write bumps `pos` and a missing counter row leaves the capture
+    -- procedure's `SELECT pos INTO v_pos` with no value, so the INSERT into workflow_changes fails 1048 on `pos NOT NULL` from inside a run's write.
+    -- Refuse to turn the feed on in a database where it would break every run's write. A plain read: the switch's exclusive lock is held, so no writer
+    -- is in flight and there is no lock order to observe.
+    SELECT pos INTO v_counter FROM change_feed_counter WHERE id = 1;
+    IF v_counter IS NULL THEN
+        ROLLBACK;
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'change_feed_enable: change_feed_counter has no row; this database is not fully migrated';
     END IF;
     DELETE FROM workflow_change_marks;            -- DELETE, never TRUNCATE: see the file header
     DELETE FROM workflow_change_heads;

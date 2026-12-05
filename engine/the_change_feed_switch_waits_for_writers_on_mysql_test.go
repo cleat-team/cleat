@@ -12,9 +12,17 @@ package engine
 //
 // Mutant for arm 1: move the capture procedure's `SELECT ... FOR SHARE` AFTER the `IF v_enabled = 1` test. The feed-off writer then takes no switch lock,
 // the enable does not wait, and the wait guard fails with its own message.
-// Mutant for arm 2: add `UPDATE change_feed_switch SET enabled = enabled WHERE id = 1;` after the FOR SHARE -- the S->X upgrade on ONE row. Two concurrent
-// writers each hold S and ask for X on that row and InnoDB produces 1213. (An exclusive lock on the switch followed by an exclusive lock on the counter is
-// NOT a falsification: it serialises writers on the switch row and forms no cycle, and the test stays green. It is deliberately not listed as a mutant.)
+//
+// Mutant for arm 2, the S->X upgrade on ONE row, and there is a construction that does NOT falsify it. Adding `UPDATE change_feed_switch SET enabled = enabled`
+// directly to change_feed_capture makes MySQL take an EXCLUSIVE lock at the `SELECT ... FOR SHARE` itself (MEASURED 2026-12-05: `performance_schema.data_locks`
+// shows X,REC_NOT_GAP held by that transaction throughout a widened `DO SLEEP`; a routine that reads and writes the same table pre-acquires the write lock).
+// Writers then serialise on the switch row, never co-hold S, and the test stays green however wide the window -- that mutant measures the pre-acquisition, not
+// the S->X upgrade, and is NOT a falsification.
+//
+// The fair construction keeps the read shared and asks for X from a SEPARATE routine: add `DO SLEEP(0.05); CALL change_feed_touch_switch();` after the FOR SHARE
+// in change_feed_capture, with `change_feed_touch_switch()` = `UPDATE change_feed_switch SET enabled = enabled WHERE id = 1`. Two writers then co-hold S, both
+// ask for X, InnoDB resolves it as 1213, and this test reds at `an emitting writer lost a lock conflict` (MEASURED 2026-12-05, 3 of 3 runs; the enable is
+// sometimes the victim instead and the `the enable failed while writers were running` guard fires).
 
 import (
 	"context"

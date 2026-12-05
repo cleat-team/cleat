@@ -15,7 +15,10 @@ package engine
 // ARM 2 runs the task's literal pair -- a child finalize beside its parent's publish -- over many rounds. It asserts both commit and the positions stay
 // contiguous, and it REPORTS two different numbers without asserting either: lockConflictRetries counts publish-path retries only, while the server-wide
 // INNODB_METRICS lock_deadlocks counts every victim on either side. Two goroutines started at a barrier cannot promise which reaches the counter first,
-// so demanding a publish-victim round here would flake; Arm 1 carries that assertion.
+// so demanding a publish-victim round here would flake; Arm 1 carries that assertion. MEASURED 2026-12-05: two runs of 12 rounds gave 0 publish-path
+// retries / 0 server-wide deadlocks on one and 2 / 2 on the other -- the cycle is real but whether a barrier-started pair meets inside its window varies
+// from run to run. So this arm REPORTS both numbers and asserts neither: it proves the two operations coexist and the positions stay contiguous, while
+// Arm 1 constructs the cycle deterministically and is the retry proof.
 //
 // Mutants (both production code, neither edits the test):
 //   * M1: PublishQueryState calls publishQueryStateOnce directly, without retryingLockConflict --> Arm 1 reds with "Deadlock found when trying to get lock";
