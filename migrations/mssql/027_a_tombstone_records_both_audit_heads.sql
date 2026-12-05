@@ -1,5 +1,5 @@
 -- cleat#4543 (slice S2, part B): the domain chain's head beside the access chain's. See
--- migrations/postgres/019 for the reasoning; this is the same change. The application role reaches the
+-- migrations/postgres/021 for the reasoning; this is the same change. The application role reaches the
 -- table through 001_schema.sql's schema-level GRANT, which covers columns added later, and 014's DENY
 -- UPDATE still covers them.
 --
