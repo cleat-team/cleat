@@ -2,11 +2,23 @@
 
 The route that reads the feed, `GET /api/workflows/changes`, is described in [the reference page](../reference/change-feed.md). This page is the operator's side: the switch, what writes the feed, how long it keeps rows, the cost of waiters, and what to do after a `410`.
 
-Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server and MySQL have none of this.
+Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server has its tables and switch but is off and unread (see [SQL Server](#sql-server) below), and MySQL has none of this.
 
 The design is `docs/design/change-feed.md`.
 
-## What the migration adds
+## SQL Server
+
+**SQL Server has the feed's three tenant tables and its per-database switch, and the feed is OFF. Nothing writes it, nothing reads it and nothing sweeps it on this dialect, so DO NOT SWITCH IT ON OUTSIDE A TEST.** An enabled feed that nothing sweeps grows without bound: `workflow_changes` keeps every row forever and no retention setter exists here. The statement triggers, the read method, `GET /api/workflows/changes`, the retention setter and the sweeper are all PostgreSQL-only today; the route answers `501` for a SQL Server store, exactly as before.
+
+Migration 026 (cleat#4553) creates the tables and the switch; it installs no `CREATE TRIGGER`, so **nothing is produced yet**. When the trigger slice lands, a run's creation, a change of its `status` and a deletion will write one row per run per transaction, with `pos` a `rowversion`, and a claim or heartbeat will write nothing. (READ at `4a5d937b`: `migrations/mssql/026_the_change_feed_tables_exist_and_are_off.sql`.)
+
+**The switch.** `admin.change_feed_enable` and `admin.change_feed_disable` take the row's X lock (waiting for any in-flight writer that read it), flip `enabled`, generate a new epoch and `TRUNCATE` the three tables. There is no operator CLI for it yet; call the procedure directly, and only against a database you are testing. With the feed off a writer is unaffected, because no trigger reads the switch until the trigger slice lands.
+
+**Every writer must carry a tenant `SESSION_CONTEXT`.** Once a trigger exists it runs in the caller's security context with the caller's `SESSION_CONTEXT`, and the feed tables carry a `TenantFilter_*` security policy that blocks an INSERT whose `tenant_id` does not match it (SQL Server error 33504). That applies to `sa` too: a connection with no tenant set is refused, not silently filtered. This is the same requirement `workflow_instances` already has.
+
+**A dropped tenant.** `admin.drop_tenant` deletes the tenant's three feed tables after its `workflow_instances` rows, so the tombstones the drop's own delete will emit are removed too.
+
+## What the migration adds, on PostgreSQL
 
 | Table | Holds |
 |---|---|

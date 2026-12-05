@@ -67,10 +67,10 @@ same tenant-bearing table count.**
 
 | | PostgreSQL | SQL Server | MySQL |
 |---|---|---|---|
-| tenant-bearing tables | 30 | 22 | 22 |
-| RLS / filter predicates | **23** (`ENABLE` + `FORCE`) | **15** | **0** |
-| policies | 23 | 14 | — |
-| **write-blocking predicates** | n/a (`FORCE` covers writes) | **14** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
+| tenant-bearing tables | 30 | 29 | 25 |
+| RLS / filter predicates | **23** (`ENABLE` + `FORCE`) | **18** | **0** |
+| policies | 23 | 18 | — |
+| **write-blocking predicates** | n/a (`FORCE` covers writes) | **18** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
 | backstop active for an admin connection | no (`FORCE` applies to the owner) | **no** | — |
 
 Three things that table is meant to make impossible to miss:
@@ -81,7 +81,7 @@ Three things that table is meant to make impossible to miss:
 a write from placing a row outside the caller's tenant, or from moving one out
 of it — so the backstop was read-side only. 103 adds `BLOCK` predicates,
 reusing the same `dbo.fn_tenant_filter` predicate function FILTER already
-uses, to every one of the 14 FILTER-bound tables: `AFTER INSERT` and
+uses, to every FILTER-bound table (18 at 2026-12-05): `AFTER INSERT` and
 `AFTER UPDATE` refuse a write whose new row fails the predicate, `BEFORE
 UPDATE` refuses one whose old row does. Re-derive the live count with:
 
@@ -119,10 +119,21 @@ SELECT count(*) FROM information_schema.columns c
 ```
 
 That supersedes the 27 recorded on 2026-10-09, which had already drifted: the
-PostgreSQL-only change-feed tables (cleat#4553) landed after it was last
-measured. The SQL Server and MySQL cells are DERIVED, not measured — the same
-count on those dialects' migrations, moved by the one tenant-bearing table this
-release adds — and are confirmed only when the multi-database CI jobs run.
+change-feed tables (cleat#4553) landed after it was last measured — on
+PostgreSQL in that release, and on SQL Server in migration 026 (this one,
+cleat#4553's SQL Server producer slice). The SQL Server and MySQL cells are
+DERIVED, not measured — the same count on those dialects' migrations, tables
+with a `tenant_id` column in `dbo`/`admin` and in MySQL's single schema, 29 and
+25 at 2026-12-05 — and are confirmed only when the multi-database CI jobs run.
+The live form of that count on SQL Server is:
+
+```sql
+SELECT COUNT(DISTINCT t.object_id) FROM sys.tables t
+  JOIN sys.schemas s ON s.schema_id = t.schema_id
+ WHERE s.name IN ('dbo', 'admin')
+   AND EXISTS (SELECT 1 FROM sys.columns c
+                WHERE c.object_id = t.object_id AND c.name = 'tenant_id');
+```
 
 **MySQL's zero is a property of MySQL.** There is no row-level security feature
 to use: `CREATE POLICY` is a syntax error on 8.4. Emulating it through a view
