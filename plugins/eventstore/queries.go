@@ -1,6 +1,10 @@
 package eventstore
 
-import "github.com/cleat-team/cleat/plugin"
+import (
+	"fmt"
+
+	"github.com/cleat-team/cleat/plugin"
+)
 
 // Dialect-specific query variants for structurally different SQL.
 //
@@ -188,4 +192,23 @@ FROM event_stream
 WHERE tenant_id = $1 AND stream_id = $2 AND sequence > $3
 ORDER BY sequence ASC
 OFFSET 0 ROWS FETCH NEXT $4 ROWS ONLY`,
+}
+
+// deleteExpiredDedupTokensSQL is the token sweep (background.go).
+//
+// A plugin.Query, unlike the three token statements above, because the interval
+// literal is spelled differently per dialect. THE CUTOFF IS A SQL-SIDE INTERVAL,
+// not a bound Go time: a bound time.Time reaches MySQL as a UTC wall-clock
+// literal, and MySQL reinterprets it in the session's time zone before
+// comparing, which shifts the effective age threshold by the session offset and
+// can sweep a token hours before its retention. Evaluating the interval in the
+// same session as the column makes the comparison session-consistent by
+// construction -- the same shape as the event retention above.
+//
+// The retention is built from dedupRetentionDays (background.go), so the SQL
+// literal and the Go constant cannot drift.
+var deleteExpiredDedupTokensSQL = plugin.Query{
+	Default: fmt.Sprintf(`DELETE FROM event_stream_dedup WHERE created_at < now() - interval '%d days'`, dedupRetentionDays),
+	MySQL:   fmt.Sprintf(`DELETE FROM event_stream_dedup WHERE created_at < NOW(6) - INTERVAL %d DAY`, dedupRetentionDays),
+	MSSQL:   fmt.Sprintf(`DELETE FROM event_stream_dedup WHERE created_at < DATEADD(day, -%d, SYSUTCDATETIME())`, dedupRetentionDays),
 }

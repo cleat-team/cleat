@@ -145,3 +145,23 @@ func dedupResult(t *testing.T, p *Plugin, tid uuid.UUID, token string) []byte {
 	}
 	return col.Raw
 }
+
+// countESDedupToken is how many rows one tenant has at one token.
+func countESDedupToken(t *testing.T, p *Plugin, tid uuid.UUID, token string) int {
+	t.Helper()
+	var n int
+	if err := plugin.ScanRow(p.db.QueryRow(tenantCtx(tid),
+		`SELECT count(*) FROM event_stream_dedup WHERE tenant_id = $1 AND token = $2`,
+		tid, token), &n); err != nil {
+		t.Fatalf("counting token %s for %s: %v", token, tid, err)
+	}
+	return n
+}
+
+// dedupRetention is the sweep's retention as a Go duration, for tests that seed
+// a row a day either side of the cutoff. It lives here, not beside
+// dedupRetentionDays in background.go, because production has no consumer for
+// it: the sweep's cutoff is a SQL-side interval expression, one arm per
+// dialect. Derived from dedupRetentionDays so the owner's 30 days stays
+// single-sourced.
+const dedupRetention = dedupRetentionDays * 24 * time.Hour

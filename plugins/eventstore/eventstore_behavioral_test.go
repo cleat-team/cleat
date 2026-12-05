@@ -139,6 +139,13 @@ func (c *esConn) ExecContext(_ context.Context, query string, args []driver.Name
 
 	q := strings.ReplaceAll(query, "\n", " ")
 	switch {
+	// BEFORE the event_stream case, deliberately: event_stream_dedup contains
+	// "DELETE FROM event_stream" as a prefix, so the dedup sweep would reach
+	// execDelete, read args[1] as a retention int, find no argument and return
+	// a SUCCESSFUL zero -- a test that believed it swept would be looking at a
+	// statement that never ran.
+	case strings.Contains(q, "DELETE FROM event_stream_dedup"):
+		return &esResult{0}, nil
 	case strings.Contains(q, "DELETE FROM event_stream"):
 		return c.execDelete(args)
 	case strings.Contains(q, "INSERT INTO event_stream"):

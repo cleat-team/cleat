@@ -17,5 +17,6 @@ import (
 func TestEveryArmRunsOnItsOwnDialect(t *testing.T) {
 	plugintest.RunEveryArm(t, &Plugin{}, []plugintest.Arm{
 		{Name: "queryStreamPage", Q: queryStreamPage, Args: []any{"00000000-0000-0000-0000-000000000001", "s", 0, 10}, WantCols: 3},
+		{Name: "deleteExpiredDedupTokensSQL", Q: deleteExpiredDedupTokensSQL, Exec: true},
 	})
 }
