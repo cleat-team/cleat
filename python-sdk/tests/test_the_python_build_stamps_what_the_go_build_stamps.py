@@ -4,9 +4,11 @@ The parity test (cmd/cleat/a_python_build_and_the_python_sdk_stamp_the_same_arti
 compares the two paths on one fixture, but several rules it depends on are
 invisible to it BY CONSTRUCTION: its fixture directory always holds
 ``workflow.py`` (so the empty-set error never fires), it passes a real absolute
-path (so the ``entry=`` base never differs from the resolved name), its
-``plugin_deps`` is unordered, and its paths are ASCII. Those rules are pinned
-here instead, so a drift names the rule rather than a byte offset.
+path (so the ``entry=`` base never differs from the resolved name), and its
+paths are ASCII. Those rules are pinned here instead, so a drift names the rule
+rather than a byte offset. (``plugin_deps`` ordering is NOT one of them: subtest
+2 exports ``CLEAT_PLUGIN_DEPS={"z":"1","a":"2"}`` and asserts the document
+order, which is what the M3/M4 mutants red.)
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import hashlib
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -105,6 +108,90 @@ def test_the_walk_skips_what_the_go_walk_skips(tmp_path):
 def test_an_empty_directory_is_an_error(tmp_path):
     with pytest.raises(SystemExit, match="no \\*\\.py files"):
         build.source_files(str(tmp_path))
+
+
+def test_an_unlistable_directory_fails_the_walk(tmp_path, monkeypatch):
+    """A subtree that cannot be LISTED must fail the walk, not vanish from it.
+
+    ``os.walk``'s default ``onerror=None`` swallows the ``scandir`` failure and
+    omits the subtree, so the digest would cover only part of the source -- and a
+    matching digest makes engine/workflow_def_replacement.go keep the deployed
+    module, so changed code would not run. Go's ``WalkDir`` returns the error.
+    The failure is injected rather than made with chmod 000, so the test means the
+    same thing when the suite happens to run as root.
+    """
+    (tmp_path / "workflow.py").write_text("x = 1\n", encoding="utf-8")
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "helper.py").write_text("y = 2\n", encoding="utf-8")
+
+    # Positive control: unpatched, the subtree IS in the walk, so a pass below is
+    # the re-raise firing and not a tree that never held the file.
+    files, _root = build.source_files(str(tmp_path))
+    assert set(files) == {"workflow.py", "vendor/helper.py"}
+
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if Path(path) == vendor:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    with pytest.raises(PermissionError):
+        build.source_files(str(tmp_path))
+
+
+def test_the_installed_layout_finds_the_shipped_stamp_script(tmp_path, monkeypatch):
+    """The layout a ``pip install cleat-sdk`` user has, which the parity test cannot reach.
+
+    The parity test runs the module from a checkout, so it only ever takes the
+    checkout branch. The installed branch returns ``sdk_root=None``, which decides
+    whether ``sdk=`` comes from ``pyproject.toml`` or ``importlib.metadata``.
+    """
+    package = tmp_path / "site-packages" / "cleat_sdk"
+    installed = package / "_build" / "stamp_metadata.py"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("# installed stamp script\n", encoding="utf-8")
+    # A checkout sibling exists too, where stamp_script() looks for one (the
+    # package directory's parent), so precedence is pinned rather than inferred.
+    checkout = package.parent / "scripts" / "stamp_metadata.py"
+    checkout.parent.mkdir()
+    checkout.write_text("# checkout stamp script\n", encoding="utf-8")
+
+    monkeypatch.setattr(build, "_package_dir", lambda: package)
+
+    script, sdk_root = build.stamp_script()
+
+    assert script == installed
+    assert sdk_root is None
+
+
+def test_no_stamp_script_anywhere_is_exit_2(tmp_path, monkeypatch):
+    """Exit 2, not 1: nothing to run is the environment, not a finding about the module."""
+    package = tmp_path / "cleat_sdk"
+    package.mkdir()
+    monkeypatch.setattr(build, "_package_dir", lambda: package)
+
+    with pytest.raises(SystemExit) as excinfo:
+        build.stamp_script()
+
+    assert excinfo.value.code == 2
+
+
+def test_the_installed_layout_reads_the_sdk_version_from_metadata(monkeypatch):
+    """``sdk_root=None`` means the distribution, not a source tree, describes the build."""
+    monkeypatch.setattr(build.importlib.metadata, "version", lambda name: "9.9.9")
+    monkeypatch.setattr(
+        build,
+        "_run_version",
+        lambda argv: "Python 3.12.1" if argv[0] == sys.executable else "componentize-py 0.25.1",
+    )
+
+    tc = build.toolchain(None)
+
+    assert (tc.sdk, tc.python, tc.componentize_py) == ("9.9.9", "3.12.1", "0.25.1")
 
 
 def test_stamp_env_omits_empty_values():

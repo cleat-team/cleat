@@ -9,7 +9,7 @@ needs no Go toolchain to finish a build (cleat#4549).
 It does NOT compile. ``componentize-py`` stays in ``python-sdk/scripts/build_wasm.py``,
 which writes the component this module stamps::
 
-    python-sdk/scripts/build_wasm.py hello_workflow.py hello -o out/hello.wasm
+    python-sdk/scripts/build_wasm.py --entry hello_workflow.py:hello -o out/hello.wasm
     python -m cleat_sdk.build --wasm out/hello.wasm --entry hello_workflow.py:hello
 
 The Go CLI and this module are kept in parity by
@@ -20,9 +20,12 @@ the two can be read side by side.
 
 The byte comparison turns on one subtle rule. With a digest stamped, the CLI's
 ``wasm.SetMetadataField`` decodes the payload into ``map[string]json.RawMessage`` and
-re-encodes it, which sorts the TOP-LEVEL keys and leaves each value's bytes alone.
-So ``stamp_source_digest`` below sorts the top level only -- a recursive sort would
-re-order ``plugin_deps`` and drift.
+re-encodes it, which sorts the TOP-LEVEL keys and preserves each value SEMANTICALLY
+rather than byte-for-byte: ``wasm/metadata.go`` says so itself, and the re-encode
+compacts interior whitespace inside a value. The values survive here byte for byte
+only because ``stamp_metadata.py`` writes compact JSON, so the top-level key order is
+the one thing digest stamping changes. ``stamp_source_digest`` below therefore sorts
+the top level only -- a recursive sort would re-order ``plugin_deps`` and drift.
 """
 
 from __future__ import annotations
@@ -143,7 +146,7 @@ def entry_point_schema(py_file: str, func_name: str) -> tuple[str, bytes]:
 
 
 def resolve_channel(flag_value: str, env) -> str:
-    """Resolve ``--channel`` exactly as the CLI does.
+    """Resolve ``--channel`` as the CLI does for the input a Python-only build has.
 
     Mirrors cmd/cleat/main.go:164-171: an empty ``--channel`` means ``stable`` when a
     database is configured and ``latest`` otherwise. That resolution happens AFTER
@@ -151,7 +154,8 @@ def resolve_channel(flag_value: str, env) -> str:
     ``child_binding_policy``. ``CLEAT_CHILD_BINDING_POLICY`` in the environment is
     NOT an input: the CLI only ever WRITES it, overwriting whatever the caller
     exported. build.py has no ``--db`` flag, so only the CLEAT_DATABASE_URL half of
-    the rule applies -- which is the half a Python-only build runs under.
+    the rule applies -- which is the half a Python-only build runs under, and the
+    reason this is not the whole rule.
     """
     if flag_value:
         return flag_value
@@ -182,6 +186,13 @@ def stamp_metadata(wasm_path: str, env) -> None:
     lose to resolve_channel's answer, exactly as runBuildPython's os.Setenv
     overwrites it. The other direction would reintroduce a divergence only for users
     who happen to export the variable -- the case a developer hits last.
+
+    DELIBERATE DIVERGENCE, documented in python-sdk/README.md: a stamping failure is
+    fatal here (SystemExit, nothing stamped) and a non-fatal warning in
+    build_wasm.py's own stamping. This module exists to stamp one artifact, so
+    exiting 0 over an unstamped one would let a pipeline believe it was stamped;
+    build_wasm.py treats stamping as an optional extra beside the compile it exists
+    for.
     """
     script, _ = stamp_script()
     child_env = dict(os.environ)
@@ -220,14 +231,26 @@ def source_files(entry_dir: str) -> tuple[dict[str, bytes], Path]:
     an ERROR, not an empty map: a digest over no files would make two different
     sources compare equal, which is the one failure mode that silently keeps old code
     running.
+
+    A directory that cannot be LISTED is an error too, for the same reason and one
+    step earlier: ``os.walk``'s default ``onerror=None`` swallows the ``scandir``
+    failure and omits the whole subtree, which would stamp a digest over a subset of
+    the source. Go's ``WalkDir`` returns the error (the callback in
+    ``pythonSourceFiles`` starts ``if walkErr != nil { return walkErr }``), so the
+    walk here re-raises it and the caller treats a listing failure as a digest
+    failure, exactly as the CLI warns and stamps none.
     """
     root = Path(entry_dir).resolve()
     if not root.is_dir():
         raise SystemExit(f"{root} is not a directory")
     files: dict[str, bytes] = {}
+
+    def _raise(error: OSError) -> None:
+        raise error
+
     # followlinks=False matches filepath.WalkDir, which does not follow a symlinked
     # directory; explicit pruning is the same on every supported Python.
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_raise):
         dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in SKIP_DIRS]
         for name in filenames:
             if name.startswith("."):
@@ -377,6 +400,16 @@ def stamp_source_digest(wasm_bytes: bytes, digest: str) -> bytes:
     deliberate: the re-encode is the same code the Go path's stamping already runs,
     not a second encoder. The sort is TOP-LEVEL ONLY -- Go holds each value as a
     json.RawMessage, so a recursive sort would re-order ``plugin_deps`` and drift.
+
+    "As built" is byte for byte here, but that is the input's property, not the
+    encoder's: Go preserves a value SEMANTICALLY and compacts interior whitespace
+    (``wasm/metadata.go``'s comment), and it reproduces these bytes exactly only
+    because ``stamp_metadata.py`` wrote compact JSON. One place this is not a mirror:
+    Go's ``stripCustomSection`` removes EVERY ``cleat.metadata`` section before
+    appending, while ``stamp_metadata.inject_metadata`` removes only the first. No
+    caller of either reaches a module with two sections (each stamps a module it
+    compiled or just stamped), so parity is unaffected; do not read this as the same
+    rule.
     """
     sm = _stamp_module()
     meta = sm.read_metadata(wasm_bytes) or {}

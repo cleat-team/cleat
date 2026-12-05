@@ -29,8 +29,10 @@ import (
 //
 // WHAT IT CANNOT SEE, stated so the gap is not inferred: the componentize-py
 // compile itself; the installed-wheel layout of build.py's stamp-script lookup
-// (a unit test covers that); and non-ASCII metadata, where Go's encoder escapes
-// U+2028/U+2029 and Python's ensure_ascii=False does not. The fixture is ASCII.
+// (python-sdk/tests/test_the_python_build_stamps_what_the_go_build_stamps.py's
+// test_the_installed_layout_finds_the_shipped_stamp_script covers that branch);
+// and non-ASCII metadata, where Go's encoder escapes U+2028/U+2029 and Python's
+// ensure_ascii=False does not. The fixture is ASCII.
 
 const childTimeout = 120 * time.Second
 
