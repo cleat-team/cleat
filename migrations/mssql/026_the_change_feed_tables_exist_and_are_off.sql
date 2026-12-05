@@ -58,9 +58,10 @@
 -- three security policies and redefines a routine 003 bundles), so
 -- engine/testutil/mssql_admin.go replays it verbatim after every MSSQLDropTenantFilterPolicies
 -- in a suite. An unguarded statement here would break every later test's teardown in that
--- process. Every statement below is therefore guarded: IF OBJECT_ID/IF NOT EXISTS/IF COL_LENGTH/
--- CREATE OR ALTER. (READ at 7a60a886: engine/testutil/mssql_admin_replay_list.go,
--- engine/testutil/mssql_admin.go.)
+-- process. Every statement below is therefore guarded: IF OBJECT_ID / IF NOT EXISTS around each
+-- CREATE, a sys.indexes guard around the index, CREATE OR ALTER for the two switch procedures,
+-- and a guarded DROP + CREATE for admin.drop_tenant. (READ at 7a60a886:
+-- engine/testutil/mssql_admin_replay_list.go, engine/testutil/mssql_admin.go.)
 --
 -- The migration number was picked at push time (the next free one above 025).
 
