@@ -10,9 +10,16 @@ import (
 	"github.com/cleat-team/cleat/engine"
 )
 
-// serviceGrantsOpen is the only grants mode this release applies: any tenant
-// may call the service. Default-deny ("required") arrives in a later release.
-const serviceGrantsOpen = "open"
+// The two grants modes a declaration can carry (cleat#4515 S4).
+//
+// serviceGrantsOpen: any tenant on the worker may call the service.
+// serviceGrantsRequired: only a tenant the operator has granted the service may
+// call it (default-deny). A --service-endpoints entry is always open; only a
+// services-file entry can say "required".
+const (
+	serviceGrantsOpen     = "open"
+	serviceGrantsRequired = "required"
+)
 
 // serviceDecl is one declared service, from --service-endpoints (legacy) or
 // from --services-file.
@@ -21,7 +28,10 @@ type serviceDecl struct {
 	// trimmed. User-info is possible only for a legacy entry: a file entry
 	// that carries it is refused at boot.
 	base string
-	// grants is "open" only, in this release.
+	// grants is one of the two serviceGrants* modes above: "open" (any tenant)
+	// or "required" (default-deny; the tenant needs a row in
+	// admin.tenant_service_grants). A legacy --service-endpoints entry is
+	// always "open".
 	grants string
 	// pathTemplate is "" for the default route {base}/call/{service}/{operation}.
 	pathTemplate string

@@ -1756,6 +1756,12 @@ func main() {
 
 	egressAllow := &engine.TenantEgressStore{DB: db, Dialect: engine.Dialect(*driver)}
 
+	// cleat#4515 S4: the per-tenant service-grant lookup. Same construction as
+	// egressAllow above, and for the same reason: reads are scoped by an
+	// explicit tenant_id predicate, and admin.tenant_service_grants deliberately
+	// has no row-level policy.
+	serviceGrants := &engine.ServiceGrantStore{DB: db, Dialect: engine.Dialect(*driver)}
+
 	// cleat#1565: egress needs BOTH the operator's permission and the
 	// requesting tenant's. This is the operator half, and it is one policy for
 	// the whole deployment rather than a per-surface flag -- guest fetches,
@@ -2651,6 +2657,7 @@ func main() {
 		idempotencyKeyOps:                idempotencyKeyOps,
 		idempotencyKeyRetention:          *idempotencyKeyRetention,
 		egressAllow:                      egressAllow,
+		serviceGrants:                    serviceGrants,
 		secrets:                          secretStore,
 		deploymentSecrets:                deploymentSecretStore,
 		secretsRing:                      secretsRing,

@@ -47,6 +47,20 @@ func TestAServicesFileThatIsValidLoads(t *testing.T) {
 	}
 }
 
+// TestAServicesFileEntryCanRequireAGrant is the known-positive beside the
+// refusal table: S2 refused "required", S4 accepts it and carries the mode onto
+// the declaration (cleat#4515 S4).
+func TestAServicesFileEntryCanRequireAGrant(t *testing.T) {
+	got, err := loadServicesFile(writeServicesFile(t,
+		`{"services":{"billing":{"url":"https://billing.internal","grants":"required"}}}`))
+	if err != nil {
+		t.Fatalf("a services-file entry with grants \"required\" was refused: %v", err)
+	}
+	if d := got["billing"]; d.grants != serviceGrantsRequired {
+		t.Fatalf("grants = %q, want %q", d.grants, serviceGrantsRequired)
+	}
+}
+
 func TestAServicesFileIsRefusedAtBoot(t *testing.T) {
 	ok := `"url":"https://h","grants":"open"`
 	tmplOps := `"path_template":"/{operation}","operations":["A"]`
@@ -69,7 +83,6 @@ func TestAServicesFileIsRefusedAtBoot(t *testing.T) {
 		{"services_twice", `{"services":{"a":{` + ok + `}},"services":{}}`, "appears twice"},
 		{"URL_not_url", `{"services":{"a":{"URL":"https://h","grants":"open"}}}`, "must be spelled"},
 		{"grants_missing", `{"services":{"a":{"url":"https://h"}}}`, "grants is required"},
-		{"grants_required", `{"services":{"a":{"url":"https://h","grants":"required"}}}`, "later release"},
 		{"grants_closed", `{"services":{"a":{"url":"https://h","grants":"closed"}}}`, `"closed" is not accepted`},
 		{"grants_null", `{"services":{"a":{"url":"https://h","grants":null}}}`, "is null"},
 		{"name_with_dot", `{"services":{"billing.charge":{` + ok + `}}}`, "contains a dot"},

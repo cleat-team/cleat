@@ -73,6 +73,12 @@ var (
 		// reach -- and the one with the emptier copy would refuse traffic the
 		// operator had permitted.
 		"admin.tenant_egress_allow",
+		// Migration 019, cleat#4515 S4. Shared like the egress allowlist beside
+		// it and for the same reason: it is one allowlist read by every worker,
+		// so a per-pool copy would let two workers disagree about what a tenant
+		// may call -- and the one with the emptier copy would refuse a service
+		// the operator had granted.
+		"admin.tenant_service_grants",
 		"admin.tenants",
 		// Migration 074, cleat#1487. Shared on purpose and in the strongest
 		// sense on this list: worker membership is the one thing here that is

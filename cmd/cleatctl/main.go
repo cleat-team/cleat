@@ -193,6 +193,8 @@ func main() {
 		runQuota(ctx, db, d, args[1:])
 	case "egress-allow":
 		runEgressAllow(ctx, db, d, args[1:])
+	case "service-grant":
+		runServiceGrant(ctx, db, d, args[1:])
 	case "oauth-allow":
 		runOAuthAllow(ctx, db, d, args[1:])
 	case "set-secret":
@@ -262,6 +264,9 @@ Commands:
   egress-allow list <tenant>      show which hosts a tenant's workflows may fetch
   egress-allow add <tenant> <host>...     permit hosts (.example.com = subdomains)
   egress-allow remove <tenant> <host>...  revoke hosts
+  service-grant list <tenant>     show which services declared grants: required a tenant may call
+  service-grant add <tenant> <service>...  grant them (the worker must declare the name)
+  service-grant remove <tenant> <service>...  revoke them
   oauth-allow list <tenant>       show which identities may sign in through a provider
   oauth-allow add <tenant> --provider <p> [--type email|subject] <identity>
                                   admit one, warning that the key it mints carries

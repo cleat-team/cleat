@@ -23,6 +23,7 @@ var coreTables = []string{
 	"admin.tenant_roles",
 	"admin.tenant_tombstones",
 	"admin.tenant_egress_allow",
+	"admin.tenant_service_grants",
 	"admin.tenants",
 	"admin.workers",
 	"concurrency_keys",

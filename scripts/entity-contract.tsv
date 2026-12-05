@@ -72,3 +72,4 @@ public.change_feed_meta	not-an-entity	cleat#4553; PostgreSQL only in this build;
 public.workflow_changes	not-an-entity	cleat#4553; PostgreSQL only in this build; the change feed's outbox of run changes -- a run's history, not an entity, and it outlives the run by design
 public.workflow_change_heads	not-an-entity	cleat#4553; PostgreSQL only in this build; per-run feed bookkeeping (last change_seq) -- the run's, not a new entity
 public.workflow_change_marks	not-an-entity	cleat#4553; PostgreSQL only in this build; per-tenant feed low-water position -- infrastructure
+admin.tenant_service_grants	exempt	cleat#4515 S4; written once by `cleatctl service-grant add` (which is remove-then-insert) and the only removal is that command's DELETE -- no code path updates a row, so there is no updated_at to carry and no soft-disable state for disabled_at; created_at is the grant time. Same argument as library.members and admin.tenant_tombstones.

@@ -213,6 +213,11 @@ func seedRemainingTenantTables(t *testing.T, ctx context.Context, db *sql.DB, te
 		{"admin.tenant_egress_allow",
 			`INSERT INTO admin.tenant_egress_allow (tenant_id, host) VALUES ($1, $2)`,
 			[]any{tenant, "egress-" + tag + ".example.test"}},
+		// cleat#4515 S4. ON DELETE CASCADE from admin.tenants, like the egress
+		// allowlist above a dropped tenant's service grants go with it.
+		{"admin.tenant_service_grants",
+			`INSERT INTO admin.tenant_service_grants (tenant_id, service) VALUES ($1, $2)`,
+			[]any{tenant, "grantsvc-" + tag}},
 		// cleat#1116. ON DELETE CASCADE from admin.tenants, like tenant_settings
 		// and tenant_domains above -- droptenant.go lists it in its preview for
 		// the same reason.

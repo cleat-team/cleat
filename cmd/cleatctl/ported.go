@@ -76,6 +76,13 @@ var portedOn = map[string][]string{
 	// the test this entry is supposed to have behind it.
 	"egress-allow": {"postgres", "mysql", "mssql"},
 
+	// service-grant, cleat#4515 S4: written for all three from the start, in
+	// the same shape as egress-allow beside it -- a Default arm and a MySQL arm
+	// for the unprefixed table, through plugin.RebindArgs (which is also what
+	// makes the Default arm valid on SQL Server, where $N becomes @pN).
+	// TestServiceGrantWorksOnEveryDialect is the test behind it.
+	"service-grant": {"postgres", "mysql", "mssql"},
+
 	// reseal-payloads, cleat#1794: PostgreSQL only, and that is the FEATURE's
 	// scope rather than this command's. Encryption at rest is refused unless
 	// --driver=postgres (cmd/cleat-worker/main.go:742), the encryptor is

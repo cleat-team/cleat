@@ -1,0 +1,1 @@
+test-go/commands	2	^TestServiceGrantWorksOnEveryDialect/(mysql|mssql)$	cleat#4515 S4: dialect-gated per SUBTEST, so mysql and mssql skip in this PostgreSQL-only job while postgres runs -- two, not three. Measured by NAME with only CLEAT_TEST_POSTGRES set. Declared because the ported.go entry claiming all three dialects must have a test behind it.

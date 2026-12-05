@@ -308,14 +308,12 @@ func decodeServiceEntry(name string, raw json.RawMessage) (serviceDecl, error) {
 
 	switch {
 	case e.Grants == nil:
-		return serviceDecl{}, fmt.Errorf(`service %q: grants is required (only "open" is accepted in this release)`, name)
-	case *e.Grants == "required":
-		return serviceDecl{}, fmt.Errorf(`service %q: grants "required" (default-deny) arrives in a later release; this worker would not apply it, so the file must not state it`, name)
-	case *e.Grants != serviceGrantsOpen:
-		return serviceDecl{}, fmt.Errorf(`service %q: grants %q is not accepted (only "open" in this release)`, name, *e.Grants)
+		return serviceDecl{}, fmt.Errorf(`service %q: grants is required ("required" or "open")`, name)
+	case *e.Grants != serviceGrantsOpen && *e.Grants != serviceGrantsRequired:
+		return serviceDecl{}, fmt.Errorf(`service %q: grants %q is not accepted (want "required" or "open")`, name, *e.Grants)
 	}
 
-	d := serviceDecl{base: base, grants: serviceGrantsOpen, pathTemplate: e.PathTemplate}
+	d := serviceDecl{base: base, grants: *e.Grants, pathTemplate: e.PathTemplate}
 	if e.PathTemplate != "" {
 		if err := validatePathTemplate(name, e.PathTemplate); err != nil {
 			return serviceDecl{}, err
