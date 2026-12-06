@@ -305,10 +305,10 @@ worst case, run once", and 5 × 770 k / 3.83 M deletes plus a VACUUM each is out
 
 **Statement 3's P is read once, before the timed transaction.** In the timed transaction (bar (b)) statement 2 runs and
 **its own result feeds statement 3** — one execution, exactly as the sweeper does — so the untimed pre-read is not
-charged to bar (b). The transaction row prints both the wall time and the sum of its statements' execution times as a
-second derivation that can disagree: the wall exceeds the sum by 2–3 ms on every row, which is the `BEGIN`,
-`set_config` and `ROLLBACK` overhead. As a percentage that is under 6 % except the 200-tenant transaction (9.4 ms
-against 7.7 ms), where those fixed milliseconds are most of the scale.
+charged to bar (b). READ (`measureCase` in `engine/the_change_feed_sweeps_scan_cost_measure_test.go`):
+the transaction row logs `sum_of_stmts_ms` from its own executions; the separately timed statement rows below
+are different executions and their medians are not additive. The one-repetition first-sweep DELETE is measured
+before the transaction, whose buffers have already been warmed by those earlier statements.
 
 **The visibility bound.** `$3` is set above every seeded xid (`base + rows + 1000`, printed `bound=` on every row) and
 the seed's base is 20,000,000, far above a fresh container's live `pg_snapshot_xmin`. No transaction ids are burned. In
@@ -322,14 +322,15 @@ candidates; this seed is the **conservative (worst) shape** for bar (b).
 
 **RLS is bypassed.** The scratch database is owned by a superuser, so the policies add no `tenant_id =
 cleat.assert_tenant_id()` qual. The sweep runs as the app role, where that qual is on the same column as the statement's
-own `tenant_id = $1`; the access path should be unchanged — **INFERRED**. Every row prints `rls=bypassed`.
+own `tenant_id = $1`; the access path should be unchanged — **INFERRED**. READ (`logStatementRow`): every statement row prints `rls=bypassed`.
 
 **Analyze before measuring.** `ANALYZE` runs before every measurement and `autovacuum_enabled = false` is set on both
-tables so a background autovacuum cannot move pages mid-table. Every row prints `analyzed=yes`.
+tables so a background autovacuum cannot move pages mid-table. READ (`printSeedRow`): the seed row prints `analyzed=yes`.
 
 ## 3. Results
 
-**Times** are medians of 4 (the first, cold-cache repetition discarded). **`buffers`** (`shared hit` + `shared read`)
+**Times** are medians of 4 (the first, cold-cache repetition discarded), except the `reps=1` large
+first-sweep DELETE and transaction rows, which report a single execution (READ: `sweepDiscarded` and `measureCase`). **`buffers`** (`shared hit` + `shared read`)
 is read from the **last** repetition, not a median: `EXPLAIN` returns one plan per execution, and the counter is
 near-deterministic, but it is not the same repetition the median time comes from — so §1d's pasted first-repetition
 plan shows a slightly different hit/read split (7,413 / 17,673) from the table's (7,797 / 17,289) with the same total.
