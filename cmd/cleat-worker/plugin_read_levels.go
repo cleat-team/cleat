@@ -8,11 +8,11 @@ import (
 	"github.com/cleat-team/cleat/plugin"
 )
 
-// readAuditLevelsFromStore is the pluginEnv closure's body, extracted so a test
+// readAuditLevelsFromStore (READ: main.go's pluginEnv literal) is the pluginEnv closure's body, extracted so a test
 // can drive it with a fake store: the closure itself is written inside main()
 // and unreachable from a test without restructuring it.
 //
-// THE BOUNDS READER IS ASSERTED FIRST, before any query: ShardedStore has
+// READ (type assertions below): the bounds reader is asserted before any query: ShardedStore has
 // GetTenantPolicy but deliberately no bounds reader (engine/tenant_policy.go's
 // doc comment says why), so a sharded deployment must fail here rather than fan
 // GetTenantPolicy out across every shard first. The plugin then fails open to

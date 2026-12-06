@@ -22,39 +22,23 @@ type readLevelEntry struct {
 	set   bool
 }
 
-// readLevelCache holds one entry per tenant AND one process-wide floor entry.
-// READ (design section 5.4): the floor is shared because the row is database-wide: caching the EFFECTIVE
-// level per tenant instead would leave every other tenant's cached answer
-// stale after a floor change until its own entry expired.
-//
-// tenants is never evicted: it holds one entry per tenant this process has
-// looked up, for the process lifetime -- the same shape and the same bound as
-// headsSeen (plugin.go). Growth is bounded by the number of tenants served, not by
-// the number of requests; a process that serves an unbounded set of tenant ids
-// would grow it without bound, and that is a known limit, not a per-request
-// leak (recorded under "Not done").
+// readLevelCache holds tenant levels and one shared floor (READ: design 5.4).
+// READ (store below): entries are never evicted; memory grows with the set of
+// tenants served for the process lifetime. An unbounded tenant set is a known limit.
 type readLevelCache struct {
 	mu      sync.Mutex
 	tenants map[uuid.UUID]readLevelEntry
 	floor   readLevelEntry
 }
 
-// EffectiveReadLevel reports the level a tenant's requests should be logged
-// at: the more logging of the tenant's own value and the operator's floor.
+// EffectiveReadLevel reports the more logging of the tenant level and floor.
+// READ (this method): nil readers, errors and unknown values resolve to all.
+// Errors cache all for both anchors, so warm tenants share the error-cached floor.
+// A later successful read can replace that floor; otherwise it expires at the TTL.
 //
-// THE ONE FUNCTION S4b's middleware will call -- nothing calls it on the
-// request path until then, so this PR changes no recorded row. It is exported
-// so S4b can call it from middleware.go; until that lands the tests are its
-// only caller, which is why it carries a line in
-// scripts/exported-test-only-baseline.txt.
-//
-// FAIL TOWARD LOGGING: a nil reader, a reader error and an unrecognised value
-// all resolve to AuditReadAll. A reader error is CACHED as AuditReadAll for
-// both anchors, so a database outage does not put a query in front of every
-// request -- the cost is that a transient error keeps `all` for up to one TTL,
-// which is the safe direction for a security log. Because the floor anchor is
-// shared, one tenant's failed read temporarily raises the floor to `all` for
-// every tenant (READ: store and fresh below).
+// READ (middleware.go): the request path does not call this method yet. S4b is
+// its intended production caller; tests exercise it until then, as declared in
+// scripts/exported-test-only-baseline.txt. Middleware recording is unchanged.
 func (p *Plugin) EffectiveReadLevel(ctx context.Context, tenantID uuid.UUID) plugin.AuditReadLevel {
 	if p.readLevels == nil {
 		return plugin.AuditReadAll
@@ -65,7 +49,7 @@ func (p *Plugin) EffectiveReadLevel(ctx context.Context, tenantID uuid.UUID) plu
 	}
 	levels, err := p.readLevels(ctx, tenantID)
 	if err != nil {
-		// Both anchors, so the outage is not re-queried per request.
+		// READ (store): cache this failure for this tenant and share its floor.
 		p.readLevelCache.store(tenantID, plugin.AuditReadAll, plugin.AuditReadAll, now)
 		return plugin.AuditReadAll
 	}
@@ -74,8 +58,7 @@ func (p *Plugin) EffectiveReadLevel(ctx context.Context, tenantID uuid.UUID) plu
 	return combineReadLevels(t, f)
 }
 
-// clock is p.now, or time.Now when a test has not set one -- the convention
-// background.go already uses.
+// clock returns p.now or time.Now (READ: the convention in background.go).
 func (p *Plugin) clock() time.Time {
 	if p.now != nil {
 		return p.now()
@@ -83,10 +66,7 @@ func (p *Plugin) clock() time.Time {
 	return time.Now()
 }
 
-// normaliseReadLevel maps every value onto the two the design defines. "" is a
-// tenant who has written nothing, which is `all` (design 5.1); anything else
-// this code does not know is also `all`, never passed through -- a value the
-// plugin cannot interpret must not be able to log less.
+// normaliseReadLevel defaults unknown and unset values to all (READ: design 5.1).
 func normaliseReadLevel(v plugin.AuditReadLevel) plugin.AuditReadLevel {
 	if v == plugin.AuditReadWritesOnly {
 		return plugin.AuditReadWritesOnly
@@ -94,8 +74,8 @@ func normaliseReadLevel(v plugin.AuditReadLevel) plugin.AuditReadLevel {
 	return plugin.AuditReadAll
 }
 
-// combineReadLevels returns the more logging of the two: `all` above
-// `writes_only` (design 5.2). Both arguments are already normalised.
+// combineReadLevels chooses all above writes_only (READ: design 5.2).
+// Its callers supply normalised levels.
 func combineReadLevels(tenant, floor plugin.AuditReadLevel) plugin.AuditReadLevel {
 	if tenant == plugin.AuditReadAll || floor == plugin.AuditReadAll {
 		return plugin.AuditReadAll
@@ -103,9 +83,9 @@ func combineReadLevels(tenant, floor plugin.AuditReadLevel) plugin.AuditReadLeve
 	return plugin.AuditReadWritesOnly
 }
 
-// fresh reports the cached pair ONLY when BOTH anchors are younger than the
-// TTL. READ: store-on-miss refreshes the shared floor even for warm tenants.
-// The floor-age check is defensive: store writes both anchors together.
+// fresh requires both anchors younger than the TTL (READ: checks below).
+// READ (store): a miss refreshes the shared floor for other warm tenants;
+// the floor-age check here is defensive since store writes both anchors together.
 func (c *readLevelCache) fresh(tenantID uuid.UUID, now time.Time) (plugin.AuditReadLevel, plugin.AuditReadLevel, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -119,10 +99,8 @@ func (c *readLevelCache) fresh(tenantID uuid.UUID, now time.Time) (plugin.AuditR
 	return t.level, c.floor.level, true
 }
 
-// store writes both anchors at the same instant. EVERY read stores both: a
-// miss triggered by either anchor refreshes the pair, so a floor change is
-// picked up at the next read for any tenant. The floor's timestamp is never
-// extended on a cache HIT -- that is what would let steady traffic starve it.
+// store refreshes both anchors on a miss (READ: EffectiveReadLevel).
+// Hits never extend timestamps, so steady cache hits cannot postpone expiry.
 func (c *readLevelCache) store(tenantID uuid.UUID, tenant, floor plugin.AuditReadLevel, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

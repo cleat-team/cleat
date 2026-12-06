@@ -161,23 +161,23 @@ type Plugin interface {
 	Init(ctx context.Context, env *Environment) error
 }
 
-// AuditReadLevel is one audit read-logging level. A host reader returns
+// AuditReadLevel is one audit read-logging level (READ: design section 5.1). A host reader returns
 // AuditReadAll or AuditReadWritesOnly; the plugin treats any other value,
 // including the empty string, as AuditReadAll -- it fails toward recording.
 type AuditReadLevel string
 
 const (
-	// AuditReadAll records every request: today's behaviour and the default
+	// AuditReadAll records every request (READ: design 5.1): today's behaviour and the default
 	// for a tenant with no value written (design 5.1, maintainer decision
 	// 2026-12-03).
 	AuditReadAll AuditReadLevel = "all"
-	// AuditReadWritesOnly may skip a tenant's successful GET and HEAD. It
+	// AuditReadWritesOnly may skip (READ: design 5.3) a tenant's successful GET and HEAD. It
 	// does NOT skip anything yet: nothing consults this value on the request
 	// path until S4b.
 	AuditReadWritesOnly AuditReadLevel = "writes_only"
 )
 
-// AuditReadLevels is one tenant's level and the operator's database-wide
+// AuditReadLevels is one tenant's level (READ: design 5.4) and the operator's database-wide
 // floor, as one read. They are returned together because the effective level
 // is the more logging of the two, computed by the plugin at lookup.
 type AuditReadLevels struct {
@@ -395,7 +395,8 @@ type Environment struct {
 	SetTenantSuspended func(ctx context.Context, tenantID uuid.UUID, suspended bool) error
 
 	// ReadAuditLevels reports a tenant's audit read-logging level and the
-	// operator's database-wide floor for the tenant named.
+	// operator's database-wide floor for the tenant named
+	// (READ: cmd/cleat-worker/plugin_read_levels.go).
 	//
 	// THE HOST OWNS THIS READ, for the reason RevokeExpiredOAuthAPIKeys gives
 	// one field up: a plugin cannot reach the rows itself. tenant_settings is
