@@ -8354,7 +8354,8 @@ type retentionSweepResult struct {
 	// be wrong in -- hence the field rather than a separate response shape,
 	// which cleat#1457 chose so a preview and the sweep that follows it can be
 	// diffed against each other.
-	DryRun  bool             `json:"dry_run,omitempty"`
+	DryRun bool `json:"dry_run,omitempty"`
+	// READ: Windows is the pre-run snapshot of resolved windows, independent of arm errors and deletion counts.
 	Windows retentionWindows `json:"windows"`
 }
 
@@ -8664,8 +8665,8 @@ func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, compl
 		br = w.readRetentionBounds(f)
 	}
 	var events, cleared, completed, deadLettered, feedRows, feedHeads int64
-	w.sweepOtherTenants("retention", func(ctx context.Context, _ string, st engine.WorkflowStore) (int64, error) {
-		windows := w.tenantRetentionWindows(ctx, st, f, br)
+	w.sweepOtherTenants("retention", func(ctx context.Context, tenantID string, st engine.WorkflowStore) (int64, error) {
+		windows := w.tenantRetentionWindows(ctx, st, f, br, tenantID)
 		var first error
 		note := func(err error) {
 			if err != nil && first == nil {

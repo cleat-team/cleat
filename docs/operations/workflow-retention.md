@@ -35,14 +35,14 @@ per affected arm. A floor never starts an arm: F=0, T unset, Lo=90 stays off.
 Writing Hi above F replaces the flag cap for tenants with their own value: T=365,
 F=30, Hi=1000 resolves to 365 days.
 
-READ: a tenant can opt its own arm in while its flag is 0. With no tenant value and
-no bounds, cutoffs still come from the flags. With tenant value 60 and no written
+READ: on stores with a readable bounds row, a tenant can opt its own arm in while
+its flag is 0. With no tenant value and no bounds, cutoffs still come from the flags. With tenant value 60 and no written
 bounds, workers with flags 30 and 90 use 30 and 60 days respectively, on each arm:
 the shortest window wins across workers. Keep worker flags consistent if that is
 not desired.
 
 READ: the sweep reads the operator's bounds once per sweep. That row is database-wide
-and shared by the tenants served through that database. Use `cleatctl setpolicybounds`
+and shared by the tenants served through that database. Use `cleatctl set-policy-bounds`
 with `--events-floor-days`, `--events-ceiling-days`, `--completed-floor-days`,
 `--completed-ceiling-days`, `--dead-letter-floor-days` and
 `--dead-letter-ceiling-days` to set the bounds. Stored tenant values are not rewritten.
@@ -51,11 +51,18 @@ READ: the loop visits each other tenant through its own store when
 `--claim-across-tenants` is enabled and the store can enumerate tenants. Workers
 without that capability sweep only their own tenant.
 **`POST /api/admin/retention/sweep` is not the loop:** manual sweeps and previews
-cover the worker's own tenant only. A positive `older_than` below any written floor
-returns 400 naming the arm and floor, before deletion. A window shorter than the
+cover the worker's own tenant only. When bounds are readable, a positive
+`older_than` below any written floor returns 400 naming the arm and floor, before deletion. A window shorter than the
 tenant value is an allowed operator override, but cannot enable an off arm.
-The additive `windows` response object contains `events`, `completed`, and
-`dead_lettered`, each with `on`, `source`, and, when enabled, `days`.
+
+READ: if bounds are unavailable, a positive `older_than` returns 503 before deletion,
+including dry runs. Without an override, unread bounds fall back to flags.
+`engine.ShardedStore` has no bounds reader: per-tenant windows and floor validation
+are unavailable there, policies are not read by retention, and duration overrides
+are refused with 503. Selecting or reconciling bounds across shards is deferred.
+
+READ: the additive `windows` response object contains `events`, `completed`, and
+`dead_lettered`, each with `on`, `source`, and, when enabled and not overridden, `days`.
 It may also report `forever`, `unread` (`bounds` or `policy`), and `refused_days`.
 Enabled arms report their actual `cutoff`. An override reports source `override`
 and its cutoff, omitting `days` because a duration need not be an integral day.
@@ -75,8 +82,12 @@ representative tenant counts would measure this cost; the loop still wakes when 
 resolved arm deletes anything.
 
 READ: this slice changes cutoffs only. `--retention-days` still deletes a failed
-run's event history. No per-tenant cutoff record is written here; that is S7.
-The proposed S7 record is not tamper-evident.
+run's event history. A sweep leaves no audit event and no per-tenant record.
+No per-tenant cutoff record is written here; that is S7.
+
+READ: the first sweep after upgrading removes eligible data that was never removed,
+including arms newly enabled by a tenant value. Nothing here is reversible.
+READ: the proposed S7 record is not tamper-evident.
 
 ## `--retention-days` -- what it finds depends on how the workflow stopped
 

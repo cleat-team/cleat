@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestRetentionPolicyResolution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := resolveRetentionArm(tc.flag, tc.floor, tc.ceiling, engine.RetentionWindow{Days: tc.tenant, Forever: tc.forever}, "")
-			if a.Days != tc.days || a.Source != tc.source || a.On != (tc.days > 0) {
+			if a.Days != tc.days || a.Source != tc.source || a.On != (tc.days > 0) || (a.On && a.Forever) {
 				t.Fatalf("got %+v, want days=%d source=%s", a, tc.days, tc.source)
 			}
 		})
@@ -235,6 +236,7 @@ func TestRetentionPolicyAdminFloorAndPreview(t *testing.T) {
 			p.bounds.CompletedFloorDays = tc.floor
 			w := newTestWorkerFromStore(p)
 			defer w.cancel()
+			w.Metrics.SetRetentionLastRunTimestamp(w.ctx, 123)
 			rec := sweepReq(t, &apiServer{worker: w}, tc.body)
 			var report retentionSweepResult
 			if tc.status == 200 {
@@ -262,6 +264,22 @@ func TestRetentionPolicyAdminFloorAndPreview(t *testing.T) {
 					t.Fatalf("override report %+v does not match cutoff %v", a, got)
 				}
 			}
+			if tc.name == "preview" {
+				metrics := httptest.NewRecorder()
+				w.Metrics.ServeHTTP().ServeHTTP(metrics, httptest.NewRequest("GET", "/metrics", nil))
+				found := false
+				for _, line := range strings.Split(metrics.Body.String(), "\n") {
+					if strings.HasPrefix(line, "cleat_retention_last_run_timestamp{") {
+						found = true
+						if !strings.HasSuffix(line, " 123") {
+							t.Fatalf("preview moved last-run clock: %s", line)
+						}
+					}
+				}
+				if !found {
+					t.Fatal("last-run metric missing")
+				}
+			}
 			if tc.name == "preview" && report.Windows.Completed.Cutoff == nil {
 				t.Fatal("preview omitted effective cutoff")
 			}
@@ -285,7 +303,7 @@ func TestRetentionPolicyFloorWarnsOncePerSweep(t *testing.T) {
 	w.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	w.runRetentionSweepAt(at, 30, 0, 0)
-	if strings.Count(logs.String(), "flag clamped to operator bounds") != 1 {
+	if strings.Count(logs.String(), "flag outside operator bounds") != 1 {
 		t.Fatal(logs.String())
 	}
 	for _, p := range []*policyRetentionProbe{own, other} {
@@ -369,5 +387,51 @@ func TestRetentionPolicyFeedFaultDoesNotBlockOtherTenant(t *testing.T) {
 		if len(other.asked(a)) != 1 {
 			t.Fatalf("own feed fault blocked tenant policy arm %s", a)
 		}
+	}
+}
+
+func TestRetentionPolicyAdminUnreadBoundsRefusesOverride(t *testing.T) {
+	on, days := true, 30
+	oldGate, oldE := enableAdminAPI, retentionDays
+	enableAdminAPI, retentionDays = &on, &days
+	defer func() { enableAdminAPI, retentionDays = oldGate, oldE }()
+	for _, missing := range []bool{false, true} {
+		for _, dry := range []bool{false, true} {
+			p := newPolicyProbe()
+			p.boundsErr = errors.New("temporary bounds failure")
+			var st engine.WorkflowStore = p
+			if missing {
+				st = p.ownRetention
+			}
+			w := newTestWorkerFromStore(st)
+			body := `{"older_than":"1h","dry_run":false}`
+			if dry {
+				body = `{"older_than":"1h","dry_run":true}`
+			}
+			rec := sweepReq(t, &apiServer{worker: w}, body)
+			w.cancel()
+			if rec.Code != 503 || !strings.Contains(rec.Body.String(), "bounds") {
+				t.Fatalf("missing=%v dry=%v: %d %s", missing, dry, rec.Code, rec.Body.String())
+			}
+			for _, arm := range retentionArms {
+				if len(p.asked(arm)) != 0 {
+					t.Fatalf("unread bounds deleted %s", arm)
+				}
+			}
+		}
+	}
+}
+
+func TestRetentionPolicyConflictWarnsWithZeroFlag(t *testing.T) {
+	p := newPolicyProbe()
+	p.bounds.CompletedFloorDays, p.bounds.CompletedCeilingDays = 90, 10
+	p.policy.RetentionCompleted.Days = 50
+	w := newTestWorkerFromStore(p)
+	defer w.cancel()
+	var logs bytes.Buffer
+	w.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	r := w.runRetentionSweepWindow(0, 0, 0, 0)
+	if r.Windows.Completed.Days != 90 || strings.Count(logs.String(), "longer floor wins") != 1 {
+		t.Fatalf("windows=%+v logs=%s", r.Windows, logs.String())
 	}
 }

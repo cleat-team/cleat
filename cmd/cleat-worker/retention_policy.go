@@ -71,7 +71,7 @@ func resolveRetentionArm(flag, floor, ceiling int, tenant engine.RetentionWindow
 	if v < floor {
 		v, a.Source = floor, "floor"
 	}
-	a.On, a.Days = v > 0, v
+	a.On, a.Days, a.Forever = v > 0, v, false
 	if v > maxRetentionDays {
 		a.On, a.Days, a.Source, a.RefusedDays = false, 0, "max", v
 	}
@@ -124,25 +124,31 @@ func (w *Worker) readRetentionBounds(f retentionFlags) retentionBoundsResult {
 			{"completed", f.Completed, b.CompletedFloorDays, b.CompletedCeilingDays},
 			{"dead_lettered", f.DeadLetter, b.DeadLetterFloorDays, b.DeadLetterCeilingDays},
 		} {
-			if a.flag > 0 && (a.floor > a.flag || (a.ceiling > 0 && a.flag > a.ceiling)) {
-				w.logger.WarnContext(w.ctx, "retention: flag clamped to operator bounds; longer floor wins; settings read failures use flags unclamped", "arm", a.name, "flag_days", a.flag, "floor_days", a.floor, "ceiling_days", a.ceiling)
+			if (a.floor > 0 && a.ceiling > 0 && a.floor > a.ceiling) ||
+				(a.flag > 0 && (a.floor > a.flag || (a.ceiling > 0 && a.flag > a.ceiling))) {
+				w.logger.WarnContext(w.ctx, "retention: flag outside operator bounds or floor exceeds ceiling; longer floor wins; settings read failures use flags unclamped", "arm", a.name, "flag_days", a.flag, "floor_days", a.floor, "ceiling_days", a.ceiling)
 			}
 		}
 	}
 	return br
 }
 
-func (w *Worker) tenantRetentionWindows(ctx context.Context, st engine.WorkflowStore, f retentionFlags, br retentionBoundsResult) retentionWindows {
+func (w *Worker) tenantRetentionWindows(ctx context.Context, st engine.WorkflowStore, f retentionFlags, br retentionBoundsResult, tenantIDs ...string) retentionWindows {
+	tenantID := w.storeTenantID
+	if len(tenantIDs) > 0 {
+		tenantID = tenantIDs[0]
+	}
+	logger := w.logger.With("tenant_id", tenantID)
 	windows, err := retentionWindowsFor(ctx, st, f, br)
 	if err != nil {
-		w.logger.WarnContext(ctx, "retention: tenant policy could not be read; using flags unclamped", "error", err)
+		logger.WarnContext(ctx, "retention: tenant policy could not be read; using flags unclamped", "error", err)
 	}
 	for _, a := range []struct {
 		name   string
 		window retentionArmWindow
 	}{{"events", windows.Events}, {"completed", windows.Completed}, {"dead_lettered", windows.DeadLetter}} {
 		if a.window.Source == "max" {
-			w.logger.WarnContext(ctx, "retention: window exceeds maximum; keeping forever", "arm", a.name, "days", a.window.RefusedDays, "maximum_days", maxRetentionDays)
+			logger.WarnContext(ctx, "retention: window exceeds maximum; keeping forever", "arm", a.name, "days", a.window.RefusedDays, "maximum_days", maxRetentionDays)
 		}
 	}
 	return windows

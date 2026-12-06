@@ -609,7 +609,11 @@ func (s *apiServer) handleRetentionSweep(w http.ResponseWriter, r *http.Request)
 
 	f := retentionFlags{*retentionDays, *completedWorkflowRetentionDays, *deadLetterRetentionDays}
 	br := s.worker.readRetentionBounds(f)
-	if window > 0 && br.Known {
+	if window > 0 && !br.Known {
+		s.writeError(w, 503, "operator retention bounds are unavailable; older_than cannot be checked against floors")
+		return
+	}
+	if window > 0 {
 		for _, arm := range []struct {
 			name  string
 			floor int
