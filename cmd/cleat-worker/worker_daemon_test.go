@@ -1367,34 +1367,6 @@ func TestReaperLoop_DefaultInterval(t *testing.T) {
 // uses.
 // ---------------------------------------------------------------------------
 
-func TestRetentionLoop_ReturnsImmediatelyWhenBothDisabled(t *testing.T) {
-	ms := &mockStore{}
-	ms.deleteExpiredEventsFn = func(ctx context.Context, olderThan time.Time) (int64, error) {
-		t.Error("DeleteExpiredEvents called; retentionLoop(0, 0) should never reach the ticker")
-		return 0, nil
-	}
-	ms.deleteCompletedWorkflowsFn = func(ctx context.Context, olderThan time.Time) (int64, error) {
-		t.Error("DeleteCompletedWorkflows called; retentionLoop(0, 0) should never reach the ticker")
-		return 0, nil
-	}
-	w := newTestWorker(ms)
-
-	done := make(chan struct{})
-	w.wg.Add(1)
-	go func() {
-		w.retentionLoop(0, 0, 0)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// OK: returned without needing cancellation, because both knobs are
-		// disabled and there is nothing for the loop to do.
-	case <-time.After(2 * time.Second):
-		t.Fatal("retentionLoop(0, 0) did not return immediately")
-	}
-}
-
 func TestRunRetentionSweep_CallsBothWithIndependentCutoffs(t *testing.T) {
 	ms := &mockStore{}
 	var eventsCutoff, workflowsCutoff time.Time
@@ -1415,7 +1387,8 @@ func TestRunRetentionSweep_CallsBothWithIndependentCutoffs(t *testing.T) {
 	// rows far longer than event_history, e.g. --retention-days=7
 	// --completed-workflow-retention-days=90. The two cutoffs must not be
 	// the same computation reused for both.
-	w.runRetentionSweep(7, 90, 0)
+	at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	w.runRetentionSweepAt(at, 7, 90, 0)
 
 	if !eventsCalled {
 		t.Fatal("DeleteExpiredEvents was not called")
@@ -1423,8 +1396,8 @@ func TestRunRetentionSweep_CallsBothWithIndependentCutoffs(t *testing.T) {
 	if !workflowsCalled {
 		t.Fatal("DeleteCompletedWorkflows was not called")
 	}
-	wantEvents := time.Now().Add(-7 * 24 * time.Hour)
-	wantWorkflows := time.Now().Add(-90 * 24 * time.Hour)
+	wantEvents := at.AddDate(0, 0, -7)
+	wantWorkflows := at.AddDate(0, 0, -90)
 	if delta := eventsCutoff.Sub(wantEvents); delta < -time.Minute || delta > time.Minute {
 		t.Errorf("events cutoff = %v, want ~%v (7 days ago)", eventsCutoff, wantEvents)
 	}

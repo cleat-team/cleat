@@ -1667,7 +1667,7 @@ is set.
 
 | Type | Default | Description |
 |------|---------|-------------|
-| int | `30` | Days after which a **failed** workflow's event history is deleted (0 disables) -- a **done** workflow's is already gone at finalize, so this flag only does first-hand work for `failed` |
+| int | `30` | READ: default days and implicit ceiling for a **failed** workflow's event history (0 supplies no default or ceiling; tenant values can opt in) -- a **done** workflow's is already gone at finalize, so this flag only does first-hand work for `failed` |
 
 Deletes `event_history` rows for terminal workflows, but in practice that
 means `failed` ones: a `done` workflow's history is purged immediately at
@@ -1685,7 +1685,7 @@ the full story, including `terminated` and `dead_lettered`.
 
 | Type | Default | Description |
 |------|---------|-------------|
-| int | `0` (disabled) | Days to retain `workflow_instances` rows for terminal workflows (done/failed/terminated/cancelled) before permanently deleting them |
+| int | `0` (disabled) | READ: default days and implicit ceiling for terminal run records (done/failed/terminated/cancelled); 0 supplies no default or ceiling, and tenant values can opt in |
 
 Unlike `--retention-days`, this deletes the workflow's own record, not just
 its step-by-step event history: after this runs, a purged workflow no longer
@@ -1724,7 +1724,7 @@ finish on its own. The description above said `(done/failed/terminated)` until 2
 
 | Type | Default | Description |
 |------|---------|-------------|
-| int | `0` (disabled) | Days to retain `dead_lettered` `workflow_instances` rows before permanently deleting them, along with their `event_history`, signals and promises |
+| int | `0` (disabled) | READ: default days and implicit ceiling for dead-lettered run records and children; 0 supplies no default or ceiling, and tenant values can opt in |
 
 **A dead-lettered run has its own lifecycle and its own knob, deliberately.** It is the run an
 operator most wants to inspect afterwards, so it is not swept up with completed work:

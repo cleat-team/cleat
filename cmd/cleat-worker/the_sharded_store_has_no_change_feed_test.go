@@ -61,22 +61,10 @@ func TestAShardedStoreCannotSweepTheChangeFeed(t *testing.T) {
 	}
 	w := newTestWorkerFromStore(sharded)
 	defer w.cancel()
-	if w.changeFeedSweepable() {
-		t.Fatal("changeFeedSweepable() is true for a sharded store")
-	}
-	control := newTestWorkerFromStore(a)
-	defer control.cancel()
-	if !control.changeFeedSweepable() {
-		t.Fatal("CONTROL: inner store is not sweepable")
-	}
-	w.retentionInterval = time.Hour
-	w.wg.Add(1)
-	done := make(chan struct{})
-	go func() { w.retentionLoop(0, 0, 0); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("waiting for retentionLoop(0,0,0) to return on a sharded store")
+	w.runRetentionSweepAt(time.Now(), 0, 0, 0)
+	res := w.previewRetentionSweepWindow(0, 0, 0, 0)
+	if res.Windows.Events.On {
+		t.Fatal("sharded flag-0 preview enabled events without bounds")
 	}
 	// READ: setup.go uses the same sweeper type assertion in the production arm.
 	// Exercise it with run retention enabled; this case has no separate mutant.
