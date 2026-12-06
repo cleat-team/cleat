@@ -1861,6 +1861,30 @@ func main() {
 		// which holds no privilege on that table), so the write goes through
 		// the host's own connection, the same authResolver already built for
 		// HostResolver. cleat#2534.
+		// The audit plugin cannot read a tenant's read-logging level or the
+		// operator's floor itself: tenant_settings is RLS-protected and a plugin's
+		// cross-tenant statement runs as cleat_sweep, which holds no grant; and on
+		// MySQL the plugin's DB is the base database while a tenant's settings live
+		// in the tenant's own. The host owns both rows, so the read happens here.
+		//
+		// A TENANT-SCOPED STORE, not the base *sql.DB: GetTenantPolicy sets the RLS
+		// tenant on its transaction, and on MySQL the tenant store is the tenant's
+		// database. The bounds reader is asserted FIRST -- ShardedStore has
+		// GetTenantPolicy but deliberately no bounds reader, so a sharded deployment
+		// fails here before fanning out, and the plugin then resolves `all` for every
+		// tenant (every request recorded, which is today's behaviour and the safe
+		// direction; the floor is inert on sharded deployments until someone adds a
+		// sharded bounds reader).
+		//
+		// The cost -- one store open per tenant per readLevelTTL -- is UNMEASURED.
+		ReadAuditLevels: func(ctx context.Context, tenantID uuid.UUID) (plugin.AuditReadLevels, error) {
+			st, lease, err := factory.OpenStore(ctx, tenantID.String())
+			if err != nil {
+				return plugin.AuditReadLevels{}, err
+			}
+			defer func() { _ = lease.Close() }()
+			return readAuditLevelsFromStore(ctx, st)
+		},
 		SetTenantSuspended: func(ctx context.Context, tenantID uuid.UUID, suspended bool) error {
 			return authResolver.SetTenantSuspended(ctx, tenantID, suspended)
 		},
