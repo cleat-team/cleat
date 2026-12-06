@@ -216,6 +216,7 @@ var mssqlCleanupTables = []string{
 	"workflow_memory_stats",
 	"workflow_schedules",
 	"workflow_instances",
+	"workflow_retention_sweeps",
 	"workflow_defs",
 	"plugin_defs",
 	// See postgresCleanupTables' comments on these four entries -- cleat#2228.

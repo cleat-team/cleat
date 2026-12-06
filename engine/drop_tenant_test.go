@@ -267,6 +267,7 @@ func cleanupDropTenantExtras(t *testing.T, ctx context.Context, adminDB *sql.DB,
 	for _, stmt := range []string{
 		`DELETE FROM workflow_changes WHERE tenant_id = $1`,
 		`DELETE FROM workflow_change_heads WHERE tenant_id = $1`,
+		`DELETE FROM workflow_retention_sweeps WHERE tenant_id = $1`,
 		`DELETE FROM workflow_change_marks WHERE tenant_id = $1`,
 		`DELETE FROM workflow_tags WHERE tenant_id = $1`,
 		`DELETE FROM workflow_routing WHERE tenant_id = $1`,

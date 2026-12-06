@@ -223,9 +223,9 @@ replay behavior.
 - **Tenant isolation is enforced in the SQL, not by the database.** On every
   dialect the load-bearing layer is statement-level tenant predicates in cleat's
   own queries, gated at authoring time per dialect. Row-level security is a
-  backstop underneath it, and its coverage differs sharply: PostgreSQL forces RLS
-  on 23 of 30 tenant-bearing tables, SQL Server binds read-only FILTER predicates
-  to 18 and, since cleat#2205, write-blocking BLOCK predicates to the same 18,
+  backstop underneath it. READ (`migrations/`): its coverage differs sharply:
+  PostgreSQL forces RLS on 24 of 32 tenant-bearing tables, SQL Server binds read-only FILTER predicates
+  to 19 and, since cleat#2205, write-blocking BLOCK predicates to the same 19,
   and MySQL has none and is single-tenant only by decision (`tiers.yaml` D1).
   Both SQL Server predicates are additionally inert for a `cleat_admin`
   connection. So a write from that connection, or from MySQL's own application

@@ -345,6 +345,7 @@ func TestATenantCanBeDroppedOnSQLServer(t *testing.T) {
 			for _, stmt := range []string{
 				`DELETE FROM dbo.workflow_changes WHERE tenant_id = @p1`,
 				`DELETE FROM dbo.workflow_change_heads WHERE tenant_id = @p1`,
+				`DELETE FROM dbo.workflow_retention_sweeps WHERE tenant_id = @p1`,
 				`DELETE FROM dbo.workflow_change_marks WHERE tenant_id = @p1`,
 				`DELETE FROM dbo.mssql_drop_tenant_probe WHERE tenant_id = @p1`,
 				`DELETE FROM dbo.workflow_memory_stats WHERE tenant_id = @p1`,
@@ -381,6 +382,9 @@ func TestATenantCanBeDroppedOnSQLServer(t *testing.T) {
 		// already counts them; without a seed that count is zero before and after and asserts
 		// nothing (cleat#1265). Seeded through the tenant's view, so the block predicate admits them.
 		mssqlFeedSeed(t, conn, tn, feedRun)
+		if _, err := conn.ExecContext(ctx, `INSERT INTO dbo.workflow_retention_sweeps (tenant_id, arm, cutoff, swept_at) VALUES (@p1, 'events', SYSDATETIMEOFFSET(), SYSDATETIMEOFFSET())`, tn); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	victimView := mssqlTenantView(t, ctx, db, victim)
@@ -397,7 +401,7 @@ func TestATenantCanBeDroppedOnSQLServer(t *testing.T) {
 	}{{victimView, victim, "victim"}, {bystanderView, bystander, "bystander"}} {
 		for _, table := range []string{
 			"dbo.mssql_drop_tenant_probe", "dbo.workflow_memory_stats",
-			"dbo.workflow_changes", "dbo.workflow_change_heads", "dbo.workflow_change_marks",
+			"dbo.workflow_changes", "dbo.workflow_change_heads", "dbo.workflow_change_marks", "dbo.workflow_retention_sweeps",
 		} {
 			if got := mssqlCountIn(t, ctx, probe.view, table, probe.tenant); got != 1 {
 				t.Fatalf("PRECONDITION FAILED: the %s has %d rows in %s before the drop, want 1 -- "+
@@ -443,7 +447,7 @@ func TestATenantCanBeDroppedOnSQLServer(t *testing.T) {
 	// "delete everything".
 	for _, table := range []string{
 		"dbo.mssql_drop_tenant_probe", "dbo.workflow_memory_stats",
-		"dbo.workflow_changes", "dbo.workflow_change_heads", "dbo.workflow_change_marks",
+		"dbo.workflow_changes", "dbo.workflow_change_heads", "dbo.workflow_change_marks", "dbo.workflow_retention_sweeps",
 	} {
 		if got := mssqlCountIn(t, ctx, bystanderView, table, bystander); got != 1 {
 			t.Errorf("dropping one tenant removed the bystander's rows in %s (count=%d, want 1)", table, got)

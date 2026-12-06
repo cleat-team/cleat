@@ -193,6 +193,7 @@ func seedRemainingTenantTables(t *testing.T, ctx context.Context, db *sql.DB, te
 		stmt  string
 		args  []any
 	}{
+		{"public.workflow_retention_sweeps", `INSERT INTO workflow_retention_sweeps (tenant_id, arm, cutoff, swept_at) VALUES ($1, 'events', now(), now()) ON CONFLICT DO NOTHING`, []any{tenant}},
 		{"public.tenant_settings",
 			`INSERT INTO tenant_settings (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`,
 			[]any{tenant}},

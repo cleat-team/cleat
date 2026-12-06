@@ -8391,35 +8391,65 @@ func (w *Worker) runRetentionSweepWindow(retentionDays, completedWorkflowRetenti
 		}
 		return arm.cutoff(sweptAt)
 	}
+	noRecorderLogged := false
 	if windows.Events.On {
 		cutoff := at(windows.Events)
-		if n, err := w.store.DeleteExpiredEvents(w.ctx, cutoff); err != nil {
-			res.Errors = append(res.Errors, "events: "+err.Error())
-		} else {
-			res.EventsDeleted = n
-		}
-		if n, err := w.store.ClearExpiredCompactionState(w.ctx, cutoff); err != nil {
-			res.Errors = append(res.Errors, "compaction_state: "+err.Error())
-		} else {
-			res.CompactionStateCleared = n
+		before := len(res.Errors)
+		if err := w.retentionArm(w.ctx, w.store, engine.RetentionArmEvents, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+			if n, err := w.store.DeleteExpiredEvents(w.ctx, cutoff); err != nil {
+				res.Errors = append(res.Errors, "events: "+err.Error())
+			} else {
+				res.EventsDeleted = n
+			}
+			if n, err := w.store.ClearExpiredCompactionState(w.ctx, cutoff); err != nil {
+				res.Errors = append(res.Errors, "compaction_state: "+err.Error())
+			} else {
+				res.CompactionStateCleared = n
+			}
+			if len(res.Errors) != before {
+				return 0, nil, fmt.Errorf("retention arm failed")
+			}
+			return res.EventsDeleted, &res.CompactionStateCleared, nil
+		}); err != nil && len(res.Errors) == before {
+			res.Errors = append(res.Errors, "events record: "+err.Error())
 		}
 	} else {
 		res.Skipped = append(res.Skipped, retentionOffReason("events and compaction_state", "--retention-days", windows.Events))
 	}
 	if windows.Completed.On {
-		if n, err := w.store.DeleteCompletedWorkflows(w.ctx, at(windows.Completed)); err != nil {
-			res.Errors = append(res.Errors, "completed_workflows: "+err.Error())
-		} else {
-			res.CompletedWorkflows = n
+		cutoff := at(windows.Completed)
+		before := len(res.Errors)
+		if err := w.retentionArm(w.ctx, w.store, engine.RetentionArmCompleted, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+			if n, err := w.store.DeleteCompletedWorkflows(w.ctx, cutoff); err != nil {
+				res.Errors = append(res.Errors, "completed_workflows: "+err.Error())
+			} else {
+				res.CompletedWorkflows = n
+			}
+			if len(res.Errors) != before {
+				return 0, nil, fmt.Errorf("retention arm failed")
+			}
+			return res.CompletedWorkflows, nil, nil
+		}); err != nil && len(res.Errors) == before {
+			res.Errors = append(res.Errors, "completed record: "+err.Error())
 		}
 	} else {
 		res.Skipped = append(res.Skipped, retentionOffReason("completed_workflows", "--completed-workflow-retention-days", windows.Completed))
 	}
 	if windows.DeadLetter.On {
-		if n, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, at(windows.DeadLetter)); err != nil {
-			res.Errors = append(res.Errors, "dead_lettered: "+err.Error())
-		} else {
-			res.DeadLetteredWorkflows = n
+		cutoff := at(windows.DeadLetter)
+		before := len(res.Errors)
+		if err := w.retentionArm(w.ctx, w.store, engine.RetentionArmDeadLettered, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+			if n, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, cutoff); err != nil {
+				res.Errors = append(res.Errors, "dead_lettered: "+err.Error())
+			} else {
+				res.DeadLetteredWorkflows = n
+			}
+			if len(res.Errors) != before {
+				return 0, nil, fmt.Errorf("retention arm failed")
+			}
+			return res.DeadLetteredWorkflows, nil, nil
+		}); err != nil && len(res.Errors) == before {
+			res.Errors = append(res.Errors, "dead_lettered record: "+err.Error())
 		}
 	} else {
 		res.Skipped = append(res.Skipped, retentionOffReason("dead_lettered", "--dead-letter-retention-days", windows.DeadLetter))
@@ -8524,6 +8554,7 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 	// ownFailed is set when any arm failed against the worker's own store, which is
 	// what keeps the sweep off the other tenants: see retentionOfOtherTenants.
 	ownFailed := false
+	noRecorderLogged := false
 	// ONE clock reading for the whole sweep, taken by the caller as sweptAt. Each
 	// arm used to call time.Now() itself, so the three cutoffs differed by
 	// microseconds -- harmless in effect, but they describe one retention window
@@ -8532,51 +8563,56 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 	// around it.
 	if windows.Events.On {
 		cutoff := windows.Events.cutoff(sweptAt)
-		deleted, err := w.store.DeleteExpiredEvents(w.ctx, cutoff)
-		if err != nil {
-			ownFailed = true
-			w.logger.ErrorContext(w.ctx, "retention: error deleting expired events", "worker_id", w.id, "error", err)
-		} else if deleted > 0 {
-			w.Metrics.RecordEventsDeleted(w.ctx, deleted)
-			w.logger.InfoContext(w.ctx, "retention: deleted expired event rows", "worker_id", w.id, "count", deleted)
-		}
-	}
+		_ = w.retentionArm(w.ctx, w.store, engine.RetentionArmEvents, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+			deleted, err := w.store.DeleteExpiredEvents(w.ctx, cutoff)
+			if err != nil {
+				ownFailed = true
+				w.logger.ErrorContext(w.ctx, "retention: error deleting expired events", "worker_id", w.id, "error", err)
+			} else if deleted > 0 {
+				w.Metrics.RecordEventsDeleted(w.ctx, deleted)
+				w.logger.InfoContext(w.ctx, "retention: deleted expired event rows", "worker_id", w.id, "count", deleted)
+			}
 
-	// The compaction-state half of the same cutoff, reported separately.
-	//
-	// It used to live inside DeleteExpiredEvents and its row count was thrown
-	// away, so the sweep logged "deleted 0" on runs where it had cleared
-	// thousands of workflow_instances rows -- and on a deployment where every
-	// terminal workflow is 'done', that "0" was structurally guaranteed,
-	// because finalize_workflow_status already purged those events. THIS IS
-	// NOT TRUE OF 'failed' WORKFLOWS (cleat#1016's claim that the event half
-	// "can never match" was wrong there -- see cleat#2038 and
-	// engine/db.go's DeleteExpiredEvents doc comment). They are counted apart
-	// rather than summed because they are different tables and different
-	// operations; one counter reporting both would be a number that means two
-	// things.
-	if windows.Events.On {
-		cutoff := windows.Events.cutoff(sweptAt)
-		cleared, err := w.store.ClearExpiredCompactionState(w.ctx, cutoff)
-		if err != nil {
-			ownFailed = true
-			w.logger.ErrorContext(w.ctx, "retention: clear expired compaction state", "worker_id", w.id, "error", err)
-		} else if cleared > 0 {
-			w.Metrics.RecordCompactionStateCleared(w.ctx, cleared)
-			w.logger.InfoContext(w.ctx, "retention: cleared compaction state",
-				"worker_id", w.id, "count", cleared, "older_than", cutoff)
-		}
+			// The compaction-state half of the same cutoff, reported separately.
+			//
+			// It used to live inside DeleteExpiredEvents and its row count was thrown
+			// away, so the sweep logged "deleted 0" on runs where it had cleared
+			// thousands of workflow_instances rows -- and on a deployment where every
+			// terminal workflow is 'done', that "0" was structurally guaranteed,
+			// because finalize_workflow_status already purged those events. THIS IS
+			// NOT TRUE OF 'failed' WORKFLOWS (cleat#1016's claim that the event half
+			// "can never match" was wrong there -- see cleat#2038 and
+			// engine/db.go's DeleteExpiredEvents doc comment). They are counted apart
+			// rather than summed because they are different tables and different
+			// operations; one counter reporting both would be a number that means two
+			// things.
+			cleared, clearErr := w.store.ClearExpiredCompactionState(w.ctx, cutoff)
+			if clearErr != nil {
+				ownFailed = true
+				w.logger.ErrorContext(w.ctx, "retention: clear expired compaction state", "worker_id", w.id, "error", clearErr)
+			} else if cleared > 0 {
+				w.Metrics.RecordCompactionStateCleared(w.ctx, cleared)
+				w.logger.InfoContext(w.ctx, "retention: cleared compaction state",
+					"worker_id", w.id, "count", cleared, "older_than", cutoff)
+			}
+
+			return deleted, &cleared, errors.Join(err, clearErr)
+		})
 	}
 	if windows.Completed.On {
 		cutoff := windows.Completed.cutoff(sweptAt)
-		deleted, err := w.store.DeleteCompletedWorkflows(w.ctx, cutoff)
-		if err != nil {
-			ownFailed = true
-			w.logger.ErrorContext(w.ctx, "retention: error deleting completed workflows", "worker_id", w.id, "error", err)
-		} else if deleted > 0 {
-			w.Metrics.RecordWorkflowsPurged(w.ctx, deleted)
-			w.logger.InfoContext(w.ctx, "retention: deleted completed workflow rows", "worker_id", w.id, "count", deleted)
-		}
+		_ = w.retentionArm(w.ctx, w.store, engine.RetentionArmCompleted, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+
+			deleted, err := w.store.DeleteCompletedWorkflows(w.ctx, cutoff)
+			if err != nil {
+				ownFailed = true
+				w.logger.ErrorContext(w.ctx, "retention: error deleting completed workflows", "worker_id", w.id, "error", err)
+			} else if deleted > 0 {
+				w.Metrics.RecordWorkflowsPurged(w.ctx, deleted)
+				w.logger.InfoContext(w.ctx, "retention: deleted completed workflow rows", "worker_id", w.id, "count", deleted)
+			}
+			return deleted, nil, err
+		})
 	}
 
 	// Dead-lettered workflows are deliberately excluded from the sweep above --
@@ -8594,14 +8630,18 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 	// deployment.
 	if windows.DeadLetter.On {
 		cutoff := windows.DeadLetter.cutoff(sweptAt)
-		deleted, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, cutoff)
-		if err != nil {
-			ownFailed = true
-			w.logger.ErrorContext(w.ctx, "retention: delete dead-lettered workflows", "worker_id", w.id, "error", err)
-		} else if deleted > 0 {
-			w.logger.InfoContext(w.ctx, "retention: deleted dead-lettered workflows",
-				"worker_id", w.id, "count", deleted, "older_than", cutoff)
-		}
+		_ = w.retentionArm(w.ctx, w.store, engine.RetentionArmDeadLettered, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+
+			deleted, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, cutoff)
+			if err != nil {
+				ownFailed = true
+				w.logger.ErrorContext(w.ctx, "retention: delete dead-lettered workflows", "worker_id", w.id, "error", err)
+			} else if deleted > 0 {
+				w.logger.InfoContext(w.ctx, "retention: deleted dead-lettered workflows",
+					"worker_id", w.id, "count", deleted, "older_than", cutoff)
+			}
+			return deleted, nil, err
+		})
 	}
 	// The change feed's own retention (cleat#4553): independent of the three flags above, and of whether any of them
 	// failed. Its failure does NOT set ownFailed: that flag's one consumer is the gate in front of the other tenants'
@@ -8664,6 +8704,7 @@ func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, compl
 	} else {
 		br = w.readRetentionBounds(f)
 	}
+	noRecorderLogged := false
 	var events, cleared, completed, deadLettered, feedRows, feedHeads int64
 	w.sweepOtherTenants("retention", func(ctx context.Context, tenantID string, st engine.WorkflowStore) (int64, error) {
 		windows := w.tenantRetentionWindows(ctx, st, f, br, tenantID)
@@ -8675,22 +8716,29 @@ func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, compl
 		}
 		if windows.Events.On {
 			cutoff := windows.Events.cutoff(sweptAt)
-			n, err := st.DeleteExpiredEvents(ctx, cutoff)
-			events += n
-			note(err)
-			n, err = st.ClearExpiredCompactionState(ctx, cutoff)
-			cleared += n
-			note(err)
+			note(w.retentionArm(ctx, st, engine.RetentionArmEvents, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+				n, err := st.DeleteExpiredEvents(ctx, cutoff)
+				events += n
+				c, clearErr := st.ClearExpiredCompactionState(ctx, cutoff)
+				cleared += c
+				return n, &c, errors.Join(err, clearErr)
+			}))
 		}
 		if windows.Completed.On {
-			n, err := st.DeleteCompletedWorkflows(ctx, windows.Completed.cutoff(sweptAt))
-			completed += n
-			note(err)
+			cutoff := windows.Completed.cutoff(sweptAt)
+			note(w.retentionArm(ctx, st, engine.RetentionArmCompleted, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+				n, err := st.DeleteCompletedWorkflows(ctx, cutoff)
+				completed += n
+				return n, nil, err
+			}))
 		}
 		if windows.DeadLetter.On {
-			n, err := st.DeleteDeadLetteredWorkflows(ctx, windows.DeadLetter.cutoff(sweptAt))
-			deadLettered += n
-			note(err)
+			cutoff := windows.DeadLetter.cutoff(sweptAt)
+			note(w.retentionArm(ctx, st, engine.RetentionArmDeadLettered, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+				n, err := st.DeleteDeadLetteredWorkflows(ctx, cutoff)
+				deadLettered += n
+				return n, nil, err
+			}))
 		}
 		if sweepFeed {
 			if sw, ok := st.(engine.ChangeFeedSweeper); ok {

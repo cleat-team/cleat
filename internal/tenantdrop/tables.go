@@ -45,6 +45,7 @@ type Table struct {
 // function's DELETE statements to maintain this list is how tenant_settings
 // came to be missing from it for twenty migrations.
 var PostgresTables = []Table{
+	{"workflow_retention_sweeps", `SELECT count(*) FROM workflow_retention_sweeps WHERE tenant_id = $1`},
 	{"workflow_instances", `SELECT count(*) FROM workflow_instances WHERE tenant_id = $1`},
 	// ON DELETE CASCADE from workflow_instances.id (workflow_leases_id_fkey and
 	// workflow_payloads_id_fkey in migrations/postgres/001_schema.sql, where
