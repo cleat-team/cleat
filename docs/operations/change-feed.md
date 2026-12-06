@@ -75,6 +75,26 @@ One machine, one container, and a shared one: this is not a production forecast.
 
 **Tier.** MySQL's feed is **tier 2**: the producers exist and are measured, and the read route, the sweeper and the retention setter do not. `tiers.yaml`'s `change-feed` entry says PostgreSQL is supported and MySQL is not, which stays substantively true while the route answers `501`.
 
+## A sharded worker
+
+**READ (`engine/sharded_store.go`, `cmd/cleat-worker/setup.go`):** `engine.ShardedStore` implements neither `engine.ChangeFeedReader` nor `engine.ChangeFeedSweeper`. The retention loop has no feed arm and sweeps no feed rows; run retention still applies. **MEASURED** by `TestAShardedStoreHasNoChangeFeed` and `TestAShardedStoreCannotSweepTheChangeFeed`. The read route answers `501` (**MEASURED** by `TestAShardedWorkerIsRefusedWith501`).
+
+**READ (`cmd/cleat-worker/main.go`, `shardMigrationTargets`):** every shard's database receives the migrations, including the feed tables and switch, initially off. An administrator can enable the feed in any shard's database. Its triggers then write rows there, and a sharded worker neither reads nor sweeps them (READ, `migrations/postgres/016_the_change_feed_is_written_by_triggers.sql`, `engine/sharded_store.go`).
+
+**READ (`cmd/cleat-worker/main.go`):** after migrate-or-verify and before serving, the worker calls `reportChangeFeedOnShards`. **MEASURED** by `TestAChangeFeedSwitchedOnInAShardsDatabaseIsReportedByName`, `TestAShardedWorkerReportsNothingWhenEveryShardsFeedIsOff` and `TestTwoShardsWithTheFeedOnAreReportedInOneErrorWithAStatementEach`: the check reads every shard's `change_feed_meta.enabled`, logs one `ERROR` naming all enabled shards, and returns so startup can continue. It logs nothing when all are off. The diagnostic includes one disable statement per database, even when their schemas have the same name.
+
+Run the statement on **each named shard's database**, using its configured schema:
+
+```sql
+SELECT admin.change_feed_disable('<schema>');
+```
+
+**READ (`migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`):** disabling the feed empties its tables and changes its epoch. The diagnostic reports rather than refuses startup because an optional feature's switch must not stop the deployment. It describes what this worker does: a separate non-sharded worker connected to that database could still sweep it (READ, `cmd/cleat-worker/setup.go`).
+
+**MEASURED** by `TestAShardedWorkerReportsAShardItCannotReadAndChecksTheRest`: an unreadable shard produces a `WARN` naming the shard in its `shard` field and the failure in `error`; other shards are still checked. **MEASURED** by `TestTheShardCheckReadsTheSchemaTheShardIsConfiguredWith`: reads qualify the configured schema independently of `search_path`.
+
+**UNMEASURED (startup-only limitation):** an enable after boot is not reported until restart; measure by enabling a feed after a sharded worker starts and restarting it. A periodic check is not built here. **UNMEASURED (design section 10, INFERRED there):** one tenant's runs span shards, so a per-shard feed is partial and serving it needs a per-shard position. A multi-shard tenant integration test would measure that design premise; this change adds neither a reader nor a cursor.
+
 ## What the migration adds, on PostgreSQL
 
 | Table | Holds |
@@ -168,7 +188,7 @@ The heads are emptied, not only their `last_xact` cleared, because a statement t
 **What it does not cover.**
 
 * The admin retention sweep and its preview (`runRetentionSweepWindow`, `previewRetentionSweepWindow`) neither sweep the feed nor report it (READ: the `ChangeFeedSweeper` calls in `cmd/cleat-worker/setup.go` are in `runRetentionSweepAt` and its helpers, not in those two functions). The feed is swept by the worker loop only.
-* A sharded worker does not sweep: its store has no sweeper (the sharded-worker refusal is a later slice).
+* A sharded worker neither reads nor sweeps the feed (READ, `engine/sharded_store.go`); see [A sharded worker](#a-sharded-worker) for its startup diagnostic.
 * **No index serves the sweep's `changed_at` scan**, and this slice adds no migration: its step-2 statement orders by the `xid::text` output column, so the plan is a sort, and the cost was measured at 1,000,000 rows for one tenant as 37 ms for statement 2 and 154 ms for the whole transaction ([the measurement](../benchmarks/change-feed-sweeper-scan.md)); at 5,000,000 rows statement 2 was 421 ms, so the first sweep after a long time on a very large tenant is still the one to watch.
 
 ## Restoring
