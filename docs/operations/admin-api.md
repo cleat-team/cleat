@@ -170,6 +170,106 @@ against a mistake, not against a determined caller: `?force=true` removes the la
 operator can restore access: `POST /api/admin/tenants/{tenant}/recovery-key` (below), or `cleat-worker
 --generate-api-key` offline.
 
+## A tenant's own audit read-logging and retention policy (`/api/tenant/policy`)
+
+**READ** (`cmd/cleat-worker/app.go`, `api_tenant_policy.go`, `auth/operator_middleware.go`):
+this tenant-plane path follows `/api/keys`; it is outside `/api/admin/` and needs no
+`--enable-admin-api`. Both GET and PUT require a tenant API key and `--require-auth`.
+An operator credential is refused with 403; authentication off is also 403.
+Tenant keys have no finer scopes (`auth/tenant_keys.go`), so GET and PUT use the
+same credential as listing and minting a tenant's own keys. The authenticated key
+selects the tenant, including when a header tenant resolver is configured.
+
+**READ** (`api_tenant_policy.go`): GET returns the stored fields below, `revision`,
+read-only `bounds`, `in_effect: false`, and an `effect_notice` saying no worker reads
+these values yet. S4 adds the audit reader; S6 adds the retention reader. PUT accepts
+the policy fields and a required `revision` copied verbatim from GET (including null
+for a tenant with no settings row). A successful PUT returns the same shape as GET.
+A stale revision returns **409**: GET again before retrying. A change to execution
+limits also invalidates the revision because both share the settings row.
+READ (the handler capability checks): a store without the policy writer or bounds
+reader returns **501**; a failed bounds read returns **500**, with no fallback.
+
+| Policy field | Accepted value |
+|---|---|
+| `audit_read_logging` | `all`, `writes_only`, or null to clear |
+| `retention_events_days` | positive 32-bit integer days, or null |
+| `retention_completed_days` | positive 32-bit integer days, or null |
+| `retention_dead_letter_days` | positive 32-bit integer days, or null |
+| `retention_events_forever` | boolean or null |
+| `retention_completed_forever` | boolean or null |
+| `retention_dead_letter_forever` | boolean or null |
+
+**READ** (`engine/tenant_policy.go`, design sections 5.1–5.3): the three retention
+arms cover events and compaction state, completed runs, and dead-lettered runs.
+The designed logging levels are `all` (record every request) and `writes_only`
+(permit skipping only a tenant's successful GET/HEAD; keep operator requests and
+refusals). **UNMEASURED** enforcement: S4 must add and test that decision; storing
+either level here does not change logging today.
+
+**READ** (`tenantPolicyWriteRequest.apply`): absent fields keep their stored value.
+For each retention arm, presenting either field replaces that arm: days selects a
+finite window; `forever: true` selects forever; null or `forever: false` clears it.
+Days and forever cannot both be present and non-null, **even with forever false**.
+READ: PUT is a partial update: filter the GET response to the fields being changed
+and the revision before sending it; for a finite window send days and omit
+the response's `forever: false`. Omit bounds and response metadata. Sending `forever: false` alone clears that
+arm, including any existing finite window; omit the arm to keep it.
+The response has null days and null forever for an unset arm, null days and true
+forever for forever, or positive days and false forever for a finite window.
+
+**READ** (same function): writes below `audit_read_floor` are refused, never clamped.
+A changed finite window below its floor or above its ceiling is refused; forever is
+refused only against a written ceiling. Messages name the refusing bound and value.
+Unknown levels, non-positive days, conflicting retention fields, unknown body fields
+(including `bounds`), and missing or non-string/non-null revisions return **400**.
+Clearing an override is allowed; changing one field does not revalidate untouched
+fields after an operator raises a bound. Worker retention flags are not consulted
+by this route; their default-ceiling rule belongs to S6.
+
+**READ** (`migrations/postgres/022_a_tenant_policy_and_the_operator_bounds_exist_and_read_as_unset.sql` and corresponding
+MySQL 019 / SQL Server 028 migrations): the operator's singleton bounds row is
+seeded with `audit_read_floor: writes_only` and all six retention bounds null.
+This leaves today's behaviour unchanged: both levels are allowed and no retention
+bounds are introduced. The default effective read-logging level remains `all`
+(design section 5.1); GET reports an unset stored level as null.
+
+### Setting the operator's bounds
+
+**READ** (`cmd/cleatctl/setpolicybounds.go`): use the database credential with
+`cleatctl set-policy-bounds`; a tenant cannot write bounds through HTTP. `--show`
+prints the row as JSON. These flags change it:
+
+```text
+--audit-read-floor all|writes_only
+--events-floor-days N       --events-ceiling-days N
+--completed-floor-days N    --completed-ceiling-days N
+--dead-letter-floor-days N  --dead-letter-ceiling-days N
+--clear-events-floor       --clear-events-ceiling
+--clear-completed-floor    --clear-completed-ceiling
+--clear-dead-letter-floor  --clear-dead-letter-ceiling
+--schema NAME              (PostgreSQL only; default public)
+```
+
+**READ** (`setPolicyBounds`): a non-positive or oversized bound, unknown read level,
+floor above ceiling, simultaneous set and clear, `--show` with changes, or no action
+is refused with exit **2**. Database failures exit **1**. The read floor cannot be
+cleared; `writes_only` is its lowest value. Each clear flag removes one retention
+bound. PostgreSQL `--schema` applies to both reads and writes; other dialects refuse
+it. The command prints a warning that no worker reads these values yet.
+
+**READ** (`setPolicyBounds`, design section 5.2): the command never rewrites a tenant's
+stored policy. Raising the floor above a tenant's stored level takes effect through
+the combine when S4 ships, rather than lowering or replacing that tenant's value.
+This command is a read-modify-write with no concurrency precondition; concurrent
+operators can overwrite each other's changes.
+
+**UNMEASURED**: MySQL and SQL Server command execution and revision round trips are
+left to the CI dialect runs of `TestSetPolicyBoundsOnEveryDialect` and
+`TestTenantPolicyRouteOnEveryDialect`. PostgreSQL results and mutation evidence are
+reported in the pull request. Audit middleware recording of PUT is READ from
+`plugins/auditlog/middleware.go`, not separately measured here.
+
 ## Recovering a tenant that has locked itself out
 
 A tenant can remove its own last key (`DELETE /api/keys/{key_id}?force=true`). After that nothing it holds

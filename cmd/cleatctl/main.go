@@ -187,6 +187,8 @@ func main() {
 		runRevokeAPIKey(ctx, db, args[1:])
 	case "operator-key":
 		runOperatorKey(ctx, db, d, args[1:])
+	case "set-policy-bounds":
+		runSetPolicyBounds(ctx, db, d, args[1:])
 	case "set-tenant-setting":
 		runSetTenantSetting(ctx, db, args[1:])
 	case "quota":
@@ -277,6 +279,7 @@ Commands:
   queue create <tenant> <name> --concurrency N  register one, admitting N at a time
   queue disable <tenant> <name>   retire it (its key reverts to a mutex, N=1)
   queue enable <tenant> <name>    put a retired queue back
+  set-policy-bounds [--show] [bound flags]  write the operator bounds (see --help)
   change-feed set-retention <duration> [--schema=NAME]  set the change feed's retention (168h or 7d; PostgreSQL only)
   change-feed reset-epoch [--yes] [--schema=NAME]       new epoch, empties the feed, keeps the switch; every consumer resyncs
   reseal-payloads --encryption-key-file <path> [--dry-run]

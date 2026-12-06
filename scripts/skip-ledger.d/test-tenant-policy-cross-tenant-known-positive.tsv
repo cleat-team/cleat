@@ -1,0 +1,4 @@
+# READ: MySQL has a database per tenant and no shared-database two-tenant arm.
+# MEASURED: PostgreSQL-only acceptance run skips mssql by name.
+# UNMEASURED: SQL Server executes in Tier 1 CI with its DSN.
+test-go/commands	1	^TestTenantPolicyCrossTenantKnownPositive/mssql$	S5b cross-tenant known-positive: TestDB gates SQL Server; PostgreSQL runs in this job. Tier 1 supplies both DSNs.
