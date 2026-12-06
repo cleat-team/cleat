@@ -346,6 +346,80 @@ class StreamEvent:
 # ========================================================================
 
 
+@dataclass
+class KvstoreGetResult:
+    """READ (storage host response structs): typed KvstoreGetResult."""
+
+    found: bool = False
+    value: Any = None            # READ: absent when not found, or when too_large
+    version: int = 0
+    too_large: bool = False
+    size: int = 0                # READ: encoded value length; on too_large, the magnitude
+
+
+@dataclass
+class KvstoreListEntry:
+    """READ (storage host response structs): typed KvstoreListEntry."""
+
+    key: str = ""                # READ: omitted on a too_large entry too big to carry it
+    version: int = 0
+    size: int = 0
+    too_large: bool = False
+
+
+@dataclass
+class KvstoreListResult:
+    """READ (storage host response structs): typed KvstoreListResult."""
+
+    entries: list[KvstoreListEntry] = field(default_factory=list)   # READ: converted by kvstore_list
+    next: str = ""
+
+
+@dataclass
+class KvstorePutResult:
+    """READ (storage host response structs): typed KvstorePutResult."""
+
+    written: bool = False
+    created: bool = False
+    version: int = 0
+    conflict: bool = False
+    current_version: int = 0
+    found: bool = False
+
+
+@dataclass
+class KvstoreDeleteResult:
+    """READ (storage host response structs): typed KvstoreDeleteResult."""
+
+    deleted: bool = False
+
+
+@dataclass
+class EventstoreReadEntry:
+    """READ (storage host response structs): typed EventstoreReadEntry."""
+
+    sequence: int = 0
+    event: Any = None            # READ: absent on a too_large entry
+    created_at: str = ""
+    too_large: bool = False
+    size: int = 0
+
+
+@dataclass
+class EventstoreReadResult:
+    """READ (storage host response structs): typed EventstoreReadResult."""
+
+    events: list[EventstoreReadEntry] = field(default_factory=list)
+    next: int = 0
+
+
+@dataclass
+class EventstoreAppendResult:
+    """READ (storage host response structs): typed EventstoreAppendResult."""
+
+    sequence: int = 0
+
+
 class Plugins:
     """Typed convenience wrappers for cleat plugin host functions.
 
@@ -1124,3 +1198,109 @@ class Plugins:
             inp["event_id"] = event_id
 
         return self._call(self._h, "audit-log", "record_event", inp, AuditRecordEventResult)
+
+    def kvstore_get(self, key: str) -> KvstoreGetResult:
+        """READ (plugins/kvstore/host_functions.go): read a key (at most 255 UTF-8 bytes).
+
+        Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+        The encoded response is capped at 32 KiB. Branch on found and too_large;
+        size is the encoded value length, and value is absent if missing or too large.
+        JSON null and absent both decode to None. Values are stored in plaintext
+        and recorded in the run's history.
+        """
+        return self._call(self._h, "kvstore", "get", {"key": key}, KvstoreGetResult)
+
+    def kvstore_list(self, prefix: str = "", limit: int | None = None, after: str = "") -> KvstoreListResult:
+        """READ (plugins/kvstore/host_functions.go): list value-free key metadata.
+
+        Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+        Pass next unchanged as after. Pages contain at most 100 entries, with a
+        24 KiB page budget and 32 KiB encoded response cap. too_large is a response
+        field, not an error; size then measures the entry itself rather than its value.
+        A too_large entry may omit key and version.
+        A nonpositive limit uses the host default.
+        """
+        inp: dict = {}
+        if prefix:
+            inp["prefix"] = prefix
+        if limit is not None:
+            inp["limit"] = limit
+        if after:
+            inp["after"] = after
+        result = self._call(self._h, "kvstore", "list", inp, KvstoreListResult)
+        return KvstoreListResult(
+            entries=[KvstoreListEntry(**entry) for entry in result.entries],
+            next=result.next,
+        )
+
+    def kvstore_put(self, key: str, value: Any, expected_version: int | None = None) -> KvstorePutResult:
+        """READ (plugins/kvstore/host_functions.go): store a JSON value, including None.
+
+        Idempotent: false, SameValueOnReplay: false; a second execution bumps the
+        version twice. The host deduplicates by (tenant, function, workflow, run,
+        step); an empty RunID means no dedup. Keys are at most 255 UTF-8 bytes.
+        expected_version is omitted only for None; zero is sent and refused by the host.
+        Inspect written, found and conflict (with current_version) for conditional writes.
+        The value is stored in plaintext and recorded in the run's history.
+        The host caps the re-encoded request and encoded response at 32 KiB;
+        exceeding the request cap fails with too_large.
+        No storage-side write-rate limit is imposed.
+        """
+        inp: dict = {"key": key, "value": value}   # READ: value is ALWAYS sent: absent is refused, JSON null is legal
+        if expected_version is not None:
+            inp["expected_version"] = expected_version
+        return self._call(self._h, "kvstore", "put", inp, KvstorePutResult)
+
+    def kvstore_delete(self, key: str) -> KvstoreDeleteResult:
+        """READ (plugins/kvstore/host_functions.go): delete a key, returning deleted only.
+
+        Idempotent: false, SameValueOnReplay: false; a second execution answers
+        deleted: false for a key the first removed. The host deduplicates by
+        (tenant, function, workflow, run, step); an empty RunID means no dedup.
+        Keys are at most 255 UTF-8 bytes. No storage-side write-rate limit is imposed.
+        """
+        return self._call(self._h, "kvstore", "delete", {"key": key}, KvstoreDeleteResult)
+
+    def eventstore_read(self, stream_id: str, from_sequence: int = 0,
+                        limit: int | None = None, max_bytes: int | None = None) -> EventstoreReadResult:
+        """READ (plugins/eventstore/host_functions.go): read events after from_sequence (exclusive).
+
+        Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+        Stream IDs are at most 255 UTF-8 bytes. Pages contain at most 100 events,
+        with a default 24 KiB budget and a 32 KiB encoded response cap. Pass next
+        as from_sequence; zero means end. too_large omits event and reports the
+        entry's encoded size (which can be below max_bytes due to page overhead).
+        Retry with a larger max_bytes up to the cap to recover such an event.
+        Nonpositive limit and max_bytes use the host defaults.
+        Absent event and JSON null both decode to None. Events are stored in
+        plaintext and recorded in the run's history.
+        """
+        inp: dict = {"stream_id": stream_id}
+        if from_sequence:
+            inp["from_sequence"] = from_sequence
+        if limit is not None:
+            inp["limit"] = limit
+        if max_bytes is not None:
+            inp["max_bytes"] = max_bytes
+        result = self._call(self._h, "eventstore", "read", inp, EventstoreReadResult)
+        return EventstoreReadResult(
+            events=[EventstoreReadEntry(**entry) for entry in result.events],
+            next=result.next,
+        )
+
+    def eventstore_append(self, stream_id: str, event: Any) -> EventstoreAppendResult:
+        """READ (plugins/eventstore/host_functions.go): append a JSON event, including None.
+
+        Idempotent: false, SameValueOnReplay: false; a second execution appends a
+        second event. The host deduplicates by (tenant, function, workflow, run,
+        step); an empty RunID means no dedup. Stream IDs are at most 255 UTF-8 bytes.
+        The event is stored in plaintext and recorded in the run's history.
+        The host caps the re-encoded request and encoded response at 32 KiB;
+        exceeding the request cap fails with too_large. Events also obey MaxEventSize
+        (default 1 MiB; plugins/eventstore/plugin.go). New appends are limited to
+        50 writes/s per tenant (burst 50), with rate_limited on refusal. The tenant
+        quota is 100,000 events / 256 MiB of stored events, with quota on refusal;
+        this is a soft growth bound under concurrent appends. Stored-byte accounting
+        uses the database representation and differs by dialect. Returns the sequence.
+        """
+        return self._call(self._h, "eventstore", "append", {"stream_id": stream_id, "event": event}, EventstoreAppendResult)

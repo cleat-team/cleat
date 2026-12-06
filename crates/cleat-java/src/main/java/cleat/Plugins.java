@@ -1,5 +1,6 @@
 package cleat;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -868,6 +869,221 @@ public class Plugins {
         }
     }
 
+    private static long asLong(Object v) {
+        return v instanceof Number ? ((Number) v).longValue() : 0L;
+    }
+
+    private static String asString(Object v) {
+        return v instanceof String ? (String) v : "";
+    }
+
+    private static boolean asBoolean(Object v) {
+        return Boolean.TRUE.equals(v);
+    }
+
+    /** READ (storage host response structs): typed KvstoreGetResult. */
+    public static class KvstoreGetResult {
+        public final boolean found;
+        /**
+         * READ (JsonHelper): re-serialized JSON, including quotes for strings.
+         * Uses long integers and double decimals; numeric precision and formatting can differ.
+         * Empty for absent or JSON null; branch on found/tooLarge rather than this text.
+         * Non-empty text can be written back; use "null" to write back a JSON-null value.
+         */
+        public final String valueJson;
+        public final long version;
+        public final boolean tooLarge;
+        public final long size;
+
+        private KvstoreGetResult(boolean found, String valueJson, long version, boolean tooLarge, long size) {
+            this.found = found;
+            this.valueJson = valueJson;
+            this.version = version;
+            this.tooLarge = tooLarge;
+            this.size = size;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static KvstoreGetResult fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            return new KvstoreGetResult(asBoolean(m.get("found")), m.get("value") == null ? "" : JsonHelper.stringify(m.get("value")), asLong(m.get("version")), asBoolean(m.get("too_large")), asLong(m.get("size")));
+        }
+    }
+
+    /** READ (storage host response structs): typed KvstoreListEntry. */
+    public static class KvstoreListEntry {
+        public final String key;
+        public final long version;
+        public final long size;
+        public final boolean tooLarge;
+
+        private KvstoreListEntry(String key, long version, long size, boolean tooLarge) {
+            this.key = key;
+            this.version = version;
+            this.size = size;
+            this.tooLarge = tooLarge;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static KvstoreListEntry fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            return new KvstoreListEntry(asString(m.get("key")), asLong(m.get("version")), asLong(m.get("size")), asBoolean(m.get("too_large")));
+        }
+    }
+
+    /** READ (storage host response structs): typed KvstoreListResult. */
+    public static class KvstoreListResult {
+        public final List<KvstoreListEntry> entries;
+        public final String next;
+
+        private KvstoreListResult(List<KvstoreListEntry> entries, String next) {
+            this.entries = entries;
+            this.next = next;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static KvstoreListResult fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            List<KvstoreListEntry> entries = new ArrayList<>();
+            Object raw = m.get("entries");
+            if (raw instanceof List) {
+                for (Object item : (List<?>) raw) {
+                    // READ: tolerate malformed non-object elements by omitting them.
+                    if (!(item instanceof Map)) { continue; }
+                    Map<?, ?> e = (Map<?, ?>) item;
+                    entries.add(new KvstoreListEntry(asString(e.get("key")), asLong(e.get("version")), asLong(e.get("size")), asBoolean(e.get("too_large"))));
+                }
+            }
+            return new KvstoreListResult(entries, asString(m.get("next")));
+        }
+    }
+
+    /** READ (storage host response structs): typed KvstorePutResult. */
+    public static class KvstorePutResult {
+        public final boolean written;
+        public final boolean created;
+        public final long version;
+        public final boolean conflict;
+        public final long currentVersion;
+        public final boolean found;
+
+        private KvstorePutResult(boolean written, boolean created, long version, boolean conflict, long currentVersion, boolean found) {
+            this.written = written;
+            this.created = created;
+            this.version = version;
+            this.conflict = conflict;
+            this.currentVersion = currentVersion;
+            this.found = found;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static KvstorePutResult fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            return new KvstorePutResult(asBoolean(m.get("written")), asBoolean(m.get("created")), asLong(m.get("version")), asBoolean(m.get("conflict")), asLong(m.get("current_version")), asBoolean(m.get("found")));
+        }
+    }
+
+    /** READ (storage host response structs): typed KvstoreDeleteResult. */
+    public static class KvstoreDeleteResult {
+        public final boolean deleted;
+
+        private KvstoreDeleteResult(boolean deleted) {
+            this.deleted = deleted;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static KvstoreDeleteResult fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            return new KvstoreDeleteResult(asBoolean(m.get("deleted")));
+        }
+    }
+
+    /** READ (storage host response structs): typed EventstoreReadEntry. */
+    public static class EventstoreReadEntry {
+        public final long sequence;
+        /**
+         * READ (JsonHelper): re-serialized JSON, including quotes for strings.
+         * Uses long integers and double decimals; numeric precision and formatting can differ.
+         * Empty for absent or JSON null; branch on tooLarge rather than this text.
+         * Non-empty text can be written back; use "null" to write back a JSON-null value.
+         */
+        public final String eventJson;
+        public final String createdAt;
+        public final boolean tooLarge;
+        public final long size;
+
+        private EventstoreReadEntry(long sequence, String eventJson, String createdAt, boolean tooLarge, long size) {
+            this.sequence = sequence;
+            this.eventJson = eventJson;
+            this.createdAt = createdAt;
+            this.tooLarge = tooLarge;
+            this.size = size;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static EventstoreReadEntry fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            return new EventstoreReadEntry(asLong(m.get("sequence")), m.get("event") == null ? "" : JsonHelper.stringify(m.get("event")), asString(m.get("created_at")), asBoolean(m.get("too_large")), asLong(m.get("size")));
+        }
+    }
+
+    /** READ (storage host response structs): typed EventstoreReadResult. */
+    public static class EventstoreReadResult {
+        public final List<EventstoreReadEntry> events;
+        public final long next;
+
+        private EventstoreReadResult(List<EventstoreReadEntry> events, long next) {
+            this.events = events;
+            this.next = next;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static EventstoreReadResult fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            List<EventstoreReadEntry> events = new ArrayList<>();
+            Object raw = m.get("events");
+            if (raw instanceof List) {
+                for (Object item : (List<?>) raw) {
+                    // READ: tolerate malformed non-object elements by omitting them.
+                    if (!(item instanceof Map)) { continue; }
+                    Map<?, ?> e = (Map<?, ?>) item;
+                    events.add(new EventstoreReadEntry(asLong(e.get("sequence")), e.get("event") == null ? "" : JsonHelper.stringify(e.get("event")), asString(e.get("created_at")), asBoolean(e.get("too_large")), asLong(e.get("size"))));
+                }
+            }
+            return new EventstoreReadResult(events, asLong(m.get("next")));
+        }
+    }
+
+    /** READ (storage host response structs): typed EventstoreAppendResult. */
+    public static class EventstoreAppendResult {
+        public final long sequence;
+
+        private EventstoreAppendResult(long sequence) {
+            this.sequence = sequence;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static EventstoreAppendResult fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            return new EventstoreAppendResult(asLong(m.get("sequence")));
+        }
+    }
+
+    /** READ (storage host response structs): typed AuditRecordEventResult. */
+    public static class AuditRecordEventResult {
+        public final boolean recorded;
+
+        private AuditRecordEventResult(boolean recorded) {
+            this.recorded = recorded;
+        }
+
+        /** READ: decode top-level fields from the response object. */
+        public static AuditRecordEventResult fromJson(String json) {
+            Map<String, Object> m = JsonHelper.parseObject(json);
+            return new AuditRecordEventResult(asBoolean(m.get("recorded")));
+        }
+    }
+
     // ========================================================================
     // HostCalls wrapper
     // ========================================================================
@@ -1278,5 +1494,215 @@ public class Plugins {
             }
         }
         return result;
+    }
+
+    /**
+     * READ (plugins/kvstore/host_functions.go): read a key (at most 255 UTF-8 bytes).
+     *
+     * Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+     * The encoded response is capped at 32 KiB. Branch on found and too_large;
+     * size is the encoded value length, and value is absent if missing or too large.
+     * JSON null and absent both decode to empty text. Values are stored in plaintext
+     * and recorded in the run's history.
+     * @param key key to access
+     * @return typed KvstoreGetResult
+     * @throws RuntimeException if the plugin call fails
+     */
+    public KvstoreGetResult kvstoreGet(String key) {
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"key\":\"").append(JsonHelper.escapeJson(key)).append("\"");
+        sb.append("}");
+        String input = sb.toString();
+        CleatResult<String> pluginResult = host.pluginCall("kvstore", "get", input);
+        if (pluginResult.isErr()) {
+            throw new RuntimeException("plugin_call(kvstore.get) failed: " + pluginResult.getError());
+        }
+        return KvstoreGetResult.fromJson(pluginResult.getValue());
+    }
+
+    /**
+     * READ (plugins/kvstore/host_functions.go): list value-free key metadata.
+     *
+     * Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+     * Pass next unchanged as after. Pages contain at most 100 entries, with a
+     * 24 KiB page budget and 32 KiB encoded response cap. too_large is a response
+     * field, not an error; size then measures the entry itself rather than its value.
+     * A too_large entry may omit key and version.
+     * A nonpositive limit uses the host default.
+     * @param prefix optional key prefix
+     * @param limit page size; nonpositive uses the host default
+     * @param after opaque next cursor
+     * @return typed KvstoreListResult
+     * @throws RuntimeException if the plugin call fails
+     */
+    public KvstoreListResult kvstoreList(String prefix, long limit, String after) {
+        StringBuilder sb = new StringBuilder("{");
+        if (prefix != null && !prefix.isEmpty()) { sb.append("\"prefix\":\"").append(JsonHelper.escapeJson(prefix)).append("\""); sb.append(","); }
+        if (limit > 0) { sb.append("\"limit\":").append(limit); sb.append(","); }
+        if (after != null && !after.isEmpty()) { sb.append("\"after\":\"").append(JsonHelper.escapeJson(after)).append("\""); sb.append(","); }
+        if (sb.charAt(sb.length() - 1) == ',') { sb.setLength(sb.length() - 1); }
+        sb.append("}");
+        String input = sb.toString();
+        CleatResult<String> pluginResult = host.pluginCall("kvstore", "list", input);
+        if (pluginResult.isErr()) {
+            throw new RuntimeException("plugin_call(kvstore.list) failed: " + pluginResult.getError());
+        }
+        return KvstoreListResult.fromJson(pluginResult.getValue());
+    }
+
+    /**
+     * READ (plugins/kvstore/host_functions.go): store a JSON value, including JSON null.
+     *
+     * Idempotent: false, SameValueOnReplay: false; a second execution bumps the
+     * version twice. The host deduplicates by (tenant, function, workflow, run,
+     * step); an empty RunID means no dedup. Keys are at most 255 UTF-8 bytes.
+     * expectedVersion is omitted only for a null argument; zero is sent and refused by the host.
+     * Inspect written, found and conflict (with current_version) for conditional writes.
+     * The value is stored in plaintext and recorded in the run's history.
+     * The host caps the re-encoded request and encoded response at 32 KiB;
+     * exceeding the request cap fails with too_large.
+     * No storage-side write-rate limit is imposed.
+     * The payload argument must be valid JSON text, including quotes for strings.
+     * Null/empty text is refused; pass "null" for a JSON null. Malformed JSON reaches the host.
+     * @param key key to access
+     * @param valueJson raw JSON value text
+     * @param expectedVersion optional version condition; null omits it, zero is sent and refused
+     * @return typed KvstorePutResult
+     * @throws RuntimeException if the plugin call fails
+     */
+    public KvstorePutResult kvstorePut(String key, String valueJson, Long expectedVersion) {
+        if (valueJson == null || valueJson.isEmpty()) {
+            throw new IllegalArgumentException("valueJson must be valid JSON text; use \"null\" for JSON null");
+        }
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"key\":\"").append(JsonHelper.escapeJson(key)).append("\"");
+        sb.append(",\"value\":").append(valueJson);
+        if (expectedVersion != null) { sb.append(",\"expected_version\":").append(expectedVersion); }
+        sb.append("}");
+        String input = sb.toString();
+        CleatResult<String> pluginResult = host.pluginCall("kvstore", "put", input);
+        if (pluginResult.isErr()) {
+            throw new RuntimeException("plugin_call(kvstore.put) failed: " + pluginResult.getError());
+        }
+        return KvstorePutResult.fromJson(pluginResult.getValue());
+    }
+
+    /**
+     * READ (plugins/kvstore/host_functions.go): delete a key, returning deleted only.
+     *
+     * Idempotent: false, SameValueOnReplay: false; a second execution answers
+     * deleted: false for a key the first removed. The host deduplicates by
+     * (tenant, function, workflow, run, step); an empty RunID means no dedup.
+     * Keys are at most 255 UTF-8 bytes. No storage-side write-rate limit is imposed.
+     * @param key key to access
+     * @return typed KvstoreDeleteResult
+     * @throws RuntimeException if the plugin call fails
+     */
+    public KvstoreDeleteResult kvstoreDelete(String key) {
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"key\":\"").append(JsonHelper.escapeJson(key)).append("\"");
+        sb.append("}");
+        String input = sb.toString();
+        CleatResult<String> pluginResult = host.pluginCall("kvstore", "delete", input);
+        if (pluginResult.isErr()) {
+            throw new RuntimeException("plugin_call(kvstore.delete) failed: " + pluginResult.getError());
+        }
+        return KvstoreDeleteResult.fromJson(pluginResult.getValue());
+    }
+
+    /**
+     * READ (plugins/eventstore/host_functions.go): read events after from_sequence (exclusive).
+     *
+     * Idempotent: true, SameValueOnReplay: false; replay serves the recorded answer.
+     * Stream IDs are at most 255 UTF-8 bytes. Pages contain at most 100 events,
+     * with a default 24 KiB budget and a 32 KiB encoded response cap. Pass next
+     * as from_sequence; zero means end. too_large omits event and reports the
+     * entry's encoded size (which can be below max_bytes due to page overhead).
+     * Retry with a larger max_bytes up to the cap to recover such an event.
+     * Nonpositive limit and max_bytes use the host defaults.
+     * Absent event and JSON null both decode to empty text. Events are stored in
+     * plaintext and recorded in the run's history.
+     * @param streamId stream identifier
+     * @param fromSequence exclusive sequence cursor
+     * @param limit page size; nonpositive uses the host default
+     * @param maxBytes preferred page budget; nonpositive uses the host default
+     * @return typed EventstoreReadResult
+     * @throws RuntimeException if the plugin call fails
+     */
+    public EventstoreReadResult eventstoreRead(String streamId, long fromSequence, long limit, long maxBytes) {
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"stream_id\":\"").append(JsonHelper.escapeJson(streamId)).append("\"");
+        if (fromSequence > 0) { sb.append(",\"from_sequence\":").append(fromSequence); }
+        if (limit > 0) { sb.append(",\"limit\":").append(limit); }
+        if (maxBytes > 0) { sb.append(",\"max_bytes\":").append(maxBytes); }
+        sb.append("}");
+        String input = sb.toString();
+        CleatResult<String> pluginResult = host.pluginCall("eventstore", "read", input);
+        if (pluginResult.isErr()) {
+            throw new RuntimeException("plugin_call(eventstore.read) failed: " + pluginResult.getError());
+        }
+        return EventstoreReadResult.fromJson(pluginResult.getValue());
+    }
+
+    /**
+     * READ (plugins/eventstore/host_functions.go): append a JSON event, including JSON null.
+     *
+     * Idempotent: false, SameValueOnReplay: false; a second execution appends a
+     * second event. The host deduplicates by (tenant, function, workflow, run,
+     * step); an empty RunID means no dedup. Stream IDs are at most 255 UTF-8 bytes.
+     * The event is stored in plaintext and recorded in the run's history.
+     * The host caps the re-encoded request and encoded response at 32 KiB;
+     * exceeding the request cap fails with too_large. Events also obey MaxEventSize
+     * (default 1 MiB; plugins/eventstore/plugin.go). New appends are limited to
+     * 50 writes/s per tenant (burst 50), with rate_limited on refusal. The tenant
+     * quota is 100,000 events / 256 MiB of stored events, with quota on refusal;
+     * this is a soft growth bound under concurrent appends. Stored-byte accounting
+     * uses the database representation and differs by dialect. Returns the sequence.
+     * The payload argument must be valid JSON text, including quotes for strings.
+     * Null/empty text is refused; pass "null" for a JSON null. Malformed JSON reaches the host.
+     * @param streamId stream identifier
+     * @param eventJson raw JSON event text
+     * @return typed EventstoreAppendResult
+     * @throws RuntimeException if the plugin call fails
+     */
+    public EventstoreAppendResult eventstoreAppend(String streamId, String eventJson) {
+        if (eventJson == null || eventJson.isEmpty()) {
+            throw new IllegalArgumentException("eventJson must be valid JSON text; use \"null\" for JSON null");
+        }
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"stream_id\":\"").append(JsonHelper.escapeJson(streamId)).append("\"");
+        sb.append(",\"event\":").append(eventJson);
+        sb.append("}");
+        String input = sb.toString();
+        CleatResult<String> pluginResult = host.pluginCall("eventstore", "append", input);
+        if (pluginResult.isErr()) {
+            throw new RuntimeException("plugin_call(eventstore.append) failed: " + pluginResult.getError());
+        }
+        return EventstoreAppendResult.fromJson(pluginResult.getValue());
+    }
+
+    /**
+     * READ (plugins/auditlog/host_functions.go): commits synchronously before returning.
+     * Idempotent: false, SameValueOnReplay: false (zero-valued registration).
+     * Deduplicates by default using a step-based key; eventId overrides that key.
+     * Details must be an object; absent and JSON null both mean no details.
+     * @param eventType event label
+     * @param details optional details object
+     * @param eventId optional dedup override
+     * @return typed AuditRecordEventResult
+     * @throws RuntimeException if the plugin call fails
+     */
+    public AuditRecordEventResult auditRecordEvent(String eventType, Map<String, Object> details, String eventId) {
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"event_type\":\"").append(JsonHelper.escapeJson(eventType)).append("\"");
+        if (details != null) { sb.append(",\"details\":").append(JsonHelper.stringify(details)); }
+        if (eventId != null && !eventId.isEmpty()) { sb.append(",\"event_id\":\"").append(JsonHelper.escapeJson(eventId)).append("\""); }
+        sb.append("}");
+        String input = sb.toString();
+        CleatResult<String> pluginResult = host.pluginCall("audit-log", "record_event", input);
+        if (pluginResult.isErr()) {
+            throw new RuntimeException("plugin_call(audit-log.record_event) failed: " + pluginResult.getError());
+        }
+        return AuditRecordEventResult.fromJson(pluginResult.getValue());
     }
 }
