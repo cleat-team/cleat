@@ -354,6 +354,7 @@ engine	requireDialectDSN	1
 engine	runConsumeSignalUnknownOutcome	2
 engine	runReclaimRaceMSSQL	1
 engine	setupMSSQLIntegrationTest	2
+engine	startRestoreCluster	3
 engine	testHeartbeatReservedPoolSeesARealClaimedRunMSSQL	2
 engine	testHeartbeatReservedPoolSeesARealClaimedRunMySQL	2
 engine	testHeartbeatReservedPoolSeesARealClaimedRunPostgres	1
