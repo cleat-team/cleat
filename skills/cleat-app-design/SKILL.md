@@ -30,7 +30,7 @@ This skill holds no fact the guide does not. Where it and the guide differ, the 
 - One run per order with a published status, a claim update, a withdraw signal and a deadline that escalates: [guide, section 1](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#1-one-run-per-business-object-or-per-step) and [guide, section 4](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#4-time)
 - A handler that checks, then mutates, then answers with JSON: [guide, section 5](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#5-failure)
 - Test a timeout by advancing the clock, and a recorded run by replaying it: [guide, section 4](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#4-time) and [guide, section 5](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#5-failure)
-- READ: Read an update’s answer from its promise with `wait`: [guide, waiting for an update’s result](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#waiting-for-an-updates-result)
+- READ: Read an update's answer from its promise with `wait`: [guide, waiting for an update's result](https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#waiting-for-an-updates-result)
 
 ## Anti-patterns
 

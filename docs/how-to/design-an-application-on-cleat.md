@@ -125,10 +125,12 @@ bound passes; a value outside the range is a `400` (READ: source tests
 `TestABadChangeFeedWaitIs400AndLatestNeverWaits`), and a page with rows is answered as soon as a
 change commits (READ: source tests `TestAChangeFeedWaitAnswersAsSoonAsAChangeCommits`). Every poll
 is a full feed read (READ: the operations page): on one machine on 2026-12-03, 1.43 % of one core
-at one event a second per consumer and 11.98 % at 100 a second, with the worker's pool exhausted
+at one event a second per consumer and 11.98 % at 100 a second. The consumer ran in the
+worker's process, so these figures are an upper bound on the worker's serving cost. Its pool was exhausted
 at 64 idle waiters (the table and its conditions are [the cap and the poll cost](../operations/change-feed.md#waiters-the-cap-and-the-poll-cost)). Past 256 waiters a worker
 answers `429` with `change_feed_waiters_exceeded`, and **256 is a guess as a number** (UNMEASURED:
-a load test at the cap would size it; READ: the same page). A long-running transaction anywhere on
+the policy choice of 256, not its load cost — the same page measures 256 idle waiters;
+choosing a cap would require an owner-set resource budget and read-latency target). A long-running transaction anywhere on
 the server holds the feed's read back, so a page can be empty with `next` unchanged until it ends
 (READ: source tests `TestAFeedReadIsHeldBackByAnOpenTransactionThatHoldsAnXid`). Server-sent
 events are a later slice of #4553 and are **not** in this release (READ: the reference page).
@@ -236,7 +238,7 @@ Two cases need their own timing:
    `wait_for_event_ms` handle one at the wake that follows it, measured through a real component
    (`TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`) -- cleat#4539. `Plugins.await_event` remains the Python
    exception: an update that arrives during it is not handled until it returns (read).
-   What remains in Go is the held case, and cleat#4750 changed it — it inverts the limit #4749
+   What remains in Go is the held case, and the fix for cleat#4750 (PR #4770) changed it — it inverts the limit #4749
    recorded. A held slice of a resumable `WaitForEvent` is now woken by a pending update like any
    other held signal wait, so an update that arrives during the slice is handled at its arrival,
    within one recheck: within one `--poll` on a dialect without NOTIFY, and on PostgreSQL within
@@ -325,8 +327,8 @@ READ: source tests `TestAnUpdateAgainstATerminalWorkflowIsRefused`,
 `TestAStrandedUpdatesPromiseCarriesACodeAndTheTerminalStatus` and
 `TestAnUpdateWhoseRunFinishesAfterItsPromiseIsCreatedIsRejectedWithTheStrandedCode` (#4729).
 Branch on `detail` and on the `update_stranded status=` prefix, never on the prose, which may be
-reworded; `TestBothUpdateRefusalsKeepTheTextAnApplicationMatches` pins the matched code and prefix
-(READ: the test). The long form is [an update to a run that has finished](../reference/sdk-api.md#an-update-to-a-run-that-has-finished).
+reworded. READ: `TestAnUpdateAgainstATerminalWorkflowIsRefused` pins the `detail` code, and
+`TestAStrandedUpdatesPromiseCarriesACodeAndTheTerminalStatus` pins the stranded prefix. The long form is [an update to a run that has finished](../reference/sdk-api.md#an-update-to-a-run-that-has-finished).
 
 **How to test a kill.** Replay a recorded run with the testing guide's
 [replay testing](test-workflows.md#replay-testing). For a worker that dies, the header of
@@ -371,7 +373,10 @@ holds no fact this page does not, and it states which cleat version it describes
 
 To install it in a project, copy the directory into the project's own skills directory:
 
-``` mkdir -p <your-project>/.claude/skills cp -R <cleat checkout>/skills/cleat-app-design <your-project>/.claude/skills/ ```
+```
+mkdir -p <your-project>/.claude/skills
+cp -R <cleat checkout>/skills/cleat-app-design <your-project>/.claude/skills/
+```
 
 The skill's links into this page are absolute GitHub URLs, so they work from the copy. Only its
 "In a cleat checkout" link and its links between its own files are relative.
