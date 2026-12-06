@@ -448,6 +448,7 @@ let p = Plugins::new(h);
 let (put, err) = p.kvstore_put("checkpoint", &serde_json::json!(2), None);
 if let Some(err) = err { return Err(err); }
 let (get, err) = p.kvstore_get("checkpoint");
+if let Some(err) = err { return Err(err); }
 ```
 
 Absent and JSON-null payloads both decode to `None`; branch on `found` /

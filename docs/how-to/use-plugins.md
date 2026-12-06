@@ -462,7 +462,8 @@ message after the plugin/function name for `invalid_input:`, `too_long:`,
 `too_large:`, or, on `append`, `quota:` / `rate_limited:`. Tenant refusals have no
 such prefix: for example, `kvstore: get: no tenant context` or a message saying
 the tenant is not a UUID. (READ: `engine/plugins.go:757-767`;
-`python-sdk/cleat_sdk/host_calls.py:3617-3656`;
+`engine/callerrors.go:83-86`;
+`python-sdk/cleat_sdk/host_calls.py:393,3617-3656`;
 `plugins/kvstore/host_functions.go:103-110,778-801`;
 `plugins/eventstore/host_functions.go:564-587,636,652`.)
 
@@ -485,6 +486,7 @@ func main() {}
 ```
 
 ```python
+from cleat_sdk import Plugins
 p = Plugins(h)
 result = p.kvstore_put("checkpoint", 2, expected_version=1)
 if result.conflict or not result.written:
