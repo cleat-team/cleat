@@ -1,6 +1,6 @@
 # Audit log: the hash chain and how to verify it
 
-The `audit-log` plugin records one row in `audit_events` for every API request: who, what,
+READ (`plugins/auditlog/middleware.go`): the `audit-log` plugin records retained API requests in `audit_events`: who, what,
 when, from where, and the status returned. Since cleat#2047 each tenant's rows also form a
 **hash chain**, so an edit to a row, or a row removed from the middle or the end, can be
 detected afterwards. Since cleat#4543 each tenant has **two** chains, one for HTTP requests
@@ -11,7 +11,8 @@ describe the log to an auditor.
 
 ## What is recorded
 
-Every API request is recorded **except the infrastructure probes**: `/healthz`, `/livez`, `/readyz` and
+READ (`plugins/auditlog/middleware.go`): requests reaching the middleware are recorded except eligible
+successful reads (see *Read logging* below) and **the infrastructure probes**: `/healthz`, `/livez`, `/readyz` and
 `/metrics` (the paths answered without authentication, so kubelets, load balancers and scrapers can poll them). They
 would be most of the log, and each row costs a chain append. The list is fixed and not configurable, and it is the
 same list that is exempt from authentication. `GET /api/admin/health` needs a credential and is recorded.
@@ -29,15 +30,31 @@ which note the request id their history event can be joined on (see *Attribution
 
 ## Read logging: the level and the operator's floor
 
-**READ (`plugins/auditlog/middleware.go`): no request is skipped yet because of a
-read-logging policy.** The middleware still queues every non-infrastructure request;
-S4b will make it consult the resolver after the handler.
+**READ (`plugins/auditlog/middleware.go`):** after the handler, a request is skipped only
+when it is not an operator request, has a tenant and a subject set by an authentication
+step (`auth.SubjectFromContext`), uses `GET` or `HEAD`, answers 2xx or 3xx, and resolves
+to `writes_only`. Operators, writes (including read-like `POST`s), refusals and
+unauthenticated requests reaching this middleware are recorded, including requests
+that only name a tenant through a header. Core-auth refusals answered before this
+middleware runs write no row; see *Attribution* below.
+
+**A `writes_only` tenant's successful reads are not in the log.** READ (the same
+post-handler decision): skipped requests spend no queue slot and discard metadata
+noted by the handler. No skipped-read counter is exposed: the plugin environment
+only offers the events-lost hook, which is not a policy-skip metric.
+
+**READ (authentication context accessors): known limit.** The subject and tenant
+checks do not prove both were established by the same authentication step. Hosts
+combining optional authentication, a header tenant resolver and a session subject
+must account for that composition; the default required-auth key path sets both.
+READ (`responseWriter`): the first write or flush fixes the status, so an error
+after a successful flush is still treated as a successful read. READ (`Middleware`):
+a handler panic exits before enqueue; this middleware adds no panic recovery.
 
 - **READ (`engine/tenant_policy.go`, `plugins/auditlog/read_level.go`):** the levels are
   `all` and `writes_only`. An unset tenant value resolves to `all`. The effective level
   is the more logging of the tenant's value and the operator's floor (`all` is higher).
-  `writes_only` is reserved for skipping tenant-authenticated successful GET/HEAD
-  responses in S4b; it changes no request recording in this slice.
+  `writes_only` enables the successful-read exception above.
 - **READ (`migrations/postgres/022_a_tenant_policy_and_the_operator_bounds_exist_and_read_as_unset.sql`,
   MySQL migration 019, SQL Server migration 028):** `tenant_policy_bounds` holds one
   database-wide floor, seeded `writes_only`, with a CHECK allowing only these two levels.
@@ -56,10 +73,10 @@ S4b will make it consult the resolver after the handler.
   both the tenant and the shared floor, temporarily raising other cached tenants to `all`.
   Configuration is not a fallback for the floor.
 - **UNMEASURED (design section 5.4):** the chosen cache TTL is 30 seconds, a proposal rather
-  than a performance measurement. READ (`read_level.go`): tenant entries and one shared
-  floor expire at that TTL; a miss refreshes both and each lookup combines them.
-  Lookup cost and the effect on `buffer_full` remain UNMEASURED; S4b's benchmark will
-  measure request-path cost. Entries are retained for the process lifetime, one per tenant
+  than a performance measurement. READ (`read_level.go`): a policy change takes effect
+  within one TTL. Tenant entries and one shared floor expire at that TTL; a miss refreshes both and each lookup combines them.
+  Lookup cost and the effect on `buffer_full` remain UNMEASURED; measuring them
+  needs a middleware benchmark. Entries are retained for the process lifetime, one per tenant
   looked up (READ: `readLevelCache.tenants`); an unbounded tenant set grows without bound.
 - **READ (`engine/tenant_policy.go`, `cmd/cleat-worker/plugin_read_levels.go`):** sharded
   stores have no bounds reader, so they resolve to `all` and cannot enforce this floor

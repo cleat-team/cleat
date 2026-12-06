@@ -172,8 +172,8 @@ const (
 	// 2026-12-03).
 	AuditReadAll AuditReadLevel = "all"
 	// AuditReadWritesOnly may skip (READ: design 5.3) a tenant's successful GET and HEAD. It
-	// does NOT skip anything yet: nothing consults this value on the request
-	// path until S4b.
+	// READ (plugins/auditlog/middleware.go): the request path consults this level
+	// after the handler, excluding operators and unauthenticated requests.
 	AuditReadWritesOnly AuditReadLevel = "writes_only"
 )
 

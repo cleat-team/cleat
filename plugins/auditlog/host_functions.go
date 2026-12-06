@@ -22,8 +22,8 @@ import (
 // cleatctl's export, can select workflow-sourced rows apart from request
 // rows.
 //
-// IT MUST NOT BE A VALID HTTP METHOD TOKEN, and that is not decoration: the
-// auditlog middleware records r.Method verbatim for every non-infrastructure
+// IT MUST NOT BE A VALID HTTP METHOD TOKEN.
+// READ (middleware.go): auditlog records r.Method verbatim for each retained
 // request, including a failed one, AFTER the handler runs (middleware.go).
 // An all-caps word like "PLUGIN_CALL" IS a valid token (RFC 9110's tchar
 // grammar has no notion of "looks like an HTTP verb"), so any caller whose

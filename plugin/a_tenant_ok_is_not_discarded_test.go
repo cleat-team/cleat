@@ -23,15 +23,9 @@ import (
 // at every one of those call sites) is mechanical and repeatable; so is a
 // regression of it, which is what this guards against.
 //
-// EXPECTED TO BE NEARLY EMPTY. One entry today: auditlog's request logging,
-// which genuinely has no use for ok -- see its own comment.
-var tenantOkDiscardLedger = map[string]bool{
-	// cleat#1881: audit logging records an empty user_id/tenant_id for an
-	// unauthenticated request rather than refusing to log it -- there is no
-	// tenant to distinguish "none" from "default" for, so discarding ok
-	// here is correct, not the bug this ledger exists to catch.
-	"plugins/auditlog/middleware.go:(*Plugin).Middleware": true,
-}
+// READ (plugins/auditlog/middleware.go): the middleware now uses ok when
+// deciding whether a read can be skipped; no discard exemption remains.
+var tenantOkDiscardLedger = map[string]bool{}
 
 // tenantOkDiscardSite is one discarded-ok call, located by go/ast -- same
 // reasoning as crossTenantSite and its siblings: a regex cannot tell a call
