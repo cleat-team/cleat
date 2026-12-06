@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/cleat-team/cleat/auth"
+	"github.com/cleat-team/cleat/plugin"
+	"github.com/google/uuid"
 )
 
 // responseWriter wraps http.ResponseWriter to capture the status code.
@@ -44,7 +46,8 @@ func (rw *responseWriter) Flush() {
 // Unwrap lets http.ResponseController reach the real writer (SetWriteDeadline, EnableFullDuplex).
 func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
 
-// Middleware wraps every request and records an audit event.
+// Middleware records requests except infrastructure probes and eligible successful reads.
+// READ: the post-handler decision below implements design section 5.3.
 func (p *Plugin) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The infrastructure paths (/healthz, /livez, /readyz, /metrics: auth.IsInfrastructurePath) are
@@ -80,9 +83,13 @@ func (p *Plugin) Middleware(next http.Handler) http.Handler {
 		next.ServeHTTP(rw, r)
 		duration := time.Since(start)
 
-		tid, _ := auth.TenantIDFromContext(r.Context())
+		tid, tenantOK := auth.TenantIDFromContext(r.Context())
 		if isOperator {
 			tid, _ = target.Tenant() // the nil UUID, the default tenant's, when none was noted
+		}
+		if !isOperator && p.skipsSuccessfulRead(r, rw.statusCode, tid, tenantOK) {
+			// READ (enqueue): returning here spends no queue slot and drops noted metadata.
+			return
 		}
 		metadata := target.Metadata()
 		// ok is deliberately ignored: an unauthenticated request has no
@@ -93,4 +100,26 @@ func (p *Plugin) Middleware(next http.Handler) http.Handler {
 		ev.metadata = metadata
 		p.enqueue(ev)
 	})
+}
+
+// skipsSuccessfulRead implements design 5.3 (READ: checks below). A tenant alone
+// is insufficient: the header resolver can set one outside authentication.
+// READ (auth.SubjectFromContext): a subject identifies an authentication step,
+// but does not prove that the same step established the tenant; see the known
+// limit in docs/reference/audit-log.md. The first write or flush fixes status.
+func (p *Plugin) skipsSuccessfulRead(r *http.Request, status int, tenantID uuid.UUID, tenantOK bool) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if status < 200 || status >= 400 {
+		return false
+	}
+	if !tenantOK {
+		return false
+	}
+	subject, ok := auth.SubjectFromContext(r.Context())
+	if !ok || subject == "" {
+		return false
+	}
+	return p.EffectiveReadLevel(r.Context(), tenantID) == plugin.AuditReadWritesOnly
 }

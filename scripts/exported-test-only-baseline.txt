@@ -101,7 +101,6 @@ plugin/query.go	func Rebind
 plugin/recovery.go	func PluginHealthTracker.MarkHealthy
 plugin/registry.go	func LoadAll
 plugin/tenant_role_password.go	func TenantRoleName
-plugins/auditlog/read_level.go	func Plugin.EffectiveReadLevel
 plugins/auditlog/verify.go	func VerifyChain
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.IsExpired
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.Retrieve

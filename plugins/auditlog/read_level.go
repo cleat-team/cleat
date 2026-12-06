@@ -12,8 +12,8 @@ import (
 // readLevelTTL is how long a resolved level is reused before the host is asked
 // again. THE DESIGN'S PROPOSAL, CHOSEN AND NOT MEASURED (design 5.4, section
 // 10): the staleness window an operator's floor change pays, and the cost of
-// the lookup it saves, are both UNMEASURED. S4b's benchmark is what measures
-// the request-path cost.
+// the lookup it saves, are both UNMEASURED. Measuring request-path cost
+// would need a middleware benchmark.
 const readLevelTTL = 30 * time.Second
 
 type readLevelEntry struct {
@@ -36,9 +36,7 @@ type readLevelCache struct {
 // Errors cache all for both anchors, so warm tenants share the error-cached floor.
 // A later successful read can replace that floor; otherwise it expires at the TTL.
 //
-// READ (middleware.go): the request path does not call this method yet. S4b is
-// its intended production caller; tests exercise it until then, as declared in
-// scripts/exported-test-only-baseline.txt. Middleware recording is unchanged.
+// READ (middleware.go): eligible successful reads consult this method after the handler.
 func (p *Plugin) EffectiveReadLevel(ctx context.Context, tenantID uuid.UUID) plugin.AuditReadLevel {
 	if p.readLevels == nil {
 		return plugin.AuditReadAll

@@ -522,7 +522,7 @@ var testTenantID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
 var testTenantStr = testTenantID.String()
 
 // setupTestPlugin creates a Plugin wired to an in-memory fake database.
-// Middleware wraps the mux so all requests are recorded; auth middleware
+// READ (Middleware): the default all policy records requests; auth middleware
 // authenticates requests with "Authorization: Bearer test-api-key".
 func setupTestPlugin(t *testing.T) (*Plugin, http.Handler, *fakeDBStore) {
 	t.Helper()

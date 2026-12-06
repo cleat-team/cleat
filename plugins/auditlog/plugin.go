@@ -1,5 +1,5 @@
-// Package auditlog provides a comprehensive audit trail of all API access.
-// It records every HTTP request, creates queryable audit events, and has
+// Package auditlog provides hash-chained audit events for API access.
+// READ (middleware.go): it records retained HTTP requests, creates queryable audit events, and has
 // a background retention cleanup.
 package auditlog
 
