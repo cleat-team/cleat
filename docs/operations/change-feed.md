@@ -189,7 +189,7 @@ The heads are emptied, not only their `last_xact` cleared, because a statement t
 
 * The admin retention sweep and its preview (`runRetentionSweepWindow`, `previewRetentionSweepWindow`) neither sweep the feed nor report it (READ: the `ChangeFeedSweeper` calls in `cmd/cleat-worker/setup.go` are in `runRetentionSweepAt` and its helpers, not in those two functions). The feed is swept by the worker loop only.
 * A sharded worker neither reads nor sweeps the feed (READ, `engine/sharded_store.go`); see [A sharded worker](#a-sharded-worker) for its startup diagnostic.
-* **No index serves the sweep's `changed_at` scan**, and this slice adds no migration: its step-2 statement orders by the `xid::text` output column, so the plan is a sort, and the cost was measured at 1,000,000 rows for one tenant as 37 ms for statement 2 and 154 ms for the whole transaction ([the measurement](../benchmarks/change-feed-sweeper-scan.md)); at 5,000,000 rows statement 2 was 421 ms, so the first sweep after a long time on a very large tenant is still the one to watch.
+* **No index serves the sweep's expression order**, and this slice adds no migration: MEASURED 2026-12-05, step 2 sorts `(xid::text)::xid8`; at 1,000,000 rows for one tenant it took 39.1 ms and steps 2+3+6 took 163.3 ms excluding commit ([method, command and plans](../benchmarks/change-feed-sweeper-scan.md#0b-after-cleat4796-2026-12-05-the-order-binds-to-the-numeric-position-and-the-bars-re-derived)); the historical 5,000,000-row warning still applies, so watch the first sweep after a long time on a very large tenant.
 
 ## Restoring
 

@@ -65,12 +65,16 @@ func (s *PostgresStore) sweepChangeFeed(ctx context.Context, h changeFeedSweepHo
 	}
 
 	// 2. P: the highest eligible position, compared as a tuple.
+	// MEASURED by TestASweepPicksTheNumericallyHighestEligiblePositionNotInDecimalStringOrder:
+	// the bare ORDER BY xid sorts the xid::text output label ('9' > '100').
+	// Keep the numeric round-trip expression to retain the sort plan measured at the bar case
+	// (MEASURED 2026-12-05; docs/benchmarks/change-feed-sweeper-scan.md, section 0b).
 	var pXID sql.NullString
 	var pSeq sql.NullInt64
 	err = tx.QueryRowContext(ctx,
 		`SELECT xid::text, seq FROM workflow_changes
 		  WHERE tenant_id = $1 AND changed_at < $2 AND xid < $3::text::xid8
-		  ORDER BY xid DESC, seq DESC LIMIT 1`, s.tenantID, out.Cutoff, boundS).Scan(&pXID, &pSeq)
+		  ORDER BY (xid::text)::xid8 DESC, seq DESC LIMIT 1`, s.tenantID, out.Cutoff, boundS).Scan(&pXID, &pSeq)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, fmt.Errorf("sweep change feed: find P: %w", err)
 	}
