@@ -27,6 +27,47 @@ also write a document there: the operator route `POST /api/admin/tenants/{tenant
 and the two request routes `POST /api/workflows/{id}/signal` and `POST /api/workflows/{id}/update/{name}`,
 which note the request id their history event can be joined on (see *Attribution* below).
 
+## Read logging: the level and the operator's floor
+
+**READ (`plugins/auditlog/middleware.go`): no request is skipped yet because of a
+read-logging policy.** The middleware still queues every non-infrastructure request;
+S4b will make it consult the resolver after the handler.
+
+- **READ (`engine/tenant_policy.go`, `plugins/auditlog/read_level.go`):** the levels are
+  `all` and `writes_only`. An unset tenant value resolves to `all`. The effective level
+  is the more logging of the tenant's value and the operator's floor (`all` is higher).
+  `writes_only` is reserved for skipping tenant-authenticated successful GET/HEAD
+  responses in S4b; it changes no request recording in this slice.
+- **READ (`migrations/postgres/022_a_tenant_policy_and_the_operator_bounds_exist_and_read_as_unset.sql`,
+  MySQL migration 019, SQL Server migration 028):** `tenant_policy_bounds` holds one
+  database-wide floor, seeded `writes_only`, with a CHECK allowing only these two levels.
+  PostgreSQL and SQL Server deny direct application-role writes; MySQL table privileges
+  are the operator's responsibility (its migration adds no privilege restriction).
+- **READ (`cmd/cleatctl/setpolicybounds.go`):** an operator using the database DSN sets it
+  with `cleatctl set-policy-bounds --audit-read-floor all` (or `writes_only`). This command
+  prints the resulting bounds. It does not rewrite tenant values.
+- **READ (`cmd/cleat-worker/api_tenant_policy.go`):** the tenant's `audit_read_logging` is
+  available through `GET/PUT /api/tenant/policy`. A write below the freshly read floor
+  returns HTTP 400 naming the floor (`audit_read_logging is below audit_read_floor all`),
+  without changing the row; it is refused rather than clamped.
+- **READ (`plugin.Environment.ReadAuditLevels`, `cmd/cleat-worker/plugin_read_levels.go`,
+  `plugins/auditlog/read_level.go`):** the host reads through the requested tenant's store.
+  No reader, a read error or an unknown value resolves to `all`. Errors cache `all` for
+  both the tenant and the shared floor, temporarily raising other cached tenants to `all`.
+  Configuration is not a fallback for the floor.
+- **UNMEASURED (design section 5.4):** the chosen cache TTL is 30 seconds, a proposal rather
+  than a performance measurement. READ (`read_level.go`): tenant entries and one shared
+  floor expire at that TTL; a miss refreshes both and each lookup combines them.
+  Lookup cost and the effect on `buffer_full` remain UNMEASURED; S4b's benchmark will
+  measure request-path cost. Entries are retained for the process lifetime, one per tenant
+  looked up (READ: `readLevelCache.tenants`); an unbounded tenant set grows without bound.
+- **READ (`engine/tenant_policy.go`, `cmd/cleat-worker/plugin_read_levels.go`):** sharded
+  stores have no bounds reader, so they resolve to `all` and cannot enforce this floor
+  through resolution yet. **READ (`engine/mysql_store.go`):** MySQL uses a database per
+  tenant. The operator must set identical floors in **each tenant database** the worker
+  serves, using each database's DSN. The plugin's base database is not their floor source.
+  The shared cache assumes one consistent operator floor across those databases.
+
 ## What is not recorded: the worker's own maintenance
 
 The log records two things: an API request, and a workflow's own `record_event` call. **The loops a worker runs

@@ -64,12 +64,16 @@ type Plugin struct {
 	// eventsLost reports each lost event to the host; nil when nobody is counting.
 	eventsLost func(pluginName, reason string, n int64)
 
+	// READ (Environment.ReadAuditLevels): nil resolves to all.
+	readLevels     func(context.Context, uuid.UUID) (plugin.AuditReadLevels, error)
+	readLevelCache readLevelCache
+
 	// headsSeen remembers the (tenant, stream) chains whose head row this process has
 	// ensured exists, so the steady-state append does not repeat the insert. See
 	// ensureHead.
 	headsSeen sync.Map
 
-	// now is the clock retention measures its cutoff from; nil means time.Now. A test
+	// now is the retention and read-level cache clock; nil means time.Now (READ: background.go, read_level.go). A test
 	// sets it, because the rows it wants expired are hashed and cannot be back-dated.
 	now func() time.Time
 }
@@ -137,6 +141,7 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 	)
 
 	p.eventsLost = env.EventsLost
+	p.readLevels = env.ReadAuditLevels
 	p.buffer = make(chan queuedAuditEvent, p.config.bufferSize())
 	return nil
 }

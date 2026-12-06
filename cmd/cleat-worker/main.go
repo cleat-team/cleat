@@ -1864,6 +1864,17 @@ func main() {
 		SetTenantSuspended: func(ctx context.Context, tenantID uuid.UUID, suspended bool) error {
 			return authResolver.SetTenantSuspended(ctx, tenantID, suspended)
 		},
+		// READ (plugin.Environment, engine/mysql_store.go): the host must open the
+		// requested tenant's store; the plugin pool cannot read its policy.
+		// UNMEASURED: the cost of opening a store on each cache miss.
+		ReadAuditLevels: func(ctx context.Context, tenantID uuid.UUID) (plugin.AuditReadLevels, error) {
+			st, lease, err := factory.OpenStore(ctx, tenantID.String())
+			if err != nil {
+				return plugin.AuditReadLevels{}, err
+			}
+			defer func() { _ = lease.Close() }()
+			return readAuditLevelsFromStore(ctx, st)
+		},
 		Done:       ctx.Done(),
 		Dialect:    plugin.Dialect(factory.Dialect()),
 		EventsLost: pluginEventsLostHook(metricsInstance),
