@@ -59,7 +59,8 @@ const (
 	// realRunTarget is Stage 1's size. Stage 1's SHAPE is what Stage 2 copies; 2,000 runs is enough for a stable p50.
 	realRunTarget = 2000
 
-	// READ: cleat#4740's seed used one decimal width to avoid its text-order defect.
+	// READ (docs/benchmarks/change-feed-sweeper-scan.md section 1d): cleat#4740's seed used one
+	// decimal width to avoid its text-order defect.
 	// Keep that seed comparable after cleat#4796's numeric-order fix; digit_boundary is the positive control.
 	sweepXIDBase = uint64(20_000_000)
 )
