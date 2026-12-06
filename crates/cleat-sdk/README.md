@@ -423,6 +423,39 @@ fn workflow_with_plugins(h: &HostCalls) -> Result<String, String> {
 }
 ```
 
+### Durable storage
+
+**Rust** — methods on `Plugins::new(h)`; every return is
+`(T, Option<String>)`, where the second element is the error. Inspect it before
+using the result, which defaults on failure. Below, `Value` means
+`serde_json::Value`. (READ: `crates/cleat-sdk/src/plugins.rs:173-233,519-616`;
+`default_on_error` in that file.)
+
+| Signature | Semantics |
+|---|---|
+| `kvstore_get(&self, key: &str) -> (KvstoreGetResult, Option<String>)` | Read value metadata and `found` / `too_large`. |
+| `kvstore_list(&self, prefix: &str, limit: i64, after: &str) -> (KvstoreListResult, Option<String>)` | List key metadata; pass `next` unchanged as `after`. |
+| `kvstore_put(&self, key: &str, value: &Value, expected_version: Option<i64>) -> (KvstorePutResult, Option<String>)` | Upsert, or condition on the supplied version. |
+| `kvstore_delete(&self, key: &str) -> (KvstoreDeleteResult, Option<String>)` | Remove a key; returns `deleted`. |
+| `eventstore_read(&self, stream_id: &str, from_sequence: i64, limit: i64, max_bytes: i64) -> (EventstoreReadResult, Option<String>)` | Read events after the exclusive sequence. |
+| `eventstore_append(&self, stream_id: &str, event: &Value) -> (EventstoreAppendResult, Option<String>)` | Append JSON; returns `sequence`. |
+
+For example, inside a workflow returning `Result<_, String>` (READ:
+`src/plugins.rs:519,554,635-652`):
+
+```rust
+let p = Plugins::new(h);
+let (put, err) = p.kvstore_put("checkpoint", &serde_json::json!(2), None);
+if let Some(err) = err { return Err(err); }
+let (get, err) = p.kvstore_get("checkpoint");
+```
+
+Absent and JSON-null payloads both decode to `None`; branch on `found` /
+`too_large`. Omitted `next` decodes to `""` for lists or 0 for reads. (READ:
+`src/plugins.rs:173-228`.) See the
+[storage how-to](../../docs/how-to/use-plugins.md#durable-storage-from-a-workflow)
+for tenant boundaries, caps, quota, replay and oversized-event recovery.
+
 ## Known Limitations
 
 | Feature | Status | Workaround |

@@ -16,7 +16,10 @@ outside a cleat checkout, live in each SDK's own README:
 | Java | git-cloned Gradle subproject (source-only) | [`crates/cleat-java/README.md`](../../crates/cleat-java/README.md#installation) |
 
 The rest of this page documents the Go SDK's `HostCalls` interface and its
-generated plugin clients (`cleat/pluginclients`, below).
+generated plugin clients (`cleat/pluginclients`, below), plus the Python, Rust and
+Java storage wrappers under Plugin Clients. (READ: `python-sdk/cleat_sdk/plugins.py:1202-1310`;
+`crates/cleat-sdk/src/plugins.rs:519-616`;
+`crates/cleat-java/src/main/java/cleat/Plugins.java:1511-1687`.)
 
 ### Building against a checkout or a release branch
 
@@ -1322,6 +1325,75 @@ instead of silently succeeding. Point 2 remains documentation of a rule, not
 a rule a test enforces — there is no version boundary decided yet for a
 test to check against. Point 3(c) remains a documented hazard with no
 enforcement and, per the paragraph above, no fix proposed either.
+
+### Storage wrappers in the Python, Rust and Java SDKs
+
+These wrappers call the tenant-scoped storage host functions. Responses are
+bounded by 32 KiB; `put` and `append` also cap the re-marshalled request at
+32 KiB. Replay returns the recorded answer; crash re-execution of a write uses
+a token when `RunID` is present. See [Durable storage from a workflow](../how-to/use-plugins.md#durable-storage-from-a-workflow)
+for outcomes, pagination, quota and retention. (READ:
+`plugins/kvstore/host_functions.go:37,70-110,789-809`;
+`plugins/eventstore/host_functions.go:39,71-79,175-185,580-594`;
+`engine/plugins.go:554-578`.)
+
+**Python** — methods on `Plugins(host)`; `Any` is a native JSON-compatible value.
+(READ: `python-sdk/cleat_sdk/plugins.py:350-419,1202-1310`.)
+
+| Signature | Semantics |
+|---|---|
+| `kvstore_get(key: str) -> KvstoreGetResult` | Read `found`, `value`, `version`, `size`, `too_large`. |
+| `kvstore_list(prefix: str = "", limit: int \| None = None, after: str = "") -> KvstoreListResult` | List metadata entries and an opaque `next` cursor. |
+| `kvstore_put(key: str, value: Any, expected_version: int \| None = None) -> KvstorePutResult` | Write; inspect `written`, `found`, `conflict`, `current_version`. |
+| `kvstore_delete(key: str) -> KvstoreDeleteResult` | Remove a key; returns `deleted` only. |
+| `eventstore_read(stream_id: str, from_sequence: int = 0, limit: int \| None = None, max_bytes: int \| None = None) -> EventstoreReadResult` | Read events strictly after the sequence; integer `next`. |
+| `eventstore_append(stream_id: str, event: Any) -> EventstoreAppendResult` | Append JSON; returns `sequence`. |
+
+**Rust** — methods on `Plugins::new(h)`; every return is
+`(T, Option<String>)`, where the second element is the error. Inspect it before
+using the result, which defaults on failure. Below, `Value` means
+`serde_json::Value`. (READ: `crates/cleat-sdk/src/plugins.rs:173-233,519-616`;
+`default_on_error` in that file.)
+
+| Signature | Semantics |
+|---|---|
+| `kvstore_get(&self, key: &str) -> (KvstoreGetResult, Option<String>)` | Read value metadata and `found` / `too_large`. |
+| `kvstore_list(&self, prefix: &str, limit: i64, after: &str) -> (KvstoreListResult, Option<String>)` | List key metadata; pass `next` unchanged as `after`. |
+| `kvstore_put(&self, key: &str, value: &Value, expected_version: Option<i64>) -> (KvstorePutResult, Option<String>)` | Upsert, or condition on the supplied version. |
+| `kvstore_delete(&self, key: &str) -> (KvstoreDeleteResult, Option<String>)` | Remove a key; returns `deleted`. |
+| `eventstore_read(&self, stream_id: &str, from_sequence: i64, limit: i64, max_bytes: i64) -> (EventstoreReadResult, Option<String>)` | Read events after the exclusive sequence. |
+| `eventstore_append(&self, stream_id: &str, event: &Value) -> (EventstoreAppendResult, Option<String>)` | Append JSON; returns `sequence`. |
+
+**Java** — methods on `Plugins`; result classes are nested under `Plugins`.
+Payload arguments are JSON text, including quotes for strings: pass `"null"`
+for JSON null. A null/empty payload argument throws `IllegalArgumentException`;
+a failed plugin call throws `RuntimeException`. (READ:
+`crates/cleat-java/src/main/java/cleat/Plugins.java:885-1058,1511-1687`.)
+
+| Signature | Semantics |
+|---|---|
+| `KvstoreGetResult kvstoreGet(String key)` | Read `found`, `valueJson`, `version`, `size`, `tooLarge`. |
+| `KvstoreListResult kvstoreList(String prefix, long limit, String after)` | List metadata entries and an opaque `next`. |
+| `KvstorePutResult kvstorePut(String key, String valueJson, Long expectedVersion)` | Write or condition on version; inspect `written`, `found`, `conflict`, `currentVersion`. |
+| `KvstoreDeleteResult kvstoreDelete(String key)` | Remove a key; returns `deleted`. |
+| `EventstoreReadResult eventstoreRead(String streamId, long fromSequence, long limit, long maxBytes)` | Read events after the exclusive sequence; integer `next`. |
+| `EventstoreAppendResult eventstoreAppend(String streamId, String eventJson)` | Append JSON; returns `sequence`. |
+
+Python and Rust decode payloads natively; absent and JSON null both become
+`None`. Java's `valueJson` / `eventJson` are re-serialized JSON text (not the
+original bytes), empty for absent or JSON null; Java parses numbers as long or
+double, so precision and formatting can differ. Branch on `found` / `too_large`
+(Java `tooLarge`) rather than an empty payload. Omitted `next` decodes as `""`
+for lists and 0 for reads; stop there, because sending 0 as `from_sequence`
+starts a new read. (READ: `python-sdk/cleat_sdk/plugins.py:350-414`;
+`crates/cleat-sdk/src/plugins.rs:173-228`;
+`crates/cleat-java/src/main/java/cleat/Plugins.java:885-1052`.)
+
+TypeScript and C# have no typed storage wrappers. Use TypeScript's
+`pluginCall<T>(plugin, func, input?)` or C#'s
+`PluginCall(string, string, string)` / `PluginCall<TRequest, TResponse>(...)`.
+(READ: `packages/cleat-ts/groups/plugins.ts:61`;
+`packages/cleat-csharp/src/Bindings/HostCalls.H.cs:33,67`.)
 
 ## Agent Workflows -- `run_agent`
 

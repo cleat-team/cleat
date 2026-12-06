@@ -190,6 +190,31 @@ All methods are deterministic and replayed from event history on subsequent
 executions. Side effects (calls, sleeps, logs) are recorded in the workflow
 event history and replayed consistently.
 
+#### Typed storage calls
+
+**Java** — methods on `Plugins`; result classes are nested under `Plugins`.
+Payload arguments are JSON text, including quotes for strings: pass `"null"`
+for JSON null. A null/empty payload argument throws `IllegalArgumentException`;
+a failed plugin call throws `RuntimeException`. (READ:
+`crates/cleat-java/src/main/java/cleat/Plugins.java:885-1058,1511-1687`.)
+
+| Signature | Semantics |
+|---|---|
+| `KvstoreGetResult kvstoreGet(String key)` | Read `found`, `valueJson`, `version`, `size`, `tooLarge`. |
+| `KvstoreListResult kvstoreList(String prefix, long limit, String after)` | List metadata entries and an opaque `next`. |
+| `KvstorePutResult kvstorePut(String key, String valueJson, Long expectedVersion)` | Write or condition on version; inspect `written`, `found`, `conflict`, `currentVersion`. |
+| `KvstoreDeleteResult kvstoreDelete(String key)` | Remove a key; returns `deleted`. |
+| `EventstoreReadResult eventstoreRead(String streamId, long fromSequence, long limit, long maxBytes)` | Read events after the exclusive sequence; integer `next`. |
+| `EventstoreAppendResult eventstoreAppend(String streamId, String eventJson)` | Append JSON; returns `sequence`. |
+
+`valueJson` / `eventJson` contain re-serialized JSON text; absent and JSON null
+both decode to empty text. Numeric precision/formatting can differ because Java
+uses long/double. Branch on `found` / `tooLarge`. Omitted `next` decodes to `""`
+for lists or 0 for reads. (READ:
+`src/main/java/cleat/Plugins.java:885-1052`.) See the
+[storage how-to](../../docs/how-to/use-plugins.md#durable-storage-from-a-workflow)
+for tenant boundaries, caps, quota, replay and oversized-event recovery.
+
 ## Updates
 
 An update is a named request that a caller sends to a running workflow; the workflow
