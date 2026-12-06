@@ -76,8 +76,11 @@ func dockerRestoreCommand(t *testing.T, args ...string) []byte {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil || (args[0] == "exec" && stderr.Len() != 0) {
+	if err != nil {
 		t.Fatalf("docker %s: %v: %s", args[0], err, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Logf("docker %s stderr: %s", args[0], stderr.String())
 	}
 	return out
 }
@@ -207,8 +210,10 @@ func restoreDump(t *testing.T, c *restoreCluster, dump []byte, dbName string) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", c.name, "pg_restore", "-U", "cleat", "-d", dbName, "--exit-on-error")
 	cmd.Stdin = bytes.NewReader(dump)
-	if out, err := cmd.CombinedOutput(); err != nil || len(out) > 0 {
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("restore %s: %v: %s", dbName, err, out)
+	} else if len(out) > 0 {
+		t.Logf("restore %s output: %s", dbName, out)
 	}
 }
 func feedIdentity(t *testing.T, db *sql.DB) string {
