@@ -158,10 +158,9 @@ correctness one — but it is real on a young cluster whose transaction ids cros
 measurement uses xid base 20,000,000 so every seeded xid has eight digits** (asserted: `xid_digits_min=8
 xid_digits_max=8`), which makes text order equal numeric order and stops this distorting the deletion arithmetic. It does
 not change statement 2's **plan**, which sorts in either regime. READ: cleat#4796 shipped `ORDER BY (xid::text)::xid8 DESC`; section 0b measures it.
-The alias alternative binds to the bare column (MEASURED in exploration on 2026-12-05, not re-run here):
-48.8 ms / 25,128 buffers for the old statement, 49.7 ms / 25,128 for the numeric expression,
-163.0 ms / 46,226 for the alias at one million rows; at 200 tenants, 8.1 / 9.0 / 107.9 ms respectively.
-The alias used `Index Scan Backward using workflow_changes_pkey` and rejected newer rows first.
+MEASURED at 60 seeded rows: aliasing the output as `xid_text` and ordering by the bare column chose
+`Index Scan Backward using workflow_changes_pkey`, with no `Sort`, and failed the plan guard.
+UNMEASURED in this re-run: the alias's bar-case cost; run that variant on the bar-case seed to measure it.
 MEASURED at 60 seeded rows: the same-type `xid::xid8` mutant B3 chose `Index Scan Backward using workflow_changes_pkey`, with no `Sort`, and failed the plan guard. UNMEASURED at the bar case: that alternative; running that form on the bar-case seed
 would measure whether it folds to bare-column ordering and its cost. No parser-source claim is made here.
 
@@ -418,9 +417,9 @@ the 874,992-row filter rejection and cuts statement 2's buffers 5.3× and its ti
 cutoff predicate — **but it could not serve the historical `ORDER BY xid::text DESC`, so the sort remained**, and the result is still 20.1
 ms and 4,730 buffers against bars of 250 ms and 50,000. The `tenant_id`-leading candidate is **not used**: the plan is
 the same `Sort` over a `Parallel Seq Scan` as the baseline, with the same 25,086 buffers and a cost estimate within
-0.03 % (33,813.34 against 33,801.71), so its 38.3 ms is inside the baseline's own spread (35.6–38.8) and its 164.1 ms
-transaction overlaps the baseline's 149.6–158.5 at the edge — run-to-run noise on a shared machine, not a cost of the
-index. The direction is the one the issue predicted — a tenant-leading index cannot help at one tenant — though the
+0.03 % (33,813.34 against 33,801.71), so its 38.3 ms was inside the baseline's spread (35.6–38.8), while its 164.1 ms
+transaction exceeded the baseline's 149.6–158.5 spread (READ: the historical numbers above).
+The historical timings alone do not establish the cause of that difference. The direction is the one the issue predicted — a tenant-leading index cannot help at one tenant — though the
 baseline here is a sequential scan rather than the primary key, because that run’s order was textual (READ: historical statement above).
 
 **The `CREATE INDEX` build times for the operator-facing upgrade cost**: 332 ms and 233 ms at 1,000,000 rows; **2,214 ms**

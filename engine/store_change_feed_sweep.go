@@ -67,8 +67,8 @@ func (s *PostgresStore) sweepChangeFeed(ctx context.Context, h changeFeedSweepHo
 	// 2. P: the highest eligible position, compared as a tuple.
 	// MEASURED by TestASweepPicksTheNumericallyHighestEligiblePositionNotInDecimalStringOrder:
 	// the bare ORDER BY xid sorts the xid::text output label ('9' > '100').
-	// Keep the numeric round-trip expression: the bare-column alternative chose a more expensive
-	// primary-key walk in exploration (MEASURED 2026-12-05; docs/benchmarks/change-feed-sweeper-scan.md).
+	// Keep the numeric round-trip expression to retain the sort plan measured at the bar case
+	// (MEASURED 2026-12-05; docs/benchmarks/change-feed-sweeper-scan.md, section 0b).
 	var pXID sql.NullString
 	var pSeq sql.NullInt64
 	err = tx.QueryRowContext(ctx,
