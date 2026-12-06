@@ -4,7 +4,7 @@
 
 Written 2026-11-30, code read on `develop` at `12b949a5`. #4552 (`state_version`) is in flight and was read as its issue text and claim comment stood on that date; re-read it before building.
 
-**The labelling rule of this document.** Every claim is marked **READ** (a file and a function, never a line number) or **INFERRED** (reasoned, not observed). A sentence about running behaviour is either backed by a measurement or says **not measured** and names the query or test that would measure it. Nothing in this document has been measured: no container, database or build was started to write it. A number carries the command that re-derives it.
+**The labelling rule of this document.** Every claim is marked **READ** (a file and a function, never a line number), **INFERRED** (reasoned, not observed), or **MEASURED** (observed by a named test or command). A sentence about running behaviour is either backed by a measurement or says **not measured** and names the query or test that would measure it. At the original writing date, nothing in this document had been measured: no container, database or build was started to write it. Later measurements are explicitly labelled MEASURED. A number carries the command that re-derives it.
 
 ---
 

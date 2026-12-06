@@ -17,6 +17,10 @@ func TestAResyncedConsumerOfARestoredClusterIsMovedBackByTheRestoredRows(t *test
 	}
 	old := feedLatest(t, sa)
 	sb, db := restoreTarget(t, dumpCluster(t, a))
+	identityA, identityB := feedIdentity(t, da), feedIdentity(t, db)
+	if identityA == identityB {
+		t.Fatalf("PRECONDITION: clusters have the same identity %q", identityA)
+	}
 	resync := feedLatest(t, sb)
 	// READ: store_change_feed.go checks epoch and position independently.
 	// Use B's valid position and A's epoch, without a sweep/mark.
@@ -27,7 +31,7 @@ func TestAResyncedConsumerOfARestoredClusterIsMovedBackByTheRestoredRows(t *test
 	if err := readChangesErr(t, sb, ChangeFeedRead{DefName: feedDefName, After: &probe, Limit: 100}); !errors.Is(err, ErrChangeFeedCursorExpired) {
 		t.Fatalf("isolated old epoch: %v", err)
 	}
-	t.Logf("identities A=%s B=%s old=%+v resync=%+v", feedIdentity(t, da), feedIdentity(t, db), old, resync)
+	t.Logf("identities A=%s B=%s old=%+v resync=%+v", identityA, identityB, old, resync)
 	p := readFeed(t, sb, ChangeFeedRead{DefName: feedDefName, After: &resync, Limit: 100})
 	if len(p.Rows) != 0 {
 		t.Fatalf("before burn: %d rows", len(p.Rows))
@@ -63,7 +67,7 @@ func TestAResyncedConsumerOfARestoredClusterIsMovedBackByTheRestoredRows(t *test
 			c.apply(row)
 			state := c.proj[r.ID].State
 			t.Logf("delivered pos=%+v kind=%s seq=%d state=%v projection=%v", row.Pos, row.Kind, row.ChangeSeq, row.State, state)
-			if !reflect.DeepEqual(row.State, listed) && reflect.DeepEqual(state, row.State) {
+			if row.Kind == "changed" && !reflect.DeepEqual(row.State, listed) && reflect.DeepEqual(state, row.State) {
 				moved = true
 			}
 			n++
@@ -73,5 +77,8 @@ func TestAResyncedConsumerOfARestoredClusterIsMovedBackByTheRestoredRows(t *test
 	}
 	if n != len(xs) || !moved {
 		t.Fatalf("delivered=%d want=%d moved back=%v", n, len(xs), moved)
+	}
+	if final := c.proj[r.ID].State; !reflect.DeepEqual(final, listed) {
+		t.Fatalf("final projection=%v want=%v", final, listed)
 	}
 }

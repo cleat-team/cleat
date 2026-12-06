@@ -33,7 +33,7 @@ func startRestoreCluster(t *testing.T, suffix string) *restoreCluster {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skipf("docker unavailable: %v", err)
 	}
-	imageCtx, cancelImage := context.WithTimeout(context.Background(), 90*time.Second)
+	imageCtx, cancelImage := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancelImage()
 	if err := exec.CommandContext(imageCtx, "docker", "image", "inspect", restoreImage).Run(); err != nil {
 		if out, err := exec.CommandContext(imageCtx, "docker", "pull", restoreImage).CombinedOutput(); err != nil {
@@ -61,6 +61,7 @@ func startRestoreCluster(t *testing.T, suffix string) *restoreCluster {
 		time.Sleep(100 * time.Millisecond)
 	}
 	port := strings.TrimSpace(string(dockerRestoreCommand(t, "port", name, "5432/tcp")))
+	port = strings.TrimPrefix(port, "5432/tcp -> ")
 	host, _, err := net.SplitHostPort(port)
 	if err != nil || host != "127.0.0.1" {
 		t.Fatalf("unexpected docker port for %s: %q", name, port)
@@ -141,8 +142,10 @@ func createRestoreRoles(t *testing.T, db *sql.DB) {
 }
 func restoreExec(t *testing.T, db *sql.DB, q string, args ...any) {
 	t.Helper()
-	if _, err := db.Exec(q, args...); err != nil {
-		t.Fatalf("SQL %s: %v", q, err)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, q, args...); err != nil {
+		t.Fatalf("SQL %s (args %v): %v", q, args, err)
 	}
 }
 func burnXids(t *testing.T, db *sql.DB, n int) {
