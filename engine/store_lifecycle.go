@@ -2025,7 +2025,7 @@ func (s *PostgresStore) completeLeaseRow(ctx context.Context, tx *sql.Tx, workfl
 // cleat#2312) so the two tables carry identical ciphertext rather than two
 // independent encryptions of the same plaintext.
 //
-// completed_at = now() -- cleat#3245 Phase 3 step 3 piece F, migration 020 (folded into migrations/postgres/001_schema.sql by #3358) --
+// READ: completed_at is defined in migrations/postgres/001_schema.sql; the write
 // covers CompleteWorkflow and ContinueAsNew's old-run completion, both of
 // which call this.
 func (s *PostgresStore) writeResultPayload(ctx context.Context, tx *sql.Tx, workflowID string, sealedResult any, sealedQS string, sealedQSDigest sql.NullString) error {
@@ -2043,7 +2043,7 @@ func (s *PostgresStore) writeResultPayload(ctx context.Context, tx *sql.Tx, work
 // did -- a nil qsParam (query state not supplied) leaves the column
 // unchanged rather than nulling it.
 //
-// completed_at = now() -- cleat#3245 Phase 3 step 3 piece F, migration 020 --
+// READ: completed_at is defined in migrations/postgres/001_schema.sql; the write
 // covers both of this function's callers (FailWorkflow, MoveToDeadLetterQueue),
 // same as writeResultPayload above for the 'done' side.
 func (s *PostgresStore) writeErrorPayload(ctx context.Context, tx *sql.Tx, workflowID string, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam, qsDigestParam any) error {
