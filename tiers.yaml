@@ -1355,6 +1355,22 @@ tier2:
             Retry-After: 1 and detail change_feed_waiters_exceeded. Its own counter, so
             a feed wait cannot starve a promise wait or a min_state_version wait.
 
+        NOT ON A SHARDED WORKER (READ engine/sharded_store.go and
+        cmd/cleat-worker/setup.go): ShardedStore has neither ChangeFeedReader nor
+        ChangeFeedSweeper. The route answers 501 and no feed rows are swept; pinned by
+        TestAShardedStoreHasNoChangeFeed, TestAShardedStoreCannotSweepTheChangeFeed and
+        TestAShardedWorkerIsRefusedWith501 (MEASURED). At startup the worker reports
+        enabled shard databases in one ERROR with one disable statement per database
+        and continues; all-off is silent (MEASURED by
+        TestAChangeFeedSwitchedOnInAShardsDatabaseIsReportedByName,
+        TestTwoShardsWithTheFeedOnAreReportedInOneErrorWithAStatementEach and
+        TestAShardedWorkerReportsNothingWhenEveryShardsFeedIsOff).
+        Startup-only: enabling after boot needs a restart to be reported (UNMEASURED;
+        verify on a running sharded worker). A per-shard feed and cursor remain unbuilt
+        (READ engine/sharded_store.go); the need for a per-shard position stays
+        UNMEASURED (design section 10, INFERRED there; a multi-shard tenant test
+        would measure it).
+
         TIER 2, not tier 1, per design Question 16 ("tier 2 until slice 4 is measured"):
         the feed exists on PostgreSQL only and is off until an administrator enables it,
         so it cannot be green on every dialect the tier-1 contract names.
