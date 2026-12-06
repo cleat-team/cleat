@@ -6,7 +6,8 @@ backend rather than a scheduler. Every plugin is four surfaces at once —
 **determinism**, **tenant isolation**, **egress**, and **liveness** — so each
 plugin added multiplies risk unless the boundary is governed.
 
-It is governed, quite well, by **fourteen total-coverage guards**. Until this
+It is governed by **the total-coverage guards listed below**
+(READ: `plugin/contract_test.go:38-178`). Until this
 page they were discoverable only by reading test filenames across two packages,
 or by writing a plugin and watching CI reject it one rule at a time.
 
@@ -17,11 +18,10 @@ The second direction is the one that matters: it is what stops this page going
 stale the next time a rule is added.
 
 > **On the count.** cleat#1828 said five guards; `priorities-2026-09-17.md` said
-> eleven. Measured at the top level of `plugin/` and `plugins/`: **15
-> total-coverage test functions**, of which 13 are obligations on a plugin author
-> and 2 are framework invariants. Both prior numbers were guesses, which is the
-> reason the check below derives the set rather than trusting a total — including
-> this one.
+> eleven. Neither came from a scan. This page therefore states no total:
+> `plugin/contract_test.go` derives the set from the tree and fails when the page
+> and tree disagree, so the set is checked rather than trusting a census.
+> (READ: `plugin/contract_test.go:38-178`.)
 
 ---
 
@@ -308,7 +308,7 @@ plain substring ban on `.Body` cannot tell apart from a route's own request.
 
 ---
 
-## Two obligations with no clause of their own
+## Obligations with no clause of their own
 
 Stated because writing this page to match the guards that happen to exist would
 make the contract look complete when it is not.
@@ -341,6 +341,44 @@ surfaced as a replay divergence.
 The rule: `Idempotent` means calling it twice is safe. `SameValueOnReplay` means
 calling it again **returns what it returned before**. Reading mutable state
 satisfies the first and violates the second.
+
+### G3 — a storage write is deduplicated by a token from the call context
+
+| Call | `Idempotent` | `SameValueOnReplay` | Source |
+|---|---|---|---|
+| `kvstore.get` | true | false | READ: `plugins/kvstore/host_functions.go:70-73` |
+| `kvstore.list` | true | false | READ: `plugins/kvstore/host_functions.go:75-78` |
+| `kvstore.put` | false | false | READ: `plugins/kvstore/host_functions.go:80-83` |
+| `kvstore.delete` | false | false | READ: `plugins/kvstore/host_functions.go:85-88` |
+| `eventstore.read` | true | false | READ: `plugins/eventstore/host_functions.go:71-74` |
+| `eventstore.append` | false | false | READ: `plugins/eventstore/host_functions.go:76-79` |
+
+Reads observe mutable state, so replay uses the recorded answer. Writes have
+both flags false: executing `put` twice increments twice, a second `delete`
+changes its answer, and a second `append` adds another event. The token makes
+crash re-execution safe; the flags do not. (READ:
+`plugins/kvstore/host_functions.go:60-66`; `plugins/eventstore/host_functions.go:537-546`;
+`engine/plugins.go:554-578`.)
+
+The storage write rule (READ: `plugins/kvstore/host_functions.go:602-618,747-860,976-1052`;
+`plugins/eventstore/host_functions.go:524-542,591-594,659-676`;
+`plugins/eventstore/routes.go:287-379`):
+
+1. Derive a namespaced token from tenant, **function**, workflow id, run id and
+   step in the call context, never a caller-supplied token. Including the
+   function prevents different functions at one step from sharing it.
+2. Insert the token **before** the write, in the **same transaction**. Inserting
+   it after a conditional write's non-writing return can produce a false conflict
+   on a duplicate execution.
+3. Store the answer on the token before committing that transaction. A duplicate
+   token insert returns the stored answer rather than repeating the write.
+4. Let a **non-writing outcome** roll back, token included: a conditional miss or
+   a missing delete target must not retain a token that prevents later success.
+5. An empty `RunID` means no dedup: no token insert, lookup or update.
+
+A new storage function that writes must follow this rule: a write without a
+retained token can have a second effect on re-execution. (READ:
+`docs/design/workflow-callable-storage.md`, rows 7, 7a, 7c and 8a.)
 
 ---
 

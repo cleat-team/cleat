@@ -446,6 +446,10 @@ p.blobstore_put(f"orders/{order_id}/label.pdf", label_bytes, content_type="appli
 blob = p.blobstore_get(f"orders/{order_id}/label.pdf")   # blob.data is base64
 ```
 
+For small JSON state across runs, use `kvstore`; for an ordered JSON log, use
+`eventstore`. See [Durable storage from a workflow](../docs/how-to/use-plugins.md#durable-storage-from-a-workflow).
+(READ: `plugins/kvstore/host_functions.go:67`; `plugins/eventstore/host_functions.go:68`.)
+
 See [How to use plugins from workflows](../docs/how-to/use-plugins.md). The `llm` wrappers
 work once a provider is configured for the `llm` plugin. The `pgvector_*` wrappers exist, but
 the stock `cleat-worker` does not link the `pgvector` plugin. `h.plugin_call(name, function, input)`
@@ -902,7 +906,7 @@ The SDK exposes six main modules via `cleat_sdk/`:
 | `types` | `ChildWorkflow[T]`, `Saga`, `SagaStep`, `TerminalError`, `DurableDefer` |
 | `test_harness` | `CleatTestHarness` — in-memory workflow test harness with mock host calls |
 | `client` | `CleatClient` — REST client for programmatic workflow interaction |
-| `plugins` | `Plugins`, `BlobPutResult`, `BlobGetResult`, `AwaitEventResult`, `EvaluateFlagResult`, `ProduceResult`, `SendWebhookResult`, `TriggerIncidentResult`, `ResolveIncidentResult`, `SendMessageResult`, `AwaitWebhookResult` |
+| `plugins` | `Plugins`, `BlobPutResult`, `BlobGetResult`, `AwaitEventResult`, `EvaluateFlagResult`, `ProduceResult`, `SendWebhookResult`, `TriggerIncidentResult`, `ResolveIncidentResult`, `SendMessageResult`, `AwaitWebhookResult`, `KvstoreGetResult`, `KvstoreListEntry`, `KvstoreListResult`, `KvstorePutResult`, `KvstoreDeleteResult`, `EventstoreReadEntry`, `EventstoreReadResult`, `EventstoreAppendResult` (READ: `cleat_sdk/plugins.py:350-419`) |
 
 ### `cleat_entry(name=None)`
 
@@ -1008,6 +1012,26 @@ Typed convenience wrappers for cleat plugin host functions. Provides methods for
 - PagerDuty: `trigger_incident(...)`, `resolve_incident(...)`
 - Slack: `send_message(config_id, text, channel, blocks)`
 - Webhook Ingestion: `await_webhook(source_id, event_type)`
+
+#### Durable storage
+
+**Python** — methods on `Plugins(host)`; `Any` is a native JSON-compatible value.
+(READ: `python-sdk/cleat_sdk/plugins.py:350-419,1202-1310`.)
+
+| Signature | Semantics |
+|---|---|
+| `kvstore_get(key: str) -> KvstoreGetResult` | Read `found`, `value`, `version`, `size`, `too_large`. |
+| `kvstore_list(prefix: str = "", limit: int \| None = None, after: str = "") -> KvstoreListResult` | List metadata entries and an opaque `next` cursor. |
+| `kvstore_put(key: str, value: Any, expected_version: int \| None = None) -> KvstorePutResult` | Write; inspect `written`, `found`, `conflict`, `current_version`. |
+| `kvstore_delete(key: str) -> KvstoreDeleteResult` | Remove a key; returns `deleted` only. |
+| `eventstore_read(stream_id: str, from_sequence: int = 0, limit: int \| None = None, max_bytes: int \| None = None) -> EventstoreReadResult` | Read events strictly after the sequence; integer `next`. |
+| `eventstore_append(stream_id: str, event: Any) -> EventstoreAppendResult` | Append JSON; returns `sequence`. |
+
+Payloads decode natively: absent and JSON null both become `None`; branch on
+`found` / `too_large`. Omitted `next` decodes to `""` for lists or 0 for reads.
+(READ: `cleat_sdk/plugins.py:350-419`.) For tenant boundaries, size caps, dedup,
+quota and oversized-event recovery, see the
+[storage how-to](../docs/how-to/use-plugins.md#durable-storage-from-a-workflow).
 
 ## Further reading
 
