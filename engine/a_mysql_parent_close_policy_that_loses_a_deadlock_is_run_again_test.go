@@ -191,7 +191,12 @@ func makeMySQLDeadlockBlockerHeavier(t *testing.T, ctx context.Context, db *sql.
 		select {
 		case <-ctx.Done():
 			t.Fatalf("waiting for T to outweigh enforcement: T=%d, enforcement=%d, updates=%d: %v", blockerWeight, waiterWeight, updates, ctx.Err())
-		case <-time.After(25 * time.Millisecond):
+		// READ: storage/innobase/trx/trx0i_s.cc refreshes INNODB_TRX only
+		// after CACHE_MIN_IDLE_TIME_US (100ms) without a read. Polling every
+		// 25ms keeps the previous scenario's snapshot alive, so neither of
+		// this scenario's transaction IDs appears. Allow the cache to refresh
+		// before checking the same weight precondition again.
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
