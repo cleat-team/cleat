@@ -7,10 +7,14 @@ on [Model a long-lived entity](model-a-long-lived-entity.md) and does not repeat
 **cleat version:** develop after v0.6.1 (unreleased)
 
 The read and write changes listed here are unreleased until the next release. The change feed is
-not part of this page: see [the stub in section 2](#the-change-feed-not-available-in-this-release).
+covered in [section 2](#the-change-feed-postgresql-and-off-by-default) (READ: the reference and
+operations pages linked there).
 
 Every cost in this page names the test, benchmark or issue it comes from, with the conditions it
 was measured under. A cost with no such source is written UNMEASURED and carries no number.
+For the claims updated here, READ names code or a document read, MEASURED names a command run
+with its output, and UNMEASURED says what would measure it. Measurements cited from another
+page are labelled READ here; their original conditions still apply.
 
 ## 1. One run per business object, or per step
 
@@ -39,9 +43,16 @@ the bound. See
 
 ### Lists
 
-**Rule.** Read a list from the list endpoint with the state operators, and ask for each run's state
-in the same request with `include=state` or `state_keys`. Page oldest first with a cursor. Do not
-order by a published state key: that is not supported (#4647, open).
+**Rule.** Read a list from the list endpoint with the state operators, and ask for each run's
+state in the same request with `include=state` or `state_keys`. Page with a cursor.
+`order_by=created_at` is the only order there is; `direction=desc` is newest first and
+`direction=asc` oldest first; `cursor` takes the `X-Next-Cursor` of the previous page, and a
+cursor belongs to one listing — the same filters, the same direction, the same caller — or it is a
+`400`. Ordering by a published state key is not supported: `order_by=state.<key>`, or any value
+but `created_at`, is a `400` that says so (#4647, open). A deployment that seals payloads is the
+exception to the paging: it answers a state filter over a window of recent runs, newest first,
+paged by `offset`, and `direction=asc` and `cursor` are a `422` there (READ: `find-a-run.md`, the
+sealed-deployment bullet in that section).
 
 **Why.** A list item carries the run's input and, with `include=state`, what it published. Without
 it, showing a published value for each item is one more call per item (see "Cost in calls" below).
@@ -74,12 +85,58 @@ is arithmetic. Its source is #4541, whose reporter measured that showing two pub
 page of 50 cost 50 more `GET .../query` calls (the release/v0.6.0 branch, a Python workflow).
 Any latency for these reads is UNMEASURED here.
 
-### The change feed (not available in this release)
+### The change feed (PostgreSQL, and off by default)
 
-The change feed is a design, written up in [change-feed.md](../design/change-feed.md), and not a
-feature of this release. Its implementation is in progress under #4553. Until it ships, a read
-Cleat cannot serve is the application's own table, kept as in
-[what stays in your app](model-a-long-lived-entity.md#7-what-stays-in-your-app).
+**Rule.** Do not make the change feed the only way your application learns that a run changed.
+Cleat serves `GET /api/workflows/changes` on PostgreSQL only, and only after a database
+administrator switches it on; an application author cannot switch it on. A deployment on MySQL,
+SQL Server or a sharded worker answers `501`, and a PostgreSQL deployment with the feed off
+answers `409` with the detail `change_feed_disabled` (READ: [the reference page](../reference/change-feed.md#errors), with source measurements in
+`TestAShardedWorkerIsRefusedWith501` and `TestADisabledFeedRefusesEveryRead`). The switch is
+`SELECT admin.change_feed_enable('<schema>');`, which the table owner, a superuser or `cleat_app`
+may call, and `PUBLIC` and tenant roles may not (READ: [switching the feed](../operations/change-feed.md#switching-the-feed), READ: source tests
+`TestTheChangeFeedSwitchIsAnOperatorAction`). `cleatctl change-feed` sets retention and resets the
+epoch, not the switch (READ: `cmd/cleatctl/changefeed.go`).
+
+**What a consumer may rely on.** Delivery is at least once and, per run, can arrive out of order,
+so apply each row by `change_seq` — a per-run counter that moves on every change, a status-only
+one included — never by arrival order and never by `state_version` (READ: source tests
+`TestTheConsumerRuleOnChangeSeq`; the inversion case is
+`TestAnInvertedPairOnOneRunConvergesToTheLaterChange`). A deleted run arrives as a tombstone with
+no state and is applied unconditionally; keep its sequence to reject older changes
+(READ: the same test). The reference consumer compares `created` rows too, but the ordering
+of a `created` row after a tombstone remains UNMEASURED (#4720; a real inverted creation/deletion
+test would measure it). Follow [the consumer rule and its caveats](../reference/change-feed.md#the-consumer-rule),
+rather than treating the feed as an ordered log. A cursor the feed no longer holds answers `410` with `change_feed_cursor_expired`: take
+a fresh `after=latest` cursor **first**, rebuild the projection from the list read (`GET /api/workflows?def_name=…&include=state`), seed each listed run with `change_seq = 0` and its listed `state_version`, then resume
+from that cursor (READ: source tests
+`TestTheChangeFeedRouteAnswers410ForACursorBelowTheLowWaterMark`; the steps are
+[resync](../reference/change-feed.md#resync)). Rows are deleted after the feed's retention, **7
+days by default, a proposal that is not derived from any measurement** (READ:
+[retention](../operations/change-feed.md#retention); UNMEASURED as a retention choice — measuring
+consumer outages and resync cost would assess it). After a database restore an operator must
+reset the epoch before consumers resync (READ: [restore caveats](../reference/change-feed.md#the-epoch-and-a-restore));
+the safety of resync without that reset is UNMEASURED in the reference page — a restore-and-resync
+test would measure it.
+
+**Waiting, and what a wait costs.** With `wait=<ms>` (0 to 30000; absent or 0 reads once, and
+`after=latest` never waits) the worker holds the request until there is something to answer or the
+bound passes; a value outside the range is a `400` (READ: source tests
+`TestABadChangeFeedWaitIs400AndLatestNeverWaits`), and a page with rows is answered as soon as a
+change commits (READ: source tests `TestAChangeFeedWaitAnswersAsSoonAsAChangeCommits`). Every poll
+is a full feed read (READ: the operations page): on one machine on 2026-12-03, 1.43 % of one core
+at one event a second per consumer and 11.98 % at 100 a second. The consumer ran in the
+worker's process, so these figures are an upper bound on the worker's serving cost. Its pool was exhausted
+at 64 idle waiters (the table and its conditions are [the cap and the poll cost](../operations/change-feed.md#waiters-the-cap-and-the-poll-cost)). Past 256 waiters a worker
+answers `429` with `change_feed_waiters_exceeded`, and **256 is a guess as a number** (UNMEASURED:
+the policy choice of 256, not its load cost — the same page measures 256 idle waiters;
+choosing a cap would require an owner-set resource budget and read-latency target). A long-running transaction anywhere on
+the server holds the feed's read back, so a page can be empty with `next` unchanged until it ends
+(READ: source tests `TestAFeedReadIsHeldBackByAnOpenTransactionThatHoldsAnXid`). Server-sent
+events are a later slice of #4553 and are **not** in this release (READ: the reference page).
+
+**Where (READ).** Because it is optional, a read Cleat cannot serve is still the application's own
+table, kept as in [what stays in your app](model-a-long-lived-entity.md#7-what-stays-in-your-app).
 
 ## 3. Writes
 
@@ -127,8 +184,21 @@ Cleat today.
 
 ### Waiting for an update's result
 
-The caller reads the answer from the update's promise, and can hold the read open with `?wait=<ms>`: see
-[get the answer](call-an-update.md#get-the-answer).
+The caller reads the answer from the update's promise, and can hold the read open: `GET /api/workflows/:id/promises/:promiseId?wait=<ms>`. `wait` is **milliseconds**, 0 to 30000; absent
+or 0 reads once, and `wait=10s` is a `400` that names the range. The answer comes when the promise
+settles, or at the bound with the promise still `pending`: a `200` with `status: pending` is an
+answer, not a failure, and carries `X-Run-Status`; a promise of another run, or none, is a `404`
+at once and never after the bound (READ: source tests
+`TestAWaitAnswersWhenThePromiseSettlesNotAtTheBound`,
+`TestAPromiseStillPendingAtTheBoundIsAnswered200Pending` and
+`TestAPromiseOfAnotherRunOrNoPromiseIs404AndDoesNotWait`). Past 256 promise waits on a worker the
+route answers `429` with `promise_waiters_exceeded`, and a pending promise on a run that has
+settled is answered about a second later; **256 and the second are guesses in the PR that added
+the route, not measurements**, and so is the cost at N waiters — what would measure it is N
+concurrent promise waits against one worker, reading its goroutine and connection counts
+(UNMEASURED: #4751 records them as such; `TestThePromiseWaitCapIsItsOwn` and
+`TestAPendingPromiseOnASettledRunIsAnsweredAfterTheGrace` measure the behaviour the figures set).
+See [get the answer](call-an-update.md#get-the-answer) for the client loop.
 The start response carries `created_at` and `status` (#4548), so no second read is needed after a
 start, except when the status is `"unknown"` (the worker could not read the run back), which carries
 no `created_at`.
@@ -149,38 +219,77 @@ the other half of the trade: the code after the wait sees a decision that an upd
 wait ends, so the length of a wait bounds how soon that code acts on it. If the run must act sooner, end the wait with a
 signal, or choose a wait length on purpose.
 
-Two exceptions, where an update is handled only when the wait ends (for a held Go `WaitForEvent`, when its slice ends):
+Two cases need their own timing:
 
 1. **A wait the worker holds in memory.** The worker holds a wait that is due within its residency
-   window, and residency is on by default. Such a wait is not woken by the update. Measured in
+   window, and residency is on by default. Such a wait is not woken by the update: it handles the update when it ends (READ: the
+   measurement below). A held slice of a resumable `WaitForEvent` is the exception; case 2 states it. Measured in
    #4511 (the comment of 2026-11-27, case H2): an 8 s wait was held, an update was sent 2.0 s in,
    and its promise settled at 8.2 s, 6.2 s after it was sent. One run, a Go guest, a real worker with
    default flags, PostgreSQL; held-ness was read from the worker's `cleat_resident_runs` metric. The
    window is set by [`--resident-window-floor`](../reference/worker-config.md#--resident-window-floor)
    and [`--resident-window-cap`](../reference/worker-config.md#--resident-window-cap). The boundary of
    the window was not located in that measurement, so this page gives none.
-2. **The event wait in Python, or a Go `WaitForEvent` slice the worker holds.** On a worker of this
+2. **Python event waits and held resumable `WaitForEvent` slices.** On a worker of this
    release, in a wait the worker does not hold, an update that arrives during a `WaitForEvent` in Go, Rust, Java, TypeScript or Python is handled at
    the wake that follows it, and the wait keeps its deadline. This is engine-measured for Go and
    measured for the Rust, Java, TypeScript and Python SDKs by each one's own test; the tests are named in
    [Call an update](call-an-update.md#known-issues). In Python, `HostCalls.wait_for_event`/
    `wait_for_event_ms` handle one at the wake that follows it, measured through a real component
    (`TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`) -- cleat#4539. `Plugins.await_event` remains the Python
-   exception: an update that arrives during it is not handled until it returns (read). What remains in Go is the held case
-   (#4539, open for it): a slice the worker holds takes an update that arrives during it only at that
-   slice's end, up to one slice late. That is measured for a held first slice with a Go guest, a real
-   resident set and fake stores
-   (`TestKnownLimitCleat4747AnUpdateDuringAHeldWaitForEventSliceIsHandledOnlyAtTheSliceEnd`, #4749;
-   tracked in #4750). Only Go, Python and C# runs are held (read), so a Rust, Java or TypeScript run
-   never meets it. The TypeScript SDK has further limits, listed on the same page.
+   exception: an update that arrives during it is not handled until it returns (read).
+   What remains in Go is the held case, and the fix for cleat#4750 (PR #4770) changed it — it inverts the limit #4749
+   recorded. A held slice of a resumable `WaitForEvent` is now woken by a pending update like any
+   other held signal wait, so an update that arrives during the slice is handled at its arrival,
+   within one recheck: within one `--poll` on a dialect without NOTIFY, and on PostgreSQL within
+   `NudgeMinInterval` of the arrival, because the update's own NOTIFY nudges the hold (the wiring
+   is READ: `CreateUpdateRequest` calls `pgNotify`, `engine/store_promises.go`, and the worker's
+   NOTIFY listener calls `ResidentSet.Nudge`). The wait still ends at its original deadline, and
+   the update is applied once. An update that arrives after the hold's last recheck and before the
+   slice's deadline is handled at that slice's expiry. Both are READ from the source measurement in
+   an engine test with a real resident set and a Go guest, for the wait's first slice, with fake
+   stores (`TestAnUpdateDuringAHeldWaitForEventSliceIsHandledAtArrival` and
+   `TestAnUpdatePlacedAfterTheLastRecheckOfAHeldWaitIsHandledAtTheSliceExpiry`, cleat#4750); a real
+   worker and store, a held later slice, and the nudge latency itself are UNMEASURED; a
+   real-worker/store run with a later held slice and arrival-to-handler timestamps would measure
+   them. A Python guest built with this release's SDK links the resumable import, so the same holds
+   for it (READ: `python-sdk/cleat_sdk/host_calls.py` calls `durable_wait_for_event_resumable`, and
+   `updateRecheckFor`'s `resumable` gate is in `engine/signaller.go`). Two limits remain. The first
+   slice is 6 s at default flags (READ: `eventRecheckMs` in `engine/wait_for_event.go`), so it is
+   inside the 10 s window and eligible to be held for every wait, whatever its total timeout;
+   residency off, a full memory budget or a worker over `--memory-soft-limit` refuses the hold
+   (READ: `--resident-max-runs`, `--resident-memory-percent` and `--memory-soft-limit` in
+   `cmd/cleat-worker/config.go`; the refusals are in `engine/resident.go`), and a slice past the
+   window is not held. And the arrival handling needs a guest built with the resumable import
+   (`cleat_wait_for_event_resumable`): an older Go guest calls `cleat_wait_for_event`, is never
+   handed the interruption, and its updates still wait for the slice's end (READ: the resumable
+   gate in `engine/wait_for_event.go` and `engine/signaller.go`). The worker holds only Go, Python
+   and C# runs (READ: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so a Rust, Java or
+   TypeScript run never meets this. The TypeScript SDK has further limits, listed on the same page.
 
 **A held wait no longer takes a concurrency slot.** Before the fix for #4684, a worker whose
-`--concurrency` slots were all held runs claimed nothing: at the default 10, 10 held runs and 0 of
-1,000 other runs done in 306 s (one run per scenario, a worker built from develop, PostgreSQL 16, as
-the issue reports it). The fix is in develop after 0.6.1: see the changelog entry for #4684 (a fragment in the changelog directory until release prep) and
-[`--concurrency`](../reference/worker-config.md#--concurrency). Whether the model page's own loop of
-30 s to 300 s slices is held at the default flags is UNMEASURED; what would measure it is that
-workflow on a worker at default flags, reading `cleat_resident_runs`.
+`--concurrency` slots were all held runs claimed nothing: on the parent build, 50 runs
+held-started and 10 held (settled), and **0 of 1,000 other runs had finished 125 s after the burst
+began** (READ: source measurement, #4757's row R0, which reproduces the issue's row A). On the
+merged fix at `--concurrency` 10 with the default flags, 50 were held-started and **a median of 17
+stayed held** — the memory budget binds: 20 % of a 2 GiB container, charged at 24 MiB for a Go run
+(READ: [`#sizing-a-worker-by-language`](../reference/worker-config.md#sizing-a-worker-by-language)
+and [`--resident-memory-budget-mb`](../reference/worker-config.md#--resident-memory-budget-mb)) —
+while **1,000 other runs finished in 8.4 s, repeated at 8.0 s**, timed from the start of the
+1,000-run burst and including it (READ: source measurement, row R1-A of
+`docs/benchmarks/held-runs-and-concurrency.md`; one shared macOS arm64 host, PostgreSQL only, a 2
+GiB / 4 CPU container, `--rate-limit` 0, residency on, and a guest that waits 8 s on a signal
+nobody sends, one run per row unless the row says otherwise). Whether the model page's own loop of
+30 s to 300 s slices is held at the default flags is **UNMEASURED**: #4757 ran an 8 s signal wait,
+never that loop, so those rows do not measure that workflow. What the flags say is narrower: a
+signal wait is held only if its own timeout is within the window, and at the default flags the
+window is the 10 s floor, because `--resident-replay-per-event` defaults to 0 and the window never
+grows with a run's history (READ: `--resident-max-runs` and `--resident-replay-per-event` in
+`cmd/cleat-worker/config.go`; the `window` calculation in `engine/resident.go`) — so a 30 s slice
+is not held when it is claimed. What would measure the loop is that workflow on a worker at
+default flags, reading `cleat_resident_runs` and the memory budget the worker logs at start-up.
+See the changelog entry for #4684 (a fragment in the changelog directory until release prep) and
+[`--concurrency`](../reference/worker-config.md#--concurrency).
 
 **Where.** [The workflow in the model page](model-a-long-lived-entity.md#2-the-workflow), the
 [state machine](model-a-long-lived-entity.md#4-the-state-machine-and-when-the-run-ends), the
@@ -200,7 +309,26 @@ history instead of running it again, so the code must be deterministic. See
 **An update handler's result must be JSON** (#4611, fixed in 0.6.1). Returning plain text used to
 leave the request pending and run the handler again. `TestAPlainTextUpdateResultFailsTheUpdateOnEveryDialect`
 records, from a run on the 0.6.1 release branch before the fix with PostgreSQL, about 88 handler runs a
-second with the caller's promise pending for the whole 400 s. Now the update is refused at once.
+second with the caller's promise pending for the whole 400 s. Now an update whose handler returns plain text fails at once: its promise is `rejected`
+and the handler is not run again (READ: `TestAPlainTextUpdateResultFailsTheUpdateOnEveryDialect`).
+
+**An update to a finished run is answered with a code that says which case it is.** An update sent
+to a run that has finished is refused at admission, before the body is read, with `409`, `detail: "workflow_terminal"` and the run's `status` (`done`, `failed`, `terminated`, `dead_lettered`,
+`cancelled` or `terminating`) — no handler runs. An update accepted (`202`) before the run
+finished, and still pending when it does, is rejected on its promise instead, with an `error_msg`
+that starts `update_stranded status=<status>: ` — unless the run ended by a path that never
+reaches the worker's terminal sweep, in which case the promise can stay `pending` and will not
+settle by itself (READ: `call-an-update.md`, the paragraph after the `202`). Both the `409` body
+and the stranded message carry the run's status, and the code says which case it is:
+`workflow_terminal` was refused at admission, before any handler ran, and `update_stranded` was
+accepted while the run was live and will never be handled — so a caller reads the code, not the
+status, to distinguish admission refusal from an accepted request stranded before completion.
+READ: source tests `TestAnUpdateAgainstATerminalWorkflowIsRefused`,
+`TestAStrandedUpdatesPromiseCarriesACodeAndTheTerminalStatus` and
+`TestAnUpdateWhoseRunFinishesAfterItsPromiseIsCreatedIsRejectedWithTheStrandedCode` (#4729).
+Branch on `detail` and on the `update_stranded status=` prefix, never on the prose, which may be
+reworded. READ: `TestAnUpdateAgainstATerminalWorkflowIsRefused` pins the `detail` code, and
+`TestAStrandedUpdatesPromiseCarriesACodeAndTheTerminalStatus` pins the stranded prefix. The long form is [an update to a run that has finished](../reference/sdk-api.md#an-update-to-a-run-that-has-finished).
 
 **How to test a kill.** Replay a recorded run with the testing guide's
 [replay testing](test-workflows.md#replay-testing). For a worker that dies, the header of
@@ -231,7 +359,8 @@ A tested pattern for upgrading open runs that wait on people is not yet document
 | Reading a list right after a start and expecting the run | 32 of 32 list reads right after a `201` missed the new run; release/v0.6.0 branch. #4552 added `min_state_version` to the run read and to `/query` only, so a list has no such wait; read the run by its id, or use the run's `created_at` from the start response | #4552, #4548 |
 | Ordering by the application's own clock instead of `created_at` | The clock disagreed with `created_at` order for 80 of 200 requests; release/v0.6.0 branch | #4548 |
 | Generated fields in a start input that has an idempotency key | Every legitimate retry is refused with a `409` (a behaviour, no figure) | #4542, `TestAKeyReusedWithADifferentInputIsRefused` |
-| A plain-text update result | The handler ran about 88 times a second and the promise stayed pending 400 s; the 0.6.1 release branch before the fix, PostgreSQL. Now refused at once | `TestAPlainTextUpdateResultFailsTheUpdateOnEveryDialect` |
+| A plain-text update result | The handler ran about 88 times a second and the promise stayed pending 400 s; the 0.6.1 release branch before the fix, PostgreSQL (READ: the cited test). Now fails at once; the handler is not run again and the promise is `rejected` (READ: the same test) | `TestAPlainTextUpdateResultFailsTheUpdateOnEveryDialect` |
+| Designing as if every wait is held | READ: row R1-A reports a median of 17 of 50 held-started runs stayed held at `--concurrency` 10 in a 2 GiB / 4 CPU container, PostgreSQL, residency on, `--rate-limit` 0, Go guest looping on an 8 s signal wait; 1,000 other runs finished in 8.4 s (repeat 8.0 s), including the burst. READ: the default budget is 20 % with a 24 MiB Go charge; runs not held suspend and replay on wake | [R1-A](../benchmarks/held-runs-and-concurrency.md#the-table); [budget and replay](../reference/worker-config.md#sizing-a-worker-by-language) |
 | An application table projecting every list | UNMEASURED | none |
 
 ## 8. Using the agent skill
