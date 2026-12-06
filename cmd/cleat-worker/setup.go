@@ -8020,10 +8020,9 @@ func (w *Worker) memoryReloadLoop() {
 // see --retention-days), completed-workflow retention
 // (completedWorkflowRetentionDays, off by default -- see
 // --completed-workflow-retention-days), dead-letter retention, and (cleat#4553)
-// the change feed's sweep. Each run-retention arm can be disabled independently
-// by passing 0; the loop itself only exits (does nothing, ever) if all three
-// flags are <= 0 AND the store is not an engine.ChangeFeedSweeper (every
-// PostgreSQL store is), since only then is there nothing left for it to do.
+// the change feed's sweep.
+// READ: Flags are defaults and implicit ceilings; each tenant can opt an arm in
+// when its flag is zero. The loop always runs so it discovers those values.
 //
 // Why the default differs between the two: --retention-days was written to
 // delete event_history rows -- the step-by-step replay log of a workflow that
@@ -8043,7 +8042,7 @@ func (w *Worker) memoryReloadLoop() {
 // itself: the record that the workflow ever ran, what it returned, and why
 // it failed, gone from ListWorkflows and the admin dashboard permanently.
 // That is a materially more destructive default to ship silently-on, so it
-// defaults to 0 (disabled) -- an operator has to opt in, having decided how
+// defaults to 0 (no default window) -- an operator or tenant opts in, choosing how
 // long their own compliance/audit requirements need a workflow's outcome
 // retrievable. Finding S2 is real (the table is unbounded by anything but
 // lifetime workflow count) but "unbounded growth" and "silently deleting
@@ -8051,12 +8050,7 @@ func (w *Worker) memoryReloadLoop() {
 // only one of them is safe to default on.
 func (w *Worker) retentionLoop(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int) {
 	defer w.wg.Done()
-	// The change feed's sweeper (cleat#4553) is independent of the three run-retention flags: the loop also runs when
-	// all three are 0 if the store can sweep the feed. That is every PostgreSQL worker, whether or not the feed is on:
-	// with it off, a tick reads change_feed_meta, finds it off and deletes nothing.
-	if retentionDays <= 0 && completedWorkflowRetentionDays <= 0 && deadLetterRetentionDays <= 0 && !w.changeFeedSweepable() {
-		return
-	}
+	// READ: tenant values can enable any arm even when all flags are zero.
 	interval := w.retentionInterval
 	if interval <= 0 {
 		interval = 24 * time.Hour
@@ -8344,7 +8338,7 @@ type retentionSweepResult struct {
 	CompletedWorkflows     int64 `json:"completed_workflows_deleted"`
 	DeadLetteredWorkflows  int64 `json:"dead_lettered_workflows_deleted"`
 
-	// Skipped names the arms that did not run because their flag is 0, so a
+	// READ: Skipped names arms whose resolved window is off, so a
 	// zero count is never ambiguous between "disabled" and "found nothing".
 	Skipped []string `json:"skipped,omitempty"`
 	// Errors names arms that failed. The sweep is best-effort per arm -- one
@@ -8360,14 +8354,15 @@ type retentionSweepResult struct {
 	// be wrong in -- hence the field rather than a separate response shape,
 	// which cleat#1457 chose so a preview and the sweep that follows it can be
 	// diffed against each other.
-	DryRun bool `json:"dry_run,omitempty"`
+	DryRun  bool             `json:"dry_run,omitempty"`
+	Windows retentionWindows `json:"windows"`
 }
 
 // runRetentionSweepWindow is runRetentionSweep with the window supplied rather
 // than derived from the day-granularity flags.
 //
 // WHY A WINDOW OVERRIDE EXISTS AT ALL, because a trigger without one would be
-// inert. The flags are integer DAYS and 0 disables, so the smallest window the
+// inert. The flags are integer DAYS, so the smallest positive window the
 // configuration can express is 24 hours -- and the sweep predicate is
 // `completed_at < cutoff`. An endpoint that ran the configured sweep on demand
 // would therefore match nothing for any run completed today, on every call,
@@ -8375,21 +8370,28 @@ type retentionSweepResult struct {
 // spent a lot of effort on elsewhere: the operation reports success without
 // doing the thing, and the report is the CORRECT report.
 //
-// The override does NOT enable a disabled arm. A flag at 0 is a deliberate
-// decision -- --completed-workflow-retention-days deletes the workflow record
-// itself and is off by default for that reason -- and a request body is not
-// the place to reverse it. Those arms are named in Skipped instead.
-func (w *Worker) runRetentionSweepWindow(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, window time.Duration) retentionSweepResult {
+// READ: The override does not enable an arm whose resolved own-tenant window
+// is off. Tenant values can enable a flag-0 arm; the request body cannot.
+func (w *Worker) runRetentionSweepWindow(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, window time.Duration, supplied ...retentionBoundsResult) retentionSweepResult {
 	var res retentionSweepResult
+	f := retentionFlags{retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays}
+	var br retentionBoundsResult
+	if len(supplied) > 0 {
+		br = supplied[0]
+	} else {
+		br = w.readRetentionBounds(f)
+	}
+	windows := w.tenantRetentionWindows(w.ctx, w.store, f, br)
 	sweptAt := time.Now()
-	at := func(days int) time.Time {
+	res.Windows = retentionManualWindows(windows, window, sweptAt)
+	at := func(arm retentionArmWindow) time.Time {
 		if window > 0 {
 			return sweptAt.Add(-window)
 		}
-		return sweptAt.Add(-time.Duration(days) * 24 * time.Hour)
+		return arm.cutoff(sweptAt)
 	}
-	if retentionDays > 0 {
-		cutoff := at(retentionDays)
+	if windows.Events.On {
+		cutoff := at(windows.Events)
 		if n, err := w.store.DeleteExpiredEvents(w.ctx, cutoff); err != nil {
 			res.Errors = append(res.Errors, "events: "+err.Error())
 		} else {
@@ -8401,25 +8403,25 @@ func (w *Worker) runRetentionSweepWindow(retentionDays, completedWorkflowRetenti
 			res.CompactionStateCleared = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "events and compaction_state (--retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("events and compaction_state", "--retention-days", windows.Events))
 	}
-	if completedWorkflowRetentionDays > 0 {
-		if n, err := w.store.DeleteCompletedWorkflows(w.ctx, at(completedWorkflowRetentionDays)); err != nil {
+	if windows.Completed.On {
+		if n, err := w.store.DeleteCompletedWorkflows(w.ctx, at(windows.Completed)); err != nil {
 			res.Errors = append(res.Errors, "completed_workflows: "+err.Error())
 		} else {
 			res.CompletedWorkflows = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "completed_workflows (--completed-workflow-retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("completed_workflows", "--completed-workflow-retention-days", windows.Completed))
 	}
-	if deadLetterRetentionDays > 0 {
-		if n, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, at(deadLetterRetentionDays)); err != nil {
+	if windows.DeadLetter.On {
+		if n, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, at(windows.DeadLetter)); err != nil {
 			res.Errors = append(res.Errors, "dead_lettered: "+err.Error())
 		} else {
 			res.DeadLetteredWorkflows = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "dead_lettered (--dead-letter-retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("dead_lettered", "--dead-letter-retention-days", windows.DeadLetter))
 	}
 	w.Metrics.SetRetentionLastRunTimestamp(w.ctx, time.Now().Unix())
 	return res
@@ -8448,17 +8450,26 @@ func (w *Worker) runRetentionSweepWindow(retentionDays, completedWorkflowRetenti
 // for. It is not a promise about which rows a later sweep will delete, and an
 // operator who diffs a preview against the sweep that follows it should expect
 // them to differ by whatever the workload did in between.
-func (w *Worker) previewRetentionSweepWindow(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, window time.Duration) retentionSweepResult {
+func (w *Worker) previewRetentionSweepWindow(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, window time.Duration, supplied ...retentionBoundsResult) retentionSweepResult {
 	res := retentionSweepResult{DryRun: true}
+	f := retentionFlags{retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays}
+	var br retentionBoundsResult
+	if len(supplied) > 0 {
+		br = supplied[0]
+	} else {
+		br = w.readRetentionBounds(f)
+	}
+	windows := w.tenantRetentionWindows(w.ctx, w.store, f, br)
 	previewedAt := time.Now()
-	at := func(days int) time.Time {
+	res.Windows = retentionManualWindows(windows, window, previewedAt)
+	at := func(arm retentionArmWindow) time.Time {
 		if window > 0 {
 			return previewedAt.Add(-window)
 		}
-		return previewedAt.Add(-time.Duration(days) * 24 * time.Hour)
+		return arm.cutoff(previewedAt)
 	}
-	if retentionDays > 0 {
-		cutoff := at(retentionDays)
+	if windows.Events.On {
+		cutoff := at(windows.Events)
 		if n, err := w.store.CountExpiredEvents(w.ctx, cutoff); err != nil {
 			res.Errors = append(res.Errors, "events: "+err.Error())
 		} else {
@@ -8470,25 +8481,25 @@ func (w *Worker) previewRetentionSweepWindow(retentionDays, completedWorkflowRet
 			res.CompactionStateCleared = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "events and compaction_state (--retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("events and compaction_state", "--retention-days", windows.Events))
 	}
-	if completedWorkflowRetentionDays > 0 {
-		if n, err := w.store.CountCompletedWorkflows(w.ctx, at(completedWorkflowRetentionDays)); err != nil {
+	if windows.Completed.On {
+		if n, err := w.store.CountCompletedWorkflows(w.ctx, at(windows.Completed)); err != nil {
 			res.Errors = append(res.Errors, "completed_workflows: "+err.Error())
 		} else {
 			res.CompletedWorkflows = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "completed_workflows (--completed-workflow-retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("completed_workflows", "--completed-workflow-retention-days", windows.Completed))
 	}
-	if deadLetterRetentionDays > 0 {
-		if n, err := w.store.CountDeadLetteredWorkflows(w.ctx, at(deadLetterRetentionDays)); err != nil {
+	if windows.DeadLetter.On {
+		if n, err := w.store.CountDeadLetteredWorkflows(w.ctx, at(windows.DeadLetter)); err != nil {
 			res.Errors = append(res.Errors, "dead_lettered: "+err.Error())
 		} else {
 			res.DeadLetteredWorkflows = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "dead_lettered (--dead-letter-retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("dead_lettered", "--dead-letter-retention-days", windows.DeadLetter))
 	}
 	// Deliberately NOT SetRetentionLastRunTimestamp: nothing ran. A preview that
 	// moved the last-run clock would make an operator checking a preview look
@@ -8506,6 +8517,9 @@ func (w *Worker) runRetentionSweep(retentionDays, completedWorkflowRetentionDays
 // runRetentionSweepAt is runRetentionSweep with the clock supplied, so a test can
 // age every row without writing a timestamp into a table.
 func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int) {
+	f := retentionFlags{retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays}
+	br := w.readRetentionBounds(f)
+	windows := w.tenantRetentionWindows(w.ctx, w.store, f, br)
 	// ownFailed is set when any arm failed against the worker's own store, which is
 	// what keeps the sweep off the other tenants: see retentionOfOtherTenants.
 	ownFailed := false
@@ -8515,8 +8529,8 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 	// and a test asserting they agree should not have to tolerate a gap. Reading
 	// the clock once removes the question rather than widening an assertion
 	// around it.
-	if retentionDays > 0 {
-		cutoff := sweptAt.Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	if windows.Events.On {
+		cutoff := windows.Events.cutoff(sweptAt)
 		deleted, err := w.store.DeleteExpiredEvents(w.ctx, cutoff)
 		if err != nil {
 			ownFailed = true
@@ -8540,8 +8554,8 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 	// rather than summed because they are different tables and different
 	// operations; one counter reporting both would be a number that means two
 	// things.
-	if retentionDays > 0 {
-		cutoff := sweptAt.Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	if windows.Events.On {
+		cutoff := windows.Events.cutoff(sweptAt)
 		cleared, err := w.store.ClearExpiredCompactionState(w.ctx, cutoff)
 		if err != nil {
 			ownFailed = true
@@ -8552,8 +8566,8 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 				"worker_id", w.id, "count", cleared, "older_than", cutoff)
 		}
 	}
-	if completedWorkflowRetentionDays > 0 {
-		cutoff := sweptAt.Add(-time.Duration(completedWorkflowRetentionDays) * 24 * time.Hour)
+	if windows.Completed.On {
+		cutoff := windows.Completed.cutoff(sweptAt)
 		deleted, err := w.store.DeleteCompletedWorkflows(w.ctx, cutoff)
 		if err != nil {
 			ownFailed = true
@@ -8577,8 +8591,8 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 	// for -- it is the run they most want to inspect -- so defaulting this on
 	// would silently reverse a documented decision on every existing
 	// deployment.
-	if deadLetterRetentionDays > 0 {
-		cutoff := sweptAt.Add(-time.Duration(deadLetterRetentionDays) * 24 * time.Hour)
+	if windows.DeadLetter.On {
+		cutoff := windows.DeadLetter.cutoff(sweptAt)
 		deleted, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, cutoff)
 		if err != nil {
 			ownFailed = true
@@ -8612,15 +8626,14 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 	// tenants. The change feed's arm is not one of these: its failure skips only
 	// the other tenants' feed sweep (feedOn is false), so a fault in the feed
 	// cannot stop run retention.
-	anyFlag := retentionDays > 0 || completedWorkflowRetentionDays > 0 || deadLetterRetentionDays > 0
-	if !ownFailed && (anyFlag || feedOn) {
-		w.retentionOfOtherTenants(sweptAt, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays, feedOn)
+	if !ownFailed {
+		w.retentionOfOtherTenants(sweptAt, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays, feedOn, br)
 	}
 	w.Metrics.SetRetentionLastRunTimestamp(w.ctx, time.Now().Unix())
 }
 
 // retentionOfOtherTenants applies the same retention arms, with the same flags and
-// the same cutoffs, to every tenant other than the worker's own, each through that
+// individually resolved cutoffs, to every tenant other than the worker's own, each through that
 // tenant's own store.
 //
 // The arms scope themselves to their store's tenant (an explicit tenant_id
@@ -8631,12 +8644,8 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 // worker serving other tenants the default was not being applied to them.
 // Measured as cleat_app, cleat#3572.
 //
-// THE FLAGS ARE THE OPERATOR'S, NOT THE TENANT'S, and no per-tenant retention
-// setting exists (cleat#3707). Applying them to every tenant is what a dedicated
-// worker for that tenant would do. It also means that when workers of one
-// deployment run DIFFERENT retention flags, the SHORTEST window wins for every
-// tenant they all serve: any worker that serves a tenant deletes on its own
-// schedule.
+// READ: Each tenant resolves its own policy against the worker flags and the
+// database-wide bounds read once for this sweep.
 //
 // The arms are independent, as in the sweep for the worker's own store: one
 // failing for a tenant does not stop that tenant's other arms or any other tenant.
@@ -8646,17 +8655,25 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 // The change feed's arm (cleat#4553) is gated on sweepFeed, the feed's own switch, and
 // not on the flags: its retention is change_feed_meta.retention, one value per
 // database. It runs in this same pass, so a tick opens each tenant's store once.
-func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, sweepFeed bool) {
+func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, sweepFeed bool, supplied ...retentionBoundsResult) {
+	f := retentionFlags{retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays}
+	var br retentionBoundsResult
+	if len(supplied) > 0 {
+		br = supplied[0]
+	} else {
+		br = w.readRetentionBounds(f)
+	}
 	var events, cleared, completed, deadLettered, feedRows, feedHeads int64
 	w.sweepOtherTenants("retention", func(ctx context.Context, _ string, st engine.WorkflowStore) (int64, error) {
+		windows := w.tenantRetentionWindows(ctx, st, f, br)
 		var first error
 		note := func(err error) {
 			if err != nil && first == nil {
 				first = err
 			}
 		}
-		if retentionDays > 0 {
-			cutoff := sweptAt.Add(-time.Duration(retentionDays) * 24 * time.Hour)
+		if windows.Events.On {
+			cutoff := windows.Events.cutoff(sweptAt)
 			n, err := st.DeleteExpiredEvents(ctx, cutoff)
 			events += n
 			note(err)
@@ -8664,13 +8681,13 @@ func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, compl
 			cleared += n
 			note(err)
 		}
-		if completedWorkflowRetentionDays > 0 {
-			n, err := st.DeleteCompletedWorkflows(ctx, sweptAt.Add(-time.Duration(completedWorkflowRetentionDays)*24*time.Hour))
+		if windows.Completed.On {
+			n, err := st.DeleteCompletedWorkflows(ctx, windows.Completed.cutoff(sweptAt))
 			completed += n
 			note(err)
 		}
-		if deadLetterRetentionDays > 0 {
-			n, err := st.DeleteDeadLetteredWorkflows(ctx, sweptAt.Add(-time.Duration(deadLetterRetentionDays)*24*time.Hour))
+		if windows.DeadLetter.On {
+			n, err := st.DeleteDeadLetteredWorkflows(ctx, windows.DeadLetter.cutoff(sweptAt))
 			deadLettered += n
 			note(err)
 		}
@@ -8702,12 +8719,6 @@ func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, compl
 	if deadLettered > 0 {
 		w.logger.InfoContext(w.ctx, "retention: deleted dead-lettered workflows of other tenants", "worker_id", w.id, "count", deadLettered)
 	}
-}
-
-// changeFeedSweepable reports whether the worker's own store can sweep the change feed (*engine.PostgresStore only).
-func (w *Worker) changeFeedSweepable() bool {
-	_, ok := w.store.(engine.ChangeFeedSweeper)
-	return ok
 }
 
 func (w *Worker) memoryCleanupLoop(maxSamples int) {

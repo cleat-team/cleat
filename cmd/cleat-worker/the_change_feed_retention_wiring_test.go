@@ -144,7 +144,7 @@ func TestTheRetentionLoopSweepsTheChangeFeedWhateverTheRunRetentionFlags(t *test
 		}
 	})
 
-	t.Run("with the feed off and every flag at 0 no other tenant is visited", func(t *testing.T) {
+	t.Run("with the feed off and every flag at 0 tenants are visited but feeds are not swept", func(t *testing.T) {
 		own := newSweeperOwn()
 		own.feed.off = true
 		a := newSweeperTenant()
@@ -156,8 +156,8 @@ func TestTheRetentionLoopSweepsTheChangeFeedWhateverTheRunRetentionFlags(t *test
 		f.mu.Lock()
 		opened := len(f.opened)
 		f.mu.Unlock()
-		if opened != 0 || a.feed.count() != 0 {
-			t.Errorf("opened %d tenant stores and swept %d feeds with the feed off and no flag set, want 0 and 0", opened, a.feed.count())
+		if opened != 2 || a.feed.count() != 0 {
+			t.Errorf("opened %d tenant stores and swept %d feeds with the feed off and no flag set, want 2 and 0", opened, a.feed.count())
 		}
 	})
 }

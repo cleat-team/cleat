@@ -1,41 +1,82 @@
 # Workflow data retention
 
-There are two independent retention sweeps, both run from the same
-background loop (`retentionLoop`, once every 24 hours) and both configured
-per-worker. They delete different things, they have different defaults, and
-turning one on says nothing about the other.
+READ (`cmd/cleat-worker/retention_policy.go`, `setup.go`): three per-tenant retention
+windows run in the background loop, once at startup and then every 24 hours by default.
+The flags supply defaults and implicit ceilings. The change feed keeps its separate switch
+and retention setting.
 
 | Flag | Deletes | Default |
-|------|---------|---------|
-| `--retention-days` | `event_history` rows for terminal workflows | `30` (on) |
-| `--completed-workflow-retention-days` | `workflow_instances` rows for terminal workflows, plus any remaining `event_history` for them | `0` (off) |
+|---|---|---|
+| `--retention-days` | Terminal event history and compaction state | 30 days |
+| `--completed-workflow-retention-days` | Completed run records and remaining children | 0: no default window |
+| `--dead-letter-retention-days` | Dead-lettered run records and remaining children | 0: no default window |
 
-See `docs/reference/worker-config.md` for the flag reference entries.
+## Per-tenant windows
 
-## The sweep covers every tenant the worker serves (cleat#3572)
+READ (`retention_policy.go`, `resolveRetentionArm`): for each arm, F is the flag,
+T is the tenant value, and Lo/Hi are written operator bounds. The ceiling C is Hi
+when written, otherwise F when positive, otherwise none.
 
-Retention is the operator's, not the tenant's: the flags above are applied to **every tenant a worker
-serves**, each through that tenant's own store and under that tenant's row-level security, exactly as a
-dedicated worker for that tenant would apply them. Until cleat#3572 the loop ran through the worker's own
-tenant's store only, so any other tenant on the same deployment kept its history for ever -- including under
-`--retention-days`, which is on by default. A tenant's retention is not configurable (a per-tenant setting is
-cleat#3707).
+| Tenant value | Effective window | Source |
+|---|---|---|
+| Unset, F = 0 | Off, even with bounds | `off` |
+| Unset, F > 0 | F, lowered to written Hi and raised to Lo | `flag`, `ceiling`, or `floor` |
+| N days, no C | N, raised to Lo | `tenant` or `floor` |
+| N days, C present | min(N, C), raised to Lo | `tenant`, `flag`, `ceiling`, or `floor` |
+| Keep forever, no C | Off | `off` |
+| Keep forever, C present | C, raised to Lo | `flag`, `ceiling`, or `floor` |
+| Resolved window above 20,000 days | Keep forever; warning, no deletion | `max` |
+| Bounds or tenant policy unreadable | Flags, unclamped; warning on a read error | `flag` or `off`, with `unread` |
 
-* **If your workers run different retention flags, the shortest window wins for every tenant.** Any worker
-  that serves a tenant deletes on its own schedule, so one worker started with `--retention-days 7` removes
-  the event history of every tenant it serves after 7 days, whatever the others are set to. Keep the flags
-  the same across a deployment, or accept the shortest.
-* The sweep needs `--claim-across-tenants` (the default) and a store that can list tenants. A worker that
-  cannot serve other tenants (no store factory, `--claim-across-tenants=false`, MySQL, which is single-tenant)
-  sweeps its own tenant only, as before.
-* An arm whose flag is `0` stays off for every tenant.
-* `POST /api/admin/retention/sweep` is **not** the loop: it still runs through the worker's own store, so with
-  the application login it reaches that worker's own tenant's data only (see `admin-api.md`).
-* **A sweep leaves no audit event and no per-tenant record.** Only the worker's log and metrics say it ran
-  (see "What is not recorded" in `docs/reference/audit-log.md`). Whether it should is open on cleat#3707.
-* **The first sweep after upgrading removes what was never removed.** A deployment with other tenants on
-  `--retention-days` 30 deletes their event history older than 30 days at the first sweep after the upgrade
-  (the sweep runs once at startup, then every 24 hours). Nothing here is reversible.
+READ: source identifies the input that decided the window; equality does not change
+source. A floor above the flag ceiling wins because the longer window deletes less;
+this is S6's conservative interpretation of the design, with a warning once per sweep
+per affected arm. A floor never starts an arm: F=0, T unset, Lo=90 stays off.
+Writing Hi above F replaces the flag cap for tenants with their own value: T=365,
+F=30, Hi=1000 resolves to 365 days.
+
+READ: a tenant can opt its own arm in while its flag is 0. With no tenant value and
+no bounds, cutoffs still come from the flags. With tenant value 60 and no written
+bounds, workers with flags 30 and 90 use 30 and 60 days respectively, on each arm:
+the shortest window wins across workers. Keep worker flags consistent if that is
+not desired.
+
+READ: the sweep reads the operator's bounds once per sweep. That row is database-wide
+and shared by the tenants served through that database. Use `cleatctl setpolicybounds`
+with `--events-floor-days`, `--events-ceiling-days`, `--completed-floor-days`,
+`--completed-ceiling-days`, `--dead-letter-floor-days` and
+`--dead-letter-ceiling-days` to set the bounds. Stored tenant values are not rewritten.
+
+READ: the loop visits each other tenant through its own store when
+`--claim-across-tenants` is enabled and the store can enumerate tenants. Workers
+without that capability sweep only their own tenant.
+**`POST /api/admin/retention/sweep` is not the loop:** manual sweeps and previews
+cover the worker's own tenant only. A positive `older_than` below any written floor
+returns 400 naming the arm and floor, before deletion. A window shorter than the
+tenant value is an allowed operator override, but cannot enable an off arm.
+The additive `windows` response object contains `events`, `completed`, and
+`dead_lettered`, each with `on`, `source`, and, when enabled, `days`.
+It may also report `forever`, `unread` (`bounds` or `policy`), and `refused_days`.
+Enabled arms report their actual `cutoff`. An override reports source `override`
+and its cutoff, omitting `days` because a duration need not be an integral day.
+A dry run only counts rows and does not move the last-run clock.
+
+READ: the 20,000-day saturation limit is a policy choice, checked before date
+arithmetic; cutoffs use calendar days in UTC rather than nanosecond multiplication.
+It fixes a latent overflow in the existing operator-flag path as well as protecting
+tenant and bound inputs. MySQL timestamp(6) begins at 1970-01-01 00:00:01 UTC;
+PostgreSQL timestamptz spans 4713 BC to 294276 AD and SQL Server datetimeoffset spans
+years 1 to 9999. The day limit keeps release-era automatic cutoffs within these ranges.
+Longer windows keep forever. Manual duration overrides retain their existing arithmetic.
+
+UNMEASURED: the extra bounds read, one policy read per tenant per sweep, and tenant
+enumeration when all flags are zero have not been benchmarked. A benchmark over
+representative tenant counts would measure this cost; the loop still wakes when no
+resolved arm deletes anything.
+
+READ: this slice changes cutoffs only. `--retention-days` still deletes a failed
+run's event history. No per-tenant cutoff record is written here; that is S7.
+The proposed S7 record is not tamper-evident.
 
 ## `--retention-days` -- what it finds depends on how the workflow stopped
 
@@ -161,8 +202,7 @@ week). Finding S2 (nothing ever deleted a completed `workflow_instances`
 row, so the table grows forever bounded by lifetime workflow count rather
 than active count) is real, but "the table is unbounded" and "silently
 deleting user-visible records by default" are different classes of problem,
-and only the first one is safe to default into existence. **This flag is off
-by default (`0`) and must be opted into explicitly.**
+and only the first one is safe to default into existence. **READ: this flag defaults to 0; an operator flag or tenant value opts the arm in.**
 
 If you enable it, pick a retention window at least as long as your own
 audit/compliance/support requirements for "can we look up what a workflow

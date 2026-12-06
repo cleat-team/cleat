@@ -542,11 +542,8 @@ func (s *apiServer) handleAdminOpError(w http.ResponseWriter, r *http.Request, e
 // on every call, and report success -- an endpoint that ships as a working
 // feature and is provably inert.
 //
-// It does NOT enable a disabled arm. A flag at 0 is a decision --
-// --completed-workflow-retention-days deletes the workflow record itself and is
-// off by default for exactly that reason -- and a request body is not where
-// that gets reversed. Disabled arms come back in `skipped`, so a zero count is
-// never ambiguous between "disabled" and "found nothing".
+// READ: It does not enable an arm whose resolved own-tenant window is off.
+// A tenant value can enable a flag-0 arm; the override itself cannot.
 //
 // `{"dry_run": true}` REPORTS WITHOUT DELETING. cleat#1457: retention was the
 // only one of cleat's destructive operations with no preview, while
@@ -610,13 +607,28 @@ func (s *apiServer) handleRetentionSweep(w http.ResponseWriter, r *http.Request)
 		window = d
 	}
 
+	f := retentionFlags{*retentionDays, *completedWorkflowRetentionDays, *deadLetterRetentionDays}
+	br := s.worker.readRetentionBounds(f)
+	if window > 0 && br.Known {
+		for _, arm := range []struct {
+			name  string
+			floor int
+		}{
+			{"events", br.Bounds.EventsFloorDays}, {"completed", br.Bounds.CompletedFloorDays}, {"dead_lettered", br.Bounds.DeadLetterFloorDays},
+		} {
+			if window/time.Hour < time.Duration(arm.floor)*24 {
+				s.writeError(w, 400, fmt.Sprintf("older_than is below %s floor of %d days", arm.name, arm.floor))
+				return
+			}
+		}
+	}
 	var res retentionSweepResult
 	if req.DryRun {
 		res = s.worker.previewRetentionSweepWindow(
-			*retentionDays, *completedWorkflowRetentionDays, *deadLetterRetentionDays, window)
+			*retentionDays, *completedWorkflowRetentionDays, *deadLetterRetentionDays, window, br)
 	} else {
 		res = s.worker.runRetentionSweepWindow(
-			*retentionDays, *completedWorkflowRetentionDays, *deadLetterRetentionDays, window)
+			*retentionDays, *completedWorkflowRetentionDays, *deadLetterRetentionDays, window, br)
 	}
 
 	status := 200

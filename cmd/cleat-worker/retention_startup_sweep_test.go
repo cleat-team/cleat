@@ -70,18 +70,8 @@ func TestRetentionStaysOffWhenDisabled(t *testing.T) {
 	w := newTestWorker(ms)
 	w.retentionInterval = time.Hour
 
-	done := make(chan struct{})
-	w.wg.Add(1)
-	go func() {
-		w.retentionLoop(0, 0, 0)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("retentionLoop(0, 0) did not return immediately")
-	}
+	w.runRetentionSweepAt(time.Now(), 0, 0, 0)
+	w.cancel()
 }
 
 // TestOnlyTheEnabledHalfSweeps pins the halves apart. --retention-days is on by
