@@ -26,6 +26,10 @@ Plugins a workflow is most likely to call:
 > `cleat-worker --list-plugins` -- because that is a build-time fact and a number
 > written here would be a census that drifts.
 
+For durable JSON state and ordered event logs, see
+[Durable storage from a workflow](#durable-storage-from-a-workflow).
+(READ: `plugins/kvstore/host_functions.go:67`; `plugins/eventstore/host_functions.go:68`.)
+
 ## Configuring plugins
 
 Plugins are configured via a JSON file passed to the worker with the `--plugin-config` flag:
@@ -290,6 +294,203 @@ event is waiting, so a workflow that has to wait calls it in a loop with a durab
 sleep between attempts. Creating the source, the signing secret and the master key
 the worker needs for it, delivering an event, and that loop are in
 [How to wait for an inbound webhook](wait-for-a-webhook.md).
+
+## Durable storage from a workflow
+
+`kvstore` keeps small JSON values across runs and workflows within a tenant;
+`eventstore` keeps an ordered JSON event log per named stream. The host functions
+use the same tables as the HTTP routes, without an HTTP request. Each function
+refuses missing tenant context or a non-UUID tenant before any database statement;
+reads and writes select only that tenant's rows. (READ:
+`plugins/kvstore/host_functions.go:96-110,222,286,867,1029`;
+`plugins/eventstore/host_functions.go:175-185,290,659`.)
+
+### The calls and their wrapper names
+
+| Call | Input | Answer | Source |
+|---|---|---|---|
+| `kvstore.get` | Required `key` | `found`, `value`, `version`, `size`, `too_large` | READ: `plugins/kvstore/host_functions.go:115-133,197-251` |
+| `kvstore.list` | Optional `prefix`, `limit`, `after` | `entries` of key metadata, optional `next` | READ: `plugins/kvstore/host_functions.go:136-177,260-417` |
+| `kvstore.put` | Required `key`, `value`; optional `expected_version` | `written`, `found`, `created`, `version`, `conflict`, `current_version` | READ: `plugins/kvstore/host_functions.go:709-741,767-943` |
+| `kvstore.delete` | Required `key` | `deleted` | READ: `plugins/kvstore/host_functions.go:962-1052` |
+| `eventstore.read` | Required `stream_id`; optional `from_sequence`, `limit`, `max_bytes` | `events` of `{sequence, event, created_at}`, optional `next` | READ: `plugins/eventstore/host_functions.go:189-245,261-437` |
+| `eventstore.append` | Required `stream_id`, `event` | `sequence` | READ: `plugins/eventstore/host_functions.go:85-87,498-506,551-676` |
+
+| Call | Python `Plugins(h)` | Rust `Plugins::new(h)` | Java `Plugins` |
+|---|---|---|---|
+| `kvstore.get` | `kvstore_get` | `kvstore_get` | `kvstoreGet` |
+| `kvstore.list` | `kvstore_list` | `kvstore_list` | `kvstoreList` |
+| `kvstore.put` | `kvstore_put` | `kvstore_put` | `kvstorePut` |
+| `kvstore.delete` | `kvstore_delete` | `kvstore_delete` | `kvstoreDelete` |
+| `eventstore.read` | `eventstore_read` | `eventstore_read` | `eventstoreRead` |
+| `eventstore.append` | `eventstore_append` | `eventstore_append` | `eventstoreAppend` |
+
+READ: `python-sdk/cleat_sdk/plugins.py:1202-1310`;
+`crates/cleat-sdk/src/plugins.rs:519-616`;
+`crates/cleat-java/src/main/java/cleat/Plugins.java:1511-1687`.
+See the [SDK reference](../reference/sdk-api.md#storage-wrappers-in-the-python-rust-and-java-sdks)
+for signatures and result types. TypeScript and C# have no typed storage wrappers;
+use `pluginCall` / `PluginCall`, including C#'s generic typed overload.
+(READ: `packages/cleat-ts/groups/plugins.ts:61`;
+`packages/cleat-csharp/src/Bindings/HostCalls.H.cs:33,67`.)
+
+**`get`:** branch on `found` first: a missing key is `found:false`, without an
+error. A response too large to deliver has `found:true`, `too_large:true`,
+`version` and `size`, with no `value`, never a truncated prefix. `size` is the
+value's JSON-encoded length. (READ: `plugins/kvstore/host_functions.go:122-133,229-251`.)
+
+**`list`:** entries normally contain `{key, version, size}` and never values;
+normal `size` measures the encoded value. A `too_large` entry instead reports the
+entry's own encoded length as it would normally be emitted. It can omit `key`
+and `version`; if even the keyless form plus cursor cannot fit the response cap,
+the call fails. Pass `next` back unchanged as `after`, keeping the same prefix:
+the opaque cursor is bound to the tenant and prefix, and a mismatched cursor is
+`invalid_input`. `next` is omitted at the end. Listing reads each selected value
+to measure its size, so large values still cost a large read. (READ:
+`plugins/kvstore/host_functions.go:153-177,286-294,329-335,429-489,515-557`.)
+
+**`put`:** without `expected_version`, create or overwrite and increment the
+version; with it, write only at that stored version. A mismatch is `written:false`,
+`found:true`, `conflict:true`, with `current_version`. A missing conditional target
+is `written:false, found:false`. `expected_version` must be at least 1; zero is
+refused. An absent `value` is refused, but JSON `null` is valid. `created`,
+`version`, `conflict` and `current_version` are omitted when false/zero; typed
+wrappers decode those omissions as false/zero, so a failed conditional's `version`
+is zero, not its current version. (READ: `plugins/kvstore/host_functions.go:709-741,783-788,867-943`.)
+
+**`delete`:** `deleted:true` means a row was removed; a missing key is
+`deleted:false`. There is no `found` field. (READ: `plugins/kvstore/host_functions.go:966-973,1029-1052`.)
+
+**`read`:** `from_sequence` is exclusive; use 0 to start at the beginning.
+`next` is an integer sequence to pass as `from_sequence`, and is omitted at the
+end. Typed wrappers decode an absent `next` as 0; that signals exhaustion in a
+result, whereas sending 0 starts a new read. A `too_large` entry has `sequence`,
+`created_at`, and `size` (the normal entry's encoded length), with no event body.
+To try to recover that body, raise `max_bytes` up to the response cap and re-read
+from a sequence **strictly less** than that entry's sequence (the preceding
+entry's sequence, or 0). Following `next` skips the oversized event when another
+event follows. Page envelope/cursor overhead counts too: even an entry smaller
+than the budget can fail to fit. An entry exceeding 32 KiB cannot be delivered
+with its body at any `max_bytes`. (READ:
+`plugins/eventstore/host_functions.go:189-245,282-287,350-400,443-465`;
+`python-sdk/cleat_sdk/plugins.py:409-414`; `crates/cleat-sdk/src/plugins.rs:224-228`;
+`crates/cleat-java/src/main/java/cleat/Plugins.java:1035-1050`.)
+
+**`append`:** appends the required JSON `event` to `stream_id`, returning its
+allocated `sequence`. An absent event is refused; JSON `null` is valid. Sequence
+allocation and the event insert share a transaction, with retry/resynchronisation
+for concurrent writers. (READ: `plugins/eventstore/host_functions.go:498-506,570-575,653-676`;
+`plugins/eventstore/routes.go:232-379`.)
+
+### Limits, quota and retention
+
+| Limit | As shipped | Source |
+|---|---|---|
+| Encoded response | 32 KiB | READ: `plugins/kvstore/host_functions.go:37,242-251,443-448`; `plugins/eventstore/host_functions.go:39,418-437,451-465`; write result structs at `kvstore:734-741,971-973`, `eventstore:85-87` |
+| Encoded write request (`put`, `append`) | 32 KiB, measured on the re-marshalled decoded request, including its envelope | READ: `plugins/kvstore/host_functions.go:789-801`; `plugins/eventstore/host_functions.go:580-587` |
+| Caller-supplied key / stream id | Nonempty, at most 255 UTF-8 bytes; `list.prefix` and its cursor are not key-length bounded | READ: `plugins/kvstore/host_functions.go:53,207-211,257-259,778-782,994-999`; `plugins/eventstore/host_functions.go:54,269-275,564-569` |
+| Page entries (`list`, `read`) | At most 100; `limit` ≤0 or >100 uses 100 | READ: `plugins/kvstore/host_functions.go:45,270-272`; `plugins/eventstore/host_functions.go:48,278-280` |
+| Encoded page budget | `list`: 24 KiB; `read`: defaults to 24 KiB when `max_bytes` ≤0, clamped to 32 KiB; oversized-entry forms can exceed the preferred budget but must fit the cap | READ: `plugins/kvstore/host_functions.go:43,376-402,443-448`; `plugins/eventstore/host_functions.go:46,282-287,443-465` |
+| `eventstore.append` tenant quota | 100,000 events / 256 MiB of stored events; a soft growth bound, so concurrent appends can both pass | READ: `plugins/eventstore/host_functions.go:597-608,636,717-729` |
+| Stored-byte accounting for that quota | PostgreSQL: rendered JSONB text bytes; MySQL: LONGTEXT bytes; SQL Server: NVARCHAR bytes; not byte-identical across dialects | READ: `plugins/eventstore/host_functions.go:726-729` |
+| `eventstore.append` tenant rate | 50 writes/s, burst 50, per worker process; no shared bucket across workers | READ: `plugins/eventstore/host_functions.go:773-820` |
+| `kvstore` quota / write rate | Neither implemented | READ: `plugins/kvstore/host_functions.go:767-860,989-1052` |
+| `kvstore` value expiry | No TTL: values stay until overwritten or deleted | READ: `plugins/kvstore/migrations.go:10-50`; `plugins/kvstore/background.go:83-107` |
+| `eventstore` event expiry | Global `RetentionDays`: 0 defaults to 30 days, negative disables cleanup; sweep crosses tenants | READ: `plugins/eventstore/background.go:58-59,95-107` |
+
+The HTTP and workflow surfaces have different limits. HTTP uses `max_value_size`
+/ `max_event_size` (default 1 MiB). A value stored through HTTP whose workflow
+response exceeds 32 KiB remains readable over HTTP, but `get` supplies only the
+`too_large` metadata to a workflow. The limit is on the encoded answer, not the
+stored bytes. (READ: `plugins/kvstore/plugin.go:42,74-75`;
+`plugins/kvstore/routes.go:64-91,111`; `plugins/eventstore/plugin.go:58,91-92`;
+`plugins/eventstore/routes.go:150,423-470`; `plugins/kvstore/host_functions.go:242-251`.)
+
+Workflow `put` does **not** enforce `max_value_size`; its write bound is the
+encoded request cap. Workflow `append` also enforces `max_event_size` before
+checking that cap. (READ: `plugins/kvstore/host_functions.go:774-801`;
+`plugins/eventstore/host_functions.go:573-587`.) JSON re-encoding can expand
+`<`, `>` and `&`, so a stored value below the cap can still produce an answer
+above it. (READ: `plugins/eventstore/host_functions.go:257-260`.) Whether a
+request is refused by its original wire size is **UNMEASURED**: compare wire
+bytes with the re-marshalled input for the same call to measure that distinction.
+
+Deduplication, quota and rate checks described here belong to host functions.
+The HTTP routes `PUT /kv/{key}` and `POST /events/{stream_id}` carry no dedup
+token and no storage quota or write-rate checks. (READ:
+`plugins/kvstore/routes.go:21,98-216`;
+`plugins/eventstore/routes.go:106,125-218,287-291`.)
+
+### Replay, crashes and re-execution
+
+All six calls serve their recorded answers on replay: reads do not fetch a newer
+value and the three writes are recorded steps that are not re-issued. (READ:
+`engine/plugins.go:554-578`; `plugins/kvstore/host_functions.go:70-88`;
+`plugins/eventstore/host_functions.go:71-79`.)
+
+If a write committed but the worker crashed before recording its answer, a
+re-execution deduplicates using a namespaced SHA-256 token derived from tenant,
+function, workflow id, run id and step. Token insert, write and stored answer
+commit in one transaction; the next execution returns the stored answer. A
+non-writing outcome (a conditional miss or a missing delete target) rolls back
+the token too, so re-execution can legitimately answer differently. An empty
+`CallContext.RunID` means **no dedup**. Tokens are retained for 30 days, with
+hourly sweeps in both plugins; deduplication cannot rely on a token after it is
+swept. (READ: `plugins/kvstore/host_functions.go:602-618,747-860,976-1052`;
+`plugins/eventstore/host_functions.go:524-542,591-594,659-676`;
+`plugins/eventstore/routes.go:287-379`; `plugins/kvstore/background.go:29,41`;
+`plugins/eventstore/background.go:17,27,76-83`.)
+
+### Plaintext, history and audit
+
+Stored values/events are plaintext even when run history is sealed. A plugin
+call records its input and output in run history; payload sealing protects those
+history copies, not `kv_store` or `event_stream`. No separate audit row is
+written in v1: history is the call's trail. (READ:
+`plugins/kvstore/host_functions.go:763-766`;
+`plugins/eventstore/host_functions.go:548-549`; `engine/plugins.go:648-654`;
+`engine/event_storage_encoding.go:59,137,200`;
+`docs/design/workflow-callable-storage.md:37`, owner decision row 14, 2026-12-04.)
+See [the storage plugins](../explanation/plugin-system.md#the-storage-plugins)
+and [secrets handling](../explanation/security-model.md#secrets-handling).
+
+### When a storage call fails
+
+A refusal arrives as a failed `plugin_call` in the retryable error class
+(`CleatCallTransientError` in Python). Do not retry on class alone: inspect the
+message after the plugin/function name for `invalid_input:`, `too_long:`,
+`too_large:`, or, on `append`, `quota:` / `rate_limited:`. Tenant refusals have no
+such prefix: for example, `kvstore: get: no tenant context` or a message saying
+the tenant is not a UUID. (READ: `engine/plugins.go:757-767`;
+`python-sdk/cleat_sdk/host_calls.py:3617-3656`;
+`plugins/kvstore/host_functions.go:103-110,778-801`;
+`plugins/eventstore/host_functions.go:564-587,636,652`.)
+
+For example, a conditional update with explicit conflict handling uses these
+interfaces (READ: `cleat/runtime.go:93`; `plugins/kvstore/host_functions.go:734-741`;
+`python-sdk/cleat_sdk/plugins.py:1202,1236`):
+
+```go
+package main
+import ("encoding/json"; "fmt"; "github.com/cleat-team/cleat/cleat")
+func update(h cleat.HostCalls) error {
+    raw, err := h.PluginCall("kvstore", "put", `{"key":"checkpoint","value":2,"expected_version":1}`)
+    if err != nil { return err }
+    var out struct { Conflict bool; Written bool }
+    if err := json.Unmarshal([]byte(raw), &out); err != nil { return err }
+    if out.Conflict { return fmt.Errorf("checkpoint version changed") }
+    if !out.Written { return fmt.Errorf("checkpoint missing") }; return nil
+}
+func main() {}
+```
+
+```python
+p = Plugins(h)
+result = p.kvstore_put("checkpoint", 2, expected_version=1)
+if result.conflict or not result.written:
+    raise ValueError("checkpoint changed or missing")
+current = p.kvstore_get("checkpoint")
+```
 
 ## Plugin response formats
 
