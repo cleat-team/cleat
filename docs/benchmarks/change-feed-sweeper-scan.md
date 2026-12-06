@@ -8,10 +8,12 @@ command, printed value) or **UNMEASURED** (what would measure it). The method an
 (`engine/the_change_feed_sweeps_scan_cost_measure_test.go`, build tag `pgfeedmeasure`, in no CI build), so the number can
 be repeated with the command in [Re-derivation](#re-derivation).
 
-**This PR adds no index and changes no engine code.** The bars below were fixed in the task before any number existed;
+**Historical cleat#4740 result (READ: PR #4795). This PR added no index and changed no engine SQL.** The bars below were fixed in the task before any number existed;
 none is met at the size they are defined at, so the result is the measurement alone (Shape A). The measurement *did*
-find a defect in what the planner is given, described in section 1d: the sweep's step-2 statement orders by the
+find a defect in what the planner was given, described in section 1d: the sweep's step-2 statement ordered by the
 **text** of the transaction id, so the plan is a sort and no index on `xid` can serve it.
+
+READ: cleat#4796 changed step 2; section 0b gives the current statement and re-measured bars.
 
 ## 0. The answers, short
 
@@ -29,7 +31,76 @@ does not apply either — bar (c) is the closest at 50 %, and the band that woul
 The cost does grow with the feed: at 5,000,000 rows the same statement 2 takes **421.3 ms** and **125,086 buffers**,
 both past bars (a) and (c) — the bars are fixed at 1,000,000, so that is reported and decides nothing (section 4).
 
+## 0b. After cleat#4796 (2026-12-05): the order binds to the numeric position, and the bars re-derived
+
+MEASURED on one Apple M4, macOS arm64, Go 1.27.4, PostgreSQL 16.14, in container
+`cleat-cleat-4796-sweeper-order-by-binds-xid8-352302437` using the pinned image above.
+Before (`0561041c`) and after (`42dd61d8`) are separate full-generator runs in the **same container**,
+with the same synthetic distribution and settings. Shared-machine load differed; these runs do not establish a speedup.
+The earlier sections' numbers remain cleat#4740's historical run, not this comparison.
+The bar case is still one million rows, one tenant, an eight-day span, seven-day retention,
+`bound=21001000`, mean state width 69.2 bytes, owner connection (`rls=bypassed`).
+
+| bar | fixed threshold | before (MEASURED) | after (MEASURED) | met after? |
+|---|---|---|---|---|
+| (a) statement 2 | > 250 ms | 33.7 ms | 39.1 ms | no |
+| (b) steps 2+3+6 transaction, excluding commit | > 5 s | 180.7 ms | 163.3 ms | no |
+| (c) statement 2 shared hit + read | > 50,000 | 25,086 (8,105 + 16,981) | 25,086 (8,055 + 17,031) | no |
+
+MEASURED: each time is the generator's median of four retained repetitions, first discarded;
+buffers are from the final repetition. Statement-2 spreads were 32.8..33.8 ms before and 38.9..39.2 ms after;
+transaction spreads were 145.4..324.7 and 153.9..176.3 ms.
+Load averages at the statement rows were `3.43 2.59 2.38` before and `5.67 5.13 3.66` after.
+**Shape A remains: no migration.** No bar is met and buffers remain outside the pre-set ambiguous band of 40,000–60,000.
+UNMEASURED: production RLS plans, wider or sealed states, commit/fsync; measuring these requires their respective production-shaped seeds and connections.
+
+Current statement (READ: `engine/store_change_feed_sweep.go`, step 2; fidelity checked by the plan test and measurement harness):
+
+```sql
+SELECT xid::text, seq FROM workflow_changes
+ WHERE tenant_id = $1 AND changed_at < $2 AND xid < $3::text::xid8
+ ORDER BY (xid::text)::xid8 DESC, seq DESC LIMIT 1
+```
+
+MEASURED first-repetition plan: `Limit → Gather Merge → Sort → Parallel Seq Scan on workflow_changes`:
+
+```text
+Sort Key: (((xid)::text)::xid8) DESC, seq DESC
+```
+
+The plan guard asserts a `Sort` whose key contains `::xid8`, with a source-fidelity check.
+MEASURED mutants: text order fails that key assertion; source-only text order fails fidelity;
+alias and same-type `xid::xid8` forms both choose the primary-key backward walk at 60 rows and fail the no-sort assertion.
+The latter's bar-case cost remains UNMEASURED (run that form on this generator's bar-case seed to measure it).
+The differing-width test seeds explicit xids 9 and 100 and picks 100; its text-order mutant picks 9.
+MEASURED digit-boundary positive control: `p_xid=1076667 p_seq=76667`,
+`control=stmt3|deleted=76718` at xid base 1,000,000, replacing the historical 51-row deletion.
+
+Re-derive the MEASURED rows (Go 1.27.4, scratch PostgreSQL DSN in `CLEAT_TEST_POSTGRES`):
+
+```sh
+# Before: run at 0561041c; after: run at 42dd61d8 or this PR's head.
+/usr/bin/time -l go test ./engine/ -tags pgfeedmeasure -run '^TestTheChangeFeedSweepsScanCost$' -count=1 -v -timeout 20m
+CLEAT_FEED_MEASURE_ONLY=digit_boundary CLEAT_FEED_MEASURE_XID_BASE=1000000 \
+ /usr/bin/time -l go test ./engine/ -tags pgfeedmeasure -run '^TestTheChangeFeedSweepsScanCost$' -count=1 -v -timeout 20m
+```
+
+MEASURED command summaries: before `ok github.com/cleat-team/cleat/engine 142.414s`,
+after `ok github.com/cleat-team/cleat/engine 145.815s`; `/usr/bin/time -l` maximum RSS was
+2,769,616,896 bytes before and 2,837,708,800 bytes after (including the Go build command).
+
+MEASURED candidate-index re-run (same generator; each candidate was dropped afterwards):
+
+| candidate | statement 2 ms | buffers | steps 2+3+6 ms | plan |
+|---|---|---|---|---|
+| `idx_workflow_changes_sweep_position` | 42.2 | 25,086 | 171.5 | Sort over Parallel Seq Scan; candidate unused |
+| `idx_workflow_changes_sweep_time` | 17.9 | 4,743 | 139.6 | Parallel Index Only Scan, then Sort |
+
+READ: neither bare-column candidate covers `(xid::text)::xid8`; the time-leading candidate can narrow the cutoff predicate before sorting. The historical section 3.3 below describes the old text-order run; this table supersedes its decision for the fixed statement.
+
 ## 1. Known positives, first
+
+READ: sections 1–4 below preserve cleat#4740’s run and statement; section 0b supersedes its ordering finding and index decision with the numeric-expression run.
 
 These are the controls that make the rest believable; each can fail, and each was checked.
 
@@ -59,8 +130,8 @@ assumed ("a backward walk of the primary key with a filter, or the poll index, o
       WHERE tenant_id = $1 AND changed_at < $2 AND xid < $3::text::xid8
       ORDER BY xid DESC, seq DESC LIMIT 1
 
-and `ORDER BY xid` resolves to the **SELECT-list output column** named `xid`, which is the expression `xid::text`.
-PostgreSQL therefore sorts the decimal **strings**, and the primary key `(xid, seq)` cannot serve that order. The plan at
+and `ORDER BY xid` resolved to the **SELECT-list output column** named `xid`, which is the expression `xid::text`.
+PostgreSQL therefore sorted the decimal **strings**, and the primary key `(xid, seq)` cannot serve that order. The plan at
 the bar case (MEASURED, `EXPLAIN (ANALYZE, BUFFERS, SETTINGS)`, first repetition):
 
     Limit  (cost=33801.71..33801.83 rows=1 width=40) (actual time=41.981..43.951 rows=1 loops=1)
@@ -86,9 +157,13 @@ more, and the mark stays numeric, so it is a liveness cost (an old row can survi
 correctness one — but it is real on a young cluster whose transaction ids cross a power of ten. **The seed in this
 measurement uses xid base 20,000,000 so every seeded xid has eight digits** (asserted: `xid_digits_min=8
 xid_digits_max=8`), which makes text order equal numeric order and stops this distorting the deletion arithmetic. It does
-not change statement 2's **plan**, which sorts in either regime. Fixing the statement (`ORDER BY xid::xid8 DESC`, or
-giving the output column a different name) is a change to the sweeper's SQL, which this task does not make — it is under
-"Not done" in the pull request.
+not change statement 2's **plan**, which sorts in either regime. READ: cleat#4796 shipped `ORDER BY (xid::text)::xid8 DESC`; section 0b measures it.
+The alias alternative binds to the bare column (MEASURED in exploration on 2026-12-05, not re-run here):
+48.8 ms / 25,128 buffers for the old statement, 49.7 ms / 25,128 for the numeric expression,
+163.0 ms / 46,226 for the alias at one million rows; at 200 tenants, 8.1 / 9.0 / 107.9 ms respectively.
+The alias used `Index Scan Backward using workflow_changes_pkey` and rejected newer rows first.
+MEASURED at 60 seeded rows: the same-type `xid::xid8` mutant B3 chose `Index Scan Backward using workflow_changes_pkey`, with no `Sort`, and failed the plan guard. UNMEASURED at the bar case: that alternative; running that form on the bar-case seed
+would measure whether it folds to bare-column ordering and its cost. No parser-source claim is made here.
 
 Re-derive it with the committed generator, which takes the base as an env knob; the case's own row prints
 `p_xid=`/`p_seq=` and `control=stmt3|deleted=`, and it is the only case that runs:
@@ -114,9 +189,9 @@ fraction reads ≈1 % even when every inversion sits in one tenant, which is the
 
 ## 2. Method
 
-**The three statements.** Verbatim from `engine/store_change_feed_sweep.go` (read at `e6c4ca13`; the PR's comment edit
+**The three statements (historical cleat#4740 method; current step 2 is in section 0b).** Verbatim from `engine/store_change_feed_sweep.go` (read at `e6c4ca13`; the PR's comment edit
 to that file's header shifts the lines, and the fidelity check compares text rather than line numbers), held in the
-measurement file itself and checked against the sweeper on every run:
+measurement file itself at that revision and checked against the sweeper on every run:
 
     -- statement 2, find P
     SELECT xid::text, seq FROM workflow_changes
@@ -340,13 +415,13 @@ transaction numbers here are lower than that revision's for that reason, not bec
 
 **Neither candidate meets a bar, so neither ships.** The `changed_at`-leading index is the one that helps: it removes
 the 874,992-row filter rejection and cuts statement 2's buffers 5.3× and its time 1.8×, because the index carries the
-cutoff predicate — **but it cannot serve `ORDER BY xid::text DESC`, so the sort remains**, and the result is still 20.1
+cutoff predicate — **but it could not serve the historical `ORDER BY xid::text DESC`, so the sort remained**, and the result is still 20.1
 ms and 4,730 buffers against bars of 250 ms and 50,000. The `tenant_id`-leading candidate is **not used**: the plan is
 the same `Sort` over a `Parallel Seq Scan` as the baseline, with the same 25,086 buffers and a cost estimate within
 0.03 % (33,813.34 against 33,801.71), so its 38.3 ms is inside the baseline's own spread (35.6–38.8) and its 164.1 ms
 transaction overlaps the baseline's 149.6–158.5 at the edge — run-to-run noise on a shared machine, not a cost of the
 index. The direction is the one the issue predicted — a tenant-leading index cannot help at one tenant — though the
-baseline here is a sequential scan rather than the primary key, because the order is textual.
+baseline here is a sequential scan rather than the primary key, because that run’s order was textual (READ: historical statement above).
 
 **The `CREATE INDEX` build times for the operator-facing upgrade cost**: 332 ms and 233 ms at 1,000,000 rows; **2,214 ms**
 and **1,381 ms** at 5,000,000 rows (MEASURED, timed around the statement on `first_5m`'s table in the second run of
@@ -382,7 +457,7 @@ scan the build performs does. No migration ships, so these are recorded for whoe
    retention, deletes ~1 day). The literal day-after of a 30-day 1,000,000-row seed is reported separately as
    `steady_1m_dayafter` (233,278 rows held).
 2. **The xid base is 20,000,000**, chosen so every seeded xid has eight decimal digits — see 1d. This is a property of
-   the seed, not of the sweeper; the plan is a sort either way.
+   the seed, not of the sweeper; after cleat#4796 it is retained for comparability, with a numeric sort (MEASURED in section 0b).
 3. **The bar-case seed copies Stage 1's state-width DISTRIBUTION, not a uniform width.** One row in four carries the
    p90 width, so the mean is 69.2 bytes against Stage 1's 68.8; a uniform p50 seed would read 17,944 buffers — 72 %
    of this run's 25,086, and 36 % of bar (c)'s value rather than 50 % — and would make bar (c) look further from its
@@ -397,7 +472,7 @@ scan the build performs does. No migration ships, so these are recorded for whoe
 7. **The 5 M `CREATE INDEX` build time** is produced only when `CLEAT_FEED_MEASURE_INDEX_BUILD_TIME` names a candidate
    (this run used `both`, in a second run of `first_5m` alone); otherwise the row says UNMEASURED.
 8. **The digit-boundary case is opt-in** (`CLEAT_FEED_MEASURE_ONLY=digit_boundary` + `CLEAT_FEED_MEASURE_XID_BASE`), so
-   the default run does not carry a seed whose digit widths cross; §1d gives its command.
+   the default run does not carry a seed whose digit widths cross; §1d gives its command. READ: after cleat#4796 it is the numeric-order positive control (section 0b).
 9. **`removed_by_filter` is loops-corrected** so a parallel node's per-loop count is not read as a total.
 10. **`SETTINGS` printed one non-default setting**, `search_path = 'public, pg_temp'`, set by the scratch-database
     applier. No planner setting was changed.
