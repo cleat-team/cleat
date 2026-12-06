@@ -24,8 +24,8 @@ package engine
 //   CLEAT_FEED_MEASURE_SELFTEST_ONLY=1      run only the statement-fidelity check, no database (for the mutant)
 //   CLEAT_FEED_MEASURE_SKIP=<id,id>         cut these case ids; each prints UNMEASURED (cut) and is excluded
 //   CLEAT_FEED_MEASURE_ONLY=<id,id>         run ONLY these case ids (everything else, Stage 1 included, prints UNMEASURED)
-//   CLEAT_FEED_MEASURE_XID_BASE=<n>         run the digit_boundary case with xid base n (1000000 re-derives the page's
-//                                           text-order result); off by default, because its seed crosses a digit width
+//   CLEAT_FEED_MEASURE_XID_BASE=<n>         run the digit_boundary case with xid base n (1000000 re-derives the numeric-order
+//                                           positive control); off by default, because its seed crosses a digit width
 //   CLEAT_FEED_MEASURE_INDEX_BUILD_TIME=<name|both>  at first_5m, time CREATE INDEX for that candidate name
 
 import (
@@ -59,12 +59,8 @@ const (
 	// realRunTarget is Stage 1's size. Stage 1's SHAPE is what Stage 2 copies; 2,000 runs is enough for a stable p50.
 	realRunTarget = 2000
 
-	// sweepXIDBase is chosen so every seeded xid has the SAME number of decimal digits. The sweeper's statement 2
-	// orders by `xid DESC`, which PostgreSQL resolves to the SELECT-list expression `xid::text` (the output column
-	// named "xid"), i.e. a TEXT sort — so a seed that crosses a digit boundary gives a lexicographic P that is not the
-	// numeric maximum eligible position. Keeping one digit width makes text order equal numeric order, so the seeded
-	// deletion is the intended prefix. The measurement records the text-order property separately (see the page's
-	// "the plan is a sort, not a backward walk"); this constant does not hide it, it stops it distorting the seed.
+	// READ: cleat#4740's seed used one decimal width to avoid its text-order defect.
+	// Keep that seed comparable after cleat#4796's numeric-order fix; digit_boundary is the positive control.
 	sweepXIDBase = uint64(20_000_000)
 )
 
@@ -73,7 +69,7 @@ const (
 // and does not pin a line number that an earlier edit can shift.
 const sweepFindPSQL = `SELECT xid::text, seq FROM workflow_changes
 		  WHERE tenant_id = $1 AND changed_at < $2 AND xid < $3::text::xid8
-		  ORDER BY xid DESC, seq DESC LIMIT 1`
+		  ORDER BY (xid::text)::xid8 DESC, seq DESC LIMIT 1`
 
 const sweepDeletePrefixSQL = `DELETE FROM workflow_changes WHERE tenant_id = $1 AND (xid, seq) <= ($2::text::xid8, $3::bigint)`
 
@@ -443,10 +439,10 @@ func printSeedRow(t *testing.T, db *sql.DB, id string, rows int64, tenants int, 
 		id, rows, tenants, spanDays, shape.rowsPerRun, shape.low, shape.high, shape.highEvery, minLen.Float64, maxLen.Float64, meanLen.Float64,
 		minDigits, maxDigits, seedMs, base,
 		sweepCount(t, db, `SELECT pg_total_relation_size('workflow_changes')`))
-	// PRECONDITION for the arithmetic: text order equals numeric order only while every xid has the same digit count.
-	// The digit_boundary case CROSSES a digit width on purpose, which is the defect it measures, so it is exempt.
+	// READ: preserve the single-width seed used by cleat#4740 for comparable arithmetic.
+	// digit_boundary is exempt so it can check numeric ordering across decimal widths.
 	if minDigits != maxDigits && !allowMixedDigits {
-		t.Fatalf("PRECONDITION: the seeded xids span %d..%d decimal digits, so statement 2's TEXT order (ORDER BY xid DESC resolves to the xid::text output column) does not agree with statement 3's numeric comparison; the deletion this case reports would not be the intended prefix", minDigits, maxDigits)
+		t.Fatalf("PRECONDITION: seeded xids span %d..%d decimal digits; only digit_boundary may change the historical seed's width", minDigits, maxDigits)
 	}
 }
 
@@ -989,7 +985,7 @@ func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 		{id: "first_5m", rows: 5_000_000, spanDays: 30, tenants: 1, firstSweep: true, delReps: 1, txnReps: 1},
 	}
 	// The digit_boundary case is opt-in: its seed deliberately crosses a decimal digit width, which the other cases
-	// assert cannot happen to them. It is the re-derivation of the page's "the plan is a sort" consequence, and it
+	// assert cannot happen to them. READ: it is the numeric-order positive control, and it
 	// needs only its own small table — `CLEAT_FEED_MEASURE_ONLY=digit_boundary` keeps the run to seconds.
 	if raw := strings.TrimSpace(os.Getenv("CLEAT_FEED_MEASURE_XID_BASE")); raw != "" {
 		n, err := strconv.ParseUint(raw, 10, 64)
