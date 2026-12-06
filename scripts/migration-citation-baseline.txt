@@ -48,7 +48,6 @@ docs/contributor/migrations.md	008_app_login.sql
 docs/contributor/migrations.md	migrations/mysql/077
 docs/contributor/plugins/plugin-security.md	074_a_dropped_tenants_rows_go_with_it.sql
 docs/contributor/plugins/plugin-security.md	077_every_entity_records_when_it_last_changed.sql
-docs/durable-call-intent-design.md	migration 020
 docs/explanation/postgresql-schema.md	001_initial_schema.sql
 docs/explanation/postgresql-schema.md	077_a_plugin_policy_can_use_its_index.sql
 docs/explanation/postgresql-schema.md	migration 045
@@ -99,7 +98,6 @@ engine/an_input_survives_the_column_or_does_not_test.go	migrations/mysql/070
 engine/an_input_survives_the_column_or_does_not_test.go	migrations/mysql/071
 engine/child_failure_reaches_the_parent_test.go	migration 053
 engine/claim_defers_a_held_concurrency_key_test.go	migration 058
-engine/db.go	migration 020
 engine/db.go	migration 101
 engine/db.go	migrations/postgres/049
 engine/db.go	migrations/postgres/101
@@ -156,9 +154,7 @@ engine/store_backends_test.go	migration 075
 engine/store_backends_test.go	migration 103
 engine/store_backends_test.go	migrations/postgres/032
 engine/store_children.go	migration 053
-engine/store_defer_phase.go	migration 020
 engine/store_deployment.go	migrations/mssql/036
-engine/store_lifecycle.go	migration 020
 engine/store_promises.go	037_json_column_checks.sql
 engine/store_types.go	migration 055
 engine/store_types.go	migrations/postgres/033

@@ -794,7 +794,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 	// cleat#3245 Phase 3 step 3 piece F: workflow_leases JOIN workflow_payloads,
 	// not workflow_instances. def_name, def_version, input, result, error_msg,
 	// error_code, error_op, trace_id and completed_at are on l's payloads side
-	// (trace_id and completed_at since migration 020 (folded into migrations/postgres/001_schema.sql by #3358)); every other column
+	// (READ: trace_id and completed_at are defined in migrations/postgres/001_schema.sql); every other column
 	// below is leases-only. id and tenant_id exist on both and are qualified
 	// to l's copy -- the join predicate makes them equal, RLS makes both
 	// sides' tenant_id the caller's own.
@@ -2232,7 +2232,7 @@ func (s *PostgresStore) preemptivelySettleTo(ctx context.Context, workflowID, re
 	if n == 0 {
 		return ErrWorkflowNotFound
 	}
-	// completed_at = now() -- cleat#3245 Phase 3 step 3 piece F, migration 020 (folded into migrations/postgres/001_schema.sql by #3358).
+	// READ: completed_at is defined in migrations/postgres/001_schema.sql.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_payloads SET error_msg = $2, completed_at = now() WHERE id = $1
 	`, workflowID, reason); err != nil {

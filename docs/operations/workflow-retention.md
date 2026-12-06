@@ -81,13 +81,72 @@ enumeration when all flags are zero have not been benchmarked. A benchmark over
 representative tenant counts would measure this cost; the loop still wakes when no
 resolved arm deletes anything.
 
-READ: this slice changes cutoffs only. `--retention-days` still deletes a failed
-run's event history. A sweep leaves no audit event and no per-tenant record.
-No per-tenant cutoff record is written here; that is S7.
+READ (`cmd/cleat-worker/setup.go`): `--retention-days` still deletes a failed
+run's event history. A sweep leaves no audit event; see the operator record below.
 
 READ: the first sweep after upgrading removes eligible data that was never removed,
 including arms newly enabled by a tenant value. Nothing here is reversible.
-READ: the proposed S7 record is not tamper-evident.
+
+## What a sweep records
+
+READ (`engine/*retention_sweep.go`, `cmd/cleat-worker/retention_policy.go`):
+`workflow_retention_sweeps` holds one row per `(tenant_id, arm)`. The arms are
+`events` (event history and compaction state), `completed`, and `dead_lettered`.
+The change feed has its own retention and does not write this record.
+
+READ: `cutoff` is a running maximum. A row means **"rows older than this MAY
+have been deleted"**. The record commits before deletion, so it can overstate
+what was deleted; it cannot understate the cutoff used by deletion. A shorter
+later cutoff cannot lower it. READ, DERIVED from this
+ordering: a failed record write stops that arm. The Error log
+"could not record the sweep; not deleting" means the arm made no deletion
+attempt because its record could not be committed. Apply the migration before
+starting the new worker.
+
+READ: `swept_at` identifies the latest record write. `rows_deleted` and
+`rows_cleared` (the second events counter) are written after a successful arm,
+best effort. NULL means not recorded; zero means recorded and removed nothing.
+A crash between deletion and the count write loses the counts, not the cutoff.
+A concurrent sweep can also replace `swept_at` before the count UPDATE, losing
+the superseded counts; NULL is not evidence of a crash. The counts describe the
+latest sweep, whose cutoff may be earlier than the stored running maximum.
+They are not an exact count of rows older than the stored cutoff.
+UNMEASURED: a real process kill between these statements; a subprocess kill
+and a subsequent SQL read would measure it.
+
+READ: this record is **NOT tamper-evident**. A requirement for a tamper-evident
+record needs option 2 of the tenant-policy design, a separate decision.
+There is no tenant-facing route or API to read it (row 29). The tenant database
+role can access its own row, including the operator drop-plan count.
+A `cleatctl` reader is not part of this change.
+
+READ: operators query it with SQL. PostgreSQL, using a role subject to RLS:
+
+```sql
+SELECT set_config('cleat.tenant_id', '<tenant UUID>', false);
+SELECT tenant_id, arm, cutoff, swept_at, rows_deleted, rows_cleared
+FROM workflow_retention_sweeps WHERE tenant_id = '<tenant UUID>' ORDER BY arm;
+```
+
+READ: a PostgreSQL role that bypasses RLS can query all tenants. MySQL is
+single-tenant; its tenant drop removes the database. MySQL operator SQL:
+
+```sql
+SELECT tenant_id, arm, cutoff, swept_at, rows_deleted, rows_cleared
+FROM workflow_retention_sweeps WHERE tenant_id = '<tenant UUID>' ORDER BY arm;
+```
+
+READ: SQL Server operator SQL, with tenant context on the same connection:
+
+```sql
+EXEC sys.sp_set_session_context @key=N'tenant_id', @value=N'<tenant UUID>';
+SELECT tenant_id, arm, cutoff, swept_at, rows_deleted, rows_cleared
+FROM dbo.workflow_retention_sweeps WHERE tenant_id = '<tenant UUID>' ORDER BY arm;
+```
+
+READ: stores without `RetentionSweepRecorder`, including `ShardedStore`, log
+when unsupported and continue retention without a record.
+
 
 ## `--retention-days` -- what it finds depends on how the workflow stopped
 

@@ -1,0 +1,4 @@
+test-go/engine	2	^TestRetentionSweepRecordOnEveryStore/(mysql|mssql)$	Dialect-gated backend Setup; only the configured dialect runs. PostgreSQL measured locally; MySQL and SQL Server run in CI.
+multi-db/mysql	2	^TestRetentionSweepRecordOnEveryStore/(postgres|mssql)$	Dialect-gated backend Setup; only the configured dialect runs. PostgreSQL measured locally; MySQL and SQL Server run in CI.
+multi-db/mssql	2	^TestRetentionSweepRecordOnEveryStore/(postgres|mysql)$	Dialect-gated backend Setup; only the configured dialect runs. PostgreSQL measured locally; MySQL and SQL Server run in CI.
+# READ: ci.yml cluster runs cluster/exhaustion and cluster/suite, not engine tests (cleat#3935).

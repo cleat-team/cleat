@@ -51,6 +51,7 @@ func TestMSSQLPlainPredicateReplayFilesMatchesTheRealTree(t *testing.T) {
 		// CREATE OR ALTER, plus the guarded DROP + CREATE for admin.drop_tenant), so the replay is a no-op, which
 		// TestTheChangeFeedMigrationAppliesToSQLServerAndIsRerunnable also exercises from the migration's side.
 		"026_the_change_feed_tables_exist_and_are_off.sql",
+		"029_a_retention_sweep_leaves_a_cutoff_record.sql",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("mssqlPlainPredicateReplayFiles(%s) = %v, want %v", dir, got, want)

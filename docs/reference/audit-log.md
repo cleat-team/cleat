@@ -79,11 +79,11 @@ This is deliberate. These loops visit every tenant on every tick, so a row each 
 every row costs an append under the tenant's head lock that the request path shares. It is the same reason the
 infrastructure probes are exempt.
 
-**Retention is the one to read twice.** It permanently deletes data a tenant can see (event history, and with the
-opt-in flags completed and dead-lettered runs) under flags the operator sets for the whole deployment, with no
-per-tenant setting, and **the tenant gets no record that a sweep ran or what it removed.** Whether a retention
-sweep should leave a per-tenant record is not decided; it is open on cleat#3707. See
-[`workflow-retention.md`](../operations/workflow-retention.md) for what each flag deletes.
+**Retention is the one to read twice.** READ (`cmd/cleat-worker/retention_policy.go`):
+workflow sweeps use per-tenant windows and write no audit event; the tenant gets no
+record through a tenant-facing API that a sweep ran or what it removed. An
+operator-readable cutoff record exists and is not tamper-evident; see
+[What a sweep records](../operations/workflow-retention.md#what-a-sweep-records).
 
 The audit log's *own* retention is different and is recorded: it moves the floor in the chain head, described under
 *Retention* below.

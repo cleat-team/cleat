@@ -184,3 +184,25 @@ func retentionManualWindows(a retentionWindows, window time.Duration, at time.Ti
 	}
 	return a
 }
+
+// retentionArm runs an arm behind its record. READ: a failed write returns before
+// deletion; unsupported stores retain the existing sweep and log once per pass.
+func (w *Worker) retentionArm(ctx context.Context, st engine.WorkflowStore, arm string, cutoff, sweptAt time.Time, logged *bool, run func() (int64, *int64, error)) error {
+	recorder, ok := st.(engine.RetentionSweepRecorder)
+	if ok {
+		if err := recorder.RecordRetentionSweep(ctx, engine.RetentionSweepRecord{Arm: arm, Cutoff: cutoff, SweptAt: sweptAt}); err != nil {
+			w.logger.ErrorContext(ctx, "retention: could not record the sweep; not deleting", "worker_id", w.id, "arm", arm, "error", err)
+			return err
+		}
+	} else if !*logged {
+		*logged = true
+		w.logger.WarnContext(ctx, "retention: store has no sweep recorder", "worker_id", w.id)
+	}
+	deleted, cleared, err := run()
+	if ok && err == nil {
+		if countErr := recorder.RecordRetentionSweepCounts(ctx, engine.RetentionSweepCounts{Arm: arm, SweptAt: sweptAt, Deleted: deleted, Cleared: cleared}); countErr != nil {
+			w.logger.WarnContext(ctx, "retention: could not record sweep counts", "arm", arm, "error", countErr)
+		}
+	}
+	return err
+}

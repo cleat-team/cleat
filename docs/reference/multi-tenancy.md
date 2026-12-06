@@ -67,11 +67,17 @@ same tenant-bearing table count.**
 
 | | PostgreSQL | SQL Server | MySQL |
 |---|---|---|---|
-| tenant-bearing tables | 30 | 29 | 28 |
-| RLS / filter predicates | **23** (`ENABLE` + `FORCE`) | **18** | **0** |
-| policies | 23 | 18 | — |
-| **write-blocking predicates** | n/a (`FORCE` covers writes) | **18** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
+| tenant-bearing tables | 32 | 30 | 29 |
+| RLS / filter predicates | **24** (`ENABLE` + `FORCE`) | **19** | **0** |
+| policies | 24 | 19 | — |
+| **write-blocking predicates** | n/a (`FORCE` covers writes) | **19** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
 | backstop active for an admin connection | no (`FORCE` applies to the owner) | **no** | — |
+
+MEASURED 2026-12-06: `TestTheDocumentedTenantCoverageIsMeasured` and
+`TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited` derive the 24/19
+coverage counts from the shipped migrations. READ (`migrations/`): the tenant-bearing
+totals include `workflow_retention_sweeps` on each dialect. UNMEASURED: fresh live
+SQL Server and MySQL catalog counts at this head; the queries below would measure them.
 
 Three things that table is meant to make impossible to miss:
 
@@ -81,7 +87,7 @@ Three things that table is meant to make impossible to miss:
 a write from placing a row outside the caller's tenant, or from moving one out
 of it — so the backstop was read-side only. 103 adds `BLOCK` predicates,
 reusing the same `dbo.fn_tenant_filter` predicate function FILTER already
-uses, to every FILTER-bound table (18 at 2026-12-05): `AFTER INSERT` and
+uses, to every FILTER-bound table (READ from `migrations/mssql/`: 19 at 2026-12-06): `AFTER INSERT` and
 `AFTER UPDATE` refuse a write whose new row fails the predicate, `BEFORE
 UPDATE` refuses one whose old row does. Re-derive the live count with:
 
@@ -99,8 +105,8 @@ predicate form (`migrations/mssql/optional/cross_tenant_claim.sql`, which admits
 `cleat_admin` members; `--claim-across-tenants` does not need it) bypass BLOCK
 exactly as they bypass FILTER, since both share the one predicate function.
 
-**PostgreSQL's 23 of 30 is deliberate, not partial.** The five without RLS are
-the tenant registry itself — `admin.tenants`, `admin.tenant_api_keys`,
+**PostgreSQL's 24 of 32 is deliberate, not partial.** Administrative examples
+without RLS include `admin.tenants`, `admin.tenant_api_keys`,
 `admin.tenant_roles`, `admin.tenant_egress_allow` — which live in the `admin`
 schema and describe tenants rather than belonging to one, plus
 `admin.tenant_service_grants` (cleat#4515 S4), which carries an explicit
@@ -116,6 +122,20 @@ SELECT count(*) FROM information_schema.columns c
   JOIN pg_namespace n ON n.oid = k.relnamespace AND n.nspname = c.table_schema
  WHERE c.column_name = 'tenant_id' AND c.table_schema IN ('public','admin')
    AND k.relkind = 'r' AND NOT k.relispartition;   -- 30
+```
+
+MEASURED 2026-12-06 on a fresh PostgreSQL 17 database built from the current
+migrations: the following query returned `32|24` (tenant-bearing tables / RLS).
+It includes partitioned parents and excludes partition children, so the count
+is of logical tables rather than storage partitions.
+
+```sql
+SELECT count(*), count(*) FILTER (WHERE k.relrowsecurity)
+  FROM information_schema.columns c
+  JOIN pg_class k ON k.relname = c.table_name
+  JOIN pg_namespace n ON n.oid = k.relnamespace AND n.nspname = c.table_schema
+ WHERE c.column_name = 'tenant_id' AND c.table_schema IN ('public','admin')
+   AND k.relkind IN ('r','p') AND NOT k.relispartition;
 ```
 
 That supersedes the 27 recorded on 2026-10-09, which had already drifted: the
