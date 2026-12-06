@@ -12,12 +12,12 @@ import (
 	"github.com/lib/pq"
 )
 
+const changeFeedShardReadTimeout = 5 * time.Second
+
 // READ (main.go): this runs after migrate-or-verify, with no targets on an unsharded worker.
 // READ (engine/sharded_store.go): ShardedStore has neither feed interface.
 // MEASURED by TestAChangeFeedSwitchedOnInAShardsDatabaseIsReportedByName: report, then return.
 // UNMEASURED: an enable after startup needs a restart to be reported; verify on a running worker.
-const changeFeedShardReadTimeout = 5 * time.Second
-
 func reportChangeFeedOnShards(ctx context.Context, logger *slog.Logger, workerID string, targets []shardMigrationTarget) {
 	if logger == nil || len(targets) == 0 {
 		return // an unsharded worker: main passes a nil slice

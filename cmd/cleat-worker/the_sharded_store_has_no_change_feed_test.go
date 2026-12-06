@@ -2,9 +2,10 @@ package main
 
 import (
 	"context"
-	"github.com/cleat-team/cleat/engine"
 	"testing"
 	"time"
+
+	"github.com/cleat-team/cleat/engine"
 )
 
 // READ: the inner stores implement both interfaces; this isolates the wrapper's capabilities.
