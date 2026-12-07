@@ -42,12 +42,17 @@ func (s *apiServer) handleTenantDropPlan(w http.ResponseWriter, r *http.Request,
 		s.writeError(w, http.StatusBadRequest, "tenant must be a UUID")
 		return
 	}
-	if tenant == engine.DefaultTenantUUID {
+	if tid == uuid.Nil {
 		// The same refusal drop-tenant makes, said before any count is read: a plan for something that can
-		// never be dropped would invite a request for the drop.
+		// never be dropped would invite a request for the drop. Compared as the parsed id, not as the string
+		// the caller sent: uuid.Parse admits braces, a urn: prefix, 32 bare hex digits and any two characters
+		// wrapped round an id, so "{00000000-...}" is the default tenant and used to get past a string
+		// compare against DefaultTenantUUID (cleat#4823).
 		s.writeError(w, http.StatusBadRequest, "the default tenant cannot be dropped")
 		return
 	}
+	// The boundary: everything below sees one spelling, as cleat#3012 did for the instance routes.
+	canonical := tid.String()
 
 	// The header first, and the creator check before ANYTHING else runs. Counting first would make a caller
 	// with no claim to the tenant pay for the counts (four-plus queries against one for an absent tenant)
@@ -59,7 +64,7 @@ func (s *apiServer) handleTenantDropPlan(w http.ResponseWriter, r *http.Request,
 			s.writeError(w, http.StatusNotFound, "not found")
 			return
 		}
-		slog.Error("drop plan: reading the tenant failed", "tenant", tenant, "error", err)
+		slog.Error("drop plan: reading the tenant failed", "tenant", canonical, "error", err)
 		s.writeError(w, http.StatusInternalServerError, "reading the drop plan failed")
 		return
 	}
@@ -70,12 +75,12 @@ func (s *apiServer) handleTenantDropPlan(w http.ResponseWriter, r *http.Request,
 	}
 	facts, err := s.provisioner.DropPlanFacts(r.Context(), tid)
 	if err != nil {
-		slog.Error("drop plan: reading the admin counts failed", "tenant", tenant, "error", err)
+		slog.Error("drop plan: reading the admin counts failed", "tenant", canonical, "error", err)
 		s.writeError(w, http.StatusInternalServerError, "reading the drop plan failed")
 		return
 	}
 
-	st, ok := s.scopedStoreForTenant(w, r, tenant)
+	st, ok := s.scopedStoreForTenant(w, r, canonical)
 	if !ok {
 		return
 	}
@@ -85,9 +90,9 @@ func (s *apiServer) handleTenantDropPlan(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	plan, err := buildDropPlan(r.Context(), counter, st, tenant, header, facts)
+	plan, err := buildDropPlan(r.Context(), counter, st, canonical, header, facts)
 	if err != nil {
-		slog.Error("drop plan: counting failed", "tenant", tenant, "error", err)
+		slog.Error("drop plan: counting failed", "tenant", canonical, "error", err)
 		s.writeError(w, http.StatusInternalServerError, "reading the drop plan failed")
 		return
 	}

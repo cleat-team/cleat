@@ -1108,24 +1108,56 @@ func (f *MySQLStoreFactory) buildTenantDSN(dbName string) string {
 // a third copy in another package is how the three come to disagree.
 //
 // It does NOT validate tenantID -- callers that go on to interpolate the result
-// into an identifier must uuid.Parse it first, as CreateTenantDatabase does.
-// Returning a name for an unvalidated string is safe; putting one in a
-// statement is not.
+// into an identifier must pass the canonical form (canonicalTenantID, or
+// uuid.UUID.String() of a parsed id), as CreateTenantDatabase does. uuid.Parse
+// succeeding is not enough: it admits braces, a urn: prefix and any two
+// characters wrapped round an id (cleat#4823). Returning a name for an
+// unvalidated string is safe; putting one in a statement is not.
 func MySQLTenantDatabaseName(tenantID string) string {
 	// Hyphens are not legal unquoted in an identifier, and backtick-quoting a
 	// name with them is a trap rather than a fix.
 	return "cleat_" + strings.ReplaceAll(tenantID, "-", "_")
 }
 
+// errNonCanonicalTenantID is what a tenant sink returns for an id that parses as a
+// UUID but is not spelled the way uuid.UUID.String() spells it.
+var errNonCanonicalTenantID = errors.New("tenant ID is not in canonical form")
+
+// canonicalTenantID admits tenantID only when it is exactly uuid.UUID.String() of
+// itself: 36 bytes, lower-case hex, hyphens at 8-13-18-23. uuid.Parse alone is
+// not that check -- it accepts {...}, urn:uuid:..., 32 bare hex digits and upper
+// case, and for a 38-byte input it discards byte 0 and never reads byte 37, so
+// any two characters may wrap a valid id (measured 2026-12-07, google/uuid
+// v1.6.0, cleat#4823). A non-canonical value is refused, not rewritten:
+// rewriting would put two spellings on one MySQL database. A caller holding a
+// raw string canonicalises at its own boundary (tid.String(), as cleat#3012 did);
+// to repair a refusal, pass the canonical form named in the error.
+func canonicalTenantID(tenantID string) (uuid.UUID, error) {
+	u, err := uuid.Parse(tenantID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("invalid tenant ID %q: %w", tenantID, err)
+	}
+	if c := u.String(); c != tenantID {
+		return uuid.Nil, fmt.Errorf("tenant ID %q must be given as %q: %w", tenantID, c, errNonCanonicalTenantID)
+	}
+	return u, nil
+}
+
 // CreateTenantDatabase creates a new database for the given tenant and
 // returns a connection pool scoped to that database. It is idempotent —
 // if the database already exists, it just opens a new pool to it.
 func (f *MySQLStoreFactory) CreateTenantDatabase(ctx context.Context, tenantID string) (*sql.DB, error) {
-	// tenantID must be a valid UUID to prevent SQL injection through
-	// backtick-quoted identifiers.
-	if _, err := uuid.Parse(tenantID); err != nil {
-		return nil, fmt.Errorf("invalid tenant ID %q: %w", tenantID, err)
+	// tenantID must equal its own canonical form, so the identifier is "cleat_"
+	// plus 32 lower-case hex digits and 4 underscores and no quoting character
+	// can reach the backticks. Parsing alone would not establish that. CodeQL
+	// does not model the equality as a sanitizer, so the statement is built from
+	// u.String() -- a value it does not treat as tainted -- rather than from the
+	// input (cleat#4823).
+	u, err := canonicalTenantID(tenantID)
+	if err != nil {
+		return nil, err
 	}
+	tenantID = u.String()
 	dbName := MySQLTenantDatabaseName(tenantID)
 
 	f.mu.Lock()
@@ -1150,7 +1182,7 @@ func (f *MySQLStoreFactory) CreateTenantDatabase(ctx context.Context, tenantID s
 	started := time.Now()
 
 	// Create the database via the master connection.
-	_, err := f.masterDB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`")
+	_, err = f.masterDB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`")
 	if err != nil {
 		return nil, fmt.Errorf("create tenant database %s: %w", dbName, err)
 	}
@@ -1183,7 +1215,15 @@ func (f *MySQLStoreFactory) CreateTenantDatabase(ctx context.Context, tenantID s
 }
 
 // DropTenantDatabase removes a tenant database and closes its connection pool.
+//
+// tenantID must be the canonical form, refused by name otherwise: this builds a
+// DROP DATABASE statement from it, and it had no guard at all before cleat#4823.
 func (f *MySQLStoreFactory) DropTenantDatabase(tenantID string) error {
+	u, err := canonicalTenantID(tenantID)
+	if err != nil {
+		return err
+	}
+	tenantID = u.String()
 	dbName := MySQLTenantDatabaseName(tenantID)
 
 	f.mu.Lock()
@@ -1198,7 +1238,7 @@ func (f *MySQLStoreFactory) DropTenantDatabase(tenantID string) error {
 		delete(f.tenantDBs, tenantID)
 	}
 
-	_, err := f.masterDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
+	_, err = f.masterDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
 	return err
 }
 
@@ -1287,9 +1327,11 @@ func (f *MySQLStoreFactory) OpenStore(ctx context.Context, tenantID string, task
 // The returned closer owns this pool outright and closes it -- unlike
 // OpenStore's lease, there is nothing shared here for EvictIdle to reclaim.
 func (f *MySQLStoreFactory) OpenIsolatedStore(ctx context.Context, tenantID string, maxConns int, taskQueues ...string) (WorkflowStore, io.Closer, error) {
-	if _, err := uuid.Parse(tenantID); err != nil {
-		return nil, nil, fmt.Errorf("open isolated store for tenant %s: invalid tenant ID: %w", tenantID, err)
+	u, err := canonicalTenantID(tenantID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open isolated store for tenant %s: %w", tenantID, err)
 	}
+	tenantID = u.String()
 	dbName := MySQLTenantDatabaseName(tenantID)
 
 	// Idempotent, and needed here independent of whether OpenStore has
