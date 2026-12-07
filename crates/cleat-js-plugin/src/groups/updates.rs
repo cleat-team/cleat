@@ -40,8 +40,12 @@ pub(crate) fn install(g: &Object<'_>) {
     )
     .unwrap();
 
-    // The answer is the delivery envelope as an object, `{"name":...,"payload":...,"request_id":...}`, or null when
-    // nothing is pending. A host error is an error, and a malformed envelope is one too: the host writes it, so a caller
+    // The answer is `{"ok": <the delivery envelope as an object>, "caller": ...}`, or `{"ok": null}` when nothing is pending.
+    // `caller` (cleat#4514) is a SIBLING of `ok`, `{"subject": <string>, "document": <string>}` or null: the document crosses
+    // as a JSON STRING holding the caller's own text from the envelope, so `JSON.parse` on the JavaScript side returns exactly
+    // that text and nothing re-encodes it (a parsed object would lose `1.0` and the spacing). `cleat_sdk::updates::caller_of`
+    // is the one decoder, shared with the Rust SDK. The envelope object in `ok` is not edited.
+    // A host error is an error, and a malformed envelope is one too: the host writes it, so a caller
     // that cannot read it must hear that and not be told "nothing pending" (which would leave the update redelivered
     // every segment while the caller waits).
     g.set(
@@ -51,7 +55,10 @@ pub(crate) fn install(g: &Object<'_>) {
                 (_, _, Some(e)) => json!({ "err": e }),
                 (_, false, None) => json!({ "ok": null }),
                 (envelope, true, None) => match serde_json::from_str::<Value>(&envelope) {
-                    Ok(v) => json!({ "ok": v }),
+                    Ok(v) => json!({
+                        "ok": v,
+                        "caller": cleat_sdk::updates::caller_of(&envelope).map(|(s, d)| json!({ "subject": s, "document": d })),
+                    }),
                     Err(e) => json!({ "err": format!("cleat: the host's update envelope is not JSON: {e}") }),
                 },
             })

@@ -80,6 +80,12 @@ public class HostCalls {
      */
     private static boolean dispatchingUpdates = false;
 
+    /**
+     * The caller of the update whose validator or handler is running, or null. Static like {@link #UPDATE_HANDLERS}.
+     * Set only when the delivery has a caller and cleared on every exit of {@code runUpdate} (cleat#4514).
+     */
+    private static UpdateCaller currentUpdateCaller = null;
+
     /** One registered handler and its optional validator. */
     private static final class UpdateHandlerEntry {
         final java.util.function.Function<String, JsonResult> handler;
@@ -1456,13 +1462,26 @@ public class HostCalls {
      * next dispatch point, not the instant it arrives.
      */
     public void dispatchUpdates() {
+        dispatchUpdatesWith(this::pollUpdate, (id, r, e) -> completeUpdate(id, r, e));
+    }
+
+    /** The completion half of the dispatch loop, so that a test can record what was completed (see {@code completeUpdateImport}). */
+    interface UpdateCompletion {
+        void complete(String requestId, String result, String error);
+    }
+
+    /**
+     * The dispatch loop with the two host calls passed in, so that it can be driven without a host.
+     * {@link #dispatchUpdates()} is this method with the real calls, and nothing else.
+     */
+    static void dispatchUpdatesWith(java.util.function.Supplier<CleatResult<String>> poll, UpdateCompletion complete) {
         if (dispatchingUpdates) {
             return;
         }
         dispatchingUpdates = true;
         try {
             while (true) {
-                CleatResult<String> polled = pollUpdate();
+                CleatResult<String> polled = poll.get();
                 if (polled.isErr()) {
                     return;
                 }
@@ -1482,11 +1501,235 @@ public class HostCalls {
                 }
                 Object payload = d.get("payload");
                 runUpdate((String) name, payload instanceof String ? (String) payload : "",
-                    (String) requestId);
+                    (String) requestId, callerOf(envelope), complete);
             }
         } finally {
             dispatchingUpdates = false;
         }
+    }
+
+    /**
+     * Who sent the update whose validator or handler is running, or {@code null} when it has no caller or no update is running.
+     * <p>
+     * Mirrors Go's {@code UpdateCaller}. {@link UpdateCaller#subject} is a name the edge attributed to the sender, not a verified
+     * end user; it is {@code ""} when the caller document has no string {@code sub}. {@link UpdateCaller#document} is the caller's
+     * JSON text exactly as delivered, never re-encoded. The value is read from the delivery on a live update and from the recorded
+     * history event on replay, so it is the same on both. It is set for the validator and the handler and cleared on every exit.
+     * The low-level {@link #pollUpdate()} never sets it. Null rather than {@code Optional}: nothing in {@code src/main} uses
+     * {@code Optional}, and this keeps the TeaVM class library surface where it is.
+     */
+    public UpdateCaller updateCaller() {
+        return currentUpdateCaller;
+    }
+
+    /** The caller of an update: a subject that is not a verified end user, and the caller's document as delivered. */
+    public static final class UpdateCaller {
+        public final String subject;
+        public final String document;
+
+        UpdateCaller(String subject, String document) {
+            this.subject = subject;
+            this.document = document;
+        }
+
+        @Override
+        public String toString() {
+            return "UpdateCaller(subject=" + subject + ", document=" + document + ")";
+        }
+    }
+
+    /**
+     * The caller in a delivery envelope, or null. Only a JSON object is a caller. Object-ness, {@code sub} and the document all come
+     * from the one span {@link #rawTopLevelValue} returns, and the envelope's own {@code caller} entry is not consulted, so the
+     * document is the envelope's bytes and not a re-encoding.
+     */
+    static UpdateCaller callerOf(String envelope) {
+        String span = rawTopLevelValue(envelope, "caller");
+        if (span == null || !span.startsWith("{")) {
+            return null;
+        }
+        java.util.Map<String, Object> parsed;
+        try {
+            parsed = JsonHelper.parseObject(span);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        Object sub = parsed.get("sub");
+        return new UpdateCaller(sub instanceof String ? (String) sub : "", span);
+    }
+
+    /**
+     * The raw text of the LAST depth-1 value of the outermost object {@code json} whose key is {@code key} (Go, Python and
+     * {@code System.Text.Json} take the last duplicate), or null when {@code json} is not a well-formed object or has no such key.
+     * Depth- and string-aware, unlike a search of the text for {@code "key":}.
+     */
+    private static String rawTopLevelValue(String json, String key) {
+        int n = json.length();
+        int i = skipJsonWhitespace(json, 0);
+        if (i >= n || json.charAt(i) != '{') {
+            return null;
+        }
+        i = skipJsonWhitespace(json, i + 1);
+        String found = null;
+        if (i < n && json.charAt(i) == '}') {
+            return null;
+        }
+        while (true) {
+            if (i >= n || json.charAt(i) != '"') {
+                return null;
+            }
+            int keyEnd = jsonStringEnd(json, i);
+            if (keyEnd < 0) {
+                return null;
+            }
+            String k = decodeJsonKey(json.substring(i + 1, keyEnd - 1));
+            i = skipJsonWhitespace(json, keyEnd);
+            if (i >= n || json.charAt(i) != ':') {
+                return null;
+            }
+            i = skipJsonWhitespace(json, i + 1);
+            int valueEnd = jsonValueEnd(json, i);
+            if (valueEnd < 0) {
+                return null;
+            }
+            if (k != null && k.equals(key)) {
+                found = json.substring(i, valueEnd);
+            }
+            i = skipJsonWhitespace(json, valueEnd);
+            if (i >= n) {
+                return null;
+            }
+            char c = json.charAt(i);
+            if (c == ',') {
+                i = skipJsonWhitespace(json, i + 1);
+            } else if (c == '}') {
+                return skipJsonWhitespace(json, i + 1) == n ? found : null;
+            } else {
+                return null;
+            }
+        }
+    }
+
+    private static int skipJsonWhitespace(String s, int i) {
+        while (i < s.length() && (s.charAt(i) == ' ' || s.charAt(i) == '\t' || s.charAt(i) == '\n' || s.charAt(i) == '\r')) {
+            i++;
+        }
+        return i;
+    }
+
+    /** The index just past the string literal that starts with a quote at {@code i}, or -1 when it is not closed. */
+    private static int jsonStringEnd(String s, int i) {
+        int j = i + 1;
+        while (j < s.length()) {
+            char c = s.charAt(j);
+            if (c == '"') {
+                return j + 1;
+            }
+            j += c == '\\' ? 2 : 1;
+        }
+        return -1;
+    }
+
+    /** The index just past the value that starts at {@code i}, or -1 when it is malformed. */
+    private static int jsonValueEnd(String s, int i) {
+        if (i >= s.length()) {
+            return -1;
+        }
+        char c = s.charAt(i);
+        if (c == '"') {
+            return jsonStringEnd(s, i);
+        }
+        if (c == '{' || c == '[') {
+            int depth = 0;
+            int j = i;
+            while (j < s.length()) {
+                char d = s.charAt(j);
+                if (d == '"') {
+                    j = jsonStringEnd(s, j);
+                    if (j < 0) {
+                        return -1;
+                    }
+                    continue;
+                }
+                if (d == '{' || d == '[') {
+                    depth++;
+                } else if (d == '}' || d == ']') {
+                    depth--;
+                    if (depth < 0) {
+                        return -1;
+                    }
+                    if (depth == 0) {
+                        return j + 1;
+                    }
+                }
+                j++;
+            }
+            return -1;
+        }
+        if (c == ',' || c == '}' || c == ']' || c == ':') {
+            return -1;
+        }
+        int j = i;
+        while (j < s.length() && ",}] \t\n\r".indexOf(s.charAt(j)) < 0) {
+            j++;
+        }
+        return j;
+    }
+
+    /** A key's text with its escapes decoded, or null when it has a bad one. Only used to compare keys. */
+    private static String decodeJsonKey(String raw) {
+        if (raw.indexOf('\\') < 0) {
+            return raw;
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c != '\\') {
+                out.append(c);
+                continue;
+            }
+            if (++i >= raw.length()) {
+                return null;
+            }
+            char e = raw.charAt(i);
+            switch (e) {
+                case '"': out.append('"'); break;
+                case '\\': out.append('\\'); break;
+                case '/': out.append('/'); break;
+                case 'b': out.append('\b'); break;
+                case 'f': out.append('\f'); break;
+                case 'n': out.append('\n'); break;
+                case 'r': out.append('\r'); break;
+                case 't': out.append('\t'); break;
+                case 'u':
+                    if (i + 4 >= raw.length()) {
+                        return null;
+                    }
+                    try {
+                        out.append((char) Integer.parseInt(raw.substring(i + 1, i + 5), 16));
+                    } catch (NumberFormatException ex) {
+                        return null;
+                    }
+                    i += 4;
+                    break;
+                default:
+                    return null;
+            }
+        }
+        return out.toString();
+    }
+
+    /** Test hook: put a handler without registering its name with the host. */
+    static void putUpdateHandlerForTest(String name, java.util.function.Function<String, JsonResult> handler,
+                                        java.util.function.Function<String, String> validator) {
+        UPDATE_HANDLERS.put(name, new UpdateHandlerEntry(handler, validator));
+    }
+
+    /** Test hook: forget every handler and the dispatch state. */
+    static void resetUpdatesForTest() {
+        UPDATE_HANDLERS.clear();
+        dispatchingUpdates = false;
+        currentUpdateCaller = null;
     }
 
     /**
@@ -1498,40 +1741,48 @@ public class HostCalls {
      * caller holding a promise nothing settles, which is the defect updates
      * exist to end.
      */
-    private void runUpdate(String name, String payload, String requestId) {
-        UpdateHandlerEntry entry = UPDATE_HANDLERS.get(name);
-        if (entry == null) {
-            completeUpdate(requestId, "", "cleat: no update handler registered for \"" + name + "\"");
-            return;
-        }
-        if (entry.validator != null) {
-            String refusal;
+    private static void runUpdate(String name, String payload, String requestId, UpdateCaller caller, UpdateCompletion complete) {
+        try {
+            // Set only when the delivery has a caller, as Go does; the finally below clears it on every exit.
+            if (caller != null) {
+                currentUpdateCaller = caller;
+            }
+            UpdateHandlerEntry entry = UPDATE_HANDLERS.get(name);
+            if (entry == null) {
+                complete.complete(requestId, "", "cleat: no update handler registered for \"" + name + "\"");
+                return;
+            }
+            if (entry.validator != null) {
+                String refusal;
+                try {
+                    refusal = entry.validator.apply(payload);
+                } catch (SuspendSignal e) {
+                    throw e;
+                } catch (RuntimeException e) {
+                    complete.complete(requestId, "", String.valueOf(e.getMessage()));
+                    return;
+                }
+                if (refusal != null && !refusal.isEmpty()) {
+                    complete.complete(requestId, "", refusal);
+                    return;
+                }
+            }
+            JsonResult result;
             try {
-                refusal = entry.validator.apply(payload);
+                result = entry.handler.apply(payload);
             } catch (SuspendSignal e) {
+                // A stop must propagate: the segment is ending, and swallowing it
+                // here would complete the request with a message while the host has
+                // already refused the work.
                 throw e;
             } catch (RuntimeException e) {
-                completeUpdate(requestId, "", String.valueOf(e.getMessage()));
+                complete.complete(requestId, "", String.valueOf(e.getMessage()));
                 return;
             }
-            if (refusal != null && !refusal.isEmpty()) {
-                completeUpdate(requestId, "", refusal);
-                return;
-            }
+            complete.complete(requestId, result == null ? "" : result.document(), "");
+        } finally {
+            currentUpdateCaller = null;
         }
-        JsonResult result;
-        try {
-            result = entry.handler.apply(payload);
-        } catch (SuspendSignal e) {
-            // A stop must propagate: the segment is ending, and swallowing it
-            // here would complete the request with a message while the host has
-            // already refused the work.
-            throw e;
-        } catch (RuntimeException e) {
-            completeUpdate(requestId, "", String.valueOf(e.getMessage()));
-            return;
-        }
-        completeUpdate(requestId, result == null ? "" : result.document(), "");
     }
 
     /**
