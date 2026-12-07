@@ -157,6 +157,12 @@ failure; some return a plain value or `void`, as each line shows:
 - `CleatResult<Void> cleatSend(String service, String operation, String request)` -- fire-and-forget
 - `CleatResult<Void> scheduleInvokeMs(String service, String operation, String request, long delayMs)` -- delayed one-shot invoke
 
+The `service` passed to `cleatCall` is a name the worker resolves, from a `--service-endpoints` entry or a declared
+service in a `--services-file` ([schema](../../docs/reference/worker-config.md#--services-file),
+[grants](../../docs/operations/egress-policy.md#per-tenant-service-grants)); the workflow never supplies an address,
+and `cleatCall` is the same either way. A call the declaration refuses, such as one from a tenant not granted a
+`"grants": "required"` service, returns a result whose `isErr()` is true before any request is sent.
+
 ### Signals & Events
 - `CleatResult<AwaitSignalsResult> awaitSignalsMs(String[] signalNames, long timeoutMs)` -- wait for external signals (`awaitSignals` takes seconds)
 - `CleatResult<String> waitForEventMs(String pluginName, String functionName, String inputJson, String[] signalNames, long timeoutMs)` -- wait for a plugin event or a signal

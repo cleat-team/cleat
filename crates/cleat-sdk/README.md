@@ -73,6 +73,15 @@ fn greet_workflow(h: &HostCalls, input: GreetInput) -> Result<String, String> {
 -- `resp` is always a `String` (empty on error), so match on `err` rather than
 calling `Option` methods on `resp`.
 
+`"greeter"` is a service name the worker resolves, from a `--service-endpoints` entry or a declared service in a
+`--services-file` ([schema](../../docs/reference/worker-config.md#--services-file),
+[grants](../../docs/operations/egress-policy.md#per-tenant-service-grants)); the workflow never supplies an address,
+and `cleat_call` is the same either way. A call the declaration refuses, such as one from a tenant not granted a
+`"grants": "required"` service, returns `Some` in `err` (`tenant is not granted service "greeter"`) before any request
+is sent. `cleat_call_with_host_retry` does not retry it. `cleat_call_with_retry` does not either, unless the host
+refuses its policy as too long and it falls back to its own loop, which retries any error that none of
+`non_retryable_errors` appears in.
+
 ## The `#[cleat_entry]` Macro
 
 Transforms a function into a `#[no_mangle]` WASM export with the ABI signature

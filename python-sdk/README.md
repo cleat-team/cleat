@@ -385,8 +385,9 @@ cleat-worker --service-endpoints orders=http://orders.internal:8000
 ```
 
 The worker POSTs the request as JSON to `http://orders.internal:8000/call/orders/get_order`. The
-body of a `200` response is what `h.call` returns. **A body over 1 MiB is cut at 1 MiB, not
-refused**, so keep replies small or page them. Any other status makes `h.call` raise a
+body of a `200` response is what `h.call` returns. **A success reply whose body is over 1 MiB (or a
+`--services-file` entry's `max_response_bytes`) is refused, not cut**, so keep replies small or page them;
+an error-status body is still cut at the cap. Any other status makes `h.call` raise a
 `CleatCallError` in the workflow. `h.call` makes one attempt. To retry, use
 `h.call_with_retry(service, operation, request, RetryPolicy(...))`, which retries 408, 429 and 5xx
 and stops at any other 4xx, or at a structured error body that says it is not retryable. The call is recorded in the
@@ -395,8 +396,18 @@ Registering a service needs only the flag: no plugin, no worker rebuild. A malfo
 the worker at startup. Without an entry, the call fails permanently with
 `service orders.get_order not configured: no endpoint registered. Register one with --service-endpoints orders=https://your-service, or implement it as a plugin`.
 
-The registered endpoint may be on a private address. The worker lets that one host through on
-loopback, RFC1918, carrier-grade NAT and IPv6 unique-local addresses. The tenant's egress allowlist
+The operator can declare the service in a `--services-file` entry instead, which may also say which
+operations are callable and which tenants may call it
+([schema](../docs/reference/worker-config.md#--services-file),
+[grants](../docs/operations/egress-policy.md#per-tenant-service-grants)). `h.call` is the same either way.
+A call the declaration refuses, such as one from a tenant not granted a `"grants": "required"` service
+(`tenant is not granted service "orders"`), raises `CleatCallError` before any request is sent, and
+`h.call_with_retry` does not retry it.
+
+A `--service-endpoints` entry may be on a private address. The worker lets that one host through on
+loopback, RFC1918, carrier-grade NAT and IPv6 unique-local addresses. A `--services-file` entry is narrow
+by default: it reaches loopback only with `loopback: true` and private space only with `private: true`,
+and the refusal names the missing field. The tenant's egress allowlist
 is not consulted, because the operator chose the host, not the workflow. If the worker sets
 `--egress-allowlist`, the host must be on it. Link-local addresses, including cloud instance
 metadata at `169.254.169.254`, stay refused. See

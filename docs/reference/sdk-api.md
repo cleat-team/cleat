@@ -132,7 +132,7 @@ DurableCallWithOptions(opts CallOptions, service, operation, requestJSON string)
 Makes a durable API call with call-level options such as retry policy.
 
 ```go
-opts := cleat.CallOptions{RetryPolicy: &cleat.RetryPolicy{MaxAttempts: 5}}
+opts := cleat.CallOptions{Retry: &cleat.RetryPolicy{MaxAttempts: 5}}
 result, err := h.DurableCallWithOptions(opts, "payments", "Charge", body)
 ```
 
@@ -164,6 +164,47 @@ DurableCallTypedWithHeartbeat(service, operation string, request, result interfa
 ```
 
 Variants combining typed, JSON, options, and heartbeat features.
+
+---
+
+**Calling a declared service.** A service the operator declares on the worker is called through this same API --
+`DurableCall` and its variants -- with the declared name as `service`; there is no separate call for it. The name
+resolves through the worker's declaration: an entry in the [`--services-file`](worker-config.md#--services-file) or in
+the legacy `--service-endpoints` flag. The workflow names the service and the operation and never supplies an
+address. The worker POSTs the request to `{url}/call/{service}/{operation}`, or, when the entry declares a
+`path_template`, to `{url}` followed by that template with `{operation}` filled in. The result and the error come back
+as described above, whichever way the service was declared.
+
+- **What the file declares.** The address and a `grants` mode. Optionally: a path template with an `operations`
+  allowlist, whether the host may be on a loopback or private address, a CA bundle, a timeout, a response-size cap, an
+  operator credential header and a `secrets` allowlist. The schema is in
+  [`worker-config.md`](worker-config.md#--services-file).
+- **Who may call it.** `"grants": "required"` is default-deny: only a tenant the operator has granted the service
+  (`cleatctl service-grant add`) may call it. `"grants": "open"`, and every `--service-endpoints` entry, may be called
+  by any tenant on the worker. A revoke reaches every worker within one grant-cache TTL, 30 s by default. See
+  [per-tenant service grants](../operations/egress-policy.md#per-tenant-service-grants).
+- **What an operator sees.** At boot the worker logs one `service declarations` line. It carries each service's name
+  with its `grants` mode, and a `hash` of the whole declaration set. Every worker serving a tenant must carry identical
+  declarations, so compare the hash. The exception is a rolling restart across releases: old and new workers then report
+  different hashes for the same configuration (see "The hash changes on upgrade" in
+  [`worker-config.md`](worker-config.md#--services-file)).
+- **What a refusal looks like.** For a `"grants": "required"` service, a call from a tenant that is not granted it
+  fails with `tenant is not granted service "<name>"`, and a call with no tenant is refused with its own message. A
+  call to an operation outside the entry's `operations` list, or a request that references a `${secret:NAME}` its
+  `secrets` list does not name, is refused too, each with its own message naming the service. Every one of these is
+  raised before any request is sent, and the worker classifies it as permanent: the host retry loop stops on it. A
+  failure to read the grant table is transient instead. The failure is recorded in the run's history as the call's
+  outcome, and a replay returns it without calling again. The grant refusals are in the permanent list under E005 in
+  [`error-codes.md`](error-codes.md); the `operations` and `secrets` refusals are described under those fields in
+  [`worker-config.md`](worker-config.md#--services-file). A plain `DurableCall` currently reports the refusal to the
+  workflow as `CallErrorUnavailable`, so `Retryable()` is true; match on the message, not the code, to detect it.
+- **Retrying a refusal.** `DurableCallWithRetry` does not retry a permanent refusal, and neither does
+  `DurableCallWithOptions` while its retry policy runs on the host. When the policy does not run on the host (the host
+  refuses it as too long for the tenant's budget), `DurableCallWithOptions` runs it in the workflow instead, one
+  `DurableCall` per attempt, up to `MaxAttempts` attempts in total, unless an entry of `NonRetryableErrors` matches the
+  failure. That loop does retry a refusal.
+- `DurableSend` and `ScheduleInvoke` name a service the same way. They are fire-and-forget: the send is recorded when
+  it is issued, and its outcome, a refusal included, is neither returned to the workflow nor recorded.
 
 ---
 
@@ -1460,9 +1501,9 @@ directly with the marshalled config, which is two lines.
 **Tools.** A tool entry tells the agent how to reach the outside world:
 `service` (`DurableCall`), `plugin` (`PluginCall`) or `workflow` (a child,
 awaited). The model sees only the name, description and JSON schema; the
-dispatch is opaque to it. A `service` tool needs its endpoint registered on the
-worker with `--service-endpoints`, or the call fails permanently -- the failure
-names the flag.
+dispatch is opaque to it. A `service` tool needs its service declared on the
+worker (a `--service-endpoints` entry or a `--services-file` declaration), or
+the call fails permanently -- the failure names the `--service-endpoints` flag.
 
 **Not in this first cut, stated rather than implied:** `chat_stream`
 (`plugins/llm/host_functions.go`) is **not** used. Streaming would make the
