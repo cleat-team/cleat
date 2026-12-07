@@ -42,6 +42,15 @@ func (f *fakeUpdateStore) add(name, payload string) (requestID, promiseID string
 	return requestID, promiseID
 }
 
+// addWithCaller is add for a request that has a caller document (cleat#4514). caller is the document's TEXT as the store holds it.
+func (f *fakeUpdateStore) addWithCaller(name, payload, caller string) (requestID, promiseID string) {
+	requestID, promiseID = f.add(name, payload)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests[len(f.requests)-1].Caller = caller
+	return requestID, promiseID
+}
+
 func (f *fakeUpdateStore) GetPendingUpdateRequests(_ context.Context, _ string) ([]engine.UpdateRequestInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

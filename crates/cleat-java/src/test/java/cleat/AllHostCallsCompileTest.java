@@ -129,6 +129,7 @@ class AllHostCallsCompileTest {
 
         // ---- updates, json helpers ----
         h.registerUpdateHandler("upd");
+        h.updateCaller();
         h.jsonParse("{}");
         h.jsonStringify("\"v\"");
     }

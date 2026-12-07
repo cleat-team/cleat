@@ -1001,19 +1001,39 @@ cannot change what a replay's handler sees (read: the two fill sites in
 **The low-level path does not set it.** `PollUpdate()` / `poll_update()` return
 the envelope and nothing else; only `DispatchUpdates()` / `dispatch_updates()`
 know which update a handler is serving. A workflow using the low-level pair gets
-`ok == false`.
+no caller.
 
 Only a JSON **object** is a caller: `null`, an array, a string and a number are
-"no caller" in both SDKs (measured: `TestANonObjectCallerDocumentIsNoCaller`,
-`test_a_non_object_caller_document_is_no_caller`).
+"no caller" in every SDK (measured: `TestANonObjectCallerDocumentIsNoCaller`,
+`test_a_non_object_caller_document_is_no_caller`, and one test per other SDK).
 
 **Python:** `h.update_caller()` returns `(subject, document)` or `None`, with the
-same semantics (measured: `python-sdk/tests/test_update_caller.py`).
+same semantics (measured: `python-sdk/tests/test_update_caller.py`). Python
+re-encodes the document it decoded; the four SDKs below hand over the caller's
+text as delivered.
+
+**Rust:** `h.update_caller() -> Option<(String, String)>`, `(subject, document)`
+or `None` (`crates/cleat-sdk/src/updates.rs`; measured by the `update_caller_*`
+tests in that file).
+
+**Java:** `h.updateCaller()` returns a `HostCalls.UpdateCaller` with public
+`subject` and `document` fields, or `null` (`HostCalls.java`; measured by
+`UpdateCallerTest`).
+
+**TypeScript:** `ctx.updateCaller()` returns `{ subject, document } | null`
+(`packages/cleat-ts/groups/updates.ts`; measured by
+`tests/typescript/typescript_update_caller_test.go`). `document` is a string and
+is never re-encoded. Read it only inside the validator or handler: handlers run
+one at a time, so workflow code running concurrently with an awaiting handler
+(another `Promise.all` branch) sees that handler's caller (read from
+`drain`/`runOne`; not measured).
+
+**C#:** `h.UpdateCaller()` returns `(string Subject, string Document)?`, null
+when there is no caller (`packages/cleat-csharp/src/Bindings/HostCalls.Updates.cs`;
+measured by `UpdateDispatchTests` and `tests/csharp/update_caller_test.go`).
 
 **Not in this release:** a signal has no caller accessor (a signal's guest is
-handed a name and a payload only), and the Rust, Java, TypeScript and C# SDKs
-have no accessor yet. They ignore the envelope key, which is additive and
-optional (read: their decoders; not exercised by this task).
+handed a name and a payload only).
 
 ---
 
