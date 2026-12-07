@@ -307,11 +307,14 @@ func (sc *rotationScenario) violations() []string {
 			out = append(out, fmt.Sprintf("3: run %s came back with no tenant, so this assertion cannot be made", c.runID))
 			continue
 		}
-		// EqualFold: a tenant id is a UUID, and SQL Server prints a
-		// uniqueidentifier in upper case, so the ids ListTenantIDs hands the
-		// rotation there are upper case while the rows carry the lower case they
-		// were inserted with. Found by this test's first SQL Server run, which
-		// reported four "crossed" claims that were all the same tenant.
+		// EqualFold, kept as a belt on the comparison: a tenant id is a UUID and
+		// SQL Server prints a uniqueidentifier in upper case. Until cleat#4823,
+		// ListTenantIDs handed the rotation those upper-case ids while the rows
+		// carried the lower case they were inserted with, which this test's first
+		// SQL Server run reported as four "crossed" claims that were all the same
+		// tenant. ListTenantIDs now lower-cases, because the store factory's sinks
+		// refuse anything but the canonical form, so a case difference here would
+		// mean a projection that skipped that.
 		if !strings.EqualFold(c.storeTenant, c.runTenant) {
 			crossed = append(crossed, fmt.Sprintf("run %s of tenant %s returned by the store for %s",
 				c.runID[:8], c.runTenant[:8], c.storeTenant[:8]))

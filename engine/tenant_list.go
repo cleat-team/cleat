@@ -103,9 +103,13 @@ func (s *PostgresStore) ListTenantIDs(ctx context.Context) ([]string, error) {
 //
 // The same reasoning holds here for a different reason: `fn_tenant_filter` is
 // bound to the tenant-scoped tables, and `admin.tenants` is not one of them.
+//
+// The ids are lower-cased because SQL Server renders a uniqueidentifier in upper case, and the ids go to
+// storeForTenant, whose sinks accept only the canonical (lower-case) form (cleat#4823). NVARCHAR is
+// deliberate: it is what lets TestMSSQLUUIDColumnsAreConvertedInProjections recognise this as SQL Server.
 func (s *MSSQLStore) ListTenantIDs(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT CONVERT(varchar(36), tenant_id) FROM admin.tenants
+		SELECT LOWER(CONVERT(NVARCHAR(36), tenant_id)) FROM admin.tenants
 		 WHERE suspended = 0
 		 ORDER BY created_at, tenant_id
 	`)

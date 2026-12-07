@@ -406,7 +406,13 @@ application layer by scoping each tenant to its own database.
 1. **Per-tenant databases**: The `MySQLStoreFactory` creates a database per
    tenant: `cleat_<tenant_id>` (hyphens replaced with underscores). For
    example, tenant `550e8400-e29b-41d4-a716-446655440000` gets database
-   `cleat_550e8400_e29b_41d4_a716_446655440000`.
+   `cleat_550e8400_e29b_41d4_a716_446655440000`. The tenant id must be the
+   canonical UUID form (lower-case, hyphenated, as `uuid.UUID.String()` prints
+   it); any other spelling (braces, a `urn:uuid:` prefix, upper case, 32 bare
+   hex digits) is refused by name rather than renamed. A MySQL database that
+   was created under another spelling is no longer opened: dump it and restore
+   it as `cleat_` plus the lower-case id. To look for one:
+   `SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'cleat\_%' AND BINARY schema_name <> LOWER(schema_name);`
 
 2. **Dedicated connection pool**: Each tenant gets its own `*sql.DB` pool
    scoped to that tenant's database. The factory opens a new pool using the
