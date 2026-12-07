@@ -1,4 +1,4 @@
-cleat#4823: make the tenant-name guards canonical — the drop plan uses the parsed id and refuses Nil, the six engine sinks refuse a non-canonical spelling, and CodeQL #20 is not dismissed until both land
+cleat#4823: the tenant-name guards require the canonical form — the drop plan uses the parsed id and refuses Nil, and CodeQL #20 is not dismissed until both land
 
 **Only the part under "For this task" is yours.**
 
