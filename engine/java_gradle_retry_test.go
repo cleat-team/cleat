@@ -228,3 +228,16 @@ func TestTheGradleBuildWindowIsSpentOncePerProcess(t *testing.T) {
 		t.Fatalf("caller 4: calls=%d cached=%v err=%v", c4, cached, err)
 	}
 }
+
+// The cap is what bounds a far-off deadline: half of 60m is 30m, and 12m must win.
+func TestTheGradleBuildWindowIsCappedWhenTheDeadlineIsFarOff(t *testing.T) {
+	b, clk := newFakeGradle()
+	calls := 0
+	_, _, err := b.ensureBuilt(scripted(&calls, gradle429), clk.t.Add(60*time.Minute), true, noLog)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if clk.total() != 12*time.Minute {
+		t.Fatalf("total sleep = %v, want 12m", clk.total())
+	}
+}

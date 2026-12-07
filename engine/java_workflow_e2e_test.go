@@ -20,7 +20,9 @@ import (
 // minutes is a lower bound. 12 minutes covers that shape with margin. The
 // slowest green engine -race package measured took 1341s against its 45m
 // timeout (run 47722024352), so a full window still leaves about 10 minutes of
-// headroom there. The window is also clipped to half the time left before the
+// headroom there, less the run time of the gradle attempts themselves, which
+// fall outside the window's sleeps (up to about ten, and the last may start at
+// the window's edge). The window is also clipped to half the time left before the
 // test binary's deadline, so a shorter -timeout (e2e-cross-language.yml uses
 // 15m) shrinks it rather than turning an outage into a "test timed out" panic
 // that loses every other result.
@@ -54,6 +56,10 @@ type javaWasmBuilder struct {
 	sleep func(time.Duration)
 }
 
+// javaWasm's success cache is keyed on nothing but the process. That is sound
+// because there is exactly one Java build target (examples/saga-java-port),
+// reached by one buildJavaWasm. A second target needs a key, or it would be
+// served the first target's module.
 var javaWasm = &javaWasmBuilder{now: time.Now, sleep: time.Sleep}
 
 // ensureBuilt returns cached=true without calling run when an earlier call in
@@ -105,9 +111,9 @@ func (b *javaWasmBuilder) ensureBuilt(run func() ([]byte, error), deadline time.
 //
 // A missing toolchain skips (or fails, under CLEAT_REQUIRE_TOOLCHAINS), and a
 // compilation failure fails the test. The build runs at most once successfully
-// per process, and it was retried only on a transient dependency-host failure,
-// inside a process-wide window, after Maven Central throttled a runner
-// (cleat#4699). The WASM output from saga-java-port is at:
+// per process, and is retried only on a transient dependency-host failure,
+// inside a process-wide window (added after Maven Central throttled a runner,
+// cleat#4699). The WASM output from saga-java-port is at:
 //
 //	build/wasm/wasm/workflow.wasm
 func buildJavaWasm(t *testing.T) string {
