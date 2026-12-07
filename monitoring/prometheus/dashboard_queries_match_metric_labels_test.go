@@ -58,11 +58,14 @@ var globalDashboardLabels = map[string]bool{
 // would attribute a label to a metric from a scratch checkout. git ls-files
 // answers "what is in the repo", which is the question.
 //
-// IT NEEDS NO VACUITY CHECK OF ITS OWN, unusually, because the test is
-// self-checking here: knownGroupingMismatches no longer exempts
-// cleat_call_retries_total|operation, so if this scan returns nothing the
-// dashboard test FAILS rather than passing blind. A silent breakage in this
-// function is a red run, not a green one.
+// IT HAD NO VACUITY CHECK OF ITS OWN, and that was true only while the
+// cleat_call_retries_total panel grouped by operation: knownGroupingMismatches
+// no longer exempted that pair, so an empty scan failed the dashboard test.
+// cleat#4515 S5 removed the operation label and the grouping, and `service` is a
+// global label, so no panel depends on this scan any more. Measured 2026-12-07:
+// with this function returning an empty map the dashboard test still passed.
+// TestCallerSuppliedLabelsScanFindsKnownCallSites is the known-positive that
+// replaced the argument.
 func callerSuppliedLabels(t *testing.T) map[string][]string {
 	t.Helper()
 	cmd := exec.Command("git", "ls-files", "*.go")
@@ -190,8 +193,8 @@ func metricLabels(t *testing.T) map[string][]string {
 	// metrics.go at all. Reading only the method bodies reports such a metric as
 	// carrying fewer labels than it does, and the guard then flags a correct
 	// panel -- which is how cleat_call_retries_total|operation reached
-	// knownGroupingMismatches when `operation` is in fact supplied at the call
-	// site in engine/durablecalls.go.
+	// knownGroupingMismatches when `operation` was in fact supplied at the call
+	// site in engine/durablecalls.go (removed from there in cleat#4515 S5).
 	for method, labels := range callerSuppliedLabels(t) {
 		for _, metric := range method2metric[method] {
 			out[metric] = append(out[metric], labels...)
@@ -208,8 +211,9 @@ func metricLabels(t *testing.T) map[string][]string {
 //
 // THIS LIST HELD FOUR ENTRIES AND THE FOURTH WAS WRONG. It exempted
 // cleat_call_retries_total|operation on the stated grounds that "zero callers
-// of any of the four pass extraAttrs". Two do: engine/durablecalls.go supplies
-// service and operation to RecordCallRetry, and outcome to RecordAmbiguousCall.
+// of any of the four pass extraAttrs". Two did: engine/durablecalls.go supplied
+// service and operation to RecordCallRetry (operation was removed in cleat#4515
+// S5), and supplies outcome to RecordAmbiguousCall.
 // The claim came from a line-oriented grep of each call's own line, and that
 // call site puts every attribute on a continuation line. callerSuppliedLabels
 // now reads the callers with the AST, so the panel is recognised as correct and
@@ -239,6 +243,28 @@ func metricLabels(t *testing.T) map[string][]string {
 // recorded deliberately rather than a mechanism to be re-invented. It may only
 // shrink, so an entry added here needs an issue in its value.
 var knownGroupingMismatches = map[string]string{}
+
+// TestCallerSuppliedLabelsScanFindsKnownCallSites is the known-positive for
+// callerSuppliedLabels: two call sites whose labels are supplied by the caller
+// and cannot be read from metrics.go. An empty or broken scan fails here.
+func TestCallerSuppliedLabelsScanFindsKnownCallSites(t *testing.T) {
+	got := callerSuppliedLabels(t)
+	for method, want := range map[string]string{
+		"RecordCallRetry":     "service", // engine/durablecalls.go
+		"RecordAmbiguousCall": "outcome", // engine/durablecalls.go
+	} {
+		found := false
+		for _, l := range got[method] {
+			if l == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("callerSuppliedLabels found no %q label for %s (got %v): the AST scan of the callers is broken, and every caller-supplied grouping would read as a mismatch or pass blind",
+				want, method, got[method])
+		}
+	}
+}
 
 func TestDashboardGroupingLabelsExistOnTheMetric(t *testing.T) {
 	labels := metricLabels(t)

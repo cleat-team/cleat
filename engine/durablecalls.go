@@ -797,7 +797,6 @@ func (s *execSession) freshCallWithRetry(c *stepCtx) int64 {
 			if s.engine.Metrics != nil {
 				s.engine.Metrics.RecordCallRetry(ctx,
 					attribute.String("service", service),
-					attribute.String("operation", operation),
 				)
 			}
 

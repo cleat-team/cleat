@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -403,6 +404,87 @@ type dbServiceCaller struct {
 	// engine.Redact, a field-name heuristic that matches seven substrings and
 	// returns non-JSON input untouched. That is a guess; this is a guarantee.
 	secrets *engine.SecretStore
+
+	// metrics records each declared-service attempt (cleat#4515 S5). Nil
+	// records nothing: most tests build a bare &dbServiceCaller{}.
+	metrics *prometheus.Metrics
+	// logger receives the one Info line per declared-service attempt. Nil is
+	// slog.Default(); a field so a test can read the line without swapping the
+	// process-wide default.
+	logger *slog.Logger
+}
+
+func (c *dbServiceCaller) log() *slog.Logger {
+	if c.logger != nil {
+		return c.logger
+	}
+	return slog.Default()
+}
+
+// serviceAttempt is how one declared-service HTTP attempt settled: the one
+// outcome, and the response status when a response arrived (0 otherwise). The
+// zero value is "not a declared-service attempt" and records nothing.
+type serviceAttempt struct {
+	outcome prometheus.ServiceCallOutcome
+	status  int
+}
+
+func settled(o prometheus.ServiceCallOutcome, status int) serviceAttempt {
+	return serviceAttempt{outcome: o, status: status}
+}
+
+// outcomeOfClassified maps a classified error to an outcome: permanent is
+// permOutcome, anything else (transient, unclassified) is transOutcome.
+func outcomeOfClassified(err error, permOutcome, transOutcome prometheus.ServiceCallOutcome) prometheus.ServiceCallOutcome {
+	var ce *engine.CleatError
+	if errors.As(err, &ce) && ce.Code == engine.ErrPermanent {
+		return permOutcome
+	}
+	return transOutcome
+}
+
+// grantOutcome: a permanent requireGrant refusal is not_granted; a transient
+// one (the grant store could not be read) is server_error, because an outage is
+// not a policy answer.
+func grantOutcome(err error) prometheus.ServiceCallOutcome {
+	return outcomeOfClassified(err, prometheus.ServiceCallNotGranted, prometheus.ServiceCallServerError)
+}
+
+// statusErrorOutcome follows serviceStatusError's permanent/transient
+// classification, not the raw status class: permanent is client_error, anything
+// else server_error.
+func statusErrorOutcome(err error) prometheus.ServiceCallOutcome {
+	return outcomeOfClassified(err, prometheus.ServiceCallClientError, prometheus.ServiceCallServerError)
+}
+
+// transportOutcome classifies a failure to get a response (or to read it). An
+// egress refusal is refused, because the worker refused and nothing reached the
+// service; a deadline is timeout; everything else, caller cancellation
+// included, is server_error, because the outcome set has no neutral value.
+func transportOutcome(err error) prometheus.ServiceCallOutcome {
+	var denied *engine.EgressDeniedError
+	if errors.As(err, &denied) {
+		return prometheus.ServiceCallRefused
+	}
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return prometheus.ServiceCallTimeout
+	}
+	return prometheus.ServiceCallServerError
+}
+
+// settleServiceCall records one declared-service attempt and writes its Info
+// line: service, outcome, duration and status, and nothing the workflow or the
+// service chose (no operation, body, header, key or secret).
+func (c *dbServiceCaller) settleServiceCall(ctx context.Context, msg, service string, a serviceAttempt, d time.Duration) {
+	if a.outcome == (prometheus.ServiceCallOutcome{}) {
+		return
+	}
+	if c.metrics != nil {
+		c.metrics.RecordServiceCall(ctx, service, a.outcome, d)
+	}
+	c.log().InfoContext(ctx, msg, "service", service, "outcome", a.outcome.String(),
+		"duration_ms", d.Milliseconds(), "status", a.status)
 }
 
 func (c *dbServiceCaller) Call(ctx context.Context, service, operation, requestJSON string) (string, error) {
@@ -474,26 +556,17 @@ func (c *dbServiceCaller) requireGrant(ctx context.Context, d serviceDecl, servi
 }
 
 func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJSON, idempotencyKey string) (string, error) {
-	// THE OPERATIONS ALLOWLIST COMES FIRST, before a tenant secret is
-	// substituted into a request that is then refused and before any dial.
-	// http.fetch keeps its precedence over a service of the same name, as it
-	// does below. cleat#4515.
+	// A registered service is settled here, once per call, so the grant and
+	// allowlist refusals below are counted as well as the dial. The engine calls
+	// this once per attempt, so this is once per HTTP attempt. http.fetch and the
+	// --bench-svc-url fall-through are not recorded: the guest chooses `service`
+	// on those, and recording it would publish an unbounded label. cleat#4515 S5.
 	if !(service == "http" && operation == "fetch") {
 		if d, ok := c.serviceEndpoints[service]; ok {
-			// The GRANT comes first: an ungranted tenant learns nothing about
-			// the service's operations list, and no secret is resolved for a
-			// call that is going to be refused. cleat#4515 S4.
-			if err := c.requireGrant(ctx, d, service); err != nil {
-				return "", err
-			}
-			if err := d.permits(service, operation); err != nil {
-				return "", err
-			}
-			// Row 18. BEFORE resolveSecrets, so a name the allowlist refuses
-			// is never resolved, never put into the request and never dialled.
-			if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
-				return "", err
-			}
+			started := time.Now()
+			body, att, err := c.callDeclared(ctx, d, service, operation, requestJSON, idempotencyKey)
+			c.settleServiceCall(ctx, "declared service call", service, att, time.Since(started))
+			return body, err
 		}
 	}
 	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
@@ -503,15 +576,9 @@ func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJ
 	if service == "http" && operation == "fetch" {
 		return c.handleHTTPFetch(ctx, requestJSON, idempotencyKey)
 	}
-	// A REGISTERED ENDPOINT WINS OVER THE CATCH-ALL, so adding one changes
-	// nothing for a deployment that has none. --bench-svc-url stays what it was:
-	// a single forwarder for every service, which a benchmark wants and a real
-	// deployment does not.
-	if d, ok := c.serviceEndpoints[service]; ok {
-		return c.forwardToService(ctx, d, service, operation, requestJSON, idempotencyKey)
-	}
 	if c.benchSvcURL != "" {
-		return c.forwardToService(ctx, serviceDecl{base: c.benchSvcURL, grants: serviceGrantsOpen, legacy: true}, service, operation, requestJSON, idempotencyKey)
+		body, _, err := c.forwardToService(ctx, serviceDecl{base: c.benchSvcURL, grants: serviceGrantsOpen, legacy: true}, service, operation, requestJSON, idempotencyKey)
+		return body, err
 	}
 	// Names the way out, because "not configured" without it sends a reader to
 	// look for a plugin they do not need to write.
@@ -519,6 +586,34 @@ func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJ
 		"service %s.%s not configured: no endpoint registered. Register one with "+
 			"--service-endpoints %s=https://your-service, or implement it as a plugin",
 		service, operation, service))
+}
+
+// callDeclared runs a registered service's pre-dial refusals in their S1-S4
+// order, then dials. Every return names its outcome; the first reached wins.
+//
+// THE OPERATIONS ALLOWLIST COMES BEFORE a tenant secret is substituted into a
+// request that is then refused and before any dial. A registered endpoint wins
+// over the --bench-svc-url catch-all. cleat#4515.
+func (c *dbServiceCaller) callDeclared(ctx context.Context, d serviceDecl, service, operation, requestJSON, idempotencyKey string) (string, serviceAttempt, error) {
+	// The GRANT comes first: an ungranted tenant learns nothing about the
+	// service's operations list, and no secret is resolved for a call that is
+	// going to be refused. cleat#4515 S4.
+	if err := c.requireGrant(ctx, d, service); err != nil {
+		return "", settled(grantOutcome(err), 0), err
+	}
+	if err := d.permits(service, operation); err != nil {
+		return "", settled(prometheus.ServiceCallRefused, 0), err
+	}
+	// Row 18. BEFORE resolveSecrets, so a name the allowlist refuses is never
+	// resolved, never put into the request and never dialled.
+	if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
+		return "", settled(prometheus.ServiceCallRefused, 0), err
+	}
+	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
+	if err != nil {
+		return "", settled(prometheus.ServiceCallRefused, 0), err
+	}
+	return c.forwardToService(ctx, d, service, operation, requestJSON, idempotencyKey)
 }
 
 // resolveSecrets substitutes ${secret:name} in a request on its way to the
@@ -647,14 +742,14 @@ func refuseDotSegments(service, operation string) error {
 // else here was already right for the job: the conventional route, the trace
 // header, the idempotency key, and an error classification that decides whether
 // the engine retries.
-func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, service, operation, requestJSON, idempotencyKey string) (string, error) {
+func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, service, operation, requestJSON, idempotencyKey string) (string, serviceAttempt, error) {
 	if err := refuseDotSegments(service, operation); err != nil {
-		return "", err
+		return "", settled(prometheus.ServiceCallRefused, 0), err
 	}
 	target := d.requestURL(service, operation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
-		return "", engine.NewPermanentError(service+"."+operation, "", fmt.Errorf("create request: %w", err))
+		return "", settled(prometheus.ServiceCallRefused, 0), engine.NewPermanentError(service+"."+operation, "", fmt.Errorf("create request: %w", err))
 	}
 	plugin.SetTraceparent(req, c.traceID)
 	req.Header.Set("Content-Type", "application/json")
@@ -666,7 +761,7 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 	// The operator credential and the three caller-identity headers (S3). A
 	// refusal here is PERMANENT and happens before the dial.
 	if err := c.applyServiceHeaders(req, d); err != nil {
-		return "", err
+		return "", settled(prometheus.ServiceCallRefused, 0), err
 	}
 	// GUARDED, AND PER CALL RATHER THAN POOLED, which reverses the trade this
 	// used to make. It held a package-level http.Client with a bare
@@ -717,13 +812,13 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 	t0 := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", engine.NewTransientError(service+"."+operation, "", err)
+		return "", settled(transportOutcome(err), 0), engine.NewTransientError(service+"."+operation, "", err)
 	}
 	defer resp.Body.Close()
 	limit := d.responseLimit()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return "", engine.NewTransientError(service+"."+operation, "", fmt.Errorf("read response: %w", err))
+		return "", settled(transportOutcome(err), resp.StatusCode), engine.NewTransientError(service+"."+operation, "", fmt.Errorf("read response: %w", err))
 	}
 	op := service + "." + operation
 	switch {
@@ -731,30 +826,31 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 		// Permanent. Names the status and the word redirect; Location is NOT
 		// copied, because the service chose it and this text is written into
 		// history.
-		return "", engine.NewPermanentError(op, "", fmt.Errorf(
+		return "", settled(prometheus.ServiceCallRedirect, resp.StatusCode), engine.NewPermanentError(op, "", fmt.Errorf(
 			"service %s.%s answered %d, a redirect; a registered service call does not follow redirects",
 			service, operation, resp.StatusCode))
 	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusCreated,
 		resp.StatusCode == http.StatusNonAuthoritativeInfo, resp.StatusCode == http.StatusNoContent:
 		if int64(len(body)) > limit {
-			return "", engine.NewPermanentError(op, "", fmt.Errorf(
+			return "", settled(prometheus.ServiceCallOversize, resp.StatusCode), engine.NewPermanentError(op, "", fmt.Errorf(
 				"response body from service %s.%s is larger than the %d-byte cap", service, operation, limit))
 		}
 		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
 			body = []byte("null") // a typed call unmarshals this into its zero value; "" fails to
 		}
 		slog.Debug("BENCH-SVC-CALL", "duration_ms", time.Since(t0).Milliseconds(), "body_bytes", len(body))
-		return string(body), nil
+		return string(body), settled(prometheus.ServiceCallOK, resp.StatusCode), nil
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 		// 202 is "accepted", not a result; 205, 206, 207... are not a final result either.
-		return "", engine.NewPermanentError(op, "", fmt.Errorf(
+		return "", settled(prometheus.ServiceCallClientError, resp.StatusCode), engine.NewPermanentError(op, "", fmt.Errorf(
 			"service %s.%s answered %d, which is not a result: a durable call takes 200, 201, 203 or 204",
 			service, operation, resp.StatusCode))
 	default:
 		if int64(len(body)) > limit {
 			body = body[:int(limit)] // an error status keeps the cut it always had
 		}
-		return "", serviceStatusError(resp.StatusCode, body)
+		serr := serviceStatusError(resp.StatusCode, body)
+		return "", settled(statusErrorOutcome(serr), resp.StatusCode), serr
 	}
 }
 
@@ -905,20 +1001,36 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 			service, operation, service)
 	}
 
+	// A replay is an HTTP attempt of the same call, so it settles like one
+	// (cleat#4515 S5): att is set before each return below and recorded when the
+	// method exits. The two returns above set none, so they record nothing:
+	// neither is an attempt at a declared service. ResolveCall is not recorded:
+	// it dials the operator's fixed lookup operation, a question about a call.
+	// The client stays in this method, not a helper, because
+	// TestDurableCallClientSitesDeriveTheirTimeoutRatherThanHardcodingOne reads it here.
+	var att serviceAttempt
+	started := time.Now()
+	defer func() {
+		c.settleServiceCall(ctx, "declared service replay", service, att, time.Since(started))
+	}()
+
 	// The grant is checked BEFORE any secret is resolved and before any dial,
 	// like the first dispatch. A refusal here leaves the call [AMBIGUOUS] --
 	// IdempotencyReplayCannotSay with the error -- until the operator re-grants
 	// or resolves it. cleat#4515 S4, design section 4.
 	if err := c.requireGrant(ctx, d, service); err != nil {
+		att = settled(grantOutcome(err), 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
 	if err := refuseDotSegments(service, operation); err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 	// An operation outside the declared list is "cannot say" with that error,
 	// before any secret is resolved and before any dial.
 	if err := d.permits(service, operation); err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 	// Row 18 applies to the replay too: it re-sends the same body, so an
@@ -926,6 +1038,7 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	// replaying. Checked before resolveSecrets, so a refused name is never
 	// resolved or sent.
 	if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
@@ -939,12 +1052,14 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	// contract resolveSecrets's own doc comment states for call().
 	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
 	if err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
 	target := d.requestURL(service, operation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: create request: %w", service, operation, err)
 	}
 	plugin.SetTraceparent(req, c.traceID)
@@ -955,6 +1070,7 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	// The operator credential and the caller identity (S3, row 17), via the
 	// same helper as the other two callers. A refusal is "cannot say".
 	if err := c.applyServiceHeaders(req, d); err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 	// Same per-call, egress-guarded client as forwardToService and
@@ -974,27 +1090,42 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		// A transport failure answers nothing about the call's outcome --
 		// cannot say, not an error the caller must propagate. Same reasoning
 		// as ResolveCall's identical branch.
+		att = settled(transportOutcome(err), 0)
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: %w", service, operation, err)
 	}
 	defer resp.Body.Close()
 	limit := d.responseLimit()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
+		att = settled(transportOutcome(err), resp.StatusCode)
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: read response: %w", service, operation, err)
 	}
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusCreated, http.StatusNonAuthoritativeInfo, http.StatusNoContent:
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		att = settled(prometheus.ServiceCallRedirect, resp.StatusCode)
+		return "", engine.IdempotencyReplayCannotSay, nil
+	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated ||
+		resp.StatusCode == http.StatusNonAuthoritativeInfo || resp.StatusCode == http.StatusNoContent:
 		if int64(len(body)) > limit {
+			att = settled(prometheus.ServiceCallOversize, resp.StatusCode)
 			return "", engine.IdempotencyReplayCannotSay, fmt.Errorf(
 				"idempotency-key replay for %s.%s: response body is larger than the %d-byte cap", service, operation, limit)
 		}
 		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
 			body = []byte("null")
 		}
+		att = settled(prometheus.ServiceCallOK, resp.StatusCode)
 		return string(body), engine.IdempotencyReplayResolved, nil
-	case http.StatusConflict:
+	case resp.StatusCode == http.StatusConflict:
+		att = settled(prometheus.ServiceCallClientError, resp.StatusCode)
 		return "", engine.IdempotencyReplayRetryLater, nil
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		// Same as the first dispatch: 202, 205 ... are not a result (permanent).
+		att = settled(prometheus.ServiceCallClientError, resp.StatusCode)
+		return "", engine.IdempotencyReplayCannotSay, nil
 	default:
+		// A pure classification call; its error is discarded, the replay answers CannotSay.
+		att = settled(statusErrorOutcome(serviceStatusError(resp.StatusCode, body)), resp.StatusCode)
 		return "", engine.IdempotencyReplayCannotSay, nil
 	}
 }
@@ -4414,6 +4545,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		workflowName:       wf.DefName,
 		secrets:            w.secrets,
 		serviceCallTimeout: durableCallClientTimeout(w.heartbeatInterval),
+		metrics:            w.Metrics,
 	}
 	engineOpts := []engine.EngineOption{
 		engine.WithSignalStore(execStore.(engine.SignalStore)),
