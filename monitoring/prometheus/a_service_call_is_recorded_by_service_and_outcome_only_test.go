@@ -63,7 +63,10 @@ func labelNames(s scrapedSample) []string {
 func TestServiceCallOutcomesAreTheEightOfTheDesign(t *testing.T) {
 	want := []string{"ok", "client_error", "server_error", "timeout", "refused", "not_granted", "redirect", "oversize"}
 	var got []string
-	for _, o := range ServiceCallOutcomes() {
+	for _, o := range []ServiceCallOutcome{
+		ServiceCallOK, ServiceCallClientError, ServiceCallServerError, ServiceCallTimeout,
+		ServiceCallRefused, ServiceCallNotGranted, ServiceCallRedirect, ServiceCallOversize,
+	} {
 		got = append(got, o.String())
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {

@@ -1151,14 +1151,6 @@ var (
 	ServiceCallOversize    = ServiceCallOutcome{"oversize"}
 )
 
-// ServiceCallOutcomes returns the eight outcomes, in design order.
-func ServiceCallOutcomes() []ServiceCallOutcome {
-	return []ServiceCallOutcome{
-		ServiceCallOK, ServiceCallClientError, ServiceCallServerError, ServiceCallTimeout,
-		ServiceCallRefused, ServiceCallNotGranted, ServiceCallRedirect, ServiceCallOversize,
-	}
-}
-
 // RecordServiceCall records ONE declared-service attempt: one increment of
 // cleat_service_calls_total and one observation of
 // cleat_service_call_duration_seconds, each labelled exactly service and
