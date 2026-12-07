@@ -25,19 +25,19 @@ import (
 
 var _ ChangeFeedReader = (*MySQLStore)(nil)
 
-// probeMySQLChangeFeedIdentity returns @@server_uuid, or "" with refused=true when the server refuses the statement with an access-denied error (1142 or 1227).
-// Any other error is returned. UNMEASURED: which code a real refusal of `SELECT @@server_uuid` returns; stock MySQL 8.4 answers it for a login with no global
+// probeMySQLChangeFeedIdentity returns @@server_uuid, or "" with refusedCode set to the MySQL error number (1142 or 1227) when the server refuses the statement
+// with an access-denied error. Any other error is returned. UNMEASURED: which code a real refusal of `SELECT @@server_uuid` returns; stock MySQL 8.4 answers it for a login with no global
 // privilege. A managed service that refuses it with another code gets an error from the read, not the fallback: the loud direction.
-func probeMySQLChangeFeedIdentity(ctx context.Context, db *sql.DB, stmt string) (identity string, refused bool, err error) {
+func probeMySQLChangeFeedIdentity(ctx context.Context, db *sql.DB, stmt string) (identity string, refusedCode uint16, err error) {
 	err = db.QueryRowContext(ctx, stmt).Scan(&identity)
 	if err != nil {
 		var me *mysql.MySQLError
 		if errors.As(err, &me) && (me.Number == 1142 || me.Number == 1227) {
-			return "", true, nil
+			return "", me.Number, nil
 		}
-		return "", false, err
+		return "", 0, err
 	}
-	return identity, false, nil
+	return identity, 0, nil
 }
 
 // mysqlReadChangesSQL reads the switch, the counter, the tenant's low-water mark and one page of rows in ONE statement. Arguments, in order of appearance (MySQL
@@ -76,17 +76,17 @@ func (s *MySQLStore) ReadChanges(ctx context.Context, req ChangeFeedRead) (Chang
 	if req.mysqlIdentitySQL != "" {
 		stmt = req.mysqlIdentitySQL
 	}
-	identity, refused, err := probeMySQLChangeFeedIdentity(ctx, s.db, stmt)
+	identity, refusedCode, err := probeMySQLChangeFeedIdentity(ctx, s.db, stmt)
 	if err != nil {
 		return zero, fmt.Errorf("read change feed: epoch probe: %w", err)
 	}
 	branch := "allowed"
-	if refused {
+	if refusedCode != 0 {
 		branch = "refused"
 	}
 	if prev, loaded := changeFeedProbeLogged.Swap(s.db, branch); !loaded || prev != branch {
-		if refused {
-			s.log().InfoContext(ctx, "change feed epoch probe: refused (MySQL error 1142 or 1227): the epoch is the feed's own UUID, and a restore is not detected")
+		if refusedCode != 0 {
+			s.log().InfoContext(ctx, fmt.Sprintf("change feed epoch probe: refused (MySQL error %d): the epoch is the feed's own UUID, and a restore is not detected", refusedCode))
 		} else {
 			s.log().InfoContext(ctx, "change feed epoch probe: allowed")
 		}
