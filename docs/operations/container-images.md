@@ -123,11 +123,36 @@ fails if a built image does not carry them.
 ## When a develop or rc tag is missing
 
 `develop-image.yml` runs once per push to `develop` and to a `release/**`
-branch. If a run failed, or a commit landed before the workflow existed, that
-commit has no image. A maintainer can publish the current head by dispatching
-the workflow on that branch (`gh workflow run develop-image.yml --ref develop`,
-or `--ref release/v0.5.0`). A dispatch on any other ref is refused before
-anything is pushed, and the tag prefix is chosen from the ref alone.
+branch, in two jobs. **Verify the commit being published landed through develop or
+a pull request** is the landed-sha gate. **Publish cleat-worker image
+(linux/amd64, linux/arm64)** runs only if Verify passed. A commit has no image if
+it landed before the workflow existed, or if its run failed. **The repair depends
+on which job and which step failed**, and one of the two repairs below is
+refused outright for one class of failure. Both the job and the step appear in
+the run's job list, and in the notifier issue's `Failed jobs:` line as
+`<job> (step: <step>)`. The `REFUSED:` or `UNMEASURED:` line that separates the
+Verify rows is in the log of the `Judge the commit` step, not in the issue: open
+that step's log.
+
+| the run shows | what happened | what repairs it |
+|---|---|---|
+| Verify succeeded, and Publish failed or timed out in any step not in the last row: `Build and push cleat-worker image (linux/amd64, linux/arm64)`, `Build and push cleat-worker image (retry after a failed attempt)`, `Checkout`, `Set up QEMU for the arm64 image leg`, `Set up Docker Buildx`, `Log in to ghcr.io`, `Compute cleat-worker image labels`, or `Is this rc image already published?` ("could not tell whether … exists", meaning the registry could not be read) | **Case A**: the publish job failed without refusing anything | a re-run of that run (that commit), or a dispatch (the branch's current head). If it fails again for the same reason, see Case A |
+| Verify failed in `Judge the commit` with a `REFUSED:` line. Publish was skipped | **Case B**: the gate refused the commit, and nothing was built | **neither a re-run nor a dispatch**, while the commit is refused. See Case B |
+| Verify failed in `Judge the commit` with an `UNMEASURED:` line. Publish was skipped | the check could not establish anything about the commit | a re-run, when the API could not be read. Two exceptions: `walked 50 merged PRs … without reaching an ancestor of develop` repeats on a re-run, so see Case B; a `dry_run` input rejection (`dry_run needs check_branch to be a release/* branch`, or `… is not a 40-char hex sha`) means you should correct the input and dispatch again |
+| Verify failed in `Self-test the gate`. Publish was skipped | the gate script at that commit fails its own self-test, which uses no network, so a re-run fails the same way | a fix to `scripts/check-rc-sha-landed.py`, landed through a pull request. A later push then runs the fixed script |
+| Verify failed in `Checkout the gate script only`, or timed out, with neither `REFUSED:` nor `UNMEASURED:`. Publish was skipped | the check broke before it judged anything | a re-run |
+| Publish failed in `Refuse anything but develop and release/**`, `Refuse a release branch that nothing protects`, or `Compute cleat-worker image tags` | a policy refusal about the branch or ref, not a build failure | fix the cause the step's error names. A re-run or dispatch is refused again while it stands. For an unprotected release branch, see "Only a protected `release/**` branch publishes" above. If the log shows the API call itself failing rather than the refusal message, re-run |
+
+A failure in `Move the develop tag if this is still develop's head` comes after
+the sha tags are pushed: only `:develop` is stale, and a re-run or the next push
+to `develop` moves it. Any other Publish failure that does not refuse is Case A.
+A dispatch on any other ref is refused before anything is pushed, and the tag
+prefix is chosen from the ref alone.
+
+On a push, Case B can happen only on a `release/**` branch: on any other ref,
+`Judge the commit` reports that the gate does not apply and passes. A `dry_run`
+dispatch judges the branch and commit it names from any ref, and refusing is its
+purpose. (Read 2026-12-07, `develop-image.yml`, step `Judge the commit`.)
 
 A failed or timed-out push run opens, or comments on, a tracking issue labelled
 `area/ci` and titled `[develop-image] image publish failed on <branch>`
@@ -136,6 +161,80 @@ sha tags (short and full) that may be missing, and the jobs and steps that faile
 a failure in the step that moves `:develop` is reported as that, because the sha tags
 are already pushed by then. A failed
 `workflow_dispatch` run is not reported: whoever dispatched it is reading it.
+Its `Recovery:` line (the dispatch command, which publishes the branch's current
+head) is right for Case A only, and it already says that a commit that is not the
+head stays without an image. The line is printed for every failure, so a gate
+refusal is reported with Verify in `Failed jobs:` (step `Judge the commit`)
+followed by the same dispatch line, and the issue does not carry the `REFUSED:`
+text. Measured 2026-12-07 on issue cleat#4812's body. For a gate refusal, and for
+every row of the table other than Case A, use the table, not the issue's
+recovery line. Teaching the notifier to tell the cases apart is a separate
+workflow change that has not been made.
+
+### Case A: the publish job failed without refusing
+
+Measured 2026-12-07, run `46674348013` (`develop`, `891418e4`, cleat#4689):
+Verify succeeded, and Publish failed in step `Build and push cleat-worker image
+(linux/amd64, linux/arm64)` with `… mirror.gcr.io … 429 Too Many Requests`, a
+registry throttle. That run predates cleat#4818, which added a retry of a failed
+first build attempt in the same job, in `Build and push cleat-worker image (retry
+after a failed attempt)` (Read 2026-12-07, `develop-image.yml`), so on a current
+run the failing step may be the retry. Setup steps and the registry read in
+`Is this rc image already published?` belong here too.
+
+There are two repairs, and they publish different commits:
+
+- `gh run rerun <run-id> --failed` rebuilds **that** commit, with the workflow
+  file as it was at that commit; a run from before cleat#4818 gets no retry step.
+  GitHub allows a re-run only within 30 days of the run (Read, GitHub's
+  re-run documentation; not measured here).
+- `gh workflow run develop-image.yml --ref <branch>` publishes the branch's
+  **current head** only. If the failed commit is not the head and its run cannot
+  be re-run, it stays without an image.
+
+If the same step fails again for the same reason, a re-run or a dispatch will
+not help: the cause is in the commit or its inputs (the Dockerfile and what it
+pulls, or `scripts/oci_image_labels.py` for the labels step), so fix it and
+push. The Dockerfile's inputs also change without a commit (apt packages, the
+base image), so a build that fails repeatedly may need a Dockerfile fix even
+though the commit did not cause it. A registry throttle like cleat#4689's is the
+transient kind.
+
+### Case B: the landed-sha gate refused the commit
+
+Measured 2026-12-07, run `47823560932` (`release/v0.7.0`, `723e2640`,
+cleat#4812): Verify failed in step `Judge the commit` with `REFUSED:
+723e2640ec302dcc43abba6566391f590a728028 on release/v0.7.0 has not landed
+through develop or a pull request.` Publish was skipped. Nothing was built or
+pushed.
+
+**While the commit is refused, do not re-run and do not dispatch.** A re-run
+judges the same sha by the same rules. A dispatch on that branch judges the
+branch's head (Read, `develop-image.yml`, step `Judge the commit`): if the head
+is the refused commit it is refused identically, and if the head is a later
+merge commit whose first-parent chain runs through the refused commit it is
+refused too, with `… is on top of a commit that never landed.` (Measured
+2026-12-07, run `47832456822`, `release/v0.7.0` at `652a2f56`.)
+
+What "landed" means is in "Only a commit that landed the sanctioned way
+publishes" above, and `scripts/check-rc-sha-landed.py` is the judge. The
+operational consequence is that on a branch created at an unlanded commit, no
+later merge on that branch lands while that commit is not an ancestor of
+`develop`; the route is a new release branch created at a landed commit. See
+[the landing rules](../project/release-process.md#the-release-branch-starts-at-a-commit-that-has-landed),
+which record the 0.7.0 case.
+
+In practice a refused sha stays without an image, and a later landed head is
+published instead. A back-merge that makes it an ancestor of `develop` is a
+maintainer's decision about the release, not a recovery step. The judge reads
+the repository live, so once the commit is an ancestor of `develop`, a re-run
+(within 30 days) or a dispatch while it is still the head publishes it.
+
+`UNMEASURED:` instead of `REFUSED:` (exit status `2`) says nothing about the
+commit (Read, the script and `develop-image.yml`). It has three causes: the
+check could not read the API, so re-run; the walk ran out of its bound, which a
+re-run repeats, so treat it like a refusal until the branch is rebuilt on a
+landed base; or a `dry_run` input was rejected, so correct it and dispatch again.
 
 To exercise the landed-sha gate without publishing, dispatch on `develop` with
 `dry_run` set and name the branch and commit to judge:
