@@ -1,4 +1,0 @@
----
-section: added
----
-- **`GET /api/workflows/changes` reads the change feed, on PostgreSQL (cleat#4553).** A consumer polls `?def_name=<name>&after=<cursor|latest>` and gets each change to a run's published state and status, with a per-run `change_seq` and a `next` cursor to resume from. Delivery is at least once and one run's changes can arrive out of order, so a consumer applies a change by its `change_seq`, not by the order it arrived in. A cursor from before the feed was switched off and on answers `410`, and a feed that is switched off answers `409`. It needs `admin.change_feed_enable` to be called first, and it is not served on MySQL, SQL Server or a sharded worker (`501`). `wait` and the retention window are not in this release. The route records its request in the audit log with the definition name, the limit and whether the cursor was `latest`, and so a tenant request's audit row now carries metadata a handler notes. See `docs/reference/change-feed.md`.
