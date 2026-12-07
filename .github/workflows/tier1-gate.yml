@@ -1146,7 +1146,11 @@ jobs:
     needs: [tier1-coverage, tier1-engine, tier1-rest, edit-gate]
     if: ${{ always() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # cleat#4766: on a rerun attempt this job was CANCELLED at 5m15s although every one
+    # of its steps had already concluded `success` (run 47231572624 attempt 2, job
+    # 144736879919: eight steps success, job conclusion cancelled). Raising the cap is
+    # insurance, NOT the proven fix; read the patch header before relying on it.
+    timeout-minutes: 10
     steps:
       # A required context must still report SUCCESS on a body edit: a
       # `skipped` one beside its `success` twin leaves the PR un-mergeable
