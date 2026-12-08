@@ -59,8 +59,7 @@ func TestMSSQLOneTransactionThatChangesARunTwiceEmitsOneRow(t *testing.T) {
 
 	t.Run("b: create then update", func(t *testing.T) {
 		rig.t = t
-		var r *mssqlFeedFullRow
-		r = rig.expectDelta(obs, "create then update in one transaction", "tx-b", 1, func() error {
+		r := rig.expectDelta(obs, "create then update in one transaction", "tx-b", 1, func() error {
 			inTx(t, "b",
 				[]any{`INSERT INTO dbo.workflow_instances (id, def_name, def_version, tenant_id) VALUES (@p1, N'feed-once', 1, @p2)`, "tx-b", A},
 				[]any{setStatus, "tx-b"})
