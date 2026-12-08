@@ -149,13 +149,12 @@ jobs:
           # one goroutine, no database, nothing for a race detector to find.
           # Each is still run, without -race, by a required job that gates
           # every PR: TestMSSQLTenantScopedTablesAreQueriedWithATenantPredicate
-          # in `Tier 1 Engine Shard 1/4` and
-          # TestMySQLTenantScopedTablesAreQueriedWithATenantPredicate in
-          # `Tier 1 Engine Shard 2/4` (both under the required `Tier 1 Gate`),
+          # in the four `Tier 1 Engine Shard */8` jobs (shards 1-4 of 8, by
+          # the same hash; both under the required `Tier 1 Gate`),
           # and both again in the Multi-DB engine shards (`Layer 3 — Multi-DB`,
           # also required).
           # Re-derive the shard of a name with
-          # `scripts/tier-gate.sh --list-shard I/4 --engine-buckets 2`.
+          # `scripts/tier-gate.sh --list-shard I/8 --engine-buckets 4`.
           #
           # `-skip` prints no `--- SKIP` line, so these two are invisible here
           # rather than merely unrun. That is deliberate and it is why this
