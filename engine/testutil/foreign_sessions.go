@@ -2,13 +2,16 @@ package testutil
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Foreign sessions: who ELSE is connected to this test database.
@@ -158,22 +161,211 @@ const AllowForeignSessionsEnv = "CLEAT_TEST_ALLOW_FOREIGN_SESSIONS"
 
 // SampleForeignSessionsAtStart records, once per dialect per process, who else
 // was attached before this process did any work.
+//
+// It waits, bounded, for sessions of a client process that has ALREADY EXITED
+// to detach before judging (cleat#4463). Under `go test -p 1` the previous
+// package binary has exited by the time this process starts, but the server
+// reaps its sessions asynchronously, so a single snapshot taken at once saw
+// that package's own corpses as a foreign client and refused every TestDB in
+// the process. See sampleAfterExitedClientsDetach for what is and is not waited
+// for.
 func SampleForeignSessionsAtStart(dialect Dialect) {
 	o, _ := atStartOnce.LoadOrStore(dialect, &sync.Once{})
 	o.(*sync.Once).Do(func() {
 		reserveProbeConnection(dialect)
-		foreign, basis, ok := ForeignSessions(dialect)
-		switch {
-		case !ok:
-			atStartCount.Store(dialect, "could not tell ("+basis+")")
-		case len(foreign) == 0:
-			atStartCount.Store(dialect, "none")
-		default:
-			atStartCount.Store(dialect, fmt.Sprintf("%d session(s): %s",
-				len(foreign), strings.Join(foreign, "; ")))
-			atStartForeign.Store(dialect, foreign)
-		}
+		recordAtStart(dialect, sampleAfterExitedClientsDetach(dialect))
 	})
+}
+
+var (
+	// cleat#4463 measured the tagged sessions of the previous package binary
+	// gone 0.15s after it exited on a quiet back-to-back run, and still visible
+	// 1.23s after it in the gate. How long they linger under gate load was not
+	// measured; 10s is a bound chosen with room over 1.23s, not a measured
+	// maximum.
+	exitedClientWaitBound           = 10 * time.Second
+	exitedClientWaitPoll            = 100 * time.Millisecond
+	exitedClientWaitLog   io.Writer = os.Stderr // the wait prints here; tests swap in a buffer
+	// exitedClientWaitHook is a test hook, nil in production. It is called with
+	// the 1-based number of the snapshot just taken, AFTER that snapshot has been
+	// partitioned and found to hold only exited-process sessions, and BEFORE the
+	// bound check and the sleep. So a hook that changes the sessions at snapshot n
+	// is first seen by snapshot n+1. It is not called for a snapshot that was
+	// clean, could-not-tell, or held someone else; it IS called for the
+	// snapshot on which the bound runs out, just before that ends the sample.
+	exitedClientWaitHook func(snapshot int)
+
+	// exitedClientPS is the ps binary clientProcessExited runs. A variable for the
+	// same reason selfPID is: a test has to be able to make the lookup fail for a
+	// reason OTHER than "no such process" and check that it does not grant a wait.
+	exitedClientPS = "ps"
+)
+
+// clientProcessExited reports whether pid names no process on this machine now.
+// True ONLY when ps ran and exited non-zero (an *exec.ExitError): it looked and
+// found nothing. Any other error -- ps missing, not executable -- returns false,
+// because "could not tell" must not grant a wait. pid <= 0 and pid == selfPID()
+// return false. A zombie is still listed by ps, so it reads as alive and is not
+// waited for; that direction fails closed.
+func clientProcessExited(pid int) bool {
+	if pid <= 0 || pid == selfPID() {
+		return false
+	}
+	//nolint:gosec // G204: fixed binary, arguments as an array, no shell. The only
+	// variable is strconv.Itoa of an int, so no string reaches the command line.
+	_, err := exec.Command(exitedClientPS, "-o", "pid=", "-p", strconv.Itoa(pid)).Output()
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr)
+}
+
+type atStartSample struct {
+	entries      []foreignSession // the FINAL snapshot -- the one judged
+	basis        string
+	ok           bool
+	snapshots    int      // >= 1
+	waited       bool     // at least one sleep happened
+	interrupted  bool     // a wait was in progress when someone else attached
+	boundReached bool     // still only exited-process sessions when the bound ran out
+	elapsed      string   // how long a completed wait took, "" if none happened
+	lastLines    []string // the last good snapshot's lines, kept if a later probe failed
+}
+
+// sampleAfterExitedClientsDetach takes the at-start snapshot, and while EVERY
+// session in it names a pid that ps ran and reported does not exist, polls
+// again until they detach, someone else attaches, the probe cannot answer, or
+// the bound runs out.
+//
+// Attribution, and why a foreign client cannot use it:
+//   - The wait never removes anything. The judgment is the same predicate over
+//     the same lines; the wait only changes WHEN the judged snapshot is taken.
+//     A session still attached when the wait ends is refused exactly as before.
+//   - A wait is granted only while every foreign session names a pid that is
+//     gone. The first snapshot holding an untagged session (pid 0), a live
+//     non-sibling process, or a pid that cannot be checked ends it, and the
+//     partition is redone on every snapshot, so a newcomer is seen at the next
+//     poll.
+//   - A deliberately spoofed tag can only cost time: a live client tagged with
+//     a dead pid gets at most the bound and is then refused as before.
+//   - A reused pid reads as alive, so it is not waited for.
+//   - One exception to "refused as before": if the probe itself cannot answer
+//     on a LATER snapshot, the wait stops and the sample is stored as "could
+//     not tell", as a first-snapshot failure always was. That is printed, and
+//     the last good snapshot's sessions are carried into the stored string.
+//   - An exited process of a DIFFERENT `go test` invocation is waited for too,
+//     since ps cannot tell a dead sibling from a dead stranger. That is safe:
+//     the other invocation's next binary is the newcomer and its own gate sees
+//     our live sessions.
+//
+// With AllowForeignSessionsEnv set it takes one snapshot and does not wait.
+func sampleAfterExitedClientsDetach(dialect Dialect) atStartSample {
+	var s atStartSample
+	logf := func(format string, args ...any) {
+		fmt.Fprintf(exitedClientWaitLog, "cleat#4463: %s: "+format+"\n", append([]any{dialect}, args...)...)
+	}
+	start := time.Now()
+	for {
+		s.entries, s.basis, s.ok = foreignSessionEntries(dialect)
+		s.snapshots++
+		if os.Getenv(AllowForeignSessionsEnv) != "" {
+			return s
+		}
+		if !s.ok {
+			if s.snapshots > 1 {
+				logf("stopped waiting: could not tell (%s); the last answer was %d session(s) of exited process(es): %s",
+					s.basis, len(s.lastLines), strings.Join(s.lastLines, "; "))
+			}
+			return s
+		}
+		if len(s.entries) == 0 {
+			if s.waited {
+				s.elapsed = time.Since(start).Round(10 * time.Millisecond).String()
+				logf("they detached after %s (%d snapshots)", s.elapsed, s.snapshots)
+			}
+			return s
+		}
+		// Partition this snapshot. The cache is fresh for each one, so ps runs
+		// once per distinct pid, not once per session.
+		cache := map[int]bool{}
+		var other []foreignSession
+		var pids []string
+		for _, e := range s.entries {
+			gone, seen := cache[e.pid]
+			if !seen {
+				gone = clientProcessExited(e.pid)
+				cache[e.pid] = gone
+				if gone {
+					pids = append(pids, strconv.Itoa(e.pid))
+				}
+			}
+			if !gone {
+				other = append(other, e)
+			}
+		}
+		if len(other) > 0 {
+			if s.snapshots > 1 {
+				s.interrupted = true
+				logf("stopped waiting: %d session(s) not attributable to an exited process attached:", len(other))
+				for _, e := range other {
+					fmt.Fprintf(exitedClientWaitLog, "  %s\n", e.line)
+				}
+			}
+			return s
+		}
+		if s.snapshots == 1 {
+			logf("waiting up to %s for %d session(s) of exited client process(es) %s to detach before judging who else is attached:",
+				exitedClientWaitBound, len(s.entries), strings.Join(pids, ","))
+			for _, e := range s.entries {
+				fmt.Fprintf(exitedClientWaitLog, "  %s\n", e.line)
+			}
+		}
+		s.lastLines = s.lastLines[:0]
+		for _, e := range s.entries {
+			s.lastLines = append(s.lastLines, e.line)
+		}
+		if exitedClientWaitHook != nil {
+			exitedClientWaitHook(s.snapshots)
+		}
+		if time.Since(start) >= exitedClientWaitBound {
+			s.boundReached = true
+			logf("still attached after %s; judging them foreign", exitedClientWaitBound)
+			return s
+		}
+		time.Sleep(exitedClientWaitPoll)
+		s.waited = true
+	}
+}
+
+// recordAtStart stores what the sample judged: the string
+// ForeignSessionsAtStart reports and, if anyone was foreign, the lines
+// RefuseIfForeignSessionsAtStart refuses on.
+func recordAtStart(dialect Dialect, s atStartSample) {
+	switch {
+	case !s.ok:
+		msg := "could not tell (" + s.basis + ")"
+		if s.snapshots > 1 && len(s.lastLines) > 0 {
+			msg += fmt.Sprintf("; after waiting, the last answer was %d session(s) of exited process(es): %s",
+				len(s.lastLines), strings.Join(s.lastLines, "; "))
+		}
+		atStartCount.Store(dialect, msg)
+	case len(s.entries) == 0:
+		if s.waited {
+			atStartCount.Store(dialect, fmt.Sprintf("none (after waiting %s for sessions of exited process(es) to detach)", s.elapsed))
+		} else {
+			atStartCount.Store(dialect, "none")
+		}
+	default:
+		lines := make([]string, 0, len(s.entries))
+		for _, e := range s.entries {
+			l := e.line
+			if s.boundReached {
+				l += fmt.Sprintf(" -- client process %d has exited and this session was still attached after waiting %s (cleat#4463)",
+					e.pid, exitedClientWaitBound)
+			}
+			lines = append(lines, l)
+		}
+		atStartCount.Store(dialect, fmt.Sprintf("%d session(s): %s", len(lines), strings.Join(lines, "; ")))
+		atStartForeign.Store(dialect, lines)
+	}
 }
 
 // ForeignSessionsAtStart reports what SampleForeignSessionsAtStart saw.
@@ -219,8 +411,9 @@ var selfPPID = os.Getppid
 //
 // Fails CLOSED: if the pid cannot be resolved -- a client on another host, a
 // process that has already exited -- this returns false and the session counts
-// as foreign. An unresolvable pid is the one we know least about, and this gate
-// refuses rather than warns.
+// as foreign. That still holds; the at-start sample now waits, bounded, for
+// such sessions to detach before judging (cleat#4463). An unresolvable pid is
+// the one we know least about, and this gate refuses rather than warns.
 func isSiblingTestProcess(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -341,6 +534,25 @@ func tagPostgresDSN(dsn string) string {
 // one question that moment needed answered. A connection claimed before the
 // suite could have exhausted anything survives that.
 func ForeignSessions(dialect Dialect) (foreign []string, basis string, ok bool) {
+	entries, basis, ok := foreignSessionEntries(dialect)
+	for _, e := range entries {
+		foreign = append(foreign, e.line)
+	}
+	return foreign, basis, ok
+}
+
+// foreignSession is one line of ForeignSessions plus the client pid it was
+// attributed to: 0 when the session names no pid we can recover (an untagged
+// PostgreSQL session, a MySQL session with no _pid, host_process_id 0).
+type foreignSession struct {
+	line string
+	pid  int
+}
+
+// foreignSessionEntries is ForeignSessions with the attributed pid kept. The
+// pid is computed ONCE per session and used both for the sibling exemption and
+// for the stored value, so the two cannot diverge.
+func foreignSessionEntries(dialect Dialect) (foreign []foreignSession, basis string, ok bool) {
 	db, closeAfter, err := probeConnection(dialect)
 	if err != nil {
 		return nil, fmt.Sprintf("could not open a connection to ask (%v)", err), false
@@ -416,11 +628,12 @@ func ForeignSessions(dialect Dialect) (foreign []string, basis string, ok bool) 
 			}
 			// A sibling package binary of this same `go test` is not a
 			// stranger. Its tag carries its pid; see isSiblingTestProcess.
-			if isSiblingTestProcess(pidFromTag(app)) {
+			pid := pidFromTag(app)
+			if isSiblingTestProcess(pid) {
 				continue
 			}
-			foreign = append(foreign, fmt.Sprintf("application_name=%q from %s [%s] %s",
-				app, orUnknown(addr), state, oneLine(query)))
+			foreign = append(foreign, foreignSession{pid: pid, line: fmt.Sprintf("application_name=%q from %s [%s] %s",
+				app, orUnknown(addr), state, oneLine(query))})
 		}
 		return foreign, fmt.Sprintf("pg_stat_activity, ours identified by application_name=%q", tag), true
 
@@ -446,11 +659,15 @@ func ForeignSessions(dialect Dialect) (foreign []string, basis string, ok bool) 
 			if err := rows.Scan(&id, &host, &cmd, &cpid); err != nil {
 				continue
 			}
-			if n, err := strconv.Atoi(strings.TrimSpace(cpid)); err == nil && isSiblingTestProcess(n) {
+			n, err := strconv.Atoi(strings.TrimSpace(cpid))
+			if err != nil {
+				n = 0
+			}
+			if isSiblingTestProcess(n) {
 				continue
 			}
-			foreign = append(foreign, fmt.Sprintf("connection %d from %s, client pid %s [%s]",
-				id, orUnknown(host), orUnknown(cpid), cmd))
+			foreign = append(foreign, foreignSession{pid: n, line: fmt.Sprintf("connection %d from %s, client pid %s [%s]",
+				id, orUnknown(host), orUnknown(cpid), cmd)})
 		}
 		return foreign, fmt.Sprintf("information_schema.PROCESSLIST joined to session_connect_attrs._pid, ours is pid %d", selfPID()), true
 
@@ -495,11 +712,12 @@ func ForeignSessions(dialect Dialect) (foreign []string, basis string, ok bool) 
 			if err := rows.Scan(&sid, &host, &hpid, &prog, &status); err != nil {
 				continue
 			}
-			if isSiblingTestProcess(int(hpid)) {
+			pid := int(hpid)
+			if isSiblingTestProcess(pid) {
 				continue
 			}
-			foreign = append(foreign, fmt.Sprintf("session %d from %s, client pid %d, program %q [%s]",
-				sid, orUnknown(host), hpid, prog, status))
+			foreign = append(foreign, foreignSession{pid: pid, line: fmt.Sprintf("session %d from %s, client pid %d, program %q [%s]",
+				sid, orUnknown(host), hpid, prog, status)})
 		}
 		return foreign, fmt.Sprintf("sys.dm_exec_sessions, ours identified by host_process_id=%d", selfPID()), true
 	}
