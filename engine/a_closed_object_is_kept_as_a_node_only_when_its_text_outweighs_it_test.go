@@ -2,7 +2,6 @@ package engine
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -141,5 +140,5 @@ func TestAClosedObjectIsKeptAsANodeOnlyWhenItsTextOutweighsIt(t *testing.T) {
 	if count != 0 {
 		t.Errorf("the chain of %d levels has %d nodes, want 0: the level above a kept node must absorb it", first+1, count)
 	}
-	t.Log(fmt.Sprintf("the first single-key chain that stays a node has %d levels", first))
+	t.Logf("the first single-key chain that stays a node has %d levels", first)
 }
