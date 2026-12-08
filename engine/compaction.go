@@ -106,6 +106,18 @@ const (
 // — sleep events are handled locally in the engine and are never recorded
 // to event history, so the code is reserved/unused.
 
+// ErrCompactionRefused marks a compaction refused because of the run's own data:
+// an event the compacted state cannot represent, or history rows that do not
+// start where the stored state says they do (cleat#4318). The history stays
+// uncompacted, which costs space and loses nothing. The first two give the same
+// answer on every retry. The third usually does too, but a compaction committed
+// by another worker between this one's two reads can make it fire once on a
+// healthy run. The worker parks a run that returns this error for one skip
+// window, so that case costs one window, not a lost compaction.
+// Wrap ONLY a refusal decided from the data. A load, store, context or marshal
+// failure is transient and must never carry this.
+var ErrCompactionRefused = errors.New("compaction refused")
+
 var eventTypeToCode = map[EventType]int{
 	EventTypeCall:                  EventCodeCall,
 	EventTypeCallAttemptFailed:     EventCodeCallAttemptFailed,
@@ -480,8 +492,8 @@ func CompactWorkflowHistory(ctx context.Context, store WorkflowStore, workflowID
 	if prev != nil && events[0].Step != prev.firstRetainedStep() {
 		// The rows and the state disagree about where the history starts. Not
 		// compacting is always safe; extending a state from the wrong place is not.
-		return fmt.Errorf("compact: workflow %s history starts at step %d but its compaction state says the first retained step is %d",
-			workflowID, events[0].Step, prev.firstRetainedStep())
+		return fmt.Errorf("compact: workflow %s history starts at step %d but its compaction state says the first retained step is %d: %w",
+			workflowID, events[0].Step, prev.firstRetainedStep(), ErrCompactionRefused)
 	}
 	compactedStep := keepStep
 
@@ -616,7 +628,7 @@ func extractCompactionStateFrom(prev *CompactionState, events []EventRecord) (*C
 			// space and loses nothing.
 			return nil, fmt.Errorf("compact: event type %q has no compaction code; "+
 				"refusing to compact rather than storing it as something else "+
-				"(IMPROVEMENT-PLAN 3.217)", ev.EventType)
+				"(IMPROVEMENT-PLAN 3.217): %w", ev.EventType, ErrCompactionRefused)
 		}
 		ce := CompactedEvent{
 			Type: code,
@@ -830,7 +842,7 @@ func extractCompactionStateFrom(prev *CompactionState, events []EventRecord) (*C
 			// it is a refusal rather than a partial write.
 			return nil, fmt.Errorf("compact: event type %q maps to code %d but has "+
 				"no field-copy arm; refusing to compact rather than storing an "+
-				"empty record (IMPROVEMENT-PLAN 3.217)", ev.EventType, code)
+				"empty record (IMPROVEMENT-PLAN 3.217): %w", ev.EventType, code, ErrCompactionRefused)
 		}
 		cs.Events = append(cs.Events, ce)
 	}
