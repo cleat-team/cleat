@@ -72,6 +72,7 @@ type Metrics struct {
 	replaySteps                  metric.Int64Counter
 	calls                        metric.Int64Counter
 	callRetries                  metric.Int64Counter
+	serviceCalls                 metric.Int64Counter // declared-service attempts by service and outcome (cleat#4515 S5)
 	replayFailures               metric.Int64Counter
 	residentParks                metric.Int64Counter
 	residentRefusals             metric.Int64Counter
@@ -155,6 +156,7 @@ type Metrics struct {
 	dbQueryLatency      metric.Float64Histogram
 	workflowDuration    metric.Float64Histogram
 	pluginCallDuration  metric.Float64Histogram
+	serviceCallDuration metric.Float64Histogram // declared-service attempt duration by service and outcome (cleat#4515 S5)
 	replayDuration      metric.Float64Histogram
 	freshDuration       metric.Float64Histogram
 	pollWaitDuration    metric.Float64Histogram
@@ -275,6 +277,26 @@ func New(cfg Config) (*Metrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_call_retries_total: %w", err)
+	}
+
+	m.serviceCalls, err = meter.Int64Counter(
+		"cleat_service_calls_total",
+		metric.WithDescription("Declared-service call attempts by service and outcome (ok, client_error, server_error, timeout, refused, not_granted, redirect, oversize); one per HTTP attempt, so a call retried once counts twice. No operation label: the workflow chooses the operation"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_service_calls_total: %w", err)
+	}
+
+	m.serviceCallDuration, err = meter.Float64Histogram(
+		"cleat_service_call_duration_seconds",
+		metric.WithDescription("Declared-service call attempt duration by service and outcome"),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(
+			0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600,
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_service_call_duration_seconds: %w", err)
 	}
 
 	m.replayFailures, err = meter.Int64Counter(
@@ -1107,6 +1129,44 @@ func (m *Metrics) RecordCall(ctx context.Context, workflowName string, extraAttr
 func (m *Metrics) RecordCallRetry(ctx context.Context, extraAttrs ...attribute.KeyValue) {
 	attrs := m.mergeAttrs(extraAttrs...)
 	m.callRetries.Add(ctx, 1, metric.WithAttributes(attrs...))
+}
+
+// ServiceCallOutcome is the closed set of outcomes a declared-service call
+// attempt settles in (docs/design/declared-services.md section 7). A struct
+// with an unexported field so no caller outside this package can make a
+// ninth; the zero value is "unset" and is never recorded.
+type ServiceCallOutcome struct{ v string }
+
+// String returns the label value.
+func (o ServiceCallOutcome) String() string { return o.v }
+
+var (
+	ServiceCallOK          = ServiceCallOutcome{"ok"}
+	ServiceCallClientError = ServiceCallOutcome{"client_error"}
+	ServiceCallServerError = ServiceCallOutcome{"server_error"}
+	ServiceCallTimeout     = ServiceCallOutcome{"timeout"}
+	ServiceCallRefused     = ServiceCallOutcome{"refused"}
+	ServiceCallNotGranted  = ServiceCallOutcome{"not_granted"}
+	ServiceCallRedirect    = ServiceCallOutcome{"redirect"}
+	ServiceCallOversize    = ServiceCallOutcome{"oversize"}
+)
+
+// RecordServiceCall records ONE declared-service attempt: one increment of
+// cleat_service_calls_total and one observation of
+// cleat_service_call_duration_seconds, each labelled exactly service and
+// outcome (plus worker_id from defaultAttrs). It takes no extra attributes on
+// purpose: a caller cannot add a label, and in particular not operation, which
+// the workflow chooses. The zero outcome records nothing.
+func (m *Metrics) RecordServiceCall(ctx context.Context, service string, outcome ServiceCallOutcome, d time.Duration) {
+	if outcome.v == "" {
+		return
+	}
+	attrs := m.mergeAttrs(
+		attribute.String("service", service),
+		attribute.String("outcome", outcome.v),
+	)
+	m.serviceCalls.Add(ctx, 1, metric.WithAttributes(attrs...))
+	m.serviceCallDuration.Record(ctx, d.Seconds(), metric.WithAttributes(attrs...))
 }
 
 // RecordReplayFailure increments the replay-failures counter.

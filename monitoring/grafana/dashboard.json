@@ -1683,7 +1683,7 @@
     {
       "id": 21,
       "title": "Call Retry Rate",
-      "description": "Rate of DurableCallWithRetry retry attempts, by service/operation (a retry storm on one dependency is otherwise invisible here -- only the final success/failure of each call is in the event history)",
+      "description": "Rate of DurableCallWithRetry retry attempts, by service (a retry storm on one dependency is otherwise invisible here -- only the final success/failure of each call is in the event history)",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
@@ -1769,8 +1769,8 @@
             "uid": "$datasource"
           },
           "editorMode": "code",
-          "expr": "sum(rate(cleat_call_retries_total{namespace=~\"$namespace\"}[$__rate_interval])) by (service, operation)",
-          "legendFormat": "{{service}}.{{operation}}",
+          "expr": "sum(rate(cleat_call_retries_total{namespace=~\"$namespace\"}[$__rate_interval])) by (service)",
+          "legendFormat": "{{service}}",
           "refId": "A"
         }
       ]
