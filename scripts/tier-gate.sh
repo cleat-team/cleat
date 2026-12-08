@@ -27,7 +27,11 @@
 #                                            buckets (cleat#3301). Default E = N-1 (today's
 #                                            shape: every shard but the last is engine, the
 #                                            last is the single, unsharded rest shard) --
-#                                            omit it and nothing here changes.
+#                                            omit it and nothing here changes. With more than
+#                                            one rest bucket, N-E must equal REST_PIN_BUCKETS,
+#                                            the count the rest pins were derived for
+#                                            (cleat#4850); any other count exits 2 and says
+#                                            what to re-derive.
 #   scripts/tier-gate.sh --verify-shard-coverage N
 #                                            no DB needed: confirm the engine buckets union
 #                                            to exactly the full ./engine/... test list, and
@@ -162,445 +166,515 @@ rest_all_tests() {
   (cd "$REPO_ROOT" && go test "${REST_PACKAGES[@]}" -list '.*' 2>/dev/null) | grep -E '^Test' | LC_ALL=C sort -u
 }
 
-# --- rest shard pins (cleat#3940) ----------------------------------------------
+# --- rest shard pins (cleat#3940, cleat#4850) ----------------------------------
 #
-# The two rest shards were split by `sha1(test name) % 2`. That is uniform by
-# NAME, and the rest pool is not uniform in TIME: measured on develop 3466755e's
-# own tier-gate-log-rest-{3,4} artifacts, the two shards came out 1674.6s and
-# 1238.8s. The test that carries the most of that has the same chance of landing
-# in bucket 0 as a 0.00s one.
+# The rest pool is uniform by NAME under `sha1(test name) % N` and not uniform in
+# TIME, so a run's slowest rest shard is set by where the heavy few tests happen to
+# hash. cleat#3940 measured that at two rest buckets (develop 3466755e's own
+# tier-gate-log-rest-{3,4}: 1674.6s against 1238.8s) and pinned the heavy head by
+# name, which gave 1469.7s / 1443.7s. The pins applied only at two buckets, so when
+# the gate went to four (cleat#4833) they did nothing, and the pool fell back to
+# `sha1 % 4` without a word: run 48082087269 summed 848.3 / 1110.5 / 1297.0 / 946.3s
+# of passing-test time over rest shards 5..8, and shard 7 ran 35.6 min against 24-28
+# for its siblings (cleat#4850). The lists below are derived for four buckets, and
+# rest_shard_names and rest_pin_count_check refuse any other count above one rather
+# than hash again.
 #
-# A FULL static list -- the technique #3934 used for tests/crash -- does not
-# scale here: the pool is ~3,760 top-level tests, and a table listing every one
-# would fail Tier 1 on any PR that adds a test until the table is regenerated.
-# That is a worse developer experience than the imbalance.
+# A FULL static list -- the technique #3934 used for tests/crash -- does not scale
+# here: a table listing every top-level test would fail Tier 1 on any PR that adds a
+# test until it was regenerated. So only the heavy head is pinned, and the tail is
+# hashed. Re-derive (this is a recipe to run, not a description of the numbers):
 #
-# So the rule is: pin every test that takes at least half a second, by name, and
-# let the sha1 split place the rest. That is the 334 names below, carrying
-# 2,820.2s of the 2,913.4s total. Measured with them pinned, the split moves from
-# 1674.6/1238.8 to 1469.7/1443.7 -- 26s apart, against an ideal half of 1456.7s.
-# The tail that remains hashed is 2,718 tests carrying 93.1s between them (most
-# are 0.00s), so its residual imbalance is bounded by tens of seconds rather
-# than hundreds.
+#   1. Download a completed rest run's logs and sum PASS seconds per top-level test:
+#        gh run download <run> -R cleat-team/cleat -p 'tier-gate-log-rest-*' -D <dir>
+#        '^--- PASS: (Test\w+) \(([0-9.]+)s\)'   summed per name over every rest log
+#      (top level only: a subtest name carries a "/"). Average several runs if you can.
+#   2. The pool is exactly what rest_all_tests lists. Keep only logged names in it.
+#      HEAVY is every name whose summed seconds are >= 0.5.
+#   3. Seed each of the N buckets with the load of the hashed tail: every pool name that
+#      is not heavy adds its seconds to sha1(name) % N, which is where it will land.
+#   4. Assign HEAVY, heaviest first (ties by name), each to the currently lightest bucket
+#      (ties: lowest index). Write the N sorted lists as REST_PIN_0..REST_PIN_<N-1> below,
+#      add one `for` per list to REST_PIN_ARGS, and set REST_PIN_BUCKETS=N.
+#   5. Run `scripts/tier-gate.sh --self-test` and `--verify-shard-coverage <total> --engine-buckets <E>`
+#      with total-E = N.
 #
-# WHY NOT A TABLE OF ALL 3,052 NAMES, which partitions exactly (1456.7/1456.7)?
-# 13 more seconds for a three-thousand-line table in a shell script, and any PR
-# that adds a test would either have to regenerate it or carry an entry naming
-# nothing. Half a second is where the curve flattens: below it a test is noise
-# against the run-to-run variance of the ones above it -- the SAME two shards
-# measured 1795/1004 on one run and 1676/1241 on another, a larger swing than
-# everything the tail can contribute.
-#
-# STILL NOT A BOUND. A new heavy test hashes in wherever it lands, and a pinned
-# test can get slower on one side. If the imbalance returns, re-derive the pair
-# from a run's artifacts rather than re-tuning a constant:
-#
-#   gh run download <run> -p 'tier-gate-log-rest-*'
-#   # per top-level test: '^--- PASS: (Test\w+) \(([0-9.]+)s\)' summed over both logs
-#   # then assign the heaviest, one at a time, to the currently lighter bucket
+# Derived 2026-12-08 from run 48082087269 alone (one run; no newer run had all four rest
+# shards to average with): pool 3577 top-level tests, 367 of them heavy, so 367 are pinned.
+# That predicts about 1048 seconds in each bucket against 848-1297 before. That is a
+# prediction from one run, not a measurement: it assumes a test costs the same whichever
+# shard runs it, and under `-p 1` the first test in a package can carry one-time warm-up,
+# which moving tests between shards moves too.
 #
 # Every pinned name must exist in rest_all_tests; rest_pins_present checks that
 # on every real run and in --verify-shard-coverage, so a renamed or deleted test
 # fails loudly instead of silently unbalancing the split.
+#
+# The rest bucket count the lists below were derived for. With more than one rest
+# bucket, rest_shard_names and rest_pin_count_check refuse any other count
+# (cleat#4850): a partition balanced for 4 is not one for 2, 3 or 5, and hashing
+# instead -- what this did until cleat#4850 -- left the 4-bucket split unpinned for
+# a whole fan-out without a word. One rest bucket uses no pins at all.
+REST_PIN_BUCKETS=4
 REST_PIN_0=(
-  TestChecksumChainSurvivesAwaitChild
-  TestFullstackTemplateRunStartsAWorkflow
-  TestCrashWithIdempotencyKeysDoesNotDuplicate
-  TestMainRefusesToStartWithoutAKeyOnceEncryptionHasEverBeenEnabled
-  TestEnablingEncryptionMidRunDoesNotStrandTheRun
-  TestCrashMidDurableCallReplaysOnlyTheUnrecordedStep
-  TestCrashWithWriteAheadIntentDoesNotRepeatTheCall
-  TestSIGTERM_b_ReleasesARunThatOutlastsTheGraceInsteadOfFailingIt
-  TestSIGTERM_g_ARunWithADeferDoesNotRunItsCleanupOnTheWorkerThatIsLeaving
-  TestWorkerRefusesToBootWithAnUndeclaredAmbiguityLookupOp
-  TestAShardedWorkerBootsWithAPerShardHeartbeatPool
-  TestAPythonSignalReachesTheGuestThroughTheWorker
-  TestReaperRecoveryGateHoldsAcrossTheParameterSpace
-  TestReaperRecoveryGateHoldsAcrossTheParameterSpaceMultiAttempt
-  TestREADMEQuickStartReachesADoneWorkflow
-  TestACompactedRunFinishesWithTheRightResultOnARealWorker
-  TestJavaBuildRefusesNondeterminism
-  TestAWorkerOnAConnectionThatBypassesRLSRefusesToServeMoreThanOneTenant
-  TestSIGTERM_d_AFinalizeInFlightWhenTheGraceEndsIsReleasedNotFailed
-  TestRequireHostMatchBootsAsTheAppRoleAndServesOnEveryDialect
-  TestSIGTERM_j_ADrainThenSIGTERMStillLetsTheRunFinish
-  TestTutorialGoSnippetsCompile
-  TestREADMEsTryItSnippetCompletes
-  TestSIGTERM_c_ACompensatingRunIsNotToldItsCallFailed
-  TestMigrateOnlyMigratesEveryShard
-  TestAWorkerBootsAndServesAsTheAppLoginOnEveryDialect
-  TestReplayWithInjectedCrashPoints
-  TestACrashedTenantsRunIsReclaimedUnderRLS
-  TestSignalsTutorialExpenseIsApprovedAndRejected
-  TestReplayDivergenceDetection
-  TestReplayStressRandomCrashPoints
-  TestTheBuiltCleatctlPublishesToEveryShardAndAReRunCompletesOne
-  TestSIGHUPReloadsWithNoKeysConfiguredAndKeepsServing
   TestABootedWorkerSweepsAnAbandonedLogin
-  TestWorkerMigratesFromOutsideTheRepo
-  TestADBBuildKeepsAHandAddedLockEntry
-  TestExecuteWorkflowInstallsTheFetcherOnlyWhenTheFlagIsSet
-  TestARealPythonFixtureWorkflowValidatesStartInput
-  TestIdempotencyKeyReplayEndToEnd_ResolvesACrashedCall
-  TestWorkerMigratesTheDatabaseItServes
-  TestACrashedTenantsRunIsReclaimedUnderRLSOnSQLServer
-  TestTheDocumentListsAGoAndAPythonFixtureWorkflow
-  TestAForceReplacedDefinitionIsWhatAWarmWorkerRuns
-  TestABootedWorkerDisablesAnExpiredOAuthMintedKey
-  TestAnonymousOAuthLoginIsNotAborted401UnderRequireAuth
-  TestABootedWorkerBindsLoginToTheHost
-  TestTutorialQuickStartReachesADoneWorkflow
-  TestATenantsBeatDoesNotQueueBehindTheExecutionPoolUnderRLS
-  TestGeneratedAdapterCompilesForEveryHostCall
-  TestTheHTTPAPILogsThePortItActuallyBound
-  TestAForeignMigrationChainIsRefusedBeforeAnyChange
-  TestShutdownDuringABackoffNeverReachesAGuestThatCompensates
-  TestRunBuild_PythonTarget_WasmRoundtrip
-  TestConcurrentMintsCannotPassTheLiveKeyCap
-  TestATenantIsDroppedOnSQLServer
-  TestSignalPluginWorkflow_MSSQLScopesToTheTargetsTenant
-  TestStartPluginWorkflow_MSSQLScopesTheWriteUnderTheDestinationTenantsSessionContext
-  TestTenantIsolationOverHTTP_MSSQL
-  TestTheWorkersGapIsNeverShorterThanTheWritersGap
-  TestRunEmbedded_NoArgs
-  TestRunPlugin_NoArgs
-  TestInvalidTargetError
-  TestEncryptionKeyFilePreviousWithoutCurrentIsRefusedByARealWorker
-  TestRunBuild_PythonTarget_NoPyFile
-  TestTheRefusalIsReachedFromMain
-  TestRunBuild_JavaTarget_RelativePathWithGradlew
-  TestRunBuild_RustTarget_NoCargoToml
-  TestRunDag_ValidateBadFile
-  TestRunBuild_JavaTarget_NoBuildFile
-  TestFullstackTemplateProxyPassesItsOwnVetAndTests
-  TestTheWorkerRunsADeferPhaseRatherThanReschedulingIt
-  TestDebugWatch_LoadPaginatedError
-  TestDurableFetchReturnsTheStatusTheWorkerSends
-  TestTenRunsTheWorkerCannotOpenDoNotStarveAFreshRun
-  TestVetAndBuildAgreeOnAnAutoThreadedPackage
-  TestWasmOutputName_IsDeterministic
-  TestScaffoldAgent
-  TestEverySDKFunctionThatReachesAHostCallHasAFixture
-  TestRevokingTheLastTwoKeysConcurrentlyLeavesOne
+  TestAChangeFeedWaitAnswersWhenARunStarts
+  TestACompactedRunFinishesWithTheRightResultOnARealWorker
   TestADropWaitsForAResumeAndForASecondDropOnPostgres
-  TestAStaleConcurrencyKeyOfAnotherTenantIsReapedUnderRLSOnSQLServer
-  TestVetStillRejectsAGenuineThreadingError
-  TestAnotherTenantsHistoryIsSweptUnderRLSOnSQLServer
-  TestATenantsDeferPhaseDeadlineIsSweptByAnotherTenantsWorkerUnderRLSOnSQLServer
-  TestNoPluginScansIntoUUIDDirectly
-  TestLoadPluginClientSpec
-  TestAnotherTenantsLongHistoryIsCompactedUnderRLSOnSQLServer
-  TestResultSchemaIsAlwaysStringForAValueReturningEntryPoint
-  TestVetGo_E005_NetHttp
-  TestTheDetectionFollowsAHelper
-  TestASQLServerStoreSeesOnlyItsOwnTenantsVersions
-  TestHeartbeatBatchFencedIsolatedFromASaturatedExecutionPool
-  TestLoadPluginClientSpecRefusesNonLiteralOptsName
-  TestGenerateGo_Streaming
-  TestTwoDependenciesDeclaringTheSameMethodAreNotConflated
-  TestGenerateGo_UnreferencedType
-  TestTheTransitionsAreLoggedOnceEachWithTheOutageLength
-  TestLoadPluginClientSpecRefusesUnexportedType
-  TestAnIdleWorkerDoesNotReclaimABusyWorkersLiveRunAcrossAStall
-  TestGenerateGo_InputRawOutputTyped
-  TestVetExitCode
-  TestGenerateGo_InputTypedOutputRaw
-  TestAStaleConcurrencyKeyOfAnotherTenantIsReapedUnderRLS
-  TestTemplateSourceCompilesAgainstTheTree
-  TestARelativeOutputDirectoryIsNotMisplaced
-  TestGenerateGo_StreamingUntyped
-  TestGenerateGo_Empty
-  TestLoadPluginClientSpecRefusesNoCallSites
-  TestEveryTenantScopedStatementNamesItsContext
-  TestTheLoaderRetainsImportedPackages
-  TestARecoveryMintRacesAreDecidedUnderTheTenantsRowLock
-  TestAuditVerifyExitStatusesAreDistinct
-  TestEntryPointSchemaAgreesWithTheBindingTableOnGo
-  TestVetGo_E007_MathRand
-  TestBuildRefusesTheOldMapShapedManifest
-  TestAnotherTenantsHistoryIsSweptUnderRLS
-  TestRunBuild_GoTarget
-  TestTheAdminRetentionSweepReachesTheWorkersOwnTenantOnly
-  TestMethodUsingGlobalHIsRejected
-  TestAnalyzeUsageErrorsDetectsMultiple
-  TestAnotherTenantsOldVersionsAreCollectedUnderRLS
-  TestGenerateImportsBasic
-  TestTransformGenericsOutputSyntaxValid
-  TestVetGo_EntryPointMustReturnString
-  TestVetSummaryFields
-  TestAnalyze_ValidPackage
-  TestBuildEntryPointSchemasMatchesTheJSONSchemaPackage
-  TestHasHostCallsParam
-  TestStartPluginWorkflow_MySQLIsSingleTenantOnly
-  TestVetGo_SingleStringEntryPointWarns
-  TestAnotherTenantsLongHistoryIsCompactedUnderRLS
-  TestFindGlobalHostCallsReturnsNilForErrors
-  TestIsHostCallsTypeReturnsTrueForInterface
-  TestAGenericFunctionIsNotAnEntryPoint
-  TestDevWatch_SkipsTheFileItGenerates
-  TestGenericsFunctionsFound
-  TestResolveCallFQNameEdgeCases
-  TestATenantsDeferPhaseDeadlineIsSweptByAnotherTenantsWorkerUnderRLS
-  TestBuildDurableLeavesSetsFuncDeclFlags
-  TestGenerateExportsResultOnlyReturn
-  TestWasmOutputName_CrossFileEntryPointsNameTheRightFile
-  TestFindCallChainEdgeCases
-  TestGenerateExportsEmitsTheDeferRunner
-  TestGenericsPipelineRunsCleanly
-  TestResultTagsConsistency
-  TestTransformAutothreadOutputSyntaxValid
-  TestComputeErrorsDetectsGoroutine
-  TestFindEnclosingFuncNameReturnsEmptyForMissingNode
-  TestTheBuildRefusesAWorkflowThatReachesCodeItCannotRead
-  TestTransformEmptyClosure
-  TestCanRemoveGlobalH_TrueAllUsersHandled
-  TestComputeErrorsDetectsFuncValueCall
-  TestComputeErrorsDetectsInterfaceDispatchThroughFieldOrCallResult
-  TestGenerateExportsPlaceOrderUnmarshalsArgs
-  TestTheUnderlyingMapOrderActuallyVaries
-  TestBuildGenericsAllFunctions
-  TestFindGlobalHAutothread
-  TestTheEscapingHelperIsStillTaggedPure
-  TestFindGlobalHostCallsFindsVarHInAutothread
-  TestVetGo_E001_Goroutine
+  TestAFencedExecutionMakesNoFurtherCallsAndASecondWorkerFinishesTheWorkflow
+  TestAHeldRunPublishesTheQueryStateItSetBeforeItsWait
+  TestAKilledCSharpComponentRunsItsDefersThroughTheWorker
+  TestAKilledPythonComponentRunsItsDefersThroughTheWorker
+  TestAPlainTextUpdateResultFailsTheUpdateOnEveryDialect
+  TestAPromiseStillPendingAtTheBoundIsAnswered200Pending
+  TestAPythonBuildAndThePythonSDKStampTheSameArtifacts
   TestAReaderThatAlreadySawEverythingWaitsForTheNextAnswer
-  TestVetChecksForbiddenFmtPrintln
+  TestARelativeOutputDirectoryIsNotMisplaced
+  TestARequiredHostCallIsReadFromAnImportedPackage
+  TestARotatingClaimServesEveryTenantOnSQLServer
+  TestAShardedWorkerReportsNothingWhenEveryShardsFeedIsOff
   TestASingleFailedHeartbeatRetryCanOutlastTheOldReclaimInvariantButNotTheNewOne
-  TestDispatchLoop_ProgressiveBackoff
-  TestVetGo_E015_FmtPrintln
+  TestATenantIsDroppedOnSQLServer
+  TestATenantsBeatDoesNotQueueBehindTheExecutionPoolUnderRLS
+  TestATenantsDeferPhaseDeadlineIsSweptByAnotherTenantsWorkerUnderRLS
+  TestAnSDKFunctionUsedAsAValueIsRefusedAndNotMiswired
+  TestBuildAutoThreadedPackage
+  TestBuildEntryPointSchemasZeroParamEntryPointStillGetsAKey
+  TestBuildIgnoresAnAbsentEntryPointsManifest
+  TestBuildOutputsBasic
+  TestBuildRefusesAnEntryPointsManifestMismatch
+  TestBuildRefusesTheOldMapShapedManifest
+  TestBuildStillAcceptsTheDocumentedOrder
+  TestCleatLockKeepsAHandAddedEntryThroughTheBinary
+  TestComputeBasicCorrectlyTagsPureFunctions
+  TestComputeBasicIdentifiesDurableClosure
+  TestComputeBasicIdentifiesDurableLeaves
+  TestComputeErrorsCorrectlyTagsPure
+  TestComputeErrorsDetectsClosure
+  TestDeployAndRunDocumentedPositionalsAreTheKindTheSubcommandExpects
+  TestEveryDocumentedCleatInvocationClearsFlagParsing
+  TestEverySDKFunctionThatReachesAHostCallHasAFixture
+  TestExecuteWorkflowInstallsTheFetcherOnlyWhenTheFlagIsSet
+  TestFrozenBuildRefusesAChildItCannotPin
+  TestGenerateDevMain_WithConcurrencyKey
+  TestGenerateGo_Empty
+  TestGenerateGo_InputTypedOutputRaw
+  TestGenerateGo_WithTypes
+  TestGenerateHostAdapterBasic
+  TestGraphString
+  TestHandlerCallerARealWorkerRecordsTheCallerAndJoinsTheAuditRow
+  TestHasHostCallsParamEntryPoint
+  TestHostAdapterReportsCallErrorCodeNotErrCode
+  TestIdempotencyKeyReplayEndToEnd_ResolvesACrashedCall
+  TestInitBasicRefusesANameThatIsNoModulePath
+  TestJavaBuildRefusesNondeterminism
+  TestMethodWithHostCallsFieldStillBuilds
+  TestMigrateOnlyMigratesEveryShard
+  TestNoEmbeddedFileIsHiddenFromGit
+  TestPayloadEncryptionKeyRotationWiresIntoARealWorker
+  TestPayloadEncryptionWiringKnownPositive
+  TestPointerParamIsOptionalStringParamIsRequired
+  TestREADMEQuickStartReachesADoneWorkflow
+  TestREADMEsTryItSnippetCompletes
+  TestReaperRecoveryGateHoldsAcrossTheParameterSpace
+  TestReplayHashConsistency
+  TestResolveImportPath
+  TestRunBuild_GoTarget
+  TestRunBuild_WithOutputDir
+  TestRunDag_EmptyArgs
+  TestRunInit_NoArgs
+  TestSIGTERM_a_LetsAnInFlightRunFinishInsideTheGrace
+  TestSIGTERM_d_AFinalizeInFlightWhenTheGraceEndsIsReleasedNotFailed
+  TestSIGTERM_h_AGenuineFailureDuringTheDrainIsStillRecorded
+  TestSIGTERM_m_ADeferPhaseCutOffByShutdownIsReleasedNotTerminatedWithoutItsCleanup
+  TestShutdownDuringABackoffNeverReachesAGuestThatCompensates
+  TestStartPluginWorkflow_MSSQLScopesTheWriteUnderTheDestinationTenantsSessionContext
+  TestTenantIsolationOverHTTP_MySQL
+  TestTheAppLoginCannotWriteDeploymentSecrets
+  TestTheBuiltCleatctlPublishesWithOnlyThePublisherRole
+  TestTheDocumentListsAGoAndAPythonFixtureWorkflow
+  TestTheIdleBackoffCountsPassesInTheLoop
+  TestThePprofAndInternalHoldsListenersLogTheAddressTheyBound
+  TestTheShippedAppRoleScriptsProvisionAWorkingLogin
+  TestTransformAutothreadAllFilesContainHostCalls
+  TestUninstallDownChainIsClassifiedOnEveryDialect
+  TestVerifyThreadingDoesNotReportBadWorkflowAsError
+  TestVerifyThreadingDoesNotReportPureFunctions
+  TestVetAndBuildAgreeOnAnAutoThreadedPackage
+  TestVetGo_E001_Goroutine
+  TestVetGo_E003_TimeNow
+  TestVetGo_E005_NetHttp
+  TestVetGo_E013_SyncMutex
+  TestWaitForDB_RetriesOnError
+  TestWorkerRefusesToBootWithAMisconfiguredIdempotencyKeyOp
 )
 REST_PIN_1=(
-  TestCrashMidAgentLoopResumesWithoutReaskingTheModel
-  TestReplayStressBasic
-  TestAWorkerThatCannotDecryptAReplayReleasesTheRun
-  TestShutdownScenariosOnMySQLAndMSSQL
-  TestPayloadEncryptionKeyRotationWiresIntoARealWorker
-  TestUninstallDownChainIsClassifiedOnEveryDialect
-  TestPayloadEncryptionShardedWorkerDoesNotWritePlaintext
-  TestSIGTERMKeepsHeartbeatingSoTheRunIsNotReclaimedWhileItDrains
-  TestSIGTERM_b2_ACatchingGuestIsReleasedNotCompleted
-  TestReplayHashConsistency
-  TestMainRefusesToStartOnAStaleRouteSignature
-  TestWorkerRefusesToBootWithAMisconfiguredIdempotencyKeyOp
-  TestEveryGoFixtureMatchesItsExpectedVerification
-  TestAWorkerWithNoWasmtimeRefusesBeforeAnyDatabaseWork
-  TestTheGeneratedFileDefinesWhatItCalls
-  TestVetAndBuildGiveOneAnswerOnTheRefusalsOnlyBuildUsedToTake
-  TestAReclaimedRunIsNotClobberedByItsStaleHolderUnderRLS
-  TestMigrationIsADeployStepOnEveryDialect
-  TestAModernMCPClientListsCallsAndCancelsARealWorkflow
-  TestReplayReadsWhatTheGuestWasGiven
-  TestSIGTERM_e_AContinueAsNewInFlightWhenTheGraceEndsMakesExactlyOneNewRun
-  TestWorkerShutdownAbortsAFireAndForgetSchedule
-  TestSIGTERM_m_ADeferPhaseCutOffByShutdownIsReleasedNotTerminatedWithoutItsCleanup
-  TestAmbiguityLookupEndToEnd_ResolvesACrashedCall
-  TestAmbiguityDetectionOnTruncatedHistory
-  TestTheShippedAppRoleScriptsProvisionAWorkingLogin
-  TestADropWaitsForAResumeAndForASecondDropOnSQLServer
-  TestEventsArePersistedDuringExecution
-  TestPendingIntentDetection
-  TestTheAppLoginCannotWriteDeploymentSecrets
-  TestMigrateOnlySucceedsWithADatabaseScopedLoginOnMySQLAndMSSQL
-  TestPayloadEncryptionWiringKnownPositive
-  TestSIGTERM_a_LetsAnInFlightRunFinishInsideTheGrace
-  TestEveryGoTemplateScaffoldsIntoAProjectThatBuilds
-  TestSIGTERM_h_AGenuineFailureDuringTheDrainIsStillRecorded
-  TestCleanRunCallsEachOperationOnce
-  TestEveryAdapterDefCompiles
-  TestPythonBuildRefusesNondeterminism
-  TestABuildDoesNotEmbedTheOutputPath
-  TestAPythonFixtureWorkflowDeploysWithASchema
-  TestAnSDKFunctionsHostCallsAreWiredIntoTheWorkflowThatCallsIt
-  TestDeployAndRunDocumentedPositionalsAreTheKindTheSubcommandExpects
-  TestEachRewiredMethodWiresItsImport
-  TestACompiledModuleImportsTheHostCallsOfTheSDKFunctionsItCalls
-  TestThePprofAndInternalHoldsListenersLogTheAddressTheyBound
-  TestATenantsRunOutlivesItsHeartbeatsUnderRLS
-  TestASessionShapedBearerOnAnExemptRouteIsNotRefusedByTheOAuthPlugin
-  TestABootedWorkerSuspendsAnExpiredTrial
-  TestATenantsBeatDoesNotQueueBehindTheExecutionPoolUnderRLSOnSQLServer
-  TestTheBuiltCleatctlPublishesWithOnlyThePublisherRole
-  TestAnalyze_InvalidPackagePath
-  TestAGlobalFlagBeforeASubcommandIsNotItsPackage
   TestABootedWorkerMintsAnOAuthAPIKeyOnARealLogin
-  TestUninstallPluginRefusesAnUnprovenPluginOnEveryDialect
-  TestARotatingClaimServesEveryTenantOnSQLServer
-  TestAnAgentPythonRequirementsTxtResolves
-  TestTheDropPlanSeesUnsettledRunsOnSQLServer
-  TestRunBuild_EntryPointWithNoArguments
-  TestAnotherTenantsMemorySamplesAreTrimmedUnderRLSOnSQLServer
-  TestAPluginStartIsRefusedForASuspendedTenantOnSQLServer
-  TestATenantsRunExecutesItsOwnDefinitionEvenThroughARoleThatBypassesRLS
-  TestATenantsRunOutlivesItsHeartbeatsUnderRLSOnSQLServer
-  TestRunInit_NoArgs
-  TestAFencedExecutionMakesNoFurtherCallsAndASecondWorkerFinishesTheWorkflow
-  TestRunEmbedded_NoWasmFlag
-  TestEveryTemplateDocumentedCommandActuallyRuns
-  TestRunPlugin_UnknownSubcommand
-  TestAnalyze_InvalidPackageNoEntryPoints
-  TestRunDag_UnknownSubcommand
-  TestRunInit_InvalidTemplate
-  TestRunDag_EmptyArgs
-  TestWorkerShutdownAbortsADurableCallsHostBackoffWait
-  TestDebugWatch_PollNewEvents
-  TestEveryDocumentedCleatInvocationClearsFlagParsing
-  TestFrozenBuildRefusesAChildItCannotPin
-  TestATypedPromiseIsCreatedAndAwaitedOnARealWorker
-  TestASlowHeartbeatCycleDoesNotOpenAGapWiderThanReclaimAfterAllows
-  TestDispatchLoop_StickyErrorContinuesLoop
-  TestInitBasicNamesTheModuleForTheDirectory
-  TestDurableReachableIsStrictlyLargerThanTheDurableClosure
-  TestPurgedAwaiterUnregistersAcrossDialects
-  TestDebugWatchOfARunOfAnotherTenantCountsThatTenantsEvents
-  TestWaitForDB_RetriesOnError
-  TestACreateCannotReuseAnIdThatWasDroppedAfterItsFirstCheckOnSQLServer
-  TestNoSDKFunctionHandsTheRuntimeToCodeTheBuildCannotRead
-  TestABuildInsideAGitCheckoutDoesNotEmbedTheCommit
-  TestAnotherTenantsOldVersionsAreCollectedUnderRLSOnSQLServer
-  TestInitBasicRefusesANameThatIsNoModulePath
-  TestTheSidecarCleatBuildWritesIsTheOneDeployReads
-  TestGenerateGo_Simple
-  TestASQLServerStoreReadsOnlyItsOwnTenantsDefinition
-  TestGenerateGo_WithTypes
-  TestGeneratePluginClientCodeCompiles
-  TestTenantIsolationOverHTTP_MySQL
-  TestRollingWorkerRestart
-  TestVetChecksForbiddenNetHTTP
-  TestBuildIgnoresAnAbsentEntryPointsManifest
-  TestCleatLockKeepsAHandAddedEntryThroughTheBinary
-  TestAShardedDeployChecksTheFirstShardsRegistryAndWritesEveryShardOrNone
-  TestAScopedOperatorKeyReachesOnlyTheRoutesItsScopeNames
-  TestDispatchLoop_StoreError
-  TestARequiredHostCallIsReadFromAnImportedPackage
-  TestBuildRefusesACleatYAMLThatFailsToParseAsYAMLAtAll
-  TestRustBuildRefusesNondeterminism
-  TestARealGoFixtureWorkflowValidatesStartInput
-  TestBuildRefusesAnEntryPointsManifestMismatch
-  TestBuildWritesNothingToStdoutOnSuccess
-  TestBuildStillAcceptsTheDocumentedOrder
-  TestEveryMultiBackendTestIsSelectedByTheMultiDialectJob
-  TestAReconnectBeforeTheRetryBreaksTheZeroSlackInvariantButNotWithReclaimSlack
-  TestARotatingClaimServesEveryTenantOnPostgres
-  TestScaffoldedGoFilesHaveNoBuildConstraint
-  TestMethodWithHostCallsFieldStillBuilds
-  TestRunBuild_AllScalarParamsCompile
-  TestBuildAutoThreadedPackage
-  TestRunDownMigrationsRefusesATableAnotherPluginAlsoDeclares
-  TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey
-  TestContainsNodeReturnsFalseForMissingNode
-  TestAWorkflowAgentWiresItsImportsFromAnImportedPackage
-  TestVetChecksChannelOps
-  TestConcurrentCreatesOfOneTenantLeaveOneProvisionalKey
-  TestRunBuild_WithOutputDir
-  TestVetChecksForbiddenNow
-  TestVetGo_NoErrors
-  TestABuiltFixtureDeclaresItsExposureFromSource
-  TestADeployNamingAnUnregisteredPluginIsRefusedAndWritesNothing
-  TestBuildBasicHasEdges
-  TestGeneratedExportsEmitsSingleQuotedErrorResult
-  TestRollingRestartNoDuplicateExecution
-  TestVetGo_E021_MapIteration
-  TestWasmOutputName_FromRealAnalysis
-  TestGenerateDevMain
-  TestTheRunnableCountIsAskedOnlyAtFullBackoff
-  TestContainsNodeFindsTarget
-  TestEveryHostCallGeneratesACompilableAdapterAlone
-  TestGenerateExportBasic
-  TestGenerateImportsNoUnused
-  TestShortEntryPoints_FromRealAnalysis
-  TestFindGlobalHostCallsReturnsNilForBasic
-  TestVetChecksForbiddenPackageRef
-  TestBuildDurableLeavesBasic
-  TestComputeGenericsNoErrors
-  TestFindEnclosingFuncNameFindsEnclosingFunction
-  TestGenerateExportsErrorsOnlyReturn
-  TestHasHostCallsParamAutothreadLeaf
-  TestTheShippedAppRoleScriptsRefuseToReportSuccessWhenTheyFailed
-  TestVerifyThreadingPassesForBasic
-  TestResolveCalleeReturnsEmptyForNilInfo
-  TestTransformBasicNoChanges
-  TestAPureEntryPointIsChecked
-  TestCanRemoveGlobalH_AlreadyHasHParam
-  TestComputeErrorsDetectsFloatInCondition
-  TestComputeErrorsDetectsInterfaceDispatch
-  TestComputeGenericsTagsConsistent
-  TestHasHostCallsCallWithNilInfo
-  TestAnotherTenantsEventRowsMoveThePublishedCountUnderRLS
-  TestCanRemoveGlobalH_FalseDueToNonDurableUser
-  TestIsHostCallsTypeReturnsFalseForNonHostCallsType
-  TestWASMVersionUpgrade
-  TestVetGo_E003_TimeNow
-  TestTheSameRoutesAreNotUnavailableWhenTheDefinitionCanBeRead
+  TestABootedWorkerSuspendsAnExpiredTrial
+  TestACSharpGuestIsHeldByTheWorkerThroughASleepAndFinishesInPlace
+  TestACancelPollAfterAResumeReplaysOnARealWorker
+  TestAChangeFeedSwitchedOnInAShardsDatabaseIsReportedByName
+  TestAChangeFeedWaitDoesNotSkipAChangeHeldBackByAnOpenTransaction
+  TestAChangeFeedWaitIsNotWokenByAnotherTenantsChange
+  TestAChangeFeedWaitTakesNoPromiseOrStateVersionSlot
   TestAConstNamedChildIsPinnedAndAComputedOneIsReported
-  TestARelativePythonEntryResolvesWhereTheUserStands
+  TestADBBuildKeepsAHandAddedLockEntry
+  TestAModernMCPClientListsCallsAndCancelsARealWorkflow
+  TestAReaperTickThatReclaimsNothingWakesNoLoop
+  TestAResolvedUpdatePromiseMeansItsStateIsStoredOnARealWorker
+  TestASQLServerStoreSeesOnlyItsOwnTenantsVersions
+  TestAScopedOperatorKeyReachesOnlyTheRoutesItsScopeNames
+  TestAShardedWorkerReportsAShardItCannotReadAndChecksTheRest
+  TestASlowHostCallIsNotChargedToTheInstanceFence
+  TestATenantsBeatDoesNotQueueBehindTheExecutionPoolUnderRLSOnSQLServer
+  TestATenantsRunOutlivesItsHeartbeatsUnderRLS
+  TestATenantsRunOutlivesItsHeartbeatsUnderRLSOnSQLServer
+  TestATerminatedWorkflowsDeferSegmentDoesNotContinueAsNew
+  TestAWorkerBootsAndServesAsTheAppLoginOnEveryDialect
+  TestAWorkerOnAConnectionThatBypassesRLSRefusesToServeMoreThanOneTenant
+  TestAWorkerThatCannotDecryptAReplayReleasesTheRun
+  TestAWorkerWithNoWasmtimeRefusesBeforeAnyDatabaseWork
+  TestAnSDKFunctionsHostCallsAreWiredIntoTheWorkflowThatCallsIt
+  TestAnalyze_InvalidPackageNoEntryPoints
+  TestAnotherTenantsMemorySamplesAreTrimmedUnderRLS
+  TestAnotherTenantsOldVersionsAreCollectedUnderRLSOnSQLServer
+  TestBuildRefusesACleatYAMLThatFailsToParseAsYAMLAtAll
+  TestComputeBasicTagsAreConsistentWithFuncDecl
+  TestComputeErrorsDetectsDurableLeaves
+  TestComputeErrorsNamesTheCallForErrError
+  TestContainsNodeHandlesNilTarget
+  TestCrashWithWriteAheadIntentDoesNotRepeatTheCall
+  TestDebugWatchOfARunOfAnotherTenantCountsThatTenantsEvents
+  TestDebugWatch_LoadPaginatedError
+  TestDebugWatch_PollNewEvents
+  TestDeterminismChecksReachAHelperOutsideTheDurableClosure
+  TestDiagnosticsWithinOneFunctionAreOrderedByLine
+  TestDispatchLoop_ProgressiveBackoff
+  TestDispatchLoop_StickyErrorContinuesLoop
+  TestEachRewiredMethodWiresItsImport
+  TestEncryptionKeyFilePreviousWithoutCurrentIsRefusedByARealWorker
+  TestEventsArePersistedDuringExecution
+  TestEveryAdapterDefCompiles
+  TestEveryTenantScopedStatementNamesItsContext
+  TestFindGlobalHBasicNil
+  TestFullstackTemplateRunStartsAWorkflow
+  TestGenerateGo_InputRawOutputTyped
+  TestGenerateGo_Simple
+  TestGenerateGo_StreamingUntyped
+  TestGenerateImportsSyntaxValid
+  TestHasHostCallsCallOnLeaf
+  TestHeartbeatBatchFencedIsolatedFromASaturatedExecutionPool
+  TestMainRefusesToStartWithoutAKeyOnceEncryptionHasEverBeenEnabled
+  TestMigrationIsADeployStepOnEveryDialect
+  TestMultiParamEntryPointRequiresEveryNonPointerField
+  TestPendingIntentDetection
+  TestRequireHostMatchBootsAsTheAppRoleAndServesOnEveryDialect
+  TestResealPayloadsReachesTheChangeFeedCopy
+  TestRollingWorkerRestart
+  TestRunBuild_GoTargetBuildDir
+  TestRunBuild_PythonTarget_NoPyFile
+  TestRunBuild_RustTarget_NoCargoToml
+  TestRunDag_UnknownSubcommand
+  TestRunDownMigrationsReversesNewestFirst
+  TestRustBuildRefusesNondeterminism
+  TestSIGTERM_e_AContinueAsNewInFlightWhenTheGraceEndsMakesExactlyOneNewRun
+  TestSIGTERM_g_ARunWithADeferDoesNotRunItsCleanupOnTheWorkerThatIsLeaving
+  TestSIGTERM_j_ADrainThenSIGTERMStillLetsTheRunFinish
+  TestScaffoldAgent
+  TestSignalsTutorialExpenseIsApprovedAndRejected
+  TestTenantPolicyRouteOnEveryDialect
+  TestTheBuiltCleatctlPublishesToEveryShardAndAReRunCompletesOne
+  TestTheDetectionFollowsAHelper
+  TestTheGeneratedFileDefinesWhatItCalls
+  TestTheHTTPAPILogsThePortItActuallyBound
+  TestTheSidecarCleatBuildWritesIsTheOneDeployReads
+  TestTheTransitionsAreLoggedOnceEachWithTheOutageLength
+  TestTheWorkerRunsADeferPhaseRatherThanReschedulingIt
+  TestTheWorkersGapIsNeverShorterThanTheWritersGap
+  TestTransformAutothreadEntryPointsNotModified
+  TestTransformGenericsNoUnnecessaryModifications
+  TestTransformGenericsPreservesTypeParams
+  TestTutorialGoSnippetsCompile
+  TestTwoDependenciesDeclaringTheSameMethodAreNotConflated
+  TestUpdateCallSitesSkipsWhenHAlreadyFirstArg
+  TestVetAndBuildGiveOneAnswerOnTheRefusalsOnlyBuildUsedToTake
+  TestVetChecksForbiddenNetHTTP
+  TestVetChecksInitFunction
+  TestVetStillRejectsAGenuineThreadingError
+  TestWorkerMigratesTheDatabaseItServes
+)
+REST_PIN_2=(
+  TestABootedWorkerBindsLoginToTheHost
+  TestABootedWorkerDisablesAnExpiredOAuthMintedKey
+  TestABuildInsideAGitCheckoutDoesNotEmbedTheCommit
+  TestACrashedTenantsRunIsReclaimedUnderRLS
+  TestADagRunReportsEveryTaskOnARealWorker
+  TestAGlobalFlagBeforeASubcommandIsNotItsPackage
+  TestAHeldExecutionThatThisWorkerReplacedWhileItWasHeldIsSentBackAtItsWake
+  TestAHeldRunWhoseClaimCannotBeCheckedAtItsWakeIsSuspendedNotResumed
+  TestAListenerWhoseConnectionIsKilledStillForwardsTheNextNotify
+  TestAPythonSignalReachesTheGuestThroughTheWorker
+  TestARealGoFixtureWorkflowValidatesStartInput
+  TestAReconnectBeforeTheRetryBreaksTheZeroSlackInvariantButNotWithReclaimSlack
+  TestARecordedContinueAsNewInADeferSegmentDoesNotStartARun
+  TestAShardedDeployChecksTheFirstShardsRegistryAndWritesEveryShardOrNone
+  TestASlowHeartbeatCycleDoesNotOpenAGapWiderThanReclaimAfterAllows
+  TestAStaleConcurrencyKeyOfAnotherTenantIsReapedUnderRLS
+  TestAStaleConcurrencyKeyOfAnotherTenantIsReapedUnderRLSOnSQLServer
+  TestATenantsRunExecutesItsOwnDefinitionEvenThroughARoleThatBypassesRLS
+  TestATerminatedOrCancelledRunDoesNotActAfterItsSleepWhetherOrNotItIsHeld
+  TestAWaitAnswersWhenThePromiseSettlesNotAtTheBound
+  TestAWaitPastTheMySQLTimestampRangeParksOnEveryDialect
+  TestAmbiguityDetectionOnTruncatedHistory
+  TestAmbiguityLookupEndToEnd_ResolvesACrashedCall
+  TestAnAgentPythonRequirementsTxtResolves
+  TestAnIdleWorkerDoesNotReclaimABusyWorkersLiveRunAcrossAStall
+  TestAnUndeclaredExposureIsEmptyNotAuth
+  TestAnalyzeUsageWithEmptyClosure
+  TestAnalyze_InvalidPackagePath
+  TestAnonymousOAuthLoginIsNotAborted401UnderRequireAuth
+  TestAnotherTenantsHistoryIsSweptUnderRLSOnSQLServer
+  TestAnotherTenantsMemorySamplesAreTrimmedUnderRLSOnSQLServer
+  TestAuditVerifyExitStatusesAreDistinct
   TestBuildCalledByConsistency
-  TestVetGo_E013_SyncMutex
+  TestBuildGenericsCalledByConsistency
+  TestBuildGenericsHasEdges
+  TestBuildParams_CancelOrder
+  TestBuildReportsFailuresOnStderrNotStdout
+  TestChecksumChainSurvivesAwaitChild
+  TestCleanRunCallsEachOperationOnce
+  TestComputeGenericsClosure
+  TestComputeGenericsDurableLeaves
+  TestDurableFetchReturnsTheStatusTheWorkerSends
+  TestDurableReachableIsStrictlyLargerThanTheDurableClosure
+  TestEmittedHelperMatchesReference
+  TestErrorOnlyEntryPointResultSchemaIsUnconstrained
+  TestEveryGoTemplateScaffoldsIntoAProjectThatBuilds
+  TestEveryTemplateDocumentedCommandActuallyRuns
+  TestGenerateExportsBasic
+  TestGenerateGo_Streaming
+  TestGenerateGo_UnreferencedType
+  TestGenerateHostAdapterNoUnusedFields
+  TestGeneratePluginClientCodeCompiles
+  TestGeneratedAdapterCompilesForEveryHostCall
+  TestHasHostCallsCallOnNonLeaf
+  TestInvalidTargetError
+  TestLoadPluginClientSpecRefusesNonLiteralOptsName
+  TestNoPluginScansIntoUUIDDirectly
+  TestNoSDKFunctionHandsTheRuntimeToCodeTheBuildCannotRead
+  TestPayloadEncryptionShardedWorkerDoesNotWritePlaintext
+  TestPythonBuildRefusesNondeterminism
+  TestReplayDivergenceDetection
+  TestReplayStressRandomCrashPoints
+  TestReplayWithInjectedCrashPoints
+  TestRollingRestartNoDuplicateExecution
+  TestRunBuild_AllScalarParamsCompile
+  TestRunBuild_JavaTarget_RelativePathWithGradlew
+  TestRunEmbedded_NoArgs
+  TestSIGHUPReloadsWithNoKeysConfiguredAndKeepsServing
+  TestSIGTERMKeepsHeartbeatingSoTheRunIsNotReclaimedWhileItDrains
+  TestScaffoldedGoFilesHaveNoBuildConstraint
+  TestShutdownScenariosOnMySQLAndMSSQL
+  TestSortedDiagnosticsUseTheDocumentedKey
+  TestSortedErrorsAreStableAcrossFunctions
+  TestTenRunsTheWorkerCannotOpenDoNotStarveAFreshRun
+  TestTenantIsolationOverHTTP_MSSQL
+  TestTheDropPlanSeesUnsettledRunsOnPostgres
+  TestTheDropPlanSeesUnsettledRunsOnSQLServer
+  TestTheHelperEscapeFixtureStillHasViolations
+  TestTheLoaderRetainsImportedPackages
+  TestTheRefusalIsReachedFromMain
+  TestTheRunnableCountIsAskedOnlyAtFullBackoff
+  TestTheShippedAppRoleScriptsRefuseToReportSuccessWhenTheyFailed
+  TestTutorialQuickStartReachesADoneWorkflow
+  TestTwoShardsWithTheFeedOnAreReportedInOneErrorWithAStatementEach
+  TestUninstallPluginRefusesAnUnprovenPluginOnEveryDialect
+  TestVerifyThreadingAutothreadReportsPassThroughErrors
+  TestVetExitCode
+  TestVetGo_E015_FmtPrintln
+  TestWasmOutputName_IsDeterministic
+  TestWorkerRefusesToBootWithAnUndeclaredAmbiguityLookupOp
+  TestZeroParameterEntryPointParamSchemaIsUnconstrained
+)
+REST_PIN_3=(
+  TestABuildDoesNotEmbedTheOutputPath
+  TestACompiledModuleImportsTheHostCallsOfTheSDKFunctionsItCalls
+  TestACrashedTenantsRunIsReclaimedUnderRLSOnSQLServer
+  TestACreateCannotReuseAnIdThatWasDroppedAfterItsFirstCheckOnSQLServer
+  TestADropWaitsForAResumeAndForASecondDropOnSQLServer
+  TestAForceReplacedDefinitionIsWhatAWarmWorkerRuns
+  TestAForeignMigrationChainIsRefusedBeforeAnyChange
+  TestAHeldRunFreesItsSlotAgainstARealStore
+  TestAHeldRunWhoseClaimIsStillGoodFinishesInPlaceAndIsNotSuspended
+  TestAPendingPromiseOnASettledRunIsAnsweredAfterTheGrace
+  TestAPluginStartIsRefusedForASuspendedTenantOnSQLServer
+  TestAPythonClientWorksAgainstARealWorker
+  TestAPythonFixtureWorkflowDeploysWithASchema
+  TestARealPythonFixtureWorkflowValidatesStartInput
+  TestAReclaimWakesTheIdleDispatchLoopOfTheWorkerThatReclaimed
+  TestAReclaimedRunIsNotClobberedByItsStaleHolderUnderRLS
+  TestARelativePythonEntryResolvesWhereTheUserStands
+  TestARetryPolicySurvivesAResumeOnARealWorker
+  TestARotatingClaimServesEveryTenantOnPostgres
+  TestASQLServerStoreReadsOnlyItsOwnTenantsDefinition
+  TestASessionShapedBearerOnAnExemptRouteIsNotRefusedByTheOAuthPlugin
+  TestASettledPromiseWhoseWakeFailedIsNotAnsweredAsResolvedOnMySQL
+  TestAShardedWorkerBootsWithAPerShardHeartbeatPool
+  TestATenantsDeferPhaseDeadlineIsSweptByAnotherTenantsWorkerUnderRLSOnSQLServer
+  TestATerminatedWorkflowsDeferSegmentDoesNotMakeItsNextCall
+  TestATypedPromiseIsCreatedAndAwaitedOnARealWorker
+  TestAWorkflowAgentWiresItsImportsFromAnImportedPackage
+  TestAnalyzeUsageBasicDetectsDurableCall
+  TestAnotherTenantsLongHistoryIsCompactedUnderRLS
+  TestAnotherTenantsLongHistoryIsCompactedUnderRLSOnSQLServer
+  TestBuildAllFunctionsInitialized
+  TestBuildEntryPointSchemasKeysByWASMExportName
+  TestBuildGenericsDurableLeaves
+  TestBuildParams
+  TestBuildWritesNothingToStdoutOnSuccess
+  TestComputeGenericsPartitionComplete
+  TestConcurrentMintsCannotPassTheLiveKeyCap
+  TestCrashMidAgentLoopResumesWithoutReaskingTheModel
+  TestCrashMidDurableCallReplaysOnlyTheUnrecordedStep
+  TestCrashWithIdempotencyKeysDoesNotDuplicate
+  TestDispatchLoop_StoreError
+  TestEnablingEncryptionMidRunDoesNotStrandTheRun
+  TestEveryDocumentedDiagnosticCodeIsEmitted
+  TestEveryGoFixtureMatchesItsExpectedVerification
+  TestEveryMultiBackendTestIsSelectedByTheMultiDialectJob
+  TestFullstackTemplateProxyPassesItsOwnVetAndTests
+  TestGenerateExportsEmptyEntryPoints
+  TestGenerateExportsSyntaxValid
+  TestInitBasicNamesTheModuleForTheDirectory
+  TestLoadPluginClientSpec
+  TestLoadPluginClientSpecRefusesNoCallSites
+  TestLoadPluginClientSpecRefusesUnexportedType
+  TestLoneStringParamSchemaIsUnconstrainedNotTypeString
+  TestMainRefusesToStartOnAStaleRouteSignature
+  TestMigrateOnlySucceedsWithADatabaseScopedLoginOnMySQLAndMSSQL
+  TestNumEdges
+  TestPurgedAwaiterUnregistersAcrossDialects
+  TestReaperRecoveryGateHoldsAcrossTheParameterSpaceMultiAttempt
+  TestReplayReadsWhatTheGuestWasGiven
+  TestReplayStressBasic
+  TestResultSchemaIsAlwaysStringForAValueReturningEntryPoint
+  TestRetentionPolicyPostgresZeroFlagsRows
+  TestRetentionPolicySweepOnEveryDialect
+  TestRevokingTheLastTwoKeysConcurrentlyLeavesOne
+  TestRunBuild_EntryPointWithNoArguments
+  TestRunBuild_JavaTarget_NoBuildFile
+  TestRunBuild_PythonTarget_WasmRoundtrip
+  TestRunDag_ValidateBadFile
+  TestRunDownMigrationsRefusesWhenAnAppliedVersionHasNoDown
+  TestRunEmbedded_NoWasmFlag
+  TestRunInit_InvalidTemplate
+  TestRunPlugin_NoArgs
+  TestRunPlugin_UnknownSubcommand
+  TestSIGTERM_b2_ACatchingGuestIsReleasedNotCompleted
+  TestSIGTERM_b_ReleasesARunThatOutlastsTheGraceInsteadOfFailingIt
+  TestSIGTERM_c_ACompensatingRunIsNotToldItsCallFailed
+  TestSignalPluginWorkflow_MSSQLScopesToTheTargetsTenant
+  TestStartPluginWorkflow_MySQLIsSingleTenantOnly
+  TestTemplateSourceCompilesAgainstTheTree
+  TestTheClaimCheckAnswersHeldLostAndUnknownAsThreeDifferentThings
+  TestTransformAutothreadAddsH
+  TestTransformGenericsASTPreservesGenericCallSyntax
+  TestVerifyThreadingDetectsUnthreadedHelper
+  TestVetChecksForbiddenMathRand
+  TestVetChecksForbiddenSyncMutex
+  TestVetChecksGoroutine
+  TestVetChecksNoErrors
+  TestVetGo_HostCallsInAParameterStruct
   TestVetJSONOutputSchema
+  TestWASMVersionUpgrade
+  TestWorkerMigratesFromOutsideTheRepo
+  TestWorkerShutdownAbortsADurableCallsHostBackoffWait
+  TestWorkerShutdownAbortsAFireAndForgetSchedule
 )
 
-# REST_PIN_ARGS is the two lists above flattened to "BUCKET:NAME", which is what
-# the python below wants. Built once rather than per call.
+# REST_PIN_ARGS is every list above flattened to "BUCKET:NAME", which is what the
+# python below wants. Built once rather than per call. No associative arrays and no
+# `local -n`, so this stays bash-3.2-safe.
 REST_PIN_ARGS=()
 for _t in "${REST_PIN_0[@]}"; do REST_PIN_ARGS+=("0:$_t"); done
 for _t in "${REST_PIN_1[@]}"; do REST_PIN_ARGS+=("1:$_t"); done
+for _t in "${REST_PIN_2[@]}"; do REST_PIN_ARGS+=("2:$_t"); done
+for _t in "${REST_PIN_3[@]}"; do REST_PIN_ARGS+=("3:$_t"); done
 unset _t
 
+# The one wording both the shell check and the python refuse with. Two literals in two
+# languages, so --self-test asserts on the text of both rather than trusting they agree.
+# rest_pin_count_mismatch_message NBUCKETS
+rest_pin_count_mismatch_message() {
+  echo "tier-gate: the rest pins (REST_PIN_*) were derived for $REST_PIN_BUCKETS rest buckets and this run has $1. Re-derive REST_PIN_0..$(($1 - 1)) and set REST_PIN_BUCKETS=$1 by the recipe above REST_PIN_BUCKETS in scripts/tier-gate.sh; refusing to fall back to the unpinned sha1 split (cleat#4850)."
+}
+
+# rest_pin_count_check NBUCKETS: 0 when the pins apply or there is nothing to apply
+# (one rest bucket, or no pins); 2, with the message, for any other count. Called
+# before the rest pool is listed, so a mismatch fails in seconds, not after a compile.
+rest_pin_count_check() {
+  if [ "$1" -le 1 ] || [ "${#REST_PIN_ARGS[@]}" -eq 0 ] || [ "$1" = "$REST_PIN_BUCKETS" ]; then
+    return 0
+  fi
+  rest_pin_count_mismatch_message "$1" >&2
+  return 2
+}
+
 # rest_shard_names BUCKET NBUCKETS: reads test names on stdin and prints this
-# bucket's. With two rest buckets (today's shape) a pinned name goes to its
-# pinned bucket and every other name keeps the sha1 split. With any other bucket
-# count the pins do NOT apply and the whole list is hashed: the pair above is
-# balanced as a PAIR, and halving a pair is not a partition into three.
+# bucket's. At REST_PIN_BUCKETS a pinned name goes to its pinned bucket and every
+# other name keeps the sha1 split. One bucket takes everything. Any other count
+# exits 2 and prints nothing: the lists are balanced as a set of REST_PIN_BUCKETS,
+# and hashing instead is what voided them unnoticed (cleat#4850).
 rest_shard_names() {
   python3 -c '
 import sys, hashlib
-bucket, n = int(sys.argv[1]), int(sys.argv[2])
+bucket, n, derived = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 pins = {}
-for a in sys.argv[3:]:
+for a in sys.argv[4:]:
     b, name = a.split(":", 1)
     pins[name] = int(b)
+if pins and n > 1 and n != derived:
+    sys.stderr.write("tier-gate: the rest pins (REST_PIN_*) were derived for %d rest buckets and this run has %d. "
+                     "Re-derive REST_PIN_0..%d and set REST_PIN_BUCKETS=%d by the recipe above REST_PIN_BUCKETS in "
+                     "scripts/tier-gate.sh; refusing to fall back to the unpinned sha1 split (cleat#4850).\n"
+                     % (derived, n, n - 1, n))
+    sys.exit(2)
+use_pins = n == derived
 for name in sorted(l.strip() for l in sys.stdin if l.strip()):
-    if n == 2 and name in pins:
+    if use_pins and name in pins:
         if pins[name] == bucket:
             print(name)
         continue
     if int(hashlib.sha1(name.encode()).hexdigest(), 16) % n == bucket:
         print(name)
-' "$1" "$2" "${REST_PIN_ARGS[@]}"
+' "$1" "$2" "$REST_PIN_BUCKETS" "${REST_PIN_ARGS[@]}"
 }
 
 # rest_pins_present: reads the full rest name list on stdin and fails, naming
 # each, if any pinned name is missing from it. A pinned test that was renamed or
 # deleted otherwise just stops being pinned -- the split silently reverts toward
 # the imbalance the pins exist to remove, and nothing says so.
+# It reads REST_PIN_ARGS ("BUCKET:NAME") and nothing else, so it covers any number
+# of lists.
 rest_pins_present() {
-  local all missing=() t n0 n1 nuniq
+  local all missing=() t dups
   all=$(cat)
-  # (cleat#3940 review) The two lists must be DISJOINT. The python below builds
-  # a dict from them, so a name in both is last-wins -- it silently lands in
-  # bucket 1 and is absent from bucket 0. The split is still a partition, so
-  # every other check passes; it is simply not the balanced one any more, and
-  # nothing said so. Checked here because this function runs on every path that
-  # depends on the pins.
-  n0=${#REST_PIN_0[@]}
-  n1=${#REST_PIN_1[@]}
-  # TWO duplicate shapes, and they are not the same finding. A name twice in ONE
-  # list is harmless to the split (same bucket) but means the pair was edited by
-  # hand; a name in BOTH lists is the dangerous one, because the python's dict is
-  # last-wins. Counting `sort -u` over the concatenation cannot tell them apart,
-  # and the first version reported the cross-list message for both -- naming
-  # nothing, because `comm -12` has nothing to print for an intra-list duplicate.
-  n0u=$(printf '%s\n' "${REST_PIN_0[@]}" | LC_ALL=C sort -u | grep -c . || true)
-  n1u=$(printf '%s\n' "${REST_PIN_1[@]}" | LC_ALL=C sort -u | grep -c . || true)
-  if [ "$n0u" != "$n0" ] || [ "$n1u" != "$n1" ]; then
-    echo "tier-gate: a pin is listed TWICE IN THE SAME list (REST_PIN_0: $n0 entries, $n0u distinct; REST_PIN_1: $n1 entries, $n1u distinct). The split is unaffected -- both copies are the same bucket -- but the pair was edited by hand and should be re-derived:" >&2
-    printf '%s\n' "${REST_PIN_0[@]}" | LC_ALL=C sort | uniq -d | sed 's/^/  REST_PIN_0: /' >&2
-    printf '%s\n' "${REST_PIN_1[@]}" | LC_ALL=C sort | uniq -d | sed 's/^/  REST_PIN_1: /' >&2
+  # (cleat#3940 review) A name in two lists is last-wins in the python dict: it
+  # silently lands in one bucket only and is absent from the other. The split is
+  # still a partition, so every other check passes; it is simply not the balanced
+  # one any more. TWO duplicate shapes, and they are not the same finding. A name
+  # twice in ONE list is harmless to the split (same bucket) but means the lists
+  # were edited by hand; a name in two DIFFERENT lists is the dangerous one.
+  dups=$(printf '%s\n' "${REST_PIN_ARGS[@]}" | LC_ALL=C sort | uniq -d)
+  if [ -n "$dups" ]; then
+    echo "tier-gate: a pin is listed TWICE IN THE SAME list. The split is unaffected -- both copies are the same bucket -- but the lists were edited by hand and should be re-derived:" >&2
+    printf '%s\n' "$dups" | sed 's/^\([0-9]*\):/  REST_PIN_\1: /' >&2
     return 1
   fi
-  nuniq=$(printf '%s\n' "${REST_PIN_0[@]}" "${REST_PIN_1[@]}" | LC_ALL=C sort -u | grep -c . || true)
-  if [ "$nuniq" != "$((n0 + n1))" ]; then
-    echo "tier-gate: REST_PIN_0 and REST_PIN_1 share a name ($nuniq distinct across both lists, want $((n0 + n1))). The name would silently land in bucket 1 only:" >&2
-    comm -12 <(printf '%s\n' "${REST_PIN_0[@]}" | LC_ALL=C sort -u) <(printf '%s\n' "${REST_PIN_1[@]}" | LC_ALL=C sort -u) | sed 's/^/  /' >&2
+  dups=$(printf '%s\n' "${REST_PIN_ARGS[@]}" | cut -d: -f2- | LC_ALL=C sort | uniq -d)
+  if [ -n "$dups" ]; then
+    echo "tier-gate: two REST_PIN_* lists share a name. The name would silently land in one bucket only:" >&2
+    printf '%s\n' "$dups" | sed 's/^/  /' >&2
     return 1
   fi
   # Pure-shell matching, NOT `printf ... | grep -qxF "$t"`. Under `pipefail`,
@@ -609,16 +683,16 @@ rest_pins_present() {
   # reported every pin it found as missing. Measured here on 21 of 60 pins
   # before this line changed. (Same failure recorded in the memory store as
   # "grep -q on a pipe under pipefail lies in both directions".)
-  for t in "${REST_PIN_0[@]}" "${REST_PIN_1[@]}"; do
+  for t in "${REST_PIN_ARGS[@]#*:}"; do
     case $'\n'"$all"$'\n' in
       *$'\n'"$t"$'\n'*) ;;
       *) missing+=("$t") ;;
     esac
   done
   if [ "${#missing[@]}" -gt 0 ]; then
-    echo "tier-gate: REST_PIN_0/REST_PIN_1 name tests that are not in the rest pool (renamed or deleted?), so the rest split is no longer the balanced one it was measured to be:" >&2
+    echo "tier-gate: REST_PIN_* name tests that are not in the rest pool (renamed or deleted?), so the rest split is no longer the balanced one it was measured to be:" >&2
     printf '  %s\n' "${missing[@]}" >&2
-    echo "  Re-derive the pair from a run's tier-gate-log-rest-* artifacts; the comment above REST_PIN_0 says how." >&2
+    echo "  Re-derive the lists from a run's tier-gate-log-rest-* artifacts; the comment above REST_PIN_BUCKETS says how." >&2
     return 1
   fi
   return 0
@@ -679,7 +753,7 @@ verify_bucket_coverage() {
   total=0
   b=0
   while [ "$b" -lt "$nbuckets" ]; do
-    part=$(printf '%s\n' "$all" | "$sharder" "$b" "$nbuckets")
+    part=$(printf '%s\n' "$all" | "$sharder" "$b" "$nbuckets") || return 2
     n=$(printf '%s\n' "$part" | grep -c . || true)
     note "  $label bucket $b/$nbuckets: $n tests"
     total=$((total + n))
@@ -750,9 +824,76 @@ classify_no_test_failure() {
   return 0
 }
 
+# workflow_rest_bucket_check FILE: read the shard shapes a workflow file runs this script
+# with, and say whether the rest bucket count each implies (N - E, E defaulting to N - 1)
+# is one the pins can serve (cleat#4850). Exit 0 fine, 1 a mismatch (named), 2 UNMEASURED:
+# the file cannot be read, or a line that looks like a shard invocation cannot be parsed,
+# or there is not at least one --shard line and one --verify-shard-coverage line. Counts are
+# a property of the workflow and not of this script, which is why nothing here hardcodes 8/4.
+# Whole-line comments are skipped; a trailing `\` joins the next line, so an
+# --engine-buckets on a continuation line is read rather than defaulted; and an
+# --engine-buckets whose value is not a number is UNMEASURED, never defaulted.
+workflow_rest_bucket_check() {
+  python3 -I -c '
+import re, sys
+path, derived = sys.argv[1], int(sys.argv[2])
+def unmeasured(msg):
+    print("UNMEASURED: " + msg)
+    print("  (a failure of the check, not a finding about the workflow)")
+    sys.exit(2)
+try:
+    raw = open(path).read().split("\n")
+except OSError as e:
+    unmeasured("cannot read %s: %s" % (path, e))
+logical, i = [], 0
+while i < len(raw):
+    start, line = i + 1, raw[i]
+    if line.lstrip().startswith("#"):
+        i += 1
+        continue
+    while line.rstrip().endswith("\\") and i + 1 < len(raw):
+        i += 1
+        line = line.rstrip()[:-1] + " " + raw[i].strip()
+    i += 1
+    logical.append((start, re.sub(r"\s#.*$", "", line)))
+forms, bad = set(), []
+for ln, l in logical:
+    if "tier-gate.sh" not in l:
+        continue
+    form = "shard"
+    m = re.search(r"--shard\s+(?:\$\{\{[^}]*\}\}|[^\s/]+)/(\d+)", l)
+    if m is None:
+        form = "verify"
+        m = re.search(r"--verify-shard-coverage\s+(\d+)", l)
+    if m is None:
+        if re.search(r"--shard|--verify-shard-coverage", l):
+            unmeasured("line %d: could not read the shard shape" % ln)
+        continue
+    n = int(m.group(1))
+    if "--engine-buckets" in l:
+        e = re.search(r"--engine-buckets\s+(\d+)(?!\S)", l)
+        if e is None:
+            unmeasured("line %d: could not read the --engine-buckets value" % ln)
+        e = int(e.group(1))
+    else:
+        e = n - 1
+    r = n - e
+    forms.add(form)
+    print("L%d %s N=%d E=%d R=%d" % (ln, form, n, e, r))
+    if r > 1 and r != derived:
+        bad.append("line %d: N=%d E=%d R=%d rest buckets, but REST_PIN_* were derived for %d -- re-derive them (recipe above REST_PIN_BUCKETS in scripts/tier-gate.sh)" % (ln, n, e, r, derived))
+if forms != {"shard", "verify"}:
+    unmeasured("%s: need at least one --shard line and one --verify-shard-coverage line, read: %s" % (path, sorted(forms) or "none"))
+for b in bad:
+    print(b)
+sys.exit(1 if bad else 0)
+' "$1" "$REST_PIN_BUCKETS"
+}
+
 if [ "$SELF_TEST" = "1" ]; then
   st_fail() { echo "tier-gate --self-test: FAIL: $*" >&2; ST_FAILED=1; }
   ST_FAILED=0
+  ST_UNMEASURED=0
 
   # Determinism across independent processes -- the property sha1 has and a
   # PYTHONHASHSEED-randomised hash() would not.
@@ -814,21 +955,118 @@ $part"
     st_fail "verify_bucket_coverage failed the duplicate case for the wrong reason -- expected a distinct-in-union mismatch in its own output"
   fi
 
-  # cleat#3940: rest_shard_names honours the pins AND still partitions. Two real
-  # pinned names, one from each list, plus unpinned names that must hash in.
-  RS_P0="${REST_PIN_0[0]}"
-  RS_P1="${REST_PIN_1[0]}"
-  RSYN=$(printf '%s\n%s\nTestUnpinnedAlpha\nTestUnpinnedBeta\nTestUnpinnedGamma\n' "$RS_P0" "$RS_P1")
-  RS0=$(printf '%s\n' "$RSYN" | rest_shard_names 0 2)
-  RS1=$(printf '%s\n' "$RSYN" | rest_shard_names 1 2)
-  printf '%s\n' "$RS0" | grep -qxF "$RS_P0" || st_fail "rest_shard_names 0 2 dropped $RS_P0, which is pinned to bucket 0"
-  if printf '%s\n' "$RS0" | grep -qxF "$RS_P1"; then st_fail "rest_shard_names 0 2 put $RS_P1 in bucket 0; it is pinned to bucket 1"; fi
-  printf '%s\n' "$RS1" | grep -qxF "$RS_P1" || st_fail "rest_shard_names 1 2 dropped $RS_P1, which is pinned to bucket 1"
-  RS_SUM=$(printf '%s\n%s\n' "$RS0" "$RS1" | grep . | grep -c . || true)
+  # cleat#3940, cleat#4850: the rest pins. --self-test is where a bucket-count change is
+  # caught before CI is: every check below names the property it checks.
+  case "$REST_PIN_BUCKETS" in ''|*[!0-9]*) st_fail "REST_PIN_BUCKETS is not an integer: [$REST_PIN_BUCKETS]"; REST_PIN_BUCKETS=4 ;; esac
+  [ "$REST_PIN_BUCKETS" -gt 1 ] || st_fail "REST_PIN_BUCKETS=$REST_PIN_BUCKETS; the pins serve more than one rest bucket"
+
+  # Shape of the shipped table: every index below REST_PIN_BUCKETS is used, none above.
+  RP_IDX=$(printf '%s\n' "${REST_PIN_ARGS[@]%%:*}" | LC_ALL=C sort -un | paste -sd ' ' -)
+  RP_WANT=$(seq 0 $((REST_PIN_BUCKETS - 1)) | paste -sd ' ' -)
+  [ "$RP_IDX" = "$RP_WANT" ] || st_fail "REST_PIN_ARGS uses bucket indexes [$RP_IDX] but REST_PIN_BUCKETS=$REST_PIN_BUCKETS wants exactly [$RP_WANT] -- re-derive the pins for $REST_PIN_BUCKETS buckets (recipe above REST_PIN_BUCKETS)"
+
+  # The pins APPLY at the count they were derived for. One real pin per bucket whose sha1
+  # bucket is somewhere else, so a fallback to hashing is visible; with the original
+  # `n == 2` condition restored these pins hash elsewhere and this goes red.
+  RP_PICK=$(python3 -I -c '
+import sys, hashlib
+n = int(sys.argv[1]); seen = {}
+for a in sys.argv[2:]:
+    b, name = a.split(":", 1); b = int(b)
+    if b not in seen and int(hashlib.sha1(name.encode()).hexdigest(), 16) % n != b:
+        seen[b] = name
+for b in range(n):
+    print(seen.get(b, "NONE"))
+' "$REST_PIN_BUCKETS" "${REST_PIN_ARGS[@]}")
+  RSYN=$(printf '%s\nTestUnpinnedAlpha\nTestUnpinnedBeta\nTestUnpinnedGamma\n' "$RP_PICK" | grep -vx NONE | LC_ALL=C sort)
+  RS_SUM=0
+  RS_ALL_OUT=""
+  RP_B=0
+  while [ "$RP_B" -lt "$REST_PIN_BUCKETS" ]; do
+    RP_NAME=$(printf '%s\n' "$RP_PICK" | sed -n "$((RP_B + 1))p")
+    RS_OUT=$(printf '%s\n' "$RSYN" | rest_shard_names "$RP_B" "$REST_PIN_BUCKETS")
+    if [ "$RP_NAME" = "NONE" ]; then
+      st_fail "cannot discriminate pinned from hashed for bucket $RP_B: every pin in it hashes there anyway"
+    else
+      printf '%s\n' "$RS_OUT" | grep -qxF "$RP_NAME" || st_fail "rest_shard_names $RP_B $REST_PIN_BUCKETS dropped $RP_NAME, which is pinned to bucket $RP_B and hashes elsewhere -- the pins do not apply"
+    fi
+    RS_SUM=$((RS_SUM + $(printf '%s\n' "$RS_OUT" | grep -c . || true)))
+    RS_ALL_OUT="$RS_ALL_OUT
+$RS_OUT"
+    RP_B=$((RP_B + 1))
+  done
   RS_ALL=$(printf '%s\n' "$RSYN" | grep -c . || true)
-  RS_UNIQ=$(printf '%s\n%s\n' "$RS0" "$RS1" | grep . | sort -u | grep -c . || true)
+  RS_UNIQ=$(printf '%s\n' "$RS_ALL_OUT" | grep . | sort -u | grep -c . || true)
   [ "$RS_SUM" = "$RS_ALL" ] || st_fail "rest_shard_names buckets summed to $RS_SUM of $RS_ALL names"
   [ "$RS_UNIQ" = "$RS_ALL" ] || st_fail "rest_shard_names buckets held $RS_UNIQ distinct names of $RS_ALL -- not disjoint"
+
+  # The guard: any other count above one is REFUSED, by status AND by text (a status alone
+  # is supplied by other mechanisms too). The known-positive is the derived count, which
+  # must pass.
+  RP_N=2
+  while [ "$RP_N" -le $((REST_PIN_BUCKETS + 1)) ]; do
+    if [ "$RP_N" != "$REST_PIN_BUCKETS" ]; then
+      RP_OUT=$(printf '%s\n' "$RSYN" | rest_shard_names 0 "$RP_N" 2>"${TMPDIR:-/tmp}/rp-err.$$"); RP_RC=$?
+      RP_ERR=$(cat "${TMPDIR:-/tmp}/rp-err.$$")
+      [ "$RP_RC" = "2" ] || st_fail "rest_shard_names 0 $RP_N exited $RP_RC, want 2: the pins were derived for $REST_PIN_BUCKETS and a count change must refuse"
+      [ -z "$RP_OUT" ] || st_fail "rest_shard_names 0 $RP_N printed names while refusing: [$RP_OUT]"
+      for RP_W in "Re-derive" "derived for $REST_PIN_BUCKETS" "REST_PIN_BUCKETS=$RP_N"; do
+        case "$RP_ERR" in *"$RP_W"*) ;; *) st_fail "rest_shard_names 0 $RP_N refused without saying [$RP_W]: $RP_ERR" ;; esac
+      done
+      rest_pin_count_check "$RP_N" 2>"${TMPDIR:-/tmp}/rp-err.$$"; RP_RC=$?
+      RP_ERR=$(cat "${TMPDIR:-/tmp}/rp-err.$$")
+      [ "$RP_RC" = "2" ] || st_fail "rest_pin_count_check $RP_N returned $RP_RC, want 2"
+      for RP_W in "Re-derive" "derived for $REST_PIN_BUCKETS" "REST_PIN_BUCKETS=$RP_N"; do
+        case "$RP_ERR" in *"$RP_W"*) ;; *) st_fail "rest_pin_count_check $RP_N refused without saying [$RP_W]: $RP_ERR" ;; esac
+      done
+    fi
+    RP_N=$((RP_N + 1))
+  done
+  rest_pin_count_check "$REST_PIN_BUCKETS" 2>/dev/null || st_fail "rest_pin_count_check refused the count the pins were derived for ($REST_PIN_BUCKETS)"
+  rm -f "${TMPDIR:-/tmp}/rp-err.$$"
+
+  # One rest bucket is exempt: --verify-shard-coverage N with the default E reaches
+  # rest_shard_names with 1, and nothing is pinned or refused there.
+  RP_ONE=$(printf '%s\n' "$RSYN" | rest_shard_names 0 1); RP_RC=$?
+  [ "$RP_RC" = "0" ] || st_fail "rest_shard_names 0 1 exited $RP_RC; one rest bucket uses no pins and must pass"
+  [ "$RP_ONE" = "$RSYN" ] || st_fail "rest_shard_names 0 1 did not return every name"
+  rest_pin_count_check 1 2>/dev/null || st_fail "rest_pin_count_check 1 refused; one rest bucket is exempt"
+
+  # The pins match the counts CI runs, read from the workflow itself.
+  RP_WF="$REPO_ROOT/.github/workflows/tier1-gate.yml"
+  RP_OUT=$(workflow_rest_bucket_check "$RP_WF"); RP_RC=$?
+  case "$RP_RC" in
+    0) note "  workflow rest bucket counts: $(printf '%s\n' "$RP_OUT" | paste -sd ',' -)" ;;
+    1) st_fail "tier1-gate.yml runs a rest bucket count the pins were not derived for: $RP_OUT" ;;
+    *) ST_UNMEASURED=1; echo "tier-gate --self-test: $RP_OUT" >&2 ;;
+  esac
+
+  # Fixtures for that reader, on every run. F1: known-positive, a wrong expression-form
+  # line must be named. F2: comments of both forms, at column 0, must not count (so the
+  # comment skip is what yields UNMEASURED). F3: the default E is exempt. F4/F5: shapes
+  # that must not be read as the default.
+  RP_FX=$(mktemp "${TMPDIR:-/tmp}/tiergate-wf.XXXXXX") || { echo "tier-gate --self-test: mktemp failed" >&2; exit 2; }
+  wf_case() { printf '%s\n' "$2" > "$RP_FX"; RP_OUT=$(workflow_rest_bucket_check "$RP_FX"); RP_RC=$?
+    [ "$RP_RC" = "$3" ] || st_fail "workflow fixture $1 exited $RP_RC, want $3: $RP_OUT"; }
+  wf_has() { case "$RP_OUT" in *"$2"*) ;; *) st_fail "workflow fixture $1 output lacks [$2]: $RP_OUT" ;; esac; }
+  wf_case F1 "# scripts/tier-gate.sh --shard I/8 --engine-buckets 4
+        run: scripts/tier-gate.sh --verify-shard-coverage 8 --engine-buckets 4
+        run: scripts/tier-gate.sh --shard \${{ matrix.shard }}/8 --engine-buckets 3" 1
+  wf_has F1 "line 3"; wf_has F1 "R=5"; wf_has F1 "re-derive"
+  wf_case F2 "# scripts/tier-gate.sh --shard \${{ matrix.shard }}/8 --engine-buckets 4
+# run: scripts/tier-gate.sh --verify-shard-coverage 8 --engine-buckets 4" 2
+  wf_has F2 "UNMEASURED"
+  wf_case F3 "        run: scripts/tier-gate.sh --verify-shard-coverage 8
+        run: scripts/tier-gate.sh --shard \${{ matrix.shard }}/8" 0
+  wf_case F4 "        run: scripts/tier-gate.sh --verify-shard-coverage 8 --engine-buckets 4
+        run: |
+          scripts/tier-gate.sh --shard \${{ matrix.shard }}/8 \\
+            --engine-buckets 5" 1
+  wf_has F4 "line 3"; wf_has F4 "R=3"
+  wf_case F5 "        run: scripts/tier-gate.sh --verify-shard-coverage 8 --engine-buckets 4
+        run: scripts/tier-gate.sh --shard \${{ matrix.shard }}/8 --engine-buckets \${{ matrix.e }}" 2
+  wf_has F5 "UNMEASURED"
+  rm -f "$RP_FX"
 
   # cleat#3940: a pin that names nothing must FAIL, or a renamed test silently
   # reverts the split to the imbalance the pins were measured to remove. Both
@@ -838,14 +1076,23 @@ $part"
   elif ! grep -q 'not in the rest pool' /tmp/rpp-out.$$; then
     st_fail "rest_pins_present failed for the wrong reason -- expected its own message naming the pins"
   fi
-  printf '%s\n' "${REST_PIN_0[@]}" "${REST_PIN_1[@]}" | rest_pins_present || st_fail "rest_pins_present rejected a list made of the pins themselves"
+  printf '%s\n' "${REST_PIN_ARGS[@]#*:}" | rest_pins_present || st_fail "rest_pins_present rejected a list made of the pins themselves"
 
-  # cleat#3940 review: the two SHIPPED lists must be disjoint. rest_pins_present
-  # enforces it at runtime; this catches a duplicate that ships, before a run.
-  RS_N0=${#REST_PIN_0[@]}
-  RS_N1=${#REST_PIN_1[@]}
-  RS_NU=$(printf '%s\n' "${REST_PIN_0[@]}" "${REST_PIN_1[@]}" | LC_ALL=C sort -u | grep -c . || true)
-  [ "$RS_NU" = "$((RS_N0 + RS_N1))" ] || st_fail "the pin lists hold $((RS_N0 + RS_N1 - RS_NU)) duplicate entr(y/ies) -- a name twice in one list or in both; rest_pins_present names which"
+  # cleat#3940 review: the SHIPPED lists must be disjoint. rest_pins_present enforces it at
+  # runtime; this catches a duplicate that ships, before a run. And both duplicate shapes
+  # must fail, each with its own words, over a copy of REST_PIN_ARGS (a subshell, so the
+  # real table is untouched); rest_pins_present reads REST_PIN_ARGS and nothing else.
+  RS_DUP=$(printf '%s\n' "${REST_PIN_ARGS[@]}" | LC_ALL=C sort | uniq -d | head -1)
+  RS_DUPX=$(printf '%s\n' "${REST_PIN_ARGS[@]}" | cut -d: -f2- | LC_ALL=C sort | uniq -d | head -1)
+  [ -z "$RS_DUP$RS_DUPX" ] || st_fail "the pin lists hold a duplicate entry ($RS_DUP$RS_DUPX) -- a name twice in one list or in two; rest_pins_present names which"
+  RS_ALLP=$(printf '%s\n' "${REST_PIN_ARGS[@]#*:}")
+  RS_P0="${REST_PIN_ARGS[0]#*:}"
+  # shellcheck disable=SC2030,SC2031  # the subshell is the point: the real table is untouched
+  RS_OUT=$(REST_PIN_ARGS+=("$((REST_PIN_BUCKETS - 1)):$RS_P0"); printf '%s\n' "$RS_ALLP" | rest_pins_present 2>&1); RS_RC=$?
+  { [ "$RS_RC" != "0" ] && case "$RS_OUT" in *"share a name"*) true ;; *) false ;; esac; } || st_fail "a name in two REST_PIN lists was not reported as 'share a name' (rc=$RS_RC): $RS_OUT"
+  # shellcheck disable=SC2030,SC2031
+  RS_OUT=$(REST_PIN_ARGS+=("0:$RS_P0"); printf '%s\n' "$RS_ALLP" | rest_pins_present 2>&1); RS_RC=$?
+  { [ "$RS_RC" != "0" ] && case "$RS_OUT" in *"TWICE IN THE SAME list"*) true ;; *) false ;; esac; } || st_fail "a name twice in one REST_PIN list was not reported as 'TWICE IN THE SAME list' (rc=$RS_RC): $RS_OUT"
   rm -f /tmp/vbc-out.$$
 
   # Known positive, same names, deduplicated: must pass, proving the failure
@@ -932,10 +1179,14 @@ $CLS_B"
   cls_eq 11b "$CLS_B"
   rm -f "$CLS_F"
 
+  if [ "$ST_UNMEASURED" = "1" ]; then
+    echo "tier-gate --self-test: UNMEASURED -- a check could not establish what it measures; this is a failure of the check, not a finding about the tree" >&2
+  fi
   if [ "$ST_FAILED" = "1" ]; then
     echo "tier-gate --self-test: FAILED" >&2
     exit 1
   fi
+  [ "$ST_UNMEASURED" = "1" ] && exit 2
   echo "tier-gate --self-test: all checks passed"
   exit 0
 fi
@@ -952,6 +1203,9 @@ if [ -n "$VERIFY_N" ]; then
 
   note "verifying shard coverage: $EBUCKETS engine bucket(s), $RBUCKETS rest bucket(s) (N=$VERIFY_N, cleat#3301)"
   RC=0
+  # cleat#4850: refuse a rest bucket count the pins were not derived for before any
+  # `go test -list` compiles anything.
+  rest_pin_count_check "$RBUCKETS" || exit 2
   engine_all_tests | verify_bucket_coverage "./engine/..." "$EBUCKETS" || RC=$?
   # cleat#3940: the rest side shards through rest_shard_names (pins + sha1),
   # not engine_shard_names, so the coverage check has to ask the same function
@@ -970,7 +1224,7 @@ if [ -n "$VERIFY_N" ]; then
   printf '%s\n' "$REST_ALL" | verify_bucket_coverage "rest (${#REST_PACKAGES[@]} non-engine tier1 packages)" "$RBUCKETS" rest_shard_names || r=$?
   # A pin that names nothing is not a coverage hole -- it is a split that is no
   # longer the balanced one -- so it gets its own check and its own message.
-  if [ "$RBUCKETS" = "2" ]; then
+  if [ "$RBUCKETS" -gt 1 ]; then
     printf '%s\n' "$REST_ALL" | rest_pins_present || r=1
   fi
   [ "$r" -gt "$RC" ] && RC=$r
@@ -1013,6 +1267,7 @@ if [ -n "$LIST_SHARD_SPEC" ]; then
     # cleat#3301: more than one rest bucket -- same name-hash mechanism as
     # engine, over the union of REST_PACKAGES instead of ./engine/....
     REST_BUCKET=$((SHARD_I_NUM - EBUCKETS - 1))
+    rest_pin_count_check "$RBUCKETS" || exit 2
     echo "REST shard $SHARD_I_NUM/$SHARD_N_NUM (bucket $REST_BUCKET/$RBUCKETS): every tier1 package except ./engine/..., plus the cleat module"
     # cleat#3940: rest_shard_names, not engine_shard_names -- the heavy head is
     # pinned by name and only the tail is hashed. The pins are checked here too:
@@ -1023,7 +1278,7 @@ if [ -n "$LIST_SHARD_SPEC" ]; then
       exit 2
     }
     printf '%s\n' "$REST_ALL" | rest_pins_present || exit 2
-    printf '%s\n' "$REST_ALL" | rest_shard_names "$REST_BUCKET" "$RBUCKETS" | names_to_run_pattern
+    printf '%s\n' "$REST_ALL" | rest_shard_names "$REST_BUCKET" "$RBUCKETS" | names_to_run_pattern || exit 2
   else
     # Today's default shape (RBUCKETS=1): the single, unsharded rest shard --
     # unchanged, byte for byte, from before cleat#3301.
@@ -1364,6 +1619,7 @@ case "$RUN_MODE" in
     fi
     if [ "$RBUCKETS" -gt 1 ]; then
       REST_BUCKET=$((SHARD_I_NUM - EBUCKETS - 1))
+      rest_pin_count_check "$RBUCKETS" || exit 2
       # cleat#3940: the same sharder --list-shard prints, so what a shard is
       # listed as and what it runs cannot drift apart.
       REST_ALL=$(rest_all_tests) || {
@@ -1371,7 +1627,12 @@ case "$RUN_MODE" in
         exit 2
       }
       printf '%s\n' "$REST_ALL" | rest_pins_present || exit 2
-      SHARD_PATTERN=$(printf '%s\n' "$REST_ALL" | rest_shard_names "$REST_BUCKET" "$RBUCKETS" | names_to_run_pattern)
+      # No content test on SHARD_PATTERN: '^$' is the legitimate pattern for an empty
+      # bucket, so only the pipeline's status (pipefail) tells "refused" from "empty".
+      SHARD_PATTERN=$(printf '%s\n' "$REST_ALL" | rest_shard_names "$REST_BUCKET" "$RBUCKETS" | names_to_run_pattern) || {
+        echo "tier-gate: could not compute rest shard $SHARD_I_NUM/$SHARD_N_NUM's tests (the sharder refused or failed; see above). Refusing to run -run '^\$', which would run no test and report green." >&2
+        exit 2
+      }
       note "  rest shard $SHARD_I_NUM/$SHARD_N_NUM (bucket $REST_BUCKET/$RBUCKETS): $(echo "$ACTIVE_PKGS" | tr '\n' ' ')"
       note "  rest shard $SHARD_I_NUM/$SHARD_N_NUM: -run '$SHARD_PATTERN'"
     else
