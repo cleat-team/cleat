@@ -601,15 +601,17 @@ func TestMySQLStore_GetCompactionCandidates_WithRows(t *testing.T) {
 }
 
 func TestMySQLStore_LoadCompactionState_Found(t *testing.T) {
-	csJSON := []byte(`{"version":1,"compacted_step":50}`)
+	// A state truncated past DefaultMaxCompactedEvents: its compacted_step is
+	// below the first retained step by the truncated count (cleat#4838).
+	csJSON := []byte(`{"version":1,"compacted_step":10000,"summary":{"truncated_count":15}}`)
 	store := newMySQLStoreForTest(t, []mockRowsResult{
-		queryRowOk("SELECT compaction_state, compaction_step FROM workflow_instances", csJSON, int64(50)),
+		queryRowOk("SELECT compaction_state FROM workflow_instances", csJSON),
 	}, nil)
 	cs, err := store.LoadCompactionState(testCtx, "wf-1")
 	if err != nil {
 		t.Fatalf("LoadCompactionState: %v", err)
 	}
-	if cs == nil || cs.Version != 1 || cs.CompactedStep != 50 {
+	if cs == nil || cs.Version != 1 || cs.CompactedStep != 10000 || cs.firstRetainedStep() != 10015 {
 		t.Errorf("unexpected: %+v", cs)
 	}
 }
@@ -627,7 +629,7 @@ func TestMySQLStore_LoadCompactionState_NotFound(t *testing.T) {
 
 func TestMySQLStore_LoadCompactionState_NullState(t *testing.T) {
 	store := newMySQLStoreForTest(t, []mockRowsResult{
-		queryRowOk("SELECT compaction_state, compaction_step FROM workflow_instances", nil, nil),
+		queryRowOk("SELECT compaction_state FROM workflow_instances", nil),
 	}, nil)
 	cs, err := store.LoadCompactionState(testCtx, "wf-1")
 	if err != nil {
@@ -640,7 +642,7 @@ func TestMySQLStore_LoadCompactionState_NullState(t *testing.T) {
 
 func TestMySQLStore_LoadCompactionState_InvalidJSON(t *testing.T) {
 	store := newMySQLStoreForTest(t, []mockRowsResult{
-		queryRowOk("SELECT compaction_state, compaction_step FROM workflow_instances", []byte("invalid"), int64(0)),
+		queryRowOk("SELECT compaction_state FROM workflow_instances", []byte("invalid")),
 	}, nil)
 	_, err := store.LoadCompactionState(testCtx, "wf-1")
 	if err == nil {
@@ -650,7 +652,7 @@ func TestMySQLStore_LoadCompactionState_InvalidJSON(t *testing.T) {
 
 func TestMySQLStore_LoadCompactionState_QueryError(t *testing.T) {
 	store := newMySQLStoreForTest(t, []mockRowsResult{
-		{match: "SELECT compaction_state, compaction_step FROM workflow_instances", err: sql.ErrConnDone},
+		{match: "SELECT compaction_state FROM workflow_instances", err: sql.ErrConnDone},
 	}, nil)
 	_, err := store.LoadCompactionState(testCtx, "wf-1")
 	if err == nil {
