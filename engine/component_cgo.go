@@ -527,6 +527,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/bytecodealliance/wasmtime-go/v48"
@@ -1789,6 +1790,9 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 	b.budget.arm()
 	outcome, resultStr, callErr := componentCallRun(fn, store, string(dispatchInput))
 	if callErr != nil {
+		if p := componentReentryProbeFrom(ctx); p != nil {
+			p("trapped", func() componentReentryResult { return b.componentProbeReenter(store, instance) })
+		}
 		// Name the limit that stopped it, the same way the core-module and
 		// decomposition paths do. Without this an exhausted budget arrived as
 		// a bare `wasm trap: interrupt` wrapped in a page of guest backtrace,
@@ -1837,6 +1841,10 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 		return &ExecResult{Suspended: true}, nil
 	}
 
+	if p := componentReentryProbeFrom(ctx); p != nil {
+		p("completed", func() componentReentryResult { return b.componentProbeReenter(store, instance) })
+	}
+
 	if resultStr == "" {
 		return &ExecResult{Result: `"ok"`, Suspended: false}, nil
 	}
@@ -1849,6 +1857,64 @@ func suspendedForContinueAsNew(h HostHandler) bool {
 		return s.suspendedForContinueAsNew()
 	}
 	return false
+}
+
+// componentReentryProbeKey carries a TEST-ONLY probe on an execution's context. Nothing outside engine's tests attaches one, so in
+// production componentReentryProbeFrom returns nil and ExecuteComponentCGo does nothing with it. It exists to pin one measurement
+// (cleat#4079): whether wasmtime permits a component instance to be re-entered after a trap. The fresh-instance defer segment for
+// a killed component run (flush.go runDefers; cmd/cleat-worker markKilledRunForItsDefers; docs/reference/workflow-lifecycle.md)
+// is built on the answer being no. An in-place drain at the kill site cannot run the defers at all on a trapped instance, and if
+// it could it would run each one a second time beside the segment. The probe is carried on the context rather than a package
+// variable so that only the execution the test started can see it.
+type componentReentryProbeKey struct{}
+
+// componentReentryResult is what one re-entry attempt did. Step names which of the two steps produced Err: "lookup" is
+// componentGetFunc (the run-deferred export index), "call" is componentRunDeferred. Step is empty when Err is nil.
+type componentReentryResult struct {
+	Step    string
+	Ran     uint32
+	Err     error
+	Elapsed time.Duration
+}
+
+// componentReentryProbe is called once per execution, at stage "trapped" (the run export returned an error, the epoch fence
+// included) or "completed" (the run export returned the completed outcome), with a function that re-enters THE SAME instance
+// through run-deferred. It is never a drain: it runs no setDeferDrain bracket, and production never sets it. The callback must
+// call reenter synchronously and must not keep it: the store and instance behind it are freed when ExecuteComponentCGo returns.
+type componentReentryProbe func(stage string, reenter func() componentReentryResult)
+
+func componentReentryProbeFrom(ctx context.Context) componentReentryProbe {
+	p, _ := ctx.Value(componentReentryProbeKey{}).(componentReentryProbe)
+	return p
+}
+
+// componentReentryProbeBound bounds a re-entry the probe makes. It is long enough that "the fence was still exhausted" (an
+// interrupt within a tick or two) and "the guest ran" are told apart by Elapsed, and short enough that a permitted re-entry whose
+// drain loops cannot hang the suite.
+const componentReentryProbeBound = 10 * time.Second
+
+// componentProbeReenter re-enters the instance through run-deferred and reports what happened. See componentReentryProbe.
+func (b *wasmtimeBackend) componentProbeReenter(store *wasmtime.Store, instance *C.wasmtime_component_instance_t) componentReentryResult {
+	// THE BUDGET, NOT ONLY THE DEADLINE. Every component host callback is bracketed by b.budget.enterHost/leaveHost
+	// (goComponentCallback), and leaveHost re-arms the epoch deadline from the budget's remaining time, which after a fence kill
+	// is exhausted and floors at one tick. Both guests' run-deferred make a host call first, so with the budget live a re-entry
+	// that wasmtime PERMITS would be interrupted again one tick after its first host call and would read as "the fence was still
+	// exhausted" rather than "re-entry worked". A nil budget is a no-op at every call site.
+	saved := b.budget
+	b.budget = nil
+	defer func() { b.budget = saved }()
+	store.SetEpochDeadline(uint64(componentReentryProbeBound / epochTickInterval))
+
+	start := time.Now()
+	fn, err := componentGetFunc(instance, store, componentDeferRunnerExport)
+	if err != nil {
+		return componentReentryResult{Step: "lookup", Err: err, Elapsed: time.Since(start)}
+	}
+	n, err := componentRunDeferred(fn, store)
+	if err != nil {
+		return componentReentryResult{Step: "call", Ran: n, Err: err, Elapsed: time.Since(start)}
+	}
+	return componentReentryResult{Ran: n, Elapsed: time.Since(start)}
 }
 
 // componentRunGuestDefersAfterSuspend drains a suspended component guest's
