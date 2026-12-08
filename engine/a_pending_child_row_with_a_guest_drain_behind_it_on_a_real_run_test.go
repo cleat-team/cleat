@@ -103,7 +103,7 @@ func runTwoSegments(t *testing.T, d testutil.Dialect, store WorkflowStore, entry
 	caller1 := &mockCaller{}
 	wasm, eng1 := cachedPendingChildEngine(t, entry, caller1, base...)
 	result, hist, suspended, _, _, err := eng1.Execute(ctx, wasm, entry, pendingChildInput)
-	r.seg1Err, r.seg1Suspended, r.seg1Result, r.seg1Mem, r.seg1Ops = err, suspended != nil, string(result), len(hist), operationsCalled(caller1)
+	r.seg1Err, r.seg1Suspended, r.seg1Result, r.seg1Mem, r.seg1Ops = err, suspended != nil, result, len(hist), operationsCalled(caller1)
 	if suspended != nil {
 		r.seg1Reason = suspended.Reason
 	}
