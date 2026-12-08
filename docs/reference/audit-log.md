@@ -22,7 +22,7 @@ for a tenant API key, `operator:<key id>` for an operator key, the signed-in use
 session, and empty on a route that needs no credential; on a `record_event` row, the calling workflow's id.
 See *Attribution* below), `ip_address`, `user_agent`, `duration_ms` and `timestamp`, plus the chain columns
 `seq`, `prev_hash` and `row_hash`. `metadata` was always `{}` before cleat#2534; see
-*Recording from a workflow* below for the first thing that writes anything else there. Two HTTP routes
+*Recording from a workflow* below for the first thing that writes anything else there (sealed under `--encrypt-sensitive-payloads`, cleat#4550). Two HTTP routes
 also write a document there: the operator route `POST /api/admin/tenants/{tenant}/recovery-key`,
 `GET /api/workflows/changes` (see the [change feed](change-feed.md)), which does so for a tenant's own request,
 and the two request routes `POST /api/workflows/{id}/signal` and `POST /api/workflows/{id}/update/{name}`,
@@ -146,6 +146,18 @@ request-shaped columns rather than adding new ones: `method` is always the fixed
 and `status_code`, `duration_ms`, `ip_address` and `user_agent` are all present but empty/zero
 (`Valid: true` with no meaningful value, not `NULL`) -- the same shape they would have for any
 row, just uninformative here. `details` becomes `metadata`.
+
+**Under `--encrypt-sensitive-payloads`, `details` are sealed (cleat#4550).** `metadata` is then
+`{"cleat_sealed_details":"payload-v1","ct":"<base64>"}` -- ordinary JSON, two strings -- and the
+chain hashes that ciphertext, so the chain verifies and no key is needed to verify it. An explicit
+`{}` is sealed; omitted or `null` details are not (the row keeps `{}`), and neither is `event_type`
+(in `path`: keep PHI out of it), `user_id`, `run_id` or the timestamp. Rows written before the flag
+was on stay plaintext and are read as before. The seal never falls back to plaintext: with the flag
+on and no cipher, the call fails and writes no row. The key `cleat_sealed_details` is **reserved**:
+`record_event` refuses `details` carrying it, in any letter case, with or without the flag. Because
+the chain hashes the ciphertext, a sealed row can never be re-sealed under a new key; archive every
+retired payload key file for the domain retention period
+(see [rotating the payload key](../how-to/rotate-payload-encryption-key.md), step 6).
 
 Since cleat#4543 such a row also has `stream = 'domain'` and puts the call context's **run id**
 in the `run_id` column; `user_id` still holds the workflow's id. A run's id equals its
@@ -313,7 +325,10 @@ starting point for an offline verifier.
 `GET /audit/events` answers the caller's tenant's rows as a bare JSON array. Each element has the row's
 columns (`id`, `tenant_id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`,
 `user_agent`, `duration_ms`, `metadata`) and `seq`, the row's place in the chain, which is `null` on a row
-written before the chain existed. A column that is NULL in the table reads as `0` or `""`. A query that
+written before the chain existed. A sealed `record_event` row comes back with its `metadata` opened. If
+the worker that served the read cannot open it (it holds neither the sealing key as current nor as
+previous), the row carries `metadata_sealed: true` and `metadata` holds the envelope; the field is
+absent on every other row. The read still answers 200, and logs one warning with the count. A column that is NULL in the table reads as `0` or `""`. A query that
 matches nothing answers `[]`.
 
 | parameter | meaning |
@@ -425,7 +440,9 @@ export exists to be verified. Which fields can carry content:
   holds the cursor value or any state. It carries no workflow payload and no request body.
 - A row written by a **workflow** through the `record_event` host function carries whatever that workflow
   supplied: `event_type` in `path` and the `details` object in `metadata`. `user_id` is the workflow id.
-  If a workflow puts a secret in `details`, the export has it.
+  If a workflow puts a secret in `details`, the export has it -- unless the worker ran with
+  `--encrypt-sensitive-payloads`, when `metadata` is the sealed envelope and the export holds
+  ciphertext (the export is raw, so it is never opened). No shipped reader or verifier decrypts it offline.
 
 Treat the file like a secret: restrict who can read it, and do not paste it into a ticket. Workflow-data
 exports, where any exist, are redacted under D49-1a; this one is the integrity artifact and is not.
@@ -472,7 +489,8 @@ Records:
 - `seq`, `prev_hash` and `hash` are `null` for a row written before the chain existed, which the
   chain does not cover.
 - `timestamp` and `metadata` are exactly the strings that were hashed (a UTC microsecond timestamp,
-  canonical JSON), so a consumer can verify a record from the record alone.
+  canonical JSON), so a consumer can verify a record from the record alone. A sealed `record_event` row's
+  `metadata` is the two-string envelope `{"cleat_sealed_details":"payload-v1","ct":"<base64>"}`.
 - `cursor` is a position, not data, and is not covered by the hash. Pass the cursor of the last
   record you received as `cursor=` (`--cursor` on `cleatctl`, single tenant) to resume after it.
   On `cleatctl` it also needs `--stream`, because the cursor resumes one chain and the CLI cannot

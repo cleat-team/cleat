@@ -1896,9 +1896,10 @@ func main() {
 		// (cleat#3589). When it is nil, every method on both returns a clear "not configured" error
 		// rather than panicking, which is what lets these be assigned
 		// unconditionally instead of behind an if.
-		Secrets:           engine.NewPluginSecrets(secretStore),
-		Payloads:          engine.NewPluginPayloads(payloadEncryption),
-		DeploymentSecrets: engine.NewPluginDeploymentSecrets(deploymentSecretStore),
+		Secrets:                  engine.NewPluginSecrets(secretStore),
+		Payloads:                 engine.NewPluginPayloads(payloadEncryption),
+		EncryptSensitivePayloads: *encryptSensitivePayloads,
+		DeploymentSecrets:        engine.NewPluginDeploymentSecrets(deploymentSecretStore),
 	}
 
 	var err error

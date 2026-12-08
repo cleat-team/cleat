@@ -143,8 +143,9 @@ type TenantSecrets interface {
 // encryption engine's own payloads use (engine.PayloadEncryption), for values
 // that do not fit Secrets' shape: high-churn, one per something-other-than-a-
 // fixed-name, no operator step. oauthprovider's session/access/refresh tokens
-// are the first caller -- one row per session, minted on every login, with no
-// fixed name and no `cleatctl set-secret` involved.
+// were the first caller until #2295 (one row per session, minted on every
+// login, with no fixed name and no `cleatctl set-secret` involved); audit-log's
+// record_event details are the caller as of cleat#4550.
 //
 // Same reasoning as Secrets for the missing tenantID parameter: the tenant
 // comes from ctx, via the same plugin.ForTenant marker.
@@ -155,6 +156,10 @@ type TenantSecrets interface {
 // only for as long as the key it was sealed under remains in the ring as a
 // previous key -- a plugin storing a long-lived Sealed value is responsible
 // for its own re-seal, the same way it is responsible for its own storage.
+// A value whose bytes are hashed into a chain (audit-log's record_event
+// details) cannot be re-sealed at all; see
+// docs/how-to/rotate-payload-encryption-key.md step 6 for what an operator
+// does instead.
 type Payloads interface {
 	Seal(ctx context.Context, plaintext []byte) ([]byte, error)
 	Open(ctx context.Context, sealed []byte) ([]byte, error)

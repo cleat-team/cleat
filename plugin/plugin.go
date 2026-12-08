@@ -277,6 +277,15 @@ type Environment struct {
 	Secrets  Secrets
 	Payloads Payloads
 
+	// EncryptSensitivePayloads is true only when the worker runs with
+	// --encrypt-sensitive-payloads (cleat#4550). It is NOT implied by a non-nil
+	// Payloads: Payloads works whenever --encryption-key-file is set, with or
+	// without the flag (cleat#3589). A plugin that stores its own copy of
+	// workflow-supplied data -- audit-log's record_event details -- seals it only
+	// when this is true, so a deployment with the key file alone sees no change.
+	// False everywhere the worker does not set it (embedded App, plugin harness).
+	EncryptSensitivePayloads bool
+
 	// DeploymentSecrets gives a plugin access to credentials that belong to
 	// the whole deployment rather than to a tenant (cleat#1992 part 1) -- see
 	// secrets.go's DeploymentSecrets doc comment for the fixed names and why
