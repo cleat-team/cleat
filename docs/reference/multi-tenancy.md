@@ -105,24 +105,39 @@ predicate form (`migrations/mssql/optional/cross_tenant_claim.sql`, which admits
 `cleat_admin` members; `--claim-across-tenants` does not need it) bypass BLOCK
 exactly as they bypass FILTER, since both share the one predicate function.
 
-**PostgreSQL's 24 of 32 is deliberate, not partial.** Administrative examples
-without RLS include `admin.tenants`, `admin.tenant_api_keys`,
-`admin.tenant_roles`, `admin.tenant_egress_allow` — which live in the `admin`
-schema and describe tenants rather than belonging to one, plus
-`admin.tenant_service_grants` (cleat#4515 S4), which carries an explicit
-`tenant_id` predicate on every read instead of a policy.
+**PostgreSQL's 24 of 32, and the tables without RLS.** Both numbers are over one universe:
+logical tables in `public` or `admin` with a `tenant_id` column, which in the catalog is
+`relkind IN ('r','p') AND NOT relispartition` -- the ordinary tables plus the hash-partitioned
+parent `event_history`, whose partitions are storage for it and are not counted. RLS is
+enabled and forced on every other one, `event_history` included. The ones without it:
 
-**Re-derived 2026-12-04 (cleat#4515 S4).** The PostgreSQL cell is MEASURED on a
-live database built from `migrations/` to head; non-partition tables with a
-`tenant_id` column in `public` or `admin`:
+<!-- pg-tenant-tables-without-rls:begin -->
+- `admin.tenants`
+- `admin.tenant_api_keys`
+- `admin.tenant_roles`
+- `admin.tenant_egress_allow`
+- `admin.tenant_service_grants`
+- `public.queue_holders`
+- `public.queue_rate_tokens`
+- `public.slack_workspace`
+<!-- pg-tenant-tables-without-rls:end -->
 
-```sql
-SELECT count(*) FROM information_schema.columns c
-  JOIN pg_class k ON k.relname = c.table_name
-  JOIN pg_namespace n ON n.oid = k.relnamespace AND n.nspname = c.table_schema
- WHERE c.column_name = 'tenant_id' AND c.table_schema IN ('public','admin')
-   AND k.relkind = 'r' AND NOT k.relispartition;   -- 30
-```
+The `admin` ones describe tenants rather than belonging to one, and
+`admin.tenant_service_grants` (cleat#4515 S4) carries an explicit `tenant_id` predicate on every
+read instead of a policy. Those are deliberate. The `public` ones carry no RLS statement and no
+policy anywhere under `migrations/postgres/`, and no recorded reason (READ, cleat#4786); whether
+they should is a separate decision this page does not make.
+
+The list and both numbers are derived from `migrations/postgres/` with no database by
+`go test ./engine/ -run 'TestTheDocumentedTenantCoverageIsMeasured|TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited|TestTheDocumentedNonRLSTenantTablesAreTheMigrationsOwn' -count=1 -v`,
+which logs the derived sets and fails if this list, the table, or any "N of M" citation of this
+ratio disagrees with the migrations.
+
+Until cleat#4786 this section also carried a count over `relkind = 'r' AND NOT relispartition`
+alone (30 on 2026-12-04), which leaves out `event_history` while the RLS cell counted it, so the
+two numbers were over different universes and their difference named no set. Over that narrower
+universe the migrations at 2026-12-07 give 31 tables, 23 with RLS: the same set without, because
+the one table it drops has RLS. The test above logs both universes.
 
 MEASURED 2026-12-06 on a fresh PostgreSQL 17 database built from the current
 migrations: the following query returned `32|24` (tenant-bearing tables / RLS).
@@ -138,7 +153,7 @@ SELECT count(*), count(*) FILTER (WHERE k.relrowsecurity)
    AND k.relkind IN ('r','p') AND NOT k.relispartition;
 ```
 
-That supersedes the 27 recorded on 2026-10-09, which had already drifted: the
+The 32 supersedes the 27 recorded on 2026-10-09, which had already drifted: the
 change-feed tables (cleat#4553) landed after it was last measured — on
 PostgreSQL in that release, and on SQL Server in migration 026 (this one,
 cleat#4553's SQL Server producer slice). The SQL Server and MySQL cells are
