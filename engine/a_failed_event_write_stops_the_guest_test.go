@@ -1,10 +1,15 @@
 package engine
 
 import (
+	"context"
 	"errors"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cleat-team/cleat/monitoring/prometheus"
 )
 
 // cleat#4160. A recorded event whose durable write failed used to leave the guest running. Measured with a mock database (retry window
@@ -123,5 +128,61 @@ func TestAQuotaRefusedEventWriteContinuesAsNewAndIsNotRetried(t *testing.T) {
 	// and the run is still stopped for new work afterwards: the flag is set once the continuation has been decided.
 	if !s.stopBeforeNewWork() {
 		t.Fatalf("stopBeforeNewWork() = false after a refused quota: further calls would go on top of the hole")
+	}
+}
+
+// cleat#4190. The quota refusal's continue-as-new runs before eventWriteFailure is set, and its own event write is refused by the quota too.
+// handlingEventWriteFailure is what keeps that second refusal from re-entering stopAfterFailedEventWrite; without it one refusal was
+// counted (and logged) twice, against a metric that promises once per segment.
+func TestAQuotaRefusalIsCountedOnceNotOncePerRefusedWrite(t *testing.T) {
+	m, err := prometheus.New(prometheus.Config{WorkerID: "test-worker"})
+	if err != nil {
+		t.Fatalf("prometheus.New: %v", err)
+	}
+	defer m.Shutdown(context.Background())
+
+	var attempts atomic.Int64
+	db := newMockDBForPostgres(t, []mockRowsResult{{match: "event_count", data: [][]driverValue{{int64(100)}}}},
+		[]mockExecResult{{match: "INSERT INTO event_history", affected: 1, sideEffect: func(_ *[]mockRowsResult, _ *[]mockExecResult) { attempts.Add(1) }}})
+	defer db.Close()
+	s := &execSession{
+		engine: NewEngine(nil, &mockCaller{}, WithDB(db), WithWorkflowID("wf-4190"), WithMaxQuotaEvents(50), WithWorkflowStore(&stubWorkflowStore{}),
+			WithFlushRetryWindow(time.Second)),
+		workflowID: "wf-4190", nowMs: time.Now().UnixMilli(), originalInput: `{}`,
+		deferrals: map[string]string{}, queryState: map[string]string{},
+	}
+	s.engine.Metrics = m
+
+	s.DurableCall(hostCtx(), nil, "work", "charge", `{}`, 0, 256)
+
+	if !errors.Is(s.eventWriteFailure, ErrEventQuotaExceeded) || !s.autoContinueAsNewTriggered {
+		t.Fatalf("failure=%v triggered=%v; want the quota refusal and a continue-as-new", s.eventWriteFailure, s.autoContinueAsNewTriggered)
+	}
+	// suspendErr is set only after the continuation has recorded its event, so this proves the continuation's own write was attempted (and
+	// refused): without that there was no second refusal and a count of 1 would say nothing about the latch.
+	var sus *SuspendError
+	if !errors.As(s.suspendErr, &sus) || sus.Reason != "continue_as_new" {
+		t.Fatalf("suspendErr = %v, want the continue-as-new", s.suspendErr)
+	}
+	if n := attempts.Load(); n != 0 {
+		t.Fatalf("%d event INSERTs ran; the quota should have refused every write", n)
+	}
+
+	rec := httptest.NewRecorder()
+	m.ServeHTTP().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	var series []string
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if strings.HasPrefix(line, "cleat_event_write_failures_total{") || strings.HasPrefix(line, "cleat_event_write_failures_total ") {
+			series = append(series, line)
+		}
+	}
+	if len(series) != 1 {
+		t.Fatalf("want exactly one cleat_event_write_failures_total series, got %d: %q", len(series), series)
+	}
+	if !strings.Contains(series[0], `reason="quota"`) {
+		t.Fatalf("the failure was not counted with reason=\"quota\": %q", series[0])
+	}
+	if !strings.HasSuffix(strings.TrimSpace(series[0]), " 1") {
+		t.Fatalf("one quota refusal was counted as %q; want 1 (the latch keeps the continuation's own refused write from counting again)", series[0])
 	}
 }
