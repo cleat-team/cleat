@@ -104,10 +104,15 @@ mod tests {
         for payload in payloads {
             let raw = encode_signal_envelope("promise-123", payload)
                 .unwrap_or_else(|e| panic!("encode({:?}): {}", payload, e));
-            let (reply_to, got) = decode_signal_envelope(&raw)
-                .unwrap_or_else(|| panic!("decode(encode({:?})) rejected its own envelope", payload));
+            let (reply_to, got) = decode_signal_envelope(&raw).unwrap_or_else(|| {
+                panic!("decode(encode({:?})) rejected its own envelope", payload)
+            });
             assert_eq!(reply_to, "promise-123", "payload {:?}", payload);
-            assert_eq!(got, payload, "payload {:?} did not survive the round trip", payload);
+            assert_eq!(
+                got, payload,
+                "payload {:?} did not survive the round trip",
+                payload
+            );
         }
     }
 
@@ -124,11 +129,23 @@ mod tests {
             ("bare string naming the key", r#""cleat_reply_to""#),
             ("address key only", r#"{"cleat_reply_to":"p1"}"#),
             ("payload key only", r#"{"payload":"x"}"#),
-            ("a third key", r#"{"cleat_reply_to":"p1","payload":"x","extra":1}"#),
+            (
+                "a third key",
+                r#"{"cleat_reply_to":"p1","payload":"x","extra":1}"#,
+            ),
             ("empty address", r#"{"cleat_reply_to":"","payload":"x"}"#),
-            ("address is not a string", r#"{"cleat_reply_to":42,"payload":"x"}"#),
-            ("user data mentioning the key", r#"{"note":"set cleat_reply_to later","payload":"x"}"#),
-            ("nested, not top level", r#"{"meta":{"cleat_reply_to":"p1","payload":"x"}}"#),
+            (
+                "address is not a string",
+                r#"{"cleat_reply_to":42,"payload":"x"}"#,
+            ),
+            (
+                "user data mentioning the key",
+                r#"{"note":"set cleat_reply_to later","payload":"x"}"#,
+            ),
+            (
+                "nested, not top level",
+                r#"{"meta":{"cleat_reply_to":"p1","payload":"x"}}"#,
+            ),
         ];
         for (name, raw) in not_envelopes {
             assert!(
@@ -139,7 +156,6 @@ mod tests {
             );
         }
     }
-
 
     /// Every SDK's decoder must accept every other SDK's output. This is the
     /// property cross-language request/reply actually depends on, and it had
@@ -160,7 +176,10 @@ mod tests {
         // and nothing would be proved about escape handling. Asserting they
         // DIFFER is what makes the case a known-positive rather than two
         // copies of the same input.
-        assert_ne!(go_form, rust_python_form, "the two forms must be different encodings");
+        assert_ne!(
+            go_form, rust_python_form,
+            "the two forms must be different encodings"
+        );
 
         for (name, raw) in [("go", go_form), ("rust/python", rust_python_form)] {
             let (reply_to, payload) = decode_signal_envelope(raw)
@@ -181,6 +200,9 @@ mod tests {
     #[test]
     fn wire_format_matches_the_go_sdk() {
         let raw = encode_signal_envelope("promise-123", r#"{"key":"val"}"#).unwrap();
-        assert_eq!(raw, r#"{"cleat_reply_to":"promise-123","payload":"{\"key\":\"val\"}"}"#);
+        assert_eq!(
+            raw,
+            r#"{"cleat_reply_to":"promise-123","payload":"{\"key\":\"val\"}"}"#
+        );
     }
 }

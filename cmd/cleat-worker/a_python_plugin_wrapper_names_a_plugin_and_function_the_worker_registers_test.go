@@ -133,9 +133,17 @@ var pluginWrapperSources = []wrapperSource{
 	},
 
 	{
-		sdk:      "rust",
-		file:     filepath.Join("crates", "cleat-sdk", "src", "plugins.rs"),
-		calls:    []*regexp.Regexp{regexp.MustCompile(`self\.host\.plugin_call\(\s*"([^"]+)",\s*"([^"]+)"`), regexp.MustCompile(`self\.host\.plugin_call_streaming\(\s*"([^"]+)",\s*"([^"]+)"`)},
+		sdk:  "rust",
+		file: filepath.Join("crates", "cleat-sdk", "src", "plugins.rs"),
+		// rustfmt breaks a long receiver chain before the method, as in
+		// `self.host\n                .plugin_call("llm", "chat", …)`, and the
+		// pattern without `\s*` found 14 of the 19 calls once the SDK was
+		// formatted (cleat#4667, measured 2026-12-08). `\s*` is allowed at
+		// both dots, so a break at either one matches.
+		calls: []*regexp.Regexp{
+			regexp.MustCompile(`self\s*\.\s*host\s*\.\s*plugin_call\(\s*"([^"]+)",\s*"([^"]+)"`),
+			regexp.MustCompile(`self\s*\.\s*host\s*\.\s*plugin_call_streaming\(\s*"([^"]+)",\s*"([^"]+)"`),
+		},
 		minCalls: []int{18, 0},
 		baseline: filepath.Join("cmd", "cleat-worker", "plugin_wrapper_census_baseline_rust.txt"),
 	},

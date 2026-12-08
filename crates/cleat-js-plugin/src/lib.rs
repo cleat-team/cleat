@@ -82,7 +82,13 @@ pub extern "C" fn cleat_set_io(args_ptr: u32, args_len: u32, out_ptr: u32, out_m
     // before it did anything (cleat-sdk's own #[cleat_entry] clears it for the same reason).
     cleat_sdk::clear_suspended();
     IO.with(|io| {
-        *io.borrow_mut() = Io { args_ptr, args_len, out_ptr, out_max, written: None };
+        *io.borrow_mut() = Io {
+            args_ptr,
+            args_len,
+            out_ptr,
+            out_max,
+            written: None,
+        };
     });
 }
 
@@ -99,7 +105,10 @@ pub extern "C" fn cleat_take_result() -> i64 {
         let mut io = io.borrow_mut();
         let (len, code) = match io.written {
             Some(w) => w,
-            None => (write_out(&io, r#"{"error":"the workflow returned no result"}"#), 1),
+            None => (
+                write_out(&io, r#"{"error":"the workflow returned no result"}"#),
+                1,
+            ),
         };
         io.written = None;
         ((len as i64) << 32) | (code as i64)
@@ -422,7 +431,9 @@ fn modify_runtime(runtime: Runtime) -> Runtime {
         runtime
             .context()
             .runtime()
-            .set_interrupt_handler(Some(Box::new(|| unsafe { cleat_interrupt_requested() != 0 })));
+            .set_interrupt_handler(Some(Box::new(|| unsafe {
+                cleat_interrupt_requested() != 0
+            })));
     }
     runtime
 }

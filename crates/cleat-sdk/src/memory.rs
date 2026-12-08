@@ -387,15 +387,21 @@ mod tests {
         assert_eq!(host_message_or(&wrote, 11, fallback()), "no such run");
 
         // The host wrote nothing and reported a real zero.
-        assert_eq!(host_message_or(&[0u8; 64], 0, fallback()), "host error code 1");
+        assert_eq!(
+            host_message_or(&[0u8; 64], 0, fallback()),
+            "host error code 1"
+        );
 
         // The host wrote nothing and reported errBadParam's bogus length. This
         // is the case a plain is_empty() gets wrong.
         let (bogus, _) = decode_simple_result(0xFFFFFFFF_00000001u64 as i64);
         let got = host_message_or(&vec![0u8; OUT_BUF_SIZE as usize], bogus, fallback());
-        assert_eq!(got, "host error code 1",
+        assert_eq!(
+            got,
+            "host error code 1",
             "an unwritten buffer with a bogus length must fall back, not return {} NUL bytes",
-            got.len());
+            got.len()
+        );
 
         // A real message that does not fill the buffer keeps its own bytes and
         // does not drag the trailing zeros along.
@@ -468,7 +474,9 @@ mod tests {
 
             checked += 1;
             if err_buf != ok_buf {
-                mismatched.push(format!("  {name}: error branch reads {err_buf}, success path reads {ok_buf}"));
+                mismatched.push(format!(
+                    "  {name}: error branch reads {err_buf}, success path reads {ok_buf}"
+                ));
             }
         }
 
@@ -570,9 +578,17 @@ mod tests {
             cap = next;
             seen.push(cap);
         }
-        assert_eq!(seen, vec![65536, 131072, 262144, 524288, 1048576, 2097152], "the sequence a 64 KiB start takes");
+        assert_eq!(
+            seen,
+            vec![65536, 131072, 262144, 524288, 1048576, 2097152],
+            "the sequence a 64 KiB start takes"
+        );
         assert_eq!(next_out_buf_cap(OUT_BUF_CEILING), None);
-        assert_eq!(next_out_buf_cap(u32::MAX), None, "no overflow past the ceiling");
+        assert_eq!(
+            next_out_buf_cap(u32::MAX),
+            None,
+            "no overflow past the ceiling"
+        );
     }
 
     /// A truncation reported in either layout grows the live buffer (never shrinks it), and a clean result does not touch it.
@@ -588,8 +604,14 @@ mod tests {
         // The await_promise layout reports it in the low 16 bits of its own word (cleat#4155 review: it was the one that did not grow).
         let before_promise = out_buf_cap();
         let _ = decode_await_promise_result(7);
-        assert!(out_buf_cap() > before_promise || before_promise == OUT_BUF_CEILING, "await_promise errCode 7 did not grow the buffer: {before_promise}");
+        assert!(
+            out_buf_cap() > before_promise || before_promise == OUT_BUF_CEILING,
+            "await_promise errCode 7 did not grow the buffer: {before_promise}"
+        );
         // Growth happened for at least one of the two unless the ceiling was already reached.
-        assert!(out_buf_cap() > before || before == OUT_BUF_CEILING, "no growth from two truncations: before={before}");
+        assert!(
+            out_buf_cap() > before || before == OUT_BUF_CEILING,
+            "no growth from two truncations: before={before}"
+        );
     }
 }

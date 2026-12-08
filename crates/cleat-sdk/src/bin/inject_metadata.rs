@@ -66,11 +66,19 @@ Options:
             }
             "--min-version" => {
                 i += 1;
-                min_version = Some(args[i].parse::<u32>().expect("min-version must be a number"));
+                min_version = Some(
+                    args[i]
+                        .parse::<u32>()
+                        .expect("min-version must be a number"),
+                );
             }
             "--abi-version" => {
                 i += 1;
-                abi_version = Some(args[i].parse::<u32>().expect("abi-version must be a number"));
+                abi_version = Some(
+                    args[i]
+                        .parse::<u32>()
+                        .expect("abi-version must be a number"),
+                );
             }
             "--plugin-deps" => {
                 i += 1;

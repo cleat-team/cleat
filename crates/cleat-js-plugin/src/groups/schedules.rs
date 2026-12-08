@@ -71,5 +71,3 @@ pub(crate) fn install(g: &Object<'_>) {
     )
     .unwrap();
 }
-
-

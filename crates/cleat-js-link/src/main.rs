@@ -28,8 +28,14 @@ fn main() -> Result<()> {
     }
 
     let mut module = Module::from_file(&input).with_context(|| format!("reading {input}"))?;
-    let set_io = module.exports.get_func("cleat_set_io").context("the module has no cleat_set_io export: was it built with the cleat-js plugin?")?;
-    let take = module.exports.get_func("cleat_take_result").context("the module has no cleat_take_result export")?;
+    let set_io = module
+        .exports
+        .get_func("cleat_set_io")
+        .context("the module has no cleat_set_io export: was it built with the cleat-js plugin?")?;
+    let take = module
+        .exports
+        .get_func("cleat_take_result")
+        .context("the module has no cleat_take_result export")?;
 
     // "place_order=place-order": cleat's entry names are snake_case, a WIT export name must be kebab-case.
     let pairs: Vec<(String, String)> = entries
@@ -68,18 +74,20 @@ fn main() -> Result<()> {
     // it drains the RUST defer table, which is always empty here because the bodies are JavaScript closures, and it would
     // otherwise be dropped below with everything else. The plugin's `cleat_run_drain` is the one that can reach them, so
     // it takes the name the host looks up (engine/defer_runner_export.go: `deferRunnerExport`).
-    let drain = module
-        .exports
-        .get_func("cleat_run_drain")
-        .context("the module has no cleat_run_drain export: was it built with the cleat-js plugin?")?;
+    let drain = module.exports.get_func("cleat_run_drain").context(
+        "the module has no cleat_run_drain export: was it built with the cleat-js plugin?",
+    )?;
     if module.exports.get_func(DRAIN_EXPORT).is_ok() {
         module.exports.remove(DRAIN_EXPORT)?;
     }
     module.exports.add(DRAIN_EXPORT, drain);
 
     // Everything but memory, the entry points and the drain goes: the ABI's exports are entry points.
-    let keep: std::collections::HashSet<&str> =
-        pairs.iter().map(|(a, _)| a.as_str()).chain(["memory", DRAIN_EXPORT]).collect();
+    let keep: std::collections::HashSet<&str> = pairs
+        .iter()
+        .map(|(a, _)| a.as_str())
+        .chain(["memory", DRAIN_EXPORT])
+        .collect();
     let drop: Vec<_> = module
         .exports
         .iter()
@@ -90,6 +98,8 @@ fn main() -> Result<()> {
         module.exports.delete(id);
     }
 
-    module.emit_wasm_file(&output).with_context(|| format!("writing {output}"))?;
+    module
+        .emit_wasm_file(&output)
+        .with_context(|| format!("writing {output}"))?;
     Ok(())
 }

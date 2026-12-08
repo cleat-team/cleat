@@ -401,10 +401,48 @@ fmt-go:
 fmt-python:
 	ruff format python-sdk/
 
+# cleat#4667: the Rust crates whose formatting is checked, and the toolchain whose
+# rustfmt checks them. CI's Lint job runs `make rustfmt-toolchain fmt-check-rust`,
+# so this is the only copy of the list and of the version. No crate carries a
+# rustfmt.toml, so each is formatted at rustfmt's defaults for its own edition.
+RUST_FMT_DIRS := \
+	crates/cleat-js-link \
+	crates/cleat-js-plugin \
+	crates/cleat-macro \
+	crates/cleat-sdk \
+	crates/cleat-test \
+	examples/rust-workflow \
+	tests/plugin-harness/testdata/rustworkflow
+
+# rustc 1.96.0 ships rustfmt 1.9.0-stable (ac68faa20c 2026-05-25), the rustfmt
+# these crates were formatted with. `make rustfmt-toolchain` installs it once.
+# A toolchain carrying the same rustfmt can stand in: RUSTFMT_TOOLCHAIN=stable.
+# RUSTUP_AUTO_INSTALL=0 stops rustup from installing a missing pin by itself
+# (its default, measured 2026-12-08 on rustup 1.29.0): without the pin these targets fail
+# with "toolchain ... is not installed" and leave the rustup home alone.
+RUSTFMT_TOOLCHAIN ?= 1.96.0
+RUSTFMT_CARGO = RUSTUP_AUTO_INSTALL=0 cargo +$(RUSTFMT_TOOLCHAIN)
+
+.PHONY: rustfmt-toolchain
+rustfmt-toolchain:
+	rustup toolchain install $(RUSTFMT_TOOLCHAIN) --profile minimal --component rustfmt --no-self-update
+
 .PHONY: fmt-rust
 fmt-rust:
-	cd crates/cleat-macro && cargo fmt
-	cd crates/cleat-sdk && cargo fmt
+	@for d in $(RUST_FMT_DIRS); do (cd "$$d" && $(RUSTFMT_CARGO) fmt) || exit 1; done
+
+# Checks every directory before failing, and names each one that fails, so one
+# unformatted crate does not hide another. Prints the rustfmt version once and
+# one line per directory, so a green log shows what was checked.
+.PHONY: fmt-check-rust
+fmt-check-rust:
+	@$(RUSTFMT_CARGO) fmt --version
+	@fail=0; for d in $(RUST_FMT_DIRS); do \
+	  echo "cargo fmt --check: $$d"; \
+	  if ! (cd "$$d" && $(RUSTFMT_CARGO) fmt --check); then \
+	    echo "cargo fmt --check failed in $$d" >&2; fail=1; \
+	  fi; \
+	done; exit $$fail
 
 # ---- clew (Neon-backed durable dev) -----------------------------------------
 

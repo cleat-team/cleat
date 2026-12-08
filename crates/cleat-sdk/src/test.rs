@@ -46,8 +46,8 @@
 
 use std::collections::HashMap;
 
-use crate::signal_envelope::{decode_signal_envelope, encode_signal_envelope};
 use crate::host_calls::{AwaitedSignal, FetchResult, RetryPolicy};
+use crate::signal_envelope::{decode_signal_envelope, encode_signal_envelope};
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Public types
@@ -223,7 +223,12 @@ impl MockHostCalls {
 
     /// Make a recorded API call to an external service.
     /// Returns `(response_json, error_message)` matching the Rust SDK's `HostCalls::cleat_call`.
-    pub fn cleat_call(&mut self, service: &str, operation: &str, request_json: &str) -> (String, Option<String>) {
+    pub fn cleat_call(
+        &mut self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+    ) -> (String, Option<String>) {
         // Retry simulation
         if self.retry_sim_count > 0 {
             let key = format!("{}/{}", service, operation);
@@ -281,21 +286,35 @@ impl MockHostCalls {
 
     /// Typed version of cleat_call_with_retry. In mock mode, delegates to cleat_call.
     pub fn cleat_call_with_retry_typed<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &mut self, service: &str, operation: &str, request: &T, _retry_policy: &RetryPolicy,
+        &mut self,
+        service: &str,
+        operation: &str,
+        request: &T,
+        _retry_policy: &RetryPolicy,
     ) -> Result<R, String> {
-        let request_json = serde_json::to_string(request).map_err(|e| format!("serialize: {}", e))?;
+        let request_json =
+            serde_json::to_string(request).map_err(|e| format!("serialize: {}", e))?;
         let (resp_json, err) = self.cleat_call(service, operation, &request_json);
-        if let Some(e) = err { return Err(e); }
+        if let Some(e) = err {
+            return Err(e);
+        }
         serde_json::from_str(&resp_json).map_err(|e| format!("deserialize: {}", e))
     }
 
     /// Typed cleat_call with heartbeat interval. Delegates to cleat_call in mock mode.
     pub fn cleat_call_heartbeat_typed<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &mut self, service: &str, operation: &str, request: &T, _heartbeat_interval_ms: i64,
+        &mut self,
+        service: &str,
+        operation: &str,
+        request: &T,
+        _heartbeat_interval_ms: i64,
     ) -> Result<R, String> {
-        let request_json = serde_json::to_string(request).map_err(|e| format!("serialize: {}", e))?;
+        let request_json =
+            serde_json::to_string(request).map_err(|e| format!("serialize: {}", e))?;
         let (resp_json, err) = self.cleat_call(service, operation, &request_json);
-        if let Some(e) = err { return Err(e); }
+        if let Some(e) = err {
+            return Err(e);
+        }
         serde_json::from_str(&resp_json).map_err(|e| format!("deserialize: {}", e))
     }
 
@@ -382,18 +401,25 @@ impl MockHostCalls {
             if let Some(ref err) = stub.error {
                 self.child_errors.insert(run_id.clone(), err.clone());
             } else {
-                self.child_results.insert(run_id.clone(), stub.result.clone());
+                self.child_results
+                    .insert(run_id.clone(), stub.result.clone());
             }
         } else {
             // Default: auto-complete with empty result
-            self.child_results.insert(run_id.clone(), r#"{"status":"completed"}"#.to_string());
+            self.child_results
+                .insert(run_id.clone(), r#"{"status":"completed"}"#.to_string());
         }
 
         (run_id, None)
     }
 
     /// Start a child workflow with version options (mock: delegates to child_workflow).
-    pub fn child_workflow_with_options(&mut self, name: &str, input_json: &str, _version: i64) -> (String, Option<String>) {
+    pub fn child_workflow_with_options(
+        &mut self,
+        name: &str,
+        input_json: &str,
+        _version: i64,
+    ) -> (String, Option<String>) {
         self.child_workflow(name, input_json)
     }
 
@@ -432,33 +458,49 @@ impl MockHostCalls {
                 Some((addr, inner)) => (addr, inner),
                 None => (String::new(), sig.payload),
             };
-            AwaitedSignal { name: sig.name, payload, timed_out: false, reply_to }
+            AwaitedSignal {
+                name: sig.name,
+                payload,
+                timed_out: false,
+                reply_to,
+            }
         } else {
             // No matching signal — return timeout
             if timeout_ms > 0 {
                 self.now_ms += timeout_ms;
             }
-            AwaitedSignal { name: String::new(), payload: String::new(), timed_out: true, reply_to: String::new() }
+            AwaitedSignal {
+                name: String::new(),
+                payload: String::new(),
+                timed_out: true,
+                reply_to: String::new(),
+            }
         }
     }
 
     /// Set a key-value pair in query state.
     pub fn set_query_state(&mut self, key: &str, value: &str) {
-        self.query_state.insert(self.scoped_key(key), value.to_string());
+        self.query_state
+            .insert(self.scoped_key(key), value.to_string());
     }
 
     /// Create a new durable promise.
     pub fn create_promise(&mut self, name: &str) -> (String, Option<String>) {
         self.defer_counter += 1;
         let promise_id = format!("prom-{}-{}", name, self.defer_counter);
-        self.promises.insert(promise_id.clone(), PromiseState::Pending);
+        self.promises
+            .insert(promise_id.clone(), PromiseState::Pending);
         (promise_id, None)
     }
 
     /// Wait for a durable promise to resolve.
     pub fn await_promise(&mut self, id: &str, timeout_ms: i64) -> (String, bool, Option<String>) {
         match self.promises.get(id) {
-            None => (String::new(), false, Some(format!("promise not found: {}", id))),
+            None => (
+                String::new(),
+                false,
+                Some(format!("promise not found: {}", id)),
+            ),
             Some(PromiseState::Resolved(val)) => (val.clone(), false, None),
             Some(PromiseState::Rejected(err)) => (String::new(), false, Some(err.clone())),
             Some(PromiseState::Pending) => {
@@ -474,7 +516,12 @@ impl MockHostCalls {
     }
 
     /// Call a plugin function via the host runtime.
-    pub fn plugin_call(&mut self, plugin_name: &str, function_name: &str, _input_json: &str) -> (String, Option<String>) {
+    pub fn plugin_call(
+        &mut self,
+        plugin_name: &str,
+        function_name: &str,
+        _input_json: &str,
+    ) -> (String, Option<String>) {
         for stub in &self.plugin_call_stubs {
             if stub.plugin_name == plugin_name && stub.function_name == function_name {
                 if let Some(ref err) = stub.error {
@@ -485,7 +532,10 @@ impl MockHostCalls {
         }
         (
             String::new(),
-            Some(format!("no stub registered for plugin {}.{}", plugin_name, function_name)),
+            Some(format!(
+                "no stub registered for plugin {}.{}",
+                plugin_name, function_name
+            )),
         )
     }
 
@@ -522,7 +572,12 @@ impl MockHostCalls {
     }
 
     /// Fire-and-forget durable call.
-    pub fn cleat_send(&mut self, service: &str, operation: &str, request_json: &str) -> Result<(), String> {
+    pub fn cleat_send(
+        &mut self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+    ) -> Result<(), String> {
         self.call_history.push(CallRecord {
             service: service.to_string(),
             operation: operation.to_string(),
@@ -534,13 +589,26 @@ impl MockHostCalls {
     }
 
     /// Schedule a delayed invocation.
-    pub fn schedule_invoke(&mut self, service: &str, operation: &str, _request_json: &str, delay_ms: i64) -> Result<(), String> {
-        self.scheduled_invocations.push(format!("{}.{}:{}ms", service, operation, delay_ms));
+    pub fn schedule_invoke(
+        &mut self,
+        service: &str,
+        operation: &str,
+        _request_json: &str,
+        delay_ms: i64,
+    ) -> Result<(), String> {
+        self.scheduled_invocations
+            .push(format!("{}.{}:{}ms", service, operation, delay_ms));
         Ok(())
     }
 
     /// Schedule a delayed invocation (ms variant, alias for schedule_invoke).
-    pub fn schedule_invoke_ms(&mut self, service: &str, operation: &str, request_json: &str, delay_ms: i64) -> Result<(), String> {
+    pub fn schedule_invoke_ms(
+        &mut self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+        delay_ms: i64,
+    ) -> Result<(), String> {
         self.schedule_invoke(service, operation, request_json, delay_ms)
     }
 
@@ -560,7 +628,13 @@ impl MockHostCalls {
     }
 
     /// Make an HTTP fetch request. Returns a default FetchResult with status 200.
-    pub fn cleat_fetch(&mut self, _method: &str, _url: &str, _headers: &str, _body: &str) -> Result<FetchResult, String> {
+    pub fn cleat_fetch(
+        &mut self,
+        _method: &str,
+        _url: &str,
+        _headers: &str,
+        _body: &str,
+    ) -> Result<FetchResult, String> {
         Ok(FetchResult {
             status: 200,
             headers: std::collections::HashMap::new(),
@@ -578,20 +652,13 @@ impl MockHostCalls {
         Ok(())
     }
 
-
-
-
-
-
-
     /// Await all children workflows.
     pub fn await_all_children(&self, _run_ids: &[&str]) -> Result<String, String> {
         // Build a simplified JSON array of child results
-        let results: Vec<String> = self.child_results
+        let results: Vec<String> = self
+            .child_results
             .iter()
-            .map(|(run_id, result)| {
-                format!(r#"{{"runId":"{}","result":{}}}"#, run_id, result)
-            })
+            .map(|(run_id, result)| format!(r#"{{"runId":"{}","result":{}}}"#, run_id, result))
             .collect();
         Ok(format!("[{}]", results.join(",")))
     }
@@ -603,7 +670,13 @@ impl MockHostCalls {
     /// minted a `corr-<target>-<name>-<n>` ID into a private channel map --
     /// a protocol that existed only in this harness, so a receiver written
     /// against it could not work in a workflow.
-    pub fn send_signal_and_wait(&mut self, target_run_id: &str, signal_name: &str, payload: &str, timeout_ms: i64) -> Result<String, String> {
+    pub fn send_signal_and_wait(
+        &mut self,
+        target_run_id: &str,
+        signal_name: &str,
+        payload: &str,
+        timeout_ms: i64,
+    ) -> Result<String, String> {
         let (reply_to, err) = self.create_promise(&format!("__reply:{}", signal_name));
         if let Some(e) = err {
             return Err(format!("send_signal_and_wait: create reply promise: {}", e));
@@ -614,7 +687,10 @@ impl MockHostCalls {
 
         let (response, timed_out, err) = self.await_promise(&reply_to, timeout_ms);
         if let Some(e) = err {
-            return Err(format!("send_signal_and_wait: await reply to signal \"{}\": {}", signal_name, e));
+            return Err(format!(
+                "send_signal_and_wait: await reply to signal \"{}\": {}",
+                signal_name, e
+            ));
         }
         if timed_out {
             return Err(format!(
@@ -626,7 +702,13 @@ impl MockHostCalls {
     }
 
     /// Send signal and wait (ms variant, alias for send_signal_and_wait).
-    pub fn send_signal_and_wait_ms(&mut self, target_run_id: &str, signal_name: &str, payload: &str, timeout_ms: i64) -> Result<String, String> {
+    pub fn send_signal_and_wait_ms(
+        &mut self,
+        target_run_id: &str,
+        signal_name: &str,
+        payload: &str,
+        timeout_ms: i64,
+    ) -> Result<String, String> {
         self.send_signal_and_wait(target_run_id, signal_name, payload, timeout_ms)
     }
 
@@ -636,13 +718,23 @@ impl MockHostCalls {
         if correlation_id.is_empty() {
             return Err("reply_to_signal: empty correlation ID. Pass AwaitedSignal::reply_to from the signal being answered; it is empty when the sender used signal_workflow and is not waiting for a reply.".to_string());
         }
-        self.resolve_promise(correlation_id, response)
-            .map_err(|e| format!("reply_to_signal(correlation_id=\"{}\"): {}", correlation_id, e))
+        self.resolve_promise(correlation_id, response).map_err(|e| {
+            format!(
+                "reply_to_signal(correlation_id=\"{}\"): {}",
+                correlation_id, e
+            )
+        })
     }
 
     /// Send a signal to a target workflow (fire-and-forget).
-    pub fn signal_workflow(&mut self, _target_run_id: &str, signal_name: &str, payload: &str) -> Result<(), String> {
-        self.sent_signals.push(format!("{}:{}", _target_run_id, signal_name));
+    pub fn signal_workflow(
+        &mut self,
+        _target_run_id: &str,
+        signal_name: &str,
+        payload: &str,
+    ) -> Result<(), String> {
+        self.sent_signals
+            .push(format!("{}:{}", _target_run_id, signal_name));
         self.pending_signals.push(PendingSignal {
             name: signal_name.to_string(),
             payload: payload.to_string(),
@@ -734,12 +826,18 @@ impl MockHostCalls {
         if let Some(e) = error {
             self.child_errors.insert(run_id.to_string(), e.to_string());
         } else {
-            self.child_results.insert(run_id.to_string(), result.to_string());
+            self.child_results
+                .insert(run_id.to_string(), result.to_string());
         }
     }
 
     /// Register a plugin call stub.
-    pub fn register_plugin_call_stub(&mut self, plugin_name: &str, function_name: &str, result: &str) {
+    pub fn register_plugin_call_stub(
+        &mut self,
+        plugin_name: &str,
+        function_name: &str,
+        result: &str,
+    ) {
         self.plugin_call_stubs.push(PluginCallStub {
             plugin_name: plugin_name.to_string(),
             function_name: function_name.to_string(),
@@ -946,8 +1044,14 @@ impl CleatTest {
     }
 
     /// Register a plugin call stub.
-    pub fn register_plugin_call_stub(&mut self, plugin_name: &str, function_name: &str, result: &str) {
-        self.mock.register_plugin_call_stub(plugin_name, function_name, result);
+    pub fn register_plugin_call_stub(
+        &mut self,
+        plugin_name: &str,
+        function_name: &str,
+        result: &str,
+    ) {
+        self.mock
+            .register_plugin_call_stub(plugin_name, function_name, result);
     }
 
     // ────────────────────────────────────────────
@@ -1043,7 +1147,10 @@ impl CleatTest {
 
     /// Assert that a signal with the given name was delivered.
     pub fn assert_signal_delivered(&self, signal_name: &str) -> bool {
-        self.mock.sent_signals.iter().any(|s| s.contains(&format!(":{}", signal_name)))
+        self.mock
+            .sent_signals
+            .iter()
+            .any(|s| s.contains(&format!(":{}", signal_name)))
     }
 
     // ────────────────────────────────────────────
@@ -1090,7 +1197,9 @@ mod tests {
         let mut env = CleatTest::new();
         env.register_call_stub("payment", "charge", r#"{"id":"ch_123"}"#);
 
-        let (resp, err) = env.mock.cleat_call("payment", "charge", r#"{"amount":5000}"#);
+        let (resp, err) = env
+            .mock
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
         assert!(err.is_none());
         assert_eq!(resp, r#"{"id":"ch_123"}"#);
         assert_eq!(env.mock.call_count("payment", "charge"), 1);
@@ -1101,7 +1210,9 @@ mod tests {
         let mut env = CleatTest::new();
         env.register_call_error("payment", "charge", "service unavailable");
 
-        let (resp, err) = env.mock.cleat_call("payment", "charge", r#"{"amount":5000}"#);
+        let (resp, err) = env
+            .mock
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
         assert!(resp.is_empty());
         assert_eq!(err.unwrap(), "service unavailable");
     }
@@ -1185,13 +1296,15 @@ mod tests {
         assert_eq!(env.mock.version(), 3);
     }
 
-
     #[test]
     fn test_child_workflow() {
         let mut env = CleatTest::new();
-        env.mock.register_child_workflow_stub("inventory_check", r#"{"available":true}"#, None);
+        env.mock
+            .register_child_workflow_stub("inventory_check", r#"{"available":true}"#, None);
 
-        let (run_id, err) = env.mock.child_workflow("inventory_check", r#"{"sku":"s1"}"#);
+        let (run_id, err) = env
+            .mock
+            .child_workflow("inventory_check", r#"{"sku":"s1"}"#);
         assert!(err.is_none());
         assert!(run_id.contains("inventory_check"));
 
@@ -1207,16 +1320,22 @@ mod tests {
         env.mock.set_retry_simulation(2);
 
         // First two calls should fail
-        let (resp1, err1) = env.mock.cleat_call("payment", "charge", r#"{"amount":5000}"#);
+        let (resp1, err1) = env
+            .mock
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
         assert!(resp1.is_empty());
         assert!(err1.unwrap().contains("simulated transient failure"));
 
-        let (resp2, err2) = env.mock.cleat_call("payment", "charge", r#"{"amount":5000}"#);
+        let (resp2, err2) = env
+            .mock
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
         assert!(resp2.is_empty());
         assert!(err2.unwrap().contains("simulated transient failure"));
 
         // Third call should succeed
-        let (resp3, err3) = env.mock.cleat_call("payment", "charge", r#"{"amount":5000}"#);
+        let (resp3, err3) = env
+            .mock
+            .cleat_call("payment", "charge", r#"{"amount":5000}"#);
         assert!(err3.is_none());
         assert_eq!(resp3, r#"{"id":"ch_123"}"#);
     }
@@ -1224,18 +1343,22 @@ mod tests {
     #[test]
     fn test_plugin_call() {
         let mut env = CleatTest::new();
-        env.mock.register_plugin_call_stub("blobstore", "get", r#"{"data":"hello"}"#);
+        env.mock
+            .register_plugin_call_stub("blobstore", "get", r#"{"data":"hello"}"#);
 
-        let (resp, err) = env.mock.plugin_call("blobstore", "get", r#"{"key":"test"}"#);
+        let (resp, err) = env
+            .mock
+            .plugin_call("blobstore", "get", r#"{"key":"test"}"#);
         assert!(err.is_none());
         assert_eq!(resp, r#"{"data":"hello"}"#);
     }
 
-
     #[test]
     fn test_signal_workflow_and_signal() {
         let mut env = CleatTest::new();
-        env.mock.signal_workflow("target-run", "my_signal", r#"{"msg":"hello"}"#).unwrap();
+        env.mock
+            .signal_workflow("target-run", "my_signal", r#"{"msg":"hello"}"#)
+            .unwrap();
 
         let (payload, found, _err) = env.mock.poll_signal("my_signal");
         assert!(found);
@@ -1253,7 +1376,6 @@ mod tests {
         assert!(!sig.timed_out);
         assert_eq!(sig.name, "vote_1");
     }
-
 
     /// Asserts the three things the request/reply envelope must get right: the
     /// receiver sees the caller's payload exactly as sent, it gets a reply
@@ -1287,14 +1409,22 @@ mod tests {
 
         let sig = env.mock.await_signals(&["sig"], 1000);
         assert!(!sig.timed_out, "the signal was never sent");
-        assert_eq!(sig.payload, r#"{"key":"val"}"#, "receiver must see the payload as sent");
+        assert_eq!(
+            sig.payload, r#"{"key":"val"}"#,
+            "receiver must see the payload as sent"
+        );
         assert!(!sig.reply_to.is_empty(), "expected a reply address");
 
-        env.mock.reply_to_signal(&sig.reply_to, "reply-response").unwrap();
+        env.mock
+            .reply_to_signal(&sig.reply_to, "reply-response")
+            .unwrap();
 
         let (got, timed_out, err) = env.mock.await_promise(&sig.reply_to, 1000);
         assert!(err.is_none(), "await_promise after the reply: {:?}", err);
-        assert!(!timed_out, "the reply promise is still pending after reply_to_signal");
+        assert!(
+            !timed_out,
+            "the reply promise is still pending after reply_to_signal"
+        );
         assert_eq!(got, "reply-response");
     }
 
@@ -1304,12 +1434,20 @@ mod tests {
     #[test]
     fn test_signal_workflow_carries_no_reply_address() {
         let mut env = CleatTest::new();
-        env.mock.signal_workflow("target", "sig", r#"{"key":"val"}"#).unwrap();
+        env.mock
+            .signal_workflow("target", "sig", r#"{"key":"val"}"#)
+            .unwrap();
 
         let sig = env.mock.await_signals(&["sig"], 1000);
         assert!(!sig.timed_out);
-        assert_eq!(sig.reply_to, "", "a one-way signal must carry no reply address");
-        assert_eq!(sig.payload, r#"{"key":"val"}"#, "payload must pass through unchanged");
+        assert_eq!(
+            sig.reply_to, "",
+            "a one-way signal must carry no reply address"
+        );
+        assert_eq!(
+            sig.payload, r#"{"key":"val"}"#,
+            "payload must pass through unchanged"
+        );
     }
 
     /// Replying to an address nobody is waiting on is an error, not a silent
@@ -1338,7 +1476,6 @@ mod tests {
         assert_eq!(result, r#"{"greeting":"Hello, World!"}"#);
     }
 
-
     #[test]
     fn test_reset() {
         let mut env = CleatTest::new();
@@ -1353,12 +1490,12 @@ mod tests {
     #[test]
     fn test_cleat_send_recording() {
         let mut env = CleatTest::new();
-        env.mock.cleat_send("notification", "email", r#"{"to":"user@example.com"}"#).unwrap();
+        env.mock
+            .cleat_send("notification", "email", r#"{"to":"user@example.com"}"#)
+            .unwrap();
 
         assert_eq!(env.call_count("notification", "email"), 1);
     }
-
-
 
     #[test]
     fn test_continue_as_new() {
@@ -1371,7 +1508,9 @@ mod tests {
     #[test]
     fn test_assert_signal_delivered() {
         let mut env = CleatTest::new();
-        env.mock.signal_workflow("target", "my_sig", r#"{}"#).unwrap();
+        env.mock
+            .signal_workflow("target", "my_sig", r#"{}"#)
+            .unwrap();
 
         assert!(env.assert_signal_delivered("my_sig"));
         assert!(!env.assert_signal_delivered("other_sig"));

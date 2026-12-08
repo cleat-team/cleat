@@ -226,7 +226,11 @@ mod tests {
 
         assert_eq!(run_deferred(), 1);
         assert_eq!(run_deferred(), 0, "the table was not drained");
-        assert_eq!(*runs.borrow(), 1, "cleanup ran twice; a lock would be released twice");
+        assert_eq!(
+            *runs.borrow(),
+            1,
+            "cleanup ran twice; a lock would be released twice"
+        );
     }
 
     /// IMPROVEMENT-PLAN 3.87. This was `a_panicking_body_does_not_stop_the_others`
@@ -266,10 +270,13 @@ mod tests {
     #[test]
     fn run_deferred_leaves_a_suspension_visible() {
         fresh();
-        register_defer("suspends".into(), Box::new(|| {
-            crate::mark_suspended();
-            Err(CallError::Suspended)
-        }));
+        register_defer(
+            "suspends".into(),
+            Box::new(|| {
+                crate::mark_suspended();
+                Err(CallError::Suspended)
+            }),
+        );
 
         assert_eq!(run_deferred(), 1);
         assert!(
@@ -288,10 +295,13 @@ mod tests {
     #[test]
     fn the_host_export_clears_a_suspension() {
         fresh();
-        register_defer("suspends".into(), Box::new(|| {
-            crate::mark_suspended();
-            Err(CallError::Suspended)
-        }));
+        register_defer(
+            "suspends".into(),
+            Box::new(|| {
+                crate::mark_suspended();
+                Err(CallError::Suspended)
+            }),
+        );
 
         assert_eq!(__cleat_run_deferred(), 1);
         assert!(
@@ -313,10 +323,13 @@ mod tests {
         let ran = Rc::new(RefCell::new(Vec::new()));
         let a = Rc::clone(&ran);
         register_defer("a".into(), ok(move || a.borrow_mut().push("a")));
-        register_defer("suspends".into(), Box::new(|| {
-            crate::mark_suspended();
-            Err(CallError::Suspended)
-        }));
+        register_defer(
+            "suspends".into(),
+            Box::new(|| {
+                crate::mark_suspended();
+                Err(CallError::Suspended)
+            }),
+        );
         let c = Rc::clone(&ran);
         register_defer("c".into(), ok(move || c.borrow_mut().push("c")));
 
@@ -355,8 +368,11 @@ mod phase_tests {
             "d1".to_string(),
             Box::new(|| {
                 LOG.with(|l| {
-                    l.borrow_mut()
-                        .push(if in_defer_phase() { "inside" } else { "NOT-inside" })
+                    l.borrow_mut().push(if in_defer_phase() {
+                        "inside"
+                    } else {
+                        "NOT-inside"
+                    })
                 });
                 Ok(())
             }),

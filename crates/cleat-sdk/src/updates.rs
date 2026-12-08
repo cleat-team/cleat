@@ -88,7 +88,9 @@ impl Json {
     pub fn value<T: serde::Serialize + ?Sized>(value: &T) -> Result<Json, String> {
         match serde_json::to_string(value) {
             Ok(document) => Ok(Json(document)),
-            Err(e) => Err(format!("cleat: an update handler's result is not encodable as JSON: {e}")),
+            Err(e) => Err(format!(
+                "cleat: an update handler's result is not encodable as JSON: {e}"
+            )),
         }
     }
 
@@ -275,7 +277,8 @@ fn value_end(b: &[u8], i: usize) -> Option<usize> {
         b',' | b'}' | b']' | b':' => None,
         _ => {
             let mut j = i;
-            while j < b.len() && !matches!(b[j], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r') {
+            while j < b.len() && !matches!(b[j], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+            {
                 j += 1;
             }
             Some(j)
@@ -302,7 +305,11 @@ fn walk_object<'a>(json: &'a str, key: &str) -> Option<Option<&'a str>> {
     i = skip_ws(b, i + 1);
     let mut found = None;
     if *b.get(i)? == b'}' {
-        return if skip_ws(b, i + 1) == b.len() { Some(None) } else { None };
+        return if skip_ws(b, i + 1) == b.len() {
+            Some(None)
+        } else {
+            None
+        };
     }
     loop {
         if *b.get(i)? != b'"' {
@@ -323,7 +330,11 @@ fn walk_object<'a>(json: &'a str, key: &str) -> Option<Option<&'a str>> {
         match *b.get(i)? {
             b',' => i = skip_ws(b, i + 1),
             b'}' => {
-                return if skip_ws(b, i + 1) == b.len() { Some(found) } else { None };
+                return if skip_ws(b, i + 1) == b.len() {
+                    Some(found)
+                } else {
+                    None
+                };
             }
             _ => return None,
         }
@@ -360,7 +371,9 @@ fn decode_json_string(s: &str) -> Option<String> {
                     if !(0xDC00..0xE000).contains(&lo) {
                         return None;
                     }
-                    out.push(char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))?);
+                    out.push(char::from_u32(
+                        0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00),
+                    )?);
                 } else {
                     out.push(char::from_u32(hi)?);
                 }
@@ -535,7 +548,10 @@ fn run_update_with(d: &UpdateDelivery, complete: &mut impl FnMut(&str, &str, &st
     let outcome = HANDLERS.with(|h| {
         let handlers = h.borrow();
         let Some(entry) = handlers.get(&d.name) else {
-            return Err(format!("cleat: no update handler registered for \"{}\"", d.name));
+            return Err(format!(
+                "cleat: no update handler registered for \"{}\"",
+                d.name
+            ));
         };
         if let Some(validator) = &entry.validator {
             validator(&d.payload)?;
@@ -639,7 +655,10 @@ mod tests {
         set_external_dispatch(true);
         assert!(EXTERNAL_DISPATCH.with(|e| e.get()));
         reset_handlers_for_test();
-        assert!(!EXTERNAL_DISPATCH.with(|e| e.get()), "the test reset must clear the switch, or one test's setting leaks into the next");
+        assert!(
+            !EXTERNAL_DISPATCH.with(|e| e.get()),
+            "the test reset must clear the switch, or one test's setting leaks into the next"
+        );
         set_external_dispatch(true);
         set_external_dispatch(false);
         assert!(!EXTERNAL_DISPATCH.with(|e| e.get()));
@@ -654,7 +673,11 @@ mod tests {
     use std::rc::Rc;
 
     fn delivery(name: &str, payload: &str, id: &str) -> (String, bool, Option<String>) {
-        (format!(r#"{{"name":"{name}","payload":{payload:?},"request_id":"{id}"}}"#), true, None)
+        (
+            format!(r#"{{"name":"{name}","payload":{payload:?},"request_id":"{id}"}}"#),
+            true,
+            None,
+        )
     }
 
     /// Run the loop over `pending` deliveries (oldest first), and return what was completed as (id, result, error).
@@ -665,16 +688,32 @@ mod tests {
         dispatch_with(
             || {
                 polls.set(polls.get() + 1);
-                queue.borrow_mut().next().unwrap_or((String::new(), false, None))
+                queue
+                    .borrow_mut()
+                    .next()
+                    .unwrap_or((String::new(), false, None))
             },
-            |id, result, err| done.borrow_mut().push((id.to_string(), result.to_string(), err.to_string())),
+            |id, result, err| {
+                done.borrow_mut()
+                    .push((id.to_string(), result.to_string(), err.to_string()))
+            },
         );
         (done.into_inner(), polls.get())
     }
 
-    fn register(name: &str, handler: impl Fn(&str) -> Result<Json, String> + 'static, validator: Option<BoxedValidator>) {
+    fn register(
+        name: &str,
+        handler: impl Fn(&str) -> Result<Json, String> + 'static,
+        validator: Option<BoxedValidator>,
+    ) {
         HANDLERS.with(|h| {
-            h.borrow_mut().insert(name.to_string(), UpdateEntry { handler: Box::new(handler), validator });
+            h.borrow_mut().insert(
+                name.to_string(),
+                UpdateEntry {
+                    handler: Box::new(handler),
+                    validator,
+                },
+            );
         });
     }
 
@@ -683,7 +722,13 @@ mod tests {
         reset_handlers_for_test();
         register("add", |p| Json::value(&format!("<{p}>")), None);
         let (done, polls) = run(vec![delivery("add", "5", "r1"), delivery("add", "7", "r2")]);
-        assert_eq!(done, vec![("r1".into(), "\"<5>\"".into(), "".into()), ("r2".into(), "\"<7>\"".into(), "".into())]);
+        assert_eq!(
+            done,
+            vec![
+                ("r1".into(), "\"<5>\"".into(), "".into()),
+                ("r2".into(), "\"<7>\"".into(), "".into())
+            ]
+        );
         assert_eq!(polls, 3, "the loop polls until the host reports nothing pending: two deliveries and the empty one");
     }
 
@@ -700,18 +745,38 @@ mod tests {
             },
             Some(Box::new(|_| Err("refused".to_string()))),
         );
-        let (done, _) = run(vec![delivery("guarded", "1", "a"), delivery("missing", "1", "b")]);
-        assert_eq!(ran.get(), 0, "a handler whose validator refused must not run");
+        let (done, _) = run(vec![
+            delivery("guarded", "1", "a"),
+            delivery("missing", "1", "b"),
+        ]);
+        assert_eq!(
+            ran.get(),
+            0,
+            "a handler whose validator refused must not run"
+        );
         assert_eq!(done[0], ("a".into(), "".into(), "refused".into()));
-        assert_eq!(done[1].2, r#"cleat: no update handler registered for "missing""#);
+        assert_eq!(
+            done[1].2,
+            r#"cleat: no update handler registered for "missing""#
+        );
     }
 
     #[test]
     fn a_host_error_or_a_malformed_envelope_ends_the_loop_without_completing_anything() {
         reset_handlers_for_test();
         register("add", |_| Json::value("x"), None);
-        assert!(run(vec![(String::new(), false, Some("host refused".into()))]).0.is_empty());
-        assert!(run(vec![(r#"{"name":"add","payload":"{}"}"#.to_string(), true, None)]).0.is_empty());
+        assert!(
+            run(vec![(String::new(), false, Some("host refused".into()))])
+                .0
+                .is_empty()
+        );
+        assert!(run(vec![(
+            r#"{"name":"add","payload":"{}"}"#.to_string(),
+            true,
+            None
+        )])
+        .0
+        .is_empty());
     }
 
     #[test]
@@ -735,8 +800,15 @@ mod tests {
             None,
         );
         let (done, _) = run(vec![delivery("outer", "1", "o1")]);
-        assert_eq!(done, vec![("o1".into(), "\"outer done\"".into(), "".into())]);
-        assert_eq!(inner_polls.get(), 0, "the nested dispatch polled the host; the re-entrancy guard is gone");
+        assert_eq!(
+            done,
+            vec![("o1".into(), "\"outer done\"".into(), "".into())]
+        );
+        assert_eq!(
+            inner_polls.get(),
+            0,
+            "the nested dispatch polled the host; the re-entrancy guard is gone"
+        );
     }
 
     #[test]
@@ -754,7 +826,11 @@ mod tests {
         );
         set_external_dispatch(true);
         let (done, polls) = run(vec![delivery("add", "1", "r1")]);
-        assert_eq!((done.len(), polls, ran.get()), (0, 0, 0), "the switch must stop the loop before it asks the host");
+        assert_eq!(
+            (done.len(), polls, ran.get()),
+            (0, 0, 0),
+            "the switch must stop the loop before it asks the host"
+        );
         // And unsetting it restores the ordinary behaviour, on the same registered handler.
         set_external_dispatch(false);
         let (done, _) = run(vec![delivery("add", "1", "r1")]);
@@ -776,30 +852,63 @@ mod tests {
     fn json_value_encodes_a_value_once() {
         assert_eq!(Json::value("done").unwrap().document(), r#""done""#);
         assert_eq!(Json::value(&42).unwrap().document(), "42");
-        assert_eq!(Json::value(&serde_json::json!({ "approved": true })).unwrap().document(), r#"{"approved":true}"#);
+        assert_eq!(
+            Json::value(&serde_json::json!({ "approved": true }))
+                .unwrap()
+                .document(),
+            r#"{"approved":true}"#
+        );
         assert_eq!(Json::value(&()).unwrap().document(), "null");
         assert_eq!(Json::value(&vec![1, 2]).unwrap().document(), "[1,2]");
         // Text that looks like JSON is still a string here, not a second document.
-        assert_eq!(Json::value(r#"{"a":1}"#).unwrap().document(), r#""{\"a\":1}""#);
+        assert_eq!(
+            Json::value(r#"{"a":1}"#).unwrap().document(),
+            r#""{\"a\":1}""#
+        );
         // serde_json writes a non-finite float as null; this pins that so a change is noticed.
         assert_eq!(Json::value(&f64::NAN).unwrap().document(), "null");
         // A map with a non-string key has no JSON form.
         let mut m = std::collections::HashMap::new();
         m.insert((1, 2), 3);
-        assert!(Json::value(&m).is_err(), "a tuple-keyed map must not encode");
+        assert!(
+            Json::value(&m).is_err(),
+            "a tuple-keyed map must not encode"
+        );
     }
 
     #[test]
     fn json_raw_checks_and_does_not_encode_again() {
-        for ok in [r#"{"approved":true}"#, r#""done""#, "42", "null", "[1,2]", r#" {"a" : 1} "#] {
-            assert_eq!(Json::raw(ok).unwrap().document(), ok, "raw must pass {ok} through unchanged");
+        for ok in [
+            r#"{"approved":true}"#,
+            r#""done""#,
+            "42",
+            "null",
+            "[1,2]",
+            r#" {"a" : 1} "#,
+        ] {
+            assert_eq!(
+                Json::raw(ok).unwrap().document(),
+                ok,
+                "raw must pass {ok} through unchanged"
+            );
         }
-        for bad in ["done", "", "{\"a\":", "{'a':1}", "done\"", "01", "1.", "+1", "NaN", "[1,]", "{} {}", "\"a\tb\""] {
-            let e = Json::raw(bad).expect_err(&format!("raw accepted text that is not a JSON document: {bad:?}"));
-            assert!(e.contains("Json::value(&v)"), "the error does not say what to use instead: {e}");
+        for bad in [
+            "done", "", "{\"a\":", "{'a':1}", "done\"", "01", "1.", "+1", "NaN", "[1,]", "{} {}",
+            "\"a\tb\"",
+        ] {
+            let e = Json::raw(bad).expect_err(&format!(
+                "raw accepted text that is not a JSON document: {bad:?}"
+            ));
+            assert!(
+                e.contains("Json::value(&v)"),
+                "the error does not say what to use instead: {e}"
+            );
         }
         // The pair that must not be confused: the same text through each.
-        assert_ne!(Json::raw(r#""a""#).unwrap().document(), Json::value(r#""a""#).unwrap().document());
+        assert_ne!(
+            Json::raw(r#""a""#).unwrap().document(),
+            Json::value(r#""a""#).unwrap().document()
+        );
     }
 
     #[test]
@@ -812,19 +921,37 @@ mod tests {
         // Measured when written: the check accepts a million nested arrays and refuses an unbalanced one at any depth, neither by recursing.
         // The host's json.Valid refuses past 10,000 levels, so a document that deep passes here and fails at the host (documented on `raw`).
         let nested = |n: usize, close: usize| format!("{}{}", "[".repeat(n), "]".repeat(close));
-        assert!(Json::raw(nested(100_000, 100_000)).is_ok(), "a balanced deep document must pass");
-        assert!(Json::raw(nested(100_000, 99_999)).is_err(), "an unbalanced deep document must be refused");
+        assert!(
+            Json::raw(nested(100_000, 100_000)).is_ok(),
+            "a balanced deep document must pass"
+        );
+        assert!(
+            Json::raw(nested(100_000, 99_999)).is_err(),
+            "an unbalanced deep document must be refused"
+        );
     }
 
     #[test]
-    fn a_handler_that_returns_none_completes_empty_and_one_that_returns_an_error_completes_with_it() {
+    fn a_handler_that_returns_none_completes_empty_and_one_that_returns_an_error_completes_with_it()
+    {
         reset_handlers_for_test();
         register("nothing", |_| Ok(Json::none()), None);
         register("plain", |_| Json::raw("done"), None);
-        let (done, _) = run(vec![delivery("nothing", "1", "n1"), delivery("plain", "1", "p1")]);
-        assert_eq!(done[0], ("n1".into(), "".into(), "".into()), "no result completes with an empty result and no error");
+        let (done, _) = run(vec![
+            delivery("nothing", "1", "n1"),
+            delivery("plain", "1", "p1"),
+        ]);
+        assert_eq!(
+            done[0],
+            ("n1".into(), "".into(), "".into()),
+            "no result completes with an empty result and no error"
+        );
         assert_eq!(done[1].1, "", "a refused result completes with no result");
-        assert!(done[1].2.contains("not a JSON document") && done[1].2.contains("\"done\""), "the error names the rule and quotes what it got: {}", done[1].2);
+        assert!(
+            done[1].2.contains("not a JSON document") && done[1].2.contains("\"done\""),
+            "the error names the rule and quotes what it got: {}",
+            done[1].2
+        );
     }
 
     #[test]
@@ -849,8 +976,14 @@ mod tests {
             r#"{"name":"add","payload":"{}","request_id":"u3:3:add4:req1p-1","caller":{"sub":"key:abc","name":"WRONG","request_id":"WRONG"}}"#,
         )
         .expect("should decode");
-        assert_eq!(d.name, "add", "the caller's own name was read as the envelope's");
-        assert_eq!(d.request_id, "u3:3:add4:req1p-1", "the caller's own request_id was read as the envelope's");
+        assert_eq!(
+            d.name, "add",
+            "the caller's own name was read as the envelope's"
+        );
+        assert_eq!(
+            d.request_id, "u3:3:add4:req1p-1",
+            "the caller's own request_id was read as the envelope's"
+        );
         assert_eq!(d.payload, "{}");
     }
 
@@ -867,7 +1000,10 @@ mod tests {
             r#"{"caller":{"sub":"key:abc","name":"WRONG","request_id":"WRONG"},"name":"add","payload":"{}","request_id":"u3:3:add4:req1p-1"}"#,
         )
         .expect("should decode");
-        assert_eq!(d.name, "WRONG", "this is why the engine puts the caller last");
+        assert_eq!(
+            d.name, "WRONG",
+            "this is why the engine puts the caller last"
+        );
     }
 
     // ---- the caller accessor (cleat#4514) ---------------------------------------------------------------------------------
@@ -880,7 +1016,11 @@ mod tests {
     const F_SUBJECT: &str = "a}b\"c";
 
     fn env(name: &str, id: &str, tail: &str) -> (String, bool, Option<String>) {
-        (format!(r#"{{"name":"{name}","payload":"{{}}","request_id":"{id}"{tail}}}"#), true, None)
+        (
+            format!(r#"{{"name":"{name}","payload":"{{}}","request_id":"{id}"{tail}}}"#),
+            true,
+            None,
+        )
     }
 
     fn env_caller(name: &str, id: &str, caller: &str) -> (String, bool, Option<String>) {
@@ -906,12 +1046,20 @@ mod tests {
         reset_handlers_for_test();
         let log = Rc::new(RefCell::new(Vec::new()));
         let vl = log.clone();
-        register("who", seen_into(&log), Some(Box::new(move |_| {
-            vl.borrow_mut().push(HostCalls.update_caller());
-            Ok(())
-        })));
+        register(
+            "who",
+            seen_into(&log),
+            Some(Box::new(move |_| {
+                vl.borrow_mut().push(HostCalls.update_caller());
+                Ok(())
+            })),
+        );
         run(vec![env_caller("who", "r1", F)]);
-        assert_eq!(*log.borrow(), vec![some_f(), some_f()], "the validator and the handler each see the caller, document byte for byte");
+        assert_eq!(
+            *log.borrow(),
+            vec![some_f(), some_f()],
+            "the validator and the handler each see the caller, document byte for byte"
+        );
     }
 
     #[test]
@@ -921,7 +1069,11 @@ mod tests {
         let log = Rc::new(RefCell::new(Vec::new()));
         register("who", seen_into(&log), None);
         run(vec![env_caller("who", "r1", F)]);
-        assert_eq!(*log.borrow(), vec![some_f()], "control: this delivery had a caller, so only the clear can make the next read None");
+        assert_eq!(
+            *log.borrow(),
+            vec![some_f()],
+            "control: this delivery had a caller, so only the clear can make the next read None"
+        );
         assert_eq!(HostCalls.update_caller(), None);
     }
 
@@ -937,12 +1089,20 @@ mod tests {
     #[test]
     fn a_refused_unregistered_or_failed_update_still_clears_the_caller() {
         reset_handlers_for_test();
-        register("refused", |_| Json::value("x"), Some(Box::new(|_| Err("no".to_string()))));
+        register(
+            "refused",
+            |_| Json::value("x"),
+            Some(Box::new(|_| Err("no".to_string()))),
+        );
         register("failed", |_| Err("boom".to_string()), None);
         for name in ["refused", "failed", "missing"] {
             let (done, _) = run(vec![env_caller(name, "r1", F)]);
             assert_eq!(done.len(), 1, "{name} must still complete");
-            assert_eq!(HostCalls.update_caller(), None, "{name} left the caller set");
+            assert_eq!(
+                HostCalls.update_caller(),
+                None,
+                "{name} left the caller set"
+            );
         }
     }
 
@@ -954,7 +1114,11 @@ mod tests {
             run(vec![env_caller("boom", "r1", F)]);
         }));
         assert!(r.is_err(), "the panic must propagate");
-        assert_eq!(HostCalls.update_caller(), None, "an unwinding handler left the caller set");
+        assert_eq!(
+            HostCalls.update_caller(),
+            None,
+            "an unwinding handler left the caller set"
+        );
         reset_handlers_for_test();
     }
 
@@ -963,9 +1127,16 @@ mod tests {
         reset_handlers_for_test();
         let log = Rc::new(RefCell::new(Vec::new()));
         register("who", seen_into(&log), None);
-        for (i, doc) in ["null", "[]", r#""s""#, "1", "{", r#"{"sub":"a""#].iter().enumerate() {
+        for (i, doc) in ["null", "[]", r#""s""#, "1", "{", r#"{"sub":"a""#]
+            .iter()
+            .enumerate()
+        {
             let (done, _) = run(vec![env_caller("who", &format!("r{i}"), doc)]);
-            assert_eq!(done.len(), 1, "{doc}: the update must still be delivered and completed");
+            assert_eq!(
+                done.len(),
+                1,
+                "{doc}: the update must still be delivered and completed"
+            );
         }
         assert_eq!(*log.borrow(), vec![None; 6]);
     }
@@ -975,10 +1146,16 @@ mod tests {
         reset_handlers_for_test();
         let log = Rc::new(RefCell::new(Vec::new()));
         register("who", seen_into(&log), None);
-        run(vec![env_caller("who", "r1", r#"{"sub":5}"#), env_caller("who", "r2", "{}")]);
+        run(vec![
+            env_caller("who", "r1", r#"{"sub":5}"#),
+            env_caller("who", "r2", "{}"),
+        ]);
         assert_eq!(
             *log.borrow(),
-            vec![Some((String::new(), r#"{"sub":5}"#.to_string())), Some((String::new(), "{}".to_string()))]
+            vec![
+                Some((String::new(), r#"{"sub":5}"#.to_string())),
+                Some((String::new(), "{}".to_string()))
+            ]
         );
     }
 
@@ -989,7 +1166,10 @@ mod tests {
         register("who", seen_into(&log), None);
         let doc = r#"{"sub":"éé😀\\ é 😀 \/"}"#;
         run(vec![env_caller("who", "r1", doc)]);
-        assert_eq!(*log.borrow(), vec![Some(("éé😀\\ é 😀 /".to_string(), doc.to_string()))]);
+        assert_eq!(
+            *log.borrow(),
+            vec![Some(("éé😀\\ é 😀 /".to_string(), doc.to_string()))]
+        );
     }
 
     #[test]
@@ -1008,20 +1188,35 @@ mod tests {
         let doc = r#"{"sub":"key:a","name":"X","request_id":"Y","caller":{"sub":"Z"}}"#;
         let (e, _, _) = env_caller("add", "r1", doc);
         let d = parse_delivery(&e).expect("decodes");
-        assert_eq!((d.name.as_str(), d.request_id.as_str(), d.payload.as_str()), ("add", "r1", "{}"));
+        assert_eq!(
+            (d.name.as_str(), d.request_id.as_str(), d.payload.as_str()),
+            ("add", "r1", "{}")
+        );
         assert_eq!(d.caller, Some(("key:a".to_string(), doc.to_string())));
     }
 
     #[test]
     fn a_caller_key_nested_in_another_value_is_not_the_caller() {
-        let (e, _, _) = env("add", "r1", &format!(r#","x":{{"caller":{{"sub":"WRONG"}}}},"caller":{F}"#));
+        let (e, _, _) = env(
+            "add",
+            "r1",
+            &format!(r#","x":{{"caller":{{"sub":"WRONG"}}}},"caller":{F}"#),
+        );
         let d = parse_delivery(&e).expect("decodes");
-        assert_eq!(d.caller, some_f(), "a depth-2 `caller` key was taken for the caller");
+        assert_eq!(
+            d.caller,
+            some_f(),
+            "a depth-2 `caller` key was taken for the caller"
+        );
     }
 
     #[test]
     fn a_duplicate_caller_key_takes_the_last() {
-        let (e, _, _) = env("add", "r1", &format!(r#","caller":{{"sub":"first"}},"caller":{F}"#));
+        let (e, _, _) = env(
+            "add",
+            "r1",
+            &format!(r#","caller":{{"sub":"first"}},"caller":{F}"#),
+        );
         assert_eq!(parse_delivery(&e).expect("decodes").caller, some_f());
     }
 
@@ -1047,6 +1242,10 @@ mod tests {
         reset_handlers_for_test();
         let (e, _, _) = env_caller("who", "r1", F);
         assert_eq!(parse_delivery(&e).expect("decodes").caller, some_f());
-        assert_eq!(HostCalls.update_caller(), None, "parsing a delivery must not set the slot; only running it does");
+        assert_eq!(
+            HostCalls.update_caller(),
+            None,
+            "parsing a delivery must not set the slot; only running it does"
+        );
     }
 }

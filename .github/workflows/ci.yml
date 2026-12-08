@@ -4,7 +4,7 @@
 # Workstream 2 — Continuous Integration and Delivery
 #
 # Jobs:
-#   lint              — go vet, ruff, shellcheck, clippy
+#   lint              — go vet, ruff, shellcheck, clippy, rustfmt
 #   lint-go           — gofmt, then golangci-lint v2 over every .go file in
 #                       every first-party module, test files included. Which
 #                       linters run, which are off with their measured
@@ -277,6 +277,7 @@ jobs:
     name: Lint
     needs: [edit-gate]
     runs-on: ubuntu-latest
+    # cleat#4667 (2026-12-08): the Rustfmt check step postdates that measurement; its duration on the PR's first run is recorded on the PR.
     timeout-minutes: 25  # max 8.3m over 55 successful runs (develop push + pull_request samples), 2026-10-27; cleat#3479
     # cleat#2895: every guard step's own failure is captured into this file
     # instead of failing the step (see "Aggregate guard results" at the end
@@ -1970,6 +1971,19 @@ jobs:
         run: |
           bash -e <<'LINT_GUARD_EOF' || echo "Clippy (cleat-test)" >> "$LINT_FAILURES_FILE"
           cargo clippy --all-targets -- -D warnings
+          LINT_GUARD_EOF
+
+      # cleat#4667: rustfmt over every crate in the Makefile's RUST_FMT_DIRS, with
+      # the toolchain pinned there as RUSTFMT_TOOLCHAIN -- the one place each
+      # lives. The pin is installed beside Setup Rust's @stable, which stays the
+      # default for clippy. The recipe prints the rustfmt version and one line
+      # per directory checked.
+      - name: Rustfmt check
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "Rustfmt check" >> "$LINT_FAILURES_FILE"
+          make rustfmt-toolchain
+          make fmt-check-rust
           LINT_GUARD_EOF
 
   # -------------------------------------------------------------------------
