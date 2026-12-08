@@ -387,6 +387,16 @@ fn claim_update(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, String
 struct WaitForEventInput {
     #[serde(default)]
     mode: String,
+    /// The plugin the wait claims through. It defaults to `claimplug`, the test double engine/rust_wait_for_event_update_wake_test.go
+    /// registers, and is read from the input rather than written as a literal on purpose (cleat#4526): the build records a literal
+    /// plugin name as a dependency of the WHOLE module, and no real worker has `claimplug`, so a literal made every entry point of
+    /// this crate unrunnable on one (the claim-time check releases the run), including the live test that deploys it.
+    #[serde(default = "claim_plugin")]
+    plugin: String,
+}
+
+fn claim_plugin() -> String {
+    "claimplug".to_string()
 }
 
 /// The Rust twin of the Go fixture testdata/updatewaitforevent (cleat#4539). engine/rust_wait_for_event_update_wake_test.go measures
@@ -411,7 +421,7 @@ fn update_during_wait_for_event(h: &HostCalls, input: WaitForEventInput) -> Resu
         },
         None::<fn(&str) -> Result<(), String>>,
     );
-    let (event, error) = match h.wait_for_event("claimplug", "claim", "{}", &["__evt:claim"], std::time::Duration::from_secs(60)) {
+    let (event, error) = match h.wait_for_event(&input.plugin, "claim", "{}", &["__evt:claim"], std::time::Duration::from_secs(60)) {
         Ok(e) => (e, String::new()),
         // #[cleat_entry]'s suspended flag decides the outcome, not this value.
         Err(cleat_sdk::CallError::Suspended) => return Err("suspended".into()),
