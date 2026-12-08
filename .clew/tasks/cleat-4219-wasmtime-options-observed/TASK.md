@@ -1,4 +1,4 @@
-cleat#4219: the wasmtime options built from flags are observed by tests where they can be, and the ones that cannot carry a decision in the comment — the instance timeout stops being deletable with all tests green
+cleat#4219: every wasmtime option built from flags is observed by a test or named in the comment as deliberately not — the instance timeout stops being deletable green
 
 **Only the part under "For this task" is yours.**
 
