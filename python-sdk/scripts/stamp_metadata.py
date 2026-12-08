@@ -255,7 +255,7 @@ def _local_modules(tree: ast.AST, here: str, root: str) -> list:
             mod = node.module.split(".") if node.module else []
             add(base, mod)
             for alias in node.names:  # `from pkg import submodule`
-                add(base, mod + [alias.name])
+                add(base, [*mod, alias.name])
     return found
 
 

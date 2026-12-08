@@ -167,8 +167,9 @@ def test_a_workflows_own_method_of_the_same_name_is_not_counted(tmp_path):
 def _args(**kw):
     import argparse
 
-    base = dict(name="w", version=1, min_version=None, abi_version=None, plugin_deps=None,
-                child_binding_policy=None, language=None, entry_points=None, source=None)
+    base = {"name": "w", "version": 1, "min_version": None, "abi_version": None,
+            "plugin_deps": None, "child_binding_policy": None, "language": None,
+            "entry_points": None, "source": None}
     base.update(kw)
     return argparse.Namespace(**base)
 
