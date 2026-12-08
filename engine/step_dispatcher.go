@@ -132,6 +132,13 @@ type stepCtx struct {
 	overWait *EventRecord
 	// pending is what the OverWait hook read from the update store, so the Fresh that follows delivers from the same read and not a second one.
 	pending []UpdateRequestInfo
+	// capContinuationRecords counts the events the event cap's continue-as-new recorded while Record was writing this step's own event (cleat#4694). A
+	// write the quota refuses starts that continuation from inside recordEvent (stopAfterFailedEventWrite -> triggerEventCapContinueAsNew ->
+	// ContinueAsNew), and it runs as its OWN step, whose check counts its continue_as_new record. checkRecorded leaves these out of the step count it
+	// compares with recorded, so that event is counted once, by the step that wrote it. A spec that starts the continuation ITSELF goes through
+	// ContinueAsNewAtEventCap instead, which counts the event as the spec's own record: do not merge the two, because each would bring back the other's
+	// violation (a shape violation for a recordsOne spec here, and a step-count violation there).
+	capContinuationRecords int
 }
 
 // Reinvoking says that this Fresh is a replayed call running AGAIN, live, because its spec's Reinvoke said so: the record is already in history and already
@@ -141,9 +148,19 @@ func (c *stepCtx) Reinvoking() bool { return c.reinvoking }
 // Record records an event where the call records it today. It is the only way a spec's Fresh writes history, which is what lets the
 // dispatcher check afterwards that it wrote what the spec declared. Calls differ on WHEN they record (a promise create writes its store first
 // and records how it went, cleat#4335; until then it recorded first), so Fresh calls this where its call does and the dispatcher imposes no order.
+//
+// A write the event quota refuses starts the event cap's continue-as-new from inside recordEvent (cleat#4694). That continuation is a nested step: it
+// records its own continue_as_new through its own handle and is checked there. It is not this step's record, so only a continuation that STARTED during
+// this write (autoContinueAsNewTriggered went from false to true) is left out of the step count checkRecorded compares; any other extra write is still
+// reported. ContinueAsNewAtEventCap accounts a continuation the spec starts itself the other way, as the spec's own record.
 func (c *stepCtx) Record(rec EventRecord) eventPersistence {
 	c.recorded++
-	return c.s.recordEvent(rec)
+	before, triggered := c.s.stepCount, c.s.autoContinueAsNewTriggered
+	p := c.s.recordEvent(rec)
+	if !triggered && c.s.autoContinueAsNewTriggered {
+		c.capContinuationRecords += c.s.stepCount - before - 1
+	}
+	return p
 }
 
 // RecordsNothing says that this Fresh took a path that records nothing on purpose, and why (the reason is for the reader of the spec; the
@@ -172,7 +189,8 @@ func (c *stepCtx) RecordPersisted(rec EventRecord, checksum string) {
 // so the shape check read the step count moving by one and the handle's count by none, and reported it. Measured on develop 615c81c4: await_promise and
 // await_signals each logged `recorded 0 event(s) through the handle but the step count moved by 1` every time the cap fired, at error level, and no test
 // read it. Counting it here is a named method and not a wrapper that takes any function, because a wrapper would be a way to record behind the handle and
-// have the count agree: this one counts what the continue-as-new did, and only it.
+// have the count agree: this one counts what the continue-as-new did, and only it. A continuation that a refused write starts from inside Record is
+// accounted the other way, by leaving it out of the step count (capContinuationRecords), because there the event is not the spec's record (cleat#4694).
 func (c *stepCtx) ContinueAsNewAtEventCap() {
 	before := c.s.stepCount
 	c.s.triggerEventCapContinueAsNew(c.ctx, c.m)
@@ -575,7 +593,7 @@ func (s *execSession) step(ctx context.Context, m api.Module, sp *stepSpec, args
 	}
 	before := s.stepCount
 	res := sp.Fresh(c)
-	s.checkRecorded(sp, c.recorded, s.stepCount-before, len(c.Prefix) > 0, res == callSuspendSentinel || c.declined, c.declined, c.declinedWhy)
+	s.checkRecorded(sp, c.recorded, s.stepCount-before, c.capContinuationRecords, len(c.Prefix) > 0, res == callSuspendSentinel || c.declined, c.declined, c.declinedWhy)
 	return res
 }
 
@@ -654,7 +672,7 @@ func (s *execSession) pendingThenOperatorRowDivergence(ctx context.Context, m ap
 }
 
 // checkRecorded compares what a step's Fresh recorded with what its spec declared.
-func (s *execSession) checkRecorded(sp *stepSpec, recorded, stepsTaken int, continuedRun, refused, declined bool, declinedWhy string) {
+func (s *execSession) checkRecorded(sp *stepSpec, recorded, stepsTaken, capContinuationRecords int, continuedRun, refused, declined bool, declinedWhy string) {
 	ok := true
 	switch sp.Records {
 	case recordsOne:
@@ -675,9 +693,15 @@ func (s *execSession) checkRecorded(sp *stepSpec, recorded, stepsTaken int, cont
 	if !ok {
 		s.specViolation(sp, fmt.Sprintf("declares shape %d but recorded %d event(s)", sp.Records, recorded))
 	}
-	// recordEvent advances stepCount by one; a step that moved it by anything else recorded behind the handle's back.
-	if recorded != stepsTaken {
-		s.specViolation(sp, fmt.Sprintf("recorded %d event(s) through the handle but the step count moved by %d", recorded, stepsTaken))
+	// recordEvent advances stepCount by one; a step that moved it by anything else recorded behind the handle's back. The event cap's continue-as-new,
+	// started by a refused write inside Record, is the one exception: it is its own step and counted there (cleat#4694), so it is left out here, and named
+	// in the report when anything else is wrong.
+	if recorded != stepsTaken-capContinuationRecords {
+		msg := fmt.Sprintf("recorded %d event(s) through the handle but the step count moved by %d", recorded, stepsTaken)
+		if capContinuationRecords > 0 {
+			msg += fmt.Sprintf(" (%d of them the event cap's continue-as-new, which its own step counted)", capContinuationRecords)
+		}
+		s.specViolation(sp, msg)
 	}
 }
 

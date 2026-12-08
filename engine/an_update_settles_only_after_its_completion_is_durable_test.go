@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"testing"
@@ -217,20 +218,50 @@ func TestAReplayedCompletionOfASettledRequestWritesNothing(t *testing.T) {
 	assertNothingSettled(t, st)
 }
 
-// Test 5, a CONTROL (green on the base): a quota refusal continues as new, and the continuation writes the event with the end of the run, so the outcome is settled at once.
-// s.stepViolations is deliberately not asserted on: complete_update's nested continue_as_new already records a step-count violation on this path (pre-existing).
-func TestAQuotaRefusedCompletionSettlesBecauseTheContinuationWritesIt(t *testing.T) {
-	st := durableStore()
+// quotaRefusedSession is a session whose event quota (50) is already exhausted (event_count 100), so the first write is refused and the event cap's
+// continue-as-new takes over.
+func quotaRefusedSession(t *testing.T, st *failingUpdateStore) (*execSession, *sql.DB) {
+	t.Helper()
 	db := newMockDBForPostgres(t, []mockRowsResult{{match: "event_count", data: [][]driverValue{{int64(100)}}}},
 		[]mockExecResult{{match: "INSERT INTO event_history", affected: 1}})
-	defer db.Close()
-	s := &execSession{
+	return &execSession{
 		engine: NewEngine(nil, &mockCaller{}, WithDB(db), WithWorkflowID(durableTestWorkflow), WithMaxQuotaEvents(50), WithWorkflowStore(&stubWorkflowStore{}),
 			WithFlushRetryWindow(time.Second), WithUpdateStore(st)),
 		workflowID: durableTestWorkflow, nowMs: time.Now().UnixMilli(), originalInput: `{}`,
 		deferrals: map[string]string{}, queryState: map[string]string{},
 		history: []EventRecord{receivedRecord(durableTestInfo)}, isReplay: true,
+	}, db
+}
+
+// cleat#4694: the quota-refused completion records no step-count violation. Before the fix the outer complete_update step counted the continuation's
+// continue_as_new a second time and logged `step spec "complete_update": recorded 1 event(s) through the handle but the step count moved by 2`.
+func TestAQuotaRefusedCompletionRecordsNoStepCountViolation(t *testing.T) {
+	st := durableStore()
+	s, db := quotaRefusedSession(t, st)
+	defer db.Close()
+	dl, _ := durablePoll(t, s)
+	if len(s.stepViolations) != 0 {
+		t.Fatalf("PRECONDITION FAILED: the poll reported %q before the completion ran", s.stepViolations)
 	}
+	s.DurableCompleteUpdate(context.Background(), nil, dl.RequestID, `{"n":1}`, "")
+	if s.suspendErr == nil || s.suspendErr.Reason != "continue_as_new" {
+		t.Fatalf("PRECONDITION FAILED: suspendErr = %v, the quota refusal did not start the continuation, so this measures nothing", s.suspendErr)
+	}
+	if len(s.history) != 3 || s.history[2].EventType != EventTypeContinueAsNew {
+		t.Fatalf("PRECONDITION FAILED: history = %v, want update_received, update_completed, continue_as_new", s.history)
+	}
+	if len(s.stepViolations) != 0 {
+		t.Errorf("step-count violations on the quota-refused completion: %q", s.stepViolations)
+	}
+}
+
+// Test 5, a CONTROL (green on the base): a quota refusal continues as new, and the continuation writes the event with the end of the run, so the outcome is settled at once.
+// s.stepViolations is not asserted here: complete_update's nested continue_as_new recorded a step-count violation on this path (cleat#4694), and
+// TestAQuotaRefusedCompletionRecordsNoStepCountViolation is the test that reads it.
+func TestAQuotaRefusedCompletionSettlesBecauseTheContinuationWritesIt(t *testing.T) {
+	st := durableStore()
+	s, db := quotaRefusedSession(t, st)
+	defer db.Close()
 	dl, _ := durablePoll(t, s)
 	if got := s.DurableCompleteUpdate(context.Background(), nil, dl.RequestID, `{"n":1}`, ""); got != 0 {
 		t.Errorf("answered %d, want 0: the settle goes ahead", got)
