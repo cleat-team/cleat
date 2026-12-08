@@ -5,7 +5,7 @@ description: Decision rules, patterns, anti-patterns and a checklist for designi
 
 # Designing an application on cleat
 
-**cleat version:** develop after v0.6.1 (unreleased)
+**cleat version:** 0.7.0
 
 Guide (source of truth): https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md
 

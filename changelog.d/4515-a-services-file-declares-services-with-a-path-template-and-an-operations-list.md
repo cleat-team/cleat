@@ -1,4 +1,0 @@
----
-section: added
----
-- **`--services-file` declared services in a JSON file, with an optional path template and an operations allowlist (cleat#4515).** The file is merged with `--service-endpoints` at boot, and a name in both is refused. Each entry has a `url`, a mandatory `grants` (only `"open"` was accepted), an optional `path_template` and an `operations` list; a call to an operation outside the list was refused before any request was sent. An unknown field, a repeated or mis-cased key, a `null`, and a URL carrying user-info, a query or a fragment were boot errors. A file entry had the same egress exemption as a `--service-endpoints` entry until a later release adds `private` and `loopback`. The boot line `service endpoints registered` was replaced by `service declarations`, which carries a SHA-256 of the resolved declarations so two workers can be compared.
