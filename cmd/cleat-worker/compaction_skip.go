@@ -5,6 +5,11 @@ import (
 	"time"
 )
 
+// The set also holds runs whose compaction was refused for their own data
+// (engine.ErrCompactionRefused, cleat#4318); everything below that says
+// "cannot open" describes the decryption case, and the refused case shares the
+// same window and mechanism.
+//
 // cleat#3853: a compaction candidate whose sealed state this worker cannot open
 // is offered again on every tick and fails on every tick. The candidate query
 // orders by event count and takes a bounded batch, so enough such runs fill the
@@ -23,7 +28,7 @@ import (
 // escalation -- a per-call exclusion list on GetCompactionCandidates -- is needed.
 
 // compactionSkipWindow is how long a run whose sealed compaction state this
-// worker could not open stays out of the compaction batch.
+// worker could not open, or whose compaction was refused (cleat#4318), stays out of the compaction batch.
 //
 // Thirty minutes is six ticks at the default --compaction-interval of 5m: long
 // enough that a persistently unopenable run costs six attempts an hour instead of
@@ -69,7 +74,8 @@ func newCompactionSkipSet(now func() time.Time) *compactionSkipSet {
 	return &compactionSkipSet{now: now, entries: make(map[compactionSkipKey]time.Time)}
 }
 
-// remember records that this worker cannot open the run's state, and reports
+// remember records that this worker cannot open the run's state (or that its
+// compaction was refused), and reports
 // whether the entry is new (so the caller logs and counts it once, not every
 // tick, which would be the log line the skip set exists to remove).
 func (s *compactionSkipSet) remember(tenant, workflow string) bool {
@@ -154,6 +160,10 @@ func (s *compactionSkipSet) sizeAll() int {
 // reloading it is that a key the worker lacked may now be present, so a run whose
 // state could not be opened a moment ago may be openable now. Waiting out the
 // window would delay that by up to compactionSkipWindow for no reason.
+//
+// A refused run (cleat#4318) is forgotten too, though a key reload does not
+// change its outcome: it costs one extra attempt and one extra Error line per
+// reload, which is harmless.
 func (s *compactionSkipSet) clear() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

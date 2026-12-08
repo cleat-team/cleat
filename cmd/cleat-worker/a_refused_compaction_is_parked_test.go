@@ -92,7 +92,10 @@ func TestARefusedCompactionIsLeftOutOfTheBatch(t *testing.T) {
 // The bound: with k refused runs ranked above a healthy one, and k <= 29, the
 // healthy run is compacted on tick floor(k/10)+1. Past k = 29 every fetched row
 // can be a parked one (the skip_cap_hit residue), so this is reduced starvation,
-// not eliminated starvation.
+// not eliminated starvation. It also needs the park to outlive the ticks it
+// bridges: floor(k/10) x --compaction-interval must be shorter than
+// compactionSkipWindow (always true at the default 5m); with an interval of 30m
+// or more a park expires before the next tick and nothing is bounded.
 func TestTenRefusedRunsCannotStarveAHealthyOne(t *testing.T) {
 	for _, how := range refusalKinds {
 		for _, tc := range []struct{ k, tick int }{{10, 2}, {25, 3}} {

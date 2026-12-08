@@ -8107,11 +8107,11 @@ func (w *Worker) compactStoreOnce(tenant string, st engine.WorkflowStore) (int, 
 			// data (engine.ErrCompactionRefused, cleat#4318) is remembered. A
 			// connection failure or a stopped worker is transient, and remembering
 			// it would park a healthy run for compactionSkipWindow. The whole error
-			// is matched, never a message: a full key rotation fails at
-			// GetWorkflowByID and a mixed row at LoadCompactionState, and both mean
-			// the same thing here.
+			// is matched, never a message.
 			switch {
 			case errors.Is(err, engine.ErrPayloadDecryption):
+				// A full key rotation fails at GetWorkflowByID and a mixed row at
+				// LoadCompactionState, and both mean the same thing here.
 				if skips.remember(tenant, wfID) {
 					w.Metrics.RecordBackgroundLoop(w.ctx, "compaction", "sealed_skipped")
 					w.logger.WarnContext(w.ctx, "compaction: this worker cannot open the run's compaction state; leaving it out of the batch until the key is available",
