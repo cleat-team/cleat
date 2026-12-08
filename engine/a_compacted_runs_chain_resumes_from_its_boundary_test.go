@@ -243,6 +243,9 @@ func editChainState(t *testing.T, store WorkflowStore, what string, args ...any)
 			"checksum": `UPDATE event_history SET checksum = 'deadbeefdeadbeef' WHERE workflow_id = $1 AND step = $2`,
 			"legacy":   `UPDATE workflow_payloads SET compaction_state = compaction_state - 'prev_checksum' WHERE id = $1`,
 			"trim":     `DELETE FROM event_history WHERE workflow_id = $1 AND step < $2`,
+			// cleat#4318: move the column, or the state's first retained step, by one.
+			"column": `UPDATE workflow_payloads SET compaction_step = compaction_step + 1 WHERE id = $1`,
+			"state":  `UPDATE workflow_payloads SET compaction_state = jsonb_set(compaction_state, '{summary}', '{"truncated_count":1}'::jsonb) WHERE id = $1`,
 		}[what]
 		_, err = s.db.ExecContext(ctx, q, args...)
 	case *MySQLStore:
@@ -250,6 +253,8 @@ func editChainState(t *testing.T, store WorkflowStore, what string, args ...any)
 			"checksum": `UPDATE event_history SET checksum = 'deadbeefdeadbeef' WHERE workflow_id = ? AND step = ?`,
 			"legacy":   `UPDATE workflow_instances SET compaction_state = JSON_REMOVE(compaction_state, '$.prev_checksum') WHERE id = ?`,
 			"trim":     `DELETE FROM event_history WHERE workflow_id = ? AND step < ?`,
+			"column":   `UPDATE workflow_instances SET compaction_step = compaction_step + 1 WHERE id = ?`,
+			"state":    `UPDATE workflow_instances SET compaction_state = JSON_SET(compaction_state, '$.summary', JSON_OBJECT('truncated_count', 1)) WHERE id = ?`,
 		}[what]
 		_, err = s.db.ExecContext(ctx, q, args...)
 	case *MSSQLStore:
@@ -257,6 +262,8 @@ func editChainState(t *testing.T, store WorkflowStore, what string, args ...any)
 			"checksum": `UPDATE event_history SET checksum = 'deadbeefdeadbeef' WHERE workflow_id = @p1 AND step = @p2`,
 			"legacy":   `UPDATE workflow_instances SET compaction_state = JSON_MODIFY(compaction_state, '$.prev_checksum', NULL) WHERE id = @p1`,
 			"trim":     `DELETE FROM event_history WHERE workflow_id = @p1 AND step < @p2`,
+			"column":   `UPDATE workflow_instances SET compaction_step = compaction_step + 1 WHERE id = @p1`,
+			"state":    `UPDATE workflow_instances SET compaction_state = JSON_MODIFY(compaction_state, '$.summary', JSON_QUERY('{"truncated_count":1}')) WHERE id = @p1`,
 		}[what]
 		var tx *sql.Tx
 		if tx, err = s.beginTxWithContext(ctx); err == nil {
