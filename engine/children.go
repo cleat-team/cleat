@@ -301,7 +301,7 @@ func (s *execSession) AwaitChild(ctx context.Context, m api.Module, runID string
 //   - never refused (neverRefuse), as before: no stopBeforeNewWork check here, in a segment's body, after a shutdown or after a failed write;
 //   - a store error is recorded as the child's ANSWER (cleat#1115), a failed child as an error, a child still running as an EMPTY record and the
 //     child-await suspend word (packAwaitChildResultSuspend, 1<<62, NOT callSuspendSentinel: ABI.md 2.22);
-//   - a pending record is answered OVER. Later history after it is a divergence when it holds a call the body recorded, and is left unread when it holds only a
+//   - a pending record is answered OVER, unless operator rows follow it: then it is superseded and the answer is recorded at the tail (cleat#4728). Later history after it is a divergence when it holds a call the body recorded, and is left unread when it holds only a
 //     drain's records or compacted records (cleat#4285: OverPending says so). An operator's admin_action row anywhere after it is a divergence outside a defer segment (cleat#4535).
 var awaitChildStep = stepSpec{
 	Name:             "await_child",
@@ -653,7 +653,7 @@ func (s *execSession) AwaitAllChildren(ctx context.Context, m api.Module, runIDs
 // CONSUMES NOTHING now (the old code consumed the record BEFORE it checked its type or its request, so a divergence moved the step count by one,
 // cleat#4157), and a PENDING record that names other run ids is a divergence where the old code re-checked this call's ids over it. It keeps the rest
 // (the old table pins it): never refused, the request compared as TEXT (the same ids in another order are another request), a pending record answered
-// OVER (with a call the body recorded after it a divergence, and a drain's records left unread: cleat#4285), and the child-await suspend word (1<<62, ABI.md 2.23).
+// OVER (with a call the body recorded after it a divergence, and a drain's records left unread: cleat#4285; superseded, and answered at the tail, when only operator rows follow it: cleat#4728), and the child-await suspend word (1<<62, ABI.md 2.23).
 //
 // It records MANY by the dispatcher's vocabulary because one of its answers records nothing: a request that is not valid JSON answers an error and
 // writes no event, which the shape check reads as declared (RecordsNothing).

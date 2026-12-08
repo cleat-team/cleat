@@ -246,6 +246,17 @@ func TestAMultiRecordSpecIsValidatedForItsShape(t *testing.T) {
 			sp.Records = recordsNone
 			sp.OverPending = func(stepArgs, *EventRecord) bool { return false }
 		}), "OverPending but is a multi-record step or records nothing"},
+		// cleat#4728: a pending record superseded past an operator's rows is decoded directly, which skips Reinvoke. RecordsNothingOn is set so that the
+		// Reinvoke rule further down is satisfied and only the new rule can refuse this spec.
+		"OverPending together with Reinvoke": {mut(func(sp *stepSpec) {
+			sp.Role = nil
+			sp.DecodeRun = nil
+			sp.Decode = dec
+			sp.Records = recordsOne
+			sp.OverPending = func(stepArgs, *EventRecord) bool { return false }
+			sp.Reinvoke = func(*stepCtx, *EventRecord) bool { return false }
+			sp.RecordsNothingOn = []string{"reinvoked"}
+		}), "both OverPending and Reinvoke"},
 		"ResumesFreshAtForeign with no Identity to bound its runs": {mut(func(sp *stepSpec) {
 			sp.ResumesFreshAtForeign = true
 			sp.Identity = nil
