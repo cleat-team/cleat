@@ -111,6 +111,16 @@ func TestRustExampleEntryPointResolutionLive(t *testing.T) {
 		t.Fatalf("expected examples/rust-workflow to declare multiple entry points, got %v", wantEntryPoints)
 	}
 
+	// cleat#4526: the builder hands its source scan to the stamp. examples/rust-workflow waits on a plugin whose name
+	// comes from the input (`h.wait_for_event(&input.plugin, ...)`), so the build must say `unknown`, not stamp nothing.
+	// The wiring has no other toolchain-free test for Rust: a caller that passed nil for the scan would leave
+	// internal/plugindeps' and nonGoMetadata's own tests green.
+	if meta, metaErr := wasm.ReadMetadata(wasmBytes); metaErr != nil {
+		t.Fatalf("reading cleat.metadata from the build's own output: %v", metaErr)
+	} else if len(meta.PluginDepsUnknown) != 1 || !strings.Contains(meta.PluginDepsUnknown[0], "wait_for_event") {
+		t.Fatalf("PluginDepsUnknown = %v, want the one wait_for_event call whose plugin is read from the input", meta.PluginDepsUnknown)
+	}
+
 	dsn, containerName := startSandboxPostgres(t)
 
 	workerBinary := buildWorkerBinaryOnce(t)
