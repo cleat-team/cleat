@@ -16,6 +16,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -203,6 +204,14 @@ type UsageInfo struct {
 	// at run time (a variable, a parameter, a call) appears here.
 	UnresolvedChildren []UnresolvedChild
 
+	// Plugins records the plugin names the workflow passes as constants to a plugin call (cleat#4526):
+	// h.PluginCall("audit-log", ...), a typed client's Call, cleat.PluginCallTyped, WaitForEvent.
+	Plugins map[string]bool
+
+	// UnresolvedPlugins lists the plugin call sites whose plugin name the scan could not reduce to a
+	// constant. Such a plugin is absent from Plugins, so no deploy check covers it.
+	UnresolvedPlugins []UnresolvedPlugin
+
 	// Exposure is the value of the package-level `//cleat:exposure` directive,
 	// verbatim and UNVALIDATED (cleat#1986 slice 2c). Empty means the source
 	// declared nothing, which is NOT the same as declaring `auth`.
@@ -257,6 +266,7 @@ func AnalyzeUsage(result *analyzer.AnalysisResult, cr *closure.Result) *UsageInf
 	info := &UsageInfo{
 		Used:     make(map[string]bool),
 		Children: make(map[string]bool),
+		Plugins:  make(map[string]bool),
 	}
 
 	// Build the set of functions in the cleat closure.
@@ -612,6 +622,16 @@ func collectHostCallsCalls(result *analyzer.AnalysisResult, fd *analyzer.FuncDec
 			info.Used["plugin_call"] = true
 			info.Used["plugin_call_streaming"] = true
 		}
+		for _, n := range ref.Summary.PluginNames {
+			info.Plugins[n] = true
+		}
+		for _, u := range ref.Summary.PluginUnresolved {
+			info.UnresolvedPlugins = append(info.UnresolvedPlugins, UnresolvedPlugin{
+				File: filepath.Base(fd.Pkg.Fset.Position(ref.Pos).Filename),
+				Call: ref.Fn.Pkg().Name() + "." + ref.Fn.Name(),
+				Expr: "plugin chosen inside it (" + u.Call + ")",
+			})
+		}
 		for _, o := range ref.Summary.Opaque {
 			info.addOpaque(OpaqueHostCall{
 				Pos:    fd.Pkg.Fset.Position(ref.Pos).String(),
@@ -622,6 +642,38 @@ func collectHostCallsCalls(result *analyzer.AnalysisResult, fd *analyzer.FuncDec
 			})
 		}
 	}
+
+	// Plugin names (cleat#4526). Every call that names a plugin is read, and every method VALUE that could be
+	// called with one later is recorded as unresolved: `pc := h.PluginCall` names nothing the build can read.
+	calledSel := map[*ast.SelectorExpr]bool{}
+	ast.Inspect(fd.Ast.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				calledSel[sel] = true
+			}
+		}
+		return true
+	})
+	fileBase := func(pos token.Pos) string { return filepath.Base(fd.Pkg.Fset.Position(pos).Filename) }
+	ast.Inspect(fd.Ast.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			if site, ok := result.PluginCallSite(fd.Pkg, fd.Ast.Body, x); ok {
+				if site.Resolved {
+					info.Plugins[site.Name] = true
+				} else {
+					info.UnresolvedPlugins = append(info.UnresolvedPlugins, UnresolvedPlugin{File: fileBase(x.Pos()), Call: site.Call, Expr: site.Expr})
+				}
+			}
+		case *ast.SelectorExpr:
+			if !calledSel[x] {
+				if site, ok := analyzer.MethodValuePluginSite(fd.Pkg, x); ok {
+					info.UnresolvedPlugins = append(info.UnresolvedPlugins, UnresolvedPlugin{File: fileBase(x.Pos()), Call: site.Call, Expr: site.Expr})
+				}
+			}
+		}
+		return true
+	})
 
 	ast.Inspect(fd.Ast.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -663,6 +715,13 @@ func collectHostCallsCalls(result *analyzer.AnalysisResult, fd *analyzer.FuncDec
 		}
 		return true
 	})
+}
+
+// UnresolvedPlugin is one plugin call whose plugin name the build cannot know (cleat#4526).
+type UnresolvedPlugin struct {
+	File string // base name of the source file; no line, so a whitespace edit does not change the artifact
+	Call string // the call as written, without its arguments
+	Expr string // the expression the name could not be read from
 }
 
 // UnresolvedChild is one child-start call whose name the build cannot know.
@@ -714,7 +773,7 @@ func (u *UsageInfo) Count() int {
 // silently exempt whatever that fixture happens not to call, which is the shape
 // of gap the test exists to close.
 func AllUsage() *UsageInfo {
-	u := &UsageInfo{Used: map[string]bool{}, Children: map[string]bool{}}
+	u := &UsageInfo{Used: map[string]bool{}, Children: map[string]bool{}, Plugins: map[string]bool{}}
 	for _, fn := range hostFunctions {
 		if u.Used[fn.ImportName] {
 			continue

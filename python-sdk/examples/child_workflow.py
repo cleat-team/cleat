@@ -1,6 +1,5 @@
 """Child workflow example - demonstrates parent-child workflow patterns."""
 
-import json
 from dataclasses import dataclass
 
 from cleat_sdk import ChildResult, HostCalls, cleat_entry
@@ -21,7 +20,7 @@ def process_item(h: HostCalls, item: str) -> str:
 
 
 @cleat_entry("process_order")
-def process_order(h: HostCalls, input: OrderInput) -> str:
+def process_order(h: HostCalls, input: OrderInput) -> dict:
     """Parent workflow: fan out item processing to child workflows."""
     h.log(f"Processing order {input.order_id} with {len(input.items)} items")
 
@@ -36,11 +35,9 @@ def process_order(h: HostCalls, input: OrderInput) -> str:
     results: list[ChildResult] = h.await_all_children(run_ids)
 
     h.log(f"All items processed for order {input.order_id}")
-    return json.dumps(
-        {
-            "order_id": input.order_id,
-            "results": [
-                {"run_id": r.run_id, "result": r.result, "error": r.error} for r in results
-            ],
-        }
-    )
+    return {
+        "order_id": input.order_id,
+        "results": [
+            {"run_id": r.run_id, "result": r.result, "error": r.error} for r in results
+        ],
+    }

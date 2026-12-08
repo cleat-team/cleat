@@ -106,13 +106,13 @@ import json
 from cleat_sdk import HostCalls, cleat_entry
 
 @cleat_entry("wait_for_payment")
-def wait_for_payment(h: HostCalls, source_id: str) -> str:
+def wait_for_payment(h: HostCalls, source_id: str) -> dict:
     for _ in range(60):
         got = json.loads(h.plugin_call(
             "webhook-ingest", "await_webhook",
             {"source_id": source_id, "event_type": "payment.confirmed"}))
         if got.get("found"):
-            return json.dumps(got.get("payload"))
+            return got.get("payload")
         h.sleep(1)
     raise RuntimeError("no payment.confirmed event within 60 s")
 ```

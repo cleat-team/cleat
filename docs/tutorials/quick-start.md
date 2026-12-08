@@ -167,6 +167,9 @@ func Hello(h cleat.HostCalls, input string) (string, error) {
 }
 ```
 
+A Go entry point's `string` result *is* the result document: return the JSON text once. Passing it through
+`json.Marshal` again stores a JSON string, which decodes to text, not an object.
+
 `cleat build` makes an entry point of each exported function whose first parameter is
 `cleat.HostCalls`, and names it after the function: every upper-case letter starts a new
 lower-case word (`wasm.ToSnakeCase`), so `Hello` is `hello` and `FetchURL` is `fetch_u_r_l`.

@@ -131,12 +131,13 @@ fn place_order(h: &HostCalls, input: PlaceOrderInput) -> Result<Tracking, String
 
 /// A cancellation-aware entry point.
 #[cleat_entry]
-fn cancel_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String> {
+fn cancel_order(h: &HostCalls, input: PlaceOrderInput) -> Result<serde_json::Value, String> {
     h.cleat_log(&format!("Starting cancelable order for user {}", input.user_id));
 
     let (cancelled, reason) = h.poll_cancellation();
     if cancelled {
-        return Ok(format!("{{\"cancelled\": true, \"reason\": \"{}\"}}", reason));
+        // A value, not a string of JSON: `#[cleat_entry]` encodes the Ok value, so a String would be encoded twice.
+        return Ok(serde_json::json!({"cancelled": true, "reason": reason}));
     }
 
     h.cleat_log("Cancelable order processing...");
@@ -145,7 +146,11 @@ fn cancel_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String>
     if let Some(e) = err {
         return Err(format!("failed: {}", e));
     }
-    Ok(res_json)
+    // An empty successful body maps to null, not to an error: the old code returned Ok("") there.
+    if res_json.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    serde_json::from_str(&res_json).map_err(|e| format!("inventory.Reserve returned non-JSON: {e}"))
 }
 
 #[cfg(test)]
@@ -197,7 +202,7 @@ mod tests {
 /// below arrive in the order body, second, first -- LIFO, because a defer
 /// releases what the defer before it acquired.
 #[cleat_entry]
-fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String> {
+fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<serde_json::Value, String> {
     let user = input.user_id.clone();
     h.defer_func(move || {
         HostCalls.cleat_call("notifications", "first", &format!("{{\"user\":\"{}\"}}", user));
@@ -209,7 +214,7 @@ fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String> 
     });
 
     h.cleat_call("inventory", "body", "{}");
-    Ok("{\"deferred\":true}".to_string())
+    Ok(serde_json::json!({"deferred": true}))
 }
 
 /// Suspension declared with NO host call in the way -- the mask-free probe.
@@ -382,6 +387,16 @@ fn claim_update(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, String
 struct WaitForEventInput {
     #[serde(default)]
     mode: String,
+    /// The plugin the wait claims through. It defaults to `claimplug`, the test double engine/rust_wait_for_event_update_wake_test.go
+    /// registers, and is read from the input rather than written as a literal on purpose (cleat#4526): the build records a literal
+    /// plugin name as a dependency of the WHOLE module, and no real worker has `claimplug`, so a literal made every entry point of
+    /// this crate unrunnable on one (the claim-time check releases the run), including the live test that deploys it.
+    #[serde(default = "claim_plugin")]
+    plugin: String,
+}
+
+fn claim_plugin() -> String {
+    "claimplug".to_string()
 }
 
 /// The Rust twin of the Go fixture testdata/updatewaitforevent (cleat#4539). engine/rust_wait_for_event_update_wake_test.go measures
@@ -406,7 +421,7 @@ fn update_during_wait_for_event(h: &HostCalls, input: WaitForEventInput) -> Resu
         },
         None::<fn(&str) -> Result<(), String>>,
     );
-    let (event, error) = match h.wait_for_event("claimplug", "claim", "{}", &["__evt:claim"], std::time::Duration::from_secs(60)) {
+    let (event, error) = match h.wait_for_event(&input.plugin, "claim", "{}", &["__evt:claim"], std::time::Duration::from_secs(60)) {
         Ok(e) => (e, String::new()),
         // #[cleat_entry]'s suspended flag decides the outcome, not this value.
         Err(cleat_sdk::CallError::Suspended) => return Err("suspended".into()),

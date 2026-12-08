@@ -76,6 +76,8 @@ Four things in it are worth knowing:
 - The **input is a JSON object whose keys are your parameter names**, so this
   takes `{"name": "Ada"}`. The **result is returned as a JSON object**, which is
   why this returns a `dict` and not a bare string.
+- **Return the `dict` itself, not `json.dumps(...)` of it.** The SDK encodes the result for you, and a string you
+  serialised yourself is stored as a JSON string, which decodes to text, not an object.
 
 ## 4. Build the workflow
 

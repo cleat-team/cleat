@@ -99,7 +99,7 @@ def slice_plan(review_days: int) -> tuple[int, int]:
 
 
 @cleat_entry("order_approval")
-def order_approval(h: HostCalls, request: OrderRequest) -> str:
+def order_approval(h: HostCalls, request: OrderRequest) -> dict:
     """One run per order: claimed, then approved or rejected, or withdrawn, or expired."""
     if request.review_days < 1:
         raise ValueError("review_days must be at least 1")
@@ -179,7 +179,7 @@ def order_approval(h: HostCalls, request: OrderRequest) -> str:
                                 {"order_id": oid, "order_status": state["status"]})
     audit(f"order.{state['status']}", decided_by, f"{oid}:final")
     publish()
-    return json.dumps(state)
+    return state
 ```
 
 Things the listing does on purpose:

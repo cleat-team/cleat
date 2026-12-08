@@ -58,16 +58,21 @@ use serde::{Deserialize, Serialize};
 struct GreetInput { name: String }
 
 #[cleat_entry]
-fn greet_workflow(h: &HostCalls, input: GreetInput) -> Result<String, String> {
+fn greet_workflow(h: &HostCalls, input: GreetInput) -> Result<serde_json::Value, String> {
     h.cleat_log(&format!("Hello workflow started for {}", input.name));
     let (resp, err) = h.cleat_call("greeter", "Greet",
         &serde_json::json!({"name": input.name}).to_string());
     match err {
         Some(e) => Err(e),
-        None => Ok(resp),
+        None if resp.is_empty() => Ok(serde_json::Value::Null),
+        None => serde_json::from_str(&resp).map_err(|e| format!("greeter.Greet returned non-JSON: {e}")),
     }
 }
 ```
+
+**Return a value, not a JSON string.** `#[cleat_entry]` encodes the `Ok` value for you, so a `String` you
+serialised yourself (`Ok(resp)` above, before this sample parsed it) is stored as a JSON string, which decodes to
+text, not an object. Return a `serde_json::Value` or a struct that derives `Serialize`.
 
 `cleat_call` returns `(String, Option<String>)`, not `(Option<String>, Option<String>)`
 -- `resp` is always a `String` (empty on error), so match on `err` rather than
