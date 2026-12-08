@@ -1,0 +1,2 @@
+multi-db/mysql	1	^TestADroppedTenantsSweepRecordGoesWithIt$	PostgreSQL-only scratch database; no PostgreSQL DSN in this job.
+multi-db/mssql	1	^TestADroppedTenantsSweepRecordGoesWithIt$	PostgreSQL-only scratch database; no PostgreSQL DSN in this job.

@@ -68,10 +68,7 @@ func TestDeadLetterRetentionIsOffByDefault(t *testing.T) {
 	w.runRetentionSweep(30, 90, 0)
 }
 
-// TestDeadLetterRetentionAloneStartsTheLoop pins the loop's guard. Enabling
-// only this knob must be enough to start the loop: the early return lists the
-// knobs, and a third one added to the sweep but not to the guard is a flag
-// that silently does nothing.
+// READ: The loop sweeps at startup when only the dead-letter flag is set.
 func TestDeadLetterRetentionAloneStartsTheLoop(t *testing.T) {
 	swept := make(chan struct{}, 2)
 	ms := &mockStore{}
@@ -92,10 +89,7 @@ func TestDeadLetterRetentionAloneStartsTheLoop(t *testing.T) {
 	select {
 	case <-swept:
 	case <-time.After(3 * time.Second):
-		t.Fatal("retentionLoop returned without sweeping when only " +
-			"--dead-letter-retention-days was set: the loop's early-return " +
-			"guard does not know about the new knob, so the flag is accepted " +
-			"and does nothing")
+		t.Fatal("retentionLoop did not sweep dead letters at startup within 3 seconds")
 	}
 	cancel()
 }

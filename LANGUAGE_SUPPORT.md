@@ -205,6 +205,18 @@ drives the pipeline.
   integrations are built, not just planned.
 - Cron scheduling shipped 2026-08-09 (#450) — Python workflows can register
   cron triggers via the `durable-cron` WIT interface.
+- An update that arrives while a Python workflow is inside
+  `wait_for_event`/`wait_for_event_ms` is handled at the wake that follows it,
+  and the wait still ends at its original deadline (cleat#4539). A Python run is
+  held in memory, and since cleat#4750 a held `WaitForEvent` slice's recheck also
+  reads pending updates, so an update that arrives during a held slice is handled
+  at its arrival within one recheck; one placed after the hold's last recheck is
+  handled at the slice's expiry. **MEASURED** for a Go guest in cleat#4750;
+  **READ** for Python (the SDK's unit tests fake the binding). The interruption
+  itself is **MEASURED for Python** by
+  `TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake` and
+  `TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline`, which
+  drive a real component built from `python-sdk/examples/update_during_wait_for_event_workflow.py`.
 
 **Known residual gaps** (see `tiers.yaml`'s `sdk-python` note, carried from
 its tier-2 history):
@@ -266,7 +278,7 @@ commit until cleat#3898's fix removed the last silent divergence from Node, whic
 language can be built, tested and run, and [the getting-started page](docs/tutorials/typescript-quick-start.md) is where to
 start. What it cannot do or has not been shown to do, each with its issue:
 
-- **Every host call is bound or deliberately unbound; none is pending** (cleat#3827; checked 2026-11-18). Four are deliberately unbound, each with a `permanent:` reason in `packages/cleat-ts/host-calls.json`: `cleat_poll_work` and `cleat_complete` (the worker's own handshake), `cleat_register_query_handler` (not bindable from a guest) and `cleat_interrupt_requested` (polled by the plugin itself, never by a workflow). `TestEveryHostCallIsBoundOrListed` reads that file and `host-calls.d/*.json` and fails when a call is in neither list, so a host call added later without a binding turns it red. Re-derive it, reading both files: `python3 -c "import json,glob;u={n:str(r) for f in ['packages/cleat-ts/host-calls.json']+glob.glob('packages/cleat-ts/host-calls.d/*.json') for n,r in json.load(open(f)).get('unbound',{}).items()};print(len(u),'unbound; pending:',[n for n,r in u.items() if r.startswith('pending:')])"` should print `4 unbound; pending: []`.
+- **Every host call is bound or deliberately unbound; none is pending; the last, `cleat_wait_for_event_resumable`, was bound by the TypeScript half of cleat#4539** (cleat#3827; checked 2026-12-03). Four are deliberately unbound, each with a `permanent:` reason in `packages/cleat-ts/host-calls.json`: `cleat_poll_work` and `cleat_complete` (the worker's own handshake), `cleat_register_query_handler` (not bindable from a guest) and `cleat_interrupt_requested` (polled by the plugin itself, never by a workflow). `TestEveryHostCallIsBoundOrListed` reads that file and `host-calls.d/*.json` and fails when a call is in neither list, so a host call added later without a binding turns it red. Re-derive it, reading both files: `python3 -c "import json,glob;u={n:str(r) for f in ['packages/cleat-ts/host-calls.json']+glob.glob('packages/cleat-ts/host-calls.d/*.json') for n,r in json.load(open(f)).get('unbound',{}).items()};print(len(u),'unbound; pending:',[n for n,r in u.items() if r.startswith('pending:')])"` should print `4 unbound; pending: []`.
 - **A killed workflow's `ctx.defer` cleanup runs, except for a guest whose work never returns to the bytecode loop** (cleat#3922, fixed in cleat#4053). The host asks the guest to stop through an interrupt poll before its hard limit, so the drain runs; a single native operation that never yields (a `"x".repeat(1_000_000)` loop reached no poll at all) still ends on the hard trap and its defers are lost. Measured and stated in `packages/cleat-ts/DIVERGENCES.md` D1. A *cancelled* workflow's cleanup runs on its own path.
 - **`CheckJoiners` is not implemented** (cleat#4020): a ZWNJ or ZWJ in a host label is refused whatever its context, so a
   Devanagari, Malayalam or Arabic host that Node accepts is refused here. Loud, not silent.

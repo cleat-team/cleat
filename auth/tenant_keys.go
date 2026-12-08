@@ -119,6 +119,9 @@ func keyStatements(dialect string) (keyStmts, error) {
 // The tenant's row is locked first, so the live-key count and the insert are one decision: two mints
 // racing at the cap cannot both succeed.
 func (s *TenantStore) MintKey(ctx context.Context, tenantID uuid.UUID, description string, expiresAt *time.Time) (TenantKey, string, error) {
+	if err := CheckKeyExpiry(expiresAt); err != nil {
+		return TenantKey{}, "", err
+	}
 	st, err := keyStatements(s.dialect)
 	if err != nil {
 		return TenantKey{}, "", err

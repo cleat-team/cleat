@@ -14,6 +14,7 @@ in ``workflow_update_requests``.
 
 from __future__ import annotations
 
+from cleat_sdk.json_text import JsonText, json_text, raw_json
 from cleat_sdk.local_host import LocalHostCalls
 
 
@@ -22,7 +23,9 @@ class TestUpdateDispatch:
         host = LocalHostCalls()
         seen: list[str] = []
 
-        host.register_update_handler("add", lambda payload: (seen.append(payload), '{"ok":true}')[1])
+        host.register_update_handler(
+            "add", lambda payload: (seen.append(payload), raw_json('{"ok":true}'))[1]
+        )
 
         promise_id = host.create_promise("caller")
         host.enqueue_update("add", "12345", promise_id)
@@ -51,7 +54,7 @@ class TestUpdateDispatch:
 
         host.register_update_handler(
             "approve",
-            lambda payload: (ran.append(True), "approved")[1],
+            lambda payload: (ran.append(True), json_text("approved"))[1],
             lambda payload: False,
         )
 
@@ -82,7 +85,7 @@ class TestUpdateDispatch:
         # leave them waiting.
         host = LocalHostCalls()
 
-        def boom(payload: str) -> str:
+        def boom(payload: str) -> JsonText | None:
             raise ValueError("handler blew up")
 
         host.register_update_handler("boom", boom)
@@ -101,7 +104,7 @@ class TestUpdateDispatch:
         # no longer a property of the program.
         host = LocalHostCalls()
         ran: list[bool] = []
-        host.register_update_handler("add", lambda payload: (ran.append(True), "")[1])
+        host.register_update_handler("add", lambda payload: (ran.append(True), None)[1])
         host.enqueue_update("add", "x", "")
 
         assert not ran, "an update ran without the workflow reaching a dispatch point"
@@ -117,7 +120,9 @@ class TestUpdateDispatch:
         # handled by a workflow whose author remembered to ask.
         host = LocalHostCalls()
         ran: list[bool] = []
-        host.register_update_handler("ping", lambda payload: (ran.append(True), "pong")[1])
+        host.register_update_handler(
+            "ping", lambda payload: (ran.append(True), json_text("pong"))[1]
+        )
         host.enqueue_update("ping", "{}", "")
 
         host.sleep_ms(1)
@@ -133,7 +138,7 @@ class TestUpdateDispatch:
         # suspension that may never come.
         host = LocalHostCalls()
         seen: list[str] = []
-        host.register_update_handler("append", lambda p: (seen.append(p), "ok")[1])
+        host.register_update_handler("append", lambda p: (seen.append(p), json_text("ok"))[1])
 
         host.enqueue_update("append", "a", "")
         host.enqueue_update("append", "b", "")
@@ -153,3 +158,64 @@ class TestUpdateDispatch:
             f"the envelope is not compact: {envelope!r}"
         )
         assert envelope.startswith('{"name":"add"')
+
+    def test_an_enqueued_caller_reaches_the_handler(self) -> None:
+        # cleat#4514: the local host can send a caller, so update_caller is
+        # testable without a database or a component.
+        host = LocalHostCalls()
+        seen: list[tuple[str, str] | None] = []
+        host.register_update_handler(
+            "approve",
+            lambda p: (seen.append(host.update_caller()), raw_json('{"ok":true}'))[1],
+        )
+        host.enqueue_update("approve", "{}", "", caller='{"sub":"key:abc"}')
+
+        host.dispatch_updates()
+
+        assert seen == [("key:abc", '{"sub":"key:abc"}')], (
+            f"the enqueued caller did not reach the handler: {seen!r}"
+        )
+
+    def test_an_update_without_a_caller_after_one_with_a_caller_sees_none(self) -> None:
+        # The first delivery carries a caller; the second does not. Only a clear
+        # between them makes the second see None, so this is the harness half of
+        # the leak test.
+        host = LocalHostCalls()
+        first: list[tuple[str, str] | None] = []
+        second: list[tuple[str, str] | None] = []
+        host.register_update_handler(
+            "first",
+            lambda p: (first.append(host.update_caller()), json_text("ok"))[1],
+        )
+        host.register_update_handler(
+            "second",
+            lambda p: (second.append(host.update_caller()), json_text("ok"))[1],
+        )
+        host.enqueue_update("first", "{}", "", caller='{"sub":"key:abc"}')
+        host.enqueue_update("second", "{}", "")
+
+        host.dispatch_updates()
+
+        assert first == [("key:abc", '{"sub":"key:abc"}')], f"control: {first!r}"
+        assert second == [None], (
+            f"the second update carried no caller but saw {second!r} -- the "
+            "previous delivery's caller leaked into it"
+        )
+
+    def test_the_harness_writes_the_caller_last_and_compactly(self) -> None:
+        # The Rust SDK finds a field by searching the text for its key, so a
+        # caller document that came first could be read as the envelope.
+        host = LocalHostCalls()
+        host.enqueue_update(
+            "approve", "{}", "", caller='{"sub": "key:abc", "name": "WRONG"}'
+        )
+        envelope = host.poll_update()
+        assert '"caller":' in envelope, (
+            f"the harness envelope carries no caller: {envelope!r}"
+        )
+        assert envelope.index('"caller":') > envelope.rindex('"request_id":'), (
+            f"the harness put caller before request_id: {envelope!r}"
+        )
+        assert ", " not in envelope and '": ' not in envelope, (
+            f"the envelope is not compact: {envelope!r}"
+        )

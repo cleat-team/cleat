@@ -1,5 +1,5 @@
-// Package auditlog provides a comprehensive audit trail of all API access.
-// It records every HTTP request, creates queryable audit events, and has
+// Package auditlog provides hash-chained audit events for API access.
+// READ (middleware.go): it records retained HTTP requests, creates queryable audit events, and has
 // a background retention cleanup.
 package auditlog
 
@@ -64,18 +64,31 @@ type Plugin struct {
 	// eventsLost reports each lost event to the host; nil when nobody is counting.
 	eventsLost func(pluginName, reason string, n int64)
 
-	// headsSeen remembers the tenants whose chain head row this process has ensured
-	// exists, so the steady-state append does not repeat the insert. See ensureHead.
+	// READ (Environment.ReadAuditLevels): nil resolves to all.
+	readLevels     func(context.Context, uuid.UUID) (plugin.AuditReadLevels, error)
+	readLevelCache readLevelCache
+
+	// headsSeen remembers the (tenant, stream) chains whose head row this process has
+	// ensured exists, so the steady-state append does not repeat the insert. See
+	// ensureHead.
 	headsSeen sync.Map
 
-	// now is the clock retention measures its cutoff from; nil means time.Now. A test
+	// now is the retention and read-level cache clock; nil means time.Now (READ: background.go, read_level.go). A test
 	// sets it, because the rows it wants expired are hashed and cannot be back-dated.
 	now func() time.Time
 }
 
 // Config controls audit-log behaviour.
 type Config struct {
+	// RetentionDays is the access chain's retention window: the rows the HTTP middleware
+	// records. Default 90.
 	RetentionDays int `json:"retention_days"` // default 90
+
+	// DomainRetentionDays is the domain chain's own retention window: the rows a workflow's
+	// record_event writes. Default 90, set in Init beside RetentionDays; a value <= 0 means
+	// the default. It is a separate key rather than a share of retention_days so the two
+	// chains can age differently (cleat#4543, owner decision).
+	DomainRetentionDays int `json:"domain_retention_days"` // default 90
 
 	// The queue (queue.go). Each is used only when positive; the defaults are the ones the
 	// owner chose on cleat#2168: an enqueue waits up to 1s for room, a failed append is retried
@@ -118,12 +131,17 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 	if p.config.RetentionDays <= 0 {
 		p.config.RetentionDays = 90
 	}
+	if p.config.DomainRetentionDays <= 0 {
+		p.config.DomainRetentionDays = 90
+	}
 
 	p.logger.Info("audit-log: initialized",
 		"retention_days", p.config.RetentionDays,
+		"domain_retention_days", p.config.DomainRetentionDays,
 	)
 
 	p.eventsLost = env.EventsLost
+	p.readLevels = env.ReadAuditLevels
 	p.buffer = make(chan queuedAuditEvent, p.config.bufferSize())
 	return nil
 }

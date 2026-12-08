@@ -38,6 +38,12 @@ import (
 
 const chainHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+// domainChainHash is the domain head's hash, deliberately DIFFERENT from chainHash: a read that ignored
+// `stream` would pass on the seq numbers alone if the two ever coincided, and would be visible in the
+// hash even then. Both are 64 characters: this fixture seeds a char(64) head column and makes no
+// padding claim, so a full-width value is the honest one.
+const domainChainHash = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+
 // dropFixture is what differs between dialects.
 type dropFixture struct {
 	dialect      string
@@ -51,10 +57,15 @@ type dropFixture struct {
 	countRows func(table string, tenant uuid.UUID) int
 	// settle marks every run of the tenant done.
 	settle func(tenant uuid.UUID)
-	// seedChain gives the tenant an audit chain head.
-	seedChain func(tenant uuid.UUID, seq int64)
+	// seedChain gives one stream of the tenant's audit chain a head row.
+	seedChain func(tenant uuid.UUID, stream string, seq int64, hash string)
+	// seedEvent writes one audit row for the tenant, so the drop has something to delete from the
+	// event table as well as the head table.
+	seedEvent func(tenant uuid.UUID)
 	// chainHeadCount counts the head rows a tenant has, from the admin connection.
 	chainHeadCount func(tenant uuid.UUID) int
+	// eventRowCount counts the tenant's audit event rows, from the admin connection.
+	eventRowCount func(tenant uuid.UUID) int
 	// failingDrop makes admin.drop_tenant fail INSIDE the transaction, after the tombstone is written.
 	failingDrop func(req *auth.DropRequest) (restore func())
 }
@@ -111,13 +122,15 @@ func TestATenantIsDroppedOnPostgres(t *testing.T) {
 	// The audit plugin's chain table, in a schema of its own and registered the way a plugin registers
 	// it, so the drop reads and deletes it exactly as it would the real one. If the suite database ever
 	// holds the real one, this test would be reading a table it did not make: say so loudly.
-	if n := scalarOn(t, db, `SELECT count(*) FROM admin.plugin_tables WHERE table_name = 'audit_chain_heads'`); n != 0 {
-		t.Fatalf("the suite database already registers %d audit_chain_heads table(s); this test builds its own and would read the wrong one", n)
+	if n := scalarOn(t, db, `SELECT count(*) FROM admin.plugin_tables WHERE table_name IN ('audit_chain_heads','audit_events')`); n != 0 {
+		t.Fatalf("the suite database already registers %d audit table(s); this test builds its own and would read the wrong one", n)
 	}
 	for _, stmt := range []string{
 		`CREATE SCHEMA IF NOT EXISTS zz3552drop`,
-		`CREATE TABLE zz3552drop.audit_chain_heads (tenant_id uuid PRIMARY KEY, seq bigint NOT NULL, hash char(64) NOT NULL)`,
+		`CREATE TABLE zz3552drop.audit_chain_heads (tenant_id uuid NOT NULL, stream text NOT NULL, seq bigint NOT NULL, hash char(64) NOT NULL, PRIMARY KEY (tenant_id, stream))`,
+		`CREATE TABLE zz3552drop.audit_events (tenant_id uuid NOT NULL, n bigint NOT NULL)`,
 		`INSERT INTO admin.plugin_tables (plugin_name, table_name, schema_name, tenant_scoped) VALUES ('zz3552drop', 'audit_chain_heads', 'zz3552drop', true)`,
+		`INSERT INTO admin.plugin_tables (plugin_name, table_name, schema_name, tenant_scoped) VALUES ('zz3552drop', 'audit_events', 'zz3552drop', true)`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -159,13 +172,21 @@ func TestATenantIsDroppedOnPostgres(t *testing.T) {
 				t.Fatalf("settle: %v", err)
 			}
 		},
-		seedChain: func(tn uuid.UUID, seq int64) {
-			if _, err := db.ExecContext(ctx, `INSERT INTO zz3552drop.audit_chain_heads (tenant_id, seq, hash) VALUES ($1::uuid, $2, $3)`, tn.String(), seq, chainHash); err != nil {
+		seedChain: func(tn uuid.UUID, stream string, seq int64, hash string) {
+			if _, err := db.ExecContext(ctx, `INSERT INTO zz3552drop.audit_chain_heads (tenant_id, stream, seq, hash) VALUES ($1::uuid, $2, $3, $4)`, tn.String(), stream, seq, hash); err != nil {
 				t.Fatalf("seed chain: %v", err)
+			}
+		},
+		seedEvent: func(tn uuid.UUID) {
+			if _, err := db.ExecContext(ctx, `INSERT INTO zz3552drop.audit_events (tenant_id, n) VALUES ($1::uuid, 1)`, tn.String()); err != nil {
+				t.Fatalf("seed event: %v", err)
 			}
 		},
 		chainHeadCount: func(tn uuid.UUID) int {
 			return scalarOn(t, db, `SELECT count(*) FROM zz3552drop.audit_chain_heads WHERE tenant_id = $1::uuid`, tn.String())
+		},
+		eventRowCount: func(tn uuid.UUID) int {
+			return scalarOn(t, db, `SELECT count(*) FROM zz3552drop.audit_events WHERE tenant_id = $1::uuid`, tn.String())
 		},
 		failingDrop: func(req *auth.DropRequest) func() {
 			// A schema that does not exist makes admin.drop_tenant raise, after the tombstone is written.
@@ -217,9 +238,15 @@ func TestATenantIsDroppedOnSQLServer(t *testing.T) {
 	if err := migration.NewRunner(testDB, migration.DialectMSSQL, "../../migrations").Run(ctx); err != nil {
 		t.Fatalf("apply mssql migrations: %v", err)
 	}
-	if _, err := testDB.ExecContext(ctx,
-		`CREATE TABLE dbo.audit_chain_heads (tenant_id uniqueidentifier NOT NULL PRIMARY KEY, seq bigint NOT NULL, hash char(64) NOT NULL)`); err != nil {
-		t.Fatalf("create the chain table: %v", err)
+	for _, stmt := range []string{
+		`CREATE TABLE dbo.audit_chain_heads (tenant_id uniqueidentifier NOT NULL, stream nvarchar(16) NOT NULL, seq bigint NOT NULL, hash char(64) NOT NULL, PRIMARY KEY (tenant_id, stream))`,
+		// SQL Server's admin.drop_tenant discovers tables to delete from by a tenant_id column
+		// (migrations/mssql/003_procedures.sql), not through admin.plugin_tables.
+		`CREATE TABLE dbo.audit_events (tenant_id uniqueidentifier NOT NULL, n bigint NOT NULL)`,
+	} {
+		if _, err := testDB.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
 	}
 
 	ts, err := auth.NewTenantStoreForDialect(testDB, auth.DialectMSSQL)
@@ -276,13 +303,21 @@ func TestATenantIsDroppedOnSQLServer(t *testing.T) {
 				}
 			})
 		},
-		seedChain: func(tn uuid.UUID, seq int64) {
-			if _, err := testDB.ExecContext(ctx, `INSERT INTO dbo.audit_chain_heads (tenant_id, seq, hash) VALUES (@p1, @p2, @p3)`, tn.String(), seq, chainHash); err != nil {
+		seedChain: func(tn uuid.UUID, stream string, seq int64, hash string) {
+			if _, err := testDB.ExecContext(ctx, `INSERT INTO dbo.audit_chain_heads (tenant_id, stream, seq, hash) VALUES (@p1, @p2, @p3, @p4)`, tn.String(), stream, seq, hash); err != nil {
 				t.Fatalf("seed chain: %v", err)
+			}
+		},
+		seedEvent: func(tn uuid.UUID) {
+			if _, err := testDB.ExecContext(ctx, `INSERT INTO dbo.audit_events (tenant_id, n) VALUES (@p1, 1)`, tn.String()); err != nil {
+				t.Fatalf("seed event: %v", err)
 			}
 		},
 		chainHeadCount: func(tn uuid.UUID) int {
 			return scalarOn(t, testDB, `SELECT count(*) FROM dbo.audit_chain_heads WHERE tenant_id = @p1`, tn.String())
+		},
+		eventRowCount: func(tn uuid.UUID) int {
+			return scalarOn(t, testDB, `SELECT count(*) FROM dbo.audit_events WHERE tenant_id = @p1`, tn.String())
 		},
 		failingDrop: func(req *auth.DropRequest) func() {
 			// admin.drop_tenant deletes from every table with a tenant_id column, so a table whose DELETE
@@ -333,6 +368,9 @@ func runDropScenario(t *testing.T, fx *dropFixture) {
 	}
 	orgName := "drop-org-" + uuid.NewString()
 	target, bystander := prov(orgName, uuid.Nil), prov(orgName, uuid.Nil)
+	// `both` has a chain in EACH stream. It needs no key and no run: the drop's chain reads are what
+	// this tenant is for.
+	both := prov(orgName, uuid.Nil)
 
 	// Each has a permanent key, a deployed definition and runs; the bystander is the negative control.
 	keys := map[uuid.UUID]string{target: auth.GenerateAPIKey(), bystander: auth.GenerateAPIKey()}
@@ -360,8 +398,20 @@ func runDropScenario(t *testing.T, fx *dropFixture) {
 	if id, err := start(bystander, "b1"); err != nil || id == "" {
 		t.Fatalf("start a run for the bystander: id=%q err=%v", id, err)
 	}
-	fx.seedChain(target, 41)
-	fx.seedChain(bystander, 7)
+	fx.seedChain(target, "access", 41, chainHash)
+	fx.seedChain(bystander, "access", 7, chainHash)
+
+	// The `both` tenant's state is measured BEFORE anything is suspended or dropped, so a seed that
+	// never landed cannot pass below as a clean sweep. The post-drop zeros are the difference.
+	fx.seedChain(both, "access", 41, chainHash)
+	fx.seedChain(both, "domain", 9, domainChainHash)
+	fx.seedEvent(both)
+	if got := fx.chainHeadCount(both); got != 2 {
+		t.Fatalf("FIXTURE: the both tenant has %d head row(s); want 2", got)
+	}
+	if got := fx.eventRowCount(both); got != 1 {
+		t.Fatalf("FIXTURE: the both tenant has %d audit_events row(s); want 1", got)
+	}
 
 	// The fixture reaches its own rows. Without these, every "nothing was deleted" below could be true of
 	// rows nobody could see.
@@ -445,12 +495,57 @@ func runDropScenario(t *testing.T, fx *dropFixture) {
 		t.Errorf("the tombstone's chain head = %v %v; want 41 %s: the chain is deleted with the tenant, so this is its only record",
 			tb.AuditChainSeq, tb.AuditChainHash, chainHash)
 	}
+	// (b) an access-only tenant invents no domain head.
+	if tb.AuditDomainChainSeq != nil || tb.AuditDomainChainHash != nil {
+		t.Errorf("an access-only tenant's tombstone records a domain head: %v %v; want nil nil",
+			tb.AuditDomainChainSeq, tb.AuditDomainChainHash)
+	}
 	if fx.tombstones(t, target) != 1 {
 		t.Errorf("tombstone rows = %d; want 1", fx.tombstones(t, target))
 	}
 	if fx.tenantRows(t, target) != 0 || fx.runs(t, target) != 0 || fx.chainHeadCount(target) != 0 || resolves(target) {
 		t.Errorf("the tenant was not dropped (tenant rows=%d runs=%d chain=%d key resolves=%v)",
 			fx.tenantRows(t, target), fx.runs(t, target), fx.chainHeadCount(target), resolves(target))
+	}
+
+	// --- (a), (d): a tenant with BOTH chains drops, and its tombstone holds both heads.
+	if err := fx.ts.SetTenantSuspended(ctx, both, true); err != nil {
+		t.Fatalf("suspend both: %v", err)
+	}
+	bothRes, err := fx.ts.DropTenant(ctx, auth.DropRequest{TenantID: both, DroppedBy: creator, OnlyCreator: creator, Schema: fx.schema})
+	if err != nil {
+		t.Fatalf("the drop of a tenant with both chains: %v", err)
+	}
+	tbBoth := bothRes.Tombstone
+	if tbBoth.AuditChainSeq == nil || *tbBoth.AuditChainSeq != 41 || tbBoth.AuditChainHash == nil || *tbBoth.AuditChainHash != chainHash {
+		t.Errorf("the both tenant's access head = %v %v; want 41 %s", tbBoth.AuditChainSeq, tbBoth.AuditChainHash, chainHash)
+	}
+	if tbBoth.AuditDomainChainSeq == nil || *tbBoth.AuditDomainChainSeq != 9 || tbBoth.AuditDomainChainHash == nil || *tbBoth.AuditDomainChainHash != domainChainHash {
+		t.Errorf("the both tenant's domain head = %v %v; want 9 %s", tbBoth.AuditDomainChainSeq, tbBoth.AuditDomainChainHash, domainChainHash)
+	}
+	// (d) the drop deleted the tenant's two heads and its event rows: the difference against the two
+	// pre-drop readings, not an unconditional zero.
+	if got := fx.chainHeadCount(both); got != 0 {
+		t.Errorf("after the drop the both tenant has %d head row(s); want 0", got)
+	}
+	if got := fx.eventRowCount(both); got != 0 {
+		t.Errorf("after the drop the both tenant has %d audit_events row(s); want 0", got)
+	}
+	// A REPEAT reads the tombstone back, so it is also the only proof that the written domain columns
+	// survived: the dropped-result assertion above was built in memory by DropTenant.
+	againBoth, err := fx.ts.DropTenant(ctx, auth.DropRequest{TenantID: both, DroppedBy: creator, OnlyCreator: creator, Schema: fx.schema})
+	if err != nil || !againBoth.AlreadyDropped {
+		t.Fatalf("a repeat drop of the both tenant: %+v, %v; want already_dropped", againBoth, err)
+	}
+	if againBoth.Tombstone.AuditDomainChainSeq == nil || *againBoth.Tombstone.AuditDomainChainSeq != 9 ||
+		againBoth.Tombstone.AuditDomainChainHash == nil || *againBoth.Tombstone.AuditDomainChainHash != domainChainHash {
+		t.Errorf("the tombstone ROW holds domain head %v %v; want 9 %s: the columns were not written",
+			againBoth.Tombstone.AuditDomainChainSeq, againBoth.Tombstone.AuditDomainChainHash, domainChainHash)
+	}
+	if againBoth.Tombstone.AuditChainSeq == nil || *againBoth.Tombstone.AuditChainSeq != 41 ||
+		againBoth.Tombstone.AuditChainHash == nil || *againBoth.Tombstone.AuditChainHash != chainHash {
+		t.Errorf("the tombstone ROW holds access head %v %v; want 41 %s",
+			againBoth.Tombstone.AuditChainSeq, againBoth.Tombstone.AuditChainHash, chainHash)
 	}
 
 	// --- NEGATIVE CONTROL: the bystander kept every row it had.

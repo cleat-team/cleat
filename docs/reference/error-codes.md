@@ -181,10 +181,40 @@ service orders.GetOrder not configured: no endpoint registered. Register one wit
 The guest sees this text prefixed with `call: `. The fix is a
 `--service-endpoints orders=https://...` entry on the worker (a restart with
 the flag, no rebuild), or a plugin. The worker POSTs the request JSON to
-`{base}/call/{service}/{operation}`. A `200` body is returned, and is cut at
-1 MiB without an error. Any other status makes the call raise in the
-workflow. A plain `h.DurableCall()` makes one attempt. `h.DurableCallWithRetry()`
-retries 408, 429 and 5xx, and stops at any other 4xx. The registered host may
+`{base}/call/{service}/{operation}`. A `200`, `201`, `203` or `204` reply is a
+result and its body is returned; an empty `204` returns `null`
+(`TestARegisteredServiceCallReadsOnlyAFinalResultAsSuccess`). These raise a
+**permanent** error, which `h.DurableCallWithRetry()` does not retry:
+
+- a service or operation named exactly `.` or `..`, refused before dialling
+  (`TestARegisteredServiceCallRefusesADotSegmentName`);
+- a `202` or another `2xx` that is not a result: `205`, `206` and the rest
+  (`TestARegisteredServiceCallReadsOnlyAFinalResultAsSuccess`);
+- a success reply whose body is over 1048576 bytes
+  (`TestARegisteredServiceCallRefusesABodyOverTheCap`);
+- any `3xx`, which is not followed, and whose `Location` is not copied into the
+  error (`TestARegisteredServiceCallDoesNotFollowARedirect`);
+- a call to a service declared `grants: required` in the `--services-file` by a
+  tenant the operator has not granted it to (`cleatctl service-grant add`), and
+  any such call with no tenant in context — these carry no operation, so
+  `CleatError.Error` passes the message through **without** a `call: ` prefix
+  (`TestAServiceFileEntryRequiresAGrantAndALegacyEntryDoesNot`,
+  `TestATenantlessCallToARequiredServiceIsRefused`; READ, `engine/errors.go`);
+- a `grants: required` call on a worker built with no service-grant store, and a
+  `grants` mode that is neither `open` nor `required` — neither is reachable from
+  a configuration the worker accepts, so these say the worker was built wrong
+  rather than that the tenant is ungranted.
+
+A read failure of the grant table is **transient** and names the read: an outage
+is not a grant decision, and the retry after it succeeds
+(`TestAGrantReadFailureIsTransientAndNamesTheRead`).
+
+Any other status makes the call raise in the workflow, as `serviceStatusError`
+decides it (READ): a service's structured error body states its own
+`retryable`, a 408, a 429 and a 5xx are retryable, and any other 4xx is
+permanent. A plain `h.DurableCall()` makes one attempt. `h.DurableCallWithRetry()`
+retries what is retryable. How many times the engine retries is UNMEASURED
+here: it needs a cross-package harness this change did not build. The registered host may
 be on a private address, see
 [A registered service on a private address](../operations/egress-policy.md#a-registered-service-on-a-private-address).
 

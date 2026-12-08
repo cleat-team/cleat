@@ -6,9 +6,11 @@ rest, per tenant, on PostgreSQL: `event_history`'s sensitive columns
 `signal_payload`, `child_input`, `new_input`, `plugin_input`,
 `plugin_output`, `promise_result`, `promise_error`, `payload`), plus
 `workflow_instances` (`input`, `result`, `error_msg`, `error_code`,
-`error_op`, `cancellation_reason`, `query_state`), `workflow_signals.payload`,
-`workflow_promises.result`/`.error_msg`,
-`workflow_update_requests.payload`/`.result`/`.error_msg`,
+`error_op`, `cancellation_reason`, `query_state`),
+`workflow_signals.payload`/`.caller`, `workflow_promises.result`/`.error_msg`,
+`workflow_update_requests.payload`/`.result`/`.error_msg`/`.caller` (the
+caller columns: cleat#4514; READ, `encryptTextColumnForStorage` in
+`engine/store_promises.go` and `engine/store_signals.go`),
 `workflow_schedules.input`, `idempotency_keys.error_msg`, and
 `workflow_payloads.compaction_state` (cleat#3774; cleat#2312 for the rest,
 closing the doc's own former overstatement of this -- "workflow input, output
@@ -235,7 +237,8 @@ defaults is still safely refused, not silently rotated; see
   (`engine.EncryptedEventColumns`) and, since cleat#3241, the six tables
   cleat#2312 added encryption to (`workflow_instances`, `workflow_signals`,
   `workflow_promises`, `workflow_update_requests`, `workflow_schedules`,
-  `idempotency_keys`) -- see `plugin.Payloads`'s own doc comment. A plugin
+  `idempotency_keys`) and, since cleat#4553, the change feed's copy of a run's
+  state (`workflow_changes.state`, PostgreSQL) -- see `plugin.Payloads`'s own doc comment. A plugin
   storing a long-lived sealed value elsewhere is responsible for its own
   re-seal on rotation, the same way it is responsible for its own storage.
 - **PostgreSQL only.** `--encrypt-sensitive-payloads` is refused unless

@@ -1,0 +1,4 @@
+# READ: test-go/commands supplies PostgreSQL only.
+# MEASURED: PostgreSQL-only acceptance run skips mysql and mssql by name.
+# UNMEASURED: the other dialects execute in Tier 1 CI with their DSNs.
+test-go/commands	2	^TestTenantPolicyRouteOnEveryDialect/(mysql|mssql)$	S5b tenant policy route: per-dialect TestDB gates; PostgreSQL runs locally and in this job, mysql and mssql skip. The all-DSN Tier 1 Gate runs all three.

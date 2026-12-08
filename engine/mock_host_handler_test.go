@@ -49,6 +49,12 @@ type mockHostHandler struct {
 	// handlers do; before, the dispatcher's zero-filled 64 KiB buffer made a claim of n bytes look like n zero bytes.
 	fill int
 
+	// waitEventText is what WaitForEvent/WaitForEventResumable write back, when
+	// set. It exists because the code-9 payload ("D,K") has to be an exact
+	// string for the interrupted-outcome test to read, and fill repeats one
+	// byte: a fill-based mock cannot express it.
+	waitEventText string
+
 	// Guarded because wasmtime may invoke a handler from any goroutine, and
 	// the tests run under -race.
 	mu    sync.Mutex
@@ -88,6 +94,17 @@ func (h *mockHostHandler) DurableSleep(ctx context.Context, m api.Module, durati
 func (h *mockHostHandler) DurableAwaitSignals(ctx context.Context, m api.Module, signalNames string, timeoutMs int64, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32) int64 {
 	h.fillResponse(ctx, m, payloadPtr, payloadMaxLen)
 	h.record("DurableAwaitSignals", signalNames)
+	return h.ret
+}
+func (h *mockHostHandler) WaitForEvent(ctx context.Context, m api.Module, pluginName, functionName, inputJSON, signalNames string, timeoutMs int64, outPtr, outMaxLen uint32) int64 {
+	h.fillText(ctx, m, outPtr, outMaxLen)
+	h.record("WaitForEvent", pluginName, functionName, inputJSON, signalNames, strconv.FormatInt(timeoutMs, 10))
+	return h.ret
+}
+func (h *mockHostHandler) WaitForEventResumable(ctx context.Context, m api.Module, pluginName, functionName, inputJSON, signalNames string, timeoutMs, deadlineMs, startAttempt int64, outPtr, outMaxLen uint32) int64 {
+	h.fillText(ctx, m, outPtr, outMaxLen)
+	h.record("WaitForEventResumable", pluginName, functionName, inputJSON, signalNames,
+		strconv.FormatInt(timeoutMs, 10), strconv.FormatInt(deadlineMs, 10), strconv.FormatInt(startAttempt, 10))
 	return h.ret
 }
 func (h *mockHostHandler) DurableDefer(ctx context.Context, m api.Module, description string, deferIDPtr, deferIDMaxLen uint32) int64 {
@@ -370,4 +387,16 @@ func (h *mockHostHandler) fillResponse(ctx context.Context, m api.Module, ptr, m
 	if h.fill > 0 {
 		_, _ = new(execSession).writeResult(ctx, m, ptr, strings.Repeat("x", h.fill), maxLen)
 	}
+}
+
+// fillText writes h.waitEventText when it is set, and otherwise behaves as
+// fillResponse. writeResult grows the dispatcher's responseBuf to ptr+len(data)
+// (engine/flush.go), which is how a component call with m == nil and ptr == 0
+// writes back.
+func (h *mockHostHandler) fillText(ctx context.Context, m api.Module, ptr, maxLen uint32) {
+	if h.waitEventText != "" {
+		_, _ = new(execSession).writeResult(ctx, m, ptr, h.waitEventText, maxLen)
+		return
+	}
+	h.fillResponse(ctx, m, ptr, maxLen)
 }

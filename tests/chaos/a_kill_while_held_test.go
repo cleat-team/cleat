@@ -45,8 +45,8 @@ func freeLoopbackAddr(t *testing.T) string {
 // residentRuns reads cleat_resident_runs from a worker's /metrics. ok is false when the page cannot be read or is not a real metrics page, which is NOT zero: an
 // unreadable gauge says nothing about whether a run is held, and the caller reports UNMEASURED for it.
 //
-// A worker that has never held a run exports NO cleat_resident_runs series at all (the counter is created on its first increment), so "the page is real and the series is
-// absent" is zero. "Real" is checked, and not assumed from a 200: the page must carry some other cleat_ series, so an empty body or another service's page on that port
+// A worker with residency on exports cleat_resident_runs at 0 from start-up (cleat#4474); before that, one that had never held a run exported NO series at all (the instrument is
+// written out on its first measurement), and a worker with residency off still does not. So "the page is real and the series is absent" is zero, and a series reading 0 is zero. "Real" is checked, and not assumed from a 200: the page must carry some other cleat_ series, so an empty body or another service's page on that port
 // cannot read as "holds nothing". The first version of this treated absence as unreadable and so could not tell its own control apart from a broken scrape.
 func residentRuns(addr string) (n float64, ok bool) {
 	c := &http.Client{Timeout: 2 * time.Second}
@@ -143,9 +143,20 @@ func executeKilledWhileHeld(t *testing.T, env *env, residency bool) heldOutcome 
 	}
 	out.Applied = out.Held
 	out.Events = eventCount(env.db, run)
+	reclaimsBefore, _, rerr := reclaimState(env.db, run)
+	if rerr != nil {
+		t.Fatalf("UNMEASURED: reading reclaim_count of %s before the kill: %v", run, rerr)
+	}
 	first.kill()
 	ageLease(t, env.db, run)
-
+	// Wait for the warm reaper's reclaim before the executor starts (cleat#4719). READ: cmd/cleat-worker/setup.go idleSleep: at --poll 100ms the idle ladder reaches the 30 s rung
+	// about 2 s after start, so a worker started now would claim a reclaimed run up to a period late. That helps the reclaiming case. In the residency-off control the run is parked
+	// (status 'ready', wake ahead), reclaimedAfter returns at once on status != 'running', and the second worker may still reach the period before the sleep comes due: UNMEASURED, a run of the control would time it.
+	if d, seen := reclaimedAfter(t, env.db, run, reclaimsBefore, time.Now()); seen {
+		t.Logf("the run was reclaimed or left 'running' %s after the lease was aged", d.Round(100*time.Millisecond))
+	} else {
+		t.Logf("the run neither was reclaimed nor left 'running' within %s; starting the second worker anyway", reclaimObserveBudget)
+	}
 	second := startWorker(t, env.bin, queue, env.svc.srv.URL, residencyOff...) // residency off: the second half is the ordinary reclaim, not a second variable
 	wantTerminal := func(s string) bool { return s != "ready" && s != "running" }
 	status, msg, result, ok := awaitStatus(env.db, run, runBudget, wantTerminal)

@@ -1,16 +1,18 @@
 # Audit log: the hash chain and how to verify it
 
-The `audit-log` plugin records one row in `audit_events` for every API request: who, what,
+READ (`plugins/auditlog/middleware.go`): the `audit-log` plugin records retained API requests in `audit_events`: who, what,
 when, from where, and the status returned. Since cleat#2047 each tenant's rows also form a
 **hash chain**, so an edit to a row, or a row removed from the middle or the end, can be
-detected afterwards.
+detected afterwards. Since cleat#4543 each tenant has **two** chains, one for HTTP requests
+and one for a workflow's own events: see [The chain](#the-chain).
 
 This page says what that does and does not establish. Read the second half before you
 describe the log to an auditor.
 
 ## What is recorded
 
-Every API request is recorded **except the infrastructure probes**: `/healthz`, `/livez`, `/readyz` and
+READ (`plugins/auditlog/middleware.go`): requests reaching the middleware are recorded except eligible
+successful reads (see *Read logging* below) and **the infrastructure probes**: `/healthz`, `/livez`, `/readyz` and
 `/metrics` (the paths answered without authentication, so kubelets, load balancers and scrapers can poll them). They
 would be most of the log, and each row costs a chain append. The list is fixed and not configurable, and it is the
 same list that is exempt from authentication. `GET /api/admin/health` needs a credential and is recorded.
@@ -20,7 +22,68 @@ for a tenant API key, `operator:<key id>` for an operator key, the signed-in use
 session, and empty on a route that needs no credential; on a `record_event` row, the calling workflow's id.
 See *Attribution* below), `ip_address`, `user_agent`, `duration_ms` and `timestamp`, plus the chain columns
 `seq`, `prev_hash` and `row_hash`. `metadata` was always `{}` before cleat#2534; see
-*Recording from a workflow* below for the first thing that writes anything else there.
+*Recording from a workflow* below for the first thing that writes anything else there. Two HTTP routes
+also write a document there: the operator route `POST /api/admin/tenants/{tenant}/recovery-key`,
+`GET /api/workflows/changes` (see the [change feed](change-feed.md)), which does so for a tenant's own request,
+and the two request routes `POST /api/workflows/{id}/signal` and `POST /api/workflows/{id}/update/{name}`,
+which note the request id their history event can be joined on (see *Attribution* below).
+
+## Read logging: the level and the operator's floor
+
+**READ (`plugins/auditlog/middleware.go`):** after the handler, a request is skipped only
+when it is not an operator request, has a tenant and a subject set by an authentication
+step (`auth.SubjectFromContext`), uses `GET` or `HEAD`, answers 2xx or 3xx, and resolves
+to `writes_only`. Operators, writes (including read-like `POST`s), refusals and
+unauthenticated requests reaching this middleware are recorded, including requests
+that only name a tenant through a header. Core-auth refusals answered before this
+middleware runs write no row; see *Attribution* below.
+
+**A `writes_only` tenant's successful reads are not in the log.** READ (the same
+post-handler decision): skipped requests spend no queue slot and discard metadata
+noted by the handler. No skipped-read counter is exposed: the plugin environment
+only offers the events-lost hook, which is not a policy-skip metric.
+
+**READ (authentication context accessors): known limit.** The subject and tenant
+checks do not prove both were established by the same authentication step. Hosts
+combining optional authentication, a header tenant resolver and a session subject
+must account for that composition; the default required-auth key path sets both.
+READ (`responseWriter`): the first write or flush fixes the status, so an error
+after a successful flush is still treated as a successful read. READ (`Middleware`):
+a handler panic exits before enqueue; this middleware adds no panic recovery.
+
+- **READ (`engine/tenant_policy.go`, `plugins/auditlog/read_level.go`):** the levels are
+  `all` and `writes_only`. An unset tenant value resolves to `all`. The effective level
+  is the more logging of the tenant's value and the operator's floor (`all` is higher).
+  `writes_only` enables the successful-read exception above.
+- **READ (`migrations/postgres/022_a_tenant_policy_and_the_operator_bounds_exist_and_read_as_unset.sql`,
+  MySQL migration 019, SQL Server migration 028):** `tenant_policy_bounds` holds one
+  database-wide floor, seeded `writes_only`, with a CHECK allowing only these two levels.
+  PostgreSQL and SQL Server deny direct application-role writes; MySQL table privileges
+  are the operator's responsibility (its migration adds no privilege restriction).
+- **READ (`cmd/cleatctl/setpolicybounds.go`):** an operator using the database DSN sets it
+  with `cleatctl set-policy-bounds --audit-read-floor all` (or `writes_only`). This command
+  prints the resulting bounds. It does not rewrite tenant values.
+- **READ (`cmd/cleat-worker/api_tenant_policy.go`):** the tenant's `audit_read_logging` is
+  available through `GET/PUT /api/tenant/policy`. A write below the freshly read floor
+  returns HTTP 400 naming the floor (`audit_read_logging is below audit_read_floor all`),
+  without changing the row; it is refused rather than clamped.
+- **READ (`plugin.Environment.ReadAuditLevels`, `cmd/cleat-worker/plugin_read_levels.go`,
+  `plugins/auditlog/read_level.go`):** the host reads through the requested tenant's store.
+  No reader, a read error or an unknown value resolves to `all`. Errors cache `all` for
+  both the tenant and the shared floor, temporarily raising other cached tenants to `all`.
+  Configuration is not a fallback for the floor.
+- **UNMEASURED (design section 5.4):** the chosen cache TTL is 30 seconds, a proposal rather
+  than a performance measurement. READ (`read_level.go`): a policy change takes effect
+  within one TTL. Tenant entries and one shared floor expire at that TTL; a miss refreshes both and each lookup combines them.
+  Lookup cost and the effect on `buffer_full` remain UNMEASURED; measuring them
+  needs a middleware benchmark. Entries are retained for the process lifetime, one per tenant
+  looked up (READ: `readLevelCache.tenants`); an unbounded tenant set grows without bound.
+- **READ (`engine/tenant_policy.go`, `cmd/cleat-worker/plugin_read_levels.go`):** sharded
+  stores have no bounds reader, so they resolve to `all` and cannot enforce this floor
+  through resolution yet. **READ (`engine/mysql_store.go`):** MySQL uses a database per
+  tenant. The operator must set identical floors in **each tenant database** the worker
+  serves, using each database's DSN. The plugin's base database is not their floor source.
+  The shared cache assumes one consistent operator floor across those databases.
 
 ## What is not recorded: the worker's own maintenance
 
@@ -33,11 +96,11 @@ This is deliberate. These loops visit every tenant on every tick, so a row each 
 every row costs an append under the tenant's head lock that the request path shares. It is the same reason the
 infrastructure probes are exempt.
 
-**Retention is the one to read twice.** It permanently deletes data a tenant can see (event history, and with the
-opt-in flags completed and dead-lettered runs) under flags the operator sets for the whole deployment, with no
-per-tenant setting, and **the tenant gets no record that a sweep ran or what it removed.** Whether a retention
-sweep should leave a per-tenant record is not decided; it is open on cleat#3707. See
-[`workflow-retention.md`](../operations/workflow-retention.md) for what each flag deletes.
+**Retention is the one to read twice.** READ (`cmd/cleat-worker/retention_policy.go`):
+workflow sweeps use per-tenant windows and write no audit event; the tenant gets no
+record through a tenant-facing API that a sweep ran or what it removed. An
+operator-readable cutoff record exists and is not tamper-evident; see
+[What a sweep records](../operations/workflow-retention.md#what-a-sweep-records).
 
 The audit log's *own* retention is different and is recorded: it moves the floor in the chain head, described under
 *Retention* below.
@@ -68,9 +131,14 @@ optional -- `record_event` is deduplicated **by default** (see *The AtLeastOnce 
 below), and `event_id` overrides the default key with a caller-chosen one.
 
 This call is **synchronous**, not queued: unlike an HTTP request's audit row (see *Delivery*
-below), it does not return until the row has committed. It uses the exact same transaction and
-per-tenant head lock a queued HTTP append would (`chain_store.go`'s `appendChained`), so the
-two interleave safely with no second append path.
+below), it does not return until the row has committed. It uses the same transaction **shape** a
+queued HTTP append does (`chain_store.go`'s `appendChained`), but on the **domain** chain's head
+lock -- a different lock from the one an access append takes, so a domain append does not queue
+behind HTTP traffic. The two still interleave safely with no second append path. READ
+(`lockHeadSQL`, `chain_store.go`); MEASURED on PostgreSQL by
+`TestADomainHeadLockDoesNotBlockAnAccessAppend`, which holds the domain head's lock in one
+transaction and appends to the access chain from another; UNMEASURED on MySQL and SQL Server
+locally (the test is dialect-gated and runs in CI).
 
 **Field reuse.** A workflow-sourced row has no HTTP request to describe, so it reuses the
 request-shaped columns rather than adding new ones: `method` is always the fixed string
@@ -78,6 +146,12 @@ request-shaped columns rather than adding new ones: `method` is always the fixed
 and `status_code`, `duration_ms`, `ip_address` and `user_agent` are all present but empty/zero
 (`Valid: true` with no meaningful value, not `NULL`) -- the same shape they would have for any
 row, just uninformative here. `details` becomes `metadata`.
+
+Since cleat#4543 such a row also has `stream = 'domain'` and puts the call context's **run id**
+in the `run_id` column; `user_id` still holds the workflow's id. A run's id equals its
+workflow's id in this engine today, so the two columns carry the same value -- they are separate
+columns because they answer different questions when the engine ever makes them distinct. READ:
+`recordEvent`, `plugins/auditlog/host_functions.go`; `plugin.CallContext`.
 
 **The marker is not merely conventional -- it has to be syntactically impossible as an HTTP
 method.** This plugin's own middleware records every non-infrastructure request's `r.Method`
@@ -106,8 +180,8 @@ Originally (cleat#2616) there was no per-call id a plugin function could build t
 with `appendOnce`'s existing `errAlreadyRecorded` path (used today by the async queue's own
 retry) -- `plugin.CallContext` carried no step number. **cleat#2618 closed that**:
 `CallContext.RunID` and `CallContext.Step` are now populated at every `PluginCall` dispatch
-from the same `s.execRunID`/`s.stepCount` the recorded event itself uses
-(`engine/plugin_call_context.go`), stable across exactly the crash-and-retry this residual
+from the run id and the engine's guest step, which is the recorded event's step
+with operator audit rows not counted (cleat#4535; `engine/plugin_call_context.go`), stable across exactly the crash-and-retry this residual
 describes. So **by default, with no input required**, `record_event` derives the row's id from
 `(tenant, workflow, RunID, Step)` -- the same shape `DurableCallIdempotencyKey` uses for the
 `ServiceCaller` path -- and a retry lands on `errAlreadyRecorded` instead of a second row.
@@ -178,6 +252,7 @@ may still commit when the call returns, so that count is an upper bound: an over
 after its request finished, so `seq` order and `timestamp` order can disagree. The chain is ordered by `seq`:
 verification, export and retention all read it that way (retention removes a prefix by `seq`, so a row whose
 timestamp is older than a later row's is not removed before it), and none assumes timestamps increase.
+`GET /audit/events` answered in timestamp order until cleat#4543 and answers in `seq` order now.
 
 **Consequence for anything that selects by time.** `from` and `to`, on `GET /audit/export` and on
 `GET /audit/events`, select by the row's timestamp, which is the time of the request. An event that was
@@ -197,13 +272,22 @@ plugin config is one flat object shared by every plugin (defaults 4, 1,000, 1,00
 negative value means the default; a value above its cap (buffer 1,000,000, 64 workers, enqueue wait 30s, retry
 deadline 1h, shutdown drain 25s) is held at the cap.
 
+`retention_days` and `domain_retention_days` are the other two config keys, both defaulting to `90` and both
+taking "a zero or negative value means the default". `retention_days` governs the **access** chain (the rows
+the HTTP middleware records); `domain_retention_days` governs the **domain** chain (the rows a workflow's
+`record_event` writes). They are separate so the two chains can age differently (READ, `plugins/auditlog/plugin.go`
+`Config`); see [Retention](#retention).
+
 ## The chain
 
-Each tenant has its own chain and its own head row in `audit_chain_heads`. An append is one
-transaction: lock the head, hash the new row over the previous row's hash, insert it at
-`seq + 1`, and move the head. Two workers appending for one tenant queue on the head's lock;
-`UNIQUE (tenant_id, seq)` makes a fork impossible to store even if something bypassed the lock.
-Tenants never contend with each other.
+Each tenant has **two** chains -- an `access` chain and a `domain` chain -- and each has its own head
+row in `audit_chain_heads`, its own `seq` numbering, its own lock and its own floor. An append is one
+transaction: lock the chain's head, hash the new row over the previous row's hash, insert it at
+`seq + 1`, and move the head. Two workers appending to one chain queue on that chain's head's lock;
+`UNIQUE (tenant_id, stream, seq)` makes a fork impossible to store even if something bypassed the lock.
+Tenants never contend with each other. READ: the schema is plugin migration 4 (`plugins/auditlog/migrations.go`).
+Since cleat#4543 `record_event` writes the `domain` chain and every HTTP row the middleware records
+the `access` chain; before that slice no production code wrote a `domain` row.
 
 `row_hash = SHA-256(domain || prev_hash || fields)`, where the fields are, in order, `tenant_id`,
 `seq`, `id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`, `user_agent`,
@@ -224,23 +308,121 @@ reproduce it:
 the Go code, and generates the test vectors the Go code is checked against. Use it as the
 starting point for an offline verifier.
 
+## Reading events: GET /audit/events
+
+`GET /audit/events` answers the caller's tenant's rows as a bare JSON array. Each element has the row's
+columns (`id`, `tenant_id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`,
+`user_agent`, `duration_ms`, `metadata`) and `seq`, the row's place in the chain, which is `null` on a row
+written before the chain existed. A column that is NULL in the table reads as `0` or `""`. A query that
+matches nothing answers `[]`.
+
+| parameter | meaning |
+|---|---|
+| `method`, `path` | exact match |
+| `status` | exact match on `status_code`; a value that is not an integer is ignored |
+| `from`, `to` | RFC 3339, inclusive, on the row's timestamp; a malformed value is ignored |
+| `user_id` | exact match on the `user_id` column. What that column holds on each kind of row is in [Attribution](#attribution-who-the-log-says-made-a-request): `key:<key id>` for a request made with a tenant key, the workflow's id on a `record_event` row, empty where nobody vouched for the request |
+| `run_id` | **a run's audit trail**: the domain chain's `run_id` column in the domain phase, and the pre-split `record_event` rows whose `user_id` is that id in the legacy phase (see *Two streams* below). It combines with the other filters, so `run_id=<id>&path=<event type>` narrows it to one event type |
+| `stream` | `access` or `domain`; anything else is a `400`. With none given the default is chosen per filter: `run_id=` or `method=workflow:record_event` implies `domain`, anything else implies `access`. An explicit `stream=access` beside `run_id=` or `method=workflow:record_event` is a `400` (they read the domain chain), and an explicitly empty `stream=` follows the same default rule as an absent one. READ: `resolveEventsStream`, `plugins/auditlog/routes.go` |
+| `limit` | at most this many rows; the default is 100 and the most is 1,000. A value that is not a positive integer means the default |
+| `cursor` | the `X-Next-Cursor` of the previous page |
+
+Unknown parameters are ignored. A `user_id` or `run_id` that is present and empty is a filter, not an
+absent one: `run_id=` answers `[]`, because a workflow's id is never empty, and `user_id=` answers the rows
+nobody vouched for.
+
+**Two streams.** A tenant's log is two chains (see [The chain](#the-chain)). `stream=domain` reads the
+domain chain and then, as its last phases, the access chain's pre-split `workflow:record_event` rows: those
+rows cannot move to the domain chain, because a moved row breaks its hash. A `run_id=` read therefore
+returns the run's post-split workflow rows and its pre-split ones together, so a run that straddles the
+split reads whole. READ: `phasesFor` and `phaseStream`, `plugins/auditlog/routes.go`.
+
+**The break, in effect since cleat#4543.** A read that does not select the domain stream **stops returning
+workflow events written after this release**. `GET /audit/events` with `path=`, `user_id=` or no filter
+reads the access chain only, so those events are no longer in its answer. The replacement is the same
+filter plus `stream=domain`, or a filter that implies the domain chain (`run_id=`, or
+`method=workflow:record_event`). Events written **before** the split stay in the access chain and are still
+returned, as the last phases of a domain read -- so a run that straddles the split reads whole, but a plain
+read loses its post-split half. MEASURED on PostgreSQL by
+`TestTheBreakAPlainReadNoLongerReturnsAPostSplitWorkflowEvent`; UNMEASURED on MySQL and SQL Server locally
+(CI).
+
+**The break also reaches `GET /audit/export`.** The HTTP export is **one chain per call and defaults to
+`access`** (`ExportOptions.Stream`, `plugins/auditlog/export.go`), so after this release a default HTTP
+export stops containing post-split workflow rows. The replacement is `?stream=domain`, one chain per call,
+or two calls for a tenant's whole log. `cleatctl audit export` is unaffected: with no `--stream` it already
+writes both chains (see [Exporting](#exporting)). READ: `plugins/auditlog/export.go`,
+`docs/reference/audit-log.md`'s *Exporting* section.
+
+**`run_id` is the workflow's id.** A pre-split `record_event` row stores the calling workflow's id in
+`user_id`. A post-split domain row stores it in the `run_id` column, which `record_event` fills from the
+call context's run id (cleat#4543). A run's id equals its workflow's id in this engine today; it would stop
+meaning "this run" if the two were ever made distinct. Two limits are worth knowing before relying on it:
+
+- **`run_id` is not covered by `row_hash`.** The hash's fields (above) do not include `stream` or `run_id`,
+  so a verifier cannot detect a change to `run_id`; someone with database write access could alter it
+  without a verify finding. Hashing it would change the pinned format. READ: `chainRecord`,
+  `plugins/auditlog/chain.go`; the test vectors pin the field list.
+- **`run_id` is not indexed**, so a `run_id=` read scans the tenant's domain rows. READ: plugin migration 4
+  declares the column and creates no index for it.
+
+`run_id` is also a **filter, not an output**: `GET /audit/events` and `GET /audit/export` serialize the
+request-shaped columns and `seq`, and neither carries `run_id` or `stream`. So a reader who filtered with
+`run_id=` cannot see the value in the answer, and a `stream=domain` export drops the column the producer
+fills. READ: `auditEvent`, `plugins/auditlog/routes.go`; `exportEvent`, `plugins/auditlog/export.go`.
+
+**`user_id` and `run_id` compare under the column's collation.** On PostgreSQL the match is exact. On SQL Server
+the default collation is case-insensitive (see [database backends](database-backends.md)) and ignores trailing
+spaces, so ids that differ only so match each other, within the tenant. On MySQL the match follows the
+column's collation, which this repository does not set for `user_id`.
+
+**The order is the chain's: `seq`, newest first.** Rows written before the chain existed have no `seq`; they
+come after every chained row, newest timestamp first. Before cleat#4543 the answer was in timestamp order, so
+an event that was retried after its request finished (it has the earlier timestamp and the later `seq`)
+now appears where it was appended, not where its timestamp would put it.
+
+**Paging.** When more rows follow a page, the response carries `X-Next-Cursor`. Send it back as `cursor`, with
+the same filters, to read the next page; the last page has no header. The cursor is opaque, is bound to the
+tenant **and the stream** it was given for, and does not carry the filters. A cursor that was not issued by
+this endpoint (the export's cursor included) is a `400`, as is another tenant's, as is a cursor from the
+other stream: the two chains number their rows independently, so continuing one chain's position on the
+other would be a wrong answer rather than an error. A cursor issued before this endpoint knew about streams
+carries none and reads as `access`, so it is refused on a read that now resolves to `domain` -- start again
+without a cursor. Paging never returns a row twice. A row that
+existed when page 1 was read is returned on a later page unless a retention sweep deletes it first: retention
+removes the oldest rows by `seq`, which are the ones later pages are heading for. Rows appended after page 1
+are not returned. To collect incrementally, use the export's cursor.
+
 ## Exporting
 
     GET /audit/export?from=<rfc3339>&to=<rfc3339>&cursor=<cursor>&format=jsonl
-    cleatctl --db "$DSN" audit export (--tenant <tenant-id> | --all-tenants) [--from T] [--to T] [--out FILE]
+    cleatctl --db "$DSN" audit export (--tenant <tenant-id> | --all-tenants) [--stream access|domain] [--from T] [--to T] [--out FILE]
 
 The HTTP endpoint streams the caller's tenant as JSON Lines. Any authenticated caller of the tenant
 may call it, exactly as `GET /audit/events`. There is no cross-tenant HTTP endpoint: an operator uses
 `cleatctl audit export --all-tenants`, which connects to the database directly, and writes one
-complete stream per tenant, one after another.
+complete export per tenant per chain, one after another.
+
+**`cleatctl` writes BOTH chains by default**, because a tenant has two: with no `--stream` it exports
+`access` then `domain`, so a tenant's records end with **two** checkpoint lines, each carrying its own
+`stream`. `--stream access` or `--stream domain` writes one. The HTTP endpoint is unchanged and is
+still **one chain per call**; the CLI's default is the difference. A tenant whose export stopped early
+is the one **missing a checkpoint for either stream**.
+
+**`verify-export` (below) reads ONE chain per file**, because it requires exactly one checkpoint. Write
+the file with `--stream access` or `--stream domain` when it is going to be checked offline; a default
+two-chain file is refused with exit `2` (`TRUNCATED: 2 checkpoint line(s), want exactly 1`), not verified.
 
 **An export is raw, and sensitive.** Every row is written exactly as it was stored and hashed. It is
 **not redacted**, by decision (D49-1a): a redacted export cannot be verified against the chain, and the
 export exists to be verified. Which fields can carry content:
 
 - A row recorded for an **HTTP request** carries the method, the URL path (not the query string, not the
-  body), the status, the user, the client address, the user agent, the duration, and `metadata` of `{}`.
-  It carries no workflow payload and no request body.
+  body), the status, the user, the client address, the user agent, the duration, and `metadata`, which is `{}` **unless the
+  route notes a document**. The recovery-key route notes its document on the target tenant's chain.
+  `GET /api/workflows/changes` notes `{"after": "latest"|"cursor", "def_name": …, "limit": …}` on the caller's
+  own chain, so the definition name, which is query-string data, is in the exported, hash-covered row; it never
+  holds the cursor value or any state. It carries no workflow payload and no request body.
 - A row written by a **workflow** through the `record_event` host function carries whatever that workflow
   supplied: `event_type` in `path` and the `details` object in `metadata`. `user_id` is the workflow id.
   If a workflow puts a secret in `details`, the export has it.
@@ -252,10 +434,19 @@ exports, where any exist, are redacted under D49-1a; this one is the integrity a
 not an ignored filter (`GET /audit/events` ignores one). An export of a range has gaps in `seq`
 where the range excluded rows; consecutive records still link.
 
-**A short export must not read as a complete one.** The last line is always a `checkpoint`
-record. A stream without one is truncated. If the server fails after it has started sending, it
-aborts the connection instead of ending the stream cleanly, and `cleatctl` prints `INCOMPLETE`
-with the tenant and the number of records written and exits `2`.
+`stream` selects the chain: `access` (the default, and what an explicitly empty value means) or `domain`;
+anything else is a `400`. **One export is one chain**, and the checkpoint names it. A cursor from the other
+chain is a `400` before any record is sent (the two chains number their rows independently). A cursor issued
+before this endpoint knew about streams carries none and reads as `access`. READ: `ExportTenant`, `plugins/auditlog/export.go`.
+
+**A short export must not read as a complete one.** A chain's last line is always its `checkpoint`
+record, so a chain that is missing one is the chain that is truncated. If the server fails after it
+has started sending, it aborts the connection instead of ending the stream cleanly, and `cleatctl`
+prints `INCOMPLETE` with the tenant, the stream and the number of records written and exits `2`. The
+tenant's remaining chains are then not written, so a truncated chain is never followed by the
+tenant's other, complete chain. An earlier chain may already have completed and written its own
+checkpoint; that says nothing about the chain after it, and a consumer must require a checkpoint for
+**each** stream it expects, not one for the tenant.
 
 Rows written before the chain existed come first (ordered by timestamp, then id), then the chained
 rows by `seq`. Chained rows appended after the export began are not in it: they are the next
@@ -274,7 +465,7 @@ Records:
      "timestamp":"2026-09-24T01:02:03.456789Z","method":"GET","path":"/workflows",
      "status_code":200,"user_id":"...","ip_address":"...","user_agent":"...","duration_ms":12,
      "metadata":{},"prev_hash":"<64 hex>","hash":"<64 hex>"}
-    {"type":"checkpoint","tenant_id":"...","head_seq":15,"head_hash":"<64 hex>",
+    {"type":"checkpoint","stream":"access","tenant_id":"...","head_seq":15,"head_hash":"<64 hex>",
      "floor_seq":0,"floor_hash":"<64 hex>","from":null,"to":null,"after_seq":null,
      "events":15,"unchained":0}
 
@@ -284,7 +475,11 @@ Records:
   canonical JSON), so a consumer can verify a record from the record alone.
 - `cursor` is a position, not data, and is not covered by the hash. Pass the cursor of the last
   record you received as `cursor=` (`--cursor` on `cleatctl`, single tenant) to resume after it.
-  It is opaque: it is not a format to build.
+  On `cleatctl` it also needs `--stream`, because the cursor resumes one chain and the CLI cannot
+  read the chain back out of it. It is opaque: it is not a format to build.
+- `checkpoint.stream` names the chain this file is a checkpoint of (`access` or `domain`); one
+  **call** is one chain (the route's rule). The CLI writes two calls per tenant by default, so its
+  output has two checkpoints per tenant.
 - `checkpoint.events` counts the records of this call, and `unchained` how many of them carry no `seq`.
   `head_seq` and `head_hash` are the tenant's chain head when the export began, and `floor_seq` and
   `floor_hash` where retention has moved the start; these are what an external anchor would record.
@@ -299,7 +494,10 @@ Offline verification:
 
     python3 plugins/auditlog/testdata/audit_chain_reference.py verify-export [options] < export.jsonl
 
-It needs no database and shares no code with cleat. `verify-export --help` prints the full rules. It
+It needs no database and shares no code with cleat. **It verifies ONE chain per file and requires
+exactly one checkpoint**, so export with `--stream access` or `--stream domain` for this workflow; a
+file written with the default (both chains, two checkpoints) is refused with exit `2`, which is a
+failure of the check rather than a finding about the log. `verify-export --help` prints the full rules. It
 recomputes every chained record's hash from its own fields; refuses duplicate ids, a `seq` that does not
 strictly increase, consecutive records that do not link, and an unchained record after a chained one (an
 export sends the unchained ones first); and requires exactly one checkpoint whose `events` matches. What
@@ -382,18 +580,33 @@ code and finding each must give.
 
 ## Verifying
 
-    cleatctl --db "$DSN" audit verify --tenant <tenant-id>
-    cleatctl --db "$DSN" audit verify --all-tenants [--json]
+    cleatctl --db "$DSN" audit verify (--tenant <id> | --all-tenants) [--json] [--stream access|domain] [--retention-days N] [--domain-retention-days N]
     GET /audit/verify
 
-`GET /audit/verify` does the same for the caller's tenant, using the plugin's own `retention_days`,
-and answers `200` with `"ok": false` and the break when the chain does not verify: a finding is not
-an HTTP error, and a `500` means the check could not be made.
+`GET /audit/verify` does the same for the caller's tenant, and answers `200` with `"ok": false` and the
+break when a chain does not verify: a finding is not an HTTP error, and a `500` means the check could not be
+made.
+
+**It verifies both chains.** With no parameter it checks the access and the domain chain and answers
+`{"ok": bool, "chains": {"access": <report>, "domain": <report>}}`, where `ok` is true only when both are.
+With `stream=access` or `stream=domain` it checks that one chain and answers the older shape plus a `stream`
+field: `{"ok": bool, "tenant_id": ..., "stream": ..., "checked": ..., ...}`. Anything else is a `400`, and an
+explicitly empty `stream=` is treated as absent (both chains). Each chain is checked against **its own**
+retention window -- `retention_days` for access, `domain_retention_days` for domain -- so a domain chain that
+ages faster does not report `floor_unexpired` on an intact log. READ: `handleVerify`, `plugins/auditlog/export_routes.go`.
 
 The command recomputes every row from the recorded floor to the head and reports the **first**
-break for each tenant. It reads and never writes. `--all-tenants` also visits a tenant whose head
+break for each chain. It reads and never writes. `--all-tenants` also visits a tenant whose head
 row is missing, which is itself a break. It needs the same kind of `--db` role as the other
 `cleatctl` commands.
+
+**`cleatctl` verifies both chains by default too.** With no `--stream` it verifies `access` and
+`domain` for each tenant, so N tenants give **2N** chains in the denominator line
+(`verified 4 of 4 tenant chain(s)`), and each report line names its `stream`. `--stream access` or
+`--stream domain` checks one chain. Each chain is checked against its own retention flag:
+`--retention-days` for access and `--domain-retention-days` for domain. An error reading one chain
+does not abandon the other: that pair is counted unmeasured, the other chain is still reported, and
+the run exits `2`.
 
 | exit | meaning |
 |---|---|
@@ -461,10 +674,54 @@ the app asked for it:
   the API does not return the `oauth_identity` column that marks a key as OAuth-minted. So the
   description names a person only if you trust everyone who can mint keys on that tenant.
 - The request row for `POST /api/workflows/<id>/signal` or `.../update/<name>` carries the caller's
-  `user_id` and the run id in `path`. That links the caller's key to the run, and no further.
-- The `signal_received` and `update_received` history events carry no caller. A signal event records
-  `signal_name` and `signal_payload`; an update event records `update_handler_name`, `update_request_id`
-  and `update_payload`. The event record has no caller or subject field.
+  `user_id` and the run id in `path`. The two records it can be joined to are described under
+  *The caller on the history event, and the join* below.
+
+### The caller on the history event, and the join
+
+A signal or an update records the request's authenticated subject on the history event itself, as an opaque
+JSON document in the event's `caller` field (cleat#4514). READ: `engine/types.go`, `engine/updater.go`,
+`engine/signaller.go`. MEASURED end to end by `cmd/cleat-worker/caller_end_to_end_on_a_real_worker_test.go`,
+which drives the real worker over HTTP.
+
+- `update_received` and a DELIVERED `signal_received` carry `caller`, the TEXT of `{"sub":"<subject>"}` — the
+  same subject `user_id` holds for that request: `key:<key id>`, `operator:<key id>`, or the OAuth session's
+  subject. A run-to-run signal carries `{"sub":"workflow:<sending run id>"}` instead.
+- `GET /api/workflows/{id}/history` returns it as a string-valued `caller` key, redacted at egress like a
+  payload: a claim whose NAME looks like a secret (`secret`, `password`, `credential`, `authorization`,
+  `apikey`) has its VALUE replaced with `[REDACTED]`, and a document with no such key comes back byte for
+  byte. READ: `engine/egress_redaction.go`. MEASURED by `engine/event_caller_egress_test.go` and by the
+  history arm of the handler test.
+- It is the identity the EDGE resolved — the calling app's key, not an end user behind the app. Carrying that
+  end user as a verified fact is a later, separate change and is not built (slice S3 of the design).
+
+### Joining an audit row to its event
+
+The audit row's `metadata` carries the id of the row the handler wrote, so a reader can move between the chain
+and the run's own history (cleat#4514, design row 7):
+
+| route | the audit row's `metadata` | the event it joins |
+|---|---|---|
+| `POST /api/workflows/{id}/update/{name}` | `{"update_request_id":"<raw request id>"}` | the `update_received` event's `update_request_id`, a COMPOSITE key |
+| `POST /api/workflows/{id}/signal` | `{"signal_id":<id>,"delivered_to":"<run>"}`, each key omitted when unknown | the `workflow_signals` row whose `id` is `signal_id` |
+
+The two `update_request_id`s share a NAME and not a VALUE. The audit row stores the raw request id; the event
+stores `u3:<len(name)>:<name><len(request id)>:<request id><promise id>`. To extract the raw id from the
+event's key: skip `u3:`, read the decimal name length, the `:`, that many bytes of name, then the decimal
+request-id length, the `:`, and that many bytes. READ: `engine/updater.go`'s `updateRequestKey`. A key written
+before the `u3:` prefix existed carries no request id and cannot be joined.
+
+A signal's `workflow_signals` row is DELETED when the workflow consumes the delivery, so for a consumed signal
+the audit row is the only durable copy of the link. A replayed `Idempotency-Key` delivers nothing and notes
+nothing: its audit row still exists (the request was audited) but carries no `signal_id` and no
+`delivered_to`. Two different keys of one tenant sending the same `Idempotency-Key` are the same signal, so the
+second is answered `already` and notes nothing — nothing compares callers. MEASURED: the rotation arm of
+`cmd/cleat-worker/caller_end_to_end_on_a_real_worker_test.go`.
+
+**What is NOT built here.** The audit row's `actor` and `record_event` are unchanged: attributing a
+`record_event` call to an actor is shared with the tenant-policy design and is unanswered. A separate `caller`
+column on the idempotency-key record (design row 6) is not built either: refusing a key reused by a different
+caller needs a verified on-behalf-of subject, which this release does not have.
 
 **Verified and asserted.** Verified by cleat: the key id, the operator key id and the OAuth session's
 email. Asserted by the app: anything it puts in `record_event`'s `details`, which is checked to be a JSON
@@ -475,8 +732,10 @@ in the update (or signal) payload, and the workflow calls `record_event` with th
 is the app's assertion; the same log binds it to the app's key through the request row.
 See [Call an update from your app](../how-to/call-an-update.md) for the payload half.
 
-Carrying an end user's identity through to the log as a verified fact is a feature request, not
-something cleat does today: [cleat#4514](https://github.com/cleat-team/cleat/issues/4514).
+Carrying an end user's identity through to the log as a verified fact — rather than the app's own assertion in
+the payload — is still not something cleat does; the caller it now records on the event is the app's key. See
+*The caller on the history event, and the join* above for what is recorded today, and the design's
+[attested actor](../design/attested-actor.md) page for the later on-behalf-of slice.
 
 ## What a clean result means, and what it does not
 
@@ -519,11 +778,17 @@ the report, and are outside the guarantee.
 
 ## Retention
 
-Retention removes an expired **prefix** of a tenant's chain, at most 5,000 rows per tenant per
-sweep, and records what it removed in the head row: `floor_seq` and `floor_hash` (the hash of
-the last row deleted), in the same transaction, under the head's lock. The verifier starts at
+Retention removes an expired **prefix of each chain**, at most 5,000 rows per tenant per chain per
+sweep, and records what it removed in that chain's head row: `floor_seq` and `floor_hash` (the hash of
+the last row deleted), in the same transaction, under that head's lock. The verifier starts at
 `floor_seq + 1` and requires the first surviving row to link to `floor_hash`. Rows removed
 without the floor moving are reported as `missing`.
+
+**Each chain is swept with its own window.** The access chain's rows are removed when they are older than
+`retention_days` and the domain chain's when they are older than `domain_retention_days`; both default to
+90, and a zero or negative value means the default. One sweep reads its clock once and derives both cutoffs
+from that reading, and it deletes from one chain at a time, so neither chain's window can remove the
+other's rows. READ: `cleanupRetention`, `plugins/auditlog/background.go`.
 
 Retention does not re-verify what it deletes. An expired row that had been tampered with can be
 removed by a sweep, after which the chain verifies clean from the new floor: the deleted prefix is
@@ -540,9 +805,10 @@ registered. It no longer uses one cross-tenant `DELETE`.
 tenant's `audit_events` and `audit_chain_heads` rows with the rest of its data (cleat#1289; measured on
 PostgreSQL 17 and SQL Server 2022 on 2026-11-12, cleat#3716: a tenant with 3 recorded requests had 0 rows and no
 head after the drop, while the default tenant's rows were untouched). What the drop leaves is the tombstone
-(`admin.tenant_tombstones`): the dropping principal, the time, and the chain's last `seq` and `hash`, which the
-drop response also returns. That lets an export taken **before** the drop be checked against where the chain
-ended, and it is all that is left: after the drop there is nothing to export. If a tenant's audit history has to
+(`admin.tenant_tombstones`): the dropping principal, the time, and each chain's last `seq` and `hash`
+(`audit_chain` for access, `audit_domain_chain` for domain, `null` when that chain never existed), which the
+drop response also returns. That lets an export of either chain taken **before** the drop be checked against
+where it ended, and it is all that is left: after the drop there is nothing to export. If a tenant's audit history has to
 be kept past its removal, export it with `cleatctl audit export` first. By owner decision D77 (2026-11-12) a
 tenant's audit history does not outlive the tenant; that is reopened only if a stated compliance requirement needs
 it kept after offboarding (cleat#3716).

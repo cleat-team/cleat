@@ -57,6 +57,10 @@ type WorkflowDetail struct {
 	Error      string          `json:"error,omitempty"`
 	CreatedAt  time.Time       `json:"created_at"`
 	UpdatedAt  time.Time       `json:"updated_at,omitempty"`
+
+	// StateVersion is how many writes have changed the query state this run published (cleat#4552), 0 until it first publishes. nil when the worker is older than the
+	// field. Pass it back as QueryStateOptions.MinStateVersion to read "state at least this new".
+	StateVersion *int64 `json:"state_version,omitempty"`
 }
 
 // HistoryEvent represents a single event in workflow execution history.
@@ -96,6 +100,15 @@ var (
 	// detail "update_already_pending"). Unlike the two above it clears: the
 	// same request succeeds once the in-flight update is answered.
 	ErrUpdateAlreadyPending = errors.New("an update with this name is already pending")
+
+	// ErrStateVersionNotReached is a min_state_version wait that ended with the run's published state still older than asked for (the worker's 409 with detail
+	// "state_version_not_reached"). It clears: asking again, with the same version, succeeds once the run has published it, and the error's UpstreamStatusError body
+	// carries the version the run is at (cleat#4552).
+	ErrStateVersionNotReached = errors.New("the run's published state had not reached the requested state_version")
+
+	// ErrStateVersionUnreachable is the same wait refused at once because the run has settled below the version asked for, so no write can follow (409 with detail
+	// "state_version_unreachable"). It does NOT clear: asking again will never help.
+	ErrStateVersionUnreachable = errors.New("the run has settled below the requested state_version and will not publish again")
 )
 
 // StartOptions carries the per-start values that are not the input.
@@ -133,12 +146,23 @@ type StartResult struct {
 	// is indistinguishable from a server saying false.
 	IdempotentReplay bool `json:"idempotent_replay"`
 
-	// Status is the run's lifecycle status, and is only meaningful on a replay
-	// -- the server has nothing to report about a run it just created.
+	// Status is the run's lifecycle status when the server read it to answer:
+	// on a replay, the original run's; on an original, the run just created,
+	// which is usually "ready" but may already be "running" if a worker claimed
+	// it first (cleat#4548 -- before it, an original carried no status).
 	//
 	// "unknown" means the server could not read the run, NOT that it forgot to
-	// say. Treat it as "ask again", never as terminal.
+	// say. Treat it as "ask again", never as terminal. An older worker's
+	// original sends no status at all, and that reads as "".
 	Status string `json:"status,omitempty"`
+
+	// CreatedAt is the run's creation time, the value the listing orders by,
+	// so a caller that uses the run as its record can answer "created, here
+	// it is" without a second read (cleat#4548). Nil when the server did not
+	// send one: a worker older than that change, or one that could not read
+	// the run back ("unknown" above). It is never a time the client or the
+	// server made up for the occasion.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
 }
 
 // Terminal reports whether Status is an end state, so a caller can stop
@@ -251,6 +275,10 @@ func classifyError(status int, body []byte) error {
 		return fmt.Errorf("%w: %w", ErrIdempotencyKeyInputMismatch, generic)
 	case "idempotency_key_definition_mismatch":
 		return fmt.Errorf("%w: %w", ErrIdempotencyKeyDefinitionMismatch, generic)
+	case "state_version_not_reached":
+		return fmt.Errorf("%w: %w", ErrStateVersionNotReached, generic)
+	case "state_version_unreachable":
+		return fmt.Errorf("%w: %w", ErrStateVersionUnreachable, generic)
 	}
 	return generic
 }
@@ -807,4 +835,63 @@ func (c *Client) Health(ctx context.Context) (bool, error) {
 	}
 	resp.Body.Close()
 	return resp.StatusCode == http.StatusOK, nil
+}
+
+// QueryStateOptions asks GetWorkflowStateVersioned to wait for a published state at least as new as one the caller has already seen (cleat#4552).
+type QueryStateOptions struct {
+	// MinStateVersion, when set, makes the worker wait until the run's state_version is at least this. A pointer because 0 is a value.
+	MinStateVersion *int64
+	// Wait bounds that wait. nil takes the worker's default (5s); the most it accepts is 30s, and 0 reads once without waiting. Ignored without MinStateVersion.
+	Wait *time.Duration
+}
+
+// VersionedState is a run's published state with the version it was read at.
+type VersionedState struct {
+	// State is every key the run published.
+	State map[string]string
+	// StateVersion is the run's version when State was read, or the version of something at least as old: the worker reads it BEFORE the state, so the state is at
+	// least this new, never older. HasVersion is false when the worker is older than the field and sent none.
+	StateVersion int64
+	HasVersion   bool
+}
+
+// GetWorkflowStateVersioned is GetWorkflowState that also returns the version of what it read, and can wait for a version.
+//
+// With opts.MinStateVersion set it waits on the worker until the run's state is at least that new, then answers. A wait that ends early is an error that satisfies
+// errors.Is(err, ErrStateVersionNotReached) (ask again) or ErrStateVersionUnreachable (the run is settled below that version: do not). A worker already holding as many waits
+// as it allows answers 429, which is an *UpstreamStatusError with Status 429 and says nothing about the run.
+func (c *Client) GetWorkflowStateVersioned(ctx context.Context, id string, opts QueryStateOptions) (*VersionedState, error) {
+	q := url.Values{}
+	if opts.MinStateVersion != nil {
+		q.Set("min_state_version", strconv.FormatInt(*opts.MinStateVersion, 10))
+		if opts.Wait != nil {
+			q.Set("wait_ms", strconv.FormatInt(opts.Wait.Milliseconds(), 10))
+		}
+	}
+	u := c.BaseURL + "/api/workflows/" + url.PathEscape(id) + "/query"
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	resp, err := c.doRequest(req)
+	if err != nil {
+		return nil, fmt.Errorf("get workflow state: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var out struct {
+		State        map[string]string `json:"state"`
+		StateVersion *int64            `json:"state_version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	vs := &VersionedState{State: out.State}
+	if out.StateVersion != nil {
+		vs.StateVersion, vs.HasVersion = *out.StateVersion, true
+	}
+	return vs, nil
 }

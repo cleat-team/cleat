@@ -1,18 +1,24 @@
 package auditlog
 
-// Appending to a tenant's chain, and the SQL that differs by dialect (cleat#2047).
+// Appending to a chain, and the SQL that differs by dialect (cleat#2047).
+//
+// A chain is one tenant's one stream: `access` (the HTTP middleware) or `domain` (a
+// workflow's record_event), cleat#4543. The two have separate heads, separate seq
+// numbering and separate hashes.
 //
 // An append is one transaction:
 //
-//  1. lock the tenant's head row and read its (seq, hash);
+//  1. lock the chain's head row and read its (seq, hash);
 //  2. hash the new row over that hash, and insert it at seq+1;
 //  3. move the head to the new row.
 //
-// The head row is the per-tenant lock. Two workers appending for one tenant queue on
-// it, so two rows can never claim the same predecessor, and UNIQUE (tenant_id, seq)
-// makes a fork impossible to store even if something bypassed the lock.
+// The head row is the chain's lock. Two workers appending for one tenant's one stream
+// queue on it, so two rows can never claim the same predecessor, and UNIQUE
+// (tenant_id, stream, seq) makes a fork impossible to store even if something bypassed
+// the lock.
 //
-// Different tenants never contend: each has its own head row.
+// Different tenants, and the two streams of one tenant, never contend: each chain has
+// its own head row.
 
 import (
 	"context"
@@ -29,6 +35,23 @@ import (
 
 // zeroHashHex is the prev_hash of a tenant's first row, and the head of an empty chain.
 const zeroHashHex = "0000000000000000000000000000000000000000000000000000000000000000"
+
+// A tenant has two chains, each with its own head, seq numbering and hash: `access` is
+// what the HTTP middleware records, `domain` what a workflow's record_event writes
+// (cleat#4543). In S1 the split was visible in the schema and the statements and in no
+// output, because every production caller passed streamAccess; since S3 record_event
+// writes streamDomain, and the middleware's rows name streamAccess explicitly.
+const (
+	streamAccess = "access"
+	streamDomain = "domain"
+)
+
+// headKey identifies one chain: a tenant's stream. headsSeen is keyed on it rather than
+// on the tenant, because the two streams of one tenant have two head rows.
+type headKey struct {
+	tenant uuid.UUID
+	stream string
+}
 
 var errHeadMissing = errors.New("audit chain head row is missing")
 
@@ -61,6 +84,18 @@ type chainEvent struct {
 	// head's lock first, so an attempt whose commit succeeded but whose acknowledgement was
 	// lost (a dropped connection, a client timeout) is not appended a second time.
 	retry bool
+
+	// stream selects the chain this event joins. Empty means streamAccess. In S1 no
+	// production caller set it; since S3 record_event sets streamDomain and queue.go names
+	// streamAccess explicitly. The stream is NOT part of the row hash (see chainRecord): it
+	// would stop every row written before this slice verifying.
+	stream string
+
+	// runID is the run this event belongs to, written to the nullable run_id column. It is
+	// NOT covered by the row hash (see chainRecord in chain.go): a verifier cannot detect a
+	// change to it, and docs/reference/audit-log.md says so. Empty means NULL, which is what
+	// every access row writes.
+	runID string
 }
 
 // errAlreadyRecorded reports that a retry found its own event already committed. It is a
@@ -163,30 +198,36 @@ func epochMicrosExpr(d plugin.Dialect, col string) string {
 func ensureHeadSQL(d plugin.Dialect) string {
 	switch d {
 	case plugin.DialectMySQL:
-		return `INSERT IGNORE INTO audit_chain_heads (tenant_id, seq, hash) VALUES ($1, 0, $2)`
+		return `INSERT IGNORE INTO audit_chain_heads (tenant_id, seq, hash, stream) VALUES ($1, 0, $2, $3)`
 	case plugin.DialectMSSQL:
-		return `IF NOT EXISTS (SELECT 1 FROM audit_chain_heads WITH (UPDLOCK, HOLDLOCK) WHERE tenant_id = @p1)
-			INSERT INTO audit_chain_heads (tenant_id, seq, hash) VALUES (@p1, 0, @p2)`
+		return `IF NOT EXISTS (SELECT 1 FROM audit_chain_heads WITH (UPDLOCK, HOLDLOCK) WHERE tenant_id = @p1 AND stream = @p3)
+			INSERT INTO audit_chain_heads (tenant_id, seq, hash, stream) VALUES (@p1, 0, @p2, @p3)`
 	default:
-		return `INSERT INTO audit_chain_heads (tenant_id, seq, hash) VALUES ($1, 0, $2) ON CONFLICT (tenant_id) DO NOTHING`
+		return `INSERT INTO audit_chain_heads (tenant_id, seq, hash, stream) VALUES ($1, 0, $2, $3) ON CONFLICT (tenant_id, stream) DO NOTHING`
 	}
 }
 
-// lockHeadSQL takes the head row's exclusive lock and reads it.
+// lockHeadSQL takes one chain's head row and reads it. It is the chain's lock: the two
+// streams of one tenant have two head rows and never contend with each other.
 func lockHeadSQL(d plugin.Dialect) string {
 	if d == plugin.DialectMSSQL {
-		return `SELECT seq, hash FROM audit_chain_heads WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = $1`
+		return `SELECT seq, hash FROM audit_chain_heads WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = $1 AND stream = $2`
 	}
-	return `SELECT seq, hash FROM audit_chain_heads WHERE tenant_id = $1 FOR UPDATE`
+	return `SELECT seq, hash FROM audit_chain_heads WHERE tenant_id = $1 AND stream = $2 FOR UPDATE`
 }
 
 // insertChainedSQL deliberately omits row_hash: the hash has to cover the metadata as
 // the database stores it, which is only knowable after this INSERT -- see appendOnce
 // and cleat#2589. row_hash is nullable (migration v3) for exactly this window.
+//
+// run_id is the LAST column and the last argument because the behavioural test double
+// parses this INSERT's arguments by fixed index (auditlog_behavioral_test.go,
+// execInsertAuditEvent): inserting it anywhere else shifts those indices and breaks tests
+// for a reason unrelated to the change.
 const insertChainedSQL = `INSERT INTO audit_events
 	(id, tenant_id, timestamp, method, path, status_code, user_id, ip_address, user_agent, duration_ms, metadata,
-	 seq, prev_hash)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
+	 seq, prev_hash, stream, run_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`
 
 // selectStoredMetadataSQL reads a row's metadata back exactly as stored -- the same
 // value verify.go and export.go hash -- so appendOnce can hash what a later verify will
@@ -195,7 +236,7 @@ const selectStoredMetadataSQL = `SELECT metadata FROM audit_events WHERE id = $1
 
 const setRowHashSQL = `UPDATE audit_events SET row_hash = $1 WHERE id = $2`
 
-const moveHeadSQL = `UPDATE audit_chain_heads SET seq = $1, hash = $2 WHERE tenant_id = $3 AND seq = $4`
+const moveHeadSQL = `UPDATE audit_chain_heads SET seq = $1, hash = $2 WHERE tenant_id = $3 AND seq = $4 AND stream = $5`
 
 // timestampArg is the value written to the timestamp column. PostgreSQL and SQL Server
 // take a time.Time and keep the instant. MySQL is given the UTC wall-clock text: its
@@ -209,39 +250,46 @@ func timestampArg(d plugin.Dialect, ts time.Time) any {
 
 // ---- the append ----
 
-// appendChained adds one event to its tenant's chain. ctx must carry the tenant
-// (plugin.ForTenant): the head and the row are both row-level-secured.
+// appendChained adds one event to its chain (e.stream's; empty means streamAccess). ctx
+// must carry the tenant (plugin.ForTenant): the head and the row are both
+// row-level-secured.
 func (p *Plugin) appendChained(ctx context.Context, e chainEvent) error {
+	if e.stream == "" {
+		e.stream = streamAccess
+	}
 	e.method, e.path = fitText(sanitizeText(e.method), maxMethodRunes, maxMethodUnits), fitText(sanitizeText(e.path), maxPathRunes, maxPathUnits)
 	e.userID = fitText(sanitizeText(e.userID), maxFreeTextRunes, maxFreeTextUnits)
+	// Storability only: run_id is unbounded and outside the hash, so it needs no fitText.
+	e.runID = sanitizeText(e.runID)
 	e.ipAddress = fitText(sanitizeText(e.ipAddress), maxFreeTextRunes, maxFreeTextUnits)
 	e.userAgent = fitText(sanitizeText(e.userAgent), maxFreeTextRunes, maxFreeTextUnits)
 
-	if err := p.ensureHead(ctx, e.tenantID); err != nil {
+	if err := p.ensureHead(ctx, e.tenantID, e.stream); err != nil {
 		return err
 	}
 	err := p.appendOnce(ctx, e)
 	if errors.Is(err, errHeadMissing) {
 		// The head was removed between ensureHead and the lock (a tenant dropped and
 		// recreated). Once is enough: a second miss is not a race.
-		p.headsSeen.Delete(e.tenantID)
-		if err = p.ensureHead(ctx, e.tenantID); err == nil {
+		p.headsSeen.Delete(headKey{e.tenantID, e.stream})
+		if err = p.ensureHead(ctx, e.tenantID, e.stream); err == nil {
 			err = p.appendOnce(ctx, e)
 		}
 	}
 	return err
 }
 
-// ensureHead makes sure the tenant's head row exists. It is remembered per process, so
+// ensureHead makes sure the chain's head row exists. It is remembered per process, so
 // the steady state costs nothing.
-func (p *Plugin) ensureHead(ctx context.Context, tenant uuid.UUID) error {
-	if _, ok := p.headsSeen.Load(tenant); ok {
+func (p *Plugin) ensureHead(ctx context.Context, tenant uuid.UUID, stream string) error {
+	key := headKey{tenant, stream}
+	if _, ok := p.headsSeen.Load(key); ok {
 		return nil
 	}
-	if _, err := p.db.Exec(ctx, ensureHeadSQL(p.dialect), tenant, zeroHashHex); err != nil {
-		return fmt.Errorf("audit chain: create head for tenant %s: %w", tenant, err)
+	if _, err := p.db.Exec(ctx, ensureHeadSQL(p.dialect), tenant, zeroHashHex, stream); err != nil {
+		return fmt.Errorf("audit chain: create head for tenant %s stream %s: %w", tenant, stream, err)
 	}
-	p.headsSeen.Store(tenant, struct{}{})
+	p.headsSeen.Store(key, struct{}{})
 	return nil
 }
 
@@ -259,7 +307,7 @@ func (p *Plugin) appendOnce(ctx context.Context, e chainEvent) (err error) {
 		seq  int64
 		hash string
 	}
-	if err := plugin.ScanRow(tx.QueryRow(ctx, lockHeadSQL(p.dialect), e.tenantID),
+	if err := plugin.ScanRow(tx.QueryRow(ctx, lockHeadSQL(p.dialect), e.tenantID, e.stream),
 		&head.seq, &head.hash); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return errHeadMissing
@@ -273,8 +321,13 @@ func (p *Plugin) appendOnce(ctx context.Context, e chainEvent) (err error) {
 	var prev [chainHashLen]byte
 	copy(prev[:], prevBytes)
 
-	// The head's lock is held, so nothing else can commit for this tenant between this read
-	// and the insert: if the event is not here now it is not going to appear.
+	// The head's lock serialises this chain: nothing else can commit to *this* stream for
+	// the tenant between the read and the insert. The lookup is stream-agnostic on purpose
+	// (the id is unique per tenant, audit_events.id is the primary key): a replay must find
+	// its own earlier attempt whichever stream an earlier release wrote it to. A row
+	// committed on the *other* chain with this id inside that window is therefore not seen
+	// here -- and the INSERT then fails on the primary key, which is a refusal rather than
+	// a duplicate.
 	if e.retry && e.id != uuid.Nil {
 		var one int
 		switch err := plugin.ScanRow(tx.QueryRow(ctx,
@@ -320,7 +373,8 @@ func (p *Plugin) appendOnce(ctx context.Context, e chainEvent) (err error) {
 	_, err = tx.Exec(ctx, insertChainedSQL,
 		rec.ID.String(), rec.TenantID, timestampArg(p.dialect, ts), rec.Method, rec.Path,
 		rec.StatusCode.Int64, rec.UserID.String, rec.IPAddress.String, rec.UserAgent.String, rec.DurationMs.Int64,
-		rec.Metadata.String, rec.Seq, strings.ToLower(hex.EncodeToString(prev[:])))
+		rec.Metadata.String, rec.Seq, strings.ToLower(hex.EncodeToString(prev[:])), e.stream,
+		sql.NullString{String: e.runID, Valid: e.runID != ""})
 	if err != nil {
 		return fmt.Errorf("audit chain: insert row: %w", err)
 	}
@@ -347,7 +401,7 @@ func (p *Plugin) appendOnce(ctx context.Context, e chainEvent) (err error) {
 		return fmt.Errorf("audit chain: set row hash: %w", err)
 	}
 
-	n, err := tx.Exec(ctx, moveHeadSQL, rec.Seq, rowHash, e.tenantID, head.seq)
+	n, err := tx.Exec(ctx, moveHeadSQL, rec.Seq, rowHash, e.tenantID, head.seq, e.stream)
 	if err != nil {
 		return fmt.Errorf("audit chain: move head: %w", err)
 	}
@@ -355,7 +409,7 @@ func (p *Plugin) appendOnce(ctx context.Context, e chainEvent) (err error) {
 		// The lock was held, so this cannot happen unless something changed the head
 		// underneath it. Failing is right: a row inserted without moving the head is a
 		// fork waiting to be found.
-		return fmt.Errorf("audit chain: head for tenant %s was not at seq %d when it was moved", e.tenantID, head.seq)
+		return fmt.Errorf("audit chain: head for tenant %s stream %s was not at seq %d when it was moved", e.tenantID, e.stream, head.seq)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("audit chain: commit: %w", err)

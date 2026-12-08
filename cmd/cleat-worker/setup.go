@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -262,6 +263,15 @@ type loopContext struct {
 // dbServiceCaller
 // ---------------------------------------------------------------------------
 
+// serviceGrantChecker answers "may this tenant call this service?".
+//
+// *engine.ServiceGrantStore is the production implementation; the interface
+// exists so the call-path tests answer without a database, and so a store that
+// fails the test if called can prove a path does not consult it. cleat#4515 S4.
+type serviceGrantChecker interface {
+	Granted(ctx context.Context, tenant, service string) (bool, error)
+}
+
 // dbServiceCaller implements engine.ServiceCaller for the worker.
 type dbServiceCaller struct {
 	store       engine.WorkflowStore
@@ -293,6 +303,25 @@ type dbServiceCaller struct {
 	// way to answer a question this struct's lifetime already answers.
 	traceID string
 
+	// tenantID, runID and workflowName are the CALLER IDENTITY the worker puts
+	// on every declared-service request (cleat#4515 S3, row 17): X-Cleat-Tenant,
+	// X-Cleat-Run-Id and X-Cleat-Workflow. Like traceID they are FIELDS because
+	// this caller is already per-run.
+	//
+	// NOT READ FROM THE CONTEXT, deliberately, and the reason is one of the
+	// three callers: call/forwardToService and ReplayUnderOriginalKey are
+	// tenant-scoped by the engine, but ResolveCall is called with the
+	// un-scoped host-call context (engine/callintent.go). A ctx read would
+	// silently omit X-Cleat-Tenant on exactly the caller row 17 requires it on.
+	// The run IS the caller's context, and these three fields are it.
+	//
+	// runID is the workflow INSTANCE id (wf.ID), stable across replays, not the
+	// per-execution run id; workflowName is the definition name (wf.DefName).
+	// Both are recorded readings of a point the design leaves open (S-d).
+	tenantID     string
+	runID        string
+	workflowName string
+
 	// egress is the network policy for guest-initiated fetches. Nil means the
 	// strict default, which is what production builds -- main.go never sets
 	// this, and TestNoProductionCodeAllowsLoopbackEgress keeps it that way.
@@ -310,14 +339,21 @@ type dbServiceCaller struct {
 	// that was not given one: an absent policy is not permission.
 	egressAllow *engine.TenantEgressStore
 
+	// serviceGrants answers the per-tenant grant question for a service whose
+	// declaration says grants: required. Nil fails CLOSED: a required service is
+	// refused, never opened. An open service, and every legacy
+	// --service-endpoints entry, never consults it. cleat#4515 S4.
+	serviceGrants serviceGrantChecker
+
 	// operatorEgress is the DEPLOYMENT's egress policy, from
 	// --egress-allowlist. Nil or empty permits every public host -- the
 	// operator layer defaults open where the tenant layer defaults closed,
 	// because the floor sits underneath it. cleat#1565.
 	operatorEgress *engine.HostAllowlist
 
-	// serviceEndpoints maps a service name to the base URL that serves it, from
-	// --service-endpoints. Empty means no service is registered and every named
+	// serviceEndpoints maps a service name to its declaration (base URL, grants,
+	// optional path template and operations list), from --service-endpoints and
+	// --services-file merged. Empty means no service is registered and every named
 	// call falls through to --bench-svc-url or to a permanent refusal.
 	//
 	// A MAP RATHER THAN A DB LOOKUP, deliberately, and this is the first half of
@@ -327,7 +363,7 @@ type dbServiceCaller struct {
 	// service_endpoints table is the half that makes the set changeable without
 	// a restart and different per tenant -- and it needs a cache, because this
 	// sits on the call path.
-	serviceEndpoints map[string]string
+	serviceEndpoints map[string]serviceDecl
 
 	// ambiguityLookup maps "service.operation" to the lookup mapping
 	// configured for it, from --ambiguity-lookup. Nil or empty means this
@@ -389,7 +425,77 @@ func (c *dbServiceCaller) CallWithIdempotencyKey(ctx context.Context, service, o
 	return c.call(ctx, service, operation, requestJSON, idempotencyKey)
 }
 
+// requireGrant refuses a call to a grants: required service the tenant has not
+// been granted. cleat#4515 S4.
+//
+// PERMANENT for "no tenant" and "not granted" (neither can change without an
+// operator or the workflow changing, so a retry spends a budget on a typo).
+// TRANSIENT for a read failure: a database outage is not a grant decision, and
+// the retry after it succeeds. An open service, and every legacy
+// --service-endpoints entry, never consults the store.
+//
+// Called BEFORE resolveSecrets and before any dial in both callers, so a
+// refused call resolves no secret and sends no request.
+func (c *dbServiceCaller) requireGrant(ctx context.Context, d serviceDecl, service string) error {
+	switch d.grants {
+	case serviceGrantsOpen:
+		return nil
+	case serviceGrantsRequired:
+		// The check below.
+	default:
+		// The zero value must not mean permission. No production path reaches
+		// this -- parseServiceEndpoints sets "open", the file loader sets one of
+		// the two modes, and the --bench-svc-url fall-through sets "open" -- so
+		// this arm guards a future writer, not a deployment. It is a refusal
+		// rather than a return nil because an unknown grants mode is not a mode
+		// anybody decided.
+		return engine.NewPermanentError("", "", fmt.Errorf(
+			"service %q: grants mode %q is not one this worker applies", service, d.grants))
+	}
+	tid, ok := tenantctx.From(ctx) // ok, NOT uuid == uuid.Nil: the default tenant is ok=true
+	if !ok {
+		return engine.NewPermanentError("", "", fmt.Errorf(
+			"service %q requires a grant and this call has no tenant", service))
+	}
+	if c.serviceGrants == nil {
+		return engine.NewPermanentError("", "", fmt.Errorf(
+			"service %q requires a grant but this worker has no service-grant store", service))
+	}
+	granted, err := c.serviceGrants.Granted(ctx, tid.String(), service)
+	if err != nil {
+		return engine.NewTransientError("", "", fmt.Errorf(
+			"service %q: reading the tenant's service grants: %w", service, err))
+	}
+	if !granted {
+		return engine.NewPermanentError("", "", fmt.Errorf(
+			"tenant is not granted service %q", service))
+	}
+	return nil
+}
+
 func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJSON, idempotencyKey string) (string, error) {
+	// THE OPERATIONS ALLOWLIST COMES FIRST, before a tenant secret is
+	// substituted into a request that is then refused and before any dial.
+	// http.fetch keeps its precedence over a service of the same name, as it
+	// does below. cleat#4515.
+	if !(service == "http" && operation == "fetch") {
+		if d, ok := c.serviceEndpoints[service]; ok {
+			// The GRANT comes first: an ungranted tenant learns nothing about
+			// the service's operations list, and no secret is resolved for a
+			// call that is going to be refused. cleat#4515 S4.
+			if err := c.requireGrant(ctx, d, service); err != nil {
+				return "", err
+			}
+			if err := d.permits(service, operation); err != nil {
+				return "", err
+			}
+			// Row 18. BEFORE resolveSecrets, so a name the allowlist refuses
+			// is never resolved, never put into the request and never dialled.
+			if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
+				return "", err
+			}
+		}
+	}
 	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
 	if err != nil {
 		return "", err
@@ -401,11 +507,11 @@ func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJ
 	// nothing for a deployment that has none. --bench-svc-url stays what it was:
 	// a single forwarder for every service, which a benchmark wants and a real
 	// deployment does not.
-	if base, ok := c.serviceEndpoints[service]; ok {
-		return c.forwardToService(ctx, base, service, operation, requestJSON, idempotencyKey)
+	if d, ok := c.serviceEndpoints[service]; ok {
+		return c.forwardToService(ctx, d, service, operation, requestJSON, idempotencyKey)
 	}
 	if c.benchSvcURL != "" {
-		return c.forwardToService(ctx, c.benchSvcURL, service, operation, requestJSON, idempotencyKey)
+		return c.forwardToService(ctx, serviceDecl{base: c.benchSvcURL, grants: serviceGrantsOpen, legacy: true}, service, operation, requestJSON, idempotencyKey)
 	}
 	// Names the way out, because "not configured" without it sends a reader to
 	// look for a plugin they do not need to write.
@@ -456,16 +562,97 @@ func (c *dbServiceCaller) resolveSecrets(ctx context.Context, service, operation
 	return resolved, nil
 }
 
+// applyServiceHeaders sets the operator credential (when the declaration has
+// one) and the three caller-identity headers on a request that is about to be
+// dialled. It is the ONE function all three callers use -- forwardToService,
+// ResolveCall and ReplayUnderOriginalKey -- so a change to the identity set
+// covers all three rather than one (design section 5).
+//
+// SET, NEVER ADDED (row 17: "overwriting any other value"). An empty identity
+// value DELETES its header -- req.Header.Del(name) -- rather than skipping it:
+// the worker builds the request itself so today nothing is pre-set, but "omit"
+// must mean "absent from the wire" and not "leave whatever was there", or a
+// future caller that clones a request would send a forged identity.
+//
+// A value holding a control byte is refused PERMANENTLY, BEFORE the dial. A
+// header value that fails validation inside client.Do is wrapped TRANSIENT by
+// forwardToService and retried, which is a loop; refusing here is the one
+// refusal that cannot loop. The wrap carries no Op or WorkflowID so the message
+// is passed through unchanged (CleatError.Error's classification-only case).
+func (c *dbServiceCaller) applyServiceHeaders(req *http.Request, d serviceDecl) error {
+	if d.credentialHeader != "" {
+		if err := checkServiceHeaderValue("the operator credential", d.credential); err != nil {
+			return engine.NewPermanentError("", "", err)
+		}
+		req.Header.Set(d.credentialHeader, d.credential)
+	}
+	for _, h := range []struct{ name, value string }{
+		{"X-Cleat-Tenant", c.tenantID},
+		{"X-Cleat-Run-Id", c.runID},
+		{"X-Cleat-Workflow", c.workflowName},
+	} {
+		if h.value == "" {
+			req.Header.Del(h.name)
+			continue
+		}
+		if err := checkServiceHeaderValue(h.name, h.value); err != nil {
+			return engine.NewPermanentError("", "", err)
+		}
+		req.Header.Set(h.name, h.value)
+	}
+	return nil
+}
+
+// checkServiceHeaderValue refuses a value holding a control byte. It names the
+// header (or what the value is), never the value: an identity value is
+// workflow data and a credential is a secret, and a boot/call error is logged.
+func checkServiceHeaderValue(what, v string) error {
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] == 0x7f {
+			return fmt.Errorf("%s holds a control byte (0x%02x) at offset %d; a header value may not", what, v[i], i)
+		}
+	}
+	return nil
+}
+
+// refuseDotSegments refuses a service or operation name that is exactly "."
+// or "..": interpolated into {base}/call/{service}/{operation} it is a path
+// dot-segment, which a server may resolve one level up on the operator's own
+// host. validServiceName ([a-zA-Z0-9._-]+) admits both, and url.PathEscape
+// changes neither (every admitted character is unreserved, RFC 3986), so this
+// is the bound and the escape is not. Dots inside a name ("a.b", "...", "..x")
+// stay allowed. Permanent: the same name is refused next time. cleat#4515.
+func refuseDotSegments(service, operation string) error {
+	for _, n := range [...]string{service, operation} {
+		if n == "." || n == ".." {
+			return engine.NewPermanentError(service+"."+operation, "", fmt.Errorf(
+				"service %q operation %q: a name that is exactly %q is a path dot-segment and is refused before dialling",
+				service, operation, n))
+		}
+	}
+	return nil
+}
+
 // forwardToService POSTs a durable call to a registered service.
+//
+// WHAT IT TAKES FOR A RESULT (cleat#4515): 200, 201, 203 and 204 return the
+// body (an empty 204 returns the JSON literal null, so a typed call
+// unmarshals into a zero value); a success body over serviceResponseMaxBytes,
+// a 3xx (never followed), 202 and every other 2xx are PERMANENT errors; a name
+// that is exactly "." or ".." is refused before dialling; every other status
+// goes to serviceStatusError, whose classification is unchanged.
 //
 // TAKES THE BASE URL RATHER THAN READING c.benchSvcURL, which is the whole of
 // the change that turns a benchmarking hook into an extension point. Everything
 // else here was already right for the job: the conventional route, the trace
 // header, the idempotency key, and an error classification that decides whether
 // the engine retries.
-func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service, operation, requestJSON, idempotencyKey string) (string, error) {
-	url := fmt.Sprintf("%s/call/%s/%s", baseURL, service, operation)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(requestJSON))
+func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, service, operation, requestJSON, idempotencyKey string) (string, error) {
+	if err := refuseDotSegments(service, operation); err != nil {
+		return "", err
+	}
+	target := d.requestURL(service, operation)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
 		return "", engine.NewPermanentError(service+"."+operation, "", fmt.Errorf("create request: %w", err))
 	}
@@ -475,6 +662,11 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 		// The conventional header name, as used by Stripe and others. A service
 		// that does not recognise it ignores it, so this is safe to always send.
 		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	// The operator credential and the three caller-identity headers (S3). A
+	// refusal here is PERMANENT and happens before the dial.
+	if err := c.applyServiceHeaders(req, d); err != nil {
+		return "", err
 	}
 	// GUARDED, AND PER CALL RATHER THAN POOLED, which reverses the trade this
 	// used to make. It held a package-level http.Client with a bare
@@ -499,14 +691,28 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 	// written as though it will -- this becomes a hot path and the answer is a
 	// pool PER TENANT, not a shared one.
 	client := &http.Client{
-		Timeout: c.serviceCallTimeout,
+		// The smaller of the per-service timeout and the reclaim-derived
+		// global -- see serviceCallTimeoutFor. A declaration without the field
+		// is byte-for-byte today's behaviour.
+		Timeout: c.serviceCallTimeoutFor(d),
+		// NOT FOLLOWED. The service chose the redirect target and the operator
+		// did not, and on 307/308 net/http would re-send the method, the body,
+		// Idempotency-Key and traceparent to it.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		// THE ENDPOINT IN HAND, not c.benchSvcURL. This forwarder now serves
 		// every registered service, so exempting the bench URL would grant a
 		// host this call is not dialling and refuse the one it is: every
 		// --service-endpoints destination on a private address would be denied,
 		// which is most of them -- a sidecar on loopback, or a cluster-internal
 		// name, which is RFC1918 by construction.
-		Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
+		//
+		// declaredServiceEgressGuard narrows a file entry's exemption per range
+		// class; a legacy entry keeps operatorServiceEgressGuard's class-blind
+		// behaviour.
+		Transport: &http.Transport{
+			DialContext:     c.declaredServiceEgressGuard(ctx, d).DialContext,
+			TLSClientConfig: tlsConfigFor(d),
+		},
 	}
 	t0 := time.Now()
 	resp, err := client.Do(req)
@@ -514,15 +720,42 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 		return "", engine.NewTransientError(service+"."+operation, "", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	limit := d.responseLimit()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return "", engine.NewTransientError(service+"."+operation, "", fmt.Errorf("read response: %w", err))
 	}
-	if resp.StatusCode != http.StatusOK {
+	op := service + "." + operation
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		// Permanent. Names the status and the word redirect; Location is NOT
+		// copied, because the service chose it and this text is written into
+		// history.
+		return "", engine.NewPermanentError(op, "", fmt.Errorf(
+			"service %s.%s answered %d, a redirect; a registered service call does not follow redirects",
+			service, operation, resp.StatusCode))
+	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusCreated,
+		resp.StatusCode == http.StatusNonAuthoritativeInfo, resp.StatusCode == http.StatusNoContent:
+		if int64(len(body)) > limit {
+			return "", engine.NewPermanentError(op, "", fmt.Errorf(
+				"response body from service %s.%s is larger than the %d-byte cap", service, operation, limit))
+		}
+		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
+			body = []byte("null") // a typed call unmarshals this into its zero value; "" fails to
+		}
+		slog.Debug("BENCH-SVC-CALL", "duration_ms", time.Since(t0).Milliseconds(), "body_bytes", len(body))
+		return string(body), nil
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		// 202 is "accepted", not a result; 205, 206, 207... are not a final result either.
+		return "", engine.NewPermanentError(op, "", fmt.Errorf(
+			"service %s.%s answered %d, which is not a result: a durable call takes 200, 201, 203 or 204",
+			service, operation, resp.StatusCode))
+	default:
+		if int64(len(body)) > limit {
+			body = body[:int(limit)] // an error status keeps the cut it always had
+		}
 		return "", serviceStatusError(resp.StatusCode, body)
 	}
-	slog.Debug("BENCH-SVC-CALL", "duration_ms", time.Since(t0).Milliseconds(), "body_bytes", len(body))
-	return string(body), nil
 }
 
 // ResolveCall implements engine.AmbiguityResolver. cleat#1984.
@@ -538,8 +771,8 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 // answer "what happened to idempotency key X" implements that as another
 // route on itself, under the SAME service a workflow's own call reached. This
 // is a sibling of forwardToService rather than a reuse of it because
-// forwardToService collapses every non-200 into one classified error, and the
-// contract here is the status code itself (see the table below), not a
+// forwardToService collapses every status outside its success set into one
+// classified error, and the contract here is the status code itself (see the table below), not a
 // retry/non-retry classification of it.
 //
 // | status | outcome |
@@ -547,25 +780,34 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, baseURL, service
 // | 200 | AmbiguityResolved, response = body |
 // | 404 | AmbiguityNotSent -- the service has no record; never arrived |
 // | anything else, including a transport error or timeout | AmbiguityCannotSay |
+//
+// A 3xx is not followed (cleat#4515) and reaches "anything else": a redirect
+// to a host that answers 404 is not "not sent" from a host never sent the call.
 func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, idempotencyKey string) (string, engine.AmbiguityOutcome, error) {
 	e, ok := c.ambiguityLookup[service+"."+operation]
 	if !ok {
 		return "", engine.AmbiguityCannotSay, nil
 	}
-	baseURL, ok := c.serviceEndpoints[service]
+	d, ok := c.serviceEndpoints[service]
 	if !ok {
 		// Configured for a service this worker has no endpoint for at all --
 		// not reachable if --ambiguity-lookup and --service-endpoints are
 		// validated together at boot, but ResolveCall itself does not trust
 		// that validation ran (a future caller might construct this struct
 		// directly), so it degrades to "cannot say" rather than panicking on
-		// a nil baseURL.
+		// a zero declaration.
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: no endpoint registered for service %q",
 			service, operation, service)
 	}
 
-	url := fmt.Sprintf("%s/call/%s/%s", baseURL, service, e.LookupOperation)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
+	// Bounded by operations: at call time as well as at boot, because this
+	// method does not trust that boot validation ran.
+	if err := d.permits(service, e.LookupOperation); err != nil {
+		return "", engine.AmbiguityCannotSay, err
+	}
+
+	target := d.requestURL(service, e.LookupOperation)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader("{}"))
 	if err != nil {
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: create request: %w", service, operation, err)
 	}
@@ -574,13 +816,23 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
+	// The operator credential and the caller identity, the same helper the
+	// other two callers use (S3, row 17). A refusal is "cannot say" with
+	// nothing dispatched, the protocol's existing safe answer.
+	if err := c.applyServiceHeaders(req, d); err != nil {
+		return "", engine.AmbiguityCannotSay, err
+	}
 	// Same per-call, egress-guarded client as forwardToService -- see that
 	// method's comment for why this is not pooled, and
 	// durableCallClientTimeout's doc for why the timeout is derived rather
 	// than its own literal.
 	client := &http.Client{
-		Timeout:   c.serviceCallTimeout,
-		Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
+		Timeout:       c.serviceCallTimeoutFor(d),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			DialContext:     c.declaredServiceEgressGuard(ctx, d).DialContext,
+			TLSClientConfig: tlsConfigFor(d),
+		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -591,7 +843,10 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: %w", service, operation, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	// The per-service limit, like the call and the replay: a lookup to a
+	// service capped at 4 KiB should not read 1 MiB. Still a SILENT cut --
+	// the lookup records the cut body as resolved, which is unchanged.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, d.responseLimit()))
 	if err != nil {
 		return "", engine.AmbiguityCannotSay, fmt.Errorf("ambiguity lookup for %s.%s: read response: %w", service, operation, err)
 	}
@@ -629,20 +884,49 @@ func (c *dbServiceCaller) ResolveCall(ctx context.Context, service, operation, i
 //
 // | status | outcome |
 // |---|---|
-// | 200 | IdempotencyReplayResolved, response = body |
+// | 200, 201, 203, 204 | IdempotencyReplayResolved, response = body (an empty 204 is "null", as forwardToService returns it; a body over serviceResponseMaxBytes is CannotSay, not a cut Resolved) |
 // | 409 | IdempotencyReplayRetryLater -- a request under this key is still being processed (Stripe's documented meaning for a concurrent same-key request) |
-// | anything else -- a 4xx other than 409 (e.g. a cached 402), 5xx, a transport error, or a timeout | IdempotencyReplayCannotSay |
+// | anything else -- 202, a 3xx (not followed), a 4xx other than 409 (e.g. a cached 402), 5xx, a transport error, or a timeout | IdempotencyReplayCannotSay |
+//
+// A service or operation named exactly "." or ".." is refused (CannotSay with
+// a permanent error) for a CONFIGURED operation, before any secret is resolved
+// and before dialling. An unconfigured operation still returns CannotSay with
+// a nil error, as above.
 func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, operation, requestJSON, idempotencyKey string) (string, engine.IdempotencyReplayOutcome, error) {
 	if !c.idempotencyKeyOps[service+"."+operation] {
 		return "", engine.IdempotencyReplayCannotSay, nil
 	}
-	baseURL, ok := c.serviceEndpoints[service]
+	d, ok := c.serviceEndpoints[service]
 	if !ok {
 		// Not reachable if --idempotency-key-ops and --service-endpoints are
 		// validated together at boot, but this method does not trust that
 		// validation ran, same reasoning as ResolveCall's identical guard.
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: no endpoint registered for service %q",
 			service, operation, service)
+	}
+
+	// The grant is checked BEFORE any secret is resolved and before any dial,
+	// like the first dispatch. A refusal here leaves the call [AMBIGUOUS] --
+	// IdempotencyReplayCannotSay with the error -- until the operator re-grants
+	// or resolves it. cleat#4515 S4, design section 4.
+	if err := c.requireGrant(ctx, d, service); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
+	}
+
+	if err := refuseDotSegments(service, operation); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
+	}
+	// An operation outside the declared list is "cannot say" with that error,
+	// before any secret is resolved and before any dial.
+	if err := d.permits(service, operation); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
+	}
+	// Row 18 applies to the replay too: it re-sends the same body, so an
+	// allowlist that covered only the first dispatch could be walked around by
+	// replaying. Checked before resolveSecrets, so a refused name is never
+	// resolved or sent.
+	if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
 	// requestJSON is the ORIGINAL request the workflow wrote, which may
@@ -658,8 +942,8 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
-	url := fmt.Sprintf("%s/call/%s/%s", baseURL, service, operation)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(requestJSON))
+	target := d.requestURL(service, operation)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: create request: %w", service, operation, err)
 	}
@@ -668,13 +952,22 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
+	// The operator credential and the caller identity (S3, row 17), via the
+	// same helper as the other two callers. A refusal is "cannot say".
+	if err := c.applyServiceHeaders(req, d); err != nil {
+		return "", engine.IdempotencyReplayCannotSay, err
+	}
 	// Same per-call, egress-guarded client as forwardToService and
 	// ResolveCall -- see forwardToService's comment for why this is not
 	// pooled, and durableCallClientTimeout's doc for why the timeout is
 	// derived rather than its own literal.
 	client := &http.Client{
-		Timeout:   c.serviceCallTimeout,
-		Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, baseURL).DialContext},
+		Timeout:       c.serviceCallTimeoutFor(d),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			DialContext:     c.declaredServiceEgressGuard(ctx, d).DialContext,
+			TLSClientConfig: tlsConfigFor(d),
+		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -684,12 +977,20 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: %w", service, operation, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	limit := d.responseLimit()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: read response: %w", service, operation, err)
 	}
 	switch resp.StatusCode {
-	case http.StatusOK:
+	case http.StatusOK, http.StatusCreated, http.StatusNonAuthoritativeInfo, http.StatusNoContent:
+		if int64(len(body)) > limit {
+			return "", engine.IdempotencyReplayCannotSay, fmt.Errorf(
+				"idempotency-key replay for %s.%s: response body is larger than the %d-byte cap", service, operation, limit)
+		}
+		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
+			body = []byte("null")
+		}
 		return string(body), engine.IdempotencyReplayResolved, nil
 	case http.StatusConflict:
 		return "", engine.IdempotencyReplayRetryLater, nil
@@ -698,7 +999,8 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	}
 }
 
-// serviceStatusError turns a non-200 from a called service into a classified
+// serviceStatusError turns a status outside forwardToService's success set and
+// outside 2xx and 3xx (those are decided there, cleat#4515) into a classified
 // error, preferring what the service SAID over what its status implies.
 //
 // TWO CHANNELS, IN ORDER.
@@ -788,6 +1090,47 @@ func (c *dbServiceCaller) egressGuard(ctx context.Context) *engine.EgressGuard {
 // takes its own cap (--workflow-fetch-max-response-bytes) and refuses an
 // oversized body instead.
 const httpFetchMaxBody = 1 << 20
+
+// serviceResponseMaxBytes is the DEFAULT response-body cap for a call to a
+// registered service -- what a declaration without max_response_bytes gets. A
+// declaration with the field uses its own value (serviceDecl.responseLimit) in
+// all three readers. forwardToService and ReplayUnderOriginalKey read one byte
+// past the cap, so "exactly the cap" and "more than the cap" can be told apart,
+// as guardedFetch does, and refuse a success body over it. ResolveCall still
+// cuts its lookup's body SILENTLY and records the cut body as resolved -- now
+// at the per-service limit, not only this default
+// (TestResolveCall_BodyIsLimited pins the silent cut on a default-limit decl).
+const serviceResponseMaxBytes = 1 << 20
+
+// serviceCallTimeoutFor returns the client timeout for one declared service:
+// the smaller of the per-service timeout and the reclaim-derived global.
+//
+// NOT min(d.timeout, c.serviceCallTimeout), because zero means "unset" on both
+// sides, and min(0, global) is 0 -- which http.Client reads as NO timeout,
+// disabling the very bound this exists to impose. A zero decl timeout is the
+// global, exactly as today; a zero global (a bare test caller) yields the
+// decl's own timeout when set, else stays zero.
+//
+// The loader refuses timeout <= 0, so a negative value cannot arrive from a
+// file; the > 0 guard is for hand-built declarations, which bypass the loader.
+func (c *dbServiceCaller) serviceCallTimeoutFor(d serviceDecl) time.Duration {
+	t := c.serviceCallTimeout
+	if d.timeout > 0 && (t == 0 || d.timeout < t) {
+		t = d.timeout
+	}
+	return t
+}
+
+// tlsConfigFor is the per-call TLS configuration a declaration asks for: nil
+// unless it named a ca_file, in which case the system roots plus that bundle.
+// Nil is the zero value http.Transport already uses, so every existing caller
+// is unchanged.
+func tlsConfigFor(d serviceDecl) *tls.Config {
+	if d.caPool == nil {
+		return nil
+	}
+	return &tls.Config{RootCAs: d.caPool}
+}
 
 func (c *dbServiceCaller) handleHTTPFetch(ctx context.Context, requestJSON, idempotencyKey string) (string, error) {
 	var req fetchRequest
@@ -2176,6 +2519,10 @@ type Worker struct {
 
 	// claimTenantsPerTick bounds how many tenants one rotating tick polls.
 	claimTenantsPerTick int
+	// idlePassPeriod is the idle sleep after a completed empty pass over the tenant list, once the ladder
+	// reaches maxIdleTicks (cleat#3552). Zero (the struct's zero value) is the per-tick backoff; the 30 s
+	// default lives in the flag.
+	idlePassPeriod time.Duration
 
 	// tenantRotation is the cursor the claim resumes from. Worker-local: see
 	// the type's doc for why there is no shared counter table.
@@ -2227,6 +2574,7 @@ type Worker struct {
 	maxQueued            int
 	heartbeatInterval    time.Duration
 	reclaimTimeout       time.Duration // 0 = derive from heartbeatInterval; see reclaimAfter
+	heldReclaimFlag      time.Duration // --held-reclaim-after; see heldReclaim
 	flushRetryWindow     time.Duration // 0 = engine.DefaultFlushRetryWindow; see --flush-retry-window
 	pollInterval         time.Duration
 	pluginRegistry       *engine.PluginRegistry
@@ -2251,9 +2599,10 @@ type Worker struct {
 	// caller, so the caller's own field is out of reach from there.
 	egress *engine.EgressGuard
 
-	// serviceEndpoints maps a service name to its base URL, from
-	// --service-endpoints. Passed to every dbServiceCaller this worker builds.
-	serviceEndpoints map[string]string
+	// serviceEndpoints maps a service name to its declaration, from
+	// --service-endpoints and --services-file. Passed to every dbServiceCaller
+	// this worker builds.
+	serviceEndpoints map[string]serviceDecl
 
 	// ambiguityLookup maps "service.operation" to its configured lookup
 	// mapping, from --ambiguity-lookup. Passed to every dbServiceCaller this
@@ -2283,6 +2632,10 @@ type Worker struct {
 	// egressAllow answers "which hosts may this tenant's workflows reach".
 	// Nil denies every guest-initiated fetch. cleat#1565.
 	egressAllow *engine.TenantEgressStore
+
+	// serviceGrants answers "may this tenant call this service?" for a service
+	// declared grants: required. Nil fails CLOSED. cleat#4515 S4.
+	serviceGrants serviceGrantChecker
 
 	// operatorEgress answers "which hosts may this DEPLOYMENT reach at all".
 	// Egress needs both this and the tenant's permission. cleat#1565.
@@ -2396,7 +2749,9 @@ type Worker struct {
 	pluginHealthRunning sync.Map
 	wg                  sync.WaitGroup
 
-	inflight    sync.Map // map[workflowID]*engine.WorkflowInstance
+	inflight sync.Map // map[workflowID]*engine.WorkflowInstance
+	// heldSlots counts the runs in inflight that are held or waiting for a slot (cleat#4684); inflight still holds every one of them.
+	heldSlots   heldSlots
 	execEngines sync.Map // map[workflowID]*engine.Engine
 	wasmCache   *wasmLRUCache
 
@@ -2683,6 +3038,29 @@ type Worker struct {
 	// (done/failed). The dispatch loop selects on this channel to skip its
 	// idle sleep, waking immediately to claim the newly-ready parent.
 	parentWakeCh chan struct{}
+
+	// timerWakeCh is signaled (non-blocking, one token) when a run this worker suspended on a timer comes due, by timerNudge. ONLY the idle backoff in dispatchLoop reads it, so
+	// that it polls then and not at the next rung of the ladder (cleat#4491). nil in a Worker built without it, which makes the send a no-op and the case never ready.
+	timerWakeCh chan struct{}
+	timerNudge  *dispatchNudger
+
+	// reclaimWakeCh is signaled (non-blocking, one token) by reapOnce after a tick whose reclaim committed at least one run.
+	// READ: the only receive is the idle `select` in dispatchLoop (grep -n 'reclaimWakeCh' cmd/cleat-worker/setup.go: this field, the send in reapOnce, that case).
+	// READ (develop 2e073edf, the reaper section of reapOnce): before cleat#4719 reapOnce signaled none of parentWakeCh, notifyCh or timerWakeCh, so an idle worker claimed the run its own
+	// reaper had just made ready up to one --idle-pass-period later; MEASURED 2026-12-02, CI job 143523639034 (run 46888713166, c6d91dca), TestAWorkerThatCannotDecryptAReplayReleasesTheRun at 1m0s.
+	// READ: the send is in reapOnce, which runs on this worker's own reaper; no other worker's channel is touched, so another idle worker finds the run at its own next poll (UNMEASURED which claims first in a fleet).
+	// READ: a nil channel in a select is never ready and a send to nil in a select with default takes the default, so a Worker built without it needs nothing.
+	reclaimWakeCh chan struct{}
+
+	// slotFreedCh is signaled (non-blocking, one token) when an execution
+	// leaves w.inflight. A dispatch loop that found no free slot waits on it
+	// instead of sleeping a whole --poll: a plain sleep cannot be woken by
+	// anything, so a worker at its concurrency limit looked for work again only
+	// at the next tick, however early the NOTIFY or the slot arrived
+	// (cleat#4311: a resume took 355 to 412 ms at --concurrency 1 and 92 to 110 ms with the fix, --poll 500ms; the 69 to 99 ms of the diagnosis was a worker with a free slot). nil in
+	// a Worker built without it, which makes the send below a no-op and the
+	// wait a plain timer.
+	slotFreedCh chan struct{}
 
 	// notifyCh receives PostgreSQL NOTIFY events for dispatch wake-up.
 	// nil when not using Postgres or when --notify-channel is empty —
@@ -3273,13 +3651,46 @@ func (w *Worker) startPluginBackground() {
 }
 
 // maxIdleTicks caps the dispatch loop's progressive idle backoff at
-// maxIdleTicks * pollInterval.
+// maxIdleTicks * pollInterval. In by-pass mode (idleByPass) it is the number of rungs: from the
+// maxIdleTicks-th completed empty pass on, the sleep is --idle-pass-period instead.
 //
 // Package-scoped rather than function-local so a test can bind to the real
 // value instead of a copy: TestTheRunnableCountIsAskedOnlyAtFullBackoff asserts
 // the runnable count is asked exactly once per idle streak, which is only
 // meaningful against the same number the loop uses.
 const maxIdleTicks = 6
+
+// idleSleep is the idle branch's sleep for rung idleTicks (already incremented). Without by-pass it is
+// exactly the pre-cleat#3552 expression, cap included. With by-pass and a positive period, rungs
+// 1..maxIdleTicks-1 are unchanged and every rung from maxIdleTicks on is the period. A zero period
+// never yields a zero sleep.
+func idleSleep(idleTicks int, poll, period time.Duration, byPass bool) time.Duration {
+	if byPass && period > 0 && idleTicks >= maxIdleTicks {
+		return period
+	}
+	if idleTicks > maxIdleTicks {
+		idleTicks = maxIdleTicks
+	}
+	return time.Duration(idleTicks) * poll
+}
+
+// idleByPass reports whether the idle backoff counts passes. It needs a positive period,
+// claim-across-tenants on, and a rotating claim that has actually run (not the fallback: MySQL,
+// sharded workers, no store factory).
+func (w *Worker) idleByPass() bool {
+	return w.idlePassPeriod > 0 && w.claimAcrossTenants && w.tenantRotation.active()
+}
+
+// dispatchHealthInterval is the interval dispatchLoop registers with the health tracker, which calls a
+// loop stale after 6x it (healthTracker.isStale). Without by-pass it is --poll, as before. With
+// by-pass the longest idle gap between two ticks is the period plus the tick's own work, so this
+// returns period/maxIdleTicks + poll: six of those are the period plus 6x --poll of margin.
+func dispatchHealthInterval(poll, period time.Duration, byPass bool) time.Duration {
+	if !byPass || period <= 0 {
+		return poll
+	}
+	return period/maxIdleTicks + poll
+}
 
 func (w *Worker) dispatchLoop() {
 	defer w.wg.Done()
@@ -3290,8 +3701,11 @@ func (w *Worker) dispatchLoop() {
 
 	const maxBatchSize = 20 // cap claims per query to avoid oversized batches
 	idleTicks := 0
+	healthWidened := false
 
 	for {
+		// A backstop for every `continue` below that leaves a claim pass early: a reservation never outlives the pass that made it (cleat#4684).
+		w.heldSlots.endClaim()
 		// When the worker is shutting down (context cancelled) or
 		// draining, stop claiming new work and wait for in-flight
 		// workflows to finish so events can be flushed cleanly.
@@ -3302,6 +3716,8 @@ func (w *Worker) dispatchLoop() {
 			}
 			// Idempotent, and here as well as in gracefulShutdown because a cordon (POST /api/admin/drain) drains without it (cleat#2285).
 			w.resident.Drain()
+			// A run waiting at the wake gate is not in the set; it sees draining and refuses.
+			w.heldSlots.signal()
 			inflight := 0
 			w.inflight.Range(func(_, _ any) bool { inflight++; return true })
 			if inflight == 0 {
@@ -3342,6 +3758,8 @@ func (w *Worker) dispatchLoop() {
 		// Between the soft and hard limit nothing new is held (the set asks the controller) but what is held stays. A no-op when residency is off.
 		if state.Pressure >= 1.0 {
 			w.resident.EvictAll(engine.ResidentEvictedPressure)
+			// A run waiting at the wake gate is not in the set, so EvictAll cannot reach it: it re-evaluates, sees a cap of 0 and refuses.
+			w.heldSlots.signal()
 		}
 		for key, bytes := range w.memoryController.DefEstimates() {
 			w.Metrics.RecordWorkflowMemoryEstimate(w.ctx, key.tenantID, key.defName, bytes)
@@ -3384,34 +3802,27 @@ func (w *Worker) dispatchLoop() {
 			continue
 		}
 
-		// Count in-flight workflows.
-		count := 0
-		w.inflight.Range(func(_, _ any) bool {
-			count++
-			return true
-		})
-
-		free := w.memoryController.DynamicConcurrency() - count
-		if free <= 0 {
-			time.Sleep(w.pollInterval)
+		// Count the EXECUTING in-flight workflows (cleat#4684): a held run is in w.inflight but is not executing, so it does not take a slot, and a woken run waiting for
+		// one does. reserveClaim also reserves what it returns against the wake gate until the claimed runs are in w.inflight.
+		batchSize := w.reserveClaim(maxBatchSize)
+		if batchSize <= 0 {
+			// A cancelled context ends the wait and falls to the top of the loop, whose drain branch has always been what handles it.
+			w.waitForSlot()
 			continue
 		}
 
 		// If draining, stop claiming new work.
 		if w.draining.Load() {
+			w.heldSlots.endClaim()
 			time.Sleep(w.pollInterval)
 			continue
-		}
-
-		batchSize := free
-		if batchSize > maxBatchSize {
-			batchSize = maxBatchSize
 		}
 
 		// Improvement 2: Try sticky fast-path first (low contention).
 		pollStart := time.Now()
 		stickyWfs, err := w.store.ClaimStickyWorkflows(w.ctx, w.id, batchSize)
 		if err != nil {
+			w.heldSlots.endClaim()
 			if isConnectionError(err) {
 				w.consecutiveDBErrors++
 				backoff := time.Duration(w.consecutiveDBErrors) * time.Second
@@ -3427,6 +3838,7 @@ func (w *Worker) dispatchLoop() {
 				}
 				continue
 			}
+			w.heldSlots.endClaim()
 			w.logger.ErrorContext(w.ctx, "sticky claim error", "worker_id", w.id, "error", err)
 			time.Sleep(time.Second)
 			continue
@@ -3440,6 +3852,7 @@ func (w *Worker) dispatchLoop() {
 			generalWfs, err = w.claimGeneral(remaining)
 			w.Metrics.RecordPollWaitDuration(w.ctx, time.Since(pollStart))
 			if err != nil {
+				w.heldSlots.endClaim()
 				if isConnectionError(err) {
 					w.consecutiveDBErrors++
 					backoff := time.Duration(w.consecutiveDBErrors) * time.Second
@@ -3463,14 +3876,25 @@ func (w *Worker) dispatchLoop() {
 
 		// Combine results.
 		wfs := append(stickyWfs, generalWfs...)
+		// Lower the reservation to what was actually claimed (0 for an empty claim).
+		w.heldSlots.setClaiming(len(wfs))
 
 		if len(wfs) == 0 {
 			// No work found — progressive backoff.
-			idleTicks++
-			sleep := time.Duration(idleTicks) * w.pollInterval
-			if idleTicks > maxIdleTicks {
-				sleep = maxIdleTicks * w.pollInterval
+			byPass := w.idleByPass()
+			if byPass && !healthWidened {
+				// Before any sleep this branch takes in by-pass mode, so the tracker never judges a
+				// period-long sleep against 6x --poll (cleat#3552; READ: healthTracker.isStale).
+				w.healthTracker.setInterval("dispatch", dispatchHealthInterval(w.pollInterval, w.idlePassPeriod, true))
+				healthWidened = true
 			}
+			if byPass && w.tenantRotation.passIncomplete() {
+				// The pass over the tenant list is not finished: the next chunk now, no sleep,
+				// idleTicks unchanged (cleat#3552).
+				continue
+			}
+			idleTicks++
+			sleep := idleSleep(idleTicks, w.pollInterval, w.idlePassPeriod, byPass)
 
 			// A zero claim has two meanings and this loop cannot tell them
 			// apart: ClaimWorkflows uses FOR UPDATE SKIP LOCKED (READPAST on
@@ -3515,6 +3939,10 @@ func (w *Worker) dispatchLoop() {
 				idleTicks = 0 // reset backoff, poll immediately
 			case <-w.notifyCh:
 				idleTicks = 0 // PostgreSQL NOTIFY: reset backoff, poll immediately
+			case <-w.timerWakeCh:
+				idleTicks = 0 // a timer this worker suspended came due (cleat#4491): poll now, not at the next rung of the ladder
+			case <-w.reclaimWakeCh:
+				idleTicks = 0 // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
 			case <-time.After(sleep):
 			}
 			continue
@@ -3548,6 +3976,7 @@ func (w *Worker) dispatchLoop() {
 			for _, wf := range wfs {
 				w.releaseWorkflow(wf)
 			}
+			w.heldSlots.endClaim()
 			continue
 		}
 
@@ -3560,6 +3989,34 @@ func (w *Worker) dispatchLoop() {
 			w.wg.Add(1)
 			go w.executeWorkflow(wf)
 		}
+		// The claimed runs are in w.inflight now, so they are counted there and no longer by the reservation.
+		w.heldSlots.endClaim()
+	}
+}
+
+// newSlotFreedChannel is the channel a Worker carries as slotFreedCh: ONE token. Unbuffered, a slot freed between the loop's count and its wait
+// would be lost (the send is non-blocking), and a larger buffer would queue wakes into passes the first one already made.
+func newSlotFreedChannel() chan struct{} { return make(chan struct{}, 1) }
+
+// waitForSlot is what the dispatch loop does when it has no free slot: wait for
+// one to be freed, for the worker to stop, or for one --poll to pass, whichever
+// is first. It returns nothing: a worker whose context is done ends the wait
+// and the loop's next pass, not the caller, handles that.
+//
+// It was time.Sleep(w.pollInterval), which nothing can interrupt, so at its
+// concurrency limit a worker did not look for work again until the tick even
+// when the slot was freed (or the NOTIFY for a signal that would resume a run
+// arrived) a moment after the sleep began. The timer is kept as the ceiling, so
+// a missed signal costs what it always did. A NOTIFY is deliberately NOT a wake
+// here: with no free slot it would find nothing to claim, and it would turn a
+// busy channel into a spin.
+func (w *Worker) waitForSlot() {
+	t := time.NewTimer(w.pollInterval)
+	defer t.Stop()
+	select {
+	case <-w.ctx.Done():
+	case <-w.slotFreedCh:
+	case <-t.C:
 	}
 }
 
@@ -3595,6 +4052,16 @@ type execRegistration struct {
 // generation (cleat#2942).
 func (w *Worker) deregisterExecution(wf *engine.WorkflowInstance, reg *execRegistration) {
 	w.inflight.CompareAndDelete(wf.ID, wf)
+	// Tell a dispatch loop that is waiting for capacity that there is some now.
+	// After the delete, so the loop's recount sees the slot; one buffered token,
+	// so a signal sent while the loop is between its count and its wait is kept
+	// rather than lost.
+	select {
+	case w.slotFreedCh <- struct{}{}:
+	default:
+	}
+	// A finished or suspended run frees a slot for a woken run waiting at the gate too (cleat#4684).
+	w.heldSlots.signal()
 	w.claimedAfter.Delete(engine.GenerationKey{WorkflowID: wf.ID, Generation: wf.Generation})
 	w.fencedRuns.CompareAndDelete(wf.ID, wf.Generation)
 	w.execCancel.CompareAndDelete(wf.ID, reg)
@@ -3937,10 +4404,14 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		ambiguityLookup:    w.ambiguityLookup,
 		idempotencyKeyOps:  w.idempotencyKeyOps,
 		egressAllow:        w.egressAllow,
+		serviceGrants:      w.serviceGrants,
 		operatorEgress:     w.operatorEgress,
 		privateHosts:       w.privateHosts,
 		egress:             w.egress,
 		traceID:            traceID,
+		tenantID:           wf.TenantID,
+		runID:              wf.ID,
+		workflowName:       wf.DefName,
 		secrets:            w.secrets,
 		serviceCallTimeout: durableCallClientTimeout(w.heartbeatInterval),
 	}
@@ -4253,6 +4724,12 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		// present and never run (cleat-review, cleat#3404).
 		w.logger.Debug("cleat_fetch is enabled for this execution", "workflow_id", wf.ID)
 	}
+	// cleat#4546: the query state an update's handler published is written before the update's promise settles, so a caller that sees the promise resolve reads that state. The
+	// engine settles an update in the middle of a segment, and the state is otherwise stored when the segment ends. Always installed, not only with residency: it is the same
+	// fenced write a held run uses (PublishQueryState), and it writes nothing when the state has not changed since this execution last wrote it.
+	engineOpts = append(engineOpts, engine.WithQueryStatePublisher(func(ctx context.Context, state map[string]string) error {
+		return execStore.PublishQueryState(ctx, wf.ID, w.id, wf.Generation, state)
+	}))
 	// Residency: only when it is on, so a worker that has not enabled it does not even read the guest's metadata for it. The handle carries what a wait
 	// is not told (which run, which language, how long its history is), and nil, which is what an off set hands out, changes nothing.
 	if w.resident.Enabled() {
@@ -4269,6 +4746,14 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 			PublishState: func(ctx context.Context, state map[string]string) error {
 				return execStore.PublishQueryState(ctx, wf.ID, w.id, wf.Generation, state)
 			},
+			// cleat#4275: say in the store that the run is held, so another worker's reaper reclaims it at --held-reclaim-after if this one dies, and clear it when the hold ends,
+			// before the claim check. Both or neither: a store that cannot mark, or a worker with the fast path off, holds the run unmarked (reclaimed at the ordinary window).
+			MarkHeld:  heldMarkerFor(w, execStore, wf, true),
+			ClearHeld: heldMarkerFor(w, execStore, wf, false),
+			// cleat#4684: a held run stops counting against --concurrency, and a woken one waits for a slot. NOT tied to MarkHeld/ClearHeld: heldMarkerFor returns nil with the
+			// fast path off, and the slot must be released then too.
+			HoldAdmitted: w.holdAdmittedFor(wf),
+			HoldEnded:    w.holdEndedFor(wf),
 		})))
 	}
 	eng := engine.NewEngine(nil, caller, engineOpts...)
@@ -4488,6 +4973,12 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		return
 	}
 	w.Metrics.RecordDBQueryLatency(context.Background(), time.Since(queryStart), "finalize")
+
+	// A run suspended on a timer comes due at nextWakeAt, and nothing else wakes an idle worker for it (cleat#4491): schedule the poll for that moment. After the finalize SUCCEEDED, and
+	// not before it: a fence-lost or failed finalize returned above, and a nudge for a run this worker no longer owns would be a wasted claim.
+	if finalStatus == "ready" {
+		w.timerNudge.at(nextWakeAt)
+	}
 
 	// finalStatus here is only ever "done" or "ready" (set a few lines up),
 	// never "failed" -- a segment that fails does not reach FinalizeWorkflowSegment
@@ -5010,6 +5501,20 @@ func heartbeatGroupOrder(byTenant map[string][]engine.GenerationKey) []string {
 // exist, for shard distribution -- and still follows --heartbeat.
 func (w *Worker) reclaimAfter() time.Duration {
 	return reclaimWindow(w.reclaimTimeout, w.heartbeatInterval)
+}
+
+// heldReclaim is the staleness at which this worker's reaper reclaims a run another worker HOLDS (cleat#4275), or 0 when there is no fast path. See heldReclaimWindow.
+func (w *Worker) heldReclaim() time.Duration {
+	return heldReclaimWindow(w.heldReclaimFlag, w.reclaimTimeout, w.heartbeatInterval)
+}
+
+// withHeldReclaim arms the held arm of the reclaim statements for a call made with the returned context. reapingIsSafe has already been consulted by reapOnce, so this is only
+// ever reached on a tick that waited out the full reclaim window after any database trouble of its own.
+func (w *Worker) withHeldReclaim(ctx context.Context) context.Context {
+	if d := w.heldReclaim(); d > 0 {
+		return engine.WithHeldReclaimAfter(ctx, d)
+	}
+	return ctx
 }
 
 // heartbeatPresumedLost reports whether this worker's own heartbeats have
@@ -5903,6 +6408,29 @@ func reclaimWindow(reclaimTimeout, heartbeat time.Duration) time.Duration {
 	return max(minimumReclaimAfter(heartbeat), 10*time.Second)
 }
 
+// minimumHeldReclaimAfter is the floor for --held-reclaim-after, and its default: minimumReclaimAfter without the maxTolerableStall term (cleat#4275). That term is what keeps a
+// database stall of up to maxTolerableStall from reclaiming a RUNNING run whose heartbeat the stall delayed, where a false reclaim repeats an effect. A held run is not executing,
+// and what ends its hold is a fenced claim check, so it does not need to be paid for; every other term (the heartbeat, a failed-and-retried heartbeat, the reconnect slack) is.
+func minimumHeldReclaimAfter(heartbeat time.Duration) time.Duration {
+	return minimumReclaimAfter(heartbeat) - maxTolerableStall
+}
+
+// heldReclaimWindow is the staleness at which a held run is reclaimed, or 0 for "no fast path": the flag is negative, or the result would not be shorter than the ordinary window
+// (a --reclaim-timeout set at or below it, where there is nothing to gain and the held arm would only add a predicate).
+func heldReclaimWindow(configured, reclaimTimeout, heartbeat time.Duration) time.Duration {
+	if configured < 0 {
+		return 0
+	}
+	d := configured
+	if d == 0 {
+		d = minimumHeldReclaimAfter(heartbeat)
+	}
+	if d >= reclaimWindow(reclaimTimeout, heartbeat) {
+		return 0
+	}
+	return d
+}
+
 // reapSkipWarnThreshold is how many reaper ticks in a row reapOnce will fail
 // to reclaim -- via its grace-period gate, OR via the probe/reclaim call
 // itself erroring out -- before escalating to a distinct, harder-to-miss
@@ -6252,7 +6780,7 @@ func (w *Worker) reapUnitOnce(unit reapUnit, staleTimeout time.Duration) (int, e
 		var n int
 		err := w.probeBoundedCall(func(reapCtx context.Context) error {
 			var err error
-			n, err = unit.store.ReapStaleInstances(reapCtx, staleTimeout, w.maxReclaimPerTick)
+			n, err = unit.store.ReapStaleInstances(w.withHeldReclaim(reapCtx), staleTimeout, w.maxReclaimPerTick)
 			return err
 		})
 		return n, err
@@ -6262,7 +6790,7 @@ func (w *Worker) reapUnitOnce(unit reapUnit, staleTimeout time.Duration) (int, e
 	var addresses map[string]string
 	err := w.probeBoundedCall(func(reapCtx context.Context) error {
 		var e error
-		rows, e = w.staleRowsToAsk(reapCtx, reaper, staleTimeout)
+		rows, e = w.staleRowsToAsk(w.withHeldReclaim(reapCtx), reaper, staleTimeout)
 		if e != nil || len(rows) == 0 {
 			// Nothing to ask about -- the ordinary tick, and the one the
 			// registry read below would otherwise charge for.
@@ -6287,7 +6815,7 @@ func (w *Worker) reapUnitOnce(unit reapUnit, staleTimeout time.Duration) (int, e
 	var n int
 	err = w.probeBoundedCall(func(reapCtx context.Context) error {
 		var err error
-		n, err = reaper.ReapStaleInstancesExcept(reapCtx, staleTimeout, w.maxReclaimPerTick, exclude)
+		n, err = reaper.ReapStaleInstancesExcept(w.withHeldReclaim(reapCtx), staleTimeout, w.maxReclaimPerTick, exclude)
 		return err
 	})
 	return n, err
@@ -6518,6 +7046,12 @@ func (w *Worker) reapOnce() {
 		// has no Metrics handle, and this is the one funnel every
 		// dialect's reaper returns through.
 		w.Metrics.RecordReaperInstancesClaimed(w.ctx, int64(reaped))
+		// READ: after every store call above returned, and each dialect's reap commits before it returns: PostgresStore.ReapStaleInstances (engine/store_lifecycle.go:2081),
+		// MySQLStore.ReapStaleInstances (engine/mysql_lifecycle.go:1249, `return int(n), tx.Commit()`), MSSQLStore.ReapStaleInstances (engine/mssql_operations.go:36). So the claim this wakes can see the run (cleat#4719).
+		select {
+		case w.reclaimWakeCh <- struct{}{}:
+		default:
+		}
 	}
 	// A full tick is the signal worth surfacing, and it is the only
 	// place this is observable: the sweep bounded at the limit looks
@@ -7481,13 +8015,14 @@ func (w *Worker) memoryReloadLoop() {
 	}
 }
 
-// retentionLoop runs the two independent retention sweeps on a shared
+// retentionLoop runs the independent retention sweeps on a shared
 // 24-hour ticker: event-history retention (retentionDays, on by default --
-// see --retention-days) and completed-workflow retention
+// see --retention-days), completed-workflow retention
 // (completedWorkflowRetentionDays, off by default -- see
-// --completed-workflow-retention-days). Either can be disabled independently
-// by passing 0; the loop itself only exits (does nothing, ever) if both are
-// disabled, since there is nothing left for it to do.
+// --completed-workflow-retention-days), dead-letter retention, and (cleat#4553)
+// the change feed's sweep.
+// READ: Flags are defaults and implicit ceilings; each tenant can opt an arm in
+// when its flag is zero. The loop always runs so it discovers those values.
 //
 // Why the default differs between the two: --retention-days was written to
 // delete event_history rows -- the step-by-step replay log of a workflow that
@@ -7507,7 +8042,7 @@ func (w *Worker) memoryReloadLoop() {
 // itself: the record that the workflow ever ran, what it returned, and why
 // it failed, gone from ListWorkflows and the admin dashboard permanently.
 // That is a materially more destructive default to ship silently-on, so it
-// defaults to 0 (disabled) -- an operator has to opt in, having decided how
+// defaults to 0 (no default window) -- an operator or tenant opts in, choosing how
 // long their own compliance/audit requirements need a workflow's outcome
 // retrievable. Finding S2 is real (the table is unbounded by anything but
 // lifetime workflow count) but "unbounded growth" and "silently deleting
@@ -7515,9 +8050,7 @@ func (w *Worker) memoryReloadLoop() {
 // only one of them is safe to default on.
 func (w *Worker) retentionLoop(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int) {
 	defer w.wg.Done()
-	if retentionDays <= 0 && completedWorkflowRetentionDays <= 0 && deadLetterRetentionDays <= 0 {
-		return
-	}
+	// READ: tenant values can enable any arm even when all flags are zero.
 	interval := w.retentionInterval
 	if interval <= 0 {
 		interval = 24 * time.Hour
@@ -7805,7 +8338,7 @@ type retentionSweepResult struct {
 	CompletedWorkflows     int64 `json:"completed_workflows_deleted"`
 	DeadLetteredWorkflows  int64 `json:"dead_lettered_workflows_deleted"`
 
-	// Skipped names the arms that did not run because their flag is 0, so a
+	// READ: Skipped names arms whose resolved window is off, so a
 	// zero count is never ambiguous between "disabled" and "found nothing".
 	Skipped []string `json:"skipped,omitempty"`
 	// Errors names arms that failed. The sweep is best-effort per arm -- one
@@ -7822,13 +8355,15 @@ type retentionSweepResult struct {
 	// which cleat#1457 chose so a preview and the sweep that follows it can be
 	// diffed against each other.
 	DryRun bool `json:"dry_run,omitempty"`
+	// READ: Windows is the pre-run snapshot of resolved windows, independent of arm errors and deletion counts.
+	Windows retentionWindows `json:"windows"`
 }
 
 // runRetentionSweepWindow is runRetentionSweep with the window supplied rather
 // than derived from the day-granularity flags.
 //
 // WHY A WINDOW OVERRIDE EXISTS AT ALL, because a trigger without one would be
-// inert. The flags are integer DAYS and 0 disables, so the smallest window the
+// inert. The flags are integer DAYS, so the smallest positive window the
 // configuration can express is 24 hours -- and the sweep predicate is
 // `completed_at < cutoff`. An endpoint that ran the configured sweep on demand
 // would therefore match nothing for any run completed today, on every call,
@@ -7836,51 +8371,88 @@ type retentionSweepResult struct {
 // spent a lot of effort on elsewhere: the operation reports success without
 // doing the thing, and the report is the CORRECT report.
 //
-// The override does NOT enable a disabled arm. A flag at 0 is a deliberate
-// decision -- --completed-workflow-retention-days deletes the workflow record
-// itself and is off by default for that reason -- and a request body is not
-// the place to reverse it. Those arms are named in Skipped instead.
-func (w *Worker) runRetentionSweepWindow(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, window time.Duration) retentionSweepResult {
+// READ: The override does not enable an arm whose resolved own-tenant window
+// is off. Tenant values can enable a flag-0 arm; the request body cannot.
+func (w *Worker) runRetentionSweepWindow(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, window time.Duration, supplied ...retentionBoundsResult) retentionSweepResult {
 	var res retentionSweepResult
+	f := retentionFlags{retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays}
+	var br retentionBoundsResult
+	if len(supplied) > 0 {
+		br = supplied[0]
+	} else {
+		br = w.readRetentionBounds(f)
+	}
+	windows := w.tenantRetentionWindows(w.ctx, w.store, f, br)
 	sweptAt := time.Now()
-	at := func(days int) time.Time {
+	res.Windows = retentionManualWindows(windows, window, sweptAt)
+	at := func(arm retentionArmWindow) time.Time {
 		if window > 0 {
 			return sweptAt.Add(-window)
 		}
-		return sweptAt.Add(-time.Duration(days) * 24 * time.Hour)
+		return arm.cutoff(sweptAt)
 	}
-	if retentionDays > 0 {
-		cutoff := at(retentionDays)
-		if n, err := w.store.DeleteExpiredEvents(w.ctx, cutoff); err != nil {
-			res.Errors = append(res.Errors, "events: "+err.Error())
-		} else {
-			res.EventsDeleted = n
-		}
-		if n, err := w.store.ClearExpiredCompactionState(w.ctx, cutoff); err != nil {
-			res.Errors = append(res.Errors, "compaction_state: "+err.Error())
-		} else {
-			res.CompactionStateCleared = n
+	noRecorderLogged := false
+	if windows.Events.On {
+		cutoff := at(windows.Events)
+		before := len(res.Errors)
+		if err := w.retentionArm(w.ctx, w.store, engine.RetentionArmEvents, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+			if n, err := w.store.DeleteExpiredEvents(w.ctx, cutoff); err != nil {
+				res.Errors = append(res.Errors, "events: "+err.Error())
+			} else {
+				res.EventsDeleted = n
+			}
+			if n, err := w.store.ClearExpiredCompactionState(w.ctx, cutoff); err != nil {
+				res.Errors = append(res.Errors, "compaction_state: "+err.Error())
+			} else {
+				res.CompactionStateCleared = n
+			}
+			if len(res.Errors) != before {
+				return 0, nil, fmt.Errorf("retention arm failed")
+			}
+			return res.EventsDeleted, &res.CompactionStateCleared, nil
+		}); err != nil && len(res.Errors) == before {
+			res.Errors = append(res.Errors, "events record: "+err.Error())
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "events and compaction_state (--retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("events and compaction_state", "--retention-days", windows.Events))
 	}
-	if completedWorkflowRetentionDays > 0 {
-		if n, err := w.store.DeleteCompletedWorkflows(w.ctx, at(completedWorkflowRetentionDays)); err != nil {
-			res.Errors = append(res.Errors, "completed_workflows: "+err.Error())
-		} else {
-			res.CompletedWorkflows = n
+	if windows.Completed.On {
+		cutoff := at(windows.Completed)
+		before := len(res.Errors)
+		if err := w.retentionArm(w.ctx, w.store, engine.RetentionArmCompleted, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+			if n, err := w.store.DeleteCompletedWorkflows(w.ctx, cutoff); err != nil {
+				res.Errors = append(res.Errors, "completed_workflows: "+err.Error())
+			} else {
+				res.CompletedWorkflows = n
+			}
+			if len(res.Errors) != before {
+				return 0, nil, fmt.Errorf("retention arm failed")
+			}
+			return res.CompletedWorkflows, nil, nil
+		}); err != nil && len(res.Errors) == before {
+			res.Errors = append(res.Errors, "completed record: "+err.Error())
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "completed_workflows (--completed-workflow-retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("completed_workflows", "--completed-workflow-retention-days", windows.Completed))
 	}
-	if deadLetterRetentionDays > 0 {
-		if n, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, at(deadLetterRetentionDays)); err != nil {
-			res.Errors = append(res.Errors, "dead_lettered: "+err.Error())
-		} else {
-			res.DeadLetteredWorkflows = n
+	if windows.DeadLetter.On {
+		cutoff := at(windows.DeadLetter)
+		before := len(res.Errors)
+		if err := w.retentionArm(w.ctx, w.store, engine.RetentionArmDeadLettered, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+			if n, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, cutoff); err != nil {
+				res.Errors = append(res.Errors, "dead_lettered: "+err.Error())
+			} else {
+				res.DeadLetteredWorkflows = n
+			}
+			if len(res.Errors) != before {
+				return 0, nil, fmt.Errorf("retention arm failed")
+			}
+			return res.DeadLetteredWorkflows, nil, nil
+		}); err != nil && len(res.Errors) == before {
+			res.Errors = append(res.Errors, "dead_lettered record: "+err.Error())
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "dead_lettered (--dead-letter-retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("dead_lettered", "--dead-letter-retention-days", windows.DeadLetter))
 	}
 	w.Metrics.SetRetentionLastRunTimestamp(w.ctx, time.Now().Unix())
 	return res
@@ -7909,17 +8481,26 @@ func (w *Worker) runRetentionSweepWindow(retentionDays, completedWorkflowRetenti
 // for. It is not a promise about which rows a later sweep will delete, and an
 // operator who diffs a preview against the sweep that follows it should expect
 // them to differ by whatever the workload did in between.
-func (w *Worker) previewRetentionSweepWindow(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, window time.Duration) retentionSweepResult {
+func (w *Worker) previewRetentionSweepWindow(retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, window time.Duration, supplied ...retentionBoundsResult) retentionSweepResult {
 	res := retentionSweepResult{DryRun: true}
+	f := retentionFlags{retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays}
+	var br retentionBoundsResult
+	if len(supplied) > 0 {
+		br = supplied[0]
+	} else {
+		br = w.readRetentionBounds(f)
+	}
+	windows := w.tenantRetentionWindows(w.ctx, w.store, f, br)
 	previewedAt := time.Now()
-	at := func(days int) time.Time {
+	res.Windows = retentionManualWindows(windows, window, previewedAt)
+	at := func(arm retentionArmWindow) time.Time {
 		if window > 0 {
 			return previewedAt.Add(-window)
 		}
-		return previewedAt.Add(-time.Duration(days) * 24 * time.Hour)
+		return arm.cutoff(previewedAt)
 	}
-	if retentionDays > 0 {
-		cutoff := at(retentionDays)
+	if windows.Events.On {
+		cutoff := at(windows.Events)
 		if n, err := w.store.CountExpiredEvents(w.ctx, cutoff); err != nil {
 			res.Errors = append(res.Errors, "events: "+err.Error())
 		} else {
@@ -7931,25 +8512,25 @@ func (w *Worker) previewRetentionSweepWindow(retentionDays, completedWorkflowRet
 			res.CompactionStateCleared = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "events and compaction_state (--retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("events and compaction_state", "--retention-days", windows.Events))
 	}
-	if completedWorkflowRetentionDays > 0 {
-		if n, err := w.store.CountCompletedWorkflows(w.ctx, at(completedWorkflowRetentionDays)); err != nil {
+	if windows.Completed.On {
+		if n, err := w.store.CountCompletedWorkflows(w.ctx, at(windows.Completed)); err != nil {
 			res.Errors = append(res.Errors, "completed_workflows: "+err.Error())
 		} else {
 			res.CompletedWorkflows = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "completed_workflows (--completed-workflow-retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("completed_workflows", "--completed-workflow-retention-days", windows.Completed))
 	}
-	if deadLetterRetentionDays > 0 {
-		if n, err := w.store.CountDeadLetteredWorkflows(w.ctx, at(deadLetterRetentionDays)); err != nil {
+	if windows.DeadLetter.On {
+		if n, err := w.store.CountDeadLetteredWorkflows(w.ctx, at(windows.DeadLetter)); err != nil {
 			res.Errors = append(res.Errors, "dead_lettered: "+err.Error())
 		} else {
 			res.DeadLetteredWorkflows = n
 		}
 	} else {
-		res.Skipped = append(res.Skipped, "dead_lettered (--dead-letter-retention-days is 0)")
+		res.Skipped = append(res.Skipped, retentionOffReason("dead_lettered", "--dead-letter-retention-days", windows.DeadLetter))
 	}
 	// Deliberately NOT SetRetentionLastRunTimestamp: nothing ran. A preview that
 	// moved the last-run clock would make an operator checking a preview look
@@ -7967,62 +8548,71 @@ func (w *Worker) runRetentionSweep(retentionDays, completedWorkflowRetentionDays
 // runRetentionSweepAt is runRetentionSweep with the clock supplied, so a test can
 // age every row without writing a timestamp into a table.
 func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int) {
+	f := retentionFlags{retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays}
+	br := w.readRetentionBounds(f)
+	windows := w.tenantRetentionWindows(w.ctx, w.store, f, br)
 	// ownFailed is set when any arm failed against the worker's own store, which is
 	// what keeps the sweep off the other tenants: see retentionOfOtherTenants.
 	ownFailed := false
+	noRecorderLogged := false
 	// ONE clock reading for the whole sweep, taken by the caller as sweptAt. Each
 	// arm used to call time.Now() itself, so the three cutoffs differed by
 	// microseconds -- harmless in effect, but they describe one retention window
 	// and a test asserting they agree should not have to tolerate a gap. Reading
 	// the clock once removes the question rather than widening an assertion
 	// around it.
-	if retentionDays > 0 {
-		cutoff := sweptAt.Add(-time.Duration(retentionDays) * 24 * time.Hour)
-		deleted, err := w.store.DeleteExpiredEvents(w.ctx, cutoff)
-		if err != nil {
-			ownFailed = true
-			w.logger.ErrorContext(w.ctx, "retention: error deleting expired events", "worker_id", w.id, "error", err)
-		} else if deleted > 0 {
-			w.Metrics.RecordEventsDeleted(w.ctx, deleted)
-			w.logger.InfoContext(w.ctx, "retention: deleted expired event rows", "worker_id", w.id, "count", deleted)
-		}
-	}
+	if windows.Events.On {
+		cutoff := windows.Events.cutoff(sweptAt)
+		_ = w.retentionArm(w.ctx, w.store, engine.RetentionArmEvents, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+			deleted, err := w.store.DeleteExpiredEvents(w.ctx, cutoff)
+			if err != nil {
+				ownFailed = true
+				w.logger.ErrorContext(w.ctx, "retention: error deleting expired events", "worker_id", w.id, "error", err)
+			} else if deleted > 0 {
+				w.Metrics.RecordEventsDeleted(w.ctx, deleted)
+				w.logger.InfoContext(w.ctx, "retention: deleted expired event rows", "worker_id", w.id, "count", deleted)
+			}
 
-	// The compaction-state half of the same cutoff, reported separately.
-	//
-	// It used to live inside DeleteExpiredEvents and its row count was thrown
-	// away, so the sweep logged "deleted 0" on runs where it had cleared
-	// thousands of workflow_instances rows -- and on a deployment where every
-	// terminal workflow is 'done', that "0" was structurally guaranteed,
-	// because finalize_workflow_status already purged those events. THIS IS
-	// NOT TRUE OF 'failed' WORKFLOWS (cleat#1016's claim that the event half
-	// "can never match" was wrong there -- see cleat#2038 and
-	// engine/db.go's DeleteExpiredEvents doc comment). They are counted apart
-	// rather than summed because they are different tables and different
-	// operations; one counter reporting both would be a number that means two
-	// things.
-	if retentionDays > 0 {
-		cutoff := sweptAt.Add(-time.Duration(retentionDays) * 24 * time.Hour)
-		cleared, err := w.store.ClearExpiredCompactionState(w.ctx, cutoff)
-		if err != nil {
-			ownFailed = true
-			w.logger.ErrorContext(w.ctx, "retention: clear expired compaction state", "worker_id", w.id, "error", err)
-		} else if cleared > 0 {
-			w.Metrics.RecordCompactionStateCleared(w.ctx, cleared)
-			w.logger.InfoContext(w.ctx, "retention: cleared compaction state",
-				"worker_id", w.id, "count", cleared, "older_than", cutoff)
-		}
+			// The compaction-state half of the same cutoff, reported separately.
+			//
+			// It used to live inside DeleteExpiredEvents and its row count was thrown
+			// away, so the sweep logged "deleted 0" on runs where it had cleared
+			// thousands of workflow_instances rows -- and on a deployment where every
+			// terminal workflow is 'done', that "0" was structurally guaranteed,
+			// because finalize_workflow_status already purged those events. THIS IS
+			// NOT TRUE OF 'failed' WORKFLOWS (cleat#1016's claim that the event half
+			// "can never match" was wrong there -- see cleat#2038 and
+			// engine/db.go's DeleteExpiredEvents doc comment). They are counted apart
+			// rather than summed because they are different tables and different
+			// operations; one counter reporting both would be a number that means two
+			// things.
+			cleared, clearErr := w.store.ClearExpiredCompactionState(w.ctx, cutoff)
+			if clearErr != nil {
+				ownFailed = true
+				w.logger.ErrorContext(w.ctx, "retention: clear expired compaction state", "worker_id", w.id, "error", clearErr)
+			} else if cleared > 0 {
+				w.Metrics.RecordCompactionStateCleared(w.ctx, cleared)
+				w.logger.InfoContext(w.ctx, "retention: cleared compaction state",
+					"worker_id", w.id, "count", cleared, "older_than", cutoff)
+			}
+
+			return deleted, &cleared, errors.Join(err, clearErr)
+		})
 	}
-	if completedWorkflowRetentionDays > 0 {
-		cutoff := sweptAt.Add(-time.Duration(completedWorkflowRetentionDays) * 24 * time.Hour)
-		deleted, err := w.store.DeleteCompletedWorkflows(w.ctx, cutoff)
-		if err != nil {
-			ownFailed = true
-			w.logger.ErrorContext(w.ctx, "retention: error deleting completed workflows", "worker_id", w.id, "error", err)
-		} else if deleted > 0 {
-			w.Metrics.RecordWorkflowsPurged(w.ctx, deleted)
-			w.logger.InfoContext(w.ctx, "retention: deleted completed workflow rows", "worker_id", w.id, "count", deleted)
-		}
+	if windows.Completed.On {
+		cutoff := windows.Completed.cutoff(sweptAt)
+		_ = w.retentionArm(w.ctx, w.store, engine.RetentionArmCompleted, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+
+			deleted, err := w.store.DeleteCompletedWorkflows(w.ctx, cutoff)
+			if err != nil {
+				ownFailed = true
+				w.logger.ErrorContext(w.ctx, "retention: error deleting completed workflows", "worker_id", w.id, "error", err)
+			} else if deleted > 0 {
+				w.Metrics.RecordWorkflowsPurged(w.ctx, deleted)
+				w.logger.InfoContext(w.ctx, "retention: deleted completed workflow rows", "worker_id", w.id, "count", deleted)
+			}
+			return deleted, nil, err
+		})
 	}
 
 	// Dead-lettered workflows are deliberately excluded from the sweep above --
@@ -8038,29 +8628,53 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 	// for -- it is the run they most want to inspect -- so defaulting this on
 	// would silently reverse a documented decision on every existing
 	// deployment.
-	if deadLetterRetentionDays > 0 {
-		cutoff := sweptAt.Add(-time.Duration(deadLetterRetentionDays) * 24 * time.Hour)
-		deleted, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, cutoff)
+	if windows.DeadLetter.On {
+		cutoff := windows.DeadLetter.cutoff(sweptAt)
+		_ = w.retentionArm(w.ctx, w.store, engine.RetentionArmDeadLettered, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+
+			deleted, err := w.store.DeleteDeadLetteredWorkflows(w.ctx, cutoff)
+			if err != nil {
+				ownFailed = true
+				w.logger.ErrorContext(w.ctx, "retention: delete dead-lettered workflows", "worker_id", w.id, "error", err)
+			} else if deleted > 0 {
+				w.logger.InfoContext(w.ctx, "retention: deleted dead-lettered workflows",
+					"worker_id", w.id, "count", deleted, "older_than", cutoff)
+			}
+			return deleted, nil, err
+		})
+	}
+	// The change feed's own retention (cleat#4553): independent of the three flags above, and of whether any of them
+	// failed. Its failure does NOT set ownFailed: that flag's one consumer is the gate in front of the other tenants'
+	// pass, and a feed fault that keeps happening (a scan that times out, repeated deadlocks between workers) must not
+	// also stop every other tenant's run retention. A failed sweep leaves feedOn false, which skips the other tenants'
+	// feed arm and nothing else.
+	feedOn := false
+	if sw, ok := w.store.(engine.ChangeFeedSweeper); ok {
+		r, err := sw.SweepChangeFeed(w.ctx)
 		if err != nil {
-			ownFailed = true
-			w.logger.ErrorContext(w.ctx, "retention: delete dead-lettered workflows", "worker_id", w.id, "error", err)
-		} else if deleted > 0 {
-			w.logger.InfoContext(w.ctx, "retention: deleted dead-lettered workflows",
-				"worker_id", w.id, "count", deleted, "older_than", cutoff)
+			w.logger.ErrorContext(w.ctx, "retention: change feed sweep", "worker_id", w.id, "error", err)
+		} else {
+			feedOn = r.Enabled
+			if r.RowsDeleted > 0 || r.HeadsDeleted > 0 {
+				w.logger.InfoContext(w.ctx, "retention: swept the change feed", "worker_id", w.id,
+					"rows", r.RowsDeleted, "heads", r.HeadsDeleted, "low_water_xid", r.LowWater.XID, "low_water_seq", r.LowWater.Seq, "bound", r.Bound)
+			}
 		}
 	}
 	// The other tenants, each through its own store (cleat#3572), after the
 	// worker's own arms and only if none of them failed: a failure of THIS
 	// worker's database stops the sweep here, and everything below is about other
-	// tenants.
+	// tenants. The change feed's arm is not one of these: its failure skips only
+	// the other tenants' feed sweep (feedOn is false), so a fault in the feed
+	// cannot stop run retention.
 	if !ownFailed {
-		w.retentionOfOtherTenants(sweptAt, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays)
+		w.retentionOfOtherTenants(sweptAt, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays, feedOn, br)
 	}
 	w.Metrics.SetRetentionLastRunTimestamp(w.ctx, time.Now().Unix())
 }
 
 // retentionOfOtherTenants applies the same retention arms, with the same flags and
-// the same cutoffs, to every tenant other than the worker's own, each through that
+// individually resolved cutoffs, to every tenant other than the worker's own, each through that
 // tenant's own store.
 //
 // The arms scope themselves to their store's tenant (an explicit tenant_id
@@ -8071,47 +8685,74 @@ func (w *Worker) runRetentionSweepAt(sweptAt time.Time, retentionDays, completed
 // worker serving other tenants the default was not being applied to them.
 // Measured as cleat_app, cleat#3572.
 //
-// THE FLAGS ARE THE OPERATOR'S, NOT THE TENANT'S, and no per-tenant retention
-// setting exists (cleat#3707). Applying them to every tenant is what a dedicated
-// worker for that tenant would do. It also means that when workers of one
-// deployment run DIFFERENT retention flags, the SHORTEST window wins for every
-// tenant they all serve: any worker that serves a tenant deletes on its own
-// schedule.
+// READ: Each tenant resolves its own policy against the worker flags and the
+// database-wide bounds read once for this sweep.
 //
 // The arms are independent, as in the sweep for the worker's own store: one
 // failing for a tenant does not stop that tenant's other arms or any other tenant.
 // What was removed is counted across tenants into the same counters, with no
 // per-tenant label.
-func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int) {
-	var events, cleared, completed, deadLettered int64
-	w.sweepOtherTenants("retention", func(ctx context.Context, _ string, st engine.WorkflowStore) (int64, error) {
+//
+// The change feed's arm (cleat#4553) is gated on sweepFeed, the feed's own switch, and
+// not on the flags: its retention is change_feed_meta.retention, one value per
+// database. It runs in this same pass, so a tick opens each tenant's store once.
+func (w *Worker) retentionOfOtherTenants(sweptAt time.Time, retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays int, sweepFeed bool, supplied ...retentionBoundsResult) {
+	f := retentionFlags{retentionDays, completedWorkflowRetentionDays, deadLetterRetentionDays}
+	var br retentionBoundsResult
+	if len(supplied) > 0 {
+		br = supplied[0]
+	} else {
+		br = w.readRetentionBounds(f)
+	}
+	noRecorderLogged := false
+	var events, cleared, completed, deadLettered, feedRows, feedHeads int64
+	w.sweepOtherTenants("retention", func(ctx context.Context, tenantID string, st engine.WorkflowStore) (int64, error) {
+		windows := w.tenantRetentionWindows(ctx, st, f, br, tenantID)
 		var first error
 		note := func(err error) {
 			if err != nil && first == nil {
 				first = err
 			}
 		}
-		if retentionDays > 0 {
-			cutoff := sweptAt.Add(-time.Duration(retentionDays) * 24 * time.Hour)
-			n, err := st.DeleteExpiredEvents(ctx, cutoff)
-			events += n
-			note(err)
-			n, err = st.ClearExpiredCompactionState(ctx, cutoff)
-			cleared += n
-			note(err)
+		if windows.Events.On {
+			cutoff := windows.Events.cutoff(sweptAt)
+			note(w.retentionArm(ctx, st, engine.RetentionArmEvents, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+				n, err := st.DeleteExpiredEvents(ctx, cutoff)
+				events += n
+				c, clearErr := st.ClearExpiredCompactionState(ctx, cutoff)
+				cleared += c
+				return n, &c, errors.Join(err, clearErr)
+			}))
 		}
-		if completedWorkflowRetentionDays > 0 {
-			n, err := st.DeleteCompletedWorkflows(ctx, sweptAt.Add(-time.Duration(completedWorkflowRetentionDays)*24*time.Hour))
-			completed += n
-			note(err)
+		if windows.Completed.On {
+			cutoff := windows.Completed.cutoff(sweptAt)
+			note(w.retentionArm(ctx, st, engine.RetentionArmCompleted, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+				n, err := st.DeleteCompletedWorkflows(ctx, cutoff)
+				completed += n
+				return n, nil, err
+			}))
 		}
-		if deadLetterRetentionDays > 0 {
-			n, err := st.DeleteDeadLetteredWorkflows(ctx, sweptAt.Add(-time.Duration(deadLetterRetentionDays)*24*time.Hour))
-			deadLettered += n
-			note(err)
+		if windows.DeadLetter.On {
+			cutoff := windows.DeadLetter.cutoff(sweptAt)
+			note(w.retentionArm(ctx, st, engine.RetentionArmDeadLettered, cutoff, sweptAt, &noRecorderLogged, func() (int64, *int64, error) {
+				n, err := st.DeleteDeadLetteredWorkflows(ctx, cutoff)
+				deadLettered += n
+				return n, nil, err
+			}))
+		}
+		if sweepFeed {
+			if sw, ok := st.(engine.ChangeFeedSweeper); ok {
+				r, err := sw.SweepChangeFeed(ctx)
+				feedRows += r.RowsDeleted
+				feedHeads += r.HeadsDeleted
+				note(err)
+			}
 		}
 		return 0, first
 	})
+	if feedRows > 0 || feedHeads > 0 {
+		w.logger.InfoContext(w.ctx, "retention: swept the change feed of other tenants", "worker_id", w.id, "rows", feedRows, "heads", feedHeads)
+	}
 	if events > 0 {
 		w.Metrics.RecordEventsDeleted(w.ctx, events)
 		w.logger.InfoContext(w.ctx, "retention: deleted expired event rows of other tenants", "worker_id", w.id, "count", events)
@@ -8442,8 +9083,13 @@ func (w *Worker) failStrandedUpdates(wf *engine.WorkflowInstance, terminalStatus
 		return
 	}
 
-	reason := fmt.Sprintf("workflow %s reached terminal status %q with this update still pending, "+
-		"so it can never be handled", wf.ID, terminalStatus)
+	// cleat#4551 (READ from RejectPromise's signature and PromiseInfo, not run): the reason starts with a stable code and the terminal status,
+	// `update_stranded status=<status>: `, then the prose, unchanged. A prefix
+	// because a promise's rejection is one string (RejectPromise's errMsg,
+	// PromiseInfo.ErrorMsg) and has no field for a code; engine/updater.go's
+	// "the update ran but its outcome could not be stored: " is the precedent.
+	reason := fmt.Sprintf("update_stranded status=%s: workflow %s reached terminal status %q with this update still pending, "+
+		"so it can never be handled", terminalStatus, wf.ID, terminalStatus)
 
 	// upd.RequestID, not upd.UpdateName. cleat#1416 made a name reusable, so a
 	// workflow can strand SEVERAL requests sharing one -- and completing by
@@ -8462,9 +9108,11 @@ func (w *Worker) failStrandedUpdates(wf *engine.WorkflowInstance, terminalStatus
 			continue
 		}
 		// RejectPromise is keyed by promise ID alone and reports not-found
-		// rather than silently succeeding (#818), so a promise already settled
-		// by some other path logs rather than being overwritten.
-		if rErr := st.RejectPromise(ctx, upd.PromiseID, reason); rErr != nil {
+		// rather than silently succeeding (#818). A promise already settled by
+		// some other path is not overwritten (cleat#4662): it answers
+		// ErrPromiseAlreadySettled, which is the expected no-op here and is not
+		// logged as an error.
+		if rErr := st.RejectPromise(ctx, upd.PromiseID, reason); rErr != nil && !errors.Is(rErr, engine.ErrPromiseAlreadySettled) {
 			w.logger.ErrorContext(ctx, "error rejecting stranded update promise",
 				"worker_id", w.id, "workflow_id", wf.ID, "update_name", upd.UpdateName,
 				"promise_id", upd.PromiseID, "error", rErr)
@@ -9852,4 +10500,197 @@ func continuationVersion(ctx context.Context, st interface {
 		return 0, fmt.Sprintf("continue_as_new: version %d of %q was requested for the next run but is not deployed (or is deprecated); the run is failed rather than continued on version %d", requested, wf.DefName, wf.DefVersion), nil
 	}
 	return requested, "", nil
+}
+
+// heldMarkerFor returns the MarkHeld (mark true) or ClearHeld (mark false) function of a resident handle, or nil when this worker does not use the fast path or the run's store cannot
+// mark a run held. It is called for both halves at once, so they are nil together.
+func heldMarkerFor(w *Worker, store engine.WorkflowStore, wf *engine.WorkflowInstance, mark bool) func(ctx context.Context) error {
+	if w.heldReclaim() <= 0 {
+		return nil
+	}
+	m, ok := store.(engine.HeldRunMarker)
+	if !ok {
+		return nil
+	}
+	if mark {
+		return func(ctx context.Context) error { return m.MarkRunHeld(ctx, wf.ID, w.id, wf.Generation) }
+	}
+	return func(ctx context.Context) error { return m.ClearRunHeld(ctx, wf.ID, w.id, wf.Generation) }
+}
+
+// errHeldWakeRefused is what the wake gate returns to send a woken run back (it suspends, one replay) instead of resuming it.
+var errHeldWakeRefused = errors.New("held run's wake refused")
+
+// heldSlots is how the worker counts the in-flight runs that are not executing (cleat#4684). Every run in w.inflight is in exactly one state:
+//
+//   - held: its hold was admitted and has not ended; it is not executing and does not count against --concurrency;
+//   - waiting: its hold ended with a wake and it is blocked at the wake gate; it counts as executing for CLAIMS (so the claim loop cannot take the slot it waits for)
+//     but not in the gate's own predicate (C waiters with no running run would otherwise block one another);
+//   - running: anything else.
+//
+// claiming is the number of slots the claim loop has reserved between its count and its w.inflight.Store calls. w.inflight keeps every held run: the heartbeat, the
+// drain and ResidentSet.Drain/EvictAll all depend on that.
+//
+// Wake gate predicate, under mu: refuse (the run suspends) if the cap is 0 (the memory hard limit, where held runs are evicted too) or the worker is draining;
+// otherwise admit when running + claiming < cap.
+//
+// No deadlock: a waiter leaves by being admitted, refused, or its context ending. Running runs leave by finishing, suspending or entering a hold
+// (deregisterExecution and holdAdmittedFor signal), the claim pass ends by endClaim/setClaiming (signals), and none of them waits on a waiter. Waiters are not counted
+// in running, so with no running run and no claim in flight the first waiter to evaluate passes. A lost signal costs at most the poll interval (the gate's timer).
+//
+// The zero value is ready to use.
+type heldSlots struct {
+	mu       sync.Mutex
+	held     int           // guarded by mu
+	waiting  int           // guarded by mu
+	claiming int           // guarded by mu
+	changed  chan struct{} // guarded by mu; closed and dropped by signal(), made lazily
+}
+
+// signal wakes every waiter at the gate so it re-evaluates.
+func (h *heldSlots) signal() {
+	h.mu.Lock()
+	if h.changed != nil {
+		close(h.changed)
+		h.changed = nil
+	}
+	h.mu.Unlock()
+}
+
+// waitChanLocked returns the channel the next signal closes. The caller holds mu.
+func (h *heldSlots) waitChanLocked() <-chan struct{} {
+	if h.changed == nil {
+		h.changed = make(chan struct{})
+	}
+	return h.changed
+}
+
+// setClaiming only LOWERS the reservation, so an over-reservation can only be conservative. It signals only when the value fell, so the backstop at the top of the
+// dispatch loop does not wake waiters on every pass.
+func (h *heldSlots) setClaiming(n int) {
+	h.mu.Lock()
+	lowered := n < h.claiming
+	if lowered {
+		h.claiming = n
+	}
+	h.mu.Unlock()
+	if lowered {
+		h.signal()
+	}
+}
+
+// endClaim releases the whole reservation.
+func (h *heldSlots) endClaim() { h.setClaiming(0) }
+
+// reserveClaim is how many runs this pass may claim, at most max. It reserves them against the wake gate until the claimed runs are in w.inflight, so a held run woken
+// during the store round trip cannot take a slot the claim is about to fill.
+func (w *Worker) reserveClaim(max int) int {
+	h := &w.heldSlots
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// A WAITING run is not held, so it keeps its slot here: a claim cannot take the slot a woken run is waiting for.
+	executing := w.inflightCount() - h.held
+	if executing < 0 {
+		executing = 0
+	}
+	free := w.memoryController.DynamicConcurrency() - executing - h.claiming
+	if free <= 0 {
+		return 0
+	}
+	if free > max {
+		free = max
+	}
+	h.claiming = free
+	return free
+}
+
+// holdAdmittedFor returns the HoldAdmitted hook for one run: its hold was admitted, and until holdEndedFor's hook it stops counting against --concurrency. The run
+// keeps its w.inflight entry (the heartbeat and the drain need it).
+func (w *Worker) holdAdmittedFor(wf *engine.WorkflowInstance) func() {
+	return func() {
+		// Anything that can fail is done BEFORE the count is raised, so a panic here cannot leave it raised.
+		w.logger.Debug("held run released its executing slot", "workflow_id", wf.ID)
+		h := &w.heldSlots
+		h.mu.Lock()
+		h.held++
+		h.mu.Unlock()
+		h.signal() // a waiter may now fit: one fewer running
+		select {   // the claim loop may now claim (the same send as deregisterExecution)
+		case w.slotFreedCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// holdEndedFor returns the HoldEnded hook for one run. woke=false (sent back, cancelled, recheck failed): the run counts as executing again at once and the hook returns
+// nil. woke=true: the run counts as executing for claims at once and blocks until running+claiming < cap; it returns nil to resume, or an error to suspend (the context
+// ended, the worker is draining, or the cap is 0).
+func (w *Worker) holdEndedFor(wf *engine.WorkflowInstance) func(ctx context.Context, woke bool) error {
+	return func(ctx context.Context, woke bool) error {
+		h := &w.heldSlots
+		h.mu.Lock()
+		if !woke {
+			h.held--
+			h.mu.Unlock()
+			h.signal()
+			return nil
+		}
+		// held-- and waiting++ in ONE critical section: split, the gate could see waiting rise before held falls and two runs would take one slot.
+		h.held--
+		h.waiting++
+		ceiling := w.pollInterval
+		if ceiling <= 0 {
+			ceiling = time.Second
+		}
+		timer := time.NewTimer(ceiling)
+		defer timer.Stop()
+		for {
+			capNow := w.memoryController.DynamicConcurrency()
+			if capNow <= 0 || w.draining.Load() {
+				h.waiting--
+				h.mu.Unlock()
+				h.signal()
+				reason := "memory hard limit"
+				if w.draining.Load() {
+					reason = "draining"
+				}
+				w.logger.Debug("woken held run sent back", "workflow_id", wf.ID, "reason", reason)
+				return fmt.Errorf("%w: %s", errHeldWakeRefused, reason)
+			}
+			running := w.inflightCount() - h.held - h.waiting
+			if running < 0 {
+				running = 0
+			}
+			if running+h.claiming < capNow {
+				h.waiting--
+				h.mu.Unlock()
+				return nil
+			}
+			ch := h.waitChanLocked()
+			h.mu.Unlock()
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(ceiling)
+			var err error
+			select {
+			case <-ch:
+			case <-timer.C:
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-w.ctx.Done():
+				err = w.ctx.Err()
+			}
+			h.mu.Lock()
+			if err != nil {
+				h.waiting--
+				h.mu.Unlock()
+				h.signal()
+				return err
+			}
+		}
+	}
 }

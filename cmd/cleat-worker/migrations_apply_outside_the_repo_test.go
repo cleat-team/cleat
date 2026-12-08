@@ -94,7 +94,7 @@ func TestWorkerMigratesFromOutsideTheRepo(t *testing.T) {
 			worker.Process.Kill()
 			worker.Wait()
 		}
-		exec.Command("docker", "rm", "-f", containerName).Run()
+		exec.Command("docker", "rm", "-f", "-v", containerName).Run()
 		if t.Failed() {
 			t.Logf("worker output:\n%s", workerOut.String())
 		}
@@ -163,7 +163,7 @@ func startWorkerTestPostgres(t *testing.T) (dsn, containerName string) {
 	if out, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("docker run postgres: %v\n%s", err, out)
 	}
-	t.Cleanup(func() { exec.Command("docker", "rm", "-f", containerName).Run() })
+	t.Cleanup(func() { exec.Command("docker", "rm", "-f", "-v", containerName).Run() })
 
 	portOut, err := exec.Command("docker", "port", containerName, "5432/tcp").Output()
 	if err != nil {

@@ -193,7 +193,7 @@ func (s *PostgresStore) ExpireDeferPhases(ctx context.Context) (int, error) {
 }
 
 // mirrorExpiredDeferPhasePayloads mirrors ExpireDeferPhases' completed_at
-// write (migration 020, cleat#3245 Phase 3 step 3 piece F) onto
+// write (READ: completed_at is defined in migrations/postgres/001_schema.sql) onto
 // workflow_payloads for exactly the rows the lease UPDATE just touched: it
 // takes the ids that UPDATE returned rather than re-deriving the WHERE clause
 // against workflow_payloads, which by then no longer matches.

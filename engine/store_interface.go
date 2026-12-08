@@ -16,6 +16,9 @@ import (
 // overwrote the first, so "the approve signal" and "the approve delivery" were
 // the same row by construction.
 type SignalDelivery struct {
+	// Caller is the caller document's text, as DeliverSignalReceiptWithCaller stored it, and "" when the row has none. Nothing in engine decodes it (design row 8).
+	// `json:"-"` keeps it out of every marshalled form; showing it to a guest is a later task's job.
+	Caller string `json:"-"`
 	// ID orders the queue and identifies the row to ConsumeSignal. It is the
 	// table's surrogate key, monotonic per database.
 	ID int64
@@ -544,6 +547,11 @@ type WorkflowStore interface {
 	// ---- Version Management methods ----
 
 	// DeployWorkflowDef inserts or updates a workflow definition.
+	//
+	// It may return a *WorkflowDefUnchangedError (matched by errors.Is(err,
+	// ErrWorkflowDefUnchanged)), which is a SUCCESS: the bytes differ but the source
+	// digest matches what is deployed, so nothing was written and the deployed bytes
+	// were kept (cleat#4545). Callers must handle it before they report a failure.
 	DeployWorkflowDef(ctx context.Context, def *WorkflowDef) error
 
 	// ListWorkflowDefs returns all versions of a workflow, ordered by version DESC.

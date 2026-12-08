@@ -56,7 +56,7 @@ func TestADryRunReportsWithoutDeleting(t *testing.T) {
 	id := "rdr-" + stamp
 
 	// CLAIM ONLY THIS TEST'S RUN (cleat#3603). ClaimWorkflow takes the next ready run on the store's task
-	// queues, and the suite database is shared by every test in the package and persists between runs, so
+	// queues, and the suite database is shared by every test in the package for the whole run, so
 	// a run another test left `ready` on the default queue would be claimed and finalized INSTEAD of the
 	// one seeded here. The seeded row would then never complete, and whether the test still passed would
 	// depend on whether the stranger's finalized row happened to match the preview too -- which it does or

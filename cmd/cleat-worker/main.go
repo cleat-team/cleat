@@ -460,6 +460,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := validateHeldReclaimAfter(*heldReclaimAfter, *heartbeatInterval); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if err := validateReclaimTimeout(*reclaimTimeout, *heartbeatInterval); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -480,6 +484,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if err := validateIdlePassPeriod(*idlePassPeriod); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	// Before anything else, and before any database is needed: --verify-backend
 	// answers "does this binary have the wasmtime backend?" and exits.
@@ -492,6 +500,63 @@ func main() {
 	// database, a config file, or reading the source. See IMPROVEMENT-PLAN 3.315.
 	if *listPlugins {
 		os.Exit(runListPlugins(os.Stdout))
+	}
+
+	// --api-key-file is validated here, after the two modes that answer without a
+	// database or configuration and before anything that opens one. Refusing
+	// before the logger and before any database work is what makes "refused at
+	// startup" true: the create arm registers a live key before it writes the
+	// file, so a bookkeeping error found later would mint an unreachable key on
+	// every boot.
+	//
+	// An existing file is checked whenever the flag names it, because the
+	// operator asked for it to be used -- including without --api-addr. The
+	// directory checks belong to the create arm, which needs a worker serving an
+	// authenticated API (see the flag's own comment), so they are gated on the
+	// same condition.
+	var apiKeyFromFile string
+	if *apiKeyFile != "" {
+		k, err := readAPIKeyFile(*apiKeyFile)
+		switch {
+		case err == nil:
+			apiKeyFromFile = k
+		case errors.Is(err, fs.ErrNotExist):
+			// A dangling symlink stats as absent but cannot be created through:
+			// O_CREATE|O_EXCL fails EEXIST on the link, so without this clause
+			// every boot registers a key, fails to write, and asks for a restart
+			// that fails the same way. Name the link, once.
+			if li, lerr := os.Lstat(*apiKeyFile); lerr == nil {
+				fmt.Fprintf(os.Stderr, "refusing to start: --api-key-file %q is a symbolic link that does not resolve to a file (mode %s); remove it or point it at the key\n", *apiKeyFile, li.Mode())
+				os.Exit(1)
+			}
+			if *apiAddr != "" && *requireAuth {
+				dir := filepath.Dir(*apiKeyFile)
+				di, derr := os.Stat(dir)
+				switch {
+				case derr != nil:
+					fmt.Fprintf(os.Stderr, "refusing to start: --api-key-file %q: cannot use its directory %q: %v\n", *apiKeyFile, dir, derr)
+					os.Exit(1)
+				case !di.IsDir():
+					fmt.Fprintf(os.Stderr, "refusing to start: --api-key-file %q: %q is not a directory\n", *apiKeyFile, dir)
+					os.Exit(1)
+				}
+				// A directory the worker cannot write is the same hazard as a
+				// missing one: the create arm registers the key first, so EACCES
+				// at write time leaves a live key whose value is recorded nowhere,
+				// once per boot. Probe it now, with stdlib only, and refuse.
+				probe, perr := os.CreateTemp(dir, ".cleat-api-key-probe-*")
+				if perr != nil {
+					fmt.Fprintf(os.Stderr, "refusing to start: --api-key-file %q: cannot create a file in its directory %q: %v\n", *apiKeyFile, dir, perr)
+					os.Exit(1)
+				}
+				probeName := probe.Name()
+				probe.Close()
+				os.Remove(probeName)
+			}
+		default:
+			fmt.Fprintf(os.Stderr, "refusing to start: %v\n", err)
+			os.Exit(1)
+		}
 	}
 
 	// Every mode below -- including --migrate-only and --generate-api-key,
@@ -533,6 +598,16 @@ func main() {
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	logger.InfoContext(context.Background(), "starting worker", "worker_id", workerID, "concurrency", *concurrency)
+
+	// The block that creates a key lives inside `if *apiAddr != ""` and
+	// `if *requireAuth`, so this flag does nothing without both. Say so once,
+	// where an operator will see it. The file's shape is still checked above,
+	// unconditionally: that half is a refusal, not a behaviour of the API.
+	if *apiKeyFile != "" && (*apiAddr == "" || !*requireAuth) {
+		logger.WarnContext(context.Background(),
+			"--api-key-file has no effect without an authenticated API: the worker only creates or uses the key file under --api-addr and --require-auth (the file's shape is still checked at startup)",
+			"worker_id", workerID, "path", *apiKeyFile, "api_addr", *apiAddr, "require_auth", *requireAuth)
+	}
 
 	if *disableChecksumVerification {
 		logger.InfoContext(context.Background(), "checksum verification disabled", "worker_id", workerID)
@@ -1592,14 +1667,37 @@ func main() {
 		logger.Error("--service-endpoints is not usable", "error", seErr)
 		os.Exit(1)
 	}
-	if len(serviceEndpoints) > 0 {
-		names := make([]string, 0, len(serviceEndpoints))
-		for n := range serviceEndpoints {
-			names = append(names, n)
+	// --services-file is merged HERE, before any caller is built and before
+	// --ambiguity-lookup and --idempotency-key-ops are validated, so every one
+	// of them resolves against the merged set.
+	if *servicesFileFlag != "" {
+		fileDecls, err := loadServicesFile(*servicesFileFlag)
+		if err != nil {
+			logger.Error("--services-file is not usable", "error", err)
+			os.Exit(1)
 		}
-		sort.Strings(names)
-		logger.Info("service endpoints registered", "services", strings.Join(names, ","))
+		merged, err := mergeServiceDecls(serviceEndpoints, fileDecls)
+		if err != nil {
+			logger.Error("--services-file is not usable", "error", err)
+			os.Exit(1)
+		}
+		serviceEndpoints = merged
 	}
+	// A per-service timeout may not exceed the worker's own call-timeout cap,
+	// which is derived from --heartbeat and is the longest a workflow-blocking
+	// call may wait. Unconditional and a top-level statement of main, so it runs
+	// whether or not the flag is set; the assignment form is what
+	// TestMainChecksTheDeclaredTimeoutCap scans for. (The neighbouring
+	// TestMainChecksTheServiceFlagsAgainstTheDeclarations scans for
+	// validateServiceFlagsAgainstDecls, a different call.)
+	svcLimitsErr := validateServiceDeclLimits(serviceEndpoints, durableCallClientTimeout(*heartbeatInterval))
+	if svcLimitsErr != nil {
+		logger.Error("a declared service exceeds the call-timeout cap", "error", svcLimitsErr)
+		os.Exit(1)
+	}
+	// ALWAYS LOGGED, zero services included: the hash is what two workers
+	// compare to prove they carry the same declarations.
+	logger.Info("service declarations", "count", len(serviceEndpoints), "services", serviceDeclsSummary(serviceEndpoints), "hash", serviceDeclsHash(serviceEndpoints))
 
 	// cleat#1984. Parsed and validated at boot, same reasoning as
 	// --service-endpoints above: a malformed or wired-to-nothing lookup is a
@@ -1646,7 +1744,23 @@ func main() {
 		logger.Info("idempotency-key replay registered", "operations", strings.Join(keys, ","), "retention", idempotencyKeyRetention.String())
 	}
 
+	// After --service-endpoints, --services-file, --ambiguity-lookup and
+	// --idempotency-key-ops are ALL parsed. Unconditional and a top-level
+	// statement of main, so it runs when either flag is unset; the assignment
+	// form is what TestMainChecksTheServiceFlagsAgainstTheDeclarations scans for.
+	svcFlagErr := validateServiceFlagsAgainstDecls(serviceEndpoints, ambiguityLookup, idempotencyKeyOps)
+	if svcFlagErr != nil {
+		logger.Error("service flags are not usable", "error", svcFlagErr)
+		os.Exit(1)
+	}
+
 	egressAllow := &engine.TenantEgressStore{DB: db, Dialect: engine.Dialect(*driver)}
+
+	// cleat#4515 S4: the per-tenant service-grant lookup. Same construction as
+	// egressAllow above, and for the same reason: reads are scoped by an
+	// explicit tenant_id predicate, and admin.tenant_service_grants deliberately
+	// has no row-level policy.
+	serviceGrants := &engine.ServiceGrantStore{DB: db, Dialect: engine.Dialect(*driver)}
 
 	// cleat#1565: egress needs BOTH the operator's permission and the
 	// requesting tenant's. This is the operator half, and it is one policy for
@@ -1749,6 +1863,17 @@ func main() {
 		// HostResolver. cleat#2534.
 		SetTenantSuspended: func(ctx context.Context, tenantID uuid.UUID, suspended bool) error {
 			return authResolver.SetTenantSuspended(ctx, tenantID, suspended)
+		},
+		// READ (plugin.Environment, engine/mysql_store.go): the host must open the
+		// requested tenant's store; the plugin pool cannot read its policy.
+		// UNMEASURED: the cost of opening a store on each cache miss.
+		ReadAuditLevels: func(ctx context.Context, tenantID uuid.UUID) (plugin.AuditReadLevels, error) {
+			st, lease, err := factory.OpenStore(ctx, tenantID.String())
+			if err != nil {
+				return plugin.AuditReadLevels{}, err
+			}
+			defer func() { _ = lease.Close() }()
+			return readAuditLevelsFromStore(ctx, st)
 		},
 		Done:       ctx.Done(),
 		Dialect:    plugin.Dialect(factory.Dialect()),
@@ -1948,6 +2073,8 @@ func main() {
 		logger.InfoContext(context.Background(), "migrations complete", "worker_id", workerID)
 		os.Exit(0)
 	}
+
+	reportChangeFeedOnShards(ctx, logger, workerID, shardMigrationTargets)
 
 	// cleat#2324: now that the schema is current (migrated or verified
 	// above), ask whether this database has ever had payload encryption
@@ -2505,6 +2632,8 @@ func main() {
 			"grow_hold_down", connectionShareGrowHoldDown)
 	}
 
+	// The channel is created here so the Worker's nudger and its dispatch loop hold the same one (cleat#4491).
+	timerWakeCh := make(chan struct{}, 1)
 	w := &Worker{
 		Metrics:          metricsInstance,
 		id:               workerID,
@@ -2522,6 +2651,7 @@ func main() {
 		taskQueues:                       taskQueues,
 		claimAcrossTenants:               *claimAcrossTenants,
 		claimTenantsPerTick:              *claimTenantsPerTick,
+		idlePassPeriod:                   *idlePassPeriod,
 		concurrency:                      *concurrency,
 		maxReclaimPerTick:                *maxReclaimPerTick,
 		unservableBackoff:                *unservableBackoffFlag,
@@ -2532,6 +2662,7 @@ func main() {
 		heartbeatInterval:                *heartbeatInterval,
 		membershipLastBeat:               registeredAt,
 		reclaimTimeout:                   *reclaimTimeout,
+		heldReclaimFlag:                  *heldReclaimAfter,
 		flushRetryWindow:                 *flushRetryWindow,
 		privateHosts:                     pluginPrivateHosts,
 		serviceEndpoints:                 serviceEndpoints,
@@ -2539,6 +2670,7 @@ func main() {
 		idempotencyKeyOps:                idempotencyKeyOps,
 		idempotencyKeyRetention:          *idempotencyKeyRetention,
 		egressAllow:                      egressAllow,
+		serviceGrants:                    serviceGrants,
 		secrets:                          secretStore,
 		deploymentSecrets:                deploymentSecretStore,
 		secretsRing:                      secretsRing,
@@ -2606,6 +2738,10 @@ func main() {
 		encryptSensitivePayloads:         *encryptSensitivePayloads,
 		drainCh:                          make(chan struct{}),
 		parentWakeCh:                     make(chan struct{}, 1),
+		timerWakeCh:                      timerWakeCh,
+		timerNudge:                       newDispatchNudger(timerWakeCh),
+		reclaimWakeCh:                    make(chan struct{}, 1),
+		slotFreedCh:                      newSlotFreedChannel(),
 		notifyCh:                         notifyCh,
 		flusherRegistry:                  flusherRegistry,
 		db:                               db,
@@ -2633,6 +2769,8 @@ func main() {
 	}
 	mc := NewMemoryController(monitor, store, workerID, *concurrency, *memorySoftLimit, *memoryHardLimit)
 	mc.logger = logger
+	// At most one COUNT(*) over the ready leases per --poll, however often the dispatch loop passes (cleat#4311).
+	mc.queueDepthEvery = *pollInterval
 	if err := mc.LoadEstimates(ctx, defaultTenantID); err != nil {
 		logger.WarnContext(context.Background(), "failed to load memory estimates", "worker_id", workerID, "error", err)
 	}
@@ -2853,35 +2991,49 @@ func main() {
 			// unqualified name resolves to dbo, and dbo is the one nothing
 			// writes. So this counted rows in an always-empty table and
 			// concluded a key needed generating on every start.
-			keyCountQuery := liveAPIKeyCountQuery(*driver)
-			var keyCount int
-			if err := db.QueryRowContext(ctx, keyCountQuery).Scan(&keyCount); err != nil {
-				// ERROR, not WARN: if this query fails the auth middleware
-				// reads the same table on every request, so the API is
-				// unusable rather than merely missing a convenience.
-				logger.ErrorContext(context.Background(),
-					"cannot read the API key table; authentication will not work and no startup key will be generated",
-					"worker_id", workerID, "query", keyCountQuery, "error", err)
-			} else if keyCount == 0 {
-				key := auth.GenerateAPIKey()
-				defaultTenantID := uuid.MustParse("00000000-0000-0000-0000-000000000000")
-				ts, tsErr := auth.NewTenantStoreForDialect(db, *driver)
-				switch {
-				case tsErr != nil:
-					logger.WarnContext(context.Background(), "cannot auto-generate an API key", "worker_id", workerID, "error", tsErr)
-				default:
-					if err := ts.CreateAPIKey(ctx, defaultTenantID, "auto-generated startup key", key); err != nil {
+			// The flag path takes over both arms: use the file when it exists,
+			// create and register one when it does not. The count query exists
+			// only for the legacy arm's gate, so it is not run when the flag is
+			// set -- otherwise its failure message would claim no key is being
+			// generated while the create arm is about to generate one.
+			tenantID := uuid.MustParse(defaultTenantID)
+			if *apiKeyFile != "" {
+				if apiKeyFromFile != "" {
+					// Never registers: the value came from the file, and
+					// re-inserting it would resurrect a deliberately revoked key
+					// (ResolveAPIKey cannot tell revoked from never-existed) and
+					// CreateAPIKey has no UNIQUE on key_hash.
+					reportAPIKeyFileLiveness(ctx, *apiKeyFile, apiKeyFromFile, workerID, tenantID,
+						authResolver.ResolveTenantFromAPIKey, logger)
+				} else if _, err := createStartupAPIKeyFile(ctx, *apiKeyFile, auth.GenerateAPIKey,
+					func(ctx context.Context, k string) error {
+						return authResolver.CreateAPIKey(ctx, tenantID, "created by --api-key-file", k)
+					}, os.Stdout); err != nil {
+					// The value is never printed in this mode, so a failed insert
+					// leaves nothing recoverable: continuing would hand every app
+					// a key that 401s.
+					logger.ErrorContext(ctx,
+						"cannot create the API key file; the worker will not start with a key it cannot register",
+						"worker_id", workerID, "path", *apiKeyFile, "error", err)
+					os.Exit(1)
+				}
+			} else {
+				keyCountQuery := liveAPIKeyCountQuery(*driver)
+				var keyCount int
+				if err := db.QueryRowContext(ctx, keyCountQuery).Scan(&keyCount); err != nil {
+					// ERROR, not WARN: if this query fails the auth middleware
+					// reads the same table on every request, so the API is
+					// unusable rather than merely missing a convenience.
+					logger.ErrorContext(context.Background(),
+						"cannot read the API key table; authentication will not work and no startup key will be generated",
+						"worker_id", workerID, "query", keyCountQuery, "error", err)
+				} else if keyCount == 0 {
+					key := auth.GenerateAPIKey()
+					if err := authResolver.CreateAPIKey(ctx, tenantID, "auto-generated startup key", key); err != nil {
 						logger.WarnContext(context.Background(), "failed to auto-generate API key", "worker_id", workerID, "error", err)
-						break
+					} else {
+						printAutoGeneratedKeyBanner(os.Stdout, key, tenantID)
 					}
-					fmt.Println()
-					fmt.Println("=== CLEAT API KEY (auto-generated — no keys were configured) ===")
-					fmt.Printf("Key:       %s\n", key)
-					fmt.Printf("Tenant ID: %s\n", defaultTenantID)
-					fmt.Println()
-					fmt.Println("Store this key securely. It will NOT be shown again.")
-					fmt.Printf("Use it in the Authorization header: Authorization: Bearer %s\n", key)
-					fmt.Println()
 				}
 			}
 		} else {
@@ -3161,6 +3313,22 @@ func validateReclaimTimeout(reclaim, heartbeat time.Duration) error {
 				"runs from workers that are alive and checking in normally.\n"+
 				"Raise --reclaim-timeout to at least %v, or lower --heartbeat.",
 			reclaim, heartbeat, floor, floor)
+	}
+	return nil
+}
+
+// validateHeldReclaimAfter refuses a --held-reclaim-after below minimumHeldReclaimAfter(heartbeat): shorter than that, a worker whose heartbeat was merely late (one failed and
+// retried call) would have its held runs reclaimed. 0 derives it and a negative value turns the fast path off; neither is checked. Refused, not clamped, for the reason
+// validateReclaimTimeout gives.
+func validateHeldReclaimAfter(held, heartbeat time.Duration) error {
+	if held <= 0 {
+		return nil
+	}
+	if floor := minimumHeldReclaimAfter(heartbeat); held < floor {
+		return fmt.Errorf(
+			"--held-reclaim-after %v is below the minimum safe window for --heartbeat %v (%v).\n"+
+				"Raise --held-reclaim-after to at least %v, lower --heartbeat, or pass a negative value to turn the held-run fast path off.",
+			held, heartbeat, floor, floor)
 	}
 	return nil
 }

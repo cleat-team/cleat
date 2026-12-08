@@ -181,7 +181,7 @@ fills its fields before testing the sentinel.
 
 | host call | result layout | bit 31 lands in |
 |---|---|---|
-| `cleat_call`, `cleat_call_retry`, `cleat_call_heartbeat`, `plugin_call`, `plugin_call_streaming`, `cleat_wait_for_event` | `responseLen` 40-63, `callErrorCode` 8-39, `errCode` 0-7 | `callErrorCode` |
+| `cleat_call`, `cleat_call_retry`, `cleat_call_heartbeat`, `plugin_call`, `plugin_call_streaming`, `cleat_wait_for_event`, `cleat_wait_for_event_resumable` | `responseLen` 40-63, `callErrorCode` 8-39, `errCode` 0-7 | `callErrorCode` |
 | `cleat_child_workflow`, `cleat_child_workflow_with_options`, `cleat_side_effect`, `cleat_side_effect_recorded`, `cleat_fetch`, `cleat_schedule_cron`, `cleat_start_detached`, `cleat_create_promise`, `cleat_set_scope` | upper field 32-63, `errCode` 0-31 | `errCode` (top bit) |
 | `cleat_await_signals` | `sigNameLen` 48-63, `payloadLen` 32-47, `timedOut` 16-31, `errCode` 0-15 | `timedOut` |
 | `cleat_await_promise` | `resultLen` 32-63, `timedOut` 16-31, `errCode` 0-15 | `timedOut` |
@@ -1140,9 +1140,23 @@ original run is therefore not delivered at an earlier step.
 | `out_ptr` | `i32` | Output buffer pointer |
 | `out_max_len` | `i32` | Output buffer capacity |
 
-The buffer receives a JSON object `{"name","payload","request_id"}`. One buffer
-rather than three out-params: three lengths plus a found flag do not fit an
-`i64` alongside each other.
+The buffer receives a JSON object `{"name","payload","request_id"}`, **plus an
+optional `"caller"` key, always the last key, present only when the update has a
+recorded caller** (cleat#4514). One buffer rather than three out-params: three
+lengths plus a found flag do not fit an `i64` alongside each other.
+
+`caller` is opaque JSON the host writes, and a guest that does not know it
+**must ignore it**. In this release its value is an object `{"sub":"<subject>"}`
+— the authenticated subject the edge resolved when the request arrived (`key:<id>`
+for an API key, `operator:<id>`, an OAuth session's subject, or `workflow:<id>`
+for a run-to-run delivery). It is not a verified end user; see
+`docs/reference/sdk-api.md`. Verified-identity (`obo`) fields are reserved and
+are **not written in this release**.
+
+The key is **additive and optional**, so `CurrentABIVersion` is unchanged: it
+bumps for a new import, a changed arity or a changed layout, and this is none of
+those — a JSON key inside an existing call. A guest built against ABI 1 that
+ignores the key and one that reads it are both correct.
 
 **Return packing:**
 
@@ -2044,6 +2058,7 @@ The Rust implementation at `examples/rust-workflow/src/` serves as a reference f
 
 | Version | Date | Changes |
 |---|---|---|
+| — | 2026-12-05 | **`cleat_poll_update`'s envelope carries the caller.** The buffer is `{"name","payload","request_id"}` plus an optional `"caller"` key, always last, present only when the update has a recorded caller (cleat#4514). Additive and optional: a guest that ignores it is unaffected, and `CurrentABIVersion` is unchanged. The Go and Python SDKs gain `UpdateCaller()` / `update_caller()`; the other SDKs' accessors are not in this release. |
 | — | 2026-11-19 | **`cleat_signal_workflow` now reports a refused delivery** (cleat#4102). The signal store's error used to be logged and dropped and the call returned 0. It now returns `errCode` 3 (delivery failed, retryable) or 4 (target not found, terminal, identical for a foreign and a nonexistent target) in the existing result word, delivers BEFORE recording, and records the outcome so replay returns it; the authorization refusal (`errCode` 2) is recorded the same way. Delivery is at-least-once. No signature changes. |
 | — | 2026-11-19 | **`cleat_await_promise`: a `timeout_ms` of zero or less now means do not wait** (cleat#4144). It used to suspend the run with a deadline of now, so every wake suspended again (the cleat#1331 loop). An already-settled promise is still returned; a pending one reports `timedOut` at once. The outcome is recorded as one event and a replay returns it from the record, never from a fresh look at the store; the same now holds for a `cleat_await_signals` of zero or less, which used to record nothing and, on replay, ran every durable call recorded after the poll a second time (cleat#4153; both defects are in v0.5.0). No signature change. |
 | — | 2026-11-18 | **`cleat_delete_cron` now returns the stop sentinel** (cleat#4083). A defer segment's workflow body, past recorded history, deleted a schedule from a real store; `DeleteCron` now consults `stopBeforeNewWork` like `ScheduleCron`. Its layout is `errCode` only, so bit 31 is the top bit of `errCode` and a guest that decodes first reads a refused delete as an error code, or, in a one-byte decoder, as success. §2.56 is unchanged. Added to the table above; re-derived with the query below, which differed from the table by exactly this one call. |
@@ -2243,3 +2258,39 @@ whole budget and then report a timeout for what is a plugin defect.
 `await_signals`, `signal_received`, `plugin_call` -- because every attempt routes through the
 fresh/replay dispatcher and every wait through `cleat_await_signals`' own replay arm. No new event
 type is introduced.
+
+#### 2.61 `cleat_wait_for_event_resumable`
+
+`cleat_wait_for_event` (section 2.60) with two more parameters and one more outcome. Where `cleat_wait_for_event` waits through an update that arrives inside the wait and handles the update only when the wait returns, this call returns **call-error code 9 with error code 0** ("an update is pending", **not a failure**) at the wake that follows the update inside a slice of the wait, or, for an update already pending when a slice expires (or when the wait starts), at that wake, which may be well after the update arrived. The guest runs its ordinary update dispatch and calls again with the deadline and attempt it was handed, so the wait still ends at the deadline the guest first asked for.
+
+```
+(func (import "env" "cleat_wait_for_event_resumable")
+  (param i32 i32 i32 i32 i32 i32 i32 i32 i64 i64 i64 i32 i32)
+  (result i64))
+```
+
+| Param | Type | Description |
+|---|---|---|
+| `plugin_ptr` .. `names_len` | `i32` x8 | as `cleat_wait_for_event` |
+| `timeout_ms` | `i64` | total budget for the whole wait; used only when `deadline_ms` is 0 |
+| `deadline_ms` | `i64` | 0 on a first call; on a resumed call, the absolute durable deadline the previous outcome returned, used unchanged |
+| `start_attempt` | `i64` | the recheck schedule's index to continue from; 0 on a first call, and on a resumed call the `K` the previous outcome returned |
+| `out_ptr` | `i32` | Output buffer -- receives the claimed event, or `D,K` on code 9 |
+| `out_max_len` | `i32` | Output buffer capacity (1048576) |
+
+**Return packing:** the `cleat_call` layout -- `responseLen` 40-63, `callErrorCode` 8-39, `errCode` 0-7. A claim, a timeout and every failure are reported exactly as `cleat_wait_for_event` reports them.
+
+**The interrupted outcome.** `callErrorCode` 9 with `errCode` 0. The buffer holds `D,K` in decimal text, so the generated adapter parses it without a JSON decoder: `D` is the absolute durable deadline of the wait, which is unchanged however many times it is interrupted, and `K` is the attempt the next call continues from. What the guest's update poll then meets depends on which check answered:
+
+- **After check I (an update inside a slice):** the interrupted slice's await row is left unconsumed, so the poll lands on it and delivers the update, marked as one that interrupted a wait. The resumed call's first await takes the interrupted slice's deadline (the wait carry), so it finishes that slice, and the slice after it is `K+1`.
+- **After check F (an update pending before a slice's await is recorded):** no await row was recorded for the slice. The poll is a plain poll at the end of the history and delivers the update from the host's own read, not marked. Nothing is carried. The resumed call claims again at `K`, the attempt whose claim found nothing, and that attempt's slice follows.
+
+**When it is returned** (a call that linked this import only). In both cases an update request is pending, no update is open in this execution, the worker is not stopping and the run is not in a defer segment.
+
+- **Inside a slice (check I):** the claim found nothing, and the await row for the slice is the last visible row of the history, unanswered and unexpired.
+- **Before a slice's await is recorded (check F):** the claim found nothing, time is left, and no await row has been recorded for the slice (the call is at the end of the history). This includes the wait's very first claim, when no slice has expired yet, so an update already pending when the wait starts takes it, and so does a slice that has already expired (check I declines an expired await row, so only F can take it).
+- A deferred function the host itself runs at the end of a run is not refused by the defer-segment condition, so either check may apply inside it. A wait made inside an update handler is that handler's own and is not interrupted by its own request. A host with no update store never interrupts a wait fresh.
+
+**Replay** of check F decides from the history and never reads the store; check I is replayed when the slice's `await_signals` row is followed by an `update_received` row marked as interrupting a wait; check F when the claim's `plugin_call` row is followed directly by an unmarked `update_received` row. A store that was emptied, or that holds a different request, changes neither. Check F's replay does not need an update store at all, so a host with none (`cleatctl replay`) replays it. **Check I is not replayed on a host with no update store**: `checkIAt` declines, the await row replays alone as a timeout, and the call ends in `replay divergence at step 2: expected plugin_call, got update_received` (MEASURED 2026-12-03, `TestAnInterruptedWaitForEventIsReplayedOnAHostWithNoUpdateStore/I`). That is the behaviour of part 1's check and is not changed here. An operator's audit row does not count as a row. No new event type is introduced.
+
+**A guest that links only `cleat_wait_for_event` is never handed code 9**: the old export runs the same loop without the check. A guest built with an SDK that imports this call needs a worker that registers it (a module that imports what the worker lacks fails to instantiate).

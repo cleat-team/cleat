@@ -523,7 +523,7 @@ func TestAnAnchorRecordedEarlierStillVerifiesAnHonestLaterExport(t *testing.T) {
 
 		// Retention removes rows 1..6, and the floor moves past the old anchors.
 		cutoff := e.tsOf(tenant, 6).Add(time.Microsecond)
-		if n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff); err != nil || n != 6 {
+		if n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff, streamAccess); err != nil || n != 6 {
 			t.Fatalf("the sweep removed %d rows, %v", n, err)
 		}
 		swept, cps, _ := export()
@@ -635,7 +635,7 @@ func TestAnUnchainedCountRecordedEarlierIsACeilingAcrossASweep(t *testing.T) {
 		head := fmt.Sprintf("%d:%s", cp0.HeadSeq, cp0.HeadHash)
 		// A sweep removes the older legacy row only.
 		cutoff := time.Now().Add(-150 * 24 * time.Hour).UnixMicro()
-		if n, err := e.plugin().retainUnchained(plugin.ForTenant(context.Background(), tenant), tenant, cutoff); err != nil || n != 1 {
+		if n, err := e.plugin().retainUnchainedStream(plugin.ForTenant(context.Background(), tenant), tenant, cutoff, streamAccess); err != nil || n != 1 {
 			t.Fatalf("the sweep removed %d unchained rows, %v; want 1", n, err)
 		}
 		_, after := e.get(p, tenant, "/audit/export")

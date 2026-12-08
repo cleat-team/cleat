@@ -102,14 +102,15 @@ var rustCallsTheHostCanRefuse = []sdkRefusableCall{
 	// plugin_call goes through step, so its refusal is the dispatcher's and the host method is the site (cleat#4152, G3).
 	{"plugin_call", "PluginCall"},
 	{"plugin_call_streaming", "PluginCallStreaming"},
-	{"await_signals_ms", "DurableAwaitSignals"},
+	{"await_signals_ms", "durableAwaitSignals"},
 	// AwaitPromise is a stop site through suspendingAwaitResult rather than
 	// stopBeforeNewWork (cleat#3383): a fresh await that has to wait answers with
 	// the sentinel, and bit 31 lands inside this layout's timed-out field.
 	{"await_promise_ms", "AwaitPromise"},
 	// wait_for_event_ms, not wait_for_event: the latter delegates, so the stop
 	// guard lives in the _ms form -- the same shape as await_signals_ms above.
-	{"wait_for_event_ms", "WaitForEvent"},
+	{"wait_for_event_ms", "waitForEventLoop"},           // the old-import path, kept for a guest whose updates this SDK does not dispatch (cleat#4539; READ: crates/cleat-sdk/src/updates.rs dispatch_is_inert)
+	{"wait_for_event_resumable_ms", "waitForEventLoop"}, // the one call of cleat_wait_for_event_resumable; wait_for_event_ms's loop calls it (cleat#4539)
 	{"acquire_lock_ms", "AcquireLock"},
 	{"poll_update", "DurablePollUpdate"},
 	{"complete_update", "DurableCompleteUpdate"},

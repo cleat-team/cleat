@@ -121,9 +121,16 @@ var crossTenantLedger = map[string]bypassKind{
 	// Cutoffs that belong to no tenant.
 	// cleat#2047: retention became a per-tenant loop, so the DELETEs no longer cross
 	// tenants; only the list of tenants that have an expired row does.
-	"plugins/auditlog/background.go:(*Plugin).expiredTenants":       kindGlobalSweep,
-	"plugins/blobstore/background.go:(*Plugin).Run":                 kindGlobalSweep,
-	"plugins/eventstore/background.go:(*Plugin).Run":                kindGlobalSweep,
+	"plugins/auditlog/background.go:(*Plugin).expiredTenants": kindGlobalSweep,
+	"plugins/blobstore/background.go:(*Plugin).Run":           kindGlobalSweep,
+	"plugins/eventstore/background.go:(*Plugin).Run":          kindGlobalSweep,
+	// cleat#4518 S4: expired append dedup tokens are deleted by AGE with no
+	// tenant dimension -- "which tokens anywhere have expired" is the
+	// predicate. The bypass lives in sweepDedupTokens, not Run, for the
+	// cleat#2340 reason above: a direct sweepDedupTokens(ctx) call is how the
+	// scan is unit-tested, and marking only in Run would leave that call
+	// unscoped.
+	"plugins/eventstore/background.go:(*Plugin).sweepDedupTokens":   kindGlobalSweep,
 	"plugins/ratelimiter/background.go:(*Plugin).pruneRateCounters": kindGlobalSweep,
 	// cleat#2340: abandoned OAuth logins, cut off by expires_at with no
 	// tenant dimension -- token_hash IS NULL is what scopes it to
@@ -137,6 +144,12 @@ var crossTenantLedger = map[string]bypassKind{
 	// directly with an unmarked ctx and get zero rows back with no error --
 	// see sweep's own doc comment.
 	"plugins/tenantlifecycle/background.go:(*Plugin).sweep": kindGlobalSweep,
+	// cleat#4518 S3: expired dedup tokens are deleted by AGE with no tenant
+	// dimension -- "which tokens anywhere have expired" is the predicate. The
+	// bypass lives in sweep, not Run, for the cleat#2340 reason above: a direct
+	// sweep(ctx) call is how the scan is unit-tested, and marking only in Run
+	// would leave that call unscoped.
+	"plugins/kvstore/background.go:(*Plugin).sweep": kindGlobalSweep,
 
 	// One transaction claims and advances every tenant's due rows.
 	"plugins/eventtriggers/background.go:(*Plugin).Run": kindClaimAcrossTenants,

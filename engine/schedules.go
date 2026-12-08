@@ -167,7 +167,7 @@ func (s *execSession) createCronSchedule(ctx context.Context, workflowName, cron
 		return "", fmt.Errorf("no workflow store configured: workflow %s cannot schedule %q", s.workflowID, workflowName)
 	}
 
-	scheduleID := scheduleIDFor(s.tenantID, s.workflowID, s.stepCount)
+	scheduleID := scheduleIDFor(s.tenantID, s.workflowID, s.guestStepAt(s.stepCount))
 
 	// One read answers both questions below, and bounds itself: the quota is
 	// the reason this list cannot grow without limit.

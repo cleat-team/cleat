@@ -45,7 +45,63 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class ListPage:
+    """One page of :meth:`CleatClient.list_page`.
+
+    ``runs`` is the page, ``total`` the worker's ``X-Total-Count`` for the whole
+    filter, and ``next_cursor`` the ``X-Next-Cursor`` to pass as ``cursor=`` for
+    the page after this one. ``next_cursor`` is ``None`` on a page shorter than
+    ``limit``, which is the last page; a page of exactly ``limit`` runs that is
+    also the last yields a cursor whose page is empty.
+    """
+
+    runs: list[dict]
+    total: int
+    next_cursor: str | None
+
+
+@dataclass(frozen=True)
+class StartResult:
+    """What a start answers (:meth:`CleatClient.start_workflow_result`).
+
+    ``id`` is the run, and on a replay the ORIGINAL run's. ``idempotent_replay``
+    is ``False`` when this call created the run and ``True`` when an earlier call
+    under the same idempotency key did. ``status`` is the run's status when the
+    worker read it to answer: usually ``"ready"`` for a run just created, but a
+    worker may already have claimed it, and ``"unknown"`` means the worker could
+    not read the run back, which is "ask again" and never "finished". ``created_at``
+    is the run's creation time, the value the listing orders by, as the RFC 3339
+    string the worker sent (up to nanoseconds, which :func:`datetime.fromisoformat`
+    does not take); it is ``None`` when the worker sent none, because it is older
+    than cleat#4548 or could not read the run back. It is never made up here.
+    """
+
+    id: str
+    idempotent_replay: bool
+    status: str | None
+    created_at: str | None
+
+
+@dataclass(frozen=True)
+class QueryResult:
+    """What a read of a run's published state answers (:meth:`CleatClient.query_with_version`).
+
+    ``state`` is every key the run published, as ``{key: value}`` with values parsed from JSON.
+    ``state_version`` is how many writes have changed that state: ``0`` until the run first
+    publishes, and ``None`` when the worker sent none because it is older than cleat#4552, which
+    is never read as ``0``. The worker reads the version BEFORE the state, so the state is at
+    least as new as the version says. Pass it back as ``min_state_version`` to read "state at
+    least this new".
+    """
+
+    state: dict[str, Any]
+    state_version: int | None
 
 
 class CleatAPIError(RuntimeError):
@@ -237,6 +293,32 @@ class CleatClient:
         CleatAPIError
             If the worker returns an error.
         """
+        return self.start_workflow_result(name, input, idempotency_key).id
+
+    def start_workflow_result(
+        self,
+        name: str,
+        input: Any,
+        idempotency_key: str | None = None,
+    ) -> StartResult:
+        """:meth:`start_workflow`, returning everything the worker answered.
+
+        Takes the same arguments and makes the same request. Use it when the run
+        is the app's record: ``created_at`` is the run's own creation time, the
+        value the listing orders by, so "created, here it is" needs no second
+        ``GET`` and no clock of the app's own (which can disagree with that order).
+
+        Returns
+        -------
+        StartResult
+            ``id``, ``idempotent_replay``, ``status`` and ``created_at``; see
+            :class:`StartResult` for what each means and when it is absent.
+
+        Raises
+        ------
+        CleatAPIError
+            If the worker returns an error, or its answer names no run.
+        """
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key is not None else None
         _status, response, _ = self._request_full(
             "POST",
@@ -248,7 +330,12 @@ class CleatClient:
         run_id = data.get("run_id") or data.get("id", "")
         if not run_id:
             raise CleatAPIError(f"start_workflow response missing the run id: {response}")
-        return run_id
+        return StartResult(
+            id=run_id,
+            idempotent_replay=bool(data.get("idempotent_replay", False)),
+            status=data.get("status"),
+            created_at=data.get("created_at"),
+        )
 
     def send_signal(
         self,
@@ -342,21 +429,75 @@ class CleatClient:
         state = json.loads(response).get("state") or {}
         return {k: _decode_json_or_text(v) for k, v in state.items()}
 
-    def get_workflow_status(self, run_id: str) -> dict:
+    def query_with_version(
+        self,
+        run_id: str,
+        *,
+        min_state_version: int | None = None,
+        wait_ms: int | None = None,
+    ) -> QueryResult:
+        """Everything a run has published, with the version it was read at, optionally waiting for a version.
+
+        ``GET /api/workflows/{id}/query``. With ``min_state_version`` the worker waits until the run's published
+        state is at least that new (``wait_ms`` bounds it: default 5000, at most 30000, ``0`` reads once and does
+        not wait) and then answers.
+
+        Raises
+        ------
+        CleatAPIError
+            With ``detail == "state_version_not_reached"`` (status 409) when the wait ended with the run still
+            below the version and still able to publish: ask again. With ``detail == "state_version_unreachable"``
+            (409) when the run has settled below it: asking again never helps. With status 429 when the worker is
+            already holding as many waits as it allows; that says nothing about the run. Branch on ``detail``.
+        """
+        path = f"/api/workflows/{self._seg(run_id)}/query"
+        if min_state_version is not None:
+            params = [("min_state_version", str(int(min_state_version)))]
+            if wait_ms is not None:
+                params.append(("wait_ms", str(int(wait_ms))))
+            path += "?" + urllib.parse.urlencode(params)
+        _status, response = self._request("GET", path)
+        body = json.loads(response)
+        state = body.get("state") or {}
+        version = body.get("state_version")
+        return QueryResult(
+            state={k: _decode_json_or_text(v) for k, v in state.items()},
+            state_version=int(version) if version is not None else None,
+        )
+
+    def get_workflow_status(
+        self,
+        run_id: str,
+        *,
+        min_state_version: int | None = None,
+        wait_ms: int | None = None,
+    ) -> dict:
         """Get the current status of a workflow.
+
+        With ``min_state_version`` the worker first waits until the run's published state is at least that new
+        (see :meth:`query_with_version` for the bound and the refusals), so a status read right after an update
+        answers with the state that update published.
 
         Returns
         -------
         dict
             The run as the worker reports it: ``id``, ``status``, ``result``,
-            ``error``, ``generation`` and timestamps.
+            ``error``, ``generation`` and timestamps, and ``state_version`` (how many
+            writes have changed the state the run published; absent from a worker older
+            than cleat#4552).
 
         Raises
         ------
         CleatAPIError
             If the worker returns an error.
         """
-        _status, response = self._request("GET", f"/api/workflows/{self._seg(run_id)}")
+        path = f"/api/workflows/{self._seg(run_id)}"
+        if min_state_version is not None:
+            params = [("min_state_version", str(int(min_state_version)))]
+            if wait_ms is not None:
+                params.append(("wait_ms", str(int(wait_ms))))
+            path += "?" + urllib.parse.urlencode(params)
+        _status, response = self._request("GET", path)
         return json.loads(response)
 
     def list(
@@ -366,6 +507,12 @@ class CleatClient:
         status: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        *,
+        state_ne: dict[str, str] | None = None,
+        state_in: dict[str, Sequence[str]] | None = None,
+        state_not_in: dict[str, Sequence[str]] | None = None,
+        include_state: bool = False,
+        state_keys: Sequence[str] | None = None,
     ) -> tuple[list[dict], int]:
         """List runs, newest first, with the total that match.
 
@@ -378,17 +525,115 @@ class CleatClient:
         state : dict or None
             Only runs whose published state has every ``key: value`` given
             (``state.<key>=<value>`` on the wire). A worker that encrypts
-            published state answers 422 for this.
+            published state answers 422 for this unless it was started with a
+            search window.
         status : str or None
             Only runs in this status.
         limit, offset : int or None
             The page. The worker's default is 100 and its ceiling is 1000.
+        state_ne : dict or None
+            Only runs that did NOT publish ``key: value`` (``state_ne.<key>``).
+            This includes a run that never published the key at all.
+        state_in : dict or None
+            ``{key: [value, ...]}``: only runs that published the key with one of
+            the values (``state_in.<key>``, once per value). A run that never
+            published the key is not selected.
+        state_not_in : dict or None
+            ``{key: [value, ...]}``: only runs whose value for the key is none of
+            these, including a run that never published it (``state_not_in.<key>``).
+        include_state : bool
+            Return each run's published state in its ``state`` field, as the
+            strings the run published (decode JSON yourself, or use
+            :meth:`query` for one run). A run that published nothing has no
+            ``state`` field, and one whose stored state could not be read has
+            ``state_unreadable`` set instead. One request and one audit row for
+            the page, not one more per run.
+        state_keys : sequence of str or None
+            Only these keys in each run's ``state`` (implies ``include_state``).
+
+        The four state conditions (``state``, ``state_ne``, ``state_in``,
+        ``state_not_in``) count together, at most 4 keys across them, and a set
+        holds at most 20 values; the worker answers 400 for more.
 
         Returns
         -------
         tuple[list[dict], int]
             ``(runs, total)``, where ``total`` is the worker's ``X-Total-Count``
             for the whole filter, not the length of this page.
+        """
+        page = self.list_page(
+            def_name,
+            state,
+            status,
+            limit,
+            offset,
+            state_ne=state_ne,
+            state_in=state_in,
+            state_not_in=state_not_in,
+            include_state=include_state,
+            state_keys=state_keys,
+        )
+        return page.runs, page.total
+
+    def list_page(
+        self,
+        def_name: str | None = None,
+        state: dict[str, str] | None = None,
+        status: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+        *,
+        state_ne: dict[str, str] | None = None,
+        state_in: dict[str, Sequence[str]] | None = None,
+        state_not_in: dict[str, Sequence[str]] | None = None,
+        include_state: bool = False,
+        state_keys: Sequence[str] | None = None,
+        order_by: str | None = None,
+        direction: str | None = None,
+        cursor: str | None = None,
+    ) -> ListPage:
+        """:meth:`list`, ordered and paged by a cursor, returning the cursor too.
+
+        ``GET /api/workflows``. Takes every argument :meth:`list` takes, and:
+
+        Parameters
+        ----------
+        order_by : str or None
+            ``"created_at"`` is the only order, and is the default. Anything else
+            is refused by the worker with a 400 naming it, including a published
+            state key: ordering by one scans every run and is not supported yet.
+            To order by a field the app published, fetch a filtered page and
+            order it yourself.
+        direction : str or None
+            ``"desc"`` (the default, newest first) or ``"asc"`` (oldest first).
+            Runs created at the same instant are ordered by id in the same
+            direction, so the order is total.
+        cursor : str or None
+            The ``next_cursor`` of the previous page: the page after it. A cursor
+            is a position in the listing and does not shift when a run arrives at
+            the front, which an ``offset`` does. It is for one listing: the same
+            filter and direction (a different ``limit`` is fine), and it cannot be
+            combined with ``offset``; the worker answers 400 for either.
+
+        A worker that encrypts published state answers a state filter by
+        searching a window of recent runs, newest first, and answers 422 for
+        ``direction="asc"`` and for ``cursor`` there.
+
+        Returns
+        -------
+        ListPage
+            ``runs``, ``total`` and ``next_cursor``. Loop until ``next_cursor``
+            is ``None``::
+
+                page = client.list_page(def_name="intake", order_by="created_at",
+                                        direction="asc", limit=100)
+                while True:
+                    handle(page.runs)
+                    if page.next_cursor is None:
+                        break
+                    page = client.list_page(def_name="intake", order_by="created_at",
+                                            direction="asc", limit=100,
+                                            cursor=page.next_cursor)
         """
         params: list[tuple[str, str]] = []
         if def_name is not None:
@@ -401,11 +646,36 @@ class CleatClient:
             params.append(("offset", str(offset)))
         for k, v in (state or {}).items():
             params.append((f"state.{k}", v))
+        for k, v in (state_ne or {}).items():
+            params.append((f"state_ne.{k}", v))
+        for name, sets in (("state_in", state_in), ("state_not_in", state_not_in)):
+            for k, values in (sets or {}).items():
+                if isinstance(values, str):
+                    raise TypeError(f"{name}[{k!r}] must be a list of values, not one string")
+                if not values:
+                    # Nothing would be sent, which the worker reads as no condition: every run, for a caller who
+                    # built an empty set by accident. A set with no value is a bug in the caller, so it fails here.
+                    raise ValueError(f"{name}[{k!r}] has no values; an empty set would select every run, not none")
+                params.extend((f"{name}.{k}", v) for v in values)
+        if include_state or state_keys:
+            params.append(("include", "state"))
+        if state_keys:
+            params.append(("state_keys", ",".join(state_keys)))
+        if order_by is not None:
+            params.append(("order_by", order_by))
+        if direction is not None:
+            params.append(("direction", direction))
+        if cursor is not None:
+            params.append(("cursor", cursor))
         qs = urllib.parse.urlencode(params)
         _status, response, headers = self._request_full("GET", "/api/workflows" + (f"?{qs}" if qs else ""))
         runs = json.loads(response)
         total = headers.get("X-Total-Count")
-        return runs, int(total) if total is not None else len(runs)
+        return ListPage(
+            runs=runs,
+            total=int(total) if total is not None else len(runs),
+            next_cursor=headers.get("X-Next-Cursor") or None,
+        )
 
     def send_update(
         self,

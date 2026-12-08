@@ -109,6 +109,7 @@ var postgresCleanupTables = []string{
 	"workflow_memory_stats",
 	"workflow_schedules",
 	"workflow_instances",
+	"workflow_retention_sweeps",
 	"workflow_defs",
 	"plugin_defs",
 	// None of the four below has an FK to any table above -- each is keyed on

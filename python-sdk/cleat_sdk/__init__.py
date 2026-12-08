@@ -19,7 +19,7 @@ Quick start:
 # importing the workflow's module, and every workflow imports this package.
 from . import _stdlib_preload  # noqa: F401
 from .agent import AGENT_WORKFLOW_NAME, AgentConfig, Tool, run_agent
-from .client import CleatAPIError, CleatClient, UpdateRejected
+from .client import CleatAPIError, CleatClient, ListPage, QueryResult, StartResult, UpdateRejected
 from .entry import cleat_entry, virtual_object
 from .host_calls import (
     INFINITE_TIMEOUT_MS,
@@ -35,15 +35,25 @@ from .host_calls import (
     SignalResult,
     SuspendSentinel,
 )
+from .json_text import JsonText, json_text, raw_json
 from .langchain.callbacks import CleatCallbackHandler
 from .langgraph.checkpoint import CleatCheckpointer
 from .local_host import LocalHostCalls
 from .plugins import (
+    AuditRecordEventResult,
     AwaitEventResult,
     AwaitWebhookResult,
     BlobGetResult,
     BlobPutResult,
     EvaluateFlagResult,
+    EventstoreAppendResult,
+    EventstoreReadEntry,
+    EventstoreReadResult,
+    KvstoreDeleteResult,
+    KvstoreGetResult,
+    KvstoreListEntry,
+    KvstoreListResult,
+    KvstorePutResult,
     LLMChatResult,
     LLMEmbedResult,
     LLMListModelsResult,
@@ -65,6 +75,7 @@ __all__ = [
     "AGENT_WORKFLOW_NAME",
     "INFINITE_TIMEOUT_MS",
     "AgentConfig",
+    "AuditRecordEventResult",
     "AwaitEventResult",
     "AwaitWebhookResult",
     "BlobGetResult",
@@ -84,10 +95,20 @@ __all__ = [
     "CleatDefer",
     "CleatTestHarness",
     "EvaluateFlagResult",
+    "EventstoreAppendResult",
+    "EventstoreReadEntry",
+    "EventstoreReadResult",
     "HostCalls",
+    "JsonText",
+    "KvstoreDeleteResult",
+    "KvstoreGetResult",
+    "KvstoreListEntry",
+    "KvstoreListResult",
+    "KvstorePutResult",
     "LLMChatResult",
     "LLMEmbedResult",
     "LLMListModelsResult",
+    "ListPage",
     "LocalHostCalls",
     "PgVectorDeleteResult",
     "PgVectorSearchResult",
@@ -95,6 +116,7 @@ __all__ = [
     "Plugins",
     "ProduceResult",
     "PromiseResult",
+    "QueryResult",
     "ResolveIncidentResult",
     "RetryPolicy",
     "Saga",
@@ -103,6 +125,7 @@ __all__ = [
     "SendMessageResult",
     "SendWebhookResult",
     "SignalResult",
+    "StartResult",
     "StreamEvent",
     "SuspendSentinel",
     "TerminalError",
@@ -110,6 +133,8 @@ __all__ = [
     "TriggerIncidentResult",
     "UpdateRejected",
     "cleat_entry",
+    "json_text",
+    "raw_json",
     "run_agent",
     "virtual_object",
 ]

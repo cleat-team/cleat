@@ -445,10 +445,24 @@ type WorkflowInstance struct {
 	//
 	// engine/list_workflows_returns_every_field_test.go is what forced the
 	// question, and it will force it again for the next column.
-	CompletedBy string    `json:"completed_by,omitempty"`
-	NextWakeAt  time.Time `json:"next_wake_at"`
-	TenantID    string    `json:"tenant_id,omitempty"`
-	CreatedAt   time.Time `json:"created_at,omitempty"`
+	CompletedBy string `json:"completed_by,omitempty"`
+
+	// State is what the run had published when its last segment ended (cleat#4541), and it is set ONLY by a
+	// listing that asked for it (WorkflowFilter.IncludeState). Nothing else fills it, so every existing
+	// response is byte-identical. `omitempty` drops an empty map as well as a nil one, which is the right
+	// reading of "published nothing"; a caller that asked and sees no `state` key learns the run published none.
+	State map[string]string `json:"state,omitempty"`
+	// StateUnreadable is true when a listing asked for State and this run's stored state could not be read
+	// (a sealed value whose key is gone, or a damaged one). It is what keeps "unreadable" apart from "published
+	// nothing", which State alone cannot say.
+	StateUnreadable bool `json:"state_unreadable,omitempty"`
+	// StateVersion is the run's query_state_version (cleat#4552): how many writes have changed the state it published, so a reader that has seen
+	// version n can ask for "state at least this new". A POINTER, because 0 is a value ("never published") and absent is another ("this read did not ask"):
+	// GetWorkflowByID always sets it and a listing sets it only with IncludeState, which keeps every other response byte-identical.
+	StateVersion *int64    `json:"state_version,omitempty"`
+	NextWakeAt   time.Time `json:"next_wake_at"`
+	TenantID     string    `json:"tenant_id,omitempty"`
+	CreatedAt    time.Time `json:"created_at,omitempty"`
 
 	// CompletedAt is when the run reached a terminal status, or nil while it
 	// has not. A POINTER because its absence is the meaningful case: a plain
@@ -746,7 +760,10 @@ type UpdateRequestInfo struct {
 	Payload string `json:"payload"`
 
 	PromiseID string `json:"promise_id,omitempty"`
-	Status    string `json:"status"`
+	// Caller is the caller document's text, as CreateUpdateRequestWithCaller stored it, and "" when the row has none. Nothing in engine decodes it (design row 8: a later field inside
+	// the same document must verify without a second read-side release). `json:"-"` keeps it out of every marshalled form; showing it to a guest is a later task's job.
+	Caller string `json:"-"`
+	Status string `json:"status"`
 
 	// Result is JSON TEXT handed onward, NOT the caller's bytes: it is
 	// compacted (canonical spacing) and a string result KEEPS its quotes, so a
@@ -863,6 +880,63 @@ type WorkflowFilter struct {
 	// QueryStateWindowSearcher (query_state_window.go) -- that is not these two methods' job, because its
 	// answer carries what it covered and a []WorkflowInstance cannot.
 	QueryState map[string]string
+
+	// The three below are the operators beside QueryState's equality (cleat#4541), and each is ANDed with
+	// every other condition. All three count toward the same MaxQueryStateFilterPairs cap, one per key.
+	//
+	// QueryStateNe selects runs whose published state does NOT hold key = value, and that INCLUDES a run that
+	// never published the key. It is the complement of QueryState's equality, so the count for `=` and the
+	// count for `!=` add up to every run. A caller who wants "published, and different" asks for
+	// IncludeState and drops the runs that carry no such key, or uses QueryStateIn over the values the key
+	// can hold.
+	QueryStateNe map[string]string
+	// QueryStateIn selects runs that published key with one of these values. A run that did not publish the
+	// key is not selected. At most MaxQueryStateFilterValues values a key; an empty slice is no condition.
+	QueryStateIn map[string][]string
+	// QueryStateNotIn is the complement of QueryStateIn: runs whose published value for key is none of
+	// these, including a run that never published the key.
+	QueryStateNotIn map[string][]string
+
+	// IncludeState asks ListWorkflows to return each run's published state in WorkflowInstance.State
+	// (cleat#4541). It adds the column to the statement the listing already runs, so it costs bytes and no
+	// second query, and it is the state the filters above see: what the run had published when its last
+	// segment ended. Not read by CountWorkflows. StateKeys, when set, keeps only those keys in the result.
+	IncludeState bool
+	StateKeys    []string
+	// MaxStateBytes, when positive, bounds the published state (keys and values summed) a listing that sets
+	// IncludeState will read. The store stops scanning at the run that passes it and returns a
+	// *ListedStateTooLargeError, so a page of large state is not materialised before being refused. 0 is no bound.
+	MaxStateBytes int
+
+	// OrderBy is "" (the default order) or ListOrderCreatedAt; anything else is ErrListOrderUnsupported. OrderAsc
+	// lists oldest first; the default is newest first, as it always was. The run id breaks ties in the same
+	// direction, so the order is total (workflowListOrder says why that matters).
+	OrderBy  string
+	OrderAsc bool
+	// After, when set, keeps only the runs strictly after that position in the listing's order: a KEYSET, which
+	// pages without the shift an offset suffers when a run arrives at the front. It cannot be combined with
+	// Offset (ErrListCursorWithOffset). CountWorkflows ignores it, so the total stays the total of the filter.
+	After *WorkflowListPosition
+}
+
+// WorkflowListPosition is a place in the listing's order: the created_at and id of a run. The page after it is
+// the runs that sort after this pair, in whichever direction the listing runs.
+type WorkflowListPosition struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// queryStateConditionCount is how many conditions the published-state filter carries: one per key in each
+// of the four forms. It is what MaxQueryStateFilterPairs bounds.
+func (f WorkflowFilter) queryStateConditionCount() int {
+	return len(f.QueryState) + len(f.QueryStateNe) + len(f.QueryStateIn) + len(f.QueryStateNotIn)
+}
+
+// HasQueryStateCondition reports whether the listing must match on published state at all. The places that
+// ask this (the tenant predicate named in the SQL, the sealing refusal, the window search) used to ask
+// len(QueryState) > 0, and would have let an operator through unguarded.
+func (f WorkflowFilter) HasQueryStateCondition() bool {
+	return f.queryStateConditionCount() > 0
 }
 
 // RoutingRule represents a traffic-splitting rule for A/B testing.

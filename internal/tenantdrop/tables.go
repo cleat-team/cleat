@@ -45,6 +45,7 @@ type Table struct {
 // function's DELETE statements to maintain this list is how tenant_settings
 // came to be missing from it for twenty migrations.
 var PostgresTables = []Table{
+	{"workflow_retention_sweeps", `SELECT count(*) FROM workflow_retention_sweeps WHERE tenant_id = $1`},
 	{"workflow_instances", `SELECT count(*) FROM workflow_instances WHERE tenant_id = $1`},
 	// ON DELETE CASCADE from workflow_instances.id (workflow_leases_id_fkey and
 	// workflow_payloads_id_fkey in migrations/postgres/001_schema.sql, where
@@ -108,6 +109,11 @@ var PostgresTables = []Table{
 	// PostgreSQL only here; SQL Server's preview is read from sys.columns and MySQL has no
 	// such table.
 	{"tenant_library_installs", `SELECT count(*) FROM tenant_library_installs WHERE tenant_id = $1`},
+	// cleat#4553. The change feed. A DELETE in admin.drop_tenant, not a cascade: no foreign key
+	// reaches them, because a feed row outlives its run. PostgreSQL only in this build.
+	{"workflow_changes", `SELECT count(*) FROM workflow_changes WHERE tenant_id = $1`},
+	{"workflow_change_heads", `SELECT count(*) FROM workflow_change_heads WHERE tenant_id = $1`},
+	{"workflow_change_marks", `SELECT count(*) FROM workflow_change_marks WHERE tenant_id = $1`},
 	{"workflow_defs", `SELECT count(*) FROM workflow_defs WHERE tenant_id = $1`},
 	{"admin.tenant_api_keys", `SELECT count(*) FROM admin.tenant_api_keys WHERE tenant_id = $1`},
 	{"admin.tenant_roles", `SELECT count(*) FROM admin.tenant_roles WHERE tenant_id = $1`},
@@ -116,6 +122,9 @@ var PostgresTables = []Table{
 	// by the coverage test rather than by reading the function -- it is deleted
 	// correctly and was simply never counted. cleat#1644.
 	{"admin.tenant_egress_allow", `SELECT count(*) FROM admin.tenant_egress_allow WHERE tenant_id = $1`},
+	// ON DELETE CASCADE from admin.tenants, like the egress allowlist above:
+	// a dropped tenant's service grants go with it. cleat#4515 S4.
+	{"admin.tenant_service_grants", `SELECT count(*) FROM admin.tenant_service_grants WHERE tenant_id = $1`},
 	// ON DELETE CASCADE from admin.tenants (slack_workspace_tenant_id_fkey in
 	// migrations/postgres/001_schema.sql) (cleat#2230). Listed for
 	// the count, as tenant_domains and tenant_secrets are above: a dropped

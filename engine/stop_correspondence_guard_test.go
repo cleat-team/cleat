@@ -317,7 +317,11 @@ var stopSurfaces = map[string]stopSurface{
 		wit:      nil,
 		witWhy:   reasonNotInTheComponentWorld,
 	},
-	"DurableAwaitSignals": {
+	// The ENGINE method is durableAwaitSignals, not the exported DurableAwaitSignals: since cleat#4750 the exported method is a one-line delegate, and the
+	// stop text (suspendingAwaitResult) lives in the unexported constructor both callers share — one construction of the await's stepArgs, so the wait carry
+	// (cleat#4511) cannot drift between the public import and the WaitForEvent loop. The host site and its ABI adapter are unchanged: DurableAwaitSignals still
+	// reaches this method for cleat_await_signals. The scan keys on the method that holds the text, which is why the key moved and the adapters did not.
+	"durableAwaitSignals": {
 		adapters: []string{"DurableAwaitSignals"},
 		// The WIT function returns result<signal-outcome, call-failure> since
 		// cleat#3786. It was
@@ -342,27 +346,27 @@ var stopSurfaces = map[string]stopSurface{
 		adapters: []string{"AwaitPromise"},
 		wit:      []string{"durable-await-promise"},
 	},
-	"WaitForEvent": {
+	"waitForEventLoop": {
+		// The loop both cleat_wait_for_event and cleat_wait_for_event_resumable run (WaitForEvent and WaitForEventResumable only delegate to it, cleat#4539).
 		// The claim/register/re-claim loop the application used to write by hand
 		// (cleat#2998). It consults stopBeforeNewWork for the same reason a
 		// fresh await does: it registers an awaiter and then suspends, so in a
 		// defer segment it would leave a terminated workflow waiting for a
 		// signal instead of finishing its cleanup.
 		//
-		// No WIT function, and the constant matters: cleat_wait_for_event has
-		// never been declared in cleat.wit, so a component guest cannot call it
-		// and there is no signature that could carry the refusal --
-		// reasonNotInTheComponentWorld. (The other shape was a call the world DOES
-		// declare and declared with out-pointers -- DurableAwaitSignals until
-		// cleat#3786, §3.267 -- and it is not this one.)
+		// Both WIT functions it serves are declared now (cleat#4539, the Python
+		// half): cleat:host-calls/durable-wait's durable-wait-for-event and
+		// durable-wait-for-event-resumable, both result<string, call-failure>.
+		// Until that commit the loop had no declaration to name and carried
+		// reasonNotInTheComponentWorld; the Python SDK binds both calls, so
+		// neither the "not in the component world" reason nor the old
+		// "the Python SDK does not bind this call at all" note is true any more.
 		//
 		// No `py`, which follows rather than being an omission: `py` exists to
-		// substitute for the guarantee a result<...> return provides, and there
-		// is no WIT return here to substitute for. The Python SDK does not bind
-		// this call at all -- see pythonUnboundBaseline.
-		adapters: []string{"WaitForEvent"},
-		wit:      nil,
-		witWhy:   reasonNotInTheComponentWorld,
+		// substitute for the guarantee a result<...> return provides, and both
+		// functions carry that return already.
+		adapters: []string{"WaitForEvent", "WaitForEventResumable"},
+		wit:      []string{"durable-wait-for-event", "durable-wait-for-event-resumable"},
 	},
 }
 

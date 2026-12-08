@@ -145,6 +145,7 @@ func TestEverySDKFunctionThatReachesAHostCallHasAFixture(t *testing.T) {
 		// dagrun is wired by its //cleat:require directive too; see testdata/dagguest.
 		"dagrun.DAG.Execute":            "testdata/dagguest",
 		"dagrun.DAG.ExecuteWithOptions": "testdata/dagguest",
+		"dagrun.DAG.Run":                "testdata/dagrunreal",
 	}
 
 	var reaching []string

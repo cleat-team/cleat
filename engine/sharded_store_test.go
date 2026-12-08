@@ -25,6 +25,17 @@ type mockShardStore struct {
 	// lockErr is what lockWorkflowDefFanOut returns instead of a lock (cleat#3547).
 	lockErr error
 
+	// preflightFn is what this shard answers the cleat#3497 pre-pass with (cleat#4545).
+	// nil means "this shard would write", which is what every pre-existing test in this
+	// file needs: adding this method makes the mock a defReplacementPreflight for ALL of
+	// them, and nil keeps their behaviour identical (consulted == len(all), unchanged ==
+	// 0, so no no-op and the fan-out still runs).
+	preflightFn func(ctx context.Context, def *WorkflowDef) error
+
+	// deployDefFn lets a shard's own write answer as a real store does (the fan-out
+	// sentinel arm). Checked BEFORE m.err, so a test can set one without the other.
+	deployDefFn func(ctx context.Context, def *WorkflowDef) error
+
 	// Default return values
 	wf  *WorkflowInstance
 	wfs []*WorkflowInstance
@@ -629,7 +640,21 @@ func (m *mockShardStore) ClearStickyWorker(ctx context.Context, workflowID strin
 
 func (m *mockShardStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) error {
 	m.recordCall("DeployWorkflowDef")
+	if m.deployDefFn != nil {
+		return m.deployDefFn(ctx, def)
+	}
 	return m.err
+}
+
+// preflightWorkflowDefReplacement makes the mock a defReplacementPreflight (cleat#4545).
+// A nil preflightFn answers "writable", so every pre-existing sharded-store test keeps
+// its behaviour byte for byte.
+func (m *mockShardStore) preflightWorkflowDefReplacement(ctx context.Context, def *WorkflowDef) error {
+	m.recordCall("preflightWorkflowDefReplacement")
+	if m.preflightFn != nil {
+		return m.preflightFn(ctx, def)
+	}
+	return nil
 }
 
 // lockWorkflowDefFanOut makes the mock a defFanOutLocker (cleat#3547), without the ordering a real
@@ -1758,7 +1783,11 @@ func TestFinalizeWorkflowSegment_Success(t *testing.T) {
 }
 
 func TestRequestCancellation_Success(t *testing.T) {
-	ss, _ := makeShardedStore(t, 2)
+	ss, mocks := makeShardedStore(t, 2)
+	// A cancel is routed to the shard that HOLDS the run (cleat#4500), which it learns by asking, so the run has to exist on a shard.
+	for _, m := range mocks {
+		m.getWorkflowByIDFn = func(_ context.Context, id string) (*WorkflowInstance, error) { return &WorkflowInstance{ID: id}, nil }
+	}
 	err := ss.RequestCancellation(context.Background(), "wf-1", "user requested")
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)

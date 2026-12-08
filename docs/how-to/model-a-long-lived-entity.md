@@ -6,6 +6,9 @@ Cleat already has and links each one rather than repeating it. The worked exampl
 `order_approval` workflow whose states are
 `pending_review -> claimed -> approved | rejected`, plus `withdrawn` and `expired`.
 
+For the decisions around this pattern (reads, writes, time, failure, upgrades), see
+[Design an application on Cleat](design-an-application-on-cleat.md).
+
 The people act through **updates** (they need an answer: "claimed", or "no, it is claimed by
 jane"). The one fire-and-forget nudge, withdrawing the order, is a **signal**, named
 `withdraw` and deliberately not `cancel`, so it is not confused with the cancel endpoint
@@ -29,9 +32,9 @@ curl -s -X POST -H "Authorization: Bearer $CLEAT_API_KEY" \
   -H 'Content-Type: application/json' \
   --data '{"order_id":"order-1042","amount_cents":125000,"review_days":14}' \
   "$CLEAT/api/workflows/order_approval/start"
-# 201 {"id":"<run id>","idempotent_replay":false}
+# 201 {"id":"<run id>","idempotent_replay":false,"status":"ready","created_at":"<time>"}
 # the same request again:
-# 201 {"id":"<run id>","idempotent_replay":true}
+# 201 {"id":"<run id>","idempotent_replay":true,"status":"ready","created_at":"<the same time>"}
 ```
 
 The definition name is in the key because the key is scoped to the tenant, not to the
@@ -67,7 +70,7 @@ code, not run). So:
 import json
 from dataclasses import dataclass
 
-from cleat_sdk import HostCalls, Plugins, cleat_entry
+from cleat_sdk import HostCalls, JsonText, Plugins, cleat_entry, json_text
 
 # Each timed-out await_signals records one event in the run's history, and the engine rolls a
 # run over at --max-quota-events (default 50,000), restarting it from its ORIGINAL input. So the
@@ -116,7 +119,7 @@ def order_approval(h: HostCalls, request: OrderRequest) -> str:
             body["event_id"] = event_id
         h.plugin_call("audit-log", "record_event", body)
 
-    def act(action: str, payload: str) -> str:
+    def act(action: str, payload: str) -> JsonText:
         data = json.loads(payload)
         user, rid = data.get("user", ""), data.get("request_id")
         if not user:
@@ -124,7 +127,7 @@ def order_approval(h: HostCalls, request: OrderRequest) -> str:
         if rid in seen:  # a retry of the same action returns the answer; any other action is refused
             if seen[rid] != action:
                 raise ValueError(f"request_id {rid} was already used for {seen[rid]}")
-            return json.dumps(state)
+            return json_text(state)
         status = state["status"]
         if action == "claim":
             if status == "claimed":
@@ -151,7 +154,7 @@ def order_approval(h: HostCalls, request: OrderRequest) -> str:
         if rid:
             seen[rid] = action
         publish()
-        return json.dumps(state)
+        return json_text(state)
 
     for action in ("claim", "approve", "reject"):
         h.register_update_handler(action, handler=lambda p, a=action: act(a, p))
@@ -246,7 +249,7 @@ through the exit block, which publishes the final `order_status`. The loop sees 
 the current slice ends, so the completion steps run up to one slice after the approving update
 settles. The caller's promise settles at once.
 
-After the run ends, any update gets `409` with `workflow is done and cannot accept updates; it
+After the run ends, any update gets `409` (`detail: workflow_terminal`) with `workflow is done and cannot accept updates; it
 has no future segment to deliver one in` (`handleWorkflowUpdate`, `cmd/cleat-worker/server.go`).
 An update accepted with `202` and still pending when the run ends is rejected
 ([Call an update](call-an-update.md#when-the-server-refuses)).

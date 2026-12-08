@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -72,7 +73,7 @@ var (
 			"ones counted) refuses to start, and POST /api/admin/tenants will not create a second "+
 			"tenant on one (cleat#3772). PostgreSQL only.")
 	driver      = flag.String("driver", "postgres", "Database driver: postgres, mysql, or mssql")
-	concurrency = flag.Int("concurrency", 10, "Max concurrent workflow executions")
+	concurrency = flag.Int("concurrency", 10, "Max workflow executions running at once. A run held on the worker through a wait (--resident-max-runs) does not count; when its wait ends it waits for a free slot before it runs again (cleat#4684)")
 	// 200 is twenty workers' worth at the default --concurrency of 10, per
 	// tick, and the reaper ticks at most every 10s -- so an ordinary failure
 	// (one worker, or several) is reclaimed in a single tick and never
@@ -86,6 +87,7 @@ var (
 	heartbeatInterval = flag.Duration("heartbeat", 5*time.Second, "How often a worker proves it is alive. This ALSO sets two expiry windows unless --reclaim-timeout overrides the first: a run is reclaimable after heartbeat + a 30s tolerated-stall margin + 2x the database-call deadline + a fixed SQL Server reconnect allowance + the retry interval + 1s of slack (about 47s at the default -- raised from ~14.5s, cleat#3258, to actually cover a real multi-second database-network stall rather than only one up to one heartbeat interval long), and a worker's membership lease expires on a related shape. Raising --heartbeat to survive a longer database outage therefore also delays how quickly a genuinely dead worker's runs are picked up -- use --reclaim-timeout to separate those. It must stay below 150s: past that a stalled worker can be invisible to a secret writer and not know it (cleat#2167), so the worker refuses to start.")
 	reclaimTimeout    = flag.Duration("reclaim-timeout", 0, "How long a run may go without a heartbeat before another worker may claim it. 0 (the default) derives it from --heartbeat (about 47s at the 5s default; see --heartbeat's own help for the formula), which is the historical behaviour and changes nothing. Set it to decouple the two: the heartbeat is how often a live worker checks in, this is how long a DEAD one's work stays stranded, and a database outage stops the heartbeat without the worker being dead. Sizing it to a failover window (tens of seconds for streaming replication, longer for managed Multi-AZ) buys outage tolerance at the cost of that much extra delay before a crashed worker's runs are recovered. Refused if below the derived default for the current --heartbeat, which would reap runs whose workers are heartbeating normally. Does NOT move the worker-membership lease, which is a different question -- which workers exist, for shard distribution -- and still follows --heartbeat.")
 	pollInterval      = flag.Duration("poll", 500*time.Millisecond, "Poll interval when no work. Also how often a run held through a signal wait (--resident-max-runs) checks the store for its signal, which is what bounds how long a signal can wait on a held run")
+	idlePassPeriod    = flag.Duration("idle-pass-period", 30*time.Second, "How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for (its own tenant included, and a deployment with one tenant too). A pass that is not finished goes straight on to the next --claim-tenants-per-tick tenants with no sleep. The first five completed empty passes sleep 1x..5x --poll; from the sixth on the sleep is this period. 0 restores the per-tick backoff (up to 6x --poll). A negative value stops the worker at startup. A period at or below --poll makes an idle worker sweep every tenant almost continuously. --idle-pass-period applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. The cost: on SQL Server, and on PostgreSQL when its NOTIFY listener is down or disabled, a new run in an idle tenant waits up to one period (cleat#3552)")
 	notifyChannel     = flag.String("notify-channel", "cleat_dispatch", "PostgreSQL NOTIFY channel for dispatch wake-up (empty disables)")
 	apiAddr           = flag.String("api-addr", "", "HTTP API listen address (e.g., :8080)")
 	// Off by default (empty) -- cleat#2345. A browser-based caller holding a
@@ -176,9 +178,10 @@ var (
 	// (--resident-max-runs is 8; 0 turns it off), and a refusal is always the safe answer: the wait suspends exactly as it always has. The measurements behind the
 	// defaults are in docs/design/resident-suspended-runs.md; they are for MINIMAL guests and the multiplier, floor and cap are not measured at all
 	// (tuning them on real workflows is cleat#4187), so the defaults are deliberately conservative.
-	residentMaxRuns          = flag.Int("resident-max-runs", 1024, "ON by default since 0.6.0 (cleat#4162); 0 turns it off. The most runs held at once, a CEILING on the count: the memory budget (--resident-memory-percent) is what normally limits it, and 1024 is the largest count the scheduler was measured at (1053 threads for 1024 parked Go instances), which a share of a large worker is otherwise unbounded above (cleat#4377). It was 8, a conservative guess, until then. Tuning it on real workflows is cleat#4187. IF A WORKER DIES WHILE IT HOLDS RUNS, THEIR WAKES ARE DELAYED until the runs are reclaimed: in the kill-while-held scenario (tests/chaos, measured on one loaded machine) the second effect came 40 to 41 s after the first, against 9.2 to 9.5 s with residency off, because a held run is still assigned to the dead worker until the reaper takes it (the harness ages the dead worker's lease, so the production reclaim window comes on top: about 47s at the default --heartbeat, derived from --heartbeat's formula and NOT measured; a faster reclaim for held runs is cleat#4275, 0.7.0). Every effect still happens exactly once. Most runs this worker holds in memory through a wait that is due soon, instead of suspending them. 0 turns residency off. A held run keeps its instance and one OS thread, so keep this small. Only Go, Python and C# guests are held (not Java, Rust or JavaScript), and only durable sleeps and signal waits (await_signals) so far. A signal wait is held only if its own timeout is within the window, so at the defaults only short request/reply waits (timeouts up to about 10s) are held and long approval waits are NOT, by design: polling those to save one replay would cost more than it saves. A held signal wait checks the store for its signal every --poll, and on PostgreSQL the worker's --notify-channel listener also makes every held wait recheck at once on each NOTIFY (a delivery sends one; that channel carries every dispatch wake-up, so each hold is limited to one such recheck per 50ms), so a signal reaches a held run in milliseconds there and within one --poll on MySQL and SQL Server, which have no NOTIFY. A held run's wall-clock limits (--wasm-wall-clock-ceiling, --max-workflow-duration) and its execution fence (--wasm-instance-timeout) are PAUSED for the hold and START AGAIN when it ends, exactly as a suspended run's next segment gets fresh ones: the work after the wake has a full segment, and the held time is charged to none of them. A held run is sent back, and not resumed, when its wait ends and the store no longer has it assigned to this worker (terminated, cancelled or reclaimed while it was held), or when that cannot be established: it checks before it goes back to the guest, because the heartbeat that would otherwise tell it can be up to --heartbeat late, and a run that wakes first could act after it was terminated. Not held: a wait whose limit has already ended, or one due within 100 ms of a deadline that cannot be paused (a caller's own context), which suspends as it always did. Every --resident-* flag is validated at boot even when this is 0: a value that cannot work stops the worker.")
+	residentMaxRuns          = flag.Int("resident-max-runs", 1024, "ON by default since 0.6.0 (cleat#4162); 0 turns it off. The most runs held at once, a CEILING on the count: the memory budget (--resident-memory-percent) is what normally limits it, and 1024 is the largest count the scheduler was measured at (1053 threads for 1024 parked Go instances), which a share of a large worker is otherwise unbounded above (cleat#4377). It was 8, a conservative guess, until then. Tuning it on real workflows is cleat#4187. IF A WORKER DIES WHILE IT HOLDS RUNS, THEIR WAKES ARE DELAYED until the runs are reclaimed: measured with a real kill at the defaults and no shortened lease (PostgreSQL, three runs, an 8 s sleep between two effects) the second effect came 49 to 50 s after the first without the held-run fast path (as in 0.6.0), against 9.2 to 9.5 s with residency off (cleat-review3, in the test harness, on one loaded machine), and about 19 to 20 s with the fast path, --held-reclaim-after (cleat#4275); a held run is still assigned to the dead worker until the reaper takes it, which the fast path does at that shorter window. Every effect still happens exactly once. Most runs this worker holds in memory through a wait that is due soon, instead of suspending them. 0 turns residency off. A held run keeps its instance and one OS thread, so keep this small. Only Go, Python and C# guests are held (not Java, Rust or JavaScript), and only durable sleeps and signal waits (await_signals) so far. A signal wait is held only if its own timeout is within the window, so at the defaults only short request/reply waits (timeouts up to about 10s) are held and long approval waits are NOT, by design: polling those to save one replay would cost more than it saves. A held signal wait checks the store for its signal every --poll, and on PostgreSQL the worker's --notify-channel listener also makes every held wait recheck at once on each NOTIFY (a delivery sends one; that channel carries every dispatch wake-up, so each hold is limited to one such recheck per 50ms), so a signal reaches a held run in milliseconds there and within one --poll on MySQL and SQL Server, which have no NOTIFY. A held run's wall-clock limits (--wasm-wall-clock-ceiling, --max-workflow-duration) and its execution fence (--wasm-instance-timeout) are PAUSED for the hold and START AGAIN when it ends, exactly as a suspended run's next segment gets fresh ones: the work after the wake has a full segment, and the held time is charged to none of them. A held run is sent back, and not resumed, when its wait ends and the store no longer has it assigned to this worker (terminated, cancelled or reclaimed while it was held), or when that cannot be established: it checks before it goes back to the guest, because the heartbeat that would otherwise tell it can be up to --heartbeat late, and a run that wakes first could act after it was terminated. Not held: a wait whose limit has already ended, or one due within 100 ms of a deadline that cannot be paused (a caller's own context), which suspends as it always did. Every --resident-* flag is validated at boot even when this is 0: a value that cannot work stops the worker.")
 	residentMemoryBudgetMB   = flag.Int("resident-memory-budget-mb", 0, "Memory in MB the held runs may add up to, charged at a measured per-language figure per held run (Go 24 MiB, Python 11 MiB, C# 59 MiB: each the figure measured after a guest had allocated and dropped 256 MiB in 4 MiB chunks, plus 1 MiB for Python and C#, rounded up, which holds only for components built with the dense data segments of cleat#4387 and the 8 MiB GC segments of cleat#4386). That is the cost of the runtime and NOT of what a guest allocates before it blocks, which adds roughly one for one, and it does NOT include the compiled component, which the worker's code cache holds whether or not anything is held (--memory-soft-limit guards that). A held run never outlives its code's cache entry: when the cache evicts a module or component, every held run of it is sent back. Java, Rust and JavaScript are not held. 0 (the default) = derive it: --resident-memory-percent of the worker's memory (see that flag); a value above 0 here overrides the percentage. It is a derived bound, NOT unlimited, and not a cap on what real guests allocate. --memory-soft-limit is a second guard: nothing is held while the worker is over it.")
 	residentMemoryPercent    = flag.Float64("resident-memory-percent", 20, "The share, in percent, of this worker's memory that held runs may be charged, computed ONCE at start-up and logged with where the memory figure came from (cleat#4377). The memory is the cgroup limit when there is one (cgroup v2 memory.max, or cgroup v1 memory.limit_in_bytes when that is a real limit), else the host's PHYSICAL memory with a warning (/proc/meminfo, or hw.memsize on macOS): on a host shared with other workloads that can be most of what they need, so set a container limit or lower this. It is the LIMIT and not what is free now, so the budget does not shrink as running runs grow; --memory-soft-limit is what reacts to real pressure. If neither can be read the budget falls back to 8 runs of the dearest language and a warning is logged. 20 leaves room under --memory-soft-limit (80%) for the worker's own baseline, which for a component is several hundred MB, and for the runs that are executing, each of which may use up to the per-store limit. 0 turns residency off. Overridden by --resident-memory-budget-mb when that is above 0. The charge per held run is an ESTIMATE by language, not a reading, so a guest that allocates more than its charge is caught by --memory-soft-limit and not by this.")
+	heldReclaimAfter         = flag.Duration("held-reclaim-after", 0, "How long a HELD run (cleat#4162, --resident-max-runs) may go without a heartbeat before another worker may claim it, which is shorter than --reclaim-timeout because a held run is not executing: its wake is guarded by a fenced claim check, so a falsely reclaimed one costs a replay and not a repeated effect (cleat#4275). 0 (the default) derives it as the reclaim window without its database-stall allowance, about 17s at the default heartbeat; a negative value turns the fast path off, so a held run is reclaimed at --reclaim-timeout like any other. Refused below that derived floor, and ignored (no fast path) when it is not shorter than the reclaim window. The reaper still waits out the full reclaim window after any database trouble of its own, so a database stall does not reclaim every held run at once.")
 	residentWindowFloor      = flag.Duration("resident-window-floor", 10*time.Second, "The shortest a run may be held for: a wait due within this is always eligible. UNMEASURED: a starting point.")
 	residentWindowCap        = flag.Duration("resident-window-cap", 5*time.Minute, "The longest a run may be held for: a wait due later than this is never held. Also bounded by --wasm-wall-clock-ceiling. UNMEASURED: a starting point.")
 	residentReplayMultiplier = flag.Float64("resident-replay-multiplier", 10, "A wait is held if it is due within this many times the estimated cost of replaying the run, clamped to the floor and cap. UNMEASURED: a starting point; with the default per-event cost of 0 the window is the floor for every run.")
@@ -224,6 +227,20 @@ var (
 
 	requireSignalAuth = flag.Bool("require-signal-auth", false, "Require signal authorization: checks caller identity against target's allowed_signals (set it with PUT /api/workflows/{id}/allowed-signals). Off by default: workflows start with an empty list, so enabling this denies every signal until callers are granted")
 	generateAPIKeyFor = flag.String("generate-api-key", "", "Generate a new API key for the given tenant UUID and exit")
+	// --api-key-file exists because a worker with no key printed an auto-generated
+	// one into its log, so a compose stack had to mint a key before the worker
+	// started and every app grepped the log for it (cleat#4549). The worker owns
+	// the file instead: it reads it when it exists, creates it mode 0600 when it
+	// does not, and never prints the value.
+	//
+	// The key belongs to the worker's OWN tenant, which is the default tenant --
+	// there is no --tenant-id. Creating it needs a worker that serves an
+	// authenticated API: --api-addr (no default) and --require-auth (on by
+	// default), because the key exists to authenticate that API.
+	apiKeyFile = flag.String("api-key-file", "",
+		"Path to the tenant API key: read when the file exists, created mode 0600 when it does not, "+
+			"and never printed. A file readable by group or other is refused at startup. "+
+			"Applies to the worker's own (default) tenant and needs --api-addr.")
 	// --create-tenant is the other half of --generate-api-key, which mints a key
 	// for a tenant UUID it does not create. admin.tenant_api_keys.tenant_id
 	// REFERENCES admin.tenants(tenant_id), so minting against an id that does not
@@ -631,7 +648,7 @@ var (
 		"and the --claim-strategy flag that selected it, were retired in #1926 once the per-tenant "+
 		"rotation proved itself: rotation asks nothing of the deployment, so leaving a non-default "+
 		"tenant's work unexecuted by default stopped being caution and became a surprise.\n"+
-		"WITH ONE TENANT THIS COSTS ONE QUERY PER TICK -- the tenant list -- and nothing else changes.\n"+
+		"WITH ONE TENANT THIS COSTS ONE QUERY PER TICK -- the tenant list. It also makes the idle backoff count passes over the list (see --idle-pass-period).\n"+
 		"Set false to run this worker against its own tenant only. A worker reports on both loops at startup "+
 		"whether it can rotate, so a worker that cannot says so rather than running silently "+
 		"single-tenant.")
@@ -654,6 +671,17 @@ var (
 			"service.operation: the operation is a route on the service. Every outbound call "+
 			"goes through the egress guard, so the host must also satisfy --egress-allowlist "+
 			"and the non-overridable floor. A malformed entry stops the worker at boot.")
+	servicesFileFlag = flag.String("services-file", "",
+		"Path to a JSON file declaring services: {\"services\":{\"<name>\":{\"url\":\"https://...\","+
+			"\"grants\":\"required\",\"path_template\":\"/v1/{operation}\",\"operations\":[\"GetCoverage\"]}}}. "+
+			"Merged with --service-endpoints; a name in both is refused. url and grants are required "+
+			"(grants: \"open\" or \"required\"; \"required\" is default-deny and needs "+
+			"`cleatctl service-grant add`); path_template needs operations; an operation "+
+			"outside operations is refused before any request is sent. An unknown field is a boot "+
+			"error. An entry reaches loopback or private (RFC1918-and-like) space only when it sets "+
+			"\"loopback\":true or \"private\":true; both default false, so a file entry is narrower "+
+			"than the class-blind exemption of a --service-endpoints entry. It may also set ca_file, "+
+			"timeout and max_response_bytes. Every error stops the worker at boot.")
 
 	benchSvcURL        = flag.String("bench-svc-url", "", "Base URL for bench-svc HTTP service (e.g., http://localhost:8080). When set, unknown service calls are forwarded to this endpoint.")
 	tenantPoolMaxConns = flag.Int("tenant-pool-max-conns", 25, "Max open connections per tenant pool. "+
@@ -726,4 +754,13 @@ func parseWriteAheadIntentOps(v *string) []string {
 		}
 	}
 	return ops
+}
+
+// validateIdlePassPeriod refuses a negative --idle-pass-period at boot. Zero is valid: it restores the
+// per-tick idle backoff. A separate function so a test can exercise it (cleat#3552).
+func validateIdlePassPeriod(d time.Duration) error {
+	if d < 0 {
+		return fmt.Errorf("--idle-pass-period %v is negative; use 0 for the per-tick idle backoff or a positive duration", d)
+	}
+	return nil
 }

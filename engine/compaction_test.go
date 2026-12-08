@@ -374,6 +374,9 @@ func TestCompactionRoundTripThenReplay(t *testing.T) {
 			CronTimezone: "UTC", CronInput: `{}`, CronScheduleID: "sched-1", CronResult: `{"ok":true}`},
 		{Step: 32, EventType: EventTypeDeleteCron, CronScheduleID: "sched-1"},
 		{Step: 33, EventType: EventTypeListCrons, CronResult: `["sched-1"]`},
+		// cleat#4691: the reason the guest was told, and which poll at its step position it was (ordinal 0 is the other, absent, form).
+		{Step: 34, EventType: EventTypeCancellationObserved, Response: "stop", CancelPollOrdinal: 2},
+		{Step: 35, EventType: EventTypeCancellationObserved, Response: ""},
 	}
 
 	// Compact all events (simulating a fully compacted workflow) and reconstruct.

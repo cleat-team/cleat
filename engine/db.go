@@ -610,17 +610,13 @@ func (s *PostgresStore) ListQueryState(ctx context.Context, workflowID string) (
 	if err != nil {
 		return nil, fmt.Errorf("list query state: %w", err)
 	}
-	// cleat#2312: decrypt before decodeQueryState, which is shared across all
+	// cleat#2312: the shared opener decrypts before decodeQueryState, which is shared across all
 	// four stores and expects an already-plaintext JSON object -- MySQL and
 	// SQL Server never encrypt this column at all.
-	if raw.Valid {
-		decrypted, derr := s.decryptPayloadJSON(raw.String)
-		if derr != nil {
-			return nil, fmt.Errorf("list query state: %w", derr)
-		}
-		raw.String = decrypted
+	out, derr := s.openQueryStateErr(raw)
+	if errors.Is(derr, ErrPayloadDecryption) {
+		return nil, fmt.Errorf("list query state: %w", derr)
 	}
-	out, derr := decodeQueryState(raw)
 	if derr != nil {
 		return nil, derr
 	}
@@ -639,6 +635,9 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 	if err := s.queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if err := listOrderError(filter); err != nil {
+		return nil, err
+	}
 
 	tx, err := s.beginTxWithRLS(ctx)
 	if err != nil {
@@ -651,12 +650,15 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 	// not workflow_instances -- see postgresWorkflowListJoinColumns' doc
 	// comment for which column lives on which side.
 	qb := NewQueryBuilder(d,
-		"SELECT "+postgresWorkflowListJoinColumns()+" FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1",
+		"SELECT "+postgresWorkflowListJoinColumns()+listedStateColumn(filter.IncludeState, "p.")+" FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1",
 	)
 
 	applyWorkflowFilters(qb, d, filter, "l.id")
-	if len(filter.QueryState) > 0 {
-		qb.AddCondition("p.tenant_id = %s", s.tenantID) // see CountWorkflows
+	if filter.HasQueryStateCondition() || filter.After != nil {
+		// A keyset position names no tenant, so a page after a position is scoped here as well as by row-level
+		// security: a cursor is a value a caller hands back, and it must not be able to reach a row the
+		// connection's policy did not already allow (cleat#4541; see CountWorkflows for the same on a state filter).
+		qb.AddCondition("p.tenant_id = %s", s.tenantID)
 	}
 	applyWorkflowListPaging(qb, d, filter, "l.id")
 
@@ -667,7 +669,7 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 	}
 	defer rows.Close()
 
-	workflows, err := s.scanListedWorkflows(ctx, rows)
+	workflows, err := s.scanListedWorkflows(ctx, rows, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -677,16 +679,31 @@ func (s *PostgresStore) ListWorkflows(ctx context.Context, filter WorkflowFilter
 // scanListedWorkflows reads the rows of a postgresWorkflowListJoinColumns() query into instances, decrypting
 // what the listing displays. ListWorkflows and the query-state window search (cleat#3775) both read
 // through it, so a page found by searching shows exactly what the same page shows when listed.
-func (s *PostgresStore) scanListedWorkflows(ctx context.Context, rows *sql.Rows) ([]WorkflowInstance, error) {
+func (s *PostgresStore) scanListedWorkflows(ctx context.Context, rows *sql.Rows, filter WorkflowFilter) ([]WorkflowInstance, error) {
 	var workflows []WorkflowInstance
+	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
 		var wf WorkflowInstance
 		var nextWakeAt, createdAt sql.NullTime
-		var assignedTo, errorCode, errorOp, errorMsg sql.NullString
-		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
+		var assignedTo, errorCode, errorOp, errorMsg, stateRaw sql.NullString
+		var stateVersion int64
+		dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 			&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &wf.TraceID, &wf.ReclaimCount,
-			&wf.CancellationRequested, &wf.CompletedBy); err != nil {
+			&wf.CancellationRequested, &wf.CompletedBy}
+		if filter.IncludeState {
+			dest = append(dest, &stateRaw, &stateVersion)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan workflow: %w", err)
+		}
+		if filter.IncludeState {
+			wf.StateVersion = &stateVersion
+			// Opened with the store's own key, so a sealing deployment shows the state its caller could read
+			// from GET .../query one run at a time, and no more.
+			setListedState(&wf, stateRaw, s.openQueryState, filter.StateKeys)
+			if err := budget.charge(&wf); err != nil {
+				return nil, err
+			}
 		}
 		if nextWakeAt.Valid {
 			wf.NextWakeAt = nextWakeAt.Time
@@ -766,6 +783,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 	defer tx.Rollback()
 
 	var wf WorkflowInstance
+	var stateVersion int64
 	var nextWakeAt, heartbeatAt, completedAt, startedAt sql.NullTime
 	var assignedTo, errorMsg sql.NullString
 	var result, resultRaw sql.NullString
@@ -776,7 +794,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 	// cleat#3245 Phase 3 step 3 piece F: workflow_leases JOIN workflow_payloads,
 	// not workflow_instances. def_name, def_version, input, result, error_msg,
 	// error_code, error_op, trace_id and completed_at are on l's payloads side
-	// (trace_id and completed_at since migration 020 (folded into migrations/postgres/001_schema.sql by #3358)); every other column
+	// (READ: trace_id and completed_at are defined in migrations/postgres/001_schema.sql); every other column
 	// below is leases-only. id and tenant_id exist on both and are qualified
 	// to l's copy -- the join predicate makes them equal, RLS makes both
 	// sides' tenant_id the caller's own.
@@ -787,7 +805,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 		       COALESCE(p.trace_id, ''), l.tenant_id, l.continued_from, l.reclaim_count, l.parent_workflow_id,
 		       l.created_at, COALESCE(l.pending_terminal_status, ''),
 		       COALESCE(l.cancellation_requested, false), COALESCE(l.cancellation_reason, ''),
-		       COALESCE(l.completed_by, '')
+		       COALESCE(l.completed_by, ''), p.query_state_version
 		FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id
 		WHERE l.id = $1 AND l.tenant_id = $2
 	`, id, s.tenantID).Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputRaw,
@@ -795,7 +813,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 		&wf.Generation, &wf.Priority,
 		&wf.TraceID, &wf.TenantID, &continuedFrom, &wf.ReclaimCount, &parentWorkflowID,
 		&wf.CreatedAt, &wf.PendingTerminalStatus,
-		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy)
+		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy, &stateVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, tx.Commit()
 	}
@@ -849,6 +867,7 @@ func (s *PostgresStore) GetWorkflowByID(ctx context.Context, id string) (*Workfl
 	errorOp.String = keepText(s.decryptTextColumnFromStorage(errorOp.String, "error_op"))
 	wf.CancellationReason = keepText(s.decryptTextColumnFromStorage(wf.CancellationReason, "cancellation_reason"))
 
+	wf.StateVersion = &stateVersion
 	wf.Input = inputRaw
 	wf.AssignedTo = assignedTo.String
 	if result.Valid {
@@ -2213,7 +2232,7 @@ func (s *PostgresStore) preemptivelySettleTo(ctx context.Context, workflowID, re
 	if n == 0 {
 		return ErrWorkflowNotFound
 	}
-	// completed_at = now() -- cleat#3245 Phase 3 step 3 piece F, migration 020 (folded into migrations/postgres/001_schema.sql by #3358).
+	// READ: completed_at is defined in migrations/postgres/001_schema.sql.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_payloads SET error_msg = $2, completed_at = now() WHERE id = $1
 	`, workflowID, reason); err != nil {

@@ -36,9 +36,11 @@ func doDrop(f chainFixture, path, key, confirm string) *httptest.ResponseRecorde
 
 func droppedResult() auth.DropResult {
 	seq, hash := int64(41), strings.Repeat("ab", 32)
+	domainSeq, domainHash := int64(9), strings.Repeat("ef", 32)
 	return auth.DropResult{Tombstone: auth.Tombstone{
 		TenantID: uuid.MustParse(dropTenantID), Name: "acme", DroppedBy: "somebody",
 		DroppedAt: time.Date(2026, 10, 30, 4, 0, 0, 0, time.UTC), AuditChainSeq: &seq, AuditChainHash: &hash,
+		AuditDomainChainSeq: &domainSeq, AuditDomainChainHash: &domainHash,
 	}}
 }
 
@@ -131,13 +133,29 @@ func TestADropAnswersEachOutcomeWithItsOwnShape(t *testing.T) {
 	if chain == nil || chain["seq"] != float64(41) || chain["hash"] != strings.Repeat("ab", 32) {
 		t.Errorf("audit_chain = %v; want where the dropped chain ended", m["audit_chain"])
 	}
+	// The domain key is emitted INDEPENDENTLY of the access pair: the same tombstone reaches this one too.
+	domain, _ := m["audit_domain_chain"].(map[string]any)
+	if domain == nil || domain["seq"] != float64(9) || domain["hash"] != strings.Repeat("ef", 32) {
+		t.Errorf("audit_domain_chain = %v; want where the dropped domain chain ended", m["audit_domain_chain"])
+	}
 
 	// A tenant with no chain says so, with null, and not with a zero that reads as "chain of length zero".
 	noChain := droppedResult()
 	noChain.Tombstone.AuditChainSeq, noChain.Tombstone.AuditChainHash = nil, nil
+	noChain.Tombstone.AuditDomainChainSeq, noChain.Tombstone.AuditDomainChainHash = nil, nil
 	fp.dropRes = noChain
-	if m := decode(drop()); m["audit_chain"] != nil {
-		t.Errorf("audit_chain = %v; want null for a tenant that had no chain", m["audit_chain"])
+	if m := decode(drop()); m["audit_chain"] != nil || m["audit_domain_chain"] != nil {
+		t.Errorf("audit_chain = %v, audit_domain_chain = %v; want null for a tenant that had no chain in either stream",
+			m["audit_chain"], m["audit_domain_chain"])
+	}
+
+	// A tenant with a domain chain and NO access chain answers one key and not the other.
+	domainOnly := droppedResult()
+	domainOnly.Tombstone.AuditChainSeq, domainOnly.Tombstone.AuditChainHash = nil, nil
+	fp.dropRes = domainOnly
+	if m := decode(drop()); m["audit_chain"] != nil || m["audit_domain_chain"] == nil {
+		t.Errorf("a domain-only chain answered audit_chain = %v, audit_domain_chain = %v; want null and a head",
+			m["audit_chain"], m["audit_domain_chain"])
 	}
 
 	repeat := droppedResult()

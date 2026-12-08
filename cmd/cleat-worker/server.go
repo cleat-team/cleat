@@ -92,6 +92,21 @@ type apiServer struct {
 	// on a deployment that seals query_state (cleat#3775). 0 refuses that search, naming the flag.
 	queryStateSearchWindow int
 
+	// stateVersionWaiters counts the requests now parked in a min_state_version wait (cleat#4552), and stateVersionWaiterCap overrides how many may be (0 is the
+	// constant maxStateVersionWaiters). Only a test sets the cap.
+	stateVersionWaiters   atomic.Int64
+	stateVersionWaiterCap int
+
+	// promiseWaiters counts the requests now parked in a promise wait (cleat#4513), and promiseWaiterCap overrides how many may be (0 is the constant maxPromiseWaiters). A counter of
+	// its own, not stateVersionWaiters, so neither kind of wait can starve the other. Only a test sets the cap.
+	promiseWaiters   atomic.Int64
+	promiseWaiterCap int
+
+	// changeFeedWaiters counts the requests now parked in a change feed wait (cleat#4553 slice 4), and changeFeedWaiterCap overrides how many may be (0 is the
+	// constant maxChangeFeedWaiters). A counter of its own, not promiseWaiters or stateVersionWaiters, so no kind of wait can starve another. Only a test sets the cap.
+	changeFeedWaiters   atomic.Int64
+	changeFeedWaiterCap int
+
 	// libraryEntitlement is the one hook point for a per-tenant entitlement to install
 	// a library (cleat#3540, D45). nil allows every tenant every library.
 	libraryEntitlement libraryEntitlementCheck
@@ -374,6 +389,14 @@ func (s *apiServer) writeWorkflow(w http.ResponseWriter, r *http.Request, wf *en
 
 // writeWorkflows is writeWorkflow for a list.
 func (s *apiServer) writeWorkflows(w http.ResponseWriter, r *http.Request, workflows []engine.WorkflowInstance) {
+	// cleat#4541: a listing that carries published state is bounded in bytes, not only in rows, because one
+	// run's state can be megabytes. Refused rather than cut short, so a short page never reads as the end.
+	if n := listedStateBytes(workflows); n > maxListedStateBytes {
+		s.writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf(
+			"this page carries %d bytes of published state, over the %d-byte limit on one response; ask for fewer runs with limit, or fewer keys with state_keys",
+			n, maxListedStateBytes))
+		return
+	}
 	if wantsRedaction(r) {
 		out := make([]engine.WorkflowInstance, len(workflows))
 		for i := range workflows {
@@ -760,12 +783,23 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// cleat#3775: find a run by what it published. Refused, not ignored, when it cannot be honoured.
-	state, stateErr := queryStateFilterFromParams(q)
+	stateParams, stateErr := stateListParamsFromQuery(q)
 	if stateErr != nil {
 		s.writeError(w, 400, stateErr.Error())
 		return
 	}
-	filter.QueryState = state
+	filter.QueryState = stateParams.Equal
+	// cleat#4541: the operators, and the state each item carries.
+	filter.QueryStateNe = stateParams.Ne
+	filter.QueryStateIn = stateParams.In
+	filter.QueryStateNotIn = stateParams.NotIn
+	filter.IncludeState = stateParams.IncludeState
+	filter.StateKeys = stateParams.StateKeys
+	if filter.IncludeState {
+		// The store stops scanning at the run that passes the bound, so the page is refused without being
+		// read into memory first (writeWorkflows keeps the same bound over the response as a second check).
+		filter.MaxStateBytes = maxListedStateBytes
+	}
 
 	// Paging, mirroring handleGetInstanceEvents: both parameters read from the
 	// query, a server ceiling applied rather than assumed, and the total sent
@@ -785,6 +819,21 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	if v, err := strconv.Atoi(q.Get("offset")); err == nil && v >= 0 {
 		filter.Offset = v
 	}
+
+	// cleat#4541 part b: the order, its direction, and a keyset position. Refused, not ignored, when it cannot be
+	// honoured; created_at is the only order, because a state-key sort scans (cleat#4647).
+	var tenantKey string
+	if tid, ok := auth.TenantIDFromContext(r.Context()); ok {
+		tenantKey = tid.String()
+	}
+	orderParams, orderErr := listOrderParamsFromQuery(q, tenantKey)
+	if orderErr != nil {
+		s.writeError(w, 400, orderErr.Error())
+		return
+	}
+	filter.OrderBy = engine.ListOrderCreatedAt
+	filter.OrderAsc = orderParams.Asc
+	filter.After = orderParams.After
 
 	// A malformed time is refused rather than ignored. Dropping it would widen
 	// the window silently, which for a time-bounded query means returning rows
@@ -824,7 +873,7 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	filter.ExcludeDefNames = internalNames
 
 	// cleat#3775 part 2: where query_state is ciphertext the database cannot match it, so the worker does.
-	if len(filter.QueryState) > 0 && s.searchSealedQueryState(w, r, st, filter) {
+	if filter.HasQueryStateCondition() && s.searchSealedQueryState(w, r, st, filter) {
 		return
 	}
 
@@ -849,6 +898,9 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	if workflows == nil {
 		workflows = []engine.WorkflowInstance{}
 	}
+	if orderParams.Wanted && len(workflows) > 0 && len(workflows) >= filter.Limit {
+		w.Header().Set(hdrNextCursor, nextListCursor(q, tenantKey, orderParams.Asc, workflows[len(workflows)-1]))
+	}
 	s.writeWorkflows(w, r, workflows)
 }
 
@@ -859,6 +911,14 @@ func (s *apiServer) writeListWorkflowsError(w http.ResponseWriter, r *http.Reque
 	switch {
 	case errors.Is(err, engine.ErrQueryStateFilterUnavailableUnderEncryption):
 		s.writeError(w, http.StatusUnprocessableEntity, engine.ErrQueryStateFilterUnavailableUnderEncryption.Error())
+	case errors.As(err, new(*engine.ListedStateTooLargeError)):
+		s.writeError(w, http.StatusUnprocessableEntity, listedStateTooLargeMessage(err))
+	case errors.Is(err, engine.ErrListOrderUnsupported), errors.Is(err, engine.ErrListCursorWithOffset):
+		s.writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, engine.ErrQueryStateWindowOrder):
+		s.writeError(w, http.StatusUnprocessableEntity, err.Error())
+	case errors.Is(err, engine.ErrQueryStateFilterTooManyValues), errors.Is(err, engine.ErrQueryStateFilterEmptySet):
+		s.writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, engine.ErrQueryStateFilterTooManyPairs):
 		s.writeError(w, http.StatusBadRequest, err.Error())
 	default:
@@ -885,6 +945,10 @@ func (s *apiServer) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 	id := parts[0]
 
 	switch {
+	case len(parts) == 1 && parts[0] == "changes" && r.Method == http.MethodGet:
+		// GET /api/workflows/changes -- the change feed (cleat#4553). BEFORE the :id case below, which would hand
+		// "changes" to handleGetWorkflow as a run id.
+		s.handleChangeFeed(w, r)
 	case len(parts) == 1 && r.Method == http.MethodGet:
 		// GET /api/workflows/:id or GET /api/workflows/:id?key=X
 		s.handleGetWorkflow(w, r, id)
@@ -918,6 +982,9 @@ func (s *apiServer) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 2 && parts[1] == "promises" && r.Method == http.MethodGet:
 		// GET /api/workflows/:id/promises
 		s.handleListPromises(w, r, id)
+	case len(parts) == 3 && parts[1] == "promises" && r.Method == http.MethodGet:
+		// GET /api/workflows/:id/promises/:promiseId[?wait=<ms>] (cleat#4513). Three parts, so the >= 4 resolve/reject case below cannot see it.
+		s.handleGetPromise(w, r, id, parts[2])
 	case len(parts) >= 4 && parts[1] == "promises":
 		// /api/workflows/:id/promises/:promiseId/resolve|reject
 		if len(parts) == 4 {
@@ -973,14 +1040,24 @@ func (s *apiServer) handleGetWorkflow(w http.ResponseWriter, r *http.Request, id
 	if s.refuseIfInternalRun(w, r, st, id, "workflow not found") {
 		return
 	}
+	// min_state_version (cleat#4552): wait until the run's published state is at least that new, then answer as always.
+	waitedVersion, haveWaited, ok := s.awaitStateVersion(w, r, st, id)
+	if !ok {
+		return
+	}
 	// Check if this is a query state request.
 	if key := r.URL.Query().Get("key"); key != "" {
+		// The version is read BEFORE the state it is reported beside, so it can only be older than the state, never newer.
+		version, haveVersion := waitedVersion, haveWaited
+		if !haveVersion {
+			version, haveVersion = s.currentStateVersion(r.Context(), st, id)
+		}
 		value, err := st.GetQueryState(r.Context(), id, key)
 		if err != nil {
 			s.writeStoreError(w, r, err)
 			return
 		}
-		s.writeJSON(w, 200, map[string]string{"key": key, "value": queryValueFor(r, value)})
+		s.writeStateReply(w, map[string]any{"key": key, "value": queryValueFor(r, value)}, version, haveVersion)
 		return
 	}
 
@@ -1442,6 +1519,9 @@ func (s *apiServer) handleStartWorkflow(w http.ResponseWriter, r *http.Request, 
 		// a key can now outlive the run it names.
 		if wf, lookupErr := st.GetWorkflowByID(r.Context(), runID); lookupErr == nil && wf != nil {
 			resp["status"] = wf.Status
+			// cleat#4548: the run's own creation time, the value the listing orders by, so a caller that
+			// uses the run as its record needs no second read to answer "created, here it is".
+			resp["created_at"] = wf.CreatedAt
 			// Only when non-empty. An empty `error` on a success is the
 			// ambiguity cleat#1115 was: a failure indistinguishable from a
 			// result nobody wrote.
@@ -1588,7 +1668,26 @@ func (s *apiServer) handleStartWorkflow(w http.ResponseWriter, r *http.Request, 
 
 	// The flag is on the ORIGINAL too, so a caller can read it unconditionally
 	// rather than inferring "original" from its absence. cleat#1169.
-	s.writeJSON(w, 201, withReplayFlag(map[string]any{"id": runID}, false))
+	//
+	// cleat#4548: and so are `status` and `created_at`, the two fields a replay already carried, so the
+	// original and the replay have one shape. They are read from the run, one primary-key read, because
+	// created_at is the database's own default and the value the listing orders by: a clock read here
+	// would be a different instant from the one the list sorts on (cleat#4548 reports an app's own clock
+	// disagreeing with created_at order for 80 of 200 requests; that figure is the reporter's, not re-measured here).
+	//
+	// `status` is the run's status at the moment of the reply. It is usually `ready`, but a worker can
+	// claim the run before this read, so a caller must not treat anything else as an error. A failed read
+	// leaves `status` "unknown" and omits `created_at`, rather than failing a start that DID create the
+	// run: the same rule the replay path above follows, and for the same reason.
+	resp := withReplayFlag(map[string]any{"id": runID, "status": "unknown"}, false)
+	if wf, lookupErr := st.GetWorkflowByID(r.Context(), runID); lookupErr == nil && wf != nil {
+		resp["status"] = wf.Status
+		resp["created_at"] = wf.CreatedAt
+	} else if lookupErr != nil {
+		slog.WarnContext(r.Context(), "start: could not read back the run it created; answering status unknown",
+			"run_id", runID, "error", lookupErr)
+	}
+	s.writeJSON(w, 201, resp)
 }
 
 func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id string) {
@@ -1619,6 +1718,10 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	payload := req.Payload
+	// The caller this request authenticated as, as the opaque document the store records on the
+	// request row and the poll copies onto the event (cleat#4514, design row 4). "" when the edge
+	// resolved no subject -- today's behaviour, which writes no column.
+	caller := requestCaller(r.Context())
 	// Check signal authorization for HTTP API callers.
 	// External callers have no defName; they must be allowed via "*" wildcard.
 	if s.worker.requireSignalAuth != nil && *s.worker.requireSignalAuth {
@@ -1656,7 +1759,7 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 	key := r.Header.Get("Idempotency-Key")
 	si, canAbsorb := st.(engine.SignalIdempotencyStore)
 	if key != "" && canAbsorb {
-		receipt, err := deliverSignalWithReceipt(r.Context(), st, si, id, req.SignalName, payload, key)
+		receipt, err := deliverSignalWithReceipt(r.Context(), st, si, id, req.SignalName, payload, key, caller)
 		already := receipt.Replay
 		if err != nil {
 			if s.writeSignalNotOpen(w, err) {
@@ -1683,11 +1786,12 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 		// This path was the CLOSEST to the policy already: right status, right
 		// shape, wrong place for the marker. start and reprocess had to change
 		// their status and their field names as well.
+		noteSignalAudit(r.Context(), receipt)
 		s.writeJSON(w, 200, withReplayFlag(s.signalReply(r.Context(), st, id, receipt), already))
 		return
 	}
 
-	receipt, err := deliverSignalWithReceipt(r.Context(), st, nil, id, req.SignalName, payload, "")
+	receipt, err := deliverSignalWithReceipt(r.Context(), st, nil, id, req.SignalName, payload, "", caller)
 	if err != nil {
 		if s.writeSignalNotOpen(w, err) {
 			return
@@ -1704,13 +1808,68 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 	// send the same signal deliberately twice. The flag is still present and
 	// false, because "this is not a replay" is an answer and an absent field is
 	// not.
+	noteSignalAudit(r.Context(), receipt)
 	s.writeJSON(w, 200, withReplayFlag(s.signalReply(r.Context(), st, id, receipt), false))
+}
+
+// requestCaller is the caller document for the request's authenticated subject ({"sub":"<subject>"}),
+// or "" when the edge resolved none -- which is today's behaviour, and writes no column. The handler
+// converts the subject into an engine.Caller because engine must not import auth; see the header
+// comment of auth/middleware.go, and engine.Caller's doc for the shape and the escaping rules.
+//
+// Under --require-auth=false the only identity the worker has is the OAuth plugin's session subject,
+// which it puts in this same context slot (auth.WithSubject), so it is carried here unchanged
+// (docs/design/attested-actor.md row 5). READ: plugins/oauthprovider/middleware.go's WithSubject call;
+// MEASURED for a real session by that package's TestOA_Middleware_ValidTokenSetsNeutralSubject.
+func requestCaller(ctx context.Context) string {
+	sub, ok := auth.SubjectFromContext(ctx)
+	if !ok {
+		return ""
+	}
+	return engine.Caller{Subject: sub}.Document()
+}
+
+// noteSignalAudit notes what the audit row can be joined on: the signal row's id and the run it was
+// delivered to (docs/design/attested-actor.md row 7).
+//
+// It is decided on Replay, never on the fields being empty. The SignalIdempotencyStore fallback
+// reports DeliveredTo: id with Replay: true, so a rule keyed on emptiness would write a note on a
+// replay -- and a replay delivers nothing, so there is no row to join.
+//
+// A store that does not implement CallerRecordingStore notes exactly {"delivered_to":"<run>"}: both
+// of deliverSignalWithReceipt's fallbacks fill DeliveredTo and neither can know a signal id. Nothing
+// is noted when neither field is known, and nothing is noted on an error path -- the caller reaches
+// this only after a successful delivery.
+func noteSignalAudit(ctx context.Context, r engine.SignalReceipt) {
+	if r.Replay {
+		return
+	}
+	doc := map[string]any{}
+	if r.SignalID > 0 {
+		doc["signal_id"] = r.SignalID
+	}
+	if r.DeliveredTo != "" {
+		doc["delivered_to"] = r.DeliveredTo
+	}
+	if len(doc) == 0 {
+		return
+	}
+	if b, err := json.Marshal(doc); err == nil {
+		auth.NoteAuditMetadata(ctx, string(b))
+	}
 }
 
 // deliverSignalWithReceipt delivers a signal and says where it went (cleat#4340): to the run it was addressed to, or, when that run had continued as new, to the END of its chain. A store that
 // cannot say (a test double, an older store) is asked the old way and reports the addressed run, which is what it did. si is the store's idempotency interface when the caller already holds it,
-// and may be nil for an unkeyed delivery.
-func deliverSignalWithReceipt(ctx context.Context, st engine.WorkflowStore, si engine.SignalIdempotencyStore, id, name, payload, key string) (engine.SignalReceipt, error) {
+// and may be nil for an unkeyed delivery. caller is the opaque caller document ("", or what requestCaller returned).
+//
+// CallerRecordingStore comes FIRST, and one branch covers both the keyed and the keyless delivery because the method takes the key either way: the real stores write the caller on the row they
+// insert, which is the only row that can carry it (a forwarded signal carries it to the successor), and they return the row's id, which the plain SignalReceiptStore path cannot. The branch
+// order is load-bearing: preferring SignalReceiptStore would reach the same delivery but lose SignalID, and with it the audit join.
+func deliverSignalWithReceipt(ctx context.Context, st engine.WorkflowStore, si engine.SignalIdempotencyStore, id, name, payload, key, caller string) (engine.SignalReceipt, error) {
+	if cs, ok := st.(engine.CallerRecordingStore); ok {
+		return cs.DeliverSignalReceiptWithCaller(ctx, id, name, payload, key, caller)
+	}
 	if rs, ok := st.(engine.SignalReceiptStore); ok {
 		return rs.DeliverSignalReceipt(ctx, id, name, payload, key)
 	}
@@ -2364,6 +2523,14 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 	if !s.runExists(w, r, st, id) {
 		return
 	}
+	// min_state_version (cleat#4552), and the version the answer carries, read BEFORE the state it sits beside.
+	version, haveVersion, ok := s.awaitStateVersion(w, r, st, id)
+	if !ok {
+		return
+	}
+	if !haveVersion {
+		version, haveVersion = s.currentStateVersion(r.Context(), st, id)
+	}
 	// An ABSENT key is a malformed request, not a lookup of "".
 	//
 	// The comment above already notes that an empty value carries three
@@ -2424,7 +2591,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 			}
 			all = red
 		}
-		s.writeJSON(w, 200, map[string]any{"state": all})
+		s.writeStateReply(w, map[string]any{"state": all}, version, haveVersion)
 		return
 	}
 	key := r.URL.Query().Get("key")
@@ -2433,7 +2600,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"key": key, "value": queryValueFor(r, value)})
+	s.writeStateReply(w, map[string]any{"key": key, "value": queryValueFor(r, value)}, version, haveVersion)
 }
 
 func (s *apiServer) handleGetDAG(w http.ResponseWriter, r *http.Request, id string) {
@@ -2672,7 +2839,10 @@ func (s *apiServer) handleRejectPromise(w http.ResponseWriter, r *http.Request, 
 // difference is why this is not just a tidy list:
 //
 //   - accepted while 'terminating': failStrandedUpdates runs on the transition
-//     to the final status and rejects it, so the caller learns.
+//     to the final status and rejects it, so the caller learns -- when the
+//     transition goes through notifyTerminal. It does not for a defer phase that
+//     expires (ExpireDeferPhases) or for adminForceResolve's one-phase arm on a
+//     run already 'terminating'; there the promise stays pending.
 //   - accepted while ALREADY final: nothing collects it. The sweep runs AS a
 //     workflow goes terminal, and that has happened. The promise never settles.
 //
@@ -2729,14 +2899,31 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 	// the request is well-formed and the state says no.
 	//
 	// A note on the race this does NOT close: a workflow can finish between this
-	// check and the insert. That window is small and self-correcting --
-	// failStrandedUpdates runs on the transition and collects anything pending
-	// at that moment. What is being closed is the case where the workflow was
-	// ALREADY terminal, which no sweep covers because the sweep has run.
+	// check and the insert. failStrandedUpdates rejects the promise only if the
+	// request and its promise both exist when the sweep runs. If the sweep runs
+	// between the insert and CreatePromise below, it completes the request, finds
+	// no promise, and the promise created afterwards stays pending. A request
+	// inserted after the sweep is not collected by failStrandedUpdates. It stays
+	// pending unless the run is redriven (failed, terminated and dead_lettered
+	// only: engine.IsRedrivableStatus), and whether a redriven run then handles it
+	// is not measured. (cleat#4551; read from this handler's order and
+	// failStrandedUpdates.)
+	//
+	// What is being closed is the case where the workflow was ALREADY terminal,
+	// which no sweep covers because the sweep has run.
 	if isTerminalStatus(wf.Status) {
-		s.writeError(w, 409, fmt.Sprintf(
-			"workflow is %s and cannot accept updates; it has no future segment to deliver one in",
-			wf.Status))
+		// cleat#4551: `detail` and `status` are the response fields a caller can
+		// branch on; the `error` text is unchanged. Not workflow_not_open, the
+		// signal code: the store accepts a signal to a failed, terminated or
+		// dead_lettered run (signalReplyBody above reports it as "stored"), and
+		// this refuses an update to it.
+		s.writeJSON(w, 409, map[string]string{
+			"error": fmt.Sprintf(
+				"workflow is %s and cannot accept updates; it has no future segment to deliver one in",
+				wf.Status),
+			"detail": "workflow_terminal",
+			"status": wf.Status,
+		})
 		return
 	}
 
@@ -2819,9 +3006,30 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 	// The pending guard above is what remains, and it is now the whole of the
 	// concurrency control: one request per name may be in flight, and the next
 	// one is accepted the moment that one is answered.
-	if err := st.CreateUpdateRequest(r.Context(), id, updateName, payload, promiseID); err != nil {
+	// Record who made the request (cleat#4514, design rows 2 and 4), and get back the request id the
+	// audit row is joined on (design row 7). A store that cannot record a caller is asked the old way
+	// and notes nothing: nothing it returns names the row.
+	caller := requestCaller(r.Context())
+	requestID := ""
+	if cs, ok := st.(engine.CallerRecordingStore); ok {
+		var cErr error
+		requestID, cErr = cs.CreateUpdateRequestWithCaller(r.Context(), id, updateName, payload, promiseID, caller)
+		if cErr != nil {
+			s.writeStoreError(w, r, cErr)
+			return
+		}
+	} else if err := st.CreateUpdateRequest(r.Context(), id, updateName, payload, promiseID); err != nil {
 		s.writeStoreError(w, r, err)
 		return
+	}
+	// The audit join: the raw request id, which is the id the row carries. The history event's
+	// update_request_id is the COMPOSITE key updateRequestKey builds, so the two share a name and not
+	// a value; docs/reference/audit-log.md gives the procedure that extracts this id from it. A store
+	// that records no caller returns no id, and nothing is noted.
+	if requestID != "" {
+		if b, nErr := json.Marshal(map[string]string{"update_request_id": requestID}); nErr == nil {
+			auth.NoteAuditMetadata(r.Context(), string(b))
+		}
 	}
 
 	// Create an associated promise record so the caller can poll for the result.
@@ -3155,6 +3363,95 @@ func (s *apiServer) handleDefinitions(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, 200, response)
 }
 
+// deployErrorClassification is how the upload API answers one class of
+// DeployWorkflowDef error.
+type deployErrorClassification struct {
+	Status int
+	Body   map[string]any
+	LogMsg string
+}
+
+// classifyDeployError maps the errors DeployWorkflowDef answers specifically. ok=false
+// means "not one of these" and the caller keeps its existing 500 path. Pure, so every
+// status is testable without a store.
+//
+// Five arms: cleat#4545's no-op, which is a SUCCESS and therefore 200, and the four
+// refusals this handler has always answered with 409 -- in-use (cleat#3497),
+// deploy-in-progress (cleat#3547), library member (cleat#3540), and a name under a
+// published library's prefix (cleat#3629, D59). Dropping the fourth would turn that
+// refusal into a 500.
+//
+// The slog calls stay in the handler rather than here: a function returning a
+// classification cannot log with the request's name/version/error. LogMsg carries the
+// message text so the handler keeps one log line per outcome.
+func classifyDeployError(err error) (deployErrorClassification, bool) {
+	var unchanged *engine.WorkflowDefUnchangedError
+	if errors.As(err, &unchanged) {
+		body := map[string]any{
+			"status":  "unchanged",
+			"name":    unchanged.Name,
+			"version": unchanged.Version,
+		}
+		if unchanged.Digest != "" {
+			body["source_digest"] = unchanged.Digest
+		}
+		return deployErrorClassification{
+			Status: http.StatusOK,
+			Body:   body,
+			LogMsg: "deploy workflow def unchanged: the source digest matches what is deployed",
+		}, true
+	}
+	// cleat#3497: an explicit version whose bytes differ, with runs still open on
+	// it, is refused (engine/workflow_def_replacement.go). A conflict with the
+	// state of the definition, not a server fault. The way out is a build with a
+	// higher --version: the version of an upload is the binary's stamp, so a new
+	// version needs a new stamp, and leaving "version" out would only name the same
+	// version again. (Until cleat#3513 this handler took the next free number when
+	// "version" was left out and never read the stamp, which made a row no worker
+	// would run; the hint then said the opposite of this.) There is no force field
+	// on this API on purpose -- see the note above on not widening its surface;
+	// a deliberate hot-fix goes through `cleat deploy --force`.
+	if errors.Is(err, engine.ErrWorkflowDefInUse) {
+		return deployErrorClassification{
+			Status: http.StatusConflict,
+			Body:   map[string]any{"error": err.Error() + `; build the new bytes with a higher --version and upload them with that same "version", so the open runs keep the code they started on`},
+			LogMsg: "deploy workflow def refused: open runs on that version",
+		}, true
+	}
+	// cleat#3547: another deploy of this name and version holds the cross-shard deploy lock and
+	// did not finish within the bound. A conflict with a deploy in flight, not a server fault;
+	// the error says nothing was written and to run it again.
+	if errors.Is(err, engine.ErrWorkflowDefDeployInProgress) {
+		return deployErrorClassification{
+			Status: http.StatusConflict,
+			Body:   map[string]any{"error": err.Error()},
+			LogMsg: "deploy workflow def refused: another deploy of that version is in progress",
+		}, true
+	}
+	// cleat#3540: the tenant's row for this name and version was installed from
+	// a library, so it holds no bytes and cannot be given any. A conflict with
+	// the state of the definition, like the open-runs refusal above, and the
+	// error says what to do (install a newer library version), so it needs no
+	// hint appended.
+	if errors.Is(err, engine.ErrWorkflowDefIsLibraryMember) {
+		return deployErrorClassification{
+			Status: http.StatusConflict,
+			Body:   map[string]any{"error": err.Error()},
+			LogMsg: "deploy workflow def refused: installed from a library",
+		}, true
+	}
+	// cleat#3629 (owner decision D59): the name starts with a published library's prefix.
+	// A conflict with what is published, like the refusal above; the error says what to do.
+	if errors.Is(err, engine.ErrWorkflowNameUnderLibraryPrefix) {
+		return deployErrorClassification{
+			Status: http.StatusConflict,
+			Body:   map[string]any{"error": err.Error()},
+			LogMsg: "deploy workflow def refused: under a published library's prefix",
+		}, true
+	}
+	return deployErrorClassification{}, false
+}
+
 func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.scopedStore(w, r)
 	if !ok {
@@ -3297,44 +3594,17 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		// because each tenant has its own (tenant_id, name, version) row and a
 		// deploy simply creates or updates the caller's own. IMPROVEMENT-PLAN
 		// 3.77 / D7.
-		// cleat#3497: an explicit version whose bytes differ, with runs still open on
-		// it, is refused (engine/workflow_def_replacement.go). A conflict with the
-		// state of the definition, not a server fault. The way out is a build with a
-		// higher --version: the version of an upload is the binary's stamp, so a new
-		// version needs a new stamp, and leaving "version" out would only name the same
-		// version again. (Until cleat#3513 this handler took the next free number when
-		// "version" was left out and never read the stamp, which made a row no worker
-		// would run; the hint then said the opposite of this.) There is no force field
-		// on this API on purpose -- see the note above on not widening its surface;
-		// a deliberate hot-fix goes through `cleat deploy --force`.
-		if errors.Is(err, engine.ErrWorkflowDefInUse) {
-			slog.Warn("deploy workflow def refused: open runs on that version", "name", def.Name, "version", def.Version, "error", err)
-			s.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error() + `; build the new bytes with a higher --version and upload them with that same "version", so the open runs keep the code they started on`})
-			return
-		}
-		// cleat#3547: another deploy of this name and version holds the cross-shard deploy lock and
-		// did not finish within the bound. A conflict with a deploy in flight, not a server fault;
-		// the error says nothing was written and to run it again.
-		if errors.Is(err, engine.ErrWorkflowDefDeployInProgress) {
-			slog.Warn("deploy workflow def refused: another deploy of that version is in progress", "name", def.Name, "version", def.Version, "error", err)
-			s.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
-		}
-		// cleat#3540: the tenant's row for this name and version was installed from
-		// a library, so it holds no bytes and cannot be given any. A conflict with
-		// the state of the definition, like the open-runs refusal above, and the
-		// error says what to do (install a newer library version), so it needs no
-		// hint appended.
-		if errors.Is(err, engine.ErrWorkflowDefIsLibraryMember) {
-			slog.Warn("deploy workflow def refused: installed from a library", "name", def.Name, "version", def.Version, "error", err)
-			s.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
-		}
-		// cleat#3629 (owner decision D59): the name starts with a published library's prefix.
-		// A conflict with what is published, like the refusal above; the error says what to do.
-		if errors.Is(err, engine.ErrWorkflowNameUnderLibraryPrefix) {
-			slog.Warn("deploy workflow def refused: under a published library's prefix", "name", def.Name, "version", def.Version, "error", err)
-			s.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		//
+		// cleat#4545 could not fold these into one arm without turning the no-op into a
+		// failure: its answer is 200, and the four refusals are 409. classifyDeployError
+		// is exhaustive over them, so none falls into the 500 path below.
+		if c, ok := classifyDeployError(err); ok {
+			if c.Status == http.StatusOK {
+				slog.Info(c.LogMsg, "name", def.Name, "version", def.Version)
+			} else {
+				slog.Warn(c.LogMsg, "name", def.Name, "version", def.Version, "error", err)
+			}
+			s.writeJSON(w, c.Status, c.Body)
 			return
 		}
 		slog.Error("deploy workflow def failed", "error", err)

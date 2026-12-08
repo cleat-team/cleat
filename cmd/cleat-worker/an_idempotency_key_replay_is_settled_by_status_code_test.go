@@ -47,6 +47,32 @@ func TestReplayUnderOriginalKey_StatusCodeDecidesTheOutcome(t *testing.T) {
 			status:      http.StatusNotFound,
 			wantOutcome: engine.IdempotencyReplayCannotSay,
 		},
+		{
+			name:         "201: a service that created the thing answered the original with 201 (cleat#4515)",
+			status:       http.StatusCreated,
+			body:         `{"charge_id":"ch_1"}`,
+			wantOutcome:  engine.IdempotencyReplayResolved,
+			wantResponse: `{"charge_id":"ch_1"}`,
+		},
+		{
+			name:         "203: resolved",
+			status:       http.StatusNonAuthoritativeInfo,
+			body:         `{"charge_id":"ch_1"}`,
+			wantOutcome:  engine.IdempotencyReplayResolved,
+			wantResponse: `{"charge_id":"ch_1"}`,
+		},
+		{
+			name:         "204 with no body: resolved as null, as the ordinary call returns it",
+			status:       http.StatusNoContent,
+			wantOutcome:  engine.IdempotencyReplayResolved,
+			wantResponse: "null",
+		},
+		{
+			name:        "202: accepted is not a result, cannot say",
+			status:      http.StatusAccepted,
+			body:        `{"queued":true}`,
+			wantOutcome: engine.IdempotencyReplayCannotSay,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotPath, gotKey, gotBody string
@@ -65,7 +91,7 @@ func TestReplayUnderOriginalKey_StatusCodeDecidesTheOutcome(t *testing.T) {
 				t.Fatalf("parseIdempotencyKeyOps: %v", err)
 			}
 			c := &dbServiceCaller{
-				serviceEndpoints:  map[string]string{"payment": srv.URL},
+				serviceEndpoints:  endpointsFor(map[string]string{"payment": srv.URL}),
 				idempotencyKeyOps: ops,
 				egress:            allowLoopbackForTest(),
 			}
@@ -111,7 +137,7 @@ func TestReplayUnderOriginalKey_UnconfiguredOperationCannotSay(t *testing.T) {
 		t.Fatalf("parseIdempotencyKeyOps: %v", err)
 	}
 	c := &dbServiceCaller{
-		serviceEndpoints:  map[string]string{"payment": srv.URL},
+		serviceEndpoints:  endpointsFor(map[string]string{"payment": srv.URL}),
 		idempotencyKeyOps: ops,
 		egress:            allowLoopbackForTest(),
 	}

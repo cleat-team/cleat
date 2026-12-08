@@ -12,9 +12,10 @@ import (
 // It cannot be cleatctl's code run in the worker, because the two connect differently: cleatctl is
 // handed a superuser connection that RLS does not apply to, and the worker is not. So the plan is
 // assembled from two reads, split along a line that was MEASURED rather than assumed (PostgreSQL,
-// the RLS role, a tenant-scoped transaction): 24 of the 27 PostgresTables count there, and the
-// three that do not are admin.tenant_api_keys, admin.tenant_roles and admin.tenant_egress_allow,
-// which that role may not read.
+// the RLS role, a tenant-scoped transaction): every PostgresTables entry counts there except
+// admin.tenant_api_keys, admin.tenant_roles and admin.tenant_egress_allow, which that role may not
+// read. The three change-feed tables (cleat#4553) are on the measured side: the cleat_app role
+// reads each in a tenant-scoped transaction (engine/the_change_feed_tables_are_tenant_isolated_test.go).
 //
 //   - the tenant's DATA (everything outside the admin schema) is counted in that tenant's own
 //     scope, through its own store, so a count cannot see another tenant's rows;

@@ -45,6 +45,10 @@ class CallError:
     dispatch used to drop it along with the error itself, so a Python
     workflow could not have told the two apart even if it had seen the
     failure. Zero means the host offered no classification.
+    
+    Nine is the interrupted wait of ``durable-wait`` (ABI.md 2.61): an
+    OUTCOME, not a failure -- the guest dispatches its updates and calls
+    again. Every other value is a failure.
     """
     code: int
     message: str

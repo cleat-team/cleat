@@ -705,6 +705,28 @@ func findPythonBuildScript() (script, workDir string, err error) {
 	return locatePythonBuildScript(FindRepoRoot, installedPythonSDKDir)
 }
 
+// PythonSDKBuildRoot reports the cleat-sdk ROOT the next Python build will compile from: the
+// checkout's python-sdk directory (or an editable install's source root), or "" when the build
+// will use the cleat-sdk package installed for the python3 on PATH.
+//
+// It answers the question the BUILD answers, because it calls the build's own lookup
+// (findPythonBuildScript). A second lookup that agreed only sometimes is how a build fact goes
+// wrong: cmd/cleat's findPythonSDKDir checks <exeDir>/python-sdk, <exeDir>/../python-sdk and
+// CWD/python-sdk and never walks up, so `cd examples/python-hello && cleat build --target python`
+// -- the invocation that example's README and docstring document -- resolves the checkout for the
+// compile and "" for anything built on findPythonSDKDir. A source digest stamped from the wrong
+// answer would name the installed distribution for bytes compiled from the checkout (cleat#4545).
+//
+// An error is exactly the error BuildPythonWasmWithRuntime returns for the same state, so a caller
+// that ignores it is about to fail the build anyway.
+func PythonSDKBuildRoot() (root string, err error) {
+	_, workDir, err := findPythonBuildScript()
+	if err != nil {
+		return "", err
+	}
+	return workDir, nil
+}
+
 // locatePythonBuildScript is findPythonBuildScript with its two lookups passed
 // in, so the order and the messages can be tested without a Python toolchain.
 func locatePythonBuildScript(

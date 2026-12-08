@@ -307,6 +307,12 @@ func launchWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) 
 		"--task-queue", taskQueue,
 		"--bench-svc-url", svcURL,
 		"--poll", "100ms",
+		// No --idle-pass-period: the suite runs the shipped default (30 s). cleat#3552 pinned it to 0 because a reclaim woke no loop.
+		// READ: cmd/cleat-worker/setup.go reapOnce, since cleat#4719, wakes the idle loop of ITS OWN worker (cmd/cleat-worker/setup.go, reclaimWakeCh). Here the reclaimer is the warm reaper
+		// (warmReaper in this package), and the worker that must execute the run is a different one, which is not woken. So a case that reclaims starts that worker
+		// only after reclaimedAfter has seen the reclaim; READ: cmd/cleat-worker/setup.go idleSleep, a freshly started worker claims on its first tick (the idle ladder starts at --poll), not after a period.
+		// Cases that seed a run straight into the database (testutil.SeedRun: plain INSERTs, no pg_notify) wake no idle worker, so they can wait up to one period at the default: UNMEASURED, a full-sweep run would measure it.
+		// A case can still override the period through extra, which comes later.
 		"--concurrency", "1",
 		"--heartbeat", "1s",
 		"--migrate-on-start",
@@ -408,6 +414,44 @@ func awaitStatus(db *sql.DB, id string, budget time.Duration, done func(string) 
 		time.Sleep(200 * time.Millisecond)
 	}
 	return status, "", "", false
+}
+
+// reclaimState reads the run's reclaim_count and lease status. A failed read is an error and never a zero: a zero would read as "not reclaimed yet".
+// READ: reclaim_count is incremented only by the reap UPDATE, engine/store_lifecycle.go ReapStaleInstances (PostgreSQL), whose predicate is status = 'running'.
+func reclaimState(db *sql.DB, id string) (count int, status string, err error) {
+	err = db.QueryRow(`SELECT reclaim_count, status FROM workflow_leases WHERE id = $1`, id).Scan(&count, &status)
+	return
+}
+
+// reclaimObserveBudget bounds how long a case waits to SEE the warm reaper's reclaim. The lease is aged, so the reclaim comes at the next
+// reaper tick (10 s); 60 s is six ticks and well inside runBudget. (READ: the reaper tick is 10 s, max(heartbeat, 10s) at cmd/cleat-worker/setup.go reapOnce's caller;
+// UNMEASURED here: no full-sweep run of this wait has been made.)
+const reclaimObserveBudget = 60 * time.Second
+
+// reclaimedAfter waits until a reclaim has made the run claimable, and says how long that took after `since`. It returns true when reclaim_count rose above
+// `before`, OR when the lease is no longer 'running': a run the worker itself suspended, released or failed (a refused event write, a terminate) is not 'running'
+// and the reaper's predicate never matches it (READ: engine/store_lifecycle.go ReapStaleInstances, status = 'running'; ReleaseWorkflow's doc, "UNREACHABLE BY THE REAPER"),
+// so waiting for reclaim_count there would burn the whole budget for a reclaim that cannot come. If neither happens within reclaimObserveBudget it returns false and the caller
+// starts its worker anyway. The wait exists (READ: cmd/cleat-worker/setup.go idleSleep, reclaimWakeCh) because the worker that executes a reclaimed run is not the reclaimer (cleat#4719): started early, it would be idle on the
+// 30 s period when the reaper of the warm worker makes the run ready. A read error is logged as UNMEASURED and the wait goes on.
+func reclaimedAfter(t *testing.T, db *sql.DB, id string, before int, since time.Time) (time.Duration, bool) {
+	t.Helper()
+	deadline := time.Now().Add(reclaimObserveBudget)
+	logged := false
+	for time.Now().Before(deadline) {
+		n, status, err := reclaimState(db, id)
+		switch {
+		case err != nil:
+			if !logged {
+				t.Logf("UNMEASURED: reading reclaim_count and status of %s: %v", id, err)
+				logged = true
+			}
+		case n > before || status != "running":
+			return time.Since(since), true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return 0, false
 }
 
 // ageLease makes the run's lease look expired: the killed worker's last heartbeat is moved an hour into the past. This is what the passing of

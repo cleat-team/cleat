@@ -153,12 +153,12 @@ refused with `403` here too: an operator has no tenant, so there is no key set f
 
 | Request | Result |
 |---|---|
-| `POST /api/keys` with `{"description"?, "expires_at"?}` | `201` with the key's metadata and its **`secret`, shown once**, `Cache-Control: no-store`. `expires_at` is RFC 3339 and must be in the future. The key is permanent from the start (there is no handshake). |
+| `POST /api/keys` with `{"description"?, "expires_at"?}` | `201` with the key's metadata and its **`secret`, shown once**, `Cache-Control: no-store`. `expires_at` is RFC 3339, must be in the future, and may not be later than **2038-01-01T00:00:00Z** (a `400` names the limit; one limit on every database, because MySQL's timestamp columns end in January 2038). The key is permanent from the start (there is no handshake). |
 | `GET /api/keys` | `200 {"keys": [...]}`, newest first: `key_id`, `description`, `created_at`, `expires_at`, `disabled_at`, `provisional` and a `status` of `active`, `provisional`, `expired` or `revoked`. Never a secret or a hash. |
 | `DELETE /api/keys/{key_id}` | `200 {"key_id", "revoked": true, "already_revoked"}`. A key id that is not this tenant's is `404`; revoking a revoked key is `200` with `already_revoked`. |
 | a revoke that would leave the tenant with **no live key** | `409 last_key`. Repeat with `?force=true` to do it anyway. |
 | a mint when the tenant holds 25 live keys | `409 key_limit`: revoke one first. |
-| a malformed body, an unknown field, trailing data, a past `expires_at`, a `key_id` that is not a UUID, a `force` that is not a boolean | `400`; a body over 16 KiB is `413`. |
+| a malformed body, an unknown field, trailing data, a past `expires_at`, an `expires_at` past 2038-01-01, a `key_id` that is not a UUID, a `force` that is not a boolean | `400`; a body over 16 KiB is `413`. |
 
 To rotate: mint the replacement **with the old key**, store it, check it works, then revoke the old key **with
 the new one**. The old key stops authenticating at once. The tenant is always the one the credential proves; there
@@ -169,6 +169,106 @@ exactly one standing (measured: without the lock both succeed, on PostgreSQL and
 against a mistake, not against a determined caller: `?force=true` removes the last key, after which only an
 operator can restore access: `POST /api/admin/tenants/{tenant}/recovery-key` (below), or `cleat-worker
 --generate-api-key` offline.
+
+## A tenant's own audit read-logging and retention policy (`/api/tenant/policy`)
+
+**READ** (`cmd/cleat-worker/app.go`, `api_tenant_policy.go`, `auth/operator_middleware.go`):
+this tenant-plane path follows `/api/keys`; it is outside `/api/admin/` and needs no
+`--enable-admin-api`. Both GET and PUT require a tenant API key and `--require-auth`.
+An operator credential is refused with 403; authentication off is also 403.
+Tenant keys have no finer scopes (`auth/tenant_keys.go`), so GET and PUT use the
+same credential as listing and minting a tenant's own keys. The authenticated key
+selects the tenant, including when a header tenant resolver is configured.
+
+**READ** (`api_tenant_policy.go`): GET returns the stored fields below, `revision`,
+read-only `bounds`, `in_effect: false`, and an `effect_notice` saying no worker reads
+these values yet. S4 adds the audit reader; S6 adds the retention reader. PUT accepts
+the policy fields and a required `revision` copied verbatim from GET (including null
+for a tenant with no settings row). A successful PUT returns the same shape as GET.
+A stale revision returns **409**: GET again before retrying. A change to execution
+limits also invalidates the revision because both share the settings row.
+READ (the handler capability checks): a store without the policy writer or bounds
+reader returns **501**; a failed bounds read returns **500**, with no fallback.
+
+| Policy field | Accepted value |
+|---|---|
+| `audit_read_logging` | `all`, `writes_only`, or null to clear |
+| `retention_events_days` | positive 32-bit integer days, or null |
+| `retention_completed_days` | positive 32-bit integer days, or null |
+| `retention_dead_letter_days` | positive 32-bit integer days, or null |
+| `retention_events_forever` | boolean or null |
+| `retention_completed_forever` | boolean or null |
+| `retention_dead_letter_forever` | boolean or null |
+
+**READ** (`engine/tenant_policy.go`, design sections 5.1–5.3): the three retention
+arms cover events and compaction state, completed runs, and dead-lettered runs.
+The designed logging levels are `all` (record every request) and `writes_only`
+(permit skipping only a tenant's successful GET/HEAD; keep operator requests and
+refusals). **UNMEASURED** enforcement: S4 must add and test that decision; storing
+either level here does not change logging today.
+
+**READ** (`tenantPolicyWriteRequest.apply`): absent fields keep their stored value.
+For each retention arm, presenting either field replaces that arm: days selects a
+finite window; `forever: true` selects forever; null or `forever: false` clears it.
+Days and forever cannot both be present and non-null, **even with forever false**.
+READ: PUT is a partial update: filter the GET response to the fields being changed
+and the revision before sending it; for a finite window send days and omit
+the response's `forever: false`. Omit bounds and response metadata. Sending `forever: false` alone clears that
+arm, including any existing finite window; omit the arm to keep it.
+The response has null days and null forever for an unset arm, null days and true
+forever for forever, or positive days and false forever for a finite window.
+
+**READ** (same function): writes below `audit_read_floor` are refused, never clamped.
+A changed finite window below its floor or above its ceiling is refused; forever is
+refused only against a written ceiling. Messages name the refusing bound and value.
+Unknown levels, non-positive days, conflicting retention fields, unknown body fields
+(including `bounds`), and missing or non-string/non-null revisions return **400**.
+Clearing an override is allowed; changing one field does not revalidate untouched
+fields after an operator raises a bound. Worker retention flags are not consulted
+by this route; their default-ceiling rule belongs to S6.
+
+**READ** (`migrations/postgres/022_a_tenant_policy_and_the_operator_bounds_exist_and_read_as_unset.sql` and corresponding
+MySQL 019 / SQL Server 028 migrations): the operator's singleton bounds row is
+seeded with `audit_read_floor: writes_only` and all six retention bounds null.
+This leaves today's behaviour unchanged: both levels are allowed and no retention
+bounds are introduced. The default effective read-logging level remains `all`
+(design section 5.1); GET reports an unset stored level as null.
+
+### Setting the operator's bounds
+
+**READ** (`cmd/cleatctl/setpolicybounds.go`): use the database credential with
+`cleatctl set-policy-bounds`; a tenant cannot write bounds through HTTP. `--show`
+prints the row as JSON. These flags change it:
+
+```text
+--audit-read-floor all|writes_only
+--events-floor-days N       --events-ceiling-days N
+--completed-floor-days N    --completed-ceiling-days N
+--dead-letter-floor-days N  --dead-letter-ceiling-days N
+--clear-events-floor       --clear-events-ceiling
+--clear-completed-floor    --clear-completed-ceiling
+--clear-dead-letter-floor  --clear-dead-letter-ceiling
+--schema NAME              (PostgreSQL only; default public)
+```
+
+**READ** (`setPolicyBounds`): a non-positive or oversized bound, unknown read level,
+floor above ceiling, simultaneous set and clear, `--show` with changes, or no action
+is refused with exit **2**. Database failures exit **1**. The read floor cannot be
+cleared; `writes_only` is its lowest value. Each clear flag removes one retention
+bound. PostgreSQL `--schema` applies to both reads and writes; other dialects refuse
+it. The command prints a warning that no worker reads these values yet.
+
+**READ** (`setPolicyBounds`, design section 5.2): the command never rewrites a tenant's
+stored policy. Raising the floor above a tenant's stored level takes effect through
+the combine when S4 ships, rather than lowering or replacing that tenant's value.
+This command is a read-modify-write with no concurrency precondition; concurrent
+operators can overwrite each other's changes.
+
+**UNMEASURED**: MySQL and SQL Server command execution and revision round trips are
+left to the CI dialect runs of `TestSetPolicyBoundsOnEveryDialect` and
+`TestTenantPolicyRouteOnEveryDialect`. PostgreSQL results and mutation evidence are
+reported in the pull request. Audit middleware recording of PUT is READ from
+`plugins/auditlog/middleware.go`, not separately measured here.
 
 ## Recovering a tenant that has locked itself out
 
@@ -324,13 +424,16 @@ need that history, run `cleatctl audit export` for the tenant **before** the dro
 
 ```json
 {"tenant_id": "...", "dropped": true, "already_dropped": false, "dropped_at": "2026-10-30T04:00:00.000000Z",
- "dropped_by": "clew-service", "audit_chain": {"seq": 41, "hash": "…"}}
+ "dropped_by": "clew-service", "audit_chain": {"seq": 41, "hash": "…"},
+ "audit_domain_chain": {"seq": 9, "hash": "…"}}
 ```
 
 **The tombstone.** The same transaction writes a row to `admin.tenant_tombstones` (`007_a_dropped_tenant_leaves_a_tombstone.sql`, PostgreSQL and SQL
-Server) holding the tenant's name, org, creator, who dropped it, when, and where its own audit chain ended
-(`audit_chain` is `null` when the tenant had none). The audit log's row for the request is enqueued after the handler
-returns, so a crash in between can lose it; the tombstone cannot be lost without the drop. It does three things:
+Server) holding the tenant's name, org, creator, who dropped it, when, and where **each** of its audit chains ended
+(`audit_chain` and `audit_domain_chain` are each `null` when the tenant had no chain in that stream; the first is the
+**access** head, which is every chain that exists until a later slice writes a `domain` row). The audit log's row for
+the request is enqueued after the handler returns, so a crash in between can lose it; the tombstone cannot be lost
+without the drop. It does three things:
 
 - **A repeat is safe.** Repeating a drop that succeeded answers `200` with `"already_dropped": true` and changes nothing,
   so a caller whose response was lost can repeat the request. Who may see that is decided as for the tenant: a
@@ -342,8 +445,9 @@ returns, so a crash in between can lose it; the tombstone cannot be lost without
 
 **What the audit log records.** The request is recorded on the **default** tenant's chain, attributed to the operator, with
 the dropped tenant's id in the path. It is deliberately not recorded on the dropped tenant's own chain: that chain is
-deleted with the tenant, so a row there would be recorded and then removed. The tombstone holds the head of the deleted
-chain (its last `seq` and `hash`), so a copy of the chain taken earlier can still be checked against where it ended.
+deleted with the tenant, so a row there would be recorded and then removed. The tombstone holds the head of **each** of
+the deleted tenant's chains (each one's last `seq` and `hash`), so a copy of either chain taken earlier can still be
+checked against where it ended.
 
 **What the reply does not promise.** The tenant's keys and rows are gone when it returns. The one thing a worker still
 holds for it is the egress allowlist, which is cached per tenant: a dropped tenant's entry is honoured until its TTL
@@ -379,14 +483,16 @@ is read.
 {"tenant_id": "...", "tombstone_deleted": true,
  "tombstone": {"tenant_id": "...", "name": "acme", "org_id": "...", "created_by": "clew-service",
                "dropped_by": "operator:...", "dropped_at": "2026-10-30T04:00:00.123456Z",
-               "audit_chain": {"seq": 41, "hash": "…"}}}
+               "audit_chain": {"seq": 41, "hash": "…"},
+               "audit_domain_chain": {"seq": 9, "hash": "…"}}}
 ```
 
-`created_by` and `audit_chain` are `null` when the tombstone had none.
+`created_by`, `audit_chain` and `audit_domain_chain` are each `null` when the tombstone had none.
 
-**THIS DISCARDS THE AUDIT CHAIN ANCHOR, and you must archive the response.** The tombstone is the only record of where
-the dropped tenant's own audit chain ended (`audit_chain.seq` and `hash`); the chain itself was deleted with the tenant.
-After the delete nothing says where it stopped, so a copy of that chain taken earlier can no longer be checked against
+**THIS DISCARDS THE AUDIT CHAIN ANCHORS, and you must archive the response.** The tombstone is the only record of where
+each of the dropped tenant's audit chains ended (each chain's `seq` and `hash`, in `audit_chain` and
+`audit_domain_chain`); the chains themselves were deleted with the tenant.
+After the delete nothing says where either stopped, so a copy of a chain taken earlier can no longer be checked against
 its end. The reply carries everything the row held, and the worker logs the same fields at `WARN` (ids, a name, a chain
 position and a hash: observability data, not secrets), but neither is a durable record, so keep the response.
 

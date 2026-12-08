@@ -1,0 +1,4 @@
+# READ: forEachChainDialect gates each dialect on its DSN.
+# READ (ci.yml): PostgreSQL runs in test-go/plugins through CLEAT_TEST_DB.
+# UNMEASURED locally: MySQL and SQL Server arms run in multi-db CI.
+test-go/plugins	2	^TestASkippedReadLeavesNoAuditRowOnEveryDialect/(mysql|mssql)$	MEASURED with only CLEAT_TEST_DB: go test ./plugins/auditlog -run ^TestASkippedReadLeavesNoAuditRowOnEveryDialect$ -count=1 -json; mysql and mssql skip, postgres passes.

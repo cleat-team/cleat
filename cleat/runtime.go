@@ -353,9 +353,12 @@ type Lifecycle interface {
 	MinVersion() int
 
 	// RegisterUpdateHandler registers a handler for the named update.
-	// handler receives payload JSON and returns result JSON.
+	// handler receives the payload and returns its result as a JSONResult: a JSON
+	// document built with JSON(v) or RawJSON(text), or the zero value for no result.
+	// Returning bare text does not compile, because the host fails an update whose
+	// result is not a JSON document (cleat#4611, cleat#4615).
 	// validator runs first (read-only). Called during workflow init, before durable ops.
-	RegisterUpdateHandler(name string, handler func(payloadJSON string) (resultJSON string, err error), validator func(payloadJSON string) error)
+	RegisterUpdateHandler(name string, handler func(payloadJSON string) (JSONResult, error), validator func(payloadJSON string) error)
 
 	// ScheduleCron creates a recurring workflow trigger from a cron expression.
 	// cronExpr is a standard 5-field cron expression, timezone is an IANA timezone
@@ -392,7 +395,7 @@ type StateManager interface {
 // SetQueryState to publish state and GetQueryState (or
 // GET /api/workflows/:id/query?key=...) to read it instead.
 type UpdateHandlers interface {
-	RegisterUpdateHandler(name string, handler func(payloadJSON string) (resultJSON string, err error), validator func(payloadJSON string) error)
+	RegisterUpdateHandler(name string, handler func(payloadJSON string) (JSONResult, error), validator func(payloadJSON string) error)
 }
 
 // CronScheduler provides durable cron schedule operations.
@@ -836,6 +839,7 @@ type HostCallsImpl struct {
 	durableSleep                  func(ms int64)
 	durableAwaitSignals           func(signalNames []string, timeoutMs int64) (string, string, bool, error)
 	waitForEvent                  func(pluginName, functionName, inputJSON string, signalNames []string, timeoutMs int64) (string, error)
+	waitForEventResumable         func(pluginName, functionName, inputJSON string, signalNames []string, timeoutMs, deadlineMs, startAttempt int64) (string, bool, int64, int64, error)
 	createPromise                 func(name string) (promiseID string, err error)
 	awaitPromise                  func(promiseID string, timeout time.Duration) (result string, timedOut bool, err error)
 	resolvePromise                func(id, value string) error
@@ -892,6 +896,10 @@ type HostCallsImpl struct {
 	sideEffectRecorded func() (string, bool, error)
 
 	updateHandlers map[string]updateHandlerEntry
+	// updateCaller is who sent the update the running handler is serving; see
+	// UpdateCaller and runUpdate. One slot is enough: the reentrancy guard
+	// means one dispatch runs at a time.
+	updateCaller updateCallerState
 
 	// Scope management for virtual object instances.
 	scopePrefix  string // "vo:<type>:<key>:" prefix, empty if no scope
@@ -918,6 +926,7 @@ func NewHostCalls(opts HostCallsOptions) HostCalls {
 		durableSleep:                  opts.DurableSleep,
 		durableAwaitSignals:           opts.DurableAwaitSignals,
 		waitForEvent:                  opts.WaitForEvent,
+		waitForEventResumable:         opts.WaitForEventResumable,
 		createPromise:                 opts.CreatePromise,
 		awaitPromise:                  opts.AwaitPromise,
 		resolvePromise:                opts.ResolvePromise,
@@ -1011,16 +1020,19 @@ type HostCallsOptions struct {
 	// total timeout expires, owning the claim/register/re-claim loop applications used to
 	// hand-write. The awaited function must be claim-shaped: its JSON output carries a
 	// boolean "found". See engine.WaitForEvent for the replay argument.
-	WaitForEvent     func(pluginName, functionName, inputJSON string, signalNames []string, timeoutMs int64) (string, error)
-	CreatePromise    func(name string) (promiseID string, err error)
-	AwaitPromise     func(promiseID string, timeout time.Duration) (result string, timedOut bool, err error)
-	ResolvePromise   func(id, value string) error
-	RejectPromise    func(id, errMsg string) error
-	DurableDefer     func(description string) (string, error)
-	DurableDeferFunc func(fn func()) (string, error)
-	WorkflowID       func() string
-	RunID            func() string
-	DurableLog       func(message string)
+	WaitForEvent func(pluginName, functionName, inputJSON string, signalNames []string, timeoutMs int64) (string, error)
+	// WaitForEventResumable reaches cleat_wait_for_event_resumable (cleat#4539): WaitForEvent that may return interrupted=true, with the original absolute deadline and the
+	// attempt to continue from. HostCallsImpl.WaitForEvent calls it in a loop, dispatching updates between calls. nil on a host that never interrupts a wait.
+	WaitForEventResumable func(pluginName, functionName, inputJSON string, signalNames []string, timeoutMs, deadlineMs, startAttempt int64) (out string, interrupted bool, deadlineMsOut, nextAttempt int64, err error)
+	CreatePromise         func(name string) (promiseID string, err error)
+	AwaitPromise          func(promiseID string, timeout time.Duration) (result string, timedOut bool, err error)
+	ResolvePromise        func(id, value string) error
+	RejectPromise         func(id, errMsg string) error
+	DurableDefer          func(description string) (string, error)
+	DurableDeferFunc      func(fn func()) (string, error)
+	WorkflowID            func() string
+	RunID                 func() string
+	DurableLog            func(message string)
 	// SetScope/GetScope reach cleat_set_scope / cleat_get_scope. Wired
 	// 2026-09-09 (cleat#984): before that HostCallsImpl.SetScope set three
 	// local fields against a host call that was never generated, so a Go

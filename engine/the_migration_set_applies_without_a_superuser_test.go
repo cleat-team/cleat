@@ -70,6 +70,16 @@ func TestTheMigrationSetAppliesWithoutASuperuser(t *testing.T) {
 		t.Skipf("no postgres available (default DSN, none configured): %v", err)
 	}
 
+	applyTheMigrationSetAsAManagedRole(t, admin, adminDSN)
+}
+
+// applyTheMigrationSetAsAManagedRole builds a managed-PostgreSQL-shaped role on the
+// cluster behind admin and applies the whole migration set through it, twice. The
+// caller has already proved admin reachable; this helper neither skips nor decides
+// whether a DSN was configured, so a caller cannot inherit a skip keyed on a
+// different variable from the one it was given.
+func applyTheMigrationSetAsAManagedRole(t *testing.T, admin *sql.DB, adminDSN string) {
+	t.Helper()
 	const scratch = "cleat_managed_pg_test"
 
 	// The role is cluster-wide, so a previous run's copy is dropped first.
@@ -139,11 +149,12 @@ func TestTheMigrationSetAppliesWithoutASuperuser(t *testing.T) {
 		//
 		// KNOWN LIMIT OF THIS TEST: when the role already exists on the cluster
 		// -- which it does whenever another test in this package has run --
-		// 023's CREATE ROLE branch is skipped, so the exception handler in it
-		// is not exercised here. What IS exercised either way is the end state
-		// the handler exists to produce, asserted below. The handler itself was
-		// verified against a cluster with no cleat_* roles at all, where the
-		// full set applies 0-of-72 failing.
+		// 001's ROLES preamble (IF NOT EXISTS ... CREATE ROLE cleat_dispatcher)
+		// takes its skip branch, so the role-absent path is not exercised here. What IS exercised either way is the end state
+		// the handler exists to produce, asserted below. The case where the role
+		// never existed has its own test, which runs only where
+		// CLEAT_TEST_POSTGRES_ROLELESS names a cluster nothing has migrated
+		// (TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated).
 		if name == "cleat_dispatcher" {
 			continue
 		}
@@ -287,6 +298,137 @@ func TestTheMigrationSetAppliesWithoutASuperuser(t *testing.T) {
 		if ownerBypass {
 			t.Errorf("admin.in_flight_workflow_ids is owned by %s, which has BYPASSRLS; "+
 				"that cannot happen on a platform where no superuser could grant it", owner)
+		}
+	})
+
+	// cleat#4553. The only test of the change feed's functions whose owner is NOT a superuser, so the only one where FORCE row-level security applies to the function's own statements.
+	t.Run("the change feed's admin functions work under row-level security for a non-superuser owner", func(t *testing.T) {
+		const (
+			tenantA = "aaaaaaaa-0000-4000-8000-000000004553"
+			tenantB = "bbbbbbbb-0000-4000-8000-000000004553"
+		)
+		seed := func() {
+			t.Helper()
+			for _, tenant := range []string{tenantA, tenantB} {
+				for _, tbl := range changeFeedTables {
+					tx, err := db.Begin()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(`SELECT set_config('cleat.tenant_id', $1, true)`, tenant); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(changeFeedInsert[tbl], tenant); err != nil {
+						t.Fatalf("seeding %s as the owner: %v", tbl, err)
+					}
+					if err := tx.Commit(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		countAs := func(tenant, tbl string) int {
+			t.Helper()
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(`SELECT set_config('cleat.tenant_id', $1, true)`, tenant); err != nil {
+				t.Fatal(err)
+			}
+			return countRows(t, tx, tbl)
+		}
+		seed()
+
+		// KNOWN-POSITIVE that the owner really is subject to RLS: without it, the emptiness below could not tell "TRUNCATE ignores RLS" from "RLS did not apply".
+		if err := db.QueryRow(`SELECT count(*) FROM workflow_changes`).Scan(new(int)); err == nil || !strings.Contains(err.Error(), "cleat.tenant_id is not set") {
+			t.Fatalf("PRECONDITION FAILED: the owner read workflow_changes with no tenant set (err %v), so it is not subject to row-level security", err)
+		}
+		// And with tenant A set, an unqualified DELETE removes only A's row: B's stays.
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`SELECT set_config('cleat.tenant_id', $1, true)`, tenantA); err != nil {
+			t.Fatal(err)
+		}
+		res, err := tx.Exec(`DELETE FROM workflow_change_marks`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("PRECONDITION FAILED: an unqualified DELETE as tenant A removed %d row(s), want exactly A's 1", n)
+		}
+		_ = tx.Rollback()
+
+		epoch := func() string {
+			var e string
+			if err := db.QueryRow(`SELECT epoch::text FROM change_feed_meta`).Scan(&e); err != nil {
+				t.Fatal(err)
+			}
+			return e
+		}
+		e0 := epoch()
+		if _, err := db.Exec(`SELECT admin.change_feed_enable('public')`); err != nil {
+			t.Fatalf("admin.change_feed_enable as a non-superuser owner: %v", err)
+		}
+		for _, tenant := range []string{tenantA, tenantB} {
+			for _, tbl := range changeFeedTables {
+				if n := countAs(tenant, tbl); n != 0 {
+					t.Errorf("after enable, %s holds %d row(s) visible to %s, want 0 (TRUNCATE inside the function empties every tenant's rows)", tbl, n, tenant)
+				}
+			}
+		}
+		e1 := epoch()
+		if e1 == e0 {
+			t.Error("enable did not change the epoch")
+		}
+		if _, err := db.Exec(`SELECT admin.change_feed_disable('public')`); err != nil {
+			t.Fatalf("admin.change_feed_disable as a non-superuser owner: %v", err)
+		}
+		var enabled bool
+		_ = db.QueryRow(`SELECT enabled FROM change_feed_meta`).Scan(&enabled)
+		if enabled || epoch() == e1 {
+			t.Errorf("after disable: enabled = %v, epoch changed = %v; want off and a new epoch", enabled, epoch() != e1)
+		}
+
+		// cleat#4553 slice 3b: reset_epoch and set_retention under row-level security. Both tenants hold a row in every table, so a USING clause has rows to evaluate.
+		seed()
+		e2, enabledBefore := epoch(), enabled
+		if _, err := db.Exec(`SELECT admin.change_feed_reset_epoch('public')`); err != nil {
+			t.Fatalf("admin.change_feed_reset_epoch as a non-superuser owner: %v", err)
+		}
+		for _, tenant := range []string{tenantA, tenantB} {
+			for _, tbl := range changeFeedTables {
+				if n := countAs(tenant, tbl); n != 0 {
+					t.Errorf("after reset_epoch, %s holds %d row(s) visible to %s, want 0", tbl, n, tenant)
+				}
+			}
+		}
+		_ = db.QueryRow(`SELECT enabled FROM change_feed_meta`).Scan(&enabled)
+		if epoch() == e2 || enabled != enabledBefore {
+			t.Errorf("after reset_epoch: epoch changed = %v, enabled = %v (was %v); want a new epoch and the switch as it was", epoch() != e2, enabled, enabledBefore)
+		}
+		if _, err := db.Exec(`SELECT admin.change_feed_set_retention('public', '1 day')`); err != nil {
+			t.Fatalf("admin.change_feed_set_retention as a non-superuser owner: %v", err)
+		}
+		var ret string
+		if err := db.QueryRow(`SELECT retention::text FROM change_feed_meta`).Scan(&ret); err != nil || ret != "1 day" {
+			t.Errorf("retention = %q (err %v), want 1 day", ret, err)
+		}
+
+		seed()
+		if _, err := db.Exec(`SELECT admin.drop_tenant($1, 'public')`, tenantA); err != nil {
+			t.Fatalf("admin.drop_tenant as a non-superuser owner: %v", err)
+		}
+		for _, tbl := range changeFeedTables {
+			if n := countAs(tenantA, tbl); n != 0 {
+				t.Errorf("after the drop, %s holds %d row(s) of the dropped tenant, want 0", tbl, n)
+			}
+			if n := countAs(tenantB, tbl); n != 1 {
+				t.Errorf("after the drop, %s holds %d row(s) of the other tenant, want exactly 1", tbl, n)
+			}
 		}
 	})
 }

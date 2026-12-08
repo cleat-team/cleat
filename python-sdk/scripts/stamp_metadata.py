@@ -23,6 +23,15 @@ Environment variable alternative:
     CLEAT_PLUGIN_DEPS='{"llm": ">=1.2.0"}' \\
     python stamp_metadata.py <wasm_file>
 
+Reproducible timestamps:
+    SOURCE_DATE_EPOCH=1700000000 python stamp_metadata.py <wasm_file>
+
+    SOURCE_DATE_EPOCH pins `created_at` to an integer number of seconds since
+    the Unix epoch (https://reproducible-builds.org/specs/source-date-epoch/).
+    Without it `created_at` is the current time, so two runs of the same input
+    never produce the same bytes; with it the metadata -- and therefore the
+    whole stamped module -- is reproducible.
+
 This script does NOT require componentize-py. It is run AFTER the WASM
 compilation step as a post-processing stage.
 """
@@ -215,6 +224,24 @@ def build_metadata(args: argparse.Namespace) -> dict:
         except (json.JSONDecodeError, TypeError):
             plugin_deps = {}
 
+    # SOURCE_DATE_EPOCH is the reproducible-builds convention
+    # (https://reproducible-builds.org/specs/source-date-epoch/). Without it two
+    # runs can never produce the same bytes, and a parity test comparing two
+    # build paths (cleat#4549) would have to mask this field rather than compare
+    # it. A bad value is a readable SystemExit, not a traceback: a bad
+    # environment is not a finding about the workflow being stamped.
+    when = datetime.now(timezone.utc)
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch:
+        try:
+            when = datetime.fromtimestamp(int(epoch), timezone.utc)
+        except (ValueError, OverflowError, OSError) as exc:
+            # fromtimestamp raises OverflowError/OSError as well as ValueError
+            # for an out-of-range value; all three are the same user error.
+            raise SystemExit(
+                f"SOURCE_DATE_EPOCH must be an integer number of seconds, not {epoch!r} ({exc})"
+            ) from None
+
     meta = {
         "workflow_name": name,
         "workflow_version": version,
@@ -223,8 +250,8 @@ def build_metadata(args: argparse.Namespace) -> dict:
         "plugin_deps": plugin_deps,
         "child_binding_policy": child_binding_policy,
         "sdk_language": "python",
-        "sdk_version": "0.6.1",
-        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "sdk_version": "0.7.0",
+        "created_at": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "language": language or "python",
     }
 
@@ -272,7 +299,8 @@ def build_metadata(args: argparse.Namespace) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Stamp cleat metadata into a compiled WASM workflow binary"
+        description="Stamp cleat metadata into a compiled WASM workflow binary",
+        epilog="SOURCE_DATE_EPOCH pins created_at to a reproducible Unix timestamp.",
     )
     parser.add_argument("wasm_file", help="Path to compiled WASM file")
     parser.add_argument("--name", help="Workflow name (or CLEAT_WORKFLOW_NAME env var)")

@@ -164,14 +164,19 @@ func dialsThroughEgressGuard(t *ast.UnaryExpr) bool {
 			return false
 		}
 		fn, ok := call.Fun.(*ast.SelectorExpr)
-		// TWO NAMES, because the worker has two policies and they are not
+		// THREE NAMES, because the worker has three policies and they are not
 		// interchangeable: egressGuard is for a destination a GUEST named and
 		// consults the per-tenant allowlist; serviceEgressGuard is for one the
-		// OPERATOR named and does not. Both end at EgressGuard.DialContext.
+		// OPERATOR named through the legacy flag or the reaper, and is
+		// class-blind; declaredServiceEgressGuard is for one the OPERATOR named
+		// in a services file, and exempts per range class. All three end at
+		// engine.EgressGuard.DialContext.
 		//
 		// An allowlist of exact names rather than a suffix match, so a helper
 		// called anythingEgressGuard does not qualify by being spelled well.
-		return ok && (fn.Sel.Name == "egressGuard" || fn.Sel.Name == "serviceEgressGuard")
+		return ok && (fn.Sel.Name == "egressGuard" ||
+			fn.Sel.Name == "serviceEgressGuard" ||
+			fn.Sel.Name == "declaredServiceEgressGuard")
 	}
 	return false
 }
@@ -365,6 +370,24 @@ func TestTheEgressScannerReportsAnUnguardedTransport(t *testing.T) {
 		body:    "type Client struct{ Transport int }\n\nvar c = &Client{Transport: 1}",
 		clients: 0,
 		want:    "",
+	}, {
+		// The DialContext spelling had NO fixture case at all before this: the
+		// accept arm of dialsThroughEgressGuard had no fixture-level
+		// known-positive, so a loosening there was invisible to this table.
+		name:    "the declared-service spelling, guarded",
+		body:    "var c = &http.Client{Transport: &http.Transport{DialContext: c.declaredServiceEgressGuard(ctx, d).DialContext}}",
+		clients: 1,
+		want:    "",
+	}, {
+		name:    "the legacy service spelling, guarded",
+		body:    "var c = &http.Client{Transport: &http.Transport{DialContext: c.serviceEgressGuard(ctx, base).DialContext}}",
+		clients: 1,
+		want:    "",
+	}, {
+		name:    "a well-spelled unknown guard name is still a finding",
+		body:    "var c = &http.Client{Transport: &http.Transport{DialContext: c.otherEgressGuard(ctx).DialContext}}",
+		clients: 1,
+		want:    "sets Transport to",
 	}}
 
 	for _, tc := range cases {

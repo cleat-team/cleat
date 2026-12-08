@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strconv"
@@ -345,7 +346,9 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 	}
 
 	if err := store.DeployWorkflowDef(ctx, def); err != nil {
-		fmt.Fprintf(os.Stderr, "error deploying %s v%d: %v\n", name, nextVersion, err)
+		if reportDeployError(os.Stdout, os.Stderr, err, name, nextVersion) {
+			return
+		}
 		osExit(1)
 	}
 
@@ -356,6 +359,26 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 	// is an open product question, not decided here. On stdout, beside the line it
 	// qualifies: stderr on a successful deploy reads as an error to callers.
 	fmt.Printf("  Tenant: %s (cleatctl deploys to the default tenant only)\n", defaultTenantID)
+}
+
+// reportDeployError prints what `cleatctl deploy workflow` says about a failed
+// deploy. It returns true when the error is cleat#4545's no-op -- a SUCCESS, so the
+// caller returns 0 having written nothing -- and false when it is a refusal.
+//
+// It prints NO remedy line: this command has no --force, and telling its user to pass
+// one would send them after a flag that does not exist. (It is also unreachable in
+// practice: this command always assigns MAX+1, so the same version cannot be
+// redeployed. An error return here would still be a lie about a refusal.)
+func reportDeployError(stdout, stderr io.Writer, err error, name string, version int) bool {
+	var unchanged *engine.WorkflowDefUnchangedError
+	if errors.As(err, &unchanged) {
+		fmt.Fprintln(stdout, engine.WorkflowDefUnchangedCLIOutput(unchanged))
+		return true
+	}
+	// No WorkflowDefInUseCLIAdvice here, unlike the other two: that text names --force,
+	// and this command has no such flag. Today's behaviour is kept exactly.
+	fmt.Fprintf(stderr, "error deploying %s v%d: %v\n", name, version, err)
+	return false
 }
 
 // restampWorkflowVersion returns wasmBytes with cleat.metadata's

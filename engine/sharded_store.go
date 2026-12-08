@@ -266,6 +266,81 @@ func (s *ShardedStore) getShard(key string) *Shard {
 	return s.shards[idx]
 }
 
+// shardHoldingRun and onHolder route a verb addressed to a run by ITS OWN id to the shard that HOLDS the run (cleat#4500).
+//
+// getShard hashes the addressed id, and that is right for every run a client can name from the start: a run, its children, and the FIRST run of a chain, whose id is what the chain's shard is
+// chosen by. It is wrong for the SUCCESSOR of a continue-as-new addressed by its own id: a continue inserts the successor on the shard of the run it continues, and the successor's id
+// hashes wherever it hashes, so about half of two-shard chains put it on a shard that has no such row. Measured over two real PostgreSQL databases (cleat#4381): a signal, a terminate and
+// CancelWorkflowReceipt returned `workflow not found`, and the cooperative cancel returned SUCCESS and changed nothing on either shard.
+//
+// onHolder keeps the hashed shard as the first and usual answer, so the common call costs what it did: the verb runs there, and only an ErrWorkflowNotFound sends it looking, over the other
+// shards, for one that has the row. A verb that was refused for being not found wrote nothing, so running it again where the row is repeats nothing. If no shard has the row the ORIGINAL
+// refusal is returned, so a run that does not exist reads exactly as before.
+func (s *ShardedStore) onHolder(ctx context.Context, op, id string, fn func(shard *Shard) error) error {
+	shard := s.getShard(id)
+	if shard == nil {
+		return fmt.Errorf("%s: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG", op)
+	}
+	err := fn(shard)
+	if !errors.Is(err, ErrWorkflowNotFound) {
+		return err
+	}
+	holder, herr := s.otherShardHolding(ctx, id, shard)
+	if herr != nil {
+		// Not the original not-found: a client treats that as final, and a shard that could not answer has not said it has no such run (cleat-review2, GAP on the first version).
+		return fmt.Errorf("%s: %s was not found on shard %q and another shard could not be read: %w", op, id, shard.Config.Name, herr)
+	}
+	if holder == nil {
+		return err
+	}
+	return fn(holder)
+}
+
+// otherShardHolding returns the first shard other than not that has a row for id, or nil if none does. An error reading a shard is returned, not skipped: a shard that cannot answer is
+// not a shard that has no such row.
+func (s *ShardedStore) otherShardHolding(ctx context.Context, id string, not *Shard) (*Shard, error) {
+	s.mu.RLock()
+	shards := s.shards
+	s.mu.RUnlock()
+	for _, sh := range shards {
+		if sh == not {
+			continue
+		}
+		wf, err := sh.Store.GetWorkflowByID(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("shard %q: look for the run %s: %w", sh.Config.Name, id, err)
+		}
+		if wf != nil {
+			return sh, nil
+		}
+	}
+	return nil, nil
+}
+
+// shardHoldingRun is onHolder's lookup for a verb whose store used to answer a missing row with SUCCESS, which was the cooperative cancel until cleat#4503: it asks the hashed shard first, then the others, and
+// returns ErrWorkflowNotFound if none holds the run. It was written for the days a cancel that matched nothing was reported as one that worked; the stores now refuse it themselves, and the lookup stays because it also finds the shard that holds the run.
+func (s *ShardedStore) shardHoldingRun(ctx context.Context, op, id string) (*Shard, error) {
+	shard := s.getShard(id)
+	if shard == nil {
+		return nil, fmt.Errorf("%s: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG", op)
+	}
+	wf, err := shard.Store.GetWorkflowByID(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("%s: shard %q: look for the run %s: %w", op, shard.Config.Name, id, err)
+	}
+	if wf != nil {
+		return shard, nil
+	}
+	holder, err := s.otherShardHolding(ctx, id, shard)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	if holder == nil {
+		return nil, ErrWorkflowNotFound
+	}
+	return holder, nil
+}
+
 // ShardNames satisfies MultiShard, so a caller that needs a per-shard
 // decision (cleat#2006's stall detection: one shard's stall must not pause
 // reclaiming on a healthy sibling) can enumerate shards rather than treating
@@ -715,9 +790,11 @@ func (s *ShardedStore) FinalizeWorkflowSegment(ctx context.Context, runID, worke
 
 // RequestCancellation routes by workflow ID.
 func (s *ShardedStore) RequestCancellation(ctx context.Context, workflowID, reason string) error {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return fmt.Errorf("request_cancellation: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
+	// The shard that holds the run is found FIRST (cleat#4500), because the hashed shard need not hold it. A store used to answer a cancel that matched no row with success (cleat#4503), which is why this lookup
+	// also had to refuse a run no shard holds; a run no shard holds is ErrWorkflowNotFound.
+	shard, err := s.shardHoldingRun(ctx, "request_cancellation", workflowID)
+	if err != nil {
+		return err
 	}
 	return shard.Store.RequestCancellation(ctx, workflowID, reason)
 }
@@ -733,25 +810,31 @@ func (s *ShardedStore) CheckCancellation(ctx context.Context, workflowID string)
 
 // DeliverSignal routes by workflow ID.
 func (s *ShardedStore) DeliverSignal(ctx context.Context, workflowID, signalName, payload string) error {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return fmt.Errorf("deliver_signal: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
-	}
+	err := s.onHolder(ctx, "deliver_signal", workflowID, func(shard *Shard) error {
+		return shard.Store.DeliverSignal(ctx, workflowID, signalName, payload)
+	})
 	// A refusal for a continued run names the end of its chain, and a chain crosses shards routinely, so the shard's own (shard-local) answer is replaced by the cross-shard one (cleat#4340).
-	return withContinuedTo(ctx, shard.Store.DeliverSignal(ctx, workflowID, signalName, payload), s.successorAcrossShards)
+	return withContinuedTo(ctx, err, s.successorAcrossShards)
 }
 
 // DeliverSignalReceipt routes by workflow ID like its siblings and says where the signal went (cleat#4340). A run's chain is on the shard that holds the run, because a continue inserts the
-// successor on the shard of the run it continues, so forwarding works for a signal addressed to ANY run that shard holds. What it cannot do is reach a successor by ITS OWN id: getShard hashes that
-// id, which names a shard that need not hold the run. That routing is not new and not about signals; see cleat#4340's sharding note.
+// successor on the shard of the run it continues, so forwarding works for a signal addressed to ANY run that shard holds. A successor addressed by ITS OWN id used to be refused, because getShard hashes that
+// id, which names a shard that need not hold the run; onHolder finds the shard that does (cleat#4500).
 func (s *ShardedStore) DeliverSignalReceipt(ctx context.Context, workflowID, signalName, payload, idempotencyKey string) (SignalReceipt, error) {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return SignalReceipt{}, fmt.Errorf("deliver_signal: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
-	}
+	var r SignalReceipt
+	err := s.onHolder(ctx, "deliver_signal", workflowID, func(shard *Shard) error {
+		var err error
+		r, err = deliverSignalReceiptOnShard(ctx, shard, workflowID, signalName, payload, idempotencyKey)
+		return err
+	})
+	return r, withContinuedTo(ctx, err, s.successorAcrossShards)
+}
+
+// deliverSignalReceiptOnShard is DeliverSignalReceipt's body on one shard: SignalReceiptStore, else SignalIdempotencyStore for a keyed delivery, else DeliverSignal.
+// DeliverSignalReceipt and DeliverSignalReceiptWithCaller's fallback both call it, so the two cannot drift.
+func deliverSignalReceiptOnShard(ctx context.Context, shard *Shard, workflowID, signalName, payload, idempotencyKey string) (SignalReceipt, error) {
 	if rs, ok := shard.Store.(SignalReceiptStore); ok {
-		r, err := rs.DeliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey)
-		return r, withContinuedTo(ctx, err, s.successorAcrossShards)
+		return rs.DeliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey)
 	}
 	if idempotencyKey != "" {
 		si, ok := shard.Store.(SignalIdempotencyStore)
@@ -759,9 +842,25 @@ func (s *ShardedStore) DeliverSignalReceipt(ctx context.Context, workflowID, sig
 			return SignalReceipt{}, fmt.Errorf("shard %q: %T cannot absorb a duplicate signal", shard.Config.Name, shard.Store)
 		}
 		replay, err := si.DeliverSignalIdempotent(ctx, workflowID, signalName, payload, idempotencyKey)
-		return SignalReceipt{DeliveredTo: workflowID, Replay: replay}, withContinuedTo(ctx, err, s.successorAcrossShards)
+		return SignalReceipt{DeliveredTo: workflowID, Replay: replay}, err
 	}
-	return SignalReceipt{DeliveredTo: workflowID}, withContinuedTo(ctx, shard.Store.DeliverSignal(ctx, workflowID, signalName, payload), s.successorAcrossShards)
+	return SignalReceipt{DeliveredTo: workflowID}, shard.Store.DeliverSignal(ctx, workflowID, signalName, payload)
+}
+
+// DeliverSignalReceiptWithCaller routes as DeliverSignalReceipt does: onHolder (cleat#4500: a successor addressed by its own id is found on the shard that holds it), then withContinuedTo with
+// successorAcrossShards (cleat#4340). A shard whose store records callers gets the caller; otherwise it runs exactly DeliverSignalReceipt's own body (deliverSignalReceiptOnShard) and records no caller.
+func (s *ShardedStore) DeliverSignalReceiptWithCaller(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
+	var r SignalReceipt
+	err := s.onHolder(ctx, "deliver_signal", workflowID, func(shard *Shard) error {
+		var err error
+		if cs, ok := shard.Store.(CallerRecordingStore); ok {
+			r, err = cs.DeliverSignalReceiptWithCaller(ctx, workflowID, signalName, payload, idempotencyKey, caller)
+			return err
+		}
+		r, err = deliverSignalReceiptOnShard(ctx, shard, workflowID, signalName, payload, idempotencyKey)
+		return err
+	})
+	return r, withContinuedTo(ctx, err, s.successorAcrossShards)
 }
 
 // DeliverSignalIdempotent routes to the shard owning the workflow, like its
@@ -772,15 +871,16 @@ func (s *ShardedStore) DeliverSignalReceipt(ctx context.Context, workflowID, sig
 // one workflow lives on one shard. A key cannot be presented for two different
 // workflows and mean the same thing.
 func (s *ShardedStore) DeliverSignalIdempotent(ctx context.Context, workflowID, signalName, payload, idempotencyKey string) (bool, error) {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return false, fmt.Errorf("deliver_signal: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
-	}
-	si, ok := shard.Store.(SignalIdempotencyStore)
-	if !ok {
-		return false, fmt.Errorf("shard %q: %T cannot absorb a duplicate signal", shard.Config.Name, shard.Store)
-	}
-	replay, err := si.DeliverSignalIdempotent(ctx, workflowID, signalName, payload, idempotencyKey)
+	var replay bool
+	err := s.onHolder(ctx, "deliver_signal", workflowID, func(shard *Shard) error {
+		si, ok := shard.Store.(SignalIdempotencyStore)
+		if !ok {
+			return fmt.Errorf("shard %q: %T cannot absorb a duplicate signal", shard.Config.Name, shard.Store)
+		}
+		var err error
+		replay, err = si.DeliverSignalIdempotent(ctx, workflowID, signalName, payload, idempotencyKey)
+		return err
+	})
 	return replay, withContinuedTo(ctx, err, s.successorAcrossShards)
 }
 
@@ -997,7 +1097,7 @@ func (s *ShardedStore) ListWorkflows(ctx context.Context, filter WorkflowFilter)
 			if row == nil {
 				continue
 			}
-			if bestRow == nil || workflowListOrderLess(row, bestRow) {
+			if bestRow == nil || workflowListOrderLess(row, bestRow, filter.OrderAsc) {
 				best, bestRow = i, row
 			}
 		}
@@ -1013,16 +1113,22 @@ func (s *ShardedStore) ListWorkflows(ctx context.Context, filter WorkflowFilter)
 }
 
 // workflowListOrderLess reports whether a sorts before b under the listing's
-// order, `created_at DESC, id DESC`.
+// order: `created_at DESC, id DESC`, or ASC for both when asc is set.
 //
 // It has to agree with workflowListOrder exactly. A merge whose comparison
 // disagrees with the per-shard ORDER BY does not produce a differently-ordered
 // result -- it produces a WRONG one, because it will take a row from one shard
 // believing the others have nothing earlier when they do, and that row is then
 // lost from the page rather than misplaced.
-func workflowListOrderLess(a, b *WorkflowInstance) bool {
+func workflowListOrderLess(a, b *WorkflowInstance, asc bool) bool {
 	if !a.CreatedAt.Equal(b.CreatedAt) {
+		if asc {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
 		return a.CreatedAt.After(b.CreatedAt)
+	}
+	if asc {
+		return a.ID < b.ID
 	}
 	return a.ID > b.ID
 }
@@ -1070,6 +1176,11 @@ func (c *shardListCursor) peek(ctx context.Context) (*WorkflowInstance, error) {
 		f := c.filter
 		f.Limit = shardListChunk
 		f.Offset = c.off
+		// A listing that carries a keyset position (filter.After) never asks a shard for a second chunk: the
+		// position excludes an offset (ErrListCursorWithOffset), so the merge takes at most clampWorkflowListLimit
+		// rows, which is shardListChunk, and every shard's first chunk already holds as many as the merge can
+		// take. If that ever stopped being true the shard's own refusal would say so, loudly, rather than this
+		// walking a position it cannot name.
 		rows, err := c.store.ListWorkflows(ctx, f)
 		if err != nil {
 			return nil, err
@@ -1706,6 +1817,19 @@ func (s *ShardedStore) CreateUpdateRequest(ctx context.Context, workflowID, upda
 	return shard.Store.CreateUpdateRequest(ctx, workflowID, updateName, payload, promiseID)
 }
 
+// CreateUpdateRequestWithCaller routes as CreateUpdateRequest does (getShard, not onHolder). A shard whose store records callers gets the caller; one that does not gets the plain
+// CreateUpdateRequest, records no caller, and the returned request id is "" (that store does not report the id it made).
+func (s *ShardedStore) CreateUpdateRequestWithCaller(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (string, error) {
+	shard := s.getShard(workflowID)
+	if shard == nil {
+		return "", fmt.Errorf("create_update_request: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
+	}
+	if cs, ok := shard.Store.(CallerRecordingStore); ok {
+		return cs.CreateUpdateRequestWithCaller(ctx, workflowID, updateName, payload, promiseID, caller)
+	}
+	return "", shard.Store.CreateUpdateRequest(ctx, workflowID, updateName, payload, promiseID)
+}
+
 // GetPendingUpdateRequests routes by workflow ID.
 func (s *ShardedStore) GetPendingUpdateRequests(ctx context.Context, workflowID string) ([]UpdateRequestInfo, error) {
 	shard := s.getShard(workflowID)
@@ -1889,52 +2013,55 @@ func (s *ShardedStore) ClearExpiredCompactionState(ctx context.Context, olderTha
 
 // TerminateWorkflow routes by workflow ID.
 func (s *ShardedStore) TerminateWorkflow(ctx context.Context, workflowID, reason string) error {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return fmt.Errorf("terminate_workflow: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
-	}
-	return shard.Store.TerminateWorkflow(ctx, workflowID, reason)
+	return s.onHolder(ctx, "terminate_workflow", workflowID, func(shard *Shard) error {
+		return shard.Store.TerminateWorkflow(ctx, workflowID, reason)
+	})
 }
 
 // CancelWorkflow dispatches to the shard owning this workflow. cleat#1153.
 func (s *ShardedStore) CancelWorkflow(ctx context.Context, workflowID, reason string) error {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return fmt.Errorf("cancel_workflow: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
-	}
-	return shard.Store.CancelWorkflow(ctx, workflowID, reason)
+	return s.onHolder(ctx, "cancel_workflow", workflowID, func(shard *Shard) error {
+		return shard.Store.CancelWorkflow(ctx, workflowID, reason)
+	})
 }
 
 // CancelWorkflowReceipt, TerminateWorkflowReceipt and RequestCancellationReceipt implement SettleReceiptStore by routing to the shard owning the ADDRESSED workflow (cleat#4340). The
 // chain walk happens inside that shard, which holds a run's successor (a continue inserts it on the old run's shard). A shard whose store has no receipt form still does the verb,
-// and its receipt says only that the addressed run was acted on; see the sharding note on #4340: a successor addressed by its OWN id routes by that id's hash and can reach a shard
-// that does not hold it.
+// and its receipt says only that the addressed run was acted on. A successor addressed by its OWN id used to route by that id's hash to a shard that need not hold it; the verbs now
+// find the shard that does (onHolder, shardHoldingRun; cleat#4500).
 func (s *ShardedStore) CancelWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return SettleReceipt{}, fmt.Errorf("cancel_workflow: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
-	}
-	if rs, ok := shard.Store.(SettleReceiptStore); ok {
-		return rs.CancelWorkflowReceipt(ctx, workflowID, reason)
-	}
-	return SettleReceipt{SettledRun: workflowID}, shard.Store.CancelWorkflow(ctx, workflowID, reason)
+	var r SettleReceipt
+	err := s.onHolder(ctx, "cancel_workflow", workflowID, func(shard *Shard) error {
+		if rs, ok := shard.Store.(SettleReceiptStore); ok {
+			var err error
+			r, err = rs.CancelWorkflowReceipt(ctx, workflowID, reason)
+			return err
+		}
+		r = SettleReceipt{SettledRun: workflowID}
+		return shard.Store.CancelWorkflow(ctx, workflowID, reason)
+	})
+	return r, err
 }
 
 func (s *ShardedStore) TerminateWorkflowReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return SettleReceipt{}, fmt.Errorf("terminate_workflow: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
-	}
-	if rs, ok := shard.Store.(SettleReceiptStore); ok {
-		return rs.TerminateWorkflowReceipt(ctx, workflowID, reason)
-	}
-	return SettleReceipt{SettledRun: workflowID}, shard.Store.TerminateWorkflow(ctx, workflowID, reason)
+	var r SettleReceipt
+	err := s.onHolder(ctx, "terminate_workflow", workflowID, func(shard *Shard) error {
+		if rs, ok := shard.Store.(SettleReceiptStore); ok {
+			var err error
+			r, err = rs.TerminateWorkflowReceipt(ctx, workflowID, reason)
+			return err
+		}
+		r = SettleReceipt{SettledRun: workflowID}
+		return shard.Store.TerminateWorkflow(ctx, workflowID, reason)
+	})
+	return r, err
 }
 
 func (s *ShardedStore) RequestCancellationReceipt(ctx context.Context, workflowID, reason string) (SettleReceipt, error) {
-	shard := s.getShard(workflowID)
-	if shard == nil {
-		return SettleReceipt{}, fmt.Errorf("request_cancellation: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG")
+	// Found first, like RequestCancellation (cleat#4500). A store used to answer a cancel that matched no row with success (cleat#4503); a run no shard holds is ErrWorkflowNotFound.
+	shard, err := s.shardHoldingRun(ctx, "request_cancellation", workflowID)
+	if err != nil {
+		return SettleReceipt{}, err
 	}
 	if rs, ok := shard.Store.(SettleReceiptStore); ok {
 		return rs.RequestCancellationReceipt(ctx, workflowID, reason)
@@ -2512,7 +2639,8 @@ func (s *ShardedStore) GetTenantSettings(ctx context.Context) (TenantSettings, e
 			slog.Default().WarnContext(ctx,
 				"sharded store: shards disagree on tenant settings; using the first shard found "+
 					"and ignoring the rest -- an operator wrote tenant_settings inconsistently "+
-					"across shards, since nothing here fans a write out to all of them",
+					"across shards, since nothing here fans a LIMITS write out to all of them "+
+					"(a tenant POLICY write does; see WriteTenantPolicy)",
 				"tenant_settings_shard", foundOn, "ignored_shard", shard.Config.Name)
 		}
 	}
@@ -2520,6 +2648,150 @@ func (s *ShardedStore) GetTenantSettings(ctx context.Context) (TenantSettings, e
 		return result, nil
 	}
 	return TenantSettings{}, lastErr
+}
+
+// GetTenantPolicy reads the tenant's policy from the shards. It mirrors
+// GetTenantSettings: every shard is read, the first non-zero result in shard
+// order wins, and a disagreement is logged rather than refused. Merging field
+// by field is rejected for the same reason -- it would synthesize a policy that
+// existed as a coherent row on no shard.
+//
+// The difference from the limits is that WriteTenantPolicy DOES fan out, so a
+// disagreement here means a partial write failed (TenantPolicyShardWriteError)
+// or somebody edited one shard by hand -- either way worth an operator's
+// attention, which is what the warning is for.
+func (s *ShardedStore) GetTenantPolicy(ctx context.Context) (TenantPolicy, error) {
+	s.mu.RLock()
+	shards := s.shards
+	s.mu.RUnlock()
+
+	warnedIncapable := false
+	var lastErr error
+	found := false
+	var result TenantPolicy
+	var foundOn string
+	for _, shard := range shards {
+		reader, ok := shard.Store.(TenantPolicyReader)
+		if !ok {
+			if !warnedIncapable {
+				slog.Default().WarnContext(ctx,
+					"sharded store: shard cannot be asked for the tenant policy; every workflow on it "+
+						"silently gets no per-tenant read-logging level or retention window",
+					"shard", shard.Config.Name, "store_type", fmt.Sprintf("%T", shard.Store))
+				warnedIncapable = true
+			}
+			continue
+		}
+		policy, err := reader.GetTenantPolicy(ctx)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if policy == (TenantPolicy{}) {
+			continue
+		}
+		if !found {
+			found, result, foundOn = true, policy, shard.Config.Name
+			continue
+		}
+		if policy != result {
+			slog.Default().WarnContext(ctx,
+				"sharded store: shards disagree on the tenant policy; using the first shard found "+
+					"and ignoring the rest -- a policy write fans out to every shard, so this means a "+
+					"partial write failed or a shard was edited by hand",
+				"tenant_policy_shard", foundOn, "ignored_shard", shard.Config.Name)
+		}
+	}
+	if found {
+		return result, nil
+	}
+	return TenantPolicy{}, lastErr
+}
+
+// ReadTenantPolicyForUpdate reads the policy from the shard the reader would
+// choose, and fills Shards with EVERY shard's own revision. WriteTenantPolicy
+// needs one revision per shard, and a shard that cannot answer is an error
+// naming it rather than a missing entry: a missing entry would let the write
+// silently skip that shard.
+func (s *ShardedStore) ReadTenantPolicyForUpdate(ctx context.Context) (TenantPolicy, TenantPolicyRevision, error) {
+	s.mu.RLock()
+	shards := s.shards
+	s.mu.RUnlock()
+
+	revisions := make(map[string]TenantSettingsRevision, len(shards))
+	var result TenantPolicy
+	found := false
+	for _, shard := range shards {
+		writer, ok := shard.Store.(TenantPolicyWriter)
+		if !ok {
+			return TenantPolicy{}, TenantPolicyRevision{}, fmt.Errorf(
+				"read tenant policy for update: shard %q store %T does not support it", shard.Config.Name, shard.Store)
+		}
+		policy, rev, err := writer.ReadTenantPolicyForUpdate(ctx)
+		if err != nil {
+			return TenantPolicy{}, TenantPolicyRevision{}, fmt.Errorf(
+				"read tenant policy for update: shard %q: %w", shard.Config.Name, err)
+		}
+		// The per-shard call speaks TenantPolicyRevision; the map reuses the
+		// limits' revision type so a caller can hold both tiers' preconditions
+		// without a second struct. The two carry the same row's updated_at and
+		// existence, so the conversion is exact.
+		revisions[shard.Config.Name] = TenantSettingsRevision{UpdatedAt: rev.UpdatedAt, Existed: rev.Existed}
+		if !found && policy != (TenantPolicy{}) {
+			found, result = true, policy
+		}
+	}
+	return result, TenantPolicyRevision{Shards: revisions}, nil
+}
+
+// WriteTenantPolicy fans a policy write out to every shard, in shard order,
+// stopping at the first failure.
+//
+// There is no cross-shard transaction, so a partial failure leaves the shards
+// before the failure holding the new value and the rest holding the old one.
+// TenantPolicyShardWriteError names both sides. Re-running needs a FRESH
+// revision first: the written shards' updated_at moved, so the revision this
+// call was given conflicts on every one of them. Read again with
+// ShardedStore.ReadTenantPolicyForUpdate, then write with what it returns.
+//
+// A revision whose Shards is nil is refused: a single-dialect revision cannot
+// guard a fan-out, and accepting it would silently write every shard without a
+// precondition.
+func (s *ShardedStore) WriteTenantPolicy(ctx context.Context, p TenantPolicy, rev TenantPolicyRevision) error {
+	if rev.Shards == nil {
+		return fmt.Errorf("write tenant policy: a single-dialect revision cannot guard a fan-out; " +
+			"read it with ShardedStore.ReadTenantPolicyForUpdate")
+	}
+	s.mu.RLock()
+	shards := s.shards
+	s.mu.RUnlock()
+
+	written := make([]string, 0, len(shards))
+	for _, shard := range shards {
+		writer, ok := shard.Store.(TenantPolicyWriter)
+		if !ok {
+			return &TenantPolicyShardWriteError{
+				Written: written,
+				Failed:  shard.Config.Name,
+				Err:     fmt.Errorf("shard %q store %T does not support tenant policy writes", shard.Config.Name, shard.Store),
+			}
+		}
+		shardRev, ok := rev.Shards[shard.Config.Name]
+		if !ok {
+			return &TenantPolicyShardWriteError{
+				Written: written,
+				Failed:  shard.Config.Name,
+				Err: fmt.Errorf("no revision for this shard; re-read with " +
+					"ShardedStore.ReadTenantPolicyForUpdate and write again"),
+			}
+		}
+		if err := writer.WriteTenantPolicy(ctx, p,
+			TenantPolicyRevision{UpdatedAt: shardRev.UpdatedAt, Existed: shardRev.Existed}); err != nil {
+			return &TenantPolicyShardWriteError{Written: written, Failed: shard.Config.Name, Err: err}
+		}
+		written = append(written, shard.Config.Name)
+	}
+	return nil
 }
 
 // GetRunLimits routes by workflow ID, like every other per-workflow method:
@@ -2557,4 +2829,26 @@ func (s *ShardedStore) warnShardedRunLimitsUnsupported(ctx context.Context, shar
 		"sharded store: shard cannot be asked for run limits; every workflow on it "+
 			"silently gets the tenant's settings instead of its own override",
 		"shard", shard.Config.Name, "store_type", fmt.Sprintf("%T", shard.Store))
+}
+
+// MarkRunHeld and ClearRunHeld go to the shard that owns the run, as PublishQueryState does. A shard whose store cannot mark returns an error, which refuses the hold: the run is
+// suspended and replayed as if residency were off, so a shard without the marker loses holding for its runs altogether, not only the fast path.
+func (s *ShardedStore) MarkRunHeld(ctx context.Context, runID, workerID string, generation int64) error {
+	return s.heldMarkerFor(runID, "mark run held", func(m HeldRunMarker) error { return m.MarkRunHeld(ctx, runID, workerID, generation) })
+}
+
+func (s *ShardedStore) ClearRunHeld(ctx context.Context, runID, workerID string, generation int64) error {
+	return s.heldMarkerFor(runID, "clear run held", func(m HeldRunMarker) error { return m.ClearRunHeld(ctx, runID, workerID, generation) })
+}
+
+func (s *ShardedStore) heldMarkerFor(runID, what string, do func(HeldRunMarker) error) error {
+	shard := s.getShard(runID)
+	if shard == nil {
+		return fmt.Errorf("%s: no shard available -- check shard configuration in CLEAT_SHARD_CONFIG", what)
+	}
+	m, ok := shard.Store.(HeldRunMarker)
+	if !ok {
+		return fmt.Errorf("%s: the shard's store cannot mark a run held", what)
+	}
+	return do(m)
 }

@@ -1,0 +1,4 @@
+name: order
+language: go
+entry_points:
+  - order

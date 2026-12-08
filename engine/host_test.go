@@ -2083,6 +2083,7 @@ func (m *mockCancellationStore) PollSignal(_ context.Context, _, _ string) (Sign
 
 func (m *mockCancellationStore) ConsumeSignal(_ context.Context, _ string, _ int64) error { return nil }
 
+// TestPollCancellationReplay: a store-less poll at the end of history answers 0 (it also leaves replay since cleat#4691).
 func TestPollCancellationReplay(t *testing.T) {
 	s := newTestExecSession()
 	s.isReplay = true

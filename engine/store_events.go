@@ -262,6 +262,10 @@ func eventRecordToPayload(rec EventRecord) ([]byte, error) {
 		if rec.SignalPayload != "" {
 			payload["signal_payload"] = rec.SignalPayload
 		}
+		// Inside the checksum, and only when set (cleat#4514), so every delivery and send written before it keeps its checksum. A STRING: see EventRecord.Caller.
+		if rec.Caller != "" {
+			payload["caller"] = rec.Caller
+		}
 		// A SEND (cleat#4102) records its outcome in Response and replay RETURNS it to the guest, so it is replay-relevant and has to be
 		// inside the checksum: an edited outcome must break the chain. Only when Op is set, so a delivery and every send recorded before
 		// the outcome existed hash exactly as they always did; adding the keys unconditionally would invalidate every stored chain.
@@ -378,6 +382,18 @@ func eventRecordToPayload(rec EventRecord) ([]byte, error) {
 		// written before it keeps its checksum.
 		if rec.UpdateInterruptsWait {
 			payload["update_interrupts_wait"] = true
+		}
+		// Inside the checksum, and only when set (cleat#4514), so every update written before it keeps its checksum. A STRING: see EventRecord.Caller.
+		if rec.Caller != "" {
+			payload["caller"] = rec.Caller
+		}
+	case "cancellation_observed":
+		// The reason is RETURNED to the guest on replay, so it is in the payload and therefore inside the checksum (the precedent is signal_received's
+		// outcome). It is written even when empty: this type has no past records, so there are no existing bytes to keep (cleat#4691).
+		payload["cancel_reason"] = rec.Response
+		// Only when non-zero, so ordinal 0, the common case, adds nothing.
+		if rec.CancelPollOrdinal != 0 {
+			payload["cancel_poll_ordinal"] = rec.CancelPollOrdinal
 		}
 	case "update_completed":
 		if rec.UpdateHandlerName != "" {
@@ -811,6 +827,10 @@ func populateFromPayload(rec *EventRecord, payload []byte) {
 		if v, ok := m["outcome"].(string); ok {
 			rec.Response = v
 		}
+		// Any other JSON type is ignored, never re-marshalled: the document is opaque (cleat#4514).
+		if v, ok := m["caller"].(string); ok {
+			rec.Caller = v
+		}
 	case "defer":
 		if v, ok := m["defer_description"].(string); ok {
 			rec.DeferDescription = v
@@ -895,6 +915,17 @@ func populateFromPayload(rec *EventRecord, payload []byte) {
 		}
 		if v, ok := m["update_interrupts_wait"].(bool); ok {
 			rec.UpdateInterruptsWait = v
+		}
+		// Any other JSON type is ignored, never re-marshalled: the document is opaque (cleat#4514).
+		if v, ok := m["caller"].(string); ok {
+			rec.Caller = v
+		}
+	case "cancellation_observed":
+		if v, ok := m["cancel_reason"].(string); ok {
+			rec.Response = v
+		}
+		if v, ok := m["cancel_poll_ordinal"].(float64); ok {
+			rec.CancelPollOrdinal = int(v)
 		}
 	case "update_completed":
 		if v, ok := m["update_handler_name"].(string); ok {

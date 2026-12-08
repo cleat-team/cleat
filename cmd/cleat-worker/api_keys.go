@@ -163,6 +163,12 @@ func (s *apiServer) handleMintKey(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusBadRequest, "expires_at must be in the future")
 			return
 		}
+		// The same limit on every dialect (cleat#4631), checked here so the caller gets a 400 that names it, not the server error MySQL's timestamp
+		// column used to turn this into.
+		if err := auth.CheckKeyExpiry(&t); err != nil {
+			s.writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), auth.ErrKeyExpiryTooFar.Error()+": "))
+			return
+		}
 		expires = &t
 	}
 	key, secret, err := s.keys.MintKey(r.Context(), tid, body.Description, expires)

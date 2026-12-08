@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -18,14 +19,14 @@ from cleat_sdk.client import CleatAPIError, CleatClient, UpdateRejected
 
 
 class _Worker:
-    """Records requests; answers from a script of (status, body) per (method, path)."""
+    """Records requests; answers from a script of (status, body[, headers]) per (method, path)."""
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, str, dict, str]] = []
-        self.script: dict[tuple[str, str], list[tuple[int, object]]] = {}
+        self.script: dict[tuple[str, str], list[tuple]] = {}
         self.url = ""
 
-    def on(self, method: str, path: str, *answers: tuple[int, object]) -> None:
+    def on(self, method: str, path: str, *answers: tuple) -> None:
         self.script[(method, path)] = list(answers)
 
     def handler(self):
@@ -38,12 +39,16 @@ class _Worker:
                 worker.requests.append((self.command, self.path, dict(self.headers), body))
                 answers = worker.script.get((self.command, self.path.split("?")[0]))
                 if not answers:
-                    status, payload = 404, {"error": "not found"}
+                    answer: tuple = (404, {"error": "not found"})
                 else:
                     # the last answer repeats, so a script of one answers every request the same way
-                    status, payload = answers[0] if len(answers) == 1 else answers.pop(0)
+                    answer = answers[0] if len(answers) == 1 else answers.pop(0)
+                status, payload = answer[0], answer[1]
+                extra = answer[2] if len(answer) > 2 else {}
                 raw = json.dumps(payload).encode()
                 self.send_response(status)
+                for name, value in extra.items():
+                    self.send_header(name, value)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
@@ -200,8 +205,194 @@ def test_list_sends_the_filters_and_falls_back_to_the_page_length_without_a_tota
         assert want in path, path
 
 
+def test_list_sends_the_state_operators_and_the_request_for_state(worker):
+    worker.on("GET", "/api/workflows", (200, [{"id": "a", "state": {"status": "open"}}]))
+    runs, total = CleatClient(worker.url).list(
+        state={"order_id": "1"},
+        state_ne={"status": "closed"},
+        state_in={"kind": ["a", "b,c"]},
+        state_not_in={"owner": ["x", "y"]},
+        include_state=True,
+        state_keys=["status", "owner"],
+    )
+    assert runs == [{"id": "a", "state": {"status": "open"}}]
+    assert total == 1
+    query = worker.requests[0][1].split("?", 1)[1]
+    got = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    assert sorted(got) == sorted(
+        [
+            ("state.order_id", "1"),
+            ("state_ne.status", "closed"),
+            ("state_in.kind", "a"),
+            ("state_in.kind", "b,c"),  # a comma is part of a value, not a separator
+            ("state_not_in.owner", "x"),
+            ("state_not_in.owner", "y"),
+            ("include", "state"),
+            ("state_keys", "status,owner"),
+        ]
+    )
+
+
+def test_list_asks_for_nothing_extra_by_default(worker):
+    worker.on("GET", "/api/workflows", (200, []))
+    CleatClient(worker.url).list("order")
+    assert worker.requests[0][1] == "/api/workflows?def_name=order"
+
+
+def test_list_page_returns_the_cursor_the_worker_sent_and_the_total(worker):
+    worker.on("GET", "/api/workflows", (200, [{"id": "a"}], {"X-Total-Count": "7", "X-Next-Cursor": "c2"}))
+    page = CleatClient(worker.url).list_page("order", limit=1, order_by="created_at", direction="asc")
+    assert (page.runs, page.total, page.next_cursor) == ([{"id": "a"}], 7, "c2")
+    got = urllib.parse.parse_qsl(worker.requests[0][1].split("?", 1)[1])
+    assert sorted(got) == sorted(
+        [("def_name", "order"), ("limit", "1"), ("order_by", "created_at"), ("direction", "asc")]
+    )
+
+
+def test_list_page_has_no_cursor_on_the_last_page(worker):
+    # No X-Next-Cursor header is None, so a loop ending on `next_cursor is None` ends on the worker's say-so.
+    worker.on("GET", "/api/workflows", (200, [{"id": "a"}], {"X-Total-Count": "1"}))
+    assert CleatClient(worker.url).list_page(order_by="created_at").next_cursor is None
+
+
+def test_list_page_sends_the_cursor_back_unchanged(worker):
+    worker.on("GET", "/api/workflows", (200, []))
+    CleatClient(worker.url).list_page("order", limit=50, cursor="eyJ2IjoxfQ+/=")
+    got = dict(urllib.parse.parse_qsl(worker.requests[0][1].split("?", 1)[1]))
+    assert got["cursor"] == "eyJ2IjoxfQ+/="
+
+
+def test_list_page_asks_for_no_order_unless_given_one(worker):
+    worker.on("GET", "/api/workflows", (200, []))
+    CleatClient(worker.url).list_page("order")
+    assert worker.requests[0][1] == "/api/workflows?def_name=order"
+
+
+def test_a_worker_refusal_of_an_order_is_raised_with_its_message(worker):
+    worker.on("GET", "/api/workflows", (400, {"error": "order_by supports only created_at (got \"state.status\")"}))
+    with pytest.raises(CleatAPIError, match="only created_at"):
+        CleatClient(worker.url).list_page(order_by="state.status")
+
+
+def test_list_keeps_returning_a_pair_and_sends_nothing_new(worker):
+    worker.on("GET", "/api/workflows", (200, [{"id": "a"}], {"X-Next-Cursor": "c2"}))
+    runs, total = CleatClient(worker.url).list("order")
+    assert (runs, total) == ([{"id": "a"}], 1)
+    assert worker.requests[0][1] == "/api/workflows?def_name=order"
+
+
+def test_start_workflow_result_returns_the_runs_created_at_and_status(worker):
+    # cleat#4548: an original carries the run's own creation time, so the app needs no second GET.
+    worker.on(
+        "POST",
+        "/api/workflows/w/start",
+        (201, {"id": "r1", "idempotent_replay": False, "status": "ready", "created_at": "2026-11-30T12:34:56.123456789Z"}),
+    )
+    got = CleatClient(worker.url).start_workflow_result("w", {"a": 1}, idempotency_key="k")
+    assert (got.id, got.idempotent_replay, got.status, got.created_at) == (
+        "r1",
+        False,
+        "ready",
+        "2026-11-30T12:34:56.123456789Z",  # kept as sent: nanoseconds do not survive datetime.fromisoformat
+    )
+    method, path, headers, body = worker.requests[0]
+    assert (method, path) == ("POST", "/api/workflows/w/start")
+    assert headers.get("Idempotency-Key") == "k" and json.loads(body) == {"input": {"a": 1}}
+
+
+def test_start_workflow_result_reads_a_replay_and_an_old_worker_without_inventing_fields(worker):
+    worker.on("POST", "/api/workflows/w/start", (201, {"id": "r1", "idempotent_replay": True, "status": "done"}))
+    replay = CleatClient(worker.url).start_workflow_result("w", {})
+    assert (replay.idempotent_replay, replay.status, replay.created_at) == (True, "done", None)
+    # A worker older than the change sends {"id": ...} and a flag; there is nothing to read, and nothing is made up.
+    worker.on("POST", "/api/workflows/w/start", (201, {"id": "r2", "idempotent_replay": False}))
+    old = CleatClient(worker.url).start_workflow_result("w", {})
+    assert (old.id, old.status, old.created_at) == ("r2", None, None)
+
+
+def test_start_workflow_still_returns_only_the_id(worker):
+    worker.on("POST", "/api/workflows/w/start", (201, {"id": "r1", "idempotent_replay": False, "status": "ready", "created_at": "x"}))
+    assert CleatClient(worker.url).start_workflow("w", {}) == "r1"
+
+
+def test_start_workflow_result_refuses_an_answer_that_names_no_run(worker):
+    worker.on("POST", "/api/workflows/w/start", (201, {"status": "ready"}))
+    with pytest.raises(CleatAPIError, match="missing the run id"):
+        CleatClient(worker.url).start_workflow_result("w", {})
+
+
+def test_state_keys_alone_asks_for_state(worker):
+    worker.on("GET", "/api/workflows", (200, []))
+    CleatClient(worker.url).list(state_keys=["a"])
+    assert ("include", "state") in urllib.parse.parse_qsl(worker.requests[0][1].split("?", 1)[1])
+
+
+def test_a_set_given_as_one_string_is_refused_before_it_is_sent(worker):
+    # "open" would otherwise be sent as four one-letter values, which selects nothing and reads as "no such run".
+    with pytest.raises(TypeError, match="list of values"):
+        CleatClient(worker.url).list(state_in={"status": "open"})
+    assert worker.requests == []
+
+
+def test_an_empty_set_is_refused_before_it_is_sent(worker):
+    # Sent as nothing, it would be read as no condition: every run, for a caller who built the set from an empty list.
+    for kwargs in ({"state_in": {"status": []}}, {"state_not_in": {"status": ()}}):
+        with pytest.raises(ValueError, match="no values"):
+            CleatClient(worker.url).list(**kwargs)
+    assert worker.requests == []
+
+
 def test_get_query_state_decodes_json_and_reads_unset_as_none(worker):
     worker.on("GET", "/api/workflows/r/query", (200, {"key": "k", "value": '{"a": 1}'}))
     assert CleatClient(worker.url).get_query_state("r", "k") == {"a": 1}
     worker.on("GET", "/api/workflows/r/query", (200, {"key": "k", "value": ""}))
     assert CleatClient(worker.url).get_query_state("r", "k") is None
+
+
+# ---- cleat#4552: the version of what a read returned, and waiting for one ----
+
+
+def test_query_with_version_returns_the_state_and_the_version_it_was_read_at(worker):
+    worker.on("GET", "/api/workflows/r/query", (200, {"state": {"a": '{"n": 1}', "b": "plain"}, "state_version": 4}))
+    got = CleatClient(worker.url).query_with_version("r")
+    assert got.state == {"a": {"n": 1}, "b": "plain"}
+    assert got.state_version == 4
+    assert worker.requests[-1][1] == "/api/workflows/r/query"  # asking for no version sends no query
+
+
+def test_a_version_of_zero_is_sent_and_returned_not_dropped_as_unset(worker):
+    worker.on("GET", "/api/workflows/r/query", (200, {"state": {}, "state_version": 0}))
+    got = CleatClient(worker.url).query_with_version("r", min_state_version=0, wait_ms=0)
+    assert got.state_version == 0
+    assert worker.requests[-1][1] == "/api/workflows/r/query?min_state_version=0&wait_ms=0"
+
+
+def test_a_worker_that_sends_no_version_is_not_read_as_version_zero(worker):
+    worker.on("GET", "/api/workflows/r/query", (200, {"state": {"a": "b"}}))
+    assert CleatClient(worker.url).query_with_version("r").state_version is None
+
+
+def test_the_two_refusals_of_a_version_wait_are_told_apart_by_detail(worker):
+    worker.on("GET", "/api/workflows/r/query", (409, {"error": "x", "detail": "state_version_not_reached", "state_version": 1}))
+    with pytest.raises(CleatAPIError) as not_reached:
+        CleatClient(worker.url).query_with_version("r", min_state_version=3)
+    assert (not_reached.value.status, not_reached.value.detail) == (409, "state_version_not_reached")
+
+    worker.on("GET", "/api/workflows/r/query", (409, {"error": "x", "detail": "state_version_unreachable", "state_version": 1}))
+    with pytest.raises(CleatAPIError) as unreachable:
+        CleatClient(worker.url).query_with_version("r", min_state_version=3)
+    assert unreachable.value.detail == "state_version_unreachable"
+
+    worker.on("GET", "/api/workflows/r/query", (429, {"error": "x", "detail": "state_version_waiters_exceeded"}))
+    with pytest.raises(CleatAPIError) as busy:
+        CleatClient(worker.url).query_with_version("r", min_state_version=3)
+    assert busy.value.status == 429
+
+
+def test_get_workflow_status_can_wait_for_a_version_and_still_returns_the_run(worker):
+    worker.on("GET", "/api/workflows/r", (200, {"id": "r", "status": "running", "state_version": 7}))
+    got = CleatClient(worker.url).get_workflow_status("r", min_state_version=7, wait_ms=1000)
+    assert got["state_version"] == 7
+    assert worker.requests[-1][1] == "/api/workflows/r?min_state_version=7&wait_ms=1000"
+    CleatClient(worker.url).get_workflow_status("r")
+    assert worker.requests[-1][1] == "/api/workflows/r"

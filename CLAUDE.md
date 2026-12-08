@@ -1700,12 +1700,20 @@ stream does.** After the 2026-09-16 reboot every `session_…` mapping recorded 
 that no longer existed, three PRs could not be attributed at all, and one session merged two PRs it
 had not authored on the strength of a dead id. The new form:
 
-    Claude-Stream: WS-1        # closed set, enumerated ONCE in VALID in
+    Claude-Stream: WS-1        # was a closed set, enumerated ONCE in VALID in
                                # .github/workflows/stream-trailer-check.yml:
                                # WS-1, WS-2, WS-3, WS-4, WS-cleat, WS-cleat-2,
                                # WS-cleat-3, WS-clew, coordinator, cleat-review
-                               # (as of 2026-10-26)
+                               # (as of 2026-10-26; removed 2026-11-28, below)
                                # anchor greps at ^Claude-Stream: , as before
+
+**SUPERSEDED 2026-11-28: the set above was removed, and the trailer is no longer required.**
+`Stream Trailer Check` stopped requiring a `Claude-Stream:` trailer and stopped checking its value
+(owner decision, cleat#4557); a commit with none, or with any value, passes. What it still fails is a
+`Claude-Stream:` line that git does not read as a trailer, because the blank line that causes it also
+voids the `Signed-off-by:` after it. The paragraphs below about the enumerated set describe how the
+check was written, and are kept for the measurements in them. Re-derive the current behaviour with
+`bash scripts/test-stream-trailer-check.sh`.
 
 `WS-4` is a fourth delivery stream, added 2026-09-23 by owner decision to shorten the 0.3.0 critical path. Its IMPROVEMENT-PLAN block is `3.500–599` (`scripts/section-blocks.sh`).
 
@@ -1717,9 +1725,9 @@ ABI on that basis, which was the correct call and cost a round trip to establish
 class as the dead-id incident above, reached from the other direction: there, a session merged what
 it had not authored; here, a session nearly debugged what it had not written.
 
-**Adding a value is a CI change, and the new participant cannot land it under its own name.** That
-is the price of an enumerated set and it is worth paying — the check exists to catch a typo, and an
-open set catches nothing.
+**Adding a value was a CI change, and the new participant could not land it under its own name.** That
+was the price of an enumerated set, and it was paid until 2026-11-28 — the check existed to catch a
+typo, and an open set catches nothing. The set was removed that day (see the note above).
 
 It is still a **claim, not a record** — any session can type any stream name, exactly as any session
 could type any id. The gain is stability under restart, and the fact that each session can assert
@@ -1759,6 +1767,70 @@ usually one missing abstraction, not 200 fixes. Four real defects have come out 
 layer's integer-conversion sites and none of them was an overflow — in every case the value meant
 the wrong thing on one side of the boundary, which a property test over that boundary would find
 faster than reading the remaining sites.
+
+---
+
+## Rules every PR follows (including clew tasks)
+
+These hold for every pull request, whoever or whatever wrote it. Each has a
+longer account elsewhere in this file or in the file it names; this is the list
+to check a PR against before asking for a review.
+
+1. **A skip-ledger fragment for any test that can skip in a CI job.** The skip
+   budget is per job. A test over `registeredBackends`, or any single dialect,
+   is run once per dialect with ONLY that dialect's DSN set, and the skip names
+   are read, not counted. The declaration goes in its own file in
+   `scripts/skip-ledger.d/` in the same commit (see that directory's README for
+   the format and naming).
+2. **A changelog fragment, or `no-changelog:`.** A change to shipped code adds
+   `changelog.d/<issue>-<slug>.md`; one that should not carry an entry says so
+   on a line of its own in the PR body, `no-changelog: <reason>`
+   (`changelog.d/README.md`). Tests, docs, CI and scripts need neither.
+3. **`Closes #N`, or an explicit statement that it closes nothing.** Write
+   `Closes #N` with a plain hash, never `Closes cleat#N`. A PR that closes
+   nothing says so in its body, in words `scripts/check-closing-reference-declared.py`
+   accepts (`Closes nothing.` and `Does not close it.` do; `Closes none.` does
+   not; to try another phrasing run
+   `PR_BODY='<text>' CLOSING_ISSUES='[]' python3 scripts/check-closing-reference-declared.py`,
+   because its `--self-test` only runs its own fixtures). Check
+   `closingIssuesReferences` after opening it, because "does not close #N"
+   still closes it.
+4. **Public-repo wording.** The repository is public. A PR, an issue, a comment
+   and a commit message carry no internal paths, no commercial or strategy
+   words, and no exploitation detail for a defect that is not yet fixed.
+5. **Label every claim: measured, derived, or read from the code.** A number
+   says which, with its date and the command that re-derives it. A claim read
+   from the code is not a claim about what ran. A claim you did not run, and
+   could not, is labelled **UNMEASURED**, with what would measure it, and is
+   never reported as passing (see *Is this result real?*, "when a precondition
+   cannot be established").
+6. **Mutate every new guard.** The author breaks the code the new test or check
+   protects, sees the test go red FOR THE REASON the PR states (not a compile
+   error), restores the code, and verifies the restore by content. The PR body
+   gives, per guard, the mutation made, the test that went red, and why that
+   test and not an unrelated one, then shows the unmutated run green after the
+   mutant run, so the restore is proven by running too. A mutation that no test
+   turns red is stated in the PR body as a finding, not as a pass. "Prove every
+   regression test can fail", under *Ground rules for changes*, has the detail.
+7. **No two concurrent test runs share one database instance.** Two `go test`
+   processes on one instance wipe each other's tables, and `-p 1` does not help
+   across processes (see *Is this result real?*). A named stream uses the ports
+   assigned to it in the sandbox matrix in `WORKSTREAM.md`. A session with no
+   assigned ports (a clew implementer task, for one) uses ephemeral host ports
+   only (`-p 127.0.0.1::5432`, then read the port back), a fresh database per
+   run, and never a `ws-cleat-*` container name, which belongs to a stream.
+   Before starting a scratch container for a run, check there is free disk for
+   it. Remove every scratch container you start with `docker rm -f -v` (the `-v`
+   removes its anonymous volumes, which otherwise stay behind) on every exit
+   path, a failed run included, and say in the PR body what you created and
+   that each is gone.
+8. **Every checkout and worktree that builds Go needs the prepared wasmtime
+   library.** Run `make wasmtime-archive` once per clone or worktree
+   (`.wasmtime/` is gitignored and not carried by `git worktree add`). A CI job
+   that runs `go build|install|test|vet|run|list|generate` or
+   `go mod download|graph|verify` on the checkout prepares it first, and `scripts/check-workflow-guards.py`
+   fails a job that does not. A command that only lists packages can use
+   `GOWORK=off`.
 
 ---
 

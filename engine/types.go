@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -62,9 +63,13 @@ const (
 	// workflow_update_requests table, so the handler sees the same payload at
 	// the same point in the program. See execSession.DurablePollUpdate.
 	EventTypeUpdateReceived EventType = "update_received"
+	// EventTypeCancellationObserved records that a cancel poll answered TRUE (cleat#4691). A poll that answers false records nothing.
+	// Response carries the reason the guest was given; CancelPollOrdinal says which poll at this step position it was. Without the record, a replay
+	// through the poll could not tell the poll that saw the cancel from the polls before it, and answered 0 for all of them.
+	EventTypeCancellationObserved EventType = "cancellation_observed"
 	// EventTypeUpdateCompleted records the handler's outcome. Without it every
-	// replay would settle the caller's promise again, and a settle matching
-	// nothing reports not-found (#818), so replay would start erroring.
+	// replay would settle the caller's promise again (before cleat#4662 that
+	// rewrote it, as TestAReplayedUpdateCompletionDoesNotRewriteItsPromise measures; it now changes nothing).
 	EventTypeUpdateCompleted       EventType = "update_completed"
 	EventTypeStateMutation         EventType = "state_mutation"
 	EventTypeRunDetached           EventType = "run_detached"
@@ -372,6 +377,32 @@ type EventRecord struct {
 	// always did. A worker that does not know the key reads the row without it and recomputes a different checksum, so it fails verification before any
 	// guest code runs (cleat#4511, "Rolling back").
 	UpdateInterruptsWait bool `json:"update_interrupts_wait,omitempty"`
+
+	// Caller is, on a signal_received that DELIVERED a signal or on an update_received, the TEXT of an opaque JSON document naming who made the request,
+	// {"sub":"<subject>"} in this release (cleat#4514; docs/design/attested-actor.md rows 1, 4 and 8). "" means no caller: every event written before
+	// cleat#4514, a run-to-run SEND, and any request the edge resolved no subject for.
+	//
+	// The engine never decodes it, so a later claim added inside the same document verifies without a second read-side release (design row 8). It is a
+	// JSON STRING inside the payload and the compaction state, never a nested object: the payload and the compaction state are jsonb on PostgreSQL (the
+	// compaction state is json on MySQL), and a jsonb value is normalised on the way out (object keys reordered and re-spaced, MEASURED in
+	// engine/event_caller_store_test.go's PostgreSQL arm), while verification recomputes each checksum from the DECODED record, so a nested object would
+	// fail verification once rewritten. A jsonb string keeps its characters.
+	//
+	// The same convention as UpdateInterruptsWait: inside the checksum payload and only when set, so every event written before it keeps its checksum. A
+	// worker that does not know the key reads the row without it and recomputes a different checksum, so it fails verification; the decoder half of that
+	// is MEASURED in engine/event_caller_checksum_test.go, and an old binary verifying a row a new worker wrote is UNMEASURED.
+	//
+	// Egress: classified as data in eventDataFields, so the history API runs it through Redact. A {"sub":...} document has nothing Redact rewrites and
+	// comes out byte for byte (engine/event_caller_egress_test.go); a later claim under a secret-named key is scrubbed without revisiting that table. The
+	// stored event is not redacted: only the egress copy is.
+	Caller string `json:"caller,omitempty"`
+
+	// CancelPollOrdinal is, on a cancellation_observed, how many cancel polls this execution had made at the same step position before the one that
+	// answered true (cleat#4691). A guest that polls in a sleep loop makes several polls at ONE step position (a poll that answers false records nothing,
+	// and Sleep records nothing), and only the last answered true: a replay that handed the record to the first would answer true too early.
+	// The same convention as UpdateInterruptsWait: 0, the common case, is absent from the JSON and from the payload, so no existing event changes its
+	// bytes; a worker that does not know the key recomputes a different checksum and fails verification before any guest code runs.
+	CancelPollOrdinal int `json:"cancel_poll_ordinal,omitempty"`
 
 	// State mutation fields.
 	StateKey   string `json:"state_key,omitempty"`
@@ -700,6 +731,18 @@ type unflushedEvent struct {
 
 // execSession implements HostHandler for a single execution or replay.
 type execSession struct {
+	// cancelObserved is set once this execution has answered a cancel poll TRUE: fresh, when it recorded the cancellation_observed, or in replay, when it
+	// consumed one. Later polls answer from it and record nothing (cleat#4691). cancelPollAt is the stepCount at which cancelPollOrdinal was last reset, and
+	// cancelPollOrdinal is how many polls have been made at that step; the reset is lazy, in PollCancellation, because only that call needs the count.
+	cancelObserved    bool
+	cancelReason      string
+	cancelPollAt      int
+	cancelPollOrdinal int
+
+	// operatorRows holds the indices of the operator audit rows the eager skip has passed (operator_audit_rows.go). Atomic and copy-on-write because
+	// callService reads it from goroutines that can start during replay.
+	operatorRows atomic.Pointer[[]int]
+
 	engine       *Engine
 	history      []EventRecord
 	stepCount    int
@@ -725,11 +768,19 @@ type execSession struct {
 	waitCarry   *waitCarry
 	// openUpdates are the update requests delivered and not yet completed: a wait made while one is open is that update's HANDLER's, and does not take the carry.
 	openUpdates map[string]bool
-	// completedUpdates are the update requests whose completion THIS execution made (a fresh complete_update, not a replayed one), whatever the store then did with it. poll_update never
-	// offers one of them again: a request whose outcome could not be written stays pending in the store, and offering it again would run its handler again, forever (cleat#4611). A replayed
-	// completion is deliberately NOT counted: a crash between recording update_completed and writing the row leaves a pending request whose outcome was never stored, and the poll at the
-	// frontier of the replay is what finds it and completes it.
+	// waitInterrupt is check I's or check F's decision (cleat#4539): pollOverWait honours it at the same step instead of deciding again.
+	waitInterrupt *waitInterruptDecision
+	// completedUpdates are the update requests this execution completed or settled from a record, whatever the store then did with it. poll_update never offers one of them again: a
+	// request whose outcome could not be written stays pending in the store, and offering it again would run its handler again, forever (cleat#4611). A replayed completion was once
+	// deliberately NOT counted, and the poll at the frontier of the replay then found the still-pending request and ran its handler a second time. Since cleat#4662 a promise is settled
+	// only after its completion is durable, so a replayed completion can be the only thing that ever settles its request: settleReplayedCompletion settles it from the record and notes it here.
 	completedUpdates map[string]bool
+	// reinvokedCompletion is the update_completed record whose complete_update step is being re-invoked (completeUpdateStep.Reinvoke stashes it, settleReplayedCompletion takes it).
+	reinvokedCompletion *EventRecord
+	// pendingRowSet is the set of request-row ids the store listed as pending when the first replayed completion of this execution was settled, and pendingRowsLoaded says it was
+	// read. Only a successful read is cached: a failed one is read again at the next replayed completion, and is never taken for "nothing is pending".
+	pendingRowSet     map[string]bool
+	pendingRowsLoaded bool
 	// unflushed is every event this execution recorded that the engine did NOT write because per-step flush is off, in the order
 	// recorded, each with the predecessor checksum it was chained from. A successful or suspended segment hands these to the
 	// worker, which writes them at finalization. A FAILED one has no finalization: nothing wrote them, and the worker's
@@ -798,8 +849,8 @@ type execSession struct {
 	// claimCheckFailures are the reasons a held run was suspended at its wake instead of resumed: the store no longer had it assigned to this worker, or could not
 	// be asked (park.go, cleat#4162). Test-visible, like parkViolations.
 	claimCheckFailures []string
-	// publishedQueryState is the query state the store was last given by a hold admission (park.go publishForHold), so the next admission writes only if the guest has changed it
-	// since. Nil until the first publish.
+	// publishedQueryState is the query state the store was last given by a hold admission (park.go publishForHold) or by an update's settlement (updater.go
+	// publishQueryStateBeforeSettling, cleat#4546), so the next one writes only if the guest has changed it since. Nil until the first publish.
 	publishedQueryState map[string]string
 	// holdPublishFailures are the reasons a wait was NOT held because what a suspension would have written could not be written first: the publish failed, the handle cannot
 	// publish, or events are unflushed under noPerStepFlush (park.go, cleat#4162). The run suspended instead, and a suspension writes all of it. Test-visible, like claimCheckFailures.

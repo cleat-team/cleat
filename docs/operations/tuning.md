@@ -5,7 +5,7 @@ For a reference listing of all flags, see `docs/reference/worker-config.md`.
 
 ## Concurrency (`--concurrency`)
 
-Controls how many workflow instances a single worker executes simultaneously.
+Controls how many workflow instances a single worker executes simultaneously. A run held through a wait (`--resident-max-runs`) is not executing and does not count; when its wait ends it waits for a free slot.
 
 ### Formula
 
@@ -162,8 +162,28 @@ their failover budget should be paying for one.
 ## Poll interval (`--poll`)
 
 Controls how long the worker waits between dispatch-loop iterations when no
-runnable workflows are found. Uses progressive backoff (up to 6× the configured
-value).
+runnable workflows are found. Without `--claim-across-tenants` (or with
+`--idle-pass-period 0`, on MySQL, or on a sharded worker) it uses a per-tick
+progressive backoff up to 6× the configured value. When claiming across tenants
+it backs off per completed pass over the tenant list: 1× to 5× the value, then
+`--idle-pass-period` (30 s by default). A run this worker suspended on a timer is claimed when the timer comes due,
+not at the next backoff tick (cleat#4491); a suspended signal wait on MySQL or SQL
+Server still waits for the next tick.
+
+`--idle-pass-period` applies to PostgreSQL and SQL Server. It has no effect on
+MySQL, which is single-tenant and claims only its own tenant. It covers every
+tenant the worker claims for, its own included, and a deployment with one tenant.
+On SQL Server, and on PostgreSQL when the listener is down or disabled, a new run
+in an idle tenant waits up to one period (MEASURED on cleat#3552, N=200: mean
+16 s, worst 30 s, against 38 s before; the PostgreSQL figures are from ONE run
+and most SQL Server idle trials ran under host load above 4, see the
+`--idle-pass-period` entry in `docs/reference/worker-config.md` for the
+caveats and the issue comments they come from). A wake (a PostgreSQL NOTIFY)
+costs up to six passes, not one: it resets the backoff to its first step. The idle cost grows as N divided by the
+period (DERIVED); a deployment that wants a flat cost sets a longer period. In
+this mode the dispatch tick, which also drives the memory controller and its
+gauges, runs once per period on a worker below its `--concurrency` limit that
+finds nothing to claim. See `docs/reference/worker-config.md`.
 
 ### Tradeoff
 
@@ -173,6 +193,12 @@ value).
 | 500 ms (default) | ~500 ms | Low |
 | 2 s | ~2 s | Very low |
 | 5 s | ~5 s | Minimal |
+
+The latency column is for a worker that is finding work, or that runs the
+per-tick backoff (`--idle-pass-period 0`, MySQL, or a worker that does not claim
+across tenants). A worker claiming across tenants on PostgreSQL or SQL Server that
+has been idle for a while notices new work within up to `--idle-pass-period`
+unless a NOTIFY or a timer it set wakes it.
 
 ### Recommendations
 

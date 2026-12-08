@@ -67,11 +67,17 @@ same tenant-bearing table count.**
 
 | | PostgreSQL | SQL Server | MySQL |
 |---|---|---|---|
-| tenant-bearing tables | 23 | 21 | 21 |
-| RLS / filter predicates | **20** (`ENABLE` + `FORCE`) | **15** | **0** |
-| policies | 20 | 14 | — |
-| **write-blocking predicates** | n/a (`FORCE` covers writes) | **14** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
+| tenant-bearing tables | 32 | 30 | 29 |
+| RLS / filter predicates | **24** (`ENABLE` + `FORCE`) | **19** | **0** |
+| policies | 24 | 19 | — |
+| **write-blocking predicates** | n/a (`FORCE` covers writes) | **19** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
 | backstop active for an admin connection | no (`FORCE` applies to the owner) | **no** | — |
+
+MEASURED 2026-12-06: `TestTheDocumentedTenantCoverageIsMeasured` and
+`TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited` derive the 24/19
+coverage counts from the shipped migrations. READ (`migrations/`): the tenant-bearing
+totals include `workflow_retention_sweeps` on each dialect. UNMEASURED: fresh live
+SQL Server and MySQL catalog counts at this head; the queries below would measure them.
 
 Three things that table is meant to make impossible to miss:
 
@@ -81,7 +87,7 @@ Three things that table is meant to make impossible to miss:
 a write from placing a row outside the caller's tenant, or from moving one out
 of it — so the backstop was read-side only. 103 adds `BLOCK` predicates,
 reusing the same `dbo.fn_tenant_filter` predicate function FILTER already
-uses, to every one of the 14 FILTER-bound tables: `AFTER INSERT` and
+uses, to every FILTER-bound table (READ from `migrations/mssql/`: 19 at 2026-12-06): `AFTER INSERT` and
 `AFTER UPDATE` refuse a write whose new row fails the predicate, `BEFORE
 UPDATE` refuses one whose old row does. Re-derive the live count with:
 
@@ -99,10 +105,59 @@ predicate form (`migrations/mssql/optional/cross_tenant_claim.sql`, which admits
 `cleat_admin` members; `--claim-across-tenants` does not need it) bypass BLOCK
 exactly as they bypass FILTER, since both share the one predicate function.
 
-**PostgreSQL's 20 of 24 is deliberate, not partial.** The four without RLS are
-the tenant registry itself — `admin.tenants`, `admin.tenant_api_keys`,
+**PostgreSQL's 24 of 32 is deliberate, not partial.** Administrative examples
+without RLS include `admin.tenants`, `admin.tenant_api_keys`,
 `admin.tenant_roles`, `admin.tenant_egress_allow` — which live in the `admin`
-schema and describe tenants rather than belonging to one.
+schema and describe tenants rather than belonging to one, plus
+`admin.tenant_service_grants` (cleat#4515 S4), which carries an explicit
+`tenant_id` predicate on every read instead of a policy.
+
+**Re-derived 2026-12-04 (cleat#4515 S4).** The PostgreSQL cell is MEASURED on a
+live database built from `migrations/` to head; non-partition tables with a
+`tenant_id` column in `public` or `admin`:
+
+```sql
+SELECT count(*) FROM information_schema.columns c
+  JOIN pg_class k ON k.relname = c.table_name
+  JOIN pg_namespace n ON n.oid = k.relnamespace AND n.nspname = c.table_schema
+ WHERE c.column_name = 'tenant_id' AND c.table_schema IN ('public','admin')
+   AND k.relkind = 'r' AND NOT k.relispartition;   -- 30
+```
+
+MEASURED 2026-12-06 on a fresh PostgreSQL 17 database built from the current
+migrations: the following query returned `32|24` (tenant-bearing tables / RLS).
+It includes partitioned parents and excludes partition children, so the count
+is of logical tables rather than storage partitions.
+
+```sql
+SELECT count(*), count(*) FILTER (WHERE k.relrowsecurity)
+  FROM information_schema.columns c
+  JOIN pg_class k ON k.relname = c.table_name
+  JOIN pg_namespace n ON n.oid = k.relnamespace AND n.nspname = c.table_schema
+ WHERE c.column_name = 'tenant_id' AND c.table_schema IN ('public','admin')
+   AND k.relkind IN ('r','p') AND NOT k.relispartition;
+```
+
+That supersedes the 27 recorded on 2026-10-09, which had already drifted: the
+change-feed tables (cleat#4553) landed after it was last measured — on
+PostgreSQL in that release, and on SQL Server in migration 026 (this one,
+cleat#4553's SQL Server producer slice). The SQL Server and MySQL cells are
+DERIVED, not measured — the same count on those dialects' migrations, tables
+with a `tenant_id` column in `dbo`/`admin` and in MySQL's single schema, 29 and
+28 at 2026-12-05 — and are confirmed only when the multi-database CI jobs run. MySQL's three
+are migration 018's `workflow_changes`, `workflow_change_heads` and `workflow_change_marks`
+(cleat#4553); the switch and the counter carry no `tenant_id`. MEASURED 2026-12-05 on MySQL 8.4.11:
+`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE table_schema = DATABASE() AND column_name = 'tenant_id'`
+read 25 on the chain to 017 and 28 after 018.
+The live form of that count on SQL Server is:
+
+```sql
+SELECT COUNT(DISTINCT t.object_id) FROM sys.tables t
+  JOIN sys.schemas s ON s.schema_id = t.schema_id
+ WHERE s.name IN ('dbo', 'admin')
+   AND EXISTS (SELECT 1 FROM sys.columns c
+                WHERE c.object_id = t.object_id AND c.name = 'tenant_id');
+```
 
 **MySQL's zero is a property of MySQL.** There is no row-level security feature
 to use: `CREATE POLICY` is a syntax error on 8.4. Emulating it through a view

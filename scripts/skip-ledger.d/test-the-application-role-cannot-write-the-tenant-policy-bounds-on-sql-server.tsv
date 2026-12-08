@@ -1,0 +1,2 @@
+test-go/engine	1	^TestTheApplicationRoleCannotWriteTheTenantPolicyBoundsOnSQLServer$	dialect-gated: testutil.TestDB(MSSQL) skips at top level without CLEAT_TEST_MSSQL; this job sets only CLEAT_TEST_DB (PostgreSQL). Measured 2026-12-05 by name with only CLEAT_TEST_POSTGRES set.
+multi-db/mysql	1	^TestTheApplicationRoleCannotWriteTheTenantPolicyBoundsOnSQLServer$	dialect-gated: this job sets only CLEAT_TEST_MYSQL, so the SQL Server test skips. Derived from the measured no-DSN run (1 skip); it RUNS in multi-db/mssql.

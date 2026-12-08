@@ -344,7 +344,9 @@ func (s *MySQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, 
 		if refusal := cooperativeRefusal(workflowID, end, endStatus); refusal != nil {
 			return refusal
 		}
-	case !errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrWorkflowNotFound
+	default:
 		return fmt.Errorf("request cancellation: read the end's status: %w", err)
 	}
 	workflowID = end
@@ -588,9 +590,29 @@ func (s *MySQLStore) DeliverSignalIdempotent(ctx context.Context, workflowID, si
 	return r.Replay, err
 }
 
+// mysqlNullableCaller is how every MySQL write records a caller: "" is SQL NULL, never an empty string, which is engine.Caller.Document's contract and what makes the plain path's row identical
+// to the WithCaller path's when no caller was resolved.
+func mysqlNullableCaller(caller string) sql.NullString {
+	return sql.NullString{String: caller, Valid: caller != ""}
+}
+
 // DeliverSignalReceipt implements SignalReceiptStore: a delivery, keyed when idempotencyKey is not empty, that says where the signal went (cleat#4340). The signal goes to the END of the
 // addressed run's chain; see signal_forward.go and PostgresStore.DeliverSignalReceipt.
 func (s *MySQLStore) DeliverSignalReceipt(ctx context.Context, workflowID, signalName, payload, idempotencyKey string) (SignalReceipt, error) {
+	r, err := s.deliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey, "")
+	// Only the WithCaller path fills SignalID (SignalReceipt's doc comment), so the plain path zeroes it even though the row has an id.
+	r.SignalID = 0
+	return r, err
+}
+
+// DeliverSignalReceiptWithCaller implements CallerRecordingStore (cleat#4514): DeliverSignalReceipt plus the caller, an opaque JSON document's text, and a SignalID the handler joins the audit
+// row on. The caller is written on the row actually inserted, so a forwarded signal carries it to the successor. "" records no caller (a NULL column).
+func (s *MySQLStore) DeliverSignalReceiptWithCaller(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
+	return s.deliverSignalReceipt(ctx, workflowID, signalName, payload, idempotencyKey, caller)
+}
+
+// deliverSignalReceipt is the body of both entry points above, so the plain and WithCaller paths cannot drift.
+func (s *MySQLStore) deliverSignalReceipt(ctx context.Context, workflowID, signalName, payload, idempotencyKey, caller string) (SignalReceipt, error) {
 	// An UNLOCKED read of the chain's end, before the transaction so its second connection is not held while this call holds one; lockChainEnd checks it again under the lock.
 	hint, err := latestRunInChain(ctx, workflowID, s.successorOfRun)
 	if err != nil {
@@ -636,7 +658,7 @@ func (s *MySQLStore) DeliverSignalReceipt(ctx context.Context, workflowID, signa
 		}
 	}
 
-	to, err := s.deliverForwardedTx(ctx, tx, workflowID, hint, signalName, payload)
+	to, signalID, err := s.deliverForwardedTx(ctx, tx, workflowID, hint, signalName, payload, caller)
 	if err != nil {
 		// The idempotency key claimed above rolls back with this transaction, so a refused delivery does not spend the token.
 		return SignalReceipt{}, err
@@ -651,13 +673,15 @@ func (s *MySQLStore) DeliverSignalReceipt(ctx context.Context, workflowID, signa
 	if err := tx.Commit(); err != nil {
 		return SignalReceipt{}, err
 	}
-	return receiptFor(workflowID, to), nil
+	r := receiptFor(workflowID, to)
+	r.SignalID = signalID
+	return r, nil
 }
 
 // deliverForwardedTx stores a signal on the END of the chain the addressed run belongs to, under the lock that orders it against that run's continue-as-new (cleat#4340). The run's row is
 // read FOR UPDATE, and the successor read is a locking read too: under REPEATABLE READ a plain read would use the snapshot the transaction's first plain read took, which may predate a continue
 // that committed while this call waited for the lock.
-func (s *MySQLStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, workflowID, hint, signalName, payload string) (string, error) {
+func (s *MySQLStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, workflowID, hint, signalName, payload, caller string) (string, int64, error) {
 	end, err := lockChainEnd(workflowID, hint,
 		func(run string) (string, bool, error) {
 			var status string
@@ -673,17 +697,21 @@ func (s *MySQLStore) deliverForwardedTx(ctx context.Context, tx *sql.Tx, workflo
 			return successorScan(tx.QueryRowContext(ctx, `SELECT id FROM workflow_instances WHERE continued_from = ? AND tenant_id = ? FOR SHARE`, run, s.tenantID))
 		})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if err := s.deliverSignalTx(ctx, tx, end, signalName, payload); err != nil {
-		return "", refusalFor(err, workflowID, end)
+	// The caller is written on the row actually inserted -- the chain's END -- so a forwarded signal carries it to the successor (cleat#4514).
+	id, err := s.deliverSignalTx(ctx, tx, end, signalName, payload, caller)
+	if err != nil {
+		return "", 0, refusalFor(err, workflowID, end)
 	}
-	return end, nil
+	return end, id, nil
 }
 
 // deliverSignalTx is the body of a delivery, inside a caller's transaction.
 // Extracted so the two entry points above cannot drift.
-func (s *MySQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID, signalName, payload string) error {
+//
+// It returns the workflow_signals surrogate key of the row it inserted, which is what deliverSignalReceipt reports as SignalID (design row 7's audit join).
+func (s *MySQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID, signalName, payload, caller string) (int64, error) {
 	// Gated on EXISTS rather than a plain VALUES INSERT -- cleat#2218.
 	// workflow_signals carries FOREIGN KEY (workflow_id) REFERENCES
 	// workflow_instances(id), so a nonexistent workflowID throws instead of
@@ -708,29 +736,36 @@ func (s *MySQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID
 	// RowsAffected()==0. isSignalsWorkflowFKViolation catches that shape and
 	// reports it the same way -- see its own doc comment for why the race
 	// exists and who depends on the two being indistinguishable.
+	// caller is LAST in both the column and the value list, so the `?` order matches the text order: MySQL binds `?` by APPEARANCE, not by number (CLAUDE.md).
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id)
-		SELECT ?, ?, ?, ?
+		INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id, caller)
+		SELECT ?, ?, ?, ?, ?
 		WHERE EXISTS (SELECT 1 FROM workflow_instances WHERE id = ? AND tenant_id = ? AND status NOT IN ('done', 'cancelled'))
-	`, workflowID, signalName, encodeJSONPayload(payload), s.tenantID, workflowID, s.tenantID)
+	`, workflowID, signalName, encodeJSONPayload(payload), s.tenantID, mysqlNullableCaller(caller), workflowID, s.tenantID)
 	if err != nil {
 		if isSignalsWorkflowFKViolation(err) {
-			return ErrWorkflowNotFound
+			return 0, ErrWorkflowNotFound
 		}
-		return err
+		return 0, err
 	}
 	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("deliver signal: rows affected: %w", err)
+		return 0, fmt.Errorf("deliver signal: rows affected: %w", err)
 	} else if n == 0 {
 		// Nothing was written: no run of this tenant by this id, or a SETTLED one (cleat#4340). See signalRefusal.
 		var status string
 		switch err := tx.QueryRowContext(ctx, `SELECT status FROM workflow_instances WHERE id = ? AND tenant_id = ?`, workflowID, s.tenantID).Scan(&status); {
 		case errors.Is(err, sql.ErrNoRows):
-			return ErrWorkflowNotFound
+			return 0, ErrWorkflowNotFound
 		case err != nil:
-			return fmt.Errorf("deliver signal: classify refusal: %w", err)
+			return 0, fmt.Errorf("deliver signal: classify refusal: %w", err)
 		}
-		return signalRefusal(workflowID, status, true)
+		return 0, signalRefusal(workflowID, status, true)
+	}
+	// The row's surrogate key, which the audit join and PollSignal both identify the delivery by. LAST_INSERT_ID() is per-connection and this is the row this statement inserted; it is READ
+	// from the driver's OK-packet semantics and measured by the round trip's "signal id:" tag.
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("deliver signal: last insert id: %w", err)
 	}
 	// This UPDATE only runs once the INSERT above has proven the EXISTS
 	// predicate true, under this same tenant, in this same transaction, so
@@ -742,9 +777,9 @@ func (s *MySQLStore) deliverSignalTx(ctx context.Context, tx *sql.Tx, workflowID
 		    next_wake_at = CASE WHEN status = 'ready' THEN NOW(6) ELSE next_wake_at END
 		WHERE id = ? AND tenant_id = ?
 	`, workflowID, s.tenantID); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return id, nil
 }
 
 // PollSignal returns the oldest unconsumed delivery with this name without
@@ -754,12 +789,13 @@ func (s *MySQLStore) PollSignal(ctx context.Context, workflowID, signalName stri
 	var id int64
 	var payload string
 	var deliveredAt time.Time
+	var caller string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, payload, delivered_at FROM workflow_signals
+		SELECT id, payload, delivered_at, COALESCE(caller, '') FROM workflow_signals
 		WHERE workflow_id = ? AND signal_name = ? AND tenant_id = ?
 		ORDER BY id
 		LIMIT 1
-	`, workflowID, signalName, s.tenantID).Scan(&id, &payload, &deliveredAt)
+	`, workflowID, signalName, s.tenantID).Scan(&id, &payload, &deliveredAt, &caller)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SignalDelivery{}, false, nil
 	}
@@ -770,6 +806,7 @@ func (s *MySQLStore) PollSignal(ctx context.Context, workflowID, signalName stri
 		ID:            id,
 		Payload:       decodeJSONPayload(payload),
 		DeliveredAtMs: deliveredAt.UnixMilli(),
+		Caller:        caller,
 	}, true, nil
 }
 
@@ -1071,24 +1108,56 @@ func (f *MySQLStoreFactory) buildTenantDSN(dbName string) string {
 // a third copy in another package is how the three come to disagree.
 //
 // It does NOT validate tenantID -- callers that go on to interpolate the result
-// into an identifier must uuid.Parse it first, as CreateTenantDatabase does.
-// Returning a name for an unvalidated string is safe; putting one in a
-// statement is not.
+// into an identifier must pass the canonical form (canonicalTenantID, or
+// uuid.UUID.String() of a parsed id), as CreateTenantDatabase does. uuid.Parse
+// succeeding is not enough: it admits braces, a urn: prefix and any two
+// characters wrapped round an id (cleat#4823). Returning a name for an
+// unvalidated string is safe; putting one in a statement is not.
 func MySQLTenantDatabaseName(tenantID string) string {
 	// Hyphens are not legal unquoted in an identifier, and backtick-quoting a
 	// name with them is a trap rather than a fix.
 	return "cleat_" + strings.ReplaceAll(tenantID, "-", "_")
 }
 
+// errNonCanonicalTenantID is what a tenant sink returns for an id that parses as a
+// UUID but is not spelled the way uuid.UUID.String() spells it.
+var errNonCanonicalTenantID = errors.New("tenant ID is not in canonical form")
+
+// canonicalTenantID admits tenantID only when it is exactly uuid.UUID.String() of
+// itself: 36 bytes, lower-case hex, hyphens at 8-13-18-23. uuid.Parse alone is
+// not that check -- it accepts {...}, urn:uuid:..., 32 bare hex digits and upper
+// case, and for a 38-byte input it discards byte 0 and never reads byte 37, so
+// any two characters may wrap a valid id (measured 2026-12-07, google/uuid
+// v1.6.0, cleat#4823). A non-canonical value is refused, not rewritten:
+// rewriting would put two spellings on one MySQL database. A caller holding a
+// raw string canonicalises at its own boundary (tid.String(), as cleat#3012 did);
+// to repair a refusal, pass the canonical form named in the error.
+func canonicalTenantID(tenantID string) (uuid.UUID, error) {
+	u, err := uuid.Parse(tenantID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("invalid tenant ID %q: %w", tenantID, err)
+	}
+	if c := u.String(); c != tenantID {
+		return uuid.Nil, fmt.Errorf("tenant ID %q must be given as %q: %w", tenantID, c, errNonCanonicalTenantID)
+	}
+	return u, nil
+}
+
 // CreateTenantDatabase creates a new database for the given tenant and
 // returns a connection pool scoped to that database. It is idempotent —
 // if the database already exists, it just opens a new pool to it.
 func (f *MySQLStoreFactory) CreateTenantDatabase(ctx context.Context, tenantID string) (*sql.DB, error) {
-	// tenantID must be a valid UUID to prevent SQL injection through
-	// backtick-quoted identifiers.
-	if _, err := uuid.Parse(tenantID); err != nil {
-		return nil, fmt.Errorf("invalid tenant ID %q: %w", tenantID, err)
+	// tenantID must equal its own canonical form, so the identifier is "cleat_"
+	// plus 32 lower-case hex digits and 4 underscores and no quoting character
+	// can reach the backticks. Parsing alone would not establish that. CodeQL
+	// does not model the equality as a sanitizer, so the statement is built from
+	// u.String() -- a value it does not treat as tainted -- rather than from the
+	// input (cleat#4823).
+	u, err := canonicalTenantID(tenantID)
+	if err != nil {
+		return nil, err
 	}
+	tenantID = u.String()
 	dbName := MySQLTenantDatabaseName(tenantID)
 
 	f.mu.Lock()
@@ -1113,7 +1182,7 @@ func (f *MySQLStoreFactory) CreateTenantDatabase(ctx context.Context, tenantID s
 	started := time.Now()
 
 	// Create the database via the master connection.
-	_, err := f.masterDB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`")
+	_, err = f.masterDB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS `"+dbName+"`")
 	if err != nil {
 		return nil, fmt.Errorf("create tenant database %s: %w", dbName, err)
 	}
@@ -1146,7 +1215,15 @@ func (f *MySQLStoreFactory) CreateTenantDatabase(ctx context.Context, tenantID s
 }
 
 // DropTenantDatabase removes a tenant database and closes its connection pool.
+//
+// tenantID must be the canonical form, refused by name otherwise: this builds a
+// DROP DATABASE statement from it, and it had no guard at all before cleat#4823.
 func (f *MySQLStoreFactory) DropTenantDatabase(tenantID string) error {
+	u, err := canonicalTenantID(tenantID)
+	if err != nil {
+		return err
+	}
+	tenantID = u.String()
 	dbName := MySQLTenantDatabaseName(tenantID)
 
 	f.mu.Lock()
@@ -1161,7 +1238,7 @@ func (f *MySQLStoreFactory) DropTenantDatabase(tenantID string) error {
 		delete(f.tenantDBs, tenantID)
 	}
 
-	_, err := f.masterDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
+	_, err = f.masterDB.Exec("DROP DATABASE IF EXISTS `" + dbName + "`")
 	return err
 }
 
@@ -1250,9 +1327,11 @@ func (f *MySQLStoreFactory) OpenStore(ctx context.Context, tenantID string, task
 // The returned closer owns this pool outright and closes it -- unlike
 // OpenStore's lease, there is nothing shared here for EvictIdle to reclaim.
 func (f *MySQLStoreFactory) OpenIsolatedStore(ctx context.Context, tenantID string, maxConns int, taskQueues ...string) (WorkflowStore, io.Closer, error) {
-	if _, err := uuid.Parse(tenantID); err != nil {
-		return nil, nil, fmt.Errorf("open isolated store for tenant %s: invalid tenant ID: %w", tenantID, err)
+	u, err := canonicalTenantID(tenantID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open isolated store for tenant %s: %w", tenantID, err)
 	}
+	tenantID = u.String()
 	dbName := MySQLTenantDatabaseName(tenantID)
 
 	// Idempotent, and needed here independent of whether OpenStore has

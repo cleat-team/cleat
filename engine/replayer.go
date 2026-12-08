@@ -51,7 +51,14 @@ func (e *Engine) replayCompiled(ctx context.Context, compiled wazero.CompiledMod
 // advanceReplayStep increments stepCount and invokes the step callback if set.
 // rec may be nil for inline replay paths without a full EventRecord.
 // Returns false if the callback returned ReplayQuit (caller should abort).
+//
+// It also consumes any operator audit rows the cursor then rests on (skipOperatorAuditRows), so the guest never sees one (cleat#4535).
 func (s *execSession) advanceReplayStep(ctx context.Context, rec *EventRecord) bool {
+	return s.consumeReplayRecord(ctx, rec) && s.skipOperatorAuditRows(ctx)
+}
+
+// consumeReplayRecord is the bookkeeping for ONE consumed record: step count, clock, checksum chain, stop index and the step callback.
+func (s *execSession) consumeReplayRecord(ctx context.Context, rec *EventRecord) bool {
 	s.stepCount++
 
 	// Track the virtual clock off consumed events, mirroring recordEvent doing
@@ -66,7 +73,10 @@ func (s *execSession) advanceReplayStep(ctx context.Context, rec *EventRecord) b
 	// that a replay could read a LATER clock than the original execution did,
 	// which is a replay divergence for anything that compares the clock. (A SideEffect no longer does: since cleat#4113 it returns what was
 	// recorded, whatever the guest computed.)
-	if rec != nil && rec.TimestampMs > 0 {
+	//
+	// An operator's audit row is stamped with the operator's wall clock, possibly hours after the failure, and must not become the guest's "now"
+	// (cleat#4535): a sleep anchored on it would wait afresh.
+	if rec != nil && rec.TimestampMs > 0 && !isOperatorAuditRow(rec) {
 		s.nowMs = rec.TimestampMs
 	}
 

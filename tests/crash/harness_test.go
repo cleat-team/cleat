@@ -356,6 +356,21 @@ type chargeService struct {
 	holdStatus int
 	// failFirst maps an operation to how many of its first invocations answer 503 (retryable), then succeed.
 	failFirst map[string]int
+	// delayOp maps an operation to how long every invocation of it waits before answering. The wait is the service's, not the worker's, so it holds
+	// whatever the worker's dispatch timing is.
+	delayOp map[string]time.Duration
+}
+
+// delayOperation makes every invocation of op wait d before it answers, so a test that needs two events a known time apart gets them from the
+// service instead of from the worker's poll-tick gaps (cleat#4311: those gaps shrank from 90 to 160 ms to about 15 ms when a freed slot began
+// waking the dispatch loop).
+func (c *chargeService) delayOperation(op string, d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.delayOp == nil {
+		c.delayOp = map[string]time.Duration{}
+	}
+	c.delayOp[op] = d
 }
 
 // failFirstN makes the first n invocations of op answer 503, a retryable failure, so a call under a retry
@@ -427,6 +442,7 @@ func (c *chargeService) handle(w http.ResponseWriter, r *http.Request) {
 	hold := c.hold
 	failing := n <= c.failFirst[op]
 	holdStatus := c.holdStatus
+	delay := c.delayOp[op]
 	c.mu.Unlock()
 
 	if failing {
@@ -441,6 +457,10 @@ func (c *chargeService) handle(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"rejected"}`, holdStatus)
 			return
 		}
+	}
+
+	if delay > 0 {
+		time.Sleep(delay)
 	}
 
 	body := fmt.Sprintf(`{"charge_id":"chg-%s-%d","status":"ok"}`, op, n)
@@ -695,6 +715,13 @@ func startWorkerProcess(t *testing.T, bin, taskQueue, svcURL, workerDB, migrateD
 		"--task-queue", taskQueue,
 		"--bench-svc-url", svcURL,
 		"--poll", "200ms",
+		// No --idle-pass-period: this suite runs the shipped default (30 s). cleat#3552 pinned it to 0 because a reclaim woke no
+		// dispatch loop, so a survivor's next claim could come up to one period after its reaper reclaimed a run.
+		// MEASURED 2026-12-02: CI run 46888713166, job 143523639034 at c6d91dca, tests/crash payload_decrypt_failure_test.go:110,
+		// TestAWorkerThatCannotDecryptAReplayReleasesTheRun failed at 1m0s ("the wrong-key worker never logged ... within 1m0s") with the period at its default.
+		// READ: since cleat#4719 reapOnce (cmd/cleat-worker/setup.go) sends reclaimWakeCh, which the idle select in dispatchLoop reads, so a survivor whose
+		// own reaper reclaims a run claims it at once. READ: a survivor that did NOT reclaim it is not woken (the send is to its own worker's channel only) and polls on its own cadence.
+		// A case can still override the period through extraFlags, which comes later.
 		"--concurrency", "1",
 		// This suite exercises the worker's OWN migration step (see above), and a
 		// worker no longer migrates unless asked (cleat#2117). It also applies only

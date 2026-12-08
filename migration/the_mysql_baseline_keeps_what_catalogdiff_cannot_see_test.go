@@ -43,6 +43,7 @@ package migration_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,6 +101,20 @@ var mysqlBaselineCollationExceptions = map[string]string{
 	"workflow_memory_stats.def_name":       "utf8mb4_0900_bin",
 	"event_history.child_name":             "utf8mb4_0900_bin",
 	"plugin_dep_overrides.definition_name": "utf8mb4_0900_bin",
+	// cleat#4553, migration 018. The change feed's outbox copies workflow_instances.def_name,
+	// which 012 made exact above; a feed row that folded case would name a different workflow
+	// than the run it describes.
+	"workflow_changes.def_name": "utf8mb4_0900_bin",
+
+	// cleat#4515 S4, migration 017. A service GRANT must not be wider on one dialect than
+	// another: PostgreSQL's text comparison is exact and the worker's declaration map is an
+	// exact Go map, so under the folding default a grant for "billing" would also admit a
+	// separately declared "Billing" here and nowhere else. This is the same choice 008 makes
+	// for registered_plugins.plugin_name, and utf8mb4_bin rather than utf8mb4_0900_bin
+	// follows it for the same reason it was available there: PAD SPACE cannot change an
+	// answer, because the worker's name rule and cleatctl's own charset both refuse a space,
+	// so no name that can be called or granted carries one.
+	"tenant_service_grants.service": "utf8mb4_bin",
 }
 
 func TestTheMySQLBaselineKeepsWhatCatalogdiffCannotSee(t *testing.T) {
@@ -129,29 +144,40 @@ func TestTheMySQLBaselineKeepsWhatCatalogdiffCannotSee(t *testing.T) {
 	//    re-run against this baseline -- it asserts the shipped artifact
 	//    directly.
 	// ---------------------------------------------------------------------
-	t.Run("the trigger survives", func(t *testing.T) {
-		var n int
-		if err := db.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM information_schema.triggers
-			 WHERE trigger_schema = DATABASE()`).Scan(&n); err != nil {
+	t.Run("the triggers survive", func(t *testing.T) {
+		// THE SET, not a filtered count. The property worth keeping is "no
+		// unaccounted trigger exists in this schema", so scoping the query to
+		// one table would give it up. cleat#4553's migration 018 adds the
+		// change feed's three row triggers beside 003's tenants.org_id guard.
+		want := []string{
+			"change_feed_changed", "change_feed_created", "change_feed_deleted",
+			"tenants_org_id_immutable",
+		}
+		var got []string
+		rows, err := db.QueryContext(ctx, `
+			SELECT trigger_name FROM information_schema.triggers
+			 WHERE trigger_schema = DATABASE() ORDER BY trigger_name`)
+		if err != nil {
 			t.Fatalf("reading information_schema.triggers: %v", err)
 		}
-		// NON-VACUITY: zero is the failure, but so is "the query found the
-		// table and nothing was ever there". The name is asserted so a
-		// different trigger cannot satisfy the count.
-		var name string
-		if err := db.QueryRowContext(ctx, `
-			SELECT MIN(trigger_name) FROM information_schema.triggers
-			 WHERE trigger_schema = DATABASE()`).Scan(&name); err != nil {
-			t.Fatalf("reading the trigger name: %v", err)
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				t.Fatalf("scanning a trigger name: %v", err)
+			}
+			got = append(got, name)
 		}
-		if n != 1 || name != "tenants_org_id_immutable" {
-			t.Fatalf("the baseline installed %d trigger(s), newest named %q; want exactly "+
-				"tenants_org_id_immutable.\n\nThis is a check on the SHIPPED artifact, "+
-				"independent of catalogdiff -- a baseline missing the trigger applied "+
-				"cleanly and diffed EMPTY before cleat#2882 taught catalogdiff to read "+
-				"MySQL triggers, which is how the first generator shipped it.",
-				n, name)
+		if err := rows.Err(); err != nil {
+			t.Fatalf("reading information_schema.triggers: %v", err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the baseline installed %v; want exactly %v.\n\nThis is a check on "+
+				"the SHIPPED artifact, independent of catalogdiff -- a baseline missing a "+
+				"trigger applied cleanly and diffed EMPTY before cleat#2882 taught "+
+				"catalogdiff to read MySQL triggers, which is how the first generator "+
+				"shipped it. An EXTRA name here is a new trigger nobody declared, which is "+
+				"what this list exists to catch.", got, want)
 		}
 	})
 

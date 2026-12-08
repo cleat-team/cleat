@@ -74,6 +74,25 @@ it to on purpose, and a `dbwrite` row for it needs a boundary that is not a serv
 final-status check (a replay divergence), not by the row check; the row check's two branches were each proven by a guest mutant (a resolve that never happens;
 a create made twice).
 
+## A signal across continue-as-new (cleat#4381)
+
+`a_signal_across_continue_as_new_test.go`. The script is `call A`, then `continue_as_new` into a continuation (the op's new `next` list, both guests) that awaits the signal `go`, then calls `HIT` (or `MISS` on a timeout) and `B`. The harness sends `go` to the **first run's id through the worker's HTTP API**, not a table insert, which would bypass the forwarding under test.
+
+| timing | what it exercises |
+|---|---|
+| control | the signal to the successor's own id, so a harness that could not deliver does not read green |
+| before | the first run is held at `A`, alive; the signal is stored on it and the continue must CARRY it |
+| after | the continue has committed and the successor is parked in its await; the signal must be FORWARDED |
+| racing | 16 rounds, the signal sent from 12 ms before the release of `A` to 18 ms after it, in 2 ms steps |
+
+The oracle reads the **chain's END** (`workflow_leases.continued_from`, walked from the first run), not the run addressed: the chain is two runs, the first is closed, the END is `done`; `HIT` once and `MISS` never; no `workflow_signals` row left under ANY run of the chain; `A` and `B` once. The one allowance (`HIT` twice) applies only at a kill at HIT's `after` boundary, the documented at-least-once window, and `TestTheChainOracleRefusesWhatItIsMeantToRefuse` pins that it widens nothing else.
+
+`TestASignalAcrossAContinueAsNewSurvivesAKillAtTheSuccessorsHit` kills the worker at HIT's before/after boundary for the before, after and racing timings. Each case takes about 52 s: the successor is HELD (residency is on by default) and a held run is reclaimed on the slow path, which `ageLease` does not shorten (cleat#4490 shortens it).
+
+**The Python guest runs both tests** in the nightly's Python step (`CLEAT_CHAOS_GUEST=python`), each required to report a pass there; the kill cases take about 62 s each on it for the same held-reclaim reason. **A slow start is logged, not failed:** on the Python guest, and only there, a started run was sometimes not claimed for 9 to 60 s while the worker's log showed nothing (measured 2026-11-26 on a loaded laptop: six rounds of 9 to 60 s in the first five runs of the timings test, none in the next fourteen, and none in the Go guest's sweep), and a 60 s wait ended one round as UNMEASURED. The step wait is now 180 s and a start slower than 10 s is logged as `NOTE: call A arrived ... after the run was started`. **The cause is not confirmed.** A likely one (cleat-review's reading of `cmd/cleat-worker/setup.go`, unmeasured on the worker): on macOS the worker's memory monitor reads `source=goheap` (the stalled run's worker log says so), and at `--concurrency 1` a heap fraction above about 0.875 closes the claim gate without logging. Not done: `/metrics` read during a stall (`cleat_concurrency_limit` 0, `cleat_memory_pressure` above 0.5), and the known-negative with `--memory-soft-limit 1.0 --memory-hard-limit 1.0`, because the stall does not reproduce on demand.
+
+**Known positives, each made by mutating the engine on Postgres and restored by content:** dropping the carry-over (`UPDATE workflow_signals SET workflow_id` in `store_lifecycle.go`) fails `before` and the racing rounds whose signal precedes the continue (`MISS performed 1`, a signal left under the first run), and passes control and `after`; delivering a forwarded signal to the addressed run instead of the END (`deliverForwardedTx`) fails `after` and the late racing rounds (`HIT performed 0`, `MISS performed 1`), and passes control and `before`. A green sweep says nothing about whether the oracle could see; those two runs do.
+
 ## Ops whose effect the recording service cannot see (cleat#4241)
 
 `signal`, `cron_create`, `cron_delete`, `cron_list` (both guests) and `send` (both guests). Their effect lands in a table or on a goroutine, so each has an oracle of its own,
@@ -144,19 +163,22 @@ measure nothing about residency. So the worker is killed only once it says it is
 `--api-addr` on a free loopback port) reads at least 1 AND the store does not have the run parked (`parkedNow`). The **control** is the same scenario with residency off, and has to
 read the opposite on the same detector: `cleat_resident_runs` 0 and the run parked. A case whose run was never in the state it needs reports `UNMEASURED`, which fails.
 
-**Two facts about the detector.** The counter exports no series at all until its first increment, so a worker that has never held a run has no `cleat_resident_runs` line: "the page
-is real (it carries other `cleat_` series) and the series is absent" is zero, and an unreadable page is unknown, not zero (the first version treated absence as unreadable and could
+**Two facts about the detector.** A worker with residency on exports `cleat_resident_runs` at 0 from start-up (cleat#4474); one with residency off, the control, exports no series at all (an instrument is written out only after its first measurement, and that worker records none), so "the page
+is real (it carries other `cleat_` series) and the series is absent" is zero, and a series reading 0 is zero too, and an unreadable page is unknown, not zero (the first version treated absence as unreadable and could
 not tell its own control from a broken scrape, and waited out the whole budget). And **the 8 s sleep is not there for the cold-start compile**: in this scenario the compile happens before call A, not during the sleep (WS-cleat1's review of #4273), and the sleep's
 deadline is anchored at A's recorded event, not at the claim (`DurableSleep` takes `max(s.nowMs, s.Now(ctx))`, and `Now` is the last history event's timestamp; cleat-review3's reading of the
 code at `3c662e32`, consistent with one measurement and **not measured directly**). So 8 s only has to outlast the detection (a 100 ms poll plus a metrics scrape) and the kill.
 
-**What a kill costs, measured (cleat-review3 on #4273, from the recording service's own `request.At` timestamps, not by the author of this section):** the time from effect A to effect B was
+**What a kill costs, with the lease aged (cleat-review3 on #4273, from the recording service's own `request.At` timestamps, not by the author of this section):** the time from effect A to effect B was
 **9.2 to 9.5 s with residency off** and **40 to 41 s with it on**. With residency off the sleeping run is a *parked row* (ready, unassigned, a wake time ahead), so the next worker claims it
-at its wake time. A held run is still `running`, assigned to the dead worker, so nothing claims it until the reaper does, after its start-up grace. The harness ages the dead worker's
-lease (`ageLease`) instead of waiting out the real reclaim window, because that window cannot go below about 37 s and a sweep over it would be unaffordable, so **the production window
-comes on top and is NOT measured**. **These timing figures are from cleat-review3's machine alone, under heavy load (load average 15 to 40), and have not been reproduced on another.** Exactly-once holds either way; this is latency (cleat#4275 is the fast path, for 0.7.0).
+at its wake time. A held run is still `running`, assigned to the dead worker, so nothing claims it until the reaper does, after its start-up grace. This case ages the dead worker's
+lease (`ageLease`) instead of waiting out the real reclaim window, because that window cannot go below about 37 s and a sweep over it would be unaffordable, so **its 40 to 41 s is NOT the production delay
+and the real window does not come on top of it: it is a different measurement.** **These timing figures are from cleat-review3's machine alone, under heavy load (load average 15 to 40), and have not been reproduced on another.** Exactly-once holds either way.
 
-**Why the second worker has residency off, and what a residency-on second worker needs.** The reclaim lands about 40 s after A, so a replayed 8 s sleep is already due and would never
+**What a kill costs for real, measured with no lease ageing (cleat#4275, PostgreSQL, three runs each, an 8 s sleep between two effects, the surviving worker's reaper already past its start-up grace, the defaults except the harness's `--poll 100ms --concurrency 1`):**
+without the held-run fast path the second effect came **49 to 50 s** after the first (the same on `release/v0.6.0` `7d283ee2`); with it (`--held-reclaim-after`, about 17 s at a 5 s heartbeat) **19 to 20 s**. `TestChaosSigkillWhileAHeldRunSleepsIsReclaimedAtTheHeldWindowWithoutAgeingTheLease` is that case in this suite, at the harness's 1 s heartbeat and with a warm reaper: B ran 19.7, 21.0 and 20.0 s after the kill, and 49.7 s with the held arm removed from `ReapStaleInstances`. It asserts B within 30 s of the kill, because the ordinary window cannot be shorter than about 37 s. Where in the heartbeat and in the reaper's 10 s tick a kill falls was not sampled (expect up to about 10 s more, derived).
+
+**Why the second worker has residency off, and what a residency-on second worker needs.** The reclaim lands about 40 s after A (the lease is aged; for real it is about 49 s, or about 19 s with the fast path), so a replayed 8 s sleep is already due and would never
 park: a residency-on reclaimer would measure nothing about residency. A row for it needs a sleep longer than the reclaim delay.
 
 **Not covered, stated so it is not discovered later:** a kill at the instant the timer fires (the wake and the claim check); a held run with real defers or a long history; a signal
@@ -167,3 +189,23 @@ wait (the signal wake source is a later change); a second worker with residency 
 
 Signal and promise polls (#4153), `continue_as_new` (#4159), cancel, a slow-service op (a response longer
 than the instance timeout), seeds, the CI sample/full split, MySQL and SQL Server.
+
+## Residency latency benchmark (cleat#4187)
+
+`residency_bench_test.go`, tags `chaos bench`: a repeatable latency benchmark of the resident-run path, over a real worker binary, a real PostgreSQL and this harness's recording service. It asserts nothing about the numbers; it prints them, and fails only when a cell could not establish what it measures (`UNMEASURED`). **It changes no residency constant and tests none.**
+
+| row | measures |
+|---|---|
+| `start` | the API start request to the guest's first call arriving at the service |
+| `signal` | the signal's HTTP commit to the guest's next call, after the run parked: a wait inside the 10 s window (held with residency on, suspended with it off) and one past it (suspended either way) |
+| `timer` | a `sleep` of D: the next call's arrival minus the previous one's, minus D, for D inside and past the window |
+| `history` | the signal row with K calls in the history before the wait: what replay costs as a run grows, and what holding it saves |
+| `queries` | statements the worker's role executes per wait, from `pg_stat_statements` (the run's own container must preload it; otherwise the row prints `UNMEASURED`, never a zero), with the idle rate printed so the per-wait figure can be read net of it |
+
+Three worker arms per rep: `on` (product defaults), `off` (`--resident-max-runs 0`), and `on2`, the same configuration as `on`. `on` against `on2` shows how far two runs of one configuration differ on this machine tonight; it is printed as a description and **is not a threshold**, because under no effect `off` and `on2` are exchangeable and a gap larger than the on/on2 one then occurs about half the time. What decides whether a difference is claimed is the **separation line**: with R reps per arm, do all R `off` rep medians lie on one side of all 2R `on`/`on2` rep medians? Under no effect that has probability 2/C(3R,R), 1/42 at R = 3 (it needs R >= 3 and says nothing otherwise). The arms rotate across reps, trial 0 of every cell is discarded, and in **every** row a trial that took a different path than the cell is about (held when it should be suspended, or the reverse) is excluded and counted; the per-trial path is read, never assumed. The load average is read before and after every cell and a cell above `CLEAT_BENCH_NOISY_LOAD` (default: the core count) is marked `NOISY`.
+
+    CLEAT_CRASH_DB='postgres://…' go test -tags 'chaos bench' ./tests/chaos -run TestBenchResidencyLatencyOnPostgres -count=1 -timeout 170m -v
+
+Knobs: `CLEAT_BENCH_TRIALS` (30), `CLEAT_BENCH_REPS` (3), `CLEAT_BENCH_POLL` (the workers' `--poll`, default `500ms`, the product default; the dispatch loop backs off up to six poll intervals when idle, so the suspended rows depend on it), `CLEAT_BENCH_ROWS` (`start,signal,timer,history,queries`), `CLEAT_BENCH_K` (`0,10,100,500`), `CLEAT_BENCH_OUT` (a JSON-lines file: a config header, then one object per cell and rep, with every sample). `CLEAT_CHAOS_GUEST=python` runs the Python guest (it needs `componentize-py` on PATH, the version `python-sdk/componentize-py-requirements.txt` pins; `scripts/install-componentize-py.sh` installs it). **A knob that is set and does not parse (a mistyped row, a poll with no unit) fails the run** instead of running a different benchmark from the one asked for. When fewer than 3 reps measured every arm the separation line says `CANNOT SAY` and claims neither a difference nor none. A p99 over fewer than 100 samples is the maximum, and the line says so. Read the results with the load beside them; run `uptime` first.
+
+Not measured here: MySQL, SQL Server, a loaded or multi-worker deployment, x86-64.

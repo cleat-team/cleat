@@ -14,6 +14,7 @@ package main
 // as incomplete -- the same false alarm this list is being fixed for, arriving
 // from the opposite direction.
 var coreTables = []string{
+	"workflow_retention_sweeps",
 	"admin.orgs",
 	"admin.plugin_tables",
 	"admin.plugin_dep_overrides",
@@ -23,6 +24,7 @@ var coreTables = []string{
 	"admin.tenant_roles",
 	"admin.tenant_tombstones",
 	"admin.tenant_egress_allow",
+	"admin.tenant_service_grants",
 	"admin.tenants",
 	"admin.workers",
 	"concurrency_keys",
@@ -42,6 +44,11 @@ var coreTables = []string{
 	"tenant_library_installs",
 	"tenant_secrets",
 	"tenant_settings",
+	"tenant_policy_bounds",
+	"change_feed_meta",
+	"workflow_change_heads",
+	"workflow_change_marks",
+	"workflow_changes",
 	"workflow_defs",
 	"workflow_instances",
 	"workflow_leases",
@@ -85,6 +92,12 @@ var coreTables = []string{
 // decision -- MySQL and SQL Server have no equivalent migration and carry
 // this state on workflow_instances itself, same reasoning as the entry
 // above.
+//
+// The four change-feed tables (cleat#4553) were PostgreSQL-only in this build by a maintainer
+// decision of 2026-12-01 ("build PostgreSQL first"). SQL Server now has them too
+// (migrations/mssql/026_the_change_feed_tables_exist_and_are_off.sql; the producers half of
+// cleat#4553), so they belong in notOnMySQLTables, not here: leaving them here would make
+// cleatctl check-db treat a SQL Server deployment missing 026 as healthy. MySQL still has none.
 var postgresOnlyTables = map[string]bool{
 	"payload_encryption_ever_enabled": true,
 	"workflow_leases":                 true,
@@ -96,14 +109,19 @@ var postgresOnlyTables = map[string]bool{
 // (cleat#3540, migrations/{postgres,mssql}/005_workflow_libraries.sql), and MySQL has no
 // 005. The tenant tombstone is the same kind of table: dropping a tenant over the API is
 // PostgreSQL and SQL Server only (cleat#3552, 007_a_dropped_tenant_leaves_a_tombstone.sql
-// on both, and MySQL has none). A MySQL deployment lacking them is healthy, for the
-// reason postgresOnlyTables gives about its own members.
+// on both, and MySQL has none). The four change-feed tables (cleat#4553) joined them when
+// SQL Server got migration 026. A MySQL deployment lacking them is healthy, for the reason
+// postgresOnlyTables gives about its own members.
 var notOnMySQLTables = map[string]bool{
 	"admin.tenant_tombstones": true,
+	"change_feed_meta":        true,
 	"library.bundle_members":  true,
 	"library.bundles":         true,
 	"library.members":         true,
 	"tenant_library_installs": true,
+	"workflow_change_heads":   true,
+	"workflow_change_marks":   true,
+	"workflow_changes":        true,
 }
 
 // absentByDesign reports whether a core table is not expected on the named dialect

@@ -184,7 +184,7 @@ The `HostCalls` struct wraps all WASM imports from the `"env"` module.
 | `set_query_state` | Set externally-queryable state |
 | `create_promise` / `await_promise` | Durable promise creation and awaiting |
 | `resolve_promise` / `reject_promise` | Promise resolution |
-| `register_update_handler_fn` | Register an update handler closure and optional validator ([Update handlers](#update-handlers)) |
+| `register_update_handler_fn` | Register an update handler closure (returning a `Json`) and optional validator ([Update handlers](#update-handlers)) |
 | `register_update_handler` | Announces the name to the host only. Attaches **no** handler: an update to it is refused (see [Update handlers](#update-handlers)) |
 | `dispatch_updates` | Run pending updates now. Also called automatically at five dispatch points (see [Update handlers](#update-handlers)) |
 | `acquire_lock` / `release_lock` | Concurrency lock management |
@@ -234,13 +234,13 @@ handler with `register_update_handler_fn`:
 ```rust
 fn register_update_handler_fn<H, V>(&self, name: &str, handler: H, validator: Option<V>)
 where
-    H: Fn(&str) -> Result<String, String> + 'static,
+    H: Fn(&str) -> Result<Json, String> + 'static,
     V: Fn(&str) -> Result<(), String> + 'static;
 ```
 
 ```rust
 use cleat_macro::cleat_entry;
-use cleat_sdk::HostCalls;
+use cleat_sdk::{HostCalls, Json};
 
 #[cleat_entry]
 fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
@@ -248,7 +248,7 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
     // nothing changed.
     h.register_update_handler_fn(
         "set_priority",
-        |payload| Ok(format!("{{\"got\":{}}}", payload)),
+        |payload| Json::value(&serde_json::json!({ "got": payload })),
         Some(|payload: &str| {
             if payload.is_empty() { Err("empty payload".to_string()) } else { Ok(()) }
         }),
@@ -257,7 +257,7 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
     // Without a validator, `None` needs its type spelled out.
     h.register_update_handler_fn(
         "ping",
-        |_payload| Ok("\"pong\"".to_string()),
+        |_payload| Json::value("pong"),
         None::<fn(&str) -> Result<(), String>>,
     );
 
@@ -265,8 +265,18 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
 }
 ```
 
-- The handler's `Ok(s)` is the result JSON. Its `Err(msg)` reaches the caller
-  as the error message, verbatim.
+- The handler returns `Result<Json, String>` (cleat#4615). `Json::value(&v)` encodes a value
+  once (`Json::value("done")` is the JSON string `"done"`), `Json::raw(text)` checks JSON text
+  you already have and does not encode it again (`Json::raw("done")` is an `Err`, because `done`
+  is not JSON), and `Json::none()` is no result, which resolves the caller's promise with `null`.
+  A handler that returns `Ok("done".to_string())` does not compile (`E0308`), because the host
+  fails an update whose result is not a JSON document. Its `Err(msg)` reaches the caller as the
+  error message, verbatim.
+- Moving from earlier releases: a handler that returned JSON text wraps it,
+  `Ok(text)` becomes `Json::raw(text)`; one that returned `serde_json::to_string(&v)` returns
+  `Json::value(&v)`; one that returned `Ok(String::new())` returns `Ok(Json::none())`.
+- `Json::raw` has no depth limit, where the host refuses nesting past 10,000 levels with its own
+  message, which stays the backstop for a document that deep.
 - A bare `None` does not compile (`error[E0283]: type annotations needed`),
   because the validator's type cannot be inferred. Use the turbofish above.
 - `register_update_handler_fn` keeps the closure in the guest and also calls
@@ -277,9 +287,17 @@ fn my_workflow(h: &HostCalls, input: String) -> Result<String, String> {
 - Updates run only at a *dispatch point*: `cleat_sleep` / `cleat_sleep_ms`,
   `await_child`, `await_signals` / `await_signals_ms`, `wait_for_event` /
   `wait_for_event_ms`, `await_promise` / `await_promise_ms`, or an explicit
-  `h.dispatch_updates()`. Dispatch happens on entry to the wait, so an update
-  sent to a run already waiting in `wait_for_event` is handled only when the
-  wait returns (cleat#4539; see `docs/reference/sdk-api.md`).
+  `h.dispatch_updates()`. Dispatch happens on entry to the wait. On a worker of
+  this release, `wait_for_event` also dispatches at the wake that follows an
+  update arriving while the run is suspended inside one of the wait's slices,
+  and the wait still ends at the deadline it was given (cleat#4539). An update
+  that is already pending when a slice expires is handled at that wake too, on a
+  worker of this release (the engine's check F, cleat#4746: measured there with
+  a Go and a cgo guest; read, not measured, with a Rust guest). The worker holds
+  only Go, Python and C# runs in memory, never a Rust one, so the held-run
+  exception does not arise here (read: `cmd/cleat-worker/config.go`,
+  `--resident-max-runs`). A workflow built with
+  this SDK needs a worker of this release.
   `await_all_children`, `await_any_child`,
   `Plugins::await_event` and `Plugins::await_webhook` do **not** dispatch: a
   workflow waiting in one of them answers no update until its next dispatch
@@ -404,6 +422,40 @@ fn workflow_with_plugins(h: &HostCalls) -> Result<String, String> {
     Ok("done".into())
 }
 ```
+
+### Durable storage
+
+**Rust** — methods on `Plugins::new(h)`; every return is
+`(T, Option<String>)`, where the second element is the error. Inspect it before
+using the result, which defaults on failure. Below, `Value` means
+`serde_json::Value`. (READ: `crates/cleat-sdk/src/plugins.rs:173-233,519-616`;
+`default_on_error` in that file.)
+
+| Signature | Semantics |
+|---|---|
+| `kvstore_get(&self, key: &str) -> (KvstoreGetResult, Option<String>)` | Read value metadata and `found` / `too_large`. |
+| `kvstore_list(&self, prefix: &str, limit: i64, after: &str) -> (KvstoreListResult, Option<String>)` | List key metadata; pass `next` unchanged as `after`. |
+| `kvstore_put(&self, key: &str, value: &Value, expected_version: Option<i64>) -> (KvstorePutResult, Option<String>)` | Upsert, or condition on the supplied version. |
+| `kvstore_delete(&self, key: &str) -> (KvstoreDeleteResult, Option<String>)` | Remove a key; returns `deleted`. |
+| `eventstore_read(&self, stream_id: &str, from_sequence: i64, limit: i64, max_bytes: i64) -> (EventstoreReadResult, Option<String>)` | Read events after the exclusive sequence. |
+| `eventstore_append(&self, stream_id: &str, event: &Value) -> (EventstoreAppendResult, Option<String>)` | Append JSON; returns `sequence`. |
+
+For example, inside a workflow returning `Result<_, String>` (READ:
+`src/plugins.rs:519,554,635-652`):
+
+```rust
+let p = Plugins::new(h);
+let (put, err) = p.kvstore_put("checkpoint", &serde_json::json!(2), None);
+if let Some(err) = err { return Err(err); }
+let (get, err) = p.kvstore_get("checkpoint");
+if let Some(err) = err { return Err(err); }
+```
+
+Absent and JSON-null payloads both decode to `None`; branch on `found` /
+`too_large`. Omitted `next` decodes to `""` for lists or 0 for reads. (READ:
+`src/plugins.rs:173-228`.) See the
+[storage how-to](../../docs/how-to/use-plugins.md#durable-storage-from-a-workflow)
+for tenant boundaries, caps, quota, replay and oversized-event recovery.
 
 ## Known Limitations
 

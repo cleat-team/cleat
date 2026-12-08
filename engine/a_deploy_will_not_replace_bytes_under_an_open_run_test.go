@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cleat-team/cleat/wasm"
 )
 
 // cleat#3497: a deploy that would replace a version's WASM while runs of that
@@ -218,6 +220,115 @@ func TestADeployWillNotReplaceBytesUnderAnOpenRun(t *testing.T) {
 				}
 				if err := deploy(name, 1, bytesB, false); err != nil {
 					t.Fatalf("replacing the bytes of a version nothing is running was refused: %v", err)
+				}
+			})
+
+			// cleat#4545. An artifact carrying a source_digest, differing in another key
+			// (created_at), which is exactly the real case: a Python rebuild of unchanged
+			// source gives different bytes and the same digest.
+			withDigest := func(t *testing.T, name string, version int, digest, createdAt string) []byte {
+				t.Helper()
+				base := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
+				m, err := wasm.WriteMetadata(base, &wasm.Metadata{
+					WorkflowName: name, WorkflowVersion: version,
+					ABIVersion: 1, MinCompatibleVersion: 1, SourceDigest: digest,
+				})
+				if err != nil {
+					t.Fatalf("WriteMetadata: %v", err)
+				}
+				if createdAt != "" {
+					m, err = wasm.SetMetadataField(m, "created_at", json.RawMessage(`"`+createdAt+`"`))
+					if err != nil {
+						t.Fatalf("SetMetadataField(created_at): %v", err)
+					}
+				}
+				return m
+			}
+
+			t.Run("a rebuild of the same source under an open run is a no-op that keeps the bytes", func(t *testing.T) {
+				const name = "replace-same-source"
+				a := withDigest(t, name, 1, "digest-1", "2026-12-04T00:00:00Z")
+				b := withDigest(t, name, 1, "digest-1", "2026-12-04T01:00:00Z")
+				if bytes.Equal(a, b) {
+					t.Fatalf("the fixture is broken: the two artifacts are byte-identical, so the rule would not be asked")
+				}
+				if err := deploy(name, 1, a, false); err != nil {
+					t.Fatalf("first deploy: %v", err)
+				}
+				requireStatusSettled(t, startRun(t, name, 1), false)
+
+				err := deploy(name, 1, b, false)
+				if !errors.Is(err, ErrWorkflowDefUnchanged) {
+					t.Fatalf("deploying a rebuild of the same source under an open run returned %v, want ErrWorkflowDefUnchanged", err)
+				}
+				var unchanged *WorkflowDefUnchangedError
+				if !errors.As(err, &unchanged) || unchanged.Digest != "digest-1" || unchanged.Name != name || unchanged.Version != 1 {
+					t.Fatalf("the no-op does not name what it kept: %+v (err %v)", unchanged, err)
+				}
+				if got := stored(t, name, 1); !bytes.Equal(got, a) {
+					t.Fatalf("a no-op changed v1's bytes: have %d bytes, want the deployed artifact", len(got))
+				}
+			})
+
+			t.Run("a rebuild of DIFFERENT source under an open run is still refused", func(t *testing.T) {
+				const name = "replace-different-source"
+				a := withDigest(t, name, 1, "digest-1", "")
+				b := withDigest(t, name, 1, "digest-2", "")
+				if err := deploy(name, 1, a, false); err != nil {
+					t.Fatalf("first deploy: %v", err)
+				}
+				requireStatusSettled(t, startRun(t, name, 1), false)
+
+				if err := deploy(name, 1, b, false); !errors.Is(err, ErrWorkflowDefInUse) {
+					t.Fatalf("deploying a different source under an open run returned %v, want ErrWorkflowDefInUse", err)
+				}
+				if got := stored(t, name, 1); !bytes.Equal(got, a) {
+					t.Fatalf("a refused deploy still changed v1's bytes")
+				}
+			})
+
+			t.Run("a rebuild with no digest on either side is still refused", func(t *testing.T) {
+				const name = "replace-no-digest"
+				if err := deploy(name, 1, bytesA, false); err != nil {
+					t.Fatalf("first deploy: %v", err)
+				}
+				requireStatusSettled(t, startRun(t, name, 1), false)
+
+				if err := deploy(name, 1, bytesB, false); !errors.Is(err, ErrWorkflowDefInUse) {
+					t.Fatalf("deploying different bytes with no digest returned %v, want ErrWorkflowDefInUse (today's refusal, unchanged for every non-Python target)", err)
+				}
+			})
+
+			t.Run("the same source with no open run still replaces the bytes", func(t *testing.T) {
+				const name = "replace-same-source-no-runs"
+				a := withDigest(t, name, 1, "digest-1", "2026-12-04T00:00:00Z")
+				b := withDigest(t, name, 1, "digest-1", "2026-12-04T01:00:00Z")
+				if err := deploy(name, 1, a, false); err != nil {
+					t.Fatalf("first deploy: %v", err)
+				}
+				// No run: the no-op was added ONLY where the refusal was, so this must
+				// behave exactly as it did before cleat#4545.
+				if err := deploy(name, 1, b, false); err != nil {
+					t.Fatalf("replacing the bytes of a version nothing is running was refused: %v", err)
+				}
+				if got := stored(t, name, 1); !bytes.Equal(got, b) {
+					t.Fatalf("a same-source deploy with no open run did not write the new bytes")
+				}
+			})
+
+			t.Run("a forced deploy of the same source still replaces the bytes", func(t *testing.T) {
+				const name = "replace-same-source-forced"
+				a := withDigest(t, name, 1, "digest-1", "2026-12-04T00:00:00Z")
+				b := withDigest(t, name, 1, "digest-1", "2026-12-04T01:00:00Z")
+				if err := deploy(name, 1, a, false); err != nil {
+					t.Fatalf("first deploy: %v", err)
+				}
+				requireStatusSettled(t, startRun(t, name, 1), false)
+				if err := deploy(name, 1, b, true); err != nil {
+					t.Fatalf("a forced deploy of the same source was refused: %v", err)
+				}
+				if got := stored(t, name, 1); !bytes.Equal(got, b) {
+					t.Fatalf("a forced same-source deploy did not write the new bytes")
 				}
 			})
 		})

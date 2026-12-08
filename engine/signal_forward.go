@@ -28,6 +28,9 @@ type SignalReceipt struct {
 	Forwarded bool
 	// Replay is true when an idempotency key had already delivered a signal, so this call delivered nothing.
 	Replay bool
+	// SignalID is the workflow_signals surrogate key of the row this delivery inserted: the ID a later PollSignal returns for it, which identifies the delivery for the audit join (design row 7).
+	// It is 0 on a Replay, and from every path that does not fill it; only the WithCaller path of each real store fills it (CallerRecordingStore).
+	SignalID int64
 }
 
 // SignalReceiptStore is implemented by a store that can say where a signal went. idempotencyKey may be empty, which is an unkeyed delivery.

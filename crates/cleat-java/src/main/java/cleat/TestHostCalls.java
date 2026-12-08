@@ -506,7 +506,7 @@ public class TestHostCalls {
 
     private final java.util.List<PendingUpdate> pendingUpdates = new java.util.ArrayList<>();
     private final java.util.List<UpdateOutcome> completedUpdates = new java.util.ArrayList<>();
-    private final java.util.Map<String, java.util.function.Function<String, String>> updateHandlers =
+    private final java.util.Map<String, java.util.function.Function<String, JsonResult>> updateHandlers =
         new java.util.HashMap<>();
     private final java.util.Map<String, java.util.function.Function<String, String>> updateValidators =
         new java.util.HashMap<>();
@@ -514,7 +514,7 @@ public class TestHostCalls {
 
     /** Register an update handler with an optional validator. */
     public void registerUpdateHandler(String name,
-                                      java.util.function.Function<String, String> handler,
+                                      java.util.function.Function<String, JsonResult> handler,
                                       java.util.function.Function<String, String> validator) {
         updateHandlers.put(name, handler);
         if (validator != null) {
@@ -552,7 +552,7 @@ public class TestHostCalls {
     public void dispatchUpdates() {
         while (!pendingUpdates.isEmpty()) {
             PendingUpdate u = pendingUpdates.get(0);
-            java.util.function.Function<String, String> handler = updateHandlers.get(u.name);
+            java.util.function.Function<String, JsonResult> handler = updateHandlers.get(u.name);
             if (handler == null) {
                 settleUpdate(u, "", "cleat: no update handler registered for \"" + u.name + "\"");
                 continue;
@@ -566,7 +566,8 @@ public class TestHostCalls {
                 }
             }
             try {
-                settleUpdate(u, handler.apply(u.payload), "");
+                JsonResult result = handler.apply(u.payload);
+                settleUpdate(u, result == null ? "" : result.document(), "");
             } catch (RuntimeException e) {
                 settleUpdate(u, "", String.valueOf(e.getMessage()));
             }

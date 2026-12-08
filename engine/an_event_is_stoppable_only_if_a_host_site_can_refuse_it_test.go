@@ -52,7 +52,9 @@ var stopSiteEvents = map[string]stopEvent{
 	"RejectPromise":            {typ: EventTypePromiseRejected, op: PromiseOpReject},
 	"childWorkflowWithVersion": {typ: EventTypeChildWorkflow},
 	"runDetached":              {typ: EventTypeRunDetached},
-	"DurableAwaitSignals":      {typ: EventTypeAwaitSignals},
+	// cleat#4750: the stop text lives in durableAwaitSignals, the method the exported DurableAwaitSignals reaches through the same s.step; the scan keys on
+	// the method whose body the charged region follows, which is the unexported one now.
+	"durableAwaitSignals": {typ: EventTypeAwaitSignals},
 }
 
 // stopSiteNotStoppable lists the sites whose event cannot be a stop point, each with the reason. A reason is the mechanism, so
@@ -76,7 +78,7 @@ var stopSiteNotStoppable = map[string]string{
 		"it cannot be stopped at it and its event cannot appear in a component's history",
 	"AwaitPromise": "an await of a promise only reads, so a cleanup has no effect of it to see; its refusal is a suspension " +
 		"(suspendingAwaitResult), not a stop at a first event",
-	"WaitForEvent": "waiting for a plugin event only reads, and wait_for_event.go names no event type of its own on its " +
+	"waitForEventLoop": "waiting for a plugin event only reads, and wait_for_event.go names no event type of its own on its " +
 		"fresh path for a stop point to key on",
 	"SideEffectRecorded": "the side-effect lookup (cleat#4113) records no event of its own: a lookup that finds nothing changes " +
 		"nothing, and one that finds a value consumes the side_effect event the guest's following call would otherwise have recorded, which " +

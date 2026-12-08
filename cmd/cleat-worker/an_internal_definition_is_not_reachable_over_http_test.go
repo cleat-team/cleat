@@ -67,6 +67,7 @@ type externalRoute struct {
 
 // everyWorkflowRoute drives handleWorkflows (server.go).
 var everyWorkflowRoute = []externalRoute{
+	{"handleChangeFeed", "read the change feed", http.MethodGet, "/api/workflows/changes?def_name=DEF&after=latest", false, ""},
 	{"handleGetWorkflow", "get a run", http.MethodGet, "/api/workflows/RUN", false, ""},
 	{"handleStartWorkflow", "start a definition", http.MethodPost, "/api/workflows/DEF/start", false, ""},
 	{"handleSignal", "signal a run", http.MethodPost, "/api/workflows/RUN/signal", false, `{"signal_name":"s"}`},
@@ -78,6 +79,7 @@ var everyWorkflowRoute = []externalRoute{
 	{"handleGetQueryState", "read query state", http.MethodGet, "/api/workflows/RUN/query?key=k", false, ""},
 	{"handleGetDAG", "read the DAG", http.MethodGet, "/api/workflows/RUN/dag", false, ""},
 	{"handleListPromises", "list promises", http.MethodGet, "/api/workflows/RUN/promises", false, ""},
+	{"handleGetPromise", "read a promise", http.MethodGet, "/api/workflows/RUN/promises/P", false, ""},
 	{"handleResolvePromise", "resolve a promise", http.MethodPost, "/api/workflows/RUN/promises/P/resolve", false, `{"result":"r"}`},
 	{"handleRejectPromise", "reject a promise", http.MethodPost, "/api/workflows/RUN/promises/P/reject", false, `{"reason":"r"}`},
 	{"handleListRoutingRules", "list routing rules", http.MethodGet, "/api/workflows/DEF/routing", false, ""},

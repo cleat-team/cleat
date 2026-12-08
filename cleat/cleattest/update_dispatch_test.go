@@ -1,8 +1,11 @@
 package cleattest
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/cleat-team/cleat/cleat"
 )
 
 // TestAnUpdateRunsItsHandlerAndSettlesTheCallersPromise is the end-to-end
@@ -20,9 +23,9 @@ func TestAnUpdateRunsItsHandlerAndSettlesTheCallersPromise(t *testing.T) {
 
 	total := 0
 	h.RegisterUpdateHandler("add",
-		func(payload string) (string, error) {
+		func(payload string) (cleat.JSONResult, error) {
 			total += len(payload) // any state change; length keeps it payload-derived
-			return `{"ok":true}`, nil
+			return cleat.RawJSON(`{"ok":true}`)
 		},
 		nil,
 	)
@@ -72,7 +75,7 @@ func TestAValidatorRefusalNeverReachesTheHandler(t *testing.T) {
 
 	ran := false
 	h.RegisterUpdateHandler("approve",
-		func(payload string) (string, error) { ran = true; return "approved", nil },
+		func(payload string) (cleat.JSONResult, error) { ran = true; return cleat.JSON("approved") },
 		func(payload string) error { return errValidator },
 	)
 
@@ -132,7 +135,7 @@ func TestUpdatesAreNotDispatchedWithoutADispatchPoint(t *testing.T) {
 
 	ran := false
 	h.RegisterUpdateHandler("add",
-		func(payload string) (string, error) { ran = true; return "", nil }, nil)
+		func(payload string) (cleat.JSONResult, error) { ran = true; return cleat.JSONResult{}, nil }, nil)
 	env.EnqueueUpdate("add", "x", "")
 
 	// No suspension, no explicit DispatchUpdates.
@@ -221,7 +224,7 @@ func TestEachSuspensionPointIsADispatchPoint(t *testing.T) {
 
 			ran := false
 			h.RegisterUpdateHandler("ping",
-				func(payload string) (string, error) { ran = true; return "pong", nil }, nil)
+				func(payload string) (cleat.JSONResult, error) { ran = true; return cleat.JSON("pong") }, nil)
 			env.EnqueueUpdate("ping", "{}", "")
 
 			tc.suspend(t, env)
@@ -230,6 +233,88 @@ func TestEachSuspensionPointIsADispatchPoint(t *testing.T) {
 				t.Errorf("%s did not dispatch pending updates. Every suspension point must, "+
 					"or a workflow that suspends without asking for updates never services "+
 					"them -- see HostCallsImpl.DispatchUpdates.", tc.name)
+			}
+		})
+	}
+}
+
+// TestCleattestDeliversAnUpdateWithACaller is the harness half of cleat#4514:
+// the engine's envelope can carry a caller, so cleattest has to be able to send
+// one, or UpdateCaller cannot be tested without a database.
+func TestCleattestDeliversAnUpdateWithACaller(t *testing.T) {
+	env := NewTestEnv()
+	h := env.H()
+
+	var subject, document string
+	var ok bool
+	h.RegisterUpdateHandler("approve",
+		func(payload string) (cleat.JSONResult, error) {
+			subject, document, ok = h.UpdateCaller()
+			return cleat.RawJSON(`{"ok":true}`)
+		}, nil)
+	env.EnqueueUpdateWithCaller("approve", "{}", "", `{"sub":"key:abc"}`)
+
+	h.DispatchUpdates()
+
+	if !ok || subject != "key:abc" || document != `{"sub":"key:abc"}` {
+		t.Errorf("the handler saw UpdateCaller() = (%q, %q, %v), want (\"key:abc\", `{\"sub\":\"key:abc\"}`, true): "+
+			"EnqueueUpdateWithCaller must put the caller on the envelope the harness writes", subject, document, ok)
+	}
+}
+
+// TestCleattestWritesTheCallerLast pins the harness's key order. encoding/json
+// sorts a MAP's keys, so the envelope is marshalled from a struct; a map would
+// put "caller" first, which is the order the Rust SDK's text search cannot
+// survive (cleat#4514 item 1d).
+func TestCleattestWritesTheCallerLast(t *testing.T) {
+	env := NewTestEnv()
+	h := env.H()
+	h.RegisterUpdateHandler("approve", func(string) (cleat.JSONResult, error) {
+		return cleat.RawJSON(`{}`)
+	}, nil)
+	env.EnqueueUpdateWithCaller("approve", "{}", "", `{"sub":"key:abc"}`)
+
+	envelope, found, err := h.PollUpdate()
+	if err != nil || !found {
+		t.Fatalf("PollUpdate = (%q, %v, %v), want a delivered update", envelope, found, err)
+	}
+	if at := strings.Index(envelope, `"caller":`); at < 0 {
+		t.Fatalf("the harness envelope carries no caller: %s", envelope)
+	} else if last := strings.LastIndex(envelope, `"request_id":`); last > at {
+		t.Errorf("the harness put caller before request_id: %s", envelope)
+	}
+}
+
+// TestCleattestDropsAStoredJSONNullCaller pins the harness's edge-input match
+// with the engine: callerField trims before comparing to "null", so a stored
+// ` null ` writes no key either. Both accessors report "no caller" whatever the
+// bytes say, so the envelope itself is the thing to assert -- and without this,
+// dropping the TrimSpace leaves every other harness test green.
+func TestCleattestDropsAStoredJSONNullCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		caller string
+	}{
+		{"empty", ""},
+		{"bare null", "null"},
+		{"padded null", " null "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := NewTestEnv()
+			h := env.H()
+			h.RegisterUpdateHandler("approve", func(string) (cleat.JSONResult, error) {
+				return cleat.RawJSON(`{}`)
+			}, nil)
+			env.EnqueueUpdateWithCaller("approve", "{}", "", tc.caller)
+
+			envelope, found, err := h.PollUpdate()
+			if err != nil || !found {
+				t.Fatalf("PollUpdate = (%q, %v, %v), want a delivered update", envelope, found, err)
+			}
+			if strings.Contains(envelope, `"caller"`) {
+				t.Errorf("a stored caller %q reached the harness envelope: %s.\n\n"+
+					"The engine's callerField trims before comparing to null, so this input "+
+					"writes no caller key there; the harness must write the same bytes.", tc.caller, envelope)
 			}
 		})
 	}

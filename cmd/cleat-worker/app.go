@@ -47,6 +47,7 @@ func registerRoutes(mux *http.ServeMux, api *apiServer) *http.ServeMux {
 	// these, and they refuse when authentication is off.
 	mux.HandleFunc("/api/keys", api.handleKeys)
 	mux.HandleFunc("/api/keys/", api.handleKeyByID)
+	mux.HandleFunc("/api/tenant/policy", api.handleTenantPolicy)
 	// Schedule routes before workflow routes so /api/schedules is not caught
 	// by /api/workflows/.
 	mux.HandleFunc("/api/schedules/", api.handleSchedules)

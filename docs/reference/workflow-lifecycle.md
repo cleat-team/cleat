@@ -275,16 +275,42 @@ does not care about retries needs no special case; one that cares reads one fiel
 
 | endpoint | first call | repeated under the same key |
 |---|---|---|
-| `POST /api/workflows/<name>/start` | `201 {"id":…}` | `201 {"id":…, "idempotent_replay":true, "status":…}` |
+| `POST /api/workflows/<name>/start` | `201 {"id":…, "idempotent_replay":false, "status":…, "created_at":…}` | `201 {"id":…, "idempotent_replay":true, "status":…, "created_at":…}` |
 | `POST /api/dead-letters/<id>/reprocess` | `201 {"id":…}` | `201 {"id":…, "idempotent_replay":true}` |
 | `POST /api/workflows/<id>/signal` | `200 {"status":"delivered"}` | `200 {"status":"delivered", "idempotent_replay":true}` |
 | `POST /api/schedules` | `201 {"status":"created"}` | `201 {"status":"created", "idempotent_replay":true}` |
+
+**What a start answers.** The original and the replay have one shape (cleat#4548). `id` is the run, and on a replay the
+original run's. `created_at` is the run's own creation time, the value the listing (`GET /api/workflows`) orders by, in the
+same format the listing and `GET /api/workflows/<id>` send it, so an app that uses the run as its record needs no second
+read and no clock of its own for "created, here it is". `status` is the run's status **when the worker read it to answer**:
+usually `ready` for a run just created, but a worker may already have claimed it, so anything other than `ready` is not an
+error. If the worker cannot read the run back, the start still succeeds (the run was created): `status` is `"unknown"`, stated
+and not omitted, and `created_at` is absent rather than a time the worker made up. A worker older than this change sends only
+`id` and the flag on an original. A replay whose original run is gone says `"unknown"` and has no `created_at` for the same reason.
 
 **Two things this deliberately does not change.**
 
 *A key reused with a **different** payload is still refused* — `409 idempotency_key_input_mismatch`
 (cleat#1170). Replay answers "you already did this"; a changed payload means you did something else,
 and returning the first result would hide that.
+
+**For a start, "payload" means the request's `input` field**, with `entry_point` merged into it
+when one is sent; the definition is checked on its own. It is compared as a digest of the input
+after it is decoded and encoded again (`IdempotencyInputDigest`), so key order and whitespace do
+not matter and a changed value does. A field the application generates per call, such as its own
+`request_id` or a `submitted_at` time, therefore makes a genuine retry of one client request a
+different request, refused with `409` and `detail: "idempotency_key_input_mismatch"` (cleat#4542).
+The response's `error` text names the stored and the presented digest in an abbreviated form
+today (`checkIdempotencyInput`); its wording is not a contract, so branch on `detail`. Keep
+generated fields out of the input and derive ids from the run id; how numbers and invalid JSON
+compare is in
+[Start idempotency: what is compared](../how-to/design-an-application-on-cleat.md#start-idempotency-what-is-compared).
+
+Two **first** uses of one key with different inputs that race end the same way: the one that holds
+the key gets its `201`, and the other, once it has waited on the key as in case **b** below, is
+refused with the same `409`, not given a replay. This is read from the start path that `StartNewRun`
+and `StartNewRunWithOptions` share in each store; no test demonstrates it.
 
 *A request with **no** key keeps its old behaviour.* No header means no token, not an empty one — so
 two callers who both send nothing do not collide, and a caller may still send the same signal twice
@@ -546,6 +572,11 @@ so no SDK surface changed. It also guarantees a non-empty error regardless of `e
 Every settled outcome also wakes the parent, fails stranded updates, and notifies finalize
 observers. That was cleat#1976, and it was needed because four code paths can settle a run and only
 one of them did all three.
+
+A stranded update includes one whose handler's completion is already written to history but whose
+promise was not yet settled, because the promise is settled only after that write (cleat#4662): such
+an update is rejected with the terminal-status reason, although the history records it as completed.
+See `docs/how-to/call-an-update.md`, *If the store fails while the update completes*.
 
 ### Metrics
 

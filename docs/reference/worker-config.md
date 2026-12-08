@@ -203,9 +203,12 @@ supported, and for 0.5.0 to 0.6.0 it is not (see
 
 | Type | Default | Description |
 |------|---------|-------------|
-| int | `10` | Maximum concurrent workflow executions per worker |
+| int | `10` | Maximum workflow executions running at once per worker; a run held through a wait does not count |
 
 Controls how many workflows a single worker process can execute in parallel.
+A run held on the worker through a sleep or signal wait (`--resident-max-runs`) is not executing, so it does not take a slot: a worker whose slots
+were all held still claims other work. When the wait of a held run ends, it waits for a free slot before it runs again, so executing runs stay within
+`--concurrency`; at the memory hard limit and while the worker is draining it is instead sent back and replayed, as a held run is.
 Used alongside memory-aware dynamic concurrency when `--memory-soft-limit` is
 configured.
 
@@ -311,6 +314,42 @@ still follows `--heartbeat`.
 
 ---
 
+### --held-reclaim-after
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `0` | How long a run **held in memory** through a wait (`--resident-max-runs`) may go without a heartbeat before another worker may claim it (`0` = derive, negative = off) |
+
+cleat#4275. A worker that dies while holding a run leaves it `running` and assigned
+to the dead worker, so, unlike a suspended run, it is not claimable until the
+reaper reclaims it. At `--reclaim-timeout` (about 47s at the default heartbeat) that
+is how long it waits, and the wait does not add to the sleep's own time: measured on PostgreSQL at the defaults
+with a real `SIGKILL`, a held run's next step ran about 49 to 50s after the first
+(three runs on develop, three on the 0.6.0 release tip).
+
+`0` derives the held window as the reclaim window **without its database-stall
+allowance**, about 17s at the default heartbeat. That allowance is what keeps a
+database stall from reclaiming a running run whose heartbeat the stall delayed,
+where a false reclaim repeats an effect. A held run is not executing, and a hold
+ends only through a claim check that is a fenced write, so a held run reclaimed by
+mistake costs one replay and not a repeated effect.
+
+How it works: the holder marks the run held at the generation it holds (fenced on
+its claim) when a hold starts, and clears the marker, again fenced, **before** the
+hold's claim check returns and the guest resumes. A marker is read only while it
+names the run's current generation, so one that outlives a reclaim does nothing to
+the next owner. Only a marked run is reclaimed at this window; every other run is
+reclaimed at `--reclaim-timeout` as before.
+
+The reaper still waits a full `--reclaim-timeout` after any database trouble of its
+own before it reclaims anything, so a database-wide stall does not reclaim every
+held run at once, and `--max-reclaim-per-tick` still bounds a sweep.
+
+Refused below the derived floor. Ignored (no fast path) when it is not shorter than
+the reclaim window. A negative value turns the fast path off.
+
+---
+
 ### --heartbeat-max-connections
 
 | Type | Default | Description |
@@ -356,7 +395,7 @@ pool answered, only whether the database is reachable.
 | duration | `500ms` | Poll interval when no work is found |
 
 How long the worker waits between dispatch-loop iterations when no runnable
-workflows are found. Uses progressive backoff up to 6x this value.
+workflows are found. Without `--claim-across-tenants` (or with `--idle-pass-period 0`, on MySQL, or on a sharded worker) it uses a per-tick progressive backoff up to 6x this value. When claiming across tenants it backs off per completed pass over the tenant list: 1x to 5x this value, then `--idle-pass-period` (see that entry). A run this worker suspended on a timer is claimed when the timer comes due, not at the next backoff tick (cleat#4491); a suspended signal wait on MySQL or SQL Server still waits for the next tick.
 
 With `--resident-max-runs` above zero it is also how often a run held through a
 signal wait checks the store for its signal, which bounds how long a signal can
@@ -463,7 +502,7 @@ A durable sleep that is due soon can be **held on the worker** instead of suspen
 
 **What is and is not measured, so you can judge the defaults.** The memory of a held instance is measured for *minimal* guests and then after a guest has allocated and dropped 256 MiB in 4 MiB chunks (Go 2.5 MiB, 19.6 MiB after churn; Python 1.3 MiB, 9.5 after; C# 16.8 MiB at the 8 MiB GC segments of cleat#4386, 57.4 after; and 12.1, 12.1 and 48.7 MiB before cleat#4382 and cleat#4386), not for real workflows. Each held run is charged its figure after that churn, rounded up (Go 24 MiB, **Python 11 MiB, C# 59 MiB**, the last two plus 1 MiB for the store and session; the Python and C# figures were measured on an arm64 Linux VM only, **x86-64 is not measured**). **A component built before those two changes costs about 8 MiB (Python) or 32 MiB (C#) more and is charged short**: rebuild it, and `--memory-soft-limit` is the backstop for one you have not. **The compiled component is deliberately not charged**: it lives in the worker's code cache (an LRU) whether or not anything is held, so a worker that ran the workflow already carries it, and the measured per-process figure (Python about 500 MiB, C# about 81 MiB) also included the Go and wasmtime baseline; it belongs to `--memory-soft-limit`, not to this budget. **A hold never outlives its code's cache entry**: a held instance keeps its compiled code alive even after the cache evicts it, so when the cache evicts a module or component every held run of it is sent back (it suspends, and the next claim replays it, which recompiles); the worst case stays bounded by the cache, as it is without residency. **None of this includes what a guest allocates before it blocks**: measured, a Python or C# guest that touched 64 MiB cost about 64 MiB more, so these are the cost of the runtime and a floor for a guest that does real work; the default budget (`--resident-max-runs` times the dearest language) can still be exceeded by real guests, and `--memory-soft-limit` is the second guard. A component the build did not stamp as C# is detected as Python and charged as Python. The fixed cost of replaying a run is measured (0.44 to 0.67 s per claim for a minimal guest); the cost per recorded event is **not**. The multiplier, the floor and the cap are a starting point and **not measured**; tuning them on real workflows is cleat#4187. So the defaults are conservative, and with the per-event cost left at 0 every run gets the floor as its window.
 
-**Go, Python and C# guests are held, through durable sleeps and signal waits (`await_signals`).** Java, Rust and JavaScript have no measured per-instance figure and are refused, and the other waits (promises, children, updates) are not held yet. **A signal wait is held only if its own timeout is within the window, so at the defaults only short request/reply waits (timeouts up to about 10 s) are held and long approval waits are not, by design:** a held run checks the store for its signal on every `--poll` interval, and polling a wait that lasts minutes to save one replay would cost more than it saves. **How a held signal wait wakes:** the run asks the store whether a delivery of any awaited name exists, once straight after it is held (so a signal committed just before is found at once) and then every `--poll` (500 ms by default), all inside one hold, so its wall-clock limits are paused for the whole hold and restart once, at the end. That read is the correctness path on PostgreSQL, MySQL and SQL Server alike (no LISTEN/NOTIFY is needed). **On PostgreSQL the worker's `--notify-channel` listener (`cleat_dispatch` by default) also makes every held signal wait recheck at once whenever a NOTIFY arrives:** a delivery sends one, and a held run is `running`, so without this the NOTIFY would find nothing to dispatch and the held run would wait for its next `--poll` tick while a suspended one is redispatched at once. The NOTIFY carries no payload, so the nudge wakes every held signal wait on the worker and each asks its own store question; each hold is limited to one nudge-triggered read per 50 ms, because that channel carries every dispatch wake-up and not only signals. A lost nudge costs nothing but the interval. **What is claimed:** the bar is the end-to-end time from the signal's commit to the guest's next step, where a hold also saves the replay a suspended run does. **Measured:** on real PostgreSQL a nudged hold woke 9 ms after the delivery against a 3 s recheck interval, and 2.8 s with the nudge disabled; MySQL and SQL Server wake within one `--poll`. **Not measured:** the held-versus-residency-off comparison at p50 and p99 (cleat#4306), so "never later than residency off" is not claimed. Each check is one store read per awaited name per held run, bounded by `--resident-max-runs`, and is counted by `cleat_resident_rechecks_total{kind="signals",result}` (`found`, `none`, `error`); a check that cannot read the store ends the hold and the run suspends. A signal that lands after the last check and before a held run is sent back (drain, memory pressure) is not lost: the release compares the run's signal sequence with its value at claim and wakes it at once instead of at its deadline. **Measured, locally:** a held run resumed 40 to 48 ms after a real delivery against a 40 ms interval on all three stores. **Not measured:** the comparison with residency off on a real worker, the cost under load, and delivery from a second worker process (the tests deliver from a separate goroutine on the same store; the store is the shared medium). A held run is in flight, so a worker that starts to drain sends every held run back first, and at the memory hard limit it sends them back too; nothing is held while the worker is over `--memory-soft-limit`.
+**Go, Python and C# guests are held, through durable sleeps and signal waits (`await_signals`).** Java, Rust and JavaScript have no measured per-instance figure and are refused, and the other waits (promises, children, updates) are not held yet. **A signal wait is held only if its own timeout is within the window, so at the defaults only short request/reply waits (timeouts up to about 10 s) are held and long approval waits are not, by design:** a held run checks the store for its signal on every `--poll` interval, and polling a wait that lasts minutes to save one replay would cost more than it saves. **How a held signal wait wakes:** the run asks the store whether a delivery of any awaited name exists, once straight after it is held (so a signal committed just before is found at once) and then every `--poll` (500 ms by default), all inside one hold, so its wall-clock limits are paused for the whole hold and restart once, at the end. That read is the correctness path on PostgreSQL, MySQL and SQL Server alike (no LISTEN/NOTIFY is needed). **On PostgreSQL the worker's `--notify-channel` listener (`cleat_dispatch` by default) also makes every held signal wait recheck at once whenever a NOTIFY arrives:** a delivery sends one, and a held run is `running`, so without this the NOTIFY would find nothing to dispatch and the held run would wait for its next `--poll` tick while a suspended one is redispatched at once when the worker has a free slot (a worker at its `--concurrency` limit looks for work again when a slot is freed or at its next `--poll` tick). The NOTIFY carries no payload, so the nudge wakes every held signal wait on the worker and each asks its own store question; each hold is limited to one nudge-triggered read per 50 ms, because that channel carries every dispatch wake-up and not only signals. A lost nudge costs nothing but the interval. **What is claimed:** the bar is the end-to-end time from the signal's commit to the guest's next step, where a hold also saves the replay a suspended run does. **Measured:** on real PostgreSQL a nudged hold woke 9 ms after the delivery against a 3 s recheck interval, and 2.8 s with the nudge disabled; MySQL and SQL Server wake within one `--poll`. **Not measured:** the held-versus-residency-off comparison at p50 and p99 (cleat#4306), so "never later than residency off" is not claimed. Each check is one store read per awaited name per held run, bounded by `--resident-max-runs`, and is counted by `cleat_resident_rechecks_total{kind="signals",result}` (`found`, `none`, `error`); a check that cannot read the store ends the hold and the run suspends. A signal that lands after the last check and before a held run is sent back (drain, memory pressure) is not lost: the release compares the run's signal sequence with its value at claim and wakes it at once instead of at its deadline. **Measured, locally:** a held run resumed 40 to 48 ms after a real delivery against a 40 ms interval on all three stores. **Not measured:** the comparison with residency off on a real worker, the cost under load, and delivery from a second worker process (the tests deliver from a separate goroutine on the same store; the store is the shared medium). A held run is in flight, so a worker that starts to drain sends every held run back first, and at the memory hard limit it sends them back too; nothing is held while the worker is over `--memory-soft-limit`.
 
 ### --resident-max-runs
 
@@ -471,7 +510,7 @@ A durable sleep that is due soon can be **held on the worker** instead of suspen
 |------|---------|-------------|
 | int | `1024` | Most runs held in memory through a wait that is due soon, a ceiling on the count; 0 turns residency off |
 
-**On by default since 0.6.0 (cleat#4162). Since cleat#4377 this is a ceiling and not the usual limit:** the memory budget (`--resident-memory-percent`) is what normally decides how many runs a worker holds, and 1024 is the largest count the scheduler was measured at. It was 8, "a conservative guess, not a measured optimum", until then; tuning on real workflows is cleat#4187. **If a worker dies while it holds runs, their wakes are delayed until the runs are reclaimed.** The kill-while-held scenario (`tests/chaos`, `TestChaosSigkillWhileAHeldRunSleepsThenReclaim`) kills a worker mid-hold and shows the run is reclaimed and every effect happens exactly once. The wake is delayed because a held run is still assigned to the dead worker, so only the reaper can take it, while a suspended run is simply claimable at its wake time. **What it costs, measured with a real kill at the defaults and no shortened lease** (effect A, an 8 s sleep, effect B; three runs on PostgreSQL, the surviving worker's reaper already past its start-up grace): the run was reclaimed 48 to 49 s after the kill and the second effect came **49 to 50 s** after the first. That is consistent with the reclaim window (about 47 s at the default `--heartbeat`, from the formula in `--heartbeat`'s help) plus a reaper tick, which is derived, not measured. With residency off the second effect came **9.2 to 9.5 s** after the first (measured by cleat-review3 in the test harness, on one loaded machine). The test harness itself shortens the dead worker's lease, so its own 40 to 41 s figure is not the production delay. **Not measured:** where in the heartbeat and the reaper's tick a kill falls (expect up to about 10 s more, derived), a reaper on a worker that has only just started (it also waits out its start-up grace), and MySQL and SQL Server. **In short: a worker crash during a hold delays the sleeping run's wake to the reaper's reclaim, about 50 s measured against about 9 s with residency off; every effect still happens exactly once.** A faster path for held runs is cleat#4275 (0.7.0). A worker that is draining or cordoned, or at its memory hard limit, already sends every held run back (tested).
+**On by default since 0.6.0 (cleat#4162). Since cleat#4377 this is a ceiling and not the usual limit:** the memory budget (`--resident-memory-percent`) is what normally decides how many runs a worker holds, and 1024 is the largest count the scheduler was measured at. It was 8, "a conservative guess, not a measured optimum", until then; tuning on real workflows is cleat#4187. **If a worker dies while it holds runs, their wakes are delayed until the runs are reclaimed.** The kill-while-held scenario (`tests/chaos`, `TestChaosSigkillWhileAHeldRunSleepsThenReclaim`) kills a worker mid-hold and shows the run is reclaimed and every effect happens exactly once. The wake is delayed because a held run is still assigned to the dead worker, so only the reaper can take it, while a suspended run is simply claimable at its wake time. **What it costs, measured with a real kill at the defaults and no shortened lease** (effect A, an 8 s sleep, effect B; three runs on PostgreSQL, the surviving worker's reaper already past its start-up grace): **without the held-run fast path** (0.6.0) the run was reclaimed 48 to 49 s after the kill and the second effect came **49 to 50 s** after the first. That is consistent with the reclaim window (about 47 s at the default `--heartbeat`, from the formula in `--heartbeat`'s help) plus a reaper tick, which is derived, not measured. With residency off the second effect came **9.2 to 9.5 s** after the first (measured by cleat-review3 in the test harness, on one loaded machine). **With the held-run fast path (`--held-reclaim-after`, cleat#4275)** the same measurement gave **19 to 20 s** (three runs, A to B 19.2 to 19.8 s after the kill). The test harness's own `TestChaosSigkillWhileAHeldRunSleepsThenReclaim` shortens the dead worker's lease, so its 40 to 41 s figure is not the production delay. **Not measured:** where in the heartbeat and the reaper's tick a kill falls (expect up to about 10 s more, derived), a reaper on a worker that has only just started (it also waits out its start-up grace), and MySQL and SQL Server. **In short: a worker crash during a hold delays the sleeping run's wake to the reaper's reclaim, about 50 s measured without the fast path and about 20 s with it, against about 9 s with residency off; every effect still happens exactly once.** A worker that is draining or cordoned, or at its memory hard limit, already sends every held run back (tested). **Since cleat#3552 the claim of a reclaimed run can come up to `--idle-pass-period` after the reclaim on an idle surviving worker that did not itself reclaim it**, because a reclaim sends no NOTIFY (READ: `ReapStaleInstances`, `notifyTerminal`) and wakes only the dispatch loop of the worker whose reaper reclaimed (cleat#4719, READ: `reapOnce` and `reclaimWakeCh` in `cmd/cleat-worker/setup.go`); the figures above were measured before that change (see `--idle-pass-period`).
 
 A held run keeps its instance and one OS thread (measured: about one thread per held instance, 1053 for 1024 Go instances), so this is also a bound on threads. 1024 is the largest count measured; the thread cost above it was not.
 
@@ -575,6 +614,12 @@ Measured at 0.44 to 0.67 s per claim for a minimal guest.
 
 **Unmeasured, so 0**: until it is measured the window does not grow with a run's history, and every run's window is the floor.
 
+### Reading the residency metrics
+
+A worker with residency on (`--resident-max-runs` above 0) reports every residency series from the moment it starts, at 0: the gauges `cleat_resident_runs` and `cleat_resident_memory_charged_bytes`, and each series of `cleat_resident_parks_total`, `cleat_resident_refusals_total`, `cleat_resident_rechecks_total` and `cleat_resident_evictions_total` that the engine can record (a `kind` that cannot end a given way has no series for that outcome: only a sleep and a signal wait are held, and only a signal wait is rechecked). A worker that has held nothing therefore reads 0, and a missing `cleat_resident_*` series means the worker has residency off or is not the version that starts them (before 0.7.0 they appeared on their first measurement). A worker with residency off exports none of them.
+
+`cleat_workflows_active` is the exception, because it is labelled by workflow name and a worker cannot know the names before it runs them. Its series for a workflow appears when a run of that workflow first starts, so **a missing series means 0**. Write a query that must return a number as `sum(cleat_workflows_active) or vector(0)`, and per workflow as `sum by (workflow_name) (cleat_workflows_active)`, which returns nothing for a workflow that has not run on that worker.
+
 ---
 
 ## Authentication
@@ -586,7 +631,9 @@ Measured at 0.44 to 0.67 s per claim for a minimal guest.
 | bool | `true` | Require API key authentication for HTTP API |
 
 When enabled, all API routes require a `Authorization: Bearer <key>` header.
-Auto-generates an API key on first startup if no keys exist.
+Auto-generates an API key on first startup if no keys exist, and **prints it into the log**. That
+printed form is not for production: set [`--api-key-file`](#--api-key-file) to have the worker keep
+its key in a 0600 file and never print it.
 
 ---
 
@@ -779,9 +826,11 @@ worker encrypts these columns before writing them:
   that did not encrypt until cleat#2328).
 - `workflow_instances`: `input`, `result`, `error_msg`, `error_code`,
   `error_op`, `cancellation_reason`, `query_state`.
-- `workflow_signals.payload`.
+- `workflow_signals.payload`, `.caller` (the caller: cleat#4514; READ, the write
+  site is `encryptTextColumnForStorage` in `engine/store_signals.go`).
 - `workflow_promises.result`, `.error_msg`.
-- `workflow_update_requests.payload`, `.result`, `.error_msg`.
+- `workflow_update_requests.payload`, `.result`, `.error_msg`, `.caller`
+  (cleat#4514; READ, `engine/store_promises.go`).
 - `workflow_schedules.input`.
 - `idempotency_keys.error_msg`.
 
@@ -798,8 +847,9 @@ encryption is on.
 `cleatctl reseal-payloads` (key rotation) re-seals `event_history` and,
 since cleat#3241, the six tables above -- `workflow_instances`,
 `workflow_signals`, `workflow_promises`, `workflow_update_requests`,
-`workflow_schedules`, `idempotency_keys` -- reported as their own sections
-in the command's output.
+`workflow_schedules`, `idempotency_keys` -- and, since cleat#4553, the change
+feed's `workflow_changes` -- reported as their own sections in the command's
+output.
 
 **A worker started without this flag refuses to start if this database has
 ever had it enabled (cleat#2324).** A sealed column carries no envelope or
@@ -865,6 +915,80 @@ the compacted state.
 ---
 
 ## Networking
+
+### --services-file
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | Path to a JSON file declaring services: url, grants, an optional path template and an operations allowlist |
+
+A workflow calls `h.DurableCall("priorauth", "GetCoverage", req)`, and the worker POSTs it to an address the **operator** declared; the workflow never
+supplies one. `--service-endpoints` declares the address alone (`name=url,name=url`, no row of its own). This file
+declares the address and what may be called there. The two are merged at boot, before `--ambiguity-lookup` and `--idempotency-key-ops` are
+validated, and a name in both is refused.
+
+```
+cleat-worker --services-file /etc/cleat/services.json
+```
+
+```json
+{"services": {
+  "billing":   {"url": "https://billing.internal", "grants": "open"},
+  "priorauth": {"url": "https://priorauth.internal/api", "grants": "required",
+                "path_template": "/v1/{operation}", "operations": ["GetCoverage"]}}}
+```
+
+| field | |
+|---|---|
+| `url` | required. `http` or `https`, with a host. **User-info, a query and a fragment are refused**: a URL is logged and hashed. |
+| `grants` | required. `"open"` means any tenant on the worker may call the service. `"required"` is **default-deny**: only a tenant the operator has granted the service with `cleatctl service-grant add` may call it; an ungranted tenant and a call with no tenant in context are refused permanently before any request, and a grant-table read failure is transient. A `--service-endpoints` entry is always `open` and this field does not apply to it. The mode is part of the boot hash, so two workers that differ only in a service's `grants` report different hashes. See [`docs/operations/egress-policy.md`](../operations/egress-policy.md#per-tenant-service-grants). |
+| `path_template` | optional. Default route: `{url}/call/{service}/{operation}`. With a template: `{url}` + the template with `{operation}` replaced by the escaped operation. It must start with `/`, contain exactly one `{operation}`, no `?`, `#`, `%`, `\`, space or control character, no other brace, and no `.` or `..` segment. **`operations` is then required.** |
+| `operations` | optional without a template. An allowlist: each entry within `[a-zA-Z0-9._-]`, not exactly `.` or `..`, no duplicate, not empty. A call to an operation outside it is a permanent error raised **before any request is sent**, in the call, the `--idempotency-key-ops` replay and the `--ambiguity-lookup` lookup. |
+| `loopback` | optional, default `false`. Permit the declared host into the **loopback** class (`127.0.0.0/8`, `::1/128`). Without it a file entry resolving to loopback is refused, and the refusal names this field (`loopback: false`). A `--service-endpoints` entry keeps the class-blind exemption and ignores this. |
+| `private` | optional, default `false`. Permit the declared host into the **private** class (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7`). The two classes are separate: `private: true` does not admit loopback, and neither admits a non-exemptible range such as `169.254.0.0/16`. |
+| `ca_file` | optional. Path to a PEM bundle of extra CAs for this service's TLS connections; the system roots plus this bundle are trusted. Read at boot: a file that cannot be read, or that holds no PEM certificate, is a boot error naming the entry. A relative path resolves against the worker process's working directory, not this file's directory. The bundle's **content digest** is what the boot hash carries. |
+| `timeout` | optional. A duration (`100ms`, `2s`); the client timeout for calls to this service, and the call uses the smaller of it and the worker's own call timeout. It must be positive and no larger than that call timeout, or the worker refuses it at boot. There is no `0` spelling for "use the worker's timeout": omit the field. |
+| `max_response_bytes` | optional, default 1 MiB. The response-body cap for a call, an `--idempotency-key-ops` replay and an `--ambiguity-lookup` lookup to this service. A body over it is a permanent error on a call and "cannot say" on a replay; a lookup cuts silently. Must be positive; this release states no upper bound. |
+| `credential_header` | optional. The header name the **operator credential** rides on every request to this service. Operator-named, and `Authorization` is allowed. It must be an RFC 7230 token and must not be one of the headers the worker sets itself (`Idempotency-Key`, `traceparent`, `Content-Length`, `Content-Type`, `Host`, `X-Cleat-Tenant`, `X-Cleat-Run-Id`, `X-Cleat-Workflow`), case-insensitively; both are boot errors. With no source it is a boot error too. READ, `checkServiceHeaderName`. |
+| `credential_file` | optional. A path the credential is read from **once at boot**. Exactly one of `credential_file` or `credential_env` is required when `credential_header` is set, and either one is a boot error without a `credential_header`. A file that cannot be read is a boot error naming the path. A relative path resolves against the worker process's working directory, not this file's directory (the same rule as `ca_file`). The value is **never** logged, put in an error, recorded or hashed: the boot hash carries the header name and a presence flag only. READ, `readServiceCredential` and `serviceDeclsCanonical`. |
+| `credential_env` | optional. The name of an environment variable the credential is read from once at boot. Same rules as `credential_file`. An unset variable is a boot error naming it. READ, `readServiceCredential`. |
+| `secrets` | optional. An allowlist of tenant secret names that this service's request bodies may reference. Absent means no allowlist (today's behaviour). Present means every `${secret:NAME}` in a request body must be listed, or the call is refused **permanently, before any dial**, in both the call and the `--idempotency-key-ops` replay. An entry must be a name the reference grammar can match (letters, digits, `.`, `_`, `-`, 1-128 characters) and must not repeat; an **empty list is accepted and permits nothing**, which is distinct from omitting the field. `--ambiguity-lookup` sends a fixed `{}` body and is not checked. MEASURED, `TestAReferenceOutsideTheServicesSecretsAllowlistIsRefusedBeforeDialling` and neighbours. |
+
+A service name in the file may contain only `[a-zA-Z0-9_-]` (the characters a workflow can name) and no dot.
+
+**What is refused at boot, each naming the entry:** a field this release does not know (`DisallowUnknownFields`; `tenant_auth_header` is
+refused by name because the design does not yet say where that header's own secret name is written — see the design's open question, not a later
+release's feature), a key spelled with the wrong case, a key that appears twice, a `null` value, data after the object, a file that cannot be read,
+is empty or names no service. For the fields above: a non-boolean `loopback`/`private`, a `ca_file` that cannot be read or holds no PEM
+certificate, a `timeout` that is not a duration or is zero/negative, a `timeout` above the worker's own call timeout, a `max_response_bytes` that is
+zero or negative, and for the credential: a header without exactly one source, a source without a header, a reserved or non-token header name, a
+source that cannot be read, and a value that is empty, whitespace-only, or holds a control byte (a trailing newline in a file included — the value
+is refused rather than trimmed). A refused credential value is never quoted in the error, because the boot error is logged. The loader's error text
+never contains the URL of an entry that carries user-info or a query. The released `--service-endpoints` messages are unchanged.
+
+**`--ambiguity-lookup` and the file.** The lookup operation now goes through the same URL builder as a call, which escapes it. A lookup operation
+that the escape would change (`/`, `?`, `#`, `%`, `;`, a space ...) or that is exactly `.` or `..` is refused at boot. For a service with an
+`operations` list, every `--ambiguity-lookup` operation and lookup operation, and every `--idempotency-key-ops` operation, must be listed.
+
+**The boot line.** The worker logs one Info line, `service declarations`, with `count`, the sorted names with each entry's `grants`, `loopback`,
+`private`, CA digest, `timeout`, `max_response_bytes`, credential header name and `secrets` allowlist, and `hash`: a SHA-256 over a canonical
+encoding of the resolved set (sorted by name; url, grants, path template, operations, loopback, private, the `ca_file` path and its content digest,
+timeout, `max_response_bytes`, whether the entry came from the flag, the credential header name, whether a credential is present, and the `secrets`
+list). **Every worker that serves a tenant must carry identical declarations; compare the hash.** A legacy URL's user-info password is removed
+before hashing; a legacy URL's query is hashed as written. **The credential value never enters the hash** — only its header name and a presence
+flag — and neither does the `credential_file` path or the `credential_env` variable name.
+
+**The hash changes on upgrade.** The canonical encoding gained these fields, so the boot hash differs from the previous release's for **every
+deployment that declares at least one service**, through either flag. (A deployment with no services at all canonicalises to zero bytes before and
+after, so its hash is unchanged.) During a rolling restart, old and new workers report different hashes for the same configuration, and that is not a
+declaration difference — it is the encoding, and it settles once every worker is on the new release.
+
+**Egress.** A file entry reaches a private address only when it says so: `loopback: true` admits `127.0.0.0/8` and `::1/128`, `private: true` admits
+`10/8`, `172.16/12`, `192.168/16`, `100.64/10` and `fc00::/7`, and neither admits a non-exemptible range. A `--service-endpoints` entry keeps the
+class-blind exemption by host name, as a documented compatibility exception. See
+[a registered service on a private address](../operations/egress-policy.md#a-registered-service-on-a-private-address).
+
+---
 
 ### --max-stream-readers
 
@@ -1543,7 +1667,7 @@ is set.
 
 | Type | Default | Description |
 |------|---------|-------------|
-| int | `30` | Days after which a **failed** workflow's event history is deleted (0 disables) -- a **done** workflow's is already gone at finalize, so this flag only does first-hand work for `failed` |
+| int | `30` | READ: default days and implicit ceiling for a **failed** workflow's event history (0 supplies no default or ceiling; tenant values can opt in) -- a **done** workflow's is already gone at finalize, so this flag only does first-hand work for `failed` |
 
 Deletes `event_history` rows for terminal workflows, but in practice that
 means `failed` ones: a `done` workflow's history is purged immediately at
@@ -1561,7 +1685,7 @@ the full story, including `terminated` and `dead_lettered`.
 
 | Type | Default | Description |
 |------|---------|-------------|
-| int | `0` (disabled) | Days to retain `workflow_instances` rows for terminal workflows (done/failed/terminated/cancelled) before permanently deleting them |
+| int | `0` (disabled) | READ: default days and implicit ceiling for terminal run records (done/failed/terminated/cancelled); 0 supplies no default or ceiling, and tenant values can opt in |
 
 Unlike `--retention-days`, this deletes the workflow's own record, not just
 its step-by-step event history: after this runs, a purged workflow no longer
@@ -1600,7 +1724,7 @@ finish on its own. The description above said `(done/failed/terminated)` until 2
 
 | Type | Default | Description |
 |------|---------|-------------|
-| int | `0` (disabled) | Days to retain `dead_lettered` `workflow_instances` rows before permanently deleting them, along with their `event_history`, signals and promises |
+| int | `0` (disabled) | READ: default days and implicit ceiling for dead-lettered run records and children; 0 supplies no default or ceiling, and tenant values can opt in |
 
 **A dead-lettered run has its own lifecycle and its own knob, deliberately.** It is the run an
 operator most wants to inspect afterwards, so it is not swept up with completed work:
@@ -1880,8 +2004,9 @@ RLS context. Nothing is exempt from a policy and nothing has to be granted — a
 which point leaving a non-default tenant's work unexecuted by default stopped
 being caution and became a surprise.
 
-**With one tenant this costs one query per tick** — the tenant list — and
-nothing else changes. Set it to `false` to hold a worker to its own tenant.
+**With one tenant this costs one query per tick** — the tenant list. It also
+makes the idle backoff count passes over the list (see `--idle-pass-period`).
+Set it to `false` to hold a worker to its own tenant.
 
 Their **schedules** are the other half, and this flag covers both. The firing
 loop reads due schedules tenant by tenant, each read under that tenant's own RLS
@@ -1989,6 +2114,88 @@ not which tenants get served.
 The default sits above the batch sizes a dispatch tick usually asks for, so in
 the common case the limit fills before the ceiling is reached and the ceiling
 costs nothing. `0` uses the default.
+
+### --idle-pass-period
+
+| Type | Default | Description |
+|------|---------|-------------|
+| duration | `30s` | How long an idle worker that claims across tenants sleeps after a completed empty pass over every tenant it claims for |
+
+`--idle-pass-period` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant.
+
+An idle worker sleeps only after a completed empty pass over every tenant it
+claims for. That is every tenant, the worker's own included, and a deployment
+with one tenant (READ: `listTenantsToServe` returns `ListTenantIDs`, every
+non-suspended tenant, and a one-tenant tick completes a pass). A pass that is not finished goes straight on to the next
+`--claim-tenants-per-tick` tenants with no sleep. The first five completed empty
+passes sleep 1x to 5x `--poll`; from the sixth on the sleep is this period.
+Before cleat#3552 the worker slept after every chunk of tenants, so one pass
+over many tenants took minutes of sleeping and a lone busy tenant was starved.
+
+`0` restores the per-tick backoff (up to 6x `--poll`). A negative value is
+refused at startup. A period at or below `--poll` makes an idle worker sweep
+every tenant almost continuously.
+
+How it behaves (DERIVED from `recordTick` and the dispatch loop's idle branch):
+
+- A tick that finds work restarts the pass. While any tenant gets work at least
+  once per pass, the worker never completes a pass and sweeps every tenant
+  back to back. That is what serves a lone busy tenant.
+- A wake (a PostgreSQL NOTIFY, a finished child, a timer this worker suspended)
+  resets the backoff to its first step, so it costs up to SIX passes, not one:
+  a whole pass, a sleep of 1x `--poll`, another pass, and so on through the
+  5x `--poll` step, then a sixth pass before the worker sleeps the period. At
+  the defaults that is about 6 x N / `--claim-tenants-per-tick` ticks within
+  about 7.5 s of sleeping, plus the passes' own time (DERIVED from the idle
+  branch of `dispatchLoop`, which sets `idleTicks = 0` on every wake; the T2
+  test `TestTheIdleBackoffCountsPassesInTheLoop` pins six passes of three ticks
+  twice over). On PostgreSQL every run that finishes a step anywhere in the
+  cluster sends a NOTIFY on the shared channel and wakes every idle worker, so
+  in a cluster with steady activity an idle worker may never reach the period
+  sleep and sweeps every tenant every few seconds (DERIVED, NOT measured).
+- The dispatch loop's health check allows `period/6 + --poll` per interval in
+  this mode, so a wedged dispatch loop is reported after about one period plus
+  6x `--poll` (33 s at the defaults), not 3 s (READ: `dispatchHealthInterval`).
+- The dispatch tick also drives the memory controller (READ: `dispatchLoop`).
+  A worker below its `--concurrency` limit that finds nothing new to claim
+  ticks once per period in this mode. On it, sending held runs back at the
+  memory hard limit can happen up to one period late, and the memory,
+  concurrency-limit, queue-depth and wasm-cache gauges can be up to one period
+  old. A worker at its `--concurrency` limit waits for a slot at `--poll` and is
+  not affected.
+- After a worker dies, a surviving worker claims the reclaimed runs at its next
+  tick. The worker whose reaper reclaimed them is woken at once (cleat#4719, READ:
+  `reapOnce` sends `reclaimWakeCh`, which the idle wait in `dispatchLoop` reads).
+  Any other idle worker in this mode can take up to one period after the
+  reclaim, because a reclaim sends no NOTIFY and wakes no other worker's loop (READ:
+  `ReapStaleInstances`, `notifyTerminal`).
+- A cordon (`POST /api/admin/drain`) only sets a flag and wakes nothing. An idle
+  worker that holds runs sends them back at its next tick, so
+  `GET /api/admin/drain` can report `complete` up to one period later than
+  before (READ: `handleDrainStart`, and the drain branch at the top of
+  `dispatchLoop`). SIGTERM is not affected: `gracefulShutdown` sends held runs
+  back itself.
+- On PostgreSQL, a worker on a connection that bypasses the row policies notices
+  a second tenant created after it started, and stops, within up to one period
+  once idle (READ: `checkRuntimeTenantIsolation`). See
+  `docs/explanation/postgresql-schema.md`.
+
+**What a long period costs.** On SQL Server, and on PostgreSQL when the listener
+is down or disabled, a new run in an idle tenant waits up to one period. On
+PostgreSQL with the listener up the same wait applies to a notification the
+listener lost, to a timer due in a tenant another worker suspended, and to a
+restart. MEASURED on cleat#3552 (comments 7331705118 and 7343331803, the later
+one winning where they differ), first notice of a new run in an idle tenant at
+N=200: PostgreSQL without a wake, mean 16.1 s, worst 29.8 s, from ONE run; SQL
+Server, mean 16.4 s, worst 29.4 s over 3 repeats, all-trials figures, most idle
+trials under host load above 4 (4 clean trials of 24); against `develop`'s 38.4 s
+and 38.5 s.
+
+The idle cost grows as N divided by the period (DERIVED, not measured): about
+130 statements per second at N=1,000 and 30 s on PostgreSQL, against a flat 21.8;
+on SQL Server 7 batches per tenant visit x N / period, so about 46 batches per
+second at N=200 in the steady state (about 1.3x the flat 36) and about 230 at
+N=1,000 (about 6x). A deployment that wants the flat cost sets a longer period.
 
 ### Why SQL Server's opt-in exists, and what it still does
 
@@ -2147,6 +2354,84 @@ starting the worker.
 Example:
 
     cleat-worker --db "postgres://..." --generate-api-key "00000000-0000-0000-0000-000000000000"
+
+### --api-key-file
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | Path to the tenant API key: read when the file exists, created mode 0600 when it does not, and never printed |
+
+The worker owns its tenant API key. With this flag, at startup:
+
+- **The file exists** → the worker reads it once and logs the path, never the value. It does not
+  authenticate with the key itself: the file is written for the applications that read the same
+  path. The worker does check that the key still resolves on its connection, and logs an error
+  naming the path and how to recover if it does not (revoked, expired, or a restored database).
+- **The file is absent** → the worker generates a key for its own (default) tenant, registers it,
+  and writes it to the path mode `0600`. The value is never printed; the log says only that a key
+  was created and where. If registering fails, the worker exits without leaving a file.
+- **The file is readable by group or other** (any bit in `0077`) → startup is **refused**, naming
+  the path and the mode. `0600` or stricter (`0400`) is accepted.
+
+The key is for the worker's **own tenant**, which is the default tenant: there is no `--tenant-id`.
+The flag needs `--api-addr` and `--require-auth` (on by default), because the key exists to
+authenticate that API; without them the worker warns that the flag has no effect and creates
+nothing. The file's shape is still checked in that case, so an unreadable or group-readable file
+is refused even when the key would not be used.
+
+**Ownership matters as much as the mode.** The file must be owned by the user the worker runs as,
+with no group or other bit. `0600` on a file another user owns is still unreadable to the worker.
+On Kubernetes, a Secret mounted with `defaultMode:` is root-owned, so under the Helm chart's
+defaults (`runAsUser: 1000`) the worker cannot read it; and the `0440` + `fsGroup` pattern this
+repo documents for [`CLEAT_SECRET_MASTER_KEY_FILE`](../how-to/use-secrets.md#file-permissions) is
+refused by this check, because a group bit is exactly what it refuses. A shape that produces the
+required ownership is an initContainer that copies the Secret into an `emptyDir` as the worker's
+uid:
+
+```yaml
+initContainers:
+  - name: api-key
+    image: <the worker image>
+    command: ["install", "-m", "0400", "-o", "1000", "-g", "1000", "/secret/api-key", "/run/cleat/api-key"]
+    volumeMounts:
+      - {name: api-key-secret, mountPath: /secret, readOnly: true}
+      - {name: api-key, mountPath: /run/cleat}
+```
+
+That ownership and `defaultMode`/`fsGroup` behaviour is read from Kubernetes' and Docker's
+documentation, not measured against a cluster; check it with
+`kubectl exec <pod> -- stat -c '%u %a' /run/cleat/api-key` (want `1000 400`) before relying on it.
+The same rule catches the more common shapes: a bind-mounted file is owned by whoever created it
+on the host, and a fresh named Docker volume is mounted root-owned while the worker image runs as
+the unprivileged `cleat` user.
+
+Other properties, each of which an operator will otherwise learn the hard way:
+
+- **The directory must already exist and be writable by the worker.** The worker creates the file,
+  not the directory; a missing or unwritable directory is refused at startup, naming it, before any
+  database work. That ordering is deliberate: the worker registers the key before it writes the
+  file, so failing later would mint a live key whose value is recorded nowhere, once per boot.
+- **The file is the only copy of the key.** The database stores only its SHA-256. Persist the path
+  on a volume, and treat losing the file as losing the key: generate a new one with
+  `--generate-api-key` and write it to the path, or delete the file and restart so the worker
+  creates and registers one.
+- **One writer.** Two workers starting against the same absent path race; the loser exits asking
+  for a restart, which then finds the file and uses it.
+- **The file is read once, at startup.** Nothing re-reads it on `SIGHUP` (only the payload and
+  secret key rings reload: see [use-secrets.md](../how-to/use-secrets.md)). The consumers that read the same
+  path, such as the fullstack proxy's `CLEAT_API_KEY_FILE`, also read it at startup, so rotating
+  the key means *replace the file and restart the worker and its consumers*.
+
+**What the liveness check proves, and what it does not.** At startup with an existing file the
+worker asks the database the same question its auth middleware asks of a bearer token: does this
+key resolve to a live key for this tenant? It hashes the value with surrounding whitespace trimmed
+(what `$(cat <path>)` and the proxy present), so a file written with `echo` verifies the same way it
+authenticates. A failure is logged as an error naming the path, because every app reading the same
+file would otherwise get `401` with nothing in the worker's log to explain it. It cannot prove the
+key works for *your* app; it proves the key resolves on this worker's connection, for this tenant.
+The operator's own check is one command:
+
+    curl -H "Authorization: Bearer $(cat <path>)" http://<worker>:8080/api/workflows
 
 ## Observability / OpenTelemetry
 

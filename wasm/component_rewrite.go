@@ -121,6 +121,14 @@ var WitToEnvImport = map[string]map[string]string{
 		"durable-delete-cron":   "cleat_delete_cron",
 		"durable-list-crons":    "cleat_list_crons",
 	},
+	// cleat#4539, the Python half: the wait a plugin claims. Both names are
+	// existing "env" exports (engine/wasmtime_hostfuncs_workflow.go:282-359);
+	// without these rows a componentized Python workflow that calls either one
+	// carries an unsatisfied import and fails at instantiation.
+	"cleat:host-calls/durable-wait": {
+		"durable-wait-for-event":           "cleat_wait_for_event",
+		"durable-wait-for-event-resumable": "cleat_wait_for_event_resumable",
+	},
 }
 
 // envModule is the canonical "env" module name imported by the engine.

@@ -1,6 +1,10 @@
 package kvstore
 
-import "github.com/cleat-team/cleat/plugin"
+import (
+	"fmt"
+
+	"github.com/cleat-team/cleat/plugin"
+)
 
 // upsertKV creates or overwrites a key's row with per-dialect atomicity.
 //
@@ -50,6 +54,62 @@ WHEN MATCHED THEN UPDATE SET
 WHEN NOT MATCHED THEN INSERT (tenant_id, [key], value)
 VALUES (source.tenant_id, source.[key], source.value)
 OUTPUT INSERTED.version;`,
+}
+
+// The three token/write dedup statements. They are plain constants, not a
+// plugin.Query, because their text is identical on all three dialects: none
+// carries a construct the dialects spell differently (no LIMIT, ON CONFLICT,
+// RETURNING, OUTPUT or interval literal). The adapter rebinds $N for MySQL and
+// SQL Server, and placeholder numbers run in TEXT ORDER ($1, $2, $3 read left
+// to right), because the MySQL rebind maps them to positional ? in the order
+// they appear. A numbering that disagreed with that order would bind correctly
+// on PostgreSQL and SQL Server and silently swap the arguments on MySQL.
+//
+// The sweep below is a plugin.Query precisely BECAUSE it carries an interval
+// literal, which the dialects spell differently.
+const (
+	// insertDedupTokenSQL is FIRST statement of a guarded write. `result` is
+	// left NULL until the write has an answer; a committed token with a NULL
+	// result cannot happen by construction (the token update and the write
+	// share one transaction) and replayStoredResult treats it as an error
+	// rather than returning a zero answer.
+	insertDedupTokenSQL = `INSERT INTO kv_dedup (tenant_id, token) VALUES ($1, $2)` //nolint:gosec // G101: a statement naming a column, not a credential.
+
+	// updateDedupResultSQL stores the whole response struct, not just a
+	// version: a replay must answer created/found/conflict as the first call
+	// did, and a stored version alone would make a replay of a create answer
+	// created:false.
+	updateDedupResultSQL = `UPDATE kv_dedup SET result = $1 WHERE tenant_id = $2 AND token = $3`
+
+	// selectDedupResultSQL reads one tenant's token. The tenant predicate is
+	// load-bearing on MySQL, where it is the only scoping layer, and a second
+	// layer on PostgreSQL and SQL Server.
+	selectDedupResultSQL = `SELECT result FROM kv_dedup WHERE tenant_id = $1 AND token = $2`
+)
+
+// deleteExpiredDedupTokensSQL is the sweep (background.go).
+//
+// THE CUTOFF IS A SQL-SIDE INTERVAL, not a bound Go time, and it is per
+// dialect. A bound time.Time reaches MySQL as a UTC wall-clock literal, and
+// MySQL interprets a TIMESTAMP/DATETIME literal in the SESSION's time zone
+// before comparing -- so a Go-bound cutoff shifts the effective age threshold
+// by the session offset and can delete a token hours before its retention.
+// engine/store_intent.go:592-640 documents that bias and notes nothing in the
+// tree pins the MySQL session time_zone. Evaluating NOW() (or the dialect's
+// UTC equivalent) in the same session as the column makes the comparison
+// session-consistent by construction, which is also the shape
+// plugins/eventstore/queries.go:132-134 uses for its retention. The bias is
+// READ from engine/store_intent.go; the fix is MEASURED by
+// TestTheSweepKeepsTokensByAgeOnEveryDialect -- on PostgreSQL locally, and on
+// MySQL and SQL Server in the multi-db CI job, where that test's dialect arms
+// run rather than skip.
+//
+// The retention is built from dedupRetentionDays (background.go), so the SQL
+// literal and the Go constant cannot drift.
+var deleteExpiredDedupTokensSQL = plugin.Query{
+	Default: fmt.Sprintf(`DELETE FROM kv_dedup WHERE created_at < now() - interval '%d days'`, dedupRetentionDays),
+	MySQL:   fmt.Sprintf(`DELETE FROM kv_dedup WHERE created_at < NOW(6) - INTERVAL %d DAY`, dedupRetentionDays),
+	MSSQL:   fmt.Sprintf(`DELETE FROM kv_dedup WHERE created_at < DATEADD(day, -%d, SYSUTCDATETIME())`, dedupRetentionDays),
 }
 
 var updateKVReturning = plugin.Query{

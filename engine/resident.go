@@ -74,6 +74,7 @@ const (
 	residentEndedCancelled  = "cancelled"      // the run's context ended while parked
 	residentEndedEvicted    = "evicted"        // the set sent the run back (see the eviction reasons)
 	residentEndedWoke       = "woke"           // a signal wait's recheck found a delivery: the call reads and consumes it
+	residentEndedUpdate     = "update"         // a held resumable WaitForEvent slice's recheck found a pending update: its loop claims and takes it (cleat#4750)
 	residentEndedRecheckErr = "recheck_failed" // a signal wait's recheck could not tell, so the hold ended as a refusal and the run suspends
 )
 
@@ -83,6 +84,12 @@ const (
 	residentRecheckNone  = "none"
 	residentRecheckError = "error"
 )
+
+// recheckKindUpdate is the KIND of the recheck a held resumable WaitForEvent slice runs against the update store (cleat#4750), the second series on
+// cleat_resident_rechecks_total. It is deliberately NOT named with the residentRecheck prefix: TestEveryResidencyLabelValueTheEngineRecordsHasAStartUpZero collects
+// the constants with that prefix as recheck RESULTS, and "update" is a kind, not a result — naming it that way would demand a {result="update"} series the engine
+// never records. It shares its value with the wakeUpdate kind's name on purpose: both are "the update store", read by the same call.
+const recheckKindUpdate = "update"
 
 // The reasons a parked run is sent back, exported because the worker names them when it evicts.
 const (
@@ -117,7 +124,8 @@ type ResidencyConfig struct {
 	DeadlineMargin time.Duration
 	// RecheckInterval is how often a held SIGNAL wait asks the store whether its delivery has arrived. The worker sets it to --poll, so on a dialect with no NOTIFY a held run waits at most one
 	// interval for its signal. On Postgres the NOTIFY listener calls Nudge, which makes the recheck run at once, and this interval is the backstop that finds what a lost nudge would. Zero means signal waits are not held, which is
-	// the safe reading of an unset field. Each recheck is one store read per awaited name per held run, bounded by MaxRuns; it is not a claim check (that runs once, when the wait ends).
+	// the safe reading of an unset field. Each recheck is one store read per awaited name per held run, bounded by MaxRuns; a held RESUMABLE WaitForEvent slice's recheck adds one
+	// read of the pending updates (cleat#4750). It is not a claim check (that runs once, when the wait ends).
 	RecheckInterval time.Duration
 	// NudgeMinInterval is the least time between two rechecks of one held signal wait when a Nudge is what triggers them (the interval tick is not limited by it). Nudge is driven by
 	// the worker's NOTIFY listener, whose channel carries EVERY dispatch wake-up (a start, a completion, a signal: eleven write paths), so without a floor a write-heavy database would
@@ -252,8 +260,37 @@ func NewResidentSet(cfg ResidencyConfig) (*ResidentSet, error) {
 	// The budget is a fixed fact of the set, so it is recorded once here and the charged figure moves with each hold (cleat#4377).
 	if m := cfg.Metrics; m != nil && cfg.MaxRuns > 0 && cfg.MemoryBudgetBytes > 0 {
 		m.AddResidentMemoryBudget(context.Background(), int64(cfg.MemoryBudgetBytes))
+		// And every series it can emit at 0, so a worker that has held nothing says so instead of leaving the series out (cleat#4474).
+		m.StartResidentSeriesAtZero(context.Background(), residentStartUpSeries())
 	}
 	return &ResidentSet{cfg: cfg, parked: map[*residentSlot]struct{}{}, nudge: make(chan struct{})}, nil
+}
+
+// residentStartUpSeries is every series the residency counters can emit, by the label values resident.go records. It is what a set with residency on starts at zero. The pairs are the
+// ones a wait can actually produce, not a cross product: only a timer and a signal wait can be held, so only they have outcomes; only a signal wait is rechecked, so only it can end
+// "woke" or "recheck_failed"; and a kind with no wake source is refused for its kind and for nothing else. A pair left out would reappear as the gap this exists to close, so
+// TestEveryResidencyLabelValueTheEngineRecordsHasAStartUpZero reads the constants above and fails on a value that is in none of these lists.
+func residentStartUpSeries() prometheus.ResidentSeries {
+	var s prometheus.ResidentSeries
+	timer, signal := wakeTimer.String(), wakeSignal.String()
+	for _, outcome := range []string{residentEndedDeadline, residentEndedCancelled, residentEndedEvicted} {
+		s.Parks = append(s.Parks, [2]string{timer, outcome}, [2]string{signal, outcome})
+	}
+	s.Parks = append(s.Parks, [2]string{signal, residentEndedWoke}, [2]string{signal, residentEndedUpdate}, [2]string{signal, residentEndedRecheckErr})
+	for _, reason := range []string{residentRefusedLanguage, residentRefusedWindow, residentRefusedCount, residentRefusedMemory, residentRefusedPressure, residentRefusedDraining, residentRefusedCode, residentRefusedDeadline} {
+		s.Refusals = append(s.Refusals, [2]string{timer, reason}, [2]string{signal, reason})
+	}
+	s.Refusals = append(s.Refusals, [2]string{signal, residentRefusedKind})
+	for _, kind := range []wakeKind{wakePromise, wakeChild, wakeUpdate} {
+		s.Refusals = append(s.Refusals, [2]string{kind.String(), residentRefusedKind})
+	}
+	for _, result := range []string{residentRecheckFound, residentRecheckNone, residentRecheckError} {
+		s.Rechecks = append(s.Rechecks, [2]string{signal, result})
+		// The update read a held resumable WaitForEvent slice runs (cleat#4750): its own kind, the same three results.
+		s.Rechecks = append(s.Rechecks, [2]string{recheckKindUpdate, result})
+	}
+	s.Evictions = []string{ResidentEvictedShutdown, ResidentEvictedPressure, ResidentEvictedCode}
+	return s
 }
 
 // DearestResidentInstanceBytes is the largest per-language charge in the default table. The worker uses it for the one case with no better number: a host whose memory
@@ -363,6 +400,18 @@ type ResidentRunInfo struct {
 	// run suspends instead, and a suspension writes the state. nil means the handle cannot publish: a run with NO query state is still held (there is nothing to publish), and
 	// a run WITH some is refused, so an omission fails closed and never silent.
 	PublishState func(ctx context.Context, state map[string]string) error
+	// MarkHeld and ClearHeld (cleat#4275) record in the store that this run is held, and clear it. MarkHeld is called at hold admission, after PublishState, and an error REFUSES the
+	// hold. ClearHeld is called when a hold ends, before ClaimCheck, and an error suspends the run instead of resuming it. Both fenced on the run's claim by the store. Either nil, or
+	// only one of the two set, means the run is held with no marker, which is the safe reading: it is reclaimed at the ordinary window.
+	MarkHeld  func(ctx context.Context) error
+	ClearHeld func(ctx context.Context) error
+	// HoldAdmitted and HoldEnded (cleat#4684) tell the worker when a run stops and starts counting against its executing limit. HoldAdmitted is called once, after the hold is
+	// admitted (the run is in the set). HoldEnded is then called EXACTLY once however the hold ends, after the run has left the set and BEFORE its limits restart. With woke=true
+	// (parkWoke or parkDeadline) it may block until the worker has an executing slot, and an error sends the run back: it suspends, at the cost of one replay. With woke=false
+	// (evicted, drained, cancelled, recheck failed) it does not block and its error is ignored. Set both or neither: a handle with only one of them set calls neither, so a count
+	// can never be raised without being lowered. Independent of MarkHeld/ClearHeld, which a worker with the fast path off leaves nil.
+	HoldAdmitted func()
+	HoldEnded    func(ctx context.Context, woke bool) error
 }
 
 // ResidentRun is one run's handle on the set: it is the engine's wakeSource for that run, and carries what Wait does not receive.
@@ -458,6 +507,21 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 		m.AddResidentRuns(ctx, 1)
 		m.AddResidentMemoryCharged(ctx, int64(cost))
 	}
+	gated := r.info.HoldAdmitted != nil && r.info.HoldEnded != nil
+	admitted, endedHold := false, false
+	if gated {
+		// A safety net, not the path: a panic between here and the HoldEnded call below (a signal wait's Recheck is store code) must not leave the worker's held count raised for
+		// the rest of the process, which would make it over-claim by one for ever. Installed BEFORE HoldAdmitted and armed only once it has returned, so a panic inside
+		// HoldAdmitted cannot lower a count it never raised.
+		defer func() {
+			if admitted && !endedHold {
+				endedHold = true
+				_ = r.info.HoldEnded(context.Background(), false)
+			}
+		}()
+		r.info.HoldAdmitted()
+		admitted = true
+	}
 
 	outcome, ended := parkRefused, residentEndedCancelled
 	if req.Kind == wakeSignal {
@@ -479,9 +543,8 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	s.bytes -= cost
 	reason := slot.reason
 	s.mu.Unlock()
-	// However the hold ended, the segment it was in is over: restart the limits (and the fence), so that the work after the wake, or the unwind of a run that
-	// was sent back, has a segment's worth of time and not what was left when the run was paused.
-	resume(true)
+	// The set's gauges and the hold's record come down WITH the set's own counts, before the gate (cleat#4684): a run waiting at the gate is no longer in the set and no longer
+	// charged to its budget. Its instance is still live, which is a risk the worker's docs name, not something these gauges say.
 	if m := s.cfg.Metrics; m != nil {
 		m.AddResidentRuns(ctx, -1)
 		m.AddResidentMemoryCharged(ctx, -int64(cost))
@@ -490,6 +553,18 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 			m.RecordResidentEviction(ctx, reason)
 		}
 	}
+	if gated {
+		// The wake gate (cleat#4684): a run whose wait ended with a wake blocks here until the worker has an executing slot for it. It is BEFORE resume(true), so the wait for a slot
+		// is not charged to the limits that restart there. An error, or a context that ended, sends the run back (parkRefused: it suspends, one replay), never a resume.
+		woke := outcome == parkWoke || outcome == parkWokeUpdate || outcome == parkDeadline
+		endedHold = true // BEFORE the call: a panic inside HoldEnded must not make the backstop lower the count a second time
+		if err := r.info.HoldEnded(ctx, woke); woke && err != nil {
+			outcome = parkRefused
+		}
+	}
+	// However the hold ended, the segment it was in is over: restart the limits (and the fence), so that the work after the wake, or the unwind of a run that
+	// was sent back, has a segment's worth of time and not what was left when the run was paused.
+	resume(true)
 	return outcome
 }
 
@@ -524,6 +599,10 @@ func (s *ResidentSet) nudgeChan() <-chan struct{} {
 // AWAY and then every RecheckInterval, all inside this one hold, and it ends when the recheck finds a delivery (parkWoke), the deadline passes (parkDeadline), the run's context ends,
 // the set sends the run back, or the recheck cannot tell (a refusal, so the run suspends and a later claim reads the store itself).
 //
+// A wait that ALSO supplies RecheckUpdate — a slice of a resumable WaitForEvent (cleat#4750) — runs it on the same ticks, after Recheck found no signal (a real delivery wins, as it
+// does at an expiry). An update found ends the hold with parkWokeUpdate: the call returns its timed-out word and its own loop claims, where check F takes the update. That read is
+// recorded under its own kind, recheckKindUpdate, so the signal series keeps its meaning.
+//
 // The first recheck is the ordering that closes the lost-wakeup window: the call read the store, then asked to be held, and a signal committed between those two is found here and not
 // missed until the next tick. It is the same shape as the cache check at admission (a check made after the thing that could make it stale is registered), and it is run before the
 // first timer is armed so that a delivery that is already there never waits an interval.
@@ -532,8 +611,7 @@ func (s *ResidentSet) nudgeChan() <-chan struct{} {
 // wall-clock ceiling on every tick. The ticks are rechecks, not returns.
 func (r *ResidentRun) holdForSignal(ctx context.Context, req parkRequest, slot *residentSlot, remaining time.Duration) (parkOutcome, string) {
 	s := r.set
-	recheck := func() (found bool, err error) {
-		found, err = req.Recheck(ctx)
+	recordRecheck := func(kind string, found bool, err error) {
 		if m := s.cfg.Metrics; m != nil {
 			result := residentRecheckNone
 			switch {
@@ -542,9 +620,31 @@ func (r *ResidentRun) holdForSignal(ctx context.Context, req parkRequest, slot *
 			case found:
 				result = residentRecheckFound
 			}
-			m.RecordResidentRecheck(ctx, req.Kind.String(), result)
+			m.RecordResidentRecheck(ctx, kind, result)
 		}
-		return found, err
+	}
+	// recheck runs the signal read and, for a wait that watches updates too, the update read when the signal found nothing. It reports whether the hold is over and why.
+	recheck := func() (parkOutcome, string, bool) {
+		found, err := req.Recheck(ctx)
+		recordRecheck(req.Kind.String(), found, err)
+		switch {
+		case err != nil:
+			return parkRefused, residentEndedRecheckErr, true
+		case found:
+			return parkWoke, residentEndedWoke, true
+		}
+		if req.RecheckUpdate == nil {
+			return 0, "", false
+		}
+		found, err = req.RecheckUpdate(ctx)
+		recordRecheck(recheckKindUpdate, found, err)
+		switch {
+		case err != nil:
+			return parkRefused, residentEndedRecheckErr, true
+		case found:
+			return parkWokeUpdate, residentEndedUpdate, true
+		}
+		return 0, "", false
 	}
 	if ctx.Err() != nil {
 		return parkRefused, residentEndedCancelled
@@ -552,10 +652,8 @@ func (r *ResidentRun) holdForSignal(ctx context.Context, req parkRequest, slot *
 	// Fetched BEFORE the first recheck (see nudgeChan), and again before every later one.
 	nudge := s.nudgeChan()
 	lastCheck := s.cfg.clock.Now()
-	if found, err := recheck(); err != nil {
-		return parkRefused, residentEndedRecheckErr
-	} else if found {
-		return parkWoke, residentEndedWoke
+	if out, why, done := recheck(); done {
+		return out, why
 	}
 	deadline, releaseDeadline := s.cfg.clock.After(remaining)
 	defer releaseDeadline()
@@ -563,14 +661,7 @@ func (r *ResidentRun) holdForSignal(ctx context.Context, req parkRequest, slot *
 	again := func() (parkOutcome, string, bool) {
 		nudge = s.nudgeChan()
 		lastCheck = s.cfg.clock.Now()
-		found, err := recheck()
-		switch {
-		case err != nil:
-			return parkRefused, residentEndedRecheckErr, true
-		case found:
-			return parkWoke, residentEndedWoke, true
-		}
-		return 0, "", false
+		return recheck()
 	}
 	// gap is armed when a nudge arrived inside NudgeMinInterval of the last recheck. While it is, the nudge channel is not watched (nudge is nil): the recheck that ends the gap reads
 	// everything committed before it, so the nudges in between are answered by that one read.

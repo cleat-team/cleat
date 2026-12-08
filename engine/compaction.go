@@ -98,6 +98,8 @@ const (
 	// 37, because 36 is CallAttemptFailed and the numbers are a stored format:
 	// a code that already means something must never be reused.
 	EventCodeCallRetryRefused = 37
+	// 38, the next free number (cleat#4691): a cancel poll that answered true.
+	EventCodeCancellationObserved = 38
 )
 
 // EventCodeSleep (1) is defined above but has no corresponding EventType
@@ -124,6 +126,7 @@ var eventTypeToCode = map[EventType]int{
 	EventTypeUpdateHandler:         EventCodeUpdateHandler,
 	EventTypeUpdateReceived:        EventCodeUpdateReceived,
 	EventTypeUpdateCompleted:       EventCodeUpdateCompleted,
+	EventTypeCancellationObserved:  EventCodeCancellationObserved,
 	EventTypeStateMutation:         EventCodeStateMutation,
 	EventTypeAwaitAnyChild:         EventCodeAwaitAnyChild,
 	EventTypePollChild:             EventCodePollChild,
@@ -163,6 +166,7 @@ var codeToEventType = map[int]EventType{
 	EventCodeUpdateHandler:         EventTypeUpdateHandler,
 	EventCodeUpdateReceived:        EventTypeUpdateReceived,
 	EventCodeUpdateCompleted:       EventTypeUpdateCompleted,
+	EventCodeCancellationObserved:  EventTypeCancellationObserved,
 	EventCodeStateMutation:         EventTypeStateMutation,
 	EventCodeAwaitAnyChild:         EventTypeAwaitAnyChild,
 	EventCodePollChild:             EventTypePollChild,
@@ -265,6 +269,13 @@ type CompactedEvent struct {
 	// UpdateInterruptsWait mirrors EventRecord.UpdateInterruptsWait on an update_received (cleat#4511). A compaction that dropped it would turn the pair it
 	// marks back into the ambiguous one on the first replay of a compacted history, and the update would be handed to no poll.
 	UpdateInterruptsWait bool `json:"uiw,omitempty"`
+	// Caller mirrors EventRecord.Caller on a signal_received delivery and on an update_received (cleat#4514), as a STRING for the reason that field gives
+	// (the compaction state is jsonb on PostgreSQL and json on MySQL, which rewrite a nested object). A compaction that dropped it would lose the
+	// caller of every compacted delivery and update, and nothing else would notice.
+	Caller string `json:"cl,omitempty"`
+	// CancelPollOrdinal mirrors EventRecord.CancelPollOrdinal on a cancellation_observed (cleat#4691). A compaction that dropped it would hand the record to
+	// the FIRST cancel poll at its step position on the first replay of a compacted history, and the guest would see the cancel too early.
+	CancelPollOrdinal int `json:"cpo,omitempty"`
 
 	// ErrNonRetryable mirrors EventRecord.ErrNonRetryable for a call event
 	// (call or call_heartbeat -- both use EventTypeCall). Its omission here
@@ -656,6 +667,7 @@ func extractCompactionStateFrom(prev *CompactionState, events []EventRecord) (*C
 			// another workflow with the same name replayed as the recorded one. The store keeps it in the run_id column, and the event checksum does not read it for a
 			// signal, so capturing it changes no hash. Empty for a delivery.
 			ce.RunID = ev.RunID
+			ce.Caller = ev.Caller
 		case EventTypeDefer:
 			ce.DeferID = ev.DeferID
 			ce.DeferDesc = ev.DeferDescription
@@ -734,6 +746,11 @@ func extractCompactionStateFrom(prev *CompactionState, events []EventRecord) (*C
 			ce.PromiseID = ev.UpdateRequestID
 			ce.Request = ev.UpdatePayload
 			ce.UpdateInterruptsWait = ev.UpdateInterruptsWait
+			ce.Caller = ev.Caller
+		case EventTypeCancellationObserved:
+			// The reason the guest was told, and which poll at this step position it was (cleat#4691).
+			ce.Response = ev.Response
+			ce.CancelPollOrdinal = ev.CancelPollOrdinal
 		case EventTypeUpdateCompleted:
 			ce.PromiseName = ev.UpdateHandlerName
 			ce.PromiseID = ev.UpdateRequestID
@@ -897,6 +914,7 @@ func buildFullHistoryFromCompaction(tail []EventRecord, cs *CompactionState) []E
 			rec.Op = ce.Op
 			rec.Response = ce.Response
 			rec.RunID = ce.RunID
+			rec.Caller = ce.Caller
 		case EventCodeDefer:
 			rec.DeferID = ce.DeferID
 			rec.DeferDescription = ce.DeferDesc
@@ -952,6 +970,10 @@ func buildFullHistoryFromCompaction(tail []EventRecord, cs *CompactionState) []E
 			rec.UpdateRequestID = ce.PromiseID
 			rec.UpdatePayload = ce.Request
 			rec.UpdateInterruptsWait = ce.UpdateInterruptsWait
+			rec.Caller = ce.Caller
+		case EventCodeCancellationObserved:
+			rec.Response = ce.Response
+			rec.CancelPollOrdinal = ce.CancelPollOrdinal
 		case EventCodeUpdateCompleted:
 			rec.UpdateHandlerName = ce.PromiseName
 			rec.UpdateRequestID = ce.PromiseID

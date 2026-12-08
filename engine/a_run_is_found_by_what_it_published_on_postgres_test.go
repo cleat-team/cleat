@@ -180,3 +180,59 @@ func explainText(t *testing.T, ctx context.Context, conn *sql.Conn, query string
 	}
 	return b.String()
 }
+
+// cleat#4541: `state_in` is an OR of the containment test the GIN index serves, so an operator's index still
+// helps it (a BitmapOr); `state_ne` and `state_not_in` are negations, which no GIN index answers. The how-to says
+// exactly that, and this is what it rests on: the plan of the statement the store builds, with the index
+// present, for each form.
+func TestAnInFilterUsesTheIndexAndANegationDoesNot(t *testing.T) {
+	db := testDB(t)
+	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() {
+		testutil.CleanupPostgresTestData(t, db)
+		_, _ = db.Exec(`DROP INDEX IF EXISTS idx_payloads_query_state`)
+	})
+	store := NewPostgresStore(db)
+	deployFaultTestDef(t, store)
+	publishRunAs(t, store, DefaultTenantUUID, "test", "qsi-1", map[string]string{"order_id": "123"})
+	ctx := context.Background()
+
+	if _, err := db.Exec(`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_payloads_query_state ON workflow_payloads USING gin (query_state jsonb_path_ops)`); err != nil {
+		t.Fatalf("creating the documented index: %v", err)
+	}
+	plan := func(filter WorkflowFilter) string {
+		t.Helper()
+		qb := NewQueryBuilder(DialectPostgres, "SELECT COUNT(*) FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1")
+		applyWorkflowFilters(qb, DialectPostgres, filter, "l.id")
+		qb.AddCondition("p.tenant_id = %s", DefaultTenantUUID)
+		query, args := qb.SQL()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		for _, setting := range []string{"enable_seqscan", "enable_indexscan", "enable_indexonlyscan"} {
+			if _, err := conn.ExecContext(ctx, `SET `+setting+` = off`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return explainText(t, ctx, conn, query, args)
+	}
+
+	// The control: the equality uses the index in this very setup, so a "not used" below is about the
+	// statement and not about a planner that would not have used it anyway.
+	if p := plan(WorkflowFilter{QueryState: map[string]string{"order_id": "123"}}); !strings.Contains(p, "idx_payloads_query_state") {
+		t.Fatalf("CONTROL: the equality filter does not use the index here, so the cases below say nothing:\n%s", p)
+	}
+	if p := plan(WorkflowFilter{QueryStateIn: map[string][]string{"order_id": {"123", "456"}}}); !strings.Contains(p, "idx_payloads_query_state") {
+		t.Errorf("state_in over two values does not use the index; the how-to says it does:\n%s", p)
+	}
+	for name, f := range map[string]WorkflowFilter{
+		"state_ne":     {QueryStateNe: map[string]string{"order_id": "123"}},
+		"state_not_in": {QueryStateNotIn: map[string][]string{"order_id": {"123", "456"}}},
+	} {
+		if p := plan(f); strings.Contains(p, "idx_payloads_query_state") {
+			t.Errorf("%s uses a GIN index, which cannot answer a negation, so the plan or the how-to is not what we think:\n%s", name, p)
+		}
+	}
+}

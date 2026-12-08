@@ -108,11 +108,15 @@ func TestResealSensitiveTablesConvertsEachOfTheSix(t *testing.T) {
 	// the sequence assign it, and read it back for the post-sweep lookup.
 	signalPlain := "signal payload with 4111111111111111"
 	legacySignal := `"` + sealNilAAD(t, key, signalPlain) + `"`
+	// cleat#4514: the caller column is a bare TEXT column sealed in event_history's string-column shape, so its legacy
+	// value is bare base64 (unquoted), seeded here so the sweep is shown to rotate it too.
+	callerSignalPlain := `{"sub":"signal-caller-4111111111111111"}`
+	legacySignalCaller := sealNilAAD(t, key, callerSignalPlain)
 	var signalID int64
 	if err := db.QueryRowContext(ctx,
-		`INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id)
-		 VALUES ($1, 'reseal-sig', $2::jsonb, $3) RETURNING id`,
-		wfID, legacySignal, tenant).Scan(&signalID); err != nil {
+		`INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id, caller)
+		 VALUES ($1, 'reseal-sig', $2::jsonb, $3, $4) RETURNING id`,
+		wfID, legacySignal, tenant, legacySignalCaller).Scan(&signalID); err != nil {
 		t.Fatalf("seed workflow_signals: %v", err)
 	}
 
@@ -129,10 +133,12 @@ func TestResealSensitiveTablesConvertsEachOfTheSix(t *testing.T) {
 	// workflow_update_requests: PK is (workflow_id, request_id), both text.
 	updatePlain := `{"amount":"4111111111111111"}`
 	legacyUpdate := `"` + sealNilAAD(t, key, updatePlain) + `"`
+	callerUpdatePlain := `{"sub":"update-caller-4111111111111111"}`
+	legacyUpdateCaller := sealNilAAD(t, key, callerUpdatePlain)
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO workflow_update_requests (workflow_id, update_name, payload, request_id, tenant_id)
-		 VALUES ($1, 'reseal-update', $2::jsonb, 'req-1', $3)`,
-		wfID, legacyUpdate, tenant); err != nil {
+		`INSERT INTO workflow_update_requests (workflow_id, update_name, payload, request_id, tenant_id, caller)
+		 VALUES ($1, 'reseal-update', $2::jsonb, 'req-1', $3, $4)`,
+		wfID, legacyUpdate, tenant, legacyUpdateCaller); err != nil {
 		t.Fatalf("seed workflow_update_requests: %v", err)
 	}
 
@@ -184,8 +190,10 @@ func TestResealSensitiveTablesConvertsEachOfTheSix(t *testing.T) {
 	}{
 		{"workflow_payloads.input", legacyInput},
 		{"workflow_signals.payload", legacySignal},
+		{"workflow_signals.caller", legacySignalCaller},
 		{"workflow_promises.result", legacyPromise},
 		{"workflow_update_requests.payload", legacyUpdate},
+		{"workflow_update_requests.caller", legacyUpdateCaller},
 		{"workflow_schedules.input", legacySchedule},
 		{"idempotency_keys.error_msg", legacyIdem},
 		{"workflow_payloads.error_msg", legacyPayloadErr},
@@ -209,10 +217,11 @@ func TestResealSensitiveTablesConvertsEachOfTheSix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resealSensitiveTables: %v", err)
 	}
-	// Seven legacy values: two on workflow_payloads (cleat#3344), one each on
-	// the other five.
-	if total.Older != 7 || total.Rewrote != 7 {
-		t.Errorf("total: Older=%d Rewrote=%d, want 7 and 7", total.Older, total.Rewrote)
+	// Nine legacy values: two on workflow_payloads (cleat#3344), one each on
+	// the other four tables, and one caller on each of the two request tables
+	// (cleat#4514).
+	if total.Older != 9 || total.Rewrote != 9 {
+		t.Errorf("total: Older=%d Rewrote=%d, want 9 and 9", total.Older, total.Rewrote)
 	}
 	if total.Unreadable != 0 {
 		t.Errorf("total: Unreadable=%d, want 0", total.Unreadable)
@@ -221,12 +230,13 @@ func TestResealSensitiveTablesConvertsEachOfTheSix(t *testing.T) {
 		t.Errorf("results has %d entries, want %d (one per table)", len(results), len(sensitiveTableSpecs))
 	}
 
-	var gotSignal string
+	var gotSignal, gotSignalCaller string
 	if err := db.QueryRowContext(ctx,
-		`SELECT payload::text FROM workflow_signals WHERE id = $1`, signalID).Scan(&gotSignal); err != nil {
+		`SELECT payload::text, caller FROM workflow_signals WHERE id = $1`, signalID).Scan(&gotSignal, &gotSignalCaller); err != nil {
 		t.Fatalf("read back workflow_signals by its real bigint id: %v", err)
 	}
 	assertNowDerivedAndBoundToOwnTenant(t, enc, "workflow_signals.payload", tenant, foreign, gotSignal, signalPlain)
+	assertNowDerivedAndBoundToOwnTenant(t, enc, "workflow_signals.caller", tenant, foreign, gotSignalCaller, callerSignalPlain)
 
 	var gotPromise string
 	if err := db.QueryRowContext(ctx,
@@ -236,13 +246,14 @@ func TestResealSensitiveTablesConvertsEachOfTheSix(t *testing.T) {
 	}
 	assertNowDerivedAndBoundToOwnTenant(t, enc, "workflow_promises.result", tenant, foreign, gotPromise, promisePlain)
 
-	var gotUpdate string
+	var gotUpdate, gotUpdateCaller string
 	if err := db.QueryRowContext(ctx,
-		`SELECT payload::text FROM workflow_update_requests WHERE workflow_id = $1 AND request_id = 'req-1'`,
-		wfID).Scan(&gotUpdate); err != nil {
+		`SELECT payload::text, caller FROM workflow_update_requests WHERE workflow_id = $1 AND request_id = 'req-1'`,
+		wfID).Scan(&gotUpdate, &gotUpdateCaller); err != nil {
 		t.Fatalf("read back workflow_update_requests: %v", err)
 	}
 	assertNowDerivedAndBoundToOwnTenant(t, enc, "workflow_update_requests.payload", tenant, foreign, gotUpdate, updatePlain)
+	assertNowDerivedAndBoundToOwnTenant(t, enc, "workflow_update_requests.caller", tenant, foreign, gotUpdateCaller, callerUpdatePlain)
 
 	var gotSchedule string
 	if err := db.QueryRowContext(ctx,
@@ -302,6 +313,7 @@ func TestSensitiveTableSpecsNamesExactlyTheKnownSensitiveTables(t *testing.T) {
 		"workflow_schedules":       true,
 		"idempotency_keys":         true,
 		"workflow_payloads":        true,
+		"workflow_changes":         true, // cleat#4553: the change feed's copy of a run's published state
 	}
 
 	got := make(map[string]bool, len(sensitiveTableSpecs))

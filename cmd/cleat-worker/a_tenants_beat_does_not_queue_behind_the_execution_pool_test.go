@@ -188,7 +188,8 @@ func runABeatAgainstASaturatedExecutionPool(t *testing.T, rig *hbRig, runTenant 
 		t.Fatalf("ReadMetadata: %v", err)
 	}
 	// One definition name PER RUN. The fixture is rebuilt on every run and its bytes are not
-	// stable, and the suite database is persistent: a second run against the same database
+	// stable, and the suite database was persistent before cleat#4462 (it is per run now, but -count=2
+	// still shares it): a second run against the same database
 	// met the first run's definition with an open run on it and DeployWorkflowDef refused to
 	// replace the WASM of a version that still had one.
 	defName := fmt.Sprintf("hb-pool-3571-%s-%d", runTenant[len(runTenant)-4:], time.Now().UnixNano())

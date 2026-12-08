@@ -22,8 +22,8 @@ import (
 // cleatctl's export, can select workflow-sourced rows apart from request
 // rows.
 //
-// IT MUST NOT BE A VALID HTTP METHOD TOKEN, and that is not decoration: the
-// auditlog middleware records r.Method verbatim for every non-infrastructure
+// IT MUST NOT BE A VALID HTTP METHOD TOKEN.
+// READ (middleware.go): auditlog records r.Method verbatim for each retained
 // request, including a failed one, AFTER the handler runs (middleware.go).
 // An all-caps word like "PLUGIN_CALL" IS a valid token (RFC 9110's tchar
 // grammar has no notion of "looks like an HTTP verb"), so any caller whose
@@ -100,9 +100,11 @@ type RecordEventOutput struct {
 // recordEvent appends one row to the calling workflow's tenant's audit chain,
 // SYNCHRONOUSLY: unlike an HTTP request's audit row (queue.go), this bypasses
 // the async queue entirely and calls appendChained directly -- the same
-// transaction, and the same per-tenant head lock, a queued HTTP append would
-// use (chain_store.go), so the two interleave safely with no second append
-// path and no Go-side lock of their own.
+// transaction SHAPE a queued HTTP append uses (chain_store.go), but on the
+// DOMAIN chain's head lock, a different lock from the one an access append
+// takes, so a domain append does not queue behind access traffic. The two still
+// interleave safely, with no second append path and no Go-side lock of their
+// own.
 //
 // It must not return until the append has committed: a workflow's durable
 // event history records that this call happened, and if the row were only
@@ -125,8 +127,9 @@ type RecordEventOutput struct {
 // build to catch this with appendOnce's existing errAlreadyRecorded path
 // (chain_store.go) -- plugin.CallContext carried no step number. cleat#2618
 // closed that: CallContext.RunID and CallContext.Step are now populated at
-// every PluginCall dispatch from the SAME s.execRunID/s.stepCount the
-// recorded event itself uses (engine/plugin_call_context.go), stable across
+// every PluginCall dispatch from the run id and the engine's guest step, which is the recorded
+// event's step with operator audit rows not counted (cleat#4535;
+// engine/plugin_call_context.go), stable across
 // exactly the crash-and-retry this residual describes. So by DEFAULT -- no
 // input required -- recordEventStepID derives the row's id from
 // (tenant, workflow, RunID, Step), the same shape
@@ -199,8 +202,10 @@ func (p *Plugin) recordEvent(ctx context.Context, input RecordEventInput) (Recor
 		tenantID: tenantID,
 		method:   workflowEventMethod,
 		path:     input.EventType,
-		userID:   cc.WorkflowID,
+		userID:   cc.WorkflowID, // unchanged: row 8 has no actor column, and user_id keeps the workflow id
 		metadata: details,
+		stream:   streamDomain, // S3: a workflow's own events are the domain chain
+		runID:    cc.RunID,     // the run_id column; equal to WorkflowID in this engine today
 	}
 	switch {
 	case input.EventID != "":

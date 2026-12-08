@@ -4,7 +4,7 @@
 // Built with `cleat build --target rust` (wasm32-unknown-unknown). The engine's
 // tests build it with `cargo build --target wasm32-wasip1 --release`.
 
-use cleat_sdk::HostCalls;
+use cleat_sdk::{HostCalls, Json};
 use cleat_macro::cleat_entry;
 use serde::{Deserialize, Serialize};
 
@@ -359,4 +359,59 @@ fn big_response_probe(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, 
         e2.is_some(),
         second.len()
     ))
+}
+
+/// Register an update handler and dispatch once.
+///
+/// The guest of `TestRustUpdateHandlerRoundTrip` (cleat#4615). No Rust entry point registered an update handler before this one, so nothing ran a Rust
+/// handler against the real engine: the SDK's native tests drive `dispatch_with` through a seam, and `poll_update` and `complete_update` exist only in a
+/// WASM guest. The handler's answer is a fixed object so the test can read it back from the caller's promise. `dispatch_updates` is called by hand
+/// because this entry makes no other host call that is a dispatch point; a real workflow reaches one at its first call, sleep or wait.
+#[cleat_entry]
+fn claim_update(h: &HostCalls, _input: PlaceOrderInput) -> Result<String, String> {
+    h.register_update_handler_fn(
+        "claim",
+        |_payload| Json::raw("{\"claimed\":true}"),
+        None::<fn(&str) -> Result<(), String>>,
+    );
+    h.dispatch_updates();
+    Ok("{\"status\":\"done\"}".to_string())
+}
+
+#[derive(Deserialize, Default)]
+struct WaitForEventInput {
+    #[serde(default)]
+    mode: String,
+}
+
+/// The Rust twin of the Go fixture testdata/updatewaitforevent (cleat#4539). engine/rust_wait_for_event_update_wake_test.go measures
+/// when the update is handled; keep this entry point, it has no other caller.
+///
+/// mode "external" exists ONLY for that test's T4. It emulates cleat-js-plugin, which turns this SDK's dispatch off because JavaScript
+/// dispatches its updates. It lives in this crate because this is the only Rust guest the engine tests build (READ: engine
+/// buildRustWasm). A Rust workflow must never call set_external_dispatch (READ: its doc in crates/cleat-sdk/src/updates.rs).
+///
+/// The count is a captured `Rc<Cell<i64>>`, not a static: `cleat build --target rust` refuses a static atomic (READ: cmd/cleat/vet_rust.go, rule R007).
+#[cleat_entry]
+fn update_during_wait_for_event(h: &HostCalls, input: WaitForEventInput) -> Result<serde_json::Value, String> {
+    // Set on EVERY call, never inherited from an earlier one.
+    cleat_sdk::updates::set_external_dispatch(input.mode == "external");
+    let applied = std::rc::Rc::new(std::cell::Cell::new(0i64));
+    let a = applied.clone();
+    h.register_update_handler_fn(
+        "bump",
+        move |_p| {
+            a.set(a.get() + 1);
+            Json::raw(format!("{{\"n\":{}}}", a.get()))
+        },
+        None::<fn(&str) -> Result<(), String>>,
+    );
+    let (event, error) = match h.wait_for_event("claimplug", "claim", "{}", &["__evt:claim"], std::time::Duration::from_secs(60)) {
+        Ok(e) => (e, String::new()),
+        // #[cleat_entry]'s suspended flag decides the outcome, not this value.
+        Err(cleat_sdk::CallError::Suspended) => return Err("suspended".into()),
+        Err(e) => (String::new(), e.to_string()),
+    };
+    h.dispatch_updates();
+    Ok(serde_json::json!({"n": applied.get(), "event": event, "failed": !error.is_empty(), "error": error}))
 }

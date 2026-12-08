@@ -73,6 +73,12 @@ var (
 		// reach -- and the one with the emptier copy would refuse traffic the
 		// operator had permitted.
 		"admin.tenant_egress_allow",
+		// Migration 019, cleat#4515 S4. Shared like the egress allowlist beside
+		// it and for the same reason: it is one allowlist read by every worker,
+		// so a per-pool copy would let two workers disagree about what a tenant
+		// may call -- and the one with the emptier copy would refuse a service
+		// the operator had granted.
+		"admin.tenant_service_grants",
 		"admin.tenants",
 		// Migration 074, cleat#1487. Shared on purpose and in the strongest
 		// sense on this list: worker membership is the one thing here that is
@@ -89,6 +95,23 @@ var (
 		"admin.workers",
 	}
 	sharedRoutines = []string{
+		// Migrations 014 and 017, cleat#4553. The change feed's switch, its retention setter and its epoch reset. Shared because they are operator actions whose
+		// EXECUTE is revoked from PUBLIC, and admin is where cleat keeps those (drop_tenant is the precedent).
+		// Pool-safe: each takes p_schema, qualifies every table with format('%I.…', p_schema), and is pinned
+		// SET search_path = pg_catalog, so it acts on whichever pool's tables the caller names and a later
+		// migration under another --schema cannot rebind it (the rebinding exposure belongs to SET search_path
+		// FROM CURRENT, which these do not use). The hazard accepted is the ordinary one: a pool running a newer
+		// migration rewrites their bodies for every pool. The switch's STATE, like the retention, is per pool (<schema>.change_feed_meta).
+		"admin.change_feed_disable",
+		"admin.change_feed_enable",
+		"admin.change_feed_reset_epoch",
+		"admin.change_feed_set_retention",
+		// Migration 022, cleat#3707 slice S5. The operator's setter for the tenant policy
+		// bounds: a SECURITY DEFINER routine whose EXECUTE is revoked from PUBLIC, so it is
+		// shared for the same reason the change feed's setters are. Pool-safe in the same way:
+		// it takes p_schema, qualifies the one table with format('%I.…', p_schema), and is
+		// pinned SET search_path = pg_catalog.
+		"admin.tenant_policy_set_bounds",
 		"admin.create_tenant_role",
 		"admin.drop_tenant",
 		"admin.get_due_schedules",

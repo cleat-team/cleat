@@ -187,7 +187,7 @@ func (s *execSession) childWorkflowWithVersion(ctx context.Context, m api.Module
 	var runID string
 	parentID := s.workflowID
 	if parentID == "" {
-		parentID = fmt.Sprintf("unknown-%s-%d", name, s.stepCount)
+		parentID = fmt.Sprintf("unknown-%s-%d", name, s.guestStepAt(s.stepCount))
 	}
 
 	s.engine.log().InfoContext(ctx, "childWorkflowWithVersion",
@@ -268,7 +268,7 @@ func (s *execSession) childWorkflowWithVersion(ctx context.Context, m api.Module
 		s.nowMs = rec.TimestampMs
 		s.stepCount++
 	} else {
-		runID = fmt.Sprintf("child-%s-%d", name, s.stepCount)
+		runID = fmt.Sprintf("child-%s-%d", name, s.guestStepAt(s.stepCount))
 		rec := EventRecord{
 			Step:              s.stepCount,
 			EventType:         EventTypeChildWorkflow,
@@ -302,7 +302,7 @@ func (s *execSession) AwaitChild(ctx context.Context, m api.Module, runID string
 //   - a store error is recorded as the child's ANSWER (cleat#1115), a failed child as an error, a child still running as an EMPTY record and the
 //     child-await suspend word (packAwaitChildResultSuspend, 1<<62, NOT callSuspendSentinel: ABI.md 2.22);
 //   - a pending record is answered OVER. Later history after it is a divergence when it holds a call the body recorded, and is left unread when it holds only a
-//     drain's records, compacted records or no call's effect (cleat#4285: OverPending says so).
+//     drain's records or compacted records (cleat#4285: OverPending says so). An operator's admin_action row anywhere after it is a divergence outside a defer segment (cleat#4535).
 var awaitChildStep = stepSpec{
 	Name:             "await_child",
 	DivergenceDetail: func(a stepArgs, _ *EventRecord) string { return fmt.Sprintf("\n  run ID: %s", a.s1) },
@@ -548,7 +548,7 @@ func (s *execSession) AwaitAnyChild(ctx context.Context, m api.Module, runIDsJSO
 // It keeps the rest, pinned by the old table: never refused, the set compared as a SET (any order), the child-await suspend word (1<<62), a store error recorded as the
 // answer, and the two ways a run ends without an answer. The history ending after the empties resumes fresh with c.Prefix, and a call that resumes records no second
 // empty row (cleat#3391). A FOREIGN record after the empties does the same thing (ResumesFreshAtForeign): the call re-checks its children with that record left
-// UNREAD. A call the body recorded there is a divergence (cleat#4285 step 3: staleCallAfterPending); a drain's record, a compacted one or one that is no call's effect is left unread, warned about and named in the history-unread guard.
+// UNREAD. A call the body recorded there is a divergence (cleat#4285 step 3: staleCallAfterPending); a drain's record or a compacted one is left unread, warned about and named in the history-unread guard. An operator's admin_action row is not a foreign record here: the eager skip consumes it before this call sees it (cleat#4535).
 //
 // WHAT THE EMPTY MARKER RESTS ON is a store invariant and not a rule of this spec: an answer is told from a pending await by its Response being EMPTY, so a finished
 // child's answer must never be (the answer is JSON with a run_id, so it never is).
@@ -955,7 +955,7 @@ func (s *execSession) runDetached(ctx context.Context, m api.Module, name, input
 	// No child-workflow store configured: an embedding that has none (dev runners, unit tests) cannot start anything, and child_workflow
 	// without a store does the same -- a synthesised id, recorded. Left as it was; whether that should be an error is a separate decision.
 	if runID == "" {
-		runID = fmt.Sprintf("detached-%s-%d", name, s.stepCount)
+		runID = fmt.Sprintf("detached-%s-%d", name, s.guestStepAt(s.stepCount))
 	}
 
 	rec := EventRecord{

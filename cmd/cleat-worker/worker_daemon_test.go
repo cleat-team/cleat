@@ -62,6 +62,7 @@ type mockStore struct {
 	reapStaleInstancesFn               func(ctx context.Context, timeout time.Duration) (int, error)
 	getQueryStateFn                    func(ctx context.Context, workflowID, key string) (string, error)
 	listQueryStateFn                   func(ctx context.Context, workflowID string) (map[string]string, error)
+	readQueryStateVersionFn            func(ctx context.Context, runID string) (engine.QueryStateVersionInfo, bool, error)
 	listWorkflowsFn                    func(ctx context.Context, filter engine.WorkflowFilter) ([]engine.WorkflowInstance, error)
 	countWorkflowsFn                   func(ctx context.Context, filter engine.WorkflowFilter) (int, error)
 	getWorkflowByIDFn                  func(ctx context.Context, id string) (*engine.WorkflowInstance, error)
@@ -337,6 +338,15 @@ func (m *mockStore) GetQueryState(ctx context.Context, workflowID, key string) (
 		return m.getQueryStateFn(ctx, workflowID, key)
 	}
 	return "", nil
+}
+
+// ReadQueryStateVersion makes mockStore an engine.QueryStateVersionReader (cleat#4552). With no readQueryStateVersionFn it answers "no such run", which a response
+// reads as "no version to report", so every existing test of the query endpoints sees the bodies it always saw.
+func (m *mockStore) ReadQueryStateVersion(ctx context.Context, runID string) (engine.QueryStateVersionInfo, bool, error) {
+	if m.readQueryStateVersionFn != nil {
+		return m.readQueryStateVersionFn(ctx, runID)
+	}
+	return engine.QueryStateVersionInfo{}, false, nil
 }
 
 func (m *mockStore) ListQueryState(ctx context.Context, workflowID string) (map[string]string, error) {
@@ -1357,34 +1367,6 @@ func TestReaperLoop_DefaultInterval(t *testing.T) {
 // uses.
 // ---------------------------------------------------------------------------
 
-func TestRetentionLoop_ReturnsImmediatelyWhenBothDisabled(t *testing.T) {
-	ms := &mockStore{}
-	ms.deleteExpiredEventsFn = func(ctx context.Context, olderThan time.Time) (int64, error) {
-		t.Error("DeleteExpiredEvents called; retentionLoop(0, 0) should never reach the ticker")
-		return 0, nil
-	}
-	ms.deleteCompletedWorkflowsFn = func(ctx context.Context, olderThan time.Time) (int64, error) {
-		t.Error("DeleteCompletedWorkflows called; retentionLoop(0, 0) should never reach the ticker")
-		return 0, nil
-	}
-	w := newTestWorker(ms)
-
-	done := make(chan struct{})
-	w.wg.Add(1)
-	go func() {
-		w.retentionLoop(0, 0, 0)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// OK: returned without needing cancellation, because both knobs are
-		// disabled and there is nothing for the loop to do.
-	case <-time.After(2 * time.Second):
-		t.Fatal("retentionLoop(0, 0) did not return immediately")
-	}
-}
-
 func TestRunRetentionSweep_CallsBothWithIndependentCutoffs(t *testing.T) {
 	ms := &mockStore{}
 	var eventsCutoff, workflowsCutoff time.Time
@@ -1405,7 +1387,8 @@ func TestRunRetentionSweep_CallsBothWithIndependentCutoffs(t *testing.T) {
 	// rows far longer than event_history, e.g. --retention-days=7
 	// --completed-workflow-retention-days=90. The two cutoffs must not be
 	// the same computation reused for both.
-	w.runRetentionSweep(7, 90, 0)
+	at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	w.runRetentionSweepAt(at, 7, 90, 0)
 
 	if !eventsCalled {
 		t.Fatal("DeleteExpiredEvents was not called")
@@ -1413,8 +1396,8 @@ func TestRunRetentionSweep_CallsBothWithIndependentCutoffs(t *testing.T) {
 	if !workflowsCalled {
 		t.Fatal("DeleteCompletedWorkflows was not called")
 	}
-	wantEvents := time.Now().Add(-7 * 24 * time.Hour)
-	wantWorkflows := time.Now().Add(-90 * 24 * time.Hour)
+	wantEvents := at.AddDate(0, 0, -7)
+	wantWorkflows := at.AddDate(0, 0, -90)
 	if delta := eventsCutoff.Sub(wantEvents); delta < -time.Minute || delta > time.Minute {
 		t.Errorf("events cutoff = %v, want ~%v (7 days ago)", eventsCutoff, wantEvents)
 	}

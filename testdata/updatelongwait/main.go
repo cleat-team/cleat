@@ -29,9 +29,9 @@ func UpdateInALongWait(h cleat.HostCalls, input string) (string, error) {
 		wait = time.Duration(in.WaitMs) * time.Millisecond
 	}
 	h.RegisterUpdateHandler("bump",
-		func(payload string) (string, error) {
+		func(payload string) (cleat.JSONResult, error) {
 			applied++
-			return fmt.Sprintf(`{"n":%d}`, applied), nil
+			return cleat.RawJSON(fmt.Sprintf(`{"n":%d}`, applied))
 		}, nil)
 	for {
 		if r := h.AwaitSignals([]string{"done"}, wait); !r.TimedOut {

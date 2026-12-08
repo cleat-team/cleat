@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	_ "github.com/microsoft/go-mssqldb"
 )
 
@@ -45,16 +44,25 @@ func (c *tenantSessionConnector) Connect(ctx context.Context) (driver.Conn, erro
 	if c.tenantID == "" {
 		return conn, nil
 	}
-	// Validate tenantID format to prevent SQL injection.
-	if _, parseErr := uuid.Parse(c.tenantID); parseErr != nil {
+	// The empty string above bypasses the guard on purpose: it means "no tenant
+	// session context", and both constructors in this file refuse "" before
+	// they get here. It is not a hole to close by refusing "".
+	//
+	// The session-context statement below is concatenated; the canonical form
+	// is what makes that safe, and uuid.Parse alone would not (cleat#4823).
+	// tenantSessionConn.ResetSession relies on the value validated here, which
+	// is why the stored copy is built from u.String() too.
+	u, canonErr := canonicalTenantID(c.tenantID)
+	if canonErr != nil {
 		conn.Close()
-		return nil, fmt.Errorf("mssql: invalid tenant ID %q: %w", c.tenantID, parseErr)
+		return nil, fmt.Errorf("mssql: %w", canonErr)
 	}
-	if err := applyTenantSessionContext(ctx, conn, c.tenantID); err != nil {
+	canonical := u.String()
+	if err := applyTenantSessionContext(ctx, conn, canonical); err != nil {
 		conn.Close()
 		return nil, err
 	}
-	return &tenantSessionConn{Conn: conn, tenantID: c.tenantID}, nil
+	return &tenantSessionConn{Conn: conn, tenantID: canonical}, nil
 }
 
 // applyTenantSessionContext runs sp_set_session_context on a raw driver
@@ -62,8 +70,11 @@ func (c *tenantSessionConnector) Connect(ctx context.Context) (driver.Conn, erro
 //
 // Prepare+Exec rather than ExecContext because go-mssqldb v1.10+ does not
 // implement driver.ExecerContext on its connection type. Explicit command text
-// (no parameter markers) is safe because tenantID is validated as a UUID by
-// every caller before it gets here.
+// (no parameter markers) is safe because every caller passes the canonical
+// form (canonicalTenantID, in Connect), so the literal is 36 characters of
+// lower-case hex and hyphens and cannot close the N'...'. Parsing as a UUID
+// would not establish that: uuid.Parse admits two arbitrary wrapping characters
+// (cleat#4823).
 func applyTenantSessionContext(ctx context.Context, conn driver.Conn, tenantID string) error {
 	query := "EXEC sp_set_session_context @key=N'tenant_id', @value=N'" + tenantID + "'"
 
@@ -412,9 +423,11 @@ func (f *MSSQLStoreFactory) OpenStore(ctx context.Context, tenantID string, task
 // The returned closer owns this pool outright and closes it -- unlike
 // OpenStore's lease, there is nothing shared here for EvictIdle to reclaim.
 func (f *MSSQLStoreFactory) OpenIsolatedStore(ctx context.Context, tenantID string, maxConns int, taskQueues ...string) (WorkflowStore, io.Closer, error) {
-	if _, err := uuid.Parse(tenantID); err != nil {
-		return nil, nil, fmt.Errorf("open isolated store for tenant %s: invalid tenant ID: %w", tenantID, err)
+	u, err := canonicalTenantID(tenantID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open isolated store for tenant %s: %w", tenantID, err)
 	}
+	tenantID = u.String()
 
 	baseDB, err := sql.Open("sqlserver", f.connStr)
 	if err != nil {
@@ -455,9 +468,11 @@ func (f *MSSQLStoreFactory) OpenIsolatedStore(ctx context.Context, tenantID stri
 func (f *MSSQLStoreFactory) getOrCreateTenantPool(ctx context.Context, tenantID string) (*leasedPool, error) {
 	// Validate early to fail fast with a clear error, rather than failing
 	// during the first connection attempt inside the connector.
-	if _, err := uuid.Parse(tenantID); err != nil {
-		return nil, fmt.Errorf("invalid tenant ID %q: %w", tenantID, err)
+	u, err := canonicalTenantID(tenantID)
+	if err != nil {
+		return nil, err
 	}
+	tenantID = u.String()
 
 	f.mu.RLock()
 	p, ok := f.tenantDBs[tenantID]

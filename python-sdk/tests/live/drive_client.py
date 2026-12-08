@@ -103,6 +103,64 @@ page, total_all = c.list(DEF, limit=1)
 expect(len(page) == 1 and total_all >= 2, "limit pages and the total counts the whole filter", (len(page), total_all))
 step("list")
 
+# list, cleat#4541: the state operators and the state a listing carries. The counts are what show the
+# operators are the complement of each other on the real worker (a run that never published the key counts on the
+# `!=` side), so they are asserted as a partition of the definition's runs and not as numbers.
+mine = json.dumps(TAG)
+_, total_def = c.list(DEF, limit=1)
+_, eq = c.list(DEF, state={"tag": mine}, limit=1)
+_, ne = c.list(DEF, state_ne={"tag": mine}, limit=1)
+expect(eq == 1 and eq + ne == total_def, "state= and state_ne= partition the definition's runs", (eq, ne, total_def))
+found, _ = c.list(DEF, state_in={"tag": [mine, json.dumps("nobody")]})
+expect([r["id"] for r in found] == [run], "state_in finds the run by one of its values", found)
+excluded, _ = c.list(DEF, state_not_in={"tag": [mine]})
+expect(run not in [r["id"] for r in excluded], "state_not_in leaves the run out", [r["id"] for r in excluded])
+withstate, _ = c.list(DEF, state={"tag": mine}, include_state=True)
+expect(len(withstate) == 1 and withstate[0]["state"]["tag"] == mine, "include_state returns what the run published", withstate)
+keyed, _ = c.list(DEF, state={"tag": mine}, state_keys=["tag", "never-published"])
+expect(keyed[0]["state"] == {"tag": mine}, "state_keys keeps only the keys asked for", keyed)
+bare, _ = c.list(DEF, state={"tag": mine})
+expect("state" not in bare[0], "a listing that did not ask carries no state", bare)
+step("list with the state operators and include_state")
+
+# list_page, cleat#4541 part b: oldest first, and a walk by cursor that returns every run once and ends on the
+# worker's say-so. The newest-first listing is the oracle, and the oldest-first walk is its exact reverse.
+newest_first = [r["id"] for r in c.list(DEF, limit=1000)[0]]
+expect(len(newest_first) >= 2, "there are at least two runs of the definition to page over", newest_first)
+walked: list[str] = []
+page = c.list_page(DEF, limit=1, order_by="created_at", direction="asc")
+for _ in range(len(newest_first) + 2):
+    walked.extend(r["id"] for r in page.runs)
+    if page.next_cursor is None:
+        break
+    page = c.list_page(DEF, limit=1, order_by="created_at", direction="asc", cursor=page.next_cursor)
+else:
+    expect(False, "the cursor walk ended", walked)
+expect(walked == list(reversed(newest_first)), "a walk by cursor, oldest first, is the newest-first listing reversed", (walked, newest_first))
+try:
+    c.list_page(DEF, order_by="state.tag")
+    expect(False, "ordering by a published state key is refused", None)
+except CleatAPIError as e:
+    expect(e.status == 400 and "created_at" in str(e), "the refusal is a 400 that names created_at", (e.status, str(e)))
+step("list_page, oldest first, by cursor")
+
+# start_workflow_result, cleat#4548: the start answers with the run's own created_at and status, so the run can be the
+# app's record with no second read. The listing is the oracle: it orders by created_at, so the two must be one value,
+# as the same string the worker serialises for both. A replay under the same key answers the same created_at.
+record_key = "record-" + uuid.uuid4().hex
+started = c.start_workflow_result(DEF, {"tag": TAG + "-record"}, idempotency_key=record_key)
+expect(started.id != "" and started.idempotent_replay is False, "an original is not a replay", started)
+expect(started.status not in (None, ""), "an original carries the run's status", started)
+expect(started.created_at is not None, "an original carries created_at", started)
+listed_runs, _ = c.list(DEF, limit=1000)
+listed = {r["id"]: r for r in listed_runs}
+expect(started.id in listed, "the started run is in the listing", started.id)
+expect(started.created_at == listed[started.id]["created_at"], "the start's created_at is the listing's, as the same string", (started.created_at, listed[started.id]["created_at"]))
+again = c.start_workflow_result(DEF, {"tag": TAG + "-record"}, idempotency_key=record_key)
+expect(again.idempotent_replay is True and again.id == started.id, "a replay names the original run", again)
+expect(again.created_at == started.created_at, "a replay carries the original's created_at", (started.created_at, again.created_at))
+step("start_workflow_result carries created_at and status")
+
 # update: waits for the handler's answer, not the 202.
 r1 = c.update(run, "bump", {}, timeout=30)
 expect(r1 == {"n": 1}, "update returns the handler's result", r1)
@@ -162,7 +220,7 @@ expect(json.loads(parsed["approval"]) == {"approved": True}, "the resolved value
 step("resolve_promise")
 
 # an update to a finished run is refused, with the worker's words.
-e = expect_error(409, "", "an update to a finished run is refused", lambda: c.update(run, "bump", {}, timeout=5))
+e = expect_error(409, "workflow_terminal", "an update to a finished run is refused", lambda: c.update(run, "bump", {}, timeout=5))
 expect("cannot accept updates" in e.error, "the refusal says why", e.error)
 step("an update to a finished run is a 409")
 

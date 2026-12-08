@@ -75,10 +75,10 @@ internal static class UpdateEnvelope
 /// </remarks>
 internal sealed class UpdateHandlers
 {
-    private readonly Dictionary<string, (Func<string, string> Handler, Func<string, bool>? Validator)> _handlers = new();
+    private readonly Dictionary<string, (Func<string, JsonResult?> Handler, Func<string, bool>? Validator)> _handlers = new();
     private bool _dispatching;
 
-    internal void Register(string name, Func<string, string> handler, Func<string, bool>? validator)
+    internal void Register(string name, Func<string, JsonResult?> handler, Func<string, bool>? validator)
         => _handlers[name] = (handler, validator);
 
     internal bool IsRegistered(string name) => _handlers.ContainsKey(name);
@@ -112,7 +112,7 @@ internal sealed class UpdateHandlers
             complete(requestId, "", $"cleat: no update handler registered for '{name}'");
             return;
         }
-        string result;
+        JsonResult? result;
         try
         {
             if (entry.Validator is { } validate && !validate(payload))
@@ -130,6 +130,6 @@ internal sealed class UpdateHandlers
             complete(requestId, "", string.IsNullOrEmpty(e.Message) ? e.GetType().Name : e.Message);
             return;
         }
-        complete(requestId, result ?? "", "");
+        complete(requestId, result?.Document ?? "", "");
     }
 }

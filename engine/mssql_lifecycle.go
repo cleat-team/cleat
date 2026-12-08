@@ -129,8 +129,11 @@ func (s *MSSQLStore) CountRunnableWorkflows(ctx context.Context) (int, error) {
 }
 
 // ClaimWorkflows atomically claims up to limit runnable workflow instances.
-// Uses UPDATE...OUTPUT with READPAST/UPDLOCK hints (SQL Server's equivalent
-// of FOR UPDATE SKIP LOCKED) wrapped in a transaction with RLS context.
+// Uses an UPDATE ... OUTPUT ... INTO a table variable followed by a SELECT from
+// it -- an OUTPUT without INTO is refused by SQL Server once an AFTER UPDATE
+// trigger exists on workflow_instances (Msg 334, cleat#4553) -- with
+// READPAST/UPDLOCK hints (SQL Server's equivalent of FOR UPDATE SKIP LOCKED)
+// wrapped in a transaction with RLS context.
 // ClaimWorkflows retries on errors SQL Server guarantees it rolled back --
 // a deadlock victim claimed nothing, so replaying the claim is sound. Errors
 // that leave the outcome unknown are not retried; see
@@ -342,7 +345,39 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 				"error", resetErr, "worker_id", workerID)
 		}
 	}()
+	// OUTPUT ... INTO a table variable, then SELECT from it, rather than a bare
+	// OUTPUT (cleat#4553): SQL Server refuses a statement of a DML type against
+	// a table carrying an enabled trigger of that type when the statement has
+	// an OUTPUT clause without INTO (Msg 334), and the change feed's SQL Server
+	// producer is an AFTER UPDATE trigger on this table. The two statements are
+	// one batch and one QueryContext on purpose: the deferred LOCK_TIMEOUT
+	// reset below depends on there being no second request on this connection
+	// before rows2 is drained.
+	//
+	// The table variable's tenant column is named tenant_uuid_text, not
+	// tenant_id, because TestMSSQLUUIDColumnsAreConvertedInProjections scans a
+	// projection for a UUID column and a bare tenant_id in the trailing SELECT
+	// is neither CONVERTed nor LOWERed -- a correct rewrite would otherwise fail
+	// that guard. Column names are cosmetic here: every caller scans
+	// positionally.
 	rows2, err := tx.QueryContext(ctx, fmt.Sprintf(`
+		DECLARE @claimed TABLE (
+			id nvarchar(255) NOT NULL,
+			def_name nvarchar(255) NOT NULL,
+			def_version int NOT NULL,
+			status nvarchar(32) NOT NULL,
+			input nvarchar(max) NOT NULL,
+			assigned_to nvarchar(255) NULL,
+			next_wake_at datetimeoffset(7) NOT NULL,
+			tenant_uuid_text nvarchar(36) NULL,
+			created_at datetimeoffset(7) NOT NULL,
+			error_code nvarchar(255) NULL,
+			error_op nvarchar(255) NULL,
+			generation bigint NOT NULL,
+			priority int NOT NULL,
+			trace_id nvarchar(255) NULL,
+			pending_status nvarchar(32) NOT NULL
+		);
 		UPDATE workflow_instances WITH (READPAST)
 		SET status = 'running',
 		    signal_seq_at_claim = signal_seq,
@@ -355,15 +390,20 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 		OUTPUT INSERTED.id, INSERTED.def_name, INSERTED.def_version,
 		       INSERTED.status, INSERTED.input, INSERTED.assigned_to,
 		       INSERTED.next_wake_at,
-		       LOWER(CONVERT(NVARCHAR(36), INSERTED.tenant_id)) AS tenant_id,
+		       LOWER(CONVERT(NVARCHAR(36), INSERTED.tenant_id)),
 		       INSERTED.created_at,
 		       INSERTED.error_code, INSERTED.error_op, INSERTED.generation,
-		       COALESCE(INSERTED.priority, 0) AS priority,
+		       COALESCE(INSERTED.priority, 0),
 		       INSERTED.trace_id,
-		       COALESCE(INSERTED.pending_terminal_status, '') AS pending_terminal_status
+		       COALESCE(INSERTED.pending_terminal_status, '')
+		  INTO @claimed
 		WHERE id IN (SELECT value FROM STRING_SPLIT(@p2, ','))
 		  AND tenant_id = @p3
-		  AND %s
+		  AND %s;
+		SELECT id, def_name, def_version, status, input, assigned_to, next_wake_at,
+		       tenant_uuid_text, created_at, error_code, error_op, generation,
+		       priority, trace_id, pending_status
+		  FROM @claimed
 	`, mssqlClaimStep4Recheck), workerID, strings.Join(ids, ","), s.tenantID)
 	// Measured directly why the reset above cannot run inline here instead
 	// of deferred: TestZZScratchLockTimeoutValueDuringBlock hung 30s+ with
@@ -725,7 +765,29 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 
 	tqParam := s.buildTaskQueueParam()
 
+	// OUTPUT ... INTO, for the same reason as claimWorkflowsOnce's step 4
+	// (cleat#4553, Msg 334). The ORDER BY below is the SELECTION, inside the
+	// id IN (...) subquery, and is untouched; nothing depends on the order the
+	// rows come back in (finishClaim's enforceClaimLimit split is arbitrary by
+	// design), so no ORDER BY is added to the trailing SELECT.
 	rows, err := tx.QueryContext(ctx, `
+		DECLARE @sticky TABLE (
+			id nvarchar(255) NOT NULL,
+			def_name nvarchar(255) NOT NULL,
+			def_version int NOT NULL,
+			status nvarchar(32) NOT NULL,
+			input nvarchar(max) NOT NULL,
+			assigned_to nvarchar(255) NULL,
+			next_wake_at datetimeoffset(7) NOT NULL,
+			tenant_uuid_text nvarchar(36) NULL,
+			created_at datetimeoffset(7) NOT NULL,
+			error_code nvarchar(255) NULL,
+			error_op nvarchar(255) NULL,
+			generation bigint NOT NULL,
+			priority int NOT NULL,
+			trace_id nvarchar(255) NULL,
+			pending_status nvarchar(32) NOT NULL
+		);
 		UPDATE workflow_instances
 		SET status = 'running',
 		    signal_seq_at_claim = signal_seq,
@@ -756,12 +818,13 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		       -- this TenantID string is not the one that created the row. The
 		       -- raw-bytes paragraph above says what CONVERT buys; this says why
 		       -- it is not the whole answer. cleat#2983.
-		       LOWER(CONVERT(NVARCHAR(36), INSERTED.tenant_id)) AS tenant_id,
+		       LOWER(CONVERT(NVARCHAR(36), INSERTED.tenant_id)),
 		       INSERTED.created_at,
 		       INSERTED.error_code, INSERTED.error_op, INSERTED.generation,
-		       COALESCE(INSERTED.priority, 0) AS priority,
+		       COALESCE(INSERTED.priority, 0),
 		       INSERTED.trace_id,
-		       COALESCE(INSERTED.pending_terminal_status, '') AS pending_terminal_status
+		       COALESCE(INSERTED.pending_terminal_status, '')
+		  INTO @sticky
 		WHERE id IN (
 			SELECT id
 			FROM workflow_instances WITH (READPAST, UPDLOCK, ROWLOCK)
@@ -780,7 +843,11 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 			  AND tenant_id = @p4
 			ORDER BY priority ASC, created_at
 			OFFSET 0 ROWS FETCH NEXT @p3 ROWS ONLY
-		)
+		);
+		SELECT id, def_name, def_version, status, input, assigned_to, next_wake_at,
+		       tenant_uuid_text, created_at, error_code, error_op, generation,
+		       priority, trace_id, pending_status
+		  FROM @sticky
 	`, workerID, tqParam, limit, s.tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("claim sticky workflows: %w", err)
@@ -987,7 +1054,10 @@ func (s *MSSQLStore) completeWorkflowOnce(ctx context.Context, workflowID, worke
 	qsJSON := marshalQueryState(queryState)
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
-		SET status = 'done', result = @p3, completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL, query_state = @p4
+		SET status = 'done', result = @p3, completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND @p4 IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = @p4 COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
+		    query_state = @p4
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p5
 	`, workflowID, workerID, resultJSON, string(qsJSON), generation)
 	if err != nil {
@@ -1048,6 +1118,8 @@ func (s *MSSQLStore) failWorkflowOnce(ctx context.Context, workflowID, workerID 
 		    error_op = @p5,
 		    completed_at = SYSUTCDATETIME(),
 		    completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND COALESCE(@p6, query_state) IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = COALESCE(@p6, query_state) COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
 		    query_state = COALESCE(@p6, query_state)
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p7
 	`, workflowID, workerID, errorMsg, errorCode, errorOp, qsParam, generation)
@@ -1106,6 +1178,8 @@ func (s *MSSQLStore) moveToDeadLetterQueueOnce(ctx context.Context, workflowID, 
 		UPDATE workflow_instances
 		SET status = 'dead_lettered', error_msg = @p3, error_code = @p4, error_op = @p5,
 		    completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND COALESCE(@p6, query_state) IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = COALESCE(@p6, query_state) COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
 		    query_state = COALESCE(@p6, query_state)
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p7
 	`, workflowID, workerID, errMsg, errorCode, errorOp, qsParam, generation)
@@ -1290,7 +1364,10 @@ func (s *MSSQLStore) continueAsNewOnce(ctx context.Context, currentRunID, worker
 	qsJSON := marshalQueryState(queryState)
 	res, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
-		SET status = 'done', result = @p3, completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL, query_state = @p4
+		SET status = 'done', result = @p3, completed_at = SYSUTCDATETIME(), completed_by = assigned_to, assigned_to = NULL,
+		    query_state_version = query_state_version + CASE WHEN (query_state IS NULL AND @p4 IS NULL)
+		        OR query_state COLLATE Latin1_General_100_BIN2 = @p4 COLLATE Latin1_General_100_BIN2 THEN 0 ELSE 1 END,
+		    query_state = @p4
 		WHERE id = @p1 AND assigned_to = @p2 AND generation = @p5
 	`, currentRunID, workerID, resultJSON, string(qsJSON), generation)
 	if err != nil {
@@ -1453,7 +1530,9 @@ func (s *MSSQLStore) requestCancellationOnceTo(ctx context.Context, workflowID, 
 		if refusal := cooperativeRefusal(workflowID, end, endStatus); refusal != nil {
 			return refusal
 		}
-	case !errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrWorkflowNotFound
+	default:
 		return fmt.Errorf("request cancellation: read the end's status: %w", err)
 	}
 	workflowID = end

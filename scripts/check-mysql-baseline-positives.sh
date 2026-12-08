@@ -31,6 +31,13 @@ MIG="$REPO/migrations/mysql"
 BAK="$(mktemp -d)"
 TEST='TestTheMySQLBaselineKeepsWhatCatalogdiffCannotSee'
 
+# BASELINE_FILES is the set every case is restored from and verified against. It
+# carries 018 as well as the 001-003 baseline: cleat#4553 added the change feed's
+# three row triggers there, and case 2 mutates that file. A file the cases mutate
+# but the restore does not cover leaves the tree dirty, which the restore check
+# below then reports as a failure of the NEXT case.
+BASELINE_FILES=(001_schema.sql 002_defaults.sql 003_procedures.sql 018_the_change_feed_counter_switch_and_triggers_exist_and_are_off.sql)
+
 # Invoked indirectly, through the `trap cleanup EXIT` below -- which the linter
 # cannot see, so it reports the definition as dead. Both codes are listed because
 # they are one check under two names: 0.11 reports SC2329 (function never
@@ -41,12 +48,26 @@ TEST='TestTheMySQLBaselineKeepsWhatCatalogdiffCannotSee'
 # directive rather than read as prose. SC1073.)
 # shellcheck disable=SC2329,SC2317
 cleanup() {
-  cp "$BAK"/001_schema.sql "$BAK"/002_defaults.sql "$BAK"/003_procedures.sql "$MIG"/ 2>/dev/null
+  local f
+  for f in "${BASELINE_FILES[@]}"; do cp "$BAK/$f" "$MIG/$f"; done 2>/dev/null
   rm -rf "$BAK"
 }
 trap cleanup EXIT
 
-cp "$MIG"/001_schema.sql "$MIG"/002_defaults.sql "$MIG"/003_procedures.sql "$BAK"/
+for f in "${BASELINE_FILES[@]}"; do
+  # A rename of one of these files (018 will eventually be renumbered by a later
+  # migration) would otherwise surface as a RESTORE FAILED on whichever case ran
+  # next, naming the tree rather than the missing file. Exit 2, like the restore
+  # failure below: this is the check being unable to establish what it measures,
+  # never a finding about the tree.
+  if [ ! -f "$MIG/$f" ]; then
+    echo "UNMEASURED: $MIG/$f does not exist. BASELINE_FILES names a baseline" >&2
+    echo "file that is not in the tree; this is a failure of the check, not of" >&2
+    echo "the schema. Update BASELINE_FILES and the case that reads it." >&2
+    exit 2
+  fi
+  cp "$MIG/$f" "$BAK/$f"
+done
 
 fail=0
 cases=0
@@ -77,13 +98,14 @@ judge() {
     pass=$((pass + 1))
   fi
 
-  cp "$BAK"/001_schema.sql "$BAK"/002_defaults.sql "$BAK"/003_procedures.sql "$MIG"/
-  if ! diff -q "$BAK/001_schema.sql" "$MIG/001_schema.sql" >/dev/null ||
-     ! diff -q "$BAK/002_defaults.sql" "$MIG/002_defaults.sql" >/dev/null ||
-     ! diff -q "$BAK/003_procedures.sql" "$MIG/003_procedures.sql" >/dev/null; then
-    echo "  $name: ** RESTORE FAILED -- the tree is dirty, stopping **"
-    exit 2
-  fi
+  local f
+  for f in "${BASELINE_FILES[@]}"; do cp "$BAK/$f" "$MIG/$f"; done
+  for f in "${BASELINE_FILES[@]}"; do
+    if ! diff -q "$BAK/$f" "$MIG/$f" >/dev/null; then
+      echo "  $name: ** RESTORE FAILED ($f) -- the tree is dirty, stopping **"
+      exit 2
+    fi
+  done
 }
 
 echo "MySQL baseline supplementary known-positives ($TEST)"
@@ -93,6 +115,13 @@ echo
 #    this script is independent of whether that differential is ever re-run --
 #    the generator's first version dropped the trigger silently, and this is
 #    a check on the generator itself, not on catalogdiff's output.
+#
+#    The subtest is "the triggers survive" (plural) since cleat#4553: it asserts
+#    THE SET of trigger names rather than a count and a MIN(), so an unexpected
+#    trigger is as loud as a missing one. That rename is why the name below is
+#    plural -- this script greps for the subtest by name, and a stale name reads
+#    as "the case failed for an unrelated reason", which it did in CI on
+#    cleat#4553 until this line was updated.
 python3 - "$MIG/003_procedures.sql" <<'PY'
 import re
 import sys
@@ -116,13 +145,36 @@ out = ''.join(kept)
 assert not re.search(r'\bCREATE\s+TRIGGER\b', out), "the trigger survived the mutation"
 open(p, 'w').write(out)
 PY
-judge "trigger dropped from 003" "the_trigger_survives"
+judge "trigger dropped from 003" "the_triggers_survive"
 
-# 2. The seed rows. A structural diff cannot see a missing ROW at all.
+# 2. A change-feed trigger, from 018. The same subtest now names all four of the
+#    baseline's triggers, and a known-positive on ONE of them proves the check
+#    fires, not that it reads the other three -- three names could be asserted by
+#    nothing and the case above would still pass. cleat#4553 added these entries,
+#    so it owns the case that shows they are read.
+#
+#    The created-trigger body is a single CALL, so the statement ends at the
+#    first `;` after it. The dropped trigger's own `DROP TRIGGER IF EXISTS` line
+#    is left in place: dropping a trigger that does not exist is a no-op, and
+#    removing it too would mutate more than the check reads.
+python3 - "$MIG/018_the_change_feed_counter_switch_and_triggers_exist_and_are_off.sql" <<'PY'
+import re
+import sys
+p = sys.argv[1]
+s = open(p).read()
+out, count = re.subn(r'CREATE\s+TRIGGER\s+change_feed_created\b[^;]*;', '', s)
+assert count == 1, "expected exactly one CREATE TRIGGER change_feed_created, found %d" % count
+assert not re.search(r'CREATE\s+TRIGGER\s+change_feed_created\b', out), \
+    "the change-feed trigger survived the mutation"
+open(p, 'w').write(out)
+PY
+judge "change-feed created trigger dropped from 018" "the_triggers_survive"
+
+# 3. The seed rows. A structural diff cannot see a missing ROW at all.
 printf -- '-- emptied for the known-positive\n' > "$MIG/002_defaults.sql"
 judge "002 emptied" "both_seed_rows_are_present"
 
-# 3. The ORDER the seeds depend on. Reversed, MySQL raises 1452 and INSERT
+# 4. The ORDER the seeds depend on. Reversed, MySQL raises 1452 and INSERT
 #    IGNORE downgrades it to a warning, so the statement reports success.
 python3 - "$MIG/002_defaults.sql" <<'PY'
 import sys
@@ -134,7 +186,7 @@ open(p, 'w').write(s[:o] + s[t:].strip() + '\n\n' + s[o:t].strip() + '\n')
 PY
 judge "seed order reversed" "the_tenant's_org_resolves"
 
-# 4. Collation -- the class catalogdiff compares on NO dialect. The column is
+# 5. Collation -- the class catalogdiff compares on NO dialect. The column is
 #    deliberately UNCONSTRAINED: the first version of this case used one under a
 #    foreign key, the build failed, and the case passed while the check had not
 #    run.
@@ -148,7 +200,7 @@ open(p, 'w').write(s.replace(old, '  key_text text COLLATE utf8mb4_bin NOT NULL,
 PY
 judge "one column's collation changed" "every_column's_collation_is_the_default_or_a_declared_exception"
 
-# 5. The descending index. cleat#2446's class: a DESC key silently becoming ASC
+# 6. The descending index. cleat#2446's class: a DESC key silently becoming ASC
 #    inserts the same rows, so no behavioural test distinguishes them.
 python3 - "$MIG/001_schema.sql" <<'PY'
 import re
@@ -166,7 +218,7 @@ open(p, 'w').write(out)
 PY
 judge "descending key dropped" "the_descending_index_is_still_descending"
 
-# 6. An auto_increment column. `auto_increment` exists nowhere else the schema
+# 7. An auto_increment column. `auto_increment` exists nowhere else the schema
 #    can be read from: COLUMN_TYPE says `bigint` either way.
 python3 - "$MIG/001_schema.sql" <<'PY'
 import re

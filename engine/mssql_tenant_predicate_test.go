@@ -234,31 +234,43 @@ var tenantPredicateAllowlist = map[string]stmtExemption{
 	// three of these four hints are byte-identical before and after. The diff
 	// a reviewer can see is the digest alone -- which is the argument for
 	// keying on it rather than on the readable prefix.
-	"mssql_lifecycle.go:completeWorkflowOnce#c25028e11930": {
-		SQL:    "update workflow_instances set status = 'done', result = @p3, completed_at = sy",
+	"mssql_lifecycle.go:completeWorkflowOnce#71a396626605": {
+		SQL: "update workflow_instances set status = 'done', result = @p3, completed_at = sy",
+		// Digest moved from #c25028e11930 when cleat#4552 added a query_state_version assignment, a CASE over the old and the new query_state, to this UPDATE's SET list.
+		// The WHERE clause (id, assigned_to, generation) is unchanged and nothing new is read from another table, so the reason is unchanged too: the caller's
+		// claim names the row, and the new expression reads only this row's own columns.
 		Reason: scopedByCaller,
 	},
-	"mssql_lifecycle.go:failWorkflowOnce#adc152244274": {
+	"mssql_lifecycle.go:failWorkflowOnce#dd6c441684dc": {
 		SQL: "update workflow_instances set status = 'failed', error_msg = @p3, error_code =",
 		// Digest moved from #9f6051527077 when cleat#2520 changed query_state = @p6
 		// to query_state = COALESCE(@p6, query_state) -- the WHERE clause (id,
 		// assigned_to, generation) is unchanged, so the reason is unchanged too.
+		// Digest moved from #adc152244274 when cleat#4552 added a query_state_version assignment, a CASE over the old and the new query_state, to this UPDATE's SET list.
+		// The WHERE clause (id, assigned_to, generation) is unchanged and nothing new is read from another table, so the reason is unchanged too: the caller's
+		// claim names the row, and the new expression reads only this row's own columns.
 		Reason: scopedByCaller,
 	},
-	"mssql_lifecycle.go:moveToDeadLetterQueueOnce#c618d5298130": {
+	"mssql_lifecycle.go:moveToDeadLetterQueueOnce#97345f952b9c": {
 		SQL: "update workflow_instances set status = 'dead_lettered', error_msg = @p3, error",
 		// Digest moved from #6e62fa0d74d4 when cleat#2650 changed this UPDATE
 		// to also write query_state = COALESCE(@p6, query_state) -- the WHERE
 		// clause (id, assigned_to, generation) is unchanged, so the reason is
 		// unchanged too. Same shape as failWorkflowOnce's re-key in cleat#2520.
+		// Digest moved from #c618d5298130 when cleat#4552 added a query_state_version assignment, a CASE over the old and the new query_state, to this UPDATE's SET list.
+		// The WHERE clause (id, assigned_to, generation) is unchanged and nothing new is read from another table, so the reason is unchanged too: the caller's
+		// claim names the row, and the new expression reads only this row's own columns.
 		Reason: scopedByCaller,
 	},
 	"mssql_lifecycle.go:releaseWorkflowOnce#2128999583d9": {
 		SQL:    "update workflow_instances set status = case when pending_terminal_status is no",
 		Reason: scopedByCaller,
 	},
-	"mssql_lifecycle.go:continueAsNewOnce#c25028e11930": {
-		SQL:    "update workflow_instances set status = 'done', result = @p3, completed_at = sy",
+	"mssql_lifecycle.go:continueAsNewOnce#71a396626605": {
+		SQL: "update workflow_instances set status = 'done', result = @p3, completed_at = sy",
+		// Digest moved from #c25028e11930 when cleat#4552 added a query_state_version assignment, a CASE over the old and the new query_state, to this UPDATE's SET list.
+		// The WHERE clause (id, assigned_to, generation) is unchanged and nothing new is read from another table, so the reason is unchanged too: the caller's
+		// claim names the row, and the new expression reads only this row's own columns.
 		Reason: scopedByCaller,
 	},
 	"mssql_lifecycle.go:CheckCancellation#38fdc18e0760": {

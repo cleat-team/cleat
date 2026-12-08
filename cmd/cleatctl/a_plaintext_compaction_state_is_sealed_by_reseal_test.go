@@ -203,16 +203,18 @@ func TestResealLeavesASealedCompactionStateAlone(t *testing.T) {
 // would have been caught -- compaction_state was added to this table with no one
 // asked whether it holds data the flag seals everywhere else.
 var nonSensitivePayloadColumns = map[string]string{
-	"id":              "the run's id",
-	"tenant_id":       "the owning tenant",
-	"compacted_at":    "a timestamp",
-	"compaction_step": "an integer step number",
-	"plugin_vers":     "plugin names and versions the run started under",
-	"allowed_signals": "signal NAMES the workflow declared, plain JSON via encodeAllowedSignals (see sensitiveTableSpecs)",
-	"def_name":        "the workflow definition's name",
-	"def_version":     "the workflow definition's version",
-	"trace_id":        "a W3C trace id",
-	"completed_at":    "a timestamp",
+	"id":                  "the run's id",
+	"tenant_id":           "the owning tenant",
+	"compacted_at":        "a timestamp",
+	"compaction_step":     "an integer step number",
+	"plugin_vers":         "plugin names and versions the run started under",
+	"allowed_signals":     "signal NAMES the workflow declared, plain JSON via encodeAllowedSignals (see sensitiveTableSpecs)",
+	"def_name":            "the workflow definition's name",
+	"def_version":         "the workflow definition's version",
+	"trace_id":            "a W3C trace id",
+	"completed_at":        "a timestamp",
+	"query_state_digest":  "<binding>:<hmac> (cleat#4553, design section 5): a SHA-256 of the sealed text and a keyed HMAC of the plaintext under a per-tenant key; neither is text the flag seals. NULL until the next slice's writers fill it",
+	"query_state_version": "an integer count of the writes that changed the published state (cleat#4552); it holds no text the flag seals, although the column it counts, query_state, is sealed",
 }
 
 func TestEveryWorkflowPayloadsColumnIsSealedOrNamedPlain(t *testing.T) {

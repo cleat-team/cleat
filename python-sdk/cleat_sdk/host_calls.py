@@ -50,6 +50,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
+from .json_text import JsonText
 from .memory import (
     CALL_SUSPEND_SENTINEL,
     OUTPUT_OFFSET,
@@ -252,6 +253,12 @@ try:
     )
     from wit_world.imports.durable_version import (
         durable_version as _import_cleat_version,
+    )
+    from wit_world.imports.durable_wait import (
+        durable_wait_for_event as _import_cleat_wait_for_event,
+    )
+    from wit_world.imports.durable_wait import (
+        durable_wait_for_event_resumable as _import_cleat_wait_for_event_resumable,
     )
     from wit_world.imports.outcomes import (
         CallFailure_Suspended as _CallFailureSuspended,
@@ -550,6 +557,23 @@ def _error_code_name(code: int) -> str:
 # Passed to the host as i64::MAX when no timeout is desired.
 INFINITE_TIMEOUT_MS: int = 9223372036854775807  # i64::MAX / 2^63 - 1
 
+# The longest timeout a ``wait_for_event`` may hand the host: 100 years, in milliseconds.
+#
+# The host clamps every OTHER guest-supplied duration to this value before it meets ``time.Millisecond`` (engine/guest_duration.go,
+# ``maxGuestWaitMs``), because a larger one wraps when multiplied. ``wait_for_event``'s deadline is not clamped there -- it is
+# ``s.nowMs + timeoutMs`` -- and for a FIRST call it needs no clamp: the only use of that sum is ``remaining := deadline - s.nowMs``,
+# which wraps back to the timeout the caller asked for, so the wait goes on (engine/guest_duration_bounds_test.go's
+# ``TestWaitForEventWithAnEnormousTimeoutWaitsInsteadOfTimingOutAtOnce`` pins exactly that, including i64::MAX).
+#
+# What a wrapped deadline breaks is the RESUMED call, and that is why this bound exists. Interrupting the wait packs the same
+# absolute deadline as the ``"D,K"`` outcome (engine/wait_for_event_interrupt.go, ``packWaitInterrupt``), and a resume with a
+# non-zero D makes it THE deadline (engine/wait_for_event.go, ``if deadlineMs != 0``). A wrapped NEGATIVE D then makes
+# ``remaining`` negative, so the resumed call times out at once -- and Python cannot even hand it back: the WIT's ``deadline-ms``
+# is a ``u64``, and a negative int is an uncatchable ``OverflowError`` trap at that boundary. A timeout at or below 100 years
+# cannot wrap a clock reading, so refusing anything above it is what keeps an "unlimited" wait from being accepted here and then
+# failing on its first interruption.
+_MAX_WAIT_TIMEOUT_MS: int = 100 * 365 * 24 * 60 * 60 * 1000
+
 
 def _seconds_to_timeout_ms(seconds: float | None) -> int:
     """Seconds to the milliseconds a wait is given, without letting a POSITIVE timeout become 0.
@@ -630,6 +654,85 @@ class SignalResult:
     tells a request that wants an answer from a one-way notification.
     IMPROVEMENT-PLAN 3.220.
     """
+
+
+_CALL_ERROR_UPDATE_PENDING = 9
+"""The interrupted-wait code (ABI.md 2.61, engine/callerrors.go callErrorUpdatePending).
+
+It is an OUTCOME, not a failure: the wait was interrupted so the guest can
+handle a pending update, and the call is made again with the deadline and
+attempt it returns. The name is private because it is a wire detail of this
+module's own decoding, not part of the package's public surface: nothing in
+``cleat_sdk/__init__.py`` exports it, and a workflow never sees the number --
+it sees either a claimed event or the SDK's usual exceptions.
+"""
+
+
+@dataclass
+class _WaitEventOutcome:
+    """One call of ``durable-wait-for-event-resumable``, decoded."""
+
+    event: str = ""
+    interrupted: bool = False
+    deadline_ms: int = 0
+    attempt: int = 0
+
+
+def _parse_wait_interruption(text: str) -> _WaitEventOutcome:
+    """``"D,K"`` -- the deadline and the attempt -- or a ``CleatCallError``.
+
+    The host writes two base-10 integers, not JSON (ABI.md 2.61). Anything else
+    means the outcome cannot be resumed, and reporting it as an event would hand
+    the workflow the text "D,K" as a claimed event.
+    """
+    head, sep, tail = text.partition(",")
+    if sep:
+        try:
+            deadline_ms, attempt = int(head), int(tail)
+        except ValueError:
+            pass
+        else:
+            # Both are handed back to the host as u64 WIT parameters, where a negative value is an uncatchable OverflowError trap
+            # rather than an exception this module could turn into a CleatCallError. The host never writes one (packWaitInterrupt
+            # formats its own computed deadline and attempt), so refusing a sign costs nothing and keeps the failure catchable.
+            if deadline_ms >= 0 and attempt >= 0:
+                return _WaitEventOutcome(interrupted=True, deadline_ms=deadline_ms, attempt=attempt)
+    raise CleatCallError(
+        service="event",
+        operation="wait_for_event",
+        message=(
+            "the host interrupted the wait for a pending update, but its "
+            f'"D,K" payload {text!r} is not two non-negative integers'
+        ),
+        call_error_code=_CALL_ERROR_UPDATE_PENDING,
+    )
+
+
+def _finite_wait_timeout_ms(timeout_ms: int | None) -> int:
+    """The timeout a ``wait_for_event`` may hand the host: finite, or refused.
+
+    THERE IS NO UNLIMITED FORM, and this is where that decision is code rather
+    than prose. ``await_signals`` can offer ``None`` because its loop reads the
+    value as a duration; this one cannot, so ``None``, :data:`INFINITE_TIMEOUT_MS`
+    and anything above ``_MAX_WAIT_TIMEOUT_MS`` are refused here with the
+    reason, rather than accepted by Python (which does not enforce the
+    annotation) and failing later in a way nobody can read.
+
+    Read ``_MAX_WAIT_TIMEOUT_MS`` for the mechanism. In one line: the host
+    packs this wait's absolute deadline for a resume, a very large timeout makes
+    that sum wrap negative, and a negative deadline ends the RESUMED call at
+    once -- or traps at the ``u64`` boundary. The FIRST call is not the problem.
+    cleat#4539.
+    """
+    if timeout_ms is None or timeout_ms > _MAX_WAIT_TIMEOUT_MS:
+        raise ValueError(
+            "wait_for_event has no unlimited form and no timeout above 100 years: pass a "
+            "finite timeout (0 or less means do not wait). The host packs the wait's "
+            "absolute deadline to resume it, and a timeout that large wraps that deadline "
+            "negative, so the wait would end at once on the first interruption "
+            "(cleat#4539)."
+        )
+    return _host_timeout_ms(timeout_ms)
 
 
 def _parse_child_document(call: str, text: str) -> dict:
@@ -890,6 +993,34 @@ if not _USING_WASM:
         """Stub for WASM import ``durable-signals.durable-await-signals``."""
         raise NotImplementedError(
             "cleat_await_signals can only be called within a cleat WASM runtime."
+        )
+
+
+# -- cleat#4539: durable-wait (`wait_for_event`) -------------------------------
+
+
+if not _USING_WASM:
+
+    def _import_cleat_wait_for_event(
+        plugin: str, function: str, input: str, names: str, timeout_ms: int
+    ) -> Any:
+        """Stub for WASM import ``durable-wait.durable-wait-for-event``."""
+        raise NotImplementedError(
+            "cleat_wait_for_event can only be called within a cleat WASM runtime."
+        )
+
+    def _import_cleat_wait_for_event_resumable(
+        plugin: str,
+        function: str,
+        input: str,
+        names: str,
+        timeout_ms: int,
+        deadline_ms: int,
+        start_attempt: int,
+    ) -> Any:
+        """Stub for WASM import ``durable-wait.durable-wait-for-event-resumable``."""
+        raise NotImplementedError(
+            "cleat_wait_for_event_resumable can only be called within a cleat WASM runtime."
         )
 
 
@@ -1311,11 +1442,13 @@ class HostCalls:
     def __init__(self) -> None:
         """Initialize the HostCalls instance."""
         self._update_handlers: dict[
-            str, tuple[Callable[[str], str], Callable[[str], bool] | None]
+            str, tuple[Callable[[str], JsonText | None], Callable[[str], bool] | None]
         ] = {}
         # Reentrancy guard for dispatch_updates; see there.
         self._dispatching_updates = False
         self._scope_prefix: str = ""
+        # Who sent the update the running handler is serving; see update_caller.
+        self._update_caller: tuple[str, str] | None = None
 
     # --------------------------------------------------------------------
     # Internal helpers
@@ -2628,6 +2761,173 @@ class HostCalls:
         )
 
     # --------------------------------------------------------------------
+    # cleat#4539: wait_for_event -- an update arriving during the wait is
+    # handled at the wake that follows it
+    # --------------------------------------------------------------------
+
+    def wait_for_event(
+        self,
+        plugin: str,
+        function: str,
+        input_json: Any,
+        signal_names: list[str],
+        timeout_seconds: float,
+    ) -> str:
+        """Wait for an external event a plugin claims, in seconds.
+
+        Prefer this over :meth:`wait_for_event_ms`.  An update that arrives
+        while this waits is handled at the wake that follows it: the host
+        returns an "an update is pending" outcome (call-error 9, ABI.md 2.61),
+        the SDK dispatches the updates, and the same wait is made again with the
+        deadline it first asked for.  **An interrupted wait is not extended.**
+
+        Parameters
+        ----------
+        plugin, function : str
+            The plugin and the function on it that claims the event.
+        input_json : Any
+            JSON-serialisable input for the claim.
+        signal_names : list[str]
+            The event names this wait accepts.
+        timeout_seconds : float
+            The whole wait's timeout, in seconds.  Finite only -- see Raises.
+            ``0`` or less means do not wait.
+
+        Returns
+        -------
+        str
+            The claimed event's JSON output.
+
+        Raises
+        ------
+        ValueError
+            If ``timeout_seconds`` is ``None`` (or long enough to exceed the
+            100-year cap :func:`_finite_wait_timeout_ms` enforces).  **There is
+            no unlimited form:** the host packs the wait's absolute deadline to
+            resume it after an interruption, and a timeout that large wraps that
+            deadline negative, so the resumed wait would end at once (and a
+            negative deadline is a trap at the ``u64`` boundary). cleat#4539.
+        SuspendSentinel
+            If the engine stops the workflow; the guest unwinds.
+        CleatCallError
+            If the host reports a failure (including the wait timing out, which
+            the host reports as an unavailable call).
+        """
+        # NOTE: _seconds_to_timeout_ms(None) is INFINITE_TIMEOUT_MS, which
+        # wait_for_event_ms's _finite_wait_timeout_ms refuses -- ONE refusal
+        # point, so the two public methods cannot drift apart. The docstring's
+        # Raises section is the promise this line keeps.
+        return self.wait_for_event_ms(
+            plugin,
+            function,
+            input_json,
+            signal_names,
+            _seconds_to_timeout_ms(timeout_seconds),
+        )
+
+    def wait_for_event_ms(
+        self,
+        plugin: str,
+        function: str,
+        input_json: Any,
+        signal_names: list[str],
+        timeout_ms: int,
+    ) -> str:
+        """Wait for an external event a plugin claims, with a timeout in ms.
+
+        The milliseconds variant of :meth:`wait_for_event`; read its docstring
+        for the interruption behaviour, which is the same.  On a run the worker
+        holds in memory, a ``WaitForEvent`` slice is held with the run, and
+        since cleat#4750 the hold's recheck also reads pending updates, so an
+        update that arrives during a held slice is handled at its arrival
+        (within one recheck) rather than at the slice's end; one that arrives
+        after the hold's last recheck is handled at the slice's expiry.  The
+        wait still ends at its original deadline.
+
+        Raises
+        ------
+        ValueError
+            If ``timeout_ms`` is ``None``, :data:`INFINITE_TIMEOUT_MS`, or above
+            the 100-year cap.  There is no unlimited form (see
+            :func:`_finite_wait_timeout_ms`).
+        SuspendSentinel, CleatCallError
+            As :meth:`wait_for_event`.
+        """
+        # Validate BEFORE the dispatch: a refused argument must not run an update
+        # handler as a side effect on its way to the ValueError.
+        effective_timeout = _finite_wait_timeout_ms(timeout_ms)
+        self.dispatch_updates()  # dispatch point; see dispatch_updates
+        input_str = self._marshal(input_json)
+        names_json = json.dumps(signal_names)
+        if self._dispatching_updates:
+            # Inside an update handler this dispatch is inert, so a resumed call
+            # would be interrupted with no poll to answer it. The host never
+            # interrupts the handler's own request (READ: ABI.md 2.61, last
+            # paragraph); the Rust twin is crates/cleat-sdk/src/updates.rs
+            # dispatch_is_inert.
+            try:
+                return _unwrap_call_result(
+                    "event",
+                    "wait_for_event",
+                    _import_cleat_wait_for_event(
+                        plugin, function, input_str, names_json, effective_timeout
+                    ),
+                )
+            except _WitErr as err:
+                _raise_call_failure("event", "wait_for_event", err.value)
+                raise  # unreachable; _raise_call_failure always raises
+        deadline_ms = 0
+        attempt = 0
+        while True:
+            outcome = self._wait_for_event_resumable_ms(
+                plugin,
+                function,
+                input_str,
+                names_json,
+                effective_timeout,
+                deadline_ms,
+                attempt,
+            )
+            if not outcome.interrupted:
+                return outcome.event
+            self.dispatch_updates()
+            # The host's D and K, never a recomputed timeout: the wait ends at
+            # the deadline the workflow first asked for (ABI.md 2.61).
+            deadline_ms, attempt = outcome.deadline_ms, outcome.attempt
+
+    def _wait_for_event_resumable_ms(
+        self,
+        plugin: str,
+        function: str,
+        input_str: str,
+        names_json: str,
+        timeout_ms: int,
+        deadline_ms: int,
+        start_attempt: int,
+    ) -> _WaitEventOutcome:
+        """One call of ``durable-wait-for-event-resumable``, decoded.
+
+        The interrupted outcome arrives as ``err(failed(call-error{code: 9,
+        message: "D,K"}))`` -- a FAILURE case of the WIT result, so it must be
+        recognised here, before it is turned into a ``CleatCallError`` like every
+        other failure.
+        """
+        try:
+            event = _import_cleat_wait_for_event_resumable(
+                plugin, function, input_str, names_json, timeout_ms, deadline_ms, start_attempt
+            )
+        except _WitErr as err:
+            failure = err.value
+            inner = getattr(failure, "value", None)
+            if getattr(inner, "code", None) == _CALL_ERROR_UPDATE_PENDING:
+                return _parse_wait_interruption(getattr(inner, "message", "") or "")
+            _raise_call_failure("event", "wait_for_event", failure)
+            raise  # unreachable; _raise_call_failure always raises
+        return _WaitEventOutcome(
+            event=_unwrap_call_result("event", "wait_for_event_resumable", event)
+        )
+
+    # --------------------------------------------------------------------
     # 25. resolve_promise — resolve a cleat promise
     # --------------------------------------------------------------------
 
@@ -2689,24 +2989,30 @@ class HostCalls:
     def register_update_handler(
         self,
         name: str,
-        handler: Callable[[str], str],
+        handler: Callable[[str], JsonText | None],
         validator: Callable[[str], bool] | None = None,
     ) -> None:
         """Register a handler for update calls on this workflow.
 
         Update handlers allow external clients to send update requests to
         the workflow while it is executing.  The handler receives a JSON
-        payload string and returns a JSON result string.  An optional
-        validator can be provided to validate the payload before the
-        handler is invoked.
+        payload string and returns its result as a :data:`JsonText`
+        (``json_text(value)`` encodes a value once, ``raw_json(text)``
+        checks JSON text you already have) or ``None`` for no result, which
+        resolves the caller's promise with ``null``.  A handler declared to
+        return ``str`` is a type error under mypy or pyright (cleat#4615),
+        where the checker can see the return type (an unannotated function
+        passes); at run time the host refuses a result that is not a JSON document
+        (cleat#4611).  An optional validator can be provided to validate the
+        payload before the handler is invoked.
 
         Parameters
         ----------
         name : str
             The update handler name.
-        handler : Callable[[str], str]
+        handler : Callable[[str], JsonText | None]
             Handler function that takes a JSON payload string and returns
-            a JSON result string.
+            a :data:`JsonText`, or ``None`` for no result.
         validator : Callable[[str], bool] or None
             Optional validator function that takes a JSON payload string
             and returns True if the payload is valid.
@@ -2717,7 +3023,7 @@ class HostCalls:
             f"register_update_handler(name={name!r})",
         )
 
-    def _handle_update(self, name: str, payload: str) -> str:
+    def _handle_update(self, name: str, payload: str) -> JsonText | None:
         """Internal: look up and invoke a registered update handler.
 
         Parameters
@@ -2729,8 +3035,8 @@ class HostCalls:
 
         Returns
         -------
-        str
-            The handler's JSON result string.
+        JsonText or None
+            The handler's JSON result, or None for no result.
 
         Raises
         ------
@@ -2770,7 +3076,9 @@ class HostCalls:
     def poll_update(self) -> str:
         """Return the next pending update as a JSON envelope, or "".
 
-        The envelope is ``{"name", "payload", "request_id"}``.
+        The envelope is ``{"name", "payload", "request_id"}``, plus an optional
+        trailing ``"caller"`` object when the update has a recorded caller
+        (cleat#4514).
 
         Low-level: prefer :meth:`dispatch_updates`, which pairs this with
         handler lookup, validation, and the guarantee that every delivered
@@ -2854,11 +3162,20 @@ class HostCalls:
                     return
                 if not isinstance(payload, str):
                     payload = ""
-                self._run_update(name, payload, request_id)
+                # The caller is optional and additive (cleat#4514). Only a JSON
+                # OBJECT is a caller; null, a list, a string and a number are
+                # "no caller", which is what the Go accessor's stateFromCaller
+                # says for the same envelope.
+                caller = d.get("caller")
+                if not isinstance(caller, dict):
+                    caller = None
+                self._run_update(name, payload, request_id, caller)
         finally:
             self._dispatching_updates = False
 
-    def _run_update(self, name: str, payload: str, request_id: str) -> None:
+    def _run_update(
+        self, name: str, payload: str, request_id: str, caller: dict | None
+    ) -> None:
         """Apply one delivered update and report the outcome.
 
         Every path completes the request.  An unregistered handler, a validator
@@ -2867,6 +3184,28 @@ class HostCalls:
         holding a promise nothing settles, which is the defect updates exist to
         end.
         """
+        # Set only when this delivery HAS a caller, and cleared in a finally:
+        # the clear -- not a caller-less delivery writing a zero -- is what makes
+        # the next update see none, and the finally is what covers a validator
+        # refusal, an unregistered handler, a raising handler and a
+        # complete_update that raises (cleat#4514).
+        if caller is not None:
+            subject = caller.get("sub")
+            self._update_caller = (
+                subject if isinstance(subject, str) else "",
+                # ensure_ascii=False so ``document`` carries UTF-8 text, as the
+                # Go accessor's raw envelope bytes do: the default would escape
+                # a non-ASCII subject to \uXXXX and the two twins' documents
+                # would differ for it.
+                json.dumps(caller, separators=(",", ":"), ensure_ascii=False),
+            )
+        try:
+            self._serve_update(name, payload, request_id)
+        finally:
+            self._update_caller = None
+
+    def _serve_update(self, name: str, payload: str, request_id: str) -> None:
+        """Run one update's handler and complete its request; see _run_update."""
         if name not in self._update_handlers:
             self.complete_update(
                 request_id, "", f"cleat: no update handler registered for {name!r}"
@@ -2881,6 +3220,29 @@ class HostCalls:
             self.complete_update(request_id, "", str(exc))
             return
         self.complete_update(request_id, result if result is not None else "", "")
+
+    def update_caller(self) -> tuple[str, str] | None:
+        """Who sent the update the running handler is serving (cleat#4514).
+
+        Returns ``(subject, document)``, or ``None``.  ``subject`` is the
+        authenticated subject the edge resolved when the request arrived --
+        ``key:<id>`` for an API key, ``operator:<id>``, an OAuth session's
+        subject, or ``workflow:<id>`` for a run-to-run delivery.  It is **not** a
+        verified end user: an app that forwards its own users through one API key
+        sees the same ``key:<id>`` for all of them, so a check on this field
+        proves which key or login sent the update and nothing about the person
+        behind it.  ``document`` is the caller object re-encoded compactly (the
+        original text is not kept by ``json.loads``), for a later claim that
+        reads another field.
+
+        ``None`` outside a handler, and for an update that carried no caller --
+        including the update after one that did.  A handler that raises still
+        leaves ``None`` afterwards.
+
+        The low-level :meth:`poll_update` path never sets it: only
+        :meth:`dispatch_updates` knows which update a handler is serving.
+        """
+        return self._update_caller
 
     # There is no register_query_handler / _handle_query here (removed
     # 2026-08-09). register_query_handler recorded a handler name with the

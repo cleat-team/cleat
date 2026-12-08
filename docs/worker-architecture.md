@@ -79,8 +79,11 @@ Key properties:
   (`default`, `gpu`, `high-memory`).
 - **`namespace` scoping** — tenant isolation.
 - **`next_wake_at <= now()`** — suspended workflows only wake when timer expires.
-- **Progressive backoff** — idle poll interval grows from 500ms to 3s; resets
-  when work is found.
+- **Progressive backoff** — idle poll interval grows from 1x to 6x `--poll`
+  (500ms to 3s at the default); when claiming across tenants (PostgreSQL, SQL
+  Server) it counts completed passes over the tenant list and tops out at
+  `--idle-pass-period` (30s), see `docs/reference/worker-config.md`. `--idle-pass-period` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. It resets
+  when work is found, or when a timer this worker suspended comes due (cleat#4491).
 - **Two-phase claim**: `ClaimStickyWorkflows` first (fast path on
   `idx_instances_sticky`), then `ClaimWorkflows` to fill remaining capacity.
 
@@ -155,13 +158,14 @@ queries per tenant. Optional per-tenant connection pools.
 
 ### How many workflows run concurrently?
 
-Each worker runs up to `--concurrency` (default: 10) workflows concurrently.
-The dispatch loop (`main.go:466-477`) counts in-flight workflows from
-`w.inflight` (a `sync.Map`), computes `free = concurrency - count`, and
-claims at most `min(free, 20)` workflows per poll cycle.
+Each worker executes up to `--concurrency` (default: 10) workflows at once; a
+run held through a wait does not count. The dispatch loop (`dispatchLoop` in
+`cmd/cleat-worker/setup.go`) counts in-flight workflows from `w.inflight` (a
+`sync.Map`), computes `free = concurrency - (count - held)`, and claims at most
+`min(free, 20)` workflows per poll cycle.
 
 Each claimed workflow runs in its own goroutine via `go w.executeWorkflow(wf)`
-(`main.go:564`).
+(`executeWorkflow` in the same file).
 
 ### Is this matched to available memory?
 

@@ -55,9 +55,17 @@ type MemoryController struct {
 	queueDepth         int64
 	scalingPressure    float64
 
-	// now is the clock the squeeze log's rate limit reads, so a test can move time instead of sleeping through it. Nil means time.Now, which
-	// is what every controller built outside a test has. It reads nothing else: the recovery backoff below still uses the wall clock.
-	now               func() time.Time
+	// queueDepthEvery is the shortest time between two COUNT(*)s over the ready leases that Tick makes for the queue depth; a Tick inside it
+	// reuses the last reading. Zero asks every Tick, which is what a controller built without it does. It is the bound on what a dispatch pass
+	// costs the database: a pass per freed slot (cleat#4311) would otherwise be a COUNT(*) per completion, and the count grows with the very
+	// queue that keeps a worker saturated. The reading feeds a gauge, not a decision, so a --poll old one loses nothing. NewMemoryController sets the
+	// stock --poll; main.go replaces it with the operator's, so a controller built without that line is bounded anyway. Zero turns the bound off.
+	queueDepthEvery time.Duration
+	queueDepthAt    time.Time
+	// now is the clock the queue-depth bound reads, so a test can move time instead of sleeping through it. Nil means time.Now, which is
+	// what every controller built outside a test has. It reads nothing else: the recovery backoff below still uses the wall clock.
+	now func() time.Time
+
 	scalingThreshold  int64 // queue depth that saturates scaling_pressure
 	recoveryAllowedAt time.Time
 	recoveryInterval  time.Duration
@@ -80,6 +88,9 @@ func (c *MemoryController) log() *slog.Logger {
 	return slog.Default()
 }
 
+// defaultQueueDepthEvery is the stock --poll (config.go), the longest a queue-depth reading is reused unless the worker says otherwise (cleat#4311).
+const defaultQueueDepthEvery = 500 * time.Millisecond
+
 // NewMemoryController creates a MemoryController that reads memory via the
 // given monitor, queries the store for queue depth and estimates, and
 // targets the configuredConcurrency when under no pressure.
@@ -100,6 +111,7 @@ func NewMemoryController(
 		dynamicConcurrency:    configuredConcurrency,
 		scalingThreshold:      defaultScalingThreshold,
 		recoveryInterval:      defaultRecoveryInterval,
+		queueDepthEvery:       defaultQueueDepthEvery,
 		defEstimates:          make(map[memoryEstimateKey]float64),
 	}
 }
@@ -152,7 +164,7 @@ func (c *MemoryController) LoadEstimates(ctx context.Context, tenantID string) e
 	return nil
 }
 
-// clock is the time the squeeze log's rate limit reads: the injected clock if a test set one, the wall clock otherwise.
+// clock is the time the queue-depth bound reads: the injected clock if a test set one, the wall clock otherwise.
 func (c *MemoryController) clock() time.Time {
 	if c.now != nil {
 		return c.now()
@@ -172,10 +184,21 @@ func (c *MemoryController) Tick(ctx context.Context) {
 	info := c.monitor.Read()
 	p := PressureLevel(info, c.softLimit, c.hardLimit)
 
-	qd, err := c.store.QueueDepth(ctx)
-	if err != nil {
-		c.log().WarnContext(context.Background(), "queue depth query failed", "worker_id", c.workerID, "error", err)
-		qd = 0
+	c.mu.Lock()
+	at := c.clock()
+	qd, fresh := c.queueDepth, c.queueDepthEvery > 0 && !c.queueDepthAt.IsZero() && at.Sub(c.queueDepthAt) < c.queueDepthEvery
+	if !fresh {
+		// Stamped before the query, so a slow or failing count is not asked again until the interval has passed either.
+		c.queueDepthAt = at
+	}
+	c.mu.Unlock()
+	if !fresh {
+		var err error
+		qd, err = c.store.QueueDepth(ctx)
+		if err != nil {
+			c.log().WarnContext(context.Background(), "queue depth query failed", "worker_id", c.workerID, "error", err)
+			qd = 0
+		}
 	}
 
 	qdFrac := min(float64(qd)/float64(c.scalingThreshold), 1.0)
@@ -211,7 +234,7 @@ func (c *MemoryController) Tick(ctx context.Context) {
 	c.queueDepth = qd
 	c.scalingPressure = sp
 	capNow := c.dynamicConcurrency
-	log, logLevel, logMsg := c.noteSqueeze(capNow, c.clock())
+	log, logLevel, logMsg := c.noteSqueeze(capNow, at)
 
 	c.mu.Unlock()
 

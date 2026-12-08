@@ -1,6 +1,10 @@
 package eventstore
 
-import "github.com/cleat-team/cleat/plugin"
+import (
+	"fmt"
+
+	"github.com/cleat-team/cleat/plugin"
+)
 
 // Dialect-specific query variants for structurally different SQL.
 //
@@ -127,6 +131,32 @@ var selectStreamHead = plugin.Query{
 	Default: `SELECT head_sequence FROM event_stream_head WHERE tenant_id = $1 AND stream_id = $2`,
 }
 
+// The append dedup token's statements -- two writes and one read. They are
+// plain constants, not a plugin.Query, because their text is identical on all
+// three dialects: no LIMIT, ON CONFLICT, RETURNING, OUTPUT or interval literal.
+// Placeholder numbers run in TEXT ORDER, because MySQL's rebind maps them to
+// positional ?
+// in the order they appear -- a numbering that disagreed with that order would
+// bind correctly on PostgreSQL and SQL Server and silently swap the arguments
+// on MySQL.
+//
+// insertDedupTokenSQL is the FIRST statement of a guarded append (appendOnce,
+// routes.go): `result` is left NULL until the event has a sequence, and the
+// token update and the event insert commit together, so a committed token row
+// never has a NULL result. It is inserted before the head upsert on purpose --
+// a duplicate must never take event_stream_head's row lock, and its error must
+// never reach isPKConflict, which would answer it by writing a second event at
+// MAX+1 (design 5.6).
+const (
+	insertDedupTokenSQL  = `INSERT INTO event_stream_dedup (tenant_id, token) VALUES ($1, $2)` //nolint:gosec // G101: a statement naming a column, not a credential.
+	updateDedupResultSQL = `UPDATE event_stream_dedup SET result = $1 WHERE tenant_id = $2 AND token = $3`
+
+	// selectDedupResultSQL reads one tenant's token. The tenant predicate is
+	// load-bearing on MySQL, where it is the only scoping layer, and a second
+	// layer on PostgreSQL and SQL Server.
+	selectDedupResultSQL = `SELECT result FROM event_stream_dedup WHERE tenant_id = $1 AND token = $2`
+)
+
 var deleteEventsOlderThan = plugin.Query{
 	Default: `DELETE FROM event_stream
 WHERE created_at < NOW() - make_interval(days => $1)`,
@@ -163,4 +193,23 @@ FROM event_stream
 WHERE tenant_id = $1 AND stream_id = $2 AND sequence > $3
 ORDER BY sequence ASC
 OFFSET 0 ROWS FETCH NEXT $4 ROWS ONLY`,
+}
+
+// deleteExpiredDedupTokensSQL is the token sweep (background.go).
+//
+// A plugin.Query, unlike the three token statements above, because the interval
+// literal is spelled differently per dialect. THE CUTOFF IS A SQL-SIDE INTERVAL,
+// not a bound Go time: a bound time.Time reaches MySQL as a UTC wall-clock
+// literal, and MySQL reinterprets it in the session's time zone before
+// comparing, which shifts the effective age threshold by the session offset and
+// can sweep a token hours before its retention. Evaluating the interval in the
+// same session as the column makes the comparison session-consistent by
+// construction -- the same shape as the event retention above.
+//
+// The retention is built from dedupRetentionDays (background.go), so the SQL
+// literal and the Go constant cannot drift.
+var deleteExpiredDedupTokensSQL = plugin.Query{
+	Default: fmt.Sprintf(`DELETE FROM event_stream_dedup WHERE created_at < now() - interval '%d days'`, dedupRetentionDays),
+	MySQL:   fmt.Sprintf(`DELETE FROM event_stream_dedup WHERE created_at < NOW(6) - INTERVAL %d DAY`, dedupRetentionDays),
+	MSSQL:   fmt.Sprintf(`DELETE FROM event_stream_dedup WHERE created_at < DATEADD(day, -%d, SYSUTCDATETIME())`, dedupRetentionDays),
 }

@@ -193,6 +193,7 @@ func seedRemainingTenantTables(t *testing.T, ctx context.Context, db *sql.DB, te
 		stmt  string
 		args  []any
 	}{
+		{"public.workflow_retention_sweeps", `INSERT INTO workflow_retention_sweeps (tenant_id, arm, cutoff, swept_at) VALUES ($1, 'events', now(), now()) ON CONFLICT DO NOTHING`, []any{tenant}},
 		{"public.tenant_settings",
 			`INSERT INTO tenant_settings (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`,
 			[]any{tenant}},
@@ -213,6 +214,11 @@ func seedRemainingTenantTables(t *testing.T, ctx context.Context, db *sql.DB, te
 		{"admin.tenant_egress_allow",
 			`INSERT INTO admin.tenant_egress_allow (tenant_id, host) VALUES ($1, $2)`,
 			[]any{tenant, "egress-" + tag + ".example.test"}},
+		// cleat#4515 S4. ON DELETE CASCADE from admin.tenants, like the egress
+		// allowlist above a dropped tenant's service grants go with it.
+		{"admin.tenant_service_grants",
+			`INSERT INTO admin.tenant_service_grants (tenant_id, service) VALUES ($1, $2)`,
+			[]any{tenant, "grantsvc-" + tag}},
 		// cleat#1116. ON DELETE CASCADE from admin.tenants, like tenant_settings
 		// and tenant_domains above -- droptenant.go lists it in its preview for
 		// the same reason.
@@ -239,6 +245,18 @@ func seedRemainingTenantTables(t *testing.T, ctx context.Context, db *sql.DB, te
 			`INSERT INTO tenant_library_installs (tenant_id, library, bundle_version)
 			 VALUES ($1, $2, '1')`,
 			[]any{tenant, "library-" + tag}},
+		// cleat#4553. No foreign key, so nothing cascades; admin.drop_tenant names them.
+		{"public.workflow_changes",
+			`INSERT INTO workflow_changes (tenant_id, def_name, run_id, change_seq, kind)
+			 VALUES ($1, $2, $3, 1, 'created')`,
+			[]any{tenant, "feed-" + tag, "run-" + tag}},
+		{"public.workflow_change_heads",
+			`INSERT INTO workflow_change_heads (tenant_id, run_id) VALUES ($1, $2)`,
+			[]any{tenant, "run-" + tag}},
+		{"public.workflow_change_marks",
+			`INSERT INTO workflow_change_marks (tenant_id, low_water_xid, low_water_seq)
+			 VALUES ($1, '1'::xid8, 0)`,
+			[]any{tenant}},
 		{"public.workflow_memory_samples",
 			`INSERT INTO workflow_memory_samples (tenant_id, def_name, sample_bytes)
 			 VALUES ($1, $2, 1048576)`,
@@ -305,6 +323,11 @@ func TestEveryTenantOwnedTableIsEmptiedByDropTenant(t *testing.T) {
 		victim    = "01d01644-0000-4000-8000-0000000016a4"
 		bystander = "01d01644-0000-4000-8000-0000000016b4"
 	)
+	// cleat#4553. Cleaned BEFORE seeding as well as after: a run killed after seeding leaves a
+	// fixed-UUID workflow_change_marks row (keyed on tenant_id alone) that would fail this seed on
+	// its primary key, and the shared cleanup list does not name the feed tables.
+	cleanupDropTenantExtras(t, ctx, adminDB, victim)
+	cleanupDropTenantExtras(t, ctx, adminDB, bystander)
 	defer cleanupDropTenantExtras(t, ctx, adminDB, victim)
 	defer cleanupDropTenantExtras(t, ctx, adminDB, bystander)
 

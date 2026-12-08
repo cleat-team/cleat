@@ -346,8 +346,8 @@ func TestResolvePromiseNoOpForMissing(t *testing.T) {
 func TestHandleUpdate(t *testing.T) {
 	env := NewTestEnv()
 
-	env.H().RegisterUpdateHandler("my_update", func(payload string) (string, error) {
-		return `{"result":"updated"}`, nil
+	env.H().RegisterUpdateHandler("my_update", func(payload string) (cleat.JSONResult, error) {
+		return cleat.RawJSON(`{"result":"updated"}`)
 	}, func(payload string) error {
 		return nil
 	})
@@ -1286,7 +1286,8 @@ func TestEveryHostCallIsWired(t *testing.T) {
 		// directly above, and the reason it is a fallback rather than a wired
 		// hook: a host that knows better overrides it, and the engine's WASM
 		// export does.
-		"WaitForEvent": "falls back to the composed loop over PluginCall and DurableAwaitSignals",
+		"WaitForEvent":          "falls back to the composed loop over PluginCall and DurableAwaitSignals",
+		"WaitForEventResumable": "unset: WaitForEvent falls back to the composed loop, and an in-process host never interrupts a wait (cleat#4539)",
 	}
 
 	opts := NewTestEnv().hostCallsOptions()

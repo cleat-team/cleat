@@ -34,10 +34,23 @@ import (
 // delete. The next sweep takes the next batch.
 var retentionBatch int64 = 5000
 
-// retainTenant removes tenant's chained rows older than cutoff, as a prefix, and moves
-// the floor. It returns how many rows it deleted.
-func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time.Time) (int64, error) {
+// retainTenant removes tenant's chained rows of ONE stream older than cutoff, as a
+// prefix, and moves that chain's floor. It returns how many rows it deleted.
+//
+// The stream is a parameter because a tenant has two chains, each with its own head,
+// floor and retention window; sweeping one must never reach the other (cleat#4543).
+//
+// The tenant goes into the context HERE, not one function down: the ledger in
+// plugin/a_plugin_for_tenant_is_declared_test.go keys a tenant-naming call by
+// <file>:<enclosing function> and fails in both directions.
+func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time.Time, stream string) (int64, error) {
 	ctx = plugin.ForTenant(ctx, tenant)
+	return p.retainTenantStream(ctx, tenant, cutoff, stream)
+}
+
+// retainTenantStream removes one chain's expired prefix. ctx must already carry the
+// tenant (plugin.ForTenant); it sets nothing.
+func (p *Plugin) retainTenantStream(ctx context.Context, tenant uuid.UUID, cutoff time.Time, stream string) (int64, error) {
 	cutoffMicros := cutoff.UTC().UnixMicro()
 
 	// A cheap look first, WITHOUT the lock: most tenants, most hours, have nothing to
@@ -46,18 +59,18 @@ func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time
 	var headSeq, floorSeq int64
 	var headHash string
 	err := plugin.ScanRow(p.db.QueryRow(ctx,
-		`SELECT seq, hash, floor_seq FROM audit_chain_heads WHERE tenant_id = $1`, tenant),
+		`SELECT seq, hash, floor_seq FROM audit_chain_heads WHERE tenant_id = $1 AND stream = $2`, tenant, stream),
 		&headSeq, &headHash, &floorSeq)
 	if errors.Is(err, sql.ErrNoRows) {
-		return p.retainUnchained(ctx, tenant, cutoffMicros)
+		return p.retainUnchainedStream(ctx, tenant, cutoffMicros, stream)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("audit retention: read head for tenant %s: %w", tenant, err)
+		return 0, fmt.Errorf("audit retention: read head for tenant %s stream %s: %w", tenant, stream, err)
 	}
-	if upTo, err := p.expiredPrefixEnd(ctx, tenant, floorSeq, headSeq, cutoffMicros); err != nil {
+	if upTo, err := p.expiredPrefixEnd(ctx, tenant, floorSeq, headSeq, cutoffMicros, stream); err != nil {
 		return 0, err
 	} else if upTo <= floorSeq {
-		return p.retainUnchained(ctx, tenant, cutoffMicros)
+		return p.retainUnchainedStream(ctx, tenant, cutoffMicros, stream)
 	}
 
 	tx, err := p.db.Begin(ctx)
@@ -68,15 +81,15 @@ func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time
 
 	// Under the lock, read again: an appender may have moved the head, and another
 	// worker's sweep may have moved the floor, since the look above.
-	if err := plugin.ScanRow(tx.QueryRow(ctx, lockHeadSQL(p.dialect), tenant),
+	if err := plugin.ScanRow(tx.QueryRow(ctx, lockHeadSQL(p.dialect), tenant, stream),
 		&headSeq, &headHash); err != nil {
-		return 0, fmt.Errorf("audit retention: lock head for tenant %s: %w", tenant, err)
+		return 0, fmt.Errorf("audit retention: lock head for tenant %s stream %s: %w", tenant, stream, err)
 	}
 	if err := plugin.ScanRow(tx.QueryRow(ctx,
-		`SELECT floor_seq FROM audit_chain_heads WHERE tenant_id = $1`, tenant), &floorSeq); err != nil {
-		return 0, fmt.Errorf("audit retention: read floor for tenant %s: %w", tenant, err)
+		`SELECT floor_seq FROM audit_chain_heads WHERE tenant_id = $1 AND stream = $2`, tenant, stream), &floorSeq); err != nil {
+		return 0, fmt.Errorf("audit retention: read floor for tenant %s stream %s: %w", tenant, stream, err)
 	}
-	upTo, err := p.expiredPrefixEndOn(ctx, tx, tenant, floorSeq, headSeq, cutoffMicros)
+	upTo, err := p.expiredPrefixEndOn(ctx, tx, tenant, floorSeq, headSeq, cutoffMicros, stream)
 	if err != nil {
 		return 0, err
 	}
@@ -92,8 +105,8 @@ func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time
 	var floorHash string
 	var floorTS int64
 	if err := plugin.ScanRow(tx.QueryRow(ctx, fmt.Sprintf(
-		`SELECT row_hash, %s FROM audit_events WHERE tenant_id = $1 AND seq = $2`,
-		epochMicrosExpr(p.dialect, "timestamp")), tenant, upTo), &floorHash, &floorTS); err != nil {
+		`SELECT row_hash, %s FROM audit_events WHERE tenant_id = $1 AND seq = $2 AND stream = $3`,
+		epochMicrosExpr(p.dialect, "timestamp")), tenant, upTo, stream), &floorHash, &floorTS); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			p.logger.Warn("audit-log: retention skipped a tenant whose chain has a missing row; run cleatctl audit verify",
 				"tenant", tenant, "seq", upTo)
@@ -109,7 +122,7 @@ func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time
 	}
 
 	n, err := tx.Exec(ctx,
-		`DELETE FROM audit_events WHERE tenant_id = $1 AND seq IS NOT NULL AND seq <= $2`, tenant, upTo)
+		`DELETE FROM audit_events WHERE tenant_id = $1 AND seq IS NOT NULL AND seq <= $2 AND stream = $3`, tenant, upTo, stream)
 	if err != nil {
 		return 0, fmt.Errorf("audit retention: delete for tenant %s: %w", tenant, err)
 	}
@@ -123,38 +136,38 @@ func (p *Plugin) retainTenant(ctx context.Context, tenant uuid.UUID, cutoff time
 		return 0, nil
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE audit_chain_heads SET floor_seq = $1, floor_hash = $2, floor_ts = $3 WHERE tenant_id = $4`,
-		upTo, floorHash, floorTS, tenant); err != nil {
-		return 0, fmt.Errorf("audit retention: move the floor for tenant %s: %w", tenant, err)
+		`UPDATE audit_chain_heads SET floor_seq = $1, floor_hash = $2, floor_ts = $3 WHERE tenant_id = $4 AND stream = $5`,
+		upTo, floorHash, floorTS, tenant, stream); err != nil {
+		return 0, fmt.Errorf("audit retention: move the floor for tenant %s stream %s: %w", tenant, stream, err)
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("audit retention: commit for tenant %s: %w", tenant, err)
+		return 0, fmt.Errorf("audit retention: commit for tenant %s stream %s: %w", tenant, stream, err)
 	}
 
-	un, err := p.retainUnchained(ctx, tenant, cutoffMicros)
+	un, err := p.retainUnchainedStream(ctx, tenant, cutoffMicros, stream)
 	return n + un, err
 }
 
 // expiredPrefixEnd is the highest seq such that every chained row from the floor to it is
 // older than the cutoff, capped at retentionBatch rows past the floor. It equals floorSeq
 // when there is nothing to remove.
-func (p *Plugin) expiredPrefixEnd(ctx context.Context, tenant uuid.UUID, floorSeq, headSeq, cutoffMicros int64) (int64, error) {
-	return p.expiredPrefixEndOn(ctx, p.db, tenant, floorSeq, headSeq, cutoffMicros)
+func (p *Plugin) expiredPrefixEnd(ctx context.Context, tenant uuid.UUID, floorSeq, headSeq, cutoffMicros int64, stream string) (int64, error) {
+	return p.expiredPrefixEndOn(ctx, p.db, tenant, floorSeq, headSeq, cutoffMicros, stream)
 }
 
 type rowQuerier interface {
 	QueryRow(ctx context.Context, query string, args ...any) plugin.RowScanner
 }
 
-func (p *Plugin) expiredPrefixEndOn(ctx context.Context, q rowQuerier, tenant uuid.UUID, floorSeq, headSeq, cutoffMicros int64) (int64, error) {
+func (p *Plugin) expiredPrefixEndOn(ctx context.Context, q rowQuerier, tenant uuid.UUID, floorSeq, headSeq, cutoffMicros int64, stream string) (int64, error) {
 	// The first row that is NOT expired ends the prefix. Rows are read in seq order and
 	// the read stops at the first match, so this touches only the expired rows.
 	var firstLive int64
 	err := plugin.ScanRow(q.QueryRow(ctx, fmt.Sprintf(`
 		SELECT seq FROM audit_events
-		WHERE tenant_id = $1 AND seq IS NOT NULL AND seq > $2 AND %s >= $3
+		WHERE tenant_id = $1 AND seq IS NOT NULL AND seq > $2 AND %s >= $3 AND stream = $4
 		ORDER BY seq %s`, epochMicrosExpr(p.dialect, "timestamp"), plugin.LimitClause("1", p.dialect)),
-		tenant, floorSeq, cutoffMicros), &firstLive)
+		tenant, floorSeq, cutoffMicros, stream), &firstLive)
 	upTo := headSeq
 	switch {
 	case err == nil:
@@ -170,14 +183,19 @@ func (p *Plugin) expiredPrefixEndOn(ctx context.Context, q rowQuerier, tenant uu
 	return upTo, nil
 }
 
-// retainUnchained removes expired rows that have no seq: written before the chain
-// existed. They are not part of any chain, so removing them moves no floor.
-func (p *Plugin) retainUnchained(ctx context.Context, tenant uuid.UUID, cutoffMicros int64) (int64, error) {
+// retainUnchainedStream removes one chain's expired rows that have no seq: written
+// before the chain existed. They are not part of any chain, so removing them moves no
+// floor. ctx must already carry the tenant.
+//
+// There is deliberately no single-stream wrapper: a wrapper whose only callers are tests
+// is a mechanism wired to nothing (the shape scripts/check-test-only-code.sh exists to
+// report), and retainTenantStream calls this directly.
+func (p *Plugin) retainUnchainedStream(ctx context.Context, tenant uuid.UUID, cutoffMicros int64, stream string) (int64, error) {
 	n, err := p.db.Exec(ctx, fmt.Sprintf(
-		`DELETE FROM audit_events WHERE tenant_id = $1 AND seq IS NULL AND %s < $2`,
-		epochMicrosExpr(p.dialect, "timestamp")), tenant, cutoffMicros)
+		`DELETE FROM audit_events WHERE tenant_id = $1 AND seq IS NULL AND stream = $2 AND %s < $3`,
+		epochMicrosExpr(p.dialect, "timestamp")), tenant, stream, cutoffMicros)
 	if err != nil {
-		return 0, fmt.Errorf("audit retention: delete unchained rows for tenant %s: %w", tenant, err)
+		return 0, fmt.Errorf("audit retention: delete unchained rows for tenant %s stream %s: %w", tenant, stream, err)
 	}
 	return n, nil
 }

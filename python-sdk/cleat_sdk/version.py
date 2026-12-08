@@ -30,4 +30,4 @@ CHILD_BINDING_POLICY = ""
 SDK_LANGUAGE = "python"
 
 # SDK_VERSION is the version of the cleat Python SDK.
-SDK_VERSION = "0.6.1"
+SDK_VERSION = "0.7.0"

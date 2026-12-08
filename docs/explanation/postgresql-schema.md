@@ -250,14 +250,14 @@ that prose yet — not that the column does not exist.
   when the query's predicate implies its filter.
 - `idx_instances_heartbeat` on `(assigned_to)` WHERE `status = 'running'` --
   serves `HeartbeatBatchFenced`'s per-worker lookup. Carried `heartbeat_at`
-  too until migration 015 (folded into migrations/postgres/001_schema.sql by
+  too until the heartbeat-index change (cleat#3245, folded into migrations/postgres/001_schema.sql by
   #3358); that column was never read by any query this
   index serves, and dropping it is one half of what makes a heartbeat
   UPDATE eligible to be HOT (see `idx_instances_stale` below, and
   cleat#3245/#3272/#3274 -- dropping only this one does nothing by itself).
 - `idx_instances_stale` on `(status)` WHERE `status = 'running'` -- the
   reaper's `WHERE status='running' AND heartbeat_at < ...` predicate is a
-  heap scan plus an in-memory sort as of migration 015, not an index range
+  heap scan plus an in-memory sort as of the heartbeat-index change (cleat#3245), not an index range
   scan: `heartbeat_at` was deliberately dropped from this index too, as the
   other half of the same HOT-eligibility fix, trading a bounded,
   periodic reaper-sweep cost (tens of milliseconds, scales with the
@@ -336,6 +336,7 @@ CREATE TABLE workflow_signals (
     delivered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     tenant_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     id BIGSERIAL,
+    caller TEXT,   -- cleat#4514: the caller document's text, sealed like payload; NULL = no caller
     PRIMARY KEY (id),
     FOREIGN KEY (workflow_id) REFERENCES workflow_instances(id) ON DELETE CASCADE
 );
@@ -343,6 +344,14 @@ CREATE TABLE workflow_signals (
 CREATE INDEX idx_workflow_signals_queue
     ON workflow_signals (workflow_id, signal_name);
 ```
+
+`caller` (cleat#4514) holds the authenticated caller as the TEXT of a JSON document (`{"sub":"..."}`), written at admission
+by `DeliverSignalReceiptWithCaller` and sealed like `payload` when sensitive-payload encryption is on; NULL means no
+caller, which is every row written before migration 018 and every plain `DeliverSignal`. `PollSignal` returns it as
+`SignalDelivery.Caller`, and `engine/signaller.go`'s `deliverIfWaiting` copies it onto the `signal_received` history event
+before the delivery is consumed (so the event, not the deleted row, is what a replay reads). MEASURED by
+`engine/caller_poll_test.go`'s `TestPollCallerSignalRowReachesTheEvent` on a real PostgreSQL store. READ:
+`engine/store_signals.go`, `engine/signaller.go`.
 
 **The key is a surrogate id, not `(workflow_id, signal_name)`, and that is the
 whole of the table's semantics.** A signal is a *delivery*, and a name is not an
@@ -596,10 +605,17 @@ CREATE TABLE workflow_update_requests (
     error_msg TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at TIMESTAMPTZ,
+    caller TEXT,   -- cleat#4514: the caller document's text, sealed like payload; NULL = no caller
     PRIMARY KEY (workflow_id, request_id),
     FOREIGN KEY (workflow_id) REFERENCES workflow_instances(id) ON DELETE CASCADE
 );
 ```
+
+`caller` (cleat#4514) holds the authenticated caller as the TEXT of a JSON document, written at admission by
+`CreateUpdateRequestWithCaller` and sealed like `payload` when sensitive-payload encryption is on; NULL means no caller.
+`GetPendingUpdateRequests` returns it as `UpdateRequestInfo.Caller`, and `engine/updater.go` copies it onto the
+`update_received` history event before the handler runs. MEASURED by `engine/caller_poll_test.go`'s
+`TestPollCallerUpdateRowReachesTheEvent` on a real PostgreSQL store. READ: `engine/store_promises.go`, `engine/updater.go`.
 
 The key was `(workflow_id, update_name)` until cleat#1416. Because completion is
 an `UPDATE … SET status = 'completed'` rather than a delete, that key consumed a
@@ -909,7 +925,7 @@ since that route creates the tenant inside the process that would then serve it;
 connected as `cleat_app`. `cleat-worker --create-tenant` is an administrative command with an owner
 DSN as its documented input and is **not** refused: it creates the tenant and prints a warning (exit status
 unchanged) that workers already serving this database on a bypassing role are serving more than one
-tenant until they restart, and the next start on that DSN is what refuses. **A second tenant that appears after startup now stops a running worker** (cleat#3773): at the top of every dispatch tick, before capacity gating and before any claim path is chosen, a worker that recorded at startup that its connection bypasses the policies counts the tenants and, if there is more than one, logs the same refusal message and exits. **The count is the startup one** — every row of `admin.tenants`, suspended tenants included — because suspension stops *starts*, not reads, and on a bypassing connection a suspended tenant's rows are still readable; a smaller predicate here would be a database a restarted worker refuses and a running one keeps serving. It runs where it cannot be skipped: the claim path is only reached with free capacity and not at all under `--claim-across-tenants=false`. The cost is one count query per tick, paid only on a connection that bypasses the policies; a worker on a role subject to them issues nothing. Two limits. The window is bounded by the tick rather than instant — up to about 500 ms while the worker is finding work and about 3 s once it has backed off idle — so a request naming another tenant inside it is not covered. And the bypass verdict is the one the **startup** check recorded, not one re-read on each tick, so a role that gains `BYPASSRLS` while the worker is running is not noticed; the opposite direction is safe, because a worker that started on a bypassing role and then had the attribute revoked still stops (fail-closed). Direct SQL, `--create-tenant` and any other path that adds a row to `admin.tenants` are all covered the same way. PostgreSQL only: SQL Server's policy applies to every principal, and
+tenant until they restart, and the next start on that DSN is what refuses. **A second tenant that appears after startup now stops a running worker** (cleat#3773): at the top of every dispatch tick, before capacity gating and before any claim path is chosen, a worker that recorded at startup that its connection bypasses the policies counts the tenants and, if there is more than one, logs the same refusal message and exits. **The count is the startup one** — every row of `admin.tenants`, suspended tenants included — because suspension stops *starts*, not reads, and on a bypassing connection a suspended tenant's rows are still readable; a smaller predicate here would be a database a restarted worker refuses and a running one keeps serving. It runs where it cannot be skipped: the claim path is only reached with free capacity and not at all under `--claim-across-tenants=false`. The cost is one count query per tick, paid only on a connection that bypasses the policies; a worker on a role subject to them issues nothing. Two limits. The window is bounded by the tick rather than instant — up to about 500 ms while the worker is finding work, about 3 s once it has backed off idle on the per-tick backoff, and up to `--idle-pass-period` (30 s by default) once an idle worker that claims across tenants has completed its passes (cleat#3552) — so a request naming another tenant inside it is not covered. And the bypass verdict is the one the **startup** check recorded, not one re-read on each tick, so a role that gains `BYPASSRLS` while the worker is running is not noticed; the opposite direction is safe, because a worker that started on a bypassing role and then had the attribute revoked still stops (fail-closed). Direct SQL, `--create-tenant` and any other path that adds a row to `admin.tenants` are all covered the same way. PostgreSQL only: SQL Server's policy applies to every principal, and
 MySQL is tenant-per-database and single-tenant. On a connection that bypasses the policies, the
 statements that read a workflow definition are scoped to the store's tenant in the SQL itself
 (cleat#3740), as they are on SQL Server and MySQL, so two tenants that hold the same workflow

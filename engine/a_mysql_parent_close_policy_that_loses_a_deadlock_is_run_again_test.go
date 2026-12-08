@@ -20,8 +20,8 @@ import (
 // rows through idx_instances_tenant_queue_ready and locks every row it scans, not only the closing parent's children: at the moment it blocks, performance_schema.data_locks shows it holding an X lock on that
 // index and WAITING on the PRIMARY row of the parent, which is no child of anything. So its footprint reaches rows of workflows that have nothing to do with the close.
 //
-// How, deterministically, and WITHOUT assuming which index the enforcement scans: a test transaction T changes more rows than the enforcement will (the parent and six other
-// workflows), so InnoDB, which rolls back the transaction that has done the least, picks the enforcement. The enforcement blocks on one of T's rows. The test then reads what the
+// READ: The fixture locks the parent and six decoys, then checks TRX_WEIGHT and adds undo records until T outweighs the blocked enforcement.
+// This establishes the victim ordering without assuming which index the enforcement scans. The enforcement blocks on one of T's rows. The test then reads what the
 // enforcement actually HOLDS from performance_schema.data_locks and has T ask for one of those rows: a PRIMARY row if it holds any (the children it has already updated), else the
 // first record of the secondary index it is scanning. Each waits for the other. T survives, the enforcement is rolled back, and the question is what the two children look like afterwards.
 //
@@ -70,8 +70,7 @@ func closeDeadlockScenario(t *testing.T, store WorkflowStore, ms *MySQLStore, pa
 			}
 		}()
 	}
-	// Enough decoys that T has done clearly more than the enforcement: InnoDB rolls back the transaction with less work, and a plan that locks more of the enforcement's rows
-	// must still lose.
+	// READ: These decoys give T an initial weight; makeMySQLDeadlockBlockerHeavier verifies the ordering after enforcement has acquired its locks.
 	var decoys []string
 	for k := 1; k <= 6; k++ {
 		decoys = append(decoys, fmt.Sprintf("%s-decoy-%d", parent, k))
@@ -135,6 +134,7 @@ func closeDeadlockScenario(t *testing.T, store WorkflowStore, ms *MySQLStore, pa
 	held := recordLocksHeldBy(ctx, t, ms.db, waiter)
 	lockSQL, lockArgs, how := rowTToLock(ctx, t, ms.db, held)
 	t.Logf("the enforcement (InnoDB transaction %d) holds %d granted record lock(s) on workflow_instances, on indexes %v; T asks for %s", waiter, len(held), distinctIndexes(held), how)
+	makeMySQLDeadlockBlockerHeavier(t, ctx, ms.db, tx, tTrx, waiter, parent)
 
 	// T asks for a row the enforcement already holds: the cycle. It returns when InnoDB has rolled the enforcement back.
 	var got string
@@ -156,6 +156,47 @@ func closeDeadlockScenario(t *testing.T, store WorkflowStore, ms *MySQLStore, pa
 	for _, c := range children {
 		if got := statusOf(t, ctx, store, c); got != statusTerminated {
 			t.Errorf("child %s is %q after its parent closed with TERMINATE, want %q: the enforcement lost its deadlock and was not run again", c, got, statusTerminated)
+		}
+	}
+}
+
+// READ: InnoDB chooses the smaller TRX_WEIGHT as the deadlock victim. The fixed
+// decoy count above does not establish that ordering for every scan plan. While
+// enforcement is blocked, add undo records on T's already locked parent until
+// INNODB_TRX reports T heavier, with room for the cycle's final lock request.
+func makeMySQLDeadlockBlockerHeavier(t *testing.T, ctx context.Context, db *sql.DB, tx *sql.Tx, blocker, waiter uint64, parent string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var blockerWeight, waiterWeight int64
+	updates := 0
+	for {
+		err := db.QueryRowContext(ctx, `SELECT b.TRX_WEIGHT, w.TRX_WEIGHT
+			FROM information_schema.INNODB_TRX b JOIN information_schema.INNODB_TRX w
+			WHERE b.TRX_ID = ? AND w.TRX_ID = ?`, blocker, waiter).Scan(&blockerWeight, &waiterWeight)
+		if err == nil {
+			if blockerWeight > 2*waiterWeight+32 {
+				t.Logf("deadlock weights before the cycle: T=%d, enforcement=%d (%d extra parent updates)", blockerWeight, waiterWeight, updates)
+				return
+			}
+			for i := 0; i < 64; i++ {
+				updates++
+				if _, err := tx.ExecContext(ctx, `UPDATE workflow_instances SET error_msg = ? WHERE id = ?`, fmt.Sprintf("held by T, undo %d", updates), parent); err != nil {
+					t.Fatalf("increase T's deadlock weight: %v", err)
+				}
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("read deadlock weights (T=%d, enforcement=%d): %v", blockerWeight, waiterWeight, err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for T to outweigh enforcement: T=%d, enforcement=%d, updates=%d: %v", blockerWeight, waiterWeight, updates, ctx.Err())
+		// READ: storage/innobase/trx/trx0i_s.cc refreshes INNODB_TRX only
+		// after CACHE_MIN_IDLE_TIME_US (100ms) without a read. Polling every
+		// 25ms keeps the previous scenario's snapshot alive, so neither of
+		// this scenario's transaction IDs appears. Allow the cache to refresh
+		// before checking the same weight precondition again.
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
@@ -199,15 +240,37 @@ func distinctIndexes(held []heldRecordLock) []string {
 }
 
 // rowTToLock chooses the statement T uses to ask for something the enforcement holds. A PRIMARY row is asked for by its id (a point lookup that must wait for the enforcement's
-// lock on exactly that row). When the enforcement holds no PRIMARY row yet, it is asked for the first record of the secondary index the enforcement is scanning. If it holds
+// lock on exactly that row), and only a row that EXISTS is eligible (cleat#4655): the enforcement scans a secondary index and locks every record it passes, including a row an earlier
+// iteration or test deleted that InnoDB has not purged yet, and that record is listed in performance_schema.data_locks like any other. T asking for it still waits on the enforcement and
+// completes the cycle, but its SELECT ... FOR UPDATE then finds a delete-marked record and returns no rows, which this test reads as T having failed to lock. Which id came first
+// was an accident of LOCK_DATA order, so it failed in about one run in twelve, on both release/v0.6.1 and develop (cleat#4655). Existence is read with a plain consistent read, which takes no lock and
+// so cannot disturb the cycle; a purged or delete-marked record never becomes live again, and the live rows of this database do not change while the test runs.
+// When the enforcement holds no PRIMARY row that exists, it is asked for the first record of the secondary index the enforcement is scanning. If it holds
 // neither, the test cannot make a cycle and says so with what it did find, rather than guessing an index.
 func rowTToLock(ctx context.Context, t *testing.T, db *sql.DB, held []heldRecordLock) (query string, args []any, how string) {
 	t.Helper()
+	var notLive []string
 	for _, h := range held {
-		if h.index == "PRIMARY" {
-			id := strings.Trim(h.data, "'")
-			return `SELECT id FROM workflow_instances WHERE id = ? FOR UPDATE`, []any{id}, "its PRIMARY row " + id
+		if h.index != "PRIMARY" {
+			continue
 		}
+		id := strings.Trim(h.data, "'")
+		var one int
+		switch err := db.QueryRowContext(ctx, `SELECT 1 FROM workflow_instances WHERE id = ?`, id).Scan(&one); {
+		case err == nil:
+			how = "its PRIMARY row " + id
+			if len(notLive) > 0 {
+				how += fmt.Sprintf(" (skipped %d held PRIMARY id(s) that are not live rows: %v)", len(notLive), notLive)
+			}
+			return `SELECT id FROM workflow_instances WHERE id = ? FOR UPDATE`, []any{id}, how
+		case errors.Is(err, sql.ErrNoRows):
+			notLive = append(notLive, id)
+		default:
+			t.Fatalf("read whether the PRIMARY row %s the enforcement holds exists: %v", id, err)
+		}
+	}
+	if len(notLive) > 0 {
+		t.Logf("the enforcement holds PRIMARY record lock(s) on %d id(s) that are not live rows (%v) and none that is", len(notLive), notLive)
 	}
 	for _, h := range held {
 		if h.index == "" {

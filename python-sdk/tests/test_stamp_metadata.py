@@ -14,6 +14,8 @@ format this is about.
 
 from __future__ import annotations
 
+import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -108,7 +110,7 @@ def test_inject_and_read_metadata_round_trips_on_a_real_component_binary():
         "plugin_deps": {},
         "child_binding_policy": "",
         "sdk_language": "python",
-        "sdk_version": "0.6.1",
+        "sdk_version": "0.7.0",
         "created_at": "2026-10-01T00:00:00Z",
         "language": "python",
         "entry_points": ["call_all_plugins"],
@@ -147,3 +149,53 @@ def test_build_metadata_entry_points_reach_a_real_component_binary(monkeypatch):
     modified = sm.inject_metadata(original, meta)
     round_tripped = sm.read_metadata(modified)
     assert round_tripped["entry_points"] == ["call_all_plugins"]
+
+
+# ---------------------------------------------------------------------------
+# SOURCE_DATE_EPOCH (cleat#4549). Without a pin, created_at is the current
+# time, so two runs of the same input never produce the same bytes and a parity
+# test comparing two build paths would have to mask the field rather than
+# compare it.
+# ---------------------------------------------------------------------------
+
+
+def _metadata_args(**overrides):
+    base = {
+        "name": None,
+        "version": None,
+        "min_version": None,
+        "abi_version": None,
+        "plugin_deps": None,
+        "child_binding_policy": None,
+        "language": None,
+        "entry_points": None,
+    }
+    base.update(overrides)
+    return argparse.Namespace(**base)
+
+
+def test_created_at_is_pinned_by_source_date_epoch(monkeypatch):
+    sm = _import_stamp_metadata()
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    assert sm.build_metadata(_metadata_args())["created_at"] == "2023-11-14T22:13:20Z"
+
+
+def test_created_at_defaults_to_now_when_unset(monkeypatch):
+    sm = _import_stamp_metadata()
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    created_at = sm.build_metadata(_metadata_args())["created_at"]
+    assert re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", created_at), created_at
+
+
+def test_a_bad_epoch_is_a_systemexit(monkeypatch):
+    sm = _import_stamp_metadata()
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "nope")
+    with pytest.raises(SystemExit, match="SOURCE_DATE_EPOCH must be an integer"):
+        sm.build_metadata(_metadata_args())
+
+
+def test_an_out_of_range_epoch_is_a_systemexit(monkeypatch):
+    sm = _import_stamp_metadata()
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "99999999999999999999")
+    with pytest.raises(SystemExit, match="SOURCE_DATE_EPOCH must be an integer"):
+        sm.build_metadata(_metadata_args())

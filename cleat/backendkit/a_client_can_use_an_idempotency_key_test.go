@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // A client that cannot send an Idempotency-Key cannot retry a start safely, and
@@ -88,6 +89,43 @@ func TestAClientCanUseAnIdempotencyKey(t *testing.T) {
 		if res.Terminal() {
 			t.Error("Terminal() is true for \"ready\" -- a poller would stop while the work " +
 				"is still outstanding")
+		}
+	})
+
+	// cleat#4548: an original carries the run's status and creation time too.
+	t.Run("an original's created_at and status survive the decode, to the nanosecond", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(201)
+			_, _ = w.Write([]byte(`{"id":"run-1","idempotent_replay":false,"status":"ready","created_at":"2026-11-30T12:34:56.123456789Z"}`))
+		}))
+		defer srv.Close()
+
+		res, err := New(srv.URL).StartWorkflowWithOptions(context.Background(), "wf", json.RawMessage(`{}`), StartOptions{})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		want := time.Date(2026, 11, 30, 12, 34, 56, 123456789, time.UTC)
+		if res.CreatedAt == nil || !res.CreatedAt.Equal(want) {
+			t.Errorf("CreatedAt = %v, want %v", res.CreatedAt, want)
+		}
+		if res.Status != "ready" || res.IdempotentReplay {
+			t.Errorf("status %q replay %v, want ready and false", res.Status, res.IdempotentReplay)
+		}
+	})
+
+	t.Run("a worker that sends no created_at leaves CreatedAt nil, not the zero time", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(201)
+			_, _ = w.Write([]byte(`{"id":"run-1","idempotent_replay":false}`))
+		}))
+		defer srv.Close()
+
+		res, err := New(srv.URL).StartWorkflowWithOptions(context.Background(), "wf", json.RawMessage(`{}`), StartOptions{})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		if res.CreatedAt != nil {
+			t.Errorf("CreatedAt = %v from a response with none: a caller would take 0001-01-01 for a creation time", res.CreatedAt)
 		}
 	})
 

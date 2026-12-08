@@ -325,11 +325,11 @@ func TestWhatTheGuestIsToldAfterAnOutcomeWriteFails(t *testing.T) {
 	}
 }
 
-// A store that keeps failing does not turn the replay of a run into a spin (the question the fresh-only redelivery bound raises). The bound counts only completions made by THIS
-// execution, so a replayed completion does not mark its request, and the poll at the replay's frontier finds the request still pending and offers it ONCE; that completion is
-// fresh and marks it. So a permanently failing store costs one extra handler run per execution (per segment), never a loop. Each execution below is driven poll-by-poll until a poll
-// finds nothing, and the deliveries are counted.
-func TestAStoreThatKeepsFailingCostsOneDeliveryPerExecutionNotALoop(t *testing.T) {
+// A store that keeps failing does not turn the replay of a run into a spin. The first execution delivers the request once and its settle fails. A replayed completion now notes its
+// request as completed and tries to settle it from the record (cleat#4662; it was once not counted, which made the frontier poll deliver the request again and cost one extra handler
+// run per execution), so every later execution makes NO fresh delivery: a permanently failing store costs one handler run in all, never a loop. Each execution below is driven
+// poll-by-poll until a poll finds nothing, and the deliveries are counted.
+func TestAStoreThatKeepsFailingCostsOneDeliveryInAllNotALoop(t *testing.T) {
 	down := errors.New("connection refused")
 	st := &failingUpdateStore{maxPolls: 1000, pending: []UpdateRequestInfo{{RequestID: "req-1", UpdateName: "claim", Payload: `{}`, PromiseID: "prom-1", Status: "pending"}}}
 	st.completeErr = func(string, string) error { return down }
@@ -371,8 +371,12 @@ func TestAStoreThatKeepsFailingCostsOneDeliveryPerExecutionNotALoop(t *testing.T
 		before := received(history)
 		_, s := drive(history)
 		history = s.history
-		if fresh := received(history) - before; fresh != 1 {
-			t.Errorf("execution %d made %d FRESH deliveries of the request against a store that keeps failing; want exactly 1 (the frontier poll's), not a loop", exec, fresh)
+		want := 0
+		if exec == 1 {
+			want = 1
+		}
+		if fresh := received(history) - before; fresh != want {
+			t.Errorf("execution %d made %d FRESH deliveries of the request against a store that keeps failing; want %d (the first execution's own, then none: a replayed completion notes its request), not a loop", exec, fresh, want)
 		}
 	}
 }

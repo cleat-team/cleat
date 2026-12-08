@@ -64,6 +64,34 @@ whether a given upgrade may be rolled is something that release's notes have to 
 other step, treat a rolling upgrade as untested unless the notes for that release say
 it is supported.
 
+**Finish upgrading every worker before you deploy workflows built with an SDK release that carries
+cleat#4539, in Go, Rust, Java, TypeScript or Python.** Such a workflow imports a host function,
+`cleat_wait_for_event_resumable`, that an older worker does not have. For Go, Rust and Java it is the
+workflow's `WaitForEvent` that imports it; for TypeScript the runtime plugin imports it, so every
+TypeScript workflow built with that release is affected, whether or not it calls `waitForEvent`; for
+Python the SDK's module-level import block pulls in every binding, so every Python workflow built with
+that release is affected too, whether or not it calls `wait_for_event`. (That is **measured**
+2026-12-04: a component built from `python-sdk/examples/hello_workflow.py`, which calls no wait,
+reports `import cleat:host-calls/durable-wait;` under `wasm-tools component wit`.) The
+host registers only the imports a module asks for, so on an older worker such a module fails to
+instantiate, and a half-rolled fleet is where that happens. This is **read**, not run against an
+old worker. The places read are:
+- the Rust SDK's `wait_for_event` in `crates/cleat-sdk/src/host_calls.rs`;
+- the Java SDK's `waitForEventMs`, whose import is in `crates/cleat-java/src/main/java/cleat/HostCalls.java`;
+- the TypeScript runtime plugin in `crates/cleat-js-plugin/src/groups/plugins.rs`;
+- the Python SDK's module-level `from wit_world.imports.durable_wait import (...)` in
+  `python-sdk/cleat_sdk/host_calls.py`, generated from `python-sdk/wit/cleat.wit`;
+- the Go SDK's `WaitForEventResumable`, which the generator links when a workflow calls `WaitForEvent`
+  (`wasm/usage.go`, `wasm/generator.go`).
+
+A workflow built before that release links only `cleat_wait_for_event`, and it keeps the old behaviour
+on a newer worker. That is **read**, resting on the engine test
+`TestAGuestThatLinksOnlyTheOldImportIsNeverHandedTheOutcome`, which **measures** it for a module that
+links only the old import. It is **unmeasured** with a Rust or TypeScript guest built before the
+change, because none is in the tree. For Java it was **measured once**, in
+[cleat#4745](https://github.com/cleat-team/cleat/pull/4745), with a guest built from the pre-change SDK
+and an uncommitted driver; that is not reproducible from the tree.
+
 ### Manual rolling restart
 
 If you manage workers directly (systemd, supervisor, or bare processes):
@@ -165,6 +193,17 @@ binary ships, and refuses when a recorded version:
 - carries no name or checksum. Every database migrated before 0.5.0 is like this,
   0.4.0 included, because the columns did not exist;
 - or is a version the binary ships, under a different name or checksum.
+
+  There is one exception: PostgreSQL version 1 also accepts `001_schema.sql` with the checksum
+  0.5.0 to 0.6.x shipped (`00efd767...`). The two files differ only in statements that failed where the
+  role `cleat_dispatcher` could not be created or ran unchanged where it could, so a database that recorded
+  the earlier file has the same schema. The recorded row is left as it is, so 0.5.0 to 0.6.x workers keep
+  starting against a database that was *upgraded* from those releases.
+  **The reverse is refused.** A database first migrated by a worker that carries the new `001` records the
+  new checksum, and every 0.5.0 to 0.6.x worker refuses it at version 1 as a foreign chain:
+  `version 1: database has 001_schema.sql (5efe9d21...); this binary ships 001_schema.sql (00efd767...)`
+  (measured 2026-12-01 with a worker built from this tree with the earlier `001` and the earlier check, not a
+  published release; the commands are in the "Existing databases" section of cleat#4693).
 
 The refusal happens at `--migrate-only`, at a normal start and at
 `--migrate-on-start`, before the runner creates or alters anything, before plugin
@@ -566,6 +605,41 @@ event-triggers v12, jobqueue v7, scheduler v5.
 
 Exit code 1, and all three columns were still `utf8mb4_0900_ai_ci` afterwards.
 
+### MySQL: a schedule's fire times become `datetime(6)`, and the migration must run in the workers' time zone (cleat#4630)
+
+`workflow_schedules.next_run_at` and `last_run_at` (core migration `015`) and the scheduler plugin's
+`schedules.next_run_at` and `last_run_at` (plugin step `scheduler` 6) change from `timestamp(6)` to `datetime(6)`.
+A `timestamp` ends at 2038-01-19 03:14:07 UTC, and `next_run_at` is computed from the cron expression up to four
+years ahead, so from about 2034 a schedule whose next fire is past that date could not be written: MySQL answers
+`Error 1292 (22007): Incorrect datetime value`. A cap is not an option, because `next_run_at` is when the schedule
+fires. `datetime(6)` reaches 9999-12-31. The due-query now compares with `UTC_TIMESTAMP(6)` instead of `NOW(6)`.
+
+**Run `--migrate-only` in the same session `time_zone` your workers use.** Converting `timestamp` to `datetime`
+shows each stored value in the migrating session's zone and keeps that text. A schedule's value is the UTC literal
+the Go driver wrote. Measured on MySQL 8.4.13 (the value written as `2030-06-01 12:00:00`):
+
+| workers' session | migration's session | value after the migration |
+|---|---|---|
+| `+00:00` | `+00:00` | `12:00:00`, kept |
+| `+00:00` | `+02:00` | `14:00:00`, **moved +2 h** |
+| `+02:00` | `+02:00` | `12:00:00`, kept |
+| `+02:00` | `+00:00` | `10:00:00`, **moved -2 h** |
+
+If neither DSN sets `time_zone`, both take the server's default and match, and nothing moves. If the workers' DSN
+sets `time_zone` and the migration's does not, or the reverse, **every schedule's `next_run_at` and `last_run_at`
+is silently moved by the difference**: give the migration connection the workers' `time_zone` first. The migration
+does not refuse, because it cannot tell which side is right.
+
+- **Writers wait for the whole copy.** `ALGORITHM=INPLACE` is refused (error 1845), so the step is a table copy
+  (`COPY, LOCK=SHARED`): reads continue, writes wait. 200,000 schedule rows took 2.1 s on MySQL 8.4.13 on a loaded
+  laptop; the table holds one row per schedule. Run it with workers stopped, as every migration is.
+- **This assumes the DSN's `loc` is the driver's default, UTC.** Nothing in the tree sets `loc`; with `loc=Local` on a non-UTC host the Go driver would send local-time literals, the old `timestamp` comparison was right, and `datetime` with `UTC_TIMESTAMP(6)` would be off by the host's offset.
+- **A related defect it removes:** with a session `time_zone` that is not UTC, the old comparison read a schedule as
+  due early by the session's offset when the session is ahead of UTC, and late when it is behind (cleat#4686).
+- **Not measured:** MariaDB; a sharded MySQL deployment; the writers' behaviour during the copy; other `timestamp`
+  columns that hold a computed future time (for example `next_wake_at`, which the MySQL store caps at 2038-01-01,
+  cleat#4621).
+
 ### The application role can no longer rewrite a tombstone (cleat#3638)
 
 `admin.tenant_tombstones` is the one record of where a dropped tenant's own audit chain ended; the
@@ -664,7 +738,11 @@ During the coexistence window:
 ## Rolling back a worker upgrade
 
 If a worker binary upgrade causes issues, roll back by restarting the previous
-binary:
+binary. **For PostgreSQL this works to 0.5.0 to 0.6.x only for a database that was
+created before 0.7.0** (cleat#4683): a database first installed or first migrated by
+0.7.0 or later records a `001_schema.sql` checksum those workers refuse at version 1
+(see *What the worker checks* above), and its way back is a restore from backup (item 2
+below).
 
 ### Manual rollback
 
@@ -714,7 +792,9 @@ the detour.
 1. **Roll the worker binary back and leave the schema forward**, where the release's
    migrations are additive. An older worker starts against a newer schema, but nothing
    checks that the migrations were additive, so whether this is safe is for that release's
-   notes — see *Database schema compatibility* above. **For 0.5.0 to 0.6.0 it is untested**
+   notes — see *Database schema compatibility* above. **A PostgreSQL database first
+   migrated by 0.7.0 or later is refused by a 0.5.0 to 0.6.x worker at version 1**, so this
+   item does not apply to it. **For 0.5.0 to 0.6.0 it is untested**
    (the 0.6.0 migrations change column collations), and the supported way back is item 2.
 2. **Restore from backup** if the schema change itself must be undone. Take the
    backup *before* the upgrade; this is the only way back from a major-version

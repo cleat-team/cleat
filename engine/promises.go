@@ -73,7 +73,7 @@ var createPromiseStep = stepSpec{
 		id, err := uuid.NewRandom()
 		var promiseID string
 		if err != nil {
-			promiseID = fmt.Sprintf("prom-%s-%d", s.workflowID, s.stepCount)
+			promiseID = fmt.Sprintf("prom-%s-%d", s.workflowID, s.guestStepAt(s.stepCount))
 		} else {
 			promiseID = id.String()
 		}

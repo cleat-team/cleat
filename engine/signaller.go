@@ -13,12 +13,38 @@ import (
 // replay consumes; awaitSignalsStep says what the call is. It used to carry all of that in one 350-line function whose comments were the record of
 // nine bugs (cleat#933, #947, #975, #1331, #3378, #4105, #4144, #4153, #4157); each is kept next to the rule it produced, below.
 func (s *execSession) DurableAwaitSignals(ctx context.Context, m api.Module, signalNames string, timeoutMs int64, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32) int64 {
-	return s.step(ctx, m, &awaitSignalsStep, stepArgs{
-		s1: signalNames, i1: timeoutMs, carry: s.takeWaitCarry(),
+	return s.durableAwaitSignals(ctx, m, signalNames, timeoutMs, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen, false)
+}
+
+// durableAwaitSignals is DurableAwaitSignals with the await's resumable marker set, so a HELD await of a resumable WaitForEvent's slice is also woken by a pending update
+// (cleat#4750). Only waitForEventLoop calls it, because only that loop has check F behind the await to take the update an ended hold leaves pending.
+//
+// It is the ONE method that goes through the dispatcher, and the exported DurableAwaitSignals delegates to it: two methods both calling s.step with awaitSignalsStep would be
+// two host stop sites to the stop-site scans (stop_correspondence_guard_test.go hostStopSitesIn), and the second is not a host call any guest can reach. The construction of
+// the stepArgs — the wait carry (cleat#4511) and both buffer pairs — lives in awaitSignalsArgs, below, so a delegate cannot drift from it.
+func (s *execSession) durableAwaitSignals(ctx context.Context, m api.Module, signalNames string, timeoutMs int64,
+	sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32, resumable bool) int64 {
+	return s.step(ctx, m, &awaitSignalsStep, awaitSignalsArgs(signalNames, timeoutMs, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen, resumable, s.takeWaitCarry()))
+}
+
+// resumableMarker is stepArgs.i2 for awaitSignalsStep when its await is a slice of a resumable WaitForEvent (cleat#4750): the wait is then update-aware, and a hold of it also
+// reads the update store. It is host-internal plumbing and not a guest-visible argument, so it changes no ABI and no history meaning: awaitSignalsStep's Identity and Role
+// read only s1 and i1.
+const resumableMarker int64 = 1
+
+// awaitSignalsArgs is the ONE construction of the await's stepArgs, for both entries: the wait carry (cleat#4511) and both buffer pairs are passed once, here, so they cannot
+// drift between the public import and the WaitForEvent loop.
+func awaitSignalsArgs(signalNames string, timeoutMs int64, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32, resumable bool, carry *waitCarry) stepArgs {
+	args := stepArgs{
+		s1: signalNames, i1: timeoutMs, carry: carry,
 		// A divergence message goes to the payload buffer, as it always did; the signal's name has its own.
 		outPtr: payloadPtr, outMaxLen: payloadMaxLen,
 		out2Ptr: sigNamePtr, out2MaxLen: sigNameMaxLen,
-	})
+	}
+	if resumable {
+		args.i2 = resumableMarker
+	}
+	return args
 }
 
 // awaitSignalsStep is DurableAwaitSignals. Its history is, per call, one of:
@@ -109,7 +135,10 @@ var awaitSignalsStep = stepSpec{
 			for _, name := range parseSignalNames(names) {
 				d, found, err := s.engine.signalStore.PollSignal(ctx, s.engine.workflowID, name)
 				if err == nil && found {
-					c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeSignalReceived, SignalName: name, SignalPayload: d.Payload})
+					// The caller recorded on the row at admission (cleat#4514), copied onto the event BEFORE the consume below deletes the row: after
+					// that the event is the only durable copy, and a replay reads the caller from it and never from the store. "" writes no key, so an
+					// unrecorded delivery keeps the checksum it had before this field existed.
+					c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeSignalReceived, SignalName: name, SignalPayload: d.Payload, Caller: d.Caller})
 					s.consumeDelivered(ctx, name, d)
 					return awaitDelivery(c, name, d.Payload), true
 				}
@@ -144,9 +173,10 @@ var awaitSignalsStep = stepSpec{
 			}
 			req := parkRequest{
 				Kind: wakeSignal, Key: names, DeadlineMs: deadline,
-				Reason:  fmt.Sprintf("await_signals(%s, %dms) [replayed]", rec.SignalNames, rec.TimeoutMs),
-				Until:   time.UnixMilli(deadline),
-				Recheck: signalRecheckFor(s, names),
+				Reason:        fmt.Sprintf("await_signals(%s, %dms) [replayed]", rec.SignalNames, rec.TimeoutMs),
+				Until:         time.UnixMilli(deadline),
+				Recheck:       signalRecheckFor(s, names),
+				RecheckUpdate: updateRecheckFor(s, c.args.i2 == resumableMarker),
 			}
 			if rec.TimestampMs == 0 || rec.TimeoutMs <= 0 {
 				// The deadline above is INVENTED (a record with no timestamp, or no timeout, has none), and it lies at about now. It must not be
@@ -194,9 +224,10 @@ var awaitSignalsStep = stepSpec{
 		}
 		return awaitSuspendOrPark(c, deliverIfWaiting, parkRequest{
 			Kind: wakeSignal, Key: names, DeadlineMs: until.UnixMilli(),
-			Reason:  fmt.Sprintf("await_signals(%s, %dms)", names, timeoutMs),
-			Until:   until,
-			Recheck: signalRecheckFor(s, names),
+			Reason:        fmt.Sprintf("await_signals(%s, %dms)", names, timeoutMs),
+			Until:         until,
+			Recheck:       signalRecheckFor(s, names),
+			RecheckUpdate: updateRecheckFor(s, c.args.i2 == resumableMarker),
 		}, packAwaitSignalsResult(0, 0, true, 0))
 	},
 }
@@ -230,6 +261,34 @@ func signalRecheckFor(s *execSession, names string) func(ctx context.Context) (b
 	}
 }
 
+// updateRecheckFor is the SECOND read a held resumable WaitForEvent slice's recheck runs when the signal recheck found nothing (cleat#4750): is an update for this
+// workflow pending, and not one this execution already completed? It is nil unless the await carries the resumable marker and the engine has an update store, so a
+// plain await_signals and a wait that is not a resumable WaitForEvent's slice never read the update store at all.
+//
+// It is a READ and nothing else: no consume, no record, no guest memory. The claim that follows the ended hold (the loop's check F) does all three, which is why the
+// hold can end here without the update being lost or taken twice. It mirrors check F's own gates: an update open in this execution means a wait made inside that
+// handler, which is not interrupted by its own request, and a suspended session declines (waitInterruptMayApply).
+//
+// Unlike pendingUpdatesForInterrupt — which reads a store error as "nothing pending" and logs — this returns the error, so the hold ends as a refusal and the run
+// suspends rather than sitting out its whole deadline against a store that is down (the same reason signalRecheckFor returns its error).
+func updateRecheckFor(s *execSession, resumable bool) func(ctx context.Context) (bool, error) {
+	if !resumable || s.engine.updateStore == nil {
+		return nil
+	}
+	store := s.engine.updateStore
+	workflowID := s.engine.workflowID
+	return func(ctx context.Context) (bool, error) {
+		if len(s.openUpdates) > 0 || s.suspendErr != nil {
+			return false, nil
+		}
+		pending, err := store.GetPendingUpdateRequests(ctx, workflowID)
+		if err != nil {
+			return false, err
+		}
+		return len(s.withoutCompletedHere(pending)) > 0, nil
+	}
+}
+
 // awaitSuspendOrPark is the wait: park if this session may and there is a wake source, else suspend (production today: every wait suspends). timedOut is
 // the word the call hands back when the deadline has passed: await_signals and await_promise pack it differently, and the loop is the same.
 //
@@ -251,6 +310,12 @@ func awaitSuspendOrPark(c *stepCtx, deliverIfWaiting func() (int64, bool), req p
 		}
 		if r, ok := deliverIfWaiting(); ok {
 			return r
+		}
+		// cleat#4750, trap 1: an update ended the hold. Return the timeout word WITHOUT parking again. The loop goes round, claims, and its check F takes the
+		// update (still pending, so it answers at that claim); a re-park here would run the same recheck, find the same pending row, and re-admit the hold in a
+		// tight loop until the deadline. A delivery that landed with the update has already won above, exactly as at a real expiry.
+		if out == parkWokeUpdate {
+			return timedOut
 		}
 		if c.s.engine.realNowMs() >= req.DeadlineMs {
 			return timedOut
@@ -309,25 +374,119 @@ func (s *execSession) suspendingAwaitResult() int64 {
 	return callSuspendSentinel
 }
 
+// The paths on which poll_cancellation records nothing, each named once and used both where Fresh announces it (c.RecordsNothing) and in RecordsNothingOn, so the
+// reason a path gives and the reason the spec lists cannot differ by a character (the dispatcher accepts only an exact match).
+const (
+	cancelPollNothingNoStore    = "no signal store: nothing to poll, the guest is told it is not cancelled"
+	cancelPollNothingUnreadable = "the cancellation flag could not be read: the guest is told it is not cancelled"
+	cancelPollNothingNotYet     = "the workflow is not cancelled"
+)
+
+// PollCancellation asks whether this workflow has been cancelled (cleat#4691).
+//
+// It is a step. A poll that answers TRUE records one cancellation_observed, with the reason the guest was told, BEFORE it answers: the guest branches on the
+// answer, and the next segment replays that poll from the record, not from the store. A poll that answers false records nothing, so on replay a record of
+// another type at its step means "answered false here originally" (ForeignFirst).
+//
+// Until cleat#4691 this answered 0 for as long as s.isReplay held, "never cancelled during replay". After a resume that is true until a recording call reaches
+// the end of history, so the first poll after a resume, made AT the end of history, missed a cancel that was already in the store. A step at the end of
+// history leaves replay and runs fresh, which is what reads the store now. The consequence: a poll at the end of history ends replay even when it answers false.
 func (s *execSession) PollCancellation(ctx context.Context, m api.Module, reasonPtr, reasonMaxLen uint32) int64 {
-	if s.isReplay {
-		return 0 // never cancelled during replay
+	// 1. Already observed in this execution, fresh (it recorded) or replayed (it consumed the record): answer from state and record nothing, so a
+	//    `for !cancelled { poll; sleep }` loop cannot grow history, and a replay reconstructs the flag by consuming the one record.
+	if s.cancelObserved {
+		return s.writeCancelled(ctx, m, reasonPtr, reasonMaxLen, s.cancelReason)
 	}
-
-	if s.engine.signalStore != nil {
-		cancelled, reason, err := s.engine.signalStore.PollCancellation(ctx, s.engine.workflowID)
-		if err == nil && cancelled {
-
-			// The written count, not len(reason): writeResult truncates to
-			// reasonMaxLen, and reporting the untruncated length tells the
-			// guest to read past what was written. Same defect as the signal
-			// payload one call up, and the same fix.
-			reasonWritten, _ := s.writeResult(ctx, m, reasonPtr, reason, reasonMaxLen)
-			return int64(uint64(reasonWritten)<<32 | 1) // cancelled=true
+	// 2. Which poll at this step position this is. A poll that answers false records nothing and neither does Sleep, so a guest loop of poll, sleep, poll, sleep,
+	//    poll(true) makes several polls at ONE step position, only the last of which was true. The reset is lazy, here, because stepCount only ever grows inside
+	//    a session (every advance is an increment: callintent.go, children.go, lifecycle.go recordEvent, replayer.go advanceReplayStep, stop_at_last_stoppable.go).
+	if s.cancelPollAt != s.stepCount {
+		s.cancelPollAt, s.cancelPollOrdinal = s.stepCount, 0
+	}
+	ord := s.cancelPollOrdinal
+	s.cancelPollOrdinal++
+	// 3. Replay, at THIS type's record but another poll's: an earlier poll at this position answered false on the original run. Answer 0 without consuming the
+	//    record and without leaving replay. Like ForeignFirst, a pure function of the history and the counter.
+	if s.isReplay && s.stepCount < len(s.history) {
+		if rec := s.history[s.stepCount]; rec.EventType == EventTypeCancellationObserved && rec.CancelPollOrdinal != ord {
+			return 0
 		}
 	}
-	return 0
+	return s.step(ctx, m, &pollCancellationStep, stepArgs{i1: int64(ord), outPtr: reasonPtr, outMaxLen: reasonMaxLen})
 }
+
+// writeCancelled writes the reason into the guest's buffer and packs the answer. The count is the bytes WRITTEN, not len(reason): writeResult truncates to
+// reasonMaxLen, and reporting the untruncated length tells the guest to read past what was written (TestPollCancellation_ReportsBytesWrittenNotReasonLength).
+func (s *execSession) writeCancelled(ctx context.Context, m api.Module, ptr, maxLen uint32, reason string) int64 {
+	written, _ := s.writeResult(ctx, m, ptr, reason, maxLen)
+	return int64(uint64(written)<<32 | 1) // cancelled=true
+}
+
+// readCancellationLive asks the store and records nothing. A store error answers "not cancelled", as it always has. When it does not answer true, why is the
+// reason Fresh gives c.RecordsNothing.
+func (s *execSession) readCancellationLive(ctx context.Context) (cancelled bool, reason, why string) {
+	if s.engine.signalStore == nil {
+		return false, "", cancelPollNothingNoStore
+	}
+	cancelled, reason, err := s.engine.signalStore.PollCancellation(ctx, s.engine.workflowID)
+	if err != nil {
+		s.engine.log().WarnContext(ctx, "poll_cancellation: reading the cancellation flag", "workflow_id", s.engine.workflowID, "error", err)
+		return false, "", cancelPollNothingUnreadable
+	}
+	if !cancelled {
+		return false, "", cancelPollNothingNotYet
+	}
+	return true, reason, ""
+}
+
+// pollCancellationStep is PollCancellation as a step (cleat#4691), modelled on pollUpdateStep.
+//
+// It cannot report a divergence: ForeignFirst answers (0, true) for any record that is not a cancellation_observed, and PollCancellation answers a
+// cancellation_observed of another ordinal before it calls step, so step never reaches replayDivergenceAt for this spec. That matters because a simple-layout
+// divergence is packSimpleResult(1, len), which the guest would read as "cancelled, with this message as the reason" (READ: step_dispatcher.go step).
+var pollCancellationStep = stepSpec{
+	Name:    "poll_cancellation",
+	Result:  layoutSimple,
+	Effect:  effectEffect,
+	Records: recordsOne,
+	Want:    EventTypeCancellationObserved,
+	// A poll records a cancellation_observed only when it answers true. The fourth way to answer without recording, "already observed in this execution", is
+	// answered before step and never reaches Fresh, so it has no entry here.
+	RecordsNothingOn:   []string{cancelPollNothingNoStore, cancelPollNothingUnreadable, cancelPollNothingNotYet},
+	NoIdentity:         "a poll names nothing: it asks whether this workflow is cancelled, so there is no field to compare; which poll at a step it was is checked before step (CancelPollOrdinal)",
+	NoDivergenceDetail: "it had no divergence message: it was outside the dispatcher and answered 0 in replay; a record of another type at its step is answered 0 WITHOUT advancing and WITHOUT leaving replay (ForeignFirst), so it never reports a divergence; " + divergenceSweepNote,
+	// The old poll was refused in no state, and a TRUE answer is recorded in the stop states (a defer segment, a drain, after a shutdown, after a write failure)
+	// as register_update_handler is.
+	Refuse: neverRefuse,
+	// After this execution has suspended, the poll answers the live flag, as the old poll did, and records nothing: step answers AfterSuspend for EVERY non-Pure step
+	// once suspendedAlready() holds and never runs Fresh (READ: step_dispatcher.go), so nothing this session does afterwards can be recorded behind this answer,
+	// and the next segment asks again at a point the original run reaches fresh. cancelObserved is NOT set: nothing was recorded for a replay to rebuild it from.
+	// This is the one TRUE answer given without a record.
+	AfterSuspend: func(c *stepCtx) int64 {
+		if ok, reason, _ := c.s.readCancellationLive(c.ctx); ok {
+			return c.s.writeCancelled(c.ctx, c.m, c.args.outPtr, c.args.outMaxLen, reason)
+		}
+		return 0
+	},
+	ForeignFirst: func(stepArgs) (int64, bool) { return 0, true },
+	Decode: func(c *stepCtx, rec *EventRecord) int64 {
+		c.s.cancelObserved, c.s.cancelReason = true, rec.Response
+		return c.s.writeCancelled(c.ctx, c.m, c.args.outPtr, c.args.outMaxLen, rec.Response)
+	},
+	Fresh: func(c *stepCtx) int64 {
+		cancelled, reason, why := c.s.readCancellationLive(c.ctx)
+		if !cancelled {
+			c.RecordsNothing(why)
+			return 0
+		}
+		// Record BEFORE answering: the guest branches on the answer, so a replay must find it.
+		c.Record(EventRecord{Step: c.s.stepCount, EventType: EventTypeCancellationObserved, Response: reason, CancelPollOrdinal: int(c.args.i1)})
+		c.s.cancelObserved, c.s.cancelReason = true, reason
+		return c.s.writeCancelled(c.ctx, c.m, c.args.outPtr, c.args.outMaxLen, reason)
+	},
+}
+
+func init() { registerStepSpec(&pollCancellationStep) }
 
 // PollSignal is the guest's non-durable peek: it reports whether a signal is
 // waiting and does NOT consume it, so a workflow can poll in a loop without
@@ -493,7 +652,15 @@ func (s *execSession) deliverSignal(ctx context.Context, targetRunID, signalName
 		// development engines, listed in the pull request.
 		return ""
 	}
-	err := s.engine.signalStore.DeliverSignal(ctx, targetRunID, signalName, payload)
+	// A run-to-run delivery records the sending run as the caller (docs/design/attested-actor.md, row 4). The store's WithCaller method is the same body as
+	// DeliverSignal (the caller is the only difference), so the outcome classification below is unchanged; a store without the interface, and a session with no
+	// run id (a test engine), fall back to the plain call and record no caller.
+	var err error
+	if cs, ok := s.engine.signalStore.(CallerRecordingStore); ok && s.workflowID != "" {
+		_, err = cs.DeliverSignalReceiptWithCaller(ctx, targetRunID, signalName, payload, "", Caller{Subject: "workflow:" + s.workflowID}.Document())
+	} else {
+		err = s.engine.signalStore.DeliverSignal(ctx, targetRunID, signalName, payload)
+	}
 	switch {
 	case err == nil:
 		return ""

@@ -5,7 +5,8 @@
   "bound": {
     "__cleat_plugin_call": "plugin_call",
     "__cleat_plugin_call_streaming": "plugin_call_streaming",
-    "__cleat_wait_for_event": "cleat_wait_for_event"
+    "__cleat_wait_for_event": "cleat_wait_for_event",
+    "__cleat_wait_for_event_resumable": "cleat_wait_for_event_resumable"
   },
   "unbound": {}
 }

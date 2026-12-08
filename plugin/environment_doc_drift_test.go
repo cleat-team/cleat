@@ -112,12 +112,12 @@ func realEnvironmentFields(t *testing.T) []envField {
 // This is a SUBSET check, not a completeness check: it fails if the guide
 // shows a field plugin.Environment does not have, or shows a real field
 // under the wrong type -- but it does NOT require the guide to list every
-// field. Environment carries 19 fields today, several advanced and rarely
+// field. Environment carries 20 fields today, several advanced and rarely
 // needed on a first plugin (Audit, Secrets, Payloads, DeploymentSecrets,
 // HostResolver/RequireHostMatch, MintOAuthAPIKey, RevokeExpiredOAuthAPIKeys,
 // SetTenantSuspended). The guide's block is deliberately a curated
 // "getting started" example, not a reference. A check requiring 1:1
-// completeness would force that example to either grow to 19 fields (wrong
+// completeness would force that example to either grow to 20 fields (wrong
 // shape for an introduction) or maintain its own "intentionally omitted"
 // allowlist -- a second copy of the truth that can itself drift, which is
 // the exact failure class this issue is about. Catching a field that is

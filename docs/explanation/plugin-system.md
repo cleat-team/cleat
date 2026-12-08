@@ -260,6 +260,48 @@ Neither property is persisted in `event_history`, so replay consults the
 **current** registry. Changing a registration changes the replay semantics of
 runs recorded before the change.
 
+### The storage plugins
+
+`kvstore.get|list|put|delete` and `eventstore.read|append` refuse a missing or
+non-UUID tenant before any statement, then scope their queries by tenant.
+PostgreSQL applies ENABLE/FORCE row-level security with
+`<table>_tenant_isolation` (`tenant_id = cleat.assert_tenant_set()`) and
+`<table>_cross_tenant` for `cleat_sweep`. SQL Server applies a security policy
+with FILTER and AFTER INSERT/UPDATE BLOCK predicates over `SESSION_CONTEXT`.
+MySQL has no row-level policy: tenancy is a database boundary and MySQL is
+single-tenant under `tiers.yaml` D1. The declared tables are `kv_store`,
+`kv_dedup`, `event_stream`, `event_stream_head` and `event_stream_dedup`; the
+runtime emits their policies. (READ: `plugins/kvstore/host_functions.go:96-110`;
+`plugins/eventstore/host_functions.go:175-185`; `plugin/migration.go:775-830,954-985`;
+`plugins/kvstore/migrations.go:69,216`; `plugins/eventstore/migrations.go:94,241,320`;
+`tiers.yaml`, decision D1.)
+
+Storage host writes derive a namespaced SHA-256 dedup token from tenant,
+function, workflow id, run id and step. An empty `RunID` skips dedup. Token
+insert comes before the write in the same transaction; the answer is stored
+before commit. Non-writing outcomes roll back the token, so re-execution can
+later succeed. A duplicate **token insert** returns the stored answer;
+`append` handles an event-insert primary-key conflict separately by resynchronising
+the sequence. Tokens are retained for 30 days and swept hourly. This protects
+host-call re-execution after a crash, within the token retention window;
+HTTP writes carry no such token. All six calls instead serve recorded answers
+on ordinary replay. (READ: `plugins/kvstore/host_functions.go:602-618,747-860,976-1052`;
+`plugins/eventstore/host_functions.go:524-542,591-594,659-676`;
+`plugins/eventstore/routes.go:186-187,287-379`;
+`plugins/kvstore/background.go:29,41`; `plugins/eventstore/background.go:17,27,76-83`;
+`engine/plugins.go:554-578`.)
+
+The storage tables keep JSON values/events in plaintext, even when sensitive
+payload encryption seals a run's history. Plugin input and output are recorded
+in history; sealing protects that history copy, not `kv_store` or
+`event_stream`. No separate audit row is written in v1: the run's history is
+the trail. (READ: `plugins/kvstore/host_functions.go:763-766`;
+`plugins/eventstore/host_functions.go:548-549`; `engine/plugins.go:648-654`;
+`engine/event_storage_encoding.go:59,137,200`;
+`docs/design/workflow-callable-storage.md:37`, row 14, owner answer 2026-12-04.)
+See [Durable storage from a workflow](../how-to/use-plugins.md#durable-storage-from-a-workflow)
+for the caps, quota, retention and pagination rules.
+
 ## Plugin HTTP Routes
 
 Plugins implementing `HasRoutes` can add HTTP endpoints to the worker's

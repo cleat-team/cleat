@@ -750,6 +750,156 @@ func (b *wasmtimeBackend) dispatchAwaitPromise(
 	return nil
 }
 
+// ---------------------------------------------------------------------------
+// durable-wait interface (cleat#4539, the Python half)
+// ---------------------------------------------------------------------------
+
+// dispatchWaitForEvent handles (string,string,string,string,u64) ->
+// result<string, call-failure>: the old, non-resumable wait.
+//
+// The host never packs callErrorUpdatePending for this import: the export runs
+// waitForEventLoop with resumable=false (engine/wait_for_event.go), so there is
+// no interrupted outcome to read. What is left is the ordinary decoding every
+// durable-call-shaped import uses, plus the stop test the layout requires.
+func (b *wasmtimeBackend) dispatchWaitForEvent(
+	args *C.wasmtime_component_val_t, nargs C.size_t,
+	results *C.wasmtime_component_val_t, nresults C.size_t,
+) *C.wasmtime_error_t {
+	if int(nargs) < 5 || b.handler == nil {
+		return nil
+	}
+	plugin, ok := readNameArg(args, 0, nargs)
+	if !ok {
+		return refuseNameWithCallFailure(results, nresults, "durable-wait-for-event", "plugin")
+	}
+	function, ok := readNameArg(args, 1, nargs)
+	if !ok {
+		return refuseNameWithCallFailure(results, nresults, "durable-wait-for-event", "function")
+	}
+	input, ok := readPayloadArg(args, 2, nargs)
+	if !ok {
+		return refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event", "input", len(input))
+	}
+	names, ok := readPayloadArg(args, 3, nargs)
+	if !ok {
+		return refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event", "names", len(names))
+	}
+	timeoutMs := int64(readU64Arg(args, 4, nargs))
+
+	// HostHandler has no WaitForEvent; both core registrations assert eventWaiter
+	// for the same reason (engine/wasmtime_hostfuncs_workflow.go:351-354).
+	w, ok := b.handler.(eventWaiter)
+	if !ok {
+		setResultCallOutcome(results, nresults, callOutcome{
+			failed:  true,
+			code:    uint32(callErrorInvalidRequest),
+			payload: "cleat: durable-wait-for-event: this host does not implement wait_for_event",
+		})
+		return nil
+	}
+	resp, respCtx := newResponseBuf(context.Background())
+	packed := w.WaitForEvent(respCtx, nil, plugin, function, input, names,
+		timeoutMs, 0, hostCallResponseLimit())
+
+	// The stop is tested FIRST and by mask, as every dispatcher here does (and
+	// as decodeCallOutcome itself does): a stop must never be decoded as a
+	// length-0 success.
+	if uint64(packed)&uint64(callSuspendSentinel) != 0 {
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true})
+		return nil
+	}
+	setResultCallOutcome(results, nresults, decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+	return nil
+}
+
+// dispatchWaitForEventResumable handles (string,string,string,string,u64,u64,u64) ->
+// result<string, call-failure>.
+//
+// THE INTERRUPTED OUTCOME IS NOT A SUCCESS, AND decodeCallOutcome ALONE SAYS IT IS.
+// decodeCallOutcome (component_cgo.go) decides "failure" from the errCode byte
+// (bits 0-7). call-error 9 -- "an update is pending", ABI.md 2.61 -- is packed by
+// packWaitInterrupt as packDurableCallResult(written, callErrorUpdatePending, 0):
+// errCode ZERO. Decoded, it is ok("D,K"), and the guest would take "D,K" for the
+// claimed event and run the workflow on. So the call-error code is read HERE, before
+// that decoder, and code 9 with errCode 0 is built as
+// err(failed(call-error{code: 9, message: "D,K"})) -- the same word Rust and Java
+// branch on (crates/cleat-sdk/src/host_calls.rs wait_for_event_resumable_ms).
+func (b *wasmtimeBackend) dispatchWaitForEventResumable(
+	args *C.wasmtime_component_val_t, nargs C.size_t,
+	results *C.wasmtime_component_val_t, nresults C.size_t,
+) *C.wasmtime_error_t {
+	if int(nargs) < 7 || b.handler == nil {
+		return nil
+	}
+	// refuseNameWithCallFailure, NOT refuseNameWithBadParam: the latter writes a
+	// u64 (setResultU64) and this import's result is a result<string, call-failure>.
+	// It is also the classification the core path gives the same refusal
+	// (badParamDurableCall). dispatchAwaitPromise (above) does the same.
+	plugin, ok := readNameArg(args, 0, nargs)
+	if !ok {
+		return refuseNameWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "plugin")
+	}
+	function, ok := readNameArg(args, 1, nargs)
+	if !ok {
+		return refuseNameWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "function")
+	}
+	input, ok := readPayloadArg(args, 2, nargs)
+	if !ok {
+		return refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "input", len(input))
+	}
+	names, ok := readPayloadArg(args, 3, nargs)
+	if !ok {
+		return refuseOversizeWithCallFailure(results, nresults, "durable-wait-for-event-resumable", "names", len(names))
+	}
+	timeoutMs := int64(readU64Arg(args, 4, nargs))
+	deadlineMs := int64(readU64Arg(args, 5, nargs))
+	startAttempt := int64(readU64Arg(args, 6, nargs))
+
+	// HostHandler has no WaitForEvent; both core registrations assert eventWaiter
+	// for the same reason (engine/wasmtime_hostfuncs_workflow.go:351-354).
+	w, ok := b.handler.(eventWaiter)
+	if !ok {
+		setResultCallOutcome(results, nresults, callOutcome{
+			failed:  true,
+			code:    uint32(callErrorInvalidRequest),
+			payload: "cleat: durable-wait-for-event-resumable: this host does not implement wait_for_event",
+		})
+		return nil
+	}
+	resp, respCtx := newResponseBuf(context.Background())
+	packed := w.WaitForEventResumable(respCtx, nil, plugin, function, input, names,
+		timeoutMs, deadlineMs, startAttempt, 0, hostCallResponseLimit())
+
+	// ---- THE STOP BRANCH BELOW IS REDUNDANT WITH decodeCallOutcome, ON PURPOSE ----
+	// decodeCallOutcome tests the same bit by mask FIRST (component_cgo.go), so
+	// deleting this branch changes no outcome for a stop word: the test that pins the
+	// stop would still pass. It is kept because every dispatcher in this file tests
+	// the stop before reading any field (dispatchAwaitPromise, dispatchAwaitSignals,
+	// ...), and because it means a stopped call is never decoded at all. Do not cite
+	// it as the only thing keeping a stop out of the guest's hands, and do not give
+	// its test a mutant that merely moves or removes it -- the engine test gives it a
+	// mutant that changes the OUTCOME instead, because a mutant that cannot redden
+	// its test is not a falsification.
+	if uint64(packed)&uint64(callSuspendSentinel) != 0 {
+		setResultCallOutcome(results, nresults, callOutcome{suspended: true})
+		return nil
+	}
+	u := uint64(packed)
+	if byte(u>>8) == callErrorUpdatePending && byte(u) == 0 {
+		// extractStringFromPacked reads the length from bits 40-63 and CLAMPS it to
+		// the buffer (component_cgo.go), so a host that misreports its length cannot
+		// panic the worker. Slicing on the raw length can.
+		setResultCallOutcome(results, nresults, callOutcome{
+			failed:  true,
+			code:    uint32(callErrorUpdatePending),
+			payload: extractStringFromPacked(packed, resp.bytes()),
+		})
+		return nil
+	}
+	setResultCallOutcome(results, nresults, decodeCallOutcome(packed, resp.bytes(), durableCallLayout))
+	return nil
+}
+
 // dispatchResolvePromise handles (string,string) -> u64.
 func (b *wasmtimeBackend) dispatchResolvePromise(
 	args *C.wasmtime_component_val_t, nargs C.size_t,
@@ -1683,6 +1833,10 @@ var witTypeMap = map[string]map[string]cbType{
 		"durable-schedule-cron": cbTypeScheduleCron,
 		"durable-delete-cron":   cbTypeDeleteCron,
 		"durable-list-crons":    cbTypeListCrons,
+	},
+	"cleat:host-calls/durable-wait": {
+		"durable-wait-for-event":           cbTypeWaitForEvent,
+		"durable-wait-for-event-resumable": cbTypeWaitForEventResumable,
 	},
 }
 

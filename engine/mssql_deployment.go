@@ -241,6 +241,9 @@ func (s *MSSQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	if err := queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if err := listOrderError(filter); err != nil {
+		return nil, err
+	}
 	// beginTxWithContext, not bare s.db -- cleat#2210, same reason as LoadWASM above.
 	tx, err := s.beginTxWithContext(ctx)
 	if err != nil {
@@ -250,7 +253,7 @@ func (s *MSSQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 
 	d := s.dialect
 	qb := NewQueryBuilder(d,
-		"SELECT "+d.workflowInstanceColumns()+" FROM workflow_instances WHERE tenant_id = @p1",
+		"SELECT "+d.workflowInstanceColumns()+listedStateColumn(filter.IncludeState, "")+" FROM workflow_instances WHERE tenant_id = @p1",
 	)
 	qb.AddArgs(s.tenantID)
 
@@ -280,16 +283,29 @@ func (s *MSSQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	defer rows.Close()
 
 	var workflows []WorkflowInstance
+	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
 		var wf WorkflowInstance
 		var nextWakeAt, createdAt sql.NullTime
 		var inputStr string
 		var assignedTo, errorCode, errorOp, errorMsg sql.NullString
-		var traceID sql.NullString
-		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputStr,
+		var traceID, stateRaw sql.NullString
+		var stateVersion int64
+		dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputStr,
 			&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &traceID, &wf.ReclaimCount,
-			&wf.CancellationRequested, &wf.CompletedBy); err != nil {
+			&wf.CancellationRequested, &wf.CompletedBy}
+		if filter.IncludeState {
+			dest = append(dest, &stateRaw, &stateVersion)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("scan workflow: %w", err)
+		}
+		if filter.IncludeState {
+			wf.StateVersion = &stateVersion
+			setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
+			if err := budget.charge(&wf); err != nil {
+				return nil, err
+			}
 		}
 		wf.TraceID = traceID.String
 		wf.Input = json.RawMessage(inputStr)
@@ -331,6 +347,7 @@ func (s *MSSQLStore) GetWorkflowByID(ctx context.Context, id string) (*WorkflowI
 	defer tx.Rollback()
 
 	var wf WorkflowInstance
+	var stateVersion int64
 	var nextWakeAt, heartbeatAt, completedAt, startedAt sql.NullTime
 	var assignedTo, errorMsg sql.NullString
 	var result sql.NullString
@@ -355,20 +372,21 @@ func (s *MSSQLStore) GetWorkflowByID(ctx context.Context, id string) (*WorkflowI
 		       -- a Go bool directly. COALESCE keeps a NULL from a pre-migration
 		       -- row reading as cancelled.
 		       COALESCE(cancellation_requested, 0), COALESCE(cancellation_reason, ''),
-		       COALESCE(completed_by, '')
+		       COALESCE(completed_by, ''), query_state_version
 		FROM workflow_instances WHERE id = @p1 AND tenant_id = @p2
 	`, id, s.tenantID).Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputRaw,
 		&assignedTo, &heartbeatAt, &nextWakeAt, &completedAt, &startedAt, &result, &errorMsg, &errorCode, &errorOp,
 		&wf.Generation, &wf.Priority,
 		&wf.TraceID, &wf.TenantID, &continuedFrom, &wf.ReclaimCount, &parentWorkflowID,
 		&wf.CreatedAt, &wf.PendingTerminalStatus,
-		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy)
+		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy, &stateVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get workflow: %w", err)
 	}
+	wf.StateVersion = &stateVersion
 	wf.Input = json.RawMessage(inputRaw)
 	wf.AssignedTo = assignedTo.String
 	wf.Result = result.String

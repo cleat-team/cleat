@@ -80,16 +80,20 @@ signing anything twice.
 ### Claude-Stream
 
 The same hook stamps a second trailer naming the workstream that produced the
-commit, which `Stream Trailer Check` enforces the same way `DCO Check`
-enforces the first. It needs one more setting, **per checkout**:
+commit. Since 2026-11-28 `Stream Trailer Check` does **not** require it and
+does not check its value: a commit with no `Claude-Stream:` line, or with any
+value, passes. What the check still fails is a `Claude-Stream:` line that git
+cannot read as a trailer (see below). `DCO Check` is unchanged.
+
+If you use the hook, it needs one more setting, **per checkout**:
 
 ```
 git config --local cleat.stream <stream>
 ```
 
-The hook refuses a commit when this is unset, and refuses a value the check
-would reject. Both refusals print the accepted values, which it reads out of
-`.github/workflows/stream-trailer-check.yml` rather than keeping its own copy.
+The hook refuses a commit when this is unset, and stamps any value it is given;
+it used to refuse a value outside a set that the check enumerated, and that set
+is gone. A checkout that does not use the hook is not affected.
 
 It refuses rather than defaulting because there is no default worth having: a
 wrong stream is not "unattributed", it is attributed to someone else. That is
@@ -439,17 +443,16 @@ cd crates/cleat-sdk && cargo test
 > database services for local multi-backend development.
 
 > **Note:** `testutil.SuiteTestDB` gives a package's tests one database per
-> suite name (e.g. `cleat_test_cleat_worker`), created once and never reset.
-> `CleanupPostgresTestData` deletes rows per test but is opt-in and has no
-> callers in `cmd/cleat-worker`, so a test in that package that does not call
-> it sees rows a previous run left behind (a run that never got claimed, a
-> workflow stuck waiting on a key) persist across every later local run of
-> `go test`, however many days apart. A test that assumes it is looking at an
-> otherwise-empty queue, or claims from the database with no scoping of its
-> own, can see this as a false failure (cleat#2214). If a database-backed test
-> starts failing locally in a way CI does not reproduce, checking for leftover
-> state in that suite's database is worth doing before assuming a real
-> regression; `DROP DATABASE cleat_test_<suite>` clears it.
+> suite name **per run** (e.g. `cleat_test_cleat_worker_r<unix>_<tag>`). Tests
+> in one process still share it, so a test must not assume an empty queue, and
+> `CleanupPostgresTestData` is still opt-in. Before cleat#4462 the name was
+> fixed (`cleat_test_<suite>`), so a long-lived local server kept an earlier
+> run's rows and deployed definitions and a later run failed on state it never
+> created (cleat#2214 was the same class). Now `cmd/cleat-worker` drops its
+> databases at the end of a clean run, and any other run's databases are
+> swept by the next `SuiteTestDB` once they are over six hours old and have no
+> session attached. A fixed-name database left by a run before that change is
+> never swept; drop it by hand once.
 
 ## Proving a test can fail
 

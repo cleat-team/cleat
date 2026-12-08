@@ -62,6 +62,9 @@ public class HostCalls {
      * happens through another. A WASM guest is single-threaded and one segment
      * is one instance, so there is no sharing hazard.
      */
+    /** cleat_wait_for_event_resumable's "an update is pending" outcome (ABI.md 2.61): call-error code 9 with errCode 0. It is not a failure. */
+    private static final int CALL_ERROR_UPDATE_PENDING = 9;
+
     private static final java.util.Map<String, UpdateHandlerEntry> UPDATE_HANDLERS =
         new java.util.HashMap<>();
 
@@ -79,10 +82,10 @@ public class HostCalls {
 
     /** One registered handler and its optional validator. */
     private static final class UpdateHandlerEntry {
-        final java.util.function.Function<String, String> handler;
+        final java.util.function.Function<String, JsonResult> handler;
         final java.util.function.Function<String, String> validator;
 
-        UpdateHandlerEntry(java.util.function.Function<String, String> handler,
+        UpdateHandlerEntry(java.util.function.Function<String, JsonResult> handler,
                            java.util.function.Function<String, String> validator) {
             this.handler = handler;
             this.validator = validator;
@@ -219,6 +222,8 @@ public class HostCalls {
         int sigNameOut, int sigNameMax,
         int payloadOut, int payloadMax);
 
+    // Declared and no longer called (cleat#4539): waitForEventMs calls cleat_wait_for_event_resumable below. It stays declared because the import-names
+    // guard's reach baseline only shrinks, and because a guest built before this change links only this import and keeps the old behaviour on a new worker.
     @Import(module = "env", name = "cleat_wait_for_event")
     private static native long cleatWaitForEventRaw(
         int pluginNamePtr, int pluginNameLen,
@@ -226,6 +231,16 @@ public class HostCalls {
         int inputPtr, int inputLen,
         int namesPtr, int namesLen,
         long timeoutMs,
+        int responsePtr, int responseMaxLen);
+
+    /** ABI.md 2.61: the eight strings of cleat_wait_for_event, then timeout_ms, deadline_ms, start_attempt and the output buffer. */
+    @Import(module = "env", name = "cleat_wait_for_event_resumable")
+    private static native long cleatWaitForEventResumableRaw(
+        int pluginNamePtr, int pluginNameLen,
+        int functionNamePtr, int functionNameLen,
+        int inputPtr, int inputLen,
+        int namesPtr, int namesLen,
+        long timeoutMs, long deadlineMs, long startAttempt,
         int responsePtr, int responseMaxLen);
 
     @Import(module = "env", name = "cleat_register_update_handler")
@@ -1293,6 +1308,16 @@ public class HostCalls {
     /**
      * Block until this workflow claims an external event, in milliseconds.
      * Mirrors Go's WaitForEvent.
+     * <p>
+     * An update that arrives while the run is suspended inside one of the
+     * wait's slices is handled at the wake that follows it, and the wait still
+     * ends at the deadline it was first given (cleat#4539). The host reports
+     * that case as call-error code 9 with the pair {@code D,K}: the wait's
+     * absolute deadline and the attempt to continue from. This method then
+     * dispatches the pending updates and calls again with both. An update that
+     * is already pending when a slice expires is handled at that wake too, on a
+     * worker with the engine's check F (cleat#4746; measured there with a Go and
+     * a cgo guest, read, not measured, with a Java guest).
      *
      * @see #waitForEvent(String, String, String, String[], long)
      */
@@ -1312,32 +1337,63 @@ public class HostCalls {
         sb.append("]");
         String namesJSON = sb.toString();
 
-        int[] p = packStrings(pluginName, functionName, inputJson, namesJSON);
-        int pnOff = p[0], fnOff = p[1], inOff = p[2], namesOff = p[3];
-        int pnLen = p[4], fnLen = p[5], inLen = p[6], namesLen = p[7];
+        // First call: deadline 0 makes the host take timeoutMs from its durable clock.
+        // After an interruption: the host's own D and K, passed back unchanged.
+        long deadlineMs = 0;
+        long attempt = 0;
+        // Termination (READ, ABI.md 2.61 "When it is returned"): the host returns code 9 only while an update request is pending, no update is open in
+        // this execution, and the wait is not inside a handler. The dispatch below handles it (it returns at once when polling fails or the
+        // envelope is empty or malformed, and the host then decides again); the next call claims, times out, or is interrupted by a NEWER update. The Go SDK's loop (cleat/runtime_signals.go WaitForEvent) has the same shape and no iteration bound.
+        while (true) {
+            // Packed on every pass: an update handler run by dispatchUpdates() makes host calls that write from the same scratch base.
+            int[] p = packStrings(pluginName, functionName, inputJson, namesJSON);
+            int pnOff = p[0], fnOff = p[1], inOff = p[2], namesOff = p[3];
+            int pnLen = p[4], fnLen = p[5], inLen = p[6], namesLen = p[7];
 
-        long result = cleatWaitForEventRaw(
-            pnOff, pnLen,
-            fnOff, fnLen,
-            inOff, inLen,
-            namesOff, namesLen,
-            timeoutMs,
-            Memory.OUTPUT_OFFSET, Memory.OUT_BUF_SIZE);
+            long result = cleatWaitForEventResumableRaw(
+                pnOff, pnLen,
+                fnOff, fnLen,
+                inOff, inLen,
+                namesOff, namesLen,
+                timeoutMs, deadlineMs, attempt,
+                Memory.OUTPUT_OFFSET, Memory.OUT_BUF_SIZE);
 
-        // Ask BEFORE decoding: the host marks a refusal with bit 31, and returns
-        // the same word when the await it performed merely SUSPENDED the run.
-        // Bit 31 sits outside the durable-call layout, so a decoded stop reads as
-        // errCode=0 with length 0 -- an empty successful event the caller would
-        // act on. Both mean the segment ends here.
-        Memory.throwIfStopped(result);
+            // Ask BEFORE decoding: the host marks a refusal with bit 31, and returns
+            // the same word when the await it performed merely SUSPENDED the run.
+            // Bit 31 sits outside the durable-call layout, so a decoded stop reads as
+            // errCode=0 with length 0 -- an empty successful event the caller would
+            // act on. Both mean the segment ends here.
+            Memory.throwIfStopped(result);
 
-        int errCode = Memory.decodeCallErrCode(result);
-        int responseLen = Memory.decodeCallResponseLen(result);
+            int errCode = Memory.decodeCallErrCode(result);
+            int responseLen = Memory.decodeCallResponseLen(result);
 
-        if (errCode != 0) {
-            return CleatResult.err(readOutput(responseLen));
+            if (errCode == 0 && Memory.decodeCallErrorCode(result) == CALL_ERROR_UPDATE_PENDING) {
+                // D,K in decimal text. Parse BEFORE dispatching: a handler's host calls reuse the output buffer.
+                String dk = readOutput(responseLen);
+                int comma = dk.indexOf(',');
+                long d;
+                long k;
+                try {
+                    if (comma <= 0) {
+                        throw new NumberFormatException(dk);
+                    }
+                    d = Long.parseLong(dk.substring(0, comma));
+                    k = Long.parseLong(dk.substring(comma + 1));
+                } catch (NumberFormatException e) {
+                    return CleatResult.err("waitForEvent: the host reported an update pending but its deadline and attempt \"" + dk + "\" are not D,K");
+                }
+                dispatchUpdates();
+                deadlineMs = d;
+                attempt = k;
+                continue;
+            }
+
+            if (errCode != 0) {
+                return CleatResult.err(readOutput(responseLen));
+            }
+            return CleatResult.ok(readOutput(responseLen));
         }
-        return CleatResult.ok(readOutput(responseLen));
     }
 
     /**
@@ -1367,12 +1423,17 @@ public class HostCalls {
      * it.
      *
      * @param name      the update name
-     * @param handler   receives the payload JSON, returns the result JSON
+     * @param handler   receives the payload JSON, returns its result as a
+     *                  {@link JsonResult}: {@code JsonResult.of(value)} to encode a
+     *                  value, {@code JsonResult.raw(text)} for JSON text you already
+     *                  have, or {@link JsonResult#NONE} for no result. Returning bare
+     *                  text does not compile, because the host fails an update whose
+     *                  result is not a JSON document (cleat#4611, cleat#4615)
      * @param validator receives the payload JSON, returns null or a refusal;
      *                  may be null
      */
     public void registerUpdateHandler(String name,
-                                      java.util.function.Function<String, String> handler,
+                                      java.util.function.Function<String, JsonResult> handler,
                                       java.util.function.Function<String, String> validator) {
         UPDATE_HANDLERS.put(name, new UpdateHandlerEntry(handler, validator));
         registerUpdateHandler(name);
@@ -1458,7 +1519,7 @@ public class HostCalls {
                 return;
             }
         }
-        String result;
+        JsonResult result;
         try {
             result = entry.handler.apply(payload);
         } catch (SuspendSignal e) {
@@ -1470,7 +1531,7 @@ public class HostCalls {
             completeUpdate(requestId, "", String.valueOf(e.getMessage()));
             return;
         }
-        completeUpdate(requestId, result == null ? "" : result, "");
+        completeUpdate(requestId, result == null ? "" : result.document(), "");
     }
 
     /**

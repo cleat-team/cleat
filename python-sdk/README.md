@@ -72,7 +72,7 @@ The decorator generates a WASM export wrapper conforming to the Cleat ABI (`(arg
 
 ## HostCalls overview
 
-The `HostCalls` class binds 49 WASM host function imports, grouped by category below.
+The `HostCalls` class binds 51 WASM host function imports, grouped by category below.
 The number is derived, not counted by hand -- see "Deriving the surface" at the end
 of this file, because it was 36 here for long enough to be copied into three more
 places.
@@ -102,6 +102,7 @@ places.
 - `await_signals(signal_names, timeout_seconds) -> SignalResult` -- wait for external signals; `0` or less does not wait (a signal already waiting is returned, otherwise `timed_out` at once), `None` waits without a limit, and `await_signals_ms` is the milliseconds form (`None` or `INFINITE_TIMEOUT_MS` for no limit)
 - `poll_signal(name) -> (payload, found)` -- non-blocking signal check
 - `poll_cancellation() -> (cancelled, reason)` -- check for cancellation
+- `wait_for_event(plugin, function, input_json, signal_names, timeout_seconds) -> str` -- wait for an event a plugin claims (ABI.md 2.60/2.61); an update that arrives during the wait is handled at the wake that follows it, and the wait still ends at its original deadline (cleat#4539). There is **no unlimited form** and no timeout above 100 years: `None` is refused with a `ValueError` because the host packs the wait's absolute deadline to resume it, and a deadline that large wraps negative — so the resumed wait would end at once, and a negative deadline traps at the `u64` boundary. `wait_for_event_ms` is the milliseconds form
 
 ### Child Workflows
 - `child_workflow(name, input) -> str` -- start child workflow, returns run ID
@@ -118,7 +119,7 @@ places.
 - `reject_promise(promise_id, error) -> None` -- reject a promise from within the workflow
 
 ### Update Handlers
-- `register_update_handler(name, handler, validator=None) -> None` -- register update handler (bi-directional RPC)
+- `register_update_handler(name, handler, validator=None) -> None` -- register update handler (bi-directional RPC). The handler returns a `JsonText` (`json_text(value)` encodes a value once, `raw_json(text)` checks JSON text you already have) or `None` for no result; see *Update handler pattern* below
 
 There is no `register_query_handler`: it was removed 2026-08-09 because
 nothing ever routed an external query to a registered handler -- it worked
@@ -324,7 +325,7 @@ These modules are partially available with documented restrictions:
 | `pathlib` | ⚠️ Limited | Path manipulation works **once `pathlib` is imported at the top level** (it is not in the component otherwise, see the rule above). No real filesystem I/O (`read_text`, `write_text`, etc.) |
 | `random` | ⚠️ Limited | Basic PRNG works. Use `h.random()` for deterministic workflow randomness instead |
 | `json` | ✅ Fully available, see above | |
-| `time` | ⚠️ Limited | `time.time()` works. `time.sleep()` runs and really sleeps (measured: a 0.5 s sleep took 524 ms), blocks its execution for its whole duration and is **not interrupted by the instance timeout** (cleat#4403); `cleat vet` refuses it, use `h.sleep()`. **`time.monotonic()`, `monotonic_ns()`, `perf_counter()` and `perf_counter_ns()` read the host's real clock, which replay does not reproduce, and `time.process_time()` and `process_time_ns()` differ between runs too (measured: -2.0412 and -2.0397 s, negative on both)** (measured: two runs of one workflow id read 0.5029 and 0.5021 s for the same `time.sleep(0.5)`); `cleat vet` warns (PY016); use `h.now()` and subtract two readings |
+| `time` | ⚠️ Limited | `time.time()` works. `time.sleep()` runs and really sleeps (measured: a 0.5 s sleep took 524 ms), blocks its execution for its whole duration and is **not interrupted by the instance timeout** (cleat#4403); `cleat vet` refuses it, **also through an alias** (`from time import sleep`, `import time as t`; PY004), use `h.sleep()`. **`time.monotonic()`, `monotonic_ns()`, `perf_counter()` and `perf_counter_ns()` read the host's real clock, which replay does not reproduce, and `time.process_time()` and `process_time_ns()` differ between runs too (measured: -2.0412 and -2.0397 s, negative on both)** (measured: two runs of one workflow id read 0.5029 and 0.5021 s for the same `time.sleep(0.5)`); `cleat vet` warns (PY016); use `h.now()` and subtract two readings |
 
 ### Imports, but `cleat vet` refuses it in workflow code
 
@@ -333,6 +334,7 @@ These **do import** (measured); it is `cleat vet` that rejects them, because the
 | Module | Refused as | Reason (from `cleat vet`) |
 |---|---|---|
 | `threading`, `asyncio`, `multiprocessing` | PY008 | Cleat workflows are single-threaded; use child workflows for parallelism |
+| `select.select`, a blocking `queue.Queue.get` | PY017 (warning) | A workflow is single-threaded, so these can only wait. `select.select` blocks in the host for its whole timeout, holds a `--concurrency` slot and one OS thread, and **the instance timeout does not interrupt it**; `Queue.get` busy-loops (a CPU core for the whole wait) until the timeout or the instance timeout ends it (measured, cleat#4403). Use `h.sleep()`; `get_nowait()` and `get(block=False)` are fine |
 | `socket` | PY009 | raw sockets produce non-replayable network side effects |
 | `urllib`, `http.client`, `requests` | PY003 | direct HTTP calls produce non-replayable network effects; use host calls (below) |
 | `subprocess`, most of `os` | PY007 | subprocesses and OS operations cannot be replayed |
@@ -444,6 +446,10 @@ p.blobstore_put(f"orders/{order_id}/label.pdf", label_bytes, content_type="appli
 blob = p.blobstore_get(f"orders/{order_id}/label.pdf")   # blob.data is base64
 ```
 
+For small JSON state across runs, use `kvstore`; for an ordered JSON log, use
+`eventstore`. See [Durable storage from a workflow](../docs/how-to/use-plugins.md#durable-storage-from-a-workflow).
+(READ: `plugins/kvstore/host_functions.go:67`; `plugins/eventstore/host_functions.go:68`.)
+
 See [How to use plugins from workflows](../docs/how-to/use-plugins.md). The `llm` wrappers
 work once a provider is configured for the `llm` plugin. The `pgvector_*` wrappers exist, but
 the stock `cleat-worker` does not link the `pgvector` plugin. `h.plugin_call(name, function, input)`
@@ -463,7 +469,7 @@ not an event: it is the value the run held at its last segment boundary.
 
 ## Unit Differences (Cleat vs. Other Frameworks)
 
-The Python SDK's timeouts are in **seconds**, the same as Temporal's and DBOS's Python APIs. Each call that takes a timeout has a `_ms` variant (`sleep_ms`, `await_signals_ms`, `await_promise_ms`) for the millisecond form, and the WASM host ABI underneath uses `i64` milliseconds throughout. The two are easy to mix up, and the cost is not a failure: `h.sleep(5000)` is a legal call that suspends the workflow for about 83 minutes.
+The Python SDK's timeouts are in **seconds**, the same as Temporal's and DBOS's Python APIs. Each call that takes a timeout has a `_ms` variant (`sleep_ms`, `await_signals_ms`, `await_promise_ms`, `wait_for_event_ms`) for the millisecond form, and the WASM host ABI underneath uses `i64` milliseconds throughout. The two are easy to mix up, and the cost is not a failure: `h.sleep(5000)` is a legal call that suspends the workflow for about 83 minutes.
 
 | Framework | Sleep Unit | Example |
 |-----------|-----------|---------|
@@ -592,10 +598,10 @@ An external client sends an update and gets a promise id back at once; it reads 
 @cleat_entry("approval_workflow")
 def approval_workflow(h: HostCalls, input: str) -> str:
     # Register an "approve" update handler with validation
-    def approve_handler(payload: str) -> str:
+    def approve_handler(payload: str) -> JsonText:
         # Process the update
         h.set_query_state("approved", payload)
-        return '{"status": "approved"}'
+        return json_text({"status": "approved"})
 
     def approve_validator(payload: str) -> bool:
         data = json.loads(payload)
@@ -618,7 +624,7 @@ def approval_workflow(h: HostCalls, input: str) -> str:
 | Update handler | `register_update_handler` | External client RPC with validation |
 
 **Key differences:**
-- Signals are recorded in event history and survive replay; update handlers are registered up front and run at the workflow's next dispatch point (`sleep`, `await_signals`, `await_child`, `await_promise`, or `dispatch_updates()`)
+- Signals are recorded in event history and survive replay; update handlers are registered up front and run at the workflow's next dispatch point (`sleep`, `await_signals`, `await_child`, `await_promise`, `wait_for_event`/`wait_for_event_ms`, or `dispatch_updates()`)
 - Update handlers support validators that run before the handler
 - Signals support non-blocking polling (`poll_signal`); update handlers are always registered upfront
 - Use signals for cross-workflow communication; use update handlers for external client interactions
@@ -662,11 +668,11 @@ Cleat does **not** have an `all_handlers_finished` equivalent (found in Temporal
 def tracked_workflow(h: HostCalls, input: str) -> str:
     pending_handlers = 0
 
-    def handler(payload: str) -> str:
+    def handler(payload: str) -> JsonText:
         nonlocal pending_handlers
         pending_handlers += 1
         try:
-            return h.call("service", "Op", payload)
+            return raw_json(h.call("service", "Op", payload))
         finally:
             pending_handlers -= 1
 
@@ -681,11 +687,11 @@ def tracked_workflow(h: HostCalls, input: str) -> str:
 def promise_tracked_workflow(h: HostCalls, input: str) -> str:
     promise_id = h.create_promise("all_handlers_done")
 
-    def handler(payload: str) -> str:
+    def handler(payload: str) -> JsonText:
         result = h.call("service", "Op", payload)
         # Signal done via the promise
         h.resolve_promise(promise_id, "done")
-        return result
+        return raw_json(result)
 
     h.register_update_handler("process", handler)
 
@@ -766,6 +772,61 @@ That produces a bare component with **no** `cleat.metadata` (the name, version a
 entry points `cleat build` stamps in). `python-sdk/scripts/build_wasm.py` is the
 supported wrapper, and what `cleat build` runs.
 
+### Two build paths, one guarantee
+
+There are two supported ways to finish a build, and they are kept in parity:
+
+| path | what it does |
+|---|---|
+| `cleat build --target python -o out ./workflow.py` | The Go CLI: determinism check, compile, metadata, source digest, schema sidecar, in one command. |
+| `python-sdk/scripts/build_wasm.py --entry ./workflow.py:place_order -o out/place_order.wasm`, then `python -m cleat_sdk.build --wasm out/place_order.wasm --entry workflow.py:place_order` | Python only: the first command compiles, the second stamps the same metadata, source digest and sidecar. **No Go toolchain is needed** for either. |
+
+**What `python -m cleat_sdk.build` does not do.** It does not compile and it
+does not run the determinism check (READ: `cmd/cleat/build_python.go` calls
+`runVetPython`, which shells `python3 -m cleat_sdk.vet` — `cmd/cleat/main.go:973`).
+Run `python -m cleat_sdk.vet workflow.py`
+yourself before building.
+
+**One error-path difference.** If stamping itself fails, `python -m
+cleat_sdk.build` exits 1 with nothing stamped, while the compile script's own
+`--name`/`--version` stamping prints a non-fatal warning and exits 0 with an
+unstamped artifact (READ: `build.py`'s `stamp_metadata`;
+`python-sdk/scripts/build_wasm.py`'s "metadata stamping failed (non-fatal)").
+The Python module exists to stamp one module, so it does not report success over
+an unstamped one; use it, not the compile script's stamping flags, when the
+stamp is the point.
+
+**The parity guarantee.** Both paths run on one fixture
+(`cmd/cleat/testdata/python_parity/workflow.py`) and must produce byte-identical
+`cleat.metadata` and an identical `<wasm>.schema.json`. A drift in either turns
+`TestAPythonBuildAndThePythonSDKStampTheSameArtifacts` red
+(READ: `cmd/cleat/a_python_build_and_the_python_sdk_stamp_the_same_artifacts_test.go`).
+The test covers the stamping stage, not the compile itself.
+
+**`--channel` resolves as the `CLEAT_DATABASE_URL` half of the CLI's rule**: an
+empty `--channel` means `stable` when `CLEAT_DATABASE_URL` is set and `latest`
+otherwise, so a Python-only build stamps the same `child_binding_policy` a
+`cleat build` with no `--db` would (READ: `cmd/cleat/main.go`, the post-parse
+resolution, which is `dbConnStr != "" || os.Getenv("CLEAT_DATABASE_URL") != ""`
+— the module has no `--db` flag, so only the second half applies).
+`CLEAT_CHILD_BINDING_POLICY` in your environment is **not** an input — the CLI
+overwrites it, and so does `build.py`.
+
+**`SOURCE_DATE_EPOCH` pins `created_at`.** Both paths honour it through the same
+`stamp_metadata.py` (READ: `python-sdk/scripts/stamp_metadata.py`), so
+setting it makes the metadata reproducible:
+
+```bash
+SOURCE_DATE_EPOCH=1700000000 python -m cleat_sdk.build --wasm out/place_order.wasm \
+    --entry workflow.py:place_order
+```
+
+**One documented difference in the digest.** The `python=` field records the
+interpreter the Go build shells through (`python3` on `PATH`) on the Go path,
+and the interpreter you ran `python -m cleat_sdk.build` with on the Python path
+(READ: `build_python.go`'s `execPythonToolchain` and `build.py`'s `toolchain`).
+The documented form, `python3 -m cleat_sdk.build`, makes them agree.
+
 ### Handling Imports in WASM Context
 
 When your workflow is compiled to WASM, `componentize-py` bundles a minimal CPython interpreter. Import behavior differs from native Python:
@@ -824,7 +885,7 @@ cleat build --target python --allow-unmeasured-componentize-py --entry my_workfl
 
 - **Python 3.10+** -- the SDK uses `typing.get_type_hints` and `inspect.signature` for parameter introspection
 - **componentize-py ==0.25.1** -- required for WASM compilation, pinned to the version CI tests and the standard-library tables were measured on (`pip install componentize-py==0.25.1`); other versions are not measured, and may contain different standard-library modules. `cleat build --target python` therefore **refuses** to build when the installed one differs (or its version cannot be read), naming both versions and the `pip install` that fixes it; `--allow-unmeasured-componentize-py` (or `CLEAT_ALLOW_UNMEASURED_COMPONENTIZE_PY=1`) builds anyway, with a warning
-- **Cleat CLI** (`cleat build`) -- the supported way to build a workflow
+- **Cleat CLI** (`cleat build`) -- one supported way to build a workflow; it compiles and stamps in one command. A Python-only alternative (`build_wasm.py` then `python -m cleat_sdk.build`) needs no Go toolchain -- see [Two build paths, one guarantee](#two-build-paths-one-guarantee)
 - **WIT files** -- shipped inside the package (`cleat_sdk/wit/`); nothing to copy
 
 Optional dependencies for development:
@@ -845,7 +906,7 @@ The SDK exposes six main modules via `cleat_sdk/`:
 | `types` | `ChildWorkflow[T]`, `Saga`, `SagaStep`, `TerminalError`, `DurableDefer` |
 | `test_harness` | `CleatTestHarness` — in-memory workflow test harness with mock host calls |
 | `client` | `CleatClient` — REST client for programmatic workflow interaction |
-| `plugins` | `Plugins`, `BlobPutResult`, `BlobGetResult`, `AwaitEventResult`, `EvaluateFlagResult`, `ProduceResult`, `SendWebhookResult`, `TriggerIncidentResult`, `ResolveIncidentResult`, `SendMessageResult`, `AwaitWebhookResult` |
+| `plugins` | `Plugins`, `BlobPutResult`, `BlobGetResult`, `AwaitEventResult`, `EvaluateFlagResult`, `ProduceResult`, `SendWebhookResult`, `TriggerIncidentResult`, `ResolveIncidentResult`, `SendMessageResult`, `AwaitWebhookResult`, `KvstoreGetResult`, `KvstoreListEntry`, `KvstoreListResult`, `KvstorePutResult`, `KvstoreDeleteResult`, `EventstoreReadEntry`, `EventstoreReadResult`, `EventstoreAppendResult` (READ: `cleat_sdk/plugins.py:350-419`) |
 
 ### `cleat_entry(name=None)`
 
@@ -857,7 +918,7 @@ Decorator similar to `@cleat_entry` but for entity workflows (virtual objects). 
 
 ### `HostCalls`
 
-Core class binding the 49 WASM host function imports (derived -- see "Deriving the
+Core class binding the 51 WASM host function imports (derived -- see "Deriving the
 surface"). Each method handles the pointer+length string protocol and bit-packed `i64` result decoding per the Cleat ABI. The host runtime guarantees deterministic replay — all side effects are recorded in the event history.
 
 ### Result types
@@ -952,6 +1013,26 @@ Typed convenience wrappers for cleat plugin host functions. Provides methods for
 - Slack: `send_message(config_id, text, channel, blocks)`
 - Webhook Ingestion: `await_webhook(source_id, event_type)`
 
+#### Durable storage
+
+**Python** — methods on `Plugins(host)`; `Any` is a native JSON-compatible value.
+(READ: `python-sdk/cleat_sdk/plugins.py:350-419,1202-1310`.)
+
+| Signature | Semantics |
+|---|---|
+| `kvstore_get(key: str) -> KvstoreGetResult` | Read `found`, `value`, `version`, `size`, `too_large`. |
+| `kvstore_list(prefix: str = "", limit: int \| None = None, after: str = "") -> KvstoreListResult` | List metadata entries and an opaque `next` cursor. |
+| `kvstore_put(key: str, value: Any, expected_version: int \| None = None) -> KvstorePutResult` | Write; inspect `written`, `found`, `conflict`, `current_version`. |
+| `kvstore_delete(key: str) -> KvstoreDeleteResult` | Remove a key; returns `deleted` only. |
+| `eventstore_read(stream_id: str, from_sequence: int = 0, limit: int \| None = None, max_bytes: int \| None = None) -> EventstoreReadResult` | Read events strictly after the sequence; integer `next`. |
+| `eventstore_append(stream_id: str, event: Any) -> EventstoreAppendResult` | Append JSON; returns `sequence`. |
+
+Payloads decode natively: absent and JSON null both become `None`; branch on
+`found` / `too_large`. Omitted `next` decodes to `""` for lists or 0 for reads.
+(READ: `cleat_sdk/plugins.py:350-419`.) For tenant boundaries, size caps, dedup,
+quota and oversized-event recovery, see the
+[storage how-to](../docs/how-to/use-plugins.md#durable-storage-from-a-workflow).
+
 ## Further reading
 
 - [Cleat project README](../README.md) -- architecture, worker deployment, CLI reference, database schema
@@ -972,17 +1053,27 @@ print(len({a.asname for n in ast.walk(t) if isinstance(n, ast.ImportFrom)
 EOF
 ```
 
-Parse, do not grep. A regex over `_import_*` returns **52**, and three of those are
-names inside comments stating the import does **not** exist:
+Parse, do not grep. A regex over `_import_*` also finds names in comments that state
+an import does **not** exist, and a stub for a call that was never imported, so it
+always returns more names than the parse. Derive both and diff them:
 
 ```
-# There is no _import_cleat_register_query_handler here (removed 2026-08-09).
-# There is no _import_cleat_send_signal_and_wait or
-# _import_cleat_reply_to_signal here (removed 2026-09-06, ...)
+python3 - <<'EOF'
+import ast, pathlib, re
+src = pathlib.Path('python-sdk/cleat_sdk/host_calls.py').read_text()
+t = ast.parse(src)
+bound = {a.asname for n in ast.walk(t) if isinstance(n, ast.ImportFrom)
+         for a in n.names if a.asname and a.asname.startswith('_import_')}
+loose = set(re.findall(r'\b(_import_[a-z0-9_]+)\b', src))
+print(len(bound), 'bound;', len(loose), 'matched; not bindings:', sorted(loose - bound))
+EOF
 ```
 
-A text search cannot tell a binding from a sentence denying one.
+A text search cannot tell a binding from a sentence denying one. (Measured
+2026-12-04 with the waits bound: `51 bound; 55 matched`, four not bindings -- three
+comment denials plus `_import_cleat_extend_timeout`, a stub for a call that was
+never imported.)
 
-The WIT world in `wit/cleat.wit` declares **50** functions across 17 imported
-interfaces. The SDK binds 49 of them; the unbound one is
+The WIT world in `wit/cleat.wit` declares **52** functions across 18 imported
+interfaces. The SDK binds 51 of them; the unbound one is
 `durable-register-query-handler`, matching the removal note above.

@@ -312,6 +312,10 @@ var sdkUnreachedBaseline = map[string][]string{
 	// buys deferred cleanup after a kill, and no other SDK has asked for it.
 	// When one does, delete its entry rather than re-labelling it -- this list
 	// is shrink-only.
+	//
+	// cleat_wait_for_event_resumable left this baseline for every SDK with a
+	// wait: Go, Rust and Java first, and Python with cleat#4539 (the last half,
+	// apart from C#).
 	"rust": {"cleat_interrupt_requested"},
 	"java": {"cleat_interrupt_requested"},
 
@@ -451,41 +455,6 @@ var sdkUnreachedBaseline = map[string][]string{
 		// nothing: the guest would read whatever happened to sit at
 		// OUTPUT_OFFSET and return it as a run id.
 		"cleat_start_detached",
-
-		// The second of the same family, added with cleat#2998 -- and a
-		// DIFFERENT FAILURE MODE from the entry above, kept separate because
-		// aggregating the two misdescribes this one. cleat#3051 worked that
-		// out; this paragraph follows it rather than the other way round.
-		//
-		// cleat_start_detached has no Python binding, and this one has neither
-		// a binding nor a WIT declaration, so a guest cannot call EITHER: the
-		// failure is an ABSENT CALL, not a wrong answer.
-		//
-		// The out-pointer shape is why a table row alone would not fix it: an
-		// out-pointer addresses the guest's own linear memory while component
-		// dispatch writes into a HOST buffer. And the wrong-answer mode was not
-		// hypothetical in this family -- durable-await-signals WAS declared and
-		// WAS bound in Python, so its guest read whatever sat at
-		// OUTPUT_OFFSET, until cleat#3786. That was the shape §3.267 records.
-		//
-		// THE SAME as cleat_start_detached in the respect that matters here,
-		// not different from it: neither has a WIT declaration of its own, and
-		// neither is bound. What both contrasted with is durable-await-signals --
-		// the one call of the three that was declared AND bound, and so the only
-		// one whose guest read whatever sat at OUTPUT_OFFSET (until cleat#3786).
-		//
-		// stopSurfaces carries reasonNotInTheComponentWorld here, because
-		// cleat_wait_for_event has no WIT declaration of its own to name. The
-		// detached-run site carries neither: it names durable-run-detached, the
-		// declaration cleat_run_detached uses, so cleat_start_detached rides on
-		// it without one of its own. All of it is the out-pointer state
-		// §3.267 records it.
-		//
-		// Bound in Go, Rust and Java. pythonUnboundBaseline in
-		// engine/python_wasm_e2e_test.go records the same fact from
-		// python-sdk/cleat_sdk/host_calls.py, deliberately from the other
-		// source; the two move together.
-		"cleat_wait_for_event",
 	},
 }
 

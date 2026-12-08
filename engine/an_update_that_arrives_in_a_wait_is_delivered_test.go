@@ -418,13 +418,18 @@ func TestTheMarkerIsInTheChecksumOnlyWhenSetAndSurvivesTheStoreAndCompaction(t *
 	}
 }
 
-// A KNOWN GAP, PINNED SO IT CANNOT BE SILENT (cleat#4511 names it in its PR). wait_for_event is a composite: a claim attempt (a plugin_call row) and then an
+// WHAT THIS STILL PINS AFTER cleat#4539 part 1: a poll in front of the CLAIM row consumes nothing and delivers nothing. It was written as a known gap and its
+// comment said to delete it when the follow-up landed. The follow-up did not change this poll: the host's check I (wait_for_event_interrupt.go) hands the SDK's poll
+// the AWAIT row instead, which pollOverWait delivers across (TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake). So this stays green, on purpose, and
+// it is the reason the interruption exists: without it the poll sits here. Its history below is still the one written when it was a gap.
+//
+// The original comment: a known gap pinned so it cannot be silent (cleat#4511 names it in its PR). wait_for_event is a composite: a claim attempt (a plugin_call row) and then an
 // await_signals, so a run suspended in it ends in [..., plugin_call, await_signals], and the SDK's poll (Rust, Java and TypeScript dispatch before the call; the Go SDK
-// does not dispatch before it at all) sits in front of the CLAIM row, two rows before the end. The fix reads only a poll whose very next row is the wait's own, so
+// did not dispatch before it at all until cleat#4539 step 1) sits in front of the CLAIM row, two rows before the end. The fix reads only a poll whose very next row is the wait's own, so
 // this poll still answers nothing found and the update waits for the wait to end.
 //
 // The history here is built by hand from the composite's two record kinds; it was NOT produced by driving the real composite, and nothing here measures a worker.
-// Delete this test, and say so, when the follow-up that covers the composite lands: it will be red the day it does.
+// (The original asked for this test to be deleted when the follow-up landed, expecting it to go red. It did not, for the reason above, so it stays.)
 func TestAnUpdateDuringAWaitForEventIsNotDeliveredYetBecauseThePollSitsInFrontOfItsClaimRow(t *testing.T) {
 	clock := intT
 	store := &fakeUpdateStore{pending: []UpdateRequestInfo{intUpdate}}

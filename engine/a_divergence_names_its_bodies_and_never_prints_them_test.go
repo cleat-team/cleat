@@ -158,8 +158,9 @@ func TestAMalformedWaitForEventOutputIsNamedAndNotPrinted(t *testing.T) {
 	}
 }
 
-// A divergence inside wait_for_event reaches the guest inside the malformed-output sentence, because the call returns it with a zero call-error byte. The message
-// is the engine's own and is shown, so the reader learns what diverged; the input it names is a body and is not printed (cleat#4321).
+// A divergence inside wait_for_event reaches the guest as the divergence, and not inside the malformed-output sentence it used to be wrapped in: the call answers it
+// with a zero call-error byte and an error byte of 1, and the loop used to look at the first only (cleat#4368). The message is the engine's own and is shown, so the
+// reader learns what diverged; the input it names is a body and is not printed (cleat#4321).
 func TestADivergenceInsideWaitForEventIsShownAndNamesItsInputWithoutPrintingIt(t *testing.T) {
 	const in = `{"memo":"MARKER-WAIT-IN-4321"}`
 	counter := &eventClaimCounter{}
@@ -172,8 +173,11 @@ func TestADivergenceInsideWaitForEventIsShownAndNamesItsInputWithoutPrintingIt(t
 		t.Fatalf("PRECONDITION FAILED: no message was written, so this row measures nothing (packed %#x)", packed)
 	}
 	got := string(buf[:n])
-	if !strings.Contains(got, "Output was: replay divergence at step 0: ") {
-		t.Fatalf("the divergence is not shown inside the wait's message, so a reader cannot tell what went wrong: %q", got)
+	if !strings.HasPrefix(got, "replay divergence at step 0: ") {
+		t.Fatalf("the divergence is not what the guest reads first, so a reader cannot tell what went wrong: %q", got)
+	}
+	if strings.Contains(got, "claim-shaped") || strings.Contains(got, `no boolean "found"`) {
+		t.Errorf("the divergence is reported as a malformed claim again (cleat#4368): %q", got)
 	}
 	for _, piece := range append([]string{"MARKER-WAIT-IN-4321"}, r4321Pieces...) {
 		if strings.Contains(got, piece) {

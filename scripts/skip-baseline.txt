@@ -2,7 +2,9 @@ auth	TestACreateCannotReuseAnIdThatWasDroppedAfterItsFirstCheckOnPostgres	1
 auth	TestACreateCannotReuseAnIdThatWasDroppedAfterItsFirstCheckOnSQLServer	1
 benchmarks	buildBenchWasm	2
 benchmarks	newBenchEngine	1
+cmd/cleat	TestACliDeployOfUnchangedPythonSourceIsANoOp	1
 cmd/cleat	TestADBBuildKeepsAHandAddedLockEntry	1
+cmd/cleat	TestAPythonBuildAndThePythonSDKStampTheSameArtifacts	1
 cmd/cleat	TestARelativeOutputDirectoryIsNotMisplaced	2
 cmd/cleat	TestARelativePythonEntryResolvesWhereTheUserStands	4
 cmd/cleat	TestAnAgentPythonRequirementsTxtResolves	2
@@ -113,6 +115,7 @@ cmd/cleat-worker	TestAnotherTenantsMemorySamplesAreTrimmedUnderRLSOnSQLServer	1
 cmd/cleat-worker	TestAnotherTenantsOldVersionsAreCollectedUnderRLSOnSQLServer	1
 cmd/cleat-worker	TestAuthMiddlewareRejectsInvalidKey	2
 cmd/cleat-worker	TestDeployOfANameAnotherTenantHoldsSucceedsOverHTTP	1
+cmd/cleat-worker	TestHandlerCallerARealWorkerRecordsTheCallerAndJoinsTheAuditRow	2
 cmd/cleat-worker	TestHeartbeatBatchFencedIsolatedFromASaturatedExecutionPool	2
 cmd/cleat-worker	TestIdempotencyKeyReplayEndToEnd_ResolvesACrashedCall	1
 cmd/cleat-worker	TestMainRefusesToStartOnAStaleRouteSignature	2
@@ -153,7 +156,9 @@ cmd/cleat-worker	containerForDSN	1
 cmd/cleat-worker	newMSSQLRotationRig	1
 cmd/cleat-worker	newMySQLRotationRig	1
 cmd/cleat-worker	newPostgresRotationRig	1
+cmd/cleat-worker	newRealWorkerEnv	1
 cmd/cleat-worker	newSignalAuthStore	1
+cmd/cleat-worker	newUpdateStateEnv	1
 cmd/cleat-worker	requireShutdownTestDB	1
 cmd/cleatctl	TestAPythonFixtureWorkflowDeploysWithASchema	2
 cmd/cleatctl	TestAuditVerifyExitStatusesAreDistinct	1
@@ -174,6 +179,7 @@ engine	TestAPythonGuestGetsTheDurableClock	1
 engine	TestAPythonGuestsRandomnessIsReproducible	1
 engine	TestAReclaimWindowPast24DaysDoesNotOverflowOnMSSQL	2
 engine	TestAReclaimWindowPast24DaysDoesNotOverflowOnMSSQLStaleHolderReaper	2
+engine	TestAScheduleTimeReachesPast2038AndIsDueExactlyOnAnyMySQLSession	1
 engine	TestASignalLandingAfterTheLastRecheckIsNotLostWhenTheHoldIsSentBack	1
 engine	TestASignalToAForeignOrNonexistentTargetReportsOneOutcome	1
 engine	TestAnInvisibleRowIsNotAMissingRow	1
@@ -205,7 +211,9 @@ engine	TestJavaDeferSegmentRunsOnlyTheDefers	1
 engine	TestJavaExportsTheDeferRunner	1
 engine	TestJavaOrdinarySegmentRunsTheBody	1
 engine	TestJavaUpdateHandlerRoundTrip	1
+engine	TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake	1
 engine	TestJavaWorkflowExecute	1
+engine	TestMSSQLAnAfterUpdateTriggerDoesNotRefuseTheFourWorkflowInstanceStatements	1
 engine	TestMSSQLBlockPredicatesRejectCrossTenantWrites	1
 engine	TestMSSQLClaimStep4LockTimeoutBoundsAGenuinelyLockedRow	1
 engine	TestMSSQLClaimStep4RecheckPreventsDoubleClaim	1
@@ -240,6 +248,7 @@ engine	TestMSSQLStore_WithTenantRescopedStoreSweepsTheNewTenantsStaleWorkflows	2
 engine	TestMSSQLTenantIsolation_UnderRealSecurityPolicies	2
 engine	TestMSSQLTenantIsolation_WorkflowPromises_UnderRealSecurityPolicies	2
 engine	TestMSSQLTenantSettingsAreIsolatedByTheSecurityPolicy	2
+engine	TestMigration015KeepsAScheduleInstantOnlyWhenItRunsInTheWorkersZone	1
 engine	TestMySQLReapStaleInstancesDoesNotGhostCommitUnderInterpolateParams	1
 engine	TestMySQLStoreConfigOptions	1
 engine	TestMySQLStoreFactory	1
@@ -312,19 +321,25 @@ engine	TestTheContextFreeInsertItselfIsRefused	1
 engine	TestTheDeletionAuditNamesWhoRemovedTheRow	1
 engine	TestTheDenseRewriteMakesWasmtimeBuildAnImageForASparseModule	1
 engine	TestTheHostRunsDefersOfAKilledJavaWorkflow	1
+engine	TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated	1
 engine	TestTheMigrationSetAppliesWithoutASuperuser	1
 engine	TestTheRowDisappearanceVerdictIsNotConstant	1
 engine	TestTheRustTargetCompilesWithPanicAbort	1
+engine	TestTheSQLServerBackfillReachesRowsFromASessionWithNoTenantContext	1
 engine	TestUnauthenticatedQueryRejection	2
 engine	adminLoginStores	1
 engine	bootstrapScratchDB	1
 engine	buildFixtureWasm	1
 engine	buildJavaWasm	2
+engine	buildPythonClaimWasm	1
 engine	buildRustWasm	2
 engine	buildStaleComponent	1
+engine	emptyScratchDB	1
 engine	forEachBackend	1
 engine	mssqlDropTenantDB	2
+engine	mssqlFeedRequire	1
 engine	mssqlTenantTestPool	2
+engine	mysqlChangeFeedSkipIfUnset	1
 engine	mysqlDSNWithInterpolateParams	1
 engine	mysqlIntegrationStore	2
 engine	needPython	1
@@ -334,10 +349,12 @@ engine	pythonDeferSegment	1
 engine	pythonDeterminismWasm	1
 engine	pythonEntryEngine	1
 engine	pythonExecuteFixture	1
+engine	pythonUwfeSetup	1
 engine	requireDialectDSN	1
 engine	runConsumeSignalUnknownOutcome	2
 engine	runReclaimRaceMSSQL	1
 engine	setupMSSQLIntegrationTest	2
+engine	startRestoreCluster	3
 engine	testHeartbeatReservedPoolSeesARealClaimedRunMSSQL	2
 engine	testHeartbeatReservedPoolSeesARealClaimedRunMySQL	2
 engine	testHeartbeatReservedPoolSeesARealClaimedRunPostgres	1
@@ -345,7 +362,6 @@ engine	withWasmtimeBackend	1
 engine/testutil	MSSQLTestDB	1
 engine/testutil	MySQLTestDB	1
 engine/testutil	ScratchDatabase	1
-engine/testutil	SuiteTestDB	2
 engine/testutil	TestDB	4
 engine/testutil	TestMSSQLAdminDBRefcountsOverlappingCallers	1
 engine/testutil	TestMSSQLAdminDBReleaseDoesNotClobberALiveCrossProcessCaller	2
@@ -360,6 +376,7 @@ engine/testutil	TestZZCrossProcessReleaseWorker	1
 engine/testutil	TestZZCrossProcessSetupOnlyWorker	1
 engine/testutil	createScratchMSSQL	1
 engine/testutil	createScratchPostgres	1
+engine/testutil	openSuiteAdmin	2
 internal/pgclusterlock	requireDSN	1
 internal/transform	TestUpdateCallSitesSkipsWhenHAlreadyFirstArg	1
 migration	TestConcurrentMigratorsAreSerialisedOnMySQLAndSQLServer	1
@@ -391,7 +408,7 @@ plugins/auditlog	TestAuditRowsAreScopedToTheirTenantOnMSSQL	1
 plugins/auditlog	TestTheAuditInsertWorksOnMySQLsIDColumn	1
 plugins/auditlog	TestV1IndexesAreIdempotentOnMySQL	1
 plugins/auditlog	TestV3MigrationIsIdempotentOnMySQL	1
-plugins/auditlog	buildChainEnv	1
+plugins/auditlog	buildChainEnvWith	1
 plugins/blobstore	TestSweepStaleWorkflowRefsMSSQL_DeterministicInterleave	1
 plugins/blobstore	TestSweepStaleWorkflowRefsMSSQL_RealConcurrencyKeepsANewWorkflowsRef	1
 plugins/blobstore	TestV1IndexesAreIdempotentOnMySQL	1
@@ -409,6 +426,7 @@ plugins/jobqueue	TestV2MigrationIsIdempotentOnMySQL	1
 plugins/jobqueue	TestV5PayloadNotNullMigrationBackfillsExistingNulls	1
 plugins/kafkaconnect	TestV2MigrationIsIdempotentOnMySQL	1
 plugins/kvstore	TestConcurrentMergesToABrandNewKeyRaceWithoutHoldlock	2
+plugins/notifications	TestANamePrefixListIsScopedToTheTenant	1
 plugins/notifications	TestASendWebhookRacingAnOpenDeleteTransactionIsBlocked	3
 plugins/notifications	TestTheSameWebhookNameInTwoTenantsIsAllowed	1
 plugins/notifications	TestV1IndexesAreIdempotentOnMySQL	1
@@ -420,6 +438,7 @@ plugins/scheduledbackup	TestBackupHistoryConfigIdCascadeMigrationIsIdempotentOnM
 plugins/scheduledbackup	TestV1IndexesAreIdempotentOnMySQL	1
 plugins/scheduledbackup	freshMySQLDatabase	1
 plugins/scheduler	TestCronDSTTransition	1
+plugins/scheduler	TestSchedulesTimeReachesPast2038AndIsDueExactlyOnAnyMySQLSession	1
 plugins/scheduler	TestV1IndexIsIdempotentOnMySQL	1
 plugins/slacknotify	TestSendMessageCanonicalizesAnUppercaseCallContextTenant	1
 plugins/webhookingest	TestAnIngestRacingAnOpenDeleteTransactionIsBlocked	3

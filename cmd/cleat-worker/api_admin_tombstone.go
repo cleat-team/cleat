@@ -31,8 +31,8 @@ const tombstoneTimeFormat = "2006-01-02T15:04:05.000000Z07:00"
 //  4. the X-Confirm header is that same id, typed back. A header and not a query parameter, because query
 //     strings are logged. It is checked before anything is read, so a malformed request reveals nothing.
 //
-// IT DISCARDS THE CHAIN ANCHOR. The tombstone is the only record of where the dropped tenant's own audit chain
-// ended; the chain itself went with the tenant. So the reply carries EVERYTHING the row held, and the worker logs
+// IT DISCARDS THE CHAIN ANCHORS. The tombstone is the only record of where the dropped tenant's own audit
+// chains ended; the chains themselves went with the tenant. So the reply carries EVERYTHING the row held, and the worker logs
 // the same fields at WARN, and the operator is expected to archive the reply. The audit row for this request
 // records that it happened (the operator, the path naming the tenant, the status, the time) and not the
 // contents: an audit row has no field for them. Option A of three, decided at coordinator level on cleat#3552;
@@ -92,7 +92,10 @@ func (s *apiServer) handleDeleteTombstone(w http.ResponseWriter, r *http.Request
 	if t.AuditChainSeq != nil && t.AuditChainHash != nil {
 		attrs = append(attrs, "audit_chain_seq", *t.AuditChainSeq, "audit_chain_hash", *t.AuditChainHash)
 	}
-	slog.Warn("admin: deleted a tenant tombstone; the id can be provisioned again and the audit chain anchor is gone", attrs...)
+	if t.AuditDomainChainSeq != nil && t.AuditDomainChainHash != nil {
+		attrs = append(attrs, "audit_domain_chain_seq", *t.AuditDomainChainSeq, "audit_domain_chain_hash", *t.AuditDomainChainHash)
+	}
+	slog.Warn("admin: deleted a tenant tombstone; the id can be provisioned again and the audit chain anchors are gone", attrs...)
 
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"tenant_id":         tid.String(),
@@ -111,12 +114,17 @@ func tombstoneJSON(t auth.Tombstone) map[string]any {
 		"dropped_by":  t.DroppedBy,
 		"dropped_at":  t.DroppedAt.UTC().Format(tombstoneTimeFormat),
 		"audit_chain": nil,
+		// Null independently of the access pair: a tenant can have a head in one stream and not the other.
+		"audit_domain_chain": nil,
 	}
 	if t.CreatedBy != "" {
 		body["created_by"] = t.CreatedBy
 	}
 	if t.AuditChainSeq != nil && t.AuditChainHash != nil {
 		body["audit_chain"] = map[string]any{"seq": *t.AuditChainSeq, "hash": *t.AuditChainHash}
+	}
+	if t.AuditDomainChainSeq != nil && t.AuditDomainChainHash != nil {
+		body["audit_domain_chain"] = map[string]any{"seq": *t.AuditDomainChainSeq, "hash": *t.AuditDomainChainHash}
 	}
 	return body
 }

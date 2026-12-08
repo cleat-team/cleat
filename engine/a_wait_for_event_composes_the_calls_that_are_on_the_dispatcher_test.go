@@ -128,6 +128,11 @@ func (c wfeCase) observe(t *testing.T) wfeObserved {
 
 func wfeSeq(n int) []EventRecord { return recordedClaimSequence()[:n] }
 
+// wfeDiverged is a divergence returned as the dispatcher answers it: call-error 0, errCode 1, the message first (cleat#4368). head is the message's first 60 bytes, which is what a row records.
+func wfeDiverged(head string) string {
+	return "fail(callErr=0,errCode=1):" + head
+}
+
 func wfeWrapped(callErr string) string {
 	return fmt.Sprintf(`fail(callErr=%s,errCode=1):wait_for_event: webhook-ingest/await_webhook output has no b`, callErr)
 }
@@ -195,19 +200,21 @@ var wfeGolden = map[string]wfeWant{
 	// below the 6 s the backoff would pick.
 	"replay_a_timeout_that_passed_in_the_runs_own_clock": {results: []string{wfeTimeoutHead}, contains: []string{"within 1000ms"}},
 	"replay_a_miss_with_less_budget_than_the_backoff":    {results: []string{"stop"}, recorded: []string{`await_signals(timeout=600,names=["__evt:payment"])`}, suspended: true},
-	// A divergence inside the call: the dispatcher's answer has callErr 0 and errCode 1, which the loop's `callErr != 0` test does NOT take for a failure, so it reads the divergence
-	// message as the claim's output and reports it as NOT claim-shaped. The guest still gets a failure (errCode 1) and the divergence text is inside it, but behind a misleading first line.
-	"diverge_other_function_at_the_call":   {results: []string{wfeWrapped("nz")}, contains: []string{"replay divergence at step 0", "recorded other-plugin/other_fn"}},
-	"diverge_other_event_type_at_the_call": {results: []string{wfeWrapped("nz")}, contains: []string{"replay divergence at step 0", "expected plugin_call, got signal_received"}},
-	"diverge_twice":                        {results: []string{wfeWrapped("nz"), wfeWrapped("nz")}, contains: []string{"replay divergence at step 0"}},
-	// A divergence at the AWAIT (the record there is a plugin_call): DurableAwaitSignals answers with an error that is not the stop word and sets no suspension, so the loop
-	// takes it for an expired wait and goes round again; the claim at the next step is then served from that same record. The divergence is swallowed.
-	"diverge_at_the_await_and_a_later_claim_is_served": {results: []string{`ok:{"found":true,"payload":"Z"}`}},
+	// A divergence inside the call: the dispatcher's answer has callErr 0 and errCode 1. The loop used to take only a non-zero callErr for a failure, read the divergence message as
+	// the claim's OUTPUT and reported it as NOT claim-shaped, so the guest read it behind a misleading first line (cleat#4368). It is now returned as the divergence: callErr 0, errCode 1,
+	// and the message first.
+	"diverge_other_function_at_the_call":   {results: []string{wfeDiverged("replay divergence at step 0: plugin_call asked for something")}, contains: []string{"replay divergence at step 0", "recorded other-plugin/other_fn"}},
+	"diverge_other_event_type_at_the_call": {results: []string{wfeDiverged("replay divergence at step 0: expected plugin_call, got signa")}, contains: []string{"replay divergence at step 0", "expected plugin_call, got signal_received"}},
+	"diverge_twice":                        {results: []string{wfeDiverged("replay divergence at step 0: plugin_call asked for something"), wfeDiverged("replay divergence at step 0: plugin_call asked for something")}, contains: []string{"replay divergence at step 0"}},
+	// A divergence at the AWAIT (the record there is a plugin_call): DurableAwaitSignals answers with errCode 1 and the message at the payload buffer. The loop used to pass no buffer and take
+	// the answer for "no suspension, no signal", an expired wait, and go round again: the claim at the next step was then served from that same record and the divergence was swallowed
+	// (cleat#4368). It is now returned, and no second claim runs.
+	"diverge_at_the_await_and_a_later_claim_is_served": {results: []string{wfeDiverged("replay divergence at step 1: expected signal_received, got p")}, contains: []string{"replay divergence at step 1", "expected signal_received, got plugin_call"}},
 	// PREDICTED a divergence here and was WRONG: the first run showed the await taking a signal_received with NO await_signals before it as its own resolution (the wake), after which the
 	// loop re-claims, runs the claim live at the end of the history (invoked 1), records it, and registers a fresh await, which suspends. The expectation below is what was observed, written
 	// as a finding about the await's replay (a lone final record is accepted without its prefix), not as something wait_for_event does. The row after it is the divergence I meant.
 	"a_lone_signal_received_is_taken_as_the_wake": {results: []string{"stop"}, invoked: 1, recorded: []string{"plugin_call", `await_signals(timeout=12000,names=["__evt:payment"])`}, suspended: true},
-	"diverge_at_the_await_and_nothing_after":      {results: []string{wfeWrapped("nz")}, contains: []string{"expected plugin_call, got call"}},
+	"diverge_at_the_await_and_nothing_after":      {results: []string{wfeDiverged("replay divergence at step 1: expected signal_received, got c")}, contains: []string{"replay divergence at step 1", "expected signal_received, got call"}},
 	"fresh_found_first":                           {results: []string{`ok:{"found":true,"payload":"F"}`}, invoked: 1, recorded: []string{"plugin_call"}},
 	"fresh_zero_timeout_and_nothing_found":        {results: []string{wfeTimeoutHead}, contains: []string{"within 0ms"}, invoked: 1, recorded: []string{"plugin_call"}},
 	// Stopped, in a defer segment, or already suspended: the stop word, no claim, nothing recorded.

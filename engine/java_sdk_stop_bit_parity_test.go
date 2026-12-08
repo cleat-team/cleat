@@ -95,14 +95,14 @@ var javaCallsTheHostCanRefuse = []sdkRefusableCall{
 	// A second caller of the same import, so two entries share one host site.
 	{"pluginCallOutcome", "PluginCall"},
 	{"pluginCallStreaming", "PluginCallStreaming"},
-	{"awaitSignalsMs", "DurableAwaitSignals"},
+	{"awaitSignalsMs", "durableAwaitSignals"},
 	// AwaitPromise is a stop site through suspendingAwaitResult rather than
 	// stopBeforeNewWork (cleat#3383): a fresh await that has to wait answers with
 	// the sentinel, and bit 31 lands inside this layout's timed-out field.
 	{"awaitPromiseMs", "AwaitPromise"},
 	// waitForEventMs, not waitForEvent: the latter delegates, so the stop guard
 	// lives in the _ms form -- the same shape as awaitSignalsMs above.
-	{"waitForEventMs", "WaitForEvent"},
+	{"waitForEventMs", "waitForEventLoop"}, // the host loop moved out of WaitForEvent (cleat#4539). Java's loop is IN waitForEventMs: the call, throwIfStopped and the first decode all sit in that one method, on `result`
 	{"acquireLockMs", "AcquireLock"},
 	// deleteCron joined in cleat#4083: a terminated workflow's defer segment
 	// could delete a schedule the workflow never reached. The refusal reads as

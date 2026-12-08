@@ -332,11 +332,15 @@ linters:
       # it to that linter instead of blinding all of them."
       #
       # THE COST, stated because an exclusion that hides a future real finding is
-      # how a linter becomes decoration: cleat has no code path that writes a
-      # secret to disk today, so there is nothing here for 0600 to protect. If one
-      # is added -- a credential cache, a token file -- this exclusion will not
-      # flag it, and the reviewer of that PR is the last line. G306 is the one
-      # rule here excluded on breadth rather than on having read every site.
+      # how a linter becomes decoration: when this exclusion was written cleat had
+      # no code path that wrote a secret to disk, so there was nothing here for
+      # 0600 to protect. It has one now -- the worker's --api-key-file
+      # (cmd/cleat-worker/apikeyfile.go, mode 0600), written with os.OpenFile
+      # rather than os.WriteFile, so G306 still flags nothing *here*. But the
+      # exclusion is no longer free: a future os.WriteFile of a credential would
+      # pass this rule silently, and the reviewer of that PR is the last line.
+      # G306 is the one rule here excluded on breadth rather than on having read
+      # every site.
       - linters: [gosec]
         text: "G306"
 

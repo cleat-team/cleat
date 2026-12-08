@@ -21,6 +21,11 @@ workers start. It is idempotent and safe to run concurrently. See
 [Upgrading](upgrading.md#migration-is-a-deploy-step) for how each deployment shape
 does it; `--migrate-on-start` is the opt-in for a single node.
 
+In a Docker Compose stack the order is the one-shot `migrate` service, then the worker with
+[`--api-key-file`](../reference/worker-config.md#--api-key-file) (no separate key-minting step), then
+the applications that read the same key file — see
+[Running under Docker Compose](../how-to/deploy-workflows.md#running-under-docker-compose-migrate-then-the-worker-then-the-key).
+
 ## Configuration
 
 ### Database URL
@@ -128,7 +133,7 @@ CREATE ROLE postgres WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE
 
 and `rds_superuser`, `cloudsqlsuperuser` and `azure_pg_admin` are
 highest-privileged roles rather than superusers. `TestTheMigrationSetAppliesWithoutASuperuser` builds a role of exactly that shape and applies the whole set
-through it on every run.
+through it on every run, but on a cluster where `cleat_dispatcher` already exists, as it does after any earlier test that created it as a superuser, so it does not exercise the role-absent path. That path is covered by `TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated`, which runs only where `CLEAT_TEST_POSTGRES_ROLELESS` names a cluster nothing has migrated; no CI gate sets it (cleat#4683).
 
 ### One capability is genuinely unavailable
 
@@ -173,6 +178,12 @@ owner's** exemption and nothing else, leaving every other role constrained
 throughout. Each migration runs in its own transaction, so a failure rolls the
 exemption back with everything else, and the test above asserts that no table is
 left with RLS enabled but not forced.
+
+The migration that adds `query_state_version` (PostgreSQL `013`) does the same for its backfill, so the migrating role must own `workflow_payloads`, as it must to run the
+`ALTER TABLE … ADD COLUMN` in the same file. The `ALTER TABLE` holds an exclusive lock on `workflow_payloads` until the migration commits, so every read and write of that
+table waits for the length of the backfill: measured 2026-12-01 on PostgreSQL 16, **62 ms for 10,001 runs holding state and 764 ms for 100,001**, about 8 seconds a million
+runs by extrapolation. On SQL Server the same backfill runs once per tenant in `admin.tenants`, plus the default tenant, with that tenant's session context; a run in a
+tenant with no `admin.tenants` row keeps version 0 until its next write.
 
 ## Monitoring
 

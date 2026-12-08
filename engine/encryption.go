@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -270,6 +272,27 @@ func (tc *tenantCipher) sealJSON(jsonBytes []byte) ([]byte, error) {
 	out = append(out, encoded...)
 	out = append(out, '"')
 	return out, nil
+}
+
+// queryStateDigestInfo separates the change feed's digest key from every other key derived from the payload ring (cleat#4553, design section 5).
+const queryStateDigestInfo = "cleat-query-state-digest-v1"
+
+// queryStateDigest returns "<hex sha256(base64Text)>:<hex HMAC-SHA256(plaintext)>", the value stored in workflow_payloads.query_state_digest beside a sealed query_state.
+//
+// base64Text is the string inside the sealed JSON literal, which is exactly what PostgreSQL's `query_state #>> '{}'` returns for it: the first half binds the digest to ONE
+// ciphertext, so a writer that changes query_state without refreshing the digest leaves a binding that no longer matches and the change feed emits (a redundant row, never a lost one).
+// The second half is keyed with HKDF(current key, tenantID, queryStateDigestInfo), so it is a function of the plaintext that nobody without the ring can compute.
+//
+// It never logs, and it returns neither the key nor the plaintext.
+func (tc *tenantCipher) queryStateDigest(plaintext []byte, base64Text string) (string, error) {
+	key := make([]byte, 32)
+	if _, err := io.ReadFull(hkdf.New(sha256.New, tc.master, []byte(tc.tenantID), []byte(queryStateDigestInfo)), key); err != nil {
+		return "", fmt.Errorf("query state digest: derive key: %w", err)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(plaintext)
+	binding := sha256.Sum256([]byte(base64Text))
+	return hex.EncodeToString(binding[:]) + ":" + hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // ErrNoTenantForEncryption is returned when a caller seals with an empty tenant.

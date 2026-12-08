@@ -12,9 +12,10 @@ import (
 // cleat#3245 Phase 3 step 2, piece 4b: finalize_workflow_status (the
 // stored procedure behind FinalizeWorkflowSegment) now mirrors its 'done'
 // and 'ready' terminal writes onto workflow_leases/workflow_payloads, on
-// the same transaction as the workflow_instances write -- reached via
-// migration 017 rather than a Go change, since the write is delegated into
-// one PL/pgSQL function call.
+// the same transaction as the workflow_instances write -- reached via the
+// finalize_workflow_status procedure (migrations/postgres/003_procedures.sql,
+// last redefined in 016) rather than a Go change, since the write is
+// delegated into one PL/pgSQL function call.
 //
 // Seeds workflow_instances/workflow_leases/workflow_payloads directly via
 // SQL as an already-claimed triple, same independent-testability pattern

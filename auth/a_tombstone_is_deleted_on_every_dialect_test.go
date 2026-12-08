@@ -14,7 +14,7 @@ import (
 // cleat#3552, B3b-2b. TenantStore.DeleteTombstone on real databases. The route over HTTP, and the claim that its
 // reply equals the row, are in cmd/cleat-worker; this is what the store does that the route cannot show.
 
-func seedTombstone(t *testing.T, db *sql.DB, dialect string, id uuid.UUID, createdBy, seq, hash any) {
+func seedTombstone(t *testing.T, db *sql.DB, dialect string, id uuid.UUID, createdBy, seq, hash, domainSeq, domainHash any) {
 	t.Helper()
 	ph := func(n int) string {
 		if dialect == DialectMSSQL {
@@ -22,9 +22,9 @@ func seedTombstone(t *testing.T, db *sql.DB, dialect string, id uuid.UUID, creat
 		}
 		return "$" + string(rune('0'+n))
 	}
-	if _, err := db.Exec(`INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash)
-		VALUES (`+ph(1)+`,`+ph(2)+`,`+ph(3)+`,`+ph(4)+`,`+ph(5)+`,`+ph(6)+`,`+ph(7)+`)`,
-		id.String(), "tomb-"+id.String(), uuid.NewString(), createdBy, "operator:seed", seq, hash); err != nil {
+	if _, err := db.Exec(`INSERT INTO admin.tenant_tombstones (dropped_tenant_id, name, org_id, created_by, dropped_by, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash)
+		VALUES (`+ph(1)+`,`+ph(2)+`,`+ph(3)+`,`+ph(4)+`,`+ph(5)+`,`+ph(6)+`,`+ph(7)+`,`+ph(8)+`,`+ph(9)+`)`,
+		id.String(), "tomb-"+id.String(), uuid.NewString(), createdBy, "operator:seed", seq, hash, domainSeq, domainHash); err != nil {
 		t.Fatalf("seed tombstone (%s): %v", dialect, err)
 	}
 	t.Cleanup(func() {
@@ -58,12 +58,13 @@ func TestATombstoneIsDeletedOnPostgresAndSQLServer(t *testing.T) {
 
 			// A tombstone with no creator and no chain comes back as exactly that.
 			bare := uuid.New()
-			seedTombstone(t, db, dialect, bare, nil, nil, nil)
+			seedTombstone(t, db, dialect, bare, nil, nil, nil, nil, nil)
 			got, err := ts.DeleteTombstone(ctx, bare)
 			if err != nil {
 				t.Fatalf("DeleteTombstone: %v", err)
 			}
-			if got.TenantID != bare || got.CreatedBy != "" || got.AuditChainSeq != nil || got.AuditChainHash != nil || got.DroppedBy != "operator:seed" || got.OrgID == uuid.Nil {
+			if got.TenantID != bare || got.CreatedBy != "" || got.AuditChainSeq != nil || got.AuditChainHash != nil ||
+				got.AuditDomainChainSeq != nil || got.AuditDomainChainHash != nil || got.DroppedBy != "operator:seed" || got.OrgID == uuid.Nil {
 				t.Errorf("a bare tombstone came back as %+v", got)
 			}
 			if tombstoneCount(t, db, dialect, bare) != 0 {
@@ -83,13 +84,20 @@ func TestATombstoneIsDeletedOnPostgresAndSQLServer(t *testing.T) {
 				t.Errorf("the nil id = %v; want ErrTombstoneNotFound", err)
 			}
 
-			// A chain head comes back whole: the hash is char(64), so a padded read would not equal it.
+			// A chain head comes back whole, and BOTH heads come back: the hashes are 60 characters, four
+			// short of char(64), so the column blank-pads them and only strings.TrimSpace in scanTombstone
+			// makes the read equal these constants. A 64-character value is never padded, so a seed of one
+			// could not show that the read trims (see the delete test's mutant table).
 			full := uuid.New()
-			hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-			seedTombstone(t, db, dialect, full, "clew-service", int64(7), hash)
+			hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab"
+			domainHash := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba987654"
+			seedTombstone(t, db, dialect, full, "clew-service", int64(7), hash, int64(9), domainHash)
 			got, err = ts.DeleteTombstone(ctx, full)
 			if err != nil || got.CreatedBy != "clew-service" || got.AuditChainSeq == nil || *got.AuditChainSeq != 7 || got.AuditChainHash == nil || *got.AuditChainHash != hash {
 				t.Errorf("a full tombstone = %+v, %v", got, err)
+			}
+			if got.AuditDomainChainSeq == nil || *got.AuditDomainChainSeq != 9 || got.AuditDomainChainHash == nil || *got.AuditDomainChainHash != domainHash {
+				t.Errorf("a full tombstone's domain head = %v %v; want 9 %s", got.AuditDomainChainSeq, got.AuditDomainChainHash, domainHash)
 			}
 
 			// Concurrent deletes of one tombstone: exactly one gets it, and the rest are told there is none.
@@ -97,7 +105,7 @@ func TestATombstoneIsDeletedOnPostgresAndSQLServer(t *testing.T) {
 			// time this repo measured one.
 			for round := 0; round < 6; round++ {
 				id := uuid.New()
-				seedTombstone(t, db, dialect, id, "racer", int64(round), hash)
+				seedTombstone(t, db, dialect, id, "racer", int64(round), hash, nil, nil)
 				const racers = 8
 				var wg sync.WaitGroup
 				var mu sync.Mutex

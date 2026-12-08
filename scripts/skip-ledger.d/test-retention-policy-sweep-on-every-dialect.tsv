@@ -1,0 +1,4 @@
+# READ: Tier 1 Gate rest shards supply all three DSNs; test-go/commands supplies PostgreSQL only.
+# MEASURED: the PostgreSQL-only run skips mysql and mssql by those names.
+# UNMEASURED: MySQL and SQL Server execute in Tier 1 Gate rest shards.
+test-go/commands	2	^TestRetentionPolicySweepOnEveryDialect/(mysql|mssql)$	Only PostgreSQL is configured in this job; other dialects run in Tier 1 Gate rest shards.

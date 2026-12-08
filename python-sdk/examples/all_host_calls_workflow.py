@@ -22,7 +22,7 @@ if a public HostCalls method is missing from this file.
 
 from dataclasses import dataclass
 
-from cleat_sdk import ChildWorkflowOptions, HostCalls, RetryPolicy, cleat_entry
+from cleat_sdk import ChildWorkflowOptions, HostCalls, RetryPolicy, cleat_entry, raw_json
 
 
 @dataclass
@@ -81,6 +81,10 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.send_signal_and_wait("run-1", "s", {"a": 1}, 1)
     h.send_signal_and_wait_ms("run-1", "s", {"a": 1}, 1000)
     h.reply_to_signal("corr", {"a": 1})
+    # cleat#4539: the wait a plugin claims. Compile-only here (this fixture is
+    # never executed), which is what makes componentize-py check the binding.
+    h.wait_for_event("webhook", "await_event", {"id": 1}, ["event"], 1)
+    h.wait_for_event_ms("webhook", "await_event", {"id": 1}, ["event"], 1000)
 
     # ---- children ----
     h.child_workflow("child", {"a": 1})
@@ -102,7 +106,7 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.reject_promise("prom-1", "e")
 
     # ---- updates, defer, detached ----
-    h.register_update_handler("upd", lambda payload: payload)
+    h.register_update_handler("upd", lambda payload: raw_json(payload))
     # poll_update and complete_update are the two host calls behind
     # dispatch_updates. A workflow does not normally call them directly -- the
     # SDK dispatches at every suspension point -- but this fixture exists to
@@ -110,6 +114,7 @@ def _exercise_every_host_call(h: HostCalls) -> None:
     h.poll_update()
     h.complete_update("req", '{"ok":true}', "")
     h.dispatch_updates()
+    h.update_caller()
     h.defer("cleanup")
     h.defer_func(lambda: None)
     h.run_detached("detached-workflow", "{}")

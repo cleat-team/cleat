@@ -1,0 +1,107 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/cleat-team/cleat/cleat"
+)
+
+// One run per order. The run owns the order's state machine, its deadline and the
+// human actions on it. Your own tables own everything that crosses orders.
+// Design rules: https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#1-one-run-per-business-object-or-per-step
+
+// OrderInput is the start input. Keep per-call generated fields (a request id, a
+// timestamp) out of it: a start with an idempotency key compares the whole input.
+// https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#start-idempotency-what-is-compared
+type OrderInput struct {
+	OrderID      string `json:"order_id"`
+	ReviewDays   int    `json:"review_days"`
+	EscalateDays int    `json:"escalate_days"`
+}
+
+type actionPayload struct {
+	User      string `json:"user"`
+	RequestID string `json:"request_id"`
+}
+
+// publish is a named function and not a closure: cleat build refuses a call through a
+// function value (E009).
+func publish(h cleat.HostCalls, orderID, status, assignee string) {
+	h.SetQueryState("order_id", orderID)
+	h.SetQueryState("status", status)
+	h.SetQueryState("assignee", assignee)
+}
+
+// Order is the entry point: cleat build makes an entry point of every exported
+// function whose first parameter is cleat.HostCalls. There is no func main here
+// on purpose, because cleat build generates one.
+func Order(h cleat.HostCalls, input string) (string, error) {
+	var in OrderInput
+	if err := json.Unmarshal([]byte(input), &in); err != nil {
+		return "", fmt.Errorf("order input: %w", err)
+	}
+	if in.ReviewDays < 1 {
+		in.ReviewDays = 14
+	}
+	if in.EscalateDays < 1 || in.EscalateDays > in.ReviewDays {
+		in.EscalateDays = in.ReviewDays
+	}
+
+	status, assignee := "open", ""
+	seen := map[string]bool{} // request ids already applied: an update is not idempotent
+
+	// An update handler answers the caller, so it checks, then mutates, then returns
+	// JSON. A plain-text result is refused by the host.
+	h.RegisterUpdateHandler("claim", func(payload string) (cleat.JSONResult, error) {
+		var p actionPayload
+		if err := json.Unmarshal([]byte(payload), &p); err != nil || p.User == "" {
+			return cleat.JSONResult{}, fmt.Errorf("claim needs a user")
+		}
+		if p.RequestID != "" && seen[p.RequestID] {
+			return cleat.JSON(map[string]string{"status": status, "assignee": assignee})
+		}
+		if status != "open" && status != "escalated" {
+			return cleat.JSONResult{}, fmt.Errorf("order %s is %s", in.OrderID, status)
+		}
+		status, assignee = "claimed", p.User
+		if p.RequestID != "" {
+			seen[p.RequestID] = true
+		}
+		publish(h, in.OrderID, status, assignee)
+		return cleat.JSON(map[string]string{"status": status, "assignee": assignee})
+	}, nil)
+
+	publish(h, in.OrderID, status, assignee) // first thing, so the run can be found by its state from its first segment
+
+	// One wait to the escalation time, then one to the deadline. A signal ends either
+	// wait. An update that arrives during a long wait is handled, and the run then goes
+	// back to the same wait; the run sees the new status when that wait ends. Do not
+	// loop on waits short enough for the worker to hold in memory. See the guide's
+	// section on time.
+	// https://github.com/cleat-team/cleat/blob/develop/docs/how-to/design-an-application-on-cleat.md#4-time
+	// A claim during the first wait leaves the status "claimed": the run then ends at the
+	// escalation time with that status and does not run the second wait.
+	wait := time.Duration(in.EscalateDays) * 24 * time.Hour
+	res := h.AwaitSignals([]string{"withdraw"}, wait)
+	if !res.TimedOut {
+		status = "withdrawn"
+	} else if status == "open" {
+		status = "escalated"
+		publish(h, in.OrderID, status, assignee)
+		rest := time.Duration(in.ReviewDays-in.EscalateDays) * 24 * time.Hour
+		if rest > 0 {
+			if res = h.AwaitSignals([]string{"withdraw"}, rest); !res.TimedOut {
+				status = "withdrawn"
+			}
+		}
+	}
+	if status == "open" || status == "escalated" {
+		status = "expired"
+	}
+	publish(h, in.OrderID, status, assignee)
+
+	out, err := json.Marshal(map[string]string{"order_id": in.OrderID, "status": status})
+	return string(out), err
+}

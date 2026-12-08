@@ -40,6 +40,18 @@ func TestMSSQLPlainPredicateReplayFilesMatchesTheRealTree(t *testing.T) {
 		"002_defaults.sql",
 		"003_procedures.sql",
 		"005_workflow_libraries.sql",
+		// cleat#4552: redefines finalize_workflow_status (the two query_state assignments gain the version bump), so a restore that stopped at 003 would
+		// put the pre-version body back over a database whose column and writers already carry the version. Replaying it is safe: the column is added behind
+		// a COL_LENGTH guard and the backfill touches only a run still at 0.
+		"022_query_state_carries_a_version.sql",
+		// cleat#4553: creates three security policies on dbo.fn_tenant_filter and redefines admin.drop_tenant (to delete the
+		// feed tables after workflow_instances). Both are what the derivation selects on, and both are why it must be
+		// replayed: a restore that dropped the policies to let 003 run would otherwise leave the three tables unprotected.
+		// Every statement in 026 that would fail on a second run is guarded (IF OBJECT_ID/IF NOT EXISTS/sys.indexes/
+		// CREATE OR ALTER, plus the guarded DROP + CREATE for admin.drop_tenant), so the replay is a no-op, which
+		// TestTheChangeFeedMigrationAppliesToSQLServerAndIsRerunnable also exercises from the migration's side.
+		"026_the_change_feed_tables_exist_and_are_off.sql",
+		"029_a_retention_sweep_leaves_a_cutoff_record.sql",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("mssqlPlainPredicateReplayFiles(%s) = %v, want %v", dir, got, want)

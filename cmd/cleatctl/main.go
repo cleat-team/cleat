@@ -187,12 +187,16 @@ func main() {
 		runRevokeAPIKey(ctx, db, args[1:])
 	case "operator-key":
 		runOperatorKey(ctx, db, d, args[1:])
+	case "set-policy-bounds":
+		runSetPolicyBounds(ctx, db, d, args[1:])
 	case "set-tenant-setting":
 		runSetTenantSetting(ctx, db, args[1:])
 	case "quota":
 		runQuota(ctx, db, d, args[1:])
 	case "egress-allow":
 		runEgressAllow(ctx, db, d, args[1:])
+	case "service-grant":
+		runServiceGrant(ctx, db, d, args[1:])
 	case "oauth-allow":
 		runOAuthAllow(ctx, db, d, args[1:])
 	case "set-secret":
@@ -203,6 +207,8 @@ func main() {
 		runQueue(ctx, db, d, *dsn, args[1:])
 	case "reseal-payloads":
 		runResealPayloads(ctx, db, args[1:])
+	case "change-feed":
+		runChangeFeed(ctx, db, args[1:])
 	case "audit":
 		runAudit(ctx, db, d, args[1:])
 	case "reseal-secrets":
@@ -260,6 +266,9 @@ Commands:
   egress-allow list <tenant>      show which hosts a tenant's workflows may fetch
   egress-allow add <tenant> <host>...     permit hosts (.example.com = subdomains)
   egress-allow remove <tenant> <host>...  revoke hosts
+  service-grant list <tenant>     show which services declared grants: required a tenant may call
+  service-grant add <tenant> <service>...  grant them (the worker must declare the name)
+  service-grant remove <tenant> <service>...  revoke them
   oauth-allow list <tenant>       show which identities may sign in through a provider
   oauth-allow add <tenant> --provider <p> [--type email|subject] <identity>
                                   admit one, warning that the key it mints carries
@@ -270,10 +279,13 @@ Commands:
   queue create <tenant> <name> --concurrency N  register one, admitting N at a time
   queue disable <tenant> <name>   retire it (its key reverts to a mutex, N=1)
   queue enable <tenant> <name>    put a retired queue back
+  set-policy-bounds [--show] [bound flags]  write the operator bounds (see --help)
+  change-feed set-retention <duration> [--schema=NAME]  set the change feed's retention (168h or 7d; PostgreSQL only)
+  change-feed reset-epoch [--yes] [--schema=NAME]       new epoch, empties the feed, keeps the switch; every consumer resyncs
   reseal-payloads --encryption-key-file <path> [--dry-run]
                                   bind pre-cleat#1776 payload ciphertexts to their tenant
-  audit verify (--tenant <id> | --all-tenants) [--json] [--retention-days N]
-                                  recompute the audit-log hash chain; exit 1 on a break, 2 if unmeasured
+  audit verify (--tenant <id> | --all-tenants) [--json] [--stream access|domain] [--retention-days N] [--domain-retention-days N]
+                                  recompute the audit-log hash chains (both by default); exit 1 on a break, 2 if unmeasured
   reseal-secrets [--dry-run]      re-encrypt tenant secrets under the current master key
   set-deployment-secret --name <name> [--from-file <path>]
                                   write one deployment-wide credential, encrypted

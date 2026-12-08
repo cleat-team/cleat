@@ -20,7 +20,7 @@ func (s *PostgresStore) PublishQueryState(ctx context.Context, runID, workerID s
 	if err != nil {
 		return fmt.Errorf("publish query state: derive tenant key: %w", err)
 	}
-	sealed, err := encryptJSONColumnForStorage(string(marshalQueryState(queryState)), tc)
+	sealed, digest, err := sealQueryStateForStorage(string(marshalQueryState(queryState)), tc)
 	if err != nil {
 		return fmt.Errorf("publish query state: encrypt query_state: %w", err)
 	}
@@ -43,7 +43,7 @@ func (s *PostgresStore) PublishQueryState(ctx context.Context, runID, workerID s
 	if err != nil {
 		return fmt.Errorf("publish query state: fence: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE workflow_payloads SET query_state = $2 WHERE id = $1`, runID, sealed); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE workflow_payloads SET query_state_version = query_state_version + (query_state IS DISTINCT FROM $2)::int, query_state = $2, query_state_digest = $3 WHERE id = $1`, runID, sealed, digest); err != nil {
 		return fmt.Errorf("publish query state: %w", err)
 	}
 	return tx.Commit()

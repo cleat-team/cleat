@@ -132,8 +132,14 @@ type Engine struct {
 	// together with wakeSource, and installs neither without it, so a held run cannot exist without a way to revalidate (cleat#4162, PR 2c).
 	claimCheck func(ctx context.Context) error
 	// publishState writes the run's query state to the store before the run is HELD, from parkOrSuspend (park.go publishForHold): a held run does not return to the worker, and the
-	// worker writes query state only when an execution returns. nil means this handle cannot publish, so a run WITH query state is refused, not held. WithResidency sets it.
-	publishState         func(ctx context.Context, state map[string]string) error
+	// worker writes query state only when an execution returns. nil means this handle cannot publish, so a run WITH query state is refused, not held. WithResidency and
+	// WithQueryStatePublisher set it; complete_update also publishes through it before it settles a caller's promise (cleat#4546).
+	publishState func(ctx context.Context, state map[string]string) error
+	// markHeld and clearHeld record in the store that this run is held (cleat#4275), so that its holder's death is noticed at the held window and not the ordinary one. They are set
+	// together or not at all: a mark with no clear would leave a run that has gone back to its guest looking held. markHeld runs at hold admission, clearHeld when a hold ends and
+	// BEFORE claimCheck, both from parkOrSuspend and nowhere else.
+	markHeld             func(ctx context.Context) error
+	clearHeld            func(ctx context.Context) error
 	stopAtLastStoppable  bool         // a defer segment over a killed run; see WithStopAtLastStoppable
 	killedWithDefersOwed atomic.Bool  // a component guest was stopped before its wrapper ran its defers; see KilledWithDefersOwed
 	nowFn                func() int64 // wall clock for sleep-deadline decisions; see WithClock
@@ -464,7 +470,24 @@ func WithResidency(r *ResidentRun) EngineOption {
 		if r != nil && r.info.ClaimCheck != nil {
 			e.wakeSource = r
 			e.claimCheck = r.info.ClaimCheck
-			e.publishState = r.info.PublishState
+			if r.info.PublishState != nil { // never replaces a publisher WithQueryStatePublisher installed: the two are the same function on a worker
+				e.publishState = r.info.PublishState
+			}
+			if r.info.MarkHeld != nil && r.info.ClearHeld != nil {
+				e.markHeld, e.clearHeld = r.info.MarkHeld, r.info.ClearHeld
+			}
+		}
+	}
+}
+
+// WithQueryStatePublisher gives this execution a way to write the run's query state to the store WITHOUT ending its segment: the same fenced write a held run uses
+// (Store.PublishQueryState, cleat#4162), now also used when an update's outcome is settled (cleat#4546). Without one the engine behaves exactly as it did before: the
+// state is stored when the segment ends, and a caller whose update promise resolved mid-segment may read the previous state until then. A library user that embeds the
+// engine with no publisher keeps that behaviour, and the documentation says so. nil installs nothing.
+func WithQueryStatePublisher(publish func(ctx context.Context, state map[string]string) error) EngineOption {
+	return func(e *Engine) {
+		if publish != nil {
+			e.publishState = publish
 		}
 	}
 }

@@ -60,6 +60,12 @@ const (
 	parkWoke
 	// parkDeadline: the deadline passed while parked. The caller takes its timed-out result.
 	parkDeadline
+	// parkWokeUpdate: the hold ended because a PENDING UPDATE, not the awaited signal, is waiting for a held signal wait that is also watching the update store
+	// (parkRequest.RecheckUpdate, cleat#4750). The caller returns the same timed-out word a real expiry returns, so its own loop goes round, claims, and takes the
+	// update through the check that runs at its next claim. It MUST NOT re-park on this outcome: the update is still pending, so a re-park would find it again on
+	// the next recheck and re-admit the hold in a tight loop until the deadline. This outcome is the one that distinguishes "the store changed" from "the signal
+	// arrived", and it is the reason it is not parkWoke.
+	parkWokeUpdate
 )
 
 // parkRequest is everything a wake source needs to decide when to resume the run, and everything a refusal needs to suspend it.
@@ -88,6 +94,14 @@ type parkRequest struct {
 	// It is inside one hold and not a periodic woke because a return from Wait that is not a refusal restarts the run's limits segment (the wall-clock ceiling, the workflow deadline
 	// and the fence): a source that returned woke every interval would restart them on every no-op wake and let a looping hold outlive its own ceiling.
 	Recheck func(ctx context.Context) (found bool, err error)
+	// RecheckUpdate is, for a signal wait that is a SLICE of a resumable WaitForEvent, the second read the same recheck runs when Recheck found no signal: is an
+	// update for this workflow pending, and not one this execution already completed? cleat#4750. It ends the hold with parkWokeUpdate rather than parkWoke, because
+	// the caller has to take the update on a LATER claim (its loop's check) and must not re-park on a row that is still there.
+	//
+	// Nil for a plain await_signals and for every wait that is not a resumable WaitForEvent's slice. Its cost is one store read per recheck, and it is a READ: it
+	// must not consume, record an event or touch guest memory, because the claim that follows does all three. Like Recheck, an error means "could not tell" and
+	// ends the hold as a refusal rather than reading as "no update".
+	RecheckUpdate func(ctx context.Context) (found bool, err error)
 }
 
 func (r parkRequest) validate() error {
@@ -150,12 +164,28 @@ func (s *execSession) parkOrSuspend(ctx context.Context, req parkRequest) parkOu
 		if !s.publishForHold(waitCtx) {
 			return s.suspendFor(req)
 		}
+		// cleat#4275: say in the store that this run is held, so its holder's death is noticed at the held window. LAST before the hold, so a refusal above leaves no marker; an error
+		// refuses the hold (the run suspends, which is the ordinary path). clearHeld below is its other half.
+		if s.engine.markHeld != nil {
+			if err := s.engine.markHeld(waitCtx); err != nil {
+				s.holdPublishFailures = append(s.holdPublishFailures, "marking the run held failed: "+err.Error())
+				return s.suspendFor(req)
+			}
+		}
 		switch out := s.engine.wakeSource.Wait(waitCtx, req); out {
-		case parkWoke, parkDeadline:
+		case parkWoke, parkWokeUpdate, parkDeadline:
 			// This is the one place a held run returns to its guest, so it is the one place the claim is revalidated, and no wake source (the timer now, a
 			// signal later) can skip it. The store learned of a terminate, a cancel or a reclaim when it happened; this worker would learn of it at its next
 			// heartbeat, which may be after the timer fires. A suspended run could not act in that interval, because there would be no claim for it to win, so a
 			// held one must not either. Lost, and unknown (the store could not be asked), both suspend: suspending is always safe, and a wrong guess costs one replay.
+			// cleat#4275: the marker is cleared BEFORE the claim check, and a clear that fails suspends the run. That ordering is the safety argument of the fast reclaim: a run the guest is
+			// about to resume is never marked, so it is never reclaimed at the held window while it executes. A clear refused because the claim moved is the same loss the check reports.
+			if clear := s.engine.clearHeld; clear != nil {
+				if err := clear(waitCtx); err != nil {
+					s.claimCheckFailures = append(s.claimCheckFailures, "clearing the held marker failed: "+err.Error())
+					return s.suspendFor(req)
+				}
+			}
 			if check := s.engine.claimCheck; check != nil {
 				if err := check(waitCtx); err != nil {
 					s.claimCheckFailures = append(s.claimCheckFailures, err.Error())

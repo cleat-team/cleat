@@ -1177,30 +1177,27 @@ func TestMSSQLStore_ReleaseWorkflow_NoRows(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestMSSQLStore_DeliverSignal_Success(t *testing.T) {
-	db := newMockDBForPostgres(t, nil, []mockExecResult{
-		{match: "sp_set_session_context"},
+	db := newMockDBForPostgres(t, []mockRowsResult{
 		// INSERT INTO workflow_signals, not a MERGE -- see IMPROVEMENT-PLAN
 		// 3.215 and the doc comment on deliverSignalTx in
 		// mssql_signals_promises.go. This match string named the pre-3.215
 		// statement and, being a substring match, silently fell through to
 		// the mock's unmatched default instead of failing.
 		//
-		// affected: 1 is load-bearing now, not decoration -- cleat#2227
-		// checks this exec's own RowsAffected and returns ErrWorkflowNotFound
-		// on 0, which is mockExecResult's zero value. Before #2227 that zero
-		// was harmless because nothing read it; now an unset affected here
-		// makes this "success" test fail with ErrWorkflowNotFound instead of
-		// exercising the success path it is named for.
-		{match: "INSERT INTO workflow_signals", affected: 1},
+		// One row of one value: the statement is INSERT ... OUTPUT INSERTED.id
+		// read through QueryRowContext, so it is a QUERY result, not an Exec
+		// one. Without this row the unmatched Query returns zero rows, Scan
+		// yields sql.ErrNoRows, the classifier then runs its own SELECT
+		// (which matches nothing here) and this "success" test fails with
+		// ErrWorkflowNotFound -- a refusal wearing a success test's name.
+		{match: "INSERT INTO workflow_signals", data: [][]driver.Value{{int64(1)}}},
+	}, []mockExecResult{
+		{match: "sp_set_session_context"},
 		// Matched on "UPDATE workflow_instances", not "SET next_wake_at" --
 		// the wake column is set inside a CASE expression following "SET
 		// signal_seq = signal_seq + 1,", so the latter is not actually a
-		// substring of the query text and never matched anything. Harmless
-		// while nothing checks this exec's RowsAffected either (cleat#2207
-		// tried that and reverted it -- see the doc comment on
-		// deliverSignalTx), but still worth matching correctly since a
-		// stale/wrong pattern here is a trap for the next person who adds a
-		// real assertion against this mock.
+		// substring of the query text and never matched anything. The wake is
+		// still an Exec, so it still needs an entry here.
 		{match: "UPDATE workflow_instances"},
 	})
 	defer db.Close()
@@ -1225,8 +1222,12 @@ func TestMSSQLStore_DeliverSignal_BeginError(t *testing.T) {
 
 func TestMSSQLStore_PollSignal_Found(t *testing.T) {
 	db := newMockDBForPostgres(t, []mockRowsResult{
+		// Four values for a four-column SELECT (id, payload, delivered_at,
+		// caller). mockRows.Columns() derives the count from this row, so a
+		// row left at three fails as "expected 3 destination arguments in
+		// Scan, not 4" -- which reads like a store defect.
 		{match: "FROM workflow_signals", data: [][]driver.Value{
-			{int64(1), `{"approved":true}`, time.UnixMilli(1_700_000_000_000)}}},
+			{int64(1), `{"approved":true}`, time.UnixMilli(1_700_000_000_000), ""}}},
 	}, nil)
 	defer db.Close()
 
@@ -1240,6 +1241,9 @@ func TestMSSQLStore_PollSignal_Found(t *testing.T) {
 	}
 	if d.Payload != `{"approved":true}` {
 		t.Errorf("payload = %q, want %q", d.Payload, `{"approved":true}`)
+	}
+	if d.Caller != "" {
+		t.Errorf("caller = %q, want \"\" for a row the store did not give a caller", d.Caller)
 	}
 }
 
@@ -1315,7 +1319,10 @@ func TestMSSQLStore_CheckCancellation_False(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestMSSQLStore_RequestCancellation_Success(t *testing.T) {
-	db := newMockDBForPostgres(t, nil, []mockExecResult{
+	// The run exists: a cooperative cancel of a run no row holds is ErrWorkflowNotFound (cleat#4503), so the mock holds it.
+	db := newMockDBForPostgres(t, []mockRowsResult{
+		{match: "SELECT status FROM workflow_instances", data: [][]driver.Value{{"running"}}},
+	}, []mockExecResult{
 		{match: "sp_set_session_context"},
 		{match: "cancellation_requested"},
 	})
@@ -1488,6 +1495,7 @@ func TestMSSQLStore_GetWorkflowByID_Success(t *testing.T) {
 			// this row already supplies for assigned_to: a scan that read the
 			// lease column twice would pass against a matching value.
 			"worker-7",
+			int64(3), // query_state_version (cleat#4552)
 		}}},
 	}, nil)
 	defer db.Close()
@@ -1508,6 +1516,10 @@ func TestMSSQLStore_GetWorkflowByID_Success(t *testing.T) {
 	}
 	// cleat#887, as in the PostgreSQL and MySQL tests: supplied by the fake
 	// row, so it must reach the struct rather than being scanned and dropped.
+	// cleat#4552: supplied by the fake row, so a scan that dropped the column would leave this green.
+	if wf.StateVersion == nil || *wf.StateVersion != 3 {
+		t.Errorf("StateVersion = %v, want 3", wf.StateVersion)
+	}
 	if wf.ContinuedFrom != "wf-0" {
 		t.Errorf("ContinuedFrom = %q, want %q", wf.ContinuedFrom, "wf-0")
 	}

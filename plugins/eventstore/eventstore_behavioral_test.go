@@ -139,8 +139,25 @@ func (c *esConn) ExecContext(_ context.Context, query string, args []driver.Name
 
 	q := strings.ReplaceAll(query, "\n", " ")
 	switch {
+	// BEFORE the event_stream case, deliberately: event_stream_dedup contains
+	// "DELETE FROM event_stream" as a prefix, so the dedup sweep would reach
+	// execDelete, read args[1] as a retention int, find no argument and return
+	// a SUCCESSFUL zero -- a test that believed it swept would be looking at a
+	// statement that never ran.
+	case strings.Contains(q, "DELETE FROM event_stream_dedup"):
+		return &esResult{0}, nil
 	case strings.Contains(q, "DELETE FROM event_stream"):
 		return c.execDelete(args)
+	// BEFORE the event_stream case, for the same prefix reason as the DELETE
+	// case above: "INSERT INTO event_stream_dedup" CONTAINS
+	// "INSERT INTO event_stream", so a token insert driven through this fake
+	// would otherwise reach execAppend, read the token as a stream id and
+	// misreport it as an event write. This fake has NO dedup token model (no
+	// INSERT/UPDATE/SELECT round trip), so it refuses loudly and names what to
+	// build rather than pretending. Every fake-based test today passes token
+	// "" and never reaches here.
+	case strings.Contains(q, "INSERT INTO event_stream_dedup"):
+		return nil, fmt.Errorf("esConn: the fake has no dedup token model; add INSERT/UPDATE/SELECT for event_stream_dedup before driving appendOnce with a token")
 	case strings.Contains(q, "INSERT INTO event_stream"):
 		return c.execAppend(args)
 	default:
@@ -694,16 +711,61 @@ func TestES_Append_InvalidJSON(t *testing.T) {
 }
 
 // ===========================================================================
-// RegisterHostFunctions — not implemented by eventstore, verify no crash
+// RegisterHostFunctions — read, and later append
 // ===========================================================================
 
+// esFuncRegistry records each registered function AND its options: the flag
+// assertions below read opts["read"].Idempotent, which a registry that kept
+// only the func would silently drop.
 type esFuncRegistry struct {
 	funcs map[string]plugin.PluginFunc
+	opts  map[string]plugin.FuncOptions
 }
 
 func (r *esFuncRegistry) Register(opts plugin.FuncOptions, fn plugin.PluginFunc) error {
 	r.funcs[opts.Name] = fn
+	r.opts[opts.Name] = opts
 	return nil
+}
+
+func newESFuncRegistry() *esFuncRegistry {
+	return &esFuncRegistry{
+		funcs: make(map[string]plugin.PluginFunc),
+		opts:  make(map[string]plugin.FuncOptions),
+	}
+}
+
+// TestES_RegisterHostFunctionsRegistersReadAndAppend pins the two
+// declarations: read is Idempotent and not SameValueOnReplay (row 6), so a
+// replay serves the recorded answer instead of a page the stream may since have
+// grown; append is NOT Idempotent (design 5.2), because a second run is a real
+// second effect and the dedup token -- not the declaration -- is what makes a
+// re-execution safe.
+func TestES_RegisterHostFunctionsRegistersReadAndAppend(t *testing.T) {
+	p, _, _ := newESPlugin(t)
+	reg := newESFuncRegistry()
+	if err := p.RegisterHostFunctions(reg); err != nil {
+		t.Fatalf("RegisterHostFunctions: %v", err)
+	}
+	for _, name := range []string{"read", "append"} {
+		if _, ok := reg.funcs[name]; !ok {
+			t.Fatalf("%s was not registered; got %v", name, keysOf(reg.funcs))
+		}
+	}
+	if o := reg.opts["read"]; !o.Idempotent || o.SameValueOnReplay {
+		t.Errorf("read options: Idempotent=%v SameValueOnReplay=%v, want true/false", o.Idempotent, o.SameValueOnReplay)
+	}
+	if o := reg.opts["append"]; o.Idempotent || o.SameValueOnReplay {
+		t.Errorf("append options: Idempotent=%v SameValueOnReplay=%v, want false/false", o.Idempotent, o.SameValueOnReplay)
+	}
+}
+
+func keysOf(m map[string]plugin.PluginFunc) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 // ===========================================================================

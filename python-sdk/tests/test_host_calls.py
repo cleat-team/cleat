@@ -40,6 +40,7 @@ try:
         SignalResult,
     )
     from cleat_sdk.plugins import (
+        AuditRecordEventResult,
         LLMChatResult,
         LLMEmbedResult,
         LLMListModelsResult,
@@ -840,6 +841,8 @@ class TestHostCallsMethodExistence:
         "reply_to_signal",
         "await_signals_with_quorum",
         "signal_workflow",
+        "wait_for_event",
+        "wait_for_event_ms",
         # Child workflows
         "child_workflow",
         "child_workflow_with_options",
@@ -1071,6 +1074,12 @@ class TestPluginMethodExistence:
     """Verify every expected ``Plugins`` public method exists."""
 
     EXPECTED_PLUGIN_METHODS: ClassVar[set[str]] = {
+        "kvstore_get",
+        "kvstore_list",
+        "kvstore_put",
+        "kvstore_delete",
+        "eventstore_read",
+        "eventstore_append",
         "blobstore_put",
         "blobstore_get",
         "await_event",
@@ -1089,6 +1098,7 @@ class TestPluginMethodExistence:
         "pgvector_search",
         "pgvector_upsert",
         "pgvector_delete",
+        "audit_record_event",
     }
 
     def test_all_plugin_methods_present(self, plugins):
@@ -1334,6 +1344,88 @@ class TestPluginAIMethods:
 
 
 # ========================================================================
+# Plugins — auditlog wrapper
+# ========================================================================
+
+
+class TestPluginAuditMethods:
+    """``audit_record_event``, verified via mocked ``plugin_call``."""
+
+    def test_call_shape(self, plugins):
+        """The wrapper names ``audit-log``/``record_event`` and sends both fields.
+
+        The exact argument assertion is the wrong-name guard: the plugin is
+        registered as ``audit-log`` (with the hyphen), and a wrapper naming
+        ``auditlog`` would be the cleat#3789 defect.
+        """
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            return_value='{"recorded": true}',
+        ) as mock_call:
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"})
+            mock_call.assert_called_once_with(
+                "audit-log",
+                "record_event",
+                {"event_type": "tenant.suspended", "details": {"reason": "overdue"}},
+            )
+
+    def test_event_id_omitted_when_none(self, plugins):
+        """An explicit ``event_id=None`` is not sent, so the default key applies.
+
+        This is a different call from :meth:`test_call_shape`, which omits the
+        argument and takes the default: here the caller passes ``None`` on
+        purpose, and the key must still be absent rather than sent as JSON
+        ``null``.
+        """
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            return_value='{"recorded": true}',
+        ) as mock_call:
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"}, event_id=None)
+            mock_call.assert_called_once_with(
+                "audit-log",
+                "record_event",
+                {"event_type": "tenant.suspended", "details": {"reason": "overdue"}},
+            )
+
+    def test_event_id_sent_when_given(self, plugins):
+        """An explicit ``event_id`` overrides the default dedup key in the input."""
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            return_value='{"recorded": true}',
+        ) as mock_call:
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"}, event_id="evt-1")
+            mock_call.assert_called_once_with(
+                "audit-log",
+                "record_event",
+                {
+                    "event_type": "tenant.suspended",
+                    "details": {"reason": "overdue"},
+                    "event_id": "evt-1",
+                },
+            )
+
+    def test_result_round_trip(self, plugins):
+        """The JSON response is parsed into ``AuditRecordEventResult``."""
+        with mock.patch.object(plugins._h, "plugin_call", return_value='{"recorded": true}'):
+            result = plugins.audit_record_event("tenant.suspended", {"reason": "overdue"})
+        assert isinstance(result, AuditRecordEventResult)
+        assert result.recorded is True
+
+    def test_error_propagates(self, plugins):
+        """A host error propagates out of ``_call`` as ``RuntimeError``."""
+        with mock.patch.object(
+            plugins._h,
+            "plugin_call",
+            side_effect=RuntimeError("plugin:audit-log record_event failed"),
+        ), pytest.raises(RuntimeError, match="record_event failed"):
+            plugins.audit_record_event("tenant.suspended", {"reason": "overdue"})
+
+
+# ========================================================================
 # Plugins — error handling
 # ========================================================================
 
@@ -1363,3 +1455,73 @@ class TestPluginErrorHandling:
         """``plugin_call`` propagates ``RuntimeError`` from the WASM import stub."""
         with pytest.raises(RuntimeError):
             host.plugin_call("nonexistent", "func", {})
+
+
+class TestPluginStorageMethods:
+    @pytest.mark.parametrize("method,args,expected,response,fields", [
+        ("kvstore_get", ("k",), {"key": "k"},
+         '{"found":true,"value":{"version":99},"version":3,"size":14}',
+         {"found": True, "value": {"version": 99}, "version": 3, "size": 14, "too_large": False}),
+        ("kvstore_list", ("pre", 2, "cursor"), {"prefix": "pre", "limit": 2, "after": "cursor"},
+         '{"entries":[{"key":"k","version":3,"size":14},{"size":40000,"too_large":true}],"next":"opaque"}',
+         {"next": "opaque"}),
+        ("kvstore_put", ("k", None, 0), {"key": "k", "value": None, "expected_version": 0},
+         '{"written":false,"conflict":true,"current_version":3,"found":true}',
+         {"written": False, "created": False, "conflict": True, "current_version": 3, "found": True}),
+        ("kvstore_delete", ("k",), {"key": "k"}, '{"deleted":true}', {"deleted": True}),
+        ("eventstore_read", ("s", 7, 2, 32000),
+         {"stream_id": "s", "from_sequence": 7, "limit": 2, "max_bytes": 32000},
+         '{"events":[{"sequence":8,"event":{"next":99},"created_at":"now"},'
+         '{"sequence":9,"created_at":"then","too_large":true,"size":40000}],"next":9}',
+         {"next": 9}),
+        ("eventstore_append", ("s", None), {"stream_id": "s", "event": None},
+         '{"sequence":10}', {"sequence": 10}),
+    ])
+    def test_round_trip(self, plugins, method, args, expected, response, fields):
+        from cleat_sdk.plugins import EventstoreReadEntry, KvstoreListEntry
+
+        plugin, function = method.split("_", 1)
+        with mock.patch.object(plugins._h, "plugin_call", return_value=response) as call:
+            result = getattr(plugins, method)(*args)
+        call.assert_called_once_with(plugin, function, expected)
+        for key, value in fields.items():
+            assert getattr(result, key) == value
+        if method == "kvstore_list":
+            assert isinstance(result.entries[0], KvstoreListEntry)
+            assert result.entries[0].key == "k"
+            assert result.entries[0].version == 3
+            assert result.entries[0].size == 14
+            assert result.entries[1].too_large
+            assert result.entries[1].key == ""
+        if method == "eventstore_read":
+            assert isinstance(result.events[0], EventstoreReadEntry)
+            assert result.events[0].event == {"next": 99}
+            assert result.events[0].sequence == 8
+            assert result.events[0].created_at == "now"
+            assert result.events[0].size == 0
+            assert result.events[1].too_large
+            assert result.events[1].event is None
+            assert result.events[1].size == 40000
+
+    def test_defaults_and_null(self, plugins):
+        with mock.patch.object(plugins._h, "plugin_call", return_value='{"written":true,"found":true}') as call:
+            assert plugins.kvstore_put("k", None).written
+        call.assert_called_once_with("kvstore", "put", {"key": "k", "value": None})
+        with mock.patch.object(plugins._h, "plugin_call", return_value='{"entries":[]}') as call:
+            assert plugins.kvstore_list().entries == []
+        call.assert_called_once_with("kvstore", "list", {})
+        with mock.patch.object(plugins._h, "plugin_call", return_value='{"events":[]}') as call:
+            assert plugins.eventstore_read("s").next == 0
+        call.assert_called_once_with("eventstore", "read", {"stream_id": "s"})
+        with mock.patch.object(plugins._h, "plugin_call", return_value='{"found":false}'):
+            result = plugins.kvstore_get("missing")
+            assert not result.found
+            assert result.value is None
+            assert result.size == result.version == 0
+
+    def test_error_propagates(self, plugins):
+        with (
+            mock.patch.object(plugins._h, "plugin_call", side_effect=RuntimeError("refused")),
+            pytest.raises(RuntimeError, match="refused"),
+        ):
+            plugins.kvstore_get("k")

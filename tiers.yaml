@@ -168,6 +168,17 @@ tier1:
     # tier 2 -- rust. cleat#4113: a Rust guest's side_effect function runs once across a first run and its replay. Builds examples/rust-workflow like
     # the entries around it, and would skip in the tier-1 gate (no cargo there), where a skip is a failure.
     - "^TestRustSideEffectFunctionRunsOnceAcrossFirstRunAndReplay$"
+    # tier 2 -- rust. cleat#4615: a Rust guest's update handler through the real engine, and the history it writes against the one the SDK wrote before the handler type changed. All three
+    # build examples/rust-workflow (its claim_update entry) and would skip in the tier-1 gate (no cargo there), where a skip is a failure.
+    - "^TestRustUpdateHandlerRoundTrip$"
+    - "^TestRustGuestOfTheCurrentSDKWritesTheHistoryTheOldSDKWrote$"
+    - "^TestRustHistoryRecordedByTheOldSDKReplaysOnTheCurrentOne$"
+    # tier 2 -- rust. cleat#4539: an update during a Rust wait_for_event is handled at its own wake. All four build examples/rust-workflow (its update_during_wait_for_event entry) and
+    # would skip in the tier-1 gate (no cargo there), where a skip is a failure.
+    - "^TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake$"
+    - "^TestRustAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline$"
+    - "^TestRustAWaitForEventHostFailureReadsAsItDidBefore$"
+    - "^TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour$"
     # tier 2 -- rust. The other side of 3.88's threshold: a policy too long to hold a
     # worker for must suspend rather than reach the host loop. Same toolchain dependency
     # as the entry above -- both build examples/rust-workflow.
@@ -216,6 +227,22 @@ tier1:
     - "^TestJavaOrdinarySegmentRunsTheBody$"
     # cleat#4533: a Java guest's update handler through the real engine; builds the same module (examples/saga-java-port's claim_update entry).
     - "^TestJavaUpdateHandlerRoundTrip$"
+    # cleat#4615: a Java guest's update handler against the history the SDK wrote before the result type changed. Both build the same module and would skip in the tier-1 gate (no JDK or Gradle
+    # there), where a skip is a failure.
+    - "^TestJavaGuestOfTheNewSDKWritesTheHistoryTheOldSDKWrote$"
+    - "^TestJavaHistoryRecordedByTheOldSDKReplaysOnTheNewOne$"
+    # cleat#4539, Java half: a Java guest's waitForEventMs handles an update at its own wake. Builds examples/saga-java-port (its UpdateDuringWaitForEvent entry); needs a JDK and Gradle.
+    - "^TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake$"
+    # tier 2 -- python. cleat#4615: a Python guest's update handler through the real engine, and the history it writes against the one the SDK wrote before the handler's result got a type. All three
+    # compile python-sdk/examples/update_claim_workflow.py with componentize-py and would skip in the tier-1 gate (it is not installed there), where a skip is a failure.
+    - "^TestPythonUpdateHandlerRoundTrip$"
+    - "^TestPythonGuestOfTheCurrentSDKWritesTheHistoryTheOldSDKWrote$"
+    - "^TestPythonHistoryRecordedByTheOldSDKReplaysOnTheCurrentOne$"
+    # cleat#4539, Python half: a Python guest's wait_for_event handles an update at its own wake. Both compile
+    # python-sdk/examples/update_during_wait_for_event_workflow.py with componentize-py and drive a real component through the
+    # engine, and both are selected by Cross-Language E2E's TestPython prefix, where componentize-py is installed.
+    - "^TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake$"
+    - "^TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline$"
     #
     # ------------------------------------------------------------------------
     # 2026-09-03, IMPROVEMENT-PLAN 3.109. Everything below builds a tier-2
@@ -326,6 +353,15 @@ tier1:
     # reject for Rust/Java/AssemblyScript -- so this stays tier 2 rather than
     # gaining a second provisioning path.
     - "^TestARealPostgresDockerPauseDoesNotLetAnIdleWorkerReclaimALiveRun$"
+    # tier 2 -- environment. TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated
+    # needs a PostgreSQL cluster on which cleat_dispatcher was never created, and the
+    # tier-1 gate's cluster is shared with superuser schema tests that create it. It
+    # would therefore skip in the gate, where a skip is a failure, so it is filtered
+    # rather than allowlisted (the reasoning of the docker-pause entry above). READ:
+    # no CI job provides that cluster today, so it runs in no gate; it skips as
+    # UNMEASURED where CLEAT_TEST_POSTGRES_ROLELESS is unset, and closing that needs a
+    # workflow that starts a role-less cluster and runs this test first (cleat#4683).
+    - "^TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated$"
     # TestComponentPythonBinary was excluded here, as tier 3 -- component decomposition.
     # Removed 2026-09-01: the path it covered was deleted (IMPROVEMENT-PLAN 3.65), so the
     # test, wasm/component_test.go and wasm/component.go went with it and there is nothing
@@ -779,11 +815,12 @@ tier2:
            workflow works there too since cleat#4004, and only cleatctl deploy plugin stays
            PostgreSQL-only (cleat#4005)"
         - "host-call bindings: every host call is bound or deliberately unbound, and none is
-           pending, as of 2026-11-18. Four are deliberately unbound, each with a `permanent:`
+           pending (the last, cleat_wait_for_event_resumable, was bound by the TypeScript half of
+           cleat#4539), as of 2026-12-03. Four are deliberately unbound, each with a `permanent:`
            reason in packages/cleat-ts/host-calls.json (cleat_poll_work, cleat_complete,
-           cleat_register_query_handler, cleat_interrupt_requested); the pending ones lived in
-           packages/cleat-ts/host-calls.d/*.json and every group there is empty. Re-derive it by
-           reading BOTH files and asserting that no `unbound` reason starts with `pending:`
+           cleat_register_query_handler, cleat_interrupt_requested); the groups in
+           packages/cleat-ts/host-calls.d/ have empty `unbound` lists. Re-derive it by
+           reading BOTH files and listing the `unbound` reasons that start with `pending:` (expect none)
            (TestEveryHostCallIsBoundOrListed reads both and fails when a call is in neither
            list, so they cannot drift from the engine). This said 'the remaining host-call
            bindings, which include workflow updates' on 2026-11-17, and the groups of
@@ -815,9 +852,13 @@ tier2:
         of 2026-11-19.
 
         What the claim rests on (re-derive from the tree; do not trust this sentence): every
-        function in python-sdk/wit/cleat.wit is bound by the SDK except durable-register-query-
-        handler, which no SDK has and which stays listed in tests/csharp/unbound.d/ on purpose
-        (tests/csharp/unbound_drift_test.go fails if a function is neither bound nor listed);
+        function in python-sdk/wit/cleat.wit is either bound by the SDK or listed in
+        tests/csharp/unbound.d/ (tests/csharp/unbound_drift_test.go fails if a function is
+        neither bound nor listed). What is unbound is what tests/csharp/unbound.d/ lists:
+        durable-register-query-handler, which no SDK has and which stays in e.txt on purpose, and
+        durable-wait-for-event with durable-wait-for-event-resumable, which cleat#4539 added for
+        Python and which the C# SDK has not wired -- wait.txt. Read those files for the set; a
+        count here is a census of a growing population;
         each binding group is driven through the real engine and wasmtime backend by a
         conformance component (packages/cleat-csharp/conformance/), and the Go-side tests are
         every function named TestCSharp* in tests/csharp/ (`grep -h '^func TestCSharp'
@@ -1287,6 +1328,133 @@ tier2:
            unmaintained/superseded in specs/README.md. The Makefile's tla target
            iterates specs/*.cfg only, so these two are never SANY/TLC-checked, in CI
            or otherwise — this entry's tier-2 status does not cover them."
+
+    - id: change-feed
+      status: SUPPORTED on postgres, and off until an administrator switches it on — NOT on mysql, sql server or a sharded worker
+      why: |
+        The change feed is a read-side outbox of a tenant's runs: a consumer polls
+        `GET /api/workflows/changes?def_name=&after=&limit=` and, since slice 4, may add
+        `wait=<ms>`. Written 2026-12-03 (cleat#4553 slices 1-4).
+
+        WHAT SHIPPED, each READ from the tree rather than run:
+          * slice 1: the three tables, the per-database switch and the epoch
+            (migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql), and
+            the triggers that write them from workflow_payloads and workflow_leases
+            (016_the_change_feed_is_written_by_triggers.sql).
+          * slice 2: the read, engine.ReadChanges (engine/store_change_feed.go) behind
+            GET /api/workflows/changes (cmd/cleat-worker/changes_route.go). A page holds
+            only rows whose transaction is older than pg_snapshot_xmin, and `next` never
+            passes that bound, so a consumer that moves its cursor cannot skip a row
+            whose writer has not committed.
+          * slice 3: retention and the low-water mark, with `reset-epoch`
+            (017_the_change_feed_has_a_retention_setter_and_reset_epoch.sql); a cursor
+            below the mark answers 410.
+          * slice 4: `wait` (0..30000 ms, absent 0, `after=latest` never waits), a full
+            ReadChanges per poll with no probe cache, and a per-worker waiter cap of
+            maxChangeFeedWaiters (256) whose next request answers 429 with
+            Retry-After: 1 and detail change_feed_waiters_exceeded. Its own counter, so
+            a feed wait cannot starve a promise wait or a min_state_version wait.
+
+        NOT ON A SHARDED WORKER (READ engine/sharded_store.go and
+        cmd/cleat-worker/setup.go): ShardedStore has neither ChangeFeedReader nor
+        ChangeFeedSweeper. The route answers 501 and no feed rows are swept; pinned by
+        TestAShardedStoreHasNoChangeFeed, TestAShardedStoreCannotSweepTheChangeFeed and
+        TestAShardedWorkerIsRefusedWith501 (MEASURED). At startup the worker reports
+        enabled shard databases in one ERROR with one disable statement per database
+        and continues; all-off is silent (MEASURED by
+        TestAChangeFeedSwitchedOnInAShardsDatabaseIsReportedByName,
+        TestTwoShardsWithTheFeedOnAreReportedInOneErrorWithAStatementEach and
+        TestAShardedWorkerReportsNothingWhenEveryShardsFeedIsOff).
+        Startup-only: enabling after boot needs a restart to be reported (UNMEASURED;
+        verify on a running sharded worker). A per-shard feed and cursor remain unbuilt
+        (READ engine/sharded_store.go); the need for a per-shard position stays
+        UNMEASURED (design section 10, INFERRED there; a multi-shard tenant test
+        would measure it).
+
+        TIER 2, not tier 1, per design Question 16 ("tier 2 until slice 4 is measured"):
+        the feed exists on PostgreSQL only and is off until an administrator enables it,
+        so it cannot be green on every dialect the tier-1 contract names.
+
+        THE MEASUREMENT (design section 9's "poll cost at N waiters", and section 7's
+        crossing point). MEASURED 2026-12-03 on one machine — 10 cores, PostgreSQL 16.14
+        in a container, Go 1.27.4, one machine, loopback, one process, one worker store
+        with a 15-connection pool (db.SetMaxOpenConns(15)) — under a machine load average
+        of 12 to 22, because up to eight tasks share it. REPRODUCTION IS UNMEASURED ON
+        THIS TREE: the harness is local-only (`//go:build measure`) and is pasted into
+        the slice-4 PR body rather than committed, so the command below selects nothing
+        on any checkout of this commit (`go test` prints `ok … [no tests to run]` and
+        exits 0). With the harness in place it was
+        `go test -tags measure ./cmd/cleat-worker/ -run 'TestMeasureIdleWaiters|TestMeasureEventsPerSecond' -count=1 -v`.
+
+        Idle waiters, each parked on wait=30000 with no change arriving, against a
+        control of the same count that does not poll; 20 s window, InUse is the MAX of
+        samples taken every 100 ms:
+
+          N    parked  InUse max/15  goroutines max  pg_stat_activity  CPU s/20s  unrelated read p50/p95/max
+          1    1       1/15          16              2                 0.68      9.3 / 12.8 / 77.9 ms
+          1c   0       0/15          13              2                 0.27      7.5 / 12.1 / 46.2 ms
+          16   16      7/15          98              4                 2.13      8.8 / 21.7 / 30.9 ms
+          16c  0       0/15          88              1                 0.29      5.7 / 12.3 / 55.2 ms
+          64   64      15/15         364             15                6.85      8.7 / 54.0 / 123.9 ms
+          64c  0       0/15          328             1                 0.40      8.3 / 12.5 / 29.4 ms
+          256  256     15/15         1326            15                12.54     20.0 / 242.9 / 325.9 ms
+          256c 0       0/15          1288            2                 0.36      7.4 / 16.6 / 63.9 ms
+
+        So the pool is exhausted at 64 feed waiters, and at 256 the unrelated read's p95
+        is 243 ms against the control's 16.6 ms. That is WORSE than cleat#4552's
+        min_state_version waiters (15/15 in use from 16 upward, and an unrelated-read
+        maximum of 83-126 ms at 256 with p95 4-6 ms), which is expected: a feed poll is a
+        full ReadChanges (epoch probe plus one RLS transaction, about four round trips and
+        two pool uses), where a state-version poll is one row. Item 5's decision follows:
+        maxChangeFeedWaiters stays 256, said out loud in the PR, because a smaller cap is
+        the owner's call.
+
+        The E sweep, one consumer re-requesting as soon as it is answered, against a
+        writer at E changes/s, with a writer-only CPU baseline per E subtracted so the
+        CPU per request is the serving cost (10 s window per phase):
+
+          E     requests  req/s  CPU writer-only  CPU full  CPU/request  overhead s CPU/s  % of one core
+          1     9         0.9    0.02 s           0.16 s    15.9 ms      0.0143            1.43 %
+          10    99        9.9    0.12 s           0.43 s    3.06 ms      0.0303            3.03 %
+          100   874       87.4   0.67 s           1.86 s    1.37 ms      0.1198            11.98 %
+
+        The share chosen is 10 % of ONE CORE (the column is CPU-seconds per second,
+        which is a fraction of one core) — on this 10-core machine, 1 % of the worker's
+        whole CPU capacity. It is exceeded at E = 100 (11.98 %) and not at E = 10
+        (3.03 %), so the crossing lies between them — about 80 events/s per consumer by
+        linear interpolation. Measured instead against 10 % of the whole machine (one
+        core of the ten), the same interpolation puts the crossing near 800 events/s,
+        which was not probed. SCOPE: the consumer client runs
+        in the same process, so the process CPU also carries the client's own cost; the
+        per-request figure is therefore an UPPER BOUND on the worker's serving cost, and
+        the crossing is a lower bound on E. The rows below E = 1 were not run.
+
+        SSE (slice 5) is NOT built. Whether it is built is decided by that number: the
+        crossing is roughly 80 events/s per consumer on this machine, so a consumer
+        below that rate is served acceptably by long-poll and SSE would not pay for
+        itself; above it, SSE is where the decision points. That reading is a
+        consequence of the measurement, not a decision — slice 5 is a later task.
+      open_items:
+        - "MySQL and SQL Server producers are separate tasks: the feed has no other
+           dialect yet, and a sharded worker cannot serve it (the tenant-scoped store a
+           sharded deployment hands out does not implement the feed's reader)."
+        - "SSE (slice 5) is not built. The E-sweep number it hangs on is now MEASURED:
+           long-poll's serving cost crosses 10 % of one core at about 80 events/s per
+           consumer on one 10-core machine (measured 3.03 % at 10/s and 11.98 % at
+           100/s); against 10 % of the whole machine the crossing is near 800/s, not
+           probed. Building SSE is a decision for a later task, not a claim this entry
+           makes."
+        - "The tier stays 2: tier 1 would claim every named dialect, and the feed is
+           PostgreSQL only. Slice 4 is now measured, so Question 16's 'tier 2 until
+           slice 4 is measured' is satisfied, but the dialect limit is unchanged."
+        - "maxChangeFeedWaiters = 256 stays a GUESS as a number, though its cost is now
+           measured: at 256 the pool is exhausted (15/15) and an unrelated read's p95 is
+           243 ms against a 16.6 ms control, worse than cleat#4552's waiters. Item 5 of
+           the slice-4 task is to say so and still ship 256 — a smaller cap is the
+           owner's call, and cleat#4679 is where a poll limit is decided."
+        - "No measurement row was cut: all four idle-N rows and all three E rows ran.
+           The rows below E = 1 were not run, so the crossing is interpolated between 10
+           and 100 rather than probed."
 
   # What the gate runs. Read by scripts/tier2-gate.sh; the components above are prose and
   # nothing could execute them, which is why tier 2 spent its whole life as a claim.
@@ -1859,7 +2027,11 @@ required_contexts:
       covers: undeclared
       why_required: |
         The seeded fault-injection sample: `go test -tags chaos ./tests/chaos -run TestChaosSeeded`
-        against a real worker and database, 60 seeds, about seven minutes. `./tests/chaos` is in
+        against a real worker and database, 60 seeds, about seven minutes. The same invocation also runs
+        the benchmark's three pure-unit tests (`TestBenchConfigRefusesWhatItCannotParse`,
+        `TestBenchPercentilesAreRight`, `TestBenchSeparationIsRight`; cleat#4493), which need no worker or
+        database and take milliseconds, and the step fails unless each reports a pass, so a rename
+        cannot drop them. `./tests/chaos` is in
         no tier in this file, so this context gates a package that tiers.yaml neither claims nor
         parks; that is the gap `covers: undeclared` exists to make visible, and it is recorded
         here rather than closed by assigning the package a tier in a PR about something else.

@@ -822,7 +822,7 @@ func (s *PostgresStore) ContinueAsNew(ctx context.Context, currentRunID, workerI
 	if err != nil {
 		return "", fmt.Errorf("continue as new: encrypt result: %w", err)
 	}
-	sealedQS, err := encryptJSONColumnForStorage(string(qsJSON), tc)
+	sealedQS, sealedQSDigest, err := sealQueryStateForStorage(string(qsJSON), tc)
 	if err != nil {
 		return "", fmt.Errorf("continue as new: encrypt query_state: %w", err)
 	}
@@ -856,7 +856,7 @@ func (s *PostgresStore) ContinueAsNew(ctx context.Context, currentRunID, workerI
 		return "", ErrFenceLost
 	}
 
-	if err := s.writeResultPayload(ctx, tx, currentRunID, sealedResult, sealedQS); err != nil {
+	if err := s.writeResultPayload(ctx, tx, currentRunID, sealedResult, sealedQS, sealedQSDigest); err != nil {
 		return "", fmt.Errorf("continue as new: %w", err)
 	}
 
@@ -944,15 +944,15 @@ func (s *PostgresStore) finalizeWorkflowSegmentInner(ctx context.Context, runID,
 	if err != nil {
 		return fmt.Errorf("finalize workflow: encrypt result: %w", err)
 	}
-	sealedQS, err := encryptJSONColumnForStorage(string(qsJSON), tc)
+	sealedQS, sealedQSDigest, err := sealQueryStateForStorage(string(qsJSON), tc)
 	if err != nil {
 		return fmt.Errorf("finalize workflow: encrypt query_state: %w", err)
 	}
 
 	var fenceHeld bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT finalize_workflow_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-	`, runID, workerID, generation, finalStatus, sealedResult, errorCode, errorOp, sealedQS, nextWakeAt, s.notifyChannel).Scan(&fenceHeld); err != nil {
+		SELECT finalize_workflow_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`, runID, workerID, generation, finalStatus, sealedResult, errorCode, errorOp, sealedQS, nextWakeAt, s.notifyChannel, sealedQSDigest).Scan(&fenceHeld); err != nil {
 		return fmt.Errorf("finalize workflow: %w", err)
 	}
 
@@ -1024,7 +1024,7 @@ func (s *PostgresStore) CompleteWorkflow(ctx context.Context, workflowID, worker
 	if err != nil {
 		return fmt.Errorf("complete workflow: encrypt result: %w", err)
 	}
-	sealedQS, err := encryptJSONColumnForStorage(string(qsJSON), tc)
+	sealedQS, sealedQSDigest, err := sealQueryStateForStorage(string(qsJSON), tc)
 	if err != nil {
 		return fmt.Errorf("complete workflow: encrypt query_state: %w", err)
 	}
@@ -1058,7 +1058,7 @@ func (s *PostgresStore) CompleteWorkflow(ctx context.Context, workflowID, worker
 		return ErrFenceLost
 	}
 
-	if err := s.writeResultPayload(ctx, tx, workflowID, sealedResult, sealedQS); err != nil {
+	if err := s.writeResultPayload(ctx, tx, workflowID, sealedResult, sealedQS, sealedQSDigest); err != nil {
 		return fmt.Errorf("complete workflow: %w", err)
 	}
 
@@ -1112,12 +1112,9 @@ func (s *PostgresStore) FailWorkflow(ctx context.Context, workflowID, workerID s
 	if err != nil {
 		return fmt.Errorf("fail workflow: encrypt error_op: %w", err)
 	}
-	if qs, ok := qsParam.(string); ok {
-		sealedQS, err := encryptJSONColumnForStorage(qs, tc)
-		if err != nil {
-			return fmt.Errorf("fail workflow: encrypt query_state: %w", err)
-		}
-		qsParam = sealedQS
+	qsParam, qsDigestParam, err := sealQueryStateParam(qsParam, tc)
+	if err != nil {
+		return fmt.Errorf("fail workflow: encrypt query_state: %w", err)
 	}
 
 	held, err := s.completeLeaseRow(ctx, tx, workflowID, workerID, "failed", generation)
@@ -1131,7 +1128,7 @@ func (s *PostgresStore) FailWorkflow(ctx context.Context, workflowID, workerID s
 		return ErrFenceLost
 	}
 
-	if err := s.writeErrorPayload(ctx, tx, workflowID, sealedErrorMsg, sealedErrorCode, sealedErrorOp, qsParam); err != nil {
+	if err := s.writeErrorPayload(ctx, tx, workflowID, sealedErrorMsg, sealedErrorCode, sealedErrorOp, qsParam, qsDigestParam); err != nil {
 		return fmt.Errorf("fail workflow: %w", err)
 	}
 
@@ -1490,12 +1487,9 @@ func (s *PostgresStore) MoveToDeadLetterQueue(ctx context.Context, workflowID, w
 	if err != nil {
 		return fmt.Errorf("move to dead letter queue: encrypt error_op: %w", err)
 	}
-	if qs, ok := qsParam.(string); ok {
-		sealedQS, err := encryptJSONColumnForStorage(qs, tc)
-		if err != nil {
-			return fmt.Errorf("move to dead letter queue: encrypt query_state: %w", err)
-		}
-		qsParam = sealedQS
+	qsParam, qsDigestParam, err := sealQueryStateParam(qsParam, tc)
+	if err != nil {
+		return fmt.Errorf("move to dead letter queue: encrypt query_state: %w", err)
 	}
 
 	held, err := s.completeLeaseRow(ctx, tx, workflowID, workerID, "dead_lettered", generation)
@@ -1509,7 +1503,7 @@ func (s *PostgresStore) MoveToDeadLetterQueue(ctx context.Context, workflowID, w
 		return ErrFenceLost
 	}
 
-	if err := s.writeErrorPayload(ctx, tx, workflowID, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam); err != nil {
+	if err := s.writeErrorPayload(ctx, tx, workflowID, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam, qsDigestParam); err != nil {
 		return fmt.Errorf("move to dead letter queue: %w", err)
 	}
 
@@ -2031,13 +2025,13 @@ func (s *PostgresStore) completeLeaseRow(ctx context.Context, tx *sql.Tx, workfl
 // cleat#2312) so the two tables carry identical ciphertext rather than two
 // independent encryptions of the same plaintext.
 //
-// completed_at = now() -- cleat#3245 Phase 3 step 3 piece F, migration 020 (folded into migrations/postgres/001_schema.sql by #3358) --
+// READ: completed_at is defined in migrations/postgres/001_schema.sql; the write
 // covers CompleteWorkflow and ContinueAsNew's old-run completion, both of
 // which call this.
-func (s *PostgresStore) writeResultPayload(ctx context.Context, tx *sql.Tx, workflowID string, sealedResult, sealedQS any) error {
+func (s *PostgresStore) writeResultPayload(ctx context.Context, tx *sql.Tx, workflowID string, sealedResult any, sealedQS string, sealedQSDigest sql.NullString) error {
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_payloads SET result = $2, query_state = $3, completed_at = now() WHERE id = $1
-	`, workflowID, sealedResult, sealedQS); err != nil {
+		UPDATE workflow_payloads SET result = $2, query_state_version = query_state_version + (query_state IS DISTINCT FROM $3)::int, query_state = $3, query_state_digest = $4, completed_at = now() WHERE id = $1
+	`, workflowID, sealedResult, sealedQS, sealedQSDigest); err != nil {
 		return fmt.Errorf("mirror payload row: %w", err)
 	}
 	return nil
@@ -2049,15 +2043,19 @@ func (s *PostgresStore) writeResultPayload(ctx context.Context, tx *sql.Tx, work
 // did -- a nil qsParam (query state not supplied) leaves the column
 // unchanged rather than nulling it.
 //
-// completed_at = now() -- cleat#3245 Phase 3 step 3 piece F, migration 020 --
+// READ: completed_at is defined in migrations/postgres/001_schema.sql; the write
 // covers both of this function's callers (FailWorkflow, MoveToDeadLetterQueue),
 // same as writeResultPayload above for the 'done' side.
-func (s *PostgresStore) writeErrorPayload(ctx context.Context, tx *sql.Tx, workflowID string, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam any) error {
+func (s *PostgresStore) writeErrorPayload(ctx context.Context, tx *sql.Tx, workflowID string, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam, qsDigestParam any) error {
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_payloads
-		SET error_msg = $2, error_code = $3, error_op = $4, query_state = COALESCE($5::jsonb, query_state), completed_at = now()
+		SET error_msg = $2, error_code = $3, error_op = $4,
+		    query_state_version = query_state_version + (COALESCE($5::jsonb, query_state) IS DISTINCT FROM query_state)::int,
+		    query_state = COALESCE($5::jsonb, query_state),
+		    query_state_digest = CASE WHEN $5::jsonb IS NULL THEN query_state_digest ELSE $6::text END,
+		    completed_at = now()
 		WHERE id = $1
-	`, workflowID, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam); err != nil {
+	`, workflowID, sealedErrMsg, sealedErrorCode, sealedErrorOp, qsParam, qsDigestParam); err != nil {
 		return fmt.Errorf("mirror payload row: %w", err)
 	}
 	return nil
@@ -2101,7 +2099,7 @@ func (s *PostgresStore) ReapStaleInstances(ctx context.Context, timeout time.Dur
 	// than picking arbitrarily.
 	//
 	// cleat#3245 Phase 3 step 3 piece A: the candidate scan now reads
-	// workflow_leases, not workflow_instances. Phase 2 (migration 015 (folded into migrations/postgres/001_schema.sql by #3358))
+	// workflow_leases, not workflow_instances. Phase 2 (the heartbeat-index change, folded into migrations/postgres/001_schema.sql by #3358)
 	// dropped heartbeat_at from every workflow_instances index to make the
 	// heartbeat UPDATE HOT-eligible, so this scan has done a full table scan
 	// plus an in-memory sort of the whole 'running' set since -- the
@@ -2125,14 +2123,16 @@ func (s *PostgresStore) ReapStaleInstances(ctx context.Context, timeout time.Dur
 		WHERE id IN (
 		    SELECT l.id FROM workflow_leases l
 		    WHERE l.status = 'running'
-		      AND l.heartbeat_at < now() - $1::interval
+		      AND l.heartbeat_at < now() - $3::interval
+		      AND (l.heartbeat_at < now() - $1::interval OR l.held_generation = l.generation)
 		    ORDER BY l.heartbeat_at
 		    LIMIT $2
 		)
 		  AND status = 'running'
-		  AND heartbeat_at < now() - $1::interval
+		  AND heartbeat_at < now() - $3::interval
+		  AND (heartbeat_at < now() - $1::interval OR held_generation = generation)
 		RETURNING id
-	`, fmt.Sprintf("%d milliseconds", timeout.Milliseconds()), reapLimitArg(limit))
+	`, fmt.Sprintf("%d milliseconds", timeout.Milliseconds()), reapLimitArg(limit), heldIntervalText(heldStaleness(ctx, timeout)))
 	if err != nil {
 		return 0, fmt.Errorf("reap stale instances: %w", err)
 	}
@@ -2163,10 +2163,11 @@ func (s *PostgresStore) ListStaleHolders(ctx context.Context, timeout time.Durat
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, generation, assigned_to FROM workflow_leases
 		WHERE status = 'running'
-		  AND heartbeat_at < now() - $1::interval
+		  AND heartbeat_at < now() - $3::interval
+		  AND (heartbeat_at < now() - $1::interval OR held_generation = generation)
 		ORDER BY heartbeat_at
 		LIMIT $2
-	`, fmt.Sprintf("%d milliseconds", timeout.Milliseconds()), reapLimitArg(limit))
+	`, fmt.Sprintf("%d milliseconds", timeout.Milliseconds()), reapLimitArg(limit), heldIntervalText(heldStaleness(ctx, timeout)))
 	if err != nil {
 		return nil, fmt.Errorf("list stale holders: %w", err)
 	}
@@ -2225,7 +2226,8 @@ func (s *PostgresStore) ReapStaleInstancesExcept(ctx context.Context, timeout ti
 		WHERE id IN (
 		    SELECT l.id FROM workflow_leases l
 		    WHERE l.status = 'running'
-		      AND l.heartbeat_at < now() - $1::interval
+		      AND l.heartbeat_at < now() - $5::interval
+		      AND (l.heartbeat_at < now() - $1::interval OR l.held_generation = l.generation)
 		      AND NOT EXISTS (
 		          SELECT 1 FROM unnest($3::text[], $4::bigint[]) AS ex(id, generation)
 		          WHERE ex.id = l.id AND ex.generation = l.generation
@@ -2234,13 +2236,14 @@ func (s *PostgresStore) ReapStaleInstancesExcept(ctx context.Context, timeout ti
 		    LIMIT $2
 		)
 		  AND status = 'running'
-		  AND heartbeat_at < now() - $1::interval
+		  AND heartbeat_at < now() - $5::interval
+		  AND (heartbeat_at < now() - $1::interval OR held_generation = generation)
 		  AND NOT EXISTS (
 		      SELECT 1 FROM unnest($3::text[], $4::bigint[]) AS ex(id, generation)
 		      WHERE ex.id = workflow_leases.id AND ex.generation = workflow_leases.generation
 		  )
 		RETURNING id
-	`, fmt.Sprintf("%d milliseconds", timeout.Milliseconds()), reapLimitArg(limit), excludeIDs, excludeGenerations)
+	`, fmt.Sprintf("%d milliseconds", timeout.Milliseconds()), reapLimitArg(limit), excludeIDs, excludeGenerations, heldIntervalText(heldStaleness(ctx, timeout)))
 	if err != nil {
 		return 0, fmt.Errorf("reap stale instances except: %w", err)
 	}

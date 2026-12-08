@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- cleat#4440 measurement guest: one source, many builds. The GC settings are MSBuild properties (Hm*), each passed to the GC the way
+       packages/cleat-csharp/build/Cleat.Sdk.props passes GCSegmentSize: an IlcArg with a runtimeopt value, the only route that reaches this GC.
+       This project deliberately does NOT import Cleat.Sdk.props: that file adds GCSegmentSize=0x800000 unconditionally, so the
+       default-segment baseline could not be built. HmSegment below reproduces the props' one flag. -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>heldmem_gc</AssemblyName>
+    <RootNamespace>defer_order</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RuntimeIdentifier>wasi-wasm</RuntimeIdentifier>
+    <UseAppHost>false</UseAppHost>
+    <PublishTrimmed>true</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SelfContained>true</SelfContained>
+    <DebugType>none</DebugType>
+    <HmSegment Condition="'$(HmSegment)' == ''">0x800000</HmSegment>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK" Version="0.8.0-preview00011" />
+    <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).microsoft.dotnet.ilcompiler.llvm" Version="10.0.0-rc.1.26306.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <IlcArg Include="--runtimeopt:GCSegmentSize=$(HmSegment)"     Condition="'$(HmSegment)' != 'default'" />
+    <IlcArg Include="--runtimeopt:GCConserveMemory=$(HmConserve)" Condition="'$(HmConserve)' != ''" />
+    <IlcArg Include="--runtimeopt:GCGen0MaxBudget=$(HmGen0Max)"   Condition="'$(HmGen0Max)' != ''" />
+    <IlcArg Include="--runtimeopt:GCLOHThreshold=$(HmLoh)"        Condition="'$(HmLoh)' != ''" />
+    <IlcArg Include="--runtimeopt:GCHeapHardLimit=$(HmHardLimit)" Condition="'$(HmHardLimit)' != ''" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Wit Update="wit/cleat.wit" World="cleat-workflow" />
+  </ItemGroup>
+
+</Project>

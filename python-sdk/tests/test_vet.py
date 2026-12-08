@@ -905,3 +905,37 @@ def test_a_pure_helper_is_not_asked_for_a_hostcalls_parameter(tmp_path):
         """,
         "PY011",
     )
+
+
+def test_a_helper_whose_only_host_call_is_a_wait_is_a_leaf_caller(tmp_path) -> None:
+    """``wait_for_event`` puts a helper in the determinism scope (cleat#4539).
+
+    ``leaf_callers`` is the set of functions that reach a durable call, and it is
+    unioned into the determinism scope precisely so that a helper module with no
+    ``@cleat_entry`` of its own is checked at all (see ``analyze_file``). Asserted
+    directly rather than through a PY0xx code: ``time.time()`` would itself make
+    the helper a leaf caller (``FORBIDDEN_API_RULES`` records it the same way),
+    so a PY005 assertion here would pass with ``DURABLE_LEAVES`` unchanged and
+    measure nothing. ``neither`` is the known-negative.
+    """
+    f = tmp_path / "helpers.py"
+    f.write_text(
+        textwrap.dedent(
+            """
+            from cleat_sdk import HostCalls
+
+            def helper(h: HostCalls) -> str:
+                return h.wait_for_event("webhook", "claim", {}, ["event"], 1)
+
+            def helper_ms(h: HostCalls) -> str:
+                return h.wait_for_event_ms("webhook", "claim", {}, ["event"], 1000)
+
+            def neither(h: HostCalls) -> str:
+                return "ok"
+            """
+        )
+    )
+    result = analyze_file(str(f))
+    assert "helper" in result.durable_leaf_callers
+    assert "helper_ms" in result.durable_leaf_callers
+    assert "neither" not in result.durable_leaf_callers

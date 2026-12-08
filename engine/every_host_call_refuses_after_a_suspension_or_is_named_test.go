@@ -26,7 +26,6 @@ var callsNeedingNoPostSuspendRefusal = map[string]string{
 	"MinVersion":           "reads the engine's version state",
 	"Version":              "reads the engine's version state",
 	"Now":                  "reads the recorded clock",
-	"PollCancellation":     "a read; writes the answer into the guest's buffer, records nothing, sets no suspension",
 	"PollChild":            "a read of the child's state; writes the answer into the guest's buffer, records nothing, sets no suspension",
 	"PollSignal":           "a read of the signal store; records nothing, sets no suspension",
 	"Random":               "deterministic from the workflow id, the step count and a counter; records nothing",
@@ -52,8 +51,13 @@ func postSuspendCoverageProblemsIn(methods []string, bodies map[string]string, e
 		if strings.Contains(b, "s.step(") || refuses.MatchString(b) {
 			return true
 		}
+		// One call deep, for the same two things the body itself may do: a helper that refuses, and a helper that goes through the dispatcher. The second was
+		// added for cleat#4750, where the exported DurableAwaitSignals hands its await to durableAwaitSignals so the two entries (the public import and
+		// WaitForEvent's loop) share ONE s.step construction; a delegate to a dispatcher step is a dispatcher step, and without this the exported host call
+		// would have read as "can start fresh work after a suspension" when it cannot.
 		for _, m := range call.FindAllStringSubmatch(b, -1) {
-			if refuses.MatchString(code(m[1])) {
+			callee := code(m[1])
+			if refuses.MatchString(callee) || strings.Contains(callee, "s.step(") {
 				return true
 			}
 		}
@@ -114,22 +118,33 @@ func TestEveryHostCallRefusesAfterASuspensionOrIsNamed(t *testing.T) {
 // TestThePostSuspendRuleCanFail is the known-positive: the rule must report a call that has no refusal, an exemption naming nothing, and an exemption
 // that is covered, on text where each is true.
 func TestThePostSuspendRuleCanFail(t *testing.T) {
-	methods := []string{"Covered", "ViaStep", "ViaHelper", "Bare", "Named", "OnlyAComment"}
+	methods := []string{"Covered", "ViaStep", "ViaHelper", "ViaStepHelper", "ViaPlainHelper", "Bare", "Named", "OnlyAComment"}
 	bodies := map[string]string{
 		"Covered":    "func (s *execSession) Covered() { s.refuseIfSuspended(\"x\", 1) }",
 		"ViaStep":    "func (s *execSession) ViaStep() { return s.step(ctx) }",
 		"ViaHelper":  "func (s *execSession) ViaHelper() { return s.freshThing() }",
 		"freshThing": "func (s *execSession) freshThing() { s.refuseIfSuspended(\"x\", 1) }",
-		"Bare":       "func (s *execSession) Bare() { s.recordEvent(rec) }",
-		"Named":      "func (s *execSession) Named() { }",
+		// A DELEGATE to a dispatcher step is a step (cleat#4750): the exported await hands its body to durableAwaitSignals, which is the one s.step site.
+		"ViaStepHelper":  "func (s *execSession) ViaStepHelper() { return s.awaits() }",
+		"awaits":         "func (s *execSession) awaits() { return s.step(ctx, m, &awaitSignalsStep, args) }",
+		"ViaPlainHelper": "func (s *execSession) ViaPlainHelper() { return s.plain() }",
+		"plain":          "func (s *execSession) plain() { s.recordEvent(rec) }",
+		"Bare":           "func (s *execSession) Bare() { s.recordEvent(rec) }",
+		"Named":          "func (s *execSession) Named() { }",
 		// A comment that NAMES the helper (and a block comment that does) is a sentence about it, not a call to it.
 		"OnlyAComment": "func (s *execSession) OnlyAComment() {\n\t// kept apart from refuseIfSuspended(\"x\", 1) on purpose\n\t/* refuseIfSuspendedWith(\"x\", f) */\n\ts.recordEvent(rec)\n}",
 	}
-	if p := postSuspendCoverageProblemsIn(methods, bodies, map[string]string{"Named": "reads only"}); len(p) != 2 || !strings.HasPrefix(p[0], "Bare:") ||
-		!strings.HasPrefix(p[1], "OnlyAComment:") {
-		t.Fatalf("want exactly Bare and OnlyAComment reported (a comment naming the helper is not a call), got %v", p)
+	want := []string{"Bare:", "OnlyAComment:", "ViaPlainHelper:"}
+	got := postSuspendCoverageProblemsIn(methods, bodies, map[string]string{"Named": "reads only"})
+	if len(got) != len(want) {
+		t.Fatalf("want exactly %v reported (ViaPlainHelper delegates to something that neither refuses nor dispatches; a comment naming the helper is not a call), got %v", want, got)
 	}
-	if p := postSuspendCoverageProblemsIn(methods, bodies, map[string]string{"Named": "r", "Bare": "r", "OnlyAComment": "r", "Ghost": "r", "Covered": "r"}); len(p) != 2 ||
+	for i, w := range want {
+		if !strings.HasPrefix(got[i], w) {
+			t.Fatalf("want %v (sorted), got %v", want, got)
+		}
+	}
+	if p := postSuspendCoverageProblemsIn(methods, bodies, map[string]string{"Named": "r", "Bare": "r", "OnlyAComment": "r", "ViaPlainHelper": "r", "Ghost": "r", "Covered": "r"}); len(p) != 2 ||
 		!strings.HasPrefix(p[0], "Covered:") || !strings.HasPrefix(p[1], "Ghost:") {
 		t.Fatalf("want Covered and Ghost reported as exemptions that describe nothing, got %v", p)
 	}

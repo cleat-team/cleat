@@ -4,6 +4,7 @@ import cleat.HostCalls;
 import cleat.CleatEntry;
 import cleat.CleatResult;
 import cleat.JsonHelper;
+import cleat.JsonResult;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -372,9 +373,28 @@ public class MoneyTransfer {
      */
     @CleatEntry(name = "claim_update")
     public static Map<String, Object> claimUpdate(HostCalls h, String input) {
-        h.registerUpdateHandler("claim", payload -> "{\"claimed\":true}", null);
+        h.registerUpdateHandler("claim", payload -> JsonResult.raw("{\"claimed\":true}"), null);
         h.dispatchUpdates();
         return resultObject("status", "done");
+    }
+
+    /** Counts the updates the handler of {@link #updateDuringWaitForEvent} applied. Static: one segment is one instance, and a replay re-applies. */
+    private static int bumpsApplied = 0;
+
+    /**
+     * Register an update handler, wait for an external event, dispatch once more.
+     *
+     * <p>The guest of {@code TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake} (cleat#4539, the Java half). It mirrors
+     * {@code testdata/updatewaitforevent/main.go}, mode {@code ""}: a claim-shaped plugin function {@code claimplug/claim} and the
+     * signal {@code __evt:claim}, with a 60 s budget. The dispatch after the wait is what lets the test tell an update handled at its
+     * own wake from one handled when the wait returns.
+     */
+    @CleatEntry(name = "UpdateDuringWaitForEvent")
+    public static Map<String, Object> updateDuringWaitForEvent(HostCalls h, String input) {
+        h.registerUpdateHandler("bump", payload -> JsonResult.raw("{\"n\":" + (++bumpsApplied) + "}"), null);
+        CleatResult<String> r = h.waitForEventMs("claimplug", "claim", "{}", new String[] {"__evt:claim"}, 60_000);
+        h.dispatchUpdates();
+        return resultObject("n", bumpsApplied, "event", r.isErr() ? "" : r.getValue(), "failed", r.isErr());
     }
 
     @CleatEntry(name = "get_transfer_status")

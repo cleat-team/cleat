@@ -97,6 +97,7 @@ func applyWorkflowFilters(qb *QueryBuilder, d Dialect, filter WorkflowFilter, id
 		qb.AddLikeCondition(d.castExpr("result"), "%"+filter.ResultContains+"%", true)
 	}
 	applyQueryStateFilter(qb, d, filter.QueryState)
+	applyQueryStateOperators(qb, d, filter)
 	if filter.Search != "" {
 		pattern := "%" + filter.Search + "%"
 		n := qb.NextPos()
@@ -180,10 +181,122 @@ func applyQueryStateFilter(qb *QueryBuilder, d Dialect, pairs map[string]string)
 	}
 }
 
+// applyQueryStateOperators appends the predicates for QueryStateNe, QueryStateIn and QueryStateNotIn
+// (cleat#4541), one per key, in key order so the statement is stable. Nothing for an empty filter.
+//
+// WHAT "NOT" MEANS, AND WHY IT IS WRITTEN AS IT IS. `!=` and `not_in` are the COMPLEMENT of `=` and `in`:
+// they select a run that never published the key as well as one that published a different value, so the
+// count of the one and the count of the other add up to every run. That is a property a caller does
+// arithmetic on (X-Total-Count), and the SQL has to be written to keep it, because the obvious
+// `NOT (query_state @> '{...}')` does not: where query_state is NULL the containment is NULL, NOT NULL is
+// NULL, and the run is silently dropped from BOTH sides. The column is nullable on all three dialects
+// (decodeQueryState has a branch for it), so each negation here is over a value that cannot be NULL:
+// COALESCE(..., false) on PostgreSQL and MySQL, and NOT EXISTS over OPENJSON on SQL Server, which is
+// true for a NULL document because OPENJSON of NULL yields no rows.
+//
+// THE FORMS ARE THE EQUALITY FILTER'S, so the three dialects keep meaning the same thing and the PostgreSQL
+// one keeps using a GIN index an operator added (idx_payloads_query_state): `in` is an OR of containments,
+// which the planner can serve with a BitmapOr, and the negations are `NOT` over those and cannot use it. The
+// comparison is exact and case-sensitive on every dialect, as it is for `=` (SQL Server's value comparison
+// carries the same binary collation, here on the column side of an IN).
+//
+// One placeholder per value, never an interpolated list, and the numbers are written in the order the
+// placeholders appear in the statement, because MySQL binds by appearance and the other two by number.
+func applyQueryStateOperators(qb *QueryBuilder, d Dialect, f WorkflowFilter) {
+	for _, k := range sortedStringKeys(f.QueryStateNe) {
+		applyQueryStateMembership(qb, d, k, []string{f.QueryStateNe[k]}, true)
+	}
+	for _, k := range sortedSetKeys(f.QueryStateIn) {
+		applyQueryStateMembership(qb, d, k, f.QueryStateIn[k], false)
+	}
+	for _, k := range sortedSetKeys(f.QueryStateNotIn) {
+		applyQueryStateMembership(qb, d, k, f.QueryStateNotIn[k], true)
+	}
+}
+
+func sortedStringKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func sortedSetKeys(m map[string][]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// applyQueryStateMembership appends "the run published key with one of values" (or, negated, "it did not").
+// An empty set never reaches here: queryStateFilterError refuses it first (ErrQueryStateFilterEmptySet).
+func applyQueryStateMembership(qb *QueryBuilder, d Dialect, key string, values []string, negate bool) {
+	if len(values) == 0 {
+		return
+	}
+	n := qb.NextPos()
+	switch d {
+	case DialectPostgres, DialectMySQL:
+		terms := make([]string, len(values))
+		args := make([]any, len(values))
+		for i, v := range values {
+			doc, _ := json.Marshal(map[string]string{key: v})
+			if d == DialectPostgres {
+				terms[i] = "query_state @> " + d.placeholder(n+i) + "::jsonb"
+			} else {
+				terms[i] = "JSON_CONTAINS(query_state, CAST(" + d.placeholder(n+i) + " AS JSON))"
+			}
+			args[i] = string(doc)
+		}
+		expr := strings.Join(terms, " OR ")
+		if negate {
+			falsy := "false"
+			if d == DialectMySQL {
+				falsy = "0"
+			}
+			qb.AddRaw("AND NOT COALESCE((" + expr + "), " + falsy + ")")
+		} else {
+			qb.AddRaw("AND (" + expr + ")")
+		}
+		qb.AddArgs(args...)
+	case DialectMSSQL:
+		holders := make([]string, len(values))
+		args := make([]any, 0, len(values)+1)
+		args = append(args, key)
+		for i, v := range values {
+			holders[i] = d.placeholder(n + 1 + i)
+			args = append(args, v)
+		}
+		not := ""
+		if negate {
+			not = "NOT "
+		}
+		qb.AddRaw(fmt.Sprintf("AND %sEXISTS (SELECT 1 FROM OPENJSON(query_state) WHERE [key] = %s AND [value] COLLATE Latin1_General_100_BIN2 IN (%s))",
+			not, d.placeholder(n), strings.Join(holders, ", ")))
+		qb.AddArgs(args...)
+	default:
+		panic("unknown dialect: " + string(d))
+	}
+}
+
 // queryStateFilterError is the check every store's ListWorkflows and CountWorkflows makes first.
 func queryStateFilterError(filter WorkflowFilter) error {
-	if len(filter.QueryState) > MaxQueryStateFilterPairs {
+	if filter.queryStateConditionCount() > MaxQueryStateFilterPairs {
 		return ErrQueryStateFilterTooManyPairs
+	}
+	for _, set := range []map[string][]string{filter.QueryStateIn, filter.QueryStateNotIn} {
+		for _, values := range set {
+			if len(values) == 0 {
+				return ErrQueryStateFilterEmptySet
+			}
+			if len(values) > MaxQueryStateFilterValues {
+				return ErrQueryStateFilterTooManyValues
+			}
+		}
 	}
 	return nil
 }
@@ -193,7 +306,7 @@ func (s *PostgresStore) queryStateFilterError(filter WorkflowFilter) error {
 	if err := queryStateFilterError(filter); err != nil {
 		return err
 	}
-	if len(filter.QueryState) > 0 && s.encryption != nil && s.encryptSensitivePayloads {
+	if filter.HasQueryStateCondition() && s.encryption != nil && s.encryptSensitivePayloads {
 		return ErrQueryStateFilterUnavailableUnderEncryption
 	}
 	return nil
@@ -222,8 +335,52 @@ func (s *PostgresStore) queryStateFilterError(filter WorkflowFilter) error {
 // does -- "id" is ambiguous in PostgresStore's leases/payloads join form.
 // created_at needs no such parameter: it exists only on workflow_leases, so
 // it stays unambiguous in that join.
-func workflowListOrder(idColumn string) string {
+func workflowListOrder(idColumn string, asc bool) string {
+	if asc {
+		return "ORDER BY created_at ASC, " + idColumn + " ASC"
+	}
 	return "ORDER BY created_at DESC, " + idColumn + " DESC"
+}
+
+// listOrderError is the check every store's ListWorkflows makes about the order and the position it was asked for.
+func listOrderError(filter WorkflowFilter) error {
+	if filter.OrderBy != "" && filter.OrderBy != ListOrderCreatedAt {
+		return ErrListOrderUnsupported
+	}
+	if filter.After != nil && filter.Offset > 0 {
+		return ErrListCursorWithOffset
+	}
+	return nil
+}
+
+// applyWorkflowListAfter appends the keyset predicate for WorkflowFilter.After: the runs strictly after the
+// position in the listing's order. It is applied with the paging and NOT with the filters, because the count that
+// accompanies a page must not shrink as the pages go by.
+//
+// PostgreSQL and MySQL take a row-value comparison, `(created_at, id) < (a, b)`, which both plan as one range over
+// an index on those two columns. SQL Server has no row constructors, so it is the expanded form. They mean the same
+// thing: the comparison on id is the table's own collation, the same one ORDER BY uses, so the predicate and the order
+// cannot disagree about which of two ids is later.
+func applyWorkflowListAfter(qb *QueryBuilder, d Dialect, filter WorkflowFilter, idColumn string) {
+	if filter.After == nil {
+		return
+	}
+	op := "<"
+	if filter.OrderAsc {
+		op = ">"
+	}
+	n := qb.NextPos()
+	switch d {
+	case DialectPostgres, DialectMySQL:
+		qb.AddRaw(fmt.Sprintf("AND (created_at, %s) %s (%s, %s)", idColumn, op, d.placeholder(n), d.placeholder(n+1)))
+		qb.AddArgs(filter.After.CreatedAt, filter.After.ID)
+	case DialectMSSQL:
+		qb.AddRaw(fmt.Sprintf("AND (created_at %s %s OR (created_at = %s AND %s %s %s))",
+			op, d.placeholder(n), d.placeholder(n), idColumn, op, d.placeholder(n+1)))
+		qb.AddArgs(filter.After.CreatedAt, filter.After.ID)
+	default:
+		panic("unknown dialect: " + string(d))
+	}
 }
 
 // clampWorkflowListLimit is the store's own ceiling, applied regardless of what
@@ -240,7 +397,8 @@ func clampWorkflowListLimit(limit int) int {
 
 // applyWorkflowListPaging appends the order and the limit/offset.
 func applyWorkflowListPaging(qb *QueryBuilder, d Dialect, filter WorkflowFilter, idColumn string) {
-	qb.AddRaw(workflowListOrder(idColumn))
+	applyWorkflowListAfter(qb, d, filter, idColumn)
+	qb.AddRaw(workflowListOrder(idColumn, filter.OrderAsc))
 	limit := clampWorkflowListLimit(filter.Limit)
 	if filter.Offset > 0 {
 		qb.AddRaw(d.limitOffset(qb.NextPos(), qb.NextPos()+1, true))
@@ -278,7 +436,7 @@ func (s *PostgresStore) CountWorkflows(ctx context.Context, filter WorkflowFilte
 	// which rows match -- the whole point of sharing applyWorkflowFilters.
 	qb := NewQueryBuilder(d, "SELECT COUNT(*) FROM workflow_leases l JOIN workflow_payloads p ON l.id = p.id WHERE 1=1")
 	applyWorkflowFilters(qb, d, filter, "l.id")
-	if len(filter.QueryState) > 0 {
+	if filter.HasQueryStateCondition() {
 		// The listing is scoped by row-level security alone; the published-state filter names its tenant in
 		// the SQL as well (cleat#3740 is what a statement with only the policy under it did).
 		qb.AddCondition("p.tenant_id = %s", s.tenantID)

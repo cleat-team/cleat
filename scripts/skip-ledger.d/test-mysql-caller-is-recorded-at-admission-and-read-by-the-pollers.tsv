@@ -1,0 +1,2 @@
+test-go/engine	1	^TestMySQLCallerIsRecordedAtAdmissionAndReadByThePollers/mysql$	cleat#4514: MySQL only. This job sets CLEAT_TEST_DB (PostgreSQL), so the mysql arm skips. Measured with NO DSN set, where the same arm skips for the same reason (CLEAT_TEST_MYSQL unset); the whole-job budget comparison is measured by CI, not locally.
+multi-db/mssql	1	^TestMySQLCallerIsRecordedAtAdmissionAndReadByThePollers/mysql$	same test, same reason: multi-db/mssql sets only CLEAT_TEST_MSSQL, so the mysql arm skips there.

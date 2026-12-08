@@ -103,7 +103,7 @@ func operatorKeyCreate(ctx context.Context, store *auth.OperatorStore, args []st
 	fs.Usage = func() { fmt.Fprintf(os.Stderr, "%s", operatorKeyUsage) }
 
 	description := fs.String("description", "", "what this credential is for; shown by list and revoke")
-	expiresIn := fs.Duration("expires-in", 0, "how long the credential stays valid (0 = never expires)")
+	expiresIn := fs.Duration("expires-in", 0, "how long the credential stays valid (0 = never expires); the expiry may not be later than 2038-01-01 UTC")
 	var scopes scopeFlag
 	fs.Var(&scopes, "scope", "what the key may reach: admin (default) or provision; repeat or comma-separate for several")
 	principal := fs.String("principal", "", "the name of the service the key is issued to; required for the provision scope")
@@ -131,6 +131,13 @@ func operatorKeyCreate(ctx context.Context, store *auth.OperatorStore, args []st
 	if *expiresIn > 0 {
 		t := time.Now().Add(*expiresIn)
 		expiresAt = &t
+	}
+	// Refused here, before anything is generated or stored, with the limit named (cleat#4631): MySQL's expires_at column cannot hold a later time, so
+	// the same flag would otherwise work on two databases and fail on the third.
+	if err := auth.CheckKeyExpiry(expiresAt); err != nil {
+		fmt.Fprintf(os.Stderr, "error: --expires-in %s: %s\n", *expiresIn, strings.TrimPrefix(err.Error(), auth.ErrKeyExpiryTooFar.Error()+": "))
+		osExit(2)
+		return
 	}
 
 	// Generated here, not in the store: this is the only place the plaintext

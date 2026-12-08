@@ -76,6 +76,13 @@ var portedOn = map[string][]string{
 	// the test this entry is supposed to have behind it.
 	"egress-allow": {"postgres", "mysql", "mssql"},
 
+	// service-grant, cleat#4515 S4: written for all three from the start, in
+	// the same shape as egress-allow beside it -- a Default arm and a MySQL arm
+	// for the unprefixed table, through plugin.RebindArgs (which is also what
+	// makes the Default arm valid on SQL Server, where $N becomes @pN).
+	// TestServiceGrantWorksOnEveryDialect is the test behind it.
+	"service-grant": {"postgres", "mysql", "mssql"},
+
 	// reseal-payloads, cleat#1794: PostgreSQL only, and that is the FEATURE's
 	// scope rather than this command's. Encryption at rest is refused unless
 	// --driver=postgres (cmd/cleat-worker/main.go:742), the encryptor is
@@ -85,6 +92,10 @@ var portedOn = map[string][]string{
 	// supported and will never be true". So there are no legacy ciphertexts to
 	// re-seal on the other two, and a port would be a sweep over nothing.
 	"reseal-payloads": {"postgres"},
+
+	// change-feed, cleat#4553: PostgreSQL only. The change feed exists only there (migrations 014-017); MySQL and SQL Server have no
+	// change_feed_meta and no admin.change_feed_* functions.
+	"change-feed": {"postgres"},
 
 	// reseal-secrets, cleat#1991: all three, from the start, because tenant
 	// secrets exist on all three and a rotation that worked on one would leave the
@@ -153,6 +164,7 @@ var portedOn = map[string][]string{
 	"allow-public-exposure":  {"postgres", "mssql"},
 	"revoke-public-exposure": {"postgres", "mssql"},
 	"set-tenant-setting":     {"postgres"},
+	"set-policy-bounds":      {"postgres", "mysql", "mssql"},
 
 	// deploy and versions (cleat#3994). MEASURED 2026-11-17 against real MySQL 8.4 and SQL Server
 	// 2022 databases: `deploy workflow` and every `versions` subcommand succeed, and deploy.go

@@ -55,12 +55,13 @@ engine/redact.go	func RedactMap
 engine/redact.go	func ResetPatterns
 engine/replayer.go	func Engine.ReplayCompiled
 engine/runtime.go	func Runtime.InstantiateAndInit
-engine/runtime.go	func fuelMeter.Abort
 engine/runtime.go	func fuelMeter.NewFunctionListener
+engine/service_grants_store.go	func ServiceGrantStore.Invalidate
 engine/sharded_store.go	func ShardedStore.LoadEventHistoryBatch
 engine/sharded_store.go	func ShardedStore.StartNewRunWithConcurrencyKey
 engine/store_lifecycle.go	func PostgresStore.StartNewRunWithConcurrencyKey
 engine/store_types.go	func RetiredAt
+engine/tenant_egress_store.go	func TenantEgressStore.Invalidate
 engine/testutil/library_publisher.go	func OpenLibraryLoginDB
 engine/testutil/mssql_admin.go	func AdminDB
 engine/testutil/mssql_admin_replay_list.go	func MSSQLDropTenantFilterPolicies
@@ -73,6 +74,7 @@ engine/testutil/mssql_row_disappearance.go	func ReportMSSQLRowDisappearanceOnFai
 engine/testutil/mssql_row_disappearance.go	func UninstallMSSQLRowDisappearanceAudit
 engine/testutil/mssql_schema.go	func SetupMSSQLMinimalSchema
 engine/testutil/owned_tempdir.go	func OwnedTempDir
+engine/testutil/packagedb.go	func DropThisRunsSuiteDatabases
 engine/testutil/packagedb.go	func SuiteTestDB
 engine/testutil/plugin_backend.go	func PluginTestBackend.CrossTenantConn
 engine/testutil/schema.go	func CleanupAllTestData
@@ -99,6 +101,7 @@ plugin/query.go	func Rebind
 plugin/recovery.go	func PluginHealthTracker.MarkHealthy
 plugin/registry.go	func LoadAll
 plugin/tenant_role_password.go	func TenantRoleName
+plugins/auditlog/verify.go	func VerifyChain
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.IsExpired
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.Retrieve
 plugins/plugintest/apikeylookup.go	func APIKeyLookupRows

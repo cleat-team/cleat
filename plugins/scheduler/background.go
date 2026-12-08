@@ -21,7 +21,7 @@ var dueSchedulesQuery = plugin.Query{
 	MySQL: `
 		SELECT id, tenant_id, name, cron, workflow_name, input, next_run_at
 		FROM schedules
-		WHERE enabled = true AND next_run_at <= NOW()
+		WHERE enabled = true AND next_run_at <= UTC_TIMESTAMP(6)
 		FOR UPDATE SKIP LOCKED`,
 	// enabled is BIT here, and T-SQL has no boolean literal: a bare `true` parses
 	// as an identifier and the query fails with "Invalid column name 'true'".

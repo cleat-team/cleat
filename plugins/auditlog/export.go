@@ -11,8 +11,9 @@ package auditlog
 //  1. A short export must not read as a complete one. The `checkpoint` record is the last
 //     line and says the stream reached its end; a consumer that did not see one has a
 //     truncated export. (The HTTP handler also aborts the connection on a mid-stream
-//     error, so a transport that reports truncation does.) GET /audit/events skips a row
-//     that fails to scan and ignores a malformed parameter; an export does neither.
+//     error, so a transport that reports truncation does.) GET /audit/events ignores a
+//     malformed parameter and an export does not. (GET /audit/events also skipped a row
+//     that failed to scan until cleat#4543; it now answers 500, as an export fails.)
 //
 //  2. Every event record is verifiable offline. It carries prev_hash and hash beside its
 //     own fields, in the exact strings that were hashed (a canonical UTC microsecond
@@ -51,12 +52,20 @@ var ErrExportGap = errors.New("audit export: the chained rows are not contiguous
 // issue.
 var ErrBadCursor = errors.New("audit export: the cursor is not one this export issued")
 
+// errCursorOtherStream refuses a cursor issued for the other chain. One export is one
+// chain, and the two chains number their rows independently; resuming the domain chain at
+// an access seq would return rows silently rather than fail.
+var errCursorOtherStream = errors.New("audit export: the cursor was issued for another stream")
+
 // ExportOptions selects what to export.
 type ExportOptions struct {
 	// From and To bound the row timestamp, inclusive, at microsecond resolution.
 	From, To *time.Time
 	// Cursor resumes after the record that carried it. Empty starts at the beginning.
 	Cursor string
+	// Stream is the chain to export: "access" (the default, and what an empty value means)
+	// or "domain". One export is one chain.
+	Stream string
 }
 
 // exportEvent is one event line. The field order is the order on the wire.
@@ -89,7 +98,9 @@ type exportEvent struct {
 // it claims nothing about coverage, only that every record is intact. The checkpoint is
 // not signed: the ends of a file are binding only against an anchor recorded elsewhere.
 type exportCheckpoint struct {
-	Type      string  `json:"type"`
+	Type string `json:"type"`
+	// Stream names the chain this file is a checkpoint of; one export is one chain.
+	Stream    string  `json:"stream"`
 	TenantID  string  `json:"tenant_id"`
 	HeadSeq   int64   `json:"head_seq"`
 	HeadHash  string  `json:"head_hash"`
@@ -107,28 +118,42 @@ type exportCheckpoint struct {
 	Unchained int64 `json:"unchained"`
 }
 
-// ExportTenant streams tenant's audit rows to emit, one JSON line per call (newline
-// included), and ends with a checkpoint line. emit must not retain the slice.
+// ExportTenant streams tenant's audit rows of ONE chain to emit, one JSON line per call
+// (newline included), and ends with a checkpoint line. emit must not retain the slice.
 //
-// Order: rows written before the chain existed (no seq) first, by timestamp then id, then
-// the chained rows by seq. It returns ErrBadCursor before emitting anything if the cursor
-// is not valid. Any other error may arrive after records were emitted; the caller then
-// has a truncated export, which the missing checkpoint line makes visible.
+// One export is one chain: opts.Stream names it ("access", the default, or "domain"), and
+// the checkpoint records which. Order: rows written before the chain existed (no seq) first,
+// by timestamp then id, then the chained rows by seq. It returns ErrBadCursor before
+// emitting anything if the cursor is not valid, and errCursorOtherStream if the cursor was
+// issued for the other chain. Any other error may arrive after records were emitted; the
+// caller then has a truncated export, which the missing checkpoint line makes visible.
 func ExportTenant(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID,
 	opts ExportOptions, emit func(line []byte) error) error {
 	ctx = plugin.ForTenant(ctx, tenant)
 
-	phase, afterMicros, afterID, afterSeq, err := parseCursor(opts.Cursor)
+	stream, err := parseStream(opts.Stream)
 	if err != nil {
 		return err
 	}
+	cur, err := parseCursor(opts.Cursor)
+	if err != nil {
+		return err
+	}
+	// Every non-empty form parseCursor accepts names its stream, including the two forms
+	// issued before the log had two chains (they read as access). The head is the one
+	// exception: it names no chain because it is the beginning of whichever one was asked
+	// for.
+	if cur.phase != "" && cur.stream != stream {
+		return errCursorOtherStream
+	}
+	phase, afterMicros, afterID, afterSeq := cur.phase, cur.micros, cur.id, cur.seq
 	cursorSeq := afterSeq
 
 	var headSeq, floorSeq int64
 	var headHash, floorHash string
 	bound := int64(math.MaxInt64)
 	err = plugin.ScanRow(db.QueryRow(ctx,
-		`SELECT seq, hash, floor_seq, floor_hash FROM audit_chain_heads WHERE tenant_id = $1`, tenant),
+		`SELECT seq, hash, floor_seq, floor_hash FROM audit_chain_heads WHERE tenant_id = $1 AND stream = $2`, tenant, stream),
 		&headSeq, &headHash, &floorSeq, &floorHash)
 	switch {
 	case err == nil:
@@ -151,7 +176,7 @@ func ExportTenant(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialec
 
 	if phase == "u" || phase == "" {
 		for {
-			evs, more, err := exportPage(ctx, db, dialect, tenant, opts, false, afterMicros, afterID, 0, bound)
+			evs, more, err := exportPage(ctx, db, dialect, tenant, stream, opts, false, afterMicros, afterID, 0, bound)
 			if err != nil {
 				return err
 			}
@@ -180,7 +205,7 @@ func ExportTenant(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialec
 		expectSeq = floorSeq + 1
 	}
 	for {
-		evs, more, err := exportPage(ctx, db, dialect, tenant, opts, true, 0, "", afterSeq, bound)
+		evs, more, err := exportPage(ctx, db, dialect, tenant, stream, opts, true, 0, "", afterSeq, bound)
 		if err != nil {
 			return err
 		}
@@ -200,7 +225,7 @@ func ExportTenant(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialec
 			break
 		}
 	}
-	cp := exportCheckpoint{Type: "checkpoint", TenantID: tenant.String(), HeadSeq: headSeq, HeadHash: headHash,
+	cp := exportCheckpoint{Type: "checkpoint", Stream: stream, TenantID: tenant.String(), HeadSeq: headSeq, HeadHash: headHash,
 		FloorSeq: floorSeq, FloorHash: floorHash, Events: n, Unchained: unchained}
 	if opts.From != nil {
 		v := canonicalTimestamp(*opts.From)
@@ -224,14 +249,14 @@ type exportRow struct {
 
 // exportPage reads one page. chained selects the phase; more says the page was full, so
 // another may follow.
-func exportPage(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, opts ExportOptions,
+func exportPage(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect, tenant uuid.UUID, stream string, opts ExportOptions,
 	chained bool, afterMicros int64, afterID string, afterSeq, bound int64) ([]exportRow, bool, error) {
 
 	ts := epochMicrosExpr(dialect, "timestamp")
 	var where []string
 	args := []any{tenant.String()}
 	next := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
-	where = append(where, "tenant_id = $1")
+	where = append(where, "tenant_id = $1", "stream = "+next(stream))
 
 	// Placeholders are numbered in the order they appear in the text: MySQL binds `?`
 	// by appearance, and the rebind turns $N into `?`.
@@ -320,9 +345,9 @@ func exportPage(ctx context.Context, db plugin.PluginDB, dialect plugin.Dialect,
 			if ev.Hash != nil {
 				*ev.Hash = strings.ToLower(strings.TrimSpace(*ev.Hash))
 			}
-			ev.Cursor = encodeCursor("c", 0, "", ev.seqValue())
+			ev.Cursor = encodeCursor(exportCursor{phase: "c", seq: ev.seqValue(), stream: stream})
 		} else {
-			ev.Cursor = encodeCursor("u", micros, ev.ID, 0)
+			ev.Cursor = encodeCursor(exportCursor{phase: "u", micros: micros, id: ev.ID, stream: stream})
 		}
 		out = append(out, exportRow{event: ev, micros: micros})
 	}
@@ -354,39 +379,69 @@ func strp2(n sql.NullString) *string {
 	return &s
 }
 
-func encodeCursor(phase string, micros int64, id string, seq int64) string {
+// exportCursor is where an export resumes: the phase, the position in it, and the chain
+// the position belongs to. One export is one chain, so a cursor is only valid on its own.
+type exportCursor struct {
+	phase  string // "" head, "c" chained, "u" unchained
+	id     string
+	stream string
+	micros int64
+	seq    int64
+}
+
+func encodeCursor(c exportCursor) string {
 	var raw string
-	if phase == "c" {
-		raw = "c:" + strconv.FormatInt(seq, 10)
+	if c.phase == "c" {
+		raw = "c:" + strconv.FormatInt(c.seq, 10) + ":" + c.stream
 	} else {
-		raw = "u:" + strconv.FormatInt(micros, 10) + ":" + id
+		raw = "u:" + strconv.FormatInt(c.micros, 10) + ":" + c.id + ":" + c.stream
 	}
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 
-// parseCursor returns the phase to start in ("" for the beginning) and the position in it.
-func parseCursor(c string) (phase string, micros int64, id string, seq int64, err error) {
-	if c == "" {
-		return "", 0, "", 0, nil
+// parseCursor returns the position a cursor names; the empty string is the beginning.
+//
+// Two forms predate the log's two chains and carry no stream: `c:<seq>` and
+// `u:<micros>:<id>`. They read as access, which is what they were issued against. The
+// parser splits on every colon rather than the first two (SplitN could not read the new
+// four-part unchained form: it would put "<id>:<stream>" in the id field and every new
+// unchained cursor would be refused).
+func parseCursor(s string) (exportCursor, error) {
+	if s == "" {
+		return exportCursor{}, nil
 	}
-	b, derr := base64.RawURLEncoding.DecodeString(c)
+	b, derr := base64.RawURLEncoding.DecodeString(s)
 	if derr != nil {
-		return "", 0, "", 0, ErrBadCursor
+		return exportCursor{}, ErrBadCursor
 	}
-	parts := strings.SplitN(string(b), ":", 3)
+	parts := strings.Split(string(b), ":")
 	switch {
 	case len(parts) == 2 && parts[0] == "c":
-		s, perr := strconv.ParseInt(parts[1], 10, 64)
-		if perr != nil || s < 0 {
-			return "", 0, "", 0, ErrBadCursor
+		seq, perr := strconv.ParseInt(parts[1], 10, 64)
+		if perr != nil || seq < 0 {
+			return exportCursor{}, ErrBadCursor
 		}
-		return "c", 0, "", s, nil
+		return exportCursor{phase: "c", seq: seq, stream: streamAccess}, nil
+	case len(parts) == 3 && parts[0] == "c":
+		seq, perr := strconv.ParseInt(parts[1], 10, 64)
+		if perr != nil || seq < 0 || !validStream(parts[2]) {
+			return exportCursor{}, ErrBadCursor
+		}
+		return exportCursor{phase: "c", seq: seq, stream: parts[2]}, nil
 	case len(parts) == 3 && parts[0] == "u":
 		m, perr := strconv.ParseInt(parts[1], 10, 64)
 		if _, uerr := uuid.Parse(parts[2]); perr != nil || uerr != nil {
-			return "", 0, "", 0, ErrBadCursor
+			return exportCursor{}, ErrBadCursor
 		}
-		return "u", m, parts[2], 0, nil
+		return exportCursor{phase: "u", micros: m, id: parts[2], stream: streamAccess}, nil
+	case len(parts) == 4 && parts[0] == "u":
+		m, perr := strconv.ParseInt(parts[1], 10, 64)
+		if _, uerr := uuid.Parse(parts[2]); perr != nil || uerr != nil || !validStream(parts[3]) {
+			return exportCursor{}, ErrBadCursor
+		}
+		return exportCursor{phase: "u", micros: m, id: parts[2], stream: parts[3]}, nil
 	}
-	return "", 0, "", 0, ErrBadCursor
+	return exportCursor{}, ErrBadCursor
 }
+
+func validStream(s string) bool { return s == streamAccess || s == streamDomain }

@@ -16,7 +16,10 @@ outside a cleat checkout, live in each SDK's own README:
 | Java | git-cloned Gradle subproject (source-only) | [`crates/cleat-java/README.md`](../../crates/cleat-java/README.md#installation) |
 
 The rest of this page documents the Go SDK's `HostCalls` interface and its
-generated plugin clients (`cleat/pluginclients`, below).
+generated plugin clients (`cleat/pluginclients`, below), plus the Python, Rust and
+Java storage wrappers under Plugin Clients. (READ: `python-sdk/cleat_sdk/plugins.py:1202-1310`;
+`crates/cleat-sdk/src/plugins.rs:519-616`;
+`crates/cleat-java/src/main/java/cleat/Plugins.java:1511-1687`.)
 
 ### Building against a checkout or a release branch
 
@@ -596,7 +599,9 @@ PollCancellation() (cancelled bool, reason string)
 ```
 
 Checks whether a cancellation has been requested. Workflows should poll this
-at their own cancellation points.
+at their own cancellation points. A `true` answer is recorded in the run's
+history, so a replay through the same poll gives the same answer, and later
+polls in the same execution answer `true` without asking again (cleat#4691).
 
 ```go
 if cancelled, reason := h.PollCancellation(); cancelled {
@@ -608,7 +613,7 @@ if cancelled, reason := h.PollCancellation(); cancelled {
 
 ```go
 RegisterUpdateHandler(name string,
-    handler func(payloadJSON string) (resultJSON string, err error),
+    handler func(payloadJSON string) (cleat.JSONResult, error),
     validator func(payloadJSON string) error)
 ```
 
@@ -616,14 +621,59 @@ Registers a handler for the named workflow update. Called during workflow
 init, before durable operations. The validator runs first (read-only), so a
 request it refuses changes nothing and does no durable work.
 
+**Go:** the handler's result is a `cleat.JSONResult`, which is a JSON document by
+construction, so a handler that returns bare text does not compile (the host fails an
+update whose result is not a JSON document, cleat#4611). Build it with
+`cleat.JSON(v)`, which encodes a value once (`cleat.JSON("done")` is the document
+`"done"`), or `cleat.RawJSON(text)`, which checks JSON text you already have and does not
+encode it again. The zero `cleat.JSONResult{}` is no result, and resolves the caller's
+promise with `null`. `cleat.RegisterTypedUpdateHandler` already encodes a typed response
+and is unchanged.
+
+**Java:** `h.registerUpdateHandler(name, handler, validator)`, where
+`handler: Function<String, JsonResult>` and `validator: Function<String, String>` (returns
+`null` to accept, or a refusal). `JsonResult` is a JSON document by construction, so a
+handler that returns bare text does not compile (the host fails an update whose result is
+not a JSON document, cleat#4611). `JsonResult.of(value)` encodes a value once
+(`JsonResult.of("done")` is the document `"done"`), `JsonResult.raw(text)` checks JSON
+text you already have and does not encode it again, and `JsonResult.NONE` (or returning
+`null`) is no result, which resolves the caller's promise with `null`.
+
 **Rust:** `h.register_update_handler_fn(name, handler, validator)`, where
-`handler: Fn(&str) -> Result<String, String>` and
-`validator: Option<impl Fn(&str) -> Result<(), String>>`. With no validator,
+`handler: Fn(&str) -> Result<cleat_sdk::Json, String>` and
+`validator: Option<impl Fn(&str) -> Result<(), String>>`. `Json` is a JSON document by
+construction, so a handler that returns bare text does not compile (the host fails an update
+whose result is not a JSON document, cleat#4611): `Json::value(&v)` encodes a value once,
+`Json::raw(text)` checks JSON text you already have and does not encode it again, and
+`Json::none()` is no result, which resolves the caller's promise with `null`. With no validator,
 pass `None::<fn(&str) -> Result<(), String>>`: a bare `None` does not compile.
 `h.register_update_handler(name)` only announces the name to the host and
 attaches no handler, so every update to it is refused with
 `cleat: no update handler registered for "<name>"`. See
 [Update handlers](../../crates/cleat-sdk/README.md#update-handlers).
+
+**Python:** `h.register_update_handler(name, handler, validator=None)`, where
+`handler: Callable[[str], JsonText | None]`. `JsonText` is a `typing.NewType` over `str`:
+`json_text(value)` encodes a value once (`json_text("done")` is the document `"done"`),
+`raw_json(text)` checks JSON text you already have and does not encode it again
+(`raw_json("done")` raises), and `None` is no result, which resolves the caller's promise with
+`null`. **This is a static check only.** `NewType` is erased at run time, so a handler declared to
+return `str` is a type error under mypy or pyright and still runs; the host refuses a result
+that is not a JSON document (cleat#4611). Nothing in this repository's CI type-checks a user's
+workflow.
+
+**C#:** `h.RegisterUpdateHandler(name, handler, validator = null)`, where
+`handler: Func<string, JsonResult?>`. `JsonResult` is a JSON document by construction and has no
+implicit conversion from `string`, so a handler that returns bare text does not compile (CS0029; the
+host fails an update whose result is not a JSON document, cleat#4611). `JsonResult.Of("done")` encodes a
+value once (it is the document `"done"`), `Of(JsonNode)` and `Of<T>(value, JsonSerializerContext)` encode a node or
+a typed value (there is no `Of(object)`: NativeAOT has no reflection-based JSON), `JsonResult.Raw(text)` checks
+JSON text you already have by the host's rules (nesting to 10,000 levels) and does not encode it again
+(`Raw("done")` throws `ArgumentException`), and `JsonResult.None` or `null` is no result, which resolves the
+caller's promise with `null`. `Raw` also refuses a string holding a lone surrogate, which the string lowering
+would otherwise hand the host as U+FFFD. `Of` does not refuse one: it writes the six-character escape `\uFFFD`, so
+the host receives a valid document but not the string the author passed. The `Func<string, string>`
+overload is removed.
 
 An update is a request/reply call into a *running* workflow. It is the only one
 of the three external interactions that both changes workflow state and returns
@@ -638,6 +688,34 @@ a value to the caller:
 A caller posts `POST /api/workflows/:id/update/:name`, gets `202` with a
 `promise_id`, and waits on that promise for the handler's return value. How to do that from an app is in
 [Call an update from your app](../how-to/call-an-update.md).
+
+**When the promise resolves, the state its handler published is stored (cleat#4546).** A handler that calls
+`SetQueryState` and returns is answered in two writes, and the worker makes them in this order: the run's query state,
+then the caller's promise. So a caller that waits for the promise and then reads
+`GET /api/workflows/:id/query` gets what the handler set, even when several updates are handled in one wake. A handler
+that refuses (returns an error) is held to the same order: what it set before refusing is stored before the promise
+is rejected. An update whose handler changed no state writes nothing extra. Before this, the state was stored only when
+the segment ended, so a read made the moment the promise settled could return the previous state (measured on
+PostgreSQL: 10 of 10 such reads with two updates in one wake, and 6 of 10 with one).
+
+- **If the state cannot be stored, the update fails** instead of resolving: its promise is rejected with a reason that
+  says the outcome could not be stored and that the run's published state is still the previous one. **The handler
+  RAN** (its side effects happened) **and is not run again**, and what it set is stored when the segment ends, as
+  before. So a client that sees this rejection must not retry the update blindly: a retry runs the handler a second
+  time. Treat it as "done, outcome unknown", and read the run's state (or ask for a `state_version` as below) before
+  deciding. The rejection text starts `the update ran but its outcome could not be stored`; branch on that, not on
+  the rest of the sentence, which carries the store's own error.
+- **An engine used as a library** (`engine.NewEngine` with no `engine.WithQueryStatePublisher`) keeps the old
+  behaviour: the state is stored when the segment ends and a promise may settle first. `cleat-worker` always installs
+  one.
+- **A settled promise says the handler returned and its outcome was stored; it does not say the run survives.** If the
+  store permanently refuses a write the run needs (for example its event writes), the run fails at the end of its
+  segment, after the caller was told the update resolved. A store that is only briefly unavailable loses nothing: the
+  event is written when it is back, the promise stays resolved with its first answer, and the handler's request is not
+  delivered twice (cleat#4662).
+- **A reader that is not the caller of the update can ask for "at least this new" (cleat#4552).** Every run carries a
+  `state_version`, and `min_state_version=<n>` on a read waits until the run's published state is at least that
+  version. See [Read a run's state at least as new as one you have seen](../how-to/find-a-run.md#read-state-at-least-as-new-as-one-you-have-seen).
 
 > **What a workflow result may contain** is a cross-backend contract, not a
 > cleat rule: the intersection of what PostgreSQL, MySQL and SQL Server accept.
@@ -658,6 +736,8 @@ under a name whose first is **still in flight** is normally refused with `409`:
 | `detail` | means | clears |
 |---|---|---|
 | `update_already_pending` | a request under this name has not been handled yet | when it is |
+
+An update to a run that has finished is refused with a different code: see [An update to a run that has finished](#an-update-to-a-run-that-has-finished).
 
 That refusal is a **check, not a constraint** — the server reads the pending set
 and then inserts, and the two are not atomic. Two requests racing under one name
@@ -687,8 +767,13 @@ Delivers and runs every update currently pending for this workflow.
 
 **The SDK already calls this before each suspension** -- `DurableSleep`,
 `AwaitSignals`, `AwaitPromise`, `AwaitChild`, `AwaitAllChildren`,
-`AwaitAnyChild` -- so an ordinary workflow needs no update-specific code. It is
-exported for workflows that want to service updates at additional points.
+`AwaitAnyChild`, and `WaitForEvent` (so `PluginFunc.WaitFor` and the
+webhook-ingest client's `AwaitWebhookWaiter`), which dispatches **only updates
+already pending when it is called**; see below -- so an ordinary workflow needs
+no update-specific code. It is exported for workflows that want to service
+updates at additional points. `DurableAwaitSignals`, the low-level signal wait,
+does not dispatch. `WaitForEvent` is the Go SDK's only event or webhook wait; a
+plain `AwaitWebhook.Call` is a single plugin call, not a wait.
 
 Those call sites are *dispatch points*, and the position matters more than the
 timing. An update handler is a closure in guest memory, so only guest code can
@@ -705,8 +790,7 @@ suspension will not service updates until it suspends.
 `await_child`, `await_signals[_ms]`, `wait_for_event[_ms]` and
 `await_promise[_ms]` only. Unlike Go, `await_all_children` and
 `await_any_child` are not dispatch points. The plugin calls
-`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either (the
-Go SDK does not dispatch at its event or webhook waits). See
+`Plugins::await_event` and `Plugins::await_webhook` do not dispatch either. See
 [Update handlers](../../crates/cleat-sdk/README.md#update-handlers).
 
 A run that is already suspended in a wait (`AwaitSignals`, `AwaitPromise` or one
@@ -726,9 +810,70 @@ if it is due within the residency window (`--resident-window-floor`, 10 seconds
 by default, up to `--resident-window-cap`, 5 minutes), so the delay is at most
 that window; measured on a real worker with default flags, an update sent 2.0
 seconds into an 8-second held wait was handled at 8.2 seconds, while a 20-second
-wait and a one-hour wait, which are not held, handled one within 0.3 seconds. And
-an update sent to a run waiting in `WaitForEvent`
-is not handled until the wait returns (cleat#4539).
+wait and a one-hour wait, which are not held, handled one within 0.3 seconds.
+
+The first exception differs for `WaitForEvent`. A Go
+`WaitForEvent` is held one slice at a time, never as a whole call, and a held slice is woken by a
+pending update as any other held signal wait is ([cleat#4750](https://github.com/cleat-team/cleat/issues/4750)).
+An update that arrives during a held slice is therefore handled at its arrival, within one recheck of
+it (within one `--poll`, or within `NudgeMinInterval` of it on PostgreSQL, where the update's NOTIFY
+nudges the hold); the wait still ends at its original deadline and the update is applied once. One
+that arrives after the hold's last recheck and before the slice's deadline is handled at that
+slice's expiry. Both are **measured** for a held first slice (Go guest, real resident set, fake
+stores) by `TestAnUpdateDuringAHeldWaitForEventSliceIsHandledAtArrival` and
+`TestAnUpdatePlacedAfterTheLastRecheckOfAHeldWaitIsHandledAtTheSliceExpiry`; a real worker and
+store, a held later slice, and the nudge latency are **unmeasured**. The arrival handling needs a
+guest built with the resumable import: an older Go guest calls `cleat_wait_for_event`, is never handed
+the interruption, and its updates still wait for the slice's end. The worker holds only Go, Python
+and C# runs (**read**: `--resident-max-runs` in `cmd/cleat-worker/config.go`), so this exception does
+not arise for Rust, Java or TypeScript (**read**).
+
+The second exception is `Plugins.await_event` **in Python** (`Plugins.await_event` is a typed
+wrapper over one plugin call; in Rust, `Plugins::await_event` and `Plugins::await_webhook` do not
+dispatch either, **read**: the Rust SDK's README). An update that arrives during it is not handled
+until it returns, and then at the run's next dispatch point. This is **read**: the method is one
+plugin call that does not dispatch, in `python-sdk/cleat_sdk/plugins.py`. It is **not** the Python
+event wait below: `HostCalls.wait_for_event`/`wait_for_event_ms` do dispatch at the wake.
+
+Outside those two, in **Go, Rust, Java, TypeScript and Python**, on a worker of this release, an
+update that arrives while the run is inside a slice of `WaitForEvent` is handled at the wake that
+follows it: the host hands the SDK an "an update is pending" outcome, the SDK dispatches, and the
+wait goes on to its original deadline (cleat#4539 part 1). For Go this is **engine-measured**
+(`TestAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
+`TestAnInterruptedWaitForEventStillEndsAtItsOriginalDeadline`). For Rust, Java and TypeScript it is
+**measured for this SDK**, by `TestRustAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`,
+`TestJavaWaitForEventHandlesAnUpdateAtItsOwnWake` and
+`TestTypeScriptAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`. For Python it is
+**measured for this SDK**, by `TestPythonAnUpdateArrivingDuringWaitForEventIsHandledAtItsOwnWake`
+and `TestPythonAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline`, which run a real
+component built from `python-sdk/examples/update_during_wait_for_event_workflow.py`; the SDK's own
+loop is pinned by its unit tests with a faked binding (`python-sdk/tests/test_wait_for_event.py`).
+
+An update already pending when the workflow calls `WaitForEvent` is handled before the wait. For Go
+this is **measured for this SDK**
+(`TestWaitForEventPollsForUpdatesBeforeItCallsTheEngineHook`, `cleat`; also `TestAnUpdatePendingBeforeWaitForEventIsHandledBeforeTheClaim`, `cleat/cleattest`, which runs the fallback loop). For TypeScript it is
+**measured for this SDK** (`TestTypeScriptAWaitForEventStartedInADrainGapKeepsThePollNext`). For
+Python it is **read** from the SDK — `wait_for_event_ms` calls `dispatch_updates()` before its first
+claim — and pinned by its unit test's call log, which records the dispatch before the first binding
+call (`test_an_interrupted_wait_dispatches_and_resumes_with_the_carried_deadline`). For Rust and
+Java it is **read**: each SDK's README says it dispatches on entry.
+
+One pending at the instant a slice expires is handled at that wake too. This is the engine's check
+F, cleat#4746. It is **engine-measured** with a Go guest and a real cgo guest, by
+`TestAnUpdatePendingWhenASliceExpiresIsHandledAtThatWake`, and **read, not measured,** for Rust,
+Java and TypeScript.
+
+The TypeScript SDK's `waitForEvent` has four limits (limits, not promises):
+- A handler that itself suspends can delay the resumed wait past its deadline; the timeout is still
+  reported (**unmeasured**).
+- Two waits at once take turns, so one with an earlier deadline can end late (the turn-taking is
+  **measured for this SDK**; the late end is **unmeasured**).
+- A wait inside a handler, or one started outside a handler while that handler's update is open, is
+  not interrupted (**read**: `waitInterruptMayApply`, `engine/wait_for_event_interrupt.go`).
+- A handler awaiting a wait started outside it, in the gap between two handlers, never finishes; this
+  is neither detected nor bounded (**unmeasured**).
+
+See `docs/how-to/call-an-update.md`, "Known issues".
 
 There is no `RegisterQueryHandler` -- it was removed 2026-08-09 (see
 `docs/determinism.md`, "Why there is no RegisterQueryHandler"). It recorded a
@@ -758,6 +903,118 @@ runs already in flight. That is open on cleat#1308.
 h.LogKV("payment processed", "amount", 5000, "currency", "USD")
 ```
 
+### An update to a run that has finished
+
+An update is refused in two places when its run has finished, and both carry a code a client branches on.
+**The prose may change; the code will not.** The `error` text, and the prose after the `update_stranded` prefix, may be
+reworded. The `detail` value, the prefix and the `status` field will not.
+
+**At admission: `409`, `detail: workflow_terminal`.** The body is
+
+```json
+{"error":"workflow is <status> and cannot accept updates; it has no future segment to deliver one in","detail":"workflow_terminal","status":"<status>"}
+```
+
+`status` is the run's state: `done`, `failed`, `terminated`, `dead_lettered`, `cancelled` or `terminating`.
+`terminating` is a run in its defer phase, which admits no new work and ends as one of the others, so a code named
+`workflow_terminal` can carry it. The refusal comes before the body is read and before any handler runs.
+
+This is not `workflow_not_open`, the code a signal gets. A signal to a `failed`, `terminated` or `dead_lettered` run is
+stored, because an operator can reopen those runs ([workflow-lifecycle.md](workflow-lifecycle.md)); an update to one is
+refused. An update is also not forwarded along a continue-as-new chain the way a signal is: an update addressed to a run
+that continued is refused with `workflow_terminal` and `status: "done"`, and the 409 does not name the current run.
+Address the current run by its own id.
+
+**After the 202: the promise is rejected, and `error_msg` starts `update_stranded status=<status>: `**, then the prose
+`workflow <id> reached terminal status "<status>" with this update still pending, so it can never be handled`. Here
+`status` is one of `done`, `failed`, `dead_lettered`, `terminated` or `cancelled`, never `terminating`. Parse it with
+`^update_stranded status=([a-z_]+): `. The prefix is reserved: an update handler should not start its own rejection with
+`update_stranded`. A promise has one string for a reason and no field for a code, so a prefix is what there is, as with
+`the update ran but its outcome could not be stored` above.
+
+An update accepted (`202`) before its run finished, and still not handled when it finishes, is rejected with
+`update_stranded` once the run finishes, when the run's end goes through the worker's terminal path. An update accepted in the instant the
+run finishes may instead stay `pending`. Some endings do not go through that path, so a promise accepted while the run
+was open can stay `pending` there as well: a terminate or cancel of a run with no defer phase to run, a defer phase that
+runs out of time, an operator's force-complete or force-fail of a run with no defer phase to run, and a parent's close
+policy failing children that owe no cleanup. A run that does owe a defer phase reaches the terminal path after it, and its
+promise is rejected.
+
+A client branching on both (Python, `client.update` posts the update and polls its promise):
+
+```python
+try:
+    result = client.update(workflow_id, "bump", {"by": 1})
+except CleatAPIError as e:
+    if e.detail == "workflow_terminal":
+        ...  # the run is over: stop. e.status is the HTTP status (409), not the run's state
+    else:
+        raise
+except UpdateRejected as e:
+    if e.error_msg.startswith("update_stranded "):
+        ...  # the run ended with this update pending
+    else:
+        raise
+```
+
+`CleatAPIError` exposes `detail`, the `error` text and the HTTP `status`; the body's `status` field (the run's state)
+is not exposed; the body is inside the exception's message. The Go `backendkit` client has no sentinel for `workflow_terminal`; the body
+is on `UpstreamStatusError.Body`.
+
+---
+
+```go
+UpdateCaller() (subject, document string, ok bool)
+```
+
+Who sent the update the running handler is serving (cleat#4514).
+
+`subject` is the authenticated subject the edge resolved when the request
+arrived: `key:<id>` for an API key, `operator:<id>`, an OAuth session's subject,
+or `workflow:<id>` for a run-to-run delivery. `document` is the caller's JSON
+text (`{"sub":"<subject>"}` today), for a later field read from the same
+document. `ok` is false when there is no caller.
+
+**What the value is and is not, in plain words:** it identifies the key or
+login that sent the update, **not a verified end user**. An app that forwards
+all of its own users through one API key sees the same `key:<id>` for every one
+of them. A check on this field proves which key or login made the request and
+nothing about the person behind it. (Verified on-behalf-of identity does not
+exist in this release; fields for it are reserved in the document and not
+written.)
+
+**When it is set.** Inside an update handler and inside its validator — the
+whole delivery is "the update this run is serving". It is set only when the
+delivery carried a caller, and it is cleared when the delivery ends: on success,
+on a refusal, on a handler error and on a panic. So it is `ok == false` outside
+a handler, and for an update that carried no caller — including the update
+immediately after one that did, because the previous delivery's clear has
+already run (read: `runUpdate` in `cleat/runtime_updates.go`; measured by
+`TestTheSecondOfTwoUpdatesWithoutACallerSeesNone`, `TestUpdateCallerOutsideAHandlerIsNone`,
+`TestAHandlerThatPanicsStillClearsTheCaller` and `TestAFailedHandlerStillClearsTheCaller`).
+
+**The replay guarantee.** The value comes from the history event recorded when
+the update was delivered, never from the request row: an edited or settled row
+cannot change what a replay's handler sees (read: the two fill sites in
+`engine/updater.go`; measured by `TestAReplayTakesTheCallerFromTheEventAndNeverFromTheRow`).
+
+**The low-level path does not set it.** `PollUpdate()` / `poll_update()` return
+the envelope and nothing else; only `DispatchUpdates()` / `dispatch_updates()`
+know which update a handler is serving. A workflow using the low-level pair gets
+`ok == false`.
+
+Only a JSON **object** is a caller: `null`, an array, a string and a number are
+"no caller" in both SDKs (measured: `TestANonObjectCallerDocumentIsNoCaller`,
+`test_a_non_object_caller_document_is_no_caller`).
+
+**Python:** `h.update_caller()` returns `(subject, document)` or `None`, with the
+same semantics (measured: `python-sdk/tests/test_update_caller.py`).
+
+**Not in this release:** a signal has no caller accessor (a signal's guest is
+handed a name and a payload only), and the Rust, Java, TypeScript and C# SDKs
+have no accessor yet. They ignore the envelope key, which is additive and
+optional (read: their decoders; not exercised by this task).
+
 ---
 
 ## StateManager -- Queryable State
@@ -766,9 +1023,11 @@ h.LogKV("payment processed", "amount", 5000, "currency", "USD")
 SetQueryState(key, value string)
 ```
 
-Sets workflow state that is visible via the REST API (`GET /api/workflows/:id/query?key=X`).
+Sets workflow state that is visible via the REST API (`GET /api/workflows/:id/query?key=X`). Each change to a run's
+published state moves its `state_version`, which a reader can wait on (`min_state_version`): see
+[Find a run](../how-to/find-a-run.md#read-state-at-least-as-new-as-one-you-have-seen).
 
-Published state is how an app finds a run: see [Find a run by a value it published](../how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`.
+Published state is how an app finds a run: see [Find a run by a value it published](../how-to/find-a-run.md). On a PostgreSQL deployment that runs with `--encrypt-sensitive-payloads`, the database holds this state sealed, so the worker answers the `state.<key>=<value>` filter itself over the tenant's most recent runs (`--query-state-search-window`, default 5,000): a [window, not a full search](../how-to/find-a-run.md#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window) ([cleat#3775](https://github.com/cleat-team/cleat/issues/3775)). A window of `0` makes the filter a `422`. The listing also takes `state_ne.<key>`, `state_in.<key>`, `state_not_in.<key>` and `include=state` / `state_keys` (the same page then carries each run's state, one request instead of one per run): see the same how-to. It also orders oldest first (`direction=asc`) and pages by cursor (`cursor=`, from `X-Next-Cursor`); the Python client's `list_page` returns the cursor with the page.
 
 ```go
 h.SetQueryState("order_status", "shipped")
@@ -1067,6 +1326,75 @@ a rule a test enforces — there is no version boundary decided yet for a
 test to check against. Point 3(c) remains a documented hazard with no
 enforcement and, per the paragraph above, no fix proposed either.
 
+### Storage wrappers in the Python, Rust and Java SDKs
+
+These wrappers call the tenant-scoped storage host functions. Responses are
+bounded by 32 KiB; `put` and `append` also cap the re-marshalled request at
+32 KiB. Replay returns the recorded answer; crash re-execution of a write uses
+a token when `RunID` is present. See [Durable storage from a workflow](../how-to/use-plugins.md#durable-storage-from-a-workflow)
+for outcomes, pagination, quota and retention. (READ:
+`plugins/kvstore/host_functions.go:37,70-110,789-809`;
+`plugins/eventstore/host_functions.go:39,71-79,175-185,580-594`;
+`engine/plugins.go:554-578`.)
+
+**Python** — methods on `Plugins(host)`; `Any` is a native JSON-compatible value.
+(READ: `python-sdk/cleat_sdk/plugins.py:350-419,1202-1310`.)
+
+| Signature | Semantics |
+|---|---|
+| `kvstore_get(key: str) -> KvstoreGetResult` | Read `found`, `value`, `version`, `size`, `too_large`. |
+| `kvstore_list(prefix: str = "", limit: int \| None = None, after: str = "") -> KvstoreListResult` | List metadata entries and an opaque `next` cursor. |
+| `kvstore_put(key: str, value: Any, expected_version: int \| None = None) -> KvstorePutResult` | Write; inspect `written`, `found`, `conflict`, `current_version`. |
+| `kvstore_delete(key: str) -> KvstoreDeleteResult` | Remove a key; returns `deleted` only. |
+| `eventstore_read(stream_id: str, from_sequence: int = 0, limit: int \| None = None, max_bytes: int \| None = None) -> EventstoreReadResult` | Read events strictly after the sequence; integer `next`. |
+| `eventstore_append(stream_id: str, event: Any) -> EventstoreAppendResult` | Append JSON; returns `sequence`. |
+
+**Rust** — methods on `Plugins::new(h)`; every return is
+`(T, Option<String>)`, where the second element is the error. Inspect it before
+using the result, which defaults on failure. Below, `Value` means
+`serde_json::Value`. (READ: `crates/cleat-sdk/src/plugins.rs:173-233,519-616`;
+`default_on_error` in that file.)
+
+| Signature | Semantics |
+|---|---|
+| `kvstore_get(&self, key: &str) -> (KvstoreGetResult, Option<String>)` | Read value metadata and `found` / `too_large`. |
+| `kvstore_list(&self, prefix: &str, limit: i64, after: &str) -> (KvstoreListResult, Option<String>)` | List key metadata; pass `next` unchanged as `after`. |
+| `kvstore_put(&self, key: &str, value: &Value, expected_version: Option<i64>) -> (KvstorePutResult, Option<String>)` | Upsert, or condition on the supplied version. |
+| `kvstore_delete(&self, key: &str) -> (KvstoreDeleteResult, Option<String>)` | Remove a key; returns `deleted`. |
+| `eventstore_read(&self, stream_id: &str, from_sequence: i64, limit: i64, max_bytes: i64) -> (EventstoreReadResult, Option<String>)` | Read events after the exclusive sequence. |
+| `eventstore_append(&self, stream_id: &str, event: &Value) -> (EventstoreAppendResult, Option<String>)` | Append JSON; returns `sequence`. |
+
+**Java** — methods on `Plugins`; result classes are nested under `Plugins`.
+Payload arguments are JSON text, including quotes for strings: pass `"null"`
+for JSON null. A null/empty payload argument throws `IllegalArgumentException`;
+a failed plugin call throws `RuntimeException`. (READ:
+`crates/cleat-java/src/main/java/cleat/Plugins.java:885-1058,1511-1687`.)
+
+| Signature | Semantics |
+|---|---|
+| `KvstoreGetResult kvstoreGet(String key)` | Read `found`, `valueJson`, `version`, `size`, `tooLarge`. |
+| `KvstoreListResult kvstoreList(String prefix, long limit, String after)` | List metadata entries and an opaque `next`. |
+| `KvstorePutResult kvstorePut(String key, String valueJson, Long expectedVersion)` | Write or condition on version; inspect `written`, `found`, `conflict`, `currentVersion`. |
+| `KvstoreDeleteResult kvstoreDelete(String key)` | Remove a key; returns `deleted`. |
+| `EventstoreReadResult eventstoreRead(String streamId, long fromSequence, long limit, long maxBytes)` | Read events after the exclusive sequence; integer `next`. |
+| `EventstoreAppendResult eventstoreAppend(String streamId, String eventJson)` | Append JSON; returns `sequence`. |
+
+Python and Rust decode payloads natively; absent and JSON null both become
+`None`. Java's `valueJson` / `eventJson` are re-serialized JSON text (not the
+original bytes), empty for absent or JSON null; Java parses numbers as long or
+double, so precision and formatting can differ. Branch on `found` / `too_large`
+(Java `tooLarge`) rather than an empty payload. Omitted `next` decodes as `""`
+for lists and 0 for reads; stop there, because sending 0 as `from_sequence`
+starts a new read. (READ: `python-sdk/cleat_sdk/plugins.py:350-414`;
+`crates/cleat-sdk/src/plugins.rs:173-228`;
+`crates/cleat-java/src/main/java/cleat/Plugins.java:885-1052`.)
+
+TypeScript and C# have no typed storage wrappers. Use TypeScript's
+`pluginCall<T>(plugin, func, input?)` or C#'s
+`PluginCall(string, string, string)` / `PluginCall<TRequest, TResponse>(...)`.
+(READ: `packages/cleat-ts/groups/plugins.ts:61`;
+`packages/cleat-csharp/src/Bindings/HostCalls.H.cs:33,67`.)
+
 ## Agent Workflows -- `run_agent`
 
 An agent is a **workflow**, not a library. `cleat/agentworkflow` (Go) implements
@@ -1121,3 +1449,93 @@ names the flag.
 agent's per-turn step a stream rather than a single recorded event, which is a
 different durability question, and it is deliberately left out rather than
 half-implemented.
+
+## DAGs -- `cleat/dagrun`
+
+`cleat/dagrun` runs a graph of child workflows with an event-driven scheduler: a task starts as soon as its own parents are done, not when its whole level is. It is library code
+compiled into the guest, built on `ChildWorkflowWithOptions` and `AwaitAnyChild`, and needs no host call of its own.
+
+`DAG.Execute` and `DAG.ExecuteWithOptions` start every task as a child named `WorkflowName` (or the task name), treat every returned result as success, and abort the whole DAG on
+the first error. `DAG.Run` is the same scheduler with hooks, and returns a `Report`; with no hook set it makes the same host calls in the same order, and `ExecuteWithOptions` is a
+call to it.
+
+| `ExecuteOptions` field | what it does |
+|---|---|
+| `MaxParallelism` | at most this many children running at once; 0 is unlimited |
+| `Done` | tasks an earlier run finished: not started, reported `done`, and they satisfy their dependents. They have **no output** |
+| `Cancelled` | polled before each start (and only then); true stops the run |
+| `OnStart` | builds a task's `Start{Workflow, Input, Options}`, so the caller sets the input and the child's options (a `ParentClosePolicy`, a priority) |
+| `OnComplete` | classifies a task's end, including a normal result that means "failed", as a `Disposition` |
+
+| `Disposition` | the task is | and then |
+|---|---|---|
+| `Satisfied` | `done` | its dependents may run |
+| `Blocked` | `failed` | its dependents, transitively, are `blocked`; the rest keeps running |
+| `Stop` | `failed` | start nothing more and return now; running children follow their `ParentClosePolicy` |
+| `Drain` | `failed` | start nothing more, await every running child (calling `OnComplete` for each), then return |
+| `Abort` | `failed` | return an error now |
+
+`Report.Status` has one entry per task (`done`, `failed`, `blocked`, `running`, `not_started`), including when `Run` returns an error; `Report.Stopped` is true after a true
+`Cancelled`, `Stop` or `Drain`.
+
+```go
+// A decomposition: each leaf is a child workflow, a "failed" phase blocks only its own dependents.
+d := dagrun.NewDAG()
+d.AddTask("design", nil, nil)
+d.AddTask("build", []string{"design"}, nil)
+d.AddTask("docs", []string{"design"}, nil)
+d.AddTask("ship", []string{"build", "docs"}, nil)
+
+rep, err := d.Run(h, nil, dagrun.ExecuteOptions{
+	Done: map[string]bool{"design": true}, // an earlier run finished it
+	Cancelled: func() bool {
+		// Call the host method INSIDE the closure: the build finds the host call by reading the
+		// call expression, and a bare method value would not be found.
+		_, found, _ := h.PollSignal("cancel") // see "Cancelling" below for why a signal
+		return found
+	},
+	OnStart: func(t *dagrun.Task) (dagrun.Start, error) {
+		in, err := json.Marshal(map[string]string{"__entry_point": "leaf", "name": t.Name})
+		return dagrun.Start{
+			Workflow: "my-leaf",
+			Input:    string(in),
+			Options:  cleat.ChildWorkflowOptions{ParentClosePolicy: cleat.ParentClosePolicyTerminate},
+		}, err
+	},
+	OnComplete: func(t *dagrun.Task, runID, result string, err error) dagrun.Disposition {
+		if err != nil {
+			return dagrun.Blocked // a child that errored blocks its dependents; the DAG goes on
+		}
+		var r struct{ FinalPhase string `json:"final_phase"` }
+		_ = json.Unmarshal([]byte(result), &r)
+		if r.FinalPhase == "failed" {
+			return dagrun.Blocked
+		}
+		return dagrun.Satisfied // return a disposition on every path
+	},
+})
+```
+
+**Things a caller meets, stated here because each one surprised a reader of the code.**
+
+1. `Stop`, `Drain` and `Abort` record the **triggering task as `failed`**, even when its own result was a success. A caller that reports an end for every task from the
+   `Report` keeps its own record of that child's result.
+2. The zero `Disposition` is `Satisfied`: an `OnComplete` path that returns a variable it never set releases the task's dependents.
+3. A `Done` task has no output. With no `OnStart`, `Run` refuses (before any host call) a `Done` set that would hand a dependent without a `WorkflowName` a `parent_outputs`
+   missing a `Done` parent; set `OnStart` and build that input yourself.
+4. `h.NowMs()` inside a hook is the time of the last recorded event, not the instant a child started.
+5. Hooks run in the workflow between host calls, so they must be deterministic.
+6. `Run` passes the running children's IDs to `AwaitAnyChild` **sorted**. The engine compares them as a set, so the order does not affect replay.
+7. `Task.Fn` and `TaskContext` are for callers that run a task body themselves (a test double; generated code only passes a function to `AddTask`). The executor never calls `Fn`; it starts a child workflow.
+
+**Drain.** `OnComplete` is called for each child that ends during the drain, in the order `AwaitAnyChild` answers them. During a drain `Satisfied` marks the task `done` and
+`Blocked` marks it `failed` with its dependents `blocked`, but nothing starts, so a dependent a `Satisfied` released stays `not_started`. `Cancelled` is not polled during a
+drain, and a drain makes no kind of host call the main loop does not make.
+
+**Stop.** Children still running when `Run` returns are left to their `ParentClosePolicy`. With `ParentClosePolicyTerminate`, measured 2026-12-01 on a real worker over
+PostgreSQL (`go test ./cmd/cleat-worker/ -run TestADagRunReportsEveryTaskOnARealWorker`), both running children read `terminated` after the parent finished.
+
+**Cancelling.** Measured 2026-12-01, before cleat#4691, with the same test: a `Cancelled` written with `h.PollCancellation()` stopped the next start while the worker held the run, and **did not**
+when the run replayed at a resume (the worker started with `--resident-max-runs=0`, as after a restart or reclaim of the parent): the whole chain ran, with no divergence logged.
+The poll that missed it was a fresh one at the end of recorded history: the engine is still in replay mode there until a recording call runs, so `PollCancellation` answered false. Since cleat#4691 the poll reads the store at the end of history and records a `true` answer, and the `poll` row of that test expects the cancel to be seen. Written with `h.PollSignal("<name>")` and a signal sent to cancel, it stopped in both
+cases (`PollSignal` records no event; its answer comes from recorded state). The signal recipe is still the one to prefer where the parent may be replayed: it does not depend on the cancel flag being read at the right moment.

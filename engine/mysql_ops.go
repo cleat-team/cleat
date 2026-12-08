@@ -56,7 +56,7 @@ func (s *MySQLStore) CreatePromise(ctx context.Context, workflowID, promiseName,
 func (s *MySQLStore) ResolvePromise(ctx context.Context, promiseID, result string) error {
 	return s.settlePromise(ctx, "resolve promise", promiseID, `
 		UPDATE workflow_promises SET status = ?, result = ?, resolved_at = NOW(6)
-		WHERE promise_id = ? AND tenant_id = ?
+		WHERE promise_id = ? AND tenant_id = ? AND status = 'pending'
 	`, "resolved", result)
 }
 
@@ -67,7 +67,7 @@ func (s *MySQLStore) ResolvePromise(ctx context.Context, promiseID, result strin
 func (s *MySQLStore) RejectPromise(ctx context.Context, promiseID, errMsg string) error {
 	return s.settlePromise(ctx, "reject promise", promiseID, `
 		UPDATE workflow_promises SET status = ?, error_msg = ?, resolved_at = NOW(6)
-		WHERE promise_id = ? AND tenant_id = ?
+		WHERE promise_id = ? AND tenant_id = ? AND status = 'pending'
 	`, "rejected", errMsg)
 }
 
@@ -87,7 +87,8 @@ func (s *MySQLStore) settlePromise(ctx context.Context, what, promiseID, updateS
 		return err
 	}
 	if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
-		return fmt.Errorf("%s %s: %w", what, promiseID, ErrPromiseNotFound)
+		// The affected-row count here is rows CHANGED, and a pending row always changes `status`, so 0 means the promise is absent or no longer pending (cleat#4662).
+		return s.refuseSettle(ctx, tx, what, promiseID, status, value)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE workflow_instances
@@ -100,6 +101,28 @@ func (s *MySQLStore) settlePromise(ctx context.Context, what, promiseID, updateS
 		return fmt.Errorf("%s %s: waking the workflow: %w", what, promiseID, err)
 	}
 	return tx.Commit()
+}
+
+// refuseSettle answers a guarded settle that changed no row with ONE read in the same transaction, whose WHERE clause is the UPDATE's own minus the status predicate (cleat#4662).
+// `result` is a `longtext` column with a json_valid CHECK, so it holds the caller's text as given and is compared as a JSON value, not as bytes.
+func (s *MySQLStore) refuseSettle(ctx context.Context, tx *sql.Tx, what, promiseID, wantStatus, wantValue string) error {
+	var status string
+	var result, errStr sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT status, CAST(result AS CHAR), error_msg FROM workflow_promises
+		WHERE promise_id = ? AND tenant_id = ?
+	`, promiseID, s.tenantID).Scan(&status, &result, &errStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return settleRefusal(what, promiseID, false, "", "", wantStatus, wantValue)
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s: reading the promise that was not updated: %w", what, promiseID, err)
+	}
+	stored := result.String
+	if status == "rejected" {
+		stored = errStr.String
+	}
+	return settleRefusal(what, promiseID, true, status, stored, wantStatus, wantValue)
 }
 
 // GetPromise returns the current status and result of a promise.
@@ -157,9 +180,21 @@ func (s *MySQLStore) ListPromises(ctx context.Context, workflowID string) ([]Pro
 
 // CreateUpdateRequest registers an incoming update request for a workflow.
 func (s *MySQLStore) CreateUpdateRequest(ctx context.Context, workflowID, updateName, payload, promiseID string) error {
+	_, err := s.createUpdateRequest(ctx, workflowID, updateName, payload, promiseID, "")
+	return err
+}
+
+// CreateUpdateRequestWithCaller implements CallerRecordingStore (cleat#4514): CreateUpdateRequest plus the caller, an opaque JSON document's text (Caller.Document()), and it returns
+// the request id the store made so the handler can join the audit row on it. "" records no caller, and the row is then identical to the plain method's -- a NULL caller column.
+func (s *MySQLStore) CreateUpdateRequestWithCaller(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (string, error) {
+	return s.createUpdateRequest(ctx, workflowID, updateName, payload, promiseID, caller)
+}
+
+// createUpdateRequest is the body of both entry points above, so the plain and WithCaller paths cannot drift. It returns the request id it wrote.
+func (s *MySQLStore) createUpdateRequest(ctx context.Context, workflowID, updateName, payload, promiseID, caller string) (string, error) {
 	requestID, err := newUpdateRequestID()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// A plain INSERT, not INSERT IGNORE. Under cleat#1416's key there is no
@@ -169,12 +204,14 @@ func (s *MySQLStore) CreateUpdateRequest(ctx context.Context, workflowID, update
 	// was discarded too, so RowsAffected == 0 was invisible and this returned
 	// nil -- the handler then answered 202 with a promise id for a request that
 	// did not exist, and the caller held a promise nothing could settle.
+	//
+	// caller is LAST in both the column and the value list, so the `?` order matches the text order: MySQL binds `?` by APPEARANCE, not by number (CLAUDE.md).
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, payload, promise_id, status, tenant_id)
-		VALUES (?, ?, ?, ?, ?, 'pending', ?)
-	`, workflowID, requestID, updateName, encodeJSONPayload(payload), promiseID, s.tenantID)
+		INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, payload, promise_id, status, tenant_id, caller)
+		VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+	`, workflowID, requestID, updateName, encodeJSONPayload(payload), promiseID, s.tenantID, mysqlNullableCaller(caller))
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Wake the workflow, exactly as DeliverSignal does, with the same
@@ -190,7 +227,10 @@ func (s *MySQLStore) CreateUpdateRequest(ctx context.Context, workflowID, update
 		    next_wake_at = CASE WHEN status IN ('ready', 'suspended') THEN NOW(6) ELSE next_wake_at END
 		WHERE id = ? AND tenant_id = ?
 	`, workflowID, s.tenantID)
-	return err
+	if err != nil {
+		return "", err
+	}
+	return requestID, nil
 }
 
 // GetPendingUpdateRequests returns all pending (not yet dispatched) update requests.
@@ -201,7 +241,8 @@ func (s *MySQLStore) GetPendingUpdateRequests(ctx context.Context, workflowID st
 		       status,
 		       COALESCE(CAST(result AS CHAR), ''),
 		       COALESCE(error_msg, ''),
-		       created_at
+		       created_at,
+		       COALESCE(caller, '')
 		FROM workflow_update_requests
 		WHERE workflow_id = ? AND status = 'pending' AND tenant_id = ?
 		ORDER BY created_at
@@ -215,7 +256,7 @@ func (s *MySQLStore) GetPendingUpdateRequests(ctx context.Context, workflowID st
 	for rows.Next() {
 		var r UpdateRequestInfo
 		if err := rows.Scan(&r.WorkflowID, &r.RequestID, &r.UpdateName, &r.Payload,
-			&r.PromiseID, &r.Status, &r.Result, &r.ErrorMsg, &r.CreatedAt); err != nil {
+			&r.PromiseID, &r.Status, &r.Result, &r.ErrorMsg, &r.CreatedAt, &r.Caller); err != nil {
 			return nil, err
 		}
 		// decodeJSONPayload, not compactJSONString: a payload that was not
@@ -515,12 +556,13 @@ func (s *MySQLStore) SetScheduleEnabled(ctx context.Context, name string, enable
 	return nil
 }
 
-// GetDueSchedules returns live schedules whose next_run_at <= NOW(6).
+// GetDueSchedules returns live schedules whose next_run_at <= UTC_TIMESTAMP(6). next_run_at is a datetime holding a UTC literal (migrations/mysql/015, cleat#4630), so it is compared with
+// the UTC clock, not NOW(6), which is the session's local time.
 func (s *MySQLStore) GetDueSchedules(ctx context.Context) ([]Schedule, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT name, def_name, entry_point, cron_expression, input, disabled_at, next_run_at, last_run_at, timezone, tenant_id, misfire_policy, catch_up_limit, overlap_policy, COALESCE(last_run_id, '')
 		FROM workflow_schedules
-		WHERE disabled_at IS NULL AND next_run_at <= NOW(6) AND tenant_id = ?
+		WHERE disabled_at IS NULL AND next_run_at <= UTC_TIMESTAMP(6) AND tenant_id = ?
 		FOR UPDATE SKIP LOCKED
 	`, s.tenantID)
 	if err != nil {
@@ -721,9 +763,12 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	if err := queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if err := listOrderError(filter); err != nil {
+		return nil, err
+	}
 	d := s.dialect
 	qb := NewQueryBuilder(d,
-		"SELECT "+d.workflowInstanceColumns()+" FROM workflow_instances WHERE tenant_id = ?",
+		"SELECT "+d.workflowInstanceColumns()+listedStateColumn(filter.IncludeState, "")+" FROM workflow_instances WHERE tenant_id = ?",
 	)
 	qb.AddArgs(s.tenantID)
 
@@ -738,9 +783,22 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	defer rows.Close()
 
 	var workflows []WorkflowInstance
+	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
 		var wf WorkflowInstance
-		if err := d.scanWorkflowInstance(rows, &wf); err != nil {
+		var stateRaw sql.NullString
+		var stateVersion int64
+		if filter.IncludeState {
+			// scanWorkflowInstance reads the fixed column list; the state column and its version ride behind it.
+			if err := d.scanWorkflowInstanceWith(rows, &wf, &stateRaw, &stateVersion); err != nil {
+				return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
+			}
+			wf.StateVersion = &stateVersion
+			setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
+			if err := budget.charge(&wf); err != nil {
+				return nil, err
+			}
+		} else if err := d.scanWorkflowInstance(rows, &wf); err != nil {
 			return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
 		}
 		workflows = append(workflows, wf)
@@ -751,6 +809,7 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 // GetWorkflowByID returns a single workflow instance by ID.
 func (s *MySQLStore) GetWorkflowByID(ctx context.Context, id string) (*WorkflowInstance, error) {
 	var wf WorkflowInstance
+	var stateVersion int64
 	var nextWakeAt, heartbeatAt, completedAt, startedAt sql.NullTime
 	var assignedTo, errorMsg sql.NullString
 	var result sql.NullString
@@ -767,19 +826,20 @@ func (s *MySQLStore) GetWorkflowByID(ctx context.Context, id string) (*WorkflowI
 		       COALESCE(trace_id, ''), tenant_id, continued_from, reclaim_count, parent_workflow_id,
 		       created_at, COALESCE(pending_terminal_status, ''),
 		       COALESCE(cancellation_requested, false), COALESCE(cancellation_reason, ''),
-		       COALESCE(completed_by, '')
+		       COALESCE(completed_by, ''), query_state_version
 		FROM workflow_instances WHERE id = ? AND tenant_id = ?
 	`, id, s.tenantID).Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 		&assignedTo, &heartbeatAt, &nextWakeAt, &completedAt, &startedAt, &result, &errorMsg,
 		&errorCode, &errorOp, &wf.Generation, &wf.Priority, &wf.TraceID, &tenantID, &continuedFrom, &wf.ReclaimCount, &parentWorkflowID,
 		&wf.CreatedAt, &wf.PendingTerminalStatus,
-		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy)
+		&wf.CancellationRequested, &wf.CancellationReason, &wf.CompletedBy, &stateVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("GetWorkflowByID: %w", err)
 	}
+	wf.StateVersion = &stateVersion
 	wf.AssignedTo = assignedTo.String
 	wf.Input = json.RawMessage(compactJSONString(string(wf.Input)))
 	wf.Result = compactJSONString(result.String)
@@ -2121,7 +2181,7 @@ func (s *MySQLStore) ResolveVersionByTag(ctx context.Context, workflowName strin
 func (s *MySQLStore) ClaimDueSchedule(ctx context.Context, name string, expectedNextRun, newNextRun time.Time, runID string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE workflow_schedules
-		SET next_run_at = ?, last_run_at = NOW(6),
+		SET next_run_at = ?, last_run_at = UTC_TIMESTAMP(6),
 		    last_run_id = CASE WHEN ? = '' THEN last_run_id ELSE ? END
 		WHERE name = ? AND tenant_id = ? AND next_run_at = ?
 	`, newNextRun, runID, runID, name, s.tenantID, expectedNextRun)

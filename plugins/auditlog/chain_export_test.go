@@ -298,12 +298,12 @@ func TestVerifyEndpointReportsTheChain(t *testing.T) {
 			Break   *ChainBreak `json:"break"`
 		}
 		var r resp
-		code, body := e.get(p, tenant, "/audit/verify")
+		code, body := e.get(p, tenant, "/audit/verify?stream=access")
 		if err := json.Unmarshal([]byte(body), &r); err != nil || code != 200 || !r.OK || r.Checked != 8 {
 			t.Fatalf("an untouched chain: %d %s", code, body)
 		}
 		e.mustChange(tenant, `UPDATE audit_events SET path = '/edited' WHERE tenant_id = $1 AND seq = 4`, tenant.String())
-		code, body = e.get(p, tenant, "/audit/verify")
+		code, body = e.get(p, tenant, "/audit/verify?stream=access")
 		r = resp{}
 		if err := json.Unmarshal([]byte(body), &r); err != nil || code != 200 || r.OK || r.Break == nil || r.Break.Kind != BreakEdited || r.Break.Seq != 4 {
 			t.Fatalf("an edited row: %d %s, want 200, ok false, edited at seq 4", code, body)
@@ -317,7 +317,7 @@ func TestVerifyEndpointReportsTheChain(t *testing.T) {
 		ts3 := e.tsOf(floor, 3).UnixMicro()
 		e.mustChange(floor, `DELETE FROM audit_events WHERE tenant_id = $1 AND seq <= 3`, floor.String())
 		e.mustChange(floor, `UPDATE audit_chain_heads SET floor_seq = 3, floor_hash = $1, floor_ts = $2 WHERE tenant_id = $3`, strings.TrimSpace(h3), ts3, floor.String())
-		code, body = e.get(p, floor, "/audit/verify")
+		code, body = e.get(p, floor, "/audit/verify?stream=access")
 		r = resp{}
 		if err := json.Unmarshal([]byte(body), &r); err != nil || code != 200 || r.OK || r.Break == nil || r.Break.Kind != BreakFloorUnexpired {
 			t.Fatalf("a floor over unexpired rows: %d %s, want ok false, %s", code, body, BreakFloorUnexpired)
@@ -325,7 +325,7 @@ func TestVerifyEndpointReportsTheChain(t *testing.T) {
 		// Another tenant's verify is not affected, and cannot see this one's rows.
 		other := uuid.New()
 		e.record(p, other, 2)
-		code, body = e.get(p, other, "/audit/verify")
+		code, body = e.get(p, other, "/audit/verify?stream=access")
 		if r = (resp{}); json.Unmarshal([]byte(body), &r) != nil || code != 200 || !r.OK || r.Checked != 2 {
 			t.Fatalf("another tenant: %d %s", code, body)
 		}
@@ -507,7 +507,7 @@ func TestAnExportOverARetentionSweepFailsInsteadOfLeavingAHole(t *testing.T) {
 		run := func(sweepAtQuery int, opts ExportOptions) (lines []string, err error) {
 			p := e.plugin()
 			p.db = &hookDB{PluginDB: p.db, at: sweepAtQuery, fn: func() {
-				if n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff); err != nil || n != 6 {
+				if n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff, streamAccess); err != nil || n != 6 {
 					t.Errorf("the sweep removed %d rows, %v; want 6", n, err)
 				}
 			}}
@@ -546,7 +546,7 @@ func TestAnExportThatStartsOverAHoleIsRefusedWith409(t *testing.T) {
 		_, body := ex(p, tenant, "/audit/export")
 		evs, _, _ := exportLines(t, body)
 		cursor4 := evs[3].Cursor
-		if n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff); err != nil || n != 6 {
+		if n, err := e.plugin().retainTenant(context.Background(), tenant, cutoff, streamAccess); err != nil || n != 6 {
 			t.Fatalf("the sweep removed %d rows, %v", n, err)
 		}
 		code, out := e.get(p, tenant, "/audit/export?cursor="+url.QueryEscape(cursor4))

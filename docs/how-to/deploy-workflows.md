@@ -17,6 +17,11 @@ cleat build -o ./out --target rust ./path/to/rust-workflow/
 cleat build -o ./out --target python ./path/to/python-workflow/
 ```
 
+A **Python** rebuild is not byte-reproducible, so a redeploy is handled by a source digest
+rather than by identical bytes; see "Redeploying a version" in
+`docs/reference/cli.md` for when that makes a redeploy a no-op and what the digest covers
+(cleat#4545).
+
 What `cleat build` does:
 
 1. Loads and analyzes the Go package (or other language source)
@@ -198,6 +203,13 @@ There is no `namespace` or `task_queue` field: neither is a concept this endpoin
 }
 ```
 
+That `201` is the answer for a new version and for a redeploy of identical bytes. A
+redeploy whose bytes differ but whose `source_digest` matches the stored one is a
+**no-op**: the response is `200 {"status": "unchanged", "name": ..., "version": ...}`
+(with `source_digest`), and the deployed bytes are kept. This is the Python rebuild case
+(cleat#4545); every other target, and every build from before that change, carries no
+digest and is answered exactly as before.
+
 ## Plugin dependencies are checked at deploy
 
 A definition can declare the plugins it needs (`plugin_deps`: plugin name to version constraint). A deploy
@@ -238,8 +250,10 @@ declares no plugin dependencies is not affected. Nothing the repository ships de
 
 **Sharded deployments.** The registry, and the override record, live in the worker's own database, which for a
 sharded worker is the **first shard's**: the same database worker registration writes and where the schema's
-other administrative tables are. A deploy asks that one registry once, before the first shard is written, then
-writes every shard or none: a refusal leaves nothing on any shard. A name registered only in another shard's
+other administrative tables are. A deploy asks that one registry once, before the first shard is written; a
+refusal leaves nothing on any shard. A shard whose stored `source_digest` matches the incoming one is **not
+written** (cleat#4545), so after a mixed answer a deploy can write some shards and not others, and the shards
+then hold different bytes built from the same source. A name registered only in another shard's
 registry does not count. A command-line deploy (`cleatctl`, `cleat deploy`, `deploy-workflow`) reads the registry of the
 database it is given, so **a CLI run against a non-first shard's DSN reads that shard's (empty) registry** and refuses
 every declared plugin; point it at the first shard's DSN, or use `--allow-missing-plugins`, which is recorded. Library
@@ -406,6 +420,153 @@ per database, and the worker's own connection strings are not publisher logins:
 - `cleatctl` cannot check that `--db` really is the admin shard or that the shards are in the worker's order:
   the shards file is the authority. `library list` reads the one database `--db` names, so run it against each
   shard's publisher DSN to see what that shard holds.
+
+## Running under Docker Compose: migrate, then the worker, then the key
+
+A Compose stack has no host to mint a key on, so the worker owns its own: give it
+[`--api-key-file`](../reference/worker-config.md#--api-key-file), and on first start it registers a
+key for its own tenant, writes it to the file mode 0600, and never prints the value. The order is:
+
+1. **`migrate`** — one-shot, on the owner DSN, because DDL needs it.
+2. **`app-role`** — one-shot, gives the unprivileged `cleat_app` role its password. The schema
+   creates that role `NOLOGIN` and passwordless on purpose; the worker runs as it because
+   PostgreSQL never applies row-level security to a superuser, and the RLS policies are the tenant
+   isolation these tables have.
+3. **`worker`** — with `--api-addr` and `--api-key-file` on a named volume. It creates and
+   registers the key on first start.
+4. **`app`** — reads the same file from the same volume, read-only.
+
+`CLEAT_APP_PASSWORD` is read from the host environment (or a `.env` file beside the compose file),
+not from the `postgres` service's `environment:` block: Compose interpolates `${…}` before any
+container starts. Export it, and `docker compose config -q` then answers whether it is set — the
+`${CLEAT_APP_PASSWORD:?…}` form makes `config` fail on the exact mistake of forgetting it, rather
+than leaving the worker to fail later with `password authentication failed`.
+
+```yaml
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: cleat
+      POSTGRES_PASSWORD: cleat
+      POSTGRES_DB: cleat
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cleat -d cleat"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+  migrate:                       # one-shot; the owner role, because DDL needs it
+    image: ${CLEAT_WORKER_IMAGE:-ghcr.io/cleat-team/cleat-worker:latest}
+    command: ["--migrate-only", "--db=postgres://cleat:cleat@postgres:5432/cleat?sslmode=disable"]
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
+
+  # The schema creates cleat_app NOLOGIN and passwordless on purpose. This
+  # one-shot supplies the password.
+  app-role:
+    image: postgres:16
+    environment: { PGPASSWORD: cleat }
+    command:
+      - psql
+      - -v
+      - ON_ERROR_STOP=1
+      - -h
+      - postgres
+      - -U
+      - cleat
+      - -d
+      - cleat
+      - -c
+      - "ALTER ROLE cleat_app LOGIN PASSWORD '${CLEAT_APP_PASSWORD:?set CLEAT_APP_PASSWORD}';"
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    restart: "no"
+
+  # A fresh named volume is mounted root-owned and the worker image runs as the
+  # unprivileged `cleat` user, so the worker cannot create a file at the mount
+  # point until the directory is given to it. Harmless if your runtime already
+  # does this.
+  key-dir:
+    image: ${CLEAT_WORKER_IMAGE:-ghcr.io/cleat-team/cleat-worker:latest}
+    user: "0:0"
+    entrypoint: ["chown"]
+    command: ["cleat:cleat", "/run/cleat"]
+    volumes: [ "cleat-api-key:/run/cleat" ]
+    restart: "no"
+
+  worker:
+    image: ${CLEAT_WORKER_IMAGE:-ghcr.io/cleat-team/cleat-worker:latest}
+    stop_grace_period: 60s
+    command:
+      # cleat_app, not the postgres superuser: PostgreSQL never applies RLS to a
+      # superuser, and the RLS policies are the tenant isolation these tables have.
+      - "--db=postgres://cleat_app:${CLEAT_APP_PASSWORD:?set CLEAT_APP_PASSWORD}@postgres:5432/cleat?sslmode=disable"
+      - "--migrate-db=postgres://cleat:cleat@postgres:5432/cleat?sslmode=disable"   # DDL rights for the boot-time schema step
+      - "--api-addr=:8080"
+      - "--api-key-file=/run/cleat/api-key"      # read when present, created 0600 when not, never printed
+    volumes: [ "cleat-api-key:/run/cleat" ]
+    depends_on:
+      app-role: { condition: service_completed_successfully }
+      key-dir:  { condition: service_completed_successfully }
+    healthcheck:
+      # /livez answers only once the API listener is up, and the key file is
+      # created BEFORE that listener starts, so healthy implies the file exists
+      # -- which is what the app below waits for.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/livez"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  app:
+    image: your-app
+    # A 0600 key is readable only by the user that owns it. Run this service as
+    # the worker's uid (`docker compose exec worker id -u cleat`) or copy the key
+    # once into a file this service owns (`install -m 0400 -o <app-uid>`).
+    environment:
+      CLEAT_URL: http://worker:8080
+      CLEAT_API_KEY_FILE: /run/cleat/api-key
+    volumes: [ "cleat-api-key:/run/cleat:ro" ]
+    depends_on:
+      worker: { condition: service_healthy }     # NOT the short form: the app
+                                                 # reads the file once at startup
+                                                 # and exits if it is absent
+volumes:
+  cleat-api-key:
+```
+
+Notes on the parts that are easy to get wrong:
+
+- **`/livez` is auth-exempt**, which is why the healthcheck needs no key: it is an infrastructure
+  path outside the auth middleware, and it is the same probe `docker-compose.cluster.yml` uses.
+- **`service_healthy`, not the short `depends_on: [worker]`.** The short form means
+  `service_started`; a consumer that reads the file once at startup and exits when it is absent
+  would race the worker, which creates the file only after connecting, checking the schema and
+  registering the key. The healthcheck is what makes the ordering observable.
+- **The `key-dir` one-shot is not optional on a fresh volume.** Without it the worker cannot write
+  in `/run/cleat`, and that is now refused at startup rather than discovered after a key has been
+  registered (see [`--api-key-file`](../reference/worker-config.md#--api-key-file)).
+- **The app reads the key from the volume, not from the worker's log.** Nothing in this stack greps
+  a log for a key; the file is the only place the value appears.
+- **Persist the volume.** It holds the only copy of the key: the database stores only its SHA-256.
+  If the volume is not persisted, each start registers a new live key, and the previous ones stay
+  in `admin.tenant_api_keys` until revoked.
+
+The whole snippet is **UNMEASURED** as a running stack in this repository: no container is started
+by the change that documents it. What was run is `docker compose config -q` with
+`CLEAT_APP_PASSWORD` set (syntax and interpolation only) and the same command with it unset, which
+fails naming the variable. What would measure it: `docker compose up`, then (a) the worker log shows
+the notice with the path and no `cleat_sk_` value, (b)
+`docker compose exec worker stat -c '%a' /run/cleat/api-key` prints `600`, (c) the app authenticates,
+and (d) a second `up` reuses the file.
+
+**The alternative order, for a deployment that already mints keys explicitly:** `migrate` →
+`cleat-worker --generate-api-key <tenant UUID>` (prints the key) → write the printed value to the
+path as a secret, mode `0400`, owned by the worker's user → start the worker with `--api-key-file`.
+`--generate-api-key` is unchanged and remains the right tool for admin and CI; what it does not do
+is keep the value out of a log or a terminal, which is why the worker-owned file is the recommended
+order above.
 
 ## Production deployment checklist
 

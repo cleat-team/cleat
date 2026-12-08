@@ -47,6 +47,7 @@ var eventDataFields = map[string]func(*EventRecord) *string{
 	"ReplacedErrorMsg": func(r *EventRecord) *string { return &r.ReplacedErrorMsg },
 	"Message":          func(r *EventRecord) *string { return &r.Message },
 	"LogKV":            func(r *EventRecord) *string { return &r.LogKV },
+	"Caller":           func(r *EventRecord) *string { return &r.Caller },
 }
 
 // RedactEventRecordForEgress returns a copy of rec with every data-bearing
@@ -73,8 +74,8 @@ func RedactEventRecordsForEgress(recs []EventRecord) []EventRecord {
 	return out
 }
 
-// RedactWorkflowInstanceForEgress returns a copy of wf with its Input, Result
-// and Error redacted. It is NOT applied to the data-plane reads of a workflow;
+// RedactWorkflowInstanceForEgress returns a copy of wf with its Input, Result,
+// Error and (when the listing carried it) State values redacted. It is NOT applied to the data-plane reads of a workflow;
 // a caller asks for it (the dashboard does, cleat#3581).
 func RedactWorkflowInstanceForEgress(wf WorkflowInstance) WorkflowInstance {
 	if len(wf.Input) > 0 {
@@ -82,5 +83,15 @@ func RedactWorkflowInstanceForEgress(wf WorkflowInstance) WorkflowInstance {
 	}
 	wf.Result = Redact(wf.Result)
 	wf.Error = Redact(wf.Error)
+	if len(wf.State) > 0 {
+		// A listing that asked for State (cleat#4541) shows what GET .../query shows, and that route redacts
+		// each VALUE with Redact (queryValueFor in cmd/cleat-worker) and leaves the key alone. A copy, so the
+		// caller's map is not rewritten under it.
+		state := make(map[string]string, len(wf.State))
+		for k, v := range wf.State {
+			state[k] = Redact(v)
+		}
+		wf.State = state
+	}
 	return wf
 }

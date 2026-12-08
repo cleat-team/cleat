@@ -55,6 +55,11 @@ var goFixtureExpectations = map[string]string{
 	// this fixture. It must verify cleanly -- if it does not, the directive is
 	// not being read from imported packages again.
 	"dagguest": "",
+	// cleat#4538: the guest of the real-worker test of dagrun.Run -- hooks that call PollCancellation and PollSignal inside closures, children started with
+	// ParentClosePolicyTerminate. Must verify cleanly.
+	"dagrunreal": "",
+	// cleat#4691: the guest of the real-worker determinism test for a cancel poll after a resume. Must verify cleanly.
+	"cancelpollreplay": "",
 	// cleat#1983: the same shape one level over -- its only route to the five
 	// host calls the agent loop makes is cleat/agentworkflow's //cleat:require
 	// directive. It must verify cleanly, and the import check in
@@ -111,10 +116,16 @@ var goFixtureExpectations = map[string]string{
 	"updatedispatch": "",
 	// cleat#4511: one long AwaitSignals in a loop, with an update handler. One entry point, one host call each, so it must verify cleanly.
 	"updatelongwait": "",
+	// cleat#4539: an update handler and one WaitForEvent against a claim-shaped plugin (and, with {"mode":"own"}, the same two rows written by hand). Must verify cleanly.
+	"updatewaitforevent": "",
 	// cleat#4611: update handlers returning JSON, plain text and an error, with a run counter. Must verify cleanly.
 	"updateresults": "",
 	// cleat#4611: the same handlers, waiting for a signal so an update can arrive through the API. Must verify cleanly.
 	"updateresultswait": "",
+	// cleat#4546: update handlers that publish query state and return, dispatched once, so a test can read when the state reached the store. Must verify cleanly.
+	"updatestate": "",
+	// cleat#4546: a long-running run with update handlers that publish query state (one slow, one counting), for the real-worker test. Must verify cleanly.
+	"updatewindow": "",
 	// cleat#4618: creates a promise and awaits it for five minutes, so a test can settle it through the API. Must verify cleanly.
 	"promisewait": "",
 	// cleat#4621: waits (promise, signal, sleep) for longer than MySQL's TIMESTAMP range. Must verify cleanly.

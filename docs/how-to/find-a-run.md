@@ -29,22 +29,218 @@ long segment is found by what it published at the segment before.
 | | |
 |---|---|
 | **Match** | Exact. Key and value are both compared as written, so `ORDER_ID` is not `order_id` and `Open` is not `open`, on every database. |
-| **Several pairs** | `?state.order_id=123&state.status=open` selects runs that published **both**. At most **4** pairs; a fifth is a `400`. |
+| **Several pairs** | `?state.order_id=123&state.status=open` selects runs that published **both**. At most **4** conditions in all, counting the operators below; a fifth is a `400`. |
 | **A repeated key** | `?state.a=1&state.a=2` is a `400`, because no run can satisfy both. |
 | **An empty value** | `?state.status=` selects runs that published an empty status. A run that published no `status` at all is not selected. |
 | **A bare `state=`** | A `400`: the parameter needs a key, `state.<key>=<value>`. |
 | **Other filters** | They compose: `?state.order_id=123&status=ready&def_name=process-order`. |
 | **Scope** | Your tenant only. On PostgreSQL the statement names the tenant itself, so this holds even on a connection that bypasses row-level security; SQL Server applies its policy to every connection, and MySQL keeps each tenant in its own database. |
-| **Paging** | `limit` and `offset` work as on the plain listing, and `X-Total-Count` counts the filtered set. |
+| **Paging** | `limit` and `offset` work as on the plain listing, and `X-Total-Count` counts the filtered set. To walk a listing that is changing, [page by cursor](#order-oldest-first-and-page-by-cursor) instead. |
 
 The dashboard's **Workflows** page has a box for the same thing: type `order_id=123`,
 press Enter or **Search**, and **Clear** to go back. A value may contain `=`; spaces
 around the key and value are trimmed (use the API for a value with leading or trailing
 spaces).
 
+### Not equal, one of, none of
+
+Three more forms select by what a run published, and they combine with `state.<key>` and
+with each other:
+
+| parameter | selects |
+|---|---|
+| `state_ne.<key>=<value>` | runs that did **not** publish that value for the key |
+| `state_in.<key>=a&state_in.<key>=b` | runs that published the key with **any** of the values |
+| `state_not_in.<key>=a&state_not_in.<key>=b` | runs whose value for the key is **none** of them |
+
+```bash
+# every open order that is not assigned to alice or bob
+curl "http://localhost:8080/api/workflows?def_name=order&state.status=open&state_not_in.assignee=alice&state_not_in.assignee=bob"
+```
+
+**`state_ne` and `state_not_in` include a run that never published the key.** They are the
+complement of `state.<key>` and `state_in.<key>`: a run is on one side or the other, so the
+`X-Total-Count` of `state.status=open` and of `state_ne.status=open` add up to every run the
+other filters select. That is the property to rely on, and it is why a run with no `status` at
+all is in the `state_ne.status=open` answer. (On a deployment that seals payloads, a run whose
+state would not open is on neither side: it is counted in `X-Query-State-Unreadable` and never
+matched.)
+
+**"Published, and different"** (the key is there, with some other value) is not one parameter.
+Ask for the state and drop the runs without the key:
+
+```bash
+curl "http://localhost:8080/api/workflows?state_ne.status=open&include=state&state_keys=status"
+# keep the items whose "state" has a "status"
+```
+
+or use `state_in.status=` over the values the key can hold.
+
+- **A set has at least one value.** The Python client refuses an empty one (`ValueError`), and so
+  does the store: an empty set read as "no condition" would be every run.
+- **A set is a repeated parameter.** A comma in a value is part of the value: `state_in.note=a,b`
+  is one value, `a,b`. A set holds at most **20** values; a 21st is a `400`.
+- **`state_ne.<key>` takes one value.** Giving it twice is a `400` that says to use
+  `state_not_in.<key>`.
+- **A parameter that starts `state_` and is not one of these is a `400`**, not ignored
+  (`state_nee.status=open` would otherwise be a wider answer read as a narrow one).
+- **Exact, as `=` is.** Key and value are compared as written, case-sensitively, on every
+  database. `state_in.status=Open` does not select `open`.
+- **On PostgreSQL the index still helps `state_in`.** It is an OR of the containment test the
+  index serves. `state_ne` and `state_not_in` are negations and read the rows, as an unindexed
+  `state.<key>` does.
+- **On a deployment that seals payloads** the operators are answered in the worker, over the
+  same window and with the same headers as `state.<key>` (next sections). With the window off
+  they are a `422`, as `state.<key>` is.
+
+### Get each run's state in the same request
+
+`include=state` puts what each run published in its `state` field, so a page of a list is one
+request instead of one more per run:
+
+```bash
+curl "http://localhost:8080/api/workflows?def_name=order&include=state&limit=50"
+curl "http://localhost:8080/api/workflows?def_name=order&state_keys=status,assignee"   # only these keys
+```
+
+```json
+[{"id": "…", "status": "ready", "state": {"status": "open", "assignee": "alice"}, …}]
+```
+
+- It is the state the filters see: **what the run had published when its last segment ended**,
+  the same as `GET /api/workflows/{id}/query` answers for that run. A page of 50 is one request,
+  not 51.
+- `state_keys` takes a comma-separated list (a published key is only ever
+  `[a-zA-Z0-9._-]`, so a comma cannot be part of one) and can be given more than once; at most
+  50 keys. It implies `include=state`. A key the run did not publish is absent from its `state`,
+  not present and empty.
+- A run that published nothing has **no `state` field**. A run whose stored state could not be
+  read (a sealed value whose key is gone) has `"state_unreadable": true` instead, so "published
+  nothing" and "could not read" are told apart.
+- Without `include` or `state_keys` the response is exactly what it was: no `state` field.
+- `redact=true` redacts each value as `GET …/query?redact=true` does, and leaves the key alone.
+- **The count does not change.** `X-Total-Count` is over the same filter.
+
+**A page of state has a size limit: 16 MiB in all, keys and values.** Nothing bounds one run's
+state to less than a single value (2 MiB by default), so a page of 1,000 runs could be gigabytes.
+Over the limit the answer is a **`422`** that says how many runs it had read and to ask for fewer
+runs with `limit`, or fewer keys with `state_keys`. It is never a short page. The worker stops
+reading at the run that passes the limit, so the rest of the page is not loaded first. The limit is
+fixed; it is not a flag.
+
+### Read state at least as new as one you have seen
+
+A run's published state moves as its workflow runs, and a reader that has seen one answer sometimes needs the
+next one to be no older. Every run carries a **`state_version`**: a number that goes up by one each time a write
+changes what the run published, starting at `0` for a run that has published nothing (but see the note on sealed deployments below, where that is not so). It is on:
+
+- `GET /api/workflows/{id}` (the run), as `state_version`;
+- `GET /api/workflows/{id}/query`, in the body and in the `X-State-Version` header, for the single-key and the
+  all-keys forms;
+- each item of `GET /api/workflows?include=state` (or `state_keys`), beside its `state`. A list that asked for no
+  state carries no version, so an existing response is unchanged.
+
+To read a state at least as new as one you have already seen, pass the version back:
+
+```bash
+curl "http://localhost:8080/api/workflows/$ID/query?min_state_version=3"             # waits up to 5 s
+curl "http://localhost:8080/api/workflows/$ID/query?min_state_version=3&wait_ms=500" # waits up to 0.5 s
+curl "http://localhost:8080/api/workflows/$ID?min_state_version=3&wait_ms=0"         # reads once, never waits
+```
+
+- **`wait_ms`** is how long the worker waits: default 5000, at most 30000 (more is a `400`), and `0` reads once.
+- **It answers as soon as the version is reached**, not when the wait ends. The worker checks the run's row every 10 ms
+  at first, backing off to every 100 ms.
+- **`409` with `detail: state_version_not_reached`** means the wait ended with the run still below the version and
+  still able to publish: ask again. The body carries the `state_version` the run is at.
+- **`409` with `detail: state_version_unreachable`** means the run has finished (done, failed, dead-lettered,
+  terminated or cancelled) below that version, so no write can follow and asking again will never help. This answer
+  is immediate; it does not wait out the bound. A run that is still running its defers (`terminating`) can still write,
+  and is waited on.
+- **`429` with `detail: state_version_waiters_exceeded` and `Retry-After: 1`** means this worker is already holding as
+  many waits as it allows (256). It says nothing about the run. The limit is a constant, not a flag.
+- **`404`** is a run that does not exist; a malformed number is a `400`.
+
+**What the number promises, and what it does not.** It never goes down. A version at or above `n` means the state you read
+is at least as new as the state that had version `n`. The worker reads the version *before* the state it reports beside it,
+so the state can be newer than the version, never older. It says nothing about gaps, and two equal versions are not a claim
+that two reads saw equal state (a write that stores the same value does not move it). It is per run: a run continued as new
+is a new run with its own version, starting at `0`. It is not a cursor across runs, and a list cannot wait on one.
+
+**On a PostgreSQL deployment that seals payloads (`--encrypt-sensitive-payloads`), the version moves on every write that stores
+state, whether or not the state changed.** Each write seals the state afresh with a random nonce, so the database cannot tell a
+repeated state from a new one, and the version then counts writes and not changes. Three sentences above read differently there:
+a write of the same state moves the version (every end of a segment writes the state, so the version rises at each one even if
+nothing was published); a run that published `{}` reads `1`, not `0`; and the upgrade that added the column set `1` on every run
+holding sealed state, whatever it held. What stays true is the part a wait needs: the version never goes down, and
+`min_state_version=n` still means "at least as new as version `n`", in the safe direction, because the version can only run ahead
+of the content. **Do not read "the version changed" as "the state changed" on such a deployment.** MySQL and SQL Server do not
+seal query state and compare the stored values, so on them the rules above hold as written.
+
+The Go client reads it with `GetWorkflowStateVersioned` (the refusals are `ErrStateVersionNotReached` and
+`ErrStateVersionUnreachable`) and the Python client with `query_with_version(run_id, min_state_version=…, wait_ms=…)`
+(branch on `CleatAPIError.detail`).
+
 PostgreSQL, MySQL and SQL Server answer the same questions the same way. Only
 PostgreSQL has a documented index for it, below, and only PostgreSQL can seal the state
 (next section).
+
+### Order oldest first, and page by cursor
+
+A listing is newest first. Two parameters change that, and a third pages without the shift an
+`offset` has:
+
+| parameter | |
+|---|---|
+| `order_by=created_at` | The only order there is, and what you get without it. Naming it asks for a cursor in the response (below). |
+| `direction=asc` or `desc` | `desc` (newest first) is the default; `asc` is oldest first. Runs created at the same instant are ordered by id in the same direction, so the order is total and the second half of a tie is never skipped. Anything else is a `400`. |
+| `cursor=<X-Next-Cursor>` | The page after the one that sent it. |
+
+```bash
+# the oldest 100 runs of a definition, then the next 100, until there is no cursor
+curl -si "http://localhost:8080/api/workflows?def_name=order&order_by=created_at&direction=asc&limit=100"
+#   X-Next-Cursor: eyJ2IjoxLCJ0IjoiMjAyNi0xMS0z…
+curl -s  "http://localhost:8080/api/workflows?def_name=order&order_by=created_at&direction=asc&limit=100&cursor=eyJ2IjoxLCJ0Ijoi…"
+```
+
+- **A cursor is a position, not a count.** It is the creation time and id of the last run on the
+  page. A run that arrives at the front of the listing while you are paging does not move the page
+  after it, where an `offset` page would repeat a run or skip one. `X-Total-Count` is still the total
+  of the filter, not what is left.
+- **`X-Next-Cursor` is sent on a page as long as `limit`**, when the request named an order,
+  a direction or a cursor. A shorter page is the last one and carries none. A last page of exactly
+  `limit` runs carries a cursor whose page is empty; that is how it says there are no more.
+- **A cursor belongs to one listing.** Use it with the same filters and the same `direction`, as the
+  same caller. `limit`, `include`, `state_keys` and `redact` may change between pages. A cursor
+  with another filter or direction, or another tenant's, is a `400` that says so; so is a cursor
+  with an `offset`, and so is one the worker did not issue. Treat it as opaque: it is not a format to
+  build by hand or to keep across versions.
+- **A deployment that seals payloads** answers a state filter over a window of recent runs, newest
+  first, paged by `offset` ([next section](#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window)).
+  `direction=asc` and `cursor` are a `422` there, because "oldest first" and "after this run" would
+  only be true of the window.
+
+**Ordering by a published state key is not supported yet**, and `order_by=state.<key>` (or any
+value but `created_at`) is a `400` that says so. It is not an oversight: no database has an index
+for a published value, so the sort reads every run the other filters leave, and two of the three are
+slow at that. Measured 2026-11-30 on one laptop, 250,000 runs for one tenant, a page of 50, medians
+of 7 runs: PostgreSQL 46 ms, MySQL 580 ms, SQL Server 340 ms with about 100 bytes of state per run, and
+74 ms, 1.7 s and 1.5 s with 4 KB. The same sort is also wrong for a long value on two of them: MySQL
+orders by only the first 1,024 bytes of a value, and SQL Server reads nothing for a published value over
+4,000 characters, so such a run would sort as having none. The table, the statements that produce it, and the ways an indexed sort could be
+built are in [cleat#4647](https://github.com/cleat-team/cleat/issues/4647).
+
+If an app needs its own field as the order, order the filtered page it fetched:
+
+```python
+page = client.list_page(def_name="intake", state={"queue": "review"}, include_state=True, limit=100)
+runs = sorted(page.runs, key=lambda r: r["state"]["submitted_at"])   # ISO-8601 text sorts as time
+```
+
+That orders one page, not the whole filtered set. To order the whole set, page through it by cursor
+and sort what you collected, or use `created_at` if the run's own creation time is the order you want.
+In Python, `list_page` takes `order_by`, `direction` and `cursor` and returns `.runs`, `.total` and
+`.next_cursor`; `list` is unchanged.
 
 ### A deployment that seals payloads is searched in the worker, over a window
 

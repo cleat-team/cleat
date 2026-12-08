@@ -59,7 +59,7 @@ func TestResolveCall_StatusCodeDecidesTheOutcome(t *testing.T) {
 				t.Fatalf("parseAmbiguityLookup: %v", err)
 			}
 			c := &dbServiceCaller{
-				serviceEndpoints: map[string]string{"payment": srv.URL},
+				serviceEndpoints: endpointsFor(map[string]string{"payment": srv.URL}),
 				ambiguityLookup:  lookups,
 				egress:           allowLoopbackForTest(),
 			}
@@ -103,7 +103,7 @@ func TestResolveCall_UnconfiguredOperationCannotSay(t *testing.T) {
 		t.Fatalf("parseAmbiguityLookup: %v", err)
 	}
 	c := &dbServiceCaller{
-		serviceEndpoints: map[string]string{"payment": srv.URL},
+		serviceEndpoints: endpointsFor(map[string]string{"payment": srv.URL}),
 		ambiguityLookup:  lookups,
 		egress:           allowLoopbackForTest(),
 	}
@@ -126,8 +126,10 @@ func TestResolveCall_UnconfiguredOperationCannotSay(t *testing.T) {
 }
 
 // TestResolveCall_BodyIsLimited pins that a pathological lookup response
-// cannot exhaust memory -- the same 1MB cap forwardToService already applies
-// to an ordinary call's response.
+// cannot exhaust memory -- the default response-body cap forwardToService
+// already applies to an ordinary call's response. A declaration with
+// max_response_bytes uses its own limit here too (cleat#4515 S2b); this test's
+// declarations take the default.
 func TestResolveCall_BodyIsLimited(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -141,7 +143,7 @@ func TestResolveCall_BodyIsLimited(t *testing.T) {
 		t.Fatalf("parseAmbiguityLookup: %v", err)
 	}
 	c := &dbServiceCaller{
-		serviceEndpoints: map[string]string{"payment": srv.URL},
+		serviceEndpoints: endpointsFor(map[string]string{"payment": srv.URL}),
 		ambiguityLookup:  lookups,
 		egress:           allowLoopbackForTest(),
 	}
@@ -156,4 +158,34 @@ func TestResolveCall_BodyIsLimited(t *testing.T) {
 	if len(resp) != 1<<20 {
 		t.Errorf("response length = %d, want the 1MB cap (%d)", len(resp), 1<<20)
 	}
+}
+
+// TestResolveCall_ARedirectIsNotFollowedAndCannotSay: a redirect to a host
+// that answers 404 must not read as "not sent" from a host that was never
+// sent the call. Mutant 3: remove CheckRedirect from ResolveCall -> NotSent.
+func TestResolveCall_ARedirectIsNotFollowedAndCannotSay(t *testing.T) {
+	lookups, err := parseAmbiguityLookup("payment.charge=payment.get_by_key")
+	if err != nil {
+		t.Fatalf("parseAmbiguityLookup: %v", err)
+	}
+	t.Run("redirect to a 404", func(t *testing.T) {
+		b := newCountingServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+		a := redirectingServer(t, http.StatusFound, b.URL)
+		c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"payment": a.URL}), ambiguityLookup: lookups, egress: allowLoopbackForTest()}
+		_, outcome, err := c.ResolveCall(context.Background(), "payment", "charge", "key-abc")
+		if err != nil || outcome != engine.AmbiguityCannotSay {
+			t.Errorf("outcome %v err %v, want CannotSay and nil", outcome, err)
+		}
+		if b.count() != 0 {
+			t.Errorf("the redirect target received %d request(s)", b.count())
+		}
+	})
+	t.Run("known positive: a direct 404 is NotSent", func(t *testing.T) {
+		a := newCountingServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+		c := &dbServiceCaller{serviceEndpoints: endpointsFor(map[string]string{"payment": a.URL}), ambiguityLookup: lookups, egress: allowLoopbackForTest()}
+		_, outcome, _ := c.ResolveCall(context.Background(), "payment", "charge", "key-abc")
+		if outcome != engine.AmbiguityNotSent {
+			t.Errorf("outcome %v, want NotSent", outcome)
+		}
+	})
 }

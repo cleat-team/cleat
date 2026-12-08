@@ -1,6 +1,6 @@
 [package]
 name = "cleat-test"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 description = "Test environment for cleat workflows — mock HostCalls for deterministic native testing"
 publish = false
