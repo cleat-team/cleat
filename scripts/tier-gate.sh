@@ -35,7 +35,9 @@
 #                                            the full test list of every OTHER tier1 package
 #                                            -- no gaps or dupes on either side
 #   scripts/tier-gate.sh --list-shard I/N   print what shard I/N would run, then exit
-#   scripts/tier-gate.sh --self-test        offline check of the sharding logic itself
+#   scripts/tier-gate.sh --self-test        offline check of the sharding logic, and of
+#                                            the classifier for a go test that exits
+#                                            non-zero with no failing test (cleat#4419)
 #
 # Sharding (cleat#2081). Shards 1..N-1 partition ./engine/...'s top-level tests by
 # a stable hash of the test name; shard N runs every other tier-1 package plus the
@@ -702,6 +704,52 @@ $part"
   return 0
 }
 
+# classify_no_test_failure LOGFILE: go test exited non-zero and no test failed. Say WHY,
+# from the package's own output, one message per line on stdout; the caller fail()s each.
+#
+# CLAUDE.md records that "did not build" and "ran out of time" give the same -json numbers.
+# A Go runtime abort gives them too, and this gate used to report one as a build error
+# (cleat#4419, Tier 1 run 45136386931, rest shard 4/4: 2917 tests, none failed, ended by
+# `fatal error: invalid pointer found on stack`). Classes, each quoting its FIRST matching
+# line in file order:
+#   timed out        ^panic: test timed out
+#   runtime abort    ^fatal error:   or   ^runtime: bad pointer in frame
+#   panic, no test   ^panic:  that is not the timeout (TestMain, init, or a goroutine a test
+#                    started: testing's recover never runs, so there is no --- FAIL)
+#   did not build    the unchanged message, when no class above matched, OR when a package
+#                    says [build failed] / [setup failed]. Both are go test's own per-package
+#                    failure markers. A bare "# pkg" header is NOT used: go test also prints
+#                    one above build WARNINGS (cgo) for a package that built.
+# More than one class can be present (one package aborts, another fails to build), so each
+# class found is reported and none is chosen silently.
+#
+# Anchoring at column 0 keeps t.Log output out: go test indents it
+# ("    x_test.go:5: fatal error: ..."). It does NOT keep out a test that writes one of these
+# strings to stdout with fmt.Print, which reaches the log at column 0 and matches. That can
+# only ADD a message to a run that is already red, never remove one, so it is accepted.
+classify_no_test_failure() {
+  local log="$1" line found=0
+  line=$(grep -m1 -E '^panic: test timed out' "$log" 2>/dev/null)
+  if [ -n "$line" ]; then
+    echo "the test binary timed out, not a build error -- first line: \"$line\""
+    found=1
+  fi
+  line=$(grep -m1 -E '^(fatal error:|runtime: bad pointer in frame)' "$log" 2>/dev/null)
+  if [ -n "$line" ]; then
+    echo "the Go runtime aborted the test binary, not a build error -- first line: \"$line\""
+    found=1
+  fi
+  line=$(awk '/^panic: / && !/^panic: test timed out/ { print; exit }' "$log" 2>/dev/null)
+  if [ -n "$line" ]; then
+    echo "a panic outside any test killed the test binary, not a build error -- first line: \"$line\""
+    found=1
+  fi
+  if [ "$found" = "0" ] || grep -qE '\[(build|setup) failed\]' "$log" 2>/dev/null; then
+    echo "build/module error, not a test failure"
+  fi
+  return 0
+}
+
 if [ "$SELF_TEST" = "1" ]; then
   st_fail() { echo "tier-gate --self-test: FAIL: $*" >&2; ST_FAILED=1; }
   ST_FAILED=0
@@ -807,6 +855,82 @@ $part"
     st_fail "verify_bucket_coverage failed a clean, deduplicated 3-name list -- known-positive did not pass"
   fi
   rm -f /tmp/vbc-out2.$$
+
+  # --- classify_no_test_failure (cleat#4419) ---------------------------------------
+  CLS_F=$(mktemp "${TMPDIR:-/tmp}/tiergate-cls.XXXXXX") || { echo "tier-gate --self-test: mktemp failed" >&2; exit 2; }
+  CLS_B="build/module error, not a test failure"
+  TAB=$'\t'
+  cls_case() { printf '%s\n' "$1" > "$CLS_F"; CLS_OUT=$(classify_no_test_failure "$CLS_F"); }
+  cls_has() { case "$CLS_OUT" in *"$2"*) ;; *) st_fail "classifier case $1: output lacks [$2]: $CLS_OUT" ;; esac; }
+  cls_lacks() { case "$CLS_OUT" in *"$2"*) st_fail "classifier case $1: output has [$2]: $CLS_OUT" ;; esac; }
+  cls_eq() { [ "$CLS_OUT" = "$2" ] || st_fail "classifier case $1: output is not exactly [$2]: $CLS_OUT"; }
+
+  RT_LINE='runtime: bad pointer in frame github.com/cleat-team/cleat/engine.(*wasmtimeBackend).registerWasiDeterminismImports at 0x1142fbefcc70: 0x215'
+  # 1. known positive: real lines from Tier 1 run 45136386931, rest shard 4/4
+  cls_case "=== RUN   TestX
+$RT_LINE
+fatal error: invalid pointer found on stack
+
+runtime stack:
+runtime.throw({0x2c5a8a2?, 0x3be1bd8?})
+FAIL${TAB}github.com/cleat-team/cleat/cmd/cleat-worker${TAB}180.838s"
+  cls_eq 1 "the Go runtime aborted the test binary, not a build error -- first line: \"$RT_LINE\""
+  # 2. fatal with no runtime: line
+  cls_case "fatal error: concurrent map writes
+FAIL${TAB}p${TAB}1.0s"
+  cls_has 2 'Go runtime aborted'; cls_has 2 '"fatal error: concurrent map writes"'; cls_lacks 2 "$CLS_B"
+  # 3. timeout
+  cls_case "panic: test timed out after 10m0s
+FAIL${TAB}github.com/cleat-team/cleat/engine${TAB}600.038s"
+  cls_has 3 'timed out'; cls_has 3 '"panic: test timed out after 10m0s"'
+  cls_lacks 3 'Go runtime aborted'; cls_lacks 3 'panic outside'; cls_lacks 3 "$CLS_B"
+  # 4. plain build failure, unchanged
+  cls_case "# github.com/x/y
+./a.go:3:2: undefined: foo
+FAIL${TAB}github.com/x/y [build failed]"
+  cls_eq 4 "$CLS_B"
+  # 5. module error, no marker
+  cls_case "main module (github.com/x) does not contain package github.com/x/z"
+  cls_eq 5 "$CLS_B"
+  # 6. build failure beside an abort: both reported, abort first
+  cls_case "fatal error: concurrent map writes
+FAIL${TAB}p${TAB}1.0s
+FAIL${TAB}github.com/x/y [build failed]"
+  cls_eq 6 "the Go runtime aborted the test binary, not a build error -- first line: \"fatal error: concurrent map writes\"
+$CLS_B"
+  # 7. anchoring negative control: indented / non-column-0 lines must not match
+  cls_case "    x_test.go:5: fatal error: not really
+--- PASS: TestX (0.00s)
+panic({0x10df7f0?, 0xac66d0?})
+${TAB}panic: nested
+FAIL${TAB}p${TAB}1.0s"
+  cls_eq 7 "$CLS_B"
+  # 8. panic outside any test
+  cls_case "=== RUN   TestX
+panic: boom
+
+goroutine 7 [running]:
+FAIL${TAB}p${TAB}0.1s"
+  cls_has 8 'panic outside any test'; cls_has 8 '"panic: boom"'; cls_lacks 8 "$CLS_B"; cls_lacks 8 'timed out'
+  # 9. timeout with its own goroutine dump: exactly the one timeout line
+  cls_case "panic: test timed out after 10m0s
+running tests:
+${TAB}TestX (10m0s)
+goroutine 1 [running]:
+panic({0x1, 0x2})
+FAIL${TAB}p${TAB}600s"
+  cls_eq 9 "the test binary timed out, not a build error -- first line: \"panic: test timed out after 10m0s\""
+  # 10. [setup failed] beside an abort: the marker must add the build message
+  cls_case "fatal error: concurrent map writes
+FAIL${TAB}github.com/x/y [setup failed]"
+  cls_eq 10 "the Go runtime aborted the test binary, not a build error -- first line: \"fatal error: concurrent map writes\"
+$CLS_B"
+  # 11. empty log and a missing file: never silent
+  cls_case ""
+  cls_eq 11a "$CLS_B"
+  CLS_OUT=$(classify_no_test_failure "$CLS_F.missing")
+  cls_eq 11b "$CLS_B"
+  rm -f "$CLS_F"
 
   if [ "$ST_FAILED" = "1" ]; then
     echo "tier-gate --self-test: FAILED" >&2
@@ -1459,11 +1583,20 @@ if [ "$TEST_RC" != "0" ]; then
     fail "tier 1 has $FAILN failing test(s)"
     grep -B1 -A6 -- '--- FAIL' "$LOG" | head -60
   else
-    # go test exited non-zero with no test-level failure: a build error, a module
-    # resolution error, or a panic outside a test. Do not report this as "0 failing
-    # tests" -- the first draft did, and it hid a whole module going untested.
-    fail "go test exited $TEST_RC with no failing test -- build/module error, not a test failure"
-    grep -E '^(FAIL|#|.*cannot find|.*does not contain|panic:)' "$LOG" | head -20
+    # go test exited non-zero with no test-level failure. Do not report this as "0 failing
+    # tests" -- the first draft did, and it hid a whole module going untested. Nor as a build
+    # error when it was not one (cleat#4419): classify_no_test_failure says which.
+    # The fail below the loop keeps this branch red if the classifier ever prints nothing
+    # (an early return, a substitution that did not start, a piped while whose fail() ran in
+    # a subshell). Without it FAILED stays 0 and a non-zero go test reaches "tier 1 green".
+    # No self-test can reach this call site, so it is closed by construction.
+    cls_n=0
+    while IFS= read -r cls_msg; do
+      fail "go test exited $TEST_RC with no failing test -- $cls_msg"
+      cls_n=$((cls_n+1))
+    done < <(classify_no_test_failure "$LOG")
+    [ "$cls_n" -gt 0 ] || fail "go test exited $TEST_RC with no failing test -- unclassified (classify_no_test_failure printed nothing; read the lines below)"
+    grep -E '^(FAIL|#|.*cannot find|.*does not contain|panic:|fatal error:|runtime: bad pointer in frame)' "$LOG" | head -20
   fi
 fi
 
