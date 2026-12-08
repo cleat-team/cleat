@@ -60,7 +60,7 @@ func TestPluginNamesAreReadFromTheBuild(t *testing.T) {
 		{"literal", "audit-log,notifications", ""},
 		{"constname", "audit-log", ""},
 		{"typedclient", "audit-log,email-notify,notifications,typed-helper", ""},
-		{"helperpkg", "helper-plugin", "github.com/cleat-team/cleat/testdata/plugindeps/helperpkg/helper.NotifyNamed"},
+		{"helperpkg", "helper-plugin", "helper.NotifyNamed"},
 		{"localvar", "local-single,own-package", "c.Call,f.Call"},
 		{"nonliteral", "audit-log", "h.PluginCall,h.PluginCallStreaming"},
 		{"waitfor", "webhook-ingest", "h.WaitForEvent"},

@@ -628,8 +628,8 @@ func collectHostCallsCalls(result *analyzer.AnalysisResult, fd *analyzer.FuncDec
 		for _, u := range ref.Summary.PluginUnresolved {
 			info.UnresolvedPlugins = append(info.UnresolvedPlugins, UnresolvedPlugin{
 				File: filepath.Base(fd.Pkg.Fset.Position(ref.Pos).Filename),
-				Call: ref.Fn.FullName(),
-				Expr: "a plugin call inside it names its plugin at run time (" + u.Call + ")",
+				Call: ref.Fn.Pkg().Name() + "." + ref.Fn.Name(),
+				Expr: "plugin chosen inside it (" + u.Call + ")",
 			})
 		}
 		for _, o := range ref.Summary.Opaque {

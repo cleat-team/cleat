@@ -113,7 +113,7 @@ func TestPluginDepsFileSets(t *testing.T) {
 	t.Run("rust: src only, not bin or tests", func(t *testing.T) {
 		dir := t.TempDir()
 		writeTree(t, dir, map[string]string{
-			"src/lib.rs":      `fn f(h: &H) { h.plugin_call("in-lib", "x", "{}"); }`,
+			"src/lib.rs":      "fn f(h: &H) { h.plugin_call(\"in-lib\", \"x\", \"{}\"); }\n// h.plugin_call(\"in-comment\", \"x\", \"{}\")\n",
 			"src/sub/mod.rs":  `fn g(h: &H) { h.plugin_call("in-sub", "x", "{}"); }`,
 			"src/bin/tool.rs": `fn main(h: &H) { h.plugin_call("in-bin", "x", "{}"); }`,
 			"tests/it.rs":     `fn t(h: &H) { h.plugin_call("in-tests", "x", "{}"); }`,
@@ -130,7 +130,7 @@ func TestPluginDepsFileSets(t *testing.T) {
 	t.Run("java: src/main only", func(t *testing.T) {
 		dir := t.TempDir()
 		writeTree(t, dir, map[string]string{
-			"src/main/java/a/A.java": `class A { void f(HostCalls h) { h.pluginCall("in-main", "x", "{}"); } }`,
+			"src/main/java/a/A.java": "class A { void f(HostCalls h) { h.pluginCall(\"in-main\", \"x\", \"{}\"); } }\n// h.pluginCall(\"in-comment\", \"x\", \"{}\");\n",
 			"src/test/java/a/T.java": `class T { void f(HostCalls h) { h.pluginCall("in-test", "x", "{}"); } }`,
 			"build/gen/G.java":       `class G { void f(HostCalls h) { h.pluginCall("in-build", "x", "{}"); } }`,
 		})
@@ -146,7 +146,7 @@ func TestPluginDepsFileSets(t *testing.T) {
 		dir := t.TempDir()
 		writeTree(t, dir, map[string]string{
 			"App.csproj":         "<Project/>",
-			"App.cs":             `class A { void F(HostCalls h) { h.PluginCall("in-app", "x", "{}"); } }`,
+			"App.cs":             "class A { void F(HostCalls h) { h.PluginCall(\"in-app\", \"x\", \"{}\"); } }\n// h.PluginCall(\"in-comment\", \"x\", \"{}\");\n",
 			"Sub/B.cs":           `class B { void F(HostCalls h) { h.PluginCall("in-sub", "x", "{}"); } }`,
 			"obj/G.cs":           `class G { void F(HostCalls h) { h.PluginCall("in-obj", "x", "{}"); } }`,
 			"Other/Other.csproj": "<Project/>",
