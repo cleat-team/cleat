@@ -5,7 +5,6 @@ package engine
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -99,7 +98,7 @@ func TestTheSQLServerEpochProbeUnderTheApplicationRole(t *testing.T) {
 		if want := effectiveEpoch(metaEpoch, "11111111-1111-1111-1111-111111111111"); p.Next.Epoch != want || p.Next.Epoch == fallback {
 			t.Fatalf("epoch %q, want the hash %q, which differs from the fallback %q", p.Next.Epoch, want, fallback)
 		}
-		if !strings.Contains(buf.String(), fmt.Sprint("probe: allowed")) {
+		if !strings.Contains(buf.String(), "probe: allowed") {
 			t.Fatalf("no 'allowed' line: %q", buf.String())
 		}
 	})
