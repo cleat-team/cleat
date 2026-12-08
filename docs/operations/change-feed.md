@@ -2,13 +2,13 @@
 
 The route that reads the feed, `GET /api/workflows/changes`, is described in [the reference page](../reference/change-feed.md). This page is the operator's side: the switch, what writes the feed, how long it keeps rows, the cost of waiters, and what to do after a `410`.
 
-Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server has its tables and switch but is off and unread (see [SQL Server](#sql-server) below), and MySQL has its counter, switch, tables and row triggers but is off and unread too (see [MySQL](#mysql) below).
+Migration 014 (cleat#4553) creates the change feed's tables and the functions that switch it, and migration 016 installs the triggers that write them. The switch is off by default, and while it is off the route answers `409 change_feed_disabled` (READ: `migrations/postgres/014_the_change_feed_tables_exist_and_are_off.sql`, `016_the_change_feed_is_written_by_triggers.sql`). With the switch off the triggers read it and return, so a run's writes are unchanged and nothing is recorded. The feed is built for PostgreSQL first; SQL Server has its tables and switch but is off and unread (see [SQL Server](#sql-server) below), and MySQL has its counter, switch, tables, row triggers and read method, but is off and unswept (see [MySQL](#mysql) below).
 
 The design is `docs/design/change-feed.md`.
 
 ## SQL Server
 
-**SQL Server has the feed's three tenant tables and its per-database switch, and the feed is OFF. Nothing writes it, nothing reads it and nothing sweeps it on this dialect, so DO NOT SWITCH IT ON OUTSIDE A TEST.** An enabled feed that nothing sweeps grows without bound: `workflow_changes` keeps every row forever and no retention setter exists here. The statement triggers, the read method, `GET /api/workflows/changes`, the retention setter and the sweeper are all PostgreSQL-only today; the route answers `501` for a SQL Server store, exactly as before.
+**SQL Server has the feed's three tenant tables and its per-database switch, and the feed is OFF. Nothing writes it, nothing reads it and nothing sweeps it on this dialect, so DO NOT SWITCH IT ON OUTSIDE A TEST.** An enabled feed that nothing sweeps grows without bound: `workflow_changes` keeps every row forever and no retention setter exists here. None of the statement triggers, the read method, the retention setter or the sweeper exists on SQL Server (the read method exists for PostgreSQL and MySQL); `GET /api/workflows/changes` answers `501` for a SQL Server store, exactly as before.
 
 Migration 026 (cleat#4553) creates the tables and the switch; it installs no `CREATE TRIGGER`, so **nothing is produced yet**. When the trigger slice lands, a run's creation, a change of its `status` and a deletion will write one row per run per transaction, with `pos` a `rowversion`, and a claim or heartbeat will write nothing. (READ at `4a5d937b`: `migrations/mssql/026_the_change_feed_tables_exist_and_are_off.sql`.)
 
@@ -20,7 +20,7 @@ Migration 026 (cleat#4553) creates the tables and the switch; it installs no `CR
 
 ## MySQL
 
-**MySQL has the feed's counter, switch, three tenant tables and row triggers, and the feed is OFF. Nothing reads it and nothing sweeps it on this dialect, so DO NOT SWITCH IT ON OUTSIDE A TEST: an enabled feed that nothing sweeps grows without bound**, because `workflow_changes` keeps every row forever and no retention setter exists on MySQL. The read method, `GET /api/workflows/changes` and the sweeper are PostgreSQL-only today; the route answers `501` for a MySQL store, exactly as before.
+**MySQL has the feed's counter, switch, three tenant tables and row triggers, and the feed is OFF. Nothing sweeps it on this dialect, so DO NOT SWITCH IT ON OUTSIDE A TEST: an enabled feed that nothing sweeps grows without bound**, because `workflow_changes` keeps every row forever and no retention setter exists on MySQL. The read method is merged (cleat#4553's MySQL read), so `GET /api/workflows/changes` reaches a MySQL store and answers `409 change_feed_disabled` while the switch is off, rather than `501`. The sweeper and the retention setter are PostgreSQL-only today.
 
 Migration 018 (cleat#4553) creates `change_feed_switch`, `change_feed_counter`, `workflow_changes`, `workflow_change_heads` and `workflow_change_marks`, the `change_feed_capture` procedure and three row triggers on `workflow_instances`. (READ at `2e648da4`: `migrations/mysql/018_the_change_feed_counter_switch_and_triggers_exist_and_are_off.sql`.) With the switch off an emitting write takes the switch row's shared lock and then returns, so a run's writes are unchanged and nothing is recorded.
 
@@ -73,7 +73,17 @@ One machine, one container, and a shared one: this is not a production forecast.
 
 **A dropped tenant.** A MySQL tenant is a database of its own: `DropTenantDatabase` issues `DROP DATABASE IF EXISTS`, so the feed's tables go with it. There is no per-table delete and no ordering to get wrong. (READ, `engine/mysql_store.go`.)
 
-**Tier.** MySQL's feed is **tier 2**: the producers exist and are measured, and the read route, the sweeper and the retention setter do not. `tiers.yaml`'s `change-feed` entry says PostgreSQL is supported and MySQL is not, which stays substantively true while the route answers `501`.
+**Tier.** MySQL's feed is **tier 2**: the producers and the read exist and are measured; the sweeper and the retention setter do not. `tiers.yaml`'s `change-feed` entry says PostgreSQL is supported and MySQL is not. That stays true while the feed is off and unswept on MySQL, which it must be until the sweeper lands: a read that answers only `409` is not a supported feed. cleat#4553's MySQL read does not edit `tiers.yaml`.
+
+### Reading (MySQL)
+
+**Merged for MySQL: the producers, and the read (`MySQLStore.ReadChanges`, cleat#4553's MySQL read). Not merged: the sweeper and the retention setter. Do not switch the feed on: an enabled feed that nothing sweeps grows without bound.** `GET /api/workflows/changes` therefore answers `409 change_feed_disabled` on MySQL today (READ; MEASURED at the store by `TestADisabledMySQLFeedRefusesEveryRead`).
+
+* **The position is the counter.** `next` is `change_feed_counter.pos` as committed when the read ran. There is no visibility bound. The read takes no lock on the counter and is not held back by an open writer, which is held at the counter's row lock instead (MEASURED by `TestAMySQLFeedReadIsNotBlockedByAnOpenEmitterAndOmitsItsRow`).
+* **The read is pinned to `READ COMMITTED`** whatever the server's default isolation (MEASURED by `TestTheMySQLFeedReadIsPinnedAboveReadUncommitted`).
+* **Read from the primary** (UNMEASURED, inferred): the counter and `@@server_uuid` come from whichever server answers.
+* **`wait` is reachable** on MySQL with no code change, and its per-poll cost there is UNMEASURED.
+* **The epoch probe** logs `change feed epoch probe: allowed` or `change feed epoch probe: refused (MySQL error <n>) …` once per pool. A login with the grant shape of `cleat_app` takes the allowed branch (MEASURED for the shape by `TestTheMySQLEpochProbeUnderTheApplicationRolesGrantShape`; UNMEASURED for a deployed `cleat_app`). If it is refused, a restore is not detected, and `reset-epoch` (which does not exist on MySQL yet) would be needed after one.
 
 ## A sharded worker
 

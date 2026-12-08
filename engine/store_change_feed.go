@@ -1,10 +1,10 @@
 package engine
 
-// cleat#4553, slice 2: the read side of the change feed (PostgreSQL only). Slice 1 wrote the rows, with triggers; this
-// reads a page of them after a cursor. docs/design/change-feed.md sections 4 and 7 are the specification, and
+// cleat#4553, slice 2: the read side of the change feed (PostgreSQL here; MySQL's read is engine/mysql_change_feed_read.go). Slice 1 wrote the rows, with
+// triggers; this reads a page of them after a cursor. docs/design/change-feed.md sections 4 and 7 are the specification, and
 // docs/reference/change-feed.md says what a consumer may rely on.
 //
-// THE ONE RULE OF THE READ: a page holds only rows whose transaction is older than every transaction still open on the
+// ON POSTGRESQL, THE ONE RULE OF THE READ: a page holds only rows whose transaction is older than every transaction still open on the
 // cluster (xid < pg_snapshot_xmin(pg_current_snapshot())), and `next` never passes that bound. A writer's row is
 // inserted before it commits, so a position the database could hand out to a transaction that has not committed yet
 // would be skipped for ever by a consumer that moved past it. The bound is read in the SAME statement as the rows, from
@@ -30,6 +30,9 @@ import (
 
 // ChangeFeedPosition is a place in the feed: the transaction id (xid8) of the writer and the row's sequence within the
 // outbox. Compared as (XID, Seq), never as text.
+//
+// On PostgreSQL XID is the writer's xid8 and Seq the outbox sequence. On MySQL XID is change_feed_counter.pos and Seq is always 0 (a counter position needs no
+// second key).
 type ChangeFeedPosition struct {
 	XID uint64
 	Seq int64
@@ -70,10 +73,13 @@ type ChangeFeedRead struct {
 	MaxStateBytes int // 0 = no budget
 
 	// afterPage, when non-nil, is called once per read after the scan stops and before `next` is computed, with the
-	// bound and high-water the statement itself returned and the number of rows OPENED. Only engine tests set it.
+	// bound and high-water the statement itself returned and the number of rows OPENED. On MySQL, bound and hi are both the counter value the statement
+	// read (there is no visibility bound). Only engine tests set it.
 	afterPage func(bound, hi uint64, opened int)
 	// wrapRows, when non-nil, wraps the statement's result set before the scan loop reads it. Only engine tests set it.
 	wrapRows func(feedRowSource) feedRowSource
+	// mysqlIdentitySQL, when non-empty, replaces the MySQL epoch probe's statement (`SELECT @@server_uuid`). PostgreSQL ignores it. Only engine tests set it.
+	mysqlIdentitySQL string
 }
 
 // feedRowSource is the part of *sql.Rows the scan loop uses.
@@ -99,14 +105,15 @@ var ErrChangeFeedCursorExpired = errors.New("change_feed_cursor_expired")
 // answers 501 there. (READ at 7a60a886; migration 026 is this change and adds no CREATE TRIGGER, so this paragraph is
 // true of it too.)
 
-// MYSQL HAS THE COUNTER, SWITCH, TABLES AND ROW TRIGGERS, AND NOTHING ELSE YET (cleat#4553, the producers half).
+// MYSQL HAS THE COUNTER, SWITCH, TABLES, ROW TRIGGERS AND THE READ, AND NO SWEEPER (cleat#4553: producers, then the read).
 // migration 018 creates change_feed_counter, change_feed_switch, workflow_changes, workflow_change_heads and
-// workflow_change_marks, with change_feed_capture and three row triggers on workflow_instances. THE FEED IS OFF: the
-// switch ships disabled, nothing sweeps it on MySQL, and an enabled feed nothing sweeps grows without bound, so it must
-// not be switched on outside a test. *MySQLStore implements neither ChangeFeedReader nor ChangeFeedSweeper below, so
-// the read route still answers 501 there. (READ at 2e648da4; migration 018 is this change.)
+// workflow_change_marks, with change_feed_capture and three row triggers on workflow_instances. *MySQLStore implements
+// ChangeFeedReader (mysql_change_feed_read.go) and does NOT implement ChangeFeedSweeper. THE FEED IS OFF: the switch ships
+// disabled, nothing sweeps it on MySQL, and an enabled feed nothing sweeps grows without bound, so it must not be switched
+// on outside a test. The read route therefore answers 409 change_feed_disabled on MySQL, not 501 (READ: the route's type
+// assertion and writeChangeFeedReadError).
 
-// ChangeFeedReader is implemented by *PostgresStore only. ShardedStore, MySQLStore and MSSQLStore do not implement it.
+// ChangeFeedReader is implemented by *PostgresStore and *MySQLStore. ShardedStore and MSSQLStore do not implement it.
 type ChangeFeedReader interface {
 	ReadChanges(ctx context.Context, req ChangeFeedRead) (ChangeFeedPage, error)
 }
@@ -125,7 +132,7 @@ type ChangeFeedSweep struct {
 	HeadsDeleted int64
 }
 
-// ChangeFeedSweeper is implemented by *PostgresStore only, as ChangeFeedReader is. The worker reaches it by a type
+// ChangeFeedSweeper is implemented by *PostgresStore only. The worker reaches it by a type
 // assertion. ShardedStore, MySQLStore and MSSQLStore do not implement it.
 type ChangeFeedSweeper interface {
 	SweepChangeFeed(ctx context.Context) (ChangeFeedSweep, error)

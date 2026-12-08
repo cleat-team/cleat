@@ -88,9 +88,11 @@ Any latency for these reads is UNMEASURED here.
 ### The change feed (PostgreSQL, and off by default)
 
 **Rule.** Do not make the change feed the only way your application learns that a run changed.
-Cleat serves `GET /api/workflows/changes` on PostgreSQL only, and only after a database
-administrator switches it on; an application author cannot switch it on. A deployment on MySQL,
-SQL Server or a sharded worker answers `501`, and a PostgreSQL deployment with the feed off
+Cleat serves `GET /api/workflows/changes` on PostgreSQL, and only after a database
+administrator switches it on; an application author cannot switch it on. On MySQL the read
+is merged but the feed must stay off until its sweeper lands, so it answers `409`
+(`change_feed_disabled`) there. A deployment on SQL Server or a sharded worker answers `501`,
+and a PostgreSQL deployment with the feed off
 answers `409` with the detail `change_feed_disabled` (READ: [the reference page](../reference/change-feed.md#errors), with source measurements in
 `TestAShardedWorkerIsRefusedWith501` and `TestADisabledFeedRefusesEveryRead`). The switch is
 `SELECT admin.change_feed_enable('<schema>');`, which the table owner, a superuser or `cleat_app`

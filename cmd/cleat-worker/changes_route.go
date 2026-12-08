@@ -1,6 +1,6 @@
 package main
 
-// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL only). Since slice 4 it
+// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL; MySQL since cleat#4553's MySQL read, off until its sweeper lands). Since slice 4 it
 // also takes `wait=<ms>`, whose wait and waiter cap live in change_feed_wait.go.
 // docs/reference/change-feed.md is the page a consumer reads; docs/design/change-feed.md is the specification.
 
@@ -21,7 +21,7 @@ import (
 
 // changeFeedUnavailableMessage is the 501 body, in the form of librariesUnavailableMessage. It names both reasons a
 // store has no feed.
-const changeFeedUnavailableMessage = "this deployment's store cannot read the change feed (a sharded deployment cannot: serving many tenants on a sharded worker is not supported yet, cleat#3606; the change feed is built for PostgreSQL only, so MySQL and SQL Server have none)"
+const changeFeedUnavailableMessage = "this deployment's store cannot read the change feed (a sharded deployment cannot: serving many tenants on a sharded worker is not supported yet, cleat#3606; SQL Server has no feed reader yet)"
 
 const changeFeedCursorVersion = 1
 
@@ -31,7 +31,7 @@ const changeFeedCursorVersion = 1
 // credential: the read names the tenant in its own statement.
 type changeFeedCursor struct {
 	V int    `json:"v"`
-	X string `json:"x"` // xid8, base 10
+	X string `json:"x"` // xid8 on PostgreSQL; change_feed_counter.pos on MySQL; base 10
 	S *int64 `json:"s"` // seq; 0 is valid (it is what `latest` and every non-full page issue), only absence is refused
 	E string `json:"e"` // the epoch, as the engine reports it
 	H string `json:"h"` // changeFeedCursorHash

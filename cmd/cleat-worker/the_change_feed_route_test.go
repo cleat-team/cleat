@@ -19,7 +19,7 @@ import (
 //
 // THE DOUBLE. mockStore (worker_daemon_test.go) has no ReadChanges and is the no-feed store of H4. feedStore wraps it: embedding the *mockStore pointer promotes every WorkflowStore method, and
 // ReadChanges is added here. noFeedStore embeds the engine.WorkflowStore INTERFACE, which promotes only the interface's methods, so a store that happens to implement ReadChanges loses it when
-// wrapped -- which is the shape of a MySQL or SQL Server store, and of ShardedStore.
+// wrapped -- which is the shape of a SQL Server store, and of ShardedStore.
 
 type feedStore struct {
 	*mockStore
@@ -148,8 +148,8 @@ func TestAShardedWorkerIsRefusedWith501(t *testing.T) {
 		t.Fatalf("NewShardedStore: %v", err)
 	}
 	for name, st := range map[string]engine.WorkflowStore{
-		"a sharded store":                          sharded,
-		"a store with no feed (MySQL, SQL Server)": noFeedStore{public()},
+		"a sharded store":                   sharded,
+		"a store with no feed (SQL Server)": noFeedStore{public()},
 	} {
 		code, body := getChanges(t, newFeedAPI(st), "/api/workflows/changes?def_name=wfd&after=latest")
 		var got map[string]string
