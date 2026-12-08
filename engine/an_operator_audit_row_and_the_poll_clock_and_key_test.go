@@ -219,7 +219,7 @@ func TestAPendingChildAwaitFollowedByAnOperatorRowAndSomethingElseIsRefused(t *t
 			runChildAwaitRow(t, childAwaitRow{name: c.label, call: c.call, ids: c.ids, hist: c.hist, outcomes: out, want: want})
 			// The message names the blocker and the clause. Asserted by a second run that keeps the text.
 			text := refusalTextFor(t, c.call, c.ids, c.hist, out)
-			for _, need := range []string{fmt.Sprintf("the %s record at step %d", c.blocker, c.at), c.clause, "neither an operator's record nor this call's own"} {
+			for _, need := range []string{fmt.Sprintf("the %s record at step %d", c.blocker, c.at), c.clause, "not an operator's record or one of this call's own that replay can place"} {
 				if !strings.Contains(text, need) {
 					t.Errorf("the refusal does not contain %q:\n  %s", need, text)
 				}
@@ -303,39 +303,36 @@ func TestADeferSegmentOverAnExemptRecordBeforeAnAuditRowKeepsTheOldPassThrough(t
 		{EventType: EventTypeUpdateReceived, Response: "{}"},
 		opAuditRow(adminActionForceFail, 0),
 	}
-	for _, c := range []struct {
-		label   string
-		outcome ChildOutcome
-	}{
-		{"the child is running", ChildOutcome{Completed: false}},
-	} {
-		t.Run(c.label, func(t *testing.T) {
-			text := ""
-			func() {
-				defer func() { _ = recover() }()
-				eng := NewEngine(nil, &mockCaller{}, WithWorkflowID("wf-child"))
-				eng.deferPhase = true
-				eng.childWfStore = &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) { return c.outcome, nil }}
-				h := append([]EventRecord(nil), hist...)
-				for i := range h {
-					h[i].Step = i
-				}
-				s := &execSession{engine: eng, workflowID: "wf-child", nowMs: 1_800_000_000_000, deferrals: map[string]string{}, queryState: map[string]string{}, isReplay: true, history: h}
-				buf := make([]byte, 800)
-				ctx := contextWithRawMemBuf(context.Background(), buf)
-				res := s.AwaitChild(ctx, nil, "c1", 0, 700)
-				if n := int(uint64(res) >> 32); n <= len(buf) {
-					text = string(buf[:n])
-				}
-				t.Logf("stepCount=%d history=%d text=%q", s.stepCount, len(s.history), text)
-				if strings.Contains(text, "replay divergence") {
-					t.Errorf("the segment now refuses (%s): the residual is closed, so flip this row", text)
-				}
-				if s.stepCount > 2 {
-					t.Errorf("stepCount is %d: the segment now reads past X and the audit row, so the residual is closed; flip this row", s.stepCount)
-				}
-			}()
-		})
+	eng := NewEngine(nil, &mockCaller{}, WithWorkflowID("wf-child"))
+	eng.deferPhase = true
+	eng.childWfStore = &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) { return ChildOutcome{Completed: false}, nil }}
+	h := append([]EventRecord(nil), hist...)
+	for i := range h {
+		h[i].Step = i
+	}
+	s := &execSession{engine: eng, workflowID: "wf-child", nowMs: 1_800_000_000_000, deferrals: map[string]string{}, queryState: map[string]string{}, isReplay: true, history: h}
+	buf := make([]byte, 800)
+	ctx := contextWithRawMemBuf(context.Background(), buf)
+	// No recover: a panic here must fail the test, not skip the assertions below.
+	res := s.AwaitChild(ctx, nil, "c1", 0, 700)
+	text := ""
+	if n := int(uint64(res) >> 32); n <= len(buf) {
+		text = string(buf[:n])
+	}
+	t.Logf("res=%#x stepCount=%d history=%d text=%q", res, s.stepCount, len(s.history), text)
+	if strings.Contains(text, "replay divergence") {
+		t.Errorf("the segment now refuses (%s): the residual is closed, so flip this row", text)
+	}
+	if res != packAwaitChildResultSuspend() {
+		t.Errorf("result %#x is not the child-await suspend word %#x: the behaviour moved; flip this row", res, packAwaitChildResultSuspend())
+	}
+	if s.stepCount != 1 {
+		t.Errorf("stepCount is %d, want 1 (re-suspended in place on the pending record): the behaviour moved; flip this row", s.stepCount)
+	}
+	if len(s.history) != len(hist)+1 {
+		t.Errorf("history length %d, want %d (one re-suspension appended): the behaviour moved; flip this row", len(s.history), len(hist)+1)
+	} else if last := s.history[len(s.history)-1]; last.EventType != EventTypeAwaitChild || last.RunID != "c1" || last.Response != "" {
+		t.Errorf("the appended record is %+v, want an empty await_child for c1: the behaviour moved; flip this row", last)
 	}
 }
 
