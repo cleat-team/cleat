@@ -23,15 +23,15 @@ gave you), different flag.
 
 The same key also backs `plugin.Payloads`, the interface a plugin uses to
 seal a value that does not fit `Secrets`' shape -- high-churn, no fixed
-name, no operator-set-it-once step. Nothing in the shipped plugin set uses
-it today: `oauthprovider` was the first and only caller, and cleat#2295/
-cleat#2296 removed it (a nil key with no `--encryption-key-file` set made
-every login fail closed, since `Payloads.Seal` refuses rather than falling
-back to plaintext -- and nothing read the sealed columns back, so the fix
-was to stop sealing them rather than to require the flag). The mechanism
-stays, documented here, for the next plugin that needs it -- everything
-below applies to it identically, because it is the same `PayloadEncryption`
-underneath.
+name, no operator-set-it-once step. `oauthprovider` was the first caller,
+and cleat#2295/cleat#2296 removed it (a nil key with no
+`--encryption-key-file` set made every login fail closed, since
+`Payloads.Seal` refuses rather than falling back to plaintext -- and nothing
+read the sealed columns back, so the fix was to stop sealing them rather than
+to require the flag). As of cleat#4550, audit-log's `record_event` seals its
+`details` with it under `--encrypt-sensitive-payloads`, and **the procedure
+below does not apply to those rows identically**: they are never re-sealed,
+because the audit chain hashes the ciphertext. See step 6.
 
 ## What rotating requires
 
@@ -172,6 +172,27 @@ any worker starts writing it:
    `cmd/cleatctl/reseal_payloads_two_workers_test.go`,
    `TestPayloadKeyRotationAcrossTwoWorkers`.
 
+   Do not destroy a retired key file while any audit row sealed under it is
+   still within `domain_retention_days`: archive it. Under
+   `--encrypt-sensitive-payloads`, audit-log's `record_event` details are
+   sealed into `audit_events.metadata` with the same key ring, and the audit
+   chain hashes the ciphertext, so those rows can never be re-sealed:
+   `reseal-payloads` does not touch `audit_events`, and its `unreadable: 0`
+   says nothing about them. Dropping `--encryption-key-file-previous` from the
+   flags is fine; the rows stay in place and the chain still verifies. What
+   goes away is `GET /audit/events` opening them, on any worker that holds
+   neither the sealing key as current nor as previous. To read such rows
+   later, load the archived file as `--encryption-key-file-previous` on a
+   worker: by restart, or by SIGHUP with an
+   `--encryption-key-file-previous-version` that worker's ring has never held
+   (a reused label with different bytes is refused; see the SIGHUP section).
+   A worker holds one previous key, so loading it displaces the one that
+   worker held, and rows sealed under the displaced key stop opening on that
+   worker. Read one retired key's rows at a time, or use one worker per
+   retired key, and send the read to that worker: another worker returns those
+   rows with `metadata_sealed: true`. Destroying the key file makes the rows
+   permanently unreadable.
+
 ## SIGHUP can now execute the rolling rotation above, with the version flags
 
 Since cleat#2298 (PR 2), every worker that catches `SIGHUP` re-reads
@@ -232,13 +253,16 @@ defaults is still safely refused, not silently rotated; see
 ## What is not covered, either way
 
 - **An external KMS.** The key is supplied directly, from a file.
-- **A plugin's own `Payloads`-sealed value, once one exists.**
+- **A plugin's own `Payloads`-sealed value.** One has existed since
+  cleat#4550 (audit-log's `record_event` details), and unlike the generic case
+  below those rows cannot be re-sealed at all: the operator's obligation is to
+  archive the key (step 6).
   `cleatctl reseal-payloads` rewrites `event_history`'s own encrypted columns
   (`engine.EncryptedEventColumns`) and, since cleat#3241, the six tables
   cleat#2312 added encryption to (`workflow_instances`, `workflow_signals`,
   `workflow_promises`, `workflow_update_requests`, `workflow_schedules`,
   `idempotency_keys`) and, since cleat#4553, the change feed's copy of a run's
-  state (`workflow_changes.state`, PostgreSQL) -- see `plugin.Payloads`'s own doc comment. A plugin
+  state (`workflow_changes.state`, PostgreSQL) -- see `plugin.Payloads`'s own doc comment. Any other plugin
   storing a long-lived sealed value elsewhere is responsible for its own
   re-seal on rotation, the same way it is responsible for its own storage.
 - **PostgreSQL only.** `--encrypt-sensitive-payloads` is refused unless

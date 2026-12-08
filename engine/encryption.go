@@ -592,9 +592,11 @@ func (tc *tenantCipher) open(data []byte) ([]byte, error) {
 // -- never PayloadFormBound (master key, tenant AAD) or PayloadFormLegacy
 // (master key, nil AAD), the two fallbacks openClassify carries for
 // pre-cleat#1776 engine rows. Those exist to keep DATA WRITTEN BEFORE THE
-// DERIVED FORM EXISTED readable; no plugin has ever called Seal, so there is
-// no plugin-written data in either legacy shape for this path to serve. Cheap
-// hardening before the first real caller (cleat-review, #2163): narrower
+// DERIVED FORM EXISTED readable; until cleat#4550 no plugin had called Seal, so
+// the narrowing was added before any plugin-written data existed in either
+// legacy shape; audit-log's record_event is now a caller and writes only the
+// derived form. Cheap hardening before the first real caller (cleat-review,
+// #2163): narrower
 // acceptance is free to add now and only gets more expensive to add once
 // something depends on the wider one.
 func (pe *PayloadEncryption) SealForPlugin(tenantID string, plaintext []byte) ([]byte, error) {

@@ -76,6 +76,12 @@ type Plugin struct {
 	// now is the retention and read-level cache clock; nil means time.Now (READ: background.go, read_level.go). A test
 	// sets it, because the rows it wants expired are hashed and cannot be back-dated.
 	now func() time.Time
+
+	// payloads and sealDetailsOn are the record_event seal (cleat#4550, seal.go):
+	// details are sealed only when the worker runs --encrypt-sensitive-payloads.
+	// payloads is opened for reads whatever the flag says.
+	payloads      plugin.Payloads
+	sealDetailsOn bool
 }
 
 // Config controls audit-log behaviour.
@@ -121,6 +127,8 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 	p.db = env.DB
 	p.mux = env.Mux
 	p.dialect = env.Dialect
+	p.payloads = env.Payloads
+	p.sealDetailsOn = env.EncryptSensitivePayloads
 
 	// Parse config. If no config provided, use safe defaults.
 	if len(env.Config) > 0 {
@@ -138,6 +146,7 @@ func (p *Plugin) Init(ctx context.Context, env *plugin.Environment) error {
 	p.logger.Info("audit-log: initialized",
 		"retention_days", p.config.RetentionDays,
 		"domain_retention_days", p.config.DomainRetentionDays,
+		"seal_details", p.sealDetailsOn,
 	)
 
 	p.eventsLost = env.EventsLost

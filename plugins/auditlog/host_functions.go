@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/google/uuid"
@@ -81,7 +82,11 @@ func (p *Plugin) RegisterHostFunctions(scope plugin.FuncRegistry) error {
 // stored in `path`, which is indexed and queryable the same way an HTTP
 // request's path is (docs/reference/audit-log.md). Details is the caller's
 // own JSON object, stored and hashed as `metadata` -- exactly the value
-// cleat#2589's fix made safe to hash non-trivial content in.
+// cleat#2589's fix made safe to hash non-trivial content in. Under
+// --encrypt-sensitive-payloads it is sealed first and the chain hashes the
+// ciphertext (cleat#4550; seal.go). Omitted or null details are not sealed,
+// an explicit {} is, and an object carrying the key cleat_sealed_details, in
+// any letter case, is refused with or without the flag.
 type RecordEventInput struct {
 	EventType string          `json:"event_type"`
 	Details   json.RawMessage `json:"details,omitempty"`
@@ -152,6 +157,11 @@ type RecordEventOutput struct {
 // a workflow definition's own step renumbering is wanted. recordEventDeterministicID
 // turns (tenant, workflow, event_id) into the row's id the same way; EventID
 // takes priority over the default step-based key when both are available.
+//
+// Until cleat#4550 the details were stored and hashed in the clear even with
+// --encrypt-sensitive-payloads on. They are now sealed with the plugin key when
+// that flag is on, and cannot be re-sealed afterwards (the chain hashes the
+// ciphertext); see docs/how-to/rotate-payload-encryption-key.md, step 6.
 func (p *Plugin) recordEvent(ctx context.Context, input RecordEventInput) (RecordEventOutput, error) {
 	if p.db == nil {
 		return RecordEventOutput{}, fmt.Errorf("audit-log: record_event: no database")
@@ -188,7 +198,24 @@ func (p *Plugin) recordEvent(ctx context.Context, input RecordEventInput) (Recor
 		if err := json.Unmarshal(input.Details, &obj); err != nil {
 			return RecordEventOutput{}, fmt.Errorf("audit-log: record_event: details must be a JSON object: %w", err)
 		}
+		for k := range obj {
+			if strings.EqualFold(k, sealedDetailsKey) {
+				return RecordEventOutput{}, errReservedDetailsKey
+			}
+		}
 		details = string(input.Details)
+	}
+
+	// cleat#4550: under --encrypt-sensitive-payloads the details are sealed and
+	// the chain hashes the ciphertext. Omitted/null details (details == "") hold
+	// nothing to protect and stay `{}`; an explicit {} is sealed. Never falls
+	// back to plaintext.
+	if details != "" && p.sealDetailsOn {
+		sealed, err := p.sealRecordDetails(ctx, tenantID, details)
+		if err != nil {
+			return RecordEventOutput{}, fmt.Errorf("audit-log: record_event: sealing details: %w", err)
+		}
+		details = sealed
 	}
 
 	// tenantID (not cc.TenantID) is what appendChained's SQL arguments bind:

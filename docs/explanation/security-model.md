@@ -260,9 +260,21 @@ func MiddlewareWithMux(db *sql.DB) func(http.Handler) http.Handler {
   refused outright under encryption, rather than silently searching
   ciphertext and reporting a false "no match" -- see
   `worker-config.md`'s "Encryption at Rest" section for the flag reference.
-  `cleatctl reseal-payloads` re-seals all of the above during a key
+  `cleatctl reseal-payloads` re-seals all of the above engine tables during a key
   rotation, including the tables beyond `event_history` (cleat#3241) and the
   change feed's copy of a run's state (cleat#4553).
+  Under `--encrypt-sensitive-payloads`, audit-log's `record_event` `details` are sealed with the plugin key into `audit_events.metadata`, and the audit chain hashes the ciphertext (cleat#4550).
+  Not sealed: the `event_type` (stored in `path`, so keep PHI out of it),
+  `user_id`/`run_id` and timestamps, omitted or `null` details, the noted
+  metadata of HTTP request rows, and rows written before the flag was on.
+  Sealed audit rows are never re-sealed, because re-sealing would change the
+  chain's hashes, and `reseal-payloads` does not touch `audit_events`: a row
+  opens only on a worker that holds the key it was sealed under as current or
+  previous, one retired key per worker at a time, so archive every retired key
+  file for the domain retention period
+  (`docs/how-to/rotate-payload-encryption-key.md`, step 6). A sealed row
+  exports as ciphertext; no shipped reader or verifier decrypts it offline,
+  and `GET /audit/events` is the reader that opens it.
 - **No built-in secrets manager**: There is no integration with external secrets
   managers (HashiCorp Vault, AWS Secrets Manager, etc.).
 - **Plugin-level secrets**: Plugins can read secrets from the environment or
@@ -335,6 +347,6 @@ func MiddlewareWithMux(db *sql.DB) func(http.Handler) http.Handler {
 | PostgreSQL / SQL Server RLS | Database-enforced, FORCEd/FILTER PREDICATE on 8 tables, fail-closed | Per-tenant connection pooling / sharding |
 | MySQL tenancy | Single-tenant only (no RLS feature; documented product boundary, not a gap) | — |
 | API auth | Bearer token / header-based, SHA-256 hashed | Scoped keys, rotation, rate limiting |
-| Secrets | Plaintext in DB, no built-in secrets manager; sensitive `event_history`, `workflow_instances`, signal/promise/update-request/schedule payload and error columns optionally encrypted and key-rotatable (PG only, cleat#2312, cleat#3241) | Secrets API on HostCalls |
+| Secrets | Plaintext in DB, no built-in secrets manager; sensitive `event_history`, `workflow_instances`, signal/promise/update-request/schedule payload and error columns optionally encrypted and key-rotatable (PG only, cleat#2312, cleat#3241); audit `record_event` details sealed but not re-sealable (see the sensitive-payload bullet, cleat#4550) | Secrets API on HostCalls |
 | Input validation | Minimal (length, JSON parseability) | JSON Schema, stricter enforcement |
 | Worker network | Optional API listener, DB connection only | Managed worker fleet with mTLS |

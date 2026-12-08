@@ -1,0 +1,4 @@
+---
+section: upgrade
+---
+- **`record_event` details are now sealed under `--encrypt-sensitive-payloads` (cleat#4550).** With that flag on, the `details` a workflow passed to audit-log's `record_event` used to be stored and hashed in the clear in `audit_events.metadata`. They are now sealed with the plugin key, the chain hashes the ciphertext, `GET /audit/events` opens them, and the export carries ciphertext; no shipped tool decrypts an export offline. **Operator action:** sealed audit rows are never re-sealed (re-sealing would change the chain), so archive every retired payload key file for the audit domain retention period instead of destroying it, as step 6 of `docs/how-to/rotate-payload-encryption-key.md` now says. **API:** a `GET /audit/events` row carries a new `metadata_sealed: true` when the serving worker could not open it, and `details` may not carry the key `cleat_sealed_details`, in any letter case.
