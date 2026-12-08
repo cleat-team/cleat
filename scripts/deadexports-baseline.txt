@@ -1,6 +1,5 @@
 cmd/cleat/templates/agent/workflow.go	func ResearchAgent
 engine/db.go	func PostgresStore.SetSyncCommitOff
-engine/engine.go	func Engine.EncryptSensitivePayloads
 engine/engine.go	func Engine.Encryption
 engine/engine.go	func WithWasmCumulativeAllocationMax
 engine/executor.go	func Engine.RunDeferCompiled
