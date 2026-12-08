@@ -398,6 +398,45 @@ func TestAPythonBuildAndThePythonSDKStampTheSameArtifacts(t *testing.T) {
 		}
 	})
 
+	// cleat#4526. A call site whose plugin cannot be read is stamped as plugin_deps_unknown, a key Go's own metadata
+	// struct also knows (in a different position). Both build paths must still write the same bytes, which is the
+	// property that a Go re-marshal of the section would break.
+	t.Run("an unreadable plugin call is stamped the same by both paths", func(t *testing.T) {
+		fixture := filepath.Join(root, "cmd", "cleat", "testdata", "python_parity", "plugins_unknown", "workflow.py")
+		goDir, pyDir := parityDirs(t, fixture)
+		env := cleanEnv("PYTHONPATH="+sdk, "SOURCE_DATE_EPOCH=1700000000")
+		if out, err := runChild(t, root, env, cleatBinary,
+			"build", "--target", "python", "-o", goDir,
+			"--entry", filepath.Join(goDir, "workflow.py")+":place_order"); err != nil {
+			t.Fatalf("cleat build failed: %v\n%s", err, out)
+		}
+		if out, err := runChild(t, root, env, "python3",
+			"-m", "cleat_sdk.build",
+			"--wasm", filepath.Join(pyDir, "place_order.wasm"),
+			"--entry", filepath.Join(pyDir, "workflow.py")+":place_order"); err != nil {
+			t.Fatalf("python -m cleat_sdk.build failed: %v\n%s", err, out)
+		}
+		goWasm := filepath.Join(goDir, "place_order.wasm")
+		pyWasm := filepath.Join(pyDir, "place_order.wasm")
+		doc := readMetadataDoc(t, sdk, goWasm)
+		mustField(t, doc, "plugin_deps", `{"audit-log": "*"}`, "the literal call")
+		if got := string(doc["plugin_deps_unknown"]); !strings.Contains(got, "h.plugin_call(which") {
+			t.Fatalf("the Go artifact's plugin_deps_unknown is %s, want the call that names its plugin by a variable", got)
+		}
+		goBytes, err := os.ReadFile(goWasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pyBytes, err := os.ReadFile(pyWasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(goBytes, pyBytes) {
+			t.Fatalf("the two build paths stamped different unknown sites:\nGo:     %s\nPython: %s",
+				metadataPretty(t, sdk, goWasm), metadataPretty(t, sdk, pyWasm))
+		}
+	})
+
 	t.Run("with no readable componentize-py neither side stamps a digest", func(t *testing.T) {
 		goDir, pyDir := parityDirs(t, fixture)
 		env := cleanEnv(
