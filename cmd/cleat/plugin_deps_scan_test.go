@@ -49,6 +49,8 @@ func TestScanPluginDeps(t *testing.T) {
 			{"in a string", `let s = "h.plugin_call(\"hidden\", \"x\", \"{}\")";`, "", 0},
 			{"in a cfg(test) item", "#[cfg(test)]\nmod t { fn f(h: &H) { h.plugin_call(\"hidden\", \"x\", \"{}\"); } }", "", 0},
 			{"a bare alias", `let f = HostCalls::plugin_call; f(h, "x", "y", "z");`, "", 1},
+			{"the typed Plugins wrapper", `let p = Plugins::new(h); p.send_webhook(a);`, "", 1},
+			{"Plugins in a comment", `// Plugins::new(h)`, "", 0},
 		}},
 		{"java", javaCodeOnly, []row{
 			{"literal", `h.pluginCall("audit-log", "record", "{}");`, "audit-log", 0},
@@ -58,6 +60,7 @@ func TestScanPluginDeps(t *testing.T) {
 			{"in a comment", `// h.pluginCall("hidden", "x", "{}");`, "", 0},
 			{"in a block comment", `/* h.pluginCall("hidden", "x", "{}"); */`, "", 0},
 			{"a method reference", `Function f = h::pluginCall;`, "", 1},
+			{"the typed Plugins wrapper", `Plugins p = new Plugins(h); p.sendWebhook(a);`, "", 1},
 		}},
 		{"csharp", csharpCodeOnly, []row{
 			{"literal", `h.PluginCall("audit-log", "record", "{}");`, "audit-log", 0},
@@ -289,4 +292,168 @@ func inList(xs []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// T2, second reading. The first reads the SIGNATURES (a method whose first parameter is the plugin's name). This
+// reads the BODIES: a method whose body reaches the raw host import that carries the plugin's name, or another
+// method already in the set, iterated to a fixpoint. The two are different readings of the same SDK, chosen so a
+// method one of them misses is caught by the other: a plugin-call method added with an unusual first-parameter
+// name is missed by the signature reading, and a method that forwards to a plugin call is missed by a list that
+// only knows the signatures.
+//
+// Every disagreement is reported, and an exclusion names the reason.
+func TestPluginMethodTablesMatchWhatReachesTheRawImport(t *testing.T) {
+	root := filepath.Join("..", "..")
+	read := func(rel string) string {
+		b, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("cannot read the SDK source %s: %v", rel, err)
+		}
+		return string(b)
+	}
+	// bodies returns method name -> body text for every declaration decl matches, reading from the code-only text.
+	bodies := func(code string, decl *regexp.Regexp) map[string]string {
+		out := map[string]string{}
+		for _, m := range decl.FindAllStringSubmatchIndex(code, -1) {
+			name := code[m[2]:m[3]]
+			i := m[1] // just past the '('
+			depth := 1
+			for ; i < len(code) && depth > 0; i++ {
+				switch code[i] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+			}
+			// The body is the next '{' unless a ';' or '=>' comes first (a native / extern / expression-bodied member).
+			j := i
+			for j < len(code) && code[j] != '{' && code[j] != ';' {
+				j++
+			}
+			if j >= len(code) || code[j] != '{' {
+				continue
+			}
+			depth = 0
+			k := j
+			for ; k < len(code); k++ {
+				if code[k] == '{' {
+					depth++
+				} else if code[k] == '}' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			if k > len(code) {
+				k = len(code)
+			}
+			if prev, ok := out[name]; ok {
+				out[name] = prev + "\n" + code[j:k]
+			} else {
+				out[name] = code[j:k]
+			}
+		}
+		return out
+	}
+	fixpoint := func(b map[string]string, raw []string, skip func(string) bool) []string {
+		in := map[string]bool{}
+		for name, body := range b {
+			for _, tok := range raw {
+				if regexp.MustCompile(`\b` + regexp.QuoteMeta(tok) + `\b`).MatchString(body) {
+					in[name] = true
+				}
+			}
+		}
+		for changed := true; changed; {
+			changed = false
+			for name, body := range b {
+				if in[name] {
+					continue
+				}
+				for other := range in {
+					if regexp.MustCompile(`\b` + regexp.QuoteMeta(other) + `\s*(?:::<[^()]*>|<[^()]*>)?\s*\(`).MatchString(body) {
+						in[name], changed = true, true
+						break
+					}
+				}
+			}
+		}
+		var out []string
+		for n := range in {
+			if !skip(n) {
+				out = append(out, n)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	for _, c := range []struct {
+		lang string
+		got  []string
+		// excluded: reached-the-import methods that are not workflow-callable plugin calls, with the reason
+		excluded map[string]string
+	}{
+		{lang: "rust", got: func() []string {
+			src := read("crates/cleat-sdk/src/host_calls.rs")
+			code := withoutCfgTest(rustCodeOnly([]byte(src))) // a #[cfg(test)] item is not part of the SDK a workflow links
+			b := bodies(string(code), regexp.MustCompile(`\bfn\s+(\w+)\s*(?:<[^()]*>)?\s*\(`))
+			return fixpoint(b, []string{"cleat_plugin_call", "cleat_plugin_call_streaming", "cleat_wait_for_event", "cleat_wait_for_event_resumable"},
+				func(string) bool { return false })
+		}()},
+		{lang: "java", got: func() []string {
+			src := read("crates/cleat-java/src/main/java/cleat/HostCalls.java")
+			code := string(javaCodeOnly([]byte(src)))
+			b := bodies(code, regexp.MustCompile(`\b(?:public|private|protected|static|final|synchronized|\s)+(?:<[^>]*>\s+)?[\w<>\[\], .?]+?\s+(\w+)\s*\(`))
+			return fixpoint(b, []string{"importPluginCall", "importPluginCallStreaming", "cleatWaitForEventRaw", "cleatWaitForEventResumableRaw"},
+				func(n string) bool { return !strings.HasPrefix(n, "plugin") && !strings.HasPrefix(n, "waitForEvent") })
+		}()},
+		{lang: "ts", got: func() []string {
+			// The methods are object-literal properties of makePlugins, not declarations: `    name: (...) => ...`, so each
+			// property's text runs to the next one at the same indentation.
+			code := string(plugindeps.TSCodeOnly([]byte(read("packages/cleat-ts/groups/plugins.ts"))))
+			code = code[strings.Index(code, "function makePlugins"):]
+			locs := regexp.MustCompile(`(?m)^    (\w+):`).FindAllStringSubmatchIndex(code, -1)
+			b := map[string]string{}
+			for i, m := range locs {
+				end := len(code)
+				if i+1 < len(locs) {
+					end = locs[i+1][0]
+				}
+				b[code[m[2]:m[3]]] = code[m[1]:end]
+			}
+			return fixpoint(b, []string{"__cleat_plugin_call", "__cleat_plugin_call_streaming", "__cleat_wait_for_event_resumable"},
+				func(string) bool { return false })
+		}()},
+		{lang: "csharp", got: func() []string {
+			src := read("packages/cleat-csharp/src/Bindings/HostCalls.H.cs")
+			code := string(csharpCodeOnly([]byte(src)))
+			b := bodies(code, regexp.MustCompile(`\bpublic\s+[\w<>\[\], .?]+?\s+(\w+)\s*(?:<[^()]*>)?\s*\(`))
+			return fixpoint(b, []string{"IPluginImports.PluginCall", "IPluginImports.PluginCallStreaming"}, func(string) bool { return false })
+		}()},
+	} {
+		t.Run(c.lang, func(t *testing.T) {
+			want := append([]string(nil), plugindeps.Methods[c.lang]...)
+			sort.Strings(want)
+			if len(c.got) == 0 {
+				t.Fatalf("the body reading found nothing in the %s SDK: the reading is broken, so its agreement would mean nothing", c.lang)
+			}
+			var onlyBody, onlyList []string
+			for _, g := range c.got {
+				if !inList(want, g) {
+					onlyBody = append(onlyBody, g)
+				}
+			}
+			for _, w := range want {
+				if !inList(c.got, w) {
+					onlyList = append(onlyList, w)
+				}
+			}
+			if len(onlyBody) > 0 || len(onlyList) > 0 {
+				t.Errorf("plugindeps.Methods[%q] disagrees with what reaches the raw host import.\n  reaches it, not in the list: %v\n  in the list, does not reach it: %v\n  (body reading found %v)",
+					c.lang, onlyBody, onlyList, c.got)
+			}
+		})
+	}
 }

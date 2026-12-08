@@ -237,3 +237,40 @@ def test_plugin_methods_match_host_calls():
     minimum = {"plugin_call", "plugin_call_streaming", "wait_for_event"}
     assert minimum <= declared, f"the reading is broken: it did not find {sorted(minimum - declared)} in {sorted(declared)}"
     assert declared == set(_stamp().PLUGIN_METHODS)
+
+
+def test_plugin_methods_match_what_reaches_the_raw_import():
+    """The second reading of the same SDK: the HostCalls methods whose body reaches a raw plugin import, or another
+    method already in the set, to a fixpoint. The first reading (above) reads signatures; this reads bodies, so a
+    method with an unusual first-parameter name, or one that only forwards to plugin_call, is caught by one of the two."""
+    src = (Path(__file__).resolve().parent.parent / "cleat_sdk" / "host_calls.py").read_text()
+    tree = ast.parse(src)
+    raw = {"_import_plugin_call", "_import_plugin_call_streaming", "_import_cleat_wait_for_event",
+           "_import_cleat_wait_for_event_resumable"}
+    methods = {}
+    for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "HostCalls"):
+        for fn in cls.body:
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+                self_calls = {
+                    n.func.attr for n in ast.walk(fn)
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"
+                }
+                methods[fn.name] = (names, self_calls)
+    reached = {m for m, (names, _) in methods.items() if names & raw}
+    changed = True
+    while changed:
+        changed = False
+        for m, (_, calls) in methods.items():
+            if m not in reached and calls & reached:
+                reached.add(m)
+                changed = True
+    public = {m for m in reached if not m.startswith("_")}
+    assert {"plugin_call", "plugin_call_streaming", "wait_for_event"} <= public, (
+        f"the reading is broken: found only {sorted(public)}"
+    )
+    assert public == set(_stamp().PLUGIN_METHODS), (
+        f"reaches the raw import but not in PLUGIN_METHODS: {sorted(public - set(_stamp().PLUGIN_METHODS))}; "
+        f"in PLUGIN_METHODS but does not reach it: {sorted(set(_stamp().PLUGIN_METHODS) - public)}"
+    )

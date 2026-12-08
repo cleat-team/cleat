@@ -108,6 +108,14 @@ var (
 	looseRE = map[string]*regexp.Regexp{}
 )
 
+// wrapperRE finds a use of the SDK's typed `Plugins` wrapper, which names a plugin by a method rather than by a
+// string (`plugins.send_webhook(...)` calls the notifications plugin). Which plugin each wrapper method calls is a
+// table nobody keeps here, so a file that uses the wrapper is reported as unknown instead of as having no plugin.
+var wrapperRE = map[string]*regexp.Regexp{
+	"rust": regexp.MustCompile(`\bPlugins\s*(?:::|\{)`),
+	"java": regexp.MustCompile(`\bnew\s+Plugins\s*\(`),
+}
+
 func init() {
 	for lang, names := range Methods {
 		alt := strings.Join(names, "|")
@@ -180,6 +188,9 @@ func ScanCode(lang, fileBase string, orig, code []byte) Result {
 			call = call[:maxCallBytes] + "..."
 		}
 		res.Unknown = append(res.Unknown, fileBase+": "+call+")")
+	}
+	if re := wrapperRE[lang]; re != nil && re.Match(code) {
+		res.Unknown = append(res.Unknown, fileBase+": uses the SDK's Plugins wrapper; its plugin names are not extracted")
 	}
 	seen := map[string]bool{}
 	for _, m := range looseRE[lang].FindAllSubmatchIndex(code, -1) {
