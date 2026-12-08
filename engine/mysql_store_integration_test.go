@@ -2307,7 +2307,7 @@ func TestMySQLIntegration_LoadCompactionState(t *testing.T) {
 	}
 
 	// CompactHistory with keepStep > 0.
-	if err := s.CompactHistory(ctx, runID, []byte(`{"version":2}`), 5, 5); err != nil {
+	if err := s.CompactHistory(ctx, runID, []byte(`{"version":2,"compacted_step":5}`), 5, 5); err != nil {
 		t.Fatalf("CompactHistory (with keep): %v", err)
 	}
 

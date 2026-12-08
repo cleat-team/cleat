@@ -639,13 +639,19 @@ func (s *MySQLStore) GetCompactionCandidates(ctx context.Context, threshold int,
 
 // LoadCompactionState returns the compaction state for a workflow, or nil
 // if the workflow has not been compacted.
+//
+// The state's own compacted_step is authoritative, as on PostgreSQL and SQL
+// Server. The compaction_step column holds the first retained STEP, which the
+// candidate query compares with the first row; past DefaultMaxCompactedEvents
+// that is CompactedStep + TruncatedCount, not CompactedStep. This loader used
+// to put the column over the state's value, which made a truncated run
+// unverifiable and uncompactable on MySQL (cleat#4838).
 func (s *MySQLStore) LoadCompactionState(ctx context.Context, workflowID string) (*CompactionState, error) {
 	var rawJSON []byte
-	var compactedStep sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT compaction_state, compaction_step FROM workflow_instances
+		SELECT compaction_state FROM workflow_instances
 		WHERE id = ? AND tenant_id = ?
-	`, workflowID, s.tenantID).Scan(&rawJSON, &compactedStep)
+	`, workflowID, s.tenantID).Scan(&rawJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -658,9 +664,6 @@ func (s *MySQLStore) LoadCompactionState(ctx context.Context, workflowID string)
 	var cs CompactionState
 	if err := json.Unmarshal(rawJSON, &cs); err != nil {
 		return nil, fmt.Errorf("LoadCompactionState: unmarshal: %w", err)
-	}
-	if compactedStep.Valid {
-		cs.CompactedStep = int(compactedStep.Int64)
 	}
 	return &cs, nil
 }
