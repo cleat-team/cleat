@@ -26,7 +26,8 @@ import (
 const mssqlFeedProducerPassword = "Cleat-feed-producer-1!" //nolint:gosec // G101: a fixed login for a throwaway test database
 
 type mssqlFeedRig struct {
-	t       *testing.T
+	t       *testing.T // the test failures are attributed to; a test reassigns it to its subtest
+	root    *testing.T // the test that built the rig; every cleanup and every cached resource belongs to it, so a subtest ending cannot close what the next subtest reuses
 	ctx     context.Context
 	admin   *sql.DB
 	app     *sql.DB
@@ -53,7 +54,7 @@ func mssqlFeedProducerRig(t *testing.T, suffix string, opts ...mssqlFeedRigOpt) 
 	t.Helper()
 	admin, adminDSN := mssqlFeedDB(t, suffix)
 	rig := &mssqlFeedRig{
-		t: t, ctx: context.Background(), admin: admin,
+		t: t, root: t, ctx: context.Background(), admin: admin,
 		login:   "cleat_4553_fp_" + suffix,
 		tenantA: "aaaaaaaa-0000-4000-8000-000000000001",
 		tenantB: "bbbbbbbb-0000-4000-8000-000000000002",
@@ -99,7 +100,12 @@ func mssqlFeedProducerRig(t *testing.T, suffix string, opts ...mssqlFeedRigOpt) 
 	t.Cleanup(func() {
 		// The database is dropped by mssqlFeedScratchDB's cleanup, after this one; the login is the part that outlives it.
 		raw := admin
-		_, _ = raw.ExecContext(context.Background(), fmt.Sprintf(`IF SUSER_ID(N'%[1]s') IS NOT NULL DROP LOGIN [%[1]s]`, rig.login))
+		// Sessions of the just-closed pools can linger server-side and block DROP LOGIN (Msg 15434): end them first.
+		_, _ = raw.ExecContext(context.Background(), fmt.Sprintf(`DECLARE @k nvarchar(max) = N''; SELECT @k = @k + N'KILL ' + CONVERT(nvarchar(10), session_id) + N';' FROM sys.dm_exec_sessions WHERE login_name = N'%s' AND session_id <> @@SPID; EXEC (@k)`, rig.login))
+		if _, err := raw.ExecContext(context.Background(), fmt.Sprintf(`IF SUSER_ID(N'%[1]s') IS NOT NULL DROP LOGIN [%[1]s]`, rig.login)); err != nil {
+			// Msg 15434 while a session of the just-closed pool lingers; the next run recreates the login idempotently, so this leaves a server login behind and nothing worse.
+			t.Logf("could not drop login %s (left behind on the test server): %v", rig.login, err)
+		}
 	})
 
 	u, err := url.Parse(adminDSN)
@@ -138,7 +144,7 @@ func (r *mssqlFeedRig) storeFor(tenant string) *MSSQLStore {
 	if err != nil {
 		r.t.Fatalf("OpenStore for %s as the app login: %v", tenant, err)
 	}
-	r.t.Cleanup(func() { _ = closer.Close() })
+	r.root.Cleanup(func() { _ = closer.Close() })
 	s, ok := ws.(*MSSQLStore)
 	if !ok {
 		r.t.Fatalf("OpenStore returned %T, want *MSSQLStore", ws)
@@ -155,7 +161,7 @@ func (r *mssqlFeedRig) observe(tenant string) *sql.Conn {
 	if c, ok := r.obs[tenant]; ok {
 		return c
 	}
-	c := mssqlFeedConn(r.t, r.admin, tenant)
+	c := mssqlFeedConn(r.root, r.admin, tenant)
 	r.obs[tenant] = c
 	return c
 }

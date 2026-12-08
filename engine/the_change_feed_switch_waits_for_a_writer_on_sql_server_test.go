@@ -74,10 +74,12 @@ func switchWaitsForAWriter(t *testing.T, rig *mssqlFeedRig) {
 	enSpid := mssqlFeedSpid(t, enConn)
 	var wg sync.WaitGroup
 	enDone := make(chan error, 1)
+	var enReturnedAt time.Time // written before the send on enDone
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		_, err := enConn.ExecContext(ctx, `EXEC admin.change_feed_enable`)
+		enReturnedAt = time.Now()
 		enDone <- err
 	}()
 	waitsOn := func(spid, blocker int) (string, bool) {
@@ -103,7 +105,7 @@ func switchWaitsForAWriter(t *testing.T, rig *mssqlFeedRig) {
 	w2 := rig.appConn(A)
 	w2spid := mssqlFeedSpid(t, w2)
 	w2Done := make(chan error, 1)
-	var w2Committed time.Time
+	var w2CommittedAt time.Time // written before the send on w2Done
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -117,20 +119,19 @@ func switchWaitsForAWriter(t *testing.T, rig *mssqlFeedRig) {
 			w2Done <- err
 			return
 		}
-		w2Done <- tx2.Commit()
+		err = tx2.Commit()
+		w2CommittedAt = time.Now()
+		w2Done <- err
 	}()
 	w2Blocked := false
 	var w2Wait string
 	deadline := time.Now().Add(3 * time.Second)
-	w2Finished := false
-	for time.Now().Before(deadline) && !w2Blocked && !w2Finished {
+	w2Early := false // W2 had finished before the enable was released: case (b), observed directly, not inferred from a timer
+	var w2Err error
+	for time.Now().Before(deadline) && !w2Blocked && !w2Early {
 		select {
-		case err := <-w2Done:
-			if err != nil {
-				t.Fatalf("W2: %v", err)
-			}
-			w2Finished = true
-			w2Committed = time.Now()
+		case w2Err = <-w2Done:
+			w2Early = true
 		default:
 			w2Wait = ""
 			var wt sql.NullString
@@ -141,8 +142,8 @@ func switchWaitsForAWriter(t *testing.T, rig *mssqlFeedRig) {
 			time.Sleep(25 * time.Millisecond)
 		}
 	}
-	if w2Finished {
-		t.Logf("MEASURED: W2 was granted S, read off and committed before the enable completed (case b); %v", w2Committed.Format(time.RFC3339Nano))
+	if w2Early {
+		t.Logf("MEASURED: W2 was granted S, read off and committed while the enable still waited on W1 (case b)")
 	} else if w2Blocked {
 		t.Logf("MEASURED: W2 queued: %s (case a)", w2Wait)
 	} else {
@@ -161,15 +162,15 @@ func switchWaitsForAWriter(t *testing.T, rig *mssqlFeedRig) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the enable did not return within 30s of W1 committing")
 	}
-	if !w2Finished {
+	if !w2Early {
 		select {
-		case err := <-w2Done:
-			if err != nil {
-				t.Fatalf("W2: %v", err)
-			}
+		case w2Err = <-w2Done:
 		case <-time.After(30 * time.Second):
 			t.Fatalf("W2 did not finish within 30s of the enable completing")
 		}
+	}
+	if w2Err != nil {
+		t.Fatalf("W2: %v", w2Err)
 	}
 	wg.Wait()
 
@@ -182,12 +183,15 @@ func switchWaitsForAWriter(t *testing.T, rig *mssqlFeedRig) {
 	if n := rig.count(obs, "sw-x"); n != 0 {
 		t.Errorf("sw-x (written while off, before the new epoch) has %d row(s), want 0", n)
 	}
-	// The invariant: a writer that committed after the enable completed must have emitted.
-	if !w2Finished {
-		if n := rig.count(obs, "sw-y"); n != 1 {
-			t.Errorf("W2 committed after the enable and left %d row(s) for sw-y, want exactly 1: the change the race would have lost", n)
-		}
-	} else if n := rig.count(obs, "sw-y"); n > 1 {
+	// The invariant: a writer that ran after the enable must have emitted. "Ran after" is decided without a wall-clock sample of W2: W2 was seen queued behind the enabler (it can only have
+	// read "on"), or it was never seen finishing early and its commit was recorded well after the enable returned. A writer that finished while the enable still waited (case b) read "off", and
+	// the enable's truncation covers it, so 0 or 1 rows is right for it.
+	n := rig.count(obs, "sw-y")
+	afterEnable := w2Blocked || (!w2Early && w2CommittedAt.After(enReturnedAt.Add(250*time.Millisecond)))
+	switch {
+	case afterEnable && n != 1:
+		t.Errorf("W2 ran after the enable (queued=%v) and left %d row(s) for sw-y, want exactly 1: the change the race would have lost", w2Blocked, n)
+	case n > 1:
 		t.Errorf("sw-y has %d rows", n)
 	}
 }
@@ -204,4 +208,58 @@ func mssqlFeedMetaLocks(t *testing.T, admin *sql.DB, spid int) int {
 		t.Fatalf("read the locks of spid %d: %v", spid, err)
 	}
 	return n
+}
+
+// TestMSSQLTheSwitchIsReadOnlyAfterTheTransitionTest pins the ordering 031 documents: the trigger reads dbo.change_feed_meta WITH (HOLDLOCK) only AFTER the transition test, so a heartbeat and a
+// claim -- the hottest writes on workflow_instances -- never hold a lock on the switch, never make admin.change_feed_enable queue behind them, and need no SELECT on it. The lock a transaction
+// holds is read from sys.dm_tran_locks while it is still open. The store commits its own transaction, so the same statement shapes run in a transaction held here; the known-positive is a status
+// change that qualifies, which must hold at least one lock on the meta row (the same helper the switch-waits test uses as its precondition).
+//
+// Mutant (working tree only): move `SELECT @enabled ... WITH (HOLDLOCK)` above the transition test in 031 -> the heartbeat and the claim hold a lock, and this test is red.
+func TestMSSQLTheSwitchIsReadOnlyAfterTheTransitionTest(t *testing.T) {
+	mssqlFeedRequire(t)
+	rig := mssqlFeedProducerRig(t, "t6o")
+	rig.t = t
+	A := rig.tenantA
+	rig.deployDef(A, "feed-order")
+	for _, id := range []string{"ord-hb", "ord-claim", "ord-status"} {
+		rig.startRun(A, id, "feed-order")
+	}
+	if mssqlFeedEnabled(t, rig.admin) {
+		t.Fatalf("PRECONDITION FAILED: the switch is on")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	conn := rig.appConn(A)
+	spid := mssqlFeedSpid(t, conn)
+	for _, c := range []struct {
+		name, stmt, run string
+		wantLock        bool
+	}{
+		{"heartbeat", `UPDATE dbo.workflow_instances SET heartbeat_at = SYSUTCDATETIME() WHERE id = @p1`, "ord-hb", false},
+		{"claim", `UPDATE dbo.workflow_instances SET status = N'running', assigned_to = N'w-ord', generation = generation + 1 WHERE id = @p1 AND status = N'ready'`, "ord-claim", false},
+		{"status change (known-positive)", `UPDATE dbo.workflow_instances SET status = N'failed' WHERE id = @p1`, "ord-status", true},
+	} {
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("%s: begin: %v", c.name, err)
+		}
+		res, err := tx.ExecContext(ctx, c.stmt, c.run)
+		if err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			_ = tx.Rollback()
+			t.Fatalf("PRECONDITION FAILED: %s affected %d row(s), want 1; it did not exercise the trigger", c.name, n)
+		}
+		n := mssqlFeedMetaLocks(t, rig.admin, spid)
+		_ = tx.Rollback()
+		switch {
+		case c.wantLock && n < 1:
+			t.Errorf("%s: holds no lock on dbo.change_feed_meta; the probe cannot see the lock it is looking for", c.name)
+		case !c.wantLock && n != 0:
+			t.Errorf("%s: holds %d lock(s) on dbo.change_feed_meta; the switch must be read only after the transition test", c.name, n)
+		}
+	}
 }

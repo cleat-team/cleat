@@ -28,6 +28,8 @@
 -- held to commit; it is compatible with other writers and incompatible with enable's X. No writer writes the row, so there is no S -> X upgrade. engine/the_change_feed_switch_waits_for_a_writer_on_sql_server_test.go
 -- measures that enable waits for a writer that read "off", with read-committed-snapshot off AND on.
 -- Off, or no meta row: emit nothing and never fail the caller.
+-- A LATER UPDATE OF dbo.change_feed_meta (a retention setter that lives on that row, for one) waits for every in-flight qualifying writer for the same reason enable does, and new writers queue
+-- behind it; the 032 task should account for that. engine/the_change_feed_switch_waits_for_a_writer_on_sql_server_test.go pins that a heartbeat and a claim never take the lock.
 --
 -- COALESCING, ONE ROW PER TRANSACTION THAT CHANGES A RUN (design section 5, option (a)). workflow_change_heads (tenant_id, run_id) holds change_seq, last_status, last_xact, last_token. The trigger
 -- creates the head if absent, then reads it WITH (UPDLOCK, ROWLOCK, FORCESEEK), which serialises change_seq per run and holds to commit. If the head's last_token equals this transaction's token, the
@@ -37,6 +39,7 @@
 -- on SQL Server 2022 (the 2022-latest image) with a login that is a member of nothing but a database user: sys.dm_exec_sessions returns the caller's own session row without VIEW SERVER STATE,
 -- CURRENT_TRANSACTION_ID() is the same across two batches of one transaction and different in the next. Stated limit, UNMEASURED: login_time has millisecond resolution, so a restart that reuses a
 -- transaction id, a session id and a login millisecond would coalesce wrongly; the effect is one fewer row for one run, in the direction design section 5 already names.
+-- last_xact is written for parity with PostgreSQL's head and for diagnosis; nothing reads it today, the coalescing test reads last_token. A reader or sweeper task may use it, or drop it.
 -- No HOLDLOCK on the heads, UPDLOCK only: it forces a locking read under read-committed-snapshot, holds to commit, and takes no key-range locks.
 -- Every head and outbox row of a run is written only inside the trigger of a statement that already holds X on that run's workflow_instances row, so two writers of one run are already serialised.
 --
@@ -59,7 +62,9 @@ BEGIN
     -- The caller's RowsAffected and @@ROWCOUNT stay the statement's own, and no statement here returns a result set.
     SET NOCOUNT ON;
 
-    -- 0. Belt and braces, as far as is known unreachable: an AFTER trigger fires only for a statement that affected a row. Kept so the branches below can never read an empty pseudo-table.
+    -- 0. REACHED BY EVERY ZERO-ROW STATEMENT, AND REDUNDANT. A SQL Server DML trigger fires once per statement even when the statement affected no row (a fenced UPDATE that lost its fence is
+    --    the routine case), with `inserted` and `deleted` both empty. Without this line that case would build an empty @c and leave at the `IF NOT EXISTS (SELECT 1 FROM @c) RETURN` below, taking
+    --    no lock: measured as a mutant that removes this line and stays green. Kept as the cheap early exit, the standard first line of a trigger.
     IF NOT EXISTS (SELECT 1 FROM inserted) AND NOT EXISTS (SELECT 1 FROM deleted) RETURN;
 
     DECLARE @c TABLE (

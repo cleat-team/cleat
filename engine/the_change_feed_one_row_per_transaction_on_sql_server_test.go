@@ -21,7 +21,7 @@ func TestMSSQLOneTransactionThatChangesARunTwiceEmitsOneRow(t *testing.T) {
 	rig.deployDef(A, "feed-once")
 	rig.enable()
 
-	inTx := func(what string, stmts ...[]any) {
+	inTx := func(t *testing.T, what string, stmts ...[]any) {
 		t.Helper()
 		conn := rig.appConn(A)
 		tx, err := conn.BeginTx(ctx, nil)
@@ -49,7 +49,7 @@ func TestMSSQLOneTransactionThatChangesARunTwiceEmitsOneRow(t *testing.T) {
 		rig.t = t
 		rig.startRun(A, "tx-a", "feed-once")
 		r := rig.expectDelta(obs, "status then state in one transaction", "tx-a", 1, func() error {
-			inTx("a", []any{setStatus, "tx-a"}, []any{setState, "tx-a", `{"v":"a"}`})
+			inTx(t, "a", []any{setStatus, "tx-a"}, []any{setState, "tx-a", `{"v":"a"}`})
 			return nil
 		})
 		if r.Kind != "changed" || r.Status.String != "failed" || !feedJSONEqual(r.State.String, `{"v":"a"}`) {
@@ -61,7 +61,7 @@ func TestMSSQLOneTransactionThatChangesARunTwiceEmitsOneRow(t *testing.T) {
 		rig.t = t
 		var r *mssqlFeedFullRow
 		r = rig.expectDelta(obs, "create then update in one transaction", "tx-b", 1, func() error {
-			inTx("b",
+			inTx(t, "b",
 				[]any{`INSERT INTO dbo.workflow_instances (id, def_name, def_version, tenant_id) VALUES (@p1, N'feed-once', 1, @p2)`, "tx-b", A},
 				[]any{setStatus, "tx-b"})
 			return nil
@@ -75,7 +75,7 @@ func TestMSSQLOneTransactionThatChangesARunTwiceEmitsOneRow(t *testing.T) {
 		rig.t = t
 		rig.startRun(A, "tx-c", "feed-once")
 		r := rig.expectDelta(obs, "update then delete in one transaction", "tx-c", 1, func() error {
-			inTx("c", []any{setState, "tx-c", `{"v":"c"}`}, []any{`DELETE FROM dbo.workflow_instances WHERE id = @p1`, "tx-c"})
+			inTx(t, "c", []any{setState, "tx-c", `{"v":"c"}`}, []any{`DELETE FROM dbo.workflow_instances WHERE id = @p1`, "tx-c"})
 			return nil
 		})
 		if r.Kind != "deleted" || r.Status.Valid || r.State.Valid {
@@ -87,8 +87,8 @@ func TestMSSQLOneTransactionThatChangesARunTwiceEmitsOneRow(t *testing.T) {
 		rig.t = t
 		rig.startRun(A, "tx-d", "feed-once")
 		rig.expectDelta(obs, "the same change in two transactions", "tx-d", 2, func() error {
-			inTx("d1", []any{setState, "tx-d", `{"v":"d1"}`})
-			inTx("d2", []any{setState, "tx-d", `{"v":"d2"}`})
+			inTx(t, "d1", []any{setState, "tx-d", `{"v":"d1"}`})
+			inTx(t, "d2", []any{setState, "tx-d", `{"v":"d2"}`})
 			return nil
 		})
 	})

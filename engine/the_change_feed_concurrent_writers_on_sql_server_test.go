@@ -3,8 +3,8 @@ package engine
 // cleat#4553 (SQL Server, producers, part two). Concurrent writers of one run neither deadlock nor reorder the feed.
 //
 // Each round starts four runs concurrently (the head-insert path), claims one, then races publish x3 (distinct states), a finalize to done, AdminForceFail and the retention sweep against that
-// run, all through the app-login store. Domain refusals (fence lost, already settled, the run swept away) are allowed; ANY deadlock-victim or lock-timeout error surfacing from a call fails the
-// arm and names the call. `feed_off` is the control: the same calls with the switch off, so a deadlock that exists without the trigger is told apart from one the trigger adds.
+// run, all through the app-login store. Only the domain refusals on mssqlConcurrentRefusalExpected's explicit list (fence lost, not found, already settled, generation mismatch) are allowed; ANY other error, a deadlock victim or a lock timeout
+// included, fails the arm and names the call, and in `feed_on` every round must have written a row beyond `created`. `feed_off` is the control: the same calls with the switch off, so a deadlock that exists without the trigger is told apart from one the trigger adds.
 // `feed_on` additionally checks, per run, that change_seq is strictly increasing and contiguous in pos order, `created` is first and `deleted` only last.
 //
 // MEASURED and not asserted: `Number of Deadlocks/sec` (a cumulative counter) before and after each arm. It counts deadlocks the callers retried and swallowed.
@@ -17,11 +17,22 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
 )
+
+// mssqlConcurrentRefusalExpected is the explicit allow-list: the refusals a store gives a caller that lost the race for a run. Anything else is a defect.
+func mssqlConcurrentRefusalExpected(err error) bool {
+	for _, want := range []error{ErrFenceLost, ErrAdminNotFound, ErrAdminStateConflict, ErrAdminGenerationMismatch, ErrWorkflowNotFound} {
+		if errors.Is(err, want) {
+			return true
+		}
+	}
+	return false
+}
 
 func mssqlDeadlockCounter(t *testing.T, rig *mssqlFeedRig) int64 {
 	t.Helper()
@@ -54,6 +65,7 @@ func TestMSSQLConcurrentWritersOnOneRunDoNotDeadlockAndChangeSeqIncreases(t *tes
 			dlBefore := mssqlDeadlockCounter(t, rig)
 			const rounds = 15
 			var runIDs []string
+			refusals := 0
 			for round := 0; round < rounds; round++ {
 				ids := make([]string, 4)
 				var wg sync.WaitGroup
@@ -119,11 +131,31 @@ func TestMSSQLConcurrentWritersOnOneRunDoNotDeadlockAndChangeSeqIncreases(t *tes
 				close(start)
 				wg.Wait()
 				for i, err := range errs {
-					if err != nil && (isMSSQLDeadlock(err) || containsAny(err.Error(), "lock request time out", "lock timeout")) {
+					if err == nil {
+						continue
+					}
+					if isMSSQLDeadlock(err) || containsAny(err.Error(), "lock request time out", "lock timeout") {
 						t.Fatalf("round %d: %s surfaced a deadlock or lock timeout: %v", round, calls[i].name, err)
+					}
+					if !mssqlConcurrentRefusalExpected(err) {
+						t.Fatalf("round %d: %s failed with an error that is not a domain refusal (a trigger-side failure rolls the statement back and would otherwise pass unseen): %v", round, calls[i].name, err)
+					}
+					refusals++
+				}
+				if arm.on {
+					// The race must have WRITTEN: the target gained a row that is not the `created` one StartNewRun wrote outside the race.
+					written := 0
+					for _, r := range rig.fullRows(obs, target) {
+						if r.Kind != "created" {
+							written++
+						}
+					}
+					if written == 0 {
+						t.Fatalf("PRECONDITION FAILED: round %d: the racing writes added no row to %s beyond `created`; the race did not exercise the trigger (%d refusals so far)", round, target, refusals)
 					}
 				}
 			}
+			t.Logf("MEASURED (%s): %d domain refusals over %d rounds", arm.name, refusals, rounds)
 			if dlAfter := mssqlDeadlockCounter(t, rig); dlBefore >= 0 && dlAfter >= 0 {
 				t.Logf("MEASURED (%s): Number of Deadlocks/sec counter went from %d to %d over %d rounds", arm.name, dlBefore, dlAfter, rounds)
 			}

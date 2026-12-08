@@ -25,7 +25,12 @@ import (
 	"testing"
 )
 
-var outboxWriterRe = regexp.MustCompile(`(?is)\b(?:INSERT\s+INTO|UPDATE|MERGE(?:\s+INTO)?)\s+(?:[\w%"+\[\]]+\.)?\[?workflow_changes\b`)
+// DELETE is not here: a retention sweeper legitimately deletes feed rows (engine/store_change_feed_sweep.go); the rule is about who PRODUCES a row.
+// Published so a reader can disagree with it. T-SQL makes INTO optional on INSERT and MERGE, and a write can go through an alias: `UPDATE w SET ... FROM dbo.workflow_changes w` names the table
+// only after FROM, so the second alternative reads a DML verb, anything up to the next statement terminator, and the table. It over-matches on purpose (a SELECT ... FROM is not a verb here, an UPDATE
+// whose FROM names the table is).
+var outboxWriterRe = regexp.MustCompile(`(?is)\b(?:INSERT(?:\s+INTO)?|MERGE(?:\s+INTO)?|UPDATE)\s+(?:[\w%"+\[\]]+\.)?\[?workflow_changes\b` +
+	`|\bUPDATE\s+\w+\s+SET\b[^;]*?\bFROM\s+(?:[\w%"+\[\]]+\.)?\[?workflow_changes\b`)
 
 func outboxWriters(src string) []string {
 	var kept []string
@@ -55,6 +60,20 @@ func TestNoCodeInsertsIntoTheChangeFeedOutboxOutsideTheTrigger(t *testing.T) {
 	}
 	if len(outboxWriters(string(seed))) == 0 {
 		t.Fatalf("the scanner finds no INSERT INTO workflow_changes in mssql_change_feed_harness_test.go, which has one: it cannot see a writer")
+	}
+	// Known-positives for the shapes the first pattern missed: INTO omitted, the alias form 031 itself uses, a bracketed schema.
+	for _, shape := range []string{
+		"INSERT dbo.workflow_changes (a) VALUES (1)",
+		"UPDATE w SET kind = 'x'\n  FROM dbo.workflow_changes w",
+		"INSERT INTO [dbo].[workflow_changes] (a) VALUES (1)",
+		"MERGE workflow_changes AS t USING x",
+	} {
+		if len(outboxWriters(shape)) == 0 {
+			t.Fatalf("the scanner does not see this writer shape: %q", shape)
+		}
+	}
+	if len(outboxWriters("SELECT 1 FROM dbo.workflow_changes w WHERE w.run_id = 'x'")) != 0 {
+		t.Fatalf("the scanner reports a plain SELECT as a writer")
 	}
 	scanned := 0
 	for _, f := range strings.Fields(string(files)) {
