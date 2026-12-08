@@ -509,14 +509,17 @@ func runBuild(pattern, outDir, target, runtime, channel string, jsonOut bool, di
 	// Scoping to the actual local module path keeps the original intent
 	// (this module's own replace target never hits the network or sumdb
 	// regardless) while letting every other dependency use the proxy.
-	tidyCmd := exec.Command("go", "mod", "tidy")
-	tidyCmd.Dir = outDir
-	tidyCmd.Env = append(os.Environ(),
-		"GONOSUMCHECK="+wasm.SDKModulePath,
-		"GONOSUMDB="+wasm.SDKModulePath,
-		"GOPRIVATE="+wasm.SDKModulePath,
-	)
-	if out, err := tidyCmd.CombinedOutput(); err != nil {
+	// Retried on a transient fetch error, never on a checksum mismatch (cleat#4453, go_fetch_retry.go).
+	if out, err := runGoFetch("go mod tidy", goFetchAttempts, goFetchSleep, os.Stderr, func() ([]byte, error) {
+		tidyCmd := exec.Command("go", "mod", "tidy")
+		tidyCmd.Dir = outDir
+		tidyCmd.Env = append(os.Environ(),
+			"GONOSUMCHECK="+wasm.SDKModulePath,
+			"GONOSUMDB="+wasm.SDKModulePath,
+			"GOPRIVATE="+wasm.SDKModulePath,
+		)
+		return tidyCmd.CombinedOutput()
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Error running go mod tidy in build directory: %v\n%s\n", err, out)
 		os.Exit(1)
 	}
@@ -536,20 +539,21 @@ func runBuild(pattern, outDir, target, runtime, channel string, jsonOut bool, di
 	// vcs.revision, vcs.time and vcs.modified, so the bytes changed on every
 	// commit, including one touching an unrelated file. Nothing in guest code
 	// reads the stamp.
-	buildCmd := exec.Command("go", "build",
-		"-trimpath",
-		"-buildvcs=false",
-		"-o", wasmPath,
-		".",
-	)
-	buildCmd.Env = os.Environ()
-	buildCmd.Env = append(buildCmd.Env,
-		"GOOS=wasip1",
-		"GOARCH=wasm",
-	)
-	buildCmd.Dir = outDir
-
-	if out, err := buildCmd.CombinedOutput(); err != nil {
+	// Retried like the tidy above (cleat#4453).
+	if out, err := runGoFetch("go build", goFetchAttempts, goFetchSleep, os.Stderr, func() ([]byte, error) {
+		buildCmd := exec.Command("go", "build",
+			"-trimpath",
+			"-buildvcs=false",
+			"-o", wasmPath,
+			".",
+		)
+		buildCmd.Env = append(os.Environ(),
+			"GOOS=wasip1",
+			"GOARCH=wasm",
+		)
+		buildCmd.Dir = outDir
+		return buildCmd.CombinedOutput()
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Error compiling WASM module:\n%s\n", string(out))
 		os.Exit(1)
 	}
