@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/cleat-team/cleat/engine/testutil"
@@ -130,7 +131,8 @@ func mssqlFeedEpoch(t *testing.T, db *sql.DB) string {
 		`SELECT CONVERT(nvarchar(36), epoch) FROM dbo.change_feed_meta WHERE id = 1`).Scan(&epoch); err != nil {
 		t.Fatalf("read the switch epoch: %v", err)
 	}
-	return epoch
+	// The read projects LOWER(CONVERT(nvarchar(36), epoch)) (the feed's own UUID is lower case on every dialect), so the expected value is lower case too.
+	return strings.ToLower(epoch)
 }
 
 // mssqlFeedEnabled reads the switch state.

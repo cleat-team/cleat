@@ -1,6 +1,6 @@
 package engine
 
-// cleat#4553, slice 2: the read side of the change feed (PostgreSQL here; MySQL's read is engine/mysql_change_feed_read.go). Slice 1 wrote the rows, with
+// cleat#4553, slice 2: the read side of the change feed (PostgreSQL here; MySQL's read is engine/mysql_change_feed_read.go; SQL Server's is engine/mssql_change_feed_read.go). Slice 1 wrote the rows, with
 // triggers; this reads a page of them after a cursor. docs/design/change-feed.md sections 4 and 7 are the specification, and
 // docs/reference/change-feed.md says what a consumer may rely on.
 //
@@ -32,7 +32,7 @@ import (
 // outbox. Compared as (XID, Seq), never as text.
 //
 // On PostgreSQL XID is the writer's xid8 and Seq the outbox sequence. On MySQL XID is change_feed_counter.pos and Seq is always 0 (a counter position needs no
-// second key).
+// second key). On SQL Server XID is CONVERT(bigint, workflow_changes.pos), a rowversion, and Seq is always 0.
 type ChangeFeedPosition struct {
 	XID uint64
 	Seq int64
@@ -74,12 +74,18 @@ type ChangeFeedRead struct {
 
 	// afterPage, when non-nil, is called once per read after the scan stops and before `next` is computed, with the
 	// bound and high-water the statement itself returned and the number of rows OPENED. On MySQL, bound and hi are both the counter value the statement
-	// read (there is no visibility bound). Only engine tests set it.
+	// read (there is no visibility bound). On SQL Server, bound is MIN_ACTIVE_ROWVERSION() read in its own statement BEFORE the page, and hi is @@DBTS read
+	// in the page's statement; the two differ. Only engine tests set it.
 	afterPage func(bound, hi uint64, opened int)
 	// wrapRows, when non-nil, wraps the statement's result set before the scan loop reads it. Only engine tests set it.
 	wrapRows func(feedRowSource) feedRowSource
 	// mysqlIdentitySQL, when non-empty, replaces the MySQL epoch probe's statement (`SELECT @@server_uuid`). PostgreSQL ignores it. Only engine tests set it.
 	mysqlIdentitySQL string
+	// mssqlIdentitySQL, when non-empty, replaces the SQL Server epoch probe's statement. Other dialects ignore it. Only engine tests set it.
+	mssqlIdentitySQL string
+	// mssqlAfterBound, when non-nil, is called exactly once on SQL Server, after the bound statement and before the page statement, with the bound. Only engine
+	// tests set it; it is how a test commits a writer between the two statements.
+	mssqlAfterBound func(bound uint64)
 }
 
 // feedRowSource is the part of *sql.Rows the scan loop uses.
@@ -97,13 +103,13 @@ var ErrChangeFeedDisabled = errors.New("change_feed_disabled")
 // below the tenant's low-water mark (the retention sweeper deleted rows at or below that mark).
 var ErrChangeFeedCursorExpired = errors.New("change_feed_cursor_expired")
 
-// SQL SERVER HAS THE TABLES AND THE SWITCH, AND NOTHING ELSE YET (cleat#4553, the producers half).
+// SQL SERVER HAS THE TABLES, THE SWITCH, THE TRIGGER AND THE READ, AND NO SWEEPER (cleat#4553: producers, then the read).
 // migration 026 creates dbo.workflow_changes, dbo.workflow_change_heads, dbo.workflow_change_marks and the one-row
-// dbo.change_feed_meta switch, with their TenantFilter_* policies and admin.change_feed_enable /
-// admin.change_feed_disable. THE FEED IS OFF. No statement trigger produces a row yet, so nothing is written on this
-// dialect, and *MSSQLStore implements neither ChangeFeedReader nor ChangeFeedSweeper below, so the read route still
-// answers 501 there. (READ at 7a60a886; migration 026 is this change and adds no CREATE TRIGGER, so this paragraph is
-// true of it too.)
+// dbo.change_feed_meta switch, with their TenantFilter_* policies and admin.change_feed_enable / admin.change_feed_disable;
+// migration 031 adds the statement trigger on dbo.workflow_instances. *MSSQLStore implements ChangeFeedReader
+// (mssql_change_feed_read.go) and does NOT implement ChangeFeedSweeper, and there is no retention setter. THE FEED IS OFF: the switch ships
+// disabled, and an enabled feed nothing sweeps grows without bound, so it must not be switched on outside a test. The read route therefore answers
+// 409 change_feed_disabled on SQL Server, not 501 (READ: the route's type assertion and writeChangeFeedReadError).
 
 // MYSQL HAS THE COUNTER, SWITCH, TABLES, ROW TRIGGERS AND THE READ, AND NO SWEEPER (cleat#4553: producers, then the read).
 // migration 018 creates change_feed_counter, change_feed_switch, workflow_changes, workflow_change_heads and
@@ -113,7 +119,7 @@ var ErrChangeFeedCursorExpired = errors.New("change_feed_cursor_expired")
 // on outside a test. The read route therefore answers 409 change_feed_disabled on MySQL, not 501 (READ: the route's type
 // assertion and writeChangeFeedReadError).
 
-// ChangeFeedReader is implemented by *PostgresStore and *MySQLStore. ShardedStore and MSSQLStore do not implement it.
+// ChangeFeedReader is implemented by *PostgresStore, *MySQLStore and *MSSQLStore. ShardedStore does not implement it.
 type ChangeFeedReader interface {
 	ReadChanges(ctx context.Context, req ChangeFeedRead) (ChangeFeedPage, error)
 }

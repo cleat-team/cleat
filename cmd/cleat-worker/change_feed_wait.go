@@ -1,6 +1,6 @@
 package main
 
-// cleat#4553, slice 4: `wait` on GET /api/workflows/changes, and the waiter cap (PostgreSQL; a MySQL store also implements the reader since cleat#4553's MySQL read, and its feed stays off until the sweeper lands).
+// cleat#4553, slice 4: `wait` on GET /api/workflows/changes, and the waiter cap (PostgreSQL; a MySQL store and a SQL Server store also implement the reader since cleat#4553's read slices, and their feeds stay off until the sweepers land).
 //
 // The long-poll shape is copied from promise_wait.go and state_version_wait.go with the same constants, NOT shared:
 // a shared helper would collide with cleat#4679 and with the other open work in those two files, so three copies of the
@@ -10,7 +10,7 @@ package main
 // Nothing wakes an HTTP request when a change commits (READ: no LISTEN/NOTIFY anywhere in cmd/cleat-worker), so a waiter
 // polls. ONE POLL IS A FULL ReadChanges. On PostgreSQL: an epoch probe on the pool (pg_control_system, pg_control_checkpoint), then
 // one RLS transaction (engine/store_change_feed.go), about four round trips and two pool uses. On MySQL: `SELECT @@server_uuid` on the pool, then one READ COMMITTED
-// read-only transaction holding one statement (engine/mysql_change_feed_read.go), about five round trips and two pool uses (READ; not measured). That is materially more
+// read-only transaction holding one statement (engine/mysql_change_feed_read.go), about five round trips and two pool uses (READ; not measured). On SQL Server: the identity probe on the pool, then one READ COMMITTED transaction holding two statements, the bound and the page (engine/mssql_change_feed_read.go) (READ; not measured; `wait` on SQL Server is UNMEASURED). That is materially more
 // than a promise wait's one or two short queries; what that costs at N waiters is MEASURED on PostgreSQL — the table is in
 // docs/operations/change-feed.md and in tiers.yaml's change-feed entry, and was not derived here. There is no probe cache: every poll re-reads, so an epoch change, a reset or a switch-off during a wait answers
 // at the next poll, not at the end of the wait.
