@@ -84,9 +84,11 @@ func (s *MySQLStore) sweepChangeFeedOnce(ctx context.Context, h mysqlChangeFeedS
 		return out, fmt.Errorf("sweep change feed: read switch: %w", err)
 	}
 	out.Enabled = enabled == 1
-	if t, perr := time.ParseInLocation(mysqlSweepTimeLayout, cutoffUTC, time.UTC); perr == nil {
-		out.Cutoff = t
+	t, perr := time.ParseInLocation(mysqlSweepTimeLayout, cutoffUTC, time.UTC)
+	if perr != nil {
+		return out, fmt.Errorf("sweep change feed: parse cutoff %q: %w", cutoffUTC, perr)
 	}
+	out.Cutoff = t
 	if !out.Enabled {
 		if err := tx.Commit(); err != nil {
 			return out, fmt.Errorf("sweep change feed: commit: %w", err)
@@ -123,10 +125,10 @@ func (s *MySQLStore) sweepChangeFeedOnce(ctx context.Context, h mysqlChangeFeedS
 			}
 		}
 		if _, merr := tx.ExecContext(ctx,
-			`INSERT INTO workflow_change_marks (tenant_id, low_water_pos, updated_at) VALUES (?, ?, NOW(6)) AS n
+			`INSERT INTO workflow_change_marks (tenant_id, low_water_pos, updated_at) VALUES (?, ?, NOW(6))
 			 ON DUPLICATE KEY UPDATE
-			   updated_at = IF(n.low_water_pos > workflow_change_marks.low_water_pos, n.updated_at, workflow_change_marks.updated_at),
-			   low_water_pos = GREATEST(workflow_change_marks.low_water_pos, n.low_water_pos)`,
+			   updated_at = IF(VALUES(low_water_pos) > workflow_change_marks.low_water_pos, VALUES(updated_at), workflow_change_marks.updated_at),
+			   low_water_pos = GREATEST(workflow_change_marks.low_water_pos, VALUES(low_water_pos))`,
 			s.tenantID, p.Int64); merr != nil {
 			return out, fmt.Errorf("sweep change feed: write mark: %w", merr)
 		}

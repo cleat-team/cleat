@@ -113,9 +113,8 @@ func sweepInGoroutine(h *feedHarness) <-chan struct {
 }
 
 // TestAMySQLSweepNeverPassesARowOfAnOpenTransaction is the invariant. What holds the line on MySQL: the counter's exclusive lock (the writer's position commits
-// in position order) plus READ COMMITTED (MAX(pos) sees only committed rows). T is committed AFTER the sweep returns on EVERY path (and at 10s if the sweep is
-// still waiting on T's row, which is then not a failure of this test), and the assertions are made against T's COMMITTED row: an uncommitted row is invisible
-// to another connection.
+// in position order) plus READ COMMITTED (MAX(pos) sees only committed rows). T is committed once the sweep is seen waiting on T's row (or after it
+// returns), and the assertions are made against T's COMMITTED row: an uncommitted row is invisible to another connection.
 func TestAMySQLSweepNeverPassesARowOfAnOpenTransaction(t *testing.T) {
 	h := newSweepFixture(t)
 	tn := ownTenant(h)
@@ -130,20 +129,24 @@ func TestAMySQLSweepNeverPassesARowOfAnOpenTransaction(t *testing.T) {
 		out ChangeFeedSweep
 		err error
 	}
+	tid := innodbTrxIDOn(context.Background(), t, tx, "workflow_changes")
+	received := false
+	waitDone := make(chan struct{})
+	go func() {
+		defer close(waitDone)
+		waitForMySQLLockWaitOn(context.Background(), h.db, tid, 10*time.Second)
+	}()
+	// Commit T as soon as the sweep is seen waiting on T's row, or the sweep returns first; either way T commits AFTER the sweep has had its chance to pass it.
 	select {
 	case r = <-res:
-	case <-time.After(10 * time.Second):
-		t.Logf("the sweep is still running at 10s: it waits on T's row; committing T")
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("commit T: %v", err)
-		}
-		r = <-res
-		tx = nil
+		received = true
+	case <-waitDone:
 	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("commit T: %v", err)
-		}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit T: %v", err)
+	}
+	if !received {
+		r = <-res
 	}
 	if r.err != nil {
 		t.Fatalf("sweep: %v", r.err)
@@ -272,9 +275,18 @@ func TestAMySQLSweepInProgressDoesNotBlockAnEmittingWriter(t *testing.T) {
 	}
 	defer rel()
 	wrote := make(chan struct{})
-	go func() { defer close(wrote); emitCommitted(t, h.db, "run1") }()
+	// The writer reports its error over a channel: Fatalf must run on the test goroutine.
+	wroteErr := make(chan error, 1)
+	go func() {
+		defer close(wrote)
+		_, err := h.db.ExecContext(context.Background(), `UPDATE workflow_instances SET query_state = JSON_OBJECT('n', ?) WHERE id = ?`, readNonce.Add(1), "run1")
+		wroteErr <- err
+	}()
 	select {
 	case <-wrote:
+		if err := <-wroteErr; err != nil {
+			t.Fatalf("the emitting write failed: %v", err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatalf("an emitting write did not commit within 10s while a sweep was held after its DELETE: the sweep blocks writers")
 	}
@@ -288,7 +300,7 @@ func TestAMySQLSweepInProgressDoesNotBlockAnEmittingWriter(t *testing.T) {
 func TestAMySQLSweepInProgressMakesTheSwitchWait(t *testing.T) {
 	h := newSweepFixture(t)
 	h.seedMyFeedRow(ownTenant(h), "old", 1, "10 DAY")
-	idc, release := make(chan uint64, 1), make(chan struct{})
+	reached, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	done := make(chan error, 1)
 	go func() {
@@ -297,11 +309,7 @@ func TestAMySQLSweepInProgressMakesTheSwitchWait(t *testing.T) {
 				t.Errorf("hook ran twice: the sweep was retried while held")
 				return errors.New("hook ran twice")
 			}
-			id, err := innodbTrxIDOnErr(context.Background(), tx, "change_feed_switch")
-			if err != nil {
-				return err
-			}
-			idc <- id
+			close(reached)
 			select {
 			case <-release:
 				return nil
@@ -311,9 +319,8 @@ func TestAMySQLSweepInProgressMakesTheSwitchWait(t *testing.T) {
 		}})
 		done <- err
 	}()
-	var id uint64
 	select {
-	case id = <-idc:
+	case <-reached:
 	case err := <-done:
 		t.Fatalf("the sweep ended before holding: %v", err)
 	case <-time.After(10 * time.Second):
@@ -332,7 +339,21 @@ func TestAMySQLSweepInProgressMakesTheSwitchWait(t *testing.T) {
 		var e string
 		disabled <- h.db.QueryRow("CALL change_feed_disable()").Scan(&e)
 	}()
-	requireWaiterOnSwitch(t, h.db, id)
+	// Observed from a second connection, with no need for the sweep's own transaction id: some transaction is WAITING for a lock on change_feed_switch.
+	// With the sweep's FOR SHARE dropped it holds no lock, the disable does not wait, and this is the assertion that goes red.
+	waited := false
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var n int
+		if err := h.db.QueryRow(`SELECT COUNT(*) FROM performance_schema.data_lock_waits w
+		   JOIN performance_schema.data_locks l ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
+		  WHERE l.OBJECT_NAME = 'change_feed_switch'`).Scan(&n); err == nil && n > 0 {
+			waited = true
+			break
+		}
+	}
+	if !waited {
+		t.Errorf("a change_feed_disable did not wait on change_feed_switch while a sweep was in progress")
+	}
 	rel()
 	if err := <-done; err != nil {
 		t.Fatalf("sweep: %v", err)

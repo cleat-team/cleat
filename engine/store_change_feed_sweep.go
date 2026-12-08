@@ -1,6 +1,6 @@
 package engine
 
-// cleat#4553, slice 3a: the change feed's sweeper (PostgreSQL only). docs/design/change-feed.md section 6 is the
+// cleat#4553, slice 3a: the change feed's sweeper (PostgreSQL; MySQL's is in mysql_change_feed_sweep.go). docs/design/change-feed.md section 6 is the
 // specification and docs/operations/change-feed.md says what an operator sees.
 //
 // THE RULE: the mark is a POSITION, never "the minimum retained position". On PostgreSQL time order and xid order can

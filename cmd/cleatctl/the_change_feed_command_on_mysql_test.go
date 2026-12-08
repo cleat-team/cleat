@@ -169,8 +169,8 @@ func TestTheChangeFeedCommandOnMySQLActsOnTheTenantDatabaseNotTheBase(t *testing
 	}
 }
 
-// 36h is refused by the whole-day check, which runs in runChangeFeed before any SQL, so it is exercised through the dispatched entry with a nil db; 0d is
-// refused earlier still, by parseRetention (changefeed.go, below 1µs), so parse fails the test's own parse call. The procedure's own zero refusal is reached
+// 36h is refused by the whole-day check, which runs in runChangeFeedMySQL before any SQL, so it is exercised through the dispatched entry with a nil db; 0d
+// is refused earlier still, by parseRetention (changefeed.go), and the test above sends it through runChangeFeed. The procedure's own zero refusal is reached
 // only by a direct CALL (TestTheMySQLRetentionSetterRefusesABadCall).
 func TestChangeFeedRefusesAPartialDayRetentionOnMySQLBeforeAnySQL(t *testing.T) {
 	var code int
