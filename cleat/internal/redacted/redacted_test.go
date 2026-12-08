@@ -15,7 +15,7 @@ func TestBodyIsItsSizeAndAShortHashAndNothingElse(t *testing.T) {
 		{"empty", "", "[redacted: 0 bytes, sha256=e3b0c44298fc1c14]"},
 		{"abc", "abc", "[redacted: 3 bytes, sha256=ba7816bf8f01cfea]"},
 		{"a body past the old 4096-byte cut is named by its WHOLE size", strings.Repeat("x", 5000), "[redacted: 5000 bytes, sha256=c59d3c0480cc2d71]"},
-		{"a JSON object", `{"a":1}`, "[redacted: 7 bytes, sha256=015abd7f5cc57a2d]"},
+		{"a request", `{"memo":"MARKER-ACT-4321"}`, "[redacted: 26 bytes, sha256=0dc4fab9a4425bbe]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Body(tc.in); got != tc.want {
