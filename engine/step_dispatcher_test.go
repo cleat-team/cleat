@@ -709,7 +709,8 @@ func (s *execSession) grabsItAsAValue() { f := s.valueHelper; _ = f }
 }
 
 // OverPending (cleat#4152, W3a): a step that finds its OWN pending record does not consume it. It leaves replay with the step count ON that record and runs
-// fresh, and the answer is recorded at that step. Six cases of the one mechanism, on a fake spec whose Fresh counts runs.
+// fresh, and the answer is recorded at that step. Six cases of the one mechanism, on a fake spec whose Fresh counts runs. (Not when operator rows follow
+// the record: it is then superseded and the answer is recorded at the tail, cleat#4728; the rows for that are in an_operator_audit_row_and_the_poll_clock_and_key_test.go.)
 func TestAStepFindingItsOwnPendingRecordLeavesReplayAtItWithoutConsumingIt(t *testing.T) {
 	ctx := context.Background()
 	pendingSpec := func(ran *int32) *stepSpec {

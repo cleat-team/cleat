@@ -5,6 +5,8 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -167,49 +169,246 @@ func TestACallInFlightWhenAnOperatorEndedTheRunKeepsItsKey(t *testing.T) {
 	}
 }
 
-// T8: a child await whose own pending row an operator row follows is refused with a named divergence and consumes nothing. await_any_child is not refused.
-func TestAPendingChildAwaitFollowedByAnOperatorRowIsRefused(t *testing.T) {
-	audit := func(op string) EventRecord { return opAuditRow(op, 0) }
+// T8 (cleat#4535, rewritten by cleat#4728): an await's own pending row followed by operator rows is READ PAST when nothing else but this call's own records
+// follows (the next test), and REFUSED, with a named divergence that consumes nothing, when something else does. These are the rows that must stay refused.
+// Each asserts the new text (the operator's row, the blocker's type and step, and the clause the predicate picks), stepCount 0, and that replay is still on.
+func TestAPendingChildAwaitFollowedByAnOperatorRowAndSomethingElseIsRefused(t *testing.T) {
+	const (
+		wouldRunAgain = "the call it records would run again"
+		cannotPlace   = "replay does not resume past a record it cannot place"
+	)
+	pend := func(id string) EventRecord { return EventRecord{EventType: EventTypeAwaitChild, RunID: id} }
+	ans := func(id string) EventRecord {
+		return EventRecord{EventType: EventTypeAwaitChild, RunID: id, Response: "R"}
+	}
+	ff := func() EventRecord { return opAuditRow(adminActionForceFail, 0) }
+	rr := func() EventRecord { return opAuditRow(adminActionReReplay, 0) }
+	call := EventRecord{EventType: EventTypeCall, Service: "svc", Op: "X", Response: "{}"}
+	unmarked := EventRecord{EventType: EventTypeUpdateReceived, Response: "{}"}
+	other := EventRecord{EventType: EventTypeSideEffect, Response: "x"}
+	allPend := func(req string) EventRecord { return allRecForTightening(req, "") }
+	allAns := func(req string) EventRecord {
+		return allRecForTightening(req, `[{"run_id":"c1","result":"R"},{"run_id":"c2","result":"R2"}]`)
+	}
+	done := func(res string) ChildOutcome { return ChildOutcome{Completed: true, Result: res} }
 	for _, c := range []struct {
-		label string
-		call  childAwaitCall
-		ids   []string
-		rec   EventRecord
-		ops   []string
-		blank bool
-		want  []string
+		label   string
+		call    childAwaitCall
+		ids     []string
+		hist    []EventRecord
+		op      string // the operation the message names
+		blocker EventType
+		at      int
+		clause  string
 	}{
-		{"await_child after force_fail+re_replay", callOfAwaitChild, []string{"c1"}, EventRecord{EventType: EventTypeAwaitChild, RunID: "c1"}, []string{adminActionForceFail, adminActionReReplay}, false, []string{"operation " + adminActionForceFail}},
-		{"await_all after resolve-step", callOfAwaitAllChildren, []string{"c1", "c2"}, allRecForTightening(`["c1","c2"]`, ""), []string{adminActionResolveStep}, false, []string{"operation " + adminActionResolveStep}},
-		{"await_child with the operation not recorded (a compacted row)", callOfAwaitChild, []string{"c1"}, EventRecord{EventType: EventTypeAwaitChild, RunID: "c1"}, []string{adminActionForceFail}, true, []string{"operation not recorded"}},
+		{"[p, ff, X]: a body call", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), ff(), call}, adminActionForceFail, EventTypeCall, 2, wouldRunAgain},
+		{"[p, X, ff]: the call comes first", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), call, ff()}, adminActionForceFail, EventTypeCall, 1, wouldRunAgain},
+		{"[p, U, ff]: an unmarked update comes first", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), unmarked, ff()}, adminActionForceFail, EventTypeUpdateReceived, 1, cannotPlace},
+		{"[p(c1), ff, a(c2)]: another child's answer", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), ff(), ans("c2")}, adminActionForceFail, EventTypeAwaitChild, 2, cannotPlace},
+		{"[p(c1), ff, p(c2)]: another child's pending record", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), ff(), pend("c2")}, adminActionForceFail, EventTypeAwaitChild, 2, cannotPlace},
+		{"[p, ff, S]: a side effect is a call's effect", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), ff(), other}, adminActionForceFail, EventTypeSideEffect, 2, wouldRunAgain},
+		{"await_all [p(c1,c2), ff, a(c2,c1)]: the same ids in another order", callOfAwaitAllChildren, []string{"c1", "c2"}, []EventRecord{allPend(`["c1","c2"]`), ff(), allAns(`["c2","c1"]`)}, adminActionForceFail, EventTypeAwaitAllChildren, 2, cannotPlace},
+		{"[p, ff, p, ff, X]: the call is behind two pending records", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), ff(), pend("c1"), ff(), call}, adminActionForceFail, EventTypeCall, 4, wouldRunAgain},
+		// THE ROUND-2 ROW: the scan has to refuse BEFORE it consumes the first pending record, or stepCount would be 2 and the message #4285's.
+		{"[p, ff, p, X]: a call behind the LIVE pending record, nothing consumed", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), ff(), pend("c1"), call}, adminActionForceFail, EventTypeCall, 3, wouldRunAgain},
+		{"[p, ff, rr, X]: a call behind two operator rows", callOfAwaitChild, []string{"c1"}, []EventRecord{pend("c1"), ff(), rr(), call}, adminActionForceFail, EventTypeCall, 3, wouldRunAgain},
 	} {
 		t.Run(c.label, func(t *testing.T) {
-			hist := []EventRecord{c.rec}
-			for _, op := range c.ops {
-				a := audit(op)
-				if c.blank {
-					a.Op = ""
-				}
-				hist = append(hist, a)
-			}
-			done := func(res string) ChildOutcome { return ChildOutcome{Completed: true, Result: res} }
 			out := map[string]ChildOutcome{"c1": done("R"), "c2": done("R2")}
-			want := childAwaitWant{errCode: 1, resultHas: "operator's admin_action record (" + c.want[0] + ")", step: 0, replaying: true}
-			runChildAwaitRow(t, childAwaitRow{name: c.label, call: c.call, ids: c.ids, hist: hist, outcomes: out, want: want})
+			want := childAwaitWant{errCode: 1, resultHas: "operator's admin_action record (operation " + c.op + ")", step: 0, replaying: true}
+			runChildAwaitRow(t, childAwaitRow{name: c.label, call: c.call, ids: c.ids, hist: c.hist, outcomes: out, want: want})
+			// The message names the blocker and the clause. Asserted by a second run that keeps the text.
+			text := refusalTextFor(t, c.call, c.ids, c.hist, out)
+			for _, need := range []string{fmt.Sprintf("the %s record at step %d", c.blocker, c.at), c.clause, "not an operator's record or one of this call's own that replay can place"} {
+				if !strings.Contains(text, need) {
+					t.Errorf("the refusal does not contain %q:\n  %s", need, text)
+				}
+			}
+		})
+	}
+	// An operator's row expanded from a compaction carries no operation.
+	t.Run("a compacted audit row names no operation", func(t *testing.T) {
+		a := ff()
+		a.Op = ""
+		hist := []EventRecord{pend("c1"), a, call}
+		text := refusalTextFor(t, callOfAwaitChild, []string{"c1"}, hist, map[string]ChildOutcome{"c1": done("R")})
+		if !strings.Contains(text, "operation not recorded") {
+			t.Errorf("the refusal does not say the operation was not recorded: %s", text)
+		}
+	})
+}
+
+// refusalTextFor replays one await over a history and returns the text the guest was given.
+func refusalTextFor(t *testing.T, call childAwaitCall, ids []string, hist []EventRecord, out map[string]ChildOutcome) string {
+	t.Helper()
+	eng := NewEngine(nil, &mockCaller{}, WithWorkflowID("wf-child"))
+	eng.childWfStore = &mockChildStore{getChildResultFn: func(_ context.Context, id string) (ChildOutcome, error) { return out[id], nil }}
+	h := append([]EventRecord(nil), hist...)
+	for i := range h {
+		h[i].Step = i
+	}
+	s := &execSession{engine: eng, workflowID: "wf-child", nowMs: 1_800_000_000_000, deferrals: map[string]string{}, queryState: map[string]string{}, isReplay: true, history: h}
+	buf := make([]byte, 800)
+	ctx := contextWithRawMemBuf(context.Background(), buf)
+	var res int64
+	if call == callOfAwaitAllChildren {
+		b, _ := json.Marshal(ids)
+		res = s.AwaitAllChildren(ctx, nil, string(b), 0, 700)
+	} else {
+		res = s.AwaitChild(ctx, nil, ids[0], 0, 700)
+	}
+	n := int(uint64(res) >> 32)
+	if n > len(buf) {
+		t.Fatalf("result %#x is past the buffer", res)
+	}
+	return string(buf[:n])
+}
+
+// T8 (defer segment), SYNTHETIC: a defer segment over [await pending, force_fail] with no defer row. A real run reaches this history only through a
+// compacted row (without a defer row a force-fail takes the plain failed path and no segment runs: adminForceMark), and the real-store test for the segment
+// is TestADeferSegmentPastAForceResolveStoresItsDrainRecord. The segment does not refuse (a divergence would leave the guest to run its defers itself, where
+// every call is refused): it reads past the pending record and the audit row and re-suspends AFTER them, so no record targets the audit row's step
+// (cleat#4728; before it the re-suspend was written over the pending row at step 0 and the drain's first record landed on the audit row's step).
+func TestADeferSegmentPastAForceFailReSuspendsPastTheAuditRow(t *testing.T) {
+	hist := []EventRecord{{EventType: EventTypeAwaitChild, RunID: "c1"}, opAuditRow(adminActionForceFail, 0)}
+	for _, c := range []struct {
+		label   string
+		outcome ChildOutcome
+		want    childAwaitWant
+	}{
+		{"the child is running", ChildOutcome{Completed: false},
+			childAwaitWant{sentinel: true, step: 3, replaying: false, gets: 1, getOrder: []string{"c1"}, reason: "await_child(c1)", recs: []childAwaitRec{{typ: EventTypeAwaitChild, runID: "c1"}}}},
+		{"the child is done", ChildOutcome{Completed: true, Result: "R"},
+			childAwaitWant{result: "R", step: 3, replaying: false, gets: 1, getOrder: []string{"c1"}, recs: []childAwaitRec{{typ: EventTypeAwaitChild, runID: "c1", resp: "R"}}}},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			runChildAwaitRow(t, childAwaitRow{
+				name: "defer segment", call: callOfAwaitChild, ids: []string{"c1"}, hist: hist,
+				outcomes: map[string]ChildOutcome{"c1": c.outcome},
+				mod:      func(s *execSession) { s.engine.deferPhase = true },
+				want:     c.want,
+			})
 		})
 	}
 }
 
-// T8 (defer segment): a run force-failed while it waits on a child is replayed as a defer segment over [await pending, force_fail]. The refusal does not
-// apply there: the step re-suspends (the child-await suspend word), so the host drains the defers. A divergence would leave the guest to run them itself,
-// where every call is refused.
-func TestAPendingChildAwaitFollowedByForceFailIsNotRefusedInADeferSegment(t *testing.T) {
-	hist := []EventRecord{{EventType: EventTypeAwaitChild, RunID: "c1"}, opAuditRow(adminActionForceFail, 0)}
-	row := childAwaitRow{
-		name: "defer segment", call: callOfAwaitChild, ids: []string{"c1"}, hist: hist,
-		outcomes: map[string]ChildOutcome{"c1": {Completed: false}},
-		mod:      func(s *execSession) { s.engine.deferPhase = true },
-		want:     childAwaitWant{sentinel: true, step: 1, replaying: false, gets: 1, getOrder: []string{"c1"}, reason: "await_child(c1)", recs: []childAwaitRec{{typ: EventTypeAwaitChild, runID: "c1"}}},
+// THE DISCLOSED RESIDUAL (cleat#4728, overlaps cleat#4537), pinned so it is measured rather than described. A defer segment over [p@0, X@1, ff@2], where X is
+// a record staleCallAfterPending exempts (an unmarked update_received here), is a shape the scan does NOT read past (pastRefused), so the segment keeps the
+// pass-through it had before this change: it re-suspends ON the pending record at step 0 and does not move the step count past X and the audit row. The
+// part-2 defect (a drain record aimed at a step the store declines) is therefore still live for it. This test asserts the PRESENT behaviour (no refusal text,
+// the await re-suspends in place at step 1); when cleat#4537 closes it, this is the row to flip.
+func TestADeferSegmentOverAnExemptRecordBeforeAnAuditRowKeepsTheOldPassThrough(t *testing.T) {
+	hist := []EventRecord{
+		{EventType: EventTypeAwaitChild, RunID: "c1"},
+		{EventType: EventTypeUpdateReceived, Response: "{}"},
+		opAuditRow(adminActionForceFail, 0),
 	}
-	runChildAwaitRow(t, row)
+	eng := NewEngine(nil, &mockCaller{}, WithWorkflowID("wf-child"))
+	eng.deferPhase = true
+	eng.childWfStore = &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) { return ChildOutcome{Completed: false}, nil }}
+	h := append([]EventRecord(nil), hist...)
+	for i := range h {
+		h[i].Step = i
+	}
+	s := &execSession{engine: eng, workflowID: "wf-child", nowMs: 1_800_000_000_000, deferrals: map[string]string{}, queryState: map[string]string{}, isReplay: true, history: h}
+	buf := make([]byte, 800)
+	ctx := contextWithRawMemBuf(context.Background(), buf)
+	// No recover: a panic here must fail the test, not skip the assertions below.
+	res := s.AwaitChild(ctx, nil, "c1", 0, 700)
+	text := ""
+	if n := int(uint64(res) >> 32); n <= len(buf) {
+		text = string(buf[:n])
+	}
+	t.Logf("res=%#x stepCount=%d history=%d text=%q", res, s.stepCount, len(s.history), text)
+	if strings.Contains(text, "replay divergence") {
+		t.Errorf("the segment now refuses (%s): the residual is closed, so flip this row", text)
+	}
+	if res != packAwaitChildResultSuspend() {
+		t.Errorf("result %#x is not the child-await suspend word %#x: the behaviour moved; flip this row", res, packAwaitChildResultSuspend())
+	}
+	if s.stepCount != 1 {
+		t.Errorf("stepCount is %d, want 1 (re-suspended in place on the pending record): the behaviour moved; flip this row", s.stepCount)
+	}
+	if len(s.history) != len(hist)+1 {
+		t.Errorf("history length %d, want %d (one re-suspension appended): the behaviour moved; flip this row", len(s.history), len(hist)+1)
+	} else if last := s.history[len(s.history)-1]; last.EventType != EventTypeAwaitChild || last.RunID != "c1" || last.Response != "" {
+		t.Errorf("the appended record is %+v, want an empty await_child for c1: the behaviour moved; flip this row", last)
+	}
+}
+
+// The shapes that resume (cleat#4728). p is the call's own pending record, a its own answer, ff and rr are force_fail and re_replay rows.
+func TestAPendingChildAwaitFollowedOnlyByOperatorRowsAndItsOwnRecordsResumes(t *testing.T) {
+	pend := EventRecord{EventType: EventTypeAwaitChild, RunID: "c1"}
+	ans := EventRecord{EventType: EventTypeAwaitChild, RunID: "c1", Response: "R"}
+	ff := func() EventRecord { return opAuditRow(adminActionForceFail, 0) }
+	rr := func() EventRecord { return opAuditRow(adminActionReReplay, 0) }
+	rs := func() EventRecord { return opAuditRow(adminActionResolveStep, 0) }
+	unmarked := EventRecord{EventType: EventTypeUpdateReceived, Response: "{}"}
+	done := func(res string) ChildOutcome { return ChildOutcome{Completed: true, Result: res} }
+	running := ChildOutcome{}
+	rec := func(resp string) []childAwaitRec {
+		return []childAwaitRec{{typ: EventTypeAwaitChild, runID: "c1", resp: resp}}
+	}
+	blank := func() EventRecord { a := ff(); a.Op = ""; return a }
+	rows := []childAwaitRow{
+		{name: "[p, ff, rr] and the child is done: the answer is recorded at the tail", call: callOfAwaitChild, ids: []string{"c1"}, hist: []EventRecord{pend, ff(), rr()},
+			outcomes: map[string]ChildOutcome{"c1": done("R")},
+			want:     childAwaitWant{result: "R", recs: rec("R"), step: 4, gets: 1, getOrder: []string{"c1"}}},
+		{name: "[p, ff, rr] and the child is running: the pending record is re-recorded at the tail", call: callOfAwaitChild, ids: []string{"c1"}, hist: []EventRecord{pend, ff(), rr()},
+			outcomes: map[string]ChildOutcome{"c1": running},
+			want:     childAwaitWant{sentinel: true, recs: rec(""), reason: "await_child(c1)", step: 4, gets: 1, getOrder: []string{"c1"}}},
+		{name: "[p, ff(Op unrecorded)]: a compacted audit row", call: callOfAwaitChild, ids: []string{"c1"}, hist: []EventRecord{pend, blank()},
+			outcomes: map[string]ChildOutcome{"c1": done("R")},
+			want:     childAwaitWant{result: "R", recs: rec("R"), step: 3, gets: 1, getOrder: []string{"c1"}}},
+		{name: "[p, ff, rr, a(R)]: the answer is in the history, so the child store is not asked", call: callOfAwaitChild, ids: []string{"c1"}, hist: []EventRecord{pend, ff(), rr(), ans},
+			want: childAwaitWant{result: "R", step: 4, replaying: true}},
+		{name: "[p, ff, rr, p]: a re-suspension is answered over, in place", call: callOfAwaitChild, ids: []string{"c1"}, hist: []EventRecord{pend, ff(), rr(), pend},
+			outcomes: map[string]ChildOutcome{"c1": done("R")},
+			want:     childAwaitWant{result: "R", recs: rec("R"), step: 4, gets: 1, getOrder: []string{"c1"}}},
+		{name: "[p, ff, p, ff]: two pending records and two operator rows", call: callOfAwaitChild, ids: []string{"c1"}, hist: []EventRecord{pend, ff(), pend, ff()},
+			outcomes: map[string]ChildOutcome{"c1": done("R")},
+			want:     childAwaitWant{result: "R", recs: rec("R"), step: 5, gets: 1, getOrder: []string{"c1"}}},
+		// The live pending record is followed by an unmarked update: the same path an untouched [p, U] takes (the update is left unread).
+		{name: "[p, ff, p, U]: the update behind the live pending record is left where an untouched history leaves it", call: callOfAwaitChild, ids: []string{"c1"}, hist: []EventRecord{pend, ff(), pend, unmarked},
+			outcomes: map[string]ChildOutcome{"c1": done("R")},
+			want:     childAwaitWant{result: "R", recs: rec("R"), step: 3, gets: 1, getOrder: []string{"c1"}}},
+		{name: "await_all [p, rs]: a resolve-step row", call: callOfAwaitAllChildren, ids: []string{"c1"}, hist: []EventRecord{allRecForTightening(`["c1"]`, ""), rs()},
+			outcomes: map[string]ChildOutcome{"c1": done("R")},
+			want:     childAwaitWant{resultHas: `"R"`, recs: []childAwaitRec{{typ: EventTypeAwaitAllChildren, req: `["c1"]`, resp: `[{"run_id":"c1","result":"R"}]`}}, step: 3, gets: 1, getOrder: []string{"c1"}}},
+	}
+	for _, r := range rows {
+		r := r
+		t.Run(r.name, func(t *testing.T) { runChildAwaitRow(t, r) })
+	}
+}
+
+// The guest step of a call made after a resumed await is the step it had before the operator acted (cleat#4535, cleat#4728): the superseded pending record and
+// the operator's rows are not guest steps. [p@0, ff@1, rr@2] resumes with the child done, the answer is recorded at raw Step 3, and the next call B is at raw
+// Step 4 and carries the key of guest step 1, the step it would have had in the run no operator touched ([a@0, B@1]).
+func TestACallAfterAResumedAwaitKeepsTheKeyItHadBeforeTheOperatorActed(t *testing.T) {
+	ctx := context.Background()
+	hist := []EventRecord{{EventType: EventTypeAwaitChild, RunID: "c1"}, opAuditRow(adminActionForceFail, 0), opAuditRow(adminActionReReplay, 0)}
+	for i := range hist {
+		hist[i].Step = i
+	}
+	caller := newRecordingCaller()
+	s := opSession(hist, &opWorld{}, caller)
+	s.engine.childWfStore = &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
+		return ChildOutcome{Completed: true, Result: "R"}, nil
+	}}
+	buf := make([]byte, 64)
+	if res := s.AwaitChild(contextWithRawMemBuf(ctx, buf), nil, "c1", 0, 64); res>>32 != 1 || buf[0] != 'R' {
+		t.Fatalf("the await answered %#x %q, want R", res, buf[:4])
+	}
+	opCall(ctx, s, "B")
+	want := DurableCallIdempotencyKey("wf-4535", "", 1)
+	if len(caller.keys) != 1 || caller.keys[0] != want {
+		t.Errorf("B carried keys %v, want [%s]: the key of guest step 1", caller.keys, want)
+	}
+	if last := s.history[len(s.history)-1]; last.Step != 4 || last.Op != "B" {
+		t.Errorf("B was recorded as %s at Step %d, want Step 4 (positions stay raw)", last.Op, last.Step)
+	}
+	if got := s.guestStepAt(3); got != 0 {
+		t.Errorf("guestStepAt(3) = %d, want 0: the answer takes the step the pending record had", got)
+	}
 }

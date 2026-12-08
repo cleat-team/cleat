@@ -613,3 +613,81 @@ func TestTheOpenUpdatesAndTheCarryAreRebuiltWhenTwoUpdatesAreReplayedFromHistory
 		t.Errorf("after replaying both completions the carry is %v and %d update(s) are open, want the carry held and none open", r.waitCarry, len(r.openUpdates))
 	}
 }
+
+// cleat#4728: an update that arrives while a parent waits on a child that an operator has acted on. The shapes are [p, ff, rr] and, after the await was
+// resumed and suspended again, [p, ff, rr, p'] (p the child await's pending row, p' its re-suspension at the tail).
+//
+// What this pins, and what it does not fix. A poll in front of the await reads the await's row as the wait it is suspended in only when that row is the
+// last VISIBLE one. After [p, ff, rr] it is (the operator rows are invisible): the update is delivered fresh, recorded after the operator's rows, marked. After
+// [p, ff, rr, p'] the poll finds p, which is followed by the live record p' and not by a marked delivery, so it answers "nothing here" and the update waits
+// until the child finishes. That is the behaviour today, not a regression (before cleat#4728 the shape could not be resumed at all), and it is pinned so that a
+// change to it is a change somebody chose. Reaching across a superseded chain is a second replay rule in an_update_interrupts_a_wait.go, with its own tests.
+func TestAPollAtASupersededChildWaitRowAfterAnOperatorRow(t *testing.T) {
+	pend := func() EventRecord {
+		return EventRecord{EventType: EventTypeAwaitChild, RunID: "c1", TimestampMs: intT - 3000}
+	}
+	ff := func() EventRecord { return opAuditRow(adminActionForceFail, 0) }
+	rr := func() EventRecord { return opAuditRow(adminActionReReplay, 0) }
+	number := func(h []EventRecord) []EventRecord {
+		for i := range h {
+			h[i].Step = i
+		}
+		return h
+	}
+	t.Run("[p, ff, rr]: the update is delivered fresh, after the operator's rows", func(t *testing.T) {
+		clock := intT
+		store := &fakeUpdateStore{pending: []UpdateRequestInfo{intUpdate}}
+		s := intSession(t, number([]EventRecord{pend(), ff(), rr()}), store, &clock)
+		if !s.skipOperatorAuditRows(context.Background()) {
+			t.Fatal("quit")
+		}
+		d, found := intPoll(t, s)
+		t.Logf("poll after [p, ff, rr]: found=%v delivery=%+v history=%v stepCount=%d", found, d, evTypesOf(s.history), s.stepCount)
+		if !found || d.Name != "bump" {
+			t.Fatalf("the poll answered found=%v %+v, want the pending update delivered", found, d)
+		}
+		last := s.history[len(s.history)-1]
+		if last.EventType != EventTypeUpdateReceived || !last.UpdateInterruptsWait || last.Step != 3 {
+			t.Errorf("the delivery is %s at Step %d marked=%v, want a marked update_received at Step 3", last.EventType, last.Step, last.UpdateInterruptsWait)
+		}
+	})
+	t.Run("[p, ff, rr, p']: PINNED as it is today, the update waits until the child finishes", func(t *testing.T) {
+		clock := intT
+		store := &fakeUpdateStore{pending: []UpdateRequestInfo{intUpdate}}
+		s := intSession(t, number([]EventRecord{pend(), ff(), rr(), pend()}), store, &clock)
+		if !s.skipOperatorAuditRows(context.Background()) {
+			t.Fatal("quit")
+		}
+		_, found := intPoll(t, s)
+		t.Logf("poll after [p, ff, rr, p']: found=%v history=%v stepCount=%d isReplay=%v", found, evTypesOf(s.history), s.stepCount, s.isReplay)
+		if found {
+			t.Errorf("the poll delivered an update across a superseded child-wait row: this pin records that it does not (follow-up to cleat#4728), and a change to it is a decision")
+		}
+		if s.stepCount != 0 || !s.isReplay {
+			t.Errorf("stepCount %d isReplay %v: nothing is consumed and replay is not left", s.stepCount, s.isReplay)
+		}
+	})
+	t.Run("[p, ff, rr, U(marked), p']: the delivery is replayed from history, and the await after it takes the ordinary path", func(t *testing.T) {
+		clock := intT
+		store := &fakeUpdateStore{pending: []UpdateRequestInfo{{UpdateName: "arrived-later", Payload: `{"n":99}`, PromiseID: "prom-9"}}}
+		delivery := EventRecord{EventType: EventTypeUpdateReceived, UpdateHandlerName: "bump", UpdatePayload: `{"i":0}`, UpdateRequestID: "u3:4:bump0:prom-1", UpdateInterruptsWait: true}
+		s := intSession(t, number([]EventRecord{pend(), ff(), rr(), delivery, pend()}), store, &clock)
+		s.engine.childWfStore = &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
+			return ChildOutcome{Completed: true, Result: "R"}, nil
+		}}
+		if !s.skipOperatorAuditRows(context.Background()) {
+			t.Fatal("quit")
+		}
+		d, found := intPoll(t, s)
+		if !found || d.Name != "bump" || d.Payload != `{"i":0}` {
+			t.Fatalf("replayed %+v found=%v, want the recorded delivery of bump (and not the store's later request)", d, found)
+		}
+		if s.stepCount != 4 || len(s.history) != 5 {
+			t.Fatalf("stepCount %d, history %d: the wait row, the operator's rows and the delivery are consumed and nothing is appended", s.stepCount, len(s.history))
+		}
+		buf := make([]byte, 64)
+		if res := s.AwaitChild(contextWithRawMemBuf(context.Background(), buf), nil, "c1", 0, 64); res>>32 != 1 || buf[0] != 'R' {
+			t.Errorf("the await answered %#x %q, want R: its own pending record is the last one and is answered over, as in a run no operator touched", res, buf[:4])
+		}
+	})
+}

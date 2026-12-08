@@ -24,6 +24,10 @@ package engine
 // WHAT THE SECOND SCAN CANNOT SEE: a lookup that finds the frontier another way (a `<` test that falls through to a bare return) and
 // answers "no" with some other name. Naming a new "not recorded" status ending in NotRecorded is what makes it visible.
 //
+// BLIND SPOT, BY CONSTRUCTION (cleat#4728): step_dispatcher.go's superseded-pending branch is spelled `len(s.history) <= s.stepCount`, which is the frontier test
+// with its operands swapped, so this scan does not see it. It was a false positive (the branch reaches step()'s common-exit refusal), and it was respelled rather than named.
+// A future frontier answer spelled that way in step() is invisible here too.
+//
 // Run the known positives below before trusting a pass: they show each scan reports an entry with no check.
 
 import (
