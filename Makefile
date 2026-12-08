@@ -405,6 +405,13 @@ fmt-python:
 # rustfmt checks them. CI's Lint job runs `make rustfmt-toolchain fmt-check-rust`,
 # so this is the only copy of the list and of the version. No crate carries a
 # rustfmt.toml, so each is formatted at rustfmt's defaults for its own edition.
+# The other Rust packages in the tree (examples/rust-all-host-calls,
+# tests/plugin-harness/testdata/hostcallsrust, testdata/agentclientrust and the
+# testdata/vet-checks/rust fixtures) are left out on purpose: the vet fixtures'
+# layout may be what they test, and the rest are not part of cleat#4667's scope.
+# RUST_FMT_COUNT is the number of entries below; fmt-check-rust fails when the
+# list stops matching it, so a crate cannot be dropped (or added) unnoticed.
+RUST_FMT_COUNT := 7
 RUST_FMT_DIRS := \
 	crates/cleat-js-link \
 	crates/cleat-js-plugin \
@@ -436,6 +443,7 @@ fmt-rust:
 # one line per directory, so a green log shows what was checked.
 .PHONY: fmt-check-rust
 fmt-check-rust:
+	@[ $(words $(RUST_FMT_DIRS)) -eq $(RUST_FMT_COUNT) ] || { echo "RUST_FMT_DIRS has $(words $(RUST_FMT_DIRS)) entries, RUST_FMT_COUNT says $(RUST_FMT_COUNT): update both together" >&2; exit 2; }
 	@$(RUSTFMT_CARGO) fmt --version
 	@fail=0; for d in $(RUST_FMT_DIRS); do \
 	  echo "cargo fmt --check: $$d"; \
