@@ -481,24 +481,50 @@ func TestFormatDurableLeaves(t *testing.T) {
 
 func TestDerivePluginDeps(t *testing.T) {
 	t.Run("nil usage", func(t *testing.T) {
-		if got := derivePluginDeps(nil); got != nil {
-			t.Errorf("expected nil, got %v", got)
+		if deps, unk := derivePluginDeps(nil); deps != nil || unk != nil {
+			t.Errorf("expected nil, nil; got %v, %v", deps, unk)
 		}
 	})
 
 	t.Run("usage without plugin_call", func(t *testing.T) {
-		usage := &wasm.UsageInfo{}
-		if got := derivePluginDeps(usage); got != nil {
-			t.Errorf("expected nil, got %v", got)
+		if deps, unk := derivePluginDeps(&wasm.UsageInfo{}); deps != nil || unk != nil {
+			t.Errorf("expected nil, nil; got %v, %v", deps, unk)
 		}
 	})
 
-	t.Run("usage with plugin_call", func(t *testing.T) {
+	t.Run("names become any-version constraints", func(t *testing.T) {
+		usage := &wasm.UsageInfo{
+			Used:    map[string]bool{"plugin_call": true},
+			Plugins: map[string]bool{"audit-log": true, "notifications": true},
+		}
+		deps, unk := derivePluginDeps(usage)
+		if len(deps) != 2 || deps["audit-log"] != "*" || deps["notifications"] != "*" || unk != nil {
+			t.Errorf("got %v, %v; want both names at \"*\" and no unknown", deps, unk)
+		}
+	})
+
+	t.Run("unresolved sites carry no line number", func(t *testing.T) {
 		usage := &wasm.UsageInfo{
 			Used: map[string]bool{"plugin_call": true},
+			UnresolvedPlugins: []wasm.UnresolvedPlugin{
+				{File: "wf.go", Call: "h.PluginCall", Expr: "name"},
+				{File: "wf.go", Call: "h.PluginCall", Expr: "name"}, // the same site seen twice
+			},
 		}
-		if got := derivePluginDeps(usage); got != nil {
-			t.Errorf("expected nil (placeholder), got %v", got)
+		deps, unk := derivePluginDeps(usage)
+		if deps != nil || len(unk) != 1 || unk[0] != "wf.go: h.PluginCall(name)" {
+			t.Errorf("got %v, %v; want no names and one entry %q", deps, unk, "wf.go: h.PluginCall(name)")
+		}
+	})
+
+	// The case the old placeholder returned nil for: a plugin-call host function is linked and nothing names a
+	// plugin. It is never "no plugins".
+	t.Run("plugin_call linked and nothing found is the floor", func(t *testing.T) {
+		for _, key := range []string{"plugin_call", "plugin_call_streaming"} {
+			deps, unk := derivePluginDeps(&wasm.UsageInfo{Used: map[string]bool{key: true}})
+			if deps != nil || len(unk) != 1 || unk[0] != pluginCallFloor {
+				t.Errorf("%s: got %v, %v; want the floor entry", key, deps, unk)
+			}
 		}
 	})
 }

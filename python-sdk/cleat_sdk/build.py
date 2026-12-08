@@ -179,7 +179,7 @@ def stamp_env(name: str, version: int, entry_points: str, channel: str) -> dict[
     return env
 
 
-def stamp_metadata(wasm_path: str, env) -> None:
+def stamp_metadata(wasm_path: str, env, source: str = "") -> None:
     """Run stamp_metadata.py in place, with ``env`` winning over the caller's.
 
     ``env`` must beat ``os.environ``: an exported CLEAT_CHILD_BINDING_POLICY has to
@@ -197,8 +197,12 @@ def stamp_metadata(wasm_path: str, env) -> None:
     script, _ = stamp_script()
     child_env = dict(os.environ)
     child_env.update(env)
+    argv = [sys.executable, str(script), wasm_path, "--language", "python"]
+    if source:
+        # cleat#4526: the entry file, whose plugin calls the stamp reads.
+        argv.extend(["--source", source])
     result = subprocess.run(
-        [sys.executable, str(script), wasm_path, "--language", "python"],
+        argv,
         capture_output=True,
         text=True,
         env=child_env,
@@ -526,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 - non-fatal by design, like the CLI
         sys.stderr.write(f"  Warning: not stamping a source digest (non-fatal): {exc}\n")
 
-    stamp_metadata(args.wasm, env)
+    stamp_metadata(args.wasm, env, entry_abs)
 
     if digest is not None:
         wasm_path = Path(args.wasm)

@@ -312,7 +312,7 @@ func PlaceOrder(h cleat.HostCalls, order OrderInput) (OrderResult, error) {
 **Cleat (Python) — after:**
 ```python
 @cleat_entry("place_order")
-def place_order(h: HostCalls, order: dict) -> str:
+def place_order(h: HostCalls, order: dict) -> dict:
     h.log(f"Placing order {order['orderId']}")
 
     # Step 1: Reserve inventory
@@ -333,14 +333,14 @@ def place_order(h: HostCalls, order: dict) -> str:
         # Compensate
         h.call("payment", "refund", json.loads(charge_resp))
         h.call("inventory", "release", {"reservationId": reserve_data["reservationId"]})
-        return json.dumps({"error": "approval timed out"})
+        return {"error": "approval timed out"}
 
     # Step 4: Create shipment
     ship_resp = h.call("shipping", "createShipment", {"orderId": order["orderId"]})
     ship_data = json.loads(ship_resp)
 
     h.set_query_state("status", "confirmed")
-    return json.dumps({"status": "shipped", "trackingId": ship_data.get("trackingId", "")})
+    return {"status": "shipped", "trackingId": ship_data.get("trackingId", "")}
 ```
 
 ---

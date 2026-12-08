@@ -169,6 +169,7 @@ def _metadata_args(**overrides):
         "child_binding_policy": None,
         "language": None,
         "entry_points": None,
+        "source": None,  # cleat#4526: the entry file whose plugin calls are scanned
     }
     base.update(overrides)
     return argparse.Namespace(**base)

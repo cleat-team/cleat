@@ -44,6 +44,10 @@ public static JsonNode PlaceOrder(HostCalls h, JsonElement input)
 }
 ```
 
+**Return a value, not a JSON string.** The entry's result is encoded for you, so a `JsonObject` (any `JsonNode`) or a `JsonElement`
+comes back as the object it is, and a string you serialised yourself (`JsonSerializer.Serialize(...)`, `ToJsonString()`) is stored as
+a JSON string, which decodes to text, not an object.
+
 Everything durable goes through `HostCalls`. The engine records each call, so after a restart, or when the run resumes after the sleep,
 the guest is replayed and each call answers from history instead of repeating its effect.
 

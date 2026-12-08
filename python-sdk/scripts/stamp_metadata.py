@@ -37,6 +37,7 @@ compilation step as a post-processing stage.
 """
 
 import argparse
+import ast
 import json
 import os
 import sys
@@ -194,6 +195,168 @@ def read_metadata(wasm_bytes: bytes) -> dict | None:
     return json.loads(payload.decode("utf-8"))
 
 
+# cleat#4526 -- which plugins does the workflow call?
+#
+# A Python workflow's plugin names are read from its source with ``ast``, never with text matching, so a call in a
+# comment or a docstring costs nothing. The result is the names passed as string literals (a hard dependency the
+# deploy gate can check) and the call sites whose plugin could not be read (``plugin_deps_unknown``, which no gate
+# checks and deploy says so).
+#
+# This file is stdlib-only and imports nothing from cleat_sdk, and that is load-bearing: build_wasm.py runs it with
+# no PYTHONPATH, and a failure here is non-fatal, so an import of cleat_sdk would ship a module with NO
+# cleat.metadata at all while the build exits 0. PLUGIN_METHODS is therefore a literal, read off
+# cleat_sdk/host_calls.py by its author, and python-sdk/tests/test_plugin_deps_scan.py keeps it honest.
+
+# HostCalls methods whose FIRST parameter is the plugin's name. wait_for_event is here because the engine routes
+# every attempt of a wait through the same plugin call a plugin_call makes (engine/wait_for_event.go).
+PLUGIN_METHODS = (
+    "plugin_call",
+    "plugin_call_streaming",
+    "plugin_call_typed",
+    "wait_for_event",
+    "wait_for_event_ms",
+)
+
+_PLUGIN_NAME_KEYWORDS = ("plugin_name", "plugin")
+_MAX_UNKNOWN_BYTES = 80
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= _MAX_UNKNOWN_BYTES else text[:_MAX_UNKNOWN_BYTES] + "..."
+
+
+def _local_modules(tree: ast.AST, here: str, root: str) -> list:
+    """Paths of the local modules ``tree`` imports, resolved against ``here`` and kept inside ``root``."""
+    found = []
+
+    def add(base: str, parts: list) -> None:
+        if not parts:
+            return
+        stem = os.path.join(base, *parts)
+        for cand in (stem + ".py", os.path.join(stem, "__init__.py")):
+            real = os.path.realpath(cand)
+            if os.path.isfile(real) and (real == root or real.startswith(root + os.sep)):
+                found.append(real)
+                return
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                add(here, alias.name.split("."))
+        elif isinstance(node, ast.ImportFrom):
+            base = here
+            for _ in range(max(node.level - 1, 0)):
+                base = os.path.dirname(base)
+            mod = node.module.split(".") if node.module else []
+            add(base, mod)
+            for alias in node.names:  # `from pkg import submodule`
+                add(base, mod + [alias.name])
+    return found
+
+
+class _PluginScan(ast.NodeVisitor):
+    """Reads one module: literal names, unread call sites, and the second reading."""
+
+    def __init__(self, base: str):
+        self.base = base
+        self.names = {}
+        self.unknown = []
+        self._matched_funcs = set()
+        self._classes = []  # stack of sets of method names each enclosing class defines
+
+    def _own_method(self, func: ast.Attribute) -> bool:
+        # A call self.<m>(...) / cls.<m>(...) inside a class that itself defines <m> is the user's own method,
+        # not the SDK's. Any other receiver is still counted: a stated limit.
+        return (
+            isinstance(func.value, ast.Name)
+            and func.value.id in ("self", "cls")
+            and any(func.attr in methods for methods in self._classes)
+        )
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        defined = {
+            n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        self._classes.append(defined)
+        self.generic_visit(node)
+        self._classes.pop()
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in PLUGIN_METHODS:
+            self._matched_funcs.add(id(func))
+            if not self._own_method(func):
+                arg = node.args[0] if node.args else None
+                if arg is None:
+                    for kw in node.keywords:
+                        if kw.arg in _PLUGIN_NAME_KEYWORDS:
+                            arg = kw.value
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value:
+                    self.names[arg.value] = True
+                else:
+                    shown = ast.unparse(arg) if arg is not None else ""
+                    self.unknown.append(
+                        f"{self.base}: {_clip(ast.unparse(func) + '(' + shown)})"
+                    )
+        self.generic_visit(node)
+
+    def second_reading(self, tree: ast.AST) -> None:
+        """Any other mention of a plugin-call method: ``pc = h.plugin_call``, passing it on. Over-reports on purpose."""
+        seen = set()
+        for node in ast.walk(tree):
+            name = None
+            if isinstance(node, ast.Attribute) and node.attr in PLUGIN_METHODS and id(node) not in self._matched_funcs:
+                if self._own_method(node):
+                    continue
+                name = node.attr
+            elif isinstance(node, ast.Name) and node.id in PLUGIN_METHODS:
+                name = node.id
+            if name and name not in seen:
+                seen.add(name)
+                self.unknown.append(f"{self.base}: {name} referenced but not read as a call")
+
+
+def scan_plugin_deps(entry: str):
+    """Return ``(names, unknown)`` for ``entry`` and the local modules it imports, transitively.
+
+    Never raises: a module that cannot be read or parsed becomes one unknown entry carrying only the exception's
+    TYPE (an OSError's text carries a machine path, which would put one in the artifact).
+    """
+    names = {}
+    unknown = []
+    root = os.path.realpath(os.path.dirname(os.path.abspath(entry)))
+    todo = [os.path.realpath(entry)]
+    visited = set()
+    while todo:
+        path = todo.pop()
+        if path in visited:
+            continue
+        visited.add(path)
+        base = os.path.basename(path)
+        try:
+            with open(path, "rb") as fh:
+                tree = ast.parse(fh.read(), filename=base)
+        except Exception as exc:  # noqa: BLE001 -- the scan must never fail the stamp
+            unknown.append(f"{base}: not scanned ({type(exc).__name__})")
+            continue
+        scan = _PluginScan(base)
+        scan.visit(tree)
+        scan.second_reading(tree)
+        names.update(scan.names)
+        unknown.extend(scan.unknown)
+        for node in ast.walk(tree):
+            wrapper = (
+                isinstance(node, ast.ImportFrom)
+                and (node.module or "").split(".")[0] == "cleat_sdk"
+                and any(a.name == "Plugins" for a in node.names)
+            ) or (isinstance(node, ast.Attribute) and node.attr == "Plugins")
+            if wrapper:
+                unknown.append(f"{base}: uses the SDK's Plugins wrapper; its plugin names are not extracted")
+                break
+        todo.extend(_local_modules(tree, os.path.dirname(path), root))
+    return names, sorted(set(unknown))
+
+
 def build_metadata(args: argparse.Namespace) -> dict:
     """Build the metadata dict from command-line args or environment variables."""
 
@@ -223,6 +386,16 @@ def build_metadata(args: argparse.Namespace) -> dict:
                 plugin_deps = {}
         except (json.JSONDecodeError, TypeError):
             plugin_deps = {}
+
+    # cleat#4526. Names the source passes as literals join the declared ones; a DECLARED constraint wins over the
+    # scan's "*", and declared keys keep their document order. A caller that passes no --source (an older
+    # build_wasm.py, a test building a Namespace by hand) gets exactly the metadata it always did.
+    source = getattr(args, "source", None)
+    plugin_deps_unknown = []
+    if source:
+        scanned, plugin_deps_unknown = scan_plugin_deps(source)
+        for scanned_name in sorted(scanned):
+            plugin_deps.setdefault(scanned_name, "*")
 
     # SOURCE_DATE_EPOCH is the reproducible-builds convention
     # (https://reproducible-builds.org/specs/source-date-epoch/). Without it two
@@ -294,6 +467,10 @@ def build_metadata(args: argparse.Namespace) -> dict:
     if entry_points_str:
         meta["entry_points"] = [p for p in entry_points_str.split(",") if p]
 
+    # Only when non-empty, so the keys of a source with no unreadable plugin call are unchanged.
+    if plugin_deps_unknown:
+        meta["plugin_deps_unknown"] = plugin_deps_unknown
+
     return meta
 
 
@@ -328,6 +505,11 @@ def main():
         "--entry-points",
         dest="entry_points",
         help="Comma-separated entry point names (or CLEAT_ENTRY_POINTS env var); cleat#2914",
+    )
+    parser.add_argument(
+        "--source",
+        help="The workflow's entry .py file. Its plugin calls (and those of the local modules it imports) are "
+        "read and recorded in plugin_deps / plugin_deps_unknown (cleat#4526). There is no environment fallback.",
     )
     parser.add_argument("--output", "-o", help="Output WASM path (default: overwrite input)")
     parser.add_argument(

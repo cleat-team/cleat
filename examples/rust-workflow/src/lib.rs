@@ -131,12 +131,13 @@ fn place_order(h: &HostCalls, input: PlaceOrderInput) -> Result<Tracking, String
 
 /// A cancellation-aware entry point.
 #[cleat_entry]
-fn cancel_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String> {
+fn cancel_order(h: &HostCalls, input: PlaceOrderInput) -> Result<serde_json::Value, String> {
     h.cleat_log(&format!("Starting cancelable order for user {}", input.user_id));
 
     let (cancelled, reason) = h.poll_cancellation();
     if cancelled {
-        return Ok(format!("{{\"cancelled\": true, \"reason\": \"{}\"}}", reason));
+        // A value, not a string of JSON: `#[cleat_entry]` encodes the Ok value, so a String would be encoded twice.
+        return Ok(serde_json::json!({"cancelled": true, "reason": reason}));
     }
 
     h.cleat_log("Cancelable order processing...");
@@ -145,7 +146,11 @@ fn cancel_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String>
     if let Some(e) = err {
         return Err(format!("failed: {}", e));
     }
-    Ok(res_json)
+    // An empty successful body maps to null, not to an error: the old code returned Ok("") there.
+    if res_json.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    serde_json::from_str(&res_json).map_err(|e| format!("inventory.Reserve returned non-JSON: {e}"))
 }
 
 #[cfg(test)]
@@ -197,7 +202,7 @@ mod tests {
 /// below arrive in the order body, second, first -- LIFO, because a defer
 /// releases what the defer before it acquired.
 #[cleat_entry]
-fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String> {
+fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<serde_json::Value, String> {
     let user = input.user_id.clone();
     h.defer_func(move || {
         HostCalls.cleat_call("notifications", "first", &format!("{{\"user\":\"{}\"}}", user));
@@ -209,7 +214,7 @@ fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<String, String> 
     });
 
     h.cleat_call("inventory", "body", "{}");
-    Ok("{\"deferred\":true}".to_string())
+    Ok(serde_json::json!({"deferred": true}))
 }
 
 /// Suspension declared with NO host call in the way -- the mask-free probe.

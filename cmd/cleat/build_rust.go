@@ -132,8 +132,13 @@ func runBuildRust(pattern, outDir, channel string, workflowVersion int) {
 
 	// Inject cleat.metadata. Must pass wasm.Metadata.Validate(), which
 	// `cleat deploy` runs and exits 1 on; see cleat#1077.
+	scan, scanErr := scanRustPluginDeps(cargoDir)
+	if scanErr != nil {
+		fmt.Fprintf(os.Stderr, "Error: rust build: %v\n", scanErr)
+		os.Exit(1)
+	}
 	if enriched, metaErr := wasm.WriteMetadata(input,
-		nonGoMetadata("rust", crateName, workflowVersion, entryPoints)); metaErr == nil {
+		nonGoMetadataWithScan(input, "rust", crateName, workflowVersion, entryPoints, scan)); metaErr == nil {
 		input = enriched
 	}
 

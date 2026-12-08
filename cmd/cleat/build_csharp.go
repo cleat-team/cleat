@@ -231,7 +231,13 @@ func csharpBuild(spec, outDir string, workflowVersion int, stderr io.Writer) int
 
 	// The mandatory stamp. Unlike the Rust and Java builds, a failure here is NOT tolerated: see this file's header.
 	name := strings.TrimSuffix(filepath.Base(wasms[0]), ".wasm")
-	stamped, err := wasm.WriteMetadata(component, nonGoMetadata("csharp", name, workflowVersion, entries))
+	scan, scanErr := scanCSharpPluginDeps(projectDir)
+	if scanErr != nil {
+		fmt.Fprintf(stderr, "UNMEASURED: could not read the project's sources for plugin calls: %v\n"+
+			"  This is a failure of the scan, not a finding about the project; nothing was written.\n", scanErr)
+		return 2
+	}
+	stamped, err := wasm.WriteMetadata(component, nonGoMetadataWithScan(component, "csharp", name, workflowVersion, entries, scan))
 	if err != nil {
 		fmt.Fprintf(stderr, "UNMEASURED: could not stamp cleat.metadata on the component: %v\n"+
 			"  An unstamped C# component runs as a Python guest, so nothing was written.\n", err)

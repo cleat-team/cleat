@@ -897,6 +897,8 @@ def main():
         stamp_args.extend(["--child-binding-policy", stamp_child_binding_policy])
     if stamp_entry_points is not None:
         stamp_args.extend(["--entry-points", stamp_entry_points])
+    # cleat#4526: the stamp reads the entry's plugin calls from source.
+    stamp_args.extend(["--source", str(Path(entry_file).resolve())])
     if args.verbose:
         stamp_args.append("--verbose")
 

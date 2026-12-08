@@ -111,6 +111,14 @@ func TestASlowHostCallIsNotChargedToTheInstanceFence(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("registering the slow plugin: %v", err)
 			}
+			// cleat#4526: a build now records the plugins a workflow names, so the claim-time dependency check (setup.go,
+			// checkPluginDeps) reads them from the worker's LOADED plugin list, not from these registries. Without this the
+			// Python rows were released ("plugin_check") and never ran: status "ready", no error. The registries above carry
+			// the behaviour under test; this only tells the worker the plugins exist.
+			w.plugList = []*plugin.LoadedPlugin{
+				{Plugin: &healthPlugin{name: "slow"}, Healthy: true},
+				{Plugin: &healthPlugin{name: "slowstream"}, Healthy: true},
+			}
 			w.pluginStreamRegistry = engine.NewPluginStreamRegistry()
 			if err := w.pluginStreamRegistry.Register("slowstream", "run", func(ctx context.Context, _ string) (<-chan plugin.StreamEvent, error) {
 				ch := make(chan plugin.StreamEvent, 4)
