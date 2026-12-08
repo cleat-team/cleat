@@ -19,6 +19,8 @@
 #
 # It also runs scripts/check-app-design-docs.py over the app-design guide and skill (cleat#4696).
 #
+# It also runs scripts/check-worker-config-table.py over worker-config.md's generated flag table (cleat#4176).
+#
 # Usage: scripts/check-doc-consistency.sh
 
 set -uo pipefail
@@ -149,6 +151,13 @@ python3 scripts/check-app-design-docs.py --self-test || app_fail=1
 python3 scripts/check-app-design-docs.py --mutation-test || app_fail=1
 python3 scripts/check-app-design-docs.py || app_fail=1
 
+# --- 6. worker-config.md's generated flag table is structurally intact (cleat#4176) ---
+# Structure only: this step runs before the Lint job has wasmtime, so it cannot regenerate the
+# table. The regenerating check is TestTheWorkerConfigFlagTableIsCurrent (cmd/cleat-worker).
+wc_fail=0
+python3 scripts/check-worker-config-table.py --self-test || wc_fail=1
+python3 scripts/check-worker-config-table.py || wc_fail=1
+
 if [ "$fail" -ne 0 ]; then
   echo >&2
   echo "ABI.md is a public contract implemented by SDKs in other languages." >&2
@@ -157,7 +166,10 @@ fi
 if [ "$app_fail" -ne 0 ]; then
   echo "The app-design guide or skill names something that does not exist, or a stale version; fix the doc or the name." >&2
 fi
-if [ "$fail" -ne 0 ] || [ "$app_fail" -ne 0 ]; then
+if [ "$wc_fail" -ne 0 ]; then
+  echo "worker-config.md's generated flag table is damaged; run scripts/gen-worker-config-table.sh." >&2
+fi
+if [ "$fail" -ne 0 ] || [ "$app_fail" -ne 0 ] || [ "$wc_fail" -ne 0 ]; then
   exit 1
 fi
 
