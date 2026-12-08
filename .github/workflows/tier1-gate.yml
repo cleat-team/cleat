@@ -26,23 +26,23 @@
 # than the modest coverage risk of running each shard's DB services
 # separately. The split:
 #
-#   tier1-coverage   no DB, no toolchain: confirms the two engine buckets
-#                    AND (cleat#3301) the two rest buckets each union to
+#   tier1-coverage   no DB, no toolchain: confirms the four engine buckets
+#                    AND (cleat#3301) the four rest buckets each union to
 #                    exactly their own full test list, via `go test -list`
-#                    (never runs a test). Gates the four expensive jobs so a
+#                    (never runs a test). Gates the eight expensive jobs so a
 #                    broken partition fails in seconds, not after burning
 #                    DB-service minutes on bad shards.
-#   tier1-engine     matrix of 2: ./engine/..., split by a stable hash of
-#                    test name (scripts/tier-gate.sh --shard I/4
-#                    --engine-buckets 2). Each leg gets the full dialect +
+#   tier1-engine     matrix of 4: ./engine/..., split by a stable hash of
+#                    test name (scripts/tier-gate.sh --shard I/8
+#                    --engine-buckets 4). Each leg gets the full dialect +
 #                    Python precondition set, because
 #                    engine/python_wasm_e2e_test.go lives here.
-#   tier1-rest       matrix of 2 (cleat#3301; was one unsharded job): every
+#   tier1-rest       matrix of 4 (cleat#3301; was one unsharded job): every
 #                    other tier-1 package plus the cleat module, split by the
 #                    SAME stable-hash-of-test-name mechanism as tier1-engine,
 #                    over the union of all 11 packages' top-level tests
-#                    (scripts/tier-gate.sh --shard I/4 --engine-buckets 2,
-#                    I in {3, 4}). This shard alone measured ~47-48 minutes
+#                    (scripts/tier-gate.sh --shard I/8 --engine-buckets 4,
+#                    I in {5, 6, 7, 8}). This shard alone measured ~47-48 minutes
 #                    unsharded -- the slowest job on three PRs' queue
 #                    batches at once the night this was split; see cleat#3301
 #                    for the measurement. Deliberately still the buggy
@@ -123,10 +123,10 @@
 # paragraph was written (tier1-coverage, the 2-way tier1-engine matrix,
 # tier1-rest as one job, the tier1 aggregator) for ~3.5 minutes of real
 # work, on the critical path of every merge, in a queue depth where a
-# runner assignment is the scarce thing, not job time. Six now that
-# tier1-rest is also a 2-way matrix (cleat#3301) -- re-derive with
+# runner assignment is the scarce thing, not job time. Ten now that
+# tier1-rest is also a 4-way matrix (cleat#3301) -- re-derive with
 # `grep -c 'matrix:$' .github/workflows/tier1-gate.yml` (2, each expanding
-# to 2 legs) plus tier1-coverage and the aggregator, rather than trusting
+# to 4 legs) plus tier1-coverage and the aggregator, rather than trusting
 # either number in this paragraph as the two shards grow or shrink again.
 #
 # All three now carry `if: github.event_name != 'merge_group'` at the JOB
@@ -500,23 +500,23 @@ jobs:
       - name: Sharding self-test (offline)
         run: scripts/tier-gate.sh --self-test
       - name: Verify the engine AND rest shards each union to their full test list
-        run: scripts/tier-gate.sh --verify-shard-coverage 4 --engine-buckets 2
+        run: scripts/tier-gate.sh --verify-shard-coverage 8 --engine-buckets 4
 
   tier1-engine:
-    name: Tier 1 Engine Shard ${{ matrix.shard }}/4
+    name: Tier 1 Engine Shard ${{ matrix.shard }}/8
     needs: [tier1-coverage, edit-gate]
     # On merge_group every step below already reduces to one report-only
     # echo (see the per-step `if:` guards further down) -- this skips the
-    # job ENTIRELY instead, so the matrix's two runner assignments are not
+    # job ENTIRELY instead, so the matrix's four runner assignments are not
     # spent just to run that echo. See tier1's "Aggregate shard results"
     # step for why a SKIPPED job here does not fail the gate on merge_group.
     if: ${{ !cancelled() && needs.tier1-coverage.result == 'success' && github.event_name != 'merge_group' && needs.edit-gate.outputs.skip != 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
-    # Each shard runs roughly half of ./engine/...'s ~3500 top-level tests.
+    # Each shard runs roughly a quarter of ./engine/...'s ~3500 top-level tests.
     # 45 carried the same buffer the pre-sharding single job had over its own
     # GO_TEST_TIMEOUT (tier-gate.sh defaults to 30m): the difference is setup
     # cost -- checkout, Python install, wasm-tools install, the SQL Server
@@ -819,7 +819,7 @@ jobs:
           # reason the log is -- the artifact names already differ, but a
           # merge-multiple download merges by the file name INSIDE the artifact.
           TIER_GATE_REPORT: tier-gate-engine-${{ matrix.shard }}.json
-        run: scripts/tier-gate.sh --shard ${{ matrix.shard }}/4 --engine-buckets 2
+        run: scripts/tier-gate.sh --shard ${{ matrix.shard }}/8 --engine-buckets 4
 
       # The log on failure, because the gate deliberately keeps it rather than
       # deleting its evidence -- re-running the whole shard to find out what
@@ -864,13 +864,13 @@ jobs:
           retention-days: 30
 
   tier1-rest:
-    name: Tier 1 Gate -- rest shard ${{ matrix.shard }}/4
+    name: Tier 1 Gate -- rest shard ${{ matrix.shard }}/8
     needs: [tier1-coverage, edit-gate]
     # Same reasoning as tier1-engine's job-level `if:` above: on merge_group
     # every step below already reduces to one report-only echo, so skip the
     # job entirely rather than spend a runner assignment on it.
     if: ${{ !cancelled() && needs.tier1-coverage.result == 'success' && github.event_name != 'merge_group' && needs.edit-gate.outputs.skip != 'true' }}
-    # cleat#3301: matrix of 2, same shape as tier1-engine's. The matrix
+    # cleat#3301: matrix of 4, same shape as tier1-engine's. The matrix
     # value IS the overall --shard numerator (3 and 4 here, not a separate
     # 0-based bucket index) -- tier-gate.sh itself derives the rest-bucket
     # index from I, N and --engine-buckets, the same way it already derives
@@ -878,7 +878,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [3, 4]
+        shard: [5, 6, 7, 8]
     runs-on: ubuntu-latest
     # Raised from 45 to 60, cleat#2876. Measured directly (full job logs via
     # the jobs/<id>/logs API, locating the checkout-start/tier-gate.sh-start/
@@ -1106,7 +1106,7 @@ jobs:
             /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -C \
             -Q "IF DB_ID('cleat') IS NULL CREATE DATABASE cleat"
 
-      - name: Tier 1 gate -- rest shard ${{ matrix.shard }}/4
+      - name: Tier 1 gate -- rest shard ${{ matrix.shard }}/8
         if: github.event_name != 'merge_group'
         env:
           # See the engine shard's identical comment (cleat#2877): a distinct
@@ -1114,11 +1114,11 @@ jobs:
           # survives tier1-push-failure-notifier.yml's merge-multiple download.
           # Per-leg now (cleat#3301), matching tier1-engine's own matrix.
           TIER_GATE_LOG: tier-gate-rest-${{ matrix.shard }}.log
-        run: scripts/tier-gate.sh --shard ${{ matrix.shard }}/4 --engine-buckets 2
+        run: scripts/tier-gate.sh --shard ${{ matrix.shard }}/8 --engine-buckets 4
 
       # continue-on-error, for the same reason as tier1-engine's identical
       # step above (cleat#2834): this is debugging evidence, not the gate --
-      # the "Tier 1 gate -- rest shard ${{ matrix.shard }}/4" step's own exit
+      # the "Tier 1 gate -- rest shard ${{ matrix.shard }}/8" step's own exit
       # status is what this job's result already is.
       - name: Upload the tier-1 log
         if: always() && github.event_name != 'merge_group'
