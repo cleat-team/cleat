@@ -81,6 +81,32 @@ func TestTheCandidateQueryAndTheCompactionRefusalAgreeOnEveryStore(t *testing.T)
 				return cs
 			}
 
+			// The IS NULL arm of the query: a run nothing has compacted has a NULL
+			// compaction_step, and must be offered. (A NULL column beside a non-null
+			// state is not seeded: CompactHistory writes both in one statement, so the
+			// store's own path cannot produce it.)
+			t.Run("never-compacted", func(t *testing.T) {
+				id := fmt.Sprintf("agree-never-%d", time.Now().UnixNano())
+				if _, _, err := store.StartNewRun(ctx, id, "test-workflow", 1, json.RawMessage(`{}`), "", DefaultTenantUUID, 0); err != nil {
+					t.Fatalf("StartNewRun: %v", err)
+				}
+				if err := store.AppendEventHistoryBatch(ctx, id, chainEventMix(40)); err != nil {
+					t.Fatalf("AppendEventHistoryBatch: %v", err)
+				}
+				if cs, err := store.LoadCompactionState(ctx, id); err != nil || cs != nil {
+					t.Fatalf("control: a never-compacted run has state %v, %v", cs, err)
+				}
+				if !offered(t, id) {
+					t.Fatal("a never-compacted run over the threshold is not offered (the IS NULL arm of the candidate query)")
+				}
+				if err := CompactWorkflowHistory(ctx, store, id, threshold, nil); err != nil {
+					t.Fatalf("CompactWorkflowHistory: %v", err)
+				}
+				if cs, err := store.LoadCompactionState(ctx, id); err != nil || cs == nil {
+					t.Fatalf("after compaction: state %v, %v", cs, err)
+				}
+			})
+
 			t.Run("consistent", func(t *testing.T) {
 				id := run(t, 40)
 				if !offered(t, id) {

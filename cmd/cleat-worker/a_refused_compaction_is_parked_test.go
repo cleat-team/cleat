@@ -68,6 +68,15 @@ func TestARefusedCompactionIsLeftOutOfTheBatch(t *testing.T) {
 					t.Fatalf("%s was refused with the sentinel and was not parked", id)
 				}
 			}
+			body := scrapeMetrics(t, w)
+			if got := metricValue(t, body, `cleat_background_loops_total`, `status="refused_skipped"`); got != int64(compactionCandidatesPerTick) {
+				t.Errorf("refused_skipped = %d after tick 1, want %d", got, compactionCandidatesPerTick)
+			}
+			// strings.Contains, not metricValue: a counter never Add()ed emits no
+			// series, so there is no line for metricValue to read (it would Fatal).
+			if strings.Contains(body, `status="sealed_skipped"`) {
+				t.Error("a refusal was counted as a decryption skip (sealed_skipped)")
+			}
 			w.compactOnce()
 			if !p.wasCompacted("fresh") {
 				t.Fatal("fresh was never compacted: ten refused runs still fill the batch on every tick")
@@ -183,5 +192,68 @@ func TestATransientCompactionFailureIsNotParked(t *testing.T) {
 				t.Error("fresh was compacted, so something was parked")
 			}
 		})
+	}
+}
+
+// Refused and transient runs in one batch: only the refused ones are parked.
+// Limits come from want = 10 + skips.size(tenant): tick 1 asks for 10, tick 2
+// for 10+5.
+func TestATransientFailureBesideRefusedRunsIsNotParked(t *testing.T) {
+	var cands []string
+	for i := 0; i < 5; i++ {
+		cands = append(cands, fmt.Sprintf("refused-%d", i))
+	}
+	for i := 0; i < 15; i++ {
+		cands = append(cands, fmt.Sprintf("transient-%d", i))
+	}
+	cands = append(cands, "fresh")
+	p := newBoundedProbe(cands, func(string) error { return nil })
+	okEvents := p.mockStore.loadEventHistoryFn
+	p.mockStore.loadEventHistoryFn = func(ctx context.Context, id string) ([]engine.EventRecord, error) {
+		switch {
+		case strings.HasPrefix(id, "transient-"):
+			return nil, errors.New("connection reset")
+		case strings.HasPrefix(id, "refused-"):
+			ev, err := okEvents(ctx, id)
+			if err == nil {
+				ev[0].EventType = "cleat-4318-unmapped"
+			}
+			return ev, err
+		}
+		return okEvents(ctx, id)
+	}
+	w := newSkipTestWorker(p)
+	defer w.cancel()
+
+	w.compactOnce()
+	w.compactOnce()
+
+	limits, _ := p.snapshot()
+	if len(limits) != 2 || limits[0] != 10 || limits[1] != 15 {
+		t.Errorf("limits = %v, want [10 15]", limits)
+	}
+	for i := 0; i < 5; i++ {
+		if id := fmt.Sprintf("refused-%d", i); !w.compactionSkipSetFor().skipped(tenantSelf, id) {
+			t.Errorf("%s was refused and not parked", id)
+		}
+	}
+	for i := 0; i < 15; i++ {
+		id := fmt.Sprintf("transient-%d", i)
+		if w.compactionSkipSetFor().skipped(tenantSelf, id) {
+			t.Errorf("%s failed transiently and was parked", id)
+		}
+		want := 0
+		switch {
+		case i < 5:
+			want = 2 // tried on both ticks: not parked
+		case i < 10:
+			want = 1
+		}
+		if got := p.attemptCount(id); got != want {
+			t.Errorf("%s attempted %d times, want %d", id, got, want)
+		}
+	}
+	if p.wasCompacted("fresh") {
+		t.Error("fresh was compacted, so a transient run was parked")
 	}
 }

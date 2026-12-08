@@ -504,6 +504,10 @@ func CompactWorkflowHistory(ctx context.Context, store WorkflowStore, workflowID
 		return err
 	}
 
+	// json.Marshal cannot fail for CompactionState's current field types (ints,
+	// strings, slices, string-keyed maps, no custom MarshalJSON), so this return is
+	// unreachable: neither a refusal nor transient, and deliberately not wrapped in
+	// ErrCompactionRefused. A field-type change should re-check that.
 	csJSON, err := json.Marshal(cs)
 	if err != nil {
 		return fmt.Errorf("compact: marshal state: %w", err)

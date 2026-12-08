@@ -8121,7 +8121,13 @@ func (w *Worker) compactStoreOnce(tenant string, st engine.WorkflowStore) (int, 
 			case errors.Is(err, engine.ErrCompactionRefused):
 				if skips.remember(tenant, wfID) {
 					w.Metrics.RecordBackgroundLoop(w.ctx, "compaction", "refused_skipped")
-					w.logger.WarnContext(w.ctx, "compaction: the run's history was refused for compaction; leaving it out of the batch for the skip window",
+					// Error, not Warn: a refusal means this build cannot represent an
+					// event type it wrote, or the stored state and the rows disagree.
+					// remember() limits it to one line per run per window. (The
+					// rows/state mismatch can also fire once on a healthy run when
+					// another worker compacts between the two reads; see
+					// engine.ErrCompactionRefused.)
+					w.logger.ErrorContext(w.ctx, "compaction: the run's history was refused for compaction; leaving it out of the batch for the skip window",
 						"worker_id", w.id, "workflow_id", wfID, "tenant_id", tenant,
 						"skipped_for", compactionSkipWindow.String(), "error", err)
 				}
