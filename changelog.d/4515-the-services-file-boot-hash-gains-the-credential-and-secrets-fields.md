@@ -1,4 +1,0 @@
----
-section: upgrade
----
-- **The `service declarations` boot hash gains the credential header, a credential-presence flag and the `secrets` allowlist (cleat#4515).** The canonical encoding behind the hash now carries `credential_header`, `credential_present` and `secrets` for every declaration, so the hash differs from the previous release's for **every deployment that declares at least one service**, through either `--services-file` or `--service-endpoints`; a deployment that declares none canonicalises to zero bytes before and after and its hash is unchanged. During a rolling restart, old and new workers report different hashes for the same configuration — that is the encoding, not a declaration difference, and it settles once every worker is on the new release. The credential **value**, the `credential_file` path and the `credential_env` variable name are deliberately not hashed; only the header name and whether a credential is present.
