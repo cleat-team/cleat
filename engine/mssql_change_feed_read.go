@@ -68,7 +68,7 @@ func probeMSSQLChangeFeedIdentity(ctx context.Context, db *sql.DB, stmt string) 
 // @p3 the cursor (bigint), @p4 the bound (bigint, read by the statement before), @p5 the limit. The comparisons are on binary(8), not on CONVERT(bigint, pos), so the
 // index stays seekable.
 const mssqlReadChangesSQL = `
-WITH b AS (SELECT m.enabled, CONVERT(nvarchar(36), m.epoch) AS epoch,
+WITH b AS (SELECT m.enabled, LOWER(CONVERT(nvarchar(36), m.epoch)) AS feed_epoch,
                   CONVERT(bigint, @@DBTS) AS hi, k.low_water_pos AS lw
              FROM dbo.change_feed_meta m
              LEFT JOIN dbo.workflow_change_marks k ON k.tenant_id = @p1
@@ -80,7 +80,7 @@ WITH b AS (SELECT m.enabled, CONVERT(nvarchar(36), m.epoch) AS epoch,
               AND c.pos > CONVERT(binary(8), @p3) AND c.pos < CONVERT(binary(8), @p4)
               AND EXISTS (SELECT 1 FROM b WHERE b.enabled = 1)
             ORDER BY c.pos)
-SELECT b.enabled, b.epoch, b.hi, b.lw,
+SELECT b.enabled, b.feed_epoch, b.hi, b.lw,
        p.run_id, p.change_seq, p.state_version, p.status, p.kind,
        p.run_created_at, p.changed_at, p.state, p.pos
   FROM b LEFT JOIN p ON 1 = 1
