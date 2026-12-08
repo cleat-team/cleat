@@ -700,8 +700,9 @@ attaches no handler, so every update to it is refused with
 (`raw_json("done")` raises), and `None` is no result, which resolves the caller's promise with
 `null`. **This is a static check only.** `NewType` is erased at run time, so a handler declared to
 return `str` is a type error under mypy or pyright and still runs; the host refuses a result
-that is not a JSON document (cleat#4611). Nothing in this repository's CI type-checks a user's
-workflow.
+that is not a JSON document (cleat#4611). CI's Lint job runs mypy over `python-sdk/cleat_sdk` and over a fixture holding the bare and the
+correct forms (`python-sdk/tests/typecheck/update_handler_types.py`, cleat#4671), so a change that lets
+bare text through fails there; a user's own workflow is checked only where its author runs mypy.
 
 **C#:** `h.RegisterUpdateHandler(name, handler, validator = null)`, where
 `handler: Func<string, JsonResult?>`. `JsonResult` is a JSON document by construction and has no

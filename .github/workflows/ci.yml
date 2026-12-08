@@ -1825,6 +1825,24 @@ jobs:
           ruff check python-sdk/
           LINT_GUARD_EOF
 
+      # cleat#4671. `JsonText` is a `typing.NewType`, erased at run time, so
+      # "an update handler cannot return bare text" is a claim only a type
+      # checker can make; this step runs mypy over `cleat_sdk` and over a
+      # fixture that pins the exact errors a bare-text handler produces.
+      #
+      # The pin matches python-sdk/pyproject.toml's `dev` extra: bump them
+      # together. It installs mypy alone rather than `.[dev]`, which would
+      # re-resolve ruff inside this job (within `<0.18`) and install the SDK
+      # into site-packages. The runner gives each mypy run its own temporary
+      # --cache-dir.
+      - name: Mypy (python-sdk)
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "Mypy (python-sdk)" >> "$LINT_FAILURES_FILE"
+          pip install mypy==2.4.1
+          python python-sdk/scripts/check_types.py
+          LINT_GUARD_EOF
+
       - name: Setup Rust
         if: always() && (needs.edit-gate.outputs.skip != 'true')
         uses: dtolnay/rust-toolchain@stable

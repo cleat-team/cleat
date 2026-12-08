@@ -174,7 +174,10 @@ These apply in every SDK unless a line says otherwise.
   nothing more**: a handler that returns bare text is a type error under mypy **only where
   the checker can see its return type** (a lambda, or a def annotated with a return type; an
   unannotated def passes, measured with mypy 2.4.1; pyright was not run) and still runs, and the host's check above is
-  what refuses it. Nothing in this repository's CI type-checks a workflow (cleat#4615, cleat#4671).
+  what refuses it. CI's Lint job runs mypy over a fixture holding these forms
+  (`python-sdk/tests/typecheck/update_handler_types.py`) and fails if a bare-text handler stops being an
+  error there or a correct form starts being one; it does not type-check your workflow, so run mypy over
+  your own code (cleat#4615, cleat#4671).
 - **In C#** the handler returns a `JsonResult?`, and bare text does not compile (CS0029):
   `JsonResult.Of("done")` encodes a value once (that is the document `"done"`), `JsonResult.Of(node)`
   encodes a `JsonNode`, `JsonResult.Of(value, context)` encodes a typed value through your

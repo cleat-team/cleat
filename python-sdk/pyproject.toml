@@ -33,8 +33,10 @@ dependencies = []
 # [tool.ruff] below pins the same range via `required-version`. `ruff>=0.1`
 # resolved to whatever was newest, which is how a lint backlog went from 3 to
 # 260 without a line of Python changing. Bump this, `required-version`, and the
-# pin in .github/workflows/ci.yml together.
-dev = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.16,<0.18"]
+# pin in .github/workflows/ci.yml together. mypy is bounded for the same
+# reason: its default checks move between releases, and CI pins `mypy==2.4.1`
+# (the Lint job's "Mypy (python-sdk)" step), which must move with this.
+dev = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.16,<0.18", "mypy>=2.4.1,<2.5"]
 langchain = ["langchain>=0.3.0", "langchain-openai>=0.2.0"]
 langgraph = ["langgraph>=0.2.0"]
 all = ["cleat-sdk[langchain,langgraph,dev]"]
@@ -172,6 +174,36 @@ ignore = ["RUF003", "PERF203"]
 "scripts/**" = ["T201"]
 "tests/**" = ["T201", "B011"]
 "examples/**" = ["T201", "BLE001"]
+
+# -----------------------------------------------------------------------------
+# mypy (cleat#4671)
+#
+# `JsonText` is a `typing.NewType`, erased at run time, so "an update handler
+# cannot return bare text" held only for a user who ran a type checker over
+# their own workflow, and nothing here ran one. scripts/check_types.py runs
+# mypy over `cleat_sdk` with this section, and over
+# tests/typecheck/update_handler_types.py, which pins the exact errors a bare
+# handler produces.
+#
+# `_wit` is generated code and was excluded for the same reason ruff excludes
+# it. The cache directory is NOT set here: it is passed per run on the command
+# line, because a read-only cache directory crashed mypy 2.4.1 with INTERNAL
+# ERROR.
+#
+# The override exists because `ignore_missing_imports` above would otherwise
+# turn an unresolvable `cleat_sdk` into `Any`, and every error the fixture
+# expects would vanish: the fixture check would pass while checking nothing.
+# -----------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.10"
+files = ["cleat_sdk"]
+exclude = ['^cleat_sdk/_wit/']
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["cleat_sdk", "cleat_sdk.*"]
+ignore_missing_imports = false
 
 [tool.componentize-py]
 wit_path = "wit/"

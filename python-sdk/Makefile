@@ -42,7 +42,7 @@ WASM_FILES := $(addprefix $(OUT_DIR)/, $(addsuffix .wasm, $(EXAMPLE_WORKFLOWS)))
 # Stamped WASM targets (post-processed with metadata)
 STAMPED_FILES := $(addsuffix .stamped, $(WASM_FILES))
 
-.PHONY: all wasm stamped test test-wasm lint coverage build-dist publish clean help
+.PHONY: all wasm stamped test test-wasm lint typecheck coverage build-dist publish clean help
 
 all: stamped
 
@@ -100,6 +100,10 @@ test:
 	PYTHONPATH=$(PYTHONPATH) python -m pytest tests/ -v
 
 # ------------------------------------------------------------------
+# typecheck — mypy over cleat_sdk and the update-handler fixture (cleat#4671)
+typecheck:
+	python scripts/check_types.py
+
 # lint — run ruff linting on the SDK and tests
 # ------------------------------------------------------------------
 lint:
@@ -149,6 +153,7 @@ help:
 	@echo "Targets:"
 	@echo "  test        Run the full Python test suite (pytest)"
 	@echo "  lint        Run ruff linting on SDK and tests"
+	@echo "  typecheck   mypy over cleat_sdk + the JsonText fixture"
 	@echo "  coverage    Run tests with HTML coverage report"
 	@echo "  build-dist  Build source and wheel distributions"
 	@echo "  publish     Publish to PyPI (requires twine)"

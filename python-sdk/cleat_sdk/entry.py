@@ -356,7 +356,9 @@ def _inject_witworld(func: Callable, export_wrapper: Callable, entry_name: str) 
     module_name = getattr(func, "__module__", None)
     if module_name is None:
         return
-    module = sys.modules.get(module_name)
+    # Typed Any: the entry's own module gains attributes at run time that no
+    # static type for ModuleType can know about.
+    module: Any = sys.modules.get(module_name)
     if module is None:
         return
 
@@ -611,7 +613,7 @@ def cleat_entry(name: str | None = None, expose: str | None = None) -> Callable:
         workflow_name = explicit_name if explicit_name is not None else func.__name__
 
         @functools.wraps(func)
-        def export_wrapper(args_str: str) -> str:
+        def export_wrapper(args_str: str) -> str | _Suspended:
             """Cleat ABI export wrapper.
 
             Called by the host runtime with the input JSON string.  Parses
@@ -779,7 +781,7 @@ def virtual_object(name: str | None = None) -> Callable:
     def _make_entry(func: Callable, explicit_name: str | None) -> Callable:
         entry_name = explicit_name if explicit_name is not None else func.__name__
         decorated = cleat_entry(entry_name)(func)
-        decorated._is_virtual_object = True  # type: ignore[attr-defined]
+        decorated._is_virtual_object = True
         return decorated
 
     return _resolve_dual_form(name, _make_entry)
@@ -825,7 +827,7 @@ def query_handler(name: str | None = None) -> Callable:
     def _make_entry(func: Callable, explicit_name: str | None) -> Callable:
         entry_name = explicit_name if explicit_name is not None else func.__name__
         decorated = cleat_entry(entry_name)(func)
-        decorated._is_query_handler = True  # type: ignore[attr-defined]
+        decorated._is_query_handler = True
         return decorated
 
     return _resolve_dual_form(name, _make_entry)
