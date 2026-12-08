@@ -154,9 +154,11 @@ monotonic deadline.
 PY016 is a warning, not an error, so it never refuses a build that runs today. It looks at what the workflow executes. A module-level
 `T0 = time.monotonic()` is **not** flagged: componentize-py runs module code while it builds, so both runs read the same value (measured, `2.607878167`
 twice). A module-level *reference*, `clock = time.perf_counter`, is flagged where it is called, because that reads the real clock at run time (measured,
-`0.0199` then `0.0109`). Python's `time.sleep` also blocks its execution for its whole duration and
-the instance timeout does not interrupt it (cleat#4403, measured: a 0.5 s sleep under a 150 ms timeout ran its full 524 ms and failed only after it
-returned. `time.process_time()` is not a monotonic clock but is flagged for the same reason: two runs read `-2.0412` and `-2.0397` seconds, negative on both. **Not measured:** the monotonic clock in Rust, Java and TypeScript guests, and what a blocking sleep does to other workflows on the same worker.
+`0.0199` then `0.0109`). `time.process_time()` is not a monotonic clock but is flagged for the same reason: two runs read `-2.0412` and `-2.0397` seconds, negative on both. **Not measured:** the monotonic clock in Rust, Java and TypeScript guests.
+
+**Python's `time.sleep` is not bounded by the instance timeout.** The sleep is a host-side wait on a WASI pollable, and epoch interruption fires only while guest code is executing, so the timeout cannot stop it. Measured once for cleat#4396 and recorded in cleat#4403: a 0.5 s `time.sleep` under a 150 ms instance timeout ran its full 524 ms, and the run failed only after the sleep returned. A `time.sleep(3600)` would therefore hold its execution slot for an hour, whatever `--wasm-instance-timeout` says. `cleat vet` refuses it (PY004, an error, through an alias too). `h.sleep()` is the durable sleep: it is recorded, so replay does not wait again.
+
+What the vet does not change: **the instance timeout still cannot interrupt a host-side wait**; the vet only stops a Python workflow from shipping one through `time.sleep`. **Not measured:** what a blocking sleep does to other workflows on the same worker; whether the instance timeout interrupts C#'s `Thread.Sleep` or `Task.Delay` (the C# check refuses both for its own reasons, CV005 and CV002, and neither refusal measures the timeout); and any blocking pollable the vet does not cover (PY017 names `select.select` and a blocking `queue.Queue.get`, which cleat#4403 measured).
 
 ## Why there is no `isReplaying()`
 
