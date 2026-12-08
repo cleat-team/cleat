@@ -137,6 +137,9 @@ func newSkipTestWorker(p *boundedProbe) *Worker {
 //   - a non-decryption failure is NOT, so a transient error cannot park a healthy
 //     run for compactionSkipWindow.
 //
+// (This note covers the decryption case; the refused case is pinned in
+// a_refused_compaction_is_parked_test.go.)
+//
 // Replace errors.Is(err, engine.ErrPayloadDecryption) with err != nil in
 // compactStoreOnce and ONLY the second test fails: the fresh run would be
 // compacted on tick 2 of the negative control, which is what that test asserts

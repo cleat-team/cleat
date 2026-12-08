@@ -54,6 +54,14 @@ And every line is checked on its own: a line matching no skip in the run is
 reported, so a fragment for a test that was renamed or stopped skipping does
 not sit here unnoticed.
 
+That holds for a **full** run. `check-skip-budget.sh --subset` (cleat#4412)
+checks a **partial** run, such as a PR's added or changed tests, and
+deliberately does not report a line that matches nothing, since a subset cannot
+see the tests it did not run. It also refuses to let `__UNATTRIBUTED__` or a
+broad line absorb a skip, so a new test needs its own fragment. Only the full
+scheduled run vouches that a line is not stale; a green `--subset` says nothing
+about the rest of the file.
+
 ## Trailing newlines are handled for you, but know why it mattered
 
 The reader uses `awk 1`, not `cat`. `cat` concatenates bytes, so a fragment

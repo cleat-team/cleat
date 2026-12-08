@@ -8075,6 +8075,10 @@ func (w *Worker) compactOnce() {
 // remembered ones; it is capped (compactionSkipBatchCap), so the starvation is
 // reduced rather than eliminated, and a capped pass in which every fetched
 // candidate was skipped is counted separately as the signal that it happened.
+//
+// cleat#4318: a run whose compaction is refused for its own data
+// (engine.ErrCompactionRefused) is remembered the same way, with the same window,
+// so that it does not take an attempt slot on every tick either.
 func (w *Worker) compactStoreOnce(tenant string, st engine.WorkflowStore) (int, error) {
 	skips := w.compactionSkipSetFor()
 	skips.prune()
@@ -8099,19 +8103,35 @@ func (w *Worker) compactStoreOnce(tenant string, st engine.WorkflowStore) (int, 
 		}
 		attempts++
 		if err := engine.CompactWorkflowHistory(w.ctx, st, wfID, w.compactionThreshold, w.Metrics); err != nil {
-			// ONLY a decryption failure is remembered. A connection failure or a
-			// stopped worker is transient, and remembering it would park a healthy
-			// run for compactionSkipWindow. The whole error is matched, never a
-			// message: a full key rotation fails at GetWorkflowByID and a mixed row
-			// at LoadCompactionState, and both mean the same thing here.
-			if errors.Is(err, engine.ErrPayloadDecryption) {
+			// ONLY a decryption failure or a compaction refused for the run's own
+			// data (engine.ErrCompactionRefused, cleat#4318) is remembered. A
+			// connection failure or a stopped worker is transient, and remembering
+			// it would park a healthy run for compactionSkipWindow. The whole error
+			// is matched, never a message.
+			switch {
+			case errors.Is(err, engine.ErrPayloadDecryption):
+				// A full key rotation fails at GetWorkflowByID and a mixed row at
+				// LoadCompactionState, and both mean the same thing here.
 				if skips.remember(tenant, wfID) {
 					w.Metrics.RecordBackgroundLoop(w.ctx, "compaction", "sealed_skipped")
 					w.logger.WarnContext(w.ctx, "compaction: this worker cannot open the run's compaction state; leaving it out of the batch until the key is available",
 						"worker_id", w.id, "workflow_id", wfID, "tenant_id", tenant,
 						"skipped_for", compactionSkipWindow.String(), "error", err)
 				}
-			} else {
+			case errors.Is(err, engine.ErrCompactionRefused):
+				if skips.remember(tenant, wfID) {
+					w.Metrics.RecordBackgroundLoop(w.ctx, "compaction", "refused_skipped")
+					// Error, not Warn: a refusal means this build cannot represent an
+					// event type it wrote, or the stored state and the rows disagree.
+					// remember() limits it to one line per run per window. (The
+					// rows/state mismatch can also fire once on a healthy run when
+					// another worker compacts between the two reads; see
+					// engine.ErrCompactionRefused.)
+					w.logger.ErrorContext(w.ctx, "compaction: the run's history was refused for compaction; leaving it out of the batch for the skip window",
+						"worker_id", w.id, "workflow_id", wfID, "tenant_id", tenant,
+						"skipped_for", compactionSkipWindow.String(), "error", err)
+				}
+			default:
 				w.logger.ErrorContext(w.ctx, "compaction error", "worker_id", w.id, "workflow_id", wfID, "error", err)
 			}
 		}

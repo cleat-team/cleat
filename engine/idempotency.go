@@ -48,8 +48,8 @@ var idempotencyKeyEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 //
 //	key = base32(sha256(workflowID || 0x00 || runID || 0x00 || step))
 //
-// step is the call's GUEST step: its position in the history with operator audit rows (admin_action) not counted, which equals the recorded event's Step
-// when no operator row comes before the call (cleat#4535). A call that was in flight when an operator ended the run therefore carries the same key when it
+// step is the call's GUEST step: its position in the history with operator audit rows (admin_action), and a child-await pending record superseded past them,
+// not counted, which equals the recorded event's Step when neither comes before the call (cleat#4535, cleat#4728). A call that was in flight when an operator ended the run therefore carries the same key when it
 // runs again after a re-replay.
 //
 // Every input is deterministic on replay, so the key for a given logical step is

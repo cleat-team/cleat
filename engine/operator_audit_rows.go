@@ -87,7 +87,86 @@ func (s *execSession) operatorAuditRowAfter(i int) int {
 	return -1
 }
 
-// noteOperatorRow records that the row at index i was passed. Copy-on-write: callService runs in goroutines that can start during replay, so the slice
+// pastOperatorRows says what a step's own pending record leads to when operator audit rows follow it (cleat#4728).
+type pastOperatorRows int
+
+const (
+	pastNothing   pastOperatorRows = iota // no operator row follows the pending record: the ordinary wake
+	pastToEnd                             // operator rows and this call's superseded pending records, to the end of the history: resume at len(history)
+	pastToAnswer                          // this call's ANSWERED record follows them: consume up to it, then decode it
+	pastToPending                         // this call's later PENDING record is the live one, and nothing follows it that would be refused
+	pastRefused                           // anything else; the int is the record that stopped the scan, and NOTHING is consumed
+)
+
+// ownRecordPastOperatorRows decides what the step does with its own pending record at the cursor when operator audit rows follow it (cleat#4728).
+//
+// An operator's rows (a force-fail and a re-replay, say) are appended after a parent that waits on a child. The pending record cannot be answered where
+// it is: its answer would change its checksum and break the row after it, and re-chaining an operator's row would rewrite the record that exists to be
+// tamper evidence. So the pending record is SUPERSEDED: it is read past, together with the operator's rows, and the answer is recorded after them.
+//
+// The scan walks from the cursor over operator rows and this call's own PENDING records. It is pure: it consumes nothing, so a refusal leaves the
+// session where it was. What it returns, and the int each carries:
+//
+//	pastNothing    stepCount (no operator row follows)
+//	pastToEnd      len(history): everything from the cursor to here is superseded or an operator's
+//	pastToAnswer  the index of this call's answered record
+//	pastToPending the index of this call's later pending record, which is the live one
+//	pastRefused    the index of the record that is neither an operator's nor this call's own, or that a later call's effect follows
+//
+// The refusal is deliberately wide: a record that is not an operator's row and not this call's own between or after the pending records is a history this
+// engine cannot place (an unmarked update delivery, another child's await, a body call that would run twice), and resuming past it could drop it.
+func (s *execSession) ownRecordPastOperatorRows(sp *stepSpec, args stepArgs) (pastOperatorRows, int) {
+	cur := s.stepCount
+	if s.operatorAuditRowAfter(cur) < 0 {
+		return pastNothing, cur
+	}
+	for {
+		next := s.nextVisible(cur + 1)
+		if next == cur+1 { // no operator row directly after cur
+			if s.operatorAuditRowAfter(cur) >= 0 {
+				return pastRefused, next // [.., X, op]: X stops the scan
+			}
+			if j := s.staleCallAfterPending(cur + 1); j >= 0 {
+				return pastRefused, j // [p, ops, p', X]: refused BEFORE anything is consumed
+			}
+			return pastToPending, cur
+		}
+		if next == len(s.history) {
+			return pastToEnd, next
+		}
+		r := &s.history[next]
+		if r.EventType != sp.Want || (sp.Identity != nil && sp.Identity(args, r) != "") {
+			return pastRefused, next
+		}
+		if !sp.OverPending(args, r) {
+			return pastToAnswer, next
+		}
+		cur = next
+	}
+}
+
+// consumeSupersededThrough consumes the records in [stepCount, at): this call's superseded pending records and the operator's rows between them. It returns
+// false if the step callback asked to quit. A superseded pending record is not a guest step, so it is noted as the operator rows are (guestStepAt): the calls
+// after it keep the step, and so the idempotency key, they had before the operator acted.
+func (s *execSession) consumeSupersededThrough(ctx context.Context, at int) bool {
+	for s.isReplay && s.stepCount < at {
+		if isOperatorAuditRow(&s.history[s.stepCount]) { // defensive: unreachable while advanceReplayStep ends with skipOperatorAuditRows (mutant M6 measured no red)
+			if !s.skipOperatorAuditRows(ctx) { // notes and consumes it, never through advanceReplayStep, which would not note it
+				return false
+			}
+			continue
+		}
+		s.noteOperatorRow(s.stepCount)
+		r := s.history[s.stepCount]
+		if !s.advanceReplayStep(ctx, &r) {
+			return false
+		}
+	}
+	return true
+}
+
+// noteOperatorRow records that the row at index i is not a guest step: an operator's audit row that was passed, or a child-await pending record that was
+// superseded past one (consumeSupersededThrough, cleat#4728). Copy-on-write: callService runs in goroutines that can start during replay, so the slice
 // is published through an atomic pointer and never mutated in place.
 func (s *execSession) noteOperatorRow(i int) {
 	var next []int
@@ -98,8 +177,8 @@ func (s *execSession) noteOperatorRow(i int) {
 	s.operatorRows.Store(&next)
 }
 
-// guestStepAt maps a record position to the guest's step: i with the operator rows noted before it not counted. It equals i for a run no operator has
-// acted on. Every IDENTITY derived from a step (the idempotency key, the plugin's CallContext.Step, schedule and fallback ids, Random) uses it, so a call
+// guestStepAt maps a record position to the guest's step: i with the noted rows before it not counted (an operator's audit rows, and a child-await pending
+// record superseded past them: cleat#4535, cleat#4728). It equals i for a run no operator has acted on. Every IDENTITY derived from a step (the idempotency key, the plugin's CallContext.Step, schedule and fallback ids, Random) uses it, so a call
 // that was in flight when the operator ended the run carries the same key when it runs again. Record POSITIONS (Step fields, logs, divergence text) stay raw.
 func (s *execSession) guestStepAt(i int) int {
 	cur := s.operatorRows.Load()

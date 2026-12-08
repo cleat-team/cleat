@@ -1,4 +1,0 @@
----
-section: changed
----
-- **An API key's `expires_at` may not be later than 2038-01-01 UTC, on every database (cleat#4631).** On MySQL the column is a `timestamp(6)`, whose range ends in January 2038, so a key minted for more than about eleven years failed with `Error 1292` that the API answered as a server error, while PostgreSQL and SQL Server accepted the same request. `POST /api/keys` now answers `400` naming the limit, `cleatctl operator-key create --expires-in` refuses with the limit named, and every store entry that writes a key's expiry refuses before it asks the database, so the three databases behave alike. It is a refusal and not a clamp: a key is never silently given a shorter life than was asked for. A key with no expiry is unchanged. Keys already stored with a later expiry on PostgreSQL or SQL Server are untouched.
