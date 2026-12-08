@@ -34,6 +34,9 @@ import (
 // state alongside recordEvent, and the replay branch reproduces the event but
 // not the state. Found by auditing every execSession method for that shape
 // after 3.66; these are the two instances of it.
+//
+// From cleat#4704 (2026-12-08) the replay path releases a clear made at the replay frontier, and only a clear behind the frontier skips the
+// release. The measured table above is the behaviour before that and is left as it was.
 
 // recordingKeyStore records which concurrency keys were released, so the
 // tests can assert the thing that actually matters -- which locks this
@@ -62,12 +65,19 @@ func scopeSession(t *testing.T) (*execSession, *recordingKeyStore) {
 // It asserts on releases rather than on heldScopes, because a release is the
 // externally visible act: freeing vo:cart:c1 while another workflow holds it
 // is what lets two workflows into the same virtual object.
+//
+// From cleat#4704 the replay branch is taken only for a clear behind the replay frontier, so the history carries a second record this test
+// never consumes, which puts the clear there. A clear at the frontier releases: see
+// TestAClearAtTheReplayFrontierReleasesOnceAndCleanupDoesNotReleaseAgain.
 func TestReplayDoesNotReleaseAScopeItAlreadyCleared(t *testing.T) {
 	ctx := context.Background()
 
 	s, store := scopeSession(t)
 	s.isReplay = true
-	s.history = []EventRecord{{Step: 0, EventType: EventTypeScopeAcquired, ScopeKey: "vo:cart:c1"}}
+	s.history = []EventRecord{
+		{Step: 0, EventType: EventTypeScopeAcquired, ScopeKey: "vo:cart:c1"},
+		{Step: 1, EventType: EventTypeScopeAcquired, ScopeKey: "vo:order:o9"},
+	}
 
 	s.SetScope(ctx, nil, "cart", "c1", 0, 0)
 	if len(s.heldScopes) != 1 {
@@ -77,6 +87,10 @@ func TestReplayDoesNotReleaseAScopeItAlreadyCleared(t *testing.T) {
 	if !s.isReplay {
 		t.Fatal("the acquisition fell through to the fresh path, so the replay " +
 			"clear branch under test never ran")
+	}
+	if s.stepCount >= len(s.history) {
+		t.Fatalf("PRECONDITION: stepCount %d is not behind len(history) %d, so the clear is at the frontier and releases; this test would be vacuous",
+			s.stepCount, len(s.history))
 	}
 
 	s.SetScope(ctx, nil, "", "", 0, 0)
@@ -91,6 +105,40 @@ func TestReplayDoesNotReleaseAScopeItAlreadyCleared(t *testing.T) {
 	}
 	if s.scopeSet {
 		t.Error("scope is still set after clearing it on the replay path")
+	}
+}
+
+// A clear at the replay frontier is new work: it releases once, and end-of-segment cleanup then has nothing left to release. This is the old shape
+// of TestReplayDoesNotReleaseAScopeItAlreadyCleared under the rule cleat#4704 set. It shows one release in one session, and that a trailing
+// operator audit row does not keep the clear behind the frontier (skipOperatorAuditRows consumes it with the acquisition, replayer.go). It does
+// not show that a second release across two segments is a store no-op; that is read from the store's holder match.
+func TestAClearAtTheReplayFrontierReleasesOnceAndCleanupDoesNotReleaseAgain(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		history []EventRecord
+	}{
+		{"history is the acquisition", []EventRecord{{Step: 0, EventType: EventTypeScopeAcquired, ScopeKey: "vo:cart:c1"}}},
+		{"an operator audit row follows the acquisition", []EventRecord{
+			{Step: 0, EventType: EventTypeScopeAcquired, ScopeKey: "vo:cart:c1"},
+			{Step: 1, EventType: EventTypeAdminAction},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, store := scopeSession(t)
+			s.isReplay = true
+			s.history = tc.history
+			s.SetScope(ctx, nil, "cart", "c1", 0, 0)
+			if !(s.isReplay && s.stepCount == len(s.history) && len(s.heldScopes) == 1) {
+				t.Fatalf("PRECONDITION: want the session replaying at the frontier holding one scope, got isReplay %v, stepCount %d of %d, held %v "+
+					"(on the audit-row case that means skipOperatorAuditRows did not consume the row)", s.isReplay, s.stepCount, len(s.history), s.heldScopes)
+			}
+			s.SetScope(ctx, nil, "", "", 0, 0)
+			s.releaseHeldScopes(ctx)
+			if len(store.released) != 1 || store.released[0] != "vo:cart:c1" {
+				t.Fatalf("released %v, want exactly [vo:cart:c1]: one release from the clear and none from cleanup (cleat#4704)", store.released)
+			}
+		})
 	}
 }
 

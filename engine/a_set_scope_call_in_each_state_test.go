@@ -6,7 +6,8 @@ package engine
 // Three groups, because SetScope is three things at once:
 //
 //	taking a scope   refused in the same four states as every other new work, on both arrivals, and before it touches the store;
-//	clearing one     SetScope("", ""): no event, never refused, a release when fresh and only the bookkeeping when replayed;
+//	clearing one     SetScope("", ""): no event, never refused, a release when fresh or at the replay frontier, and only the bookkeeping behind it
+//	                 (cleat#4704 flipped the frontier row);
 //	replaying one    over a recorded run of failed attempts and then the acquisition, over a record that names another scope, and over a run that
 //	                 is followed by something that is not this call's.
 //
@@ -116,18 +117,39 @@ func TestSetScopeBehavesAsMeasuredInEachStopState(t *testing.T) {
 				s, store := scopeSessionIn(st, replay)
 				holdScope(s, "order", "o1")
 				got := s.SetScope(ctx, nil, "", "", 0, 0)
-				// Cleared and never refused, in EVERY state, and it records nothing. A fresh clear releases the key; a replayed one only forgets it,
-				// because the segment that ran the step originally already released it.
-				wantReleases := 1
-				if replay {
-					wantReleases = 0
-				}
+				// Cleared and never refused, in EVERY state, and it records nothing. A fresh clear releases the key. So does a clear at the replay
+				// frontier: the session is replaying with an empty history, the clear is new work, and nothing later would release the key. This row was
+				// 0 (forget only) until cleat#4704, which left the key held until the run ended or its TTL expired.
+				const wantReleases = 1
 				if got != 0 || len(s.history) != 0 || s.scopeSet || len(s.heldScopes) != 0 || store.releases != wantReleases {
 					t.Fatalf("want a clear (result 0, no event, no scope, nothing held, %d release(s)), got result %d, %d event(s), scopeSet %v, held %v, %d release(s)",
 						wantReleases, got, len(s.history), s.scopeSet, s.heldScopes, store.releases)
 				}
 			})
 		}
+	}
+}
+
+// A clear BEHIND the replay frontier only forgets the key: the recorded segment released it, and releasing here would be a side effect during
+// replay that, once this workflow re-acquires the key later in its own history, would delete its own later hold. The session replays the first
+// acquisition, with a second record left unconsumed, so it holds a scope it adopted from a record it consumed.
+func TestSetScopeClearBehindTheReplayFrontierOnlyForgets(t *testing.T) {
+	ctx := context.Background()
+	for _, st := range scopeStopStates() {
+		t.Run("a scope cleared mid-history, "+st.name, func(t *testing.T) {
+			s, store := scopeSessionIn(st, true)
+			s.history = []EventRecord{scopeRec(0, "vo:order:o1", ""), scopeRec(1, "vo:order:o1", "")}
+			s.SetScope(ctx, nil, "order", "o1", 0, 0)
+			if !(s.isReplay && s.stepCount == 1 && len(s.history) == 2 && s.scopeSet && len(s.heldScopes) == 1) {
+				t.Fatalf("PRECONDITION: the replayed acquisition left isReplay %v, stepCount %d of %d, scopeSet %v, held %v; the clear is not mid-history",
+					s.isReplay, s.stepCount, len(s.history), s.scopeSet, s.heldScopes)
+			}
+			got := s.SetScope(ctx, nil, "", "", 0, 0)
+			if got != 0 || s.stepCount != 1 || len(s.history) != 2 || s.scopeSet || len(s.heldScopes) != 0 || store.releases != 0 {
+				t.Fatalf("want a forget (result 0, stepCount 1, 2 events, no scope, nothing held, 0 releases), got result %d, stepCount %d, %d event(s), scopeSet %v, held %v, %d release(s)",
+					got, s.stepCount, len(s.history), s.scopeSet, s.heldScopes, store.releases)
+			}
+		})
 	}
 }
 
