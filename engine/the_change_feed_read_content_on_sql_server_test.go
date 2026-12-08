@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
 )
@@ -137,6 +138,16 @@ func TestASQLServerTenantReadsOnlyItsOwnFeed(t *testing.T) {
 	// B reading with A's cursor positions sees nothing of A's either.
 	if p := mustReadMS(t, stB, ChangeFeedCursor{Epoch: startA.Epoch}, 100); len(p.Rows) != 1 || p.Rows[0].RunID != "rb1" {
 		t.Fatalf("tenant B from position 0 reads %+v, want only rb1", p.Rows)
+	}
+	// A store on a PLAIN pool (no connector applying the tenant's session context to each connection) reads A's row only because ReadChanges sets the context itself: this is
+	// what makes the per-transaction setSessionContext load-bearing, since a store from the factory would pass without it.
+	plain, err := sql.Open("sqlserver", rig.appDSN)
+	if err != nil {
+		t.Fatalf("open a plain pool: %v", err)
+	}
+	t.Cleanup(func() { _ = plain.Close() })
+	if p := mustReadMS(t, NewMSSQLStore(plain).WithTenant(A), startA, 100); len(p.Rows) != 1 || p.Rows[0].RunID != "ra1" {
+		t.Fatalf("a store on a plain pool reads %+v, want exactly ra1 (the read must set the tenant context itself)", p.Rows)
 	}
 	// The policy itself, below the store: B's own connection counts only B's rows.
 	var n int

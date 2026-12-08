@@ -91,7 +91,8 @@ Any latency for these reads is UNMEASURED here.
 Cleat serves `GET /api/workflows/changes` on PostgreSQL, and only after a database
 administrator switches it on; an application author cannot switch it on. On MySQL the read
 is merged but the feed must stay off until its sweeper lands, so it answers `409`
-(`change_feed_disabled`) there. A deployment on SQL Server or a sharded worker answers `501`,
+(`change_feed_disabled`) there. On SQL Server the read is also merged, but the feed must stay off until its sweeper and retention setter land, so it answers `409`
+(`change_feed_disabled`) there too. A sharded worker answers `501`,
 and a PostgreSQL deployment with the feed off
 answers `409` with the detail `change_feed_disabled` (READ: [the reference page](../reference/change-feed.md#errors), with source measurements in
 `TestAShardedWorkerIsRefusedWith501` and `TestADisabledFeedRefusesEveryRead`). The switch is

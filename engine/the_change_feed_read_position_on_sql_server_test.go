@@ -171,13 +171,29 @@ func TestAnIdleSQLServerFeedAnswersItsOwnLatestCursorAndOneAboveIsExpired(t *tes
 	mssqlFeedRequire(t)
 	bothRCSIModes(t, "rdp4", func(t *testing.T, rig *mssqlFeedRig, rcsi bool) {
 		st := newReadFixtureMS(t, rig, "r1")
-		latest := latestMS(t, st)
-		var probe pageProbe
-		ctx, cancel := context.WithTimeout(context.Background(), mssqlReadDeadlineMS)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*mssqlReadDeadlineMS)
 		defer cancel()
+		// On an idle database MIN_ACTIVE_ROWVERSION()-1 is sometimes BELOW @@DBTS by one or two (observed: latest 2008 or 2009 against hi 2010), and only a cursor AT hi
+		// distinguishes `>` from `>=`. So take `latest` until the feed's own cursor is exactly at hi, and say UNMEASURED if it never is.
+		var latest ChangeFeedCursor
+		var probe pageProbe
+		for attempt := 0; ; attempt++ {
+			if attempt == 30 {
+				t.Fatalf("UNMEASURED: in 30 reads the feed's own latest cursor was never exactly at @@DBTS, so a strict-versus-inclusive high-water check was not exercised")
+			}
+			probe = pageProbe{}
+			p, err := st.ReadChanges(ctx, ChangeFeedRead{DefName: readDef, Latest: true, afterPage: probe.hook()})
+			if err != nil {
+				t.Fatalf("read latest: %v", err)
+			}
+			if probe.bound-1 == probe.hi {
+				latest = p.Next
+				break
+			}
+		}
 		page, err := st.ReadChanges(ctx, ChangeFeedRead{DefName: readDef, After: &latest, Limit: 100, afterPage: probe.hook()})
 		if err != nil {
-			t.Fatalf("the feed refused its own latest cursor on an idle database: %v", err)
+			t.Fatalf("the feed refused its own latest cursor (at @@DBTS %d) on an idle database: %v", latest.Pos.XID, err)
 		}
 		if len(page.Rows) != 0 {
 			t.Fatalf("an idle feed returned rows: %v", positions(page))
