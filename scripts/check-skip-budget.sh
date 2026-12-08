@@ -55,9 +55,33 @@
 #
 # Usage:
 #   scripts/check-skip-budget.sh <job-key> <test-report.json>
+#   scripts/check-skip-budget.sh --subset <job-key> <test-report.json>
 #
 # The report is `go test -json` output, as already produced by the CI steps
 # that tee to test-report.json.
+#
+# --subset is for a report that ran SOME of a job's tests, in that job's own
+# environment. The example is a PR's added or changed engine tests run with
+# only CLEAT_TEST_DB set (and -race), checked against `test-go/engine`, whose
+# ledger keys are otherwise checked only by the scheduled run (cleat#4412).
+#
+#   * Every skip must be named by a SPECIFIC ledger line of that key.
+#     __UNATTRIBUTED__ counts as 0 and broad lines (patterns without "Test")
+#     are not consulted, because neither names a test and either would absorb
+#     a new skip -- which is the escape this mode exists to refuse.
+#   * A line that matches nothing is not an error: a subset cannot see the
+#     tests it did not run. A line matched by MORE skips than it declares is
+#     still an error.
+#   * LIMIT: a line whose pattern is not end-anchored also matches a new test
+#     whose name extends it. Up to that line's count, --subset cannot tell the
+#     two apart, and only the full scheduled run catches it ("More than
+#     declared"). Measured 2026-12-08: 23 `test-go/engine` lines have a pattern
+#     that does not end in `$`. Re-derive (through `bash -c`) with:
+#       python3 -c 'import glob;print(sum(1 for f in ["scripts/skip-ledger.tsv"]+glob.glob("scripts/skip-ledger.d/*.tsv") for l in open(f) if (p:=l.rstrip("\n").split("\t")) and len(p)==4 and p[0]=="test-go/engine" and p[2]!="__UNATTRIBUTED__" and not p[2].endswith("$")))'
+#   * Never point it at a full run: there the inherited allowance's skips are
+#     unnamed by design, and every one would be reported.
+#   * The mode was added before any workflow called it (cleat#4412). Whether
+#     one does now: grep -rn -- '--subset' .github/workflows/
 
 set -uo pipefail
 
@@ -119,8 +143,9 @@ ledger_lines() {
   fi
 }
 
-# --self-test runs the two controls that the build-failure discriminator below
-# needs, because "it passes on a green tree" is satisfied by every broken
+# --self-test runs the controls for the build-failure discriminator, the ledger
+# reader, the overlap rule and --subset (the output lists them; no count is
+# written here, since it grows), because "it passes on a green tree" is satisfied by every broken
 # version of a guard. Same shape as scripts/check_dependabot_coverage.py.
 #
 # The fixtures are lines COPIED FROM A REAL `go test -json` RUN -- a two-package
@@ -298,6 +323,83 @@ FIXTURE
   fi
   rm -f "$overlap_frag"
 
+  # --subset (cleat#4412). Every control asserts on the STATUS AND THE TEXT: a
+  # status alone is satisfied by a second, correct mechanism supplying the same
+  # exit code. Two probe keys that no real ledger uses; the fragment is removed
+  # by the trap as well as explicitly below.
+  sub_frag="$LEDGER_D/zz-self-test-subset.tsv"
+  trap 'rm -rf "$tmp"; rm -f "$sub_frag"' EXIT
+  printf '%s\t%s\t%s\t%s\n' \
+    self-test-subset 2 '^TestSelfTestSubsetLedgered/(mysql|mssql)$' 'probe: named per subtest' \
+    self-test-subset 1 '^TestSelfTestSubsetOnce/' 'probe: count 1' \
+    self-test-subset 5 __UNATTRIBUTED__ 'probe: an allowance --subset must NOT spend' \
+    self-test-subset-broad 1 '/broadarm$' 'probe: a broad line --subset must NOT consult' \
+    self-test-subset-broad 0 __UNATTRIBUTED__ 'probe: no allowance' > "$sub_frag"
+
+  # sub_report <file> <skipped test name>... writes a go-test-json-shaped report
+  # with one pass event plus the skips named.
+  sub_report() {
+    local f="$1"; shift
+    printf '{"Action":"pass","Test":"TestSelfTestTrivial"}\n' > "$f"
+    local t
+    for t in "$@"; do
+      printf '{"Action":"skip","Package":"p","Test":"%s"}\n' "$t" >> "$f"
+    done
+  }
+  sub_report "$tmp/sub-red.json" TestSelfTestSubsetLedgered/mysql TestSelfTestSubsetLedgered/mssql TestSelfTestSubsetOnce/a TestSelfTestSubsetUnledgered/mysql
+  sub_report "$tmp/sub-green.json" TestSelfTestSubsetLedgered/mysql TestSelfTestSubsetLedgered/mssql TestSelfTestSubsetOnce/a
+  sub_report "$tmp/sub-partial.json" TestSelfTestSubsetLedgered/mysql
+  sub_report "$tmp/sub-over.json" TestSelfTestSubsetOnce/a TestSelfTestSubsetOnce/b
+  sub_report "$tmp/sub-zero.json"
+  sub_report "$tmp/sub-broad.json" TestSelfTestSubsetBroadOnly/broadarm
+  { sed -n '1,2p' "$tmp/mixed.json"; sed -n '2,$p' "$tmp/sub-red.json" | grep Unledgered; printf '{"Action":"pass","Test":"TestSelfTestTrivial"}\n'; } > "$tmp/sub-buildfail.json"
+
+  # st_expect <label> <want rc> <must-match regex> <must-NOT-match regex or ""> <args...>
+  st_expect() {
+    local label="$1" want="$2" must="$3" mustnot="$4"; shift 4
+    local rc
+    st_total=$((st_total + 1))
+    out="$("$0" "$@" 2>&1)"; rc=$?
+    if [ "$rc" -ne "$want" ]; then
+      echo "  FAIL $label: exit $rc, want $want. Output:" >&2
+      printf '%s\n' "$out" | sed 's/^/       /' >&2
+      st_fail=$((st_fail + 1))
+    elif ! grep -qE -- "$must" <<< "$out"; then
+      echo "  FAIL $label: output lacks /$must/. Output:" >&2
+      printf '%s\n' "$out" | sed 's/^/       /' >&2
+      st_fail=$((st_fail + 1))
+    elif [ -n "$mustnot" ] && grep -qE -- "$mustnot" <<< "$out"; then
+      echo "  FAIL $label: output has /$mustnot/. Output:" >&2
+      printf '%s\n' "$out" | sed 's/^/       /' >&2
+      st_fail=$((st_fail + 1))
+    else
+      echo "  ok  $label"
+    fi
+  }
+
+  st_expect "--subset names a skip the allowance would have absorbed (S1)" 1 \
+    'TestSelfTestSubsetUnledgered/mysql' 'TestSelfTestSubsetLedgered/mysql' \
+    --subset self-test-subset "$tmp/sub-red.json"
+  st_expect "the same report passes in full mode: the allowance hides it (S2)" 0 '^OK:' '' \
+    self-test-subset "$tmp/sub-red.json"
+  st_expect "--subset is green once every skip is named (S3)" 0 '^OK:' '' \
+    --subset self-test-subset "$tmp/sub-green.json"
+  st_expect "--subset tolerates lines the subset did not reach (S4)" 0 '^OK:' '' \
+    --subset self-test-subset "$tmp/sub-partial.json"
+  st_expect "full mode still reports the same partial run (S5)" 1 'Fewer than declared' '' \
+    self-test-subset "$tmp/sub-partial.json"
+  st_expect "--subset still fails a line over its count (S6)" 1 'More than declared' '' \
+    --subset self-test-subset "$tmp/sub-over.json"
+  st_expect "--subset with no skips passes (S7)" 0 '^OK:' '' \
+    --subset self-test-subset "$tmp/sub-zero.json"
+  st_expect "--subset does not consult a broad line (S8)" 1 'TestSelfTestSubsetBroadOnly/broadarm' '' \
+    --subset self-test-subset-broad "$tmp/sub-broad.json"
+  st_expect "the broad fixture is sound in full mode (S8c)" 0 '^OK:' '' \
+    self-test-subset-broad "$tmp/sub-broad.json"
+  st_expect "--subset reports a build failure, not a residual (S9)" 1 'did not BUILD' 'match no specific ledger line' \
+    --subset self-test-subset "$tmp/sub-buildfail.json"
+  rm -f "$sub_frag"
+
   if [ "$st_fail" -ne 0 ]; then
     echo "self-test: $st_fail of $st_total control(s) failed" >&2
     exit 1
@@ -306,8 +408,13 @@ FIXTURE
   exit 0
 fi
 
+MODE=full
+if [ "${1:-}" = "--subset" ]; then
+  MODE=subset
+  shift
+fi
 if [ "$#" -ne 2 ]; then
-  echo "usage: $0 <job-key> <test-report.json>" >&2
+  echo "usage: $0 [--subset] <job-key> <test-report.json>" >&2
   exit 2
 fi
 
@@ -546,7 +653,15 @@ check_ledger_line() {
   [ -z "$pattern" ] && return
   got="$(printf '%s\n' "$pool" | grep -cE "$pattern" || true)"
   attributed=$((attributed + got))
-  if [ "$got" -ne "$count" ]; then
+  # A subset run cannot see the tests it did not run, so "fewer than declared"
+  # is an error only for a full run. "More than declared" is one in both.
+  local bad=0
+  if [ "$got" -gt "$count" ]; then
+    bad=1
+  elif [ "$got" -lt "$count" ] && [ "$MODE" = full ]; then
+    bad=1
+  fi
+  if [ "$bad" -eq 1 ]; then
     echo "ERROR: ledger line for '$JOB' expects $count skip(s) matching /$pattern/, got $got." >&2
     if [ "$got" -lt "$count" ]; then
       echo "  Fewer than declared: the test stopped skipping, or was renamed. A line" >&2
@@ -600,11 +715,49 @@ done <<EOF
 $specific_lines
 EOF
 
-while IFS=$'\t' read -r _job count pattern why; do
-  check_ledger_line "$count" "$pattern" "$why"
-done <<EOF
+# --subset does not consult broad lines: a broad line names no test, so it
+# would absorb a new skip in a partial run. Whatever it would have matched
+# stays in the pool and is reported as residual below.
+if [ "$MODE" = full ]; then
+  while IFS=$'\t' read -r _job count pattern why; do
+    check_ledger_line "$count" "$pattern" "$why"
+  done <<EOF
 $broad_lines
 EOF
+fi
+
+if [ "$MODE" = subset ]; then
+  # `pool` now holds every skip name no specific line claimed.
+  residual="$(printf '%s\n' "$pool" | grep -v '^$' || true)"
+  if [ -n "$residual" ]; then
+    echo "ERROR: --subset '$JOB': $(printf '%s\n' "$residual" | grep -c .) skip(s) match no specific ledger line for this key:" >&2
+    while IFS= read -r name; do
+      printf '    %s\n' "$name" >&2
+    done <<< "$residual"
+    echo >&2
+    echo "Add one fragment per test, scripts/skip-ledger.d/<test-name>.tsv:" >&2
+    echo "    $JOB<TAB><count><TAB>^<TestName>(/<subtest>)?\$<TAB><why>" >&2
+    echo "A new test needs only its fragment. For a skip the __UNATTRIBUTED__" >&2
+    echo "allowance used to cover, ALSO lower __UNATTRIBUTED__ for '$JOB' by the" >&2
+    echo "same count in the same change, as the ledger's history does: a line left" >&2
+    echo "unlowered is slack that absorbs the next unledgered skip in a full run." >&2
+    fail=1
+  fi
+  if [ "$fail" -ne 0 ]; then
+    exit 1
+  fi
+  echo "job=$JOB mode=subset skipped=$skipped (passed=$passed failed=$failed)"
+  if [ "$failed" -gt 0 ]; then
+    echo >&2
+    echo "WARNING: this report contains $failed failing test(s):" >&2
+    grep '"Action":"fail"' "$REPORT" |
+      grep '"Test":"' |
+      sed -E 's/.*"Package":"([^"]*)".*"Test":"([^"]*)".*/  \1\t\2/' |
+      LC_ALL=C sort -u >&2
+  fi
+  echo "OK: every skip in this partial run of '$JOB' is named by a specific ledger line."
+  exit 0
+fi
 
 # Whatever matched no pattern lands against the inherited remainder, which may
 # only shrink. A new skip that nobody attributed pushes this over and fails --
