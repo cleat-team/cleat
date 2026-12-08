@@ -40,6 +40,8 @@ type mssqlFeedRig struct {
 	mu     sync.Mutex
 	stores map[string]*MSSQLStore
 	obs    map[string]*sql.Conn
+	// held: runs a claim swept past while looking for another run. Same-instant runs have no defined claim order, and claimSpecific discards what it passes, so a later claim of one of them would find the queue empty.
+	held map[string]*WorkflowInstance
 }
 
 type mssqlFeedRigOpt func(*mssqlFeedRig, *rigConfig)
@@ -193,11 +195,36 @@ func (r *mssqlFeedRig) startRun(tenant, runID, def string) {
 
 func (r *mssqlFeedRig) claim(tenant, runID, worker string) *WorkflowInstance {
 	r.t.Helper()
-	wf, err := claimSpecific(r.t, r.ctx, r.storeFor(tenant), runID, worker)
-	if err != nil {
-		r.t.Fatalf("claim %s: %v", runID, err)
+	key := tenant + "/" + worker + "/" + runID
+	r.mu.Lock()
+	if wf, ok := r.held[key]; ok {
+		delete(r.held, key)
+		r.mu.Unlock()
+		return wf
 	}
-	return wf
+	r.mu.Unlock()
+	store := r.storeFor(tenant)
+	const maxClaims = 50
+	for i := 0; i < maxClaims; i++ {
+		wf, err := store.ClaimWorkflow(r.ctx, worker)
+		if err != nil {
+			r.t.Fatalf("claim %s: %v", runID, err)
+		}
+		if wf == nil {
+			r.t.Fatalf("claim %s: the queue went empty after %d claim(s) without offering it -- it is not claimable (status, next_wake_at, tenant or assigned_to)", runID, i)
+		}
+		if wf.ID == runID {
+			return wf
+		}
+		r.mu.Lock()
+		if r.held == nil {
+			r.held = map[string]*WorkflowInstance{}
+		}
+		r.held[tenant+"/"+worker+"/"+wf.ID] = wf
+		r.mu.Unlock()
+	}
+	r.t.Fatalf("claim %s: claimed %d other runs without reaching it", runID, maxClaims)
+	return nil
 }
 
 // runStatus and runState read the run's own row through an observer.
