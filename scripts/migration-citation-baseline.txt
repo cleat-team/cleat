@@ -266,8 +266,6 @@ specs/CleatQueueAdmission.tla	migration 097
 specs/CleatQueueAdmission.tla	migrations/postgres/094
 specs/CleatQueueAdmission.tla	migrations/postgres/098
 tests/crash/dialects_test.go	migration 075
-tests/plugin-harness/mssql_migration_rerun_test.go	migration 031
-tests/plugin-harness/testdb.go	migration 031
 tiers.yaml	038_single_tenant_guard.sql
 tiers.yaml	077_a_plugin_policy_can_use_its_index.sql
 tiers.yaml	migration 077

@@ -25,7 +25,7 @@ import (
 // autocommits each batch" breaks it. RunCoreMigrations was that tool.
 //
 // It is permanent rather than a window, because 001 cannot re-run at all once
-// migration 031 has been applied: 031 adds TenantFilter_Promises, which 001
+// the later migrations have been applied: 003_procedures.sql adds TenantFilter_Promises, which 001
 // predates and so does not drop, and which is schemabound to
 // dbo.fn_tenant_filter -- so the CREATE OR ALTER FUNCTION fails and the seven
 // drops before it stay committed. Measured 2026-09-06 against a freshly
@@ -122,7 +122,7 @@ func TestReapplyingTheCoreMigrationsLeavesTheTenantPoliciesStanding(t *testing.T
 	// than the one this test was written with.
 	//
 	// It originally expected a failure -- 001 cannot be applied twice once
-	// migration 031 exists -- and only asserted that the failure left the
+	// the later migrations exist -- and only asserted that the failure left the
 	// policies standing. Since IMPROVEMENT-PLAN 3.237 the harness applies
 	// migrations through migration.Runner, which records what it has applied
 	// and skips it, so the second call does not re-apply at all. "It does not
@@ -135,7 +135,7 @@ func TestReapplyingTheCoreMigrationsLeavesTheTenantPoliciesStanding(t *testing.T
 			"Since 3.237 this is a no-op: migration.Runner records applied versions in "+
 			"schema_migrations and skips them. An error here means something re-applies "+
 			"the files, which is what made 001_schema.sql fail against any database "+
-			"already carrying migration 031.", reErr)
+			"already carrying the later migrations.", reErr)
 	}
 
 	if got := securityPolicyNames(t, db); !equalStrings(got, want) {
