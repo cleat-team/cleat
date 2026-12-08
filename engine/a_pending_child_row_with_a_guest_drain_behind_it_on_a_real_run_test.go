@@ -11,41 +11,79 @@ package engine
 // Not exercised: the adaptive batch flusher, WithNoPerStepFlush(true), and the worker's FinalizeWorkflowSegment, which re-appends rows the per-step flush
 // already wrote (the live-wait test re-flushes a whole history for that case).
 //
+// Why a Replay writes the answer-over at all, because a reader who checks the obvious line concludes it cannot: the per-step flush is gated on
+// `!s.isReplay` (lifecycle.go, recordEvent's persist branch). The answer lands because the step that finds its own pending row leaves replay first
+// (step_dispatcher.go, the pending-row branch -> leaveReplayAtPending; lifecycle.go exitReplay), so the answer-over is recorded as a live event and flushed.
+// The drain rows behind it are not read by that step, and the guest then runs its own defers again (see the measured outcome below).
+//
 // Segment 2 has a positive control in the same test. It replays a history whose pending row is the LAST row, the ordinary wake, and requires its answer
-// to reach the database. A green "step still empty" on the drain shape means something only because that control writes.
+// to reach the database, verify, and finish without an error. The drain case asserts the row WAS answered, so it means something only because that
+// control writes.
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/cleat-team/cleat/engine/testutil"
 )
 
 type twoSegmentRun struct {
-	seg1Err        error
-	seg1Suspended  bool
-	seg1Reason     string
-	seg1Result     string
-	seg1Mem        int
-	seg1DB         []EventRecord
-	pendingStep    int // the empty await_child step in the database after segment 1, or -1
-	rowsAfter      int
-	drainStamped   int
-	seg1Verify     error
-	seg1Ops        []string
-	seg2Err        error
-	seg2Suspended  bool
-	seg2Ops        []string
-	seg2Mem        []EventRecord
-	seg2DB         []EventRecord
-	stepKAnswered  bool // the DB row at pendingStep carries a response after segment 2
-	memAnswered    bool // the engine's in-memory history at pendingStep carries a response after segment 2
-	rowsRewritten  []int
-	seg2Verify     error
-	seg2VerifyStep string
+	seg1Err       error
+	seg1Suspended bool
+	seg1Reason    string
+	seg1Result    string
+	seg1Mem       int
+	seg1DB        []EventRecord
+	pendingStep   int // the empty await_child step in the database after segment 1, or -1
+	rowsAfter     int
+	drainStamped  int
+	seg1Verify    error
+	seg1Ops       []string
+	seg2Err       error
+	seg2Suspended bool
+	seg2Ops       []string
+	stepKAnswered bool // the DB row at pendingStep carries a response after segment 2
+	memAnswered   bool // the engine's in-memory history at pendingStep carries a response after segment 2
+	rowsRewritten []int
+	seg2Verify    error
+}
+
+// The Python component is compiled once per entry for the whole test binary (componentize-py has no cache of its own, and every call to
+// pendingChildEngine runs it again); a later call builds only a fresh engine around the same bytes.
+var (
+	drainWasmMu    sync.Mutex
+	drainWasmCache = map[string][]byte{}
+)
+
+func cachedPendingChildEngine(t *testing.T, entry string, caller ServiceCaller, opts ...EngineOption) ([]byte, *Engine) {
+	t.Helper()
+	drainWasmMu.Lock()
+	wasm, ok := drainWasmCache[entry]
+	drainWasmMu.Unlock()
+	if !ok {
+		wasm, eng := pendingChildEngine(t, entry, caller, opts...)
+		drainWasmMu.Lock()
+		drainWasmCache[entry] = wasm
+		drainWasmMu.Unlock()
+		return wasm, eng
+	}
+	ctx := context.Background()
+	rt, err := NewRuntime(ctx, 0, 0)
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	t.Cleanup(func() { rt.Close(ctx) })
+	wt, err := NewWasmtimeBackend(ctx)
+	if err != nil {
+		t.Fatalf("NewWasmtimeBackend: %v", err)
+	}
+	t.Cleanup(func() { wt.Close(ctx) })
+	return wasm, NewEngine(rt, caller, append([]EngineOption{WithBackends(WasmtimeLanguages, wt), WithChildWorkflowStore(&mockChildStore{})}, opts...)...)
 }
 
 func runTwoSegments(t *testing.T, d testutil.Dialect, store WorkflowStore, entry string) twoSegmentRun {
@@ -53,13 +91,17 @@ func runTwoSegments(t *testing.T, d testutil.Dialect, store WorkflowStore, entry
 	ctx := context.Background()
 	var r twoSegmentRun
 	wfID := newIntentWorkflow(t, ctx, store, "drain-real-"+entry+"-"+string(d))
-	cv := store.(interface {
+	cv, ok := store.(interface {
 		VerifyWorkflowEvents(ctx context.Context, workflowID string) error
 	})
-	base := []EngineOption{WithWorkflowStore(store), WithDB(zzStoreDB(t, store)), WithTenantID(DefaultTenantUUID), WithWorkflowID(wfID)}
+	if !ok {
+		t.Fatalf("PRECONDITION FAILED (UNMEASURED): %T has no VerifyWorkflowEvents, so the chain cannot be checked", store)
+	}
+	startMs := time.Now().UnixMilli()
+	base := []EngineOption{WithWorkflowStore(store), WithDB(zzStoreDB(t, store)), WithTenantID(DefaultTenantUUID), WithWorkflowID(wfID), WithWorkflowStartTime(startMs)}
 
 	caller1 := &mockCaller{}
-	wasm, eng1 := pendingChildEngine(t, entry, caller1, base...)
+	wasm, eng1 := cachedPendingChildEngine(t, entry, caller1, base...)
 	result, hist, suspended, _, _, err := eng1.Execute(ctx, wasm, entry, pendingChildInput)
 	r.seg1Err, r.seg1Suspended, r.seg1Result, r.seg1Mem, r.seg1Ops = err, suspended != nil, string(result), len(hist), operationsCalled(caller1)
 	if suspended != nil {
@@ -100,14 +142,13 @@ func runTwoSegments(t *testing.T, d testutil.Dialect, store WorkflowStore, entry
 	done := &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) {
 		return ChildOutcome{Completed: true, Result: `{"ok":true}`}, nil
 	}}
-	_, eng2 := pendingChildEngine(t, entry, caller2, append(append([]EngineOption{}, base...), WithChildWorkflowStore(done))...)
+	_, eng2 := cachedPendingChildEngine(t, entry, caller2, append(append([]EngineOption{}, base...), WithChildWorkflowStore(done))...)
 	_, mem2, susp2, _, _, err2 := eng2.Replay(ctx, wasm, entry, pendingChildInput, persisted)
-	r.seg2Err, r.seg2Suspended, r.seg2Ops, r.seg2Mem = err2, susp2 != nil, operationsCalled(caller2), mem2
+	r.seg2Err, r.seg2Suspended, r.seg2Ops = err2, susp2 != nil, operationsCalled(caller2)
 	after, lerr := store.LoadEventHistory(ctx, wfID)
 	if lerr != nil {
 		t.Fatalf("LoadEventHistory after segment 2: %v", lerr)
 	}
-	r.seg2DB = after
 	for _, e := range after {
 		if e.Step == r.pendingStep {
 			r.stepKAnswered = e.Response != "" || e.Err != ""
@@ -126,9 +167,6 @@ func runTwoSegments(t *testing.T, d testutil.Dialect, store WorkflowStore, entry
 		}
 	}
 	r.seg2Verify = cv.VerifyWorkflowEvents(ctx, wfID)
-	if r.seg2Verify != nil {
-		r.seg2VerifyStep = r.seg2Verify.Error()
-	}
 	return r
 }
 
@@ -147,9 +185,10 @@ func (r twoSegmentRun) String() string {
 
 // The measured outcome, identical on PostgreSQL, MySQL and SQL Server (cleat#4537, 2026-12-08): segment 1 suspends on an empty await_child with the guest's own
 // drain recorded behind it (two InDeferPhase rows) and its history verifies; the wake answers the row over those rows and the chain no longer verifies, at the
-// step right after the answered one. The wake also re-runs both defer calls (ops=[B A]). The fix is not in the store: it is where the engine answers a pending
+// step right after the answered one. The wake also runs both of the guest's already-recorded defer calls AGAIN (ops=[B A]): a duplicated side effect on a real run, which step_dispatcher.go's
+// leaveReplayAtPending comment calls "a quiet, harmless re-read" and which is therefore measured false for the guest-drain case. The fix is not in the store: it is where the engine answers a pending
 // row that records follow (step_dispatcher.go, OverPending), shared with cleat#4728 part 1.
-func TestAGuestDrainBehindAPendingChildRowOnARealRunIsAnsweredOverOnTheWakeAndBreaksTheChainAtTheNextStep(t *testing.T) {
+func TestAGuestDrainBehindAPendingChildRowOnARealRunIsAnsweredOverOnTheWakeBreaksTheChainAndRerunsItsDefers(t *testing.T) {
 	eachDialectDB(t, func(t *testing.T, d testutil.Dialect, db *sql.DB, store WorkflowStore) {
 		// Positive control: the ordinary wake. The pending row is the last row, so its answer-over is the normal path and must land and verify.
 		ctl := runTwoSegments(t, d, store, "await_child_pending")
@@ -157,7 +196,7 @@ func TestAGuestDrainBehindAPendingChildRowOnARealRunIsAnsweredOverOnTheWakeAndBr
 		if ctl.seg1Err != nil || !ctl.seg1Suspended || ctl.rowsAfter != 0 {
 			t.Fatalf("PRECONDITION FAILED (UNMEASURED): the control did not suspend with its pending row last: %s", ctl)
 		}
-		if !ctl.memAnswered || !ctl.stepKAnswered || ctl.seg2Verify != nil {
+		if ctl.seg2Err != nil || !ctl.memAnswered || !ctl.stepKAnswered || ctl.seg2Verify != nil {
 			t.Fatalf("CONTROL FAILED: the ordinary wake did not write its answer-over and verify, so a result on the drain shape means nothing: %s", ctl)
 		}
 
@@ -174,6 +213,13 @@ func TestAGuestDrainBehindAPendingChildRowOnARealRunIsAnsweredOverOnTheWakeAndBr
 		}
 		if !drain.stepKAnswered {
 			t.Fatalf("the engine answered step %d in memory and the database row is still empty (the flush did not write it): %s", drain.pendingStep, drain)
+		}
+		// The duplicated side effect, asserted so a partial fix that mends the chain and still double-executes does not read as the defect fixed.
+		if got := strings.Join(ctl.seg2Ops, ","); got != "side_effect" {
+			t.Errorf("control wake: want exactly the guest's first fresh call [side_effect], got %v", ctl.seg2Ops)
+		}
+		if got := strings.Join(drain.seg2Ops, ","); got != "B,A" {
+			t.Errorf("drain wake: want the measured duplicated defer calls [B A] (the engine re-runs both already-recorded defers), got %v. If this changed, the double execution is fixed or has moved: rename this test", drain.seg2Ops)
 		}
 		want := fmt.Sprintf("step %d:", drain.pendingStep+1)
 		if drain.seg2Verify == nil || !strings.Contains(drain.seg2Verify.Error(), want) {
