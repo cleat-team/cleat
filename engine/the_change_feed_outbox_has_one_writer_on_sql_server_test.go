@@ -46,7 +46,7 @@ func outboxWriters(src string) []string {
 func TestNoCodeInsertsIntoTheChangeFeedOutboxOutsideTheTrigger(t *testing.T) {
 	out, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
-		t.Skipf("not in a git checkout: %v", err)
+		t.Fatalf("not in a git checkout: %v", err)
 	}
 	root := strings.TrimSpace(string(out))
 	files, err := exec.Command("git", "-C", root, "ls-files", "*.go").Output()
