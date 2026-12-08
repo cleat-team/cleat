@@ -232,6 +232,11 @@ def _local_modules(tree: ast.AST, here: str, root: str) -> list:
     def add(base: str, parts: list) -> None:
         if not parts:
             return
+        # Importing a.b.c runs a/__init__.py and a/b/__init__.py first, so a plugin call there is part of the module.
+        for i in range(1, len(parts)):
+            init = os.path.realpath(os.path.join(base, *parts[:i], "__init__.py"))
+            if os.path.isfile(init) and (init == root or init.startswith(root + os.sep)):
+                found.append(init)
         stem = os.path.join(base, *parts)
         for cand in (stem + ".py", os.path.join(stem, "__init__.py")):
             real = os.path.realpath(cand)

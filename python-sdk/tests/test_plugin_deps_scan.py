@@ -102,6 +102,19 @@ def test_a_local_import_is_followed_and_a_sibling_is_not(tmp_path):
     assert sorted(names) == ["notifications", "via-relative"], "the unimported sibling must not be scanned"
 
 
+def test_a_package_init_the_import_runs_is_scanned(tmp_path):
+    _write(
+        tmp_path,
+        {
+            "workflow.py": "import pkg.sub\n",
+            "pkg/__init__.py": 'def boot(h):\n    h.plugin_call("from-init", "x", {})\n',
+            "pkg/sub.py": "X = 1\n",
+        },
+    )
+    names, _ = _scan(tmp_path)
+    assert list(names) == ["from-init"]
+
+
 def test_a_path_outside_the_entry_directory_is_not_followed(tmp_path):
     _write(tmp_path, {"outside.py": 'def go(h):\n    h.plugin_call("outside", "x", {})\n'})
     sub = _write(tmp_path / "pkg", {"workflow.py": "from .. import outside\n"})
