@@ -150,7 +150,7 @@ func (s *execSession) ownRecordPastOperatorRows(sp *stepSpec, args stepArgs) (pa
 // after it keep the step, and so the idempotency key, they had before the operator acted.
 func (s *execSession) consumeSupersededThrough(ctx context.Context, at int) bool {
 	for s.isReplay && s.stepCount < at {
-		if isOperatorAuditRow(&s.history[s.stepCount]) {
+		if isOperatorAuditRow(&s.history[s.stepCount]) { // defensive: unreachable while advanceReplayStep ends with skipOperatorAuditRows (mutant M6 measured no red)
 			if !s.skipOperatorAuditRows(ctx) { // notes and consumes it, never through advanceReplayStep, which would not note it
 				return false
 			}

@@ -231,6 +231,9 @@ func TestAParentRefusedAtAPendingChildAwaitAfterAnOperatorRowResumesAtTheTailAnd
 				}
 				// The pending row and both audit rows are untouched: same checksums, same content.
 				now := p.checksums()
+				if len(now) < len(before) {
+					t.Fatalf("a stored row was deleted: %d rows before, %d now", len(before), len(now))
+				}
 				for i := range before {
 					if now[i] != before[i] {
 						t.Errorf("the stored checksum of row %d changed from %q to %q", i, before[i], now[i])
@@ -386,6 +389,9 @@ func TestADeferSegmentPastAForceResolveStoresItsDrainRecord(t *testing.T) {
 						if i < len(now) && now[i] != before[i] {
 							changed = append(changed, i)
 						}
+					}
+					if len(changed) != 0 {
+						t.Errorf("rows %v had their stored checksum changed: the segment wrote over a stored row", changed)
 					}
 					t.Logf("[%s] %s: stepCount after the await=%d, the drain call was told to record at step %d (%s), stored rows: %s, release call stored at step %d, rows whose checksum changed %v, verify=%v",
 						dialect, name, stepAfterAwait, drainStep, strings.TrimSpace(out), rowsShape(after), callStored, changed, p.verify())

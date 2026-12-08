@@ -729,11 +729,11 @@ func (s *execSession) pendingThenOperatorRowDivergence(ctx context.Context, m ap
 		clause = "; resuming would leave that record unread, and the call it records would run again"
 	}
 	return sp.divergenceAnswer(s.reportReplayDivergence(ctx, m, fmt.Sprintf(
-		"replay divergence at step %d: %s found its own pending %s record, an operator's admin_action record (%s) at step %d, and the %s record at step %d, "+
-			"which is neither an operator's record nor this call's own. Replay resumes past an operator's records only when nothing but operator records and "+
+		"replay divergence at step %d: %s found its own pending %s record with an operator's admin_action record (%s) at step %d and the %s record at step %d among what follows it (in either order). "+
+			"The %s record is neither an operator's record nor this call's own. Replay resumes past an operator's records only when nothing but operator records and "+
 			"this call's own later records (a re-suspension or its answer) follow the pending record (cleat#4728)%s. "+
 			"This run cannot continue past this await; terminate it and start a new run.",
-		p.Step, sp.Name, p.EventType, op, r.Step, b.EventType, b.Step, clause), outPtr, outMaxLen))
+		p.Step, sp.Name, p.EventType, op, r.Step, b.EventType, b.Step, b.EventType, clause), outPtr, outMaxLen))
 }
 
 // checkRecorded compares what a step's Fresh recorded with what its spec declared.

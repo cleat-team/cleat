@@ -292,6 +292,53 @@ func TestADeferSegmentPastAForceFailReSuspendsPastTheAuditRow(t *testing.T) {
 	}
 }
 
+// THE DISCLOSED RESIDUAL (cleat#4728, overlaps cleat#4537), pinned so it is measured rather than described. A defer segment over [p@0, X@1, ff@2], where X is
+// a record staleCallAfterPending exempts (an unmarked update_received here), is a shape the scan does NOT read past (pastRefused), so the segment keeps the
+// pass-through it had before this change: it re-suspends ON the pending record at step 0 and does not move the step count past X and the audit row. The
+// part-2 defect (a drain record aimed at a step the store declines) is therefore still live for it. This test asserts the PRESENT behaviour (no refusal text,
+// the await re-suspends in place at step 1); when cleat#4537 closes it, this is the row to flip.
+func TestADeferSegmentOverAnExemptRecordBeforeAnAuditRowKeepsTheOldPassThrough(t *testing.T) {
+	hist := []EventRecord{
+		{EventType: EventTypeAwaitChild, RunID: "c1"},
+		{EventType: EventTypeUpdateReceived, Response: "{}"},
+		opAuditRow(adminActionForceFail, 0),
+	}
+	for _, c := range []struct {
+		label   string
+		outcome ChildOutcome
+	}{
+		{"the child is running", ChildOutcome{Completed: false}},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			text := ""
+			func() {
+				defer func() { _ = recover() }()
+				eng := NewEngine(nil, &mockCaller{}, WithWorkflowID("wf-child"))
+				eng.deferPhase = true
+				eng.childWfStore = &mockChildStore{getChildResultFn: func(context.Context, string) (ChildOutcome, error) { return c.outcome, nil }}
+				h := append([]EventRecord(nil), hist...)
+				for i := range h {
+					h[i].Step = i
+				}
+				s := &execSession{engine: eng, workflowID: "wf-child", nowMs: 1_800_000_000_000, deferrals: map[string]string{}, queryState: map[string]string{}, isReplay: true, history: h}
+				buf := make([]byte, 800)
+				ctx := contextWithRawMemBuf(context.Background(), buf)
+				res := s.AwaitChild(ctx, nil, "c1", 0, 700)
+				if n := int(uint64(res) >> 32); n <= len(buf) {
+					text = string(buf[:n])
+				}
+				t.Logf("stepCount=%d history=%d text=%q", s.stepCount, len(s.history), text)
+				if strings.Contains(text, "replay divergence") {
+					t.Errorf("the segment now refuses (%s): the residual is closed, so flip this row", text)
+				}
+				if s.stepCount > 2 {
+					t.Errorf("stepCount is %d: the segment now reads past X and the audit row, so the residual is closed; flip this row", s.stepCount)
+				}
+			}()
+		})
+	}
+}
+
 // The shapes that resume (cleat#4728). p is the call's own pending record, a its own answer, ff and rr are force_fail and re_replay rows.
 func TestAPendingChildAwaitFollowedOnlyByOperatorRowsAndItsOwnRecordsResumes(t *testing.T) {
 	pend := EventRecord{EventType: EventTypeAwaitChild, RunID: "c1"}

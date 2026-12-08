@@ -286,8 +286,9 @@ func (s *execSession) childWorkflowWithVersion(ctx context.Context, m api.Module
 }
 
 // AwaitChild waits for one child's result. It is a step on the replay dispatcher (cleat#4152, W3a); awaitChildStep says what it records and how it
-// replays. Its history is ONE record, [await_child]: recorded EMPTY while the child is still running, and answered OVER that same record (the same step,
-// the store's conflict clause reopening it) by the wake that finds the child done.
+// replays. Its history was ONE record, [await_child]: recorded EMPTY while the child is still running, and answered OVER that same record (the same step,
+// the store's conflict clause reopening it) by the wake that finds the child done. When an operator's rows followed the pending record the answer was
+// recorded at the tail instead (cleat#4728), so the history is then longer.
 func (s *execSession) AwaitChild(ctx context.Context, m api.Module, runID string, resultPtr, resultMaxLen uint32) int64 {
 	s.takeWaitCarry() // cleat#4511: a child wait has no deadline to carry, and is still the first wait after the completion, so it clears it
 	return s.step(ctx, m, &awaitChildStep, stepArgs{s1: runID, outPtr: resultPtr, outMaxLen: resultMaxLen})
@@ -302,7 +303,7 @@ func (s *execSession) AwaitChild(ctx context.Context, m api.Module, runID string
 //   - a store error is recorded as the child's ANSWER (cleat#1115), a failed child as an error, a child still running as an EMPTY record and the
 //     child-await suspend word (packAwaitChildResultSuspend, 1<<62, NOT callSuspendSentinel: ABI.md 2.22);
 //   - a pending record is answered OVER, unless operator rows follow it: then it is superseded and the answer is recorded at the tail (cleat#4728). Later history after it is a divergence when it holds a call the body recorded, and is left unread when it holds only a
-//     drain's records or compacted records (cleat#4285: OverPending says so). An operator's admin_action row anywhere after it is a divergence outside a defer segment (cleat#4535).
+//     drain's records or compacted records (cleat#4285: OverPending says so). An operator's admin_action row after it was read past with it when only operator rows and this call's own records follow (cleat#4728), and is a divergence outside a defer segment when anything else follows it (cleat#4535).
 var awaitChildStep = stepSpec{
 	Name:             "await_child",
 	DivergenceDetail: func(a stepArgs, _ *EventRecord) string { return fmt.Sprintf("\n  run ID: %s", a.s1) },
