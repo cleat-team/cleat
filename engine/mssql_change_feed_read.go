@@ -86,8 +86,22 @@ SELECT b.enabled, b.feed_epoch, b.hi, b.lw,
   FROM b LEFT JOIN p ON 1 = 1
  ORDER BY p.pos`
 
-// ReadChanges implements ChangeFeedReader.
+// ReadChanges implements ChangeFeedReader. The read opens a transaction, so a deadlock victim is replayed the way CompactHistory's is: the transaction is
+// rolled back by the server and the whole read is idempotent.
 func (s *MSSQLStore) ReadChanges(ctx context.Context, req ChangeFeedRead) (ChangeFeedPage, error) {
+	var page ChangeFeedPage
+	err := withRollbackGuaranteedRetry(ctx, "read change feed", mssqlTxRetries, mssqlTxRetryDelay, func() error {
+		var err error
+		page, err = s.readChangesOnce(ctx, req)
+		return err
+	})
+	if err != nil {
+		return ChangeFeedPage{}, err
+	}
+	return page, nil
+}
+
+func (s *MSSQLStore) readChangesOnce(ctx context.Context, req ChangeFeedRead) (ChangeFeedPage, error) {
 	var zero ChangeFeedPage
 
 	if !req.Latest && req.After == nil {
