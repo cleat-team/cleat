@@ -1482,8 +1482,9 @@ func TestDeployWorkflow_WithExistingVersions(t *testing.T) {
 		},
 	}
 
-	// The previous version declares plugin p1 and a deploy carries that over, so under the
-	// plugin-dependency check (cleat#3600) p1 must be a registered plugin for this to deploy.
+	// Since cleat#4856 the previous version's p1 is NOT carried over, so this registry is
+	// inert on the fixed path. It stays so a carry-forward regression reaches the PluginDeps
+	// assertion below as a named failure, instead of a refusal that exits the test binary.
 	prevSource := deployPluginSource
 	deployPluginSource = func(*sql.DB) engine.PluginRegistryAccess { return knownPlugins{"p1": true} }
 	t.Cleanup(func() { deployPluginSource = prevSource })
@@ -1504,8 +1505,9 @@ func TestDeployWorkflow_WithExistingVersions(t *testing.T) {
 	if capturedDef.ABIVersion != 1 {
 		t.Errorf("expected abiVersion=1, got %d", capturedDef.ABIVersion)
 	}
-	if capturedDef.PluginDeps["p1"] != "v1" {
-		t.Errorf("expected plugin deps to be copied")
+	// The binary declares nothing; v2's p1 must not be inherited (cleat#4856).
+	if capturedDef.PluginDeps == nil || len(capturedDef.PluginDeps) != 0 {
+		t.Errorf("expected the row to record the binary's (empty) plugin deps, got %v", capturedDef.PluginDeps)
 	}
 	if !strings.Contains(stdout, "Deployed existing-wf v3") {
 		t.Errorf("expected 'Deployed existing-wf v3' in stdout, got: %s", stdout)

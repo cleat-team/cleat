@@ -138,8 +138,8 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 	// this same sidecar for its exposure declaration (DeclaredExposureFromSchemas
 	// below), so the declared-class read needs it already in hand.
 	//
-	// UNLIKE pluginDeps above, this is never carried forward from the
-	// previous version on a redeploy that doesn't supply one: a schema
+	// LIKE pluginDeps below (since cleat#4856), this is never carried forward
+	// from the previous version on a redeploy that doesn't supply one: a schema
 	// describes THIS wasm file's actual entry points, and copying the prior
 	// version's would describe a binary that is no longer what's being
 	// deployed.
@@ -237,7 +237,6 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 	// Default ABI version to 1 if no existing versions.
 	abiVersion := 1
 	minVersion := 1
-	pluginDeps := map[string]string{}
 
 	// If there's an existing latest version, use its ABI version and compute minVersion.
 	if len(existingDefs) > 0 {
@@ -291,10 +290,6 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 		abiVersion = latest.ABIVersion
 		// New version's MinVersion = previous version (linear migration chain).
 		minVersion = latest.Version
-		pluginDeps = latest.PluginDeps
-		if pluginDeps == nil {
-			pluginDeps = map[string]string{}
-		}
 	}
 
 	// cleat#2944. The stamp inside the binary and the version this row records
@@ -316,6 +311,19 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 		osExit(1)
 	}
 
+	// cleat#4856. The row records the plugin names THIS binary carries, read from the bytes
+	// about to be stored, so the row and the binary cannot disagree. The worker's replay check
+	// (ValidateVersionCompatibility, cmd/cleat-worker/setup.go) compares exactly these two and
+	// refuses a row naming a plugin the binary does not. Until cleat#4856 the row copied the
+	// previous version's list ({} on a first deploy), which `cleat deploy` never did: it records
+	// the binary's metadata. Read after the restamp, which changes only workflow_version.
+	// nil (no readable metadata) is recorded as {}, as before.
+	binaryDeps := engine.BinaryPluginDeps(wasmBytes)
+	pluginDeps := binaryDeps
+	if pluginDeps == nil {
+		pluginDeps = map[string]string{}
+	}
+
 	def := &engine.WorkflowDef{
 		Name:                    name,
 		Version:                 nextVersion,
@@ -329,10 +337,10 @@ func deployWorkflow(ctx context.Context, store engine.WorkflowStore, db *sql.DB,
 		CreatedAt:               time.Now(),
 	}
 
-	// cleat#3600. Before the write, so a refusal leaves no row. The row's deps here are the
-	// previous version's (copied above), the binary's are whatever it embeds.
+	// cleat#3600. Before the write, so a refusal leaves no row. Since cleat#4856 the row's deps
+	// are the binary's own (above), so the two sides name the same plugins.
 	pluginSrc, pluginRec := engine.RegistrySplit(deployPluginSource(db))
-	if perr := engine.EnforcePluginDeps(ctx, pluginSrc, engine.BinaryPluginDeps(wasmBytes), pluginDeps, engine.EnforceOptions{
+	if perr := engine.EnforcePluginDeps(ctx, pluginSrc, binaryDeps, pluginDeps, engine.EnforceOptions{
 		AllowMissing: *allowMissingPlugins,
 		Log:          slog.Default(),
 		Recorder:     pluginRec,
