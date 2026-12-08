@@ -56,6 +56,14 @@ func pythonVetFailureHint(stderr string) string {
 //
 // Best effort on purpose: this is only ever called while composing an error
 // message, so a failure here must not replace the failure being reported.
+//
+// This is python3's version, which is right for its two callers: the PEP 604
+// hint above (about the interpreter `cleat vet --lang python` runs, which is
+// python3) and pythonAtLeast (vet_python_version_test.go), which gates
+// TestVetPython on that same python3. It is NOT what the `pip download` skip in
+// an_agent_python_requirements_txt_resolves_test.go should print: pip may be
+// bound to a different interpreter, and that skip printed python3's version as
+// pip's (cleat#4464). That skip uses pipInterpreterVersion, which reads pip's own.
 func pythonVersionOnPath() string {
 	out, err := exec.Command("python3", "-c",
 		"import sys; print('%d.%d.%d' % sys.version_info[:3])").Output()
