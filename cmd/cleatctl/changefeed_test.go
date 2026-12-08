@@ -41,7 +41,7 @@ func TestChangeFeedRefusesABadRetentionBeforeAnySQL(t *testing.T) {
 			osExit = func(c int) { code = c; panic("EXIT") }
 			// withExitPanicOutput swallows every panic, a nil-pointer one included, so the value is read here.
 			defer func() { recovered = recover(); panic("done") }()
-			runChangeFeed(context.Background(), nil, []string{"set-retention", bad})
+			runChangeFeed(context.Background(), nil, dialectPostgres, []string{"set-retention", bad})
 		})
 		if recovered != "EXIT" || code != 1 {
 			t.Errorf("%q: panic %v, exit code %d, want the stubbed exit 1 (a nil-pointer panic would mean SQL was reached: db is nil)", bad, recovered, code)
@@ -55,7 +55,7 @@ func TestChangeFeedRefusesABadRetentionBeforeAnySQL(t *testing.T) {
 func TestChangeFeedResetEpochWithoutConfirmationDoesNothing(t *testing.T) {
 	var out string
 	withStdin(t, "no\n", func() {
-		out = captureStdout(t, func() { runChangeFeed(context.Background(), nil, []string{"reset-epoch"}) })
+		out = captureStdout(t, func() { runChangeFeed(context.Background(), nil, dialectPostgres, []string{"reset-epoch"}) })
 	})
 	if !strings.Contains(out, "cancelled") {
 		t.Errorf("output %q does not say the command was cancelled", out)
@@ -93,7 +93,7 @@ func TestChangeFeedSetRetentionStoresWhatItPrints(t *testing.T) {
 	var first string
 	for _, v := range []string{"7d", "168h", "36h"} {
 		out := captureStdout(t, func() {
-			runChangeFeed(context.Background(), db, []string{"set-retention", v, "--schema=" + schema})
+			runChangeFeed(context.Background(), db, dialectPostgres, []string{"set-retention", v, "--schema=" + schema})
 		})
 		got := stored()
 		if !strings.Contains(out, " is now "+got+" ") {
@@ -125,13 +125,15 @@ func TestChangeFeedResetEpochChangesTheEpochAndNotTheSwitch(t *testing.T) {
 		t.Fatal("PRECONDITION: the feed is not enabled")
 	}
 	withStdin(t, "no\n", func() {
-		captureStdout(t, func() { runChangeFeed(context.Background(), db, []string{"reset-epoch", "--schema=" + schema}) })
+		captureStdout(t, func() {
+			runChangeFeed(context.Background(), db, dialectPostgres, []string{"reset-epoch", "--schema=" + schema})
+		})
 	})
 	if e, _ := epoch(); e != e0 {
 		t.Error("an unconfirmed reset-epoch changed the epoch")
 	}
 	out := captureStdout(t, func() {
-		runChangeFeed(context.Background(), db, []string{"reset-epoch", "--yes", "--schema=" + schema})
+		runChangeFeed(context.Background(), db, dialectPostgres, []string{"reset-epoch", "--yes", "--schema=" + schema})
 	})
 	e1, on1 := epoch()
 	if e1 == e0 || !on1 {

@@ -127,6 +127,11 @@ func TestEveryInlineStatementParsesOnPostgres(t *testing.T) {
 	// -- applied to one package. A list that is not required to shrink is an
 	// allowlist, and an allowlist is how a guard stops guarding.
 	pinned := map[string]string{
+		// cleat#4553 (MySQL, sweeper and setter). runChangeFeedMySQL's two static statements are MySQL-only, so PREPARE on PostgreSQL cannot accept them:
+		// change_feed_switch is a MySQL table (PostgreSQL's is change_feed_meta) and DATABASE() is a MySQL function. Reached only on the MySQL arm.
+		"SELECT enabled, retention_days FROM change_feed_switch WHERE id = 1":                                                  "MySQL-only table, reached only on runChangeFeed's MySQL arm; exercised against a real MySQL by TestTheChangeFeedCommandOnMySQLActsOnTheTenantDatabaseNotTheBase",
+		"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'change_feed_switch'": "MySQL-only function (DATABASE()), reached only on runChangeFeed's MySQL arm; exercised against a real MySQL by TestTheChangeFeedCommandOnMySQLRefusesAnUnmigratedDatabase",
+
 		"SELECT COUNT(*) FROM %s": "a format string: the table name is substituted at the call site, so there is no statement here to parse",
 
 		// check-db's two RUNTIME counts, assembled because the database they

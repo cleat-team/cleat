@@ -125,7 +125,7 @@ func TestUnportedCommandsRefuseBeforeTheyMutateAnything(t *testing.T) {
 	}{
 		{"drop-tenant", []dialect{dialectMySQL}},
 		{"revoke-api-key", []dialect{dialectMySQL, dialectMSSQL}},
-		{"change-feed", []dialect{dialectMySQL, dialectMSSQL}},
+		{"change-feed", []dialect{dialectMSSQL}},
 	} {
 		for _, d := range tc.refusedOn {
 			if isPortedFor(tc.cmd, d) {
@@ -143,6 +143,10 @@ func TestUnportedCommandsRefuseBeforeTheyMutateAnything(t *testing.T) {
 	// And the other direction, which the loop above cannot express: the port
 	// claimed by cleat#1635 is present. Without this, deleting the mssql entry
 	// from portedOn would leave every assertion in this test green.
+	if !isPortedFor("change-feed", dialectMySQL) {
+		t.Errorf("change-feed no longer claims mysql. migrations/mysql/021 defines change_feed_set_retention and change_feed_reset_epoch and changefeed.go binds to " +
+			"them; if that port has been reverted, revert this assertion with it")
+	}
 	if !isPortedFor("drop-tenant", dialectMSSQL) {
 		t.Errorf("drop-tenant no longer claims mssql. migrations/mssql/074 defines " +
 			"admin.drop_tenant there and droptenant_mssql.go binds to it; if that " +

@@ -111,13 +111,12 @@ var ErrChangeFeedCursorExpired = errors.New("change_feed_cursor_expired")
 // disabled, and an enabled feed nothing sweeps grows without bound, so it must not be switched on outside a test. The read route therefore answers
 // 409 change_feed_disabled on SQL Server, not 501 (READ: the route's type assertion and writeChangeFeedReadError).
 
-// MYSQL HAS THE COUNTER, SWITCH, TABLES, ROW TRIGGERS AND THE READ, AND NO SWEEPER (cleat#4553: producers, then the read).
-// migration 018 creates change_feed_counter, change_feed_switch, workflow_changes, workflow_change_heads and
-// workflow_change_marks, with change_feed_capture and three row triggers on workflow_instances. *MySQLStore implements
-// ChangeFeedReader (mysql_change_feed_read.go) and does NOT implement ChangeFeedSweeper. THE FEED IS OFF: the switch ships
-// disabled, nothing sweeps it on MySQL, and an enabled feed nothing sweeps grows without bound, so it must not be switched
-// on outside a test. The read route therefore answers 409 change_feed_disabled on MySQL, not 501 (READ: the route's type
-// assertion and writeChangeFeedReadError).
+// MYSQL HAS THE COUNTER, SWITCH, TABLES, ROW TRIGGERS, THE READ, THE SWEEPER AND THE RETENTION SETTER (cleat#4553: producers, read, then sweeper and setter).
+// migration 018 creates change_feed_counter, change_feed_switch, workflow_changes, workflow_change_heads and workflow_change_marks, with change_feed_capture
+// and three row triggers on workflow_instances; migration 021 adds change_feed_set_retention and change_feed_reset_epoch. *MySQLStore implements
+// ChangeFeedReader (mysql_change_feed_read.go) and ChangeFeedSweeper (mysql_change_feed_sweep.go). THE FEED IS STILL OFF: the switch ships disabled, and the
+// read route answers 409 change_feed_disabled on MySQL, not 501 (READ: the route's type assertion and writeChangeFeedReadError). Whether the dialect is
+// supported is tiers.yaml's to say, not this comment's.
 
 // ChangeFeedReader is implemented by *PostgresStore, *MySQLStore and *MSSQLStore. ShardedStore does not implement it.
 type ChangeFeedReader interface {
@@ -129,8 +128,8 @@ var _ ChangeFeedReader = (*PostgresStore)(nil)
 // ChangeFeedSweep is what one sweep of one tenant did.
 type ChangeFeedSweep struct {
 	Enabled      bool               // false: the feed is off; nothing was deleted
-	Cutoff       time.Time          // now() - change_feed_meta.retention, read in the sweep's transaction
-	Bound        uint64             // pg_snapshot_xmin(pg_current_snapshot()) read at the start; only rows with xid < Bound are eligible
+	Cutoff       time.Time          // now() - the retention, read in the sweep's transaction (PostgreSQL: change_feed_meta.retention; MySQL: change_feed_switch.retention_days, in UTC)
+	Bound        uint64             // PostgreSQL: pg_snapshot_xmin(pg_current_snapshot()) read at the start; only rows with xid < Bound are eligible. MySQL: always 0, there is no visibility bound (the position is the counter)
 	Swept        bool               // a position P was found, and the rows at or below it were deleted
 	P            ChangeFeedPosition // the highest eligible position this sweep found, when Swept, else zero
 	LowWater     ChangeFeedPosition // the tenant's STORED mark after this sweep, read back in the same transaction. It can be above P (the upsert never lowers it). Zero when the tenant has no mark row.
@@ -138,8 +137,8 @@ type ChangeFeedSweep struct {
 	HeadsDeleted int64
 }
 
-// ChangeFeedSweeper is implemented by *PostgresStore only. The worker reaches it by a type
-// assertion. ShardedStore, MySQLStore and MSSQLStore do not implement it.
+// ChangeFeedSweeper is implemented by *PostgresStore and *MySQLStore. The worker reaches it by a type
+// assertion. ShardedStore and MSSQLStore do not implement it. On MySQL the position is the counter, carried in XID with Seq 0.
 type ChangeFeedSweeper interface {
 	SweepChangeFeed(ctx context.Context) (ChangeFeedSweep, error)
 }
