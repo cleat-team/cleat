@@ -1064,7 +1064,9 @@ func TestGoComponentCallbackNilHandler(t *testing.T) {
 // The id is asserted as "callback id N has", not as a bare N: a one-digit id is a substring of the issue number in the message.
 // A registered entry with a nil backend cannot be told from a missing one at the guard, so it traps (cleat#4259); it used to succeed silently.
 func TestGoComponentCallbackNilBackendTraps(t *testing.T) {
-	id := registerCB(nil, cbTypeDurableSleep)
+	var sc cbScope
+	t.Cleanup(sc.release)
+	id := sc.register(nil, cbTypeDurableSleep)
 	got := cgotestGoComponentCallbackOutcome(id, nil)
 	if got == "" {
 		t.Fatalf("goComponentCallback with a nil backend returned success; want a trap naming id %d", id)
