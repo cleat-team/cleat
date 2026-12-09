@@ -76,7 +76,7 @@ func TestAnOnBehalfCallerReachesTheRequestRowByteForByteOnPostgres(t *testing.T)
 		if err != nil || len(pending) != 1 {
 			t.Fatalf("GetPendingUpdateRequests = %d request(s), %v", len(pending), err)
 		}
-		if got := string(pending[0].Caller); got != wantDoc {
+		if got := pending[0].Caller; got != wantDoc {
 			t.Errorf("the update request row holds caller %q, want byte for byte %q", got, wantDoc)
 		}
 	})

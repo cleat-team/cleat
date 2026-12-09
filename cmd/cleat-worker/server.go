@@ -1847,7 +1847,7 @@ func requestCaller(ctx context.Context) string {
 
 // subjectTokenHeader carries an end user's token on a request made with a key that holds an act_on_behalf
 // grant (docs/design/attested-actor.md row 10).
-const subjectTokenHeader = "X-Cleat-Subject-Token"
+const subjectTokenHeader = "X-Cleat-Subject-Token" //nolint:gosec // G101: the name of an HTTP header, not a credential; the token arrives as the header's value and is never held in source.
 
 // subjectTokenVerifier is what the handlers need to verify that token. The oauth-provider plugin
 // implements it, and it is asserted over the loaded plugins at startup (subjectTokenVerifierFrom), so the
