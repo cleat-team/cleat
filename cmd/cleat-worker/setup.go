@@ -3965,6 +3965,10 @@ func (w *Worker) dispatchLoop() {
 			w.heldSlots.signal()
 			inflight := 0
 			w.inflight.Range(func(_, _ any) bool { inflight++; return true })
+			// After the count, not before: the only w.inflight.Store is in this goroutine's claim path (below), so nothing adds a run while this branch runs, and
+			// the value read here is at most the count, and 0 on the pass that returns. A cordon does not exit the process (cleat#2285), so a value recorded
+			// before the count could outlive the last run for the rest of the process's life (cleat#4665).
+			w.Metrics.SetConcurrencySlotsInUse(w.ctx, int64(w.slotsInUse()))
 			if inflight == 0 {
 				w.logger.InfoContext(w.ctx, "drain complete", "worker_id", w.id)
 				// A cordon stops here and does NOT exit the process (cleat#2285): POST /api/admin/drain means
@@ -3997,6 +4001,7 @@ func (w *Worker) dispatchLoop() {
 		w.Metrics.RecordMemoryAvailable(w.ctx, int64(state.AvailableBytes))
 		w.Metrics.RecordMemoryTotal(w.ctx, int64(state.TotalBytes))
 		w.Metrics.RecordConcurrencyLimit(w.ctx, int64(state.DynamicConcurrency))
+		w.Metrics.SetConcurrencySlotsInUse(w.ctx, int64(w.slotsInUse()))
 		w.Metrics.SetMemoryPressure(w.ctx, state.Pressure)
 		w.Metrics.SetScalingPressure(w.ctx, state.ScalingPressure)
 		// At the memory HARD limit a held run is the cheapest thing to give back: sending it back returns the stop the host would have returned anyway.
@@ -10868,6 +10873,20 @@ func (w *Worker) reserveClaim(max int) int {
 	}
 	h.claiming = free
 	return free
+}
+
+// slotsInUse is the runs occupying a concurrency slot: in flight minus held, the same executing count reserveClaim subtracts from the cap. A run waiting at the
+// wake gate counts, as it does for claims (it is NOT the gate's own running, which also leaves waiters out); a held run does not; a claim in flight is not a run
+// yet. It takes h.mu: never call it with h.mu held. Exported as cleat_concurrency_slots_in_use (cleat#4665).
+func (w *Worker) slotsInUse() int {
+	h := &w.heldSlots
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := w.inflightCount() - h.held
+	if n < 0 {
+		n = 0
+	}
+	return n
 }
 
 // holdAdmittedFor returns the HoldAdmitted hook for one run: its hold was admitted, and until holdEndedFor's hook it stops counting against --concurrency. The run
