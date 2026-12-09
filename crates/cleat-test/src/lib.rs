@@ -210,23 +210,31 @@ pub struct ExpectPluginCallBuilder<'a> {
 impl<'a> ExpectPluginCallBuilder<'a> {
     /// Register a successful response for this plugin call stub.
     pub fn respond(self, response: &str) -> &'a TestEnv {
-        self.env.inner.borrow_mut().plugin_call_stubs.push(PluginCallStub {
-            plugin: self.plugin,
-            function: self.function,
-            response: response.to_string(),
-            error: None,
-        });
+        self.env
+            .inner
+            .borrow_mut()
+            .plugin_call_stubs
+            .push(PluginCallStub {
+                plugin: self.plugin,
+                function: self.function,
+                response: response.to_string(),
+                error: None,
+            });
         self.env
     }
 
     /// Register an error response for this plugin call stub.
     pub fn respond_error(self, error: &str) -> &'a TestEnv {
-        self.env.inner.borrow_mut().plugin_call_stubs.push(PluginCallStub {
-            plugin: self.plugin,
-            function: self.function,
-            response: String::new(),
-            error: Some(error.to_string()),
-        });
+        self.env
+            .inner
+            .borrow_mut()
+            .plugin_call_stubs
+            .push(PluginCallStub {
+                plugin: self.plugin,
+                function: self.function,
+                response: String::new(),
+                error: Some(error.to_string()),
+            });
         self.env
     }
 }
@@ -387,7 +395,12 @@ impl TestEnv {
     ///
     /// Returns an [`ExpectCallBuilder`] — call `.respond()` or `.respond_error()`
     /// to set the mock response.
-    pub fn expect_call(&self, service: &str, operation: &str, request: &str) -> ExpectCallBuilder<'_> {
+    pub fn expect_call(
+        &self,
+        service: &str,
+        operation: &str,
+        request: &str,
+    ) -> ExpectCallBuilder<'_> {
         ExpectCallBuilder {
             env: self,
             service: service.to_string(),
@@ -476,7 +489,12 @@ impl TestEnv {
     // -----------------------------------------------------------------------
 
     /// Make a durable API call. Returns `(response_json, error_message)`.
-    pub fn cleat_call(&self, service: &str, operation: &str, request_json: &str) -> (String, Option<String>) {
+    pub fn cleat_call(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+    ) -> (String, Option<String>) {
         let sim_count = self.inner.borrow().retry_sim_count;
 
         // Retry simulation
@@ -533,7 +551,10 @@ impl TestEnv {
         }
 
         // No stub matched
-        let err = format!("cleat_test: no stub registered for {}.{} (request: {})", service, operation, request_json);
+        let err = format!(
+            "cleat_test: no stub registered for {}.{} (request: {})",
+            service, operation, request_json
+        );
         inner.call_history.push(RecordedCall {
             service: service.to_string(),
             operation: operation.to_string(),
@@ -545,17 +566,34 @@ impl TestEnv {
     }
 
     /// Durable call with retry policy. Delegates to `cleat_call` in mock mode.
-    pub fn cleat_call_with_retry(&self, _retry_policy: &RetryPolicy, service: &str, operation: &str, request_json: &str) -> (String, Option<String>) {
+    pub fn cleat_call_with_retry(
+        &self,
+        _retry_policy: &RetryPolicy,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+    ) -> (String, Option<String>) {
         self.cleat_call(service, operation, request_json)
     }
 
     /// Durable call with heartbeat. Delegates to `cleat_call` in mock mode.
-    pub fn cleat_call_heartbeat(&self, service: &str, operation: &str, request_json: &str, _heartbeat_interval_ms: i64) -> (String, Option<String>) {
+    pub fn cleat_call_heartbeat(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+        _heartbeat_interval_ms: i64,
+    ) -> (String, Option<String>) {
         self.cleat_call(service, operation, request_json)
     }
 
     /// Fire-and-forget durable send.
-    pub fn cleat_send(&self, service: &str, operation: &str, request_json: &str) -> Result<(), String> {
+    pub fn cleat_send(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+    ) -> Result<(), String> {
         self.inner.borrow_mut().call_history.push(RecordedCall {
             service: service.to_string(),
             operation: operation.to_string(),
@@ -567,10 +605,19 @@ impl TestEnv {
     }
 
     /// Schedule a delayed invocation.
-    pub fn schedule_invoke(&self, service: &str, operation: &str, request_json: &str, delay: Duration) -> Result<(), String> {
-        self.inner.borrow_mut().scheduled_invocations.push(
-            format!("{}.{}:{}ms", service, operation, delay.as_millis())
-        );
+    pub fn schedule_invoke(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+        delay: Duration,
+    ) -> Result<(), String> {
+        self.inner.borrow_mut().scheduled_invocations.push(format!(
+            "{}.{}:{}ms",
+            service,
+            operation,
+            delay.as_millis()
+        ));
         let _ = request_json; // recorded for traceability
         Ok(())
     }
@@ -580,7 +627,12 @@ impl TestEnv {
     // -----------------------------------------------------------------------
 
     /// Call a plugin function. Returns `(response_json, error_message)`.
-    pub fn plugin_call(&self, plugin_name: &str, function_name: &str, input_json: &str) -> (String, Option<String>) {
+    pub fn plugin_call(
+        &self,
+        plugin_name: &str,
+        function_name: &str,
+        input_json: &str,
+    ) -> (String, Option<String>) {
         let mut inner = self.inner.borrow_mut();
 
         for i in 0..inner.plugin_call_stubs.len() {
@@ -607,7 +659,10 @@ impl TestEnv {
             }
         }
 
-        let err = format!("cleat_test: no stub registered for PluginCall({}, {})", plugin_name, function_name);
+        let err = format!(
+            "cleat_test: no stub registered for PluginCall({}, {})",
+            plugin_name, function_name
+        );
         inner.plugin_call_history.push(RecordedCall {
             service: plugin_name.to_string(),
             operation: function_name.to_string(),
@@ -619,7 +674,12 @@ impl TestEnv {
     }
 
     /// Streaming plugin call. Delegates to `plugin_call` in mock mode.
-    pub fn plugin_call_streaming(&self, plugin_name: &str, function_name: &str, input_json: &str) -> (String, Option<String>) {
+    pub fn plugin_call_streaming(
+        &self,
+        plugin_name: &str,
+        function_name: &str,
+        input_json: &str,
+    ) -> (String, Option<String>) {
         self.plugin_call(plugin_name, function_name, input_json)
     }
 
@@ -757,7 +817,9 @@ impl TestEnv {
     pub fn poll_signal(&self, name: &str) -> (String, bool, Option<String>) {
         let mut inner = self.inner.borrow_mut();
         for i in 0..inner.pending_signals.len() {
-            if inner.pending_signals[i].name == name && inner.pending_signals[i].deliver_at_ms <= inner.now_ms {
+            if inner.pending_signals[i].name == name
+                && inner.pending_signals[i].deliver_at_ms <= inner.now_ms
+            {
                 let sig = inner.pending_signals.remove(i);
                 return (sig.payload, true, None);
             }
@@ -767,10 +829,17 @@ impl TestEnv {
 
     /// Send a signal to a target workflow (fire-and-forget). In test mode,
     /// the signal is added to the local pending signal queue.
-    pub fn signal_workflow(&self, _target_run_id: &str, signal_name: &str, payload: &str) -> Result<(), String> {
+    pub fn signal_workflow(
+        &self,
+        _target_run_id: &str,
+        signal_name: &str,
+        payload: &str,
+    ) -> Result<(), String> {
         let now = self.inner.borrow().now_ms;
         let mut inner = self.inner.borrow_mut();
-        inner.sent_signals.push(format!("{}:{}", _target_run_id, signal_name));
+        inner
+            .sent_signals
+            .push(format!("{}:{}", _target_run_id, signal_name));
         inner.pending_signals.push(PendingSignal {
             name: signal_name.to_string(),
             payload: payload.to_string(),
@@ -788,7 +857,13 @@ impl TestEnv {
     /// minted a `corr-<target>-<name>-<n>` ID into a private channel map -- a
     /// protocol that existed in no other environment, so a receiver written
     /// against it could not work in a real workflow.
-    pub fn send_signal_and_wait(&self, target_run_id: &str, signal_name: &str, payload: &str, timeout: Duration) -> Result<String, String> {
+    pub fn send_signal_and_wait(
+        &self,
+        target_run_id: &str,
+        signal_name: &str,
+        payload: &str,
+        timeout: Duration,
+    ) -> Result<String, String> {
         let (reply_to, err) = self.create_promise(&format!("__reply:{}", signal_name));
         if let Some(e) = err {
             return Err(format!("send_signal_and_wait: create reply promise: {}", e));
@@ -799,12 +874,17 @@ impl TestEnv {
 
         let (response, timed_out, err) = self.await_promise(&reply_to, timeout);
         if let Some(e) = err {
-            return Err(format!("send_signal_and_wait: await reply to signal \"{}\": {}", signal_name, e));
+            return Err(format!(
+                "send_signal_and_wait: await reply to signal \"{}\": {}",
+                signal_name, e
+            ));
         }
         if timed_out {
             return Err(format!(
                 "send_signal_and_wait: no reply to signal \"{}\" from workflow \"{}\" within {}ms",
-                signal_name, target_run_id, timeout.as_millis()
+                signal_name,
+                target_run_id,
+                timeout.as_millis()
             ));
         }
         Ok(response)
@@ -816,8 +896,12 @@ impl TestEnv {
         if correlation_id.is_empty() {
             return Err("reply_to_signal: empty correlation ID. Pass SignalResult::reply_to from the signal being answered; it is empty when the sender used signal_workflow and is not waiting for a reply.".to_string());
         }
-        self.resolve_promise(correlation_id, response)
-            .map_err(|e| format!("reply_to_signal(correlation_id=\"{}\"): {}", correlation_id, e))
+        self.resolve_promise(correlation_id, response).map_err(|e| {
+            format!(
+                "reply_to_signal(correlation_id=\"{}\"): {}",
+                correlation_id, e
+            )
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -829,7 +913,11 @@ impl TestEnv {
         let prefix = self.inner.borrow().scope_prefix.clone();
         let mut inner = self.inner.borrow_mut();
         inner.query_state.insert(
-            if prefix.is_empty() { key.to_string() } else { format!("{}{}", prefix, key) },
+            if prefix.is_empty() {
+                key.to_string()
+            } else {
+                format!("{}{}", prefix, key)
+            },
             value.to_string(),
         );
     }
@@ -852,17 +940,23 @@ impl TestEnv {
                 inner.child_results.insert(run_id.clone(), stub.result);
             }
         } else {
-            inner.child_results.insert(run_id.clone(), r#"{"status":"completed"}"#.to_string());
+            inner
+                .child_results
+                .insert(run_id.clone(), r#"{"status":"completed"}"#.to_string());
         }
 
         (run_id, None)
     }
 
     /// Start a child workflow with version options (delegates to `child_workflow`).
-    pub fn child_workflow_with_options(&self, name: &str, input_json: &str, _version: i64) -> (String, Option<String>) {
+    pub fn child_workflow_with_options(
+        &self,
+        name: &str,
+        input_json: &str,
+        _version: i64,
+    ) -> (String, Option<String>) {
         self.child_workflow(name, input_json)
     }
-
 
     /// Await a child workflow completion.
     pub fn await_child(&self, run_id: &str) -> (String, Option<String>) {
@@ -910,15 +1004,25 @@ impl TestEnv {
         let mut inner = self.inner.borrow_mut();
         inner.defer_counter += 1;
         let promise_id = format!("prom-{}-{}", name, inner.defer_counter);
-        inner.promises.insert(promise_id.clone(), PromiseState::Pending);
+        inner
+            .promises
+            .insert(promise_id.clone(), PromiseState::Pending);
         (promise_id, None)
     }
 
     /// Await a durable promise.
-    pub fn await_promise(&self, promise_id: &str, timeout: Duration) -> (String, bool, Option<String>) {
+    pub fn await_promise(
+        &self,
+        promise_id: &str,
+        timeout: Duration,
+    ) -> (String, bool, Option<String>) {
         let mut inner = self.inner.borrow_mut();
         match inner.promises.get(promise_id) {
-            None => (String::new(), false, Some(format!("promise not found: {}", promise_id))),
+            None => (
+                String::new(),
+                false,
+                Some(format!("promise not found: {}", promise_id)),
+            ),
             Some(PromiseState::Resolved(val)) => (val.clone(), false, None),
             Some(PromiseState::Rejected(err)) => (String::new(), false, Some(err.clone())),
             Some(PromiseState::Pending) => {
@@ -965,12 +1069,6 @@ impl TestEnv {
     // -----------------------------------------------------------------------
     // State (workflow-persisted key-value)
     // -----------------------------------------------------------------------
-
-
-
-
-
-
 
     // -----------------------------------------------------------------------
     // Scope (virtual objects)
@@ -1040,7 +1138,11 @@ impl TestEnv {
     }
 
     /// Continue as new with an explicit version.
-    pub fn continue_as_new_versioned(&self, input_json: &str, _new_version: i32) -> Result<(), String> {
+    pub fn continue_as_new_versioned(
+        &self,
+        input_json: &str,
+        _new_version: i32,
+    ) -> Result<(), String> {
         self.inner.borrow_mut().continue_as_new_called = true;
         let _ = input_json;
         Ok(())
@@ -1070,7 +1172,13 @@ impl TestEnv {
     // -----------------------------------------------------------------------
 
     /// Make an HTTP fetch request.
-    pub fn cleat_fetch(&self, _method: &str, _url: &str, _headers: &str, _body: &str) -> Result<FetchResult, String> {
+    pub fn cleat_fetch(
+        &self,
+        _method: &str,
+        _url: &str,
+        _headers: &str,
+        _body: &str,
+    ) -> Result<FetchResult, String> {
         Ok(FetchResult {
             status: 200,
             headers: HashMap::new(),
@@ -1115,7 +1223,12 @@ impl TestEnv {
     // -----------------------------------------------------------------------
 
     /// Wait for a condition (invokes predicate in a loop in mock mode).
-    pub fn await_condition(&self, predicate: impl Fn() -> bool, poll_interval: Duration, timeout: Duration) -> (bool, Option<String>) {
+    pub fn await_condition(
+        &self,
+        predicate: impl Fn() -> bool,
+        poll_interval: Duration,
+        timeout: Duration,
+    ) -> (bool, Option<String>) {
         let deadline = {
             let inner = self.inner.borrow();
             inner.now_ms + timeout.as_millis() as i64
@@ -1216,7 +1329,8 @@ impl TestEnv {
     /// Count how many times `service.operation` was called.
     pub fn call_count(&self, service: &str, operation: &str) -> usize {
         let inner = self.inner.borrow();
-        inner.call_history
+        inner
+            .call_history
             .iter()
             .filter(|rec| rec.service == service && rec.operation == operation)
             .count()
@@ -1264,7 +1378,6 @@ impl TestEnv {
         inner.plugin_call_history.clear();
         inner.scheduled_invocations.clear();
     }
-
 }
 
 impl Default for TestEnv {
@@ -1346,7 +1459,8 @@ mod tests {
     #[test]
     fn test_stub_consumed_on_match() {
         let env = TestEnv::new();
-        env.expect_call("svc", "op", r#"{"v":1}"#).respond(r#"{"r":"first"}"#);
+        env.expect_call("svc", "op", r#"{"v":1}"#)
+            .respond(r#"{"r":"first"}"#);
 
         let (resp1, _) = env.cleat_call("svc", "op", r#"{"v":1}"#);
         assert_eq!(resp1, r#"{"r":"first"}"#);
@@ -1393,7 +1507,8 @@ mod tests {
     #[test]
     fn test_plugin_call_history() {
         let env = TestEnv::new();
-        env.expect_plugin_call("llm", "chat").respond(r#"{"ok":true}"#);
+        env.expect_plugin_call("llm", "chat")
+            .respond(r#"{"ok":true}"#);
         let _ = env.plugin_call("llm", "chat", r#"{}"#);
 
         let history = env.plugin_call_history();
@@ -1448,7 +1563,8 @@ mod tests {
     #[test]
     fn test_signal_workflow() {
         let env = TestEnv::new();
-        env.signal_workflow("target-run", "my_signal", r#"{"msg":"hello"}"#).unwrap();
+        env.signal_workflow("target-run", "my_signal", r#"{"msg":"hello"}"#)
+            .unwrap();
 
         let (payload, found, _err) = env.poll_signal("my_signal");
         assert!(found);
@@ -1503,7 +1619,6 @@ mod tests {
     // Scope
     // -----------------------------------------------------------------------
 
-
     // -----------------------------------------------------------------------
     // Child workflows
     // -----------------------------------------------------------------------
@@ -1553,12 +1668,12 @@ mod tests {
     // Promises
     // -----------------------------------------------------------------------
 
-
     #[test]
     fn test_reject_promise() {
         let env = TestEnv::new();
         let (prom_id, _) = env.create_promise("fail-promise");
-        env.reject_promise(&prom_id, "something went wrong").unwrap();
+        env.reject_promise(&prom_id, "something went wrong")
+            .unwrap();
 
         let (_val, _timed_out, err) = env.await_promise(&prom_id, Duration::from_millis(100));
         assert!(err.is_some());
@@ -1648,7 +1763,8 @@ mod tests {
     #[test]
     fn test_cleat_send_recording() {
         let env = TestEnv::new();
-        env.cleat_send("notification", "email", r#"{"to":"user@example.com"}"#).unwrap();
+        env.cleat_send("notification", "email", r#"{"to":"user@example.com"}"#)
+            .unwrap();
 
         assert_eq!(env.call_count("notification", "email"), 1);
     }
@@ -1656,7 +1772,8 @@ mod tests {
     #[test]
     fn test_schedule_invoke() {
         let env = TestEnv::new();
-        env.schedule_invoke("timer", "remind", r#"{"id":"t1"}"#, Duration::from_secs(60)).unwrap();
+        env.schedule_invoke("timer", "remind", r#"{"id":"t1"}"#, Duration::from_secs(60))
+            .unwrap();
     }
 
     // -----------------------------------------------------------------------
@@ -1700,7 +1817,11 @@ mod tests {
         // the composite can fail at three distinct steps and the reader needs
         // to know it was the reply that never came.
         let err = result.unwrap_err();
-        assert!(err.contains("no reply to signal"), "unexpected error: {}", err);
+        assert!(
+            err.contains("no reply to signal"),
+            "unexpected error: {}",
+            err
+        );
         assert!(err.contains("sig"), "unexpected error: {}", err);
     }
 
@@ -1731,14 +1852,21 @@ mod tests {
 
         let sig = env.await_signals(&["sig"], Duration::from_secs(1));
         assert!(!sig.timed_out, "the signal was never sent");
-        assert_eq!(sig.payload, r#"{"key":"val"}"#, "receiver must see the payload as sent");
+        assert_eq!(
+            sig.payload, r#"{"key":"val"}"#,
+            "receiver must see the payload as sent"
+        );
         assert!(!sig.reply_to.is_empty(), "expected a reply address");
 
-        env.reply_to_signal(&sig.reply_to, "reply-response").unwrap();
+        env.reply_to_signal(&sig.reply_to, "reply-response")
+            .unwrap();
 
         let (got, timed_out, err) = env.await_promise(&sig.reply_to, Duration::from_secs(1));
         assert!(err.is_none(), "await_promise after the reply: {:?}", err);
-        assert!(!timed_out, "the reply promise is still pending after reply_to_signal");
+        assert!(
+            !timed_out,
+            "the reply promise is still pending after reply_to_signal"
+        );
         assert_eq!(got, "reply-response");
     }
 
@@ -1747,12 +1875,19 @@ mod tests {
     #[test]
     fn test_signal_workflow_carries_no_reply_address() {
         let env = TestEnv::new();
-        env.signal_workflow("target", "sig", r#"{"key":"val"}"#).unwrap();
+        env.signal_workflow("target", "sig", r#"{"key":"val"}"#)
+            .unwrap();
 
         let sig = env.await_signals(&["sig"], Duration::from_secs(1));
         assert!(!sig.timed_out);
-        assert_eq!(sig.reply_to, "", "a one-way signal must carry no reply address");
-        assert_eq!(sig.payload, r#"{"key":"val"}"#, "payload must pass through unchanged");
+        assert_eq!(
+            sig.reply_to, "",
+            "a one-way signal must carry no reply address"
+        );
+        assert_eq!(
+            sig.payload, r#"{"key":"val"}"#,
+            "payload must pass through unchanged"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1840,7 +1975,10 @@ mod tests {
         let env = TestEnv::new();
         let called = std::cell::Cell::new(false);
         let (ok, err) = env.await_condition(
-            || { called.set(true); true },
+            || {
+                called.set(true);
+                true
+            },
             Duration::from_millis(10),
             Duration::from_secs(1),
         );
@@ -1868,8 +2006,10 @@ mod tests {
     fn test_chained_expect_call() {
         let env = TestEnv::new();
 
-        env.expect_call("svc", "op1", r#"{"a":1}"#).respond(r#"{"r1":"ok"}"#)
-           .expect_call("svc", "op2", r#"{"b":2}"#).respond(r#"{"r2":"ok"}"#);
+        env.expect_call("svc", "op1", r#"{"a":1}"#)
+            .respond(r#"{"r1":"ok"}"#)
+            .expect_call("svc", "op2", r#"{"b":2}"#)
+            .respond(r#"{"r2":"ok"}"#);
 
         let (r1, _) = env.cleat_call("svc", "op1", r#"{"a":1}"#);
         assert_eq!(r1, r#"{"r1":"ok"}"#);
@@ -1972,7 +2112,8 @@ mod tests {
     #[test]
     fn test_cleat_call_with_retry() {
         let env = TestEnv::new();
-        env.expect_call("svc", "op", r#"{"x":1}"#).respond(r#"{"y":2}"#);
+        env.expect_call("svc", "op", r#"{"x":1}"#)
+            .respond(r#"{"y":2}"#);
 
         let policy = RetryPolicy {
             max_attempts: 3,
@@ -1993,7 +2134,8 @@ mod tests {
     #[test]
     fn test_cleat_call_heartbeat() {
         let env = TestEnv::new();
-        env.expect_call("svc", "op", r#"{"x":1}"#).respond(r#"{"y":2}"#);
+        env.expect_call("svc", "op", r#"{"x":1}"#)
+            .respond(r#"{"y":2}"#);
 
         let (resp, err) = env.cleat_call_heartbeat("svc", "op", r#"{"x":1}"#, 1000);
         assert!(err.is_none());

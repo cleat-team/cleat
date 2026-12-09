@@ -23,34 +23,37 @@ pub mod version;
 mod native_stubs {
     #[no_mangle]
     pub extern "C" fn cleat_json_stringify(
-        _ptr: *const u8, _len: u32,
-        _out_ptr: *mut u8, _out_max_len: u32,
+        _ptr: *const u8,
+        _len: u32,
+        _out_ptr: *mut u8,
+        _out_max_len: u32,
     ) -> i64 {
         0 // return zero bytes written / error
     }
 
     #[no_mangle]
     pub extern "C" fn cleat_json_parse(
-        _json_ptr: *const u8, _json_len: u32,
-        _out_ptr: *mut u8, _out_max_len: u32,
+        _json_ptr: *const u8,
+        _json_len: u32,
+        _out_ptr: *mut u8,
+        _out_max_len: u32,
     ) -> i64 {
         0 // return zero bytes written / error
     }
 }
 
-pub use defer::{register_defer, run_deferred};
 pub use cleat_macro::cleat_test;
+pub use defer::{register_defer, run_deferred};
 pub use host_calls::{ChildWorkflowOptions, FetchResult, HostCalls, RetryPolicy, SignalResult};
+pub use plugins::{
+    AuditRecordEventResult, AwaitEventResult, AwaitWebhookResult, BlobGetResult, BlobPutResult,
+    EvaluateFlagResult, EventstoreAppendResult, EventstoreReadEntry, EventstoreReadResult,
+    KvstoreDeleteResult, KvstoreGetResult, KvstoreListEntry, KvstoreListResult, KvstorePutResult,
+    LlmChatMessage, LlmChatResult, LlmTool, LlmToolCall, LlmUsageInfo, Plugins, ProduceResult,
+    ResolveIncidentResult, SendMessageResult, SendWebhookResult, TriggerIncidentResult,
+};
 pub use saga::{Saga, SagaStep};
 pub use updates::Json;
-pub use plugins::{
-    AuditRecordEventResult, EventstoreAppendResult, EventstoreReadEntry, EventstoreReadResult,
-    KvstoreDeleteResult, KvstoreGetResult, KvstoreListEntry, KvstoreListResult, KvstorePutResult,
-    AwaitEventResult, AwaitWebhookResult, BlobGetResult, BlobPutResult,
-    EvaluateFlagResult, LlmChatMessage, LlmChatResult, LlmTool, LlmToolCall,
-    LlmUsageInfo, Plugins, ProduceResult, ResolveIncidentResult,
-    SendMessageResult, SendWebhookResult, TriggerIncidentResult,
-};
 
 /// Why a host call did not produce a value.
 ///
@@ -202,7 +205,9 @@ pub fn format_cleat_result<T: serde::Serialize, E: std::fmt::Display>(
     r: std::result::Result<T, E>,
 ) -> std::result::Result<String, String> {
     match r {
-        Ok(val) => serde_json::to_string(&val).map_err(|e| format!("serialize workflow result: {}", e)),
+        Ok(val) => {
+            serde_json::to_string(&val).map_err(|e| format!("serialize workflow result: {}", e))
+        }
         Err(e) => Err(e.to_string()),
     }
 }

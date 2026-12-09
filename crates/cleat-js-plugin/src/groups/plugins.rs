@@ -5,9 +5,9 @@
 //! `s.PluginCall` on every attempt, so the same scripted function answers it. Conventions:
 //! `packages/cleat-ts/groups/README.md`.
 
-use cleat_sdk::host_calls::WaitForEventOutcome;
 use cleat_sdk::HostCalls;
-use javy_plugin_api::javy::quickjs::{prelude::Func, Object};
+use cleat_sdk::host_calls::WaitForEventOutcome;
+use javy_plugin_api::javy::quickjs::{Object, prelude::Func};
 use serde_json::json;
 
 use crate::{guarded, pair};
