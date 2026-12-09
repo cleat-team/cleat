@@ -18,10 +18,15 @@
 # and it copies the wasmtime-go module's Go sources (from the module cache, so the version go.mod names) around them to <dest>, which go.work replaces the module
 # with. go.mod is not touched: a `replace` there is refused by `go install pkg@version`, a go.work one is ignored by it.
 #
+# WHAT IT DOES WITH A PLATFORM IT WAS NOT ASKED FOR. A library already in <dest> for a platform not requested is KEPT when <dest>'s manifest names the same
+# wasmtime release as this run and the library's sha256 still equals the one the manifest recorded. Any other is REMOVED, and named: on stderr, in the manifest
+# (`# REMOVED ...`) and at the end of the final line. Before cleat#4674 a prepare for one platform deleted every other platform's library without a word, so a
+# checkout prepared on the host and then for a container's platform stopped linking on the host.
+#
 # THE RETRY BOUND. As scripts/fetch-wasm-tools.sh: no new attempt starts once 240 s have gone, one attempt is bounded by --connect-timeout 15 and --max-time 120,
 # sleeps between attempts are 5, 10, 20, 40 s plus a random 0 to half of themselves.
 #
-# EXIT: 0 prepared (or already up to date); 1 a finding (a digest does not match, sections remain after the strip, two platforms carry different headers);
+# EXIT: 0 prepared (or already up to date; a library of another platform that was removed and named, above, does not change that); 1 a finding (a digest does not match, sections remain after the strip, two platforms carry different headers);
 #       2 could not establish (no network and nothing cached, no objcopy for the platform, the module is not in the module cache, a usage error). 1 says "look
 #       at what I named", 2 says "this check is broken, the subject may be fine".
 #
@@ -290,6 +295,56 @@ module_version() {
   (cd "$root" && GOWORK=off go list -m -f '{{.Version}}' github.com/bytecodealliance/wasmtime-go/v48)
 }
 
+# keep_other_platforms <dest> <stage> <version> <requested platforms...>: copies into the stage every library <dest> already holds for a platform NOT requested
+# here, when <dest>'s manifest says it was prepared from the same wasmtime release and its digest still matches (cleat#4674: a prepare for one platform used to
+# delete every other platform's library without a word). A library that cannot be kept is NAMED, on stderr and in the manifest, and the run still succeeds: the
+# platforms that were asked for were prepared. The release is the key because this run replaces build/include with its own release's headers, and a library from
+# another release would sit beside headers that are not its own. Sets the CALLER's KEPT and REMOVED (space-separated platforms) and REMOVED_LINES (manifest
+# lines); prepare declares all three local, so they are not globals. Reads <dest> only: the swap is still the last thing prepare does.
+keep_other_platforms() {
+  local dest=$1 stage=$2 version=$3; shift 3
+  local requested=" $* " hint q lib dst old="" want got err reason man="$dest/.wasmtime-archive.manifest"
+  hint=$(printf '%s,' "$@")
+  [ -f "$man" ] && old=$(awk 'NR==1 && $1=="wasmtime" {print $2}' "$man")
+  for q in $ALL_PLATFORMS; do
+    case $requested in *" $q "*) continue ;; esac
+    lib="$dest/build/$q/libwasmtime.a"
+    [ -e "$lib" ] || continue
+    if [ ! -f "$man" ]; then
+      reason="$dest has no .wasmtime-archive.manifest, so its release and digest cannot be checked"
+    elif [ "$old" != "$version" ]; then
+      reason="it was prepared from wasmtime ${old:-<unrecorded>} and this run installs the headers of wasmtime $version"
+    else
+      want=$(awk -v f="build/$q/libwasmtime.a" '$2==f {print $1}' "$man" | head -1)
+      if [ -z "$want" ]; then
+        reason="the manifest records no digest for it"
+      else
+        dst="$stage/build/$q/libwasmtime.a"
+        mkdir -p "$stage/build/$q"
+        if ! err=$(cp "$lib" "$dst" 2>&1); then
+          rm -f "$dst"
+          reason="it could not be copied into the staging directory ($(printf '%s' "$err" | head -1))"
+        else
+          chmod u+w "$dst"
+          # The digest of the COPY, so the bytes kept are the bytes verified.
+          got=$(sha256_of "$dst")
+          if [ "$got" = "$want" ]; then
+            KEPT="$KEPT $q"
+            echo "wasmtime-archive: $q: kept build/$q/libwasmtime.a from the previous prepare (wasmtime $version, sha256 matches the manifest)" >&2
+            continue
+          fi
+          rm -f "$dst"
+          reason="its sha256 no longer matches the digest the manifest recorded"
+        fi
+      fi
+    fi
+    REMOVED="$REMOVED $q"
+    REMOVED_LINES+=("# REMOVED build/$q/libwasmtime.a: $reason")
+    echo "wasmtime-archive: $q: REMOVED build/$q/libwasmtime.a: $reason. To keep both, run: prepare --platforms $hint$q" >&2
+  done
+  KEPT=${KEPT# }; REMOVED=${REMOVED# }
+}
+
 prepare() {
   local platforms="" dest="$root/.wasmtime/wasmtime-go" cache="${WASMTIME_ARCHIVE_CACHE:-$root/.wasmtime/cache}"
   while [ "$#" -gt 0 ]; do
@@ -323,7 +378,8 @@ prepare() {
   work=$(mktemp -d "${TMPDIR:-/tmp}/wasmtime-archive.XXXXXX")
   CLEANUP+=("$work")
   # Go sources, headers' directory skeleton and the empty.go package stubs from the module, but none of its libraries: every build/<platform>/ directory is a Go
-  # package that `cleat build` loads whatever the platform, so all five directories stay, and a platform not requested here simply has no library in it.
+  # package that `cleat build` loads whatever the platform, so all five directories stay, and a platform not requested here gets no library from the module
+  # (keep_other_platforms may carry one over from the previous $dest).
   # An earlier run that was interrupted can leave read-only directories (copied from the module cache, which is read-only), and rm -rf cannot remove those.
   # Built in a staging directory beside $dest and swapped in at the end, so that a run that fails anywhere (a download that does not match its pin, no network,
   # a missing tool) leaves the previous, working $dest exactly as it was. The first version removed $dest first and built in place: a test that runs `make` with a
@@ -358,9 +414,17 @@ prepare() {
     strip_archive "$p" "$inner/lib/libwasmtime.a" "$stage/build/$p/libwasmtime.a"
   done
 
+  # Platforms not requested: keep what the previous $dest holds for them, or name what is removed (cleat#4674).
+  local KEPT="" REMOVED="" REMOVED_LINES=() l present
+  # shellcheck disable=SC2086
+  keep_other_platforms "$dest" "$stage" "$version" $platforms
+  present="$platforms${KEPT:+ $KEPT}"
   {
-    echo "wasmtime $version  (module wasmtime-go $modver, platforms: $platforms)"
-    for p in $platforms; do echo "$(sha256_of "$stage/build/$p/libwasmtime.a")  build/$p/libwasmtime.a"; done
+    echo "wasmtime $version  (module wasmtime-go $modver, platforms: $present)"
+    for p in $present; do echo "$(sha256_of "$stage/build/$p/libwasmtime.a")  build/$p/libwasmtime.a"; done
+    [ -z "$KEPT" ] || echo "# kept from the previous prepare (same release, sha256 verified): $KEPT"
+    # A leading # keeps these lines out of embed's `$2==f` lookup, which would read "removed build/q/libwasmtime.a <reason>" as a digest.
+    for l in ${REMOVED_LINES[@]+"${REMOVED_LINES[@]}"}; do echo "$l"; done
   } > "$stage/.wasmtime-archive.manifest"
   echo "$stamp" > "$stage/.wasmtime-archive.stamp"
   # Swap. Everything above has succeeded; only now is the previous directory replaced.
@@ -370,7 +434,7 @@ prepare() {
   # different user (a container's build user, a CI step under sudo) could not read the module it replaces. A directory a `go mod download` made is 0755.
   chmod 755 "$stage"
   mv "$stage" "$dest"
-  echo "wasmtime-archive: prepared $dest (wasmtime $version, module $modver, $platforms)"
+  echo "wasmtime-archive: prepared $dest (wasmtime $version, module $modver, $platforms${KEPT:+; kept: $KEPT}${REMOVED:+; removed: $REMOVED})"
 }
 
 # --- embed ----------------------------------------------------------------------------------------------------------------------------------------------
@@ -381,6 +445,8 @@ prepare() {
 # and the library's sha256 must still equal the one prepare recorded in .wasmtime-archive.manifest (a library edited since is a finding). Then the tarball
 # is unpacked again and THE BYTES THAT WILL BE EMBEDDED are counted for LLVM sections: not zero is a finding (exit 1) and a count that cannot be made is
 # UNMEASURED (exit 2), so a release cannot ship a library the strip did not clean.
+# With no --platforms it packs every platform whose library <from> holds. Since cleat#4674 that can include a library an earlier prepare made and a later one kept,
+# so the default set depends on the directory's history and not only on the last prepare; pass --platforms to pack a chosen set.
 # Manifest, one `key value` per line: release, platform, library_sha256 (the stripped library: the strip is not byte-deterministic across objcopy versions,
 # so this cannot be pinned in the repository and is recorded instead), tarball_sha256.
 embed() {
@@ -650,6 +716,104 @@ self_test() {
   mkdir -p "$work/emb-none"
   rc=0; out=$(run "$me" embed --from "$work/emb-none" --out "$work/emb-none-out" 2>&1) || rc=$?
   expect "embed on a directory that was never prepared is UNMEASURED, not a pass (rc=$rc, want 2)" "$([ "$rc" = 2 ] && echo 0 || echo 1)"
+
+  # 13. a prepare for one platform keeps the library of another (cleat#4674), or names every one it removes. Two synthetic platforms with the host's object
+  # format, carrying DIFFERENT objects (x.o and x2.o), so a library under the wrong platform's directory is noticed and not just counted. plat2 is the other
+  # architecture of the same OS; the host's objcopy edits its object whatever the label (WASMTIME_ARCHIVE_OBJCOPY, the documented override).
+  local plat2 triple2 pkg2
+  case $plat in linux-x86_64) plat2=linux-aarch64; triple2=aarch64-linux ;; linux-aarch64) plat2=linux-x86_64; triple2=x86_64-linux ;; macos-aarch64) plat2=macos-x86_64; triple2=x86_64-macos ;; macos-x86_64) plat2=macos-aarch64; triple2=aarch64-macos ;; esac
+  pkg2=$work/pkg2/wasmtime-v9.9.9-$triple2-c-api
+  mkdir -p "$pkg2/lib" "$work/rel/v9.9.9"
+  printf 'int cleat_selftest_plat2(void) { return 2; }\n' > "$work/x2.c"
+  cc -c -o "$work/x2.o" "$work/x2.c"
+  "$tool" --add-section "$sec=$work/bc.bin" "$work/x2.o" || unmeasured "$tool could not add a $sec section to the second test object, so the self-test cannot build its positive control"
+  cp -R "$work/pkg/wasmtime-v9.9.9-$triple-c-api/include" "$pkg2/include"
+  ar rcs "$pkg2/lib/libwasmtime.a" "$work/x2.o"
+  tar -cJf "$work/rel/v9.9.9/wasmtime-v9.9.9-$triple2-c-api.tar.xz" -C "$work/pkg2" "wasmtime-v9.9.9-$triple2-c-api"
+  printf 'version 9.9.9\narchive %s %s %s\narchive %s %s %s\n' "$plat" "$good_sha" "$tarname" "$plat2" "$(sha256_of "$work/rel/v9.9.9/wasmtime-v9.9.9-$triple2-c-api.tar.xz")" "wasmtime-v9.9.9-$triple2-c-api.tar.xz" > "$work/pins2"
+  run2() { WASMTIME_ARCHIVE_PINS="$work/pins2" WASMTIME_ARCHIVE_MODULE_DIR="$m" WASMTIME_ARCHIVE_OBJCOPY="$tool" WASMTIME_ARCHIVE_BASE_URL="file://$work/rel" "$@"; }
+  prep2() { rc=0; out=$(run2 "$me" prepare --platforms "$2" --dest "$1" --cache "$work/cache13" 2>&1) || rc=$?; } # prep2 <dest> <platforms>: sets out and rc
+  # usable <dir> <platform> <this member> <the other platform's member>: the library is there, carries no LLVM section, holds ITS OWN object and not the other's,
+  # and is the one the manifest recorded. Membership and not a line count: BSD ar lists a symbol table as a member and GNU ar does not.
+  usable() {
+    local u_lib=$1/build/$2/libwasmtime.a u_members
+    [ -s "$u_lib" ] && [ "$(lto_sections_in "$tool" "$u_lib")" = 0 ] || return 1
+    u_members=$(ar t "$u_lib" 2>/dev/null) || return 1
+    printf '%s\n' "$u_members" | grep -qx "$3" || return 1
+    ! printf '%s\n' "$u_members" | grep -qx "$4" || return 1
+    [ "$(awk -v f="build/$2/libwasmtime.a" '$2==f {print $1}' "$1/.wasmtime-archive.manifest")" = "$(sha256_of "$u_lib")" ]
+  }
+  digest_lines() { awk -v f="build/$2/libwasmtime.a" '$2==f' "$1/.wasmtime-archive.manifest" | wc -l | tr -d ' '; } # digest_lines <dir> <platform>
+  is_named() { printf '%s' "$out" | grep -q "REMOVED build/$1/libwasmtime.a"; } # is_named <platform>: stderr names the removal
+  local ab=$work/ab ba=$work/ba
+
+  # 13a. plat, then plat2: plat's library survives the second prepare. 13b. the other order.
+  prep2 "$ab" "$plat"; expect "13a: the first prepare (plat) succeeds (rc=$rc)" "$rc"
+  prep2 "$ab" "$plat2"
+  expect "13a: plat then plat2: both prepares succeed (rc=$rc)" "$rc"
+  expect "13a: plat's library is still there and usable after prepare for plat2" "$(usable "$ab" "$plat" x.o x2.o && echo 0 || echo 1)"
+  expect "13a: plat2's library is usable" "$(usable "$ab" "$plat2" x2.o x.o && echo 0 || echo 1)"
+  expect "13a: the second prepare says it kept plat's library" "$(printf '%s' "$out" | grep -q "kept build/$plat/libwasmtime.a" && echo 0 || echo 1)"
+  expect "13a: the manifest names both platforms and nothing was removed" "$(head -1 "$ab/.wasmtime-archive.manifest" | grep -q "$plat2" && head -1 "$ab/.wasmtime-archive.manifest" | grep -q "$plat" && ! printf '%s' "$out" | grep -q REMOVED && ! grep -q REMOVED "$ab/.wasmtime-archive.manifest" && echo 0 || echo 1)"
+  prep2 "$ba" "$plat2"; prep2 "$ba" "$plat"
+  expect "13b: plat2 then plat: both prepares succeed (rc=$rc)" "$rc"
+  expect "13b: plat2's library is still there and usable after prepare for plat" "$(usable "$ba" "$plat2" x2.o x.o && echo 0 || echo 1)"
+  expect "13b: plat's library is usable" "$(usable "$ba" "$plat" x.o x2.o && echo 0 || echo 1)"
+  expect "13b: the second prepare says it kept plat2's library" "$(printf '%s' "$out" | grep -q "kept build/$plat2/libwasmtime.a" && echo 0 || echo 1)"
+  expect "13b: the manifest names both platforms and nothing was removed" "$(head -1 "$ba/.wasmtime-archive.manifest" | grep -q "$plat2" && head -1 "$ba/.wasmtime-archive.manifest" | grep -q "$plat" && ! printf '%s' "$out" | grep -q REMOVED && ! grep -q REMOVED "$ba/.wasmtime-archive.manifest" && echo 0 || echo 1)"
+
+  # 13c. embed with no --platforms packs what the directory holds, kept library included, from the manifest the new prepare wrote.
+  rc=0; out=$(run2 "$me" embed --from "$ab" --out "$work/ab-emb" 2>&1) || rc=$?
+  expect "13c: embed with no --platforms packs both the prepared and the kept library (rc=$rc)" "$([ "$rc" = 0 ] && [ -s "$work/ab-emb/$plat.tar.gz" ] && [ -s "$work/ab-emb/$plat2.tar.gz" ] && echo 0 || echo 1)"
+
+  # 13d. a repeated prepare for plat2 is up to date, and leaves plat's kept library alone.
+  prep2 "$ab" "$plat2"
+  expect "13d: a repeated prepare is up to date and leaves the kept library alone" "$([ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'up to date' && usable "$ab" "$plat" x.o x2.o && echo 0 || echo 1)"
+
+  # 13e. a library prepared from another wasmtime release is REMOVED, and named in all three places; embed still reads a manifest that carries the line.
+  local st=$work/st
+  prep2 "$st" "$plat"
+  awk 'NR==1{$2="1.2.3"}1' "$st/.wasmtime-archive.manifest" > "$st/m.new" && mv "$st/m.new" "$st/.wasmtime-archive.manifest"
+  prep2 "$st" "$plat2"
+  expect "13e: a library from another release is removed" "$([ "$rc" = 0 ] && [ ! -e "$st/build/$plat/libwasmtime.a" ] && usable "$st" "$plat2" x2.o x.o && echo 0 || echo 1)"
+  expect "13e: and named on stderr, in the manifest and in the final line" "$(is_named "$plat" && printf '%s' "$out" | grep -q '1\.2\.3' && grep -q "^# REMOVED build/$plat/libwasmtime.a" "$st/.wasmtime-archive.manifest" && printf '%s' "$out" | grep -q "removed: $plat" && echo 0 || echo 1)"
+  rc=0; out=$(run2 "$me" embed --from "$st" --out "$work/st-emb" 2>&1) || rc=$?
+  expect "13e: embed reads a manifest that carries a REMOVED line (rc=$rc)" "$([ "$rc" = 0 ] && [ -s "$work/st-emb/$plat2.tar.gz" ] && [ ! -e "$work/st-emb/$plat.tar.gz" ] && echo 0 || echo 1)"
+
+  # 13f. a library with no manifest to check it against is removed and named.
+  local nm=$work/nm
+  prep2 "$nm" "$plat"; rm -f "$nm/.wasmtime-archive.manifest"; prep2 "$nm" "$plat2"
+  expect "13f: a library with no manifest is removed and named" "$([ "$rc" = 0 ] && [ ! -e "$nm/build/$plat/libwasmtime.a" ] && is_named "$plat" && printf '%s' "$out" | grep -q 'no .wasmtime-archive.manifest' && grep -q "^# REMOVED build/$plat/libwasmtime.a" "$nm/.wasmtime-archive.manifest" && echo 0 || echo 1)"
+
+  # 13g. a library whose bytes changed since the manifest recorded them is removed and named.
+  local dg=$work/dg
+  prep2 "$dg" "$plat"; printf x >> "$dg/build/$plat/libwasmtime.a"; prep2 "$dg" "$plat2"
+  expect "13g: a library whose digest changed is removed and named" "$([ "$rc" = 0 ] && [ ! -e "$dg/build/$plat/libwasmtime.a" ] && is_named "$plat" && printf '%s' "$out" | grep -q 'no longer matches' && grep -q "^# REMOVED build/$plat/libwasmtime.a" "$dg/.wasmtime-archive.manifest" && echo 0 || echo 1)"
+
+  # 13h1/13h2. a platform that IS requested is re-prepared from its tarball and never "kept", whatever the old manifest says.
+  local rq=$work/rq rq2=$work/rq2
+  prep2 "$rq" "$plat"
+  awk 'NR==1{$2="1.2.3"}1' "$rq/.wasmtime-archive.manifest" > "$rq/m.new" && mv "$rq/m.new" "$rq/.wasmtime-archive.manifest"
+  prep2 "$rq" "$plat,$plat2"
+  expect "13h1: a requested platform over an older-release manifest is re-prepared, not removed" "$([ "$rc" = 0 ] && ! printf '%s' "$out" | grep -q REMOVED && ! printf '%s' "$out" | grep -q "kept build/$plat" && ! grep -q '^# REMOVED' "$rq/.wasmtime-archive.manifest" && usable "$rq" "$plat" x.o x2.o && usable "$rq" "$plat2" x2.o x.o && echo 0 || echo 1)"
+  prep2 "$rq2" "$plat"; prep2 "$rq2" "$plat,$plat2"
+  expect "13h2: a requested platform is never kept, and each platform has one digest line" "$([ "$rc" = 0 ] && ! printf '%s' "$out" | grep -q "kept build/$plat" && [ "$(digest_lines "$rq2" "$plat")" = 1 ] && [ "$(digest_lines "$rq2" "$plat2")" = 1 ] && usable "$rq2" "$plat" x.o x2.o && usable "$rq2" "$plat2" x2.o x.o && echo 0 || echo 1)"
+
+  # 13i. a library that cannot be copied into the staging directory is removed and named, and the requested platform is still prepared (it used to be, and
+  # stays, a named removal and not a refusal: the caller did not ask for that platform).
+  local cp13=$work/cp
+  prep2 "$cp13" "$plat"; chmod 000 "$cp13/build/$plat/libwasmtime.a"
+  if [ -r "$cp13/build/$plat/libwasmtime.a" ]; then
+    echo "ok   (not run: running as root, a mode-000 file is still readable)"
+  else
+    prep2 "$cp13" "$plat2"
+    expect "13i: a library that cannot be copied is removed and named, and the requested platform is still prepared (rc=$rc)" "$([ "$rc" = 0 ] && [ ! -e "$cp13/build/$plat/libwasmtime.a" ] && is_named "$plat" && printf '%s' "$out" | grep -q 'could not be copied' && usable "$cp13" "$plat2" x2.o x.o && echo 0 || echo 1)"
+  fi
+
+  # 13j. a manifest of the same release with no digest line for the library: removed and named, with that reason.
+  local nd=$work/nd
+  prep2 "$nd" "$plat"; grep -v "build/$plat/libwasmtime.a" "$nd/.wasmtime-archive.manifest" > "$nd/m.new" && mv "$nd/m.new" "$nd/.wasmtime-archive.manifest"; prep2 "$nd" "$plat2"
+  expect "13j: a library the manifest records no digest for is removed and named" "$([ "$rc" = 0 ] && [ ! -e "$nd/build/$plat/libwasmtime.a" ] && is_named "$plat" && printf '%s' "$out" | grep -q 'records no digest' && echo 0 || echo 1)"
 
   if [ "$fails" -ne 0 ]; then echo "wasmtime-archive self-test: $fails case(s) FAILED" >&2; exit "$FINDING_STATUS"; fi
   echo "wasmtime-archive self-test: all cases passed"
