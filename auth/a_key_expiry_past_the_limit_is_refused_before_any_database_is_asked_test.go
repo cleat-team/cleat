@@ -65,7 +65,7 @@ func TestEveryStoreEntryRefusesALateExpiryBeforeItAsksTheDatabase(t *testing.T) 
 	for _, dialect := range []string{DialectPostgres, DialectMySQL, DialectMSSQL} {
 		t.Run(dialect, func(t *testing.T) {
 			ts := &TenantStore{dialect: dialect}
-			if _, _, err := ts.MintKey(context.Background(), uuid.New(), "late", &late); !errors.Is(err, ErrKeyExpiryTooFar) {
+			if _, _, err := ts.MintKey(context.Background(), uuid.New(), "late", &late, nil); !errors.Is(err, ErrKeyExpiryTooFar) {
 				t.Errorf("MintKey = %v, want ErrKeyExpiryTooFar", err)
 			}
 			if err := ts.CreateOAuthAPIKey(context.Background(), uuid.New(), "late", "raw", late, "oauth"); !errors.Is(err, ErrKeyExpiryTooFar) {

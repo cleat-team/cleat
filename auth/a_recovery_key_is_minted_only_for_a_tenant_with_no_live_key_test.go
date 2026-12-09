@@ -138,7 +138,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 
 		t.Run("a tenant that can still act for itself is refused, and writes nothing", func(t *testing.T) {
 			tenant := f.tenant()
-			own, _, err := f.ts.MintKey(ctx, tenant, "the tenant's own key", nil)
+			own, _, err := f.ts.MintKey(ctx, tenant, "the tenant's own key", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,7 +156,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 
 		t.Run("a tenant whose only keys are revoked or expired is the case it exists for", func(t *testing.T) {
 			tenant := f.tenant()
-			revoked, _, err := f.ts.MintKey(ctx, tenant, "revoked", nil)
+			revoked, _, err := f.ts.MintKey(ctx, tenant, "revoked", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -165,7 +165,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			soon := time.Now().Add(time.Hour)
-			expired, _, err := f.ts.MintKey(ctx, tenant, "expired", &soon)
+			expired, _, err := f.ts.MintKey(ctx, tenant, "expired", &soon, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,7 +231,7 @@ func TestARecoveryKeyIsMintedOnlyForATenantWithNoLiveKey(t *testing.T) {
 
 		t.Run("a recovery for one tenant writes no row for another", func(t *testing.T) {
 			a, b := f.tenant(), f.tenant()
-			ownB, _, err := f.ts.MintKey(ctx, b, "b's own key", nil)
+			ownB, _, err := f.ts.MintKey(ctx, b, "b's own key", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -304,7 +304,7 @@ func TestARecoveryMintRacesAreDecidedUnderTheTenantsRowLock(t *testing.T) {
 		t.Run("the tenant minting its own key while a recovery runs: the recovery never overrides a tenant that has a key", func(t *testing.T) {
 			for round := 0; round < rounds; round++ {
 				tenant := f.tenant()
-				own, _, err := f.ts.MintKey(ctx, tenant, "held throughout", nil)
+				own, _, err := f.ts.MintKey(ctx, tenant, "held throughout", nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -324,7 +324,7 @@ func TestARecoveryMintRacesAreDecidedUnderTheTenantsRowLock(t *testing.T) {
 					defer done.Done()
 					ready.Done()
 					start.Wait()
-					_, _, mintErr = f.ts.MintKey(ctx, tenant, "the tenant's second", nil)
+					_, _, mintErr = f.ts.MintKey(ctx, tenant, "the tenant's second", nil, nil)
 				}()
 				ready.Wait()
 				start.Done()
@@ -345,7 +345,7 @@ func TestARecoveryMintRacesAreDecidedUnderTheTenantsRowLock(t *testing.T) {
 			var recovered, refusedRounds int
 			for round := 0; round < rounds; round++ {
 				tenant := f.tenant()
-				own, _, err := f.ts.MintKey(ctx, tenant, "the last key", nil)
+				own, _, err := f.ts.MintKey(ctx, tenant, "the last key", nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

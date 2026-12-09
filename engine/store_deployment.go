@@ -130,15 +130,29 @@ func (s *PostgresStore) ResolveTenantFromAPIKey(ctx context.Context, keyHash []b
 }
 
 // ResolveAPIKey is ResolveTenantFromAPIKey plus the key's own id (cleat#3623), the one statement both
-// answer through, so the expiry and disabled clauses are written once. It satisfies auth.KeyResolver.
+// answer through. It satisfies auth.KeyResolver, and answers through ResolveAPIKeyGrant, dropping the grant.
 func (s *PostgresStore) ResolveAPIKey(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, err error) {
+	tenantID, keyID, _, _, _, _, err = s.ResolveAPIKeyGrant(ctx, keyHash)
+	return tenantID, keyID, err
+}
+
+// ResolveAPIKeyGrant is ResolveAPIKey plus the key's act_on_behalf grant (cleat#4514 S3), read in the same
+// statement. It satisfies auth.GrantResolver; the grant comes back as plain values because auth and engine
+// import neither each other. actOnBehalf is false for a key with no grant (a NULL or false flag).
+func (s *PostgresStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error) {
+	var (
+		flag    sql.NullBool
+		gIssuer sql.NullString
+		gAud    sql.NullString
+		gMaxAge sql.NullInt64
+	)
 	err = s.db.QueryRowContext(ctx,
-		`SELECT tenant_id, key_id FROM admin.tenant_api_keys
-		 WHERE key_hash = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, keyHash).Scan(&tenantID, &keyID)
+		`SELECT tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys
+		 WHERE key_hash = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, keyHash).Scan(&tenantID, &keyID, &flag, &gIssuer, &gAud, &gMaxAge)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, err
+		return uuid.Nil, uuid.Nil, false, "", "", 0, err
 	}
-	return tenantID, keyID, nil
+	return tenantID, keyID, flag.Valid && flag.Bool, gIssuer.String, gAud.String, gMaxAge.Int64, nil
 }
 
 // LoadWorkflowConfig returns configuration for a workflow definition.

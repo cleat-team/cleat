@@ -2819,6 +2819,8 @@ func main() {
 	}
 
 	if *apiAddr != "" {
+		subjectVerifier := subjectTokenVerifierFrom(plugList)
+		slog.Info("subject-token verifier", "available", subjectVerifier != nil)
 		api := &apiServer{
 			store:                  store,
 			worker:                 w,
@@ -2835,6 +2837,7 @@ func main() {
 			tenantCreationGuard:    creationGuard,
 			schema:                 *schemaName,
 			keys:                   authResolver,
+			subjectVerifier:        subjectVerifier,
 
 			maxStreamPollReaders: *maxStreamPollReadersFlag,
 			streamPollInterval:   *streamPollIntervalFlag,

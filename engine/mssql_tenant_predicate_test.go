@@ -396,11 +396,13 @@ var tenantPredicateAllowlist = map[string]stmtExemption{
 	// Digest moved when cleat#3623 added key_id to the projection, so the middleware can record
 	// WHICH key authenticated a request. Same statement, same reason (mustNotScope), text only. The
 	// engine store's function is now ResolveAPIKey: ResolveTenantFromAPIKey answers through it.
-	"tenant_store.go:resolveAPIKeyStmt#e27b83837841": {
+	// Moved again when cleat#4514 added the four act_on_behalf grant columns to the projection; same statement,
+	// same reason, text only. The function is now ResolveAPIKeyGrant, which ResolveAPIKey answers through.
+	"tenant_store.go:resolveAPIKeyStmt#e197638c4742": {
 		SQL:    "select lower(convert(nvarchar(36), tenant_id)), lower(convert(nvarchar(36), ke",
 		Reason: mustNotScope,
 	},
-	"mssql_deployment.go:ResolveAPIKey#e27b83837841": {
+	"mssql_deployment.go:ResolveAPIKeyGrant#e197638c4742": {
 		SQL:    "select lower(convert(nvarchar(36), tenant_id)), lower(convert(nvarchar(36), ke",
 		Reason: mustNotScope,
 	},

@@ -2344,25 +2344,50 @@ type keyIDResolver interface {
 	ResolveAPIKey(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, err error)
 }
 
+// keyGrantResolver is keyIDResolver plus the key's act_on_behalf grant (cleat#4514 S3): the engine-side
+// spelling of auth.GrantResolver's method, repeated for the same reason.
+type keyGrantResolver interface {
+	ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error)
+}
+
 // ResolveAPIKey is ResolveTenantFromAPIKey plus the key's own id (cleat#3623), asked of the shards in
 // the same order. A shard whose store cannot name the key still resolves the tenant, with a nil key id,
-// which the middleware reads as "no subject" -- the behaviour before this existed.
+// which the middleware reads as "no subject" -- the behaviour before this existed. It answers through
+// ResolveAPIKeyGrant, dropping the grant.
 func (s *ShardedStore) ResolveAPIKey(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, err error) {
+	tenantID, keyID, _, _, _, _, err = s.ResolveAPIKeyGrant(ctx, keyHash)
+	return tenantID, keyID, err
+}
+
+// ResolveAPIKeyGrant is ResolveAPIKey plus the key's act_on_behalf grant (cleat#4514 S3), asked of the
+// shards in the same order. It satisfies auth.GrantResolver.
+//
+// A shard whose store cannot load a grant falls back to the key-id and then the tenant-only paths, with NO
+// grant: that is the behaviour before this existed, and a key with no grant refuses a subject token. A shard
+// whose grant statement ERRORS is a failed resolution for that shard, never "no grant": the grant arrives in
+// the same row as the key, so there is no second query that could fail into a grant-less answer.
+func (s *ShardedStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error) {
 	s.mu.RLock()
 	shards := s.shards
 	s.mu.RUnlock()
 	for _, shard := range shards {
+		if gr, ok := shard.Store.(keyGrantResolver); ok {
+			if tid, kid, on, iss, aud, age, err := gr.ResolveAPIKeyGrant(ctx, keyHash); err == nil {
+				return tid, kid, on, iss, aud, age, nil
+			}
+			continue
+		}
 		if kr, ok := shard.Store.(keyIDResolver); ok {
 			if tid, kid, err := kr.ResolveAPIKey(ctx, keyHash); err == nil {
-				return tid, kid, nil
+				return tid, kid, false, "", "", 0, nil
 			}
 			continue
 		}
 		if tid, err := shard.Store.ResolveTenantFromAPIKey(ctx, keyHash); err == nil {
-			return tid, uuid.Nil, nil
+			return tid, uuid.Nil, false, "", "", 0, nil
 		}
 	}
-	return uuid.Nil, uuid.Nil, fmt.Errorf("tenant not found for API key")
+	return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("tenant not found for API key")
 }
 
 // AdminForceComplete marks a workflow as done, bypassing worker ownership.

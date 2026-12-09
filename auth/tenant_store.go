@@ -264,10 +264,24 @@ func (s *TenantStore) ResolveTenantFromAPIKey(ctx context.Context, keyHash []byt
 }
 
 // ResolveAPIKey is ResolveTenantFromAPIKey plus the key's own id (cleat#3623), which the middleware
-// records as the request's subject. It is the one statement for both: ResolveTenantFromAPIKey answers
-// through it, so the tenant and the key id can never come from two lookups that disagree, and the
-// expiry and disabled clauses below are written once.
+// records as the request's subject. It answers through ResolveAPIKeyGrant, the one statement, so the
+// tenant, the key id and the grant can never come from lookups that disagree, and the expiry and disabled
+// clauses are written once. It drops the grant.
 func (s *TenantStore) ResolveAPIKey(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, err error) {
+	tenantID, keyID, _, _, _, _, err = s.ResolveAPIKeyGrant(ctx, keyHash)
+	return tenantID, keyID, err
+}
+
+// ResolveAPIKeyGrant is ResolveAPIKey plus the key's act_on_behalf grant (cleat#4514 S3), read in the same
+// statement. It satisfies GrantResolver. actOnBehalf is false for a key with no grant, whatever the other
+// three values hold (a NULL column scans as its zero value).
+func (s *TenantStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error) {
+	var (
+		flag    sql.NullBool
+		gIssuer sql.NullString
+		gAud    sql.NullString
+		gMaxAge sql.NullInt64
+	)
 	// SQL Server returns UNIQUEIDENTIFIER in a byte order the uuid package does
 	// not scan directly, so BOTH columns are converted in the projection and parsed
 	// here -- the same shape as MSSQLStore.ResolveAPIKey (engine/mssql_deployment.go).
@@ -276,24 +290,24 @@ func (s *TenantStore) ResolveAPIKey(ctx context.Context, keyHash []byte) (tenant
 	// raw column.
 	if s.dialect == DialectMSSQL {
 		var rawTenant, rawKey string
-		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rawTenant, &rawKey); err != nil {
-			return uuid.Nil, uuid.Nil, err
+		if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&rawTenant, &rawKey, &flag, &gIssuer, &gAud, &gMaxAge); err != nil {
+			return uuid.Nil, uuid.Nil, false, "", "", 0, err
 		}
 		tenantID, err := uuid.Parse(rawTenant)
 		if err != nil {
-			return uuid.Nil, uuid.Nil, fmt.Errorf("resolve tenant from api key: parse tenant uuid: %w", err)
+			return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("resolve tenant from api key: parse tenant uuid: %w", err)
 		}
 		keyID, err := uuid.Parse(rawKey)
 		if err != nil {
-			return uuid.Nil, uuid.Nil, fmt.Errorf("resolve tenant from api key: parse key uuid: %w", err)
+			return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("resolve tenant from api key: parse key uuid: %w", err)
 		}
-		return tenantID, keyID, nil
+		return tenantID, keyID, flag.Valid && flag.Bool, gIssuer.String, gAud.String, gMaxAge.Int64, nil
 	}
 
-	if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&tenantID, &keyID); err != nil {
-		return uuid.Nil, uuid.Nil, err
+	if err := s.db.QueryRowContext(ctx, resolveAPIKeyStmt(s.dialect), keyHash).Scan(&tenantID, &keyID, &flag, &gIssuer, &gAud, &gMaxAge); err != nil {
+		return uuid.Nil, uuid.Nil, false, "", "", 0, err
 	}
-	return tenantID, keyID, nil
+	return tenantID, keyID, flag.Valid && flag.Bool, gIssuer.String, gAud.String, gMaxAge.Int64, nil
 }
 
 // resolveAPIKeyStmt mirrors createAPIKeyStmt: same table per dialect, same
@@ -310,11 +324,11 @@ func resolveAPIKeyStmt(dialect string) string {
 	case DialectMySQL:
 		// No admin schema: schema and database are one namespace in MySQL, and
 		// the keys live in the base database the DSN names.
-		return `SELECT tenant_id, key_id FROM tenant_api_keys WHERE key_hash = ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6))`
+		return `SELECT tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM tenant_api_keys WHERE key_hash = ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6))`
 	case DialectMSSQL:
-		return `SELECT LOWER(CONVERT(NVARCHAR(36), tenant_id)), LOWER(CONVERT(NVARCHAR(36), key_id)) FROM admin.tenant_api_keys WHERE key_hash = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`
+		return `SELECT LOWER(CONVERT(NVARCHAR(36), tenant_id)), LOWER(CONVERT(NVARCHAR(36), key_id)), act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE key_hash = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`
 	default:
-		return `SELECT tenant_id, key_id FROM admin.tenant_api_keys WHERE key_hash = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
+		return `SELECT tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE key_hash = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
 	}
 }
 
