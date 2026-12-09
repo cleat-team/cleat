@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -327,12 +328,19 @@ func (h *handedOutSet) record(name, base string) {
 	h.base = base
 }
 
+// suiteDatabaseAdmin is the one method the drop loop needs from *sql.DB, so a
+// test can make a DROP fail without a server.
+type suiteDatabaseAdmin interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
 // DropThisRunsSuiteDatabases drops every suite database SuiteTestDB handed out
 // in this process: from a TestMain after m.Run, or a t.Cleanup. It does nothing
 // and does not connect if none was handed out. It terminates each database's
 // other sessions first (the databases are this process's own), then drops. It
-// returns the first error; callers report it and do not change the exit code
-// for it.
+// returns every error, joined; a name whose DROP failed stays handed out, so a
+// second call retries it. Callers report the error and do not change the exit
+// code for it.
 func DropThisRunsSuiteDatabases() error {
 	handedOut.mu.Lock()
 	var names []string
@@ -352,21 +360,29 @@ func DropThisRunsSuiteDatabases() error {
 	}
 	defer admin.Close()
 
-	var first error
+	return handedOut.dropEach(admin, names)
+}
+
+// dropEach terminates each name's other sessions and drops it, removing it
+// from h only when the DROP succeeded. A name whose DROP failed stays in h, so
+// a later call retries it. It returns every error, joined; nil if none.
+func (h *handedOutSet) dropEach(admin suiteDatabaseAdmin, names []string) error {
+	var errs []error
 	for _, n := range names {
 		if !runDatabaseName.MatchString(n) {
 			continue // cannot happen; never interpolate a name we did not mint
 		}
-		if _, err := admin.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, n); err != nil && first == nil {
-			first = fmt.Errorf("terminating sessions of %s: %w", n, err)
+		// Not fatal to the DROP: a session that survives makes the DROP fail, and that is reported below.
+		if _, err := admin.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, n); err != nil {
+			errs = append(errs, fmt.Errorf("terminating sessions of %s: %w", n, err))
 		}
-		if _, err := admin.Exec(`DROP DATABASE IF EXISTS ` + n); err != nil && first == nil {
-			first = fmt.Errorf("dropping %s: %w", n, err)
-			continue
+		if _, err := admin.Exec(`DROP DATABASE IF EXISTS ` + n); err != nil {
+			errs = append(errs, fmt.Errorf("dropping %s: %w", n, err))
+			continue // keep n in h: it still exists
 		}
-		handedOut.mu.Lock()
-		delete(handedOut.names, n)
-		handedOut.mu.Unlock()
+		h.mu.Lock()
+		delete(h.names, n)
+		h.mu.Unlock()
 	}
-	return first
+	return errors.Join(errs...)
 }

@@ -99,11 +99,12 @@ func TestDDConfigIsScopedToItsTenant(t *testing.T) {
 	mine := uuid.MustParse("11112222-0000-4000-8000-00000000aaaa")
 	theirs := uuid.MustParse("33334444-0000-4000-8000-00000000bbbb")
 
-	// START FROM EMPTY TABLES. testutil.SuiteTestDB hands back a database that
-	// PERSISTS between runs, so a second invocation sees the first one's rows:
-	// dd_config accumulates two per run and plugin_lease's primary key
-	// collides. Measured, not predicted -- this test passed on its first run and
-	// failed on its second with "saw 3 rows, want 1" and a duplicate key.
+	// START FROM EMPTY TABLES. testutil.SuiteTestDB hands back a database shared
+	// by every test in this process, including each -count iteration (before
+	// cleat#4462 it also PERSISTED between runs), so a second iteration sees the
+	// first one's rows: dd_config accumulates two per iteration and
+	// plugin_lease's primary key collides. Measured before cleat#4462, not
+	// predicted -- this test passed on its first run and failed on its second with "saw 3 rows, want 1" and a duplicate key.
 	//
 	// This is the same defect the auditlog conversion hit one PR earlier. I
 	// found it there, wrote it into that commit message, and reproduced it in

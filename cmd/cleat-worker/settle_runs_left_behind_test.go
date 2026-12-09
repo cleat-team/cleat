@@ -23,8 +23,9 @@ func TestSettleRunsLeftBehindTerminatesWhatTheTestAddedAndNothingElse(t *testing
 	running := fmt.Sprintf("settle-added-running-%d", stamp)
 
 	// A run's payload row has a foreign key to a deployed definition. The name
-	// is unique per run: the database persists, and a definition with an open
-	// run is not replaced (cleat#3497).
+	// is unique per run: the database is reused by every -count iteration of
+	// this test in this process (before cleat#4462 it also persisted between
+	// runs), and a definition with an open run is not replaced (cleat#3497).
 	defName := fmt.Sprintf("settle-probe-%d", stamp)
 	if err := engine.NewPostgresStore(db).DeployWorkflowDef(ctx, &engine.WorkflowDef{
 		Name: defName, Version: 1, WASMBytes: []byte{0x00, 0x61, 0x73, 0x6d}, ABIVersion: 1, MinVersion: 1,

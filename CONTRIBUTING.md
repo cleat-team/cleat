@@ -449,9 +449,12 @@ cd crates/cleat-sdk && cargo test
 > fixed (`cleat_test_<suite>`), so a long-lived local server kept an earlier
 > run's rows and deployed definitions and a later run failed on state it never
 > created (cleat#2214 was the same class). Now `cmd/cleat-worker` drops its
-> databases at the end of a clean run, and any other run's databases are
-> swept by the next `SuiteTestDB` once they are over six hours old and have no
-> session attached. A fixed-name database left by a run before that change is
+> databases at the end of a run that exited 0 and whose ready-run scans both
+> looked, and any other run's databases (a failed run's are kept as evidence)
+> are swept by the next `SuiteTestDB` on that server once they are over six
+> hours old and have no session attached. To keep one longer, hold a session
+> open on it (the sweep never drops a database with a session attached) or
+> rename it out of the `cleat_test_<suite>_r<unix>_<tag>` pattern. A fixed-name database left by a run before that change is
 > never swept; drop it by hand once.
 
 ## Proving a test can fail
