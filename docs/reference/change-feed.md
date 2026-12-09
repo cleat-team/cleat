@@ -87,29 +87,37 @@ Delivery is **at least once, and on PostgreSQL a run's changes can arrive out of
 A consumer applies each row of a run like this:
 
 ```python
-proj = {}    # run_id -> {"change_seq", "status", "state"}
-gone = {}    # run_id -> change_seq of the tombstone that removed it
+from datetime import timedelta
+WINDOW = timedelta(days=7)   # no longer than the feed's retention (cleatctl change-feed set-retention)
 
-def apply(row):
-    run, seq = row["run_id"], row["change_seq"]
+proj = {}    # run_id -> {"change_seq", "status", "state"}
+gone = {}    # run_id -> (change_seq, changed_at) of the tombstone that removed it
+
+def apply(row):                 # changed_at parsed to a datetime
+    run, seq, at = row["run_id"], row["change_seq"], row["changed_at"]
     if row["kind"] == "deleted":
         proj.pop(run, None)                     # unconditional: no state_version, no comparison
-        gone[run] = max(gone.get(run, 0), seq)
+        if run not in gone or seq > gone[run][0] or at - gone[run][1] > WINDOW:
+            gone[run] = (seq, at)               # a record older than WINDOW is an earlier incarnation of a reused id
         return
-    if run in gone:
-        if row["kind"] == "created":
-            del gone[run]                       # after a tombstone, a created row clears it (design section 5)
-        elif seq < gone[run]:
+    if run in gone:                             # a created row is compared like any other (cleat#4720)
+        tomb_seq, tomb_at = gone[run]
+        if seq < tomb_seq and at - tomb_at <= WINDOW:
             return                              # older than the tombstone: the run stays removed
+        del gone[run]                           # past the tombstone, or past WINDOW: the run id lives again
     if run in proj and seq <= proj[run]["change_seq"]:
         return                                  # an older or repeated change, a created row included
     proj[run] = row                             # the later change wins, whatever order it arrived in
+
+def prune(now):                                 # now: the latest delivered changed_at, so one clock
+    for run in [r for r, (_, t) in gone.items() if now - t > WINDOW]:
+        del gone[run]                           # bounds the records' storage; apply does not need it
 ```
 
 * A deletion is applied without any comparison (MEASURED by `TestTheConsumerRuleOnChangeSeq`, subtest "a deletion is applied unconditionally and carries no state").
-* On PostgreSQL, a `created` row is compared by `change_seq` like any other row. On MySQL, where order is commit order, the inversion below cannot occur (UNMEASURED, inferred from migration 018). The feed can deliver a run's `created` row after a `changed` row with a higher `change_seq`: a transaction that wrote something else first holds the lower transaction id, then changes the run once its creation has committed (INFERRED from the trigger in migration `016_the_change_feed_is_written_by_triggers.sql`, which takes `change_seq` under the run's head-row lock, and from the feed's transaction-id order; not measured: `TestAnInvertedPairOnOneRunConvergesToTheLaterChange` inverts two `changed` rows).
-* A change that arrives after its run's tombstone, with a lower `change_seq`, does not bring the run back (MEASURED by the same subtest of `TestTheConsumerRuleOnChangeSeq`). A `created` row after a tombstone clears the tombstone record (design section 5) and is then compared like any other row, so it is applied: the tombstone already removed the run from the projection. No test measures that comparison: the test's consumer applies a `created` row without one, and its `created` row is an earlier change relabelled. The ordering in the bullet above could also deliver a tombstone before its run's `created` row, and this rule would then bring a deleted run back (INFERRED, as above; not measured). Design section 5 says an inverted older change cannot be a `created` row (also INFERRED there), so the two readings disagree and neither is measured. Tracked in cleat#4720.
-* The consumer keeps one `(run_id, change_seq)` entry per deleted run until a `created` row or a resync clears it (INFERRED from the design, section 5; not measured).
+* On PostgreSQL, a `created` row is compared by `change_seq` like any other row, and the feed can deliver it after a later change of its own run. A transaction that wrote something else first holds the lower transaction id and then changes the run once its creation has committed: the feed delivered the run's `changed` row at `change_seq` 2 (transaction id 772) before its `created` row at `change_seq` 1 (transaction id 773), and the `created` row's `changed_at` was 3.8 ms after the `changed` row's. MEASURED by `TestACreatedRowDeliveredAfterALaterChangeDoesNotMoveTheRunBack` on 2026-12-09, which builds exactly that interleaving against PostgreSQL 16 and fails a consumer that applies the `created` row without comparing it. Re-derive with `go test ./engine/ -run '^TestACreatedRowDelivered' -count=1 -v`, with a PostgreSQL DSN set. Whether an engine write path produces it: none identified (READ, not measured). The search was bounded and did not read every transaction site in the store: the ones that write and later update or delete runs chosen by a predicate, where they could meet a run created inside their own lifetime, were the retention delete batches select first and delete runs older than a cutoff, the parent-close cascade runs each step in its own transaction on the ids its first statement returned, and re-replay changes one named run. The rule does not depend on that result: any writer can do it, an operator's SQL or a library caller's multi-statement transaction included. On MySQL, where order is commit order, the inversion cannot occur (UNMEASURED, inferred from migration 018).
+* A change that arrives after its run's tombstone, with a lower `change_seq`, does not bring the run back (MEASURED by the same subtest of `TestTheConsumerRuleOnChangeSeq`), and neither does a `created` row. The feed delivered a tombstone (`change_seq` 2) before its run's `created` row (`change_seq` 1), and a consumer that applies a `created` row without comparing it brought the deleted run back (MEASURED by `TestACreatedRowDeliveredAfterItsRunsTombstoneDoesNotBringItBack`; the `created` row's `changed_at` was 3.5 ms after the tombstone's). A row **past** the tombstone, with a higher `change_seq` or a `changed_at` more than `WINDOW` after it, is applied and clears the record (MEASURED at the consumer with constructed rows by `TestTheConsumerRuleOnChangeSeq` and `TestTheReferenceConsumerClearsATombstoneRecordOnlyPastItOrPastItsWindow`). The tombstone's `created_at` was null in that measurement (the stored `run_created_at` was NULL), so a `created` row cannot be told from a stale one by comparing it with the run's creation time. Design section 5 states the same rule.
+* The consumer keeps one `(change_seq, changed_at)` record per deleted run until a row past it, a resync or `WINDOW` clears it, and `prune` drops the ones older than `WINDOW` (the page's own code, MEASURED by `TestTheReferenceConsumerClearsATombstoneRecordOnlyPastItOrPastItsWindow`). **Why the record expires.** A run id the engine creates is generated, and every caller in `cmd/` and `engine/` passes none, so a reused id comes only from a library caller of `StartNewRun` or `StartChildWorkflowAtomic` that supplies one (READ). Such a run restarts at `change_seq` 1 once the sweeper has removed its tombstone's head, which it does only after the retention (READ). A consumer that compares a `created` row against the record by `change_seq` alone, with no window, drops that run's rows silently and with no `410` (MEASURED at the consumer with constructed rows: the test's "past the window" case fails without the window). `WINDOW` no longer than the retention clears it (INFERRED, UNMEASURED end to end). **Two limits**, both INFERRED and UNMEASURED: a deleting transaction that ran longer than `WINDOW` can let a stale row through, because the stale row's `changed_at` is at most that transaction's duration after the tombstone's; and the feed does not tell the consumer its retention, so an operator who shortens the retention below the consumer's `WINDOW` reopens the silent drop for a reused id.
 
 ## Errors
 
