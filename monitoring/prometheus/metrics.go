@@ -137,6 +137,7 @@ type Metrics struct {
 
 	// --- Int64Gauges ---
 	queueDepth                   metric.Int64Gauge
+	concurrencySlotsInUse        metric.Int64Gauge
 	retentionLastRunTimestamp    metric.Int64Gauge
 	backgroundLoopItemsProcessed metric.Int64Gauge
 	freshStepCountGauge          metric.Int64Gauge
@@ -784,6 +785,17 @@ func New(cfg Config) (*Metrics, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cleat_queue_depth: %w", err)
 	}
+
+	m.concurrencySlotsInUse, err = meter.Int64Gauge(
+		"cleat_concurrency_slots_in_use",
+		metric.WithDescription("Runs occupying a concurrency slot on this worker: in flight minus held. A woken run waiting for its slot counts; a held run and a claim still being made do not. Read against cleat_concurrency_limit, which it can exceed when the limit drops under memory pressure. Refreshed each dispatch tick: within --poll at capacity, up to --idle-pass-period when idle"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_concurrency_slots_in_use: %w", err)
+	}
+	// 0 from startup: the exporter writes an instrument only after its first measurement (see StartResidentSeriesAtZero), so without this a worker whose
+	// dispatch loop has not ticked has no series, and "no slots in use" cannot be told from "not exported" (cleat#4665).
+	m.SetConcurrencySlotsInUse(context.Background(), 0)
 
 	m.retentionLastRunTimestamp, err = meter.Int64Gauge(
 		"cleat_retention_last_run_timestamp",
@@ -1783,6 +1795,13 @@ func (m *Metrics) RecordWorkflowMemoryEstimate(ctx context.Context, tenantID, de
 func (m *Metrics) SetQueueDepth(ctx context.Context, depth int64, extraAttrs ...attribute.KeyValue) {
 	attrs := m.mergeAttrs(extraAttrs...)
 	m.queueDepth.Record(ctx, depth, metric.WithAttributes(attrs...))
+}
+
+// SetConcurrencySlotsInUse records the runs occupying a concurrency slot (in flight minus held). The dispatch loop calls it on every tick, beside
+// RecordConcurrencyLimit, and on every pass of its drain branch, which skips the tick (cleat#4665).
+func (m *Metrics) SetConcurrencySlotsInUse(ctx context.Context, n int64, extraAttrs ...attribute.KeyValue) {
+	attrs := m.mergeAttrs(extraAttrs...)
+	m.concurrencySlotsInUse.Record(ctx, n, metric.WithAttributes(attrs...))
 }
 
 // SetRetentionLastRunTimestamp sets the retention last run timestamp gauge.
