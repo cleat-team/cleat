@@ -83,7 +83,8 @@ Key properties:
   (500ms to 3s at the default); when claiming across tenants (PostgreSQL, SQL
   Server) it counts completed passes over the tenant list and tops out at
   `--idle-pass-period` (30s), see `docs/reference/worker-config.md`. `--idle-pass-period` applies to PostgreSQL and SQL Server. It has no effect on MySQL, which is single-tenant and claims only its own tenant. It resets
-  when work is found, or when a timer this worker suspended comes due (cleat#4491).
+  when work is found, when a timer this worker suspended comes due (cleat#4491), or when this
+  worker's own API accepts a signal (cleat#4507).
 - **Two-phase claim**: `ClaimStickyWorkflows` first (fast path on
   `idx_instances_sticky`), then `ClaimWorkflows` to fill remaining capacity.
 
