@@ -526,6 +526,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -658,6 +659,36 @@ const (
 	// value moves.
 	runOutcomeFailed
 )
+
+// moduleNotFoundHint is appended to a component run's failure when the guest
+// raised ModuleNotFoundError (cleat#4356). A componentize-py component carries
+// only the modules that were imported when it was built, so a module a workflow
+// imports for the first time inside a function body can be absent at run time.
+// The guest's own text names the module but not that cause, and no reading of
+// the workflow's source shows it. Moving the import to the top level makes the
+// build see it, and a module that cannot be included then fails the build, which
+// says so. The wording agrees with the Python SDK's vet warning
+// (python-sdk/cleat_sdk/vet.py, WARN_FUNCTION_IMPORT).
+const moduleNotFoundHint = " (hint: the module was not imported when the component was built, " +
+	"so it may not be in the component; import it at the top level of the workflow module)"
+
+// withModuleNotFoundHint returns guestText unchanged unless the guest raised
+// ModuleNotFoundError, in which case it returns guestText followed by
+// moduleNotFoundHint. The guest's text is always the verbatim prefix: the hint
+// is an addition, never a replacement.
+//
+// "Raised" is read from the text's own shape: the Python entry wrapper writes a
+// failure as "<type name>: <message>", or just "<type name>" when the message is
+// empty (python-sdk/cleat_sdk/entry.py). Matching that prefix, rather than the
+// name anywhere in the text, keeps the hint off a workflow that catches a
+// ModuleNotFoundError and re-raises something else around it.
+func withModuleNotFoundHint(guestText string) string {
+	const kind = "ModuleNotFoundError"
+	if guestText != kind && !strings.HasPrefix(guestText, kind+":") {
+		return guestText
+	}
+	return guestText + moduleNotFoundHint
+}
 
 // componentCallRun calls the world's `run` export and decodes its `run-outcome`.
 //
@@ -1846,7 +1877,7 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 		// reader hunting a memory fault. The wrapper has already run the
 		// registered defers on its way out.
 		return nil, &GuestReturnedError{
-			Err: fmt.Errorf("host: component export %q failed: %s", entryPoint, resultStr),
+			Err: fmt.Errorf("host: component export %q failed: %s", entryPoint, withModuleNotFoundHint(resultStr)),
 		}
 	}
 
