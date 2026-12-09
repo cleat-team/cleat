@@ -60,16 +60,27 @@ either -- it need not match the artifact's filename at all.
 
 ### On MySQL or SQL Server, use `deploy-workflow` (or `cleatctl deploy workflow`)
 
-The `cleat deploy` command on this page is **PostgreSQL-only**, and it says so rather than failing
-partway through. If your database is MySQL or SQL Server, deploy with one of these instead — both
-accept `--driver postgres|mysql|mssql` and apply the same version and plugin checks:
+The `cleat deploy` command on this page is **PostgreSQL-only**. Given a MySQL connection string in
+the usual `user:password@tcp(host:3306)/db` or `mysql://…` form, or a `sqlserver://…`, `mssql://…` or
+`jdbc:sqlserver:` URL, it refuses before connecting. The message names the dialect, suggests
+`deploy-workflow --driver mysql` (or `--driver mssql`), and asks you to point `--db` /
+`CLEAT_DATABASE_URL` at a PostgreSQL connection string instead.
+
+It recognises only those forms. Others, such as a unix-socket MySQL DSN
+(`user:password@unix(/path)/db`) or `user@/db`, are not recognised: they reach the PostgreSQL driver
+and fail with its message, for example `missing "=" after "…" in connection info string`, which does
+not name the dialect. An ADO-style SQL Server string is not recognised either, and what it fails
+with depends on the host. So do not rely on the refusal to tell you which database you pointed it at.
+
+If your database is MySQL or SQL Server, deploy with one of these instead — both accept
+`--driver postgres|mysql|mssql` and apply the same version and plugin checks:
 
 ```bash
 # Standalone command; works on all three dialects.
 deploy-workflow --driver mysql --db "$CLEAT_DATABASE_URL" place_order ./out/place_order.wasm
 
 # cleatctl: 'deploy workflow' and 'versions' work on all three; 'deploy plugin' is still
-# PostgreSQL-only and refuses with a message saying so.
+# PostgreSQL-only and, with -driver set as here, refuses with a message saying so.
 cleatctl -driver mssql -db "$CLEAT_DATABASE_URL" deploy workflow place_order ./out/place_order.wasm
 ```
 
