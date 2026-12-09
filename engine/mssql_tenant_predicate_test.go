@@ -207,6 +207,16 @@ var tenantPredicateAllowlist = map[string]stmtExemption{
 		SQL:    "update workflow_instances set heartbeat_at = sysutcdatetime() where id = @p1 a",
 		Reason: scopedByCaller,
 	},
+	// cleat#4167: the event-write failure counter's two statements are fenced on (id, assigned_to, generation) exactly as heartbeatOnce is, and are called on the
+	// store the worker opened for the run's own tenant, so the caller scopes them for the same reason.
+	"event_write_failure_counter.go:noteEventWriteFailureOnce#b9c3e50bf527": {
+		SQL:    "declare @t table (n bigint); update workflow_instances set write_failure_suspe",
+		Reason: scopedByCaller,
+	},
+	"event_write_failure_counter.go:ClearEventWriteFailures#bad8b595e394": {
+		SQL:    "update workflow_instances set write_failure_suspends = 0 where id = @p1 and as",
+		Reason: scopedByCaller,
+	},
 	// cleat#2008: HeartbeatBatchFenced replaced BatchHeartbeat at the
 	// worker's one heartbeat-loop call site, and carries the same exemption
 	// for the same reason -- see the doc comment on HeartbeatBatchFenced in

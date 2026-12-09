@@ -5205,6 +5205,19 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	if suspended != nil {
 		finalStatus = "ready"
 		nextWakeAt = suspended.SuspendUntil
+		if suspended.EventWriteFailure != "" {
+			// A recorded event could not be written (cleat#4160): count it across the suspend, back off, and fail the run at the bound
+			// (cleat#4167). stop means the run was released, failed or handed over, and there is nothing left to finalize.
+			wake, stop := w.countEventWriteFailure(wf, execStore, suspended, newEvents, workflowStartTime, queryState)
+			if stop {
+				return
+			}
+			nextWakeAt = wake
+		} else if wf.WriteFailureSuspends == nil || *wf.WriteFailureSuspends != 0 {
+			// A clean segment ending 'ready'. Never on 'done': a finished run is never read again. nil means the claim did not read the
+			// count, and then it is cleared anyway: a missed reset would fail a healthy run.
+			w.clearEventWriteFailures(wf, execStore)
+		}
 	}
 
 	queryStart := time.Now()
@@ -5284,7 +5297,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 			w.logger.InfoContext(context.Background(), "TIMING: breakdown", "worker_id", w.id, "workflow_id", wf.ID, "total_ms", duration.Milliseconds(), "setup_ms", setupElapsed.Milliseconds(), "replay_ms", engineElapsed.Milliseconds(), "finalize_ms", finalizeElapsed.Milliseconds())
 		}
 	} else {
-		w.logger.InfoContext(context.Background(), "workflow suspended", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID, "reason", suspended.Reason, "wake_at", suspended.SuspendUntil)
+		w.logger.InfoContext(context.Background(), "workflow suspended", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID, "reason", suspended.Reason, "wake_at", nextWakeAt)
 	}
 }
 

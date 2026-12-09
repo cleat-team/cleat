@@ -261,6 +261,13 @@ var suspensionAssigns = map[string]string{
 	"call:w.timerNudge.at": "the suspension schedules a poll of an IDLE worker for the wake time it just wrote (cleat#4491), because a suspended run waits in the store and an idle worker only looks at its next backoff tick. " +
 		"A held run is not in the store: it wakes in-process from its own local timer at Until, so there is nothing for a poll to find and a hold schedules no nudge. When a hold ends in a suspension " +
 		"(evicted, or past the window) that run goes through this same path and the nudge is scheduled then",
+	"call:w.countEventWriteFailure": "the suspension adds one to the run's stored event-write failure count (cleat#4167) when the segment suspended because a recorded event could not be written, and fails the run at the bound. " +
+		"A hold never begins after a failed event write: canPark refuses through stopBeforeNewWork, which includes a set eventWriteFailure, so such a run is never held and always reaches this suspension. " +
+		"A hold does not count, because there is no failure to count",
+	"call:w.clearEventWriteFailures": "the suspension sets the stored count to zero after a clean segment that ends 'ready' (cleat#4167), so that the failures it counts are consecutive. A held run stays 'running' on this worker and ends its " +
+		"segments without suspending, and its count was already zero at its claim or is cleared by the first clean suspension that follows; a missed clear can only over-count by one segment",
+	"wake":                      "the next_wake_at that countEventWriteFailure returns (the engine's wake, or later: the backoff), assigned to nextWakeAt; see suspensionAssigns[nextWakeAt]",
+	"stop":                      "countEventWriteFailure's report that the run was released, failed or handed over, so the suspension has nothing left to finalize; a held run reaches neither",
 	"call:w.logger.InfoContext": "the 'workflow suspended' log line, which writes nothing to a store; a held run logs nothing at its hold, and the wake is visible in the held-run counters",
 }
 
@@ -275,6 +282,7 @@ var suspendResultFields = map[string]string{
 	"Reason":               "READ by the worker to choose the continue_as_new branch and to log; a hold is only ever of a timer or a signal wait (the kind refusal), never of continue_as_new",
 	"NewInput":             "READ by the worker for continue_as_new only, which is not a wait and is never held",
 	"NewVersion":           "READ by the worker for continue_as_new only, which is not a wait and is never held",
+	"EventWriteFailure":    "READ by the worker to count the failed event write across the suspension (cleat#4167); see suspensionAssigns[call:w.countEventWriteFailure]. A hold never begins after a failed event write (canPark -> stopBeforeNewWork)",
 	"Deferrals":            "not read from SuspendResult by the worker (the table is returned separately); see exemptFromHold[deferrals]",
 	"ContinueAsNewHandled": "continue_as_new only, which is not a wait and is never held",
 	"NewRunID":             "continue_as_new only, which is not a wait and is never held",

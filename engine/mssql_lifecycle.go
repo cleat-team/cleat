@@ -376,7 +376,8 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 			generation bigint NOT NULL,
 			priority int NOT NULL,
 			trace_id nvarchar(255) NULL,
-			pending_status nvarchar(32) NOT NULL
+			pending_status nvarchar(32) NOT NULL,
+			write_failure_suspends bigint NOT NULL
 		);
 		UPDATE workflow_instances WITH (READPAST)
 		SET status = 'running',
@@ -395,14 +396,15 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 		       INSERTED.error_code, INSERTED.error_op, INSERTED.generation,
 		       COALESCE(INSERTED.priority, 0),
 		       INSERTED.trace_id,
-		       COALESCE(INSERTED.pending_terminal_status, '')
+		       COALESCE(INSERTED.pending_terminal_status, ''),
+		       INSERTED.write_failure_suspends
 		  INTO @claimed
 		WHERE id IN (SELECT value FROM STRING_SPLIT(@p2, ','))
 		  AND tenant_id = @p3
 		  AND %s;
 		SELECT id, def_name, def_version, status, input, assigned_to, next_wake_at,
 		       tenant_uuid_text, created_at, error_code, error_op, generation,
-		       priority, trace_id, pending_status
+		       priority, trace_id, pending_status, write_failure_suspends
 		  FROM @claimed
 	`, mssqlClaimStep4Recheck), workerID, strings.Join(ids, ","), s.tenantID)
 	// Measured directly why the reset above cannot run inline here instead
@@ -435,10 +437,11 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 		var errorCode, errorOp sql.NullString
 		var traceID sql.NullString
 		var pendingTerminal sql.NullString
+		var writeFailureSuspends int64
 
 		if err := rows2.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status,
 			&inputStr, &wf.AssignedTo, &nextWakeAt, &tenantID, &createdAt, &errorCode, &errorOp, &wf.Generation, &wf.Priority, &traceID,
-			&pendingTerminal); err != nil {
+			&pendingTerminal, &writeFailureSuspends); err != nil {
 			return nil, fmt.Errorf("claim workflows scan: %w", err)
 		}
 		wf.TraceID = traceID.String
@@ -456,6 +459,7 @@ func (s *MSSQLStore) claimWorkflowsOnce(ctx context.Context, workerID string, li
 		wf.ErrorCode = errorCode.String
 		wf.ErrorOp = errorOp.String
 		wf.PendingTerminalStatus = pendingTerminal.String
+		wf.WriteFailureSuspends = &writeFailureSuspends
 		wfs = append(wfs, &wf)
 	}
 	// A lock-timeout can also surface here rather than at QueryContext, if
@@ -786,7 +790,8 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 			generation bigint NOT NULL,
 			priority int NOT NULL,
 			trace_id nvarchar(255) NULL,
-			pending_status nvarchar(32) NOT NULL
+			pending_status nvarchar(32) NOT NULL,
+			write_failure_suspends bigint NOT NULL
 		);
 		UPDATE workflow_instances
 		SET status = 'running',
@@ -823,7 +828,8 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		       INSERTED.error_code, INSERTED.error_op, INSERTED.generation,
 		       COALESCE(INSERTED.priority, 0),
 		       INSERTED.trace_id,
-		       COALESCE(INSERTED.pending_terminal_status, '')
+		       COALESCE(INSERTED.pending_terminal_status, ''),
+		       INSERTED.write_failure_suspends
 		  INTO @sticky
 		WHERE id IN (
 			SELECT id
@@ -846,7 +852,7 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		);
 		SELECT id, def_name, def_version, status, input, assigned_to, next_wake_at,
 		       tenant_uuid_text, created_at, error_code, error_op, generation,
-		       priority, trace_id, pending_status
+		       priority, trace_id, pending_status, write_failure_suspends
 		  FROM @sticky
 	`, workerID, tqParam, limit, s.tenantID)
 	if err != nil {
@@ -864,10 +870,11 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		var errorCode, errorOp sql.NullString
 		var traceID sql.NullString
 		var pendingTerminal sql.NullString
+		var writeFailureSuspends int64
 
 		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status,
 			&inputStr, &wf.AssignedTo, &nextWakeAt, &tenantID, &createdAt, &errorCode, &errorOp, &wf.Generation, &wf.Priority, &traceID,
-			&pendingTerminal); err != nil {
+			&pendingTerminal, &writeFailureSuspends); err != nil {
 			return nil, fmt.Errorf("claim sticky workflows scan: %w", err)
 		}
 		wf.TraceID = traceID.String
@@ -885,6 +892,7 @@ func (s *MSSQLStore) claimStickyWorkflowsOnce(ctx context.Context, workerID stri
 		wf.ErrorCode = errorCode.String
 		wf.ErrorOp = errorOp.String
 		wf.PendingTerminalStatus = pendingTerminal.String
+		wf.WriteFailureSuspends = &writeFailureSuspends
 		wfs = append(wfs, &wf)
 	}
 	if err := rows.Err(); err != nil {

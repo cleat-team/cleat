@@ -184,10 +184,8 @@ func TestTheChangeFeedMigrationAppliesOverADatabaseHoldingSealedRuns(t *testing.
 	}
 	t.Cleanup(func() { _ = lease.Close() })
 	id := newIntentWorkflow(t, ctx, store, "feed-forward")
-	wf, err := claimSpecific(t, ctx, store, id, "w-feed-forward")
-	if err != nil {
-		t.Fatalf("PRECONDITION FAILED: claim: %v", err)
-	}
+	// No claim here (cleat#4167): the claim reads write_failure_suspends, a column this database does not have until 026 is applied below, and nothing in this test
+	// needs the run to be claimed: the sealed state is written by hand and read back through ListQueryState.
 	// Not PublishQueryState: it writes query_state_digest (cleat#4553, slice 1b), a column this database does not have until 014 is applied below. The same seal, written by hand.
 	tcOld, err := enc.forTenant(DefaultTenantUUID)
 	if err != nil {
@@ -200,7 +198,6 @@ func TestTheChangeFeedMigrationAppliesOverADatabaseHoldingSealedRuns(t *testing.
 	if _, err := db.Exec(`UPDATE workflow_payloads SET query_state = $2 WHERE id = $1`, id, sealedOld); err != nil {
 		t.Fatalf("PRECONDITION FAILED: write the sealed state: %v", err)
 	}
-	_ = wf
 	var typ string
 	if err := db.QueryRow(`SELECT jsonb_typeof(query_state) FROM workflow_payloads WHERE id = $1`, id).Scan(&typ); err != nil {
 		t.Fatalf("PRECONDITION FAILED: reading the stored state: %v", err)

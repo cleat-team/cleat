@@ -559,6 +559,8 @@ func (e *Engine) executeWithBackend(
 			NewInput:     se.NewInput,
 			NewVersion:   se.NewVersion,
 			Deferrals:    session.deferrals,
+
+			EventWriteFailure: eventWriteFailureText(session.eventWriteFailure),
 		}
 		if se.Reason == "continue_as_new" && e.continueAsNewHandler != nil && !session.isReplay {
 			newEvents := session.history[len(replayHistory):]
@@ -766,6 +768,8 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 				NewInput:     se.NewInput,
 				NewVersion:   se.NewVersion,
 				Deferrals:    session.deferrals,
+
+				EventWriteFailure: eventWriteFailureText(session.eventWriteFailure),
 			}
 			if se.Reason == "continue_as_new" && e.continueAsNewHandler != nil && !session.isReplay {
 				// generation is 0 because the engine does not yet track generation
