@@ -132,7 +132,7 @@ about (`urls_joiners.ts`), raw labels only. A guest refusal where Node accepts i
 without the joiner is accepted, so a bidi refusal does not count; it fails unless the code point is in `joinerKnownLoud` (`0x200c`, a second joiner). **It compares the BMP in full and every 61st code point above it**, because the whole range does not fit
 one guest execution (30s), while the tables were generated over the whole range. What the sample cannot see is held by named
 probes: the Brahmi virama and Adlam probes in `urls_context.ts` are the supplementary guard (a `URL_VIRAMA` truncated to the BMP
-is red on them). The sweep runs as five guest entries; each logs how much of the 30s budget `Execute` alone used (the build is not counted), which was **8.8-12.3 s** on a loaded machine on Node 24.21.0 and 26.4.0, MEASURED 2026-12-09. An earlier figure of "26 s" was two shapes in one entry plus the build.
+is red on them). The sweep runs as ten guest entries (one per shape, the two skip shapes in two halves each); each logs how much of the 30s budget `Execute` alone used (the build is not counted), which was **3.7-6.5 s** on a development machine on Node 26.4.0, MEASURED 2026-12-09. Two virama shapes in one entry, 12.3 s here, exceeded the 30s budget on the CI runner (MEASURED, cleat#4016 CI run), so the runner is at least 2.4 times slower than that machine.
 
 **What is now conformant, and what is not.** Row 2's cleat#4020 gap (valid ZWNJ/ZWJ hosts refused) is closed. The `RTL starts digit`
 and AN refusals remain, loud, outside this change.

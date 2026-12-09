@@ -552,13 +552,18 @@ var joinerKnownLoud = map[string][]int{
 func TestTypeScriptURLJoinerContextSweep(t *testing.T) {
 	root := needToolchain(t)
 	needNodeAtLeast(t, 24)
-	// Five entries, because eight shapes over the sample do not fit one guest execution (30s wall-clock).
-	for _, part := range []string{"A", "B", "C", "D", "E"} {
-		joinerSweep(t, root, "urls_joiners_"+strings.ToLower(part), "urlsJoiners"+part)
+	// One entry per shape, and two halves of the sample list for each skip shape, because they do not fit one guest execution (30s
+	// wall-clock): two shapes together timed out on the CI runner. part/parts name the same contiguous slice urls_joiners.ts takes.
+	for i, part := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J"} {
+		k, n := 0, 1
+		if i >= 6 {
+			k, n = (i-6)%2, 2
+		}
+		joinerSweep(t, root, "urls_joiners_"+strings.ToLower(part), "urlsJoiners"+part, k, n)
 	}
 }
 
-func joinerSweep(t *testing.T, root, guestEntry, nodeEntry string) {
+func joinerSweep(t *testing.T, root, guestEntry, nodeEntry string, part, parts int) {
 	t.Helper()
 	src := "tests/typescript/testdata/conformance/urls_joiners.ts"
 	guest, took := guestResultTimed(t, root, src, guestEntry)
@@ -569,7 +574,8 @@ func joinerSweep(t *testing.T, root, guestEntry, nodeEntry string) {
 	if len(guest) != len(node) || len(guest) < 3 || (len(guest)-2)%3 != 0 {
 		t.Fatalf("expected a count, a value list and three elements per shape, got %d (guest) and %d (Node)", len(guest), len(node))
 	}
-	samples := sweepSamples()
+	all := sweepSamples()
+	samples := all[part*len(all)/parts : (part+1)*len(all)/parts]
 	if guest[0] != node[0] || guest[0] != strconv.Itoa(len(samples)) {
 		t.Fatalf("the sweeps covered %s (guest) and %s (Node) code points, this test expects %d", guest[0], node[0], len(samples))
 	}

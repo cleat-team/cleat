@@ -41,21 +41,30 @@ const ranges = (accepted: boolean[], samples: number[]): string => {
   return out.join(",");
 };
 
-// Five entries, because eight shapes over the sample do not fit one guest execution: 16 parses per sample took over the 30s
-// wall-clock budget. Each skip shape is its own entry because nearly every code point is transparent, so nearly every parse
-// succeeds and is expensive. Measured 2026-12-09 on a loaded machine, `Execute` alone (the build is not counted; the Go test logs
-// it per entry): 8.8-12.3s of the 30s, the slowest being the two virama shapes together.
-export function urlsJoinersA(): void { sweep(0, 2); }
-export function urlsJoinersB(): void { sweep(2, 4); }
-export function urlsJoinersC(): void { sweep(4, 6); }
-export function urlsJoinersD(): void { sweep(6, 7); }
-export function urlsJoinersE(): void { sweep(7, 8); }
+// Ten entries. One shape per entry, because several shapes over the sample do not fit one guest execution: 16 parses per sample
+// took over the 30s wall-clock budget, and so did the two virama shapes together on the CI runner (cleat#4016, measured
+// 2026-12-09: 6.2s a shape on a development machine, over 30s for two on the runner, so at least 2.4x). The two skip shapes cost
+// the most, because nearly every code point is transparent and so nearly every parse succeeds (8.9s a shape here, so about 22s
+// on the runner or more), and each is therefore two entries, a first and a second half of the sample list. The halves are
+// contiguous, so the Go test compares each with the same slice of its own list. The Go test logs how much of the 30s each entry
+// used, so a creeping sweep is seen before it times out.
+export function urlsJoinersA(): void { sweep(0, 1, 0, 1); }
+export function urlsJoinersB(): void { sweep(1, 2, 0, 1); }
+export function urlsJoinersC(): void { sweep(2, 3, 0, 1); }
+export function urlsJoinersD(): void { sweep(3, 4, 0, 1); }
+export function urlsJoinersE(): void { sweep(4, 5, 0, 1); }
+export function urlsJoinersF(): void { sweep(5, 6, 0, 1); }
+export function urlsJoinersG(): void { sweep(6, 7, 0, 2); }
+export function urlsJoinersH(): void { sweep(6, 7, 1, 2); }
+export function urlsJoinersI(): void { sweep(7, 8, 0, 2); }
+export function urlsJoinersJ(): void { sweep(7, 8, 1, 2); }
 
-function sweep(from: number, to: number): void {
+function sweep(from: number, to: number, part: number, parts: number): void {
   const shapes = SHAPES.slice(from, to);
-  const samples: number[] = [];
+  let samples: number[] = [];
   for (let cp = 0; cp <= 0xffff; cp++) samples.push(cp);
   for (let cp = 0x10000; cp < 0x110000; cp += 61) samples.push(cp);
+  samples = samples.slice(Math.floor(part * samples.length / parts), Math.floor((part + 1) * samples.length / parts));
   const joined: boolean[][] = shapes.map(() => []), control: boolean[][] = shapes.map(() => []);
   const values: string[] = [];
   for (const cp of samples) {
