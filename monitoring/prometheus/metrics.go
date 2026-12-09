@@ -1253,6 +1253,21 @@ func (m *Metrics) StartResidentSeriesAtZero(ctx context.Context, s ResidentSerie
 	}
 }
 
+// StartReplayAndCompactionCountersAtZero records a 0 on cleat_replay_steps_total, cleat_replay_failures_total, cleat_replay_checksum_failures_total and
+// cleat_compaction_events_deleted_total. The exporter writes an instrument out only after its first measurement (see StartResidentSeriesAtZero), so before the first replay,
+// divergence, checksum failure or compaction a scrape had none of these families, and "none yet" could not be told from "not exported" (cleat#4664). It is called once at
+// worker startup whatever the residency policy. A 0 is an Add of 0 on the worker_id series: the failure and compaction recorders add to that same series, and it changes no
+// total. cleat_replay_steps_total's real series also carry def_name, which no startup knows, so its zero is a worker_id-only series of its own that stays at 0. That differs
+// from cleat_workflows_active, which is deliberately not started at zero, because the acceptance for this change names the replay-steps family and a counter held at a flat 0
+// adds nothing to any rate or sum; the cost is one series with no def_name under a query that groups by it.
+func (m *Metrics) StartReplayAndCompactionCountersAtZero(ctx context.Context) {
+	attrs := metric.WithAttributes(m.mergeAttrs()...)
+	m.replaySteps.Add(ctx, 0, attrs)
+	m.replayFailures.Add(ctx, 0, attrs)
+	m.replayChecksumFailures.Add(ctx, 0, attrs)
+	m.compactionEventsDeleted.Add(ctx, 0, attrs)
+}
+
 // RecordReplayShortHistory increments the replay-short-histories counter.
 //
 // NOT RecordReplayFailure, and the distinction is the whole point: a short
