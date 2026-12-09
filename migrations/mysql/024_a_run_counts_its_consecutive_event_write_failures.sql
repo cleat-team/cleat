@@ -14,11 +14,12 @@
 -- Cost on a populated table: MySQL 8.0.29 and later default ADD COLUMN to ALGORITHM=INSTANT when the table is eligible (not
 -- ROW_FORMAT=COMPRESSED, and under the 64-row-version limit); otherwise it falls back to INPLACE, which rebuilds the table. No
 -- ALGORITHM clause is written on purpose: forcing INSTANT would turn a slow migration into a failed deploy on an ineligible table.
--- MEASURED 2026-12-09 on mysql:8.4.11: see the PR body.
-DROP PROCEDURE IF EXISTS cleat_migrate_023_event_write_failures;
+-- MEASURED 2026-12-09 on mysql:8.4.11 over a 200,000-row copy of workflow_instances (CREATE TABLE ... LIKE, the column dropped, then this ADD
+-- COLUMN): about 30 ms, information_schema.INNODB_TABLES.TOTAL_ROW_VERSIONS 0 before and 1 after (INSTANT), and every row reads 0.
+DROP PROCEDURE IF EXISTS cleat_migrate_024_event_write_failures;
 
 DELIMITER ;;
-CREATE PROCEDURE cleat_migrate_023_event_write_failures()
+CREATE PROCEDURE cleat_migrate_024_event_write_failures()
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'workflow_instances'
@@ -28,5 +29,5 @@ BEGIN
 END ;;
 DELIMITER ;
 
-CALL cleat_migrate_023_event_write_failures();
-DROP PROCEDURE cleat_migrate_023_event_write_failures;
+CALL cleat_migrate_024_event_write_failures();
+DROP PROCEDURE cleat_migrate_024_event_write_failures;

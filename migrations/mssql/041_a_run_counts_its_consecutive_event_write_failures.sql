@@ -11,7 +11,8 @@
 --
 -- Cost on a populated table: on Enterprise and Developer editions, adding a NOT NULL column with a constant default is a
 -- metadata-only change. On Standard, Web and Express it updates every row under a schema-modification lock. CI runs mssql/server 2022
--- with no MSSQL_PID, which is Developer; Standard is UNMEASURED. MEASURED 2026-12-09 on Developer: see the PR body.
+-- with no MSSQL_PID, which is Developer; Standard is UNMEASURED. MEASURED 2026-12-09 on Developer Edition 16.0.4315.2 over a 200,000-row copy
+-- of dbo.workflow_instances (SELECT INTO, the column dropped, then this ADD): about 6 ms, used_page_count 8683 before and after, every row reads 0.
 --
 -- Safe to run twice: the column is added only when COL_LENGTH says it is absent.
 IF COL_LENGTH(N'dbo.workflow_instances', N'write_failure_suspends') IS NULL
