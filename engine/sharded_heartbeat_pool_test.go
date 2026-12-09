@@ -198,7 +198,7 @@ func shardCoveringRunIDs(s *ShardedStore, count int) ([]string, error) {
 		if i > 10_000 {
 			return nil, fmt.Errorf("shardCoveringRunIDs: no ids covering all %d shards after %d candidates -- getShard is not distributing over the id space this assumes", len(s.shards), i)
 		}
-		candidate := fmt.Sprintf("sharded-hb-pool-run-%d", i)
+		candidate := fmt.Sprintf("00000000-0000-4000-8000-%012x", i)
 		name := s.getShard(candidate).Config.Name
 		if len(ids) < len(s.shards) && covered[name] {
 			continue

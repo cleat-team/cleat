@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1839,16 +1840,19 @@ func TestConsumeSignal_NilShard(t *testing.T) {
 
 func TestStartNewRun_WithID(t *testing.T) {
 	ss, mocks := makeShardedStore(t, 2)
-	mocks[0].startNewRunFn = func(ctx context.Context, runID, defName string, defVersion int, input json.RawMessage, idempotencyKey, tenantID string, priority int) (string, bool, error) {
-		return runID, false, nil
+	for _, m := range mocks {
+		m.startNewRunFn = func(ctx context.Context, runID, defName string, defVersion int, input json.RawMessage, idempotencyKey, tenantID string, priority int) (string, bool, error) {
+			return runID, false, nil
+		}
 	}
 
-	id, created, err := ss.StartNewRun(context.Background(), "my-run-id", "my-def", 1, nil, "", "", 0)
+	// A supplied id has to be the shape ShardedStore mints (cleat#4656).
+	id, created, err := ss.StartNewRun(context.Background(), "11111111-1111-4111-8111-111111111111", "my-def", 1, nil, "", "", 0)
 	if err != nil {
 		t.Fatalf("StartNewRun failed: %v", err)
 	}
-	if id != "my-run-id" {
-		t.Errorf("runID = %q, want my-run-id", id)
+	if id != "11111111-1111-4111-8111-111111111111" {
+		t.Errorf("runID = %q, want 11111111-1111-4111-8111-111111111111", id)
 	}
 	if created {
 		t.Error("expected created=false")
@@ -1883,7 +1887,7 @@ func TestStartNewRun_DefaultTenant(t *testing.T) {
 		return runID, false, nil
 	}
 
-	_, _, _ = ss.StartNewRun(context.Background(), "run-1", "my-def", 1, nil, "", "", 0)
+	_, _, _ = ss.StartNewRun(context.Background(), "11111111-1111-4111-8111-111111111111", "my-def", 1, nil, "", "", 0)
 	if capturedTenant != DefaultTenantUUID {
 		t.Errorf("tenantID = %q, want %q", capturedTenant, DefaultTenantUUID)
 	}
@@ -1891,9 +1895,10 @@ func TestStartNewRun_DefaultTenant(t *testing.T) {
 
 func TestStartNewRun_NilShard(t *testing.T) {
 	ss := makeShardedStoreManual(nil)
-	_, _, err := ss.StartNewRun(context.Background(), "run-1", "def", 1, nil, "", "", 0)
-	if err == nil {
-		t.Fatal("expected error for nil shard")
+	_, _, err := ss.StartNewRun(context.Background(), "11111111-1111-4111-8111-111111111111", "def", 1, nil, "", "", 0)
+	// The id conforms, so what refuses is the missing shard, not the id guard.
+	if err == nil || !strings.Contains(err.Error(), "no shard available") {
+		t.Fatalf("err = %v, want one naming \"no shard available\"", err)
 	}
 }
 
@@ -1922,16 +1927,18 @@ func TestStartChildWorkflow_NilShard(t *testing.T) {
 
 func TestStartChildWorkflowAtomic_WithChildID(t *testing.T) {
 	ss, mocks := makeShardedStore(t, 2)
-	mocks[0].startChildWorkflowAtomicFn = func(ctx context.Context, childID, parentID, defName, inputJSON string, defVersion int, parentClosePolicy string, event EventRecord, priority int) (string, error) {
-		return childID, nil
+	for _, m := range mocks {
+		m.startChildWorkflowAtomicFn = func(ctx context.Context, childID, parentID, defName, inputJSON string, defVersion int, parentClosePolicy string, event EventRecord, priority int) (string, error) {
+			return childID, nil
+		}
 	}
 
-	id, err := ss.StartChildWorkflowAtomic(context.Background(), "my-child-id", "parent-1", "def", "{}", 1, "abandon", EventRecord{}, 0)
+	id, err := ss.StartChildWorkflowAtomic(context.Background(), "11111111-1111-4111-8111-111111111111.c1.0123456789ab", "parent-1", "def", "{}", 1, "abandon", EventRecord{}, 0)
 	if err != nil {
 		t.Fatalf("StartChildWorkflowAtomic failed: %v", err)
 	}
-	if id != "my-child-id" {
-		t.Errorf("runID = %q, want my-child-id", id)
+	if id != "11111111-1111-4111-8111-111111111111.c1.0123456789ab" {
+		t.Errorf("runID = %q, want 11111111-1111-4111-8111-111111111111.c1.0123456789ab", id)
 	}
 }
 
@@ -3573,9 +3580,9 @@ func TestTerminateWorkflow_NilShard(t *testing.T) {
 
 func TestStartChildWorkflowAtomic_NilShard(t *testing.T) {
 	ss := makeShardedStoreManual(nil)
-	_, err := ss.StartChildWorkflowAtomic(context.Background(), "child-1", "parent-1", "def", "{}", 1, "abandon", EventRecord{}, 0)
-	if err == nil {
-		t.Fatal("expected error for nil shard")
+	_, err := ss.StartChildWorkflowAtomic(context.Background(), "11111111-1111-4111-8111-111111111111.c1.0123456789ab", "parent-1", "def", "{}", 1, "abandon", EventRecord{}, 0)
+	if err == nil || !strings.Contains(err.Error(), "no shard available") {
+		t.Fatalf("err = %v, want one naming \"no shard available\"", err)
 	}
 }
 

@@ -74,6 +74,10 @@ func newIntentWorkflow(t *testing.T, ctx context.Context, store WorkflowStore, n
 		t.Fatalf("DeployWorkflowDef: %v", err)
 	}
 	wfID := fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
+	if _, sharded := store.(*ShardedStore); sharded {
+		// ShardedStore refuses a free-form supplied id (cleat#4656).
+		wfID = conformingTestRunID(wfID)
+	}
 	if _, _, err := store.StartNewRun(ctx, wfID, defName, 1,
 		json.RawMessage(`{}`), "", DefaultTenantUUID, 0); err != nil {
 		t.Fatalf("StartNewRun: %v", err)
