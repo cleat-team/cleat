@@ -49,7 +49,7 @@ func TestMySQLStore_ClaimWorkflow_ReturnsFirst(t *testing.T) {
 		// Step 3: SELECT after update — return full workflow row.
 		// Columns: id, def_name, def_version, status, input, assigned_to,
 		//          next_wake_at, tenant_id, created_at, error_code, error_op,
-		//          generation, priority, trace_id, pending_terminal_status
+		//          generation, priority, trace_id, pending_terminal_status, write_failure_suspends
 		{match: "COALESCE(priority", data: [][]driver.Value{{
 			"wf-1",                  // id
 			"test-wf",               // def_name
@@ -66,6 +66,7 @@ func TestMySQLStore_ClaimWorkflow_ReturnsFirst(t *testing.T) {
 			int64(0),                // priority
 			"",                      // trace_id
 			"",                      // pending_terminal_status
+			int64(0),                // write_failure_suspends
 		}}},
 	}, []mockExecResult{
 		// Step 2: UPDATE
@@ -89,6 +90,9 @@ func TestMySQLStore_ClaimWorkflow_ReturnsFirst(t *testing.T) {
 	}
 	if wf.Generation != 1 {
 		t.Errorf("expected generation 1, got %d", wf.Generation)
+	}
+	if wf.WriteFailureSuspends == nil || *wf.WriteFailureSuspends != 0 {
+		t.Errorf("the claim must read the event-write failure count (cleat#4167): got %v, want a non-nil 0", wf.WriteFailureSuspends)
 	}
 }
 

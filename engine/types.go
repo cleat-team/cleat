@@ -582,6 +582,10 @@ type SuspendResult struct {
 	// NewRunID is the new workflow run ID when ContinueAsNew has been handled
 	// by the engine. Empty if not handled or if the suspend is for another reason.
 	NewRunID string
+
+	// EventWriteFailure is the first non-quota failure to persist a recorded event in this segment (cleat#4160), as text; empty when
+	// there was none. The worker counts it across suspensions (cleat#4167) and does not parse Reason to learn it.
+	EventWriteFailure string
 }
 
 // ExecutionResult holds the complete outcome of a workflow run.

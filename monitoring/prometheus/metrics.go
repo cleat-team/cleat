@@ -86,6 +86,7 @@ type Metrics struct {
 	decryptionErrors             metric.Int64Counter
 	continueAsNew                metric.Int64Counter
 	eventWriteFailures           metric.Int64Counter
+	eventWriteSuspends           metric.Int64Counter
 	wasmFuelExhausted            metric.Int64Counter
 	componentPrecompileFallbacks metric.Int64Counter
 	workflowsDeadLettered        metric.Int64Counter
@@ -402,6 +403,14 @@ func New(cfg Config) (*Metrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_event_write_failures_total: %w", err)
+	}
+
+	m.eventWriteSuspends, err = meter.Int64Counter(
+		"cleat_event_write_suspends_total",
+		metric.WithDescription("Segments that ended in a failed event write, by what the consecutive-failure bound did (cleat#4167): retrying, exhausted, or uncounted"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_event_write_suspends_total: %w", err)
 	}
 
 	m.wasmFuelExhausted, err = meter.Int64Counter(
@@ -1324,6 +1333,19 @@ func (m *Metrics) RecordEventWriteFailure(ctx context.Context, reason string, ex
 		attribute.String("reason", reason),
 	}, extraAttrs...)...)
 	m.eventWriteFailures.Add(ctx, 1, metric.WithAttributes(attrs...))
+}
+
+// RecordEventWriteSuspend increments the counter of segments that ended in a failed event write by what the bound did with the run:
+// "retrying" (suspended again, with a backoff), "exhausted" (the run is failed) or "uncounted" (the store could not count it, so
+// the retry is unbounded as it was before cleat#4167). Nil-safe.
+func (m *Metrics) RecordEventWriteSuspend(ctx context.Context, state string, extraAttrs ...attribute.KeyValue) {
+	if m == nil {
+		return
+	}
+	attrs := m.mergeAttrs(append([]attribute.KeyValue{
+		attribute.String("state", state),
+	}, extraAttrs...)...)
+	m.eventWriteSuspends.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
 // RecordWasmFuelExhausted increments the wasm-fuel-exhausted counter.
