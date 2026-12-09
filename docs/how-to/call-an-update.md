@@ -177,7 +177,17 @@ These apply in every SDK unless a line says otherwise.
   what refuses it. CI's Lint job runs mypy over a fixture holding these forms
   (`python-sdk/tests/typecheck/update_handler_types.py`) and fails if a bare-text handler stops being an
   error there or a correct form starts being one; it does not type-check your workflow, so run mypy over
-  your own code (cleat#4615, cleat#4671).
+  your own code (cleat#4615, cleat#4671). A Python guest is not told that the host refused its
+  result (measured on the engine with a real Python component and an in-memory store,
+  cleat#4672): the handler runs once and returns, `complete_update` returns `None` without
+  raising (the host import answers it `0`, the same word a JSON result gets, because the
+  refusal is itself the outcome the host stored), and `dispatch_updates` goes on to the next
+  pending update and back to the workflow body. The refusal reaches the caller's promise and
+  the request: the promise is `rejected` with the message above and the request is completed
+  with that error. To see it, read the promise. `complete_update` does raise when the host
+  answers it an error code, whatever the result was; the case measured is a store that can
+  hold neither the outcome nor the failure, which raises
+  `RuntimeError: complete_update(request_id=…) failed: CallErrorTimeout (code 1)`.
 - **In C#** the handler returns a `JsonResult?`, and bare text does not compile (CS0029):
   `JsonResult.Of("done")` encodes a value once (that is the document `"done"`), `JsonResult.Of(node)`
   encodes a `JsonNode`, `JsonResult.Of(value, context)` encodes a typed value through your
