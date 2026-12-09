@@ -909,7 +909,7 @@ func (sc *cbScope) register(b *wasmtimeBackend, typ cbType) uintptr {
 // released by the execution's own defers, so the scope's release is deferred FIRST and therefore runs LAST. Calling it earlier would leave a
 // live instance whose callbacks find no entry. goComponentCallback now answers that with a trap naming the id (cleat#4259). It used to answer
 // with a success that wrote no results: a callback with a result then failed in wasmtime with an anonymous type mismatch that named
-// nothing (63 tests, measured), and a callback with no result could succeed silently (not measured).
+// nothing, and a callback with no result could succeed silently (read from the code, UNMEASURED). The counts are in the PR body, dated.
 func (sc *cbScope) release() {
 	if len(sc.ids) == 0 {
 		return
@@ -1485,12 +1485,13 @@ func goComponentCallback(
 ) *C.wasmtime_error_t {
 	entry := lookupCB(uintptr(env))
 	// TWO HALVES, DELIBERATELY DIFFERENT (cleat#4259).
-	// A MISSING ENTRY TRAPS. Ids come from a counter and are never reused, and an execution removes its entries only after its store, linker and
-	// component are released (cbScope.release), so a callback that finds no entry fired after its execution ended, or carries an id nobody
-	// registered. Both are host bugs. This used to return a success that wrote no results. With every entry removed before the guest ran, 63 tests
-	// failed with wasmtime's "type mismatch: expected result, found bool", which names nothing; a callback with no result could still have
-	// succeeded silently (not measured). There is no defer-phase carve-out here, unlike
-	// refuseWithoutAResult: a drain that finds its entries gone is the very case that must not be silent.
+	// A MISSING ENTRY TRAPS. In production no live entry is ever overwritten and a removed id is not handed to a later caller (the counter only
+	// advances; some tests reset it). An execution removes its entries only after its store, linker and component are released
+	// (cbScope.release), so a callback that finds no entry fired after its execution ended, or carries an id nobody registered. Both are host
+	// bugs. This used to return a success without writing the results. A callback with a result then failed in wasmtime with "type mismatch:
+	// expected result, found bool", which names nothing. A callback with no result has nothing left unwritten, so it returned success and the
+	// guest carried on (read from the code, UNMEASURED). There is no defer-phase carve-out here, unlike refuseWithoutAResult: a drain that
+	// finds its entries gone is the very case that must not be silent.
 	// A NIL HANDLER STILL SUCCEEDS SILENTLY. A backend with no session attached is how tools and tests run a component, and most dispatchers
 	// repeat the same check (component_callbacks.go; dispatchComponentDefault and dispatchWasiWallClockResolution do not). That half is deliberate and unchanged.
 	if entry.backend == nil {
