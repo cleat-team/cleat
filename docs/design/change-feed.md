@@ -249,13 +249,17 @@ After an epoch change, old `change_seq` values are meaningless, so resync **repl
 
 | | (a) long-poll first (recommended) | (b) SSE |
 |---|---|---|
-| idle cost per consumer (INFERRED, not measured) | a request in flight; polling cost below | one open connection; the same polling cost server-side |
+| idle cost per consumer (long-poll: MEASURED on PostgreSQL, below the table; SSE: INFERRED) | a request in flight; polling cost below, MEASURED 2026-12-03 (the paragraphs under this table) | one open connection; the same polling cost server-side (INFERRED) |
 | proxies | plain HTTP; INFERRED to pass proxies that handle ordinary requests; not measured | buffering and idle-timeout problems (INFERRED) |
 | resume | `after=<cursor>` | `Last-Event-ID`, the same cursor |
 | auth | the same headers as every route (READ, `auth/middleware.go`) | `EventSource` cannot set them (INFERRED), so a browser client needs a query-string credential, which leaks into logs, or a server-side client |
 | fan-out across replicas (INFERRED, not measured) | each request is independent | each connection pinned to a replica |
 
-The measurement that decides whether SSE is worth a slice: the events per second per consumer at which long-poll's re-request overhead exceeds a stated share of worker CPU. Not measured.
+The measurement that decides whether SSE is worth a slice: the events per second per consumer at which long-poll's re-request overhead exceeds a stated share of worker CPU. **MEASURED on PostgreSQL, 2026-12-03, on one machine** (10 cores, machine load average 12–22, one process), in the slice-4 pull request, cleat#4768. [The operations page](../operations/change-feed.md#waiters-the-cap-and-the-poll-cost) carries the full table and its conditions. **The harness that produced the figures is not in the tree** (READ, cleat#4768's body: it is behind a `measure` build tag and was pasted into that body rather than committed), so the figures are re-derived by restoring it from there. On a checkout a `-run` pattern for it selects nothing, and `go test` still exits 0. One consumer re-requesting as soon as it is answered, against a writer, with a writer-only CPU baseline subtracted, read 1.43 % of one core at 1 event/s, 3.03 % at 10/s and 11.98 % at 100/s. The share chosen is **10 % of one core**: on this 10-core machine, 1 % of the worker's whole CPU capacity. It is a choice, and it is crossed at about **80 events/s per consumer** by linear interpolation. Against 10 % of the whole machine (one core of the ten), the same interpolation puts the crossing near 800 events/s, which was not probed. The consumer client runs in the same process as the worker, so these figures are an upper bound on the worker's serving cost. The MySQL poll is a different statement, and its cost is not measured (READ, `docs/reference/change-feed.md`). SQL Server's poll is the two-statement form this section describes, so the PostgreSQL figures do not carry over to it either (INFERRED), and its cost is not measured. Measuring either needs a port of cleat#4768's harness, whose setup, enable call and connection count are PostgreSQL-specific (READ, that harness in cleat#4768's body).
+
+**The change feed has no server-sent-events delivery** (READ: `cmd/cleat-worker/changes_route.go` answers the feed with JSON pages only; the `text/event-stream` route in `cmd/cleat-worker/stream_sse.go` is `GET /api/workflows/{id}/stream`, a different feature). **This measurement does not by itself demand one, and choosing the 10 % share is a choice, not a requirement** (INFERRED from the figures above). Long-poll serves a consumer below that rate within the chosen share, and a slice would be justified only for consumers above it, and only on that share (INFERRED from the figures above).
+
+The same measurement found a cost that SSE would not remove, because SSE keeps the same server-side polling (INFERRED, the table's first row): **the worker's 15-connection pool is exhausted at 64 idle waiters, and at 256 an unrelated read's p95 is 243 ms against a 16.6 ms control** (MEASURED, same source and page). The waiter cap is still 256 (READ, `maxChangeFeedWaiters` in `cmd/cleat-worker/change_feed_wait.go`). A smaller cap or a concurrent-poll limit is the owner's call, decided at cleat#4679 (READ: cleat#4768's body, in its paragraph on the cap, names #4679 as where a poll limit is decided, and so does the comment on `maxChangeFeedWaiters`. As of 2026-12-09, #4679's own text, which concerns the `min_state_version` waits of #4552, does not mention the feed).
 
 **API.** `GET /api/workflows/changes?def_name=<d>&after=<cursor|latest>&limit=<n>&wait=<ms>[&redact=true]`.
 - **Routing:** the new case must precede the `:id` case in `handleWorkflows` (READ, §2). A run whose id is literally `changes` is shadowed, harmless for generated ids (INFERRED).
@@ -285,7 +289,7 @@ with an index on `(tenant_id, def_name, xid, seq)` (INFERRED to serve it; `EXPLA
 - **(a) recommended:** each waiter polls from 10 ms backing off to 100 ms, as #4552 decided, with a waiter cap answering `429`. N waiters make up to N × 100 empty index probes per second at the fastest rate (INFERRED arithmetic, not measured).
 - (b) one in-process poller per `(tenant, def_name)` per worker, fanning out: O(definitions) probes, at the price of shared state, cancellation and fairness code. Only if (a)'s measurement shows the probes dominate.
 - (c) PG `NOTIFY` wake-up, later, PG only (READ, `engine/store_notify.go`).
-- **Measurement:** 1, 16, 64 and 256 idle waiters against one PG, recording CPU, database connections and goroutines, beside a control that does not poll (the shape #4552's plan uses). Not measured.
+- **Measurement:** 1, 16, 64 and 256 idle waiters against one PG, recording CPU, database connections and goroutines, beside a control that does not poll (the shape #4552's plan uses). MEASURED 2026-12-03 in cleat#4768 with a harness that is not in the tree; the result is under this section's table and on [the operations page](../operations/change-feed.md#waiters-the-cap-and-the-poll-cost).
 
 ## 8. Decision 5: security
 
@@ -301,7 +305,7 @@ with an index on `(tenant_id, def_name, xid, seq)` (INFERRED to serve it; `EXPLA
 - **Write path, per non-emitting update (claim, heartbeat).** PG: the trigger does not fire for a statement that does not set `status` (the heartbeats), and a claim is excluded by the `WHEN` test. MySQL and SQL Server: an invocation that returns after the transition and state tests; on SQL Server also the `OUTPUT … INTO` rewrite on claims.
 - **Read path:** §7.
 
-**Measurement table.** Every row is *not measured*. Each reports its numbers, per dialect, with the statement or test.
+**Measurement table.** Every row is *not measured* except the poll cost at N waiters, MEASURED on PostgreSQL on 2026-12-03 as §7 records. Each reports its numbers, per dialect, with the statement or test.
 
 | what | how |
 |---|---|
@@ -311,7 +315,7 @@ with an index on `(tenant_id, def_name, xid, seq)` (INFERRED to serve it; `EXPLA
 | trigger overhead when the switch is off | same loop, feed installed, switch off |
 | the MySQL counter's serialisation of emitting writers | concurrent publishers on one MySQL, throughput against the count |
 | the redundancy rate of sealed re-seals without the digest | count rows per segment on a sealed PG tenant with the digest disabled |
-| poll cost at N waiters | §7 |
+| poll cost at N waiters | MEASURED on PostgreSQL, 2026-12-03 (§7); MySQL and SQL Server are not measured, and §7 names what would measure them |
 | the stall under a long transaction | test 1, §4 |
 | the SQL Server RCSI skip | §4 |
 | bytes per change | sum of `octet_length(state)` over a day's feed on a representative tenant |
@@ -344,7 +348,7 @@ Enabling takes the exclusive form, waits for every in-flight writer (on PG an ex
 2. **Read method per dialect and `GET /api/workflows/changes` without `wait`:** cursor, epoch, strict high-water `410` and the idle-database test, `after=latest`, routing before `:id`, internal-def `404`, sealed round-trip, redaction, audit metadata, the consumer-rule tests (§5), and the gap, boundary, stall and inversion tests (§4), SQL Server with RCSI on and off.
 3. **Sweeper, marks and `410`:** the interleaving known-positive (§6), the epoch-mismatch `410`, the epoch-reset restore test (§4), the resync documentation.
 4. **`wait` and the waiter cap `429`**, with the waiter measurement.
-5. **SSE**, only if §7's measurement says so.
+5. **SSE**, only if §7's measurement says so. **Not built for the change feed** (READ, as §7 states). The measurement is in (§7, MEASURED on PostgreSQL 2026-12-03). It does not by itself demand SSE: a slice would be justified only for consumers above the rate §7 states, on §7's chosen share of worker CPU (INFERRED). The poll limit is decided first, at cleat#4679 (READ; §7 says where that link comes from).
 6. **Sharded worker:** refused with a clear error until then (the `tiers.yaml` precedent, READ). A per-tenant feed spans shards and needs a per-shard position (INFERRED).
 
 ## 11. Questions for the maintainers (each with a recommended answer)
@@ -373,8 +377,8 @@ Collected from above; every item is a test or query named in its section.
 - the SQL Server RCSI skip, and that the bound-first order closes it (§4);
 - the base-backup/point-in-time arm of the restore test and the SQL Server and MySQL epoch probes' privilege under the application role (§4);
 - whether any MySQL path writes one run twice in one transaction (§5, command given);
-- every cost in §9, including the cost of the `OUTPUT … INTO` rewrite on a claim and trigger overhead on non-emitting updates;
-- the poll cost at N waiters (§7);
+- every unmeasured cost in §9, including the cost of the `OUTPUT … INTO` rewrite on a claim and trigger overhead on non-emitting updates;
+- the poll cost at N waiters on MySQL and SQL Server (§7, which names what would measure it; PostgreSQL is MEASURED there);
 - the lock-order invariant beyond publish and finalize (§5, commands given);
 - whether `AFTER UPDATE OF status` does not fire when `status` is absent from the `SET` list on PG 16 (INFERRED from the PG documentation; the claim test settles it);
 - whether #4552's counter bumps on a write that changes nothing (§3).
