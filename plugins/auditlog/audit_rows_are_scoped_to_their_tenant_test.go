@@ -121,8 +121,10 @@ func TestAuditRowsAreScopedToTheirTenant(t *testing.T) {
 	// START FROM AN EMPTY TABLE, and this is not hygiene -- it is the
 	// difference between arm 1 measuring anything and measuring nothing.
 	//
-	// testutil.TestDB hands back a database that persists between runs, so
-	// audit_events still holds `mine`'s row from the previous invocation.
+	// testutil.SuiteTestDB hands back a database shared by every test in this
+	// process, including each -count iteration (before cleat#4462 it also
+	// persisted between runs), so audit_events can still hold `mine`'s row from
+	// an earlier iteration.
 	// Arm 1 counts rows for `mine` and would find that one, report 1, and pass
 	// -- against a recordAudit with its tenant deliberately removed. Found by
 	// falsifying: mutation 2 was expected to stop the test at arm 1's Fatalf
@@ -131,8 +133,8 @@ func TestAuditRowsAreScopedToTheirTenant(t *testing.T) {
 	if _, err := su.ExecContext(ctx, `DELETE FROM `+schema+`.audit_events`); err != nil {
 		t.Fatalf("clearing audit_events before seeding: %v", err)
 	}
-	// The heads too. A head that outlives its rows (this database persists between
-	// runs) describes a chain with missing rows, and retention rightly refuses to
+	// The heads too. A head that outlives its rows (this database is shared across
+	// -count iterations) describes a chain with missing rows, and retention rightly refuses to
 	// sweep a tenant whose chain has a gap.
 	if _, err := su.ExecContext(ctx, `DELETE FROM `+schema+`.audit_chain_heads`); err != nil {
 		t.Fatalf("clearing audit_chain_heads before seeding: %v", err)

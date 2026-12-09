@@ -182,6 +182,48 @@ func leftoverRunsIn(ctx context.Context, base, name string) (map[string]bool, er
 	return leftoverRunIDs(ctx, db)
 }
 
+// databaseConfigured is whether a PostgreSQL was asked for, by the same
+// variables SuiteTestDB reads.
+func databaseConfigured() bool {
+	return os.Getenv("CLEAT_TEST_POSTGRES") != "" || os.Getenv("CLEAT_TEST_DB") != ""
+}
+
+// suiteDatabaseFate is what runGuarded does with the suite databases this
+// process handed out. The zero value is a keep: nothing is dropped by default.
+type suiteDatabaseFate int
+
+const (
+	keepBecauseUnmeasured suiteDatabaseFate = iota // a scan could not look: do not destroy what it could not look at
+	keepBecauseExitCode                            // the run failed: the databases are evidence
+	dropSuiteDatabases
+)
+
+// suiteDatabaseFateFor is runGuarded's keep verdict. A run's databases are
+// dropped only when the final exit code is 0 and both scans looked; kept ones
+// are reclaimed by testutil's sweep.
+func suiteDatabaseFateFor(code int, unmeasured bool) suiteDatabaseFate {
+	switch {
+	case unmeasured:
+		return keepBecauseUnmeasured
+	case code != 0:
+		return keepBecauseExitCode
+	default:
+		return dropSuiteDatabases
+	}
+}
+
+// finishGuarded applies the verdict: it calls drop only when the verdict is
+// dropSuiteDatabases, reports a drop error on stderr, and returns code
+// unchanged whatever drop returns.
+func finishGuarded(code int, unmeasured bool, drop func() error) int {
+	if suiteDatabaseFateFor(code, unmeasured) == dropSuiteDatabases {
+		if err := drop(); err != nil {
+			fmt.Fprintf(os.Stderr, "suite database cleanup: %v\n", err)
+		}
+	}
+	return code
+}
+
 // runGuarded is m.Run with the ready-run guard around it, for the package's
 // TestMain (a_stale_route_signature_refuses_to_boot_test.go, which owns it
 // because it must run before test flag parsing in its subprocess mode). It
@@ -191,10 +233,11 @@ func leftoverRunsIn(ctx context.Context, base, name string) (map[string]bool, er
 // databases of a failed run) is not charged to this one.
 //
 // At the end of a run whose final exit code is 0 it drops the suite databases
-// this process handed out. Otherwise it keeps them as evidence, and the sweep in
-// testutil reclaims them after six hours. Every early return keeps them too,
+// this process handed out. Otherwise it keeps them as evidence; the next
+// SuiteTestDB on that server drops them once they are six hours old and idle
+// (see CONTRIBUTING.md to keep one longer). Every early return keeps them too,
 // on purpose: a scan that could not look must not destroy what it could not
-// look at.
+// look at. The decision is suiteDatabaseFateFor.
 //
 // When it cannot look it says UNMEASURED on stderr, and what that does to the
 // exit status depends on whether a database was asked for. With none
@@ -208,12 +251,6 @@ func leftoverRunsIn(ctx context.Context, base, name string) (map[string]bool, er
 // Two go test processes against one PostgreSQL are charged to each other: a
 // run the other process added during this one's m.Run looks like this one's
 // leak. CI runs the package once per database; locally, run one at a time.
-// databaseConfigured is whether a PostgreSQL was asked for, by the same
-// variables SuiteTestDB reads.
-func databaseConfigured() bool {
-	return os.Getenv("CLEAT_TEST_POSTGRES") != "" || os.Getenv("CLEAT_TEST_DB") != ""
-}
-
 func runGuarded(m *testing.M) int {
 	flag.Parse()
 	if f := flag.Lookup("test.list"); testing.Short() || (f != nil && f.Value.String() != "") {
@@ -232,7 +269,7 @@ func runGuarded(m *testing.M) int {
 				code = 1
 			}
 		}
-		return code
+		return finishGuarded(code, true, testutil.DropThisRunsSuiteDatabases)
 	}
 
 	code := m.Run()
@@ -248,7 +285,7 @@ func runGuarded(m *testing.M) int {
 				code = 1
 			}
 		}
-		return code
+		return finishGuarded(code, true, testutil.DropThisRunsSuiteDatabases)
 	}
 	left := newer(before, after)
 	if len(left) > 0 {
@@ -261,10 +298,5 @@ func runGuarded(m *testing.M) int {
 		}
 	}
 	// After the verdict: dropping first would destroy the databases it names.
-	if code == 0 {
-		if err := testutil.DropThisRunsSuiteDatabases(); err != nil {
-			fmt.Fprintf(os.Stderr, "suite database cleanup: %v\n", err)
-		}
-	}
-	return code
+	return finishGuarded(code, false, testutil.DropThisRunsSuiteDatabases)
 }
