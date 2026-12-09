@@ -444,6 +444,19 @@ var (
 	encryptionKeyFilePreviousVersion     = flag.String("encryption-key-file-previous-version", "", "Version number for the key in --encryption-key-file-previous (default 1, matching this flag's long-standing hardcoded value). Set directly or via --encryption-key-file-previous-version-file; not both.")
 	encryptionKeyFilePreviousVersionFile = flag.String("encryption-key-file-previous-version-file", "", "Path to a file containing --encryption-key-file-previous-version's value, re-read on every SIGHUP-triggered reload (cleat#3203). Mutually exclusive with --encryption-key-file-previous-version.")
 
+	// encryptionKeyFileRetired: cleat#4843. A worker used to hold the current
+	// key plus at most ONE previous key, so two rotations inside
+	// domain_retention_days left the oldest sealed rows (audit-log's
+	// record_event details are never re-sealed) unreadable. This names a
+	// MANIFEST of '<version> <key-file>' lines rather than a repeatable
+	// path flag paired with a repeatable version flag, because pairing two
+	// repeatable flags binds path i to version i by position and one
+	// reordered flag silently labels every key with another's version; one
+	// line carries both halves. And a flag value is fixed for the process's
+	// life while a manifest is re-read on every SIGHUP, so a retired key can
+	// be added without a restart.
+	encryptionKeyFileRetired = flag.String("encryption-key-file-retired", "", "Path to a manifest of RETIRED payload keys, one '<version> <key-file>' per line (relative key paths resolve against the manifest's directory; '#' comments allowed; must list at least one key). Open-only: each still opens what it sealed and nothing is ever sealed with it. Keep every key that sealed rows still inside domain_retention_days, and every key under which audit-log rows must stay readable (they are never re-sealed): a missing retired key is a read failure, not a rotation. Requires --encryption-key-file. The manifest is re-read on SIGHUP, but the flag itself is fixed at start. See docs/how-to/rotate-payload-encryption-key.md.")
+
 	// ROLE-PER-TENANT ISOLATION. cleat#1307.
 	//
 	// A SEPARATE FLAG, not something --require-auth turns on. The dead branch
