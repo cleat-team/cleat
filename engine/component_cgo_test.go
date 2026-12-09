@@ -1061,6 +1061,7 @@ func TestGoComponentCallbackNilHandler(t *testing.T) {
 	}
 }
 
+// The id is asserted as "callback id N has", not as a bare N: a one-digit id is a substring of the issue number in the message.
 // A registered entry with a nil backend cannot be told from a missing one at the guard, so it traps (cleat#4259); it used to succeed silently.
 func TestGoComponentCallbackNilBackendTraps(t *testing.T) {
 	id := registerCB(nil, cbTypeDurableSleep)
@@ -1068,8 +1069,8 @@ func TestGoComponentCallbackNilBackendTraps(t *testing.T) {
 	if got == "" {
 		t.Fatalf("goComponentCallback with a nil backend returned success; want a trap naming id %d", id)
 	}
-	if want := strconv.FormatUint(uint64(id), 10); !strings.Contains(got, want) {
-		t.Errorf("trap %q does not name the id %s", got, want)
+	if want := "callback id " + strconv.FormatUint(uint64(id), 10) + " has"; !strings.Contains(got, want) {
+		t.Errorf("trap %q does not say %q", got, want)
 	}
 }
 
@@ -1096,8 +1097,8 @@ func TestGoComponentCallbackMissingFromRegistryTrapsNamingTheID(t *testing.T) {
 	cbRegistry.Unlock()
 	for name, id := range map[string]uintptr{"released": released, "never registered": never} {
 		got := cgotestGoComponentCallbackOutcome(id, nil)
-		if want := strconv.FormatUint(uint64(id), 10); !strings.Contains(got, want) || !strings.Contains(got, "cleat:") {
-			t.Errorf("%s: trap %q must start with cleat: and name id %s", name, got, want)
+		if want := "callback id " + strconv.FormatUint(uint64(id), 10) + " has"; !strings.HasPrefix(got, "cleat:") || !strings.Contains(got, want) {
+			t.Errorf("%s: trap %q must start with cleat: and contain %q", name, got, want)
 		}
 	}
 }
@@ -1114,8 +1115,8 @@ func TestAMissingCallbackEntryTrapsAndANilHandlerDoesNot(t *testing.T) {
 	sc.release()
 	slot := cgotestResultSlotU64(sentinel)
 	got := cgotestGoComponentCallbackOutcome(missing, slot)
-	if want := strconv.FormatUint(uint64(missing), 10); !strings.Contains(got, want) {
-		t.Errorf("missing entry: trap %q does not name id %s", got, want)
+	if want := "callback id " + strconv.FormatUint(uint64(missing), 10) + " has"; !strings.Contains(got, want) {
+		t.Errorf("missing entry: trap %q does not contain %q", got, want)
 	}
 	if v := cgotestReadResultU64(slot); v != sentinel {
 		t.Errorf("missing entry: result slot was written (%#x)", v)
