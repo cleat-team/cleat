@@ -40,9 +40,14 @@ const ranges = (accepted: boolean[], samples: number[]): string => {
   return out.join(",");
 };
 
-// Two entries, because eight shapes over the sample do not fit one guest execution (30s wall-clock; measured over it on 2026-12-09).
-export function urlsJoinersA(): void { sweep(0, 4); }
-export function urlsJoinersB(): void { sweep(4, 8); }
+// Five entries, because eight shapes over the sample do not fit one guest execution: 16 parses per sample took over the 30s
+// wall-clock budget, and the two skip shapes together ran at 26s of it (measured 2026-12-09; the other pairs took 12-13s). Each
+// skip shape is its own entry because nearly every code point is transparent, so nearly every parse succeeds and is expensive.
+export function urlsJoinersA(): void { sweep(0, 2); }
+export function urlsJoinersB(): void { sweep(2, 4); }
+export function urlsJoinersC(): void { sweep(4, 6); }
+export function urlsJoinersD(): void { sweep(6, 7); }
+export function urlsJoinersE(): void { sweep(7, 8); }
 
 function sweep(from: number, to: number): void {
   const shapes = SHAPES.slice(from, to);

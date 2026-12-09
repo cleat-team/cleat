@@ -52,10 +52,11 @@
   // URL and URLSearchParams (cleat#3829). QuickJS has neither, so `new URL(x)` was a ReferenceError; zod's z.url() calls it
   // inside a try/catch, which turned that into "invalid" for every URL: a plausible, silent, wrong answer. This is the WHATWG
   // algorithm for the part of it that can be done exactly: the special schemes (http, https, ws, wss, ftp, file) and generic
-  // ones, relative resolution against a base, percent-encoding, IPv4 and IPv6 hosts, URLSearchParams in full, and the `search`
-  // and `hash` setters. Internationalised hosts go through the part of IDNA that needs no tables (NFKC, the three non-ASCII
-  // dots, Punycode). Everything else THROWS rather than guess (the eight setters), because a value that is plausible and wrong
-  // is the failure this exists to remove. typescript_conformance_test.go runs a
+  // ones, relative resolution against a base, percent-encoding, IPv4 and IPv6 hosts, URLSearchParams in full, and all ten setters
+  // (cleat#4016: a value the specification refuses is ignored, as in Node). Internationalised hosts go through NFKC, the three
+  // non-ASCII dots, Punycode, the measured allow-table and the joiner tables (cleat#4020). Everything else THROWS rather than guess
+  // -- a host the shim cannot answer, whether in the constructor or in a `host`/`hostname` setter -- because a value that is
+  // plausible and wrong is the failure this exists to remove. typescript_conformance_test.go runs a
   // corpus through this and through Node and compares every getter.
   if (on("url") && typeof g.URL === "undefined") {
     // Membership is what makes a scheme "special" (backslash is a separator, the host is parsed, the query uses the special
@@ -620,11 +621,15 @@
     const foldRefused = (c) => (c >= 0x13a0 && c <= 0x13fd) || (c >= 0xab70 && c <= 0xabbf) ||
       (c >= 0x1c80 && c <= 0x1c88) || (c >= 0x1f80 && c <= 0x1fff) ||
       c === 0x345 || c === 0x3f2 || c === 0x3f9 || (c >= 0x1d6a8 && c <= 0x1d7cb) ||
-      // Arabic-Indic and Extended Arabic-Indic digits: Node 26 accepts a label made of them and Node 24 (the version CI
-      // pins) refuses, so they are refused here -- loud against 26, exact against 24, which is the version-split rule.
+      // Arabic-Indic digits (bidi class AN) and the Extended Arabic-Indic digits, refused whole. Measured 2026-12-09 on Node 24.21.0
+      // and 26.4.0: Node 24 refuses a RAW label made only of AN digits (`\u0661\u0662\u0663`) and accepts a valid right-to-left
+      // label that contains one (`\u0627\u0628\u0661`) and every `xn--` form (`xn--9hbcd`); Node 26 accepts all of them. Both
+      // versions accept the Extended digits (`\u06F1\u06F2`), which are bidi class EN. So the refusal is loud against 26 and loud
+      // against 24, except for a raw all-AN label, where it is exact. It is never silent. It is wider than it needs to be, and
+      // narrowing it is a separate change (cleat#4020 left it alone, because loud is the safe direction).
       (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9) || c === 0x66b || c === 0x66c ||
       // The property that matters is bidi class AN, not "Arabic digits": U+0600-U+0605, U+06DD, U+0890-U+0891, U+08E2,
-      // U+10D30-U+10D39 (Hanifi Rohingya) and U+10E60-U+10E7E (Rumi) are AN too, and Node 24 refuses a label of them.
+      // U+10D30-U+10D39 (Hanifi Rohingya) and U+10E60-U+10E7E (Rumi) are AN too, and Node 24 refuses a raw label of them.
       (c >= 0x600 && c <= 0x605) || c === 0x6dd || (c >= 0x890 && c <= 0x891) || c === 0x8e2 ||
       (c >= 0x10d30 && c <= 0x10d39) || (c >= 0x10e60 && c <= 0x10e7e);
     const pathState = (path, str, special, file) => {
@@ -649,6 +654,12 @@
     const applyPath = (path, str, special) => pathState(path, str.length && (str[0] === "/" || (special && str[0] === "\\")) ? str.slice(1) : str, special);
     const pathFrom = (rest, special) => rest === "" ? (special ? [""] : []) : applyPath([], rest, special);
 
+    // The inside of a bracketed host: an IPv6 address, written back in its canonical form. The address only; a port is the caller's.
+    const parseBracketed = (inner) => {
+      const addr = ipv6(inner);
+      return addr === null ? null : "[" + ipv6Str(addr) + "]";
+    };
+
     // The authority: [user[:pass]@]host[:port]. Returns null on failure.
     const parseAuthority = (str, scheme, special) => {
       let user = "", pass = "", hostport = str;
@@ -666,9 +677,8 @@
         // start the port, so the authority is split here rather than below.
         const close = hostport.indexOf("]");
         if (close < 0) return null;
-        const addr = ipv6(hostport.slice(1, close));
-        if (addr === null) return null;
-        host = "[" + ipv6Str(addr) + "]";
+        host = parseBracketed(hostport.slice(1, close));
+        if (host === null) return null;
         const after = hostport.slice(close + 1);
         if (after !== "") {
           const portStr = after[0] === ":" ? after.slice(1) : null;
@@ -833,6 +843,78 @@
     };
     const pathname = (r) => typeof r.path === "string" ? r.path : r.path.map((p) => "/" + p).join("");
 
+    // The setters (cleat#4016). Each is the specification's state override on the parsed record, so the same parts the constructor
+    // uses answer it, and a value the specification refuses is IGNORED, as Node ignores it. The one place that is not simply "port
+    // the state override" is a host, because `parseHost` returns null both for "Node refuses this too" and for "the shim cannot
+    // answer this" (the `foldRefused` classes, a malformed `xn--` label, a joiner the tables do not know), and Node 24 and 26
+    // disagree about some of them in BOTH directions. In the constructor that is harmless (a TypeError either way). In a setter it
+    // would turn "Node sets the host, the shim ignores it" into a SILENT divergence, which is what the shim exists to remove. So a
+    // setter ignores a host only on a refusal that is CERTAIN on every Node version, and throws for any other.
+    const hostRefusalIsCertain = (buffer, special) => {
+      // A non-special host is parsed as an opaque host: a fixed set of ASCII forbidden code points and a percent-encode, with no
+      // IDNA and no table, so nothing in it approximates Node.
+      if (!special) return true;
+      let d = buffer;
+      if (/%[89A-Fa-f][0-9A-Fa-f]/.test(d)) {
+        // Invalid UTF-8 after percent-decoding is a failed host on every version (`%FF.com`, `a%C3`).
+        try { d = decodeURIComponent(d); } catch (_) { return true; }
+      } else {
+        d = d.replace(/%([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      }
+      // Pure ASCII with no `xn--` label involves no IDNA table: forbidden code points, IPv4 and IPv6 failures.
+      return !/[^\x00-\x7f]/.test(d) && !d.split(".").some((l) => l.slice(0, 4).toLowerCase() === "xn--");
+    };
+    const refusedHost = (name, buffer, special) => {
+      if (hostRefusalIsCertain(buffer, special)) return;
+      throw unsupported("setting URL." + name + " to a host the guest cannot answer");
+    };
+    const canHaveCredentials = (r) => !(r.host === null || r.host === "" || r.scheme === "file");
+    // The host and hostname setters (the host state with a state override). `withPort` is the `host` setter: a ":" outside brackets
+    // ends the host and what follows is read as a port; for `hostname` such a ":" makes the whole set a no-op.
+    const setHost = (r, value, withPort, name) => {
+      if (typeof r.path === "string") return;
+      const input = usv(value).replace(/[\t\n\r]/g, "");
+      const special = r.scheme in DEFAULT_PORT, file = r.scheme === "file";
+      let i = 0, inBrackets = false, colon = false;
+      for (; i < input.length; i++) {
+        const c = input[i];
+        if (c === "/" || c === "?" || c === "#" || (c === "\\" && special)) break;
+        // `:` is a terminator in the host state and NOT in the file host state.
+        if (c === ":" && !inBrackets && !file) { colon = true; break; }
+        if (c === "[") inBrackets = true;
+        else if (c === "]") inBrackets = false;
+      }
+      const buffer = input.slice(0, i);
+      if (colon && (buffer === "" || !withPort)) return;
+      let host;
+      if (buffer === "") {
+        if (file) host = "";
+        else {
+          if (special) return;
+          if (r.host === null) throw unsupported("setting URL." + name + " to an empty host on a URL that has none");
+          if (r.user !== "" || r.pass !== "" || r.port !== null) return;
+          host = "";
+        }
+      } else if (buffer[0] === "[") {
+        // A bracketed buffer is an IPv6 literal for every scheme, and must END with its bracket.
+        if (buffer[buffer.length - 1] !== "]") return;
+        host = parseBracketed(buffer.slice(1, -1));
+        if (host === null) return;
+      } else {
+        host = parseHost(buffer, special);
+        if (host === null) return refusedHost(name, buffer, special);
+        if (file && host === "localhost") host = "";
+      }
+      // The host is set NOW, so a port that then fails leaves it set, as in Node: the setter is not atomic.
+      r.host = host;
+      if (!colon) return;
+      const m = /^[0-9]+/.exec(input.slice(i + 1));
+      if (!m) return;
+      const port = parseInt(m[0], 10);
+      if (port > 65535) return;
+      r.port = port === DEFAULT_PORT[r.scheme] ? null : port;
+    };
+
     const RECORDS = new WeakMap(), PARAMS = new WeakMap(), LINKED = new WeakMap();
     const rec = (o) => { const r = RECORDS.get(o); if (!r) throw new TypeError("Illegal invocation"); return r; };
     const st = (o) => { const x = PARAMS.get(o); if (!x) throw new TypeError("Illegal invocation"); return x; };
@@ -987,9 +1069,57 @@
       toString() { return serialize(rec(this)); }
       toJSON() { return serialize(rec(this)); }
     }
-    for (const name of ["href", "protocol", "username", "password", "host", "hostname", "port", "pathname"]) {
+    // The eight setters, and `search`/`hash` above, are defined as accessors of the one prototype, enumerable as in Node.
+    const SETTERS = {
+      href(v) {
+        const r = parse(usv(v), null);
+        if (r === null) throw new TypeError("Invalid URL");
+        RECORDS.set(this, r);
+        const sp = LINKED.get(this);
+        if (sp) PARAMS.get(sp).list = r.query === null ? [] : parseList(r.query);
+      },
+      protocol(v) {
+        const r = rec(this);
+        // The setter appends ":" itself, so `https` and `https:` and `https://x` all name the scheme `https`.
+        const s = (usv(v).replace(/[\t\n\r]/g, "") + ":").split(":")[0];
+        if (!/^[A-Za-z][A-Za-z0-9+.\-]*$/.test(s)) return;
+        const scheme = s.toLowerCase();
+        if ((scheme in DEFAULT_PORT) !== (r.scheme in DEFAULT_PORT)) return;
+        if (scheme === "file" && (r.user !== "" || r.pass !== "" || r.port !== null)) return;
+        if (r.scheme === "file" && r.host === "") return;
+        r.scheme = scheme;
+        if (r.port === DEFAULT_PORT[scheme]) r.port = null;
+      },
+      // `username` and `password` do not run the parser: no `\t\n\r` is stripped, each is percent-encoded (`a\tb` is `a%09b`).
+      username(v) { const r = rec(this); if (canHaveCredentials(r)) r.user = pct(usv(v), USERINFO); },
+      password(v) { const r = rec(this); if (canHaveCredentials(r)) r.pass = pct(usv(v), USERINFO); },
+      host(v) { setHost(rec(this), v, true, "host"); },
+      hostname(v) { setHost(rec(this), v, false, "hostname"); },
+      port(v) {
+        const r = rec(this);
+        if (!canHaveCredentials(r)) return;
+        // Only a value that is exactly "" clears the port, and it is tested BEFORE the parser strips `\t\n\r`: `"\t"` strips to
+        // nothing, finds no digits, and leaves the port alone.
+        const raw = usv(v);
+        if (raw === "") { r.port = null; return; }
+        const m = /^[0-9]+/.exec(raw.replace(/[\t\n\r]/g, ""));
+        if (!m) return;
+        const port = parseInt(m[0], 10);
+        if (port > 65535) return;
+        r.port = port === DEFAULT_PORT[r.scheme] ? null : port;
+      },
+      pathname(v) {
+        const r = rec(this);
+        if (typeof r.path === "string") return;
+        const s = usv(v).replace(/[\t\n\r]/g, ""), special = r.scheme in DEFAULT_PORT;
+        // `?` and `#` are not terminators here: they are percent-encoded into the path.
+        if (s === "" && !special) { r.path = r.host === null ? [""] : []; return; }
+        r.path = pathState([], s.length && (s[0] === "/" || (special && s[0] === "\\")) ? s.slice(1) : s, special, r.scheme === "file");
+      },
+    };
+    for (const name of Object.keys(SETTERS)) {
       const getter = Object.getOwnPropertyDescriptor(URL.prototype, name).get;
-      Object.defineProperty(URL.prototype, name, { get: getter, set(v) { throw unsupported("setting URL." + name); }, enumerable: true, configurable: true });
+      Object.defineProperty(URL.prototype, name, { get: getter, set: SETTERS[name], enumerable: true, configurable: true });
     }
     for (const name of ["origin", "searchParams", "search", "hash"]) {
       const d = Object.getOwnPropertyDescriptor(URL.prototype, name);

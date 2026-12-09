@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Conformance with Node (cleat#3829). The guest's JavaScript engine is QuickJS; where it differs from Node the answer is not
@@ -135,8 +136,8 @@ func nodeVersion(t *testing.T) (string, int) {
 
 // TestTypeScriptURLAgreesWithNode is the second silent divergence: QuickJS has no URL, so `new URL(x)` was a ReferenceError and
 // zod's z.url(), which calls it inside a try/catch, reported every URL invalid. The shim is the WHATWG algorithm for what can be
-// done exactly. Every getter of every result, over absolute inputs, a relative-resolution grid against twelve bases, the two
-// setters it supports, and the way zod decides.
+// done exactly. Every getter of every result, over absolute inputs, a relative-resolution grid against twelve bases, the `search`
+// and `hash` setters, and the way zod decides. The other eight setters are TestTypeScriptURLSettersAgreeWithNode.
 func TestTypeScriptURLAgreesWithNode(t *testing.T) {
 	root := needToolchain(t)
 	needNodeAtLeast(t, 24)
@@ -161,6 +162,18 @@ func TestTypeScriptURLSearchParamsAgreeWithNode(t *testing.T) {
 	needNodeAtLeast(t, 24)
 	src := "tests/typescript/testdata/conformance/searchparams.ts"
 	compareLines(t, "URLSearchParams", guestResult(t, root, src, "search_params"), nodeOracle(t, root, src, "searchParams")) // the guest takes the ABI name, Node calls the function
+}
+
+// TestTypeScriptURLSettersAgreeWithNode holds cleat#4016: the shim threw for `href`, `protocol`, `username`, `password`, `host`,
+// `hostname`, `port` and `pathname`, where Node accepts a valid value and silently ignores an invalid one. Every value of every
+// setter, applied to every receiver (special, non-special, file, opaque, with and without credentials and a port), compared on
+// every getter afterwards, plus the accessor shapes and `searchParams` following `href`. The values the shim refuses on purpose
+// are not here; they are TestTypeScriptURLRefusesWhatItCannotAnswer's.
+func TestTypeScriptURLSettersAgreeWithNode(t *testing.T) {
+	root := needToolchain(t)
+	needNodeAtLeast(t, 24)
+	src := "tests/typescript/testdata/conformance/urls_setters.ts"
+	compareLines(t, "URL setters", guestResult(t, root, src, "urls_setters"), nodeOracle(t, root, src, "urlsSetters"))
 }
 
 // TestTypeScriptURLRefusesWhatItCannotAnswer is the other half of the contract. The shim does not guess: an input or an operation
@@ -533,16 +546,19 @@ var joinerKnownLoud = map[string][]int{
 func TestTypeScriptURLJoinerContextSweep(t *testing.T) {
 	root := needToolchain(t)
 	needNodeAtLeast(t, 24)
-	// Two entries, because eight shapes over the sample do not fit one guest execution.
-	for _, half := range []string{"A", "B"} {
-		joinerSweep(t, root, "urls_joiners_"+strings.ToLower(half), "urlsJoiners"+half)
+	// Five entries, because eight shapes over the sample do not fit one guest execution (30s wall-clock).
+	for _, part := range []string{"A", "B", "C", "D", "E"} {
+		joinerSweep(t, root, "urls_joiners_"+strings.ToLower(part), "urlsJoiners"+part)
 	}
 }
 
 func joinerSweep(t *testing.T, root, guestEntry, nodeEntry string) {
 	t.Helper()
 	src := "tests/typescript/testdata/conformance/urls_joiners.ts"
+	start := time.Now()
 	guest := guestResult(t, root, src, guestEntry)
+	// The guest's budget is 30s wall-clock; say how much of it an entry used, so a creeping sweep is seen before it times out.
+	t.Logf("%s: guest build and run took %s (the guest's execution budget is 30s)", guestEntry, time.Since(start).Round(100*time.Millisecond))
 	node := nodeOracle(t, root, src, nodeEntry)
 	if len(guest) != len(node) || len(guest) < 3 || (len(guest)-2)%3 != 0 {
 		t.Fatalf("expected a count, a value list and three elements per shape, got %d (guest) and %d (Node)", len(guest), len(node))
@@ -644,7 +660,8 @@ func TestTypeScriptURLIDNASpecRefusesMalformedLabels(t *testing.T) {
 }
 
 // TestTypeScriptURLIDNAContextRules pins the rules that need a preceding code point: the capital-sigma fold, the
-// combining-mark order after lowercasing, and the Arabic-Indic digit class Node's versions disagree about. Found by
+// combining-mark order after lowercasing, and the Arabic-Indic digit class, which Node 24 refuses only as a raw label made of
+// nothing else (measured 2026-12-09; every case below is one). Found by
 // cleat-review's pairs probe, which the single-code-point sweep cannot replace (cleat#3898).
 func TestTypeScriptURLIDNAContextRules(t *testing.T) {
 	root := needToolchain(t)
