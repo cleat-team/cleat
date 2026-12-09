@@ -104,7 +104,7 @@
 FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 python3-pip python3-venv ca-certificates curl \
+      python3 python3-pip python3-venv ca-certificates curl xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # wasm-tools is a SECOND prerequisite, and a separate one. The engine's Python tests
