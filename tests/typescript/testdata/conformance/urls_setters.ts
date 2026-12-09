@@ -17,6 +17,9 @@ const describe = (u: any): string => JSON.stringify([u.href, u.origin, u.protoco
 
 const receivers: string[] = [
   "http://a/b?c#d", "https://u:p@h:8443/x", "http://a:8/b", "wss://h/", "ws://h/", "ftp://h/", "https://h:443/x",
+  // A port that is the DEFAULT of the scheme a `protocol` set will move to: `http://a:443/b` becomes `https://a/b`, and `ws://h:443/`
+  // becomes `wss://h/`. A URL written with its own default port (`https://h:443/x`) loses the port when parsed, so it cannot show this.
+  "http://a:443/b", "ws://h:443/",
   "file:///C:/a", "file://h/a", "file:///a",
   "foo://u:p@h:9/p?q#f", "foo://h/a", "foo:/a",
   "foo:bar", "mailto:x",

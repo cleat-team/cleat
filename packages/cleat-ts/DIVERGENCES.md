@@ -14,7 +14,7 @@ lodash-es 4.18.1, uuid 14.0.3) unmodified; there may be more.
 | # | Divergence | Kind | Status | Held by |
 |---|---|---|---|---|
 | 1 | `Date` setters given a non-finite argument returned `NaN` but left the date unchanged (spec: an Invalid Date). `date-fns` `isValid(parseISO("nope"))` was `true`. | **silent** | **fixed** (the `datesetters` shim in `crates/cleat-js-plugin/src/shims.js`) | `TestTypeScriptDateSettersAgreeWithNode`: 631 cases against Node |
-| 2 | No `URL` or `URLSearchParams`. zod's `z.url()` calls `new URL(...)` inside a `try`/`catch`, so the `ReferenceError` was swallowed and a valid URL reported invalid. | **silent** | **fixed** for what can be answered exactly (the `url` shim); for the rest it throws, which a catch-all such as zod's still reads as "invalid" (see below) | `TestTypeScriptURLAgreesWithNode` (the whole `urls.ts` corpus), `TestTypeScriptURLSearchParamsAgreeWithNode`, `TestTypeScriptURLRefusesWhatItCannotAnswer` |
+| 2 | No `URL` or `URLSearchParams`. zod's `z.url()` calls `new URL(...)` inside a `try`/`catch`, so the `ReferenceError` was swallowed and a valid URL reported invalid. | **silent** | **fixed** for what can be answered exactly (the `url` shim), setters included (cleat#4016); for the hosts it cannot answer it throws, which a catch-all such as zod's still reads as "invalid" (see below) | `TestTypeScriptURLAgreesWithNode` (the whole `urls.ts` corpus), `TestTypeScriptURLSearchParamsAgreeWithNode`, `TestTypeScriptURLSettersAgreeWithNode` (the eight setters, cleat#4016), `TestTypeScriptURLOpaquePathSpaceAgreesWithNode` (cleat#4021), `TestTypeScriptURLContextualRules` and `TestTypeScriptURLJoinerContextSweep` (CheckJoiners, cleat#4020), `TestTypeScriptURLRefusesWhatItCannotAnswer` (the hosts a setter or constructor refuses on purpose) |
 | 3 | No `TextEncoder` / `TextDecoder`. | loud (`ReferenceError`) | **fixed** (the `textcodec` shim in `crates/cleat-js-plugin/src/shims.js`), for UTF-8 only — see rows 7 and 8 for what still differs | `TestTypeScriptTextCodecAgreesWithNode`: 91 cases against Node, including lone surrogates (U+FFFD), a BOM split across stream chunks, `fatal`, `stream`, and `encodeInto`'s read/written counts |
 | 4 | No timers: `setTimeout`, `setInterval`, `setImmediate` are not defined, by design (a timer is not a durable operation). lodash-es `debounce` fails with `setTimeout is not defined`. The static check refuses a source that names one. | loud | by design | `TestTypeScriptStaticCheckRefusesATimerAndNamesTheLine` |
 | 5 | No `crypto`. uuid `v4()`/`v7()` with no arguments fails with `crypto is not defined`. With the `random` option supplied they equal Node: pass the SDK's replay-safe random in. | loud | by design | none yet |
@@ -28,7 +28,9 @@ It is the WHATWG URL algorithm for the part that can be done exactly: the specia
 `file`) and generic ones, relative resolution against a base, percent-encoding, IPv4 hosts (including the hex, octal and short
 forms), IPv6 hosts in brackets (including the embedded-IPv4 form, written back as hex pairs as the specification does),
 `file:` URLs (the empty host, `localhost` folded to it, and a Windows drive letter kept in the path), internationalised hosts,
-`URLSearchParams` in full, `URL.canParse` and `URL.parse`, and the `search` and `hash` setters (which update `searchParams`).
+`URLSearchParams` in full, `URL.canParse` and `URL.parse`, and all ten setters (cleat#4016): `search` and `hash`, which update
+`searchParams`, and `href`, `protocol`, `username`, `password`, `host`, `hostname`, `port` and `pathname`, each the specification's
+state override on the parsed record, so a value the specification refuses is **ignored**, as Node ignores it.
 
 IDNA is NFKC folding (fullwidth and compatibility forms), the three non-ASCII dot characters becoming `.`, lowercasing,
 percent-encoded UTF-8 decoded first (so `m%C3%BCnchen.de` is `münchen.de`), and RFC 3492 Punycode. Validity is **measured, not
@@ -60,10 +62,15 @@ Three were found this way and each is pinned in `urls_idna_context.ts`:
   label-final capital sigma into final sigma, so `ΕΛΛΑΣ.gr` was `xn--mxahsa0b.gr` instead of `xn--mxahsa5b.gr`. The shim folds
   U+03A3 before lowercasing;
 - **combining-mark order**: lowercasing can move a mark out of canonical order (U+0130 + a mark), so NFC runs again after it;
-- **bidi class AN labels**: Node 26 accepts a label of Arabic-Indic digits and of the other bidi-class-AN code points, and
-  Node 24, the version CI pins, refuses them. The shim refuses the whole class — U+0600-U+0605, U+0660-U+0669, U+066B-U+066C,
-  U+06DD, U+0890-U+0891, U+08E2, U+10D30-U+10D39, U+10E60-U+10E7E — which is loud against 26, exact against 24, the same
-  version-split rule as the malformed `xn--` labels. cleat-review's digit probe reads 0 lone-label and 0 in-context silent.
+- **bidi class AN labels**: the shim refuses the whole class — U+0600-U+0605, U+0660-U+0669, U+066B-U+066C, U+06DD,
+  U+0890-U+0891, U+08E2, U+10D30-U+10D39, U+10E60-U+10E7E — and the Extended Arabic-Indic digits U+06F0-U+06F9 (bidi class EN).
+  **This bullet said the refusal was "loud against 26, exact against 24", and that was true of one input only.** Re-measured
+  2026-12-09 on Node 24.21.0 and 26.4.0 (`new URL("http://<label>.example/")` for each): Node 24 refuses a **raw label made of
+  nothing but AN digits** (`١٢٣`) and accepts a valid right-to-left label that contains one (`اب١` is `xn--mgbc5o`) and every
+  `xn--` form (`xn--9hbcd`); Node 26 accepts all of them; both versions accept the Extended digits (`۱۲`, `اب۱`). So the refusal
+  is **loud against 26 and loud against 24, except for a raw all-AN label, where it is exact**. It is never silent. Held by the
+  probes `AN digits only`, `extended digits only`, `RTL arabic digit` and `RTL arabic extended digit` in `urls_context.ts`.
+  **Narrowing the refusal is not done here** (loud is the safe direction, and it is a separate change).
 
 `TestTypeScriptURLHostCodePointSweep` re-runs the code-point sweep (BMP in full plus a stride of the supplementary planes; the
 whole range is longer than one guest execution is allowed), fails on any silently accepted code point or any host value that
@@ -71,27 +78,91 @@ differs where both sides accept, and reports the loud set against a sanity bound
 `TestTypeScriptURLContextualRules` holds the joiner and bidi probes, `TestTypeScriptURLIDNAContextRules` the sigma, ordering
 and digit rules, and `TestTypeScriptURLIDNASpecRefusesMalformedLabels` the malformed `xn--` labels.
 
-**The contextual rules a single-code-point sweep cannot see** are covered by 48 probes in
-`tests/typescript/testdata/conformance/urls_context.ts`, each in raw and `xn--` form, answered by both sides and held by
-`TestTypeScriptURLContextualRules`: ZWNJ/ZWJ after a Devanagari and a Malayalam virama, ZWNJ between Arabic dual-joining
-letters, the same joiners with no joining context, an all-RTL label, an RTL label ending in a European digit, an Arabic digit
-and a combining mark, EN and AN in one RTL label, an RTL label starting with a digit, RTL beside a Latin label, an RTL letter
-with a Latin one, and three Hebrew/Catalan context checks. Result, measured 2026-11-17: **0 silent, 12 loud** — the 12 are the
-six valid joiner labels in their raw and `xn--` forms, which the guest refuses because `CheckJoiners` is not implemented. That
-direction is loud, and it is cleat#4020. `CONTEXTO` is not applied by Node either, which the probe records: `l·x`, a middle dot with no Catalan
-context, is accepted by both.
+**The contextual rules a single-code-point sweep cannot see** are covered by the probes in
+`tests/typescript/testdata/conformance/urls_context.ts`, each in raw and `xn--` form, answered by both sides (the host VALUE is
+compared, not only accept or refuse) and held by `TestTypeScriptURLContextualRules`: ZWNJ/ZWJ after a Devanagari, a Malayalam and
+a Brahmi virama, ZWNJ between Arabic and Mongolian joining letters with and without transparent marks between, the same joiners
+with no joining context, a joiner at the end of a label in a bidi domain, an all-RTL label, an RTL label ending in a European
+digit, an Arabic digit and a combining mark, EN and AN in one RTL label, an RTL label starting with a digit, RTL beside a Latin
+label, an RTL letter with a Latin one, and three Hebrew/Catalan context checks. `CONTEXTO` is not applied by Node either, which
+the probe records: `l·x`, a middle dot with no Catalan context, is accepted by both.
 
+**CheckJoiners (cleat#4020) is implemented**, from four tables **measured from Node, 2026-12-09** and generated by
+`tests/typescript/testdata/conformance/gen_url_joiners.js` over **every** code point U+0000-U+10FFFF that the allow-tables admit,
+on Node 24.21.0 and 26.4.0, which **agreed on all four**: `URL_VIRAMA` (61 code points, 27 above U+FFFF), `URL_JOIN_LEFT` (1,097,
+124 above), `URL_JOIN_RIGHT` (1,243, 141 above) and `URL_JOINING` (1,253, 141 above). Re-derive with
+`node gen_url_joiners.js` under each Node. **A ZWJ is valid only directly after a virama; a ZWNJ after a virama, or between a left- and
+a right-joining letter.** The shape is not what RFC 5892 says, and the difference is why the fourth table is the complement of the
+transparent set: Node skips **any** code point that has no joining type when it looks past a ZWNJ (`ب a ZWNJ ب` is accepted), so
+nearly every code point is "transparent" (158,394 of 159,499 candidates) and the 1,253 that are not are what the shim stores. The
+generator counts a probe only when the URL kept its shape, because `URL_ALLOWED` was itself measured with a probe that a `#`, `/`,
+`?` or `\` truncates: without that check a virama sweep returns 65, not 61. The check runs on the label **as written**, before
+NFKC, because Node's tables are keyed on the code points it is given (U+FBEA, an Arabic ligature, is accepted left of a ZWNJ
+although NFKC turns it into a pair that ends in an alef). Two refusals are deliberate and loud: another joiner beside a ZWNJ
+(`ب ZWNJ ZWNJ ب`, which Node accepts) and U+A872 on the right of one.
 
+Result, measured 2026-12-09 on the current probes: **0 silent on Node 26.4.0 (20 loud) and 0 silent on Node 24.21.0 (33 loud)**,
+and the loud sets are **pinned by name** in `contextLoud` (`typescript_conformance_test.go`), so the set can change only on
+purpose: a probe that starts to be refused fails as new, one that stops fails as stale. What the 20 on Node 26 are: the AN and
+Extended-digit probes (above); `RTL starts digit`, which the shim refuses under RFC 5893 rule 1 and Node does not apply (**not
+changed here**); `arabic Latin ZWNJ`, a Latin letter Node skips inside an Arabic label that the shim's bidi rule refuses;
+`ZWNJ ZWNJ between arabic`, `virama ZWJ ZWNJ` and `virama ZWNJ ZWJ`, the second-joiner refusals; and `phags-pa ZWNJ right`. The 33
+on Node 24 are those plus the `xn--` forms of every probe the shim refuses on joiners or bidi, because **Node 24 does not apply
+CheckJoiners or CheckBidi to an `xn--` label** (it accepts `xn--ab-j1t`; Node 26 refuses it, and so does the shim, which checks the
+decoded label, as it does for a malformed one). The earlier sentence here, "**0 silent, 12 loud** — the 12 are the six valid
+joiner labels in their raw and `xn--` forms", **did not match a re-measurement**: the old shim on the old 48 probes read **14 loud
+on Node 26.4.0 and 20 on Node 24.21.0** (on 26: the five valid joiner labels, 10 lines, plus the `RTL arabic digit` pair and the `RTL
+starts digit` pair; on 24: the same 10 and the AN pair, plus 8 `xn--` lines 24 does not check, and no raw starts-digit line, which
+24 refuses). The six was five. All the joiner labels now conform.
 
-It **throws** `cleat: URL: <what> is not supported in the guest`, and never returns a guess, for setting `href`, `protocol`,
-`username`, `password`, `host`, `hostname`, `port` or `pathname`. `TestTypeScriptURLRefusesWhatItCannotAnswer` holds each one, and
-Node accepts or silently no-ops all eight setters, so each is loud in the guest and quiet in Node.
+`TestTypeScriptURLJoinerContextSweep` holds the tables at code-point level: each sampled code point in each position a joiner cares
+about (`urls_joiners.ts`), raw labels only. A guest refusal where Node accepts is a **joiner** refusal only if the same label
+without the joiner is accepted, so a bidi refusal does not count; it fails unless the code point is in `joinerKnownLoud` (`0x200c`,
+and U+A872 on one side). **It compares the BMP in full and every 61st code point above it**, because the whole range does not fit
+one guest execution (30s), while the tables were generated over the whole range. What the sample cannot see is held by named
+probes: the Brahmi virama and Adlam probes in `urls_context.ts` are the supplementary guard (a `URL_VIRAMA` truncated to the BMP
+is red on them). The sweep runs as five guest entries, each logging how much of the 30s it used.
+
+**What is now conformant, and what is not.** Row 2's cleat#4020 gap (valid ZWNJ/ZWJ hosts refused) is closed. The `RTL starts digit`
+and AN refusals remain, loud, outside this change.
+
+**The eight setters (cleat#4016) are implemented** and compared with Node on every getter (`urls_setters.ts`, held by
+`TestTypeScriptURLSettersAgreeWithNode`: every value of every setter on 18 receivers, special, non-special, `file:`, opaque,
+with and without credentials and a port, plus the accessor shapes and `searchParams` following `href`). They threw before; Node
+accepts a valid value and silently ignores an invalid one, so the throw was loud and the real answer was a value the caller goes on
+to use. Three of Node's behaviours are the kind a guess would get wrong and the corpus pins: `host` is **not atomic** (`z:99999`
+sets the host and ignores the port); `username` and `password` do **not** strip tab and newline, they encode them (`a%09b`),
+where `host`, `port` and `pathname` strip them; and `port = ""` clears the port but `port = "\t"`, which strips to nothing,
+leaves it. Measured 2026-12-09 on Node 24.21.0 and 26.4.0: **0 differences over 3,590 corpus lines on each**, and a differential fuzz
+(200,000 random short values over the setters and receivers, an alphabet of `a 1 . : [ ] / \ ? # @ % é` and whitespace) with **0
+silent differences** on each, every guest throw being one of the two shapes below.
+
+**The line that was drawn, and why it is still safe.** `parseHost` returns null both for "Node refuses this too" and for "the
+shim cannot answer this" (the `foldRefused` classes, a malformed `xn--` label, a joiner), and Node 24 and 26 disagree about some of
+them in **both** directions (`hostname = "xn--a.com"` is ignored on 26 and set on 24; `hostname = "١٢٣.com"` is set on 26 and
+ignored on 24). In the constructor that is harmless: a TypeError either way. In a setter, ignoring it would turn "Node sets the
+host" into a silent no-op. So a `host`/`hostname` setter **ignores a host only when the refusal is certain on every Node version**
+— the value is pure ASCII after percent-decoding with no `xn--` label, or percent-decoding gave invalid UTF-8 (`%FF.com`,
+`a%C3`), or the scheme is not special (an opaque host has no IDNA) — and **throws** `cleat: URL: setting URL.host to a host the
+guest cannot answer is not supported in the guest` for any other. Held by `TestTypeScriptURLRefusesWhatItCannotAnswer`, with the
+other half (a certain refusal is ignored, not thrown) held by the compared corpus. A second throw: `host = ""` (or `"/x"`) on a
+non-special URL that has no host (`foo:/a`) is `foo:/a` on Node 26 and `foo:///a` on Node 24. **That departs from this file's
+rule** below (follow the specification and name the version): the specification gives Node 24's answer, but this is a mutation of an
+existing URL, not an input-parsing rule, and following either version would silently differ from the other in a value the caller
+goes on to use, where a throw is loud against both. If the owner prefers the specification's answer, it is one line.
 
 **That is loud to code that lets the error out, and not to code that catches everything.** zod's `z.url()` wraps `new URL` in a
-`try`/`catch`, which is how the `ReferenceError` was swallowed in the first place: for an input in the list above `z.url()` still
-reports "invalid" where Node says valid, and for a setter the error escapes `z.url()` entirely. So row 2 is fixed for every input
-the shim answers and **remains silent through a catch-all for the ones it refuses** (the eight setters). It is not a support
-claim for those; cleat#4016 holds them.
+`try`/`catch`: for a host the shim cannot answer in the constructor it still reports "invalid" where Node says valid. Row 2 is fixed
+for every input and setter value the shim answers and **remains silent through a catch-all for a host it refuses**. It is
+unchanged for constructor inputs; zod does not call a setter, so a setter's `unsupported` does not reach `z.url()`.
+
+**A space before `?` or `#` in an opaque path (cleat#4021)** is percent-encoded (`foo:a #x` is `foo:a%20#x`, `foo:a  #x` is
+`foo:a %20#x`), **at parse time**: clearing the hash afterwards leaves `foo:a%20`, where the shim kept the raw space and dropped it
+(`foo:a`). Node 24.21.0 and 26.4.0 agree; held by `TestTypeScriptURLOpaquePathSpaceAgreesWithNode` (122 lines, 71 of which differed
+before the fix; the planning pass also prototyped the change over 898,776 short inputs with 0 differences on either version, which was
+not re-run here). The old `stripOpaque` helper, which removed a
+trailing space once the query and fragment were gone, was deleted: an opaque path can no longer end in a raw space while one
+exists, so it could not fire, and the corpus is green without it.
 
 **Where Node itself departs from the specification** (measured on Node 26.4.0, not in the guest): a relative input that carries a
 fragment is accepted against a base with an opaque path (`new URL("x#y", "foo:bar")` is `foo:bar/x#y`, while `new URL("x",
@@ -108,12 +179,18 @@ Row 2, measured 2026-11-14 on the same machine with the same toolchain: the plug
 1,276,297) and a deployed `hello.ts` module by **74,202 bytes (1,330,301 to 1,404,503, about 5.6%)**, for the compiled classes
 that the initialised heap carries. That is the price of removing a silent wrong answer from every module, used or not.
 
+Re-measured 2026-12-09 after the setters, the joiner tables and the opaque-path change, on macOS arm64 with
+`OUT_DIR=<dir> REBUILD_PLUGIN=1 packages/cleat-ts/build.sh tests/typescript/testdata/workflows/hello.ts hello` and `ls -l`, once
+with `origin/develop`'s `shims.js` and once with this change's: the plugin goes **1,712,650 to 1,795,024 bytes (+82,374)** and a
+deployed `hello.ts` module **1,946,600 to 2,050,794 bytes (+104,194, about 5.4%)**. The base figures are higher than the 2026-11-14
+ones above because the plugin and the shim grew in between; only the delta is this change's.
+
 ## How a row is held
 
 A conformance test runs one source, plain JavaScript in a `.ts` file under `tests/typescript/testdata/conformance/`, in both
 places and compares what each prints: the guest through the module `build.sh` builds, Node through the same source bundled by
 esbuild. The oracle is Node itself, not a belief about Node. Every fix is also run **with its shim left out of the build**
-(`CLEAT_SHIMS_OFF=<name> REBUILD_PLUGIN=1`), and the test must fail: row 1 does (235 of 631 cases differ without it), and row 2 does (all three tests fail with `URL is not defined`).
+(`CLEAT_SHIMS_OFF=<name> REBUILD_PLUGIN=1`), and the test must fail: row 1 does (235 of 631 cases differ without it), and row 2 does (re-measured 2026-12-09 with `CLEAT_SHIMS_OFF=url REBUILD_PLUGIN=1`: `TestTypeScriptURLAgreesWithNode`, `TestTypeScriptURLSettersAgreeWithNode`, `TestTypeScriptURLOpaquePathSpaceAgreesWithNode` and `TestTypeScriptURLContextualRules` all fail with `URL is not defined`).
 
 The oracle is **Node 24 or newer** for the URL rows, and the tests fail, not skip, on an older one. Node 20 (which the tier-2 job used until
 this row) leaves `^` unencoded in a path and drops the root slash of a non-special URL whose path `..` climbs above the root (`foo:`
@@ -134,6 +211,13 @@ that decodes to a control character (`xn--a`, `xn--1ug`, `xn--kba`), one that is
 exact against Node 26 and **loud** against Node 24 -- the direction the flip's condition allows. Those inputs are excluded
 from the comparison (they would test whichever Node the runner has) and pinned guest-side by
 `TestTypeScriptURLIDNASpecRefusesMalformedLabels`, together with five valid labels that must still be accepted.
+
+**Joiners in an `xn--` label** are a third place: Node 24 does not apply CheckJoiners or CheckBidi to one (it accepts
+`xn--11b2e898f`, a Devanagari ZWNJ with no virama), Node 26 does, and so do the specification and the shim. Exact against 26,
+loud against 24, and the `xn--` forms are therefore left out of `JoinerContextSweep` (raw labels only).
+
+**Setters** add two: `foo:/a` with `host = ""` (above), and the two IDN `hostname` values above. None else was found: the corpus
+was run under both versions and each run read 0 differences over 3,590 lines, on 2026-12-09.
 
 A control build leaves the shim-less plugin in `packages/cleat-ts/.work/`, and the next ordinary build reuses it (cleat#3897): run the next build with `REBUILD_PLUGIN=1` to put the shipped plugin back.
 
