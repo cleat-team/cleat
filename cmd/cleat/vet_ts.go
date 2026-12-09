@@ -5,8 +5,8 @@ import (
 	"io"
 )
 
-// runVetTS answers `cleat vet --lang ts`. It reads nothing and returns
-// vetExitUnmeasured, and it ships NO rule on purpose. This is the record of why.
+// tsVetStatement is what `cleat vet --lang ts` prints, and this is the record
+// of why it ships NO rule.
 //
 // cleat#4430 asked for a TypeScript vet for Date.now and performance.now, and
 // said the rule was not knowable before the measurement. The measurement was
@@ -63,7 +63,7 @@ import (
 // language was exit 1 with `unknown vet language "ts"`, so a `cleat vet --lang
 // ts && deploy` chain keeps its verdict.
 //
-// WHAT IT CANNOT SEE: everything, because it does not read path. That includes
+// WHAT IT CANNOT SEE: everything, because it does not read its path argument. That includes
 // the hole the build gate shares: a `performance` polyfill defined by a bundled
 // dependency. cmd/cleat-ts-check/main.go says a dependency's bundled code "is
 // not seen", and the lockdown shim runs at plugin initialisation, before a
@@ -93,6 +93,8 @@ const tsVetStatement = `UNMEASURED: cleat vet --lang ts has no rules; it did not
   refuses performance (TS003) and its other TS rules with file:line:col.
 `
 
+// runVetTS answers `cleat vet --lang ts`. It reads nothing, prints
+// tsVetStatement to diag, and returns vetExitUnmeasured.
 func runVetTS(path string, diag io.Writer) int {
 	if path == "" {
 		path = "."

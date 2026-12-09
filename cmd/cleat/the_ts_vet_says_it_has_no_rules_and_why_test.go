@@ -117,6 +117,54 @@ export function run() {
 	})
 }
 
+// dateShimAnchors are the lines of shims.js that make Date.now() and new Date()
+// the recorded clock. Each is anchored to the start of a line.
+var dateShimAnchors = []string{
+	`(?m)^\s*const now = \(\) => __cleat_now\(\);`,
+	`(?m)^\s*CleatDate\.now = now;`,
+	`(?m)^\s*g\.Date = CleatDate;`,
+	`(?m)^\s*if \(args\.length === 0\) return new D\(now\(\)\);`,
+}
+
+// ctxNowAnchor is the line of index.ts that makes ctx.now() the same host call.
+const ctxNowAnchor = `(?m)^\s*now: \(\) => __cleat_now\(\),`
+
+// TestTheTSVetAnchorsRejectACommentedOutStatement is the known-positive for the
+// anchors above: it comments out each anchored line in the real source and
+// requires the anchor to stop matching. A substring anchor stays green here.
+func TestTheTSVetAnchorsRejectACommentedOutStatement(t *testing.T) {
+	cases := []struct{ rel, pattern string }{
+		{"crates/cleat-js-plugin/src/shims.js", dateShimAnchors[0]},
+		{"crates/cleat-js-plugin/src/shims.js", dateShimAnchors[1]},
+		{"crates/cleat-js-plugin/src/shims.js", dateShimAnchors[2]},
+		{"crates/cleat-js-plugin/src/shims.js", dateShimAnchors[3]},
+		{"packages/cleat-ts/index.ts", ctxNowAnchor},
+	}
+	for _, c := range cases {
+		b, err := os.ReadFile(filepath.Join("..", "..", c.rel))
+		if err != nil {
+			t.Fatalf("reading %s: %v", c.rel, err)
+		}
+		re := regexp.MustCompile(c.pattern)
+		src := string(b)
+		loc := re.FindStringIndex(src)
+		if loc == nil {
+			t.Errorf("%s does not match %s before any mutation; the control has nothing to mutate", c.rel, c.pattern)
+			continue
+		}
+		// Comment out the matched line by prefixing it, and confirm the
+		// mutation changed the text before believing the result.
+		lineStart := strings.LastIndex(src[:loc[0]], "\n") + 1
+		mutated := src[:lineStart] + "// " + src[lineStart:]
+		if mutated == src {
+			t.Fatalf("the mutation of %s did not change it", c.rel)
+		}
+		if re.MatchString(mutated) {
+			t.Errorf("%s still matches %s with its line commented out", c.rel, c.pattern)
+		}
+	}
+}
+
 // TestTheTSVetStatementMatchesTheSourcesItDescribes pins the mechanism each
 // claim in tsVetStatement rests on, by reading the sources it names. It is a
 // READ-level guard and not a runtime measurement. If the lockdown stopped
@@ -139,15 +187,6 @@ func TestTheTSVetStatementMatchesTheSourcesItDescribes(t *testing.T) {
 		return string(b)
 	}
 	const where = "cmd/cleat/vet_ts.go states this; edit it with the source"
-	contains := func(t *testing.T, rel string, anchors ...string) {
-		t.Helper()
-		src := read(t, rel)
-		for _, a := range anchors {
-			if !strings.Contains(src, a) {
-				t.Errorf("%s no longer contains %q; %s", rel, a, where)
-			}
-		}
-	}
 	matches := func(t *testing.T, rel, pattern string) {
 		t.Helper()
 		if !regexp.MustCompile(pattern).MatchString(read(t, rel)) {
@@ -155,17 +194,16 @@ func TestTheTSVetStatementMatchesTheSourcesItDescribes(t *testing.T) {
 		}
 	}
 
+	// Each of these is anchored to the start of a line, so a statement that
+	// has been commented out does not satisfy it. A substring match would: see
+	// TestTheTSVetAnchorsRejectACommentedOutStatement.
 	t.Run("date-shim", func(t *testing.T) {
-		contains(t, "crates/cleat-js-plugin/src/shims.js",
-			"const now = () => __cleat_now();",
-			"CleatDate.now = now;",
-			"g.Date = CleatDate;")
-	})
-	t.Run("new-date-no-argument", func(t *testing.T) {
-		contains(t, "crates/cleat-js-plugin/src/shims.js", "if (args.length === 0) return new D(now());")
+		for _, p := range dateShimAnchors {
+			matches(t, "crates/cleat-js-plugin/src/shims.js", p)
+		}
 	})
 	t.Run("ctx-now-is-the-same-host-call", func(t *testing.T) {
-		contains(t, "packages/cleat-ts/index.ts", "now: () => __cleat_now(),")
+		matches(t, "packages/cleat-ts/index.ts", ctxNowAnchor)
 	})
 	t.Run("performance-is-deleted-by-the-lockdown", func(t *testing.T) {
 		// Inside the lockdown block, not anywhere in the file.
@@ -207,11 +245,11 @@ func TestCleatVetLangTSIsRegistered(t *testing.T) {
 		return code, o.String(), e.String()
 	}
 	arms := []struct {
-		name     string
-		args     []string
-		wantCode int
-		stdout   bool // stdout must be empty
-		stderr   []string
+		name            string
+		args            []string
+		wantCode        int
+		wantEmptyStdout bool
+		stderr          []string
 	}{
 		{"ts", []string{"vet", "--lang", "ts", dir}, 2, true, []string{"UNMEASURED:", "ctx.now()"}},
 		{"json", []string{"vet", "--lang", "ts", "--json", dir}, 2, true, []string{"UNMEASURED:"}},
@@ -227,7 +265,7 @@ func TestCleatVetLangTSIsRegistered(t *testing.T) {
 			if code != a.wantCode {
 				t.Errorf("exit %d, want %d\nstdout: %s\nstderr: %s", code, a.wantCode, stdout, stderr)
 			}
-			if a.stdout && stdout != "" {
+			if a.wantEmptyStdout && stdout != "" {
 				t.Errorf("stdout must be empty (a --json or --ci consumer gets no half-written document), got:\n%s", stdout)
 			}
 			if strings.Contains(stdout, "::error") || strings.Contains(stderr, "::error") {
