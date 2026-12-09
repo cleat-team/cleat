@@ -907,7 +907,9 @@ func (sc *cbScope) register(b *wasmtimeBackend, typ cbType) uintptr {
 
 // release removes every entry this scope registered. It must run AFTER nothing can call back: the linker, the store and the component are
 // released by the execution's own defers, so the scope's release is deferred FIRST and therefore runs LAST. Calling it earlier would leave a
-// live instance whose callbacks find no entry; goComponentCallback answers that with a silent success that writes no results.
+// live instance whose callbacks find no entry. goComponentCallback now answers that with a trap naming the id (cleat#4259). It used to answer
+// with a success that wrote no results: a callback with a result then failed in wasmtime with an anonymous type mismatch that named
+// nothing, and a callback with no result could succeed silently (read from the code, UNMEASURED). The counts are in the PR body, dated.
 func (sc *cbScope) release() {
 	if len(sc.ids) == 0 {
 		return
@@ -1308,6 +1310,21 @@ func refusePre050AwaitPromise(ty *C.wasmtime_component_func_type_t) *C.wasmtime_
 	return C.wasmtime_error_new(msg)
 }
 
+// missingCallbackEntryMessage is the trap text for a callback whose registry entry is missing (cleat#4259). It is read on the HOST side, in the
+// failed run's error: a trap unwinds the guest, and neither SDK can catch it. A registered entry with a nil backend reads the same as a missing
+// one at the guard, hence "no registry entry, or one with no backend".
+func missingCallbackEntryMessage(id uintptr) string {
+	return fmt.Sprintf("cleat: component callback id %d has no registry entry (or one with no backend): the host released this execution's "+
+		"callbacks while its guest could still call them, or never registered this id. This is a host bug, not a workflow error (cleat#4259)", id)
+}
+
+// missingCallbackEntryTrap returns the wasmtime error for a missing callback entry. The id is a token (cleat#4417), formatted as a number.
+func missingCallbackEntryTrap(id uintptr) *C.wasmtime_error_t {
+	msg := C.CString(missingCallbackEntryMessage(id))
+	defer C.free(unsafe.Pointer(msg))
+	return C.wasmtime_error_new(msg)
+}
+
 // awaitOutcomeKind is the case of the WIT `await-outcome` variant a settled
 // wait lands in. The values are the C helper's `kind` argument.
 type awaitOutcomeKind int
@@ -1467,7 +1484,20 @@ func goComponentCallback(
 	results *C.wasmtime_component_val_t, nresults C.size_t,
 ) *C.wasmtime_error_t {
 	entry := lookupCB(uintptr(env))
-	if entry.backend == nil || entry.backend.handler == nil {
+	// TWO HALVES, DELIBERATELY DIFFERENT (cleat#4259).
+	// A MISSING ENTRY TRAPS. In production no live entry is ever overwritten and a removed id is not handed to a later caller (the counter only
+	// advances; some tests reset it). An execution removes its entries only after its store, linker and component are released
+	// (cbScope.release), so a callback that finds no entry fired after its execution ended, or carries an id nobody registered. Both are host
+	// bugs. This used to return a success without writing the results. A callback with a result then failed in wasmtime with "type mismatch:
+	// expected result, found bool", which names nothing. A callback with no result has nothing left unwritten, so it returned success and the
+	// guest carried on (read from the code, UNMEASURED). There is no defer-phase carve-out here, unlike refuseWithoutAResult: a drain that
+	// finds its entries gone is the very case that must not be silent.
+	// A NIL HANDLER STILL SUCCEEDS SILENTLY. A backend with no session attached is how tools and tests run a component, and most dispatchers
+	// repeat the same check (component_callbacks.go; dispatchComponentDefault and dispatchWasiWallClockResolution do not). That half is deliberate and unchanged.
+	if entry.backend == nil {
+		return missingCallbackEntryTrap(uintptr(env))
+	}
+	if entry.backend.handler == nil {
 		return nil
 	}
 	// The guest is not running while the host is, so what the host does on its behalf (a service call, a plugin call, a retry's backoff, a
