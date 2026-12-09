@@ -200,6 +200,19 @@ var forbiddenJavaPaths = []struct {
 	except     []string
 }{
 	{"java.lang.System.currentTimeMillis", "J001", "wall-clock time is non-deterministic across replays", "Use h.Now() for deterministic time", nil},
+	// J021 is NOT worded like J001, and that is a measurement, not a choice
+	// (cleat#4429). `System.nanoTime()` does not read a monotonic clock under
+	// this host: TeaVM compiles it to an import of teavm.nanoTime, the host
+	// defines no such import, and the module fails to instantiate on a first
+	// run ("unknown import: `teavm::nanoTime` has not been defined" on wasmtime,
+	// "nanoTime" is not exported in module "teavm" on wazero; TeaVM 0.10.2,
+	// measured 2026-12-09). There is no value to differ between replays. To
+	// re-check: `wasm-tools print <module> | grep '"nanoTime"'` against the
+	// teavm imports the host defines in engine/wasmtime_wasi.go and
+	// engine/runtime.go. If the host ever defines teavm.nanoTime this row is a
+	// false refusal and must go; TestJavaVetNanoTimeIsStillUndefinedByTheHost
+	// fails then and names this row.
+	{"java.lang.System.nanoTime", "J021", "System.nanoTime is not provided by the cleat host: a Java module that reaches it fails to load (unknown import teavm::nanoTime)", "Use h.now() for durable time, and subtract two h.now() readings for an elapsed time", nil},
 	{"java.lang.Math.random", "J002", "non-deterministic random number generation is not allowed", "Use h.Random() for deterministic randomness", nil},
 	{"java.util.Random", "J002", "non-deterministic random number generation is not allowed", "Use h.Random() for deterministic randomness", nil},
 	{"java.lang.Thread.sleep", "J003", "thread sleeping is non-deterministic across replays", "Use h.DurableSleep() for deterministic timers", nil},
