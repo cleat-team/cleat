@@ -136,9 +136,67 @@ The guard reports that class separately, names what it now resolves to, and
 `--update` refuses to drop it unless `--accept-resolved` is passed, in which
 case it prints a block, every dropped baseline line, for the PR body. The
 reviewer's check is mechanical: the block and the baseline lines the diff
-removes are the same set. `is_real()` is unchanged. What this cannot reach: a
-citation that resolved falsely from the start never entered the baseline, so
-nothing flips.
+removes are the same set. `is_real()` is unchanged. A citation that resolved
+falsely from the start never entered the baseline, so nothing flips; since
+cleat#3680 the section below reaches it when its text or file name
+contradicts the resolution, or when it resolves in one dialect and nothing
+names that dialect. One that resolves in two or more dialects, with nothing
+named, is still not reached.
+
+cleat#3680 -- A BARE CITATION THAT RESOLVES TO THE WRONG FILE. The baseline
+only ever holds citations that did NOT resolve, so a bare `migration NNN`
+that resolved to the wrong file the day it was written is not in it, and the
+cleat#3666 machinery above never sees it. The guard cannot know which file an
+author meant, so this check reads the evidence of intent that IS in the tree,
+for each dialect-less bare `migration NNN` (no filename, no dialect, in a
+non-exempt file) whose number resolves to at least one file:
+
+  said     the dialects named (postgres, mysql/mariadb, mssql/sql server/
+           t-sql) in the lines within BARE_CITATION_WINDOW of the citation,
+           i.e. [line-2, line+2]. Only if that names none, the dialects named
+           in the citing file's own base name. The two are never unioned:
+           text beside the citation outranks the file's name.
+  targets  the dialects the number resolves in.
+
+  contradicted  said is non-empty and shares no dialect with targets.
+                A FINDING. "cites migration 012, which resolves to
+                mysql/012_x.sql; the text within 2 lines names mssql, and no
+                migration 012 exists there."
+  unsupported   said is empty and the number resolves in exactly one dialect.
+                A FINDING: nothing says that one is the file meant.
+  supported     said shares a dialect with targets. Passes.
+  not judged    said is empty and the number resolves in two or more
+                dialects. Passes, and is counted and printed, because there
+                is nothing to judge it by.
+
+A finding is never baselined (a baseline of resolving citations is the
+per-citation ledger this guard has declined). It fails main mode and
+`--self-test`, and is fixed by naming the file (`migration NNN_name.sql`),
+the dialect and number (`migrations/<dialect>/NNN`), or the dialect in words
+within the window.
+
+What this does NOT do, stated so that a pass is not read as "every bare
+citation is verified": a supported citation is dialect-consistent, not proven
+to be the file meant, so a wrong number inside the named dialect is invisible;
+the not-judged class is not reached; "pg" is not read as a dialect word
+(it matches far too widely) and neither is "Microsoft SQL" without "Server";
+and the dialect directory of a citing file under migrations/<dialect>/ is not
+read (its base name is).
+
+The `--accept-resolved` workflow gains one consequence. Accepting a bare,
+dialect-less baseline entry that a new single-dialect migration now resolves
+drops the baseline line, and the bare check then fails that citation until it
+names its dialect or file. That is the cleat#3666 case itself: a number
+another dialect reused is the citation this check exists to stop passing.
+
+Re-derive today's denominator by running this script in main mode: its output
+line ends with the count of bare citations checked, how many are findings,
+how many name a dialect they resolve in, and how many are not judged. Those
+are counts of a growing population and are not recorded here. The window
+width and the file-name fallback were chosen against the tree as it stood
+before cleat#3660 rewrote six SQL Server comments (git show d6fd0f91^), where
+a same-line-only rule reaches none of them; the cleat#3680 pull request
+carries that measurement and the script that made it.
 
 Usage:
   scripts/check-postgres-migration-citations.py --self-test
@@ -158,6 +216,19 @@ SELF_PATH = "scripts/check-postgres-migration-citations.py"
 BASELINE_PATH = "scripts/migration-citation-baseline.txt"
 
 DIALECTS = ("postgres", "mysql", "mssql")
+
+# cleat#3680: the words that say which dialect a nearby sentence is about.
+# "pg" is deliberately absent (it matches far too widely), and so is
+# "Microsoft SQL" without "Server": both are false negatives, stated in the
+# module docstring.
+DIALECT_WORDS = {
+    "postgres": re.compile(r"postgres", re.I),
+    "mysql": re.compile(r"mysql|mariadb", re.I),
+    "mssql": re.compile(r"mssql|sql[ _-]?server|\bt-?sql\b", re.I),
+}
+# Lines either side of a bare citation that count as "beside it". The
+# smallest width that is clean on the tree as it stands.
+BARE_CITATION_WINDOW = 2
 
 # Loose, grep -E-compatible: selects candidate LINES only. Precise extraction
 # (dialect / number / filename) happens in Python, in extract_citations
@@ -458,6 +529,105 @@ def resolves_to(dialect, num, fname, real_files):
     return out
 
 
+def dialects_named(text):
+    """The set of dialects whose DIALECT_WORDS pattern matches text."""
+    return {d for d, rx in DIALECT_WORDS.items() if rx.search(text)}
+
+
+def read_source_lines(path):
+    """The lines of a file a citation sits in, for the bare-citation window.
+
+    An unreadable file is not a pass: the check could not look, which is a
+    failure of the check and not a finding about the tree, so it exits 2.
+    """
+    try:
+        with open(path, errors="replace") as f:
+            return f.read().splitlines()
+    except OSError as e:
+        print(f"UNMEASURED: cannot read {path} to check its bare citation: {e}",
+              file=sys.stderr)
+        print("this is a failure of the check, not a finding about the tree",
+              file=sys.stderr)
+        sys.exit(2)
+
+
+def bare_resolution_findings(matches, real_files, exempt_prefixes=EXEMPT_FILE_PREFIXES,
+                             read_lines=read_source_lines, window=BARE_CITATION_WINDOW):
+    """cleat#3680: judge each dialect-less bare `migration NNN` that resolves.
+
+    Returns (findings, judged, supported, unjudged).
+      findings -- sorted (path, lineno, num, targets, said, source) tuples.
+                  targets is resolves_to()'s full list. said is a sorted tuple
+                  of the dialects the evidence names, empty for an unsupported
+                  finding. source is 'window', 'file name', or None.
+      judged == len(findings) + supported + unjudged, always.
+
+    Scope is a citation with no dialect and no filename, in a non-exempt file,
+    whose number resolves to something. A number that resolves to nothing is
+    the dangling check's business and is not counted here. Deduplicated by
+    (path, lineno, num). Each file is read once.
+    """
+    findings, seen, cache = [], set(), {}
+    supported = unjudged = 0
+    for path, lineno, dialect, num, fname in matches:
+        if dialect is not None or fname is not None or path.startswith(exempt_prefixes):
+            continue
+        targets = resolves_to(None, num, None, real_files)
+        if not targets or (path, lineno, num) in seen:
+            continue
+        seen.add((path, lineno, num))
+        if path not in cache:
+            cache[path] = read_lines(path)
+        lines = cache[path]
+        said = dialects_named("\n".join(lines[max(0, lineno - 1 - window):lineno + window]))
+        source = "window"
+        if not said:
+            said = dialects_named(path.rsplit("/", 1)[-1])
+            source = "file name"
+        tdial = {t.split("/")[0] for t in targets}
+        if said and not (said & tdial):
+            findings.append((path, lineno, num, targets, tuple(sorted(said)), source))
+        elif said:
+            supported += 1
+        elif len(tdial) == 1:
+            findings.append((path, lineno, num, targets, (), None))
+        else:
+            unjudged += 1
+    findings.sort()
+    return findings, len(findings) + supported + unjudged, supported, unjudged
+
+
+def format_bare_finding(finding, window=BARE_CITATION_WINDOW):
+    path, lineno, num, targets, said, source = finding
+    if said:
+        where = "the file name" if source == "file name" else f"the text within {window} lines"
+        return (f"  {path}:{lineno}: cites migration {num}, which resolves to "
+                f"{', '.join(targets)}; {where} names {', '.join(said)}, "
+                f"and no migration {num} exists there")
+    dialect = targets[0].split("/")[0]
+    return (f"  {path}:{lineno}: cites migration {num}, which resolves only in "
+            f"{dialect}, to {', '.join(targets)}; neither the text within {window} "
+            "lines nor the file name names a dialect, so nothing says that is "
+            "the file meant")
+
+
+def bare_summary(n_findings, judged, supported, unjudged, window=BARE_CITATION_WINDOW):
+    """The denominator, printed on the passing path and the failing one."""
+    return (f"{judged} bare dialect-less citation(s) checked against the text within "
+            f"{window} lines, then the file name if that names none: {n_findings} "
+            f"contradicted or unsupported, {supported} name a dialect they resolve in, "
+            f"{unjudged} name none and resolve in 2+ dialects, so are not judged "
+            "(cleat#3680)")
+
+
+BARE_ADVICE = (
+    "A bare `migration NNN` resolves against every dialect at once, so the guard cannot tell\n"
+    "which file you meant. Name the file (`migration NNN_name.sql`) or the dialect and number\n"
+    "(`migrations/<dialect>/NNN`). If the file it resolves to IS the one meant, naming its\n"
+    "dialect within {window} lines of the citation is enough."
+)
+
+
 def classify_stale(stale, matches, real_files, exempt_prefixes=EXEMPT_FILE_PREFIXES):
     """Split stale baseline entries (cleat#3666) into
       fixed    -- the citation text is gone: someone edited it.
@@ -544,8 +714,57 @@ RESOLVED_ADVICE = (
     "retired was reused) -- then reword the citation to name the file it means, or "
     "what carries the behaviour, and rerun --update.\n"
     "Or it IS what was meant -- then run `{cmd} --update --accept-resolved`, which "
-    "drops the entries and prints a block; paste that block into the PR body."
+    "drops the entries and prints a block; paste that block into the PR body. If the "
+    "citation is a bare `migration NNN` and the number now resolves in only one "
+    "dialect, also name that dialect within {window} lines of it, or name the file: "
+    "the bare-citation check (cleat#3680) fails it until something says which "
+    "dialect it means."
 )
+
+
+def _subprocess_fixture(tmp):
+    """The git / write / run / baseline helpers the subprocess self-tests share,
+    bound to one throwaway directory. A failed git setup step exits 2 (a
+    failure of the check, not a finding about the tree), in one place."""
+    script = os.path.abspath(__file__)
+
+    def git(*args):
+        r = subprocess.run(["git", *args], cwd=tmp, capture_output=True, text=True)
+        if r.returncode != 0:
+            print("UNMEASURED: self-test fixture setup failed: git "
+                  + " ".join(args) + ": " + r.stderr, file=sys.stderr)
+            print("this is a failure of the check, not a finding about the tree",
+                  file=sys.stderr)
+            sys.exit(2)
+
+    def write(rel, text):
+        full = os.path.join(tmp, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+
+    def run(*flags):
+        r = subprocess.run([sys.executable, script, *flags], cwd=tmp,
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def baseline():
+        with open(os.path.join(tmp, BASELINE_PATH)) as f:
+            return f.read()
+
+    return git, write, run, baseline
+
+
+def _block_entries(out):
+    """The (file, fact) pairs of the paste-into-the-PR-body block."""
+    lines = out.splitlines()
+    try:
+        start = next(i for i, l in enumerate(lines) if l.startswith("--- paste"))
+        end = next(i for i, l in enumerate(lines) if l.startswith("--- end"))
+    except StopIteration:
+        return None
+    body = [l for l in lines[start + 1:end] if "\t" in l]
+    return sorted(tuple(l.split("\t")[:2]) for l in body)
 
 
 def self_test_resolved_under_baseline():
@@ -560,42 +779,8 @@ def self_test_resolved_under_baseline():
     held.
     """
     failures = []
-    script = os.path.abspath(__file__)
     with tempfile.TemporaryDirectory() as tmp:
-        def git(*args):
-            r = subprocess.run(["git", *args], cwd=tmp, capture_output=True, text=True)
-            if r.returncode != 0:
-                print("UNMEASURED: self-test fixture setup failed: git "
-                      + " ".join(args) + ": " + r.stderr, file=sys.stderr)
-                print("this is a failure of the check, not a finding about the tree",
-                      file=sys.stderr)
-                sys.exit(2)
-
-        def write(rel, text):
-            full = os.path.join(tmp, rel)
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "w") as f:
-                f.write(text)
-
-        def run(*flags):
-            r = subprocess.run([sys.executable, script, *flags], cwd=tmp,
-                               capture_output=True, text=True)
-            return r.returncode, r.stdout + r.stderr
-
-        def baseline():
-            with open(os.path.join(tmp, BASELINE_PATH)) as f:
-                return f.read()
-
-        def block_entries(out):
-            """The (file, fact) pairs of the paste-into-the-PR-body block."""
-            lines = out.splitlines()
-            try:
-                start = next(i for i, l in enumerate(lines) if l.startswith("--- paste"))
-                end = next(i for i, l in enumerate(lines) if l.startswith("--- end"))
-            except StopIteration:
-                return None
-            body = [l for l in lines[start + 1:end] if "\t" in l]
-            return sorted(tuple(l.split("\t")[:2]) for l in body)
+        git, write, run, baseline = _subprocess_fixture(tmp)
 
         def block_tags(out):
             """{(file, fact): the third field}. Pinned separately because the
@@ -617,7 +802,11 @@ def self_test_resolved_under_baseline():
         git("init", "-q")
         for d in DIALECTS:
             write(f"migrations/{d}/001_schema.sql", "-- schema\n")
-        write("src/a.go", "// the role is made by migration 012\n")
+        # Names MySQL on purpose (cleat#3680): once 012 resolves, a bare citation
+        # that names no dialect is itself a finding, and case 4 below must be
+        # decided by the stale `src/b.go` entry alone. The dialect-less form
+        # of this fixture is pinned in self_test_bare_resolution(), scenario B.
+        write("src/a.go", "// the MySQL role is made by migration 012\n")
         write("src/b.go", "// nothing is cited here any more\n")
         entry_a = ("src/a.go", "migration 012")
         entry_b = ("src/b.go", "migration 013")
@@ -663,9 +852,9 @@ def self_test_resolved_under_baseline():
             failures.append(f"--update --accept-resolved: rc={rc}, want 0: {out!r}")
         if baseline() != "":
             failures.append(f"the accepted entry was not dropped: {baseline()!r}")
-        if block_entries(out) != [entry_a]:
+        if _block_entries(out) != [entry_a]:
             failures.append("the pasted block does not name exactly the dropped "
-                            f"entries: got {block_entries(out)!r}, want {[entry_a]!r}")
+                            f"entries: got {_block_entries(out)!r}, want {[entry_a]!r}")
         if "mysql/012_x.sql" not in out:
             failures.append(f"the block did not name the file it resolves to: {out!r}")
         tag = block_tags(out).get(entry_a, "")
@@ -698,9 +887,9 @@ def self_test_resolved_under_baseline():
             failures.append(f"mixed --update without the flag: rc={rc}, baseline changed="
                             f"{baseline() != before}")
         rc, out = run("--update", "--accept-resolved")
-        if rc != 0 or block_entries(out) != sorted([entry_a, entry_b]):
+        if rc != 0 or _block_entries(out) != sorted([entry_a, entry_b]):
             failures.append("mixed block does not match the dropped lines: "
-                            f"rc={rc} got {block_entries(out)!r}")
+                            f"rc={rc} got {_block_entries(out)!r}")
         tags = block_tags(out)
         tag_a, tag_b = tags.get(entry_a, ""), tags.get(entry_b, "")
         if not (tag_a.startswith("resolves-to:") and "mysql/012_x.sql" in tag_a):
@@ -709,6 +898,95 @@ def self_test_resolved_under_baseline():
         if tag_b != "citation-removed":
             failures.append(f"mixed block: the plain fix's tag is {tag_b!r}, "
                             "want exactly citation-removed")
+    return failures
+
+
+def self_test_bare_resolution():
+    """cleat#3680, end to end on throwaway git repos: the finding in main mode,
+    never baselined (scenario A), and what it does to cleat#3666's
+    --accept-resolved path (scenario B). Asserts on printed TEXT as well as
+    status. Returns a list of failure strings."""
+    failures = []
+    three = {f"migrations/{d}/001_schema.sql": "-- schema\n" for d in DIALECTS}
+
+    # Scenario A: a correct bare citation passes; a wrong-resolving one fails.
+    with tempfile.TemporaryDirectory() as tmp:
+        git, write, run, baseline = _subprocess_fixture(tmp)
+        git("init", "-q")
+        for rel, text in three.items():
+            write(rel, text)
+        write("migrations/mysql/012_x.sql", "-- unrelated\n")
+        write(BASELINE_PATH, "")
+        write("src/right.go", "// MySQL: the names are made exact by migration 012\n")
+        git("add", "-A")
+        rc, out = run()                                                    # 41
+        if rc != 0 or not out.startswith("OK:"):
+            failures.append(f"41: a correct bare citation: rc={rc}, want 0 and OK: {out!r}")
+        if "1 bare dialect-less citation(s)" not in out or "0 contradicted or unsupported" not in out:
+            failures.append(f"41: the OK line carries no denominator: {out!r}")
+
+        write("src/wrong.go", "// the SQL Server role is created by migration 012\n")
+        git("add", "-A")
+        rc, out = run()                                                    # 42
+        if rc != 1:
+            failures.append(f"42: a wrong-resolving bare citation: rc={rc}, want 1: {out!r}")
+        for want in ("src/wrong.go:1", "migration 012", "mysql/012_x.sql", "cleat#3680",
+                     "2 bare dialect-less citation(s)", "1 contradicted or unsupported"):
+            if want not in out:
+                failures.append(f"42: the finding does not say {want!r}: {out!r}")
+        for bad in ("src/right.go:", "dangling"):
+            if bad in out:
+                failures.append(f"42: the output contains {bad!r}: {out!r}")
+
+        rc, out = run("--update")                                          # 43
+        if rc != 0 or baseline() != "" or "--- paste" in out:
+            failures.append(f"43: --update baselined or blocked on a bare finding: "
+                            f"rc={rc} baseline={baseline()!r} out={out!r}")
+        rc, out = run()
+        if rc != 1 or "src/wrong.go:1" not in out:
+            failures.append(f"43: the finding was baselined away by --update: rc={rc}: {out!r}")
+
+    # Scenario B: cleat#3666's path, with the ORIGINAL dialect-less text.
+    with tempfile.TemporaryDirectory() as tmp:
+        git, write, run, baseline = _subprocess_fixture(tmp)
+        git("init", "-q")
+        for rel, text in three.items():
+            write(rel, text)
+        write("src/a.go", "// the role is made by migration 012\n")
+        write(BASELINE_PATH, "src/a.go\tmigration 012\n")
+        git("add", "-A")
+        rc, out = run()
+        if rc != 0:
+            failures.append(f"B precondition: the fixture tree should be clean, rc={rc}: {out!r}")
+            return failures
+        entry_a = ("src/a.go", "migration 012")
+        cite = "  src/a.go:1: cites migration 012"
+
+        write("migrations/mysql/012_x.sql", "-- unrelated\n")
+        git("add", "-A")
+        rc, out = run()                                                    # 44
+        if rc != 1 or "resolves now to" not in out or cite not in out \
+                or "mysql/012_x.sql" not in out or "also name that dialect" not in out:
+            failures.append(f"44: main mode after a migration appears: rc={rc}: {out!r}")
+        before = baseline()
+        rc, out = run("--update")                                          # 44b
+        if rc != 1 or baseline() != before or "also name that dialect" not in out:
+            failures.append(f"44b: --update without the flag: rc={rc} "
+                            f"baseline changed={baseline() != before}: {out!r}")
+        rc, out = run("--update", "--accept-resolved")                     # 45
+        if rc != 0 or baseline() != "" or _block_entries(out) != [entry_a]:
+            failures.append(f"45: --update --accept-resolved: rc={rc} baseline="
+                            f"{baseline()!r} block={_block_entries(out)!r}")
+        rc, out = run()                                                    # 46
+        if rc != 1 or cite not in out or "mysql/012_x.sql" not in out \
+                or "resolves now to" in out:
+            failures.append(f"46: after acceptance the bare check must still fail the "
+                            f"dialect-less text: rc={rc}: {out!r}")
+        write("src/a.go", "// the MySQL role is made by migration 012\n")
+        git("add", "-A")
+        rc, out = run()                                                    # 47
+        if rc != 0:
+            failures.append(f"47: naming the dialect should clear it: rc={rc}: {out!r}")
     return failures
 
 
@@ -1062,6 +1340,112 @@ def self_test():
         print(f"self-test FAIL: {failure}", file=sys.stderr)
         ok = False
 
+    # 31-40. cleat#3680: a bare `migration NNN` that resolves to the wrong file.
+    #        bare_files is a COPY: cases 1-30 run against real_files.
+    bare_files = {d: set(f) for d, f in real_files.items()}
+    bare_files["mysql"] |= {"012_x.sql", "013_z.sql"}
+    bare_files["postgres"] |= {"013_y.sql", "004_operator_key_scopes.sql"}
+
+    def six(at):
+        return [at.get(i, f"// line {i}") for i in range(1, 7)]
+
+    def bare(path, num, at, matches=None):
+        lines = six(at)
+        return bare_resolution_findings(
+            matches if matches is not None else [(path, 3, None, num, None)],
+            bare_files, read_lines=lambda _p: lines)
+
+    def expect(label, got, n_findings, texts=(), supported=None, unjudged=None, judged=None):
+        nonlocal ok
+        findings, j, sup, unj = got
+        rendered = "\n".join(format_bare_finding(f) for f in findings)
+        problems = []
+        if len(findings) != n_findings:
+            problems.append(f"{len(findings)} finding(s), want {n_findings}")
+        problems += [f"text lacks {t!r}" for t in texts if t not in rendered]
+        for name, want, have in (("supported", supported, sup), ("unjudged", unjudged, unj),
+                                 ("judged", judged, j)):
+            if want is not None and want != have:
+                problems.append(f"{name}={have}, want {want}")
+        if j != len(findings) + sup + unj:
+            problems.append("judged != findings + supported + unjudged")
+        if problems:
+            print(f"self-test FAIL: case {label}: {'; '.join(problems)}: {rendered!r}",
+                  file=sys.stderr)
+            ok = False
+
+    W = "src/w.go"
+    expect("31 contradicted by the window", bare(W, "012", {1: "SQL Server"}), 1,
+           ("src/w.go:3", "migration 012", "mysql/012_x.sql",
+            "the text within 2 lines names mssql"))
+    expect("32 unsupported single-dialect", bare(W, "012", {}), 1,
+           ("resolves only in mysql", "mysql/012_x.sql", "nor the file name"))
+    expect("32b unsupported, two files in one dialect", bare(W, "004", {}), 1,
+           ("only in postgres", "postgres/004_operator_key_scopes.sql",
+            "postgres/004_scope_plugin_grants_to_the_install.sql"))
+    expect("33 a correct bare citation passes", bare(W, "012", {5: "MySQL"}), 0, supported=1)
+    expect("34 resolves in two dialects, names none: not judged", bare(W, "013", {}), 0,
+           supported=0, unjudged=1)
+    expect("35 contradicted, number in two dialects", bare(W, "013", {2: "mssql"}), 1,
+           ("postgres/013_y.sql", "mysql/013_z.sql"))
+    expect("35b partial overlap passes", bare(W, "013", {2: "postgres"}), 0, supported=1)
+    expect("36 word one line past the window", bare(W, "012", {6: "MySQL"}), 1,
+           ("resolves only in mysql",))
+    expect("36b word on the window's last line", bare(W, "012", {5: "MySQL"}), 0, supported=1)
+    expect("36c the file name supports it", bare("src/x_mysql_test.go", "012", {}), 0, supported=1)
+    expect("36d the file name contradicts it", bare("src/x_mssql_test.go", "012", {}), 1,
+           ("the file name names mssql",))
+    expect("36e the window wins over the file name",
+           bare("src/x_mssql_test.go", "012", {2: "MySQL"}), 0, supported=1)
+    expect("36f the file name does not rescue a contradicting window",
+           bare("src/x_mysql_test.go", "012", {2: "SQL Server"}), 1,
+           ("the text within 2 lines names mssql",))
+    expect("36g file name contradicts, number in two dialects",
+           bare("src/x_mssql_test.go", "013", {}), 1, ("the file name names mssql",))
+    expect("36h file name supports one of two dialects",
+           bare("src/x_mysql_test.go", "013", {}), 0, supported=1)
+    expect("36i a dangling number is not this check's business",
+           bare(W, "099", {}), 0, judged=0)
+    expect("37 path and filename forms are untouched",
+           bare(W, "002", {}, matches=[(W, 3, "mssql", "002", None),
+                                       (W, 3, None, "001", "001_schema.sql")]),
+           0, judged=0)
+    expect("37b one citation twice is one judgement",
+           bare(W, "012", {}, matches=[(W, 3, None, "012", None)] * 2), 1, judged=1)
+    expect("38 an exempt file", bare("CHANGELOG.md", "012", {1: "SQL Server"}), 0, judged=0)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            bare_resolution_findings([("no/such/file.go", 1, None, "012", None)], bare_files)
+        print("self-test FAIL: case 39: an unreadable file passed", file=sys.stderr)
+        ok = False
+    except SystemExit as e:
+        if e.code != 2 or "UNMEASURED" not in err.getvalue():
+            print(f"self-test FAIL: case 39: exit {e.code}, stderr {err.getvalue()!r}",
+                  file=sys.stderr)
+            ok = False
+
+    # 40. The real tree, discovered rather than injected. No count is asserted:
+    #     the population grows. Only that it saw something, that nothing is a
+    #     finding, and that the four outcomes partition what it judged.
+    real_bare, real_judged, real_sup, real_unj = bare_resolution_findings(
+        real_matches, real_files_now)
+    if real_bare:
+        print(f"self-test FAIL: case 40: {len(real_bare)} bare citation(s) in the real "
+              "tree resolve to a file nothing supports", file=sys.stderr)
+        for f in real_bare[:20]:
+            print(format_bare_finding(f), file=sys.stderr)
+        ok = False
+    if real_judged == 0 or real_judged != len(real_bare) + real_sup + real_unj:
+        print(f"self-test FAIL: case 40: judged={real_judged} but findings+supported+"
+              f"unjudged={len(real_bare) + real_sup + real_unj}, or nothing was judged",
+              file=sys.stderr)
+        ok = False
+
+    # 41-47. cleat#3680 end to end, and its effect on --accept-resolved.
+    for failure in self_test_bare_resolution():
+        print(f"self-test FAIL: {failure}", file=sys.stderr)
+        ok = False
+
     if ok:
         print("self-test: OK")
         return 0
@@ -1097,7 +1481,7 @@ def do_update(accept_resolved=False):
               "in the tree and now resolves to a migration. Nothing was written.")
         print_resolved(resolved, matches)
         print()
-        print(RESOLVED_ADVICE.format(cmd=sys.argv[0]))
+        print(RESOLVED_ADVICE.format(cmd=sys.argv[0], window=BARE_CITATION_WINDOW))
         return 1
     with open(BASELINE_PATH, "w") as f:
         for path, fact in sorted(dangling):
@@ -1127,12 +1511,14 @@ def main():
     matches = git_tracked_matches()
     baseline = load_baseline()
     unallowed, stale = check(matches, real_files, real_numbers, baseline)
+    bare, judged, supported, unjudged = bare_resolution_findings(matches, real_files)
+    bare_note = bare_summary(len(bare), judged, supported, unjudged)
 
-    if not unallowed and not stale:
+    if not unallowed and not stale and not bare:
         summary = ", ".join(f"{d}={sorted(real_files[d])}" for d in DIALECTS)
         print(f"OK: every migrations/<dialect>/NNN citation names a migration that "
               f"currently exists ({summary}) or is in the baseline "
-              f"({len(baseline)} entries, {BASELINE_PATH}).")
+              f"({len(baseline)} entries, {BASELINE_PATH}); {bare_note}.")
         sys.exit(0)
 
     if unallowed:
@@ -1158,7 +1544,16 @@ def main():
               "unchanged, but now resolves to a migration:")
         print_resolved(resolved, matches)
         print()
-        print(RESOLVED_ADVICE.format(cmd=sys.argv[0]))
+        print(RESOLVED_ADVICE.format(cmd=sys.argv[0], window=BARE_CITATION_WINDOW))
+
+    if bare:
+        print("ERROR: bare migration citation(s) whose resolution the text around "
+              "them, or their file name, contradicts or does not support:")
+        print(bare_note)
+        for finding in bare:
+            print(format_bare_finding(finding))
+        print()
+        print(BARE_ADVICE.format(window=BARE_CITATION_WINDOW))
 
     sys.exit(1)
 
