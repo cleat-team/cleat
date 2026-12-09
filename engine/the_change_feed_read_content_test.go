@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cleat-team/cleat/engine/testutil"
 )
@@ -79,6 +82,116 @@ func TestAnInvertedPairOnOneRunConvergesToTheLaterChange(t *testing.T) {
 	}
 	if naive.ChangeSeq == mine[0].ChangeSeq {
 		t.Errorf("the state_version-only rule also ended on the later change: the fixture does not separate the two rules")
+	}
+}
+
+// createdInversion is what the cleat#4720 interleaving delivered: the rows of one run in the feed's order, and the xid of the transaction that held the lower one.
+type createdInversion struct {
+	runID string
+	aXid  uint64
+	rows  []ChangeFeedRow
+}
+
+// buildCreatedInversion makes the interleaving cleat#4720 names, on a fresh scratch database: transaction A writes something unrelated and so takes the LOWER xid, then waits; B creates the run
+// and commits; A then runs finish on the run and commits. Nothing blocks A or B (the trigger's head lock is taken on the run's own head row, which A has not touched when B inserts it).
+// Every wait is bounded at 10 s and fails as a named PRECONDITION; A is rolled back on every exit path by holdXid's cleanup. wantKind is the kind of A's row (changed or deleted).
+func buildCreatedInversion(t *testing.T, dbName, wantKind string, finish func(ctx context.Context, tx *sql.Tx, runID string) error) createdInversion {
+	t.Helper()
+	ctx := context.Background()
+	store, db, schema := newFeedStore(t, dbName, false)
+	enableFeed(t, db, schema)
+	if err := store.DeployWorkflowDef(ctx, &WorkflowDef{Name: feedDefName, Version: 1, WASMBytes: []byte{0x00, 0x61, 0x73, 0x6d}, ABIVersion: 1, MinVersion: 1}); err != nil {
+		t.Fatalf("DeployWorkflowDef: %v", err)
+	}
+	u := newClaimedRun(t, ctx, store, "unrelated")
+	cur := feedLatest(t, store)
+
+	a := holdXid(t, db)
+	actx, acancel := context.WithTimeout(ctx, 10*time.Second)
+	defer acancel()
+	t.Logf("A: holds xid %d and writes the unrelated run %s", a.xid, u.ID)
+	if _, err := a.tx.ExecContext(actx, `UPDATE workflow_payloads SET query_state = jsonb_build_object('v', $2::text) WHERE id = $1`, u.ID, "unrelated"); err != nil {
+		t.Fatalf("PRECONDITION: A's write to the unrelated run %s did not complete in 10 s: %v", u.ID, err)
+	}
+
+	bctx, bcancel := context.WithTimeout(ctx, 10*time.Second)
+	defer bcancel()
+	r := fmt.Sprintf("created-inv-%d", time.Now().UnixNano())
+	t.Logf("B: creating %s beside A's open transaction (xid %d), waiting up to 10 s", r, a.xid)
+	if _, _, err := store.StartNewRun(bctx, r, feedDefName, 1, json.RawMessage(`{}`), "", DefaultTenantUUID, 0); err != nil {
+		if bctx.Err() != nil {
+			t.Fatalf("PRECONDITION: B's creation of %s blocked for 10 s on A's open transaction (xid %d); the cleat#4720 interleaving needs B not to wait on A: %v", r, a.xid, err)
+		}
+		t.Fatalf("B: StartNewRun: %v", err)
+	}
+	if err := finish(actx, a.tx, r); err != nil {
+		t.Fatalf("PRECONDITION: A's %s of %s did not complete in 10 s: %v", wantKind, r, err)
+	}
+	if err := a.tx.Commit(); err != nil {
+		t.Fatalf("A: commit: %v", err)
+	}
+
+	rows := feedRows(t, db, r)
+	xids := rowXids(t, db, r)
+	if len(rows) != 2 || len(xids) != 2 || rows[0].Kind != wantKind || rows[0].ChangeSeq != 2 || rows[1].Kind != "created" || rows[1].ChangeSeq != 1 || xids[0] != a.xid || xids[1] <= a.xid {
+		kinds, seqs := []string{}, []int64{}
+		for _, row := range rows {
+			kinds, seqs = append(kinds, row.Kind), append(seqs, row.ChangeSeq)
+		}
+		t.Fatalf("PRECONDITION: the interleaving did not happen: the run's rows in the feed's order are kinds %v, change_seq %v, xids %v; want [%s created], [2 1], [A=%d, a higher xid]", kinds, seqs, xids, wantKind, a.xid)
+	}
+	page, _, _ := readWhen(t, store, cur, 100, func(b, _ uint64) bool { return b > xids[1] }, "the bound passing the created row")
+	var mine []ChangeFeedRow
+	for _, row := range page.Rows {
+		if row.RunID == r {
+			mine = append(mine, row)
+		}
+	}
+	if got := changeSeqs(mine); len(got) != 2 || got[0] != 2 || got[1] != 1 {
+		t.Fatalf("the page delivered the run's rows as change_seq %v, want [2 1] (the later change first)", got)
+	}
+	for _, row := range mine {
+		created := "NULL"
+		if row.CreatedAt != nil {
+			created = row.CreatedAt.UTC().Format(time.RFC3339Nano)
+		}
+		t.Logf("delivered: kind=%s change_seq=%d changed_at=%s run_created_at=%s", row.Kind, row.ChangeSeq, row.ChangedAt.UTC().Format(time.RFC3339Nano), created)
+	}
+	t.Logf("created.changed_at - %s.changed_at = %s (A's xid %d is below the created row's xid %d)", mine[0].Kind, mine[1].ChangedAt.Sub(mine[0].ChangedAt), a.xid, xids[1])
+	return createdInversion{runID: r, aXid: a.xid, rows: mine}
+}
+
+// cleat#4720. The interleaving the design's argument did not cover: a run's `created` row is delivered AFTER a later change of the same run, because an unrelated first write took the lower xid.
+func TestACreatedRowDeliveredAfterALaterChangeDoesNotMoveTheRunBack(t *testing.T) {
+	timed(t)
+	inv := buildCreatedInversion(t, "cleat_feed_read_created_inv", "changed", func(ctx context.Context, tx *sql.Tx, runID string) error {
+		_, err := tx.ExecContext(ctx, `UPDATE workflow_payloads SET query_state = jsonb_build_object('v', $2::text) WHERE id = $1`, runID, "changed-by-the-lower-xid")
+		return err
+	})
+	c := newConsumer()
+	for _, row := range inv.rows {
+		c.apply(row)
+	}
+	got := c.proj[inv.runID]
+	if got.ChangeSeq != 2 || got.State["v"] != "changed-by-the-lower-xid" {
+		t.Errorf("the consumer ended at %+v: a created row delivered after a later change moved the run back (cleat#4720)", got)
+	}
+}
+
+func TestACreatedRowDeliveredAfterItsRunsTombstoneDoesNotBringItBack(t *testing.T) {
+	timed(t)
+	inv := buildCreatedInversion(t, "cleat_feed_read_created_tomb", "deleted", func(ctx context.Context, tx *sql.Tx, runID string) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM workflow_instances WHERE id = $1`, runID)
+		return err
+	})
+	tomb := inv.rows[0]
+	t.Logf("the tombstone's run_created_at is valid: %v", tomb.CreatedAt != nil)
+	c := newConsumer()
+	for _, row := range inv.rows {
+		c.apply(row)
+	}
+	if _, ok := c.proj[inv.runID]; ok {
+		t.Errorf("a created row delivered after its run's tombstone brought the deleted run back (cleat#4720)")
 	}
 }
 
@@ -163,12 +276,26 @@ func TestTheConsumerRuleOnChangeSeq(t *testing.T) {
 		if _, ok := c.proj[r.ID]; ok {
 			t.Errorf("a change older than the tombstone resurrected the run")
 		}
-		// A `created` row clears the record and is applied.
-		created := mine[0] // the page began after the run was created, so this stands in for its created row
+		// A `created` row is compared like any other (cleat#4720). Both rows below are constructed, not delivered: the page began after the run was created, so each stands in for a created
+		// row by being relabelled. Their changed_at values are seconds apart, far inside the window. TestACreatedRowDeliveredAfterItsRunsTombstoneDoesNotBringItBack measures the delivered case.
+		created := mine[0]
 		created.Kind = "created"
 		c.apply(created)
+		if _, ok := c.proj[r.ID]; ok {
+			t.Errorf("a created row older than the tombstone brought the run back")
+		}
+		if _, ok := c.tombs[r.ID]; !ok {
+			t.Errorf("a created row older than the tombstone cleared the record")
+		}
+		past := mine[len(mine)-1]
+		past.Kind = "created"
+		past.ChangeSeq = tomb.ChangeSeq + 1
+		c.apply(past)
 		if _, ok := c.proj[r.ID]; !ok {
-			t.Errorf("a created row after a tombstone was dropped")
+			t.Errorf("a created row past the tombstone was dropped")
+		}
+		if _, ok := c.tombs[r.ID]; ok {
+			t.Errorf("a created row past the tombstone did not clear the record")
 		}
 	})
 
@@ -189,6 +316,68 @@ func TestTheConsumerRuleOnChangeSeq(t *testing.T) {
 			}
 		}
 		t.Errorf("no created row for the new run on the page")
+	})
+}
+
+// cleat#4720. The reference consumer's record, with constructed rows and no database: it clears only on a row past the tombstone or past the window, and prune is its storage bound.
+func TestTheReferenceConsumerClearsATombstoneRecordOnlyPastItOrPastItsWindow(t *testing.T) {
+	t0 := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	row := func(kind string, seq int64, at time.Time) ChangeFeedRow {
+		return ChangeFeedRow{RunID: "r", Kind: kind, ChangeSeq: seq, ChangedAt: at, State: map[string]string{}}
+	}
+	t.Run("a created row below the tombstone and inside the window is dropped and the record kept", func(t *testing.T) {
+		c := newConsumer()
+		c.apply(row("deleted", 5, t0))
+		c.apply(row("created", 1, t0.Add(time.Hour)))
+		if _, ok := c.proj["r"]; ok {
+			t.Errorf("the run came back")
+		}
+		if _, ok := c.tombs["r"]; !ok {
+			t.Errorf("the record was cleared")
+		}
+	})
+	t.Run("a created row below the tombstone and past the window is applied and clears the record", func(t *testing.T) {
+		c := newConsumer()
+		c.apply(row("deleted", 5, t0))
+		c.apply(row("created", 1, t0.Add(c.window+time.Second)))
+		if _, ok := c.proj["r"]; !ok {
+			t.Errorf("a reused run id's created row was dropped")
+		}
+		if _, ok := c.tombs["r"]; ok {
+			t.Errorf("the record was kept")
+		}
+	})
+	t.Run("a changed row past the tombstone is applied and clears the record", func(t *testing.T) {
+		c := newConsumer()
+		c.apply(row("deleted", 5, t0))
+		c.apply(row("changed", 6, t0.Add(time.Second)))
+		if got, ok := c.proj["r"]; !ok || got.ChangeSeq != 6 {
+			t.Errorf("projection %+v, want change_seq 6", got)
+		}
+		if _, ok := c.tombs["r"]; ok {
+			t.Errorf("the record was kept")
+		}
+	})
+	t.Run("a second tombstone replaces a record past the window even at a lower change_seq", func(t *testing.T) {
+		c := newConsumer()
+		c.apply(row("deleted", 5, t0))
+		c.apply(row("deleted", 2, t0.Add(c.window+time.Hour))) // the reused id's own tombstone, delivered before its created row
+		c.apply(row("created", 1, t0.Add(c.window+time.Hour)))
+		if _, ok := c.proj["r"]; ok {
+			t.Errorf("the deleted incarnation came back")
+		}
+	})
+	t.Run("prune drops a record older than the window and keeps one at it", func(t *testing.T) {
+		c := newConsumer()
+		c.tombs["old"] = tombRecord{Seq: 1, At: t0}
+		c.tombs["edge"] = tombRecord{Seq: 1, At: t0.Add(c.window)}
+		c.prune(t0.Add(c.window + time.Second))
+		if _, ok := c.tombs["old"]; ok {
+			t.Errorf("a record older than the window was kept")
+		}
+		if _, ok := c.tombs["edge"]; !ok {
+			t.Errorf("a record inside the window was dropped")
+		}
 	})
 }
 

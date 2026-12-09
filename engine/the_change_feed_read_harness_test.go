@@ -125,10 +125,11 @@ func pageHas(p ChangeFeedPage, runID string) bool {
 	return false
 }
 
-// changeFeedConsumer is the reference consumer of docs/reference/change-feed.md: it applies (change_seq, kind, state).
+// changeFeedConsumer is the reference consumer of docs/reference/change-feed.md: it applies (change_seq, kind, state) and keeps one record per deleted run (cleat#4720).
 type changeFeedConsumer struct {
-	proj  map[string]consumed // run -> what the projection holds
-	tombs map[string]int64    // run -> change_seq of its tombstone
+	proj   map[string]consumed   // run -> what the projection holds
+	tombs  map[string]tombRecord // run -> its tombstone
+	window time.Duration         // no longer than the feed's retention; measured between the rows' own changed_at values
 }
 
 type consumed struct {
@@ -138,28 +139,47 @@ type consumed struct {
 	State        map[string]string
 }
 
-func newConsumer() *changeFeedConsumer {
-	return &changeFeedConsumer{proj: map[string]consumed{}, tombs: map[string]int64{}}
+// tombRecord is a deleted run's tombstone as the feed delivered it.
+type tombRecord struct {
+	Seq int64
+	At  time.Time
 }
 
+func newConsumer() *changeFeedConsumer {
+	// 7 days is the feed's default retention (docs/reference/change-feed.md).
+	return &changeFeedConsumer{proj: map[string]consumed{}, tombs: map[string]tombRecord{}, window: 7 * 24 * time.Hour}
+}
+
+// apply is the consumer rule of docs/reference/change-feed.md. A deletion removes the run unconditionally and records its tombstone. Every other row, a created row included (cleat#4720), is
+// dropped when its change_seq is below the run's tombstone and its changed_at is within the window of the tombstone's; otherwise it clears the record and is compared against the projection by
+// change_seq.
 func (c *changeFeedConsumer) apply(r ChangeFeedRow) {
-	switch {
-	case r.Kind == "deleted":
+	if r.Kind == "deleted" {
 		delete(c.proj, r.RunID)
-		if old, ok := c.tombs[r.RunID]; !ok || r.ChangeSeq > old {
-			c.tombs[r.RunID] = r.ChangeSeq
+		// A record past the window belongs to an earlier incarnation of a reused run id: this tombstone replaces it even at a lower change_seq.
+		if old, ok := c.tombs[r.RunID]; !ok || r.ChangeSeq > old.Seq || r.ChangedAt.Sub(old.At) > c.window {
+			c.tombs[r.RunID] = tombRecord{Seq: r.ChangeSeq, At: r.ChangedAt}
 		}
-	case r.Kind == "created":
-		delete(c.tombs, r.RunID)
-		c.proj[r.RunID] = consumedOf(r)
-	default:
-		if ts, dead := c.tombs[r.RunID]; dead && r.ChangeSeq < ts {
-			return // an older change delivered after the tombstone: the run stays removed
+		return
+	}
+	if ts, dead := c.tombs[r.RunID]; dead {
+		if r.ChangeSeq < ts.Seq && r.ChangedAt.Sub(ts.At) <= c.window {
+			return // older than the tombstone, created or changed: the run stays removed
 		}
-		if cur, ok := c.proj[r.RunID]; ok && r.ChangeSeq <= cur.ChangeSeq {
-			return
+		delete(c.tombs, r.RunID) // past the tombstone, or past the window: the run id lives again
+	}
+	if cur, ok := c.proj[r.RunID]; ok && r.ChangeSeq <= cur.ChangeSeq {
+		return
+	}
+	c.proj[r.RunID] = consumedOf(r)
+}
+
+// prune drops every tombstone record older than the window as of now: the records' storage bound, not part of the apply rule.
+func (c *changeFeedConsumer) prune(now time.Time) {
+	for id, ts := range c.tombs {
+		if now.Sub(ts.At) > c.window {
+			delete(c.tombs, id)
 		}
-		c.proj[r.RunID] = consumedOf(r)
 	}
 }
 
