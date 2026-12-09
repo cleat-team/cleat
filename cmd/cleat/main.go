@@ -188,7 +188,7 @@ func main() {
 		}
 	case "vet":
 		fs := flag.NewFlagSet("vet", flag.ExitOnError)
-		vetLang := fs.String("lang", "", "language target: go, rust, java, csharp, python (auto-detected if empty)")
+		vetLang := fs.String("lang", "", "language target: go, rust, java, csharp, python, ts (auto-detected if empty)")
 		vetJSON := fs.Bool("json", false, "output results as JSON")
 		vetCI := fs.Bool("ci", false, "output in GitHub Actions annotation format (takes precedence over --json)")
 		vetChannel := fs.String("channel", "", "child version resolution channel, as for build: only frozen changes the verdict (Go)")
@@ -221,8 +221,10 @@ func main() {
 			code = runVetCSharp(pattern, useJSON, os.Stdout, os.Stderr)
 		case "python":
 			code = runVetPython(pattern, useJSON)
+		case "ts":
+			code = runVetTS(pattern, os.Stderr)
 		default:
-			fmt.Fprintf(os.Stderr, "Error: unknown vet language %q. Valid: go, rust, java, csharp, python\n", lang)
+			fmt.Fprintf(os.Stderr, "Error: unknown vet language %q. Valid: go, rust, java, csharp, python, ts\n", lang)
 			os.Exit(1)
 		}
 		os.Exit(code)
