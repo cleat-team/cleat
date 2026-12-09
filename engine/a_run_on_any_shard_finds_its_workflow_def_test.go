@@ -69,7 +69,9 @@ func (rs *realShards) shardOf(key string) int {
 func (rs *realShards) idOnShard(t *testing.T, i int, stem string) string {
 	t.Helper()
 	for n := 0; n < 10000; n++ {
-		id := fmt.Sprintf("%s-%d", stem, n)
+		// A conforming id: ShardedStore refuses a free-form one (cleat#4656). The stem
+		// still keeps two calls on one shard apart, because it is part of the seed.
+		id := conformingTestRunID(fmt.Sprintf("%s-%d", stem, n))
 		if rs.shardOf(id) == i {
 			return id
 		}
