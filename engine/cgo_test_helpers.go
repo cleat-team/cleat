@@ -308,6 +308,23 @@ func cgotestAllocResult() unsafe.Pointer {
 	return unsafe.Pointer(new(C.wasmtime_component_val_t))
 }
 
+// cgotestResultSlotU64 returns a result slot already holding the u64 v, so a test can tell a callback that wrote nothing (the slot still reads
+// v) from one that wrote 0 (a zeroed slot cannot).
+func cgotestResultSlotU64(v uint64) unsafe.Pointer {
+	slot := new(C.wasmtime_component_val_t)
+	*slot = C.cgotest_make_u64(C.uint64_t(v))
+	return unsafe.Pointer(slot)
+}
+
+// cgotestGoComponentCallbackOutcome calls the callback as wasmtime does and returns its trap text, "" for a success. It frees the error.
+func cgotestGoComponentCallbackOutcome(cbID uintptr, resultsPtr unsafe.Pointer) string {
+	err := cgotestGoComponentCallback(cbID, nil, 0, resultsPtr)
+	if err == nil {
+		return ""
+	}
+	return componentErrorMessage(err)
+}
+
 func cgotestReadResultU64(r unsafe.Pointer) uint64 {
 	return uint64(C.cgotest_val_get_u64((*C.wasmtime_component_val_t)(r)))
 }

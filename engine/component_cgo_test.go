@@ -8,6 +8,7 @@ package engine
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1060,12 +1061,15 @@ func TestGoComponentCallbackNilHandler(t *testing.T) {
 	}
 }
 
-func TestGoComponentCallbackNilBackend(t *testing.T) {
-	entry := cbEntry{backend: nil, typ: cbTypeDurableSleep}
-	id := registerCB(entry.backend, entry.typ)
-	err := cgotestGoComponentCallback(id, nil, 0, nil)
-	if err != nil {
-		t.Errorf("goComponentCallback with nil backend returned error")
+// A registered entry with a nil backend cannot be told from a missing one at the guard, so it traps (cleat#4259); it used to succeed silently.
+func TestGoComponentCallbackNilBackendTraps(t *testing.T) {
+	id := registerCB(nil, cbTypeDurableSleep)
+	got := cgotestGoComponentCallbackOutcome(id, nil)
+	if got == "" {
+		t.Fatalf("goComponentCallback with a nil backend returned success; want a trap naming id %d", id)
+	}
+	if want := strconv.FormatUint(uint64(id), 10); !strings.Contains(got, want) {
+		t.Errorf("trap %q does not name the id %s", got, want)
 	}
 }
 
@@ -1082,10 +1086,48 @@ func TestGoComponentCallbackDispatchDefault(t *testing.T) {
 	}
 }
 
-func TestGoComponentCallbackMissingFromRegistry(t *testing.T) {
-	err := cgotestGoComponentCallback(uintptr(999999), nil, 0, nil)
-	if err != nil {
-		t.Errorf("goComponentCallback with missing ID returned error")
+func TestGoComponentCallbackMissingFromRegistryTrapsNamingTheID(t *testing.T) {
+	// Released: the post-#4258 path. Never registered: an id past the counter.
+	var sc cbScope
+	released := sc.register(&wasmtimeBackend{}, cbTypeNow)
+	sc.release()
+	cbRegistry.Lock()
+	never := cbRegistry.next + 1_000_000
+	cbRegistry.Unlock()
+	for name, id := range map[string]uintptr{"released": released, "never registered": never} {
+		got := cgotestGoComponentCallbackOutcome(id, nil)
+		if want := strconv.FormatUint(uint64(id), 10); !strings.Contains(got, want) || !strings.Contains(got, "cleat:") {
+			t.Errorf("%s: trap %q must start with cleat: and name id %s", name, got, want)
+		}
+	}
+}
+
+// TestAMissingCallbackEntryTrapsAndANilHandlerDoesNot pins both halves side by side so neither can drift alone (cleat#4259).
+// The nil-handler row uses wasi:clocks/wall-clock resolution, whose dispatcher writes its result WITHOUT checking the handler, so only the
+// guard's handler-nil return keeps the slot untouched (dispatchNow would hold it a second time and hide a deleted guard).
+func TestAMissingCallbackEntryTrapsAndANilHandlerDoesNot(t *testing.T) {
+	const sentinel = uint64(0xC1EA74259)
+	var sc cbScope
+	t.Cleanup(sc.release)
+
+	missing := sc.register(&wasmtimeBackend{}, cbTypeWasiWallClockResolution)
+	sc.release()
+	slot := cgotestResultSlotU64(sentinel)
+	got := cgotestGoComponentCallbackOutcome(missing, slot)
+	if want := strconv.FormatUint(uint64(missing), 10); !strings.Contains(got, want) {
+		t.Errorf("missing entry: trap %q does not name id %s", got, want)
+	}
+	if v := cgotestReadResultU64(slot); v != sentinel {
+		t.Errorf("missing entry: result slot was written (%#x)", v)
+	}
+
+	nilHandler := sc.register(&wasmtimeBackend{}, cbTypeWasiWallClockResolution)
+	slot = cgotestResultSlotU64(sentinel)
+	if got := cgotestGoComponentCallbackOutcome(nilHandler, slot); got != "" {
+		t.Errorf("nil handler: want silent success, got trap %q", got)
+	}
+	if v := cgotestReadResultU64(slot); v != sentinel {
+		t.Errorf("nil handler: result slot was written (%#x); the deliberate half writes nothing", v)
 	}
 }
 
