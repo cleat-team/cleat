@@ -6,8 +6,12 @@ cleat#2455 / cleat#2506: `examples/widget-store-as/package-lock.json` pinned
 `@cleat/sdk@0.1.0` with `peerDependencies.assemblyscript ^0.27.0` while
 `packages/cleat-as/package.json` had moved to `0.3.2` / `^0.28.19`, and
 `npm ci` refused. Nothing in CI ran `npm ci` there, so nothing noticed. (Both directories were removed
-with the AssemblyScript SDK, cleat#4023. As of 42223c71 no tracked lock carries a `file:` entry -- 0 of 5
-tracked package-lock.json files -- so the guard checks nothing today; it stays so the next one is checked.)
+with the AssemblyScript SDK, cleat#4023.) As of ff2007d6 no tracked package.json with a
+package-lock.json beside it declared a `file:` dependency, so a run compared nothing. Until
+cleat#4086 it still printed `OK:` over those zero inputs, which a CI log cannot tell from a guard
+that looked and found nothing wrong; it now prints an `UNMEASURED: compared 0` line instead, and it
+prints the number of pairs it compared whenever it prints `OK:`. The guard stays so the next
+`file:` dependency is checked.
 
 Two guards existed before this one and neither reaches the case above:
 `.github/workflows/plugin-harness-ci.yml`'s "Tests did not rewrite their own
@@ -29,19 +33,53 @@ else here already uses.
     scripts/check-local-package-mirrors.py              # check the tree
     scripts/check-local-package-mirrors.py --self-test   # known-positive/negative
 
-Exit codes: 0 clean, 1 a lock has drifted, 2 could not establish what to
-check (a package.json or lock does not parse -- a defect in the check
-itself, not a finding about the tree; see CLAUDE.md's "give 'I could not
-look' its own exit status").
+Exit codes:
+  0  clean, OR no `file:` pair was compared (see ZERO_INPUT_EXIT below). The
+     second case prints a stdout line starting `UNMEASURED: compared 0` and
+     never `OK:`.
+  1  a lock has drifted.
+  2  could not establish what to check (a package.json, a lock or a `file:`
+     source does not exist or does not parse -- a defect in the check itself,
+     not a finding about the tree; see CLAUDE.md's "give 'I could not look' its
+     own exit status").
+
+The `UNMEASURED:` prefix therefore appears with two exit codes. On STDERR it
+goes with exit 2 (something could not be read). On STDOUT, as
+`UNMEASURED: compared 0`, it goes with exit ZERO_INPUT_EXIT (0 as shipped).
+Match the stream, or the `compared 0` text, not the prefix alone.
+
+The zero-input exit status is a departure from CLAUDE.md's rule that "0" and
+"2" must not be the same status: a run that compared nothing is the
+could-not-establish case, and by that rule it would exit 2. It exits 0 because
+cleat#4086 option 2 ("exit 2 when there are zero `file:` entries") is correct
+only once either the guard is deleted or the CI step tolerates exit 2, and
+neither was in scope there. The ci.yml Lint step reads this script's exit
+status only, so exit 2 would have turned Lint red on develop until a tracked
+lock carries a `file:` entry. Set ZERO_INPUT_EXIT to 2 to take that decision.
+In GitHub Actions the zero-input state also raises a `::warning::`
+annotation, the one machine-visible difference between a run that compared
+nothing and one that compared something.
 """
 
+import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# The exit status of a run that compared zero `file:` pairs. 0 as shipped
+# (cleat#4086): the ci.yml Lint step failed on any non-zero exit when this was
+# written, and zero pairs was the tree's state, so 2 would have made every
+# Lint run red from the merge onward. The module docstring has the full
+# reasoning. `--self-test` asserts against this constant, so changing it to 2
+# is a one-line change that the self-test follows.
+ZERO_INPUT_EXIT = 0
+
+ANNOTATION_TITLE = "Local package lockfile mirror guard"
 
 # Fields compared between a source package.json and a consumer lock's copy of
 # it. Both are things that have drifted here before: the version (cleat#2506's
@@ -113,16 +151,31 @@ class CheckError(Exception):
 
 
 def check_repo():
-    """Return (findings, unmeasured). Each is a list of strings."""
+    """Return (findings, unmeasured, scan).
+
+    findings and unmeasured are lists of strings. scan is a dict of how much
+    the run looked at, so that a run that compared nothing can say so:
+      package_json   tracked package.json files visited
+      with_lock      of those, with a package-lock.json beside them
+      with_file_dep  of those, declaring at least one `file:` dependency
+      compared       (consumer, dependency) pairs that reached the lock
+                     comparison; a pair whose source is missing or does not
+                     parse is NOT counted
+    A package.json with no lock beside it is not parsed, so a `file:`
+    dependency there is not counted in with_file_dep either.
+    """
     findings = []
     unmeasured = []
+    scan = {"package_json": 0, "with_lock": 0, "with_file_dep": 0, "compared": 0}
 
     source_cache = {}
 
     for consumer in tracked_files("*/package.json") + tracked_files("package.json"):
+        scan["package_json"] += 1
         lock = consumer.parent / "package-lock.json"
         if not lock.exists():
             continue
+        scan["with_lock"] += 1
         try:
             local_deps = list(find_local_dependencies(consumer))
         except CheckError as exc:
@@ -130,6 +183,7 @@ def check_repo():
             continue
         if not local_deps:
             continue
+        scan["with_file_dep"] += 1
 
         try:
             lock_data = load_json(lock)
@@ -155,6 +209,7 @@ def check_repo():
             if source_data is None:
                 continue
 
+            scan["compared"] += 1
             entry = lockfile_entry(lock_data, dep_name)
             if entry is None:
                 findings.append(
@@ -181,96 +236,364 @@ def check_repo():
                         f"{got!r}, but {source_path.relative_to(REPO_ROOT)} says {want!r}"
                     )
 
-    return findings, unmeasured
+    return findings, unmeasured, scan
+
+
+def summarize(findings, unmeasured, scan, github_actions):
+    """Turn a check_repo() result into (exit_code, stdout_lines, stderr_lines).
+
+    Pure, so --self-test can pin every outcome. The first matching branch wins:
+    drift (1), then could-not-read (2), then compared-nothing
+    (ZERO_INPUT_EXIT), then clean (0). Could-not-read must precede
+    compared-nothing: a run whose only consumer points at a missing source has
+    compared == 0 too, and must stay exit 2.
+    """
+    out = []
+    err = [f"UNMEASURED: {u}" for u in unmeasured]
+
+    if findings:
+        out.extend(f"DRIFT: {f}" for f in findings)
+        out.append("")
+        out.append(f"{len(findings)} local package lock(s) have drifted from the "
+                   f"package.json they mirror. Regenerate with "
+                   f"`npm install --package-lock-only --ignore-scripts` in the "
+                   f"listed directory.")
+        return 1, out, err
+
+    if unmeasured:
+        return 2, out, err
+
+    if scan["compared"] == 0:
+        out.extend([
+            "UNMEASURED: compared 0 file: dependencies -- this guard checked "
+            "nothing, and this is NOT a pass.",
+            f"  Scanned {scan['package_json']} tracked package.json: "
+            f"{scan['with_lock']} with a package-lock.json beside them, and "
+            f"{scan['with_file_dep']} of those {scan['with_lock']} declare a "
+            f'"file:" dependency.',
+            '  (A package.json with no package-lock.json beside it is not read, '
+            'so a "file:" dependency there is not counted.)',
+            '  This clears itself when a tracked package.json that has a '
+            'package-lock.json beside it declares',
+            '  "<name>": "file:<path>" in dependencies or devDependencies; npm '
+            'then records that package in the lock.',
+            f"  Exit status for this state is ZERO_INPUT_EXIT = {ZERO_INPUT_EXIT} "
+            f"in this script (cleat#4086); its comment says why.",
+        ])
+        if github_actions:
+            out.append(
+                f"::warning title={ANNOTATION_TITLE}::UNMEASURED: compared 0 "
+                f"file: dependencies -- this guard checked nothing (cleat#4086)"
+            )
+        return ZERO_INPUT_EXIT, out, err
+
+    out.append(f"OK: compared {scan['compared']} file: dependency pair(s); every "
+               f"tracked lock's copy matches its source package.json.")
+    return 0, out, err
+
+
+def run_check(out, err, github_actions):
+    """Run the check on the current tree, write the report to the two streams,
+    and return (exit_code, (findings, unmeasured, scan))."""
+    result = check_repo()
+    code, out_lines, err_lines = summarize(*result, github_actions)
+    for line in err_lines:
+        print(line, file=err)
+    for line in out_lines:
+        print(line, file=out)
+    return code, result
+
+
+def _on_tree(tmp, fn):
+    """Call fn() with REPO_ROOT and tracked_files pointed at the tree in tmp."""
+    global REPO_ROOT, tracked_files
+    real_repo_root, real_tracked = REPO_ROOT, tracked_files
+    REPO_ROOT = tmp
+    tracked_files = lambda pattern: list(tmp.glob(pattern))  # noqa: E731
+    try:
+        return fn()
+    finally:
+        REPO_ROOT, tracked_files = real_repo_root, real_tracked
+
+
+def _write(root, rel, data):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+class _Case:
+    """One self-test case: runs run_check over a tree, records failures, and
+    prints what the guard said so a reader of the log sees the text."""
+
+    def __init__(self, name, tmp, github_actions):
+        self.name = name
+        self.failures = []
+        out, err = io.StringIO(), io.StringIO()
+        self.code, (self.findings, self.unmeasured, self.scan) = _on_tree(
+            tmp, lambda: run_check(out, err, github_actions))
+        self.out = out.getvalue().splitlines()
+        self.err = err.getvalue().splitlines()
+
+    def expect(self, cond, why):
+        if not cond:
+            self.failures.append(why)
+
+    def expect_code(self, want):
+        self.expect(self.code == want, f"exit {self.code}, expected {want}")
+
+    def expect_scan(self, **want):
+        for k, v in want.items():
+            self.expect(self.scan[k] == v, f"scan[{k!r}] == {self.scan[k]}, expected {v}")
+
+    def no_line_starts(self, lines, prefix, stream):
+        bad = [l for l in lines if l.startswith(prefix)]
+        self.expect(not bad, f"{stream} has a line starting {prefix!r}: {bad[:1]}")
+
+    def report(self):
+        """Print `<NAME> passed:` or `<NAME> FAILED: ...`, then the captured
+        lines. A workflow command is echoed with its `::` removed, or
+        --self-test would raise a real annotation in CI."""
+        if self.failures:
+            print(f"{self.name} FAILED: " + "; ".join(self.failures))
+        else:
+            print(f"{self.name} passed:")
+        print(f"  exit={self.code} scan={self.scan}")
+        for stream, lines in (("stdout", self.out), ("stderr", self.err)):
+            for line in lines:
+                if line.startswith("::"):
+                    line = "(annotation) " + line[2:]
+                print(f"  {stream}| {line}")
+        return not self.failures
+
+
+def _drift_tree(tmp):
+    """The two-consumer tree: new and old lock shapes, both drifted."""
+    _write(tmp, "source/package.json", {
+        "name": "@acme/sdk", "version": "2.0.0",
+        "peerDependencies": {"widget": "^9.0.0"},
+    })
+    _write(tmp, "consumer/package.json", {
+        "name": "consumer-app",
+        "devDependencies": {"@acme/sdk": "file:../source"},
+    })
+    # New (workspace link:true) shape -- the entry carries an explicit "name".
+    _write(tmp, "consumer/package-lock.json", {
+        "packages": {
+            "../source": {
+                "name": "@acme/sdk", "version": "1.0.0",
+                "peerDependencies": {"widget": "^8.0.0"},
+            },
+            "node_modules/@acme/sdk": {"resolved": "../source", "link": True},
+        }
+    })
+    # Old shape -- exactly what examples/widget-store-as/package-lock.json
+    # carried before cleat#2457/#2506: only "node_modules/<name>", no "name"
+    # field, name inferred from the key.
+    _write(tmp, "consumer-old-shape/package.json", {
+        "name": "consumer-old-shape-app",
+        "devDependencies": {"@acme/sdk": "file:../source"},
+    })
+    _write(tmp, "consumer-old-shape/package-lock.json", {
+        "packages": {
+            "node_modules/@acme/sdk": {
+                "version": "1.0.0", "resolved": "file:../source",
+                "peerDependencies": {"widget": "^8.0.0"},
+            },
+        }
+    })
 
 
 def run_self_test():
-    """A known-positive (a manufactured mismatch) and a known-negative
-    (the current tree, which must be clean today) -- CLAUDE.md's rule that a
-    probe written because a bug is suspected needs a known-positive, not just
-    a clean run on the case it was aimed at.
+    """Named cases, each driving run_check() so that every exit code the
+    script can return, and the text that goes with it, is pinned:
+
+      KNOWN-NEGATIVE           the real tree: clean, and its output agrees with its own count
+      ZERO-INPUTS              a lock with no file: dependency: compared 0 is not an OK
+      FILE-DEP-WITHOUT-LOCK    a file: dependency with no lock beside it counts as zero
+      FILE-DEP-MISSING-SOURCE  a file: dependency whose source is gone: exit 2, not the zero state
+      DRIFT-AND-MISSING-SOURCE drift and an unreadable source together: drift wins, exit 1
+      MATCHING-PIN             one pair that matches: OK, counted
+      DRIFTED-COPIES           the manufactured mismatches: all four caught
+
+    The known-positive cases need no database, npm or network. The script's
+    exit status is asserted against ZERO_INPUT_EXIT, not a literal 0, so the
+    constant can be changed without this reporting a broken check.
     """
     ok = True
 
-    findings, unmeasured = check_repo()
+    # KNOWN-NEGATIVE: the real tree. Must NOT require compared > 0 -- that is
+    # exactly the zero state this guard now reports instead of passing.
+    out, err = io.StringIO(), io.StringIO()
+    code, (findings, unmeasured, scan) = run_check(out, err, False)
+    out_lines = out.getvalue().splitlines()
+    first = out_lines[0] if out_lines else ""
+    want_code = ZERO_INPUT_EXIT if scan["compared"] == 0 else 0
+    want_prefix = ("UNMEASURED: compared 0" if scan["compared"] == 0
+                   else f"OK: compared {scan['compared']} ")
+    problems = []
     if unmeasured:
-        print("KNOWN-NEGATIVE FAILED: check_repo() could not measure the real tree:")
-        for u in unmeasured:
-            print(f"  {u}")
-        ok = False
-    elif findings:
-        print("KNOWN-NEGATIVE FAILED: the real tree should be clean right now and is not:")
-        for f in findings:
-            print(f"  {f}")
+        problems.append("check_repo() could not measure the real tree: " + "; ".join(unmeasured))
+    if findings:
+        problems.append("the real tree should be clean right now and is not: " + "; ".join(findings))
+    if not problems and code != want_code:
+        problems.append(f"exit {code}, expected {want_code}")
+    if not problems and not first.startswith(want_prefix):
+        problems.append(f"first stdout line {first!r} does not start {want_prefix!r}")
+    if problems:
+        print("KNOWN-NEGATIVE FAILED: " + "; ".join(problems))
         ok = False
     else:
-        print("KNOWN-NEGATIVE passed: the real tree reports clean.")
+        print(f"KNOWN-NEGATIVE passed: the real tree reports clean. exit={code} scan={scan}")
+        print(f"  stdout| {first}")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = pathlib.Path(tmp).resolve()
-        (tmp / "source").mkdir()
-        (tmp / "source" / "package.json").write_text(json.dumps({
+    def case(name, build, github_actions, checks):
+        nonlocal ok
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp).resolve()
+            build(tmp)
+            c = _Case(name, tmp, github_actions)
+        checks(c)
+        ok = c.report() and ok
+
+    def annotation_lines(c):
+        return [l for l in c.out if l.startswith("::")]
+
+    # ZERO-INPUTS: the lock exists, no file: dependency.
+    def build_zero(tmp):
+        _write(tmp, "app/package.json", {"name": "app", "dependencies": {"left-pad": "^1.3.0"}})
+        _write(tmp, "app/package-lock.json", {"packages": {}})
+
+    def check_zero(c):
+        c.expect_scan(package_json=1, with_lock=1, with_file_dep=0, compared=0)
+        c.expect_code(ZERO_INPUT_EXIT)
+        c.expect(bool(c.out) and c.out[0].startswith("UNMEASURED: compared 0"),
+                 "first stdout line does not start 'UNMEASURED: compared 0'")
+        c.no_line_starts(c.out, "OK:", "stdout")
+        text = "\n".join(c.out)
+        c.expect('"file:<path>"' in text, "message does not say what clears it")
+        c.expect("ZERO_INPUT_EXIT" in text, "message does not name ZERO_INPUT_EXIT")
+        c.no_line_starts(c.out, "::", "stdout")
+        c.expect(not c.err, "stderr is not empty")
+
+    case("ZERO-INPUTS (github_actions=False)", build_zero, False, check_zero)
+
+    def check_zero_ga(c):
+        check_zero_ga_base(c)
+        lines = annotation_lines(c)
+        c.expect(len(lines) == 1 and lines[0].startswith(
+            f"::warning title={ANNOTATION_TITLE}::UNMEASURED: compared 0"),
+            f"expected exactly one ::warning annotation, got {lines}")
+
+    def check_zero_ga_base(c):
+        c.expect_scan(package_json=1, with_lock=1, with_file_dep=0, compared=0)
+        c.expect_code(ZERO_INPUT_EXIT)
+        c.expect(bool(c.out) and c.out[0].startswith("UNMEASURED: compared 0"),
+                 "first stdout line does not start 'UNMEASURED: compared 0'")
+        c.no_line_starts(c.out, "OK:", "stdout")
+
+    case("ZERO-INPUTS (github_actions=True)", build_zero, True, check_zero_ga)
+
+    # FILE-DEP-WITHOUT-LOCK: a package.json with no lock is not read, so its
+    # file: dependency is not counted.
+    def build_nolock(tmp):
+        _write(tmp, "source/package.json", {"name": "@acme/sdk", "version": "2.0.0"})
+        _write(tmp, "consumer/package.json",
+               {"name": "consumer-app", "dependencies": {"@acme/sdk": "file:../source"}})
+
+    def check_nolock(c):
+        c.expect_scan(package_json=2, with_lock=0, with_file_dep=0, compared=0)
+        c.expect_code(ZERO_INPUT_EXIT)
+        c.expect(bool(c.out) and c.out[0].startswith("UNMEASURED: compared 0"),
+                 "first stdout line does not start 'UNMEASURED: compared 0'")
+        c.expect("is not read" in "\n".join(c.out),
+                 "message does not say a lockless package.json is not read")
+        c.no_line_starts(c.out, "OK:", "stdout")
+
+    case("FILE-DEP-WITHOUT-LOCK", build_nolock, False, check_nolock)
+
+    # FILE-DEP-MISSING-SOURCE: the only case where with_file_dep and compared
+    # differ, and where exit 2 and the zero state compete. Run with
+    # github_actions=True so a leaked annotation would show.
+    def build_missing(tmp):
+        _write(tmp, "consumer/package.json",
+               {"name": "consumer-app", "dependencies": {"@acme/sdk": "file:../missing"}})
+        _write(tmp, "consumer/package-lock.json", {"packages": {}})
+
+    def check_missing(c):
+        c.expect_scan(with_lock=1, with_file_dep=1, compared=0)
+        c.expect(len(c.unmeasured) == 1 and "does not exist" in c.unmeasured[0],
+                 f"expected one 'does not exist' unmeasured entry, got {c.unmeasured}")
+        c.expect_code(2)
+        c.expect(bool(c.err) and c.err[0].startswith(
+            "UNMEASURED: consumer/package.json: @acme/sdk points at"),
+            f"first stderr line is {c.err[:1]}")
+        c.expect(not c.out, f"stdout is not empty: {c.out}")
+
+    case("FILE-DEP-MISSING-SOURCE", build_missing, True, check_missing)
+
+    # DRIFT-AND-MISSING-SOURCE: both lists non-empty; drift (1) wins and its
+    # regenerate hint prints, with the unmeasured line still on stderr.
+    def build_both(tmp):
+        _drift_tree(tmp)
+        _write(tmp, "gone/package.json",
+               {"name": "gone-app", "dependencies": {"@acme/nope": "file:../nope"}})
+        _write(tmp, "gone/package-lock.json", {"packages": {}})
+
+    def check_both(c):
+        c.expect_code(1)
+        c.expect(len(c.findings) == 4, f"expected 4 findings, got {len(c.findings)}")
+        c.expect(len(c.unmeasured) == 1, f"expected 1 unmeasured, got {len(c.unmeasured)}")
+        c.expect(sum(l.startswith("DRIFT:") for l in c.out) == 4, "stdout lacks 4 DRIFT lines")
+        c.expect("npm install --package-lock-only" in "\n".join(c.out), "no regenerate hint")
+        c.expect(len(c.err) == 1 and c.err[0].startswith("UNMEASURED: "),
+                 f"stderr is {c.err}")
+
+    case("DRIFT-AND-MISSING-SOURCE", build_both, True, check_both)
+
+    # MATCHING-PIN: one pair, in sync. github_actions=True: no annotation here.
+    def build_match(tmp):
+        _write(tmp, "source/package.json", {
             "name": "@acme/sdk", "version": "2.0.0",
             "peerDependencies": {"widget": "^9.0.0"},
-        }))
-        (tmp / "consumer").mkdir()
-        (tmp / "consumer" / "package.json").write_text(json.dumps({
-            "name": "consumer-app",
-            "devDependencies": {"@acme/sdk": "file:../source"},
-        }))
-        # New (workspace link:true) shape -- the entry carries an explicit "name".
-        (tmp / "consumer" / "package-lock.json").write_text(json.dumps({
-            "packages": {
-                "../source": {
-                    "name": "@acme/sdk", "version": "1.0.0",
-                    "peerDependencies": {"widget": "^8.0.0"},
-                },
-                "node_modules/@acme/sdk": {"resolved": "../source", "link": True},
-            }
-        }))
+        })
+        _write(tmp, "consumer/package.json", {
+            "name": "consumer-app", "devDependencies": {"@acme/sdk": "file:../source"},
+        })
+        _write(tmp, "consumer/package-lock.json", {"packages": {
+            "node_modules/@acme/sdk": {
+                "version": "2.0.0", "resolved": "file:../source",
+                "peerDependencies": {"widget": "^9.0.0"},
+            },
+        }})
 
-        # Old shape -- exactly what examples/widget-store-as/package-lock.json
-        # carried before cleat#2457/#2506: only "node_modules/<name>", no
-        # "name" field, name inferred from the key.
-        (tmp / "consumer-old-shape").mkdir()
-        (tmp / "consumer-old-shape" / "package.json").write_text(json.dumps({
-            "name": "consumer-old-shape-app",
-            "devDependencies": {"@acme/sdk": "file:../source"},
-        }))
-        (tmp / "consumer-old-shape" / "package-lock.json").write_text(json.dumps({
-            "packages": {
-                "node_modules/@acme/sdk": {
-                    "version": "1.0.0", "resolved": "file:../source",
-                    "peerDependencies": {"widget": "^8.0.0"},
-                },
-            }
-        }))
+    def check_match(c):
+        c.expect_scan(with_lock=1, with_file_dep=1, compared=1)
+        c.expect(not c.findings and not c.unmeasured, "findings or unmeasured is non-empty")
+        c.expect_code(0)
+        c.expect(len(c.out) == 1 and c.out[0].startswith("OK: compared 1 "),
+                 f"stdout is {c.out}, expected one line starting 'OK: compared 1 '")
+        c.no_line_starts(c.out, "::", "stdout")
+        c.expect(not c.err, f"stderr is {c.err}")
+        c.expect("UNMEASURED" not in "\n".join(c.out), "stdout mentions UNMEASURED")
 
-        global REPO_ROOT, tracked_files
-        real_repo_root, real_tracked = REPO_ROOT, tracked_files
-        REPO_ROOT = tmp
-        tracked_files = lambda pattern: list(tmp.glob(pattern))  # noqa: E731
-        try:
-            findings, unmeasured = check_repo()
-        finally:
-            REPO_ROOT, tracked_files = real_repo_root, real_tracked
+    case("MATCHING-PIN", build_match, True, check_match)
 
-        if unmeasured:
-            print("KNOWN-POSITIVE FAILED: the manufactured mismatches were UNMEASURED:")
-            for u in unmeasured:
-                print(f"  {u}")
-            ok = False
-        elif len(findings) != 4:
-            print(f"KNOWN-POSITIVE FAILED: expected 4 findings (version+peerDeps, "
-                  f"new shape and old shape), got {len(findings)}:")
-            for f in findings:
-                print(f"  {f}")
-            ok = False
-        else:
-            print("KNOWN-POSITIVE passed: caught all 4 manufactured mismatches "
-                  "(both shapes, version and peerDependencies):")
-            for f in findings:
-                print(f"  {f}")
+    # DRIFTED-COPIES: the known-positive. github_actions=True: no annotation.
+    def check_drift(c):
+        c.expect_scan(compared=2)
+        c.expect_code(1)
+        c.expect(len(c.findings) == 4,
+                 f"expected 4 findings (version+peerDeps, new shape and old shape), "
+                 f"got {len(c.findings)}")
+        c.expect(not c.unmeasured, f"unmeasured is {c.unmeasured}")
+        c.expect(sum(l.startswith("DRIFT:") for l in c.out) == 4, "stdout lacks 4 DRIFT lines")
+        c.expect("npm install --package-lock-only" in "\n".join(c.out), "no regenerate hint")
+        c.no_line_starts(c.out, "OK:", "stdout")
+        c.no_line_starts(c.out, "UNMEASURED: compared 0", "stdout")
+        c.no_line_starts(c.out, "::", "stdout")
+
+    case("DRIFTED-COPIES", _drift_tree, True, check_drift)
 
     return ok
 
@@ -279,24 +602,8 @@ def main():
     if "--self-test" in sys.argv[1:]:
         sys.exit(0 if run_self_test() else 1)
 
-    findings, unmeasured = check_repo()
-
-    for u in unmeasured:
-        print(f"UNMEASURED: {u}", file=sys.stderr)
-
-    for f in findings:
-        print(f"DRIFT: {f}")
-
-    if findings:
-        print(f"\n{len(findings)} local package lock(s) have drifted from the "
-              f"package.json they mirror. Regenerate with "
-              f"`npm install --package-lock-only --ignore-scripts` in the "
-              f"listed directory.")
-        sys.exit(1)
-    if unmeasured:
-        sys.exit(2)
-    print("OK: every tracked lock's file: entries match their source package.json.")
-    sys.exit(0)
+    code, _ = run_check(sys.stdout, sys.stderr, os.environ.get("GITHUB_ACTIONS") == "true")
+    sys.exit(code)
 
 
 if __name__ == "__main__":
