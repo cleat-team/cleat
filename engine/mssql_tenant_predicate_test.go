@@ -217,6 +217,16 @@ var tenantPredicateAllowlist = map[string]stmtExemption{
 		SQL:    "update workflow_instances set write_failure_suspends = 0 where id = @p1 and as",
 		Reason: scopedByCaller,
 	},
+	// cleat#4857: the plugin_check release counter's two statements are fenced on (id, assigned_to, generation) exactly as releaseWorkflowOnce and
+	// heartbeatOnce are, and are called on the store the worker opened for the run's own tenant, so the caller scopes them for the same reason.
+	"plugin_check_release_counter.go:releaseForPluginCheckOnce#3b3765ec7b62": {
+		SQL:    "update workflow_instances set status = case when pending_terminal_status is no",
+		Reason: scopedByCaller,
+	},
+	"plugin_check_release_counter.go:ClearPluginCheckReleases#82ff045c5c7a": {
+		SQL:    "update workflow_instances set plugin_check_releases = 0 where id = @p1 and ass",
+		Reason: scopedByCaller,
+	},
 	// cleat#2008: HeartbeatBatchFenced replaced BatchHeartbeat at the
 	// worker's one heartbeat-loop call site, and carries the same exemption
 	// for the same reason -- see the doc comment on HeartbeatBatchFenced in

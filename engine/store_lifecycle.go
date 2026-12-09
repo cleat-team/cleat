@@ -346,7 +346,7 @@ func (s *PostgresStore) claimWorkflowsOnce(ctx context.Context, workerID string,
 		    generation = w.generation + 1
 		FROM unnest($2::text[]) AS c(id)`+claimPayloadJoinSQL+`
 		WHERE w.id = c.id
-		RETURNING w.id, p.def_name, p.def_version, w.status, p.input, w.assigned_to, w.next_wake_at, w.tenant_id, w.created_at, p.error_code, p.error_op, w.generation, COALESCE(w.priority, 0) AS priority, COALESCE(p.trace_id, '') AS trace_id, COALESCE(w.pending_terminal_status, '') AS pending_terminal_status, w.write_failure_suspends
+		RETURNING w.id, p.def_name, p.def_version, w.status, p.input, w.assigned_to, w.next_wake_at, w.tenant_id, w.created_at, p.error_code, p.error_op, w.generation, COALESCE(w.priority, 0) AS priority, COALESCE(p.trace_id, '') AS trace_id, COALESCE(w.pending_terminal_status, '') AS pending_terminal_status, w.write_failure_suspends, w.plugin_check_releases
 	`, workerID, pq.Array(ids))
 	if err != nil {
 		return nil, fmt.Errorf("claim workflows: update: %w", err)
@@ -675,7 +675,7 @@ func (s *PostgresStore) claimStickyWorkflowsOnce(ctx context.Context, workerID s
 		    generation = w.generation + 1
 		FROM candidates c`+claimPayloadJoinSQL+`
 		WHERE w.id = c.id
-		RETURNING w.id, p.def_name, p.def_version, w.status, p.input, w.assigned_to, w.next_wake_at, w.tenant_id, w.created_at, p.error_code, p.error_op, w.generation, COALESCE(w.priority, 0) AS priority, COALESCE(p.trace_id, '') AS trace_id, w.write_failure_suspends
+		RETURNING w.id, p.def_name, p.def_version, w.status, p.input, w.assigned_to, w.next_wake_at, w.tenant_id, w.created_at, p.error_code, p.error_op, w.generation, COALESCE(w.priority, 0) AS priority, COALESCE(p.trace_id, '') AS trace_id, w.write_failure_suspends, w.plugin_check_releases
 	`, workerID, pq.Array(s.taskQueues), limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim sticky workflows: %w", err)
@@ -689,11 +689,11 @@ func (s *PostgresStore) claimStickyWorkflowsOnce(ctx context.Context, workerID s
 		var tenantID sql.NullString
 		var createdAt sql.NullTime
 		var errorCode, errorOp sql.NullString
-		var writeFailureSuspends int64
+		var writeFailureSuspends, pluginCheckReleases int64
 
 		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 			&wf.AssignedTo, &nextWakeAt, &tenantID, &createdAt, &errorCode, &errorOp, &wf.Generation, &wf.Priority, &wf.TraceID,
-			&writeFailureSuspends); err != nil {
+			&writeFailureSuspends, &pluginCheckReleases); err != nil {
 			// Scan assigns in column order, so id is set even when a later
 			// column fails -- a run with no workflow_payloads row fails on
 			// def_name, and naming it is what makes that diagnosable.
@@ -712,6 +712,7 @@ func (s *PostgresStore) claimStickyWorkflowsOnce(ctx context.Context, workerID s
 		wf.ErrorCode = errorCode.String
 		wf.ErrorOp = errorOp.String
 		wf.WriteFailureSuspends = &writeFailureSuspends
+		wf.PluginCheckReleases = &pluginCheckReleases
 		wfs = append(wfs, &wf)
 	}
 	if err := rows.Err(); err != nil {
@@ -2431,11 +2432,11 @@ func scanClaimedWorkflows(rows *sql.Rows) ([]*WorkflowInstance, error) {
 		var wf WorkflowInstance
 		var nextWakeAt, createdAt sql.NullTime
 		var tenantID, errorCode, errorOp sql.NullString
-		var writeFailureSuspends int64
+		var writeFailureSuspends, pluginCheckReleases int64
 
 		if err := rows.Scan(&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
 			&wf.AssignedTo, &nextWakeAt, &tenantID, &createdAt, &errorCode, &errorOp,
-			&wf.Generation, &wf.Priority, &wf.TraceID, &wf.PendingTerminalStatus, &writeFailureSuspends); err != nil {
+			&wf.Generation, &wf.Priority, &wf.TraceID, &wf.PendingTerminalStatus, &writeFailureSuspends, &pluginCheckReleases); err != nil {
 			// As in ClaimStickyWorkflows: id is column 0 and already set.
 			return nil, fmt.Errorf("claim workflows scan (workflow %q): %w", wf.ID, err)
 		}
@@ -2452,6 +2453,7 @@ func scanClaimedWorkflows(rows *sql.Rows) ([]*WorkflowInstance, error) {
 		wf.ErrorCode = errorCode.String
 		wf.ErrorOp = errorOp.String
 		wf.WriteFailureSuspends = &writeFailureSuspends
+		wf.PluginCheckReleases = &pluginCheckReleases
 		wfs = append(wfs, &wf)
 	}
 	return wfs, rows.Err()

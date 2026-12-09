@@ -6,7 +6,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -169,65 +171,213 @@ func TestAFailedReleaseDoesNotFallBackToDestroyingTheRun(t *testing.T) {
 	// run survives.
 }
 
-// The two pre-flight checks stay on the releasing path.
+// The two pre-flight checks stay on the releasing path, with ONE bounded exception (cleat#4857).
 //
 // A UNIT TEST OF THE HELPER CANNOT SEE THIS. executeWorkflow needs a real WASM
 // binary to reach either check, so the thing a regression would actually do --
 // point one of them back at recordTerminalFailure -- is invisible to every test
 // above. This reads the source instead and keys on the op strings, which is
 // precisely what such a regression has to carry.
+//
+// The test's name is kept although the premise it was named for is now true of
+// version_check always and of plugin_check only until the bound: the name is
+// cited by IMPROVEMENT-PLAN.md (the cleat#1710 sections), which this change
+// does not edit, so a reader who greps it still lands here and finds this.
+//
+// What it asserts, over EVERY non-test file in the package (the terminal path
+// lives in plugin_check_bound.go, so a setup.go-only scan cannot see it):
+//
+//   - version_check is passed only to releaseForAnotherWorker;
+//   - plugin_check is passed to releaseForAnotherWorker at least once in
+//     setup.go, and its ONLY other use as a call argument is
+//     failRunForPluginCheckExhausted's writeTerminalFailure;
+//   - that function has exactly one caller, and the call sits in the body of an
+//     if whose condition calls pluginCheckExhausted (what that returns is
+//     pinned by TestOnlyAStoredCountAtTheLimitEndsARun).
+//
+// An op passed as a CONSTANT, at package or function scope, counts the same as
+// the literal: the guard keys on meaning, not spelling. It does NOT see the
+// routing comparison `op == opPluginCheck` inside releaseForAnotherWorker, which
+// is a BinaryExpr and not a call argument; that routing is pinned by
+// TestARunNoWorkerCanServeFailsNamingItsMissingPlugins (other_reasons and
+// bounded), not by this test.
 func TestNeitherPreflightCheckTerminatesTheRun(t *testing.T) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "setup.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse setup.go: %v", err)
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no Go files found in the package directory (err=%v)", err)
 	}
-
-	// Where each op string is used, and by which function.
-	usedBy := map[string][]string{}
-	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		for _, arg := range call.Args {
-			lit, ok := arg.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				continue
-			}
-			s, err := strconv.Unquote(lit.Value)
-			if err != nil {
-				continue
-			}
-			if s == "version_check" || s == "plugin_check" {
-				usedBy[s] = append(usedBy[s], sel.Sel.Name)
-			}
-		}
-		return true
-	})
-
-	for _, op := range []string{"version_check", "plugin_check"} {
-		callers := usedBy[op]
-		if len(callers) == 0 {
-			t.Errorf("no call in setup.go passes %q.\n\n"+
-				"This guard keys on that string. If the check was renamed, rename it "+
-				"here too -- do not delete the case, or cleat#1710 becomes "+
-				"unguarded silently.", op)
+	fset := token.NewFileSet()
+	var parsed []*ast.File
+	var names []string
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		for _, fn := range callers {
-			if fn != "releaseForAnotherWorker" {
-				t.Errorf("%q is passed to %s, want releaseForAnotherWorker.\n\n"+
-					"cleat#1710: both pre-flight checks fail on WORKER-LOCAL facts -- "+
-					"this worker's loaded plugins, this worker's WASM binary. Another "+
-					"worker may serve the run, so terminating it destroys work a "+
-					"sibling could have done, non-deterministically, and a rolling "+
-					"deploy is exactly the state that triggers it.", op, fn)
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		parsed = append(parsed, f)
+		names = append(names, name)
+	}
+
+	// String consts, resolved by SCOPE: package-level ones, and the ones declared inside the enclosing function. A function-local
+	// `const op = "plugin_check"` is an idiom this package already uses (releaseForLimitsUnavailable), so a package-level table alone
+	// would let one pass unseen -- and a table keyed on the bare name across the package would make an unrelated `op` elsewhere resolve
+	// to it.
+	stringConsts := func(root ast.Node) map[string][]string {
+		out := map[string][]string{}
+		ast.Inspect(root, func(n ast.Node) bool {
+			vs, ok := n.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			for i, id := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					if s, err := strconv.Unquote(lit.Value); err == nil {
+						out[id.Name] = append(out[id.Name], s)
+					}
+				}
+			}
+			return true
+		})
+		return out
+	}
+	pkgConsts := map[string][]string{}
+	for _, f := range parsed {
+		for _, d := range f.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok {
+				for k, v := range stringConsts(gd) {
+					pkgConsts[k] = append(pkgConsts[k], v...)
+				}
 			}
 		}
+	}
+	opOf := func(arg ast.Expr, enclosing *ast.FuncDecl) string {
+		switch a := arg.(type) {
+		case *ast.BasicLit:
+			if a.Kind == token.STRING {
+				s, _ := strconv.Unquote(a.Value)
+				return s
+			}
+		case *ast.Ident:
+			candidates := pkgConsts[a.Name]
+			if enclosing != nil {
+				candidates = append(append([]string{}, candidates...), stringConsts(enclosing)[a.Name]...)
+			}
+			for _, s := range candidates {
+				if s == "version_check" || s == "plugin_check" {
+					return s
+				}
+			}
+		}
+		return ""
+	}
+
+	type use struct{ file, enclosing, callee string }
+	usedBy := map[string][]use{}
+	var failCalls []string // file:line of each call to failRunForPluginCheckExhausted
+	gated := 0             // how many of them sit in the body of an if whose condition calls pluginCheckExhausted
+
+	for i, f := range parsed {
+		var stack []ast.Node
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			stack = append(stack, n)
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			var fd *ast.FuncDecl
+			enclosing := ""
+			for j := len(stack) - 1; j >= 0; j-- {
+				if d, ok := stack[j].(*ast.FuncDecl); ok {
+					fd, enclosing = d, d.Name.Name
+					break
+				}
+			}
+			for _, arg := range call.Args {
+				if op := opOf(arg, fd); op != "" {
+					usedBy[op] = append(usedBy[op], use{names[i], enclosing, sel.Sel.Name})
+				}
+			}
+			if sel.Sel.Name == "failRunForPluginCheckExhausted" {
+				failCalls = append(failCalls, fset.Position(call.Pos()).String())
+				// The nearest enclosing IfStmt must call pluginCheckExhausted in its Cond, with this call in its Body (not its Else).
+				for j := len(stack) - 2; j >= 0; j-- {
+					ifs, ok := stack[j].(*ast.IfStmt)
+					if !ok {
+						continue
+					}
+					inBody := j+1 < len(stack) && stack[j+1] == ast.Node(ifs.Body)
+					calls := false
+					ast.Inspect(ifs.Cond, func(c ast.Node) bool {
+						if ce, ok := c.(*ast.CallExpr); ok {
+							if id, ok := ce.Fun.(*ast.Ident); ok && id.Name == "pluginCheckExhausted" {
+								calls = true
+							}
+						}
+						return true
+					})
+					if inBody && calls {
+						gated++
+					}
+					break
+				}
+			}
+			return true
+		})
+	}
+
+	// version_check: unchanged from cleat#1710.
+	if len(usedBy["version_check"]) == 0 {
+		t.Errorf("no call passes %q.\n\nThis guard keys on that string. If the check was renamed, rename it here too -- do not delete the case, or cleat#1710 becomes unguarded silently.", "version_check")
+	}
+	for _, u := range usedBy["version_check"] {
+		if u.callee != "releaseForAnotherWorker" {
+			t.Errorf("%q is passed to %s in %s (%s), want releaseForAnotherWorker.\n\n"+
+				"cleat#1710: both pre-flight checks fail on WORKER-LOCAL facts -- this worker's loaded plugins, this worker's WASM binary. "+
+				"Another worker may serve the run, so terminating it destroys work a sibling could have done, non-deterministically, and a "+
+				"rolling deploy is exactly the state that triggers it.", "version_check", u.callee, u.enclosing, u.file)
+		}
+	}
+
+	// plugin_check: the release stays in setup.go, and the one bounded terminal write is the only other use.
+	released := 0
+	for _, u := range usedBy["plugin_check"] {
+		switch {
+		case u.callee == "releaseForAnotherWorker":
+			if u.file == "setup.go" {
+				released++
+			}
+		case u.callee == "writeTerminalFailure" && u.enclosing == "failRunForPluginCheckExhausted":
+			// the bounded exception (cleat#4857)
+		default:
+			t.Errorf("%q is passed to %s in %s (%s); the only terminal write allowed to carry it is failRunForPluginCheckExhausted's, reached at the bound (cleat#4857).\n\n"+
+				"cleat#1710: the plugin check fails on a WORKER-LOCAL fact, so until the stored count reaches the bound the run is released for a worker that can serve it.",
+				"plugin_check", u.callee, u.enclosing, u.file)
+		}
+	}
+	if released == 0 {
+		t.Errorf("no call in setup.go passes %q to releaseForAnotherWorker.\n\n"+
+			"This guard keys on that string. If the check was renamed, rename it here too -- do not delete the case, or cleat#1710 becomes unguarded silently.", "plugin_check")
+	}
+
+	// The bound gates the terminal write.
+	if len(failCalls) != 1 {
+		t.Errorf("failRunForPluginCheckExhausted is called %d times (%v), want exactly 1: the bounded exception to cleat#1710 has ONE entrance", len(failCalls), failCalls)
+	} else if gated != 1 {
+		t.Errorf("the call to failRunForPluginCheckExhausted at %s is not in the body of an if whose condition calls pluginCheckExhausted; "+
+			"a plugin_check failure that is not under the bound destroys work a sibling could have done (cleat#4857)", failCalls[0])
 	}
 }

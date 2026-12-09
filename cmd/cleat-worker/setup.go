@@ -4650,10 +4650,21 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		// workerPlugins is what THIS process linked in. A pool mid-rollout is
 		// heterogeneous by definition, so an unsatisfied dep means this worker
 		// is the wrong one, not that the run is unrunnable. cleat#1710.
-		if err := checkPluginDeps(workerPlugins, wfMeta.PluginDeps); err != nil {
-			w.releaseForAnotherWorker(wf, err.Error(), "plugin_check")
+		if problems := pluginDepProblems(workerPlugins, wfMeta.PluginDeps); len(problems) > 0 {
+			if pluginCheckExhausted(wf.PluginCheckReleases) {
+				// cleat#4857: the one bounded exception to cleat#1710. See plugin_check_bound.go.
+				w.failRunForPluginCheckExhausted(wf, workflowStartTime, *wf.PluginCheckReleases, problems)
+				return
+			}
+			w.releaseForAnotherWorker(wf, strings.Join(problems, "; "), "plugin_check")
 			return
 		}
+	}
+	// THE RESET (cleat#4857): this claim passed the plugin check, or the run declares no dependencies (a redeploy that dropped them). It
+	// sits outside the block above on purpose, and is skipped only when the claim read a 0, so a healthy run costs no write. "Consecutive"
+	// is judged here: a release for any other reason neither adds to the count nor resets it.
+	if n := wf.PluginCheckReleases; n == nil || *n != 0 {
+		w.clearPluginCheckReleases(wf, execStore)
 	}
 
 	// Extract child binding policy from WASM metadata for the engine.
@@ -9796,20 +9807,21 @@ const defaultUnservableBackoff = 5 * time.Second
 // 'ready', it keeps its history, and it is visible to ListWorkflows and to this
 // log line, which names the unmet requirement.
 //
-// That is deliberately a QUIESCENT STUCK STATE rather than a terminal one. A
-// run nothing can serve today is served the moment a capable worker is
-// deployed, which is the ordinary end of a rolling deploy; killing it at some
-// attempt threshold would make the rollout window destroy exactly the work it
-// is trying to preserve. The same argument, in the same direction, is already
-// written down for ReclaimCount in engine/store_types.go: the count exists so
-// an operator can SEE a loop, and is deliberately not a bound, because
-// "dead-lettering past a threshold would turn a node being redeployed into
-// permanent failure of a workflow that did nothing wrong".
+// That is deliberately a QUIESCENT STUCK STATE rather than a terminal one, for the rollout window. A run nothing can serve today is served
+// the moment a capable worker is deployed, which is the ordinary end of a rolling deploy; killing it at some attempt threshold would make
+// the rollout window destroy exactly the work it is trying to preserve. The same argument, in the same direction, is already written down
+// for ReclaimCount in engine/store_types.go: the count exists so an operator can SEE a loop, and is deliberately not a bound.
 //
-// So this deliberately adds no counter and no threshold. If a bound is wanted
-// later it needs persisted per-run state, and cleat#1702 is sequencing the
-// shape of that for the non-workflow entities; inventing a column here would be
-// the second place it gets designed.
+// Until cleat#4857 a plugin_check release was unbounded and added no counter. A run that NO worker in the pool could serve then cycled for
+// ever, with only a per-worker, in-memory, throttled WARN to say so. Since cleat#4857 a plugin_check release is counted in the same UPDATE
+// that releases the run (engine.PluginCheckReleaser), the claim reads the count back, and a claim that still finds a plugin missing after
+// engine.MaxConsecutivePluginCheckReleases of them fails the run, naming every unmet dependency (plugin_check_bound.go). N is sized for the
+// rollout window, about five minutes at the default backoff. The bound counts CLAIMS and nothing routes a claim by plugin, so it assumes
+// the workers that have the plugin are not a small minority of the pool that claims; (1-f)^N is the chance N claims in a row all miss when a
+// fraction f of them can serve the run (DERIVED, not measured). The run it fails ends `failed` and RetryWorkflow does not bring it back.
+//
+// Only plugin_check is bounded. version_check, history_decrypt and compaction_state_decrypt stay unbounded, and a release for any other
+// reason leaves the count alone.
 func (w *Worker) releaseForAnotherWorker(wf *engine.WorkflowInstance, reason, op string) {
 	ctx := context.Background()
 	if w.Metrics != nil {
@@ -9825,6 +9837,12 @@ func (w *Worker) releaseForAnotherWorker(wf *engine.WorkflowInstance, reason, op
 		"def_name", wf.DefName, "def_version", wf.DefVersion,
 		"check", op, "reason", reason)
 
+	if op == opPluginCheck {
+		w.returnToQueueWith(wf, 0, func(ctx context.Context, st engine.WorkflowStore, until time.Time) error {
+			return w.releaseCountingPluginCheck(ctx, wf, reason, st, until)
+		})
+		return
+	}
 	w.returnToQueueAfterBackoff(wf)
 }
 
@@ -9899,9 +9917,18 @@ func (w *Worker) returnToQueueAfterBackoff(wf *engine.WorkflowInstance) {
 // returnToQueueAfter releases wf with next_wake_at forward by the LONGER of the unservable backoff and at: a caller that knows how long a retry is pointless for says so, and the
 // shared backoff is the floor so nothing releases with none.
 func (w *Worker) returnToQueueAfter(wf *engine.WorkflowInstance, at time.Duration) {
+	w.returnToQueueWith(wf, at, func(ctx context.Context, st engine.WorkflowStore, until time.Time) error {
+		return st.ReleaseWorkflow(ctx, wf.ID, w.id, wf.Generation, until)
+	})
+}
+
+// returnToQueueWith is returnToQueueAfter with the release itself supplied by the caller, so that the one release reason that is counted
+// (plugin_check, cleat#4857) can use a store call that adds to the stored count in the same UPDATE. The backoff, the lost-fence DEBUG and
+// the "stays claimed" WARN are the same for every release.
+func (w *Worker) returnToQueueWith(wf *engine.WorkflowInstance, at time.Duration, release func(ctx context.Context, st engine.WorkflowStore, until time.Time) error) {
 	ctx := context.Background()
-	st, release := w.storeFor(wf)
-	defer release()
+	st, done := w.storeFor(wf)
+	defer done()
 	backoff := w.unservableBackoff
 	if backoff <= 0 {
 		backoff = defaultUnservableBackoff
@@ -9909,7 +9936,7 @@ func (w *Worker) returnToQueueAfter(wf *engine.WorkflowInstance, at time.Duratio
 	if at > backoff {
 		backoff = at
 	}
-	err := st.ReleaseWorkflow(ctx, wf.ID, w.id, wf.Generation, time.Now().Add(backoff))
+	err := release(ctx, st, time.Now().Add(backoff))
 	if errors.Is(err, engine.ErrFenceLost) {
 		// Another worker already has it, which is the outcome this function
 		// exists to produce. Not a failure.
@@ -9961,8 +9988,11 @@ func (w *Worker) shouldWarnUnservable(workflowID, check string, now time.Time) b
 // This list used to include "a version check". It does not any more, and the
 // distinction is cleat#1710: the version and plugin pre-flight checks fail on
 // facts local to THIS worker, so they release the run for a worker that can
-// serve it rather than destroying it. See releaseForAnotherWorker above for
-// which side of that line a new pre-flight check belongs on.
+// serve it rather than destroying it -- the plugin check for up to
+// engine.MaxConsecutivePluginCheckReleases consecutive releases, after which
+// the run is failed naming the unmet plugins (cleat#4857, plugin_check_bound.go).
+// See releaseForAnotherWorker above for which side of that line a new
+// pre-flight check belongs on.
 func (w *Worker) recordTerminalFailure(wf *engine.WorkflowInstance, startedAt time.Time, errMsg, errorCode, errorOp string) {
 	w.recordTerminalFailureWithHistory(wf, startedAt, errMsg, errorCode, errorOp, nil, nil)
 }
@@ -10544,12 +10574,30 @@ func (w *Worker) claimGeneral(limit int) ([]*engine.WorkflowInstance, error) {
 // Extracted from the inline check it replaces so that it can be tested at all:
 // the behaviour it encodes had no test, which is how the defect below survived.
 func checkPluginDeps(workerPlugins, deps map[string]string) error {
-	for pluginName, requiredVersion := range deps {
+	if problems := pluginDepProblems(workerPlugins, deps); len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// pluginDepProblems returns one text per unmet dependency, in plugin-name order, so that the error a run fails with (cleat#4857) names
+// EVERY missing plugin and does so the same way on every call. checkPluginDeps used to return the first problem it met, and map
+// iteration order is random, so which one it named varied between runs. The two texts are unchanged.
+func pluginDepProblems(workerPlugins, deps map[string]string) []string {
+	names := make([]string, 0, len(deps))
+	for name := range deps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var problems []string
+	for _, pluginName := range names {
+		requiredVersion := deps[pluginName]
 		workerVersion, ok := workerPlugins[pluginName]
 		if !ok {
-			return fmt.Errorf(
+			problems = append(problems, fmt.Sprintf(
 				"missing plugin: workflow requires plugin %q version %s but it is not installed in this worker. Available plugins: %v",
-				pluginName, requiredVersion, pluginNames(workerPlugins))
+				pluginName, requiredVersion, pluginNames(workerPlugins)))
+			continue
 		}
 		// A CONSTRAINT, not a version, and this used to compare the two with
 		// `!=`. cleat/version.go documents plugin_deps as "a JSON object
@@ -10562,12 +10610,12 @@ func checkPluginDeps(workerPlugins, deps map[string]string) error {
 		// the installed version, which needs no constraint vocabulary at all.
 		// cleat#1260.
 		if !engine.VersionSatisfies(workerVersion, requiredVersion) {
-			return fmt.Errorf(
+			problems = append(problems, fmt.Sprintf(
 				"plugin version mismatch: workflow requires plugin %q %s but worker has version %s",
-				pluginName, requiredVersion, workerVersion)
+				pluginName, requiredVersion, workerVersion))
 		}
 	}
-	return nil
+	return problems
 }
 
 // checkHostBindingConfigured refuses a worker that was told to enforce host

@@ -626,6 +626,11 @@ type WorkflowInstance struct {
 	// when this is nil, so a path that does not read it can cause an extra clear and never a missed one. json:"-": it is not an API
 	// field.
 	WriteFailureSuspends *int64 `json:"-"`
+
+	// PluginCheckReleases is how many consecutive times a worker released this run because it lacks a plugin the run's binary names
+	// (cleat#4857). It is populated by the same claims as WriteFailureSuspends, and nil means "not read" on every other path, never
+	// "zero": the worker never fails a run on a nil count, and clears a possibly-stale one. json:"-": it is not an API field.
+	PluginCheckReleases *int64 `json:"-"`
 }
 
 // GenerationKey identifies one execution's claim on a run: the run it is
