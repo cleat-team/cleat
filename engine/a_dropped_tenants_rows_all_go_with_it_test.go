@@ -9,6 +9,10 @@ import (
 	"testing"
 
 	"github.com/cleat-team/cleat/engine/testutil"
+	"github.com/cleat-team/cleat/plugin"
+	// Registers kafka-connect, so declaredTenantScopedPluginTables can recognise
+	// public.kafka_config on a half-migrated database (cleat#4251).
+	_ "github.com/cleat-team/cleat/plugins/kafkaconnect"
 )
 
 // admin.drop_tenant deletes from a list of table names, and the list has
@@ -307,6 +311,134 @@ func quoteIdentPG(ident string) string {
 	return string(append(out, '"'))
 }
 
+// declaredTenantScopedPluginTables maps a lower-cased plugin table name to the
+// "<plugin-name> v<N>" entries whose Migration.TenantScoped declares it. It reads
+// the registered plugins' Go declarations -- the same field plugin.RunMigrations
+// turns into an admin.plugin_tables row -- so it describes what the registry
+// SHOULD hold, independent of what a given database holds.
+//
+// It records DECLARATIONS, not a plugin's final intent: a later migration that
+// un-scopes a table with raw SQL (plugins/scheduledbackup v4 sets backup_config
+// and backup_history to tenant_scoped = false and drops their tenant_id) still
+// leaves the earlier entry here. That is harmless while such a migration also
+// drops the column, because the table then leaves the ratchet's universe.
+//
+// The key is the BARE table name; the schema is discarded. That is safe only
+// while no core table in public or admin shares a bare name with a declared
+// plugin table (cleat#4251 measured the intersection empty), and
+// plugin/no_two_plugins_declare_the_same_table_test.go only keeps plugins from
+// colliding with each other. A core table that ever took such a name would be
+// told "half-migrated plugin table" instead of "new table, decide what
+// drop_tenant does" -- still fatal, but with the wrong words.
+func declaredTenantScopedPluginTables(t *testing.T) map[string][]string {
+	t.Helper()
+	plugins, err := plugin.Discover()
+	if err != nil {
+		t.Fatalf("plugin.Discover (only reached because a tenant-owned table is unseeded; "+
+			"see the ratchet in TestEveryTenantOwnedTableIsEmptiedByDropTenant): %v", err)
+	}
+	out := map[string][]string{}
+	for _, lp := range plugins {
+		hm, ok := lp.Plugin.(plugin.HasMigrations)
+		if !ok {
+			continue
+		}
+		name := lp.Plugin.Info().Name
+		for _, m := range hm.Migrations() {
+			for _, table := range m.TenantScoped {
+				key := strings.ToLower(table)
+				out[key] = append(out[key], fmt.Sprintf("%s v%d", name, m.Version))
+			}
+		}
+	}
+	return out
+}
+
+// newTenantOwnedTableMessage is the ratchet's message for a table nobody
+// declares. Moved, not edited, from the t.Fatalf it used to be (cleat#4251);
+// TestARatchetFailureOnAnUndeclaredTableKeepsItsMessage holds it equal to a
+// hand-written copy of the original.
+const newTenantOwnedTableMessage = "%v carries a tenant_id column and is not seeded by this test.\n\n" +
+	"That is a new tenant-owned table, and it needs a decision before it can land:\n" +
+	"  * drop_tenant should delete it -- add it to the core array in a new migration " +
+	"that redefines the function, and seed it in seedRemainingTenantTables;\n" +
+	"  * it already reaches the tenant by ON DELETE CASCADE from admin.tenants -- seed " +
+	"it here anyway, as tenant_settings and three others are, because the property " +
+	"under test is that the row went away and not which mechanism removed it;\n" +
+	"  * it is genuinely NOT tenant-owned despite the column -- say so here, in a " +
+	"named exemption with the reason, the way plugin_defs is excluded in " +
+	"admin.drop_tenant's own comment. There are none today, which is why there is no " +
+	"exemption list to add to yet; write one.\n\n" +
+	"What is not an option is leaving it out: a table that is never seeded counts " +
+	"zero after the drop whether or not anything deleted it, so the assertion below " +
+	"would pass it silently."
+
+// halfMigratedPluginTableMessage is the paragraph for a table a registered
+// plugin declares TenantScoped but admin.plugin_tables has no such row for.
+// %[1]s is the table's schema-qualified name, %[2]s the declaring entries.
+const halfMigratedPluginTableMessage = "%[1]s carries a tenant_id column and is declared TenantScoped by %[2]s, but\n" +
+	"admin.plugin_tables has no row with tenant_scoped = true for it, so admin.drop_tenant never deletes from it.\n\n" +
+	"That is NOT a new tenant-owned table. The likely cause (cleat#4251) is a long-lived database that applied\n" +
+	"the plugin's earlier migrations but not %[2]s, the one that writes that row; this test does not\n" +
+	"read plugin_migrations to confirm it. The repair is to the DATABASE, not to this test or to a migration:\n" +
+	"  * recreate the database -- on a fresh one this table exists only if something runs the plugin's\n" +
+	"    migrations (this test's own setup does not), and plugin.RunMigrations then applies them in order and\n" +
+	"    writes the row, so either way the half-migrated state is gone;\n" +
+	"  * or, if %[2]s is NOT yet recorded in plugin_migrations, run the plugin's migrations against it\n" +
+	"    (plugin.RunMigrations, which cleat-worker runs at startup), which apply it and write the row. If it IS\n" +
+	"    recorded, that does nothing: RunMigrations skips a recorded version and writes the row only for a version\n" +
+	"    it runs, so a database that records it without the row disagrees with itself -- recreate it.\n" +
+	"Do not exempt it here: an exemption would make this test pass silently on a database where dropping a\n" +
+	"tenant leaves that tenant's rows in %[1]s. Seeding it here is not a repair either: the row\n" +
+	"would survive the drop, and this test would fail further down, naming %[1]s as a table whose\n" +
+	"rows the drop left behind."
+
+// ratchetFailure decides THE RATCHET: it returns the Fatal text for every
+// universe table not in seeded, or "" when every one is seeded. declared is
+// called only when something is unseeded, so a green run does not instantiate
+// every registered plugin, and a plugin.Discover error can only be reported
+// alongside an unseeded table.
+//
+// A table a registered plugin declares TenantScoped is NOT new: on a long-lived
+// database it is likely a plugin table whose registering migration never ran
+// (cleat#4251, kafka_config) -- this function does not read plugin_migrations
+// to confirm that -- and the message names the repair. A plugin that is not
+// registered in this test binary cannot be recognised, so its table reads as
+// new, as before cleat#4251: still fatal, and the fix there is to register the
+// plugin (assertEveryPluginPackageIsRegistered enforces that for every
+// plugins/* package that creates a table).
+//
+// Neither verdict seeds or excludes anything: the ratchet stays red, and only
+// the words differ. Paragraphs for half-migrated tables come first, in universe
+// order, then the new-table message for the rest, separated by one blank line.
+func ratchetFailure(universe []string, seeded map[string]bool, declared func() map[string][]string) string {
+	var unseeded []string
+	for _, table := range universe {
+		if !seeded[table] {
+			unseeded = append(unseeded, table)
+		}
+	}
+	if len(unseeded) == 0 {
+		return ""
+	}
+
+	d := declared()
+	var genuinelyNew, paragraphs []string
+	for _, table := range unseeded {
+		_, bare, _ := strings.Cut(table, ".")
+		if by := d[strings.ToLower(bare)]; len(by) > 0 {
+			paragraphs = append(paragraphs,
+				fmt.Sprintf(halfMigratedPluginTableMessage, table, strings.Join(by, ", ")))
+			continue
+		}
+		genuinelyNew = append(genuinelyNew, table)
+	}
+	if len(genuinelyNew) > 0 {
+		paragraphs = append(paragraphs, fmt.Sprintf(newTenantOwnedTableMessage, genuinelyNew))
+	}
+	return strings.Join(paragraphs, "\n\n")
+}
+
 // TestEveryTenantOwnedTableIsEmptiedByDropTenant is the durable half of
 // cleat#1644: it asserts the property the three drifts each violated, rather
 // than the two table names the latest one happened to be about.
@@ -355,27 +487,14 @@ func TestEveryTenantOwnedTableIsEmptiedByDropTenant(t *testing.T) {
 	// after the drop whether or not admin.drop_tenant reaches it, so the
 	// emptiness check below would pass it silently -- which is exactly how
 	// workflow_memory_{stats,samples} went unnoticed from 056 to cleat#1644.
-	var unseeded []string
-	for _, table := range universe {
-		if !seeded[table] {
-			unseeded = append(unseeded, table)
-		}
-	}
-	if len(unseeded) > 0 {
-		t.Fatalf("%v carries a tenant_id column and is not seeded by this test.\n\n"+
-			"That is a new tenant-owned table, and it needs a decision before it can land:\n"+
-			"  * drop_tenant should delete it -- add it to the core array in a new migration "+
-			"that redefines the function, and seed it in seedRemainingTenantTables;\n"+
-			"  * it already reaches the tenant by ON DELETE CASCADE from admin.tenants -- seed "+
-			"it here anyway, as tenant_settings and three others are, because the property "+
-			"under test is that the row went away and not which mechanism removed it;\n"+
-			"  * it is genuinely NOT tenant-owned despite the column -- say so here, in a "+
-			"named exemption with the reason, the way plugin_defs is excluded in "+
-			"admin.drop_tenant's own comment. There are none today, which is why there is no "+
-			"exemption list to add to yet; write one.\n\n"+
-			"What is not an option is leaving it out: a table that is never seeded counts "+
-			"zero after the drop whether or not anything deleted it, so the assertion below "+
-			"would pass it silently.", unseeded)
+	//
+	// cleat#4251: on a long-lived database a plugin table whose registering
+	// migration never ran is unseeded too, and ratchetFailure names that repair
+	// instead of calling it new. It is still a failure either way.
+	if msg := ratchetFailure(universe, seeded, func() map[string][]string {
+		return declaredTenantScopedPluginTables(t)
+	}); msg != "" {
+		t.Fatal(msg)
 	}
 
 	// Every seeded table genuinely holds a row for both tenants, checked before
