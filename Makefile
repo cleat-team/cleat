@@ -47,6 +47,15 @@ lint-rust:
 lint-sh:
 	shellcheck scripts/*.sh benchmarks/*.sh
 
+# cleat#4685: type-check cleat-team/cleat-ports' workflow packages against this
+# checkout's Go SDK. Needs the network (it clones cleat-ports), so it is not part
+# of `lint`. It compiles COMMITTED revs (git archive): uncommitted SDK edits are
+# not seen. This target and the script header are the guard's only entry: there
+# is no scripts/README.
+.PHONY: check-ports
+check-ports:
+	scripts/check-ports-compile.sh $(or $(BASE),origin/develop) HEAD
+
 # ---- test ------------------------------------------------------------------
 
 .PHONY: test
