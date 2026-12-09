@@ -392,6 +392,43 @@
       ",1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d,1ee5f,1ee61-1ee62,1ee64,1ee67-1ee6a,1ee6c-1ee72,1ee74-1ee77,1ee79-1" +
       "ee7c,1ee7e,1ee80-1ee89,1ee8b-1ee9b,1eea1-1eea3,1eea5-1eea9,1eeab-1eebb"
     );
+    // UTS46 CheckJoiners (RFC 5892 Appendix A.1/A.2, cleat#4020), MEASURED from Node, 2026-12-09, Node 24.21.0 and 26.4.0 (the
+    // two agreed on all four), and committed with the generator that re-derives them: tests/typescript/testdata/conformance/
+    // gen_url_joiners.js. Every code point U+0000-U+10FFFF that URL_ALLOWED or URL_RTL admits was probed, with no stride, and a
+    // probe counted only when the URL kept its shape (a `#` or `/` ends the host and would read as accepted).
+    //   URL_VIRAMA      X in `क X ZWNJ` or `क X ZWJ`: the 61 viramas (ccc 9), 27 of them above U+FFFF.
+    //   URL_JOIN_LEFT   X in `X ZWNJ P`, for P in {ب, ᠠ}: what may stand left of a ZWNJ.
+    //   URL_JOIN_RIGHT  X in `P ZWNJ X`: what may stand right of one.
+    //   URL_JOINING     everything Node does NOT skip as transparent. Node skips ANY code point that has no joining type (`ب a ZWNJ ب`
+    //                   is accepted), so the small table is the complement of the transparent set, not the transparent set.
+    const URL_VIRAMA = (
+      "94d,9cd,a4d,acd,b4d,bcd,c4d,ccd,d3b-d3c,d4d,dca,e3a,eba,f84,1039-103a,1714,1734,17d2,1a60,1b44,1baa-1bab,1bf2-1bf3" +
+      ",2d7f,a806,a82c,a8c4,a953,a9c0,aaf6,abed,10a3f,11046,1107f,110b9,11133-11134,111c0,11235,112ea,1134d,11442,114c2,1" +
+      "15bf,1163f,116b6,1172b,11839,1193d-1193e,119e0,11a34,11a47,11a99,11c3f,11d44-11d45,11d97"
+    );
+    const URL_JOIN_LEFT = (
+      "620,626,628,62a-62e,633-63f,641-647,649-64a,66e-66f,678-687,69a-6bf,6c1-6c2,6cc,6ce,6d0-6d1,6fa-6fc,6ff,712-714,71" +
+      "a-71d,71f-727,729,72b,72d-72e,74e-758,75c-766,850-853,855,8a0,8a2-8a9,1807,1820-1877,1887-18a8,18aa,a840-a872,fb52" +
+      "-fb81,fb8e-fba3,fba6-fbad,fbd3-fbd6,fbe4-fc5a,fc5d,fc64-fcf1,fcf5-fd3b,fd50-fd8f,fd92-fdc7,fdf0-fdf9,fdfc,fe89-fe8" +
+      "c,fe8f-fe92,fe95-fea8,feb1-feec,feef-fefc,1ee01-1ee02,1ee07-1ee12,1ee14-1ee17,1ee19-1ee1f,1ee21-1ee22,1ee24,1ee27," +
+      "1ee29-1ee32,1ee34-1ee37,1ee39,1ee3b,1ee42,1ee47,1ee49,1ee4b,1ee4d-1ee4f,1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d," +
+      "1ee5f,1ee61-1ee62,1ee64,1ee67-1ee6a,1ee6c-1ee72,1ee74-1ee77,1ee79-1ee7c,1ee7e,1ee81-1ee82,1ee84,1ee87-1ee89,1ee8b-" +
+      "1ee92,1ee94-1ee97,1ee99-1ee9b,1eea1-1eea2,1eea7-1eea9,1eeab-1eeb2,1eeb4-1eeb7,1eeb9-1eebb"
+    );
+    const URL_JOIN_RIGHT = (
+      "620,622-63f,641-64a,66e-66f,671-673,675-6d3,6d5,6ee-6ef,6fa-6fc,6ff,710,712-72f,74d-766,850-855,8a0,8a2-8ac,1807,1" +
+      "820-1877,1887-18a8,18aa,a840-a871,fb50-fbb1,fbd3-fc5d,fc64-fcf1,fcf5-fd3d,fd50-fd8f,fd92-fdc7,fdf0-fdf9,fdfc,fe81-" +
+      "fefc,1ee00-1ee03,1ee05-1ee1f,1ee21-1ee22,1ee24,1ee27,1ee29-1ee32,1ee34-1ee37,1ee39,1ee3b,1ee42,1ee47,1ee49,1ee4b,1" +
+      "ee4d-1ee4f,1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d,1ee5f,1ee61-1ee62,1ee64,1ee67-1ee6a,1ee6c-1ee72,1ee74-1ee77,1" +
+      "ee79-1ee7c,1ee7e,1ee80-1ee89,1ee8b-1ee9b,1eea1-1eea3,1eea5-1eea9,1eeab-1eebb"
+    );
+    const URL_JOINING = (
+      "23,2e-2f,3f-40,5c,620,622-63f,641-64a,66e-66f,671-673,675-6d3,6d5,6ee-6ef,6fa-6fc,6ff,710,712-72f,74d-766,850-855," +
+      "8a0,8a2-8ac,1807,1820-1877,1887-18a8,18aa,3002,a840-a872,fb50-fbb1,fbd3-fc5d,fc64-fcf1,fcf5-fd3d,fd50-fd8f,fd92-fd" +
+      "c7,fdf0-fdf9,fdfc,fe81-fefc,ff0e,ff61,1ee00-1ee03,1ee05-1ee1f,1ee21-1ee22,1ee24,1ee27,1ee29-1ee32,1ee34-1ee37,1ee3" +
+      "9,1ee3b,1ee42,1ee47,1ee49,1ee4b,1ee4d-1ee4f,1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d,1ee5f,1ee61-1ee62,1ee64,1ee6" +
+      "7-1ee6a,1ee6c-1ee72,1ee74-1ee77,1ee79-1ee7c,1ee7e,1ee80-1ee89,1ee8b-1ee9b,1eea1-1eea3,1eea5-1eea9,1eeab-1eebb"
+    );
     const rangeTable = (str) => str.split(",").map((r) => {
       const i = r.indexOf("-");
       return i < 0 ? [parseInt(r, 16), parseInt(r, 16)] : [parseInt(r.slice(0, i), 16), parseInt(r.slice(i + 1), 16)];
@@ -406,10 +443,37 @@
       }
       return false;
     };
-    let ALLOWED_RS = null, RTL_RS = null;
+    let ALLOWED_RS = null, RTL_RS = null, VIRAMA_RS = null, JOIN_LEFT_RS = null, JOIN_RIGHT_RS = null, JOINING_RS = null;
     const isRtlCp = (c) => { if (!RTL_RS) RTL_RS = rangeTable(URL_RTL); return inTable(RTL_RS, c); };
+    const isViramaCp = (c) => { if (!VIRAMA_RS) VIRAMA_RS = rangeTable(URL_VIRAMA); return inTable(VIRAMA_RS, c); };
+    const isJoinLeftCp = (c) => { if (!JOIN_LEFT_RS) JOIN_LEFT_RS = rangeTable(URL_JOIN_LEFT); return inTable(JOIN_LEFT_RS, c); };
+    const isJoinRightCp = (c) => { if (!JOIN_RIGHT_RS) JOIN_RIGHT_RS = rangeTable(URL_JOIN_RIGHT); return inTable(JOIN_RIGHT_RS, c); };
+    const isJoiningCp = (c) => { if (!JOINING_RS) JOINING_RS = rangeTable(URL_JOINING); return inTable(JOINING_RS, c); };
     const isDigitCp = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9);
     const isMarkCp = (c) => /\p{M}/u.test(String.fromCodePoint(c));
+    // UTS46 CheckJoiners (cleat#4020). ZWJ is valid only directly after a virama. ZWNJ is valid after a virama, or between a letter
+    // that may stand left of it and one that may stand right of it, with only code points Node treats as transparent between
+    // them. Node skips every code point that has no joining type, so the skip is "not in URL_JOINING"; another joiner is never
+    // skipped here, which refuses `ب ZWNJ ZWNJ ب` (a refusal is loud; a guess would not be). Takes the label as a STRING and
+    // indexes it by code point.
+    const joinersOk = (label) => {
+      if (!/[\u200c\u200d]/.test(label)) return true;
+      const cp = Array.from(label, (c) => c.codePointAt(0));
+      const stops = (c) => c === 0x200c || c === 0x200d || isJoiningCp(c);
+      for (let i = 0; i < cp.length; i++) {
+        const c = cp[i];
+        if (c !== 0x200c && c !== 0x200d) continue;
+        if (i > 0 && isViramaCp(cp[i - 1])) continue;
+        if (c === 0x200d) return false;
+        let j = i - 1;
+        while (j >= 0 && !stops(cp[j])) j--;
+        if (j < 0 || !isJoinLeftCp(cp[j])) return false;
+        let k = i + 1;
+        while (k < cp.length && !stops(cp[k])) k++;
+        if (k >= cp.length || !isJoinRightCp(cp[k])) return false;
+      }
+      return true;
+    };
     // A label's code points, checked against the measured allow-table and RFC 5893's bidi rule (approximated with the
     // measured RTL class: an RTL label may hold RTL letters, digits, marks and hyphens, and no other letter).
     const labelOk = (label) => {
@@ -419,7 +483,9 @@
       for (const c of cp) {
         // The allow-table was measured with a Latin neighbour, so it says nothing about a right-to-left code point; those are
         // governed by the bidi rule below instead, and a right-to-left label is checked against the RTL class.
-        if (c > 0x7f && !inTable(ALLOWED_RS, c) && !isRtlCp(c)) return false;
+        // ZWNJ and ZWJ are not in the allow-table; joinersOk (called before this) is what decides them, and RFC 5893 permits a BN in an
+        // RTL label.
+        if (c > 0x7f && c !== 0x200c && c !== 0x200d && !inTable(ALLOWED_RS, c) && !isRtlCp(c)) return false;
         if (isRtlCp(c)) rtl = true;
         if (c >= 0x30 && c <= 0x39) hasEn = true;
         if ((c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9)) hasAn = true;
@@ -451,13 +517,13 @@
       for (let i = 0; i < labels.length; i++) {
         let l = labels[i];
         for (const c of Array.from(l, (x) => x.codePointAt(0))) {
-          if (c > 0x7f && !isRtlCp(c) && !inTable(ALLOWED_RS || (ALLOWED_RS = rangeTable(URL_ALLOWED)), c)) return null;
+          if (c > 0x7f && c !== 0x200c && c !== 0x200d && !isRtlCp(c) && !inTable(ALLOWED_RS || (ALLOWED_RS = rangeTable(URL_ALLOWED)), c)) return null;
           if (foldRefused(c)) return null;
         }
         // The default-ignorable code points are removed by UTS46 before anything else, so `a\u00ADb` is `ab` and not a
         // Punycode label for a soft hyphen. Node does this and the first version of the shim did not, which a value sweep
         // (not an accept/refuse sweep) caught. The same set the xn-- branch checks for.
-        l = l.replace(/[\u00AD\u034F\u061C\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "");
+        l = l.replace(/[\u00AD\u034F\u061C\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "");
         // UTS46 folds capital sigma to sigma ALWAYS; JavaScript's toLowerCase applies Final_Sigma and would turn a
         // label-final capital sigma into final sigma. A per-label lowercase cannot see the following label, and a single
         // code point sweep cannot see it either -- it needs a preceding cased letter (`ΕΛΛΑΣ.gr`), found by pairs.
@@ -468,6 +534,9 @@
         if (l.indexOf(".") >= 0) return null;
         // A label may not START with a combining mark; UTS46 refuses it and Node does too.
         if (l.length && /\p{M}/u.test(String.fromCodePoint(l.codePointAt(0)))) return null;
+        // CheckJoiners applies to a label as WRITTEN. An "xn--" label is checked on its decoded form below (Node 24 skips the check on
+        // that form and Node 26 applies it; the shim follows the specification, as it does for a malformed one).
+        if (l.slice(0, 4) !== "xn--" && !joinersOk(l)) return null;
         if (l.slice(0, 4) === "xn--") {
           const payload = l.slice(4), cp = unpuny(payload);
           if (cp === null || cp.length === 0 || !cp.some((c) => c > 0x7f)) return null;
@@ -480,7 +549,7 @@
             if (foldRefused(c)) return null;
           }
           const decoded = String.fromCodePoint.apply(null, cp);
-          const canon = decoded.replace(/[­͏؜ᅟ-ᅠ឴-឵᠋-᠏​-‏‪-‮⁠-⁯ㅤ︀-️﻿ﾠ￰-￸\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "").normalize("NFKC");
+          const canon = decoded.replace(/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "").normalize("NFKC");
           if (canon !== decoded) return null;
           if (/[A-Z]/.test(decoded)) return null;
           // UTS46 maps by case folding rather than by lowercasing. `toUpperCase().toLowerCase()` is that fold for the classes
@@ -489,6 +558,7 @@
           if (decoded.toUpperCase().toLowerCase() !== decoded) {
             if (!Array.from(decoded).every((ch) => { const c = ch.codePointAt(0); return c < 0x80 || c === 0xdf || (c >= 0x13a0 && c <= 0x13f5); })) return null;
           }
+          if (!joinersOk(decoded)) return null;
           if (!labelOk(decoded)) return null;
           const back = puny(decoded);
           if (back !== payload) return null;
@@ -709,7 +779,11 @@
         }
         if (rest.slice(0, 2) === "//") return authorityAndPath(rest.slice(2), scheme, false);
         if (rest[0] === "/") return { scheme, user: "", pass: "", host: null, port: null, path: pathFrom(rest, false), query: encQuery(false), frag };
-        return { scheme, user: "", pass: "", host: null, port: null, path: pct(rest, C0), query: encQuery(false), frag };
+        // A trailing space in an opaque path is percent-encoded when a query or fragment follows it (cleat#4021); otherwise the
+        // space would end the path in the serialisation and be lost once the query or fragment was removed. Node does this at
+        // PARSE time, so `foo:a #x` with its hash cleared is `foo:a%20`, not `foo:a`. With nothing after it the parser's trim has
+        // already removed it, so no opaque path can end in a raw space while a query or fragment exists.
+        return { scheme, user: "", pass: "", host: null, port: null, path: pct(rest, C0).replace(/ $/, query !== null || frag !== null ? "%20" : " "), query: encQuery(false), frag };
       }
       return relative(s);
 
@@ -756,8 +830,6 @@
       return out;
     };
     const pathname = (r) => typeof r.path === "string" ? r.path : r.path.map((p) => "/" + p).join("");
-    // A URL with an opaque path loses trailing spaces from it when it has neither query nor fragment left.
-    const stripOpaque = (r) => { if (typeof r.path === "string" && r.query === null && r.frag === null) r.path = r.path.replace(/ +$/, ""); };
 
     const RECORDS = new WeakMap(), PARAMS = new WeakMap(), LINKED = new WeakMap();
     const rec = (o) => { const r = RECORDS.get(o); if (!r) throw new TypeError("Illegal invocation"); return r; };
@@ -776,7 +848,6 @@
       if (!state.url) return;
       const r = rec(state.url), q = listString(state.list);
       r.query = q === "" ? null : q;
-      stripOpaque(r);
     };
 
     const IterProto = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
@@ -901,14 +972,14 @@
       get hash() { const f = rec(this).frag; return f === null || f === "" ? "" : "#" + f; }
       set search(v) {
         const r = rec(this); let q = usv(v);
-        if (q === "") { r.query = null; stripOpaque(r); }
+        if (q === "") r.query = null;
         else { if (q[0] === "?") q = q.slice(1); r.query = pct(q.replace(/[\t\n\r]/g, ""), r.scheme in DEFAULT_PORT ? SPECIAL_QUERY : QUERY); }
         const sp = LINKED.get(this);
         if (sp) PARAMS.get(sp).list = r.query === null ? [] : parseList(r.query);
       }
       set hash(v) {
         const r = rec(this); let f = usv(v);
-        if (f === "") { r.frag = null; stripOpaque(r); }
+        if (f === "") r.frag = null;
         else { if (f[0] === "#") f = f.slice(1); r.frag = pct(f.replace(/[\t\n\r]/g, ""), FRAGMENT); }
       }
       toString() { return serialize(rec(this)); }
