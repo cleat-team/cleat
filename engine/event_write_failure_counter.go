@@ -38,7 +38,11 @@ func eventWriteFailureText(err error) string {
 	if err == nil || errors.Is(err, ErrEventQuotaExceeded) {
 		return ""
 	}
-	return err.Error()
+	// Never "": an empty text is how the worker reads "no failure", and an error whose message is empty is still a failure.
+	if text := err.Error(); text != "" {
+		return text
+	}
+	return "event write failed (the error carried no text)"
 }
 
 // ErrEventWriteCounterUnsupported is returned by ShardedStore when the owning shard's store does not implement

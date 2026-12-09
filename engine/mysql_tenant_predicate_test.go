@@ -109,7 +109,8 @@ var mysqlTenantPredicateAllowlist = map[string]stmtExemption{
 		SQL:    "update workflow_instances set status = 'running', signal_seq_at_claim = signal",
 		Reason: mysqlScopedByCandidateQuery,
 	},
-	"mysql_lifecycle.go:ClaimWorkflows#6b3e9b9eba74": {
+	// Digest moved when cleat#4167 appended write_failure_suspends to the projection of the two fetches -- same statements, same reason, text only.
+	"mysql_lifecycle.go:ClaimWorkflows#ff5ec824130e": {
 		SQL:    "select id, def_name, def_version, status, input, coalesce(assigned_to, ''), ne",
 		Reason: mysqlScopedByCandidateQuery,
 	},
@@ -117,7 +118,7 @@ var mysqlTenantPredicateAllowlist = map[string]stmtExemption{
 		SQL:    "update workflow_instances set status = 'running', signal_seq_at_claim = signal",
 		Reason: mysqlScopedByCandidateQuery,
 	},
-	"mysql_lifecycle.go:ClaimStickyWorkflows#df24f728e6ed": {
+	"mysql_lifecycle.go:ClaimStickyWorkflows#3fc4cc301644": {
 		SQL:    "select id, def_name, def_version, status, input, coalesce(assigned_to, ''), ne",
 		Reason: mysqlScopedByCandidateQuery,
 	},
