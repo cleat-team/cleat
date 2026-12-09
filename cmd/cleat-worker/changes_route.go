@@ -1,6 +1,6 @@
 package main
 
-// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL; MySQL and SQL Server since cleat#4553's read slices; MySQL's sweeper has landed, SQL Server's has not and it stays off there). Since slice 4 it
+// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL; MySQL and SQL Server since cleat#4553's read slices; the sweepers of MySQL and SQL Server have landed, and the feed stays off on both). Since slice 4 it
 // also takes `wait=<ms>`, whose wait and waiter cap live in change_feed_wait.go.
 // docs/reference/change-feed.md is the page a consumer reads; docs/design/change-feed.md is the specification.
 

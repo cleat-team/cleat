@@ -1,7 +1,9 @@
 package main
 
 // cleat#4553, slice 3b. `cleatctl change-feed`: the change feed's retention setter and its epoch reset, over admin.change_feed_set_retention and admin.change_feed_reset_epoch
-// (migration 017), and on MySQL over change_feed_set_retention and change_feed_reset_epoch (migration 021). SQL Server has neither (ported.go).
+// (migration 017), and on MySQL over change_feed_set_retention and change_feed_reset_epoch (migration 021), and on SQL Server over admin.change_feed_set_retention and admin.change_feed_reset_epoch (migration 032).
+//
+// ON SQL SERVER there is one database for every tenant (the DSN's database=), so the procedures act on all of them and --schema has no meaning: it is refused.
 //
 // ON MYSQL THE DEFAULT TARGET IS THE DEFAULT TENANT'S DATABASE, NEVER THE ONE --db NAMES. --db names the BASE database, which carries an inert copy of the feed
 // tables (the full chain is applied there too), so both CALLs would succeed there and change nothing the worker reads. The worker reads
@@ -127,7 +129,8 @@ reset-epoch    Give the feed a new epoch and empty its three tables. Every consu
                410 and resyncs. Run it after a restore or a failover that lost commits.
                It does NOT change the switch: the feed stays on or off as it was.
 
-PostgreSQL and MySQL. On PostgreSQL --schema defaults to public. On MySQL it names a DATABASE and
+PostgreSQL, MySQL and SQL Server. On SQL Server --schema is refused: the feed lives in the database the --db DSN names (database=), shared by every tenant, and the
+retention is whole days (7d or 168h). On PostgreSQL --schema defaults to public. On MySQL it names a DATABASE and
 defaults to the default tenant's database (cleat_<tenant id with underscores), never the one --db
 names; the retention is whole days (7d or 168h).
 `)
@@ -150,6 +153,10 @@ func runChangeFeed(ctx context.Context, db *sql.DB, d dialect, args []string) {
 
 	if d.name == "mysql" {
 		runChangeFeedMySQL(ctx, db, a, defaultTenantID)
+		return
+	}
+	if d.name == "mssql" {
+		runChangeFeedMSSQL(ctx, db, a)
 		return
 	}
 
@@ -301,6 +308,83 @@ func runChangeFeedMySQL(ctx context.Context, db *sql.DB, a changeFeedArgs, tenan
 			return
 		}
 		if err := conn.QueryRowContext(ctx, `SELECT enabled, retention_days FROM change_feed_switch WHERE id = 1`).Scan(&enAfter, &retAfter); err != nil {
+			fail("error reading the switch after the reset: %v", err)
+			return
+		}
+		fmt.Printf("change feed epoch for database %q is now %s\n", name, epoch)
+		fmt.Println("Emptied: workflow_changes, workflow_change_heads, workflow_change_marks")
+		fmt.Printf("Switch: enabled = %v before, %v after (reset-epoch does not change it)\n", enBefore, enAfter)
+		fmt.Printf("Retention: %d days before, %d days after (not touched)\n", retBefore, retAfter)
+		if enBefore != enAfter || retBefore != retAfter {
+			fmt.Println("WARNING: the switch or the retention changed during this command; something else changed it, not reset-epoch.")
+		}
+		fmt.Println("Every consumer now gets 410 and must resync: see \"Resync after a 410\" in docs/operations/change-feed.md.")
+	}
+}
+
+// runChangeFeedMSSQL is the SQL Server arm. There is no per-tenant database or schema to name: every tenant's pool opens the same connection string, so the procedures
+// (admin.change_feed_set_retention, admin.change_feed_reset_epoch, migration 032) act on the database the --db DSN names, for every tenant in it. There is no session state
+// to pin, so no db.Conn: every statement is self-contained.
+func runChangeFeedMSSQL(ctx context.Context, db *sql.DB, a changeFeedArgs) {
+	fail := func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+		osExit(1)
+	}
+	if a.schemaSet {
+		fail("error: --schema has no meaning on SQL Server: the change feed lives in the database the DSN names (dbo tables, admin procedures), and every tenant shares it; to act on another database, name it with database= in the DSN you pass to --db; nothing was changed")
+		return
+	}
+	if a.sub == "set-retention" && a.retention%(24*time.Hour) != 0 {
+		fail("error: on SQL Server the retention is stored in whole days (dbo.change_feed_meta.retention_days); write it as 7d or 168h")
+		return
+	}
+	var name string
+	if err := db.QueryRowContext(ctx, `SELECT DB_NAME()`).Scan(&name); err != nil {
+		fail("error reading the database name: %v", err)
+		return
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = 'dbo' AND t.name = 'change_feed_meta'`).Scan(&n); err != nil {
+		fail("error checking database %q: %v", name, err)
+		return
+	}
+	if n == 0 {
+		fail("error: database %s has no dbo.change_feed_meta: it is not migrated; nothing was changed", name)
+		return
+	}
+
+	switch a.sub {
+	case "set-retention":
+		days := int64(a.retention / (24 * time.Hour))
+		var stored int
+		if err := db.QueryRowContext(ctx, `EXEC admin.change_feed_set_retention @p1`, days).Scan(&stored); err != nil {
+			fail("error: %v", err)
+			return
+		}
+		fmt.Printf("change feed retention for database %q is now %d days, for every tenant in it (it takes effect at the next sweep; the switch and the epoch are unchanged)\n", name, stored)
+	case "reset-epoch":
+		if !a.yes {
+			fmt.Printf("This gives the change feed in database %q a new epoch and empties workflow_changes, workflow_change_heads and workflow_change_marks, for EVERY tenant in it.\n", name)
+			fmt.Println("Every consumer's cursor then answers 410 and the consumer resyncs. The switch is NOT changed: the feed stays on or off as it is.")
+			fmt.Print("Type reset-epoch to confirm: ")
+			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			if strings.TrimSpace(line) != "reset-epoch" {
+				fmt.Println("confirmation did not match -- cancelled")
+				return
+			}
+		}
+		var enBefore, enAfter bool
+		var retBefore, retAfter int
+		var epoch string
+		if err := db.QueryRowContext(ctx, `SELECT enabled, retention_days FROM dbo.change_feed_meta WHERE id = 1`).Scan(&enBefore, &retBefore); err != nil {
+			fail("error reading the switch: %v", err)
+			return
+		}
+		if err := db.QueryRowContext(ctx, `EXEC admin.change_feed_reset_epoch`).Scan(&epoch); err != nil {
+			fail("error: %v", err)
+			return
+		}
+		if err := db.QueryRowContext(ctx, `SELECT enabled, retention_days FROM dbo.change_feed_meta WHERE id = 1`).Scan(&enAfter, &retAfter); err != nil {
 			fail("error reading the switch after the reset: %v", err)
 			return
 		}

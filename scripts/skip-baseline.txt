@@ -159,6 +159,7 @@ cmd/cleat-worker	newPostgresRotationRig	1
 cmd/cleat-worker	newRealWorkerEnv	1
 cmd/cleat-worker	newSignalAuthStore	1
 cmd/cleat-worker	newUpdateStateEnv	1
+cmd/cleat-worker	privateMSSQLWorkerRig	1
 cmd/cleat-worker	privateMySQLWorkerDB	1
 cmd/cleat-worker	requireShutdownTestDB	1
 cmd/cleatctl	TestAPythonFixtureWorkflowDeploysWithASchema	2
