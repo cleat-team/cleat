@@ -438,8 +438,9 @@ func TestASQLServerSweepLeavesItsPooledConnectionAtNormalDeadlockPriority(t *tes
 	}
 }
 
-// holdRowXMS opens a transaction on a connection of its own (the app login pinned to the tenant) that takes an exclusive lock on one row of `table` WITHOUT changing it
-// (an XLOCK select fires no trigger), and keeps it open until release is called (also in t.Cleanup). It returns the holder's session id.
+// holdRowXMS opens a transaction on a connection of its own (the app login pinned to the tenant) that takes an exclusive lock on one row of `table` with a real UPDATE (rolled back on release)
+// whose SET list (setExpr) must NOT name status or query_state: migration 031's trigger returns early unless UPDATE(status) or UPDATE(query_state), so no feed row is
+// emitted and the head's changed_at does not move. It keeps it open until release is called (also in t.Cleanup). It returns the holder's session id.
 func holdRowXMS(t *testing.T, rig *mssqlFeedRig, tenant, table, idCol, setExpr, id string) (spid int, release func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -485,7 +486,7 @@ func sweepBlockedBy(t *testing.T, rig *mssqlFeedRig, spid int) bool {
 // as absent, or its head is deleted and its change_seq restarts. With READ_COMMITTED_SNAPSHOT off the probe blocks on the holder's X lock; with it on, a versioned read sees
 // the committed row. Either way the live run's (aged) head survives, and with RCSI off the sweep is observed WAITING first.
 //
-// Mutant (working tree only): add WITH (READPAST) to `dbo.workflow_instances i` in the heads DELETE -> with RCSI off the sweep is never blocked, completes, and the head is gone.
+// Mutant (working tree only): add WITH (READPAST) to `dbo.workflow_instances i` in the heads DELETE -> with RCSI off the sweep is never blocked, completes. MEASURED: the test fails on its `blocked` check; in that run HeadsDeleted was 0, so the live head's deletion was NOT reproduced by this mutant (INFERRED hazard, plan-dependent).
 func TestASQLServerSweepWaitsOnALiveRunRowAndNeverSweepsItsHead(t *testing.T) {
 	mssqlFeedRequire(t)
 	bothRCSIModes(t, "sw14", func(t *testing.T, rig *mssqlFeedRig, rcsi bool) {

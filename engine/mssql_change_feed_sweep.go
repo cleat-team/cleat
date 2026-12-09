@@ -29,9 +29,9 @@ package engine
 // that commit. A reader's S lock is compatible with the DELETE's U lock, but converting U to X waits for it (INFERRED).
 //
 // READPAST MUST NEVER BE ADDED TO THE workflow_instances PROBE of the heads DELETE. A live run's row that is locked would read as ABSENT, NOT EXISTS would turn true and
-// the sweep would delete a LIVE run's head, restarting its change_seq and losing feed rows silently (cleat#4742 forbids it). That probe is a locking read with RCSI off:
+// the sweep would delete a LIVE run's head (INFERRED; NOT reproduced by T14's READPAST mutant, which stopped the wait but deleted 0 heads), restarting its change_seq and losing feed rows silently (cleat#4742 forbids it). That probe is a locking read with RCSI off:
 // the heads DELETE can WAIT on an emitter that holds a run's instance row and can DEADLOCK with it (the emitter locks instance then head, 031:44; the sweep locks head
-// then instance). INFERRED; UNMEASURED unless a test of this change records it. The remedy is that the sweep runs at DEADLOCK_PRIORITY LOW on a pinned connection, so the
+// then instance). The wait with RCSI off is MEASURED by TestASQLServerSweepWaitsOnALiveRunRowAndNeverSweepsItsHead, and the heads DELETE's own READPAST by TestASQLServerSweepSkipsALockedDeadHeadAndDeletesTheRest; the deadlock half is INFERRED. The remedy is that the sweep runs at DEADLOCK_PRIORITY LOW on a pinned connection, so the
 // sweep, which retries, is the victim. Heads are swept BEFORE rows.
 //
 // EVERY DELETE IS BOUNDED (cleat#2060). SQL Server escalates row locks to a table lock once ONE STATEMENT holds roughly 5,000 locks on an object, and a table lock on

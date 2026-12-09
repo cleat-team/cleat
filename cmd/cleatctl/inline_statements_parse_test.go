@@ -132,13 +132,11 @@ func TestEveryInlineStatementParsesOnPostgres(t *testing.T) {
 		"SELECT enabled, retention_days FROM change_feed_switch WHERE id = 1":                                                  "MySQL-only table, reached only on runChangeFeed's MySQL arm; exercised against a real MySQL by TestTheChangeFeedCommandOnMySQLActsOnTheTenantDatabaseNotTheBase",
 		"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'change_feed_switch'": "MySQL-only function (DATABASE()), reached only on runChangeFeed's MySQL arm; exercised against a real MySQL by TestTheChangeFeedCommandOnMySQLRefusesAnUnmigratedDatabase",
 
-		// cleat#4553 (SQL Server, sweeper and setter). runChangeFeedMSSQL's static statements are T-SQL (DB_NAME(), sys.tables, dbo.change_feed_meta, EXEC), so PREPARE on
+		// cleat#4553 (SQL Server, sweeper and setter). runChangeFeedMSSQL's static statements are T-SQL (DB_NAME(), sys.tables, dbo.change_feed_meta), so PREPARE on
 		// PostgreSQL cannot accept them. Reached only on runChangeFeed's SQL Server arm.
 		"SELECT DB_NAME()": "T-SQL-only function, reached only on runChangeFeed's SQL Server arm; exercised against a real SQL Server by TestTheChangeFeedCommandOnSQLServerSetsTheRetention",
 		"SELECT COUNT(*) FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = 'dbo' AND t.name = 'change_feed_meta'": "SQL Server catalogue views, reached only on the SQL Server arm; exercised by TestTheChangeFeedCommandOnSQLServerRefusesAnUnmigratedDatabase",
 		"SELECT enabled, retention_days FROM dbo.change_feed_meta WHERE id = 1":                                                                  "SQL Server table name (dbo.change_feed_meta), reached only on the SQL Server arm; exercised by TestTheChangeFeedCommandOnSQLServerResetEpochWithYesEmptiesTheFeedAndKeepsTheSwitch",
-		"EXEC admin.change_feed_set_retention @p1":                                                                                               "T-SQL EXEC, reached only on the SQL Server arm; exercised by TestTheChangeFeedCommandOnSQLServerSetsTheRetention",
-		"EXEC admin.change_feed_reset_epoch":                                                                                                     "T-SQL EXEC, reached only on the SQL Server arm; exercised by TestTheChangeFeedCommandOnSQLServerResetEpochWithYesEmptiesTheFeedAndKeepsTheSwitch",
 
 		"SELECT COUNT(*) FROM %s": "a format string: the table name is substituted at the call site, so there is no statement here to parse",
 
