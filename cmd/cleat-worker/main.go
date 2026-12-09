@@ -441,6 +441,7 @@ func payloadKeyVersionsFromFlags() payloadKeyVersions {
 		currentFile:  *encryptionKeyFileVersionFile,
 		previous:     *encryptionKeyFilePreviousVersion,
 		previousFile: *encryptionKeyFilePreviousVersionFile,
+		retiredFile:  *encryptionKeyFileRetired,
 	}
 }
 

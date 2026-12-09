@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"sort"
@@ -2171,7 +2172,9 @@ func loadShardConfigs(path string) ([]engine.ShardConfig, error) {
 // cmd/cleatctl/resealpayloads.go's ring, which is the only other place a
 // PayloadEncryption ring is built -- a previous key's version is never
 // persisted anywhere (see engine.PayloadEncryption's doc comment), so this
-// is a convention, not a compatibility requirement.
+// is a convention, not a compatibility requirement. Keys listed in
+// --encryption-key-file-retired (cleat#4843) join the ring as further
+// previous keys: open-only, never sealing.
 //
 // Returns (nil, nil, nil) when currentKeyFile is empty: encryption is off.
 //
@@ -2211,9 +2214,16 @@ func loadPayloadEncryption(currentKeyFile, previousKeyFile string, versions payl
 // to the defaults exactly as if these flags had never been added, which is
 // why existing callers (tests, cleatctl) can leave this unset rather than
 // needing to learn about it.
+//
+// retiredFile (cleat#4843) is the one field that is not a version: it is
+// --encryption-key-file-retired, the manifest of open-only retired keys.
+// It lives here because this bundle is already what the boot call, the
+// Worker copy and the SIGHUP reload all carry, so the manifest is re-read
+// by every one of them with no new plumbing. Empty means no retired keys.
 type payloadKeyVersions struct {
 	current, currentFile   string
 	previous, previousFile string
+	retiredFile            string
 }
 
 // loadPayloadKeyRing reads --encryption-key-file and, optionally,
@@ -2236,6 +2246,15 @@ type payloadKeyVersions struct {
 // possible now: each reload can introduce a version number the live ring
 // never held, the same way a secrets-side rotation always could.
 //
+// RETIRED KEYS (cleat#4843). versions.retiredFile, when set, names a
+// manifest that loadRetiredPayloadKeys reads fresh on every call. Its keys
+// join the ring as PREVIOUS keys only, so they open what they sealed and
+// KeyRing.Current() -- the only key a seal uses -- is never one of them.
+// The loader refuses, naming the manifest line: a missing current key, an
+// unreadable or malformed entry, a duplicate version, a version equal to the
+// current or previous slot's. The same key bytes under two versions are
+// refused by engine.NewKeyRing alone.
+//
 // Returns (nil, nil) when currentKeyFile is empty: encryption is off. This
 // is the same "no master key configured" state engine.NewReloadableKeyRing
 // already treats as legal.
@@ -2243,6 +2262,9 @@ func loadPayloadKeyRing(currentKeyFile, previousKeyFile string, versions payload
 	if currentKeyFile == "" {
 		if previousKeyFile != "" {
 			return nil, fmt.Errorf("--encryption-key-file-previous requires --encryption-key-file")
+		}
+		if versions.retiredFile != "" {
+			return nil, fmt.Errorf("--encryption-key-file-retired requires --encryption-key-file")
 		}
 		return nil, nil
 	}
@@ -2258,33 +2280,124 @@ func loadPayloadKeyRing(currentKeyFile, previousKeyFile string, versions payload
 	if err != nil {
 		return nil, err
 	}
-	if previousKeyFile == "" {
+	retired, err := loadRetiredPayloadKeys(versions.retiredFile)
+	if err != nil {
+		return nil, err
+	}
+	if previousKeyFile == "" && len(retired) == 0 {
 		ring, err := engine.NewKeyRing(engine.VersionedKey{Version: currentVersion, Key: currentKey})
 		if err != nil {
 			return nil, fmt.Errorf("invalid encryption key — expected a base64-encoded 256-bit AES key: %w", err)
 		}
 		return ring, nil
 	}
-	previousData, err := os.ReadFile(previousKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("read previous encryption key file %q: %w", previousKeyFile, err)
+	var prevs []engine.VersionedKey
+	previousVersion := 0 // 0 = no previous key; versions are always >= 1
+	if previousKeyFile != "" {
+		previousData, err := os.ReadFile(previousKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read previous encryption key file %q: %w", previousKeyFile, err)
+		}
+		previousKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(previousData)))
+		if err != nil {
+			return nil, fmt.Errorf("decode previous encryption key: %w", err)
+		}
+		previousVersion, err = resolvePayloadKeyVersion(versions.previous, versions.previousFile, "encryption-key-file-previous-version", 1)
+		if err != nil {
+			return nil, err
+		}
+		prevs = append(prevs, engine.VersionedKey{Version: previousVersion, Key: previousKey})
 	}
-	previousKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(previousData)))
-	if err != nil {
-		return nil, fmt.Errorf("decode previous encryption key: %w", err)
+	for _, r := range retired {
+		if r.vk.Version == currentVersion {
+			return nil, fmt.Errorf("--encryption-key-file-retired %q: line %d: version %d is the current key's version (--encryption-key-file-version)", versions.retiredFile, r.line, r.vk.Version)
+		}
+		if previousVersion != 0 && r.vk.Version == previousVersion {
+			return nil, fmt.Errorf("--encryption-key-file-retired %q: line %d: version %d is --encryption-key-file-previous's version", versions.retiredFile, r.line, r.vk.Version)
+		}
+		// Previous only, never current: KeyRing.Current() is the only key a seal uses.
+		prevs = append(prevs, r.vk)
 	}
-	previousVersion, err := resolvePayloadKeyVersion(versions.previous, versions.previousFile, "encryption-key-file-previous-version", 1)
+	ring, err := engine.NewKeyRing(engine.VersionedKey{Version: currentVersion, Key: currentKey}, prevs...)
 	if err != nil {
-		return nil, err
-	}
-	ring, err := engine.NewKeyRing(
-		engine.VersionedKey{Version: currentVersion, Key: currentKey},
-		engine.VersionedKey{Version: previousVersion, Key: previousKey},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("build encryption key ring: %w", err)
+		if len(retired) == 0 {
+			return nil, fmt.Errorf("build encryption key ring: %w", err)
+		}
+		return nil, fmt.Errorf("build encryption key ring (with %d retired key(s) from --encryption-key-file-retired %q): %w", len(retired), versions.retiredFile, err)
 	}
 	return ring, nil
+}
+
+// retiredPayloadKey is one manifest line: the key, and the line it came
+// from, so a later check can name the line rather than only a version.
+type retiredPayloadKey struct {
+	line int // 1-based line number in the manifest
+	vk   engine.VersionedKey
+}
+
+// loadRetiredPayloadKeys reads --encryption-key-file-retired's manifest
+// (cleat#4843): one "<version> <key-file>" per line, '#' comments and blank
+// lines ignored, a relative key path resolved against the MANIFEST's
+// directory (never the working directory, so a manifest and its keys
+// mounted together need no absolute paths). "" yields (nil, nil). Every
+// error names the manifest and the line, and the key file's path -- never
+// key bytes. Entries are kept in a slice, not a map keyed by version: a map
+// would let the last of two lines with one version win and the duplicate
+// would never be seen.
+func loadRetiredPayloadKeys(manifestPath string) ([]retiredPayloadKey, error) {
+	if manifestPath == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("read --encryption-key-file-retired %q: %w", manifestPath, err)
+	}
+	prefix := fmt.Sprintf("--encryption-key-file-retired %q: ", manifestPath)
+	var out []retiredPayloadKey
+	firstLine := map[int]int{}
+	for i, raw := range strings.Split(string(data), "\n") {
+		n := i + 1
+		text := strings.TrimSpace(raw)
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		fields := strings.Fields(text)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("%sline %d: want \"<version> <key-file>\", got %d fields", prefix, n, len(fields))
+		}
+		version, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return nil, fmt.Errorf("%sline %d: version %q is not an integer", prefix, n, fields[0])
+		}
+		if version < 1 {
+			return nil, fmt.Errorf("%sline %d: version %d must be a positive integer", prefix, n, version)
+		}
+		if first, dup := firstLine[version]; dup {
+			return nil, fmt.Errorf("%sversion %d is listed on lines %d and %d", prefix, version, first, n)
+		}
+		firstLine[version] = n
+		keyPath := fields[1]
+		resolved := keyPath
+		if !filepath.IsAbs(keyPath) {
+			resolved = filepath.Join(filepath.Dir(manifestPath), keyPath)
+		}
+		kd, err := os.ReadFile(resolved) //nolint:gosec // G703: the path comes from the operator's own --encryption-key-file-retired manifest, the same trust level as the manifest path read above and as every other --*-file flag this worker reads; no request-supplied value reaches it.
+		if err != nil {
+			return nil, fmt.Errorf("%sline %d: read key file %q: %w", prefix, n, keyPath, err)
+		}
+		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(kd)))
+		if err != nil {
+			return nil, fmt.Errorf("%sline %d: decode key file %q: %w", prefix, n, keyPath, err)
+		}
+		if len(key) != 32 {
+			return nil, fmt.Errorf("%sline %d: key file %q must hold 32 bytes after base64 decode, got %d", prefix, n, keyPath, len(key))
+		}
+		out = append(out, retiredPayloadKey{line: n, vk: engine.VersionedKey{Version: version, Key: key}})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%slists no keys; to run with none, unset the flag", prefix)
+	}
+	return out, nil
 }
 
 // resolvePayloadKeyVersion resolves one of payloadKeyVersions' two pairs:
@@ -2814,7 +2927,8 @@ type Worker struct {
 	// unchanged on every call. Its zero value resolves to today's
 	// hardcoded 2/1 defaults (payloadKeyVersions' own doc comment), so a
 	// Worker built without setting this field -- every existing test --
-	// behaves exactly as before cleat#3203.
+	// behaves exactly as before cleat#3203. It also carries the retired-key
+	// manifest path (cleat#4843), so every SIGHUP re-reads that manifest too.
 	payloadKeyVersions payloadKeyVersions
 
 	// afterSecretsRingMovedForTest, when set, runs inside
