@@ -134,6 +134,42 @@ egress.
 Workers pick up a change within their allowlist cache TTL, 30 seconds by
 default. That window is also how long a **revoked** host stays reachable.
 
+### Verifying an on-behalf-of token
+
+A request made with an API key that holds an `act_on_behalf` grant may carry an end user's token in
+`X-Cleat-Subject-Token`. To verify it the worker fetches the issuer's discovery document and its signing keys
+(JWKS). The grant's issuer is set by whoever mints the key, and the discovery document names the JWKS URL, so
+neither host is chosen by the operator. **Both fetches therefore pass the operator list and the requesting
+tenant's allowlist before they start**: the issuer host before the discovery request, the JWKS host before the
+JWKS request.
+
+- **"Not permitted" is 401.** It starts no request and spends no refetch budget. An IP-literal host is refused
+  outright, which is stricter than the floor above (it refuses only denied ranges); an OIDC issuer is a name.
+- **The one exception** is a request for an issuer whose discovery document is not cached, or was cached more
+  than five minutes ago. The JWKS host is learned from that document, so that request fetches the document once
+  and spends that tenant's refetch budget for that issuer (one fetch per minute, below). The document is then
+  cached, and every later refusal within five minutes starts no request and spends nothing.
+- **The verifier's key cache is shared across tenants** and is separate from the OAuth login cache. A tenant is
+  asked on a cache hit as well, so every tenant gets the same answer whoever warmed the cache, and **only a
+  successful fetch fills it**.
+- **Redirects are not followed.** A redirect would reach a host no check asked about; it answers 503.
+- **The budget is one fetch per minute per (tenant, issuer), per worker process.** At most 100 issuers per tenant
+  can be inside their interval at once; beyond that, that tenant gets 503 with `Retry-After` and other tenants
+  are unaffected.
+- **An unknown `kid` inside the interval is 503 with `Retry-After`, not 401**, so a signing key the IdP has just
+  rotated in is picked up within one interval. An expired token, a wrong audience or a forged signature under a
+  known `kid` is answered from the cache and never causes a fetch.
+- Concurrent requests from one tenant share one in-flight fetch. It is not cancelled when the client that started
+  it disconnects; it is bounded by its own 10-second timeout.
+- The verifier's issuer cache holds at most 4096 issuers and evicts the oldest. Several tenants together (derived:
+  about nine, each at its per-tenant cap inside the five-minute TTL) can evict another tenant's entry, which costs
+  that tenant one fetch and, if its budget is spent, up to one minute of 503. One tenant alone cannot.
+- The pre-check has the same cache TTL lag as the rest of the tenant allowlist: a change takes effect within 30
+  seconds by default.
+
+A tenant that has not allowed its identity provider's hosts (`cleatctl egress-allow add <tenant-uuid> idp.example
+keys.idp.example`) gets 401 for every subject token.
+
 ## Reading a refusal
 
 A refusal names the layer that produced it:
@@ -157,6 +193,10 @@ egress to api.example.com is refused by cleat's network policy: host is not on
 The distinction matters operationally: the second is fixed with
 `--egress-allowlist`, the third with `cleatctl egress-allow`, and editing the
 wrong one changes nothing.
+
+A subject token refused by the allowlist is answered 401 by the request that
+carried it, not by the dial guard: its body says the issuer or key host is not
+on the tenant's egress allowlist (see "Verifying an on-behalf-of token").
 
 ### A refusal you cannot configure away says so
 

@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -116,6 +117,37 @@ type KeyResolver interface {
 	ResolveAPIKey(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, err error)
 }
 
+// GrantResolver is a KeyResolver that also loads the key's act_on_behalf grant (cleat#4514 S3) in the SAME
+// statement that resolves the key, so the disabled and expired clauses are written once and no second query
+// exists to fail into "no grant".
+//
+// It is a separate, optional interface, for the reason KeyResolver is, and it has the same weakness: no
+// compiler finds a store that lacks it, and a resolver that does not implement it simply carries no grant,
+// which is today's behaviour. TestEveryRealStoreLoadsAnOnBehalfGrant is what finds one. The method returns
+// plain values and not OnBehalfGrant, because auth and the engine import neither each other.
+type GrantResolver interface {
+	KeyResolver
+	// ResolveAPIKeyGrant is ResolveAPIKey plus the four grant columns. actOnBehalf is false for a key with
+	// no grant (a NULL or false flag), whatever the other three hold.
+	ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error)
+}
+
+type onBehalfGrantContextKey struct{}
+
+// WithOnBehalfGrant records the grant of the key that authenticated the request. Only this package's
+// middleware calls it in production: a request cannot carry its own grant.
+func WithOnBehalfGrant(ctx context.Context, g OnBehalfGrant) context.Context {
+	return context.WithValue(ctx, onBehalfGrantContextKey{}, g)
+}
+
+// OnBehalfGrantFromContext returns the grant of the key that authenticated the request. ok is false when
+// no key resolved or the key has no grant; both are the same answer (HTTP 403 when a subject token is
+// presented).
+func OnBehalfGrantFromContext(ctx context.Context) (OnBehalfGrant, bool) {
+	g, ok := ctx.Value(onBehalfGrantContextKey{}).(OnBehalfGrant)
+	return g, ok
+}
+
 // TenantFromAPIKey looks up a tenant by API key hash.
 func TenantFromAPIKey(ctx context.Context, store TenantResolver, keyHash []byte) (uuid.UUID, error) {
 	return store.ResolveTenantFromAPIKey(ctx, keyHash)
@@ -127,13 +159,25 @@ func TenantFromAPIKey(ctx context.Context, store TenantResolver, keyHash []byte)
 const KeySubjectPrefix = "key:"
 
 // resolveKey resolves an API key hash to its tenant and, when the resolver can say, the key's id.
-// keyID is uuid.Nil for a resolver that cannot (a TenantResolver that is not a KeyResolver).
-func resolveKey(ctx context.Context, store TenantResolver, keyHash []byte) (tenantID, keyID uuid.UUID, err error) {
+// keyID is uuid.Nil for a resolver that cannot (a TenantResolver that is not a KeyResolver). grant is the
+// key's act_on_behalf grant, nil unless the resolver is a GrantResolver AND the key's flag is true.
+func resolveKey(ctx context.Context, store TenantResolver, keyHash []byte) (tenantID, keyID uuid.UUID, grant *OnBehalfGrant, err error) {
+	if gr, ok := store.(GrantResolver); ok {
+		tenantID, keyID, flag, issuer, audience, maxAge, err := gr.ResolveAPIKeyGrant(ctx, keyHash)
+		if err != nil {
+			return uuid.Nil, uuid.Nil, nil, err
+		}
+		if flag {
+			grant = &OnBehalfGrant{Issuer: issuer, Audience: audience, MaxAge: time.Duration(maxAge) * time.Second}
+		}
+		return tenantID, keyID, grant, nil
+	}
 	if kr, ok := store.(KeyResolver); ok {
-		return kr.ResolveAPIKey(ctx, keyHash)
+		tenantID, keyID, err = kr.ResolveAPIKey(ctx, keyHash)
+		return tenantID, keyID, nil, err
 	}
 	tenantID, err = TenantFromAPIKey(ctx, store, keyHash)
-	return tenantID, uuid.Nil, err
+	return tenantID, uuid.Nil, nil, err
 }
 
 // infrastructurePaths are answered without a credential because the things that call them (a kubelet,
@@ -223,7 +267,7 @@ func MiddlewareWithMux(store TenantResolver, requireAuth bool, mux *http.ServeMu
 				return
 			}
 			keyHash := sha256Hash(key)
-			tenantID, keyID, err := resolveKey(r.Context(), store, keyHash)
+			tenantID, keyID, grant, err := resolveKey(r.Context(), store, keyHash)
 			if err != nil {
 				http.Error(w, `{"error":"invalid or revoked API key"}`, http.StatusUnauthorized)
 				return
@@ -246,6 +290,12 @@ func MiddlewareWithMux(store TenantResolver, requireAuth bool, mux *http.ServeMu
 			if keyID != uuid.Nil {
 				if existing, ok := SubjectFromContext(ctx); !ok || existing == "" {
 					ctx = WithSubject(ctx, KeySubjectPrefix+keyID.String())
+				}
+				// The grant rides with the key it belongs to: a resolver that named no key (keyID is Nil)
+				// can have named no grant either. Only a TRUE flag puts anything on the context, so "no key
+				// resolved" and "a key with no grant" leave the same empty slot (design row 13: both 403).
+				if grant != nil {
+					ctx = WithOnBehalfGrant(ctx, *grant)
 				}
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))

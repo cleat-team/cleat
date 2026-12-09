@@ -213,25 +213,40 @@ func (s *MSSQLStore) ResolveTenantFromAPIKey(ctx context.Context, keyHash []byte
 }
 
 // ResolveAPIKey is ResolveTenantFromAPIKey plus the key's own id (cleat#3623), the one statement both
-// answer through. It satisfies auth.KeyResolver. BOTH uuid columns are converted in the projection,
-// because SQL Server returns UNIQUEIDENTIFIER in a byte order the uuid package does not scan directly.
+// answer through. It satisfies auth.KeyResolver, and answers through ResolveAPIKeyGrant, dropping the grant.
 func (s *MSSQLStore) ResolveAPIKey(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, err error) {
-	var tenantIDStr, keyIDStr string
+	tenantID, keyID, _, _, _, _, err = s.ResolveAPIKeyGrant(ctx, keyHash)
+	return tenantID, keyID, err
+}
+
+// ResolveAPIKeyGrant is ResolveAPIKey plus the key's act_on_behalf grant (cleat#4514 S3), read in the same
+// statement. It satisfies auth.GrantResolver; the grant comes back as plain values because auth and engine
+// import neither each other. actOnBehalf is false for a key with no grant (a NULL or false flag).
+func (s *MSSQLStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error) {
+	var (
+		tenantIDStr, keyIDStr string
+		flag                  sql.NullBool
+		gIssuer               sql.NullString
+		gAud                  sql.NullString
+		gMaxAge               sql.NullInt64
+	)
+	// BOTH uuid columns are converted in the projection, because SQL Server returns UNIQUEIDENTIFIER in a
+	// byte order the uuid package does not scan directly.
 	err = s.db.QueryRowContext(ctx,
-		`SELECT LOWER(CONVERT(NVARCHAR(36), tenant_id)), LOWER(CONVERT(NVARCHAR(36), key_id)) FROM admin.tenant_api_keys
-		 WHERE key_hash = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`, keyHash).Scan(&tenantIDStr, &keyIDStr)
+		`SELECT LOWER(CONVERT(NVARCHAR(36), tenant_id)), LOWER(CONVERT(NVARCHAR(36), key_id)), act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys
+		 WHERE key_hash = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`, keyHash).Scan(&tenantIDStr, &keyIDStr, &flag, &gIssuer, &gAud, &gMaxAge)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, err
+		return uuid.Nil, uuid.Nil, false, "", "", 0, err
 	}
 	tenantID, err = uuid.Parse(tenantIDStr)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("resolve tenant: parse tenant uuid: %w", err)
+		return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("resolve tenant: parse tenant uuid: %w", err)
 	}
 	keyID, err = uuid.Parse(keyIDStr)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("resolve tenant: parse key uuid: %w", err)
+		return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("resolve tenant: parse key uuid: %w", err)
 	}
-	return tenantID, keyID, nil
+	return tenantID, keyID, flag.Valid && flag.Bool, gIssuer.String, gAud.String, gMaxAge.Int64, nil
 }
 
 // ListWorkflows returns workflow instances filtered by the given filter parameters.

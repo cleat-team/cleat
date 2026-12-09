@@ -11,10 +11,10 @@ func TestAPIKeyLookupRows(t *testing.T) {
 	keys := map[string]string{"0a0b": "tenant-1"}
 
 	cols, data := APIKeyLookupRows(keys, []byte{0x0a, 0x0b})
-	if want := []string{"tenant_id", "key_id"}; !reflect.DeepEqual(cols, want) {
+	if want := APIKeyLookupColumns; len(want) != 6 || want[0] != "tenant_id" || want[1] != "key_id" || want[2] != "act_on_behalf" || !reflect.DeepEqual(cols, want) {
 		t.Errorf("columns = %v, want %v", cols, want)
 	}
-	if len(data) != 1 || data[0][0] != "tenant-1" || data[0][1] != APIKeyLookupTestKeyID {
+	if len(data) != 1 || data[0][0] != "tenant-1" || data[0][1] != APIKeyLookupTestKeyID || len(data[0]) != len(cols) {
 		t.Errorf("known key: data = %v, want one row [tenant-1 %s]", data, APIKeyLookupTestKeyID)
 	}
 
@@ -22,7 +22,7 @@ func TestAPIKeyLookupRows(t *testing.T) {
 	if len(data) != 0 {
 		t.Errorf("unknown key: data = %v, want no rows", data)
 	}
-	if len(cols) != 2 {
+	if len(cols) != 6 {
 		t.Errorf("unknown key still answers the column list, got %v", cols)
 	}
 

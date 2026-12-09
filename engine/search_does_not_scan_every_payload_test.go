@@ -25,7 +25,7 @@ func TestSearchDoesNotTouchThePayloadColumns(t *testing.T) {
 			t.Errorf("Search still reads %q: %s\n\n"+
 				"That column is JSONB cast to text and no index covers it, so its "+
 				"presence in the OR forces a sequential scan for every branch -- "+
-				"including error_msg, which has had a trigram index since migration 033.",
+				"including error_msg, which has a trigram index (migrations/postgres/001_schema.sql).",
 				forbidden, sql)
 		}
 	}

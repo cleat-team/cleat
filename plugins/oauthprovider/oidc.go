@@ -28,6 +28,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -35,8 +36,10 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -73,6 +76,20 @@ type oidcCache struct {
 	mu      sync.Mutex
 	entries map[string]*cachedDiscovery
 	now     func() time.Time // overridable in tests
+
+	// The subject-token verifier's OWN state (cleat#4514 S3; see VerifySubjectToken). The login path above
+	// never reads or writes these: a login's refreshKeys replaces entries[issuer] wholesale after ANY failed
+	// parse, so a key index kept there would be wiped by one tenant's failing login on a shared IdP. The
+	// three maps are allocated lazily under mu by the verifier, so newOIDCCache is unchanged.
+	subjectIssuers   map[string]*subjectIssuerEntry    // by normaliseIssuer(issuer); replaced, never mutated in place
+	subjectFetches   map[subjectFetchKey]*subjectFetch // the refetch budget and the in-flight fetch, per (tenant, issuer)
+	subjectPerTenant map[string]int                    // live subjectFetches entries per tenant
+	subjectSweepAt   time.Time                         // the last full sweep of subjectFetches
+	// subjectWaiters counts requests parked on an in-flight fetch. Atomic, so a test can read it while
+	// verifier goroutines change it.
+	subjectWaiters atomic.Int64
+	// Zero means the constant; tests set them lower.
+	perTenantCap, globalCap, issuerCap int
 }
 
 func newOIDCCache() *oidcCache {
@@ -402,4 +419,542 @@ func (p *Plugin) refreshKeys(ctx context.Context, issuer string) (*jwt.Verificat
 	p.cache().entries[normaliseIssuer(issuer)] = &cachedDiscovery{doc: doc, keys: keys, fetchedAt: p.cache().now()}
 	p.cache().mu.Unlock()
 	return keys, nil
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The subject-token verifier (cleat#4514 S3, docs/design/attested-actor.md rows 9-14).
+//
+// A key that carries an act_on_behalf grant may present an end-user token in X-Cleat-Subject-Token. This is
+// the function the worker's two handlers call to decide whether that token is real. It sits beside
+// validateIDToken and differs from it on purpose:
+//
+//   - It checks `iat` and applies a small fixed skew, and refuses a token older than the GRANT's maximum.
+//   - It refetches the issuer's keys ONLY when the token's `kid` is absent from the cache, at most once per
+//     interval per (tenant, issuer). validateIDToken refetches after ANY failed parse, so a stream of
+//     expired tokens would turn every request into an outbound fetch. Here an expired token, a wrong
+//     audience and a forged signature under a known kid are all answered from the cache.
+//   - It asks the REQUESTING TENANT's egress allowlist about each host before anything is fetched. The grant's
+//     issuer is chosen by whoever mints a key, and the discovery document it names chooses the JWKS URL, so
+//     neither host is operator-chosen the way an OAuth login's issuer is. See docs/operations/egress-policy.md,
+//     "Verifying an on-behalf-of token".
+//
+// The fetch stays tenant-less in what it fills: the key cache is shared across tenants, because an issuer's
+// keys are public and the same for everyone, and only a SUCCESSFUL fetch fills it. What is per tenant is the
+// permission to ask (the allowlist) and the right to cost the IdP a request (the budget).
+// ---------------------------------------------------------------------------------------------------------
+
+const (
+	subjectTokenSkew            = 30 * time.Second           // a small fixed skew on exp, nbf and iat; a proposal
+	subjectTokenRefetchInterval = time.Minute                // per (tenant, issuer); a proposal
+	subjectFetchPerTenantCap    = 4 * auth.MaxLiveTenantKeys // fetch-state entries one tenant may hold at once
+	subjectFetchGlobalCap       = 1 << 16                    // a memory backstop only
+	subjectIssuerCacheCap       = 4096                       // evicts the oldest; never refuses
+	subjectTokenFetchTimeout    = 10 * time.Second           // the detached fetch's own bound
+	maxSubjectLen               = 255                        // OIDC Core section 2
+	maxSubjectTokenLen          = 16 << 10                   // no real ID token is larger
+	subjectSweepEvery           = time.Second                // the full sweep of the fetch state is rate limited
+)
+
+// subjectIssuerEntry is what the verifier keeps for one issuer. It is replaced, never changed in place, so a
+// reader that took the pointer under the lock may use it after releasing it.
+type subjectIssuerEntry struct {
+	jwksURI  string // from a validated discovery document
+	jwksHost string
+	docAt    time.Time
+	byKid    map[string]crypto.PublicKey // nil until a JWKS fetch from jwksURI has succeeded
+	all      jwt.VerificationKeySet      // the same keys, for a token with no kid
+	keysAt   time.Time
+}
+
+type subjectFetchKey struct{ tenant, issuer string }
+
+// subjectFetch is one (tenant, issuer) budget record. It stays after its fetch ends, which is what makes it
+// a budget: it is dropped only once the interval has passed AND its fetch has finished.
+type subjectFetch struct {
+	startedAt time.Time
+	done      chan struct{} // closed when the fetch that reserved this ends, success or not
+}
+
+func (f *subjectFetch) finished() bool {
+	select {
+	case <-f.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// SubjectTokenGrant is what the verifier needs from the key's grant, and who is asking.
+type SubjectTokenGrant struct {
+	Tenant   string // the requesting tenant; keys the fetch budget
+	Issuer   string
+	Audience string
+	MaxAge   time.Duration
+}
+
+// VerifiedSubject is what a token that verified says: the grant's (normalised) issuer and the token's sub.
+type VerifiedSubject struct{ Issuer, Subject string }
+
+var (
+	// ErrSubjectTokenUnavailable: this worker cannot verify subject tokens (HTTP 501).
+	ErrSubjectTokenUnavailable = errors.New("oauth: subject-token verification is unavailable")
+	// ErrSubjectTokenRejected: the token, or the grant it was presented under, is not acceptable (401).
+	ErrSubjectTokenRejected = errors.New("oauth: subject token rejected")
+	// ErrSubjectTokenEgressDenied: a host the verification needed is not on the egress allowlist (401).
+	ErrSubjectTokenEgressDenied = errors.New("oauth: a host is not on the egress allowlist")
+	// ErrSubjectTokenUnverifiable: the token cannot be verified NOW -- a store or IdP outage, or a spent
+	// fetch budget -- which says nothing about the token (503).
+	ErrSubjectTokenUnverifiable = errors.New("oauth: subject token cannot be verified now")
+)
+
+// SubjectTokenRetryError is an Unverifiable answer caused by the fetch budget, and says how long to wait.
+// errors.Is(err, ErrSubjectTokenUnverifiable) holds.
+type SubjectTokenRetryError struct{ After time.Duration }
+
+func (e *SubjectTokenRetryError) Error() string {
+	return fmt.Sprintf("%s: retry in %s", ErrSubjectTokenUnverifiable, e.After.Round(time.Second))
+}
+
+func (e *SubjectTokenRetryError) Unwrap() error { return ErrSubjectTokenUnverifiable }
+
+func unverifiable(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrSubjectTokenUnverifiable, fmt.Sprintf(format, args...))
+}
+
+func rejected(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrSubjectTokenRejected, fmt.Sprintf(format, args...))
+}
+
+// refuseRedirect makes a client refuse every redirect. A discovery document and a JWKS have no reason to
+// redirect, and a redirect would reach a host no allowlist pre-check asked about.
+func refuseRedirect(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("refusing a redirect to %s", req.URL.Host)
+}
+
+// getSubjectJSON is getJSON with the client chosen by the caller, so the verifier can use a copy that
+// refuses redirects. It is the trace-guard site for the verifier's outbound calls, and it is written out
+// rather than getJSON being changed, which stays as login uses it.
+func (p *Plugin) getSubjectJSON(ctx context.Context, c *http.Client, target string, into any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return fmt.Errorf("build request for %s: %w", target, err)
+	}
+	req.Header.Set("Accept", "application/json")
+	plugin.SetTraceparentFromContext(ctx, req)
+
+	resp, err := c.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetch %s: %w", target, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetch %s: status %d", target, resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDiscoveryBody)).Decode(into); err != nil {
+		return fmt.Errorf("decode %s: %w", target, err)
+	}
+	return nil
+}
+
+// fetchJWKSKeyed is fetchJWKS that keeps the kid, which fetchJWKS discards. A JWK with an empty kid goes
+// into `all` only. A set with NO usable key is an error (fetchJWKS has the same rule): it must not be
+// cached as a success, or every request would fail until the TTL.
+func (p *Plugin) fetchJWKSKeyed(ctx context.Context, c *http.Client, jwksURI string) (map[string]crypto.PublicKey, jwt.VerificationKeySet, error) {
+	var raw struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := p.getSubjectJSON(ctx, c, jwksURI, &raw); err != nil {
+		return nil, jwt.VerificationKeySet{}, fmt.Errorf("jwks: %w", err)
+	}
+	byKid := map[string]crypto.PublicKey{}
+	var all jwt.VerificationKeySet
+	for _, k := range raw.Keys {
+		pub, kid, err := parseJWK(k)
+		if err != nil {
+			continue // one unusable key is not a reason to reject the others
+		}
+		all.Keys = append(all.Keys, jwt.VerificationKey(pub))
+		if kid != "" {
+			if _, dup := byKid[kid]; !dup {
+				byKid[kid] = pub
+			}
+		}
+	}
+	if len(all.Keys) == 0 {
+		return nil, jwt.VerificationKeySet{}, fmt.Errorf("jwks: no usable keys at %s", jwksURI)
+	}
+	return byKid, all, nil
+}
+
+func (e *subjectIssuerEntry) hasKid(kid string) bool {
+	if kid == "" {
+		return len(e.all.Keys) > 0
+	}
+	_, ok := e.byKid[kid]
+	return ok
+}
+
+func (c *oidcCache) perTenantLimit() int {
+	if c.perTenantCap > 0 {
+		return c.perTenantCap
+	}
+	return subjectFetchPerTenantCap
+}
+
+func (c *oidcCache) globalLimit() int {
+	if c.globalCap > 0 {
+		return c.globalCap
+	}
+	return subjectFetchGlobalCap
+}
+
+func (c *oidcCache) issuerLimit() int {
+	if c.issuerCap > 0 {
+		return c.issuerCap
+	}
+	return subjectIssuerCacheCap
+}
+
+// putSubjectIssuer stores an entry, evicting if the cache is full. It never refuses. mu must be held.
+func (c *oidcCache) putSubjectIssuer(iss string, e *subjectIssuerEntry, now time.Time) {
+	if c.subjectIssuers == nil {
+		c.subjectIssuers = map[string]*subjectIssuerEntry{}
+	}
+	if _, exists := c.subjectIssuers[iss]; !exists && len(c.subjectIssuers) >= c.issuerLimit() {
+		var oldestKey string
+		var oldest time.Time
+		for k, v := range c.subjectIssuers {
+			if now.Sub(v.docAt) >= discoveryTTL {
+				delete(c.subjectIssuers, k)
+				continue
+			}
+			if oldestKey == "" || v.docAt.Before(oldest) {
+				oldestKey, oldest = k, v.docAt
+			}
+		}
+		if len(c.subjectIssuers) >= c.issuerLimit() && oldestKey != "" {
+			delete(c.subjectIssuers, oldestKey)
+		}
+	}
+	c.subjectIssuers[iss] = e
+}
+
+// dropSubjectFetch removes one budget record. mu must be held.
+func (c *oidcCache) dropSubjectFetch(k subjectFetchKey) {
+	delete(c.subjectFetches, k)
+	if c.subjectPerTenant[k.tenant]--; c.subjectPerTenant[k.tenant] <= 0 {
+		delete(c.subjectPerTenant, k.tenant)
+	}
+}
+
+// sweepSubjectFetches drops every record whose interval has passed and whose fetch has finished, and returns
+// how long until the soonest of tenant's remaining records frees. It is O(records), so the caller rate
+// limits it. mu must be held.
+func (c *oidcCache) sweepSubjectFetches(now time.Time, tenant string) time.Duration {
+	c.subjectSweepAt = now
+	soonest := time.Duration(0)
+	for k, f := range c.subjectFetches {
+		if f.finished() && now.Sub(f.startedAt) >= subjectTokenRefetchInterval {
+			c.dropSubjectFetch(k)
+			continue
+		}
+		if k.tenant == tenant {
+			if left := subjectTokenRefetchInterval - now.Sub(f.startedAt); soonest == 0 || left < soonest {
+				soonest = left
+			}
+		}
+	}
+	return soonest
+}
+
+func retryAfter(d time.Duration) *SubjectTokenRetryError {
+	if d < time.Second {
+		d = time.Second
+	}
+	return &SubjectTokenRetryError{After: d}
+}
+
+// checkSubjectHost asks the requesting tenant's allowlist about one host. An error from the allowlist
+// is Unverifiable (a store outage is not a bad token); "not permitted" is EgressDenied.
+func checkSubjectHost(ctx context.Context, allowHost func(context.Context, string) (bool, error), host string) error {
+	ok, err := allowHost(ctx, host)
+	if err != nil {
+		return unverifiable("the egress allowlist could not be read: %v", err)
+	}
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrSubjectTokenEgressDenied, host)
+	}
+	return nil
+}
+
+// VerifySubjectToken verifies an end-user token presented under an act_on_behalf grant.
+//
+// allowHost is the requesting tenant's egress check, supplied by the worker (the plugin must not import it).
+// It is asked about the issuer host before anything is requested and about the JWKS host before the JWKS is
+// requested, on EVERY call, a cache hit included, so every tenant gets the same answer whoever warmed the
+// cache. "Not permitted" starts no request and spends no budget.
+//
+// The one exception is a cold (or older than discoveryTTL) discovery document whose issuer host is allowed
+// and whose JWKS host is not: the JWKS host is learnable only from that document, so ONE discovery request is
+// made and that tenant's budget for the issuer is spent. The document is then cached on its own, so every
+// later refusal is answered from it with no request and no budget.
+//
+// It never logs or wraps the token. Errors map to ErrSubjectToken*; see their docs.
+func (p *Plugin) VerifySubjectToken(ctx context.Context, rawToken string, g SubjectTokenGrant,
+	allowHost func(ctx context.Context, host string) (bool, error)) (VerifiedSubject, error) {
+
+	if p.dialect != plugin.DialectPostgres || p.httpClient == nil || allowHost == nil {
+		return VerifiedSubject{}, ErrSubjectTokenUnavailable
+	}
+	if g.Issuer == "" || g.Audience == "" || g.MaxAge <= 0 {
+		return VerifiedSubject{}, rejected("the key's grant is incomplete")
+	}
+	disc, err := discoveryURL(g.Issuer)
+	if err != nil {
+		return VerifiedSubject{}, rejected("the key's grant names no usable issuer")
+	}
+	discURL, err := url.Parse(disc)
+	if err != nil {
+		return VerifiedSubject{}, rejected("the key's grant names no usable issuer")
+	}
+	iss := normaliseIssuer(g.Issuer)
+
+	// The issuer host, before anything else. No request, no change to any cache or budget either way.
+	if err := checkSubjectHost(ctx, allowHost, discURL.Hostname()); err != nil {
+		return VerifiedSubject{}, err
+	}
+
+	if rawToken == "" || len(rawToken) > maxSubjectTokenLen {
+		return VerifiedSubject{}, rejected("the token is empty or too large")
+	}
+	unverified, _, err := jwt.NewParser().ParseUnverified(rawToken, &jwt.RegisteredClaims{})
+	if err != nil {
+		return VerifiedSubject{}, rejected("the token is malformed")
+	}
+	kid, _ := unverified.Header["kid"].(string)
+
+	e, err := p.subjectKeysFor(ctx, g, iss, disc, kid, allowHost)
+	if err != nil {
+		return VerifiedSubject{}, err
+	}
+	return p.verifySubjectClaims(rawToken, e, g, iss)
+}
+
+// subjectKeysFor returns an issuer entry holding usable keys that include kid, fetching if that is allowed
+// and needed. Every non-fetch path (steps 5-7 of the design in the plan) returns from the cache.
+func (p *Plugin) subjectKeysFor(ctx context.Context, g SubjectTokenGrant, iss, disc, kid string,
+	allowHost func(context.Context, string) (bool, error)) (*subjectIssuerEntry, error) {
+
+	c := p.cache()
+	k := subjectFetchKey{tenant: g.Tenant, issuer: iss}
+	checkedJWKS := ""
+	mayWait := true
+
+	// Bounded: a round either returns, or makes one more fact true (the JWKS host checked, one wait done),
+	// and a concurrent writer can only make the document fresher.
+	for round := 0; round < 4; round++ {
+		c.mu.Lock()
+		now := c.now()
+		e := c.subjectIssuers[iss]
+		docFresh := e != nil && now.Sub(e.docAt) < discoveryTTL
+		usable := docFresh && e.byKid != nil && now.Sub(e.keysAt) < discoveryTTL
+
+		// The JWKS host comes from the CACHED document, so it is checked on a warm cache too.
+		if docFresh && e.jwksHost != checkedJWKS {
+			host := e.jwksHost
+			c.mu.Unlock()
+			if err := checkSubjectHost(ctx, allowHost, host); err != nil {
+				return nil, err
+			}
+			checkedJWKS = host
+			continue
+		}
+		// Nothing but an absent kid ever triggers a fetch: an expired token, a wrong audience and a bad
+		// signature under a known kid all verify against the cache and fail there.
+		if usable && e.hasKid(kid) {
+			c.mu.Unlock()
+			return e, nil
+		}
+
+		// A fetch is needed. The budget is read and reserved under one hold of the lock.
+		if c.subjectFetches == nil {
+			c.subjectFetches = map[subjectFetchKey]*subjectFetch{}
+			c.subjectPerTenant = map[string]int{}
+		}
+		f := c.subjectFetches[k]
+		if f != nil && f.finished() && now.Sub(f.startedAt) >= subjectTokenRefetchInterval {
+			c.dropSubjectFetch(k) // its interval has passed
+			f = nil
+		}
+		if f != nil {
+			if !f.finished() {
+				// A fetch for this very (tenant, issuer) is in flight: share it rather than answer 503.
+				if !mayWait {
+					c.mu.Unlock()
+					return nil, retryAfter(subjectTokenRefetchInterval - now.Sub(f.startedAt))
+				}
+				c.subjectWaiters.Add(1)
+				c.mu.Unlock()
+				var werr error
+				select {
+				case <-f.done:
+				case <-ctx.Done():
+					// This request gives up; the shared fetch is detached and carries on for the others.
+					werr = fmt.Errorf("%w: waiting for a fetch already in flight: %w", ErrSubjectTokenUnverifiable, ctx.Err())
+				}
+				c.subjectWaiters.Add(-1)
+				if werr != nil {
+					return nil, werr
+				}
+				mayWait = false
+				continue // re-read once
+			}
+			c.mu.Unlock()
+			return nil, retryAfter(subjectTokenRefetchInterval - now.Sub(f.startedAt))
+		}
+		if c.subjectPerTenant[g.Tenant] >= c.perTenantLimit() || len(c.subjectFetches) >= c.globalLimit() {
+			after := time.Duration(0)
+			if now.Sub(c.subjectSweepAt) >= subjectSweepEvery {
+				after = c.sweepSubjectFetches(now, g.Tenant)
+			}
+			if c.subjectPerTenant[g.Tenant] >= c.perTenantLimit() {
+				c.mu.Unlock()
+				return nil, retryAfter(after) // this tenant only
+			}
+			if len(c.subjectFetches) >= c.globalLimit() {
+				c.mu.Unlock()
+				return nil, unverifiable("the fetch state is full")
+			}
+		}
+		f = &subjectFetch{startedAt: now, done: make(chan struct{})}
+		c.subjectFetches[k] = f
+		c.subjectPerTenant[g.Tenant]++
+		c.mu.Unlock()
+		defer close(f.done)
+
+		return p.fetchSubjectKeys(ctx, g, iss, disc, e, docFresh, allowHost)
+	}
+	return nil, unverifiable("the issuer's keys changed while they were being read")
+}
+
+// fetchSubjectKeys does the (reserved) fetch. e is the entry as read under the reservation and docFresh says
+// whether its discovery document may be reused. It runs under a context detached from the request that
+// started it, with its own timeout: other requests share it, and one client hanging up must not cancel it
+// and spend the budget on a fetch that never finished. WithoutCancel keeps the context's values, so the
+// tenant the dial guard reads is still there as the second layer behind the explicit pre-check.
+func (p *Plugin) fetchSubjectKeys(ctx context.Context, g SubjectTokenGrant, iss, disc string, e *subjectIssuerEntry, docFresh bool,
+	allowHost func(context.Context, string) (bool, error)) (*subjectIssuerEntry, error) {
+
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subjectTokenFetchTimeout)
+	defer cancel()
+	client := *p.httpClient
+	client.CheckRedirect = refuseRedirect
+	c := p.cache()
+
+	jwksURI := ""
+	if docFresh {
+		jwksURI = e.jwksURI // its host was pre-checked before this fetch was reserved
+	} else {
+		var doc discoveryDoc
+		if err := p.getSubjectJSON(fctx, &client, disc, &doc); err != nil {
+			return nil, unverifiable("discovery: %v", err)
+		}
+		if normaliseIssuer(doc.Issuer) != iss {
+			return nil, unverifiable("the discovery document declares a different issuer")
+		}
+		ju, err := url.Parse(doc.JWKSURI)
+		if err != nil || ju.Scheme != "https" || ju.Hostname() == "" {
+			return nil, unverifiable("the discovery document names no usable jwks_uri")
+		}
+		jwksURI = doc.JWKSURI
+		// Cache the validated document on its own, before the JWKS host is asked about: a refusal then costs
+		// no further request for any tenant until the document ages out.
+		c.mu.Lock()
+		now := c.now()
+		fresh := &subjectIssuerEntry{jwksURI: jwksURI, jwksHost: ju.Hostname(), docAt: now}
+		if old := c.subjectIssuers[iss]; old != nil && old.jwksURI == jwksURI {
+			fresh.byKid, fresh.all, fresh.keysAt = old.byKid, old.all, old.keysAt
+		}
+		c.putSubjectIssuer(iss, fresh, now)
+		c.mu.Unlock()
+		if err := checkSubjectHost(fctx, allowHost, ju.Hostname()); err != nil {
+			return nil, err
+		}
+	}
+
+	byKid, all, err := p.fetchJWKSKeyed(fctx, &client, jwksURI)
+	if err != nil {
+		return nil, unverifiable("%v", err)
+	}
+
+	// Attach the keys only to the document they came from. A concurrent refresh may have replaced the entry
+	// with one naming another jwks_uri, or the issuer cap may have evicted it; either way the keys are not
+	// paired with a document that another allowlist check was asked about, and the answer is 503.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.subjectIssuers[iss]
+	if cur == nil || cur.jwksURI != jwksURI {
+		return nil, unverifiable("the issuer's discovery document changed while its keys were being fetched")
+	}
+	next := *cur
+	next.byKid, next.all, next.keysAt = byKid, all, c.now()
+	c.subjectIssuers[iss] = &next
+	return &next, nil
+}
+
+// verifySubjectClaims verifies the token against an entry's keys and the grant.
+func (p *Plugin) verifySubjectClaims(rawToken string, e *subjectIssuerEntry, g SubjectTokenGrant, iss string) (VerifiedSubject, error) {
+	c := p.cache()
+	claims := &jwt.RegisteredClaims{}
+	_, err := jwt.ParseWithClaims(rawToken, claims,
+		func(t *jwt.Token) (any, error) {
+			if kid, _ := t.Header["kid"].(string); kid != "" {
+				pub, ok := e.byKid[kid]
+				if !ok {
+					return nil, errors.New("the token's kid is not one of the issuer's keys")
+				}
+				return pub, nil
+			}
+			return e.all, nil
+		},
+		jwt.WithValidMethods(validMethods),
+		jwt.WithAudience(g.Audience),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithLeeway(subjectTokenSkew),
+		// The same clock as the budget and the age check below, so a test that moves it moves all three.
+		jwt.WithTimeFunc(c.now),
+		// NOT jwt.WithIssuer: it compares exactly, and iss is normalised (the trailing slash trimmed), so an
+		// IdP whose iss ends in "/" would never verify. The comparison below is on normalised values.
+	)
+	if err != nil {
+		return VerifiedSubject{}, rejected("%v", err)
+	}
+	if normaliseIssuer(claims.Issuer) != iss {
+		return VerifiedSubject{}, rejected("the token's issuer is not the grant's")
+	}
+	if claims.IssuedAt == nil {
+		return VerifiedSubject{}, rejected("the token has no iat")
+	}
+	if c.now().Sub(claims.IssuedAt.Time) > g.MaxAge+subjectTokenSkew {
+		return VerifiedSubject{}, rejected("the token is older than the grant allows")
+	}
+	if !validSubject(claims.Subject) {
+		return VerifiedSubject{}, rejected("the token's sub is empty, too long or not printable ASCII")
+	}
+	return VerifiedSubject{Issuer: iss, Subject: claims.Subject}, nil
+}
+
+// validSubject: 1 to 255 bytes, every one printable ASCII. The subject is recorded in the history and read by
+// workflow code, so it must not carry a newline, a NUL or a control byte.
+func validSubject(sub string) bool {
+	if sub == "" || len(sub) > maxSubjectLen {
+		return false
+	}
+	for i := 0; i < len(sub); i++ {
+		if sub[i] < 0x20 || sub[i] > 0x7E {
+			return false
+		}
+	}
+	return true
 }

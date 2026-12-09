@@ -120,7 +120,7 @@ func (f *keysFixture) tenant() uuid.UUID {
 
 func (f *keysFixture) mint(tid uuid.UUID, desc string, exp *time.Time) (TenantKey, string) {
 	f.t.Helper()
-	k, secret, err := f.ts.MintKey(context.Background(), tid, desc, exp)
+	k, secret, err := f.ts.MintKey(context.Background(), tid, desc, exp, nil)
 	if err != nil {
 		f.t.Fatalf("MintKey on %s: %v", f.dialect, err)
 	}
@@ -240,7 +240,7 @@ func TestATenantCannotRevokeOrSeeAnotherTenantsKeys(t *testing.T) {
 				t.Error("B's listing includes A's key")
 			}
 			// A tenant that does not exist cannot mint.
-			if _, _, err := f.ts.MintKey(ctx, uuid.New(), "x", nil); !errors.Is(err, ErrTenantNotFound) {
+			if _, _, err := f.ts.MintKey(ctx, uuid.New(), "x", nil, nil); !errors.Is(err, ErrTenantNotFound) {
 				t.Errorf("minting for an unknown tenant = %v, want ErrTenantNotFound", err)
 			}
 		})
@@ -355,7 +355,7 @@ func TestConcurrentMintsCannotPassTheLiveKeyCap(t *testing.T) {
 					go func(i int) {
 						defer wg.Done()
 						<-start
-						_, _, errs[i] = f.ts.MintKey(context.Background(), tid, "racer", nil)
+						_, _, errs[i] = f.ts.MintKey(context.Background(), tid, "racer", nil, nil)
 					}(i)
 				}
 				close(start)
@@ -408,14 +408,14 @@ func TestATenantCannotHoldMoreThanTheLiveKeyCap(t *testing.T) {
 			for i := live; i < MaxLiveTenantKeys; i++ {
 				last, _ = f.mint(tid, "fill", nil)
 			}
-			if _, _, err := f.ts.MintKey(ctx, tid, "one too many", nil); !errors.Is(err, ErrKeyLimit) {
+			if _, _, err := f.ts.MintKey(ctx, tid, "one too many", nil, nil); !errors.Is(err, ErrKeyLimit) {
 				t.Fatalf("minting past the cap = %v, want ErrKeyLimit", err)
 			}
 			// Revoking one frees a slot; an expired key never counted.
 			if _, err := f.ts.RevokeKey(ctx, tid, last.KeyID, false); err != nil {
 				t.Fatal(err)
 			}
-			if _, secret, err := f.ts.MintKey(ctx, tid, "after a revoke", nil); err != nil {
+			if _, secret, err := f.ts.MintKey(ctx, tid, "after a revoke", nil, nil); err != nil {
 				t.Errorf("minting after a revoke freed a slot: %v", err)
 			} else {
 				_ = secret

@@ -91,8 +91,10 @@ func (*fakeTx) Rollback() error { return nil }
 // (they mutate the store).
 func (c *fakeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	switch {
-	case strings.Contains(query, "SELECT tenant_id, key_id FROM admin.tenant_api_keys") ||
-		strings.Contains(query, "SELECT tenant_id, key_id FROM tenant_api_keys"):
+	// The resolve statement is ONE statement: the key, the tenant and the act_on_behalf grant come back in
+	// a single row (cleat#4514 S3). Match its stable prefix, and keep it one statement -- do not add a
+	// two-column statement back to satisfy this fake.
+	case strings.Contains(query, "SELECT tenant_id, key_id, act_on_behalf"):
 		c.store.mu.RLock()
 		defer c.store.mu.RUnlock()
 		return c.queryTenantLookup(args)
@@ -125,9 +127,13 @@ func (c *fakeConn) ExecContext(_ context.Context, query string, args []driver.Na
 // Query implementations
 // ---------------------------------------------------------------------------
 
+var resolveColumns = []string{"tenant_id", "key_id", "act_on_behalf", "on_behalf_issuer", "on_behalf_audience", "on_behalf_max_age_seconds"}
+
 // queryTenantLookup handles:
 //
-//	SELECT tenant_id, key_id FROM tenant_api_keys WHERE key_hash = $1 AND disabled_at IS NULL
+//	SELECT tenant_id, key_id, act_on_behalf, ... FROM tenant_api_keys WHERE key_hash = $1 AND disabled_at IS NULL
+//
+// The four grant columns come back NULL (a key with no grant), which is what every key in this fake is.
 func (c *fakeConn) queryTenantLookup(args []driver.NamedValue) (driver.Rows, error) {
 	keyHash, err := argBytes(args, 1)
 	if err != nil {
@@ -137,11 +143,11 @@ func (c *fakeConn) queryTenantLookup(args []driver.NamedValue) (driver.Rows, err
 	key, ok := c.store.apiKeys[hashHex]
 	if !ok || key.disabledAt != nil {
 		// Return empty rows → Next() returns io.EOF → sql.ErrNoRows
-		return &fakeRows{columns: []string{"tenant_id", "key_id"}}, nil
+		return &fakeRows{columns: resolveColumns}, nil
 	}
 	return &fakeRows{
-		columns: []string{"tenant_id", "key_id"},
-		data:    [][]driver.Value{{key.tenantID, key.keyID}},
+		columns: resolveColumns,
+		data:    [][]driver.Value{{key.tenantID, key.keyID, nil, nil, nil, nil}},
 	}, nil
 }
 
