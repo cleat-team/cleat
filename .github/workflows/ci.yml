@@ -892,19 +892,19 @@ jobs:
       # optional: a classifier that said "fine" for every input would pass the real check silently forever.
       #
       # The file list comes from the pull-request files API, not `git diff base...HEAD`: this checkout has no merge base to diff against. The body
-      # is attacker-controlled text and is only ever DATA: a pull_request run takes it from the environment and a merge-queue run fetches it from the
-      # API straight into a file, and neither is interpolated into the script. The queue's event carries no body, but the `changelog-edit:` escape
+      # is attacker-controlled text and is only ever DATA: both a pull_request run and a merge-queue run fetch it from the
+      # API straight into a file, and neither is interpolated into the script. The pull_request run took it from the event payload until cleat#4876: a
+      # re-run replays that payload, so a body edited after the run was created could not be seen. The queue's event carries no body, but the `changelog-edit:` escape
       # lives only in the body, so a queue run that did not read it refused every direct CHANGELOG.md edit the pull request had legitimately declared
       # (cleat#4370, the first PR to use the escape). A fetch that fails is a failed check, exit 2, and never "a PR with no escape". The queue's ref
       # names no branch either, so the release/* and hotfix/* exemption needs the head ref read the same way (cleat#4374): into a variable, passed as
       # `--branch="$X"` so a name that begins with `-` cannot be read as an option, and never evaluated. The exemption is by branch NAME, here and on a
-      # pull_request run alike. scripts/check-changelog-fragments.py --self-test runs THIS step against a stand-in `gh`, in the queue cases, a
+      # pull_request run alike. scripts/check-changelog-fragments.py --self-test runs THIS step against a stand-in `gh`, in the queue and pull_request cases, a
       # hostile body and a hostile branch name.
       - name: Changelog fragment guard
         if: always() && (needs.edit-gate.outputs.skip != 'true')
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_BODY: ${{ github.event.pull_request.body }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
@@ -915,7 +915,12 @@ jobs:
           python3 scripts/fold-changelog.py --self-test
           if [ "$EVENT_NAME" = "pull_request" ]; then
             gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" --jq '.[] | [.status, .filename] | @tsv' > /tmp/changed-files.tsv
-            printf '%s' "$PR_BODY" > /tmp/pr-body.txt
+            # The body is read from the API, not the event: a re-run replays the event as it was created, so a body edited since would never be seen (cleat#4876).
+            rm -f /tmp/pr-body.txt
+            if ! gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""' > /tmp/pr-body.txt; then
+              echo "UNMEASURED: could not read the PR body of #${PR_NUMBER} from the API. This is a failure of the check, not a finding about the PR." >&2
+              exit 2
+            fi
             python3 scripts/check-changelog-fragments.py --files-file /tmp/changed-files.tsv --body-file /tmp/pr-body.txt --branch "$HEAD_REF" --pr-number "$PR_NUMBER"
           elif [ "$EVENT_NAME" = "merge_group" ] && QN=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import importlib.util as u; s=u.spec_from_file_location("g", "scripts/check-changelog-fragments.py"); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.pr_number_from_queue_ref(sys.argv[1]) or "")' "$QUEUE_REF") && [ -n "$QN" ]; then
             # The queue's run has no pull_request payload and no body, but its ref names the PR (QN is digits only): read its files AND ITS BODY from

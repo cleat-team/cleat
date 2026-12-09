@@ -52,7 +52,7 @@ The reason is required. The guard prints which files it counted as shipped when 
 
 The one other exception is correcting an entry that already exists (a typo, a duplicate): put `changelog-edit: <reason>` on a line of its own in the PR body.
 
-In a merge-queue run the PR body is not available, so rules 1 and 2 run and rule 3 is reported as `checked on the pull request`.
+CI fetches the PR body from the API on both the pull_request and the merge-queue path, so all three rules run there. Only `--no-body` (a caller with no body) reports rule 3 as `checked on the pull request`.
 
 ## Grandfathered PRs (temporary)
 
