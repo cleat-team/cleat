@@ -42,10 +42,9 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 
 # Examples this job does not run, as "dir<TAB>reason" lines.
 #
-# EMPTY as of cleat#1854: the Python toolchain is now installed in the job
-# above, so the last two entries -- both Python examples, excluded only
-# because nothing here could build them -- are gone. All 10 documented
-# examples run.
+# Emptied by cleat#1854: the Python toolchain was installed in the job, and the last two entries -- both Python examples, excluded only because
+# nothing here could build them -- were deleted. Two entries were added after that, both BUILT ELSEWHERE, and they are the only
+# ones today.
 #
 # TWO KINDS OF REASON, and they are not interchangeable. An entry may be here
 # because the documented command is BROKEN (an issue against the product), or
@@ -56,17 +55,167 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 # NOT an associative array: macOS ships bash 3.2, which has none, and a script
 # the author cannot run locally is how this job would come to be trusted without
 # being exercised -- which is the failure this whole file exists to prevent.
-# KNOWN_BROKEN is the only exclusion this script has, and examples/ts-workflow is NOT broken: it is built elsewhere. The entry's
-# text says so first, so the SKIP line is not read as a defect. It is here because THIS JOB cannot run its documented command: `cleat
-# build --target ts` needs Node, a pinned Javy and a wasm32-wasip1 Rust toolchain, and this job installs none of them. The
-# command IS run, on every pull request that touches the example, by examples/ts-workflow/workflow.test.ts in the
-# TypeScript tier-2 job (typescript-tier2.yml), which has the toolchain. Delete this entry if this job ever gains it.
-KNOWN_BROKEN="examples/ts-workflow\tBUILT ELSEWHERE, NOT BROKEN: the command works, and typescript-tier2.yml runs it via examples/ts-workflow/workflow.test.ts on every PR that touches the example. THIS JOB has no Node, Javy or wasm32-wasip1 toolchain and is deliberately not given one (it runs on many PRs)\nexamples/rust-workflow\tBUILT ELSEWHERE, NOT BROKEN: the command works, and TestRustExampleEntryPointResolutionLive (cmd/cleat/rust_entry_point_resolution_live_test.go) builds this example in the test-go cleat leg of ci.yml, which installs the wasm32-unknown-unknown target. THIS JOB installs only Go, Python and Java, so cleat build --target rust fails here with the missing-target error. Delete this entry if this job ever gains that target (cleat#4527)"
+#
+# A BUILT ELSEWHERE ENTRY IS A CLAIM ABOUT ANOTHER PLACE, AND THIS JOB CHECKS THE PLACE, NOT THE BUILD. (cleat#4012.) Both entries say the documented
+# command is run by a test in another job, which has a toolchain this job is deliberately not given (it runs on many PRs). Until cleat#4012
+# those entries were only printed: delete the other job, rename its test, comment out its step, or point its test at another target, and this
+# script went on reporting the same skip. So an entry whose reason contains "BUILT ELSEWHERE" must have rows in the wiring table below, every row
+# is checked on every run, and a row that no longer holds is a TRIPWIRE: it names the entry and exits 1. An entry that says BUILT ELSEWHERE and
+# has no rows is a tripwire too, because a claim nothing checks is the thing this exists to prevent.
+#
+# WHAT THIS CAN AND CANNOT SAY. It checks that the named files exist and carry the named lines uncommented. It does NOT check that the other
+# job ran, passed, was not skipped, or is required (typescript-tier2.yml says it is not). Every checked skip therefore says "the build was not"
+# run, and the summary counts them as "wiring checked", never as built. An entry with no BUILT ELSEWHERE claim and no rows (a known-broken
+# example, say) is printed as NOTHING CHECKED and counted that way.
+#
+# Delete an entry, and its wire rows, if this job ever gains the toolchain: STALE WIRING fails a row set with no entry.
+KNOWN_BROKEN="examples/ts-workflow\tBUILT ELSEWHERE, NOT RUN HERE: typescript-tier2.yml runs examples/ts-workflow/workflow.test.ts, which runs this command, on pull requests that touch the example. That job is NOT a required check (its own header), so its failure blocks no merge. THIS JOB has no Node, Javy or wasm32-wasip1 toolchain and is deliberately not given one (it runs on many PRs). The wiring is checked below; the build is not.\nexamples/rust-workflow\tBUILT ELSEWHERE, NOT RUN HERE: TestRustExampleEntryPointResolutionLive (cmd/cleat/rust_entry_point_resolution_live_test.go) builds this example in the test-go cleat leg of ci.yml, which installs the wasm32-unknown-unknown target. THIS JOB installs only Go, Python and Java, so cleat build --target rust fails here with the missing-target error. Delete this entry if this job ever gains that target (cleat#4527). The wiring is checked below; the build is not."
 
 known_broken_reason() {
   printf '%b\n' "$KNOWN_BROKEN" | while IFS="$(printf '\t')" read -r d reason; do
     [ "$d" = "$1" ] && printf '%s' "$reason"
   done
+}
+
+# THE WIRING TABLE: one row per thing a BUILT ELSEWHERE entry relies on. dir<TAB>kind<TAB>file<TAB>text.
+#
+# Read back with IFS=<tab>, and tab is IFS WHITESPACE, so an empty field anywhere but the last would collapse and shift the columns. Only `text`
+# may be empty, and only as the last field. Each `wire` call is one physical line starting `wire examples/<dir> ` at column 0, which is what the
+# self-test edits by. No backslash in any text: nothing here goes through printf %b, and a fixed-string match is what a row means.
+#
+# Kinds (all matching is FIXED-STRING, never a regex; `text` may contain @TARGET@, replaced by the --target in the example's README command):
+#   file          <file> is tracked by git and exists                                             (text unused)
+#   line          some UNCOMMENTED line of <file> contains text
+#   cmdline       as `line`, and the same line also contains `node --test `
+#   decl          some line of <file> STARTS with text, at column 0 (so `test.skip(` is not `test(`)
+#   under=<key>   inside the first `<key>:` block of <file>, some uncommented line contains text
+#   absent        NO line of <file>, after leading whitespace and an optional `- `, starts with text. Comments are NOT skipped: `//go:build` is one
+# An unrecognised kind FAILS (a typo in a row must not switch its check off).
+# A comment is a line whose first non-blank characters are `//` (.ts, .go) or `#` (anything else).
+WIRING=""
+wire() { WIRING+="$(printf '%s\t%s\t%s\t%s' "$1" "$2" "$3" "$4")"$'\n'; }
+
+wire examples/ts-workflow   file               .github/workflows/typescript-tier2.yml ''
+wire examples/ts-workflow   under=pull_request .github/workflows/typescript-tier2.yml 'examples/ts-workflow/**'
+wire examples/ts-workflow   cmdline            .github/workflows/typescript-tier2.yml 'examples/ts-workflow/workflow.test.ts'
+wire examples/ts-workflow   absent             .github/workflows/typescript-tier2.yml 'if: false'
+# shellcheck disable=SC2016  # a fixed string: the `${{` is GitHub's expression syntax, not a shell expansion
+wire examples/ts-workflow   absent             .github/workflows/typescript-tier2.yml 'if: ${{ false }}'
+wire examples/ts-workflow   file               examples/ts-workflow/workflow.test.ts ''
+wire examples/ts-workflow   decl               examples/ts-workflow/workflow.test.ts 'test('
+wire examples/ts-workflow   line               examples/ts-workflow/workflow.test.ts '"--target", "@TARGET@"'
+wire examples/ts-workflow   line               examples/ts-workflow/workflow.test.ts 'examples/ts-workflow/'
+wire examples/rust-workflow file               cmd/cleat/rust_entry_point_resolution_live_test.go ''
+wire examples/rust-workflow absent             cmd/cleat/rust_entry_point_resolution_live_test.go '//go:build'
+wire examples/rust-workflow absent             cmd/cleat/rust_entry_point_resolution_live_test.go '// +build'
+wire examples/rust-workflow decl               cmd/cleat/rust_entry_point_resolution_live_test.go 'func TestRustExampleEntryPointResolutionLive('
+wire examples/rust-workflow line               cmd/cleat/rust_entry_point_resolution_live_test.go '"--target", "@TARGET@"'
+wire examples/rust-workflow line               cmd/cleat/rust_entry_point_resolution_live_test.go '"rust-workflow"'
+wire examples/rust-workflow line               .github/workflows/ci.yml 'targets: wasm32-unknown-unknown'
+
+# wire_awk <program> <kind-arg> <file> <text> [also]: runs one fixed-string scan, prints what the program prints. The text goes through ENVIRON
+# and not `awk -v`, which would process backslash escapes in it.
+wire_awk() {
+  W_TEXT="$4" W_ALSO="${5:-}" W_KEY="$2" W_CMT="$(wire_comment "$3")" awk "$1" "$3"
+}
+wire_comment() {
+  case "$1" in
+    *.ts|*.go) printf '%s' '//' ;;
+    *) printf '%s' '#' ;;
+  esac
+}
+
+# shellcheck disable=SC2016  # awk programs: `$0` is awk's, and the single quotes are what keep the shell from expanding it
+AWK_LINE='
+BEGIN { t = ENVIRON["W_TEXT"]; c = ENVIRON["W_CMT"]; x = ENVIRON["W_ALSO"] }
+{ s = $0; sub(/^[ \t]+/, "", s); if (index(s, c) == 1) next
+  if (index($0, t) > 0 && (x == "" || index($0, x) > 0)) { print NR; exit } }'
+# shellcheck disable=SC2016  # as above
+AWK_DECL='BEGIN { t = ENVIRON["W_TEXT"] } index($0, t) == 1 { print NR; exit }'
+# shellcheck disable=SC2016  # as above
+AWK_ABSENT='
+BEGIN { t = ENVIRON["W_TEXT"] }
+{ s = $0; sub(/^[ \t]+/, "", s); if (index(s, "- ") == 1) s = substr(s, 3)
+  if (index(s, t) == 1) { print NR; exit } }'
+# The block of <key>: starts at the first uncommented line whose stripped form is exactly `<key>:` (a trailing comment is allowed) and ends at the
+# next non-blank, uncommented line indented no deeper than it. Prints the line number of the first hit, NOKEY if there is no such key, else nothing.
+# shellcheck disable=SC2016  # as above
+AWK_UNDER='
+BEGIN { t = ENVIRON["W_TEXT"]; k = ENVIRON["W_KEY"]; c = ENVIRON["W_CMT"]; inb = 0; seen = 0 }
+{ s = $0; sub(/^[ \t]+/, "", s)
+  if (s == "" || index(s, c) == 1) next
+  ind = length($0) - length(s)
+  if (!inb) {
+    h = s; sub(/[ \t]+#.*$/, "", h); sub(/[ \t]+$/, "", h)
+    if (h == k ":") { inb = 1; seen = 1; kind = ind }
+    next
+  }
+  if (ind <= kind) exit
+  if (index($0, t) > 0) { print NR; exit } }
+END { if (!seen) print "NOKEY" }'
+
+WV_STATE="" WV_LINES=""
+wv_ok()  { WV_LINES+="      ok      $1"$'\n'; }
+wv_bad() { WV_LINES+="      $1"$'\n'; WV_BAD=1; }
+
+# wiring_verdict <dir> <target> <reason>: sets WV_STATE to wired | unwired | tripwire and WV_LINES to one line per row. Globals, not a
+# subshell, so the caller reads both. EVERY row is evaluated (no early stop), so the output names everything that moved.
+wiring_verdict() {
+  local dir=$1 target=$2 reason=$3 rd rk rf rt text n any=0
+  WV_STATE="" WV_LINES="" WV_BAD=0
+  while IFS=$'\t' read -r rd rk rf rt; do
+    [[ -n $rd && $rd == "$dir" ]] || continue
+    any=1
+    text=$rt
+    if [[ $text == *@TARGET@* ]]; then
+      if [[ -z $target ]]; then
+        wv_bad "MISSING the README command names no --target, so $rf cannot be matched to it"
+        continue
+      fi
+      text=${text//@TARGET@/$target}
+    fi
+    # Presence is checked per row, so a missing file is the message for every row that names it (grep or awk erroring on a missing file is never it).
+    if ! { git ls-files --error-unmatch -- "$rf" >/dev/null 2>&1 && [[ -f $rf ]]; }; then
+      wv_bad "MISSING $rf does not exist (or is not tracked)"
+      continue
+    fi
+    case "$rk" in
+      file)
+        wv_ok "$rf is tracked and present" ;;
+      line)
+        n="$(wire_awk "$AWK_LINE" "" "$rf" "$text")"
+        if [[ -n $n ]]; then wv_ok "$rf:$n $text"; else wv_bad "MISSING no uncommented line in $rf contains $text"; fi ;;
+      cmdline)
+        n="$(wire_awk "$AWK_LINE" "" "$rf" "$text" "node --test ")"
+        if [[ -n $n ]]; then wv_ok "$rf:$n $text"; else wv_bad "MISSING no uncommented 'node --test' line in $rf runs $text"; fi ;;
+      decl)
+        n="$(wire_awk "$AWK_DECL" "" "$rf" "$text")"
+        if [[ -n $n ]]; then wv_ok "$rf:$n $text"; else wv_bad "MISSING $rf has no line starting $text"; fi ;;
+      under=?*)
+        n="$(wire_awk "$AWK_UNDER" "${rk#under=}" "$rf" "$text")"
+        if [[ $n == NOKEY ]]; then wv_bad "MISSING $rf has no '${rk#under=}:' key"
+        elif [[ -n $n ]]; then wv_ok "$rf:$n $text"
+        else wv_bad "MISSING no uncommented line in the '${rk#under=}:' block of $rf contains $text"; fi ;;
+      absent)
+        n="$(wire_awk "$AWK_ABSENT" "" "$rf" "$text")"
+        if [[ -n $n ]]; then wv_bad "PRESENT $rf:$n starts with $text, which turns off what this entry relies on"
+        else wv_ok "$rf has no line starting $text"; fi ;;
+      *)
+        wv_bad "MISSING unrecognised wire kind '$rk' for $rf (a typo in a row must not switch its check off)" ;;
+    esac
+  done <<<"$WIRING"
+  if (( any == 0 )); then
+    if [[ $reason == *"BUILT ELSEWHERE"* ]]; then
+      WV_STATE=tripwire
+      WV_LINES="      MISSING the entry says BUILT ELSEWHERE but names no wiring to check; add wire rows for it or drop the claim"$'\n'
+    else
+      WV_STATE=unwired
+    fi
+  elif (( WV_BAD == 1 )); then
+    WV_STATE=tripwire
+  else
+    WV_STATE=wired
+  fi
 }
 
 CLEAT_BIN="${CLEAT_BIN:-$(pwd)/.bin/cleat}"
@@ -129,9 +278,11 @@ backoff_wait() {
 }
 TRANSIENT_FETCH='Received status code (429|5[0-9][0-9])|Could not find [^[:space:]]+:[^[:space:]]+:[^[:space:]]+'
 
-examined=0 built=0 failed=0 skipped=0
+examined=0 built=0 failed=0 skipped=0 wired=0 unwired=0 tripwires=0
 declare -a FAILURES=()
 declare -a RETRIED=()
+# Comma-joined lists for the closing block; EXAMINED_DIRS is space-delimited at both ends, for a membership test.
+WIRED_DIRS="" UNWIRED_DIRS="" TRIPWIRE_DIRS="" EXAMINED_DIRS=" "
 
 while IFS= read -r readme; do
   dir="$(dirname "$readme")"
@@ -141,12 +292,26 @@ while IFS= read -r readme; do
   cmd="$(grep -m1 -oE '(^|\$ )cleat build[^`]*' "$readme" | sed 's/^\$ //' | sed 's/[[:space:]]*$//')"
   [[ -z "$cmd" ]] && continue
   examined=$((examined + 1))
+  EXAMINED_DIRS+="$dir "
 
   reason="$(known_broken_reason "$dir")"
   if [[ -n "$reason" ]]; then
-    echo "SKIP  $dir"
+    # The README command's own --target, which a BUILT ELSEWHERE row may require the other place to build.
+    target="$(sed -nE 's/.*--target[ =]([^ ]+).*/\1/p' <<<"$cmd")"
+    wiring_verdict "$dir" "$target" "$reason"
+    case "$WV_STATE" in
+      wired)
+        echo "SKIP  $dir  (BUILT ELSEWHERE, NOT RUN HERE: the other place's wiring was checked; the build was not)"
+        wired=$((wired + 1)); skipped=$((skipped + 1)); WIRED_DIRS="${WIRED_DIRS:+$WIRED_DIRS, }$dir" ;;
+      unwired)
+        echo "SKIP  $dir  (NOTHING CHECKED by this job: a known-broken example, or an entry that names no other place)"
+        unwired=$((unwired + 1)); skipped=$((skipped + 1)); UNWIRED_DIRS="${UNWIRED_DIRS:+$UNWIRED_DIRS, }$dir" ;;
+      *)
+        echo "TRIPWIRE $dir: the entry says it is BUILT ELSEWHERE, and the place it names no longer shows it"
+        tripwires=$((tripwires + 1)); TRIPWIRE_DIRS="${TRIPWIRE_DIRS:+$TRIPWIRE_DIRS, }$dir" ;;
+    esac
     echo "      $reason"
-    skipped=$((skipped + 1))
+    printf '%s' "$WV_LINES"
     continue
   fi
 
@@ -209,11 +374,18 @@ while IFS= read -r readme; do
 done < <(git ls-files 'examples/*/README.md')
 
 echo
-echo "examples with a documented build: $examined   built: $built   skipped: $skipped   failed: $failed   needed a retry: ${#RETRIED[@]}"
+echo "examples with a documented build: $examined   built: $built   skipped: $skipped (build NOT run here: wiring checked $wired, nothing checked $unwired)   tripwires: $tripwires   failed: $failed   needed a retry: ${#RETRIED[@]}"
 if (( ${#RETRIED[@]} > 0 )); then
   echo "RETRIED and then built (a transient dependency fetch failed; not a clean run for these):"
   printf '  %s\n' "${RETRIED[@]}"
 fi
+# Which kind of skip each one was, one line per non-empty kind. Never empty, so a reader of the last lines always learns which.
+if [[ -z $WIRED_DIRS && -z $UNWIRED_DIRS && -z $TRIPWIRE_DIRS ]]; then
+  echo "skipped examples: none"
+fi
+[[ -n $WIRED_DIRS ]] && echo "built elsewhere, NOT run by this job, wiring checked: $WIRED_DIRS"
+[[ -n $UNWIRED_DIRS ]] && echo "skipped with NOTHING checked by this job (a known-broken example, or an entry that names no other place): $UNWIRED_DIRS"
+[[ -n $TRIPWIRE_DIRS ]] && echo "tripwired (counted in neither; see below): $TRIPWIRE_DIRS"
 
 # A run that examined nothing is a broken check, not a clean tree. Ten READMEs
 # document a build today; a scan finding none means the pattern or the path
@@ -233,7 +405,33 @@ while IFS="$(printf '\t')" read -r d _; do
     echo "STALE EXCLUSION: $d is listed in KNOWN_BROKEN but has no README.md; delete the entry." >&2
     exit 1
   fi
+  # An entry for an example whose README no longer documents a build is never evaluated by the loop above (it `continue`s before the
+  # reason is read), so its wiring would stop being checked while the entry stayed. cleat#4012.
+  if [[ $EXAMINED_DIRS != *" $d "* ]]; then
+    echo "STALE EXCLUSION: $d is listed in KNOWN_BROKEN but its README documents no cleat build, so this job never evaluates the entry; delete it." >&2
+    exit 1
+  fi
 done < <(printf '%b\n' "$KNOWN_BROKEN")
+
+# Wire rows for a directory with no entry check nothing and read as if they did.
+while IFS=$'\t' read -r wd _; do
+  [[ -z $wd ]] && continue
+  if [[ -z "$(known_broken_reason "$wd")" ]]; then
+    echo "STALE WIRING: $wd has wire rows but no KNOWN_BROKEN entry; delete them." >&2
+    exit 1
+  fi
+done <<<"$WIRING"
+
+rc=0
+if (( tripwires > 0 )); then
+  echo >&2
+  echo "These KNOWN_BROKEN entries say BUILT ELSEWHERE, and the place they name no longer shows it:" >&2
+  echo "  $TRIPWIRE_DIRS" >&2
+  echo >&2
+  echo "Restore the named place, correct the entry's wire rows to where it moved, or delete the entry so this job" >&2
+  echo "builds the example. Do not delete the wire rows to make this pass." >&2
+  rc=1
+fi
 
 if (( failed > 0 )); then
   echo >&2
@@ -242,5 +440,6 @@ if (( failed > 0 )); then
   echo >&2
   echo "Fix the command, fix the build, or add the example to KNOWN_BROKEN with the" >&2
   echo "issue that tracks it. Do not delete the documented command." >&2
-  exit 1
+  rc=1
 fi
+exit "$rc"
