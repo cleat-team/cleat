@@ -156,42 +156,96 @@ func TestAnalyze_InvalidPackageNoEntryPoints(t *testing.T) {
 		return
 	}
 
-	// Create a temp Go package with no entry points, inside the module
-	// so that packages.Load can find go.mod.
+	// The temp package is its own module in t.TempDir(), outside the source
+	// tree, so a killed or timed-out run cannot leave it under cmd/cleat/ for
+	// a whole-tree `git add` to pick up (cleat#4744; PR #4743 carried one).
 	_, filename, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot determine test file path")
 	}
-	pkgDir := filepath.Dir(filename) // cmd/cleat/
+	pkgDir := filepath.Dir(filename) // cmd/cleat/: read only, to prove it is untouched
 
-	tempDir, err := os.MkdirTemp(pkgDir, "test_noep_*")
+	// Baseline FIRST, before this test creates anything, so that a regression
+	// that builds the package under cmd/cleat/ again shows up as a new entry.
+	// Only the top-level names are compared.
+	before := dirEntryNames(t, pkgDir)
+
+	// os.Executable, not os.Args[0]: under `go test -c` Args[0] is relative,
+	// and cmd.Dir below would resolve it from the temp directory.
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(tempDir)
 
-	// Write a valid Go file with no entry points (no HostCalls import).
-	goFile := filepath.Join(tempDir, "noep.go")
-	content := `package noep
-
-func DoNothing(x int) int { return x }
-`
-	if err := os.WriteFile(goFile, []byte(content), 0644); err != nil {
+	// macOS: t.TempDir() is under /var -> /private/var, and `go list` refuses
+	// the unresolved path as outside the main module.
+	tempDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAnalyze_InvalidPackageNoEntryPoints$")
+	// A valid module with one Go file and no entry points (no HostCalls import).
+	files := map[string]string{
+		"go.mod":  "module noep\n\ngo 1.21\n",
+		"noep.go": "package noep\n\nfunc DoNothing(x int) int { return x }\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(tempDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// -test.short: TestMain skips building the cleat binary, which this child
+	// never uses and which would otherwise `go build .` in cmd.Dir.
+	cmd := exec.Command(exe, "-test.run=^TestAnalyze_InvalidPackageNoEntryPoints$", "-test.short")
+	// Run inside the temp module, with GOWORK=off: from under the repo, or
+	// from a TMPDIR inside any go.work tree, the workspace rejects a module
+	// that is not one of its members.
+	cmd.Dir = tempDir
 	cmd.Env = append(os.Environ(),
+		"GOWORK=off",
 		"TEST_ANALYZE_NO_EP=1",
 		"TEST_ANALYZE_NO_EP_PATH="+tempDir,
 	)
 	out, err := cmd.CombinedOutput()
+
+	// Before any t.Fatal below, and before t.TempDir's cleanup runs.
+	if created := newNames(before, dirEntryNames(t, pkgDir)); len(created) > 0 {
+		t.Errorf("the test created %v under %s; the temp package must live outside the source tree (cleat#4744)", created, pkgDir)
+	}
+
 	if err == nil {
 		t.Fatal("expected exit error for package with no entry points, got none")
 	}
 	if !strings.Contains(string(out), "no workflow entry points") {
 		t.Errorf("expected 'no workflow entry points' in output, got: %s", string(out))
 	}
+}
+
+// dirEntryNames returns the names directly under dir.
+func dirEntryNames(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := make(map[string]bool, len(ents))
+	for _, e := range ents {
+		m[e.Name()] = true
+	}
+	return m
+}
+
+// newNames returns, sorted, the names in after that are not in before.
+func newNames(before, after map[string]bool) []string {
+	var out []string
+	for n := range after {
+		if !before[n] {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ---------------------------------------------------------------------------
