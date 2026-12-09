@@ -516,6 +516,11 @@
       const labels = s.split(/[.。．｡]/);
       for (let i = 0; i < labels.length; i++) {
         let l = labels[i];
+        // CheckJoiners on the label as WRITTEN, before NFKC: the tables are keyed on the code points Node was given (U+FBEA is a
+        // left-joining letter, though NFKC turns it into a pair that ends in an alef), and a mapped label would be checked against
+        // letters nobody wrote. An "xn--" label is checked on its decoded form below (Node 24 skips the check on that form and Node
+        // 26 applies it; the shim follows the specification, as it does for a malformed one).
+        if (l.slice(0, 4).toLowerCase() !== "xn--" && !joinersOk(l)) return null;
         for (const c of Array.from(l, (x) => x.codePointAt(0))) {
           if (c > 0x7f && c !== 0x200c && c !== 0x200d && !isRtlCp(c) && !inTable(ALLOWED_RS || (ALLOWED_RS = rangeTable(URL_ALLOWED)), c)) return null;
           if (foldRefused(c)) return null;
@@ -534,9 +539,6 @@
         if (l.indexOf(".") >= 0) return null;
         // A label may not START with a combining mark; UTS46 refuses it and Node does too.
         if (l.length && /\p{M}/u.test(String.fromCodePoint(l.codePointAt(0)))) return null;
-        // CheckJoiners applies to a label as WRITTEN. An "xn--" label is checked on its decoded form below (Node 24 skips the check on
-        // that form and Node 26 applies it; the shim follows the specification, as it does for a malformed one).
-        if (l.slice(0, 4) !== "xn--" && !joinersOk(l)) return null;
         if (l.slice(0, 4) === "xn--") {
           const payload = l.slice(4), cp = unpuny(payload);
           if (cp === null || cp.length === 0 || !cp.some((c) => c > 0x7f)) return null;

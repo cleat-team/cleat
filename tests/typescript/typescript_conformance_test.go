@@ -509,6 +509,112 @@ func TestTypeScriptURLContextualRules(t *testing.T) {
 	}
 }
 
+// joinerKnownLoud is the joiner-specific loud code points, per sweep shape, that the shim refuses and Node accepts even though the
+// shape without the joiner is accepted. Measured 2026-12-09 on Node 24.21.0 and 26.4.0 (the two agree). It is a literal so it can
+// only change on purpose, and it is empty where the tables are exact.
+var joinerKnownLoud = map[string][]int{
+	// Another ZWNJ beside the ZWNJ: Node skips it as transparent, the shim stops at a joiner and refuses.
+	"skipLeft": {0x200c},
+	// The same, and U+A872 (Phags-pa superfixed letter KA): it is left-joining, so JOIN_LEFT has it, and Node also accepts it on
+	// the right of a ZWNJ, which no joining class explains (gen_url_joiners.js prints it among the probes that pass both ways).
+	"skipRight": {0x200c, 0xa872},
+}
+
+// TestTypeScriptURLJoinerContextSweep holds the CheckJoiners TABLES of shims.js (URL_VIRAMA, URL_JOIN_LEFT, URL_JOIN_RIGHT,
+// URL_JOINING) at code-point level, which the whole-host probes of TestTypeScriptURLContextualRules cannot (cleat#4020). For
+// every sampled code point placed in each position a joiner cares about (urls_joiners.ts), the guest ACCEPTING a host Node
+// refuses, or accepting it as another host, is a silent divergence and fails. The guest refusing a host Node accepts is loud, and
+// fails only when it is a joiner refusal: the host without the joiner is accepted, so the table is what refused it, and the code
+// point is not in joinerKnownLoud. A refusal whose control is refused too is a bidi rule or an allow-table gap, not this check.
+//
+// The sweep is the BMP in full and every 61st code point above it; the tables were generated over the whole range, and the
+// supplementary cases are held by the Brahmi and Adlam probes in urls_context.ts, so a table truncated to the BMP is red there and
+// not here.
+func TestTypeScriptURLJoinerContextSweep(t *testing.T) {
+	root := needToolchain(t)
+	needNodeAtLeast(t, 24)
+	// Two entries, because eight shapes over the sample do not fit one guest execution.
+	for _, half := range []string{"A", "B"} {
+		joinerSweep(t, root, "urls_joiners_"+strings.ToLower(half), "urlsJoiners"+half)
+	}
+}
+
+func joinerSweep(t *testing.T, root, guestEntry, nodeEntry string) {
+	t.Helper()
+	src := "tests/typescript/testdata/conformance/urls_joiners.ts"
+	guest := guestResult(t, root, src, guestEntry)
+	node := nodeOracle(t, root, src, nodeEntry)
+	if len(guest) != len(node) || len(guest) < 3 || (len(guest)-2)%3 != 0 {
+		t.Fatalf("expected a count, a value list and three elements per shape, got %d (guest) and %d (Node)", len(guest), len(node))
+	}
+	samples := sweepSamples()
+	if guest[0] != node[0] || guest[0] != strconv.Itoa(len(samples)) {
+		t.Fatalf("the sweeps covered %s (guest) and %s (Node) code points, this test expects %d", guest[0], node[0], len(samples))
+	}
+	// Values: `shape:cp:hostname` for a sample both sides accepted, compared where both are present.
+	nodeVal := map[string]string{}
+	var nv, gv []string
+	if err := json.Unmarshal([]byte(node[1]), &nv); err != nil {
+		t.Fatalf("Node value sample is not a JSON array: %v", err)
+	}
+	if err := json.Unmarshal([]byte(guest[1]), &gv); err != nil {
+		t.Fatalf("guest value sample is not a JSON array: %v", err)
+	}
+	for _, e := range nv {
+		i := strings.LastIndex(e, ":")
+		nodeVal[e[:i]] = e[i+1:]
+	}
+	var valSilent []string
+	for _, e := range gv {
+		i := strings.LastIndex(e, ":")
+		if want, ok := nodeVal[e[:i]]; ok && want != e[i+1:] {
+			valSilent = append(valSilent, e[:i]+": guest "+e[i+1:]+", Node "+want)
+		}
+	}
+	if len(valSilent) > 0 {
+		t.Errorf("hosts both sides accept as different hosts (%d, first 10): %v", len(valSilent), valSilent[:min(10, len(valSilent))])
+	}
+	for s := 2; s < len(guest); s += 3 {
+		name := guest[s]
+		if node[s] != name {
+			t.Fatalf("shape %d is %q in the guest and %q in Node", (s-2)/3, name, node[s])
+		}
+		gj, nj := parseRanges(t, guest[s+1]), parseRanges(t, node[s+1])
+		gc := parseRanges(t, guest[s+2])
+		known := map[int]bool{}
+		for _, cp := range joinerKnownLoud[name] {
+			known[cp] = true
+		}
+		var silent, loud, loudOther, stale []int
+		for _, cp := range samples {
+			if cp >= 0xd800 && cp <= 0xdfff {
+				continue
+			}
+			g, n := inRanges(gj, cp), inRanges(nj, cp)
+			switch {
+			case g && !n:
+				silent = append(silent, cp)
+			case n && !g && inRanges(gc, cp) && !known[cp]:
+				loud = append(loud, cp)
+			case n && !g && !inRanges(gc, cp):
+				loudOther = append(loudOther, cp)
+			case known[cp] && (g || !n):
+				stale = append(stale, cp)
+			}
+		}
+		if len(silent) > 0 {
+			t.Errorf("%s: the guest accepts %d code point(s) Node refuses (first 20): %v -- a silent divergence", name, len(silent), silent[:min(20, len(silent))])
+		}
+		if len(loud) > 0 {
+			t.Errorf("%s: the guest refuses %d code point(s) Node accepts although the label without the joiner is accepted (first 20): %x -- a joiner table is wrong, or add them to joinerKnownLoud", name, len(loud), loud[:min(20, len(loud))])
+		}
+		if len(stale) > 0 {
+			t.Errorf("%s: joinerKnownLoud lists %v, which are no longer loud", name, stale)
+		}
+		t.Logf("%s: %d silent, %d joiner-loud, %d loud for another reason (the control is refused too)", name, len(silent), len(loud), len(loudOther))
+	}
+}
+
 // TestTypeScriptURLIDNASpecRefusesMalformedLabels pins the IDNA rule where Node's own versions disagree: a malformed
 // `xn--` label. Node 26 refuses it and Node 24 accepts it, so the corpus excludes these inputs and the expected answers
 // are literals here. Refusing is the stricter of the two -- exact against Node 26, loud against Node 24 -- and is what
