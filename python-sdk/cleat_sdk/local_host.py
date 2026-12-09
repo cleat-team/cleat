@@ -31,7 +31,7 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from .host_calls import (
     INFINITE_TIMEOUT_MS,
@@ -513,9 +513,10 @@ class LocalHostCalls:
         """Make a cleat call and deserialise the JSON response."""
         response = self.call(service, operation, request)
         data = json.loads(response)
+        factory = cast(Callable[..., T], result_type)
         if isinstance(data, dict):
-            return result_type(**data)
-        return result_type(data)
+            return factory(**data)
+        return factory(data)
 
     # ------------------------------------------------------------------
     # 11. call_with_retry
@@ -597,14 +598,16 @@ class LocalHostCalls:
         method: str = "GET",
         headers: dict | None = None,
         body: str = "",
-        result_type: type[T] = dict,
+        # mypy cannot accept a default for a TypeVar-bound parameter, and
+        # the public signature must stay as it is (mirrored by LocalHostCalls).
+        result_type: type[T] = dict,  # type: ignore[assignment]
     ) -> T:
         """Perform a cleat HTTP fetch and deserialize the JSON response."""
         resp_body, _status = self.fetch(url, method, headers, body)
         data = json.loads(resp_body)
         if isinstance(data, dict) and result_type is not dict:
             return result_type(**data)
-        return data  # type: ignore[return-value]
+        return data
 
     # ------------------------------------------------------------------
     # 16. fetch_get
@@ -621,7 +624,9 @@ class LocalHostCalls:
     def fetch_get_json(
         self,
         url: str,
-        result_type: type[T] = dict,
+        # mypy cannot accept a default for a TypeVar-bound parameter, and
+        # the public signature must stay as it is (mirrored by LocalHostCalls).
+        result_type: type[T] = dict,  # type: ignore[assignment]
     ) -> T:
         """Shorthand for a cleat GET request with JSON deserialization."""
         return self.fetch_json(url, "GET", result_type=result_type)
@@ -1041,9 +1046,10 @@ class LocalHostCalls:
         if result_type is str:
             return val
         data = json.loads(val)
+        factory = cast(Callable[..., T], result_type)
         if isinstance(data, dict):
-            return result_type(**data)
-        return result_type(data)
+            return factory(**data)
+        return factory(data)
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
@@ -1622,9 +1628,10 @@ class LocalHostCalls:
         """Typed variant of :meth:`plugin_call`."""
         response = self.plugin_call(plugin_name, function_name, input)
         data = json.loads(response)
+        factory = cast(Callable[..., T], result_type)
         if isinstance(data, dict):
-            return result_type(**data)
-        return result_type(data)
+            return factory(**data)
+        return factory(data)
 
     def plugin_call_streaming(
         self, plugin_name: str, function_name: str, input: Any

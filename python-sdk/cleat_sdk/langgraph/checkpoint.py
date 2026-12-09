@@ -27,6 +27,7 @@ Design notes
 
 from __future__ import annotations
 
+import builtins
 import json
 from typing import Any
 
@@ -317,7 +318,7 @@ class CleatCheckpointer:
         return {"data": str(checkpoint)}
 
     @staticmethod
-    def _serialize_writes(writes: Any) -> list[Any]:
+    def _serialize_writes(writes: Any) -> builtins.list[Any]:
         """Serialize intermediate writes to a list."""
         if isinstance(writes, (list, tuple)):
             return list(writes)
@@ -377,6 +378,12 @@ class CleatCheckpointer:
                 "parent_config",
                 "pending_writes",
             )
+            checkpoint: Any
+            checkpoint_id: str
+            config: dict[str, Any]
+            metadata: dict[str, Any]
+            parent_config: Any
+            pending_writes: list[Any]
 
         result = _CkptTuple()
 
@@ -396,6 +403,9 @@ class CleatCheckpointer:
             """Duck-typed checkpoint."""
 
             __slots__ = ("channel_values", "channel_versions", "id")
+            channel_values: Any
+            channel_versions: dict[str, Any]
+            id: str
 
         ckpt = _Ckpt()
         ckpt.channel_values = ckpt_part.get("channel_values", {})

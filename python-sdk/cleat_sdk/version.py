@@ -20,7 +20,7 @@ ABI_VERSION = 1
 
 # PLUGIN_DEPS is a dict mapping plugin names to semver constraint strings.
 # Example: {"llm": ">=1.2.0", "blobstore": "~2.0.0"}
-PLUGIN_DEPS = {}
+PLUGIN_DEPS: dict[str, str] = {}
 
 # CHILD_BINDING_POLICY is the child workflow version binding policy.
 # Values: "", "frozen", "stable", "latest", or "tag:<name>"
