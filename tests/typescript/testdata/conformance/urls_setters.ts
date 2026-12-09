@@ -5,9 +5,10 @@
 // `throws Error` against Node's unchanged URL, so it fails the comparison: the corpus cannot keep a throwing setter.
 //
 // What is NOT here is what the shim refuses on purpose, because it cannot answer exactly and a value that is plausible and wrong is
-// the failure it exists to remove (urls_loud.ts): a host setter given a non-ASCII or `xn--` host on a SPECIAL scheme (the IDNA the
-// shim approximates, which Node 24 and 26 disagree about in both directions), and an empty host on `foo:/a`, where Node 24 and 26
-// disagree. Those values are skipped for the receivers they would throw on, by `refused` below.
+// the failure it exists to remove (urls_loud.ts): a host setter given a host whose refusal it cannot be certain of (a non-ASCII
+// host that fails to parse, for `é b` here), and an empty host on `foo:/a`, where Node 24 and 26 disagree. Those values are
+// skipped for the receivers they would throw on, by `refused` below. A VALID international host (`münchen.de`, `é`, the `xn--` form
+// of one) is NOT skipped: it is answered, so it is compared, and a setter that ignored it would print an unchanged URL against Node's.
 //
 // Plain JavaScript in a .ts name: the SAME source runs in the guest and in Node (typescript_conformance_test.go compares the lines).
 declare function __cleat_result(json: string): void;
@@ -45,11 +46,14 @@ const values: Record<string, string[]> = {
   pathname: ["x", "/x", "", "/", "/a/../b", "a/./b", "../q", "%2e%2e", "%2e", "\\x", "/a\\b", "é", "a b", "?q", "#h", "a?b#c", "a\tb", "//x", "///x", "/./x", "C|/x", "/D:/b", "/D|/b", "/C:", "C:", "/%41", "/a%zz", "a/b/", "a//b"],
 };
 
-// A value the guest REFUSES on purpose (urls_loud.ts), left out for the receivers it would throw on.
+// A value the guest REFUSES on purpose (urls_loud.ts), left out for the receivers it would throw on. The list is EXPLICIT, and
+// short on purpose: the IDNA path of a host setter (`münchen.de`, `é`, `xn--mnchen-3ya.de`) is compared like any other value, and
+// only a host the shim cannot parse AND cannot be certain Node refuses throws. In this corpus that is one value, `é b`: non-ASCII, so
+// the shim cannot tell whether Node's table maps it, and with a space, which Node refuses on both versions. The corpus is run on both
+// Node 24.21.0 and 26.4.0 and every other host value in it, `é`, `münchen.de` and the `xn--` one included, is answered alike.
 const refused = (receiver: string, setter: string, value: string): boolean => {
   if (setter !== "host" && setter !== "hostname") return false;
-  // A non-ASCII or xn-- host on a special scheme goes through the IDNA the shim approximates.
-  if (isSpecial(receiver) && (/[^\x00-\x7f]/.test(value) || /xn--/i.test(value))) return true;
+  if (isSpecial(receiver) && value === "é b") return true;
   // An empty host (no characters before a "/", "?", "#" or the end) on a non-special URL with NO host: Node 24 and 26 disagree.
   if (receiver === "foo:/a" && /^(|[\/?#].*)$/.test(value)) return true;
   return false;

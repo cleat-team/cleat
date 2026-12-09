@@ -119,6 +119,20 @@ const CASES: [string, string][] = [
   ["http://xn--26ea791dvv1m.example/", "phags-pa ZWNJ left (xn--)"],
   ["http://\u1820\u200c\ua872\u1820.example/", "phags-pa ZWNJ right (raw)"],
   ["http://xn--26ea791dwv1m.example/", "phags-pa ZWNJ right (xn--)"],
+  // CheckJoiners runs on the MAPPED label (cleat#4020); an earlier version checked the label as written. U+FBEA is a presentation form
+  // that NFKC maps to U+0626 U+0627, so the label that is checked has an ALEF directly left of the ZWNJ. ALEF joins only to its
+  // right, so Node's left scan skips it and reaches U+0626: both versions accept. A check that stopped the left scan at ALEF would
+  // refuse it (loud), and `arabic alef skipped left of ZWNJ` is the same shape written out.
+  ["http://\ufbea\u200c\u0628.example/", "presentation form ZWNJ (raw)"],
+  ["http://xn--lgbcd526x.example/", "presentation form ZWNJ (xn--)"],
+  ["http://\u0628\u0627\u200c\u0628.example/", "arabic alef skipped left of ZWNJ (raw)"],
+  ["http://xn--mgbbb526x.example/", "arabic alef skipped left of ZWNJ (xn--)"],
+  // Canonical reordering moves the stress sign (ccc 230) after the virama (ccc 9), so the label that is checked is KA VIRAMA SIGN
+  // ZWJ, where the ZWJ no longer follows the virama. Node refuses it on both versions; a check on the written label sees the
+  // virama directly before the joiner and accepts, which is SILENT. The third host is already in canonical order.
+  ["http://\u0915\u0951\u094d\u200d.example/", "virama reordered by NFC ZWJ (raw)"],
+  ["http://\u0915\u0951\u094d\u200c.example/", "virama reordered by NFC ZWNJ (raw)"],
+  ["http://\u0915\u094d\u0951\u200d.example/", "virama then sign ZWJ (raw)"],
 ];
 
 export function urlsContext(): void {

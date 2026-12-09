@@ -6,7 +6,8 @@
 //   viramaZWNJ, viramaZWJ   `क X ZWNJ`, `क X ZWJ`    X may be a virama
 //   leftB, leftM            `X ZWNJ ب`, `X ZWNJ ᠠ`    X may stand left of a ZWNJ        (ب Arabic, ᠠ Mongolian: two partners, so a
 //   rightB, rightM          `ب ZWNJ X`, `ᠠ ZWNJ X`    X may stand right of a ZWNJ        bidi refusal does not pass for a joining one)
-//   skipLeft, skipRight     `ᠠ X ZWNJ ᠠ`, `ᠠ ZWNJ X ᠠ`  X is skipped between a letter and the ZWNJ
+//   skipLeft, skipRight     `ᠠ X ZWNJ ᠠ`, `ᠠ ZWNJ X ᠠ`  X is skipped between a letter and the ZWNJ (the Arabic partner, where the left scan
+//                                                    skips a right-joining letter, is held by the whole-host probes in urls_context.ts)
 //
 // Each shape has a CONTROL, the same label without the joiner. A guest refusal where Node accepts is loud, and is a joiner
 // refusal only if the control is accepted: if the control is refused too, the cause is not CheckJoiners (a bidi rule, or a code
@@ -41,8 +42,9 @@ const ranges = (accepted: boolean[], samples: number[]): string => {
 };
 
 // Five entries, because eight shapes over the sample do not fit one guest execution: 16 parses per sample took over the 30s
-// wall-clock budget, and the two skip shapes together ran at 26s of it (measured 2026-12-09; the other pairs took 12-13s). Each
-// skip shape is its own entry because nearly every code point is transparent, so nearly every parse succeeds and is expensive.
+// wall-clock budget. Each skip shape is its own entry because nearly every code point is transparent, so nearly every parse
+// succeeds and is expensive. Measured 2026-12-09 on a loaded machine, `Execute` alone (the build is not counted; the Go test logs
+// it per entry): 8.8-12.3s of the 30s, the slowest being the two virama shapes together.
 export function urlsJoinersA(): void { sweep(0, 2); }
 export function urlsJoinersB(): void { sweep(2, 4); }
 export function urlsJoinersC(): void { sweep(4, 6); }

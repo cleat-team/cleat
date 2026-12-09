@@ -1,11 +1,10 @@
-// Re-derives the four UTS46 CheckJoiners tables in crates/cleat-js-plugin/src/shims.js (URL_VIRAMA, URL_JOIN_LEFT,
-// URL_JOIN_RIGHT, URL_JOINING) from Node (cleat#4020):
+// Re-derives the three UTS46 CheckJoiners tables in crates/cleat-js-plugin/src/shims.js (URL_VIRAMA, URL_JOIN_LEFT,
+// URL_JOIN_RIGHT) from Node, and CHECKS the scan model the shim builds on them (cleat#4020):
 //
 //     node tests/typescript/testdata/conformance/gen_url_joiners.js [path/to/shims.js]
 //
-// Run it under Node 24 AND Node 26 and commit the INTERSECTION of each table (for URL_JOINING, the UNION: it is the set the shim
-// treats as not transparent, so the safe direction is the larger one): where the two disagree the shim refuses, which is loud and
-// never silent. It prints each table as a range string and its size and its count above U+FFFF.
+// Run it under Node 24 AND Node 26 and commit the INTERSECTION of each table: where the two disagree the shim refuses, which is
+// loud and never silent. It prints each table as a range string and its size and its count above U+FFFF, then the model check.
 //
 // The candidates are EVERY code point from U+0000 to U+10FFFF (surrogates excluded) that the shim's own URL_ALLOWED or URL_RTL
 // admits, with no stride: the generator runs on Node and has no execution limit. A probe is accepted only when the URL it builds
@@ -16,13 +15,19 @@
 //   VIRAMA     = ⋃ accept(क X J)          J in {ZWNJ, ZWJ}            (Devanagari KA, X, joiner: X is a virama)
 //   JOIN_LEFT  = ⋃ accept(X ZWNJ P)       P in {ب, ᠠ}                 (X may stand left of a ZWNJ)
 //   JOIN_RIGHT = ⋃ accept(P ZWNJ X)       P in {ب, ᠠ}                 (X may stand right of a ZWNJ)
-//   TRANSPARENT = (⋃ accept(P X ZWNJ P)) ∩ (⋃ accept(P ZWNJ X P)) \ (JOIN_LEFT ∩ JOIN_RIGHT)
-//   JOINING    = candidates \ TRANSPARENT       (the table the shim stores)
 //
-// Measured, and not what RFC 5892 says: Node treats a code point that has no joining type as TRANSPARENT, and skips it when it
-// looks for the letter on either side of a ZWNJ. `ب a ZWNJ ب` is accepted (`a` is skipped, `ب` is dual-joining), where the RFC's
-// transparent class is only the combining marks. TRANSPARENT is therefore nearly every candidate (158,394 of 159,499 on both
-// versions), and the table that fits in the shim is its complement, the 1,105 code points that have a joining type.
+// The scan model (MEASURED, and not what RFC 5892 says): the scan to the left of a ZWNJ stops only at a code point in JOIN_LEFT, and
+// the scan to the right only at one in JOIN_RIGHT; every other code point is skipped, whatever its joining type. `ب ا ZWNJ ب` is
+// accepted (ALEF is right-joining only, so the left scan skips it and reaches ب). The model predicts, for every code point X whose
+// control `P X P` is accepted:
+//
+//     accept(P X ZWNJ P)  <=>  (X in JOIN_LEFT or P in JOIN_LEFT) and P in JOIN_RIGHT
+//     accept(P ZWNJ X P)  <=>  P in JOIN_LEFT and (X in JOIN_RIGHT or P in JOIN_RIGHT)
+//
+// and the last two lines of output count the code points where Node disagrees. Both must be 0. (This replaces a "transparent"
+// table of 158,394 code points and its 1,253-entry complement, which described the same skipping from the other side and
+// needed 148 members re-added by hand: those 148 were exactly the right-joining-only and left-joining-only letters the model
+// above skips on one side.)
 //
 // Two partners, so a bidi refusal does not pass for a joining refusal. Raw labels only: Node 24 does not apply CheckJoiners to an
 // xn-- label (DIVERGENCES.md).
@@ -59,15 +64,6 @@ const P = ["ب", "ᠠ"];
 const virama = sweep((x) => accept("क" + x + ZWNJ) || accept("क" + x + ZWJ));
 const left = sweep((x) => P.some((p) => accept(x + ZWNJ + p)));
 const right = sweep((x) => P.some((p) => accept(p + ZWNJ + x)));
-const t1 = sweep((x) => P.some((p) => accept(p + x + ZWNJ + p)));
-const t2 = sweep((x) => P.some((p) => accept(p + ZWNJ + x + p)));
-const both = new Set([...left].filter((c) => right.has(c)));
-const transparent = new Set([...t1].filter((c) => t2.has(c) && !both.has(c)));
-// A code point that can stand beside a ZWNJ has a joining type, so it is never transparent here even if a probe says it is: U+A872
-// (Phags-pa superfixed letter KA) is in JOIN_LEFT and ALSO passes both transparent probes, a Node quirk. The shim then treats it as
-// a letter, which is loud on the one shape Node accepts (`P ZWNJ U+A872 P`) and never silent. The overlap is printed below.
-const overlap = [...transparent].filter((c) => left.has(c) || right.has(c));
-const joining = new Set(cand.filter((c) => !transparent.has(c) || left.has(c) || right.has(c)));
 
 const fmt = (set) => {
   const a = [...set].sort((x, y) => x - y), out = [];
@@ -78,8 +74,29 @@ const fmt = (set) => {
   }
   return out.join(",");
 };
-console.log("node " + process.versions.node + ", candidates " + cand.length + ", transparent " + transparent.size + ", transparent AND in LEFT/RIGHT: " + overlap.map((c) => c.toString(16)).join(" "));
-for (const [name, set] of [["URL_VIRAMA", virama], ["URL_JOIN_LEFT", left], ["URL_JOIN_RIGHT", right], ["URL_JOINING", joining]]) {
+console.log("node " + process.versions.node + ", candidates " + cand.length);
+for (const [name, set] of [["URL_VIRAMA", virama], ["URL_JOIN_LEFT", left], ["URL_JOIN_RIGHT", right]]) {
   console.log(name + " size=" + set.size + " above_FFFF=" + [...set].filter((c) => c > 0xffff).length);
   console.log(name + " = " + fmt(set));
 }
+
+// The scan model, checked over every candidate whose control (`P X P`, the same label without the joiner) is accepted. A host
+// terminator that survives the shape check as userinfo (`@`) is the one known false alarm of the probe, and is excluded by name.
+const probeArtifact = new Set([0x40]);
+const mismatch = { left: [], right: [] };
+let checked = 0;
+for (const c of cand) {
+  if (c === 0x200c || c === 0x200d || probeArtifact.has(c)) continue;
+  const x = String.fromCodePoint(c);
+  for (const p of P) {
+    if (!accept(p + x + p)) continue;
+    checked++;
+    const pc = p.codePointAt(0);
+    if (accept(p + x + ZWNJ + p) !== ((left.has(c) || left.has(pc)) && right.has(pc))) mismatch.left.push(c.toString(16));
+    if (accept(p + ZWNJ + x + p) !== (left.has(pc) && (right.has(c) || right.has(pc)))) mismatch.right.push(c.toString(16));
+  }
+}
+console.log("model checked on " + checked + " (code point, partner) controls");
+console.log("model mismatches, X left of the ZWNJ: " + mismatch.left.length + " " + mismatch.left.slice(0, 20).join(" "));
+console.log("model mismatches, X right of the ZWNJ: " + mismatch.right.length + " " + mismatch.right.slice(0, 20).join(" "));
+if (mismatch.left.length || mismatch.right.length) process.exitCode = 1;

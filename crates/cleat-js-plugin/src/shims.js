@@ -400,8 +400,11 @@
     //   URL_VIRAMA      X in `क X ZWNJ` or `क X ZWJ`: the 61 viramas (ccc 9), 27 of them above U+FFFF.
     //   URL_JOIN_LEFT   X in `X ZWNJ P`, for P in {ب, ᠠ}: what may stand left of a ZWNJ.
     //   URL_JOIN_RIGHT  X in `P ZWNJ X`: what may stand right of one.
-    //   URL_JOINING     everything Node does NOT skip as transparent. Node skips ANY code point that has no joining type (`ب a ZWNJ ب`
-    //                   is accepted), so the small table is the complement of the transparent set, not the transparent set.
+    // Node's two scans are asymmetric and the two tables are all that is needed to model them (MEASURED over every code point:
+    // tests/typescript/testdata/conformance/gen_url_joiners.js checks it against Node and must report 0 mismatches). The scan to the
+    // LEFT of a ZWNJ stops only at a code point in URL_JOIN_LEFT, and the scan to the RIGHT only at one in URL_JOIN_RIGHT; every other
+    // code point is skipped, whatever its joining type. So `ب ا ZWNJ ب` is accepted (ALEF is right-joining only, so the left scan
+    // skips it and reaches ب), where the RFC's rule would stop at the alef and refuse. A joiner is never skipped here (below).
     const URL_VIRAMA = (
       "94d,9cd,a4d,acd,b4d,bcd,c4d,ccd,d3b-d3c,d4d,dca,e3a,eba,f84,1039-103a,1714,1734,17d2,1a60,1b44,1baa-1bab,1bf2-1bf3" +
       ",2d7f,a806,a82c,a8c4,a953,a9c0,aaf6,abed,10a3f,11046,1107f,110b9,11133-11134,111c0,11235,112ea,1134d,11442,114c2,1" +
@@ -423,13 +426,6 @@
       "ee4d-1ee4f,1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d,1ee5f,1ee61-1ee62,1ee64,1ee67-1ee6a,1ee6c-1ee72,1ee74-1ee77,1" +
       "ee79-1ee7c,1ee7e,1ee80-1ee89,1ee8b-1ee9b,1eea1-1eea3,1eea5-1eea9,1eeab-1eebb"
     );
-    const URL_JOINING = (
-      "23,2e-2f,3f-40,5c,620,622-63f,641-64a,66e-66f,671-673,675-6d3,6d5,6ee-6ef,6fa-6fc,6ff,710,712-72f,74d-766,850-855," +
-      "8a0,8a2-8ac,1807,1820-1877,1887-18a8,18aa,3002,a840-a872,fb50-fbb1,fbd3-fc5d,fc64-fcf1,fcf5-fd3d,fd50-fd8f,fd92-fd" +
-      "c7,fdf0-fdf9,fdfc,fe81-fefc,ff0e,ff61,1ee00-1ee03,1ee05-1ee1f,1ee21-1ee22,1ee24,1ee27,1ee29-1ee32,1ee34-1ee37,1ee3" +
-      "9,1ee3b,1ee42,1ee47,1ee49,1ee4b,1ee4d-1ee4f,1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d,1ee5f,1ee61-1ee62,1ee64,1ee6" +
-      "7-1ee6a,1ee6c-1ee72,1ee74-1ee77,1ee79-1ee7c,1ee7e,1ee80-1ee89,1ee8b-1ee9b,1eea1-1eea3,1eea5-1eea9,1eeab-1eebb"
-    );
     const rangeTable = (str) => str.split(",").map((r) => {
       const i = r.indexOf("-");
       return i < 0 ? [parseInt(r, 16), parseInt(r, 16)] : [parseInt(r.slice(0, i), 16), parseInt(r.slice(i + 1), 16)];
@@ -444,33 +440,32 @@
       }
       return false;
     };
-    let ALLOWED_RS = null, RTL_RS = null, VIRAMA_RS = null, JOIN_LEFT_RS = null, JOIN_RIGHT_RS = null, JOINING_RS = null;
+    let ALLOWED_RS = null, RTL_RS = null, VIRAMA_RS = null, JOIN_LEFT_RS = null, JOIN_RIGHT_RS = null;
     const isRtlCp = (c) => { if (!RTL_RS) RTL_RS = rangeTable(URL_RTL); return inTable(RTL_RS, c); };
     const isViramaCp = (c) => { if (!VIRAMA_RS) VIRAMA_RS = rangeTable(URL_VIRAMA); return inTable(VIRAMA_RS, c); };
     const isJoinLeftCp = (c) => { if (!JOIN_LEFT_RS) JOIN_LEFT_RS = rangeTable(URL_JOIN_LEFT); return inTable(JOIN_LEFT_RS, c); };
     const isJoinRightCp = (c) => { if (!JOIN_RIGHT_RS) JOIN_RIGHT_RS = rangeTable(URL_JOIN_RIGHT); return inTable(JOIN_RIGHT_RS, c); };
-    const isJoiningCp = (c) => { if (!JOINING_RS) JOINING_RS = rangeTable(URL_JOINING); return inTable(JOINING_RS, c); };
     const isDigitCp = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9);
     const isMarkCp = (c) => /\p{M}/u.test(String.fromCodePoint(c));
-    // UTS46 CheckJoiners (cleat#4020). ZWJ is valid only directly after a virama. ZWNJ is valid after a virama, or between a letter
-    // that may stand left of it and one that may stand right of it, with only code points Node treats as transparent between
-    // them. Node skips every code point that has no joining type, so the skip is "not in URL_JOINING"; another joiner is never
-    // skipped here, which refuses `ب ZWNJ ZWNJ ب` (a refusal is loud; a guess would not be). Takes the label as a STRING and
-    // indexes it by code point.
+    // UTS46 CheckJoiners (cleat#4020). ZWJ is valid only directly after a virama. ZWNJ is valid after a virama, or when the scan
+    // to its left reaches a code point in URL_JOIN_LEFT and the scan to its right one in URL_JOIN_RIGHT (see the tables above for
+    // what a scan skips). Another joiner is never skipped, which refuses `ب ZWNJ ZWNJ ب` where Node accepts it: a refusal is loud,
+    // a guess would not be. Takes the label as a STRING and indexes it by code point.
     const joinersOk = (label) => {
       if (!/[\u200c\u200d]/.test(label)) return true;
       const cp = Array.from(label, (c) => c.codePointAt(0));
-      const stops = (c) => c === 0x200c || c === 0x200d || isJoiningCp(c);
+      const stopsLeft = (c) => c === 0x200c || c === 0x200d || isJoinLeftCp(c);
+      const stopsRight = (c) => c === 0x200c || c === 0x200d || isJoinRightCp(c);
       for (let i = 0; i < cp.length; i++) {
         const c = cp[i];
         if (c !== 0x200c && c !== 0x200d) continue;
         if (i > 0 && isViramaCp(cp[i - 1])) continue;
         if (c === 0x200d) return false;
         let j = i - 1;
-        while (j >= 0 && !stops(cp[j])) j--;
+        while (j >= 0 && !stopsLeft(cp[j])) j--;
         if (j < 0 || !isJoinLeftCp(cp[j])) return false;
         let k = i + 1;
-        while (k < cp.length && !stops(cp[k])) k++;
+        while (k < cp.length && !stopsRight(cp[k])) k++;
         if (k >= cp.length || !isJoinRightCp(cp[k])) return false;
       }
       return true;
@@ -517,11 +512,6 @@
       const labels = s.split(/[.。．｡]/);
       for (let i = 0; i < labels.length; i++) {
         let l = labels[i];
-        // CheckJoiners on the label as WRITTEN, before NFKC: the tables are keyed on the code points Node was given (U+FBEA is a
-        // left-joining letter, though NFKC turns it into a pair that ends in an alef), and a mapped label would be checked against
-        // letters nobody wrote. An "xn--" label is checked on its decoded form below (Node 24 skips the check on that form and Node
-        // 26 applies it; the shim follows the specification, as it does for a malformed one).
-        if (l.slice(0, 4).toLowerCase() !== "xn--" && !joinersOk(l)) return null;
         for (const c of Array.from(l, (x) => x.codePointAt(0))) {
           if (c > 0x7f && c !== 0x200c && c !== 0x200d && !isRtlCp(c) && !inTable(ALLOWED_RS || (ALLOWED_RS = rangeTable(URL_ALLOWED)), c)) return null;
           if (foldRefused(c)) return null;
@@ -568,6 +558,11 @@
           labels[i] = "xn--" + back;
           continue;
         }
+        // CheckJoiners on the MAPPED label (after NFKC, lowercase and NFC), as Node does: NFC can move a mark between a virama and a
+        // ZWJ (`क U+0951 virama ZWJ` becomes `क virama U+0951 ZWJ` and is refused, MEASURED on Node 24 and 26), and a presentation
+        // form such as U+FBEA is checked as the letters it maps to. An "xn--" label is checked on its decoded form above (Node 24
+        // skips the check on that form and Node 26 applies it; the shim follows the specification, as it does for a malformed one).
+        if (!joinersOk(l)) return null;
         labels[i] = l;
         if (!/[^\x00-\x7f]/.test(l)) continue;
         if (/[\x00-\x20#%\/:<>?@[\\\]^|\x7f]/.test(l)) return null;

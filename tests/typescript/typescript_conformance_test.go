@@ -49,6 +49,14 @@ func nodeOracle(t *testing.T, root, src, entry string) []string {
 // array it passes to __cleat_result.
 func guestResult(t *testing.T, root, src, entry string, env ...string) []string {
 	t.Helper()
+	lines, _ := guestResultTimed(t, root, src, entry, env...)
+	return lines
+}
+
+// guestResultTimed is guestResult, and also returns how long `Execute` alone took. The build is not part of it: the guest's 30s
+// wall-clock budget limits execution, so that is the only span a margin against it can be read from.
+func guestResultTimed(t *testing.T, root, src, entry string, env ...string) ([]string, time.Duration) {
+	t.Helper()
 	res := build(t, root, src, entry, env...)
 	if res.exit != 0 {
 		t.Fatalf("building %s failed (exit %d):\n%s", src, res.exit, res.output)
@@ -59,7 +67,9 @@ func guestResult(t *testing.T, root, src, entry string, env ...string) []string 
 	}
 	e, closeRT := newBenchEngine(t)
 	defer closeRT()
+	start := time.Now()
 	result, _, susp, _, _, err := e.Execute(context.Background(), wasm, entry, json.RawMessage(`{}`))
+	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("running %s in the guest: %v", src, err)
 	}
@@ -70,7 +80,7 @@ func guestResult(t *testing.T, root, src, entry string, env ...string) []string 
 	if err := json.Unmarshal([]byte(result), &lines); err != nil {
 		t.Fatalf("the guest returned something that is not a JSON array of strings: %v\n%.300s", err, result)
 	}
-	return lines
+	return lines, elapsed
 }
 
 // compareLines fails with the number of differing cases and the first few, each shown as the guest's line and Node's.
@@ -410,8 +420,6 @@ var contextLoud = map[int][]string{
 		"leading ZWJ (xn--)",
 		"leading ZWNJ (xn--)",
 		"lone ZWNJ (xn--)",
-		"phags-pa ZWNJ right (raw)",
-		"phags-pa ZWNJ right (xn--)",
 		"syriac ZWNJ (xn--)",
 		"virama ZWJ ZWNJ (raw)",
 		"virama ZWJ ZWNJ (xn--)",
@@ -433,8 +441,6 @@ var contextLoud = map[int][]string{
 		"arabic Latin ZWNJ (xn--)",
 		"extended digits only (raw)",
 		"extended digits only (xn--)",
-		"phags-pa ZWNJ right (raw)",
-		"phags-pa ZWNJ right (xn--)",
 		"virama ZWJ ZWNJ (raw)",
 		"virama ZWJ ZWNJ (xn--)",
 		"virama ZWNJ ZWJ (raw)",
@@ -528,9 +534,9 @@ func TestTypeScriptURLContextualRules(t *testing.T) {
 var joinerKnownLoud = map[string][]int{
 	// Another ZWNJ beside the ZWNJ: Node skips it as transparent, the shim stops at a joiner and refuses.
 	"skipLeft": {0x200c},
-	// The same, and U+A872 (Phags-pa superfixed letter KA): it is left-joining, so JOIN_LEFT has it, and Node also accepts it on
-	// the right of a ZWNJ, which no joining class explains (gen_url_joiners.js prints it among the probes that pass both ways).
-	"skipRight": {0x200c, 0xa872},
+	// The same. (U+A872, the Phags-pa letter that used to be listed here, is skipped by the right scan like every code point that is
+	// not in URL_JOIN_RIGHT, so the shim now agrees with Node on it.)
+	"skipRight": {0x200c},
 }
 
 // TestTypeScriptURLJoinerContextSweep holds the CheckJoiners TABLES of shims.js (URL_VIRAMA, URL_JOIN_LEFT, URL_JOIN_RIGHT,
@@ -555,10 +561,10 @@ func TestTypeScriptURLJoinerContextSweep(t *testing.T) {
 func joinerSweep(t *testing.T, root, guestEntry, nodeEntry string) {
 	t.Helper()
 	src := "tests/typescript/testdata/conformance/urls_joiners.ts"
-	start := time.Now()
-	guest := guestResult(t, root, src, guestEntry)
-	// The guest's budget is 30s wall-clock; say how much of it an entry used, so a creeping sweep is seen before it times out.
-	t.Logf("%s: guest build and run took %s (the guest's execution budget is 30s)", guestEntry, time.Since(start).Round(100*time.Millisecond))
+	guest, took := guestResultTimed(t, root, src, guestEntry)
+	// The guest's budget is 30s wall-clock for EXECUTION; say how much of it an entry used (the build is not counted), so a creeping
+	// sweep is seen before it times out.
+	t.Logf("%s: guest execution took %s of the 30s budget", guestEntry, took.Round(100*time.Millisecond))
 	node := nodeOracle(t, root, src, nodeEntry)
 	if len(guest) != len(node) || len(guest) < 3 || (len(guest)-2)%3 != 0 {
 		t.Fatalf("expected a count, a value list and three elements per shape, got %d (guest) and %d (Node)", len(guest), len(node))

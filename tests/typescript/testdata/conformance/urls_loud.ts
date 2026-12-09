@@ -33,7 +33,7 @@ export function urlsLoud(): void {
   set("malformed xn-- label, which Node 24 and 26 disagree about", "http://a/b", "hostname", "xn--a.com");
   set("xn-- label that decodes to a lone ZWNJ", "http://a/b", "host", "xn--1ug.com");
   set("Latin ZWNJ", "http://a/b", "host", "a\u200cb.com");
-  set("non-ASCII with a forbidden code point: the refusal is not certain on a special scheme", "http://a/b", "host", "\u00e9 b");
+  set("non-ASCII with a space: Node refuses it on both versions, but the shim's test for a CERTAIN refusal is \"pure ASCII\", which the \u00e9 defeats, so it throws (loud and safe, though not exact)", "http://a/b", "host", "\u00e9 b");
   set("non-ASCII on another special scheme", "ftp://h/", "hostname", "\u00e9 b");
   // An empty host on a non-special URL that has none: Node 26 leaves `foo:/a` and Node 24 gives `foo:///a`.
   set("Node 24 and 26 disagree", "foo:/a", "host", "");
