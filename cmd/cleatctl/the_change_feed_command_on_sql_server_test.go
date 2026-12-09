@@ -1,7 +1,7 @@
 package main
 
-// cleat#4553 (SQL Server, sweeper and setter): `cleatctl change-feed` on SQL Server. Each test gets a PRIVATE scratch database from testutil.TestDB; the migrated ones
-// then have the shipped chain applied (testutil.SetupMSSQLFullSchema); testutil.TestDB itself returns the shared database named in CLEAT_TEST_MSSQL.
+// cleat#4553 (SQL Server, sweeper and setter): `cleatctl change-feed` on SQL Server. The migrated tests run on the SHARED database named in CLEAT_TEST_MSSQL (testutil.TestDB returns it, with the
+// shipped chain applied by testutil.SetupMSSQLFullSchema), and are safe there because each leaves the switch disabled and the retention at 7 days; the unmigrated test uses a scratch database of its own.
 // Every feed count goes through a connection pinned to one tenant (the TenantFilter_* policies have no sa bypass), with a non-zero precondition.
 
 import (

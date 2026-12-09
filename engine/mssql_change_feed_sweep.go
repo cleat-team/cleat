@@ -56,7 +56,8 @@ import (
 
 var _ ChangeFeedSweeper = (*MSSQLStore)(nil)
 
-// mssqlChangeFeedSweepChunk bounds every DELETE of the sweep (cleat#2060: escalation is counted per statement).
+// mssqlChangeFeedSweepChunk bounds every DELETE of the sweep (cleat#2060: escalation is counted per statement). It reuses the event-retention sweep's chunk because both
+// answer the same question, the ~5,000-lock escalation threshold; if that constant is ever changed for another reason, give this one its own value.
 const mssqlChangeFeedSweepChunk = mssqlEventRowChunk
 
 // mssqlChangeFeedSweepHooks is set only by engine tests.
@@ -104,7 +105,7 @@ func (s *MSSQLStore) deleteChunked(ctx context.Context, tx *sql.Tx, stmt string,
 	}
 }
 
-func (s *MSSQLStore) sweepChangeFeedOnce(ctx context.Context, h mssqlChangeFeedSweepHooks) (out ChangeFeedSweep, retErr error) {
+func (s *MSSQLStore) sweepChangeFeedOnce(ctx context.Context, h mssqlChangeFeedSweepHooks) (out ChangeFeedSweep, _ error) {
 	chunk := h.chunk
 	if chunk <= 0 {
 		chunk = mssqlChangeFeedSweepChunk
@@ -140,12 +141,11 @@ func (s *MSSQLStore) sweepChangeFeedOnce(ctx context.Context, h mssqlChangeFeedS
 
 	// 1. The switch (S held to commit), the retention and the cutoff, from one instant.
 	var enabled bool
-	var days int
 	var cutoff time.Time
 	err = tx.QueryRowContext(ctx,
-		`SELECT m.enabled, m.retention_days,
+		`SELECT m.enabled,
 		        TODATETIMEOFFSET(DATEADD(DAY, -m.retention_days, SYSUTCDATETIME()), '+00:00')
-		   FROM dbo.change_feed_meta m WITH (HOLDLOCK) WHERE m.id = 1`).Scan(&enabled, &days, &cutoff)
+		   FROM dbo.change_feed_meta m WITH (HOLDLOCK) WHERE m.id = 1`).Scan(&enabled, &cutoff)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, errors.New("sweep change feed: change_feed_meta has no row")
 	}

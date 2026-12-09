@@ -121,8 +121,7 @@ func TestTheSQLServerAdminProceduresAreReachableOnlyByTheApplicationRole(t *test
 		t.Fatalf("revert: %v", err)
 	}
 	// (b) the application login can run both, and reset-epoch empties every tenant's feed.
-	st := newReadFixtureMS(t, rig, "r1")
-	_ = st
+	newReadFixtureMS(t, rig, "r1")
 	for _, tn := range []string{rig.tenantA, rig.tenantB} {
 		insertAgedFeedRowMS(t, rig, tn, "ra", 1, daysAgo(1))
 		if countTenantMS(t, rig, tn, "workflow_changes") != 1 {

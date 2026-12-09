@@ -54,7 +54,7 @@ func TestASQLServerSweepDeletesAPrefixInCursorOrderSoACursorBetweenTwoInterleave
 			t.Fatalf("PRECONDITION FAILED: posA %d is not below posB %d", posA, posB)
 		}
 		if err := expiredAt(t, st, epoch, posA); err != nil {
-			t.Fatalf("PRECONDITION FAILED: a cursor at posA is refused before the sweep: %v", err)
+			t.Fatalf("PRECONDITION FAILED: a cursor at posA is not accepted before the sweep: %v", err)
 		}
 		out, err := sweepMS(t, rig, st, mssqlChangeFeedSweepHooks{}, mssqlSweepDeadlineMS)
 		if err != nil {
@@ -397,6 +397,8 @@ func TestTheSQLServerSweepLoopsOverAChunkAndSumsWhatItDeleted(t *testing.T) {
 	}
 }
 
+// NOTE: this measures go-mssqldb's session reset on return to the pool AS WELL AS the sweep's own deferred SET DEADLOCK_PRIORITY NORMAL. A mutant that removes only the
+// explicit reset stays green (measured, cleat#4553): the driver already restores the priority, so the explicit reset is belt-and-braces and is NOT proven by this test.
 func TestASQLServerSweepLeavesItsPooledConnectionAtNormalDeadlockPriority(t *testing.T) {
 	mssqlFeedRequire(t)
 	rig := mssqlFeedProducerRig(t, "sw13")
@@ -434,4 +436,132 @@ func TestASQLServerSweepLeavesItsPooledConnectionAtNormalDeadlockPriority(t *tes
 	if p := prio(st.db); p != 0 {
 		t.Fatalf("priority of the pooled connection after a FAILED sweep = %d, want 0", p)
 	}
+}
+
+// holdRowXMS opens a transaction on a connection of its own (the app login pinned to the tenant) that takes an exclusive lock on one row of `table` WITHOUT changing it
+// (an XLOCK select fires no trigger), and keeps it open until release is called (also in t.Cleanup). It returns the holder's session id.
+func holdRowXMS(t *testing.T, rig *mssqlFeedRig, tenant, table, idCol, setExpr, id string) (spid int, release func()) {
+	t.Helper()
+	ctx := context.Background()
+	conn := rig.appConn(tenant)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin the row holder: %v", err)
+	}
+	var once bool
+	release = func() {
+		if !once {
+			once = true
+			_ = tx.Rollback()
+		}
+	}
+	t.Cleanup(release)
+	// A real UPDATE (setExpr) of a column that a narrower index also carries: a lock on the base row alone, or a key-to-itself update, would not stop a reader that probes through
+	// that index (measured: it blocked nothing).
+	res, err := tx.ExecContext(ctx, `UPDATE dbo.`+table+` SET `+setExpr+` WHERE tenant_id = @p1 AND `+idCol+` = @p2`, tenant, id)
+	if err != nil {
+		t.Fatalf("PRECONDITION FAILED: the holder could not lock %s of %s: %v", id, table, err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("PRECONDITION FAILED: the holder locked %d rows of %s for %s", n, table, id)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT @@SPID`).Scan(&spid); err != nil {
+		t.Fatalf("read the holder's @@SPID: %v", err)
+	}
+	return spid, release
+}
+
+// sweepBlockedBy reports whether any request of the database is blocked by `spid` now.
+func sweepBlockedBy(t *testing.T, rig *mssqlFeedRig, spid int) bool {
+	t.Helper()
+	var n int
+	if err := rig.admin.QueryRowContext(context.Background(), `SELECT count(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @p1`, spid).Scan(&n); err != nil {
+		t.Fatalf("read blocking sessions: %v", err)
+	}
+	return n > 0
+}
+
+// cleat#4742. The heads DELETE's probe of workflow_instances must be a LOCKING read (no READPAST): a live run whose instance row is locked has to be WAITED for, not read
+// as absent, or its head is deleted and its change_seq restarts. With READ_COMMITTED_SNAPSHOT off the probe blocks on the holder's X lock; with it on, a versioned read sees
+// the committed row. Either way the live run's (aged) head survives, and with RCSI off the sweep is observed WAITING first.
+//
+// Mutant (working tree only): add WITH (READPAST) to `dbo.workflow_instances i` in the heads DELETE -> with RCSI off the sweep is never blocked, completes, and the head is gone.
+func TestASQLServerSweepWaitsOnALiveRunRowAndNeverSweepsItsHead(t *testing.T) {
+	mssqlFeedRequire(t)
+	bothRCSIModes(t, "sw14", func(t *testing.T, rig *mssqlFeedRig, rcsi bool) {
+		st := newReadFixtureMS(t, rig, "live-1")
+		ageHeadMS(t, rig, rig.tenantA, "live-1", daysAgo(30))
+		if got := countHeadMS(t, rig, rig.tenantA, "live-1"); got != 1 {
+			t.Fatalf("PRECONDITION FAILED: the live run has %d heads", got)
+		}
+		spid, release := holdRowXMS(t, rig, rig.tenantA, "workflow_instances", "id", "created_at = DATEADD(SECOND, 1, created_at)", "live-1")
+		type result struct {
+			out ChangeFeedSweep
+			err error
+		}
+		done := make(chan result, 1)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		go func() {
+			o, e := st.sweepChangeFeed(ctx, mssqlChangeFeedSweepHooks{})
+			done <- result{o, e}
+		}()
+		var early *result
+		blocked := false
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && !blocked && early == nil {
+			select {
+			case r := <-done:
+				early = &r
+			case <-time.After(50 * time.Millisecond):
+				blocked = sweepBlockedBy(t, rig, spid)
+			}
+		}
+		if !rcsi && !blocked {
+			t.Fatalf("with RCSI off the sweep was not blocked by the holder of the live run's instance row (finished early: %+v). The probe is not a locking read: a live run's head can be deleted", early)
+		}
+		release()
+		var r result
+		if early != nil {
+			r = *early
+		} else {
+			select {
+			case r = <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("the sweep did not finish after the holder released")
+			}
+		}
+		if r.err != nil {
+			t.Fatalf("sweep: %v", r.err)
+		}
+		if got := countHeadMS(t, rig, rig.tenantA, "live-1"); got != 1 || r.out.HeadsDeleted != 0 {
+			t.Fatalf("the head of the LIVE run: count %d, HeadsDeleted %d; want 1 and 0 (blocked=%v)", got, r.out.HeadsDeleted, blocked)
+		}
+		t.Logf("MEASURED rcsi=%v: sweep observed blocked by the instance-row holder = %v", rcsi, blocked)
+	})
+}
+
+// The heads DELETE's OWN READPAST: a dead head that an emitter holds locked is skipped, not waited for. With RCSI off, dropping it blocks the sweep behind the holder
+// (the sweep then ends only when the holder does).
+//
+// Mutant (working tree only): drop `WITH (READPAST)` from `DELETE TOP (@p3) FROM dbo.workflow_change_heads` -> the sweep is blocked on LCK_M_U and the 15 s deadline fails it.
+func TestASQLServerSweepSkipsALockedDeadHeadAndDeletesTheRest(t *testing.T) {
+	mssqlFeedRequire(t)
+	bothRCSIModes(t, "sw3c", func(t *testing.T, rig *mssqlFeedRig, rcsi bool) {
+		st := newReadFixtureMS(t, rig, "live-1")
+		ageHeadMS(t, rig, rig.tenantA, "dead-locked", daysAgo(30))
+		ageHeadMS(t, rig, rig.tenantA, "dead-free", daysAgo(30))
+		_, release := holdRowXMS(t, rig, rig.tenantA, "workflow_change_heads", "run_id", "changed_at = changed_at", "dead-locked")
+		out, err := sweepMS(t, rig, st, mssqlChangeFeedSweepHooks{}, mssqlSweepDeadlineMS)
+		if err != nil || out.HeadsDeleted != 1 {
+			t.Fatalf("sweep while a dead head is locked: %+v err %v, want exactly one head (the free one) deleted without waiting", out, err)
+		}
+		release()
+		if got := countHeadMS(t, rig, rig.tenantA, "dead-free"); got != 0 {
+			t.Fatalf("the unlocked dead head survived: %d", got)
+		}
+		if got := countHeadMS(t, rig, rig.tenantA, "dead-locked"); got != 1 {
+			t.Fatalf("the locked dead head was deleted or lost: %d", got)
+		}
+	})
 }
