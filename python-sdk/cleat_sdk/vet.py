@@ -844,6 +844,11 @@ class RealTimeClockChecker(ast.NodeVisitor):
     ``from time import monotonic as m``); a bare ``time`` is taken to be the module as the existing rules do. A ``time.sleep`` written plainly is the
     PY004 error and is skipped here; the same call through an alias is reported as the same PY004 ERROR (cleat#4403): it blocks the same way, and an
     alias must not be the way round the rule.
+
+    Module-level aliases chain, in file order and without recursion (``clock = perf_counter`` after ``from time import perf_counter``): a name is
+    recorded only when its value is already recorded, so a cycle, a forward reference or an unknown name is not followed. Only direct statements of
+    the module body count. A def's decorators and defaults run at build time, so a clock call there is not flagged; a bare clock reference as a
+    default is (cleat#4436).
     """
 
     def __init__(self, filepath: str, tree: ast.AST, target_funcs: set[str]) -> None:
@@ -868,16 +873,19 @@ class RealTimeClockChecker(ast.NodeVisitor):
         # A module-level REFERENCE (``clock = time.perf_counter``) reads the clock when it is CALLED, which can be in the entry, at run time. A
         # module-level CALL (``T0 = time.monotonic()``) is a build-time constant: componentize-py runs module code while it builds, so both runs of a
         # workflow read the same value (measured in review, cleat#4428). So the reference is recorded here as an alias, and the call is not flagged.
+        # A name bound to a name already recorded is recorded too, as the same ``time`` function, so a chain of any length resolves in this one pass.
         for stmt in getattr(tree, "body", []):
             value = stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) else None
-            if not (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)):
-                continue
-            if value.value.id not in self._modules or value.attr not in interesting:
+            if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id in self._modules and value.attr in interesting:
+                function = value.attr
+            elif isinstance(value, ast.Name) and value.id in self._functions:
+                function = self._functions[value.id]
+            else:
                 continue
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             for target in targets:
                 if isinstance(target, ast.Name):
-                    self._functions[target.id] = value.attr
+                    self._functions[target.id] = function
 
     def _warn(self, node: ast.AST, function: str) -> None:
         if function == "sleep":
@@ -927,10 +935,20 @@ class RealTimeClockChecker(ast.NodeVisitor):
         )
 
     def _check_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if node.name in self.target_funcs:
-            self._depth += 1
-            self.generic_visit(node)
-            self._depth -= 1
+        if node.name not in self.target_funcs:
+            return
+        self._depth += 1
+        # A def's header (decorators, defaults) runs when the ``def`` statement runs: while componentize-py builds, for the defs in scope (module-level,
+        # or methods of a module-level class; nested defs are not call-graph nodes, apart from one whose name collides with an in-scope function). So
+        # a CALL there is a build-time constant and is not flagged (cleat#4436). A bare REFERENCE as a default (``def f(clock=time.perf_counter)``)
+        # reads the clock when the parameter is called, at run time, and is flagged at the default as before. Residual: a clock read deferred inside a
+        # header (a lambda or generator default, a decorator argument holding a reference) is no longer visited. Annotations are not visited.
+        for default in [*node.args.defaults, *node.args.kw_defaults]:
+            if isinstance(default, ast.Name) or (isinstance(default, ast.Attribute) and isinstance(default.value, ast.Name)):
+                self.visit(default)
+        for stmt in node.body:
+            self.visit(stmt)
+        self._depth -= 1
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._check_function(node)
