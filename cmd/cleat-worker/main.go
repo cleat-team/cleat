@@ -983,6 +983,8 @@ func main() {
 			os.Exit(1)
 		}
 		metricsInstance = m
+		// Every worker, residency on or off: these four families exist from the first scrape, at 0, rather than after the first event (cleat#4664).
+		metricsInstance.StartReplayAndCompactionCountersAtZero(context.Background())
 	}
 	defer metricsInstance.Shutdown(context.Background())
 
