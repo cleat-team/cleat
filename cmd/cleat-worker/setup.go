@@ -2381,7 +2381,7 @@ func loadRetiredPayloadKeys(manifestPath string) ([]retiredPayloadKey, error) {
 		if !filepath.IsAbs(keyPath) {
 			resolved = filepath.Join(filepath.Dir(manifestPath), keyPath)
 		}
-		kd, err := os.ReadFile(resolved)
+		kd, err := os.ReadFile(resolved) //nolint:gosec // G703: the path comes from the operator's own --encryption-key-file-retired manifest, the same trust level as the manifest path read above and as every other --*-file flag this worker reads; no request-supplied value reaches it.
 		if err != nil {
 			return nil, fmt.Errorf("%sline %d: read key file %q: %w", prefix, n, keyPath, err)
 		}
