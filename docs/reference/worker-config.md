@@ -395,7 +395,7 @@ pool answered, only whether the database is reachable.
 | duration | `500ms` | Poll interval when no work is found |
 
 How long the worker waits between dispatch-loop iterations when no runnable
-workflows are found. Without `--claim-across-tenants` (or with `--idle-pass-period 0`, on MySQL, or on a sharded worker) it uses a per-tick progressive backoff up to 6x this value. When claiming across tenants it backs off per completed pass over the tenant list: 1x to 5x this value, then `--idle-pass-period` (see that entry). A run this worker suspended on a timer is claimed when the timer comes due, not at the next backoff tick (cleat#4491); a suspended signal wait on MySQL or SQL Server still waits for the next tick.
+workflows are found. Without `--claim-across-tenants` (or with `--idle-pass-period 0`, on MySQL, or on a sharded worker) it uses a per-tick progressive backoff up to 6x this value. When claiming across tenants it backs off per completed pass over the tenant list: 1x to 5x this value, then `--idle-pass-period` (see that entry). A run this worker suspended on a timer is claimed when the timer comes due, not at the next backoff tick (cleat#4491); a signal this worker's own API accepts wakes its idle loop the same way, so a suspended signal wait is claimed then on every dialect (cleat#4507). A signal received by another worker, or delivered by a plugin, a webhook or an event trigger, is still claimed at this worker's next tick on MySQL and SQL Server (on PostgreSQL a NOTIFY wakes it).
 
 With `--resident-max-runs` above zero it is also how often a run held through a
 signal wait checks the store for its signal, which bounds how long a signal can

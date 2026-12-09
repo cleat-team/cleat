@@ -3284,8 +3284,9 @@ type Worker struct {
 	// idle sleep, waking immediately to claim the newly-ready parent.
 	parentWakeCh chan struct{}
 
-	// timerWakeCh is signaled (non-blocking, one token) when a run this worker suspended on a timer comes due, by timerNudge. ONLY the idle backoff in dispatchLoop reads it, so
-	// that it polls then and not at the next rung of the ladder (cleat#4491). nil in a Worker built without it, which makes the send a no-op and the case never ready.
+	// timerWakeCh is signaled (non-blocking, one token) when a run this worker suspended on a timer comes due, by timerNudge (cleat#4491), and when this worker's API accepted a
+	// signal, by wakeIdleDispatch from handleSignal (cleat#4507). ONLY the idle backoff in dispatchLoop reads it, so that it polls then and not at the next rung of the ladder.
+	// nil in a Worker built without it, which makes the send a no-op and the case never ready. The name predates the second producer and is kept: a rename touches main.go.
 	timerWakeCh chan struct{}
 	timerNudge  *dispatchNudger
 
@@ -3937,6 +3938,23 @@ func dispatchHealthInterval(poll, period time.Duration, byPass bool) time.Durati
 	return period/maxIdleTicks + poll
 }
 
+// wakeIdleDispatch puts one token on timerWakeCh without blocking, so the idle backoff in dispatchLoop polls now instead of at the next rung of its ladder. A token already waiting
+// absorbs this one (the loop polls once for both). A nil channel is a no-op (a send to a nil channel in a select with a default takes the default). So is a nil Worker: handleSignal
+// cannot pass one (it reads s.worker before it reaches the call), so that check is for a future call site and not for a reachable case.
+//
+// cleat#4507: handleSignal calls it after the store accepted a signal, so a SUSPENDED signal wait on this worker is claimed then, on every dialect. Before it, on MySQL and SQL Server
+// (no NOTIFY, so notifyCh is nil) the wait was claimed at the loop's next empty-claim tick. It reaches only this worker's idle loop: another worker behind the same load balancer keeps its
+// ladder, and a run this worker holds in memory (residency) is not woken by it either: a held wait rechecks the store on its own --poll (config.go, --resident-max-runs).
+func (w *Worker) wakeIdleDispatch() {
+	if w == nil {
+		return
+	}
+	select {
+	case w.timerWakeCh <- struct{}{}:
+	default: // a token is already waiting, or there is no channel: the loop polls once for both, or at its next rung as it always did
+	}
+}
+
 func (w *Worker) dispatchLoop() {
 	defer w.wg.Done()
 	w.healthTracker.setInterval("dispatch", w.pollInterval)
@@ -4190,7 +4208,7 @@ func (w *Worker) dispatchLoop() {
 			case <-w.notifyCh:
 				idleTicks = 0 // PostgreSQL NOTIFY: reset backoff, poll immediately
 			case <-w.timerWakeCh:
-				idleTicks = 0 // a timer this worker suspended came due (cleat#4491): poll now, not at the next rung of the ladder
+				idleTicks = 0 // a timer this worker suspended came due (cleat#4491), or this worker accepted a signal (cleat#4507): poll now, not at the next rung of the ladder
 			case <-w.reclaimWakeCh:
 				idleTicks = 0 // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
 			case <-time.After(sleep):
