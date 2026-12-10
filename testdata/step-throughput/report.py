@@ -107,7 +107,7 @@ def main():
             if v:
                 pieces[p] = {k: med([r[k]["mean_us"] for r in v]) / 1000.0 for k in ("select1", "select_param", "step_shape")}
                 print("- %s (median of %d rows): select1 %.3f ms, select_param %.3f ms, step_shape %.3f ms (%d round trips; %d x select1 = %.3f ms)" % (
-                    p, len(v), pieces[p]["select1"], pieces[p]["select_param"], pieces[p]["step_shape"], ENGINE_RT, ENGINE_RT * pieces[p]["select1"]))
+                    p, len(v), pieces[p]["select1"], pieces[p]["select_param"], pieces[p]["step_shape"], ENGINE_RT, ENGINE_RT, ENGINE_RT * pieces[p]["select1"]))
         if "host_forward" in pieces:
             S = pieces["host_forward"]["step_shape"]
             print("- S_host = %.3f ms; residual t - S_host = %.3f ms (%.0f%% of t)" % (S, t_ms - S, 100 * (t_ms - S) / t_ms))
