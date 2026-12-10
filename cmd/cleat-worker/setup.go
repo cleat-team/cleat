@@ -10568,21 +10568,10 @@ func (w *Worker) claimGeneral(limit int) ([]*engine.WorkflowInstance, error) {
 	return w.store.ClaimWorkflows(w.ctx, w.id, limit)
 }
 
-// checkPluginDeps reports whether the plugins loaded in this worker satisfy a
-// workflow's declared dependencies.
-//
-// Extracted from the inline check it replaces so that it can be tested at all:
-// the behaviour it encodes had no test, which is how the defect below survived.
-func checkPluginDeps(workerPlugins, deps map[string]string) error {
-	if problems := pluginDepProblems(workerPlugins, deps); len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
-	}
-	return nil
-}
-
 // pluginDepProblems returns one text per unmet dependency, in plugin-name order, so that the error a run fails with (cleat#4857) names
-// EVERY missing plugin and does so the same way on every call. checkPluginDeps used to return the first problem it met, and map
-// iteration order is random, so which one it named varied between runs. The two texts are unchanged.
+// EVERY missing plugin and does so the same way on every call. the inline check it replaced returned the first problem it met, and map
+// iteration order is random, so which one it named varied between runs. The two texts are unchanged. Extracted so that it can be tested at all:
+// the behaviour it encodes had no test, which is how cleat#1260 survived.
 func pluginDepProblems(workerPlugins, deps map[string]string) []string {
 	names := make([]string, 0, len(deps))
 	for name := range deps {
