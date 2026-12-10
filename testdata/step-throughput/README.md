@@ -56,7 +56,7 @@ One stock `cleat-worker` as `cleat_app` with `--batch-flush-enter-rate 1`, which
 first second at any workload speed, and one 3000-step run. It is a regression test, not a measurement: it records no
 benchmark row, ignores `--role`, and writes one JSON row to `$TMPDIR/st4885/smoke.jsonl` (`--out` overrides it; the
 committed `raw.jsonl` is refused). Its worker log is scanned from the byte offset of the start request, so nothing the
-worker did before the run counts. Seven assertions, each printed with its preconditions in brackets:
+worker did before the run counts. Eight assertions, each printed with its preconditions in brackets:
 
 | id | asserts | fails when |
 |---|---|---|
@@ -67,6 +67,7 @@ worker did before the run counts. Seven assertions, each printed with its precon
 | A5 | row count: `event_history` held every step (`audit_steps == event_count == n`) | either differs |
 | A6 | every step was written **during the run**, none rescued by finalize | `pre_final_steps != n` |
 | A7 | the **batch path itself** committed at least one step | `batch_steps == 0` |
+| A8 | the worker's connections ran as `cleat_app`, which is neither a superuser nor `BYPASSRLS` (a superuser bypasses the RLS this smoke exists to exercise) | no connection as `cleat_app`, or either attribute is set |
 
 **Why A5 is not enough.** `finalize_workflow_status` deletes a finished run's `event_history`, so the rows cannot be
 counted afterwards; the smoke installs `AFTER INSERT/DELETE/UPDATE` triggers in **its own scratch database only** that
@@ -74,11 +75,15 @@ record each first insert, the statement text it came from, and its transaction i
 re-inserts the whole segment in its own transaction and sets `event_count` to the highest step + 1, so
 `audit_steps == event_count == n` holds even where no per-step write succeeded. A5 proves what finalize guarantees
 anyway. A6 proves the per-step paths wrote every step before finalize; A7 proves the batch path was one of them. A
-finalize transaction is the one carrying both an `event_history` DELETE and a `workflow_payloads` UPDATE.
+finalize transaction is the one carrying both an `event_history` DELETE and a `workflow_payloads` UPDATE; one carrying only
+one of them is not, and a step written there still counts as written during the run.
 
 **A7 keys on the batch statement's text** (`SMOKE_BATCH_MARKERS`: `jsonb_populate_recordset`, and `batch_flush_events`
 for a flush routed through the stored function). A rewrite of that statement that carries neither turns A7 **red, not
 silently green**; update the marker list then, to text only that statement carries.
+
+The smoke prints, and records in its row, which `cleat-worker` binary it tested (sha256 and the `vcs.revision` / `vcs.modified` stamp
+from `go version -m`): `run.py`'s own checkout commit says nothing about a binary built from another tree.
 
 The triggers cost one extra INSERT per row, so the smoke's timings mean nothing and must not be quoted. Batch mode
 flaps under this configuration (the exit rate stays at its default), so a run writes some steps through each path; the

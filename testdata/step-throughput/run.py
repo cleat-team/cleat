@@ -15,6 +15,7 @@ The superuser password, the cleat_app password and the API key are scrubbed from
 """
 import argparse
 import base64
+import hashlib
 import json
 import math
 import os
@@ -348,12 +349,35 @@ def host_identity():
     return out
 
 
-def provenance():
+def provenance(base=True):
+    """base=False omits base_sha: the smoke is not compared with a base, and in a shallow scheduled checkout origin/develop does not exist, so
+    the field would record an empty string that looks like a value."""
     return {"measured_commit": git("rev-parse", "HEAD"),
-            "base_sha": git("merge-base", "HEAD", "origin/develop"),
+            **({"base_sha": git("merge-base", "HEAD", "origin/develop")} if base else {}),
             "guest_tree": git("rev-parse", "HEAD:testdata/step-throughput/guest"),
             "rtt_tree": git("rev-parse", "HEAD:testdata/step-throughput/rtt"),
             "run_py_blob": git("rev-parse", "HEAD:testdata/step-throughput/run.py")}
+
+
+def worker_binary_info(path=None):
+    """Which cleat-worker binary was tested. run.py's own checkout commit (provenance) says nothing about it: the binary can be built from
+    another tree. sha256 of the file plus the vcs stamp `go build` embeds (`go version -m`); modified=true means a dirty tree built it."""
+    path = path or WORKER
+    info = {"path": path, "sha256": None, "vcs_revision": None, "vcs_modified": None}
+    try:
+        with open(path, "rb") as f:
+            info["sha256"] = hashlib.sha256(f.read()).hexdigest()
+        out = sh(["go", "version", "-m", path], timeout=30).stdout
+        info.update(parse_vcs_stamp(out))
+    except Exception as e:  # noqa: BLE001
+        info["error"] = str(e)
+    return info
+
+
+def parse_vcs_stamp(text):
+    r = re.search(r"^\s+build\s+vcs\.revision=(\S+)", text, re.M)
+    m = re.search(r"^\s+build\s+vcs\.modified=(\S+)", text, re.M)
+    return {"vcs_revision": r.group(1) if r else None, "vcs_modified": m.group(1) if m else None}
 
 
 def harness_dirty():
@@ -1028,9 +1052,10 @@ CREATE TRIGGER st_smoke_fin_t AFTER UPDATE ON workflow_payloads FOR EACH ROW EXE
 
 
 def smoke_log_facts(text, off):
-    """Counts from the part of the worker log written after byte offset `off` (the start POST), so a background query before the run cannot
+    """`text` is the log as bytes (a str is encoded). Counts from the part of the worker log written after byte offset `off` (the start POST), so a background query before the run cannot
     colour it. Returns the counts and the first three lines of each kind, verbatim (the caller scrubs them)."""
-    lines = text.encode()[off:].decode(errors="ignore").splitlines()
+    raw = text if isinstance(text, bytes) else text.encode()
+    lines = raw[off:].decode(errors="replace").splitlines()
     ev = {"batch_entered": [], "batch_exited": [], "tenant": []}
     write = {t: [] for t in SMOKE_WRITE}
     for line in lines:
@@ -1054,7 +1079,9 @@ def smoke_sql_facts(c, db, rid, outcome):
     """The audit read, as the superuser. A failed read gives sql_ok False and the error, which becomes UNMEASURED and never 0."""
     if not RUN_ID_RE.match(str(rid or "")):
         return {"sql_ok": False, "sql_error": "run id %r is not a plain identifier; not put into SQL" % (rid,)}
-    F = "(SELECT xid FROM st_smoke_fin WHERE workflow_id = '%s')" % rid
+    # A finalize transaction carries BOTH kinds, the same rule as fin_both_xids below. A transaction with only one (the red run's six steps were
+    # in a transaction that only updated workflow_payloads) is not finalize and must not move a step out of pre_final_steps.
+    F = "(SELECT xid FROM st_smoke_fin WHERE workflow_id = '%s' GROUP BY xid HAVING count(DISTINCT kind) = 2)" % rid
     try:
         r = c.sql("SELECT count(DISTINCT step), count(DISTINCT step) FILTER (WHERE NOT fin), "
                   "count(DISTINCT step) FILTER (WHERE via_batch AND NOT fin), count(DISTINCT step) FILTER (WHERE NOT via_batch AND NOT fin) "
@@ -1076,8 +1103,21 @@ def smoke_sql_facts(c, db, rid, outcome):
         return {"sql_ok": False, "sql_error": scrub(str(e))[:300]}
 
 
+def smoke_role_facts(c, db):
+    """Which role the worker's connections ran as. RLS is what #4919's class is about and a superuser (or BYPASSRLS) bypasses it, so a green
+    from such a role measures nothing. Worker.start hardcodes cleat_app; this reads what Postgres says rather than trusting that. Read while
+    the worker is still connected."""
+    try:
+        r = c.sql("SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname = '%s' AND usename = 'cleat_app'), "
+                  "(SELECT rolsuper::text || ',' || rolbypassrls::text FROM pg_roles WHERE rolname = 'cleat_app')" % db, db=db).split("|")
+        sup, byp = r[1].split(",")
+        return {"role_ok": True, "worker_conns_as_app": int(r[0]), "app_rolsuper": sup == "true", "app_bypassrls": byp == "true"}
+    except (Fail, ValueError, IndexError) as e:
+        return {"role_ok": False, "role_error": scrub(e)}
+
+
 def smoke_verdicts(f, n, expected_events):
-    """Seven assertions over the facts, as rows (id, name, PASS|FAIL|UNMEASURED, detail, preconditions). Pure.
+    """Eight assertions over the facts, as rows (id, name, PASS|FAIL|UNMEASURED, detail, preconditions). Pure.
 
     WHY A5 IS NOT ENOUGH, and why A6 and A7 must not be dropped as redundant. On a run that reaches `done`, finalize re-inserts the whole segment
     (engine/executor.go -> appendEventsInTx) and sets event_count to the highest step + 1, then deletes the history. So audit_steps ==
@@ -1089,7 +1129,11 @@ def smoke_verdicts(f, n, expected_events):
     The finalize marker is "a transaction that carries both an event_history DELETE and a workflow_payloads UPDATE". That is the `done`
     finalize's signature; a compaction transaction (DELETE event_history, then UPDATE workflow_payloads) has it too, but it inserts no event
     rows, so it can never move a step out of pre_final_steps. A flush transaction updates neither table, so a flush is never classed as
-    finalize; if something ever did, pre_final_steps could only fall, which is a loud A6 FAIL and never a false pass."""
+    finalize; if something ever did, pre_final_steps could only fall, which is a loud A6 FAIL and never a false pass.
+
+    THE INVARIANT A6 RESTS ON: no event-insert flush shares a transaction with BOTH an event_history DELETE and a workflow_payloads UPDATE (READ,
+    plan review round 2; 4/4 green runs read pre_final_steps == 3000). A future engine change that co-locates a batch commit with a finalize
+    would turn A6 red on a healthy engine; the fix then is this classifier, not the assertion."""
     out = f.get("outcome")
     res = f.get("result") if isinstance(f.get("result"), dict) else None
     log_ok = f.get("log_ok", True)
@@ -1136,6 +1180,15 @@ def smoke_verdicts(f, n, expected_events):
         bs = f["batch_steps"]
         row("A7", "the batch path itself committed rows", "PASS" if bs >= 1 else "FAIL",
             "batch_steps=%s direct_steps=%s" % (bs, f.get("direct_steps")), pre)
+    nm = "A8", "the worker ran as a non-superuser without BYPASSRLS"
+    if not f.get("role_ok", False):
+        row(nm[0], nm[1], "UNMEASURED", "the role read failed: %s" % f.get("role_error"), "[role_ok=False]")
+    else:
+        conns = f.get("worker_conns_as_app", 0)
+        bad = [k for k in ("app_rolsuper", "app_bypassrls") if f.get(k)]
+        row(nm[0], nm[1], "PASS" if conns > 0 and not bad else "FAIL",
+            "worker connections as cleat_app=%s rolsuper=%s rolbypassrls=%s" % (conns, f.get("app_rolsuper"), f.get("app_bypassrls")),
+            "[role_ok=True]")
     return rows
 
 
@@ -1154,7 +1207,7 @@ def validate_smoke_args(a):
         a.run_timeout = SMOKE_RUN_TIMEOUT
     if a.out == DEFAULT_OUT:
         a.out = SMOKE_OUT
-    if os.path.abspath(a.out) == COMMITTED_OUT:
+    if os.path.realpath(a.out) == os.path.realpath(COMMITTED_OUT):  # realpath: a relative or symlinked spelling of the committed file is the same file
         return "usage: --smoke refuses the committed raw.jsonl as --out"
     return None
 
@@ -1176,6 +1229,7 @@ def smoke_batch(a):
     """Exit: 0 every assertion PASS, 1 a FAIL (or the harness failed), 2 an assertion UNMEASURED or a gate refused."""
     suffix = os.environ.get("CLEW_SESSION") or "local"
     c, w, exit_code, facts, rows, evidence = None, None, 1, {}, [], {}
+    wbin = None
     t_begin = now()
 
     def on_signal(signum, frame):
@@ -1190,6 +1244,8 @@ def smoke_batch(a):
     expected = a.n + SMOKE_EXTRA_EVENTS
     try:
         wasm, wsha, wbytes = build_artifacts()
+        wbin = worker_binary_info()
+        say("worker binary: sha256=%s vcs.revision=%s vcs.modified=%s" % (wbin.get("sha256"), wbin.get("vcs_revision"), wbin.get("vcs_modified")))
         c = Container(suffix)
         c.start()
         digest = sh(["docker", "image", "inspect", "--format", "{{index .RepoDigests 0}}", PG_IMAGE]).stdout.strip()
@@ -1240,17 +1296,19 @@ def smoke_batch(a):
         e2e = now() - t0
         facts = {"outcome": outcome, "result": result, "run_id": rid, "e2e_s": round(e2e, 3), "n": a.n, "expected_events": expected}
         try:
-            with open(logpath) as f:
-                text = f.read()
-            lf, evidence = smoke_log_facts(text, log_off)
+            with open(logpath, "rb") as f:  # bytes: the offset is a byte offset, and one stray non-UTF-8 byte must not abort the run
+                data = f.read()
+            lf, evidence = smoke_log_facts(data, log_off)
             facts.update(lf)
             facts["log_ok"] = True
-            facts["compaction_log_lines"] = {t: sum(1 for l in text.encode()[log_off:].decode(errors="ignore").splitlines() if t in l)
-                                             for t in COMPACTION_LOG}
+            run_lines = data[log_off:].decode(errors="replace").splitlines()
+            facts["compaction_log_lines"] = {t: sum(1 for l in run_lines if t in l) for t in COMPACTION_LOG}
         except OSError as e:
             facts["log_ok"] = False
             facts["log_error"] = str(e)
         facts.update(smoke_sql_facts(c, db, rid, outcome))
+        facts.update(smoke_role_facts(c, db))
+        facts["worker_binary"] = wbin
         facts["show_synchronous_commit"] = c.sql("SHOW synchronous_commit")
         facts["show_shared_preload_libraries"] = c.sql("SHOW shared_preload_libraries")
         w.stop()
@@ -1298,7 +1356,8 @@ def smoke_batch(a):
     row = {"kind": "smoke", "ts": utc(), "args": {"n": a.n, "run_timeout": a.run_timeout, "worker_arg": a.worker_arg}, "worker_args": ["--batch-flush-enter-rate", "1"] + a.worker_arg,
            "facts": facts, "verdicts": [list(r) for r in rows], "exit": exit_code, "wall_s": round(now() - t_begin, 1), "scrubbed_log": os.path.join(odir, "worker.scrubbed.log")}
     try:
-        row.update(provenance())
+        prov = provenance(base=False)
+        row.update(prov)
         with open(a.out, "a") as o:
             o.write(scrub(json.dumps(row, sort_keys=True)) + "\n")
     except Exception as e:  # noqa: BLE001
@@ -1599,7 +1658,7 @@ def self_test():
         d = {"outcome": "done", "result": {"steps": N, "first_ns": 1, "last_ns": 2}, "log_ok": True, "batch_entered": 4, "batch_exited": 3,
              "tenant_lines": 0, "write_hits": {t: 0 for t in SMOKE_WRITE}, "sql_ok": True, "audit_steps": N, "pre_final_steps": N,
              "batch_steps": 1400, "direct_steps": N - 1400, "event_count": N, "fin_kinds": {"event_history:DELETE": N, "workflow_payloads:UPDATE": 1},
-             "fin_both_xids": 1}
+             "fin_both_xids": 1, "role_ok": True, "worker_conns_as_app": 4, "app_rolsuper": False, "app_bypassrls": False}
         d.update(kw)
         return d
 
@@ -1609,8 +1668,12 @@ def self_test():
         eq("smoke %s exit" % name, smoke_exit(rows), want_exit)
         for k, v in want.items():
             eq("smoke %s %s" % (name, k), got.get(k), v)
-        eq("smoke %s has seven rows" % name, [r[0] for r in rows], ["A%d" % i for i in range(1, 8)])
-    sv("all pass", sf(), 0, {"A%d" % i: "PASS" for i in range(1, 8)})
+        eq("smoke %s has eight rows" % name, [r[0] for r in rows], ["A%d" % i for i in range(1, 9)])
+    sv("all pass", sf(), 0, {"A%d" % i: "PASS" for i in range(1, 9)})
+    sv("A8 superuser", sf(app_rolsuper=True), 1, {"A8": "FAIL", "A3": "PASS"})
+    sv("A8 bypassrls", sf(app_bypassrls=True), 1, {"A8": "FAIL"})
+    sv("A8 worker never connected as cleat_app", sf(worker_conns_as_app=0), 1, {"A8": "FAIL"})
+    sv("A8 role read failed", sf(role_ok=False, role_error="psql failed"), 2, {"A8": "UNMEASURED", "A1": "PASS"})
     sv("A1 timeout", sf(outcome="timeout", result=None, fin_both_xids=0), 1, {"A1": "FAIL"})
     sv("A1 replayed", sf(result={"error": "replayed", "steps": N}), 1, {"A1": "FAIL"})
     sv("A1 short result", sf(result={"steps": N - 1}), 1, {"A1": "FAIL"})
@@ -1651,6 +1714,11 @@ def self_test():
     for mk in SMOKE_BATCH_MARKERS:
         eq("audit sql has marker %s" % mk, ("position('%s' in " % mk) in sql, True)
     eq("markers", SMOKE_BATCH_MARKERS, ["jsonb_populate_recordset", "batch_flush_events"])
+    # The worker binary's vcs stamp, as `go version -m` prints it.
+    stamp = "\tbuild\tvcs=git\n\tbuild\tvcs.revision=60da2ee724e2bd7f4acb83faad0e855ea2c796be\n\tbuild\tvcs.modified=false\n"
+    eq("vcs stamp", parse_vcs_stamp(stamp), {"vcs_revision": "60da2ee724e2bd7f4acb83faad0e855ea2c796be", "vcs_modified": "false"})
+    eq("vcs stamp absent", parse_vcs_stamp("path\tx\n"), {"vcs_revision": None, "vcs_modified": None})
+    eq("a non-UTF-8 byte before the offset does not raise", smoke_log_facts(b"\xff\xfe junk\n" + body.encode(), len(b"\xff\xfe junk\n") + len(before.encode()))[0]["tenant_lines"], 1)
     # The run id is put in SQL only when it is a plain identifier.
     eq("run id uuid", bool(RUN_ID_RE.match("0b9f3c1e-5d2a-4f61-8a77-1c2d3e4f5a6b")), True)
     eq("run id injection", bool(RUN_ID_RE.match("x'; DROP TABLE t; --")), False)
@@ -1658,6 +1726,18 @@ def self_test():
     class _NoSQL:  # a container that must not be asked anything
         def sql(self, *a, **k):
             raise AssertionError("sql reached with a bad run id")
+    class _Rec:  # records every statement; answers just enough for smoke_sql_facts to run
+        def __init__(self):
+            self.q = []
+
+        def sql(self, q, **k):
+            self.q.append(q)
+            return "0|0|0|0" if q.startswith("SELECT count(DISTINCT step)") else ("" if "GROUP BY kind" in q or "GROUP BY 1, 2, 3" in q else "0")
+    rec = _Rec()
+    smoke_sql_facts(rec, "db", "0b9f3c1e-5d2a-4f61-8a77-1c2d3e4f5a6b", "done")
+    eq("the finalize set needs BOTH kinds in every query that uses it",
+       [("HAVING count(DISTINCT kind) = 2" in q) for q in rec.q if "xid IN" in q], [True] * len([q for q in rec.q if "xid IN" in q]))
+    eq("two queries use the finalize set", len([q for q in rec.q if "xid IN" in q]), 2)
     eq("bad run id makes every SQL fact UNMEASURED", smoke_sql_facts(_NoSQL(), "db", "x'; --", "done")["sql_ok"], False)
     # The image: a pure function, so it holds however the shell is set up.
     eq("image default", pg_image_from({}), "postgres:17")
