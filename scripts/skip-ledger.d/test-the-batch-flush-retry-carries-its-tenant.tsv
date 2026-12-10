@@ -1,0 +1,2 @@
+multi-db/mysql	1	^TestTheBatchFlushRetryCarriesItsTenant$	cleat#4919: the adaptive flusher's batch write under row-level security; the adaptive flusher is PostgreSQL-only: 1 skip when PostgreSQL is not configured (measured by name with no DSN set, 2026-12-10)
+multi-db/mssql	1	^TestTheBatchFlushRetryCarriesItsTenant$	cleat#4919: the adaptive flusher's batch write under row-level security; the adaptive flusher is PostgreSQL-only: 1 skip when PostgreSQL is not configured (measured by name with no DSN set, 2026-12-10)
