@@ -516,7 +516,9 @@ var (
 			"one destroyed it. ReleaseWorkflow writes next_wake_at on the ROW, so this throttles "+
 			"the whole pool rather than one worker: a run nothing can serve costs one "+
 			"claim-and-release per interval cluster-wide and stays visible as 'ready' rather "+
-			"than failing. Lower it to shorten the window in which a rolling deploy delays a run "+
+			"than failing -- for a bounded number of consecutive "+
+			"plugin_check releases, after which the run fails naming the unmet plugins "+
+			"(cleat#4857). Lower it to shorten the window in which a rolling deploy delays a run "+
 			"a sibling could already take. cleat#1710")
 	maxStreamPollReadersFlag = flag.Int("max-stream-poll-readers", 1024,
 		"How many readers of GET /api/workflows/{id}/stream this worker may hold at once "+
