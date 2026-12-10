@@ -278,6 +278,7 @@ jobs:
     needs: [edit-gate]
     runs-on: ubuntu-latest
     # cleat#4667 (2026-12-08): the Rustfmt check step postdates that measurement; its duration on the PR's first run is recorded on the PR.
+    # cleat#4685 (2026-12-09): the Ports compile guard step postdates that measurement; its duration on the PR's first run is recorded on the PR.
     timeout-minutes: 25  # max 8.3m over 55 successful runs (develop push + pull_request samples), 2026-10-27; cleat#3479
     # cleat#2895: every guard step's own failure is captured into this file
     # instead of failing the step (see "Aggregate guard results" at the end
@@ -1313,6 +1314,48 @@ jobs:
         run: |
           bash -e <<'LINT_GUARD_EOF' || echo "Cross-module go.mod tidiness guard" >> "$LINT_FAILURES_FILE"
           scripts/check-go-mod-tidy.sh
+          LINT_GUARD_EOF
+
+      # cleat#4685: cleat-team/cleat-ports type-checks its workflow packages
+      # against this repo's Go SDK (`cleat/`). Before this step nothing in
+      # cleat's CI built them, so a public signature change broke the ports
+      # that used it only after merge. The script decides whether the SDK
+      # surface changed (an undecidable diff RUNS the check) and fails on a
+      # port compile error the base did not already have. A deliberate rename
+      # or removal FAILS here by design: add the new API beside the old one,
+      # migrate the ports, then remove the old one (see the script header).
+      # --self-test first: its known-positive is a renamed SDK function that a
+      # stub port calls. cleat-ports is public, so the clone needs no token.
+      # The base is HEAD^1 on a pull request (the exact first parent the merge
+      # commit was built on; `base.sha` can trail it) and the merge group's
+      # base_sha on merge_group. The outer `timeout` bounds `go list` and
+      # module downloads, which have none of their own; the clone is bounded
+      # inside the script. Exit 124 is reported as UNMEASURED, not as a red.
+      - name: Ports compile guard
+        if: always() && (needs.edit-gate.outputs.skip != 'true') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        env:
+          PORTS_EVENT: ${{ github.event_name }}
+          PORTS_MG_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "Ports compile guard" >> "$LINT_FAILURES_FILE"
+          scripts/check-ports-compile.sh --self-test
+          base=UNKNOWN
+          if [ "$PORTS_EVENT" = pull_request ]; then
+            if git fetch --no-tags --depth=2 origin "$GITHUB_SHA" && git rev-parse --verify -q HEAD^1 >/dev/null; then
+              base=$(git rev-parse HEAD^1)
+            else
+              echo "could not fetch the merge commit's first parent; the guard runs without a base"
+            fi
+          elif [ -n "$PORTS_MG_BASE" ]; then
+            git fetch --no-tags --depth=1 origin "$PORTS_MG_BASE" && base=$PORTS_MG_BASE \
+              || echo "could not fetch the merge-group base; the guard runs without a base"
+          fi
+          rc=0; timeout 900 scripts/check-ports-compile.sh "$base" HEAD || rc=$?
+          if [ "$rc" -eq 124 ]; then
+            echo "UNMEASURED: the ports compile guard did not finish in 900s"
+            echo "this is a failure of the check, not a finding about the tree"
+          fi
+          exit "$rc"
           LINT_GUARD_EOF
 
       # cleat#2626: examples/order-lifecycle/{webhookingestclient,emailclient}
