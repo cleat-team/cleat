@@ -171,7 +171,7 @@ Options:
         "child_binding_policy": resolved_child_binding_policy,
         "sdk_language": "rust",
         "language": "rust",
-        "sdk_version": "0.7.0",
+        "sdk_version": "0.7.1",
         "created_at": chrono_now(),
     });
 

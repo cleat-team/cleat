@@ -4,7 +4,7 @@ For an author building an application on Cleat: the decisions that come before t
 rule, the reason for it, and a link to the page where the mechanism is documented. This page builds
 on [Model a long-lived entity](model-a-long-lived-entity.md) and does not repeat it.
 
-**cleat version:** 0.7.0
+**cleat version:** 0.7.1
 
 The read and write changes listed here are unreleased until the next release. The change feed is
 covered in [section 2](#the-change-feed-postgresql-and-off-by-default) (READ: the reference and
