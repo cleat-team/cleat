@@ -458,8 +458,33 @@ func (af *AdaptiveFlusher) flushAndNotify(ctx context.Context, batch []batchEntr
 	}
 
 	t1 := time.Now()
-	_, err = af.db.ExecContext(ctx, `
-		WITH cfg AS (SELECT set_config('cleat.tenant_id', ($1::jsonb->0->>'tenant_id'), true))
+	// THE TENANT IS SET BY A STATEMENT OF ITS OWN, IN THE SAME TRANSACTION. This
+	// statement used to carry it in a `WITH cfg AS (SELECT set_config(...))` CTE.
+	// Measured on cleat#4919 against the NOSUPERUSER app role, clause by clause, it
+	// failed with `P0001 cleat.tenant_id is not set` once the
+	// `NOT EXISTS (... update_received)` subquery below was part of it, and not
+	// without that subquery; the identical statement succeeded once a prior
+	// set_config in the same transaction had set the tenant. That is the same
+	// observable ordering cleat#1677 recorded for the fence check. Why the CTE's
+	// set_config arrives too late for that scan was not measured.
+	//
+	// It stayed latent because batch mode starts above the 500 steps/s enter rate
+	// (DefaultBatchFlushEnterRate), and because every test of these statements ran
+	// on the RLS-exempt owner connection.
+	//
+	// It calls setRLSOnFlushTx rather than an inline set_config because
+	// postgres_rls_reachability_test.go recognises tenant establishment by call.
+	// Errors are returned unwrapped, because errPoolClosed compares their text.
+	err = func() error {
+		tx, berr := af.db.BeginTx(ctx, nil)
+		if berr != nil {
+			return berr
+		}
+		defer tx.Rollback()
+		if serr := setRLSOnFlushTx(ctx, tx, af.tenantID); serr != nil {
+			return serr
+		}
+		if _, xerr := tx.ExecContext(ctx, `
 		INSERT INTO event_history (
 			workflow_id, step, event_type, service, operation,
 			request, response, error, duration_ms, signal_names,
@@ -477,7 +502,7 @@ func (af *AdaptiveFlusher) flushAndNotify(ctx context.Context, batch []batchEntr
 			plugin_name, plugin_func, plugin_input, plugin_output, plugin_error,
 			promise_name, promise_id, promise_result, promise_error,
 			payload, created_at, checksum, tenant_id, payload_encoding
-		FROM jsonb_populate_recordset(NULL::event_history, $1::jsonb), cfg
+		FROM jsonb_populate_recordset(NULL::event_history, $1::jsonb)
 		ON CONFLICT (tenant_id, workflow_id, step) DO UPDATE
 			SET response = EXCLUDED.response, error = EXCLUDED.error,
 				promise_result = EXCLUDED.promise_result, promise_error = EXCLUDED.promise_error,
@@ -487,7 +512,11 @@ func (af *AdaptiveFlusher) flushAndNotify(ctx context.Context, batch []batchEntr
 			  AND event_history.response IS NULL AND event_history.error IS NULL
 			  AND event_history.promise_result IS NULL AND event_history.promise_error IS NULL
 			  AND NOT EXISTS (SELECT 1 FROM event_history nx WHERE nx.tenant_id = event_history.tenant_id AND nx.workflow_id = event_history.workflow_id AND nx.step = event_history.step + 1 AND nx.event_type = 'update_received')
-	`, string(eventsJSON))
+	`, string(eventsJSON)); xerr != nil {
+			return xerr
+		}
+		return tx.Commit()
+	}()
 	dbUs := time.Since(t1).Microseconds()
 	af.totalDBUs.Add(dbUs)
 	if err != nil {
@@ -708,8 +737,19 @@ func errIsRetryable(err error) bool {
 // fate is decided before this, in partitionFencedBatch. cleat#1717.
 func retryBatchFlush(ctx context.Context, af *AdaptiveFlusher, eventsJSON []byte, batchSize int) error {
 	return retryFlushUntilDeadline(ctx, af.retryWindowOf(), fmt.Sprintf("batch flush (%d events)", batchSize), func() error {
-		_, err := af.db.ExecContext(ctx, `
-			WITH cfg AS (SELECT set_config('cleat.tenant_id', ($1::jsonb->0->>'tenant_id'), true))
+		// Same shape as flushAndNotify's first attempt, and for the same reason:
+		// see the comment there (cleat#4919). The transaction is opened PER
+		// ATTEMPT, because an attempt that fails server-side leaves its
+		// transaction aborted (25P02) and a later attempt must not inherit it.
+		tx, err := af.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := setRLSOnFlushTx(ctx, tx, af.tenantID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO event_history (
 				workflow_id, step, event_type, service, operation,
 				request, response, error, duration_ms, signal_names,
@@ -727,7 +767,7 @@ func retryBatchFlush(ctx context.Context, af *AdaptiveFlusher, eventsJSON []byte
 				plugin_name, plugin_func, plugin_input, plugin_output, plugin_error,
 				promise_name, promise_id, promise_result, promise_error,
 				payload, created_at, checksum, tenant_id, payload_encoding
-			FROM jsonb_populate_recordset(NULL::event_history, $1::jsonb), cfg
+			FROM jsonb_populate_recordset(NULL::event_history, $1::jsonb)
 			ON CONFLICT (tenant_id, workflow_id, step) DO UPDATE
 				SET response = EXCLUDED.response, error = EXCLUDED.error,
 					promise_result = EXCLUDED.promise_result, promise_error = EXCLUDED.promise_error,
@@ -737,8 +777,10 @@ func retryBatchFlush(ctx context.Context, af *AdaptiveFlusher, eventsJSON []byte
 				  AND event_history.response IS NULL AND event_history.error IS NULL
 				  AND event_history.promise_result IS NULL AND event_history.promise_error IS NULL
 				  AND NOT EXISTS (SELECT 1 FROM event_history nx WHERE nx.tenant_id = event_history.tenant_id AND nx.workflow_id = event_history.workflow_id AND nx.step = event_history.step + 1 AND nx.event_type = 'update_received')
-		`, string(eventsJSON))
-		return err
+		`, string(eventsJSON)); err != nil {
+			return err
+		}
+		return tx.Commit()
 	})
 }
 
