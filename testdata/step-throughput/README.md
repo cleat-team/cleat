@@ -10,6 +10,8 @@ and are not.
 | `rtt/main.go` | a round-trip probe, run from the host and from inside the container, to size the path to PostgreSQL |
 | `run.py` | the driver (Python 3.9+, stdlib only) |
 | `raw.jsonl` | every row the doc quotes, one JSON object per line |
+| `report.py` | prints the doc's tables from `raw.jsonl` (computes medians and the derived split; measures nothing) |
+| `goroutine_sample.py`, `goroutine-sample.txt` | samples goroutine dumps from a worker started with `--pprof-addr` (a non-stock flag) to see where the flush waits; the committed file is one run's output |
 
 ## Prerequisites (once per checkout or worktree)
 
