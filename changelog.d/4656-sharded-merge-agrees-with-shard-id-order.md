@@ -1,4 +1,0 @@
----
-section: fixed
----
-- **A sharded listing paged by position no longer drops or repeats a run whose id the shards order differently from the merge (cleat#4656).** The merge compared run ids as bytes while each shard ordered them by its id column's collation, which is case-insensitive on MySQL and SQL Server; a caller-supplied id such as `B…` beside `a…` could then be lost at the seam between shards. `ShardedStore` now refuses a supplied run or child id that is not the shape it generates itself (a lowercase canonical UUID, or `<uuid>.c<step>.<12 hex>`), so a direct caller of `StartNewRun`, `StartNewRunWithOptions`, `StartNewRunWithConcurrencyKey` or `StartChildWorkflowAtomic` that passed its own free-form id now gets an error; passing `""` still generates one. No shipped caller supplied an id.
