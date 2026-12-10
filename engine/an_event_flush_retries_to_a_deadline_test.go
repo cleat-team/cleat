@@ -4,8 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // cleat#1717. The retry that existed was `maxRetries = 5` on ONE of the six
@@ -235,5 +242,175 @@ func TestARetryOfAnAlreadyCommittedFlushIsNotAFenceLoss(t *testing.T) {
 					"This test cannot tell a held fence from an unchecked one.", err)
 			}
 		})
+	}
+}
+
+// tenantUnsetRefusal is the error PostgreSQL returns for a statement that ran
+// with no tenant set. It is the FULL literal copied from
+// migrations/postgres/001_schema.sql, deliberately not built from
+// tenantUnsetMessage, so these tests and the predicate do not share a source.
+// TestTheFlushRetryTenantMessageIsTheTextTheMigrationRaises ties the literal to
+// the migration.
+func tenantUnsetRefusal() *pq.Error {
+	return &pq.Error{
+		Code:    "P0001",
+		Message: "cleat.tenant_id is not set -- tenant context required for RLS-scoped query",
+	}
+}
+
+// TestAFlushRefusedForAnUnsetTenantIsNotRetried is cleat#4919's follow-up. The
+// tenant-unset refusal is a configuration refusal: no later attempt can receive
+// a different answer, so retrying it only burns the window.
+//
+// WITHOUT the clause in errFlushRetryPointless this test reports 5 attempts and
+// about 750ms at the default window -- here, the whole 5s window.
+func TestAFlushRefusedForAnUnsetTenantIsNotRetried(t *testing.T) {
+	attempts := 0
+	start := time.Now()
+	err := retryFlushUntilDeadline(context.Background(), 5*time.Second, "probe", func() error {
+		attempts++
+		return fmt.Errorf("flush event: %w", tenantUnsetRefusal())
+	})
+	elapsed := time.Since(start)
+	t.Logf("attempts=%d elapsed=%v", attempts, elapsed)
+
+	var pqErr *pq.Error
+	if !errors.As(err, &pqErr) || pqErr.Code != "P0001" {
+		t.Errorf("got %v, want the P0001 refusal surfaced unchanged", err)
+	}
+	if attempts != 1 {
+		t.Errorf("a tenant-unset refusal was attempted %d times, want 1 -- retrying it can only fail again", attempts)
+	}
+	// Any backoff sleep is at least flushRetryBaseBackoff, so this measures that
+	// no sleep happened; it is not a settle-sleep.
+	if elapsed >= flushRetryBaseBackoff {
+		t.Errorf("a tenant-unset refusal took %v to report, want under the base backoff %v", elapsed, flushRetryBaseBackoff)
+	}
+
+	// KNOWN-POSITIVE: without this, the assertions above are satisfied by a
+	// retryFlushUntilDeadline that never retries anything.
+	retried := 0
+	_ = retryFlushUntilDeadline(context.Background(), 200*time.Millisecond, "probe", func() error {
+		retried++
+		return errors.New("connection reset by peer")
+	})
+	if retried < 2 {
+		t.Fatalf("UNMEASURED: a retryable error was attempted %d times, so this test cannot "+
+			"distinguish 'the refusal is exempt' from 'nothing is ever retried'", retried)
+	}
+}
+
+// TestOnlyTheTenantUnsetRefusalIsExemptFromFlushRetry pins the predicate's
+// narrowness: each row is an error that resembles the refusal in ONE respect
+// and must still be retried.
+func TestOnlyTheTenantUnsetRefusalIsExemptFromFlushRetry(t *testing.T) {
+	full := tenantUnsetRefusal().Message
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"an unrelated P0001", fmt.Errorf("flush event: %w", &pq.Error{Code: "P0001", Message: "some other application raise"})},
+		{"the tenant text under another code", &pq.Error{Code: "XX000", Message: full}},
+		{"the tenant text in a non-pq error", errors.New("pq: " + full)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			_ = retryFlushUntilDeadline(context.Background(), 200*time.Millisecond, "probe", func() error {
+				attempts++
+				return tc.err
+			})
+			t.Logf("attempts=%d", attempts)
+			if attempts < 2 {
+				t.Errorf("attempted %d times, want at least 2 -- this error is not the tenant-unset refusal and must still be retried", attempts)
+			}
+		})
+	}
+}
+
+// TestTheOtherFlushRetryExemptionsAreUnchanged covers the quota and deadline
+// clauses of errFlushRetryPointless, which the fence and cancel tests above do
+// not reach. Each returns before the first sleep.
+func TestTheOtherFlushRetryExemptionsAreUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"quota", fmt.Errorf("flush event: %w", ErrEventQuotaExceeded)},
+		{"deadline", context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			_ = retryFlushUntilDeadline(context.Background(), 5*time.Second, "probe", func() error {
+				attempts++
+				return tc.err
+			})
+			if attempts != 1 {
+				t.Errorf("attempted %d times, want 1", attempts)
+			}
+		})
+	}
+}
+
+// TestTheFlushRetryTenantMessageIsTheTextTheMigrationRaises ties
+// tenantUnsetMessage, and the test helper's literal, to what the database
+// raises. Without it every other test here is built from a copy of the text and
+// stays green when the migration is reworded and the predicate silently stops
+// matching.
+//
+// It reads ../migrations statically and Fatalf's rather than skips. It must not
+// strip "--" comments: the message itself contains "--".
+//
+// CACHE CAVEAT: go test caches on files opened inside the package directory, so
+// a change to ../migrations does not invalidate a cached local pass. Use
+// -count=1. CI passes -count=1 to every matrix package.
+func TestTheFlushRetryTenantMessageIsTheTextTheMigrationRaises(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "migrations", "postgres", "*.sql"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("UNMEASURED: no postgres migrations found (err=%v, files=%d)", err, len(files))
+	}
+	sort.Strings(files)
+
+	def := regexp.MustCompile(`(?ms)^CREATE (?:OR REPLACE )?FUNCTION cleat\.assert_tenant_set\(\).*?\$\$(.*?)\$\$`)
+	loose := regexp.MustCompile(`(?mi)^\s*CREATE\b[^;]*?FUNCTION\s+cleat\.assert_tenant_set`)
+	var file, body string
+	strict, looseCount := 0, 0
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("UNMEASURED: reading %s: %v", f, err)
+		}
+		if m := def.FindStringSubmatch(string(raw)); m != nil {
+			file, body = f, m[1] // the highest-numbered definition is authoritative
+			strict += len(def.FindAllStringIndex(string(raw), -1))
+		}
+		looseCount += len(loose.FindAllStringIndex(string(raw), -1))
+	}
+	if strict == 0 {
+		t.Fatalf("UNMEASURED: no migration defines cleat.assert_tenant_set()")
+	}
+	// A second, deliberately looser reading: any CREATE ... FUNCTION mention. A
+	// definition in a form the strict pattern does not parse (another
+	// dollar-quote tag, say) would be missed by it and leave this test comparing
+	// against an older text. GRANTs are not definitions and are not counted.
+	if looseCount > strict {
+		t.Fatalf("UNMEASURED: %d CREATE FUNCTION mentions of cleat.assert_tenant_set but only %d definitions parsed; "+
+			"a redefinition is in a form this test does not read", looseCount, strict)
+	}
+
+	raises := regexp.MustCompile(`RAISE EXCEPTION '([^']*)'`).FindAllStringSubmatch(body, -1)
+	if len(raises) != 1 {
+		t.Fatalf("UNMEASURED: %s: want exactly one RAISE EXCEPTION in assert_tenant_set, found %d", file, len(raises))
+	}
+	raised := raises[0][1]
+	t.Logf("%s raises %q", file, raised)
+
+	if !strings.HasPrefix(raised, tenantUnsetMessage) {
+		t.Errorf("%s raises %q, which does not start with tenantUnsetMessage %q: "+
+			"the flush retries this refusal to the deadline again", file, raised, tenantUnsetMessage)
+	}
+	if want := tenantUnsetRefusal().Message; raised != want {
+		t.Errorf("%s raises %q but the test literal in tenantUnsetRefusal() is %q; "+
+			"update the literal so the tests keep mirroring the real message "+
+			"(the predicate itself only needs the prefix)", file, raised, want)
 	}
 }
