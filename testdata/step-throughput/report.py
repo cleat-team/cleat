@@ -60,13 +60,15 @@ def main():
                  inv.get("worker_log_p4a_hits_total")))
         rtt = [r for r in mine if r["kind"] == "rtt"]
         if rtt:
-            print("\nRTT probe (mean us per iteration; step_shape = 5 round trips):\n")
-            print("| path | status | select1 | select_param | step_shape | step_shape p50 | step_shape p99 | step_shape first100 / last100 |\n|---|---|---:|---:|---:|---:|---:|---|")
+            print("\nRTT probe (mean us per iteration; round trips per iteration are MEASURED as socket writes):\n")
+            print("| path | status | probe | select1 | select_param | step_shape | step_shape round trips | step_shape p50 | step_shape p99 | step_shape first100 / last100 |\n|---|---|---|---:|---:|---:|---:|---:|---:|---|")
             for r in rtt:
                 if r.get("status") == "ok":
                     s = r["step_shape"]
-                    print("| %s | ok | %.0f | %.0f | %.0f | %.0f | %.0f | %.0f / %.0f |" % (r["path"], r["select1"]["mean_us"], r["select_param"]["mean_us"],
-                          s["mean_us"], s["p50_us"], s["p99_us"], s["first100_mean_us"], s["last100_mean_us"]))
+                    rts = s.get("round_trips_per_iter")
+                    probe = "current" if "expected_round_trips" in s else "SUPERSEDED (declared 5 round trips)"
+                    print("| %s | ok | %s | %.0f | %.0f | %.0f | %s | %.0f | %.0f | %.0f / %.0f |" % (r["path"], probe, r["select1"]["mean_us"], r["select_param"]["mean_us"],
+                          s["mean_us"], "%.2f" % rts if "expected_round_trips" in s else "5 (declared)", s["p50_us"], s["p99_us"], s["first100_mean_us"], s["last100_mean_us"]))
                 else:
                     print("| %s | %s (%s) | | | | | | |" % (r["path"], r.get("status"), r.get("error")))
     # headline summary and decomposition
@@ -90,19 +92,22 @@ def main():
         tol = max(10, int(spread // 5 + 1) * 5)
         print("- per-invocation medians %s; spread (max-min)/mean = %.1f%%, tolerance = max(10, next 5%%) = **%d%%** (k = %d)" % (
             {k: round(v, 1) for k, v in meds.items() if v}, spread, tol, len(vals)))
-    # decomposition from H1/H2 invocations' RTT rows (stock settings)
-    stock = [r for r in rows if r["kind"] == "rtt" and r.get("status") == "ok" and r["label"] in ("H1", "H2", "H3", "H-fresh")]
+    # decomposition from the CURRENT probe's rows at stock server settings (no ALTER SYSTEM setting in effect). Rows from the
+    # superseded probe (no expected_round_trips) are excluded: they counted 5 round trips and made 7.
+    stock = [r for r in rows if r["kind"] == "rtt" and r.get("status") == "ok" and "expected_round_trips" in r["step_shape"]
+             and not r.get("auto_conf_settings")]
     if stock and allok:
         t_ms = 1000.0 / med(allok)
-        print("\n### Decomposition (DERIVED from the H1/H2/H3 headline median and their RTT rows; stock settings)\n")
+        print("\n### Decomposition (DERIVED from the headline median and the current probe's RTT rows; stock settings)\n")
         print("t = 1 / median steps/s = %.3f ms per step" % t_ms)
+        print("rtt rows used: %s" % sorted(set(r["label"] for r in stock)))
         pieces = {}
         for p in ("host_forward", "container_tcp", "container_unix"):
             v = [r for r in stock if r["path"] == p]
             if v:
                 pieces[p] = {k: med([r[k]["mean_us"] for r in v]) / 1000.0 for k in ("select1", "select_param", "step_shape")}
-                print("- %s (median of %d rows): select1 %.3f ms, select_param %.3f ms, step_shape %.3f ms (5 x select1 = %.3f ms)" % (
-                    p, len(v), pieces[p]["select1"], pieces[p]["select_param"], pieces[p]["step_shape"], 5 * pieces[p]["select1"]))
+                print("- %s (median of %d rows): select1 %.3f ms, select_param %.3f ms, step_shape %.3f ms (%d round trips; %d x select1 = %.3f ms)" % (
+                    p, len(v), pieces[p]["select1"], pieces[p]["select_param"], pieces[p]["step_shape"], ENGINE_RT, ENGINE_RT * pieces[p]["select1"]))
         if "host_forward" in pieces:
             S = pieces["host_forward"]["step_shape"]
             print("- S_host = %.3f ms; residual t - S_host = %.3f ms (%.0f%% of t)" % (S, t_ms - S, 100 * (t_ms - S) / t_ms))
@@ -111,6 +116,9 @@ def main():
                 print("- S_tcp = %.3f ms; S_host - S_tcp = %.3f ms" % (St, S - St))
             if "container_unix" in pieces and "container_tcp" in pieces:
                 print("- S_tcp - S_unix = %.3f ms" % (pieces["container_tcp"]["step_shape"] - pieces["container_unix"]["step_shape"]))
+
+
+ENGINE_RT = 8  # the engine's per-step flush over lib/pq: see run.py ENGINE_FLUSH_ROUND_TRIPS
 
 
 if __name__ == "__main__":

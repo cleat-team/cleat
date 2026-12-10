@@ -38,7 +38,10 @@ RTT_HOST = os.path.join(BIN, "st-rtt")
 RTT_LINUX = os.path.join(BIN, "st-rtt-linux")
 TENANT = "00000000-0000-0000-0000-000000000000"
 PG_IMAGE = "postgres:17"
-DEFAULT_OUT = os.path.join(HERE, "raw.jsonl")
+# Rows go to a scratch file by default, so a reader's re-run never merges into the committed rows (report.py groups by label).
+# The committed rows were written with --out testdata/step-throughput/raw.jsonl.
+DEFAULT_OUT = os.path.join(TMP, "raw.jsonl")
+COMMITTED_OUT = os.path.join(HERE, "raw.jsonl")
 HARNESS_PATHS = ["testdata/step-throughput/guest", "testdata/step-throughput/rtt", "testdata/step-throughput/run.py"]
 
 # P4a: the worker log lines that say a run took a path other than the stock per-step flush, or that an event write failed.
@@ -371,11 +374,13 @@ class Container:
         if clash:
             raise Refuse("a container with prefix %s exists (%d); it may belong to a concurrent run of this script" % (prefix, len(clash)))
         env = dict(os.environ, POSTGRES_PASSWORD=self.pw)  # value via the subprocess env, never in argv
+        # Registered BEFORE docker run: a signal that lands while the daemon is creating the container must still reach remove(),
+        # and the name is known in advance. remove() treats "no such container" as already gone.
+        self.created = True
+        REGISTRY["containers"].append(self)
         p = sh(["docker", "run", "-d", "--name", self.name, "-e", "POSTGRES_PASSWORD", "-p", "127.0.0.1::5432", PG_IMAGE], timeout=300, env=env)
         if p.returncode != 0:
             raise Fail("docker run failed: " + scrub(p.stderr)[-300:])
-        self.created = True
-        REGISTRY["containers"].append(self)
         self.cid = p.stdout.strip()
         self.volumes = sh(["docker", "inspect", "--format", "{{range .Mounts}}{{.Name}} {{end}}", self.name]).stdout.split()
         self.wait_ready()
@@ -393,6 +398,13 @@ class Container:
             time.sleep(1)
         tail = sh(["docker", "logs", "--tail", "50", self.name])
         raise Fail("postgres not ready after %d s: %s" % (bound, scrub(tail.stdout + tail.stderr)[-500:]))
+
+    def marker_ok(self):
+        """True if the port this script holds reaches this script's own container (the marker database is there)."""
+        try:
+            return bool(self.marker) and self.sql("SELECT 1 FROM pg_database WHERE datname = '%s'" % self.marker) == "1"
+        except Fail:
+            return False
 
     def check_marker(self):
         if self.marker and self.sql("SELECT 1 FROM pg_database WHERE datname = '%s'" % self.marker) != "1":
@@ -440,7 +452,7 @@ class Container:
     def remove(self):
         if self.created:
             p = sh(["docker", "rm", "-f", "-v", self.name], timeout=120)
-            if p.returncode != 0:
+            if p.returncode != 0 and "No such container" not in p.stderr:
                 raise Fail("docker rm failed: " + scrub(p.stderr)[-200:])
             self.created = False
             say("removed " + self.name)
@@ -669,7 +681,7 @@ def run_measured(inv, w, phase, n, k, base):
             else:
                 res_for_classify = {"steps": steps_total, "first_ns": min(r["first_ns"] for r in good),
                                     "last_ns": max(r["last_ns"] for r in good)}
-    ctx = {"settings_ok": inv["settings"]["ok"], "marker_ok": True, "p4a_hits": hits, "batch_open_at_start": open_start,
+    ctx = {"settings_ok": inv["settings"]["ok"], "marker_ok": inv["container"].marker_ok(), "p4a_hits": hits, "batch_open_at_start": open_start,
            "compaction": (metric_sum(m_before, "cleat_compaction_events_deleted_total"), metric_sum(m_after, "cleat_compaction_events_deleted_total")),
            "after_scrape_failed": m_after is None, "run_outcome": run_outcome, "result": res_for_classify,
            "steps_expected": steps_total if k > 1 else n, "e2e_s": row["e2e_s"], "profile": inv["profile"], "p5": p5,
@@ -721,6 +733,26 @@ def sampler_cost(c):
     return (vals[-1] - vals[0]) / 9 * 1e6
 
 
+ENGINE_FLUSH_ROUND_TRIPS = 8  # READ: flushEventUngated's quota path over lib/pq: BEGIN 1 + set_config($1) 2 + SELECT($1) 2 + INSERT($..) 2 + COMMIT 1
+
+
+def rtt_problem(row):
+    """None if a probe row measured what it claims, else the reason. The probe MEASURES round trips per iteration (socket writes) and
+    declares what it expects; this refuses a row where a loop made a different number than it declared, or where step_shape is not
+    the engine flush's count. A step_shape that collapsed to one round trip would otherwise report ok and move the missing round trips
+    into the residual (t - S_host), which flatters the engine."""
+    for name in ("select1", "select_param", "step_shape"):
+        l = row.get(name)
+        if not isinstance(l, dict) or "round_trips_per_iter" not in l or "expected_round_trips" not in l:
+            return "%s: no measured round-trip count (a probe from before the count was measured?)" % name
+        if abs(l["round_trips_per_iter"] - l["expected_round_trips"]) > 0.01:
+            return "%s made %.2f round trips per iteration, declared %d" % (name, l["round_trips_per_iter"], l["expected_round_trips"])
+    s = row["step_shape"]
+    if round(s["round_trips_per_iter"]) != ENGINE_FLUSH_ROUND_TRIPS:
+        return "step_shape made %.2f round trips per iteration, the engine's flush makes %d" % (s["round_trips_per_iter"], ENGINE_FLUSH_ROUND_TRIPS)
+    return None
+
+
 def run_rtt(inv, c, base, out_rows, n):
     """The same Go probe from three places: host through the forwarded port, in the container over TCP, in the container over a socket."""
     db = "st_rtt_" + secrets.token_hex(3)
@@ -757,7 +789,10 @@ def run_rtt(inv, c, base, out_rows, n):
                 row.update({"status": "failed", "error": scrub(e)[-300:]})
             else:
                 row.update(json.loads(o))
-                row["status"] = "ok"
+                prob = rtt_problem(row)
+                row["status"] = "unmeasured" if prob else "ok"
+                if prob:
+                    row["error"] = prob
         except Exception as ex:  # noqa: BLE001
             row.update({"status": "failed", "error": scrub(str(ex))[-300:]})
         out_rows.append(row)
@@ -846,6 +881,34 @@ def run_invocation(c, spec, ctx, writer):
     return exit_code, counts, rows
 
 
+def run_rtt_only(c, spec, ctx, writer):
+    """The probe alone, from the three places, against this container: no worker, no guest. For re-measuring the probe after it changes."""
+    settings = c.apply_settings(spec["pg_args"])
+    inv_id = "%s-%s" % (spec["label"], secrets.token_hex(3))
+    base = dict(ctx["base"])
+    base.update({"ts": utc(), "label": spec["label"], "invocation_id": inv_id, "role": spec["role"], "profile": "rtt_only",
+                 "pg_args": spec["pg_args"], "worker_args": [], "auto_conf_settings": settings["auto_conf_settings"],
+                 "show_synchronous_commit": settings["show_synchronous_commit"],
+                 "show_shared_preload_libraries": settings["show_shared_preload_libraries"], "pg_port": c.port,
+                 "pg_port_changed": settings["pg_port_changed"], "idle_load_L0": ctx["L0"], "other_containers_running": ctx["other_containers"]})
+    rows, exit_code = [], 0
+    inv_row = dict(base)
+    inv_row.update({"kind": "invocation", "expected": spec["expected"], "settings_ok": settings["ok"]})
+    try:
+        run_rtt({"label": spec["label"]}, c, base, rows, ctx["rtt_n"])
+    except (Fail, Refuse) as e:
+        inv_row["invocation_error"] = scrub(str(e))
+        exit_code = 1 if isinstance(e, Fail) else 2
+    counts = {st: sum(1 for r in rows if r.get("status") == st) for st in ("ok", "unmeasured", "failed")}
+    inv_row["counts"] = counts
+    rows.append(inv_row)
+    for r in rows:
+        writer(r)
+    if exit_code == 0:
+        exit_code = 1 if counts["failed"] else (2 if counts["unmeasured"] else 0)
+    return exit_code, counts, rows
+
+
 def pgss_top(c, db):
     q = ("SELECT calls, round(total_exec_time::numeric, 1), round(mean_exec_time::numeric, 4), "
          "left(regexp_replace(query, '\\s+', ' ', 'g'), 120) FROM pg_stat_statements "
@@ -887,12 +950,15 @@ def suite_spec(skip_optional):
              "run_timeout": 300, "rtt": True, "d1": False, "expected": "measure"}
         d.update(kw)
         return d
+    # D5 (the batch-mode known-positive) is LAST. Its three concurrent runs spin on retries until the 90 s bound and raise the 1-minute load
+    # average to about 5, so any measured invocation after it fails the load check (P6) and the suite exits 2 by construction. The
+    # committed rows were recorded with D5 third; see the doc, section 4.4.
     seq = [spec("H1"), spec("H2"),
-           spec("D5", "diagnostic", concurrent=3, n=3000, runs=1, warmup_n=2000, run_timeout=90, rtt=False, expected="probe"),
            spec("D1", "diagnostic", runs=1, pg_args=["shared_preload_libraries=pg_stat_statements"], d1=True)]
     if not skip_optional:
         seq += [spec("D2", "diagnostic", runs=2, pg_args=["synchronous_commit=off"]),
                 spec("D3", "diagnostic", runs=2, worker_args=["--no-per-step-flush"], rtt=False)]
+    seq.append(spec("D5", "diagnostic", concurrent=3, n=3000, runs=1, warmup_n=2000, run_timeout=90, rtt=False, expected="probe"))
     return seq
 
 
@@ -912,6 +978,7 @@ def main():
     ap.add_argument("--max-load", default="auto")
     ap.add_argument("--rtt-n", type=int, default=1000)
     ap.add_argument("--no-rtt", action="store_true")
+    ap.add_argument("--rtt-only", action="store_true", help="run only the round-trip probe (no worker, no guest) against a fresh container")
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
@@ -920,8 +987,8 @@ def main():
     if a.role == "headline" and (a.pg_arg or a.worker_arg or a.concurrent > 1) and not a.suite:
         print("usage: --role headline takes no --pg-arg, --worker-arg or --concurrent > 1; use --role diagnostic", file=sys.stderr)
         return 1
-    if a.role == "check" and os.path.abspath(a.out) == DEFAULT_OUT:
-        print("usage: --role check refuses the default --out", file=sys.stderr)
+    if a.role == "check" and os.path.abspath(a.out) == COMMITTED_OUT:
+        print("usage: --role check refuses the committed raw.jsonl as --out", file=sys.stderr)
         return 1
     if a.suite:
         a.role = "headline"
@@ -965,13 +1032,13 @@ def main():
         if a.suite:
             specs = suite_spec(a.skip_optional)
         else:
-            specs = [{"label": a.label, "role": a.role, "n": a.n, "runs": a.runs, "warmup_n": a.warmup_n, "concurrent": a.concurrent,
+            specs = [{"rtt_only": a.rtt_only, "label": a.label, "role": a.role, "n": a.n, "runs": a.runs, "warmup_n": a.warmup_n, "concurrent": a.concurrent,
                       "pg_args": a.pg_arg, "worker_args": a.worker_arg, "run_timeout": a.run_timeout, "rtt": not a.no_rtt,
                       "d1": any(p.startswith("shared_preload_libraries=pg_stat_statements") for p in a.pg_arg), "expected": "measure"}]
         codes, all_rows = {}, []
         h3 = None
         for i, spec in enumerate(specs):
-            ec, counts, rows = run_invocation(c, spec, ctx, writer)
+            ec, counts, rows = (run_rtt_only if spec.get("rtt_only") else run_invocation)(c, spec, ctx, writer)
             codes[spec["label"]] = (ec, counts, spec["expected"])
             all_rows += rows
             writer({"kind": "suite_invocation", "label": spec["label"], "exit": ec, "counts": counts, "expected": spec["expected"]})
@@ -1147,6 +1214,23 @@ def self_test():
     eq("P4b n/a on died + failed scrape", o["checks"]["P4b"], "n/a")
     # order fixed
     eq("order", CHECK_ORDER, ["P0", "P4a", "P4b", "P2", "P1", "P3a", "P3b", "P5", "P6"])
+    # the round-trip probe's row guard: a loop that made fewer round trips than declared, or a step_shape that is not the engine's count
+    def lp(m, e):
+        return {"round_trips_per_iter": m, "expected_round_trips": e}
+
+    def rttrow(**kw):
+        d = {"select1": lp(1.0, 1), "select_param": lp(2.0, 2), "step_shape": lp(8.0, 8)}
+        d.update(kw)
+        return d
+    eq("rtt good row", rtt_problem(rttrow()), None)
+    eq("rtt collapsed step_shape", "made 1.00 round trips per iteration, declared 8" in (rtt_problem(rttrow(step_shape=lp(1.0, 8))) or ""), True)
+    eq("rtt step_shape declared 5, measured 5", "the engine's flush makes 8" in (rtt_problem(rttrow(step_shape=lp(5.0, 5))) or ""), True)
+    eq("rtt select_param measured 1", "select_param made 1.00" in (rtt_problem(rttrow(select_param=lp(1.0, 2))) or ""), True)
+    eq("rtt row from before the count", "no measured round-trip count" in (rtt_problem({"select1": {}, "select_param": {}, "step_shape": {}}) or ""), True)
+    # the suite runs the batch-mode known-positive LAST: three runs spinning on retries raise the load average, and every measured
+    # invocation after it fails the load check (P6)
+    eq("suite: D5 is last", suite_spec(False)[-1]["label"], "D5")
+    eq("suite: D5 is last (skip-optional)", suite_spec(True)[-1]["label"], "D5")
     # role separation and names
     c = Container("local")
     eq("name prefix", c.name.startswith("cleat-st4885-pg-local-"), True)

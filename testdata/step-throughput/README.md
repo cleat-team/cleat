@@ -7,7 +7,7 @@ and are not.
 | path | what |
 |---|---|
 | `guest/main.go` | the guest: N sequential `SideEffect` steps, timed from inside, summary returned as the result |
-| `rtt/main.go` | a round-trip probe, run from the host and from inside the container, to size the path to PostgreSQL |
+| `rtt/main.go` | a round-trip probe (the flush's statements, 8 round trips over lib/pq, counted on the socket), run from the host and from inside the container, to size the path to PostgreSQL |
 | `run.py` | the driver (Python 3.9+, stdlib only) |
 | `raw.jsonl` | every row the doc quotes, one JSON object per line |
 | `report.py` | prints the doc's tables from `raw.jsonl` (computes medians and the derived split; measures nothing) |
@@ -30,8 +30,10 @@ its sha256. Docker must be running. `TMPDIR` must be set.
     python3 testdata/step-throughput/run.py --self-test                                           # fixtures only, no Docker
 
 `--role headline` and `--role diagnostic` refuse (exit 2) unless the guest, probe and `run.py` are committed, because
-every row records the commit it measured. `--role check` is for mutation and control runs: it needs `--out` other than
-`raw.jsonl`. Rows are appended to `--out`.
+every row records the commit it measured. `--role check` is for mutation and control runs: it refuses the committed
+`raw.jsonl` as `--out`. Rows are appended to `--out`, which **defaults to `$TMPDIR/st4885/raw.jsonl`**, so a re-run never
+merges into the committed rows (the committed rows were written with `--out testdata/step-throughput/raw.jsonl`;
+`report.py <file>` prints any rows file). `--rtt-only` runs the probe alone (no worker, no guest) against a fresh container.
 
 ## Exit status
 
