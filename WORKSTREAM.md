@@ -476,8 +476,16 @@ that cannot bind-mount this path produces an *empty* directory without saying so
 reads as a broken checkout:
 
     docker run --rm -v "$PWD":/src cleat-py-toolchain test -f /src/go.mod
-    docker run --rm -v "$PWD":/src -w /src -e CGO_ENABLED=1 \
-      cleat-py-toolchain go test ./engine/ -run TestPythonAllHostCallsWorkflowCompiles -count=1
+    mkdir -p .wasmtime
+    docker run --rm -v "$PWD":/src -v /src/.wasmtime -v cleat-wasmtime-cache:/cache \
+      -w /src -e CGO_ENABLED=1 cleat-py-toolchain sh -c \
+      "scripts/wasmtime-archive.sh prepare --cache /cache && go test ./engine/ -run TestPythonAllHostCallsWorkflowCompiles -count=1"
+
+`-v /src/.wasmtime` is not optional. Without it the container sees this checkout's
+`.wasmtime`, which on a Mac holds the macOS library, and the build fails with `cannot find -lwasmtime`
+(measured 2026-12-11, cleat#4604). It is anonymous rather than named because one name is shared by every
+checkout on this machine, and `prepare` replaces the directory under any concurrent run. The Dockerfile
+has the detail.
 
 This prescribed `--context desktop-linux` until 2026-09-16, which was correct on a Mac that also
 ran colima and **cannot work on this machine**: Docker Desktop is not running, so the flag fails
