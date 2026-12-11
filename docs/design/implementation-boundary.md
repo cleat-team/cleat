@@ -23,9 +23,10 @@ figure below is a reading of source.
 ## 1. What the contract is
 
 **The rule.** The developer contract is the HTTP API's developer routes, the SDKs and the WASM ABI,
-and the plugin manifest and plugin ABI if plugins stay a supported extension point (both below). The
-operator contract (`/api/admin/*`, `cleatctl`, the worker's flags and the operator pages) is contract
-too, and it is tier-aware. Everything else is implementation. Section 1a states this in a reader's
+and the plugin manifest and plugin ABI if plugins stay a supported extension point (the ABI's two
+forms and the plugin surfaces are described below). The operator contract (`/api/admin/*`, `cleatctl`,
+the worker's flags and the operator pages, less the items in 1a.5) is contract too, and it is
+tier-aware. Everything else is implementation. Section 1a states this in a reader's
 terms: who may depend on what, and where a tier-specific claim belongs.
 
 **The owner's target, quoted from the #4930 comments (2026-12-11).**
@@ -99,8 +100,9 @@ section 1's rule line names the same set. This section declares no versioning or
 its own. The project's release process is `docs/project/release-process.md`: it follows Semantic
 Versioning, gives deprecated features a two-minor notice period, and says "Before 1.0 the table is the
 intent, not a guarantee" (READ, `:248,:256,:327`, at `271737f2`). `ABI.md:7` states an ABI version of 1
-that gates redeploy compatibility (READ). Whether any surface in 1a.1 gets a stronger promise is
-#4882's question, and section 3 settles none.
+that gates redeploy compatibility (READ). No surface in 1a.1 is promised more than the release
+process gives. #4882 is the `engine` package's own no-stability statement (section 3, gap row 13); it
+decides nothing about the versioning or deprecation of the developer surfaces.
 
 **Base.** Section 1a was written at `271737f2`, and its MEASURED lines were taken there. Sections 1
 to 4 were read at `0617b4db`. None of the paths in the first command below changed in between, and the only commit
@@ -111,9 +113,12 @@ prints only `4bed9937`.
 
 ### 1a.1 Developer contract: tier-invisible
 
-*The developer contract is identical on every deployment tier, so a program, workflow or plugin written
-against it cannot tell which tier it runs on.* (Comment 3, section 1.) A tier dependency in these
-surfaces is a defect (1a.3). Each row says what the audience may depend on and where the doc names it:
+*The developer contract is identical on every deployment tier.* Comment 3 is the source, and it is
+looser than "invisible" alone: a workflow artifact "must run unmodified (ideally) or port with a
+*declared, enumerable* difference. Nothing in this surface may silently vary by tier." The mechanism
+that declares such a difference is the tier capability set, which is out of scope here (section 1).
+So a difference that is declared and enumerable is not a hidden dependency. A silent one is a defect
+(1a.3). Each row says what the audience may depend on and where the doc names it:
 
 | audience | may depend on | named at |
 |---|---|---|
@@ -163,7 +168,8 @@ lives today, as a set and not per category (READ, areas 2.2, 2.3, 2.5 and 2.8):
   `postgresql-sizing.md` and `disaster-recovery.md` (the pages area 2.3's #4880 census names);
 - the operator API: `/api/admin/*` (section 1) and `cleatctl` (area 2.5), some of whose commands have
   no route (#4936);
-- the change feed's epoch reset, the one item area 2.2 assigns to the operator.
+- the operator half of what area 2.2 covers: the change feed's epoch reset, and the compaction and
+  retention settings, which area 2.2 finds on `worker-config.md` (`:898`, `:1666-1700`).
 
 UNMEASURED: which of these pages carries scaling, limits or failure-mode material. Area 2.3 read the
 two reference pages by headings and greps (section 4). Reading them for those three categories would
@@ -173,15 +179,19 @@ settle it.
 labelled with the tier it is true on. It must not reach a developer reader as the semantics. How pages
 are classified follows area 2.3 and "Tier" has the meaning given in the Terminology paragraph:
 
-- **Developer pages**: `sdk-api.md`, `cli.md` and `error-codes.md` (area 2.3 gives each the audience
+- **Developer pages**: `sdk-api.md` and `error-codes.md` (area 2.3 gives each the audience
   "developer", READ), and `ABI.md` (DERIVED: area 2.3 sweeps only `docs/reference/`; section 1 says the
   ABI is contract and `ABI.md` is where it is documented). This is a rule, not a finding: a tier claim
-  on any of them is a defect under 1a.3. `cli.md` already records one that the inventory READ: `--db`
-  is "PostgreSQL connection string" (`:12`) for `versions`, `rollback`, `schedule`, `lock` and
-  `deploy`, which is #4878's and #4937's subject.
+  on any of them is a defect under 1a.3.
 - **Mixed pages**: `workflow-lifecycle.md`, `change-feed.md` and `multi-tenancy.md` (area 2.3 gives
-  each both a developer or consumer audience and an operator one). Their tier material must be kept
-  apart from the contract and labelled.
+  each both a developer or consumer audience and an operator one), and `cli.md`. Area 2.3 gives
+  `cli.md` the audience "developer", but area 2.8 gives `cleat rollback`, `cleat schedule` and
+  `cleat plugin *` the audience "operator", and `cli.md` documents all three (`## rollback :287`,
+  `## schedule :301`, `## plugin :359`, READ at `271737f2`). Its `--db` line, "PostgreSQL connection
+  string" (`:12`), is the one area 2.3 calls honest. Whether it is fixed by an API path or by a
+  tier-labelled declaration is #4878's, #4936's and #4937's call (gap rows 5 to 7), and this section
+  does not pre-empt it. Tier material on a mixed page must be kept apart from the contract and
+  labelled.
 
 UNMEASURED: whether `sdk-api.md`, `error-codes.md` or `ABI.md` carries a tier claim today. Area 2.3 read
 `sdk-api.md` by headings and greps (section 4) and did not read `ABI.md`. A line-by-line reading would
@@ -195,8 +205,10 @@ section does not choose.
 **"A tier dependency in the developer surface is a defect; tier-specific material in operator docs is
 its home."** (#4930, comment 3, as quoted in section 1.)
 
-DERIVED, how to apply it: new developer-surface material that is true on one tier only is a defect,
-and the claim goes to operator material, labelled. Existing cases are the gap list (section 3). A new
+DERIVED, how to apply it: new developer-surface material that is true on one tier only and is neither
+declared nor enumerable is a defect, and the claim goes to operator material, labelled. (A difference
+declared per tier is comment 3's "declared, enumerable difference", not a silent one; how it is
+declared is the out-of-scope capability set.) Existing cases are the gap list (section 3). A new
 one found later is filed as an issue citing this rule. A developer page does not document a tier
 difference as if it were the semantics. This section does not say whether an existing page is fixed by
 moving or labelling; that is each issue's call.
@@ -205,8 +217,11 @@ moving or labelling; that is each issue's call.
 
 - The black-box suite over the HTTP API, **#4883**, is the contract in executable form. #4930's body
   asks to "make the contract executable, and frame it so another implementation can run it as its
-  conformance kit" (READ, #4930 body, 2026-12-11). A second implementation runs it as its conformance
-  kit.
+  conformance kit" (READ, #4930 body, 2026-12-11). Comment 3 splits the suite in two (READ): a
+  **conformance** part (developer-visible semantics, which must pass identically on every tier) is the
+  developer contract's executable form and the kit a second implementation runs; a **tier-capability**
+  part (what each tier promises, measured) measures operator-contract promises per tier, and a second
+  implementation is not required to pass another tier's.
 - To fill that role the suite asserts only through the HTTP API and the SDKs, never through a table,
   a SQL error class or the engine's transaction model (gap row 14; comment 1, consequence (2)).
 - Status, as measured 2026-12-11: #4883 is OPEN (`gh issue view 4883 --json state`). No tracked file
@@ -216,7 +231,7 @@ moving or labelling; that is each issue's call.
   for one that drives a running worker only through the HTTP API and the SDKs would settle it.
 
 Until #4883's suite is written, the statement in this section is prose. The tier capability set of
-comment 3 is out of scope (section 1).
+comment 3 is a separate bullet from the suite's tier-capability part, and is out of scope (section 1).
 
 ### 1a.5 Not yet contract
 
