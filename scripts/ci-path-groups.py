@@ -590,8 +590,8 @@ def fold_if(val):
         return val
     wrapped = val.strip().startswith("${{")
     e = strip_expr(val)
-    if re.search(r"\b(?:true|false)\b", re.sub(r"'[^']*'", "''", e)):
-        raise ValueError("fold_if: a bare true/false literal in %r would be folded away" % e)
+    if re.search(r"(?<![\w-])(?:true|false)(?![\w-])", re.sub(r"'[^']*'", "''", e)):
+        raise Unmeasured("fold_if: a bare true/false literal in %r would be folded away" % e)
     e = e.replace("needs.edit-gate.outputs.skip != 'true'", "true")
     e = e.replace("needs.edit-gate.outputs.skip == 'true'", "false")
     prev = None
@@ -715,7 +715,8 @@ def check_wiring(wfs: Dict[str, dict]) -> List[str]:
             if job is None:
                 f.append("%s: job %s is in GROUP_JOBS but not in the file" % (wfname, jid))
                 continue
-            f += _check_gated_job(wfname, jid, job, group, jid in {s[0] for s in SHARDED.values()})
+            f += _check_gated_job(wfname, jid, job, group, jid in {s[0] for s in SHARDED.values()},
+                                {v[0]: v[1] for v in SHARDED.values()}.get(jid))
     for (wfname, jid), (shard_job, kind) in SHARDED.items():
         job = wfs[wfname]["jobs"].get(jid)
         if job is None:
@@ -747,7 +748,8 @@ def check_wiring(wfs: Dict[str, dict]) -> List[str]:
     return f
 
 
-def _check_gated_job(wfname: str, jid: str, job: dict, group: str, is_shard: bool) -> List[str]:
+def _check_gated_job(wfname: str, jid: str, job: dict, group: str, is_shard: bool,
+                     kind: Optional[str] = None) -> List[str]:
     f: List[str] = []
     where = "%s:%s" % (wfname, jid)
     if "container" in job:
@@ -782,6 +784,8 @@ def _check_gated_job(wfname: str, jid: str, job: dict, group: str, is_shard: boo
         if is_shard and name == MARKER_STEP:
             if _if(s) != "steps.ci_paths.outputs.run == 'false'":
                 f.append("%s: step %d (%s) must run exactly when run == 'false'" % (where, i, name))
+            if kind is not None and str(s.get("run", "")).strip() != marker_run(kind).strip():
+                f.append("%s: step %d (%s) must write the marker kind %r (SHARDED)" % (where, i, name, kind))
             continue
         if is_shard and name == UPLOAD_STEP:
             if _if(s) != "always()":
@@ -1041,7 +1045,7 @@ def _self_test(tmp: str) -> int:
     rc, _, _ = _run_classify(tmp, "nope", "pull_request", ["docs/x.md"])
     t.ok("CI_PATH_GROUP=nope -> rc 1", rc == 1, str(rc))
     one("mixed docs + engine -> runs", "multidb", ["docs/x.md", "engine/a.go"], True)
-    # mutation: row 7 (docs) mapped to ALL must make docs run
+    # mutation: the docs row mapped to ALL must make docs run
     mut = [(p, g if "docs/**" not in p else ALL, w) for p, g, w in RULES]
     mc = [([_glob_to_re(x) for x in p], g, w) for p, g, w in mut]
     run, _, _ = classify_paths("multidb", ["docs/x.md"], mc)
