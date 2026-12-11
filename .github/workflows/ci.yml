@@ -3389,8 +3389,16 @@ jobs:
       - name: Setup Go
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         uses: actions/setup-go@v7
+        # cache: true is setup-go@v7's DEFAULT (its action.yml says `default: true`), so this
+        # line changes nothing at runtime. It is written out so the file stops reading as though
+        # these jobs were uncached: measured 2026-12-11 (run 48704536801), every job that lacked
+        # it already restored the shared setup-go-<os>-...-go-<ver>-<go.sum hash> key. A miss costs
+        # time and a module-proxy fetch; no step here passes or fails on a hit.
+        # lint-go is the one setup-go job where a hit once decided a verdict (see its --timeout
+        # comment), and `cache: gradle` in the Java job is the other cache a pass has leaned on.
         with:
           go-version-file: go.mod
+          cache: true
       - name: Prepare the official wasmtime library
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
@@ -3463,6 +3471,10 @@ jobs:
   # else finished under 5m30s. So these two jobs, and nothing else, set how long
   # a batch of PRs sits in the merge queue -- and once both are sharded the wall
   # becomes cluster's 13m45s, which is the next thing to shard.
+  # (Superseded: cleat#3935 then removed ./engine/... from that job. Measured 2026-12-11 it ran
+  # 219-278s on six merge-group runs and 242-252s on three PR runs, against 729-968s for the
+  # commands legs, so it is no longer next in line; see cleat#3943. Re-derive with
+  # gh run view <run> --json jobs, completedAt - startedAt.)
   #
   # The step breakdown of the commands job: 58s of setup, then 1338s inside ONE
   # `go test` step, then 103s for the GAP2 reproduction. Per package, from the
@@ -3480,7 +3492,7 @@ jobs:
   # is inside run-to-run variance and does not move the wall: both legs land
   # near 13m once their own compile is added (the whole tree's serial compile
   # was the 133s difference between that 1338s step and the 1205s the packages
-  # account for), which is level with cluster's 13m45s rather than clearing it.
+  # account for), which is level with cluster's 13m45s rather than clearing it. (Cluster is now ~4m; see the correction above.)
   #
   # The required status context stays exactly `Test Go (commands) on 1.26` and
   # is reported by the aggregate job below, because a matrix leg reports ONE
@@ -3544,8 +3556,10 @@ jobs:
 
       - name: Setup Go
         uses: actions/setup-go@v7
+        # cache: true is setup-go@v7's default; see "the file stops reading as though" at test-go.
         with:
           go-version-file: go.mod
+          cache: true
       - name: Prepare the official wasmtime library
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
@@ -4034,8 +4048,10 @@ jobs:
 
       - name: Setup Go
         uses: actions/setup-go@v7
+        # cache: true is setup-go@v7's default; see "the file stops reading as though" at test-go.
         with:
           go-version-file: go.mod
+          cache: true
       - name: Prepare the official wasmtime library
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
@@ -4718,8 +4734,10 @@ jobs:
 
       - name: Setup Go
         uses: actions/setup-go@v7
+        # cache: true is setup-go@v7's default; see "the file stops reading as though" at test-go.
         with:
           go-version-file: go.mod
+          cache: true
 
       - name: Prepare the official wasmtime library
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
@@ -4788,8 +4806,10 @@ jobs:
 
       - name: Setup Go
         uses: actions/setup-go@v7
+        # cache: true is setup-go@v7's default; see "the file stops reading as though" at test-go.
         with:
           go-version-file: go.mod
+          cache: true
       # Every platform, because this job builds them all: cleat-worker is cross-compiled for arm64 on this amd64 runner, the cleat CLI embeds all four, and a platform that
       # is not prepared links as an empty directory ("cannot find -lwasmtime"). The arm64 library is stripped with aarch64-linux-gnu-objcopy, which the
       # cross compiler package installed above brings with it, so that step comes before this one.
@@ -5197,8 +5217,10 @@ jobs:
       - name: Setup Go
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         uses: actions/setup-go@v7
+        # cache: true is setup-go@v7's default; see "the file stops reading as though" at test-go.
         with:
           go-version-file: go.mod
+          cache: true
       - name: Prepare the official wasmtime library
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
