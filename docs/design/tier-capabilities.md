@@ -60,7 +60,7 @@ Everything below was READ on `271737f2` unless it says otherwise. Re-find a line
 | E4 | The prose spec is `ABI.md`; the ABI version is `wasm.CurrentABIVersion`. | `ABI.md`; `wasm/metadata.go`, `const CurrentABIVersion` |
 | E5 | The Component Model form of the surface is package `cleat:host-calls` in `python-sdk/wit/cleat.wit`; world `cleat-workflow` imports every interface except `outcomes`, which declares only the `call-failure` type and no function. **The WIT is a subset of the export set, not the same surface.** MEASURED 2026-12-11: pairing each function of the interfaces the world imports with the export set (kebab to snake case, trying the name as is and with a `durable_` prefix, against the export with and without its `cleat_` prefix), the exports **with no WIT function** are `cleat_complete`, `cleat_interrupt_requested`, `cleat_json_parse`, `cleat_json_stringify`, `cleat_poll_work` and `cleat_start_detached`, and the WIT functions with no export are none. `ABI.md`'s changelog independently records that `cleat_start_detached` is not bound in Python, because its string return cannot take the `-> u64` WIT shape that `durable-run-detached` has. The pairing was a throwaway script over the file's `name: func` lines with comments stripped. A mismatch in naming convention is the likeliest way it errs, so slice 1 re-derives it. | `python-sdk/wit/cleat.wit` (the `world cleat-workflow` block); `ABI.md` |
 | E6 | A set-versus-code guard already exists and is the precedent for the subset guard: `scripts/check-doc-consistency.sh` compares `ABI.md`'s call set with `engine/imports.go` and fails on either difference. | `scripts/check-doc-consistency.sh` |
-| E7 | **The tree's import helpers read core modules only.** `readImportSection` and `readImportModuleNames` accept only `hasWasmHeader`, on purpose (cleat#2936: section id 2 means "import" in a core module and "core instance" at a component's top level). On a component `NeededEnvImports` returns nil, which its caller reads as "register everything", and `hasComponentModelImports` returns false. So the tree has **no reader that lists a component's imports**. The form is detectable from the header: `hasWasmHeader`, `hasComponentHeader`, `isComponentWasm` (`engine/helpers.go`). `readCustomSection`, by contrast, says in its comment that it is safe on either header ("verified against a real componentize-py artifact"), so `ReadMetadata` reads a component's `cleat.metadata` section (READ from that comment; not run in this task, so UNMEASURED as behaviour). `wasm.Metadata` carries `abi_version`, `plugin_deps`, `plugin_deps_unknown`, `child_versions`, `language` and `entry_points`. | `wasm/metadata.go`; `engine/helpers.go` |
+| E7 | **The tree's import helpers read core modules only.** `readImportSection` and `readImportModuleNames` accept only `hasWasmHeader`, on purpose (cleat#2936: section id 2 means "import" in a core module and "core instance" at a component's top level). On a component `NeededEnvImports` returns nil, which its caller reads as "register everything", and `hasComponentModelImports` returns false. So the tree has **no reader that lists a component's imports**. The form is detectable from the header: `hasWasmHeader`, `hasComponentHeader`, `isComponentWasm` (`engine/helpers.go`). `readCustomSection`, by contrast, says in its comment that it is safe on either header ("verified against a real componentize-py artifact"), so `ReadMetadata` reads a component's `cleat.metadata` section (READ from that comment; not run in this task, so UNMEASURED as behaviour). `wasm.Metadata` carries, among others (`wasm/metadata.go` has the full struct, which also holds `workflow_name`, `workflow_version`, `min_compatible_version` and `child_binding_policy`), the fields this design reads: `abi_version`, `plugin_deps`, `plugin_deps_unknown`, `child_versions`, `language` and `entry_points`. | `wasm/metadata.go`; `engine/helpers.go` |
 | E8 | An ABI-version gate already exists on redeploy: "ABI version mismatch: old=%d new=%d". | `engine/version_compat.go` |
 | E9 | The plugin gate's 422 body is a `map[string]any`, and `engine.MissingPlugin` has no json tags, so its wire field names are the Go ones. #4935 is the standing lesson: a body a client reads is a **declared wire type**. An unreadable registry (`ErrPluginSourceUnavailable`) answers **501**, not a generic failure. | `cmd/cleat-worker/plugin_deps_gate.go`; `engine/plugin_deps_check.go`; #4935 |
 | E10 | The operator-contract HTTP home is `/api/admin/*`, and every route there is registered through `adminAPIOnly`, which answers the 404 of an unregistered path **unless `--enable-admin-api`** is set (off by default). A 404 from a capability route therefore cannot be read as "advertises nothing". | `cmd/cleat-worker/app.go`, `registerRoutes` and `adminAPIOnly` |
@@ -118,10 +118,10 @@ E27 matters because rule R2 (below) makes registry ids mandatory. A registry tha
 
 ### 3.2 Which calls have a component form
 
-E5 gives the set difference: six exports have no function in the WIT. The consequences are stated so that the registry's `wit:` field has a rule for them:
+E5 gives the set difference: the exports it names have no function in the WIT. The consequences are stated so that the registry's `wit:` field has a rule for them:
 
 - **`wit:` is optional.** A row with no `wit:` is a **core-module-only** call. A component guest cannot import it, so it can never enter the required set of a component. That is a statement about the artefact form, not about the tier.
-- The closure runs one way in R8: every WIT function must map to a live id (a function with no id is a gap in the registry), and every `wit:` entry must name a function the WIT declares. **No rule closes id to WIT**, because six rows legitimately have none. The set difference above is the predicate; this document does not carry a count of it.
+- The closure runs one way in R8: every WIT function must map to a live id (a function with no id is a gap in the registry), and every `wit:` entry must name a function the WIT declares. **No rule closes id to WIT**, because the rows E5 names legitimately have none. The set difference above is the predicate; this document does not carry a count of it.
 
 ---
 
@@ -182,8 +182,10 @@ The version numbers above are **hypothetical examples**. The three `spec:` ancho
 
 One schema, two forms:
 
-- the **file form**, shipped with the implementation (for example `deploy/capabilities/database.yaml`; the path is a slice-1 decision), which states what the implementation **can** serve;
-- the **served form**, `GET /api/admin/capabilities`, registered through `adminAPIOnly` like `/api/admin/health` (E10). Its body is a **declared Go wire type with json tags** (E9, #4935), and it states what **this process** serves, now.
+- the **file form**, shipped with the implementation (for example `deploy/capabilities/database.yaml`; the path is a slice-1 decision), which states what the implementation **claims it can** serve (and so what `tiers.yaml` grants, no more);
+- the **served form**, `GET /api/admin/capabilities`, registered through `adminAPIOnly` like `/api/admin/health` (E10). Its body is a **declared Go wire type with json tags** (E9, #4935), and it states what **this process claims to serve**, now. "Claims" is deliberate: see `unavailable` below, where an id the process may still answer is not claimed.
+
+The file form, in YAML (the file is hand-written):
 
 ```yaml
 schema_version: 1
@@ -199,16 +201,17 @@ limits:
   wasm-memory-max-mb: 256        # file form: the default; served form: the effective value
 ```
 
-and the served form of one process (a worker with `--enable-workflow-fetch` unset, on PostgreSQL, whose change-feed switch has not been turned on):
+and the served form of one process (a worker with `--enable-workflow-fetch` unset, on PostgreSQL, whose change-feed switch has not been turned on). It is **JSON on the wire**, the declared Go wire type of E9 and #4935; it is written as YAML below only so that it reads beside the file form, and an implementer must not copy this shape into the route. The example shows the fields that differ and elides the header the two forms share, so the served form also carries `schema_version`, `deployment_tier`, `implementation` and `registry_version` (R3 and worked example 2 read `registry_version` from it):
 
 ```yaml
+# header as in the file form: schema_version, deployment_tier, implementation, registry_version
 capabilities: [call.cleat_sleep, ...]          # what this process serves right now
 disabled:                                      # implemented, and turned off here
   - id: call.cleat_fetch
     by: {kind: flag, name: --enable-workflow-fetch}
   - id: guarantee.change-feed.cursor-expiry
     by: {kind: database-setting, name: the change-feed switch (admin.change_feed_enable)}
-unavailable: []                                # this process's shape does not implement it
+unavailable: []                                # not granted for this process's shape
 limits:
   wasm-memory-max-mb: 256
 ```
@@ -218,16 +221,16 @@ limits:
 - **Where the served form reads each state.** `disabled.by.kind` names the source, because the sources differ and a reader needs to know which one to change:
   - `flag`: a worker flag, fixed for the process lifetime, so it can be read once at startup (E17);
   - `database-setting`: a row in the database that an administrator flips without a restart (E25). **The served form reads it per request, from the store.** A value read at startup would be wrong the moment an administrator flipped it. The cost is one read per call of an operator route, UNMEASURED; the route is not on a workflow's hot path.
-  - `unavailable.by.kind` is `dialect` or `sharding`: facts about the process's shape, readable at startup.
+  - `unavailable.by.kind` is `dialect` or `sharding`: facts about the process's shape, readable at startup. **`unavailable` is a statement about the support grant, not about whether code exists.** It means: the file form's `only` excludes this process's shape, so the tier does not claim the id here, and no setting an operator has changes that claim; only a later grant in the file form does. The change feed on MySQL is the case that decides it (E25): the pieces are merged and a switch exists, so an administrator who turns it on makes the route answer `200`, while the served form keeps listing it `unavailable`. The served form states what the tier **claims**, not what the route will answer, because a claim that followed the route would be a claim `tiers.yaml` does not grant (CLAUDE.md: "Do not claim support in a doc that `tiers.yaml` does not grant"). A shape with no implementation at all (a sharded worker, which answers `501`) is also `unavailable`; the two are told apart by the `name` in `by` and by the reference page, not by a separate state.
 
 ### 6.3 Deployment shape: what a tier does about an id it does not serve everywhere
 
-E25 is not the same shape as E17, and the difference decides the design. `--enable-workflow-fetch` is a flag: any shape can serve the call, and an operator chose not to. The change feed is **not granted** on two of the database tier's three dialects and on a sharded worker (`tiers.yaml`, E25 iii). If rule R2 simply required every live id in `capabilities`, the shipped database file would have to **claim** a guarantee on dialects where `tiers.yaml` does not grant it, and CLAUDE.md forbids that claim ("Do not claim support in a doc that `tiers.yaml` does not grant").
+E25 is not the same shape as E17, and the difference decides the design. `--enable-workflow-fetch` is a flag: any shape can serve the call, and an operator chose not to. The change feed is **not granted** on two of the database tier's three dialects (it is implemented and switched off by default there, and the grant is what is missing) and on a sharded worker (`tiers.yaml`, E25 iii). If rule R2 simply required every live id in `capabilities`, the shipped database file would have to **claim** a guarantee on dialects where `tiers.yaml` does not grant it, and CLAUDE.md forbids that claim ("Do not claim support in a doc that `tiers.yaml` does not grant").
 
 So the file form carries a **qualifier** and the served form a **third state**:
 
 - In the file form an entry may be `{id, only: {dialect: [...], sharded: <bool>}}`. A bare string means "served in every shape this implementation runs in". `only` keys come from a closed vocabulary (R10).
-- In the served form an id is exactly one of `capabilities` (served now), `disabled` (implemented, turned off by a flag or a database setting; an operator can fix it), or `unavailable` (this process's shape does not implement it; no setting fixes it). R4 requires the three to be disjoint and their union to equal the file form's ids, with each `only` resolved against the process's actual dialect and shape.
+- In the served form an id is exactly one of `capabilities` (served now), `disabled` (implemented, turned off by a flag or a database setting; an operator can fix it), or `unavailable` (the file form's `only` excludes this process's shape: the tier does not claim it here, whether or not code exists, and no operator setting changes that). R4(i) requires the three to be disjoint; R4(ii) requires their union to equal the file form's ids, with each `only` resolved against the process's actual dialect and shape (`serve` and `conformance` only, since the process must hold its own file form).
 - **R2 still means what it says**: every live `workflow-facing` id must appear in the file form's `capabilities`, plain or qualified. A qualified entry is a **declared variance, not a failure**. It cannot be a failure on the day this lands, because a failing guard over a fact `tiers.yaml` already states would be red from the first run, and a guard that is always red is not read.
 - **The guard still reports it.** Its per-id coverage table prints each qualified id as `partial` with the shapes excluded, and compares the set of qualified ids with a **shrink-only baseline file**: a new qualified id fails, and a baseline entry that is no longer qualified fails as stale. That is the ratchet convention the repo uses for known failures (`tiers.yaml` tier 2, `scripts/deadexports-baseline.txt`).
 - **Whether a per-dialect gap inside the database tier is acceptable under comment 3 is not decided here (O6).** Comment 3 calls a tier dependency in the developer surface "a defect". A dialect is a configuration inside the database tier, not a second tier, so the design records the variance in the operator contract and leaves the judgement to the owner, who also owns the inventory's classification of the change-feed reference page (#4939).
@@ -242,14 +245,14 @@ So the file form carries a **qualifier** and the served form a **third state**:
 | R1 subset | advertised ids, qualified or not, are a subset of the registry ids live at the advertisement's `registry_version` | K1: an advertisement listing `call.not_a_real_call` |
 | R2 completeness | every `workflow-facing` registry id live at the advertisement's version is in its `capabilities` (under O1: every `mandatory` one) | K2: an advertisement omitting `call.cleat_sleep` |
 | R3 version | the advertisement's `registry_version` is at most the tool's. A newer one gives "update the tool", a message distinct from "unknown id" | K3: `registry_version: 999` |
-| R4 served | the served form's `capabilities`, `disabled` and `unavailable` are pairwise disjoint, and their union equals the file form's ids resolved against this process's shape. Each state names its source | K5: with `--enable-workflow-fetch` unset, the served form lists `call.cleat_fetch` under `disabled` naming the flag; a dialect with no feed lists the feed under `unavailable` naming the dialect |
-| R5 spec | every registry `spec:` resolves: the file is in `git ls-files` and the anchor matches a heading slug from E23's slugger | K4: `spec: docs/reference/change-feed.md#no-such-heading`, plus a positive control: `ABI.md#24-cleat_sleep` resolves |
+| R4 served | **(i) disjoint:** the served form's `capabilities`, `disabled` and `unavailable` are pairwise disjoint, and each state names its source. **(ii) complete:** their union equals the file form's ids resolved against this process's shape (each `only` resolved against the process's actual dialect and shape). (ii) needs the process's own file form, so it applies only where the reader holds one: `serve` and `conformance`, never `validate` | K4: a served form with `call.cleat_fetch` in both `capabilities` and `disabled` (i); a served form that omits an id its own file form has (ii); with `--enable-workflow-fetch` unset, the served form lists `call.cleat_fetch` under `disabled` naming the flag; a shape the file form's `only` excludes lists the id under `unavailable` naming the shape |
+| R5 spec | every registry `spec:` resolves: the file is in `git ls-files` and the anchor matches a heading slug from E23's slugger | K5: `spec: docs/reference/change-feed.md#no-such-heading`, plus a positive control: `ABI.md#24-cleat_sleep` resolves |
 | R6 registry equals exports | the registry's live `call.*` set equals the export set (E3), in both directions | K6: a registry missing one export, and one with an extra name |
 | R7 limit names | every `limits:` key is in the schema's closed vocabulary | K7: `limits: {wasm-memry-max-mb: 1}` |
 | R8 registry equals WIT | (i) every function declared in every interface that world `cleat-workflow` imports in `python-sdk/wit/cleat.wit` maps to exactly one live registry id through its `wit:` entries; (ii) every `wit:` entry names a function that file declares. Not id to WIT (see *Which calls have a component form*) | K8: a WIT copy with one added function and no row (the guard names the function); a row whose `wit:` names a function the WIT lacks |
 | R8b other WIT copies | every other tracked `*.wit` declaring package `cleat:host-calls` is a **function-level subset** of the source | K8b: a copy with a function the source lacks |
 | R9 role | every row has a `role` in the closed vocabulary, and every `ABI.md` heading marked "(internal" has `role: plumbing` | K9: a row with `role: workflow-facing` for `cleat_poll_work` |
-| R10 qualifier | every `only:` key and value is in the closed vocabulary (`dialect`: `postgres`, `mysql`, `sqlserver`; `sharded`: a boolean) | K10: `only: {dialect: [postgre]}` |
+| R10 qualifier | every `only:` key and value is in the closed vocabulary (`dialect`: `postgres`, `mysql`, `mssql`, the values of `engine.Dialect` and of `tiers.yaml`'s `dialects:`; the DSN scheme `sqlserver` is not a dialect name; `sharded`: a boolean) | K10: `only: {dialect: [postgre]}` |
 
 **Which WIT file is the source, and why (E21, E22).** `python-sdk/wit/cleat.wit` is the file the only tier-1 component language builds against. `engine/testdata/csharp_defer_order/wit/cleat.wit` is fixture data pinned to what its fixture was built against, and it is today a function-level subset of the source (E22). A stale copy is legitimate for a fixture; a copy that adds a function the contract lacks is not, so R8b checks **subset**, not equality. If R8b's first run is red, that is a finding to report, not to smooth over.
 
@@ -261,12 +264,13 @@ One loader, three modes. This is the answer to "who applies R2".
 |---|---|---|---|
 | `conformance` | the tier guard (CI) and the #4883 link | R1 to R10 | exit 1 (a finding about the tier or the registry) |
 | `serve` | the worker at startup, for its own file form | R1, R3, R4, R7, R10 | **refuse to start** |
-| `validate` | the validator, on any advertisement it is given | R1, R3, R4, R7, R10 | exit 2, `invalid-tier-set` |
+| `validate` | the validator, on any advertisement it is given | R1 (over the union of a served form's three states), R3, R4(i), R7, R10 | exit 2, `invalid-tier-set` |
 
 - **The worker does not refuse to start on R2.** Advertising less than the registry is true. Refusing to start would leave a tier under construction two choices: lie, which R1 forbids, or not run. It logs `non-conforming: missing <ids>` at startup instead. Conformance is the guard's verdict and #4883's, not startup's. The shipped database-tier file must pass `conformance` in CI, so the shipped worker is complete.
 - **An unknown id fails closed in every mode (R1).** A silently ignored id is a superset claim nobody can check. DERIVED from #4946 ask 3: "a tier may not advertise a capability the developer contract does not define."
+- **Why `validate` does not apply R4(ii).** The validator is handed one form: a file form (`--deployment-tier`) or a served form (`--worker-url`). A served form from a remote worker has no file form beside it, and the only file forms the tool holds are the embedded known ones at the **tool's** `registry_version`. Comparing an older worker's served form with those would report a union mismatch and exit 2 where worked example 2 requires `tier-lacks-capability` and exit 1, which is exactly the rolling-upgrade case of *When each finding is reachable*. R4(ii) is a self-consistency rule for a process that holds its own file form.
 - R5, R6, R8, R8b and R9 read the tree, so they are guard-only. The loader at run time has no tree.
-- The guard is a script with `--self-test`, or a Go test, with three statuses: 0 passed, 1 a finding, 2 could not establish what it measures (a shallow clone, an unreadable file). K1 to K10 are its self-test fixtures, asserted on text, because a status-only fixture certifies a guard that lost exactly the check it is named for (CLAUDE.md, "A condition that never decides anything").
+- The guard is a script with `--self-test`, or a Go test, with three statuses: 0 passed, 1 a finding, 2 could not establish what it measures (a shallow clone, an unreadable file). K1 to K10 and K8b are its self-test fixtures, asserted on text, because a status-only fixture certifies a guard that lost exactly the check it is named for (CLAUDE.md, "A condition that never decides anything").
 - Each guard is mutated under CLAUDE.md rule 6 when it is built.
 
 ---
@@ -278,7 +282,7 @@ This section is required, because without it a reader would assume both of #4946
 | finding | reachable today, with one shipped tier | becomes reachable when |
 |---|---|---|
 | `tier-lacks-capability` | **yes**, in two shipped situations. (1) `--worker-url`, or a pool record, from a worker at an **older `registry_version`** during a rolling upgrade: the ids introduced since are not live for it and are absent. (2) The file form of a tier that has not passed `conformance`: a second tier under construction, which is exactly what `serve` mode lets run. Also for the three `plumbing` and `legacy-noop` ids against a tier that does not advertise them. | a second tier exists; O1 is taken |
-| `no-tier-implements` | **no, with the embedded known-tier set**, because that set is one tier that passes `conformance`. That is the true answer today and this document says it plainly rather than implying the finding is live. It is reachable with `--known-tiers` over files that have not passed conformance, which the validator's self-test uses as its known-positive. | a registry id is added before any tier advertises it (R2 then fails that tier's guard, so this is the window between the two merges); O1; a second tier that is the only one missing an id |
+| `no-tier-implements` | **no, with the embedded known-tier set**, because that set is one tier that passes `conformance`. That is the true answer today and this document says it plainly rather than implying the finding is live. It is reachable with `--known-deployment-tiers` over files that have not passed conformance, which the validator's self-test uses as its known-positive. | a registry id is added before any tier advertises it (R2 then fails that tier's guard, so this is the window between the two merges); O1; a second tier that is the only one missing an id |
 | `disabled-by-deployment` | yes (E17, E25) | |
 | `not-in-registry` | yes: a typo, a non-cleat host, or a stale fixture (E15's `durable-extended-children`) | |
 | `invalid-tier-set` | yes, for any hand-edited advertisement | |
@@ -294,7 +298,7 @@ The second row is CLAUDE.md's "a condition that never decides anything", named r
 1. **The workflow artefact**: a built `.wasm`, either a core module or a component.
 2. **The target**: `--deployment-tier <file>` (file form) or `--worker-url <base URL>` (served form). The credential comes from the environment and is never echoed or written to the report. How `cleat deploy` finds its credential is read by the implementer and reused (UNMEASURED here). See the audience note in *The tier advertisement*.
 3. **The registry**, embedded at build time. `--registry <file>` overrides it for tests.
-4. **For finding (b): the known tier advertisements**, embedded at build time; `--known-tiers <dir>` overrides them. All of them are read in `validate` mode.
+4. **For finding (b): the known tier advertisements**, embedded at build time; `--known-deployment-tiers <dir>` overrides them. All of them are read in `validate` mode.
 
 ### 9.2 Which verdict is about what
 
@@ -343,12 +347,12 @@ Each finding carries a code, a capability id, a kind, the spec reference, and a 
 | `no-tier-implements` | the workflow requires a call id that **no** known tier advertises | #4946 finding (b) |
 | `disabled-by-deployment` | the target has the id, and this process's configuration turns it off (served form; names the source) | E17 |
 | `not-in-registry` | the workflow imports a name the developer contract does not define | not a contract feature at all |
-| `invalid-tier-set` | an input advertisement fails `validate` mode (R1, R3, R4, R7, R10) | ask 3 |
+| `invalid-tier-set` | an input advertisement fails `validate` mode (R1, R3, R4(i), R7, R10) | ask 3 |
 
 **Rules for combining them, one id at a time:**
 
 - **(b) subsumes (a).** When an id is absent from the target and from every known tier, the report carries `no-tier-implements` only, and its detail line says the target is also lacking it. Both findings are true, but the second sends the developer to ask the tier and the first tells them nobody has it; printing both under one id sends them two ways.
-- **`disabled-by-deployment` and `tier-lacks-capability` are exclusive** for an id and a target: `disabled` means the implementation has it, and absence or `unavailable` means it does not.
+- **`disabled-by-deployment` and `tier-lacks-capability` are exclusive** for an id and a target: `disabled` means the tier claims it here and an operator turned it off, and absence or `unavailable` means the tier does not claim it.
 - **`not-in-registry` is exclusive of every other code** for a name: an id the registry does not define cannot be lacking from, or implemented by, anything.
 - **A finding names its subject.** Where one id is required through several imports (a core `env` import and a component function that maps to the same id), it is reported once, with each import under it.
 - **`optional` under O1:** an `optional` id the target lacks is a **notice**, `optional-capability-absent`, unless the workflow imports it, in which case it is `tier-lacks-capability` exactly as for a mandatory id. A workflow that imports an optional call is a workflow that needs it.
@@ -454,11 +458,11 @@ When the artefact's required set cannot be established (a component before slice
 All hypothetical and DERIVED from the rules above. No claim is made about what any second tier supports.
 
 1. **A Go workflow calling `cleat_acquire_lock`, against a hypothetical tier file that lacks locks.** The validator reads the file in `validate` mode (no R2) and reports `tier-lacks-capability call.cleat_acquire_lock`, exit 1. The tier guard reads the same file in `conformance` mode and reports R2 `missing call.cleat_acquire_lock`, exit 1. A worker shipping that file starts, and logs `non-conforming`. Three consistent statements about one file.
-2. **A newer CLI against an older worker's `--worker-url`** (advertisement `registry_version` 2, tool 3). A workflow using an id with `since_registry: 3` gets `tier-lacks-capability`, exit 1. That is true: that worker cannot serve it.
+2. **A newer CLI against an older worker's `--worker-url`** (advertisement `registry_version` 2, tool 3). A workflow using an id with `since_registry: 3` gets `tier-lacks-capability`, exit 1. That is true: that worker cannot serve it. The validator reads that served form in `validate` mode, so it applies R4(i) and R1 and does not compare the form with a file form it does not hold (R4(ii)); the newer id is absent, which is a finding and not an `invalid-tier-set`.
 3. **A module importing `env.cleat_not_a_call`** gives `not-in-registry`, exit 1.
 4. **A module importing only `env.abort` and `wasi_snapshot_preview1.fd_write`** gives exit 0, with a `support-import` and a `wasi-import` notice.
 5. **`cleat_fetch` against a worker started without `--enable-workflow-fetch`** gives `disabled-by-deployment` naming the flag, exit 1. Against the file form it gives exit 0. At admission in a pool where another worker registered it `served`, the deploy is admitted; if the run is claimed by the flag-off worker, it is released.
-6. **The change feed on a MySQL process.** The served form lists it under `unavailable`, `by: {kind: dialect, name: mysql}`, and does not advertise it. Nothing a workflow imports is affected (D12), and the guard's coverage table shows it `partial`.
+6. **The change feed on a MySQL process.** The served form lists it under `unavailable`, `by: {kind: dialect, name: mysql}`, and does not advertise it, **whether or not an administrator has switched the feed on**: the grant is what is missing (E25), so the route may answer `200` while the tier claims nothing. Nothing a workflow imports is affected (D12), and the guard's coverage table shows it `partial`.
 7. **A truncated `.wasm`** gives exit 2 from the CLI. At admission it is admitted with `capability_check: unmeasured`.
 8. **A componentize-py `.wasm`** gives exit 2 from the CLI until slice 5. At admission it is admitted with `unmeasured`.
 9. **An artefact whose `cleat.metadata` says `abi_version: 2` against a registry at ABI 1** gives exit 2, "tool older than the artefact".
@@ -470,7 +474,7 @@ All hypothetical and DERIVED from the rules above. No claim is made about what a
 ## 12. What this design does not cover
 
 - **A second tier's real capability set.** There is no second tier. Everything about one is DERIVED from the rules, and nothing is measured against one.
-- **Ordering.** No page states run ordering as API behaviour (E12). The design gives it no id, and adding one waits on contract text that does not exist.
+- **Ordering.** No page states run ordering as API behaviour (E12). The design gives it no id, and adding one waits on contract text, which E12 reports as not found in the pages read (UNMEASURED beyond area 2.3 of the inventory).
 - **Plugins.** `plugin_call` is a call and has an id. Which plugins a workflow needs stays on the existing `plugin_deps` gate, and what the plugin surface is (storage, SQL-typed types) is #4940's decision.
 - **Anything a workflow does through the HTTP API.** The validator sees what a built artefact imports. A client that uses a route, a header or a feed is relying on a guarantee, which is judged tier-side (D12).
 - **A per-workflow guarantee declaration** (see *Guarantees in v1*).
@@ -491,7 +495,7 @@ Proposals with a recommendation each, not decisions. None blocks slice 1.
 | O1 | **Is any workflow-facing call `optional`?** For example `cleat_wait_for_event`, locks and crons, which a Temporal-like tier might serve later. Taking it adds a `requirement` field and makes finding (b) live in more cases. It is a departure from comment 3, not a consequence of it. | No, until a second tier exists to say which. Default every `workflow-facing` id to mandatory. | Adding a field later is cheap and compatible; removing a promised id is not. |
 | O2 | **Limits: operator data (a) or a contract floor (b).** | (a), as designed. | Moving a limit into the registry later is an additive change. |
 | O3 | **Where the registry lives.** `contract/capabilities.yaml` or `docs/reference/capabilities.yaml`, and how it is embedded (a Go package beside it, or a `go generate` copy). | `contract/`. The package beside it is natural there. | Moving the file changes every `spec:` that is path-relative and the embed. |
-| O4 | **Names.** The subcommand (`cleat capability-check`), the route (`GET /api/admin/capabilities`), the flags (`--deployment-tier`, `--worker-url`, `--known-tiers`), the field `deployment_tier`. Every name here avoids the bare word "tier" where a reader could take it for `tiers.yaml`'s. | As proposed. | Cheap before release, an API change after. |
+| O4 | **Names.** The subcommand (`cleat capability-check`), the route (`GET /api/admin/capabilities`), the flags (`--deployment-tier`, `--worker-url`, `--known-deployment-tiers`), the field `deployment_tier`. Every name here avoids the bare word "tier" where a reader could take it for `tiers.yaml`'s. | As proposed. | Cheap before release, an API change after. |
 | O5 | **WASI imports: a notice, a finding, or a capability family** (`wasi.*`). A tier with a different WASI surface (E16) would otherwise accept a workflow it cannot run. | A notice in v1, because the WASI surface is served under a refusal policy in the engine and there is no single export set to close a registry against (E16), and no second tier to measure. | Raising a notice to a finding is a behaviour change for existing users. |
 | O6 | **Is a per-dialect or per-shape gap inside the database tier acceptable under comment 3?** The change feed (E25) is the case. This design records it (qualifier, `unavailable`, a shrink-only baseline) and does not judge it. | Report it, with the baseline, and decide in #4939's context, which owns the change-feed reference page. | The baseline is a file; making the guard fail on it is a one-line change. |
 
