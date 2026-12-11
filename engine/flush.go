@@ -167,7 +167,8 @@ func (s *execSession) writeOut(ctx context.Context, m api.Module, ptr uint32, va
 // every parameter's type from the INSERT target column list alone. That is
 // not true of every INSERT ... SELECT shape -- the tenanted path below still
 // cannot use a `WITH cfg AS (SELECT set_config(...))` CTE the way
-// adaptive_flush.go's batch insert does, because joining a CTE into the FROM
+// adaptive_flush.go's batch insert once did (it no longer does: cleat#4919,
+// #4923), because joining a CTE into the FROM
 // clause is what actually loses that inference, forcing an explicit cast per
 // parameter. A bare WHERE EXISTS, with no FROM clause at all, does not have
 // that problem.
@@ -417,29 +418,34 @@ const insertEventSQL = `
 		  AND event_history.promise_result IS NULL AND event_history.promise_error IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM event_history nx WHERE nx.tenant_id = event_history.tenant_id AND nx.workflow_id = event_history.workflow_id AND nx.step = event_history.step + 1 AND nx.event_type = 'update_received')`
 
-// setRLSOnTx sets the transaction-local tenant context that the row-level
+// setRLSOnFlushTx sets the transaction-local tenant context that the row-level
 // security policies require.
 //
 // event_history's policy is `tenant_id = assert_tenant_set()`, and
 // assert_tenant_set() raises if cleat.tenant_id is unset. Until this existed,
 // no flush path set it: flushEvent wrote through e.db directly and the quota
-// path opened a transaction without ever scoping it. On the owner connection
-// that is invisible, because a superuser is exempt from RLS -- and every
-// database test in this package connects as the owner. On the cleat_app
-// connection the worker actually serves traffic on, every insert was rejected,
-// and engine/lifecycle.go logged the rejection and carried on. See
+// path opened a transaction without ever scoping it. On a superuser
+// connection that is invisible, because a superuser bypasses RLS even under
+// FORCE -- and a test that connects through testutil.TestDB gets one. The
+// flush paths had no test on the non-superuser cleat_app role the worker
+// actually serves traffic on, where every insert was rejected, and
+// engine/lifecycle.go logged the rejection and carried on. See
 // TestEventFlushPersistsUnderRLS.
 //
 // Transaction-local (set_config's third argument is true) rather than session
 // level: e.db is a pool, and a session-scoped setting would outlive the
 // statement and leak one workflow's tenant onto the next connection borrower.
 //
-// The adaptive flusher already did this, with a `WITH cfg AS (SELECT
-// set_config(...))` CTE joined into its FROM clause. That is why the defect was
-// intermittent rather than total: once a workflow's event rate pushed the
-// flusher into batch mode its events persisted, and below that threshold --
-// which is where most workflows live -- they did not. Only the two paths that
-// bypassed the adaptive flusher were affected.
+// The adaptive flusher at the time set the tenant in-statement, with a `WITH
+// cfg AS (SELECT set_config(...))` CTE joined into its FROM clause. That is why
+// the defect was intermittent rather than total: once a workflow's event rate
+// pushed the flusher into batch mode its events persisted, and below that
+// threshold -- which is where most workflows live -- they did not. Only the two
+// paths that bypassed the adaptive flusher were affected. The CTE carried those
+// batch INSERTs only until cleat#4511 (2026-11-28) added a NOT EXISTS subquery
+// that rescans event_history. After that, cleat#4919 measured the batch INSERT
+// refused with P0001, and since #4923 the adaptive flusher calls this function
+// too.
 func setRLSOnFlushTx(ctx context.Context, tx *sql.Tx, tenantID string) error {
 	_, err := tx.ExecContext(ctx, "SELECT set_config('cleat.tenant_id', $1, true)", tenantID)
 	return err
