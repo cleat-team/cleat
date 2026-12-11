@@ -34,7 +34,8 @@ Exit status:
      UNMEASURED rows, if any, beside it)
   2  UNMEASURED: the workflow or the API could not be read, or a required
      group has no usable row, and no FAIL was found. This is a failure of the
-     check, not a finding about the tree.
+     check, not a finding about the tree. A row that is not final, or that
+     GitHub has not created yet, is re-read up to --retries times first.
   --self-test exits 0 or 1 only.
 """
 from __future__ import annotations
@@ -235,6 +236,19 @@ def unmeasured_exit(msg):
     return 2
 
 
+# Unmeasured reasons that can change on a re-read: a row that is not final yet,
+# or a required row GitHub has not created yet (merge_group, run 48870423090: the
+# skipped coverage row appeared 6 s after the run's other rows).
+# Deliberately NOT here: "success on a matrix job that never expanded" (a final
+# row) and "no required groups" (configuration). Re-reading cannot change those.
+RETRYABLE = ("not final", ": no row")
+
+
+def should_retry(rc, lines):
+    """Pure. True only for an UNMEASURED verdict carrying a reason a re-read can change."""
+    return rc == 2 and any(t in l for l in lines for t in RETRYABLE)
+
+
 def run(args):
     try:
         groups = required_groups(load_workflow(args.workflow))
@@ -257,7 +271,7 @@ def run(args):
             rc, lines = verdict(groups, jobs, args.event)
             print(f"[attempt={attempt}/{args.retries} event={args.event} rows={len(jobs)} groups={len(groups)} run={src}]")
             print("\n".join(lines))
-            retry = rc == 2 and any("not final" in l for l in lines)
+            retry = should_retry(rc, lines)
         if not retry or attempt == args.retries or args.jobs_json:
             break
         time.sleep(args.retry_delay)
@@ -326,6 +340,17 @@ ROWS_GREEN = tsv("""149712244836\tPR edit gate\tcompleted\tsuccess
 149713149025\tTier 1 Engine Shard 3/8\tcompleted\tsuccess
 149713149205\tTier 1 Engine Shard 4/8\tcompleted\tsuccess
 149727471426\tTier 1 Gate\tcompleted\tsuccess""")  # run 48704536949 (green pull_request)
+
+# Run 48870423090 (merge_group), the six rows the API returned after the run ended:
+#   gh api 'repos/cleat-team/cleat/actions/runs/48870423090/jobs?filter=latest&per_page=100' \
+#     --jq '.jobs[]|[.id,.name,.status,.conclusion]|@tsv'
+# The coverage row was created at 20:35:42Z, 6 s after the other five (20:35:36Z).
+ROWS_MG_48870423090 = tsv("""150285090000\tTier 1 Gate\tcompleted\tfailure
+150285090416\tPR edit gate\tcompleted\tskipped
+150285090968\tDevelop push was queued\tcompleted\tskipped
+150285092337\tTier 1 Engine Shard ${{ matrix.shard }}/8\tcompleted\tskipped
+150285092367\tTier 1 Gate -- rest shard ${{ matrix.shard }}/8\tcompleted\tskipped
+150285150099\tTier 1 Shard Coverage\tcompleted\tskipped""")
 
 RAW_E = "Tier 1 Engine Shard ${{ matrix.shard }}/8"
 RAW_R = "Tier 1 Gate -- rest shard ${{ matrix.shard }}/8"
@@ -423,9 +448,123 @@ def selftest():
     results.append((22, okc))
     print(f"case 22 {'ok  ' if okc else 'FAIL'} two concatenated pages parse to their rows")
     results.append((23, real_tree_case()))
+    selftest_retry(results, groups, S, F)
     bad = [n for n, o in results if not o]
     print(f"{len(results) - len(bad)}/{len(results)} self-test cases passed" + (f"; failing: {bad}" if bad else ""))
     return 1 if bad else 0
+
+
+def selftest_retry(results, groups, S, F):
+    """Cases 24-26: the retry decision. Each case appends a result rather than
+    raising, so one failing case does not hide the cases after it."""
+    import contextlib
+    import io
+    import argparse as ap
+
+    def show(n, label, okc, detail=""):
+        results.append((label, okc))  # keyed by label so the failing list reads like the output
+        head, _, rest = detail.partition("\n")
+        print(f"case {label:3} {'ok  ' if okc else 'FAIL'} {head}")
+        if not okc and rest:
+            print("   " + rest.replace("\n", "\n   "))
+
+    # 24: should_retry over shapes verdict() really produces.
+    # rows5 is DERIVED: the six measured rows minus the coverage row, which the
+    # gate's read could not see (the pre-creation list itself cannot be fetched now).
+    rows5 = [r for r in ROWS_MG_48870423090 if r["name"] != "Tier 1 Shard Coverage"]
+    cases24 = [
+        (24.1, "24a", "no row for a whole group (case 18 shape)", True, "pull_request",
+         [r for r in ROWS_GREEN if "rest shard" not in r["name"]], 2, None),
+        (24.2, "24b", "no row for one leg (case 10 shape)", True, "pull_request",
+         mod(ROWS_GREEN, **{"Tier 1 Engine Shard 2/8": None}), 2, None),
+        (24.3, "24c", "a leg not final (case 11 shape)", True, "pull_request",
+         mod(ROWS_GREEN, **{"Tier 1 Engine Shard 4/8": ("in_progress", None)}), 2, None),
+        (24.4, "24d", "a failure is not retried (case 3 shape)", False, "pull_request",
+         mod(ROWS_GREEN, **{"Tier 1 Engine Shard 3/8": F}), 1, None),
+        (24.5, "24e", "a failure beside a missing row is not retried (case 12 shape)", False, "pull_request",
+         mod(ROWS_GREEN, **{"Tier 1 Engine Shard 1/8": F, "Tier 1 Engine Shard 2/8": None}), 1, "no row"),
+        (24.6, "24f", "a pass is not retried", False, "pull_request", ROWS_GREEN, 0, None),
+        (24.7, "24g", "success on a never-expanded matrix is final (case 17 shape)", False, "merge_group",
+         mod(ROWS_MG, **{RAW_E: S}), 2, None),
+    ]
+    for key, label, desc, want, event, rows, rc_want, must_have in cases24:
+        rc, lines = verdict(groups, rows, event)
+        okc = rc == rc_want and should_retry(rc, lines) == want and (must_have is None or must_have in "\n".join(lines))
+        show(key, label, okc, f"should_retry is {want}: {desc}\nwant rc={rc_want} retry={want}; got rc={rc} retry={should_retry(rc, lines)}\n" + "\n".join(lines))
+    rc, lines = verdict([], ROWS_GREEN, "pull_request")
+    okc = rc == 2 and not should_retry(rc, lines)
+    show(24.8, "24h", okc, "should_retry is False: no required groups is configuration, not a lag\n" + "\n".join(lines))
+
+    # 25: the real merge_group shape of run 48870423090.
+    rc, lines = verdict(groups, rows5, "merge_group")
+    out = "\n".join(lines)
+    okc = (rc == 2 and should_retry(rc, lines)
+           and "Tier 1 Shard Coverage: no row (neither expanded legs nor the unexpanded job)" in out
+           and "2 of 3 required checks ok; 0 failed, 1 unmeasured" in out)
+    # the fixture workflow names the coverage job as the real one does; the real
+    # tree is pinned by case 23, so this shape depends on it only through names.
+    show(25.1, "25a", okc, "run 48870423090 before the coverage row: rc 2, the CI log's summary, retried\n" + out)
+    rc, lines = verdict(groups, ROWS_MG_48870423090, "merge_group")
+    out = "\n".join(lines)
+    okc = rc == 0 and "PASS (3 of 3" in out and not should_retry(rc, lines)
+    show(25.2, "25b", okc, "the same run with the coverage row: PASS, not retried\n" + out)
+
+    # 26: the loop itself. Globals are patched and restored in finally.
+    def drive(queue, event, jobs_json=None):
+        q, sleeps = list(queue), []
+
+        def fake_fetch(repo, run_id):
+            return q.pop(0) if len(q) > 1 else q[0]
+
+        saved = (globals()["fetch_jobs"], globals()["load_workflow"], time.sleep)
+        globals()["fetch_jobs"] = fake_fetch
+        globals()["load_workflow"] = lambda path: load_workflow_text(FIXTURE_WF)
+        time.sleep = lambda d: sleeps.append(d)
+        buf = io.StringIO()
+        try:
+            args = ap.Namespace(workflow="<fixture>", jobs_json=jobs_json, repo="o/r", run_id="1",
+                                event=event, retries=3, retry_delay=0)
+            with contextlib.redirect_stdout(buf):
+                rc = run(args)
+        finally:
+            globals()["fetch_jobs"], globals()["load_workflow"], time.sleep = saved
+        text = buf.getvalue()
+        return rc, text, text.count("[attempt="), len(sleeps)
+
+    trailer = "UNMEASURED: could not establish the run's shard results"
+    try:
+        rc, text, heads, sleeps = drive([rows5, ROWS_MG_48870423090], "merge_group")
+        okc = (rc == 0 and heads == 2 and "attempt=2/3" in text and "PASS (3 of 3" in text
+               and trailer not in text and sleeps == 1)
+    except Exception as e:
+        okc, rc, text, heads, sleeps = False, None, f"{type(e).__name__}: {e}", None, None
+    show(26.1, "26a", okc, f"row appears late: 2 attempts, PASS, one sleep\nrc={rc} attempts={heads} sleeps={sleeps}\n{text}")
+    try:
+        rc, text, heads, sleeps = drive([rows5], "merge_group")
+        okc = rc == 2 and heads == 3 and trailer in text and sleeps == 2
+    except Exception as e:
+        okc, rc, text, heads, sleeps = False, None, f"{type(e).__name__}: {e}", None, None
+    show(26.2, "26b", okc, f"row never appears: 3 attempts, still UNMEASURED\nrc={rc} attempts={heads} sleeps={sleeps}\n{text}")
+    try:
+        rc, text, heads, sleeps = drive([mod(ROWS_GREEN, **{"Tier 1 Engine Shard 3/8": F})], "pull_request")
+        okc = rc == 1 and heads == 1 and sleeps == 0
+    except Exception as e:
+        okc, rc, text, heads, sleeps = False, None, f"{type(e).__name__}: {e}", None, None
+    show(26.3, "26c", okc, f"a failure is not retried or slept on\nrc={rc} attempts={heads} sleeps={sleeps}\n{text}")
+    # --jobs-json reads a file, so it never retries: the 5-row exercise relies on it.
+    import os
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump({"jobs": rows5}, f)
+        rc, text, heads, sleeps = drive([rows5], "merge_group", jobs_json=path)
+        okc = rc == 2 and heads == 1 and sleeps == 0
+    except Exception as e:
+        okc, rc, text, heads, sleeps = False, None, f"{type(e).__name__}: {e}", None, None
+    finally:
+        os.unlink(path)
+    show(26.4, "26d", okc, f"--jobs-json never retries\nrc={rc} attempts={heads} sleeps={sleeps}\n{text}")
 
 
 def load_workflow_text(text):
