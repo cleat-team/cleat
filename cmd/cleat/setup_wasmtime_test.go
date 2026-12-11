@@ -12,12 +12,12 @@ import (
 	"testing"
 )
 
-// cleat#4609. `cleat setup-wasmtime` writes the library a release cleat carries into a per-user cache and points the
-// project's go.work at it. These tests run the command against a synthetic project and a synthetic "embedded"
-// library, with the cache, HOME and the module under the test's own temp directory, and the real `go` for go.work.
-// The end-to-end case that matters, a fresh `cleat init` project that fails `go test` on Go 1.27.4 and passes after,
-// needs a release build and is its own CI job (cleat#4609, part 4); what is pinned here is every decision the command
-// makes on the way.
+// cleat#4609, cleat#4928. `cleat setup-wasmtime` only checks since cleat#4928: it reports whether a project's go.work points
+// at the library a release cleat carries, and a run without --check is refused. These tests run the command against a
+// synthetic project and a synthetic "embedded" library, with the cache, HOME and the module under the test's own temp
+// directory, and the real `go` for go.work. The end-to-end job, a fresh `cleat init` project whose `go test` passes with
+// no setup and that the command leaves untouched, needs a release build and is scripts/e2e-setup-wasmtime.sh; what is
+// pinned here is every decision the command makes on the way.
 
 func swTarball(t *testing.T, files map[string]string) []byte {
 	t.Helper()
@@ -157,159 +157,190 @@ func swRead(t *testing.T, p string) string {
 	return string(b)
 }
 
+// swCleatCache is the per-user cache directory the command used to write to, as the test's HOME and XDG_CACHE_HOME set it.
+func swCleatCache(t *testing.T) string {
+	t.Helper()
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(cache, "cleat")
+}
+
+// swListing is every path under root, sorted, with each file's bytes: what "the project is unchanged" means.
+func swListing(t *testing.T, root string) string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		if d.IsDir() {
+			out = append(out, rel+"/")
+			return nil
+		}
+		out = append(out, rel+" "+sha256Hex([]byte(swRead(t, p))))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(out)
+	return strings.Join(out, "\n")
+}
+
 func TestSetupWasmtimeInADevBuildExitsTwoAndWritesNothing(t *testing.T) {
 	proj, _ := swProject(t)
 	old := embeddedWasmtime
 	embeddedWasmtime = nil
 	t.Cleanup(func() { embeddedWasmtime = old })
-	for _, args := range [][]string{{"--dir", proj}, {"--dir", proj, "--check"}} {
-		rc, _, stderr := swRun(args...)
-		if rc != 2 || !strings.Contains(stderr, "built without the wasmtime library") || !strings.Contains(stderr, "UNMEASURED") {
-			t.Errorf("args %v: rc=%d stderr=%q, want exit 2 with the dev-build message", args, rc, stderr)
-		}
+
+	rc, _, stderr := swRun("--dir", proj, "--check")
+	if rc != 2 || !strings.Contains(stderr, "built without the wasmtime library") || !strings.Contains(stderr, "UNMEASURED") {
+		t.Errorf("--check: rc=%d stderr=%q, want exit 2 with the dev-build message", rc, stderr)
+	}
+	if strings.Contains(stderr, "go1.27.3") {
+		t.Errorf("the dev-build message still advises the old toolchain: %q", stderr)
+	}
+	// A bare run is refused before the library is looked at, so a dev build says the same thing a release build does.
+	rc, _, stderr = swRun("--dir", proj)
+	if rc != 2 || !strings.Contains(stderr, "--check") || !strings.Contains(stderr, "no longer writes") {
+		t.Errorf("a bare run: rc=%d stderr=%q, want exit 2 naming --check", rc, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(proj, "go.work")); err == nil {
 		t.Error("a dev build wrote a go.work")
 	}
 }
 
-func TestSetupWasmtimeWritesTheLibraryAndPointsGoWorkAtIt(t *testing.T) {
+// cleat#4928. The command used to write a go.work, a .gitignore and a library into the user's cache on a bare run. It
+// must now change nothing, in a project that depends on wasmtime-go, which is the case the old write path acted on.
+func TestSetupWasmtimeBareRunDoesNotModifyAProjectThatUsesWasmtime(t *testing.T) {
 	swLib(t, swFiles())
+	proj, _ := swProject(t)
+	if err := os.WriteFile(filepath.Join(proj, "go.sum"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mod0, sum0, listing0 := swRead(t, filepath.Join(proj, "go.mod")), swRead(t, filepath.Join(proj, "go.sum")), swListing(t, proj)
+	for _, args := range [][]string{{"--dir", proj}, {"--dir", proj, "--force"}} {
+		rc, stdout, stderr := swRun(args...)
+		if rc != 2 {
+			t.Errorf("%v: rc=%d stdout=%q stderr=%q, want exit 2 (a bare run is refused)", args, rc, stdout, stderr)
+		}
+		if len(args) == 2 && (!strings.Contains(stderr, "--check") || !strings.Contains(stderr, "no longer writes")) {
+			t.Errorf("%v: stderr=%q, want the refusal to name --check and say it no longer writes", args, stderr)
+		}
+		if swRead(t, filepath.Join(proj, "go.mod")) != mod0 || swRead(t, filepath.Join(proj, "go.sum")) != sum0 {
+			t.Errorf("%v: go.mod or go.sum changed", args)
+		}
+		if got := swListing(t, proj); got != listing0 {
+			t.Errorf("%v: the project changed:\nbefore:\n%s\nafter:\n%s", args, listing0, got)
+		}
+		for _, n := range []string{"go.work", ".gitignore"} {
+			if _, err := os.Stat(filepath.Join(proj, n)); err == nil {
+				t.Errorf("%v: wrote %s", args, n)
+			}
+		}
+		if _, err := os.Stat(swCleatCache(t)); err == nil {
+			t.Errorf("%v: wrote into the per-user cache %s", args, swCleatCache(t))
+		}
+	}
+}
+
+// The ok: branch is reached only by a project an earlier cleat set up, and nothing writes that state now, so the test
+// builds it by hand: the stamp and library the old write path made, and the go.work replace that pointed at them.
+func TestSetupWasmtimeCheckSaysOkForAProjectAnEarlierCleatSetUp(t *testing.T) {
+	lib := swLib(t, swFiles())
 	proj, _ := swProject(t)
 	plat := wasmtimePlatform()
 	dest := swDest(t)
-
-	rc, _, stderr := swRun("--dir", proj, "--check")
-	if rc != 1 {
-		t.Fatalf("--check before setup: rc=%d (%s), want 1 (not set up)", rc, stderr)
-	}
-	rc, stdout, stderr := swRun("--dir", proj)
-	if rc != 0 {
-		t.Fatalf("setup: rc=%d\nstdout: %s\nstderr: %s", rc, stdout, stderr)
-	}
-	if got := swRead(t, filepath.Join(dest, "build", plat, "libwasmtime.a")); got != "STRIPPED NEW LIBRARY" {
-		t.Errorf("the library is %q, want the embedded one (the module's own must not survive)", got)
-	}
-	if got := swRead(t, filepath.Join(dest, "build", "include", "wasmtime.h")); !strings.Contains(got, "9.9.9") {
-		t.Errorf("wasmtime.h is %q, want the release's header", got)
-	}
-	for _, gone := range []string{"ffi_test.go", filepath.Join("build", "include", "wasmtime", "old-only.h")} {
-		if _, err := os.Stat(filepath.Join(dest, gone)); err == nil {
-			t.Errorf("%s was copied into the prepared directory", gone)
-		}
-	}
-	for _, kept := range []string{"ffi.go", "go.mod", filepath.Join("build", "include", "wasm.hh"), filepath.Join("build", plat, "empty.go"), filepath.Join("build", "include", "wasmtime", "x.h")} {
-		if _, err := os.Stat(filepath.Join(dest, kept)); err != nil {
-			t.Errorf("%s is missing from the prepared directory: %v", kept, err)
-		}
-	}
-	work := swRead(t, filepath.Join(proj, "go.work"))
-	if !strings.Contains(work, "replace "+wasmtimeGoModule+" => "+dest) {
-		t.Errorf("go.work does not replace the module with %s:\n%s", dest, work)
-	}
-	gi := swRead(t, filepath.Join(proj, ".gitignore"))
-	if !strings.Contains(gi, "go.work\n") || !strings.Contains(gi, "go.work.sum\n") {
-		t.Errorf(".gitignore does not list go.work and go.work.sum:\n%s", gi)
-	}
-	if rc, _, e := swRun("--dir", proj, "--check"); rc != 0 {
-		t.Errorf("--check after setup: rc=%d (%s), want 0", rc, e)
-	}
-	if got := swRead(t, filepath.Join(proj, "go.mod")); strings.Contains(got, dest) {
-		t.Error("go.mod names the machine-local directory: only go.work may")
-	}
-}
-
-func TestSetupWasmtimeIsIdempotent(t *testing.T) {
-	swLib(t, swFiles())
-	proj, _ := swProject(t)
-	dest := swDest(t)
-	if rc, _, e := swRun("--dir", proj); rc != 0 {
-		t.Fatalf("first run rc=%d %s", rc, e)
-	}
-	work1, st1 := swRead(t, filepath.Join(proj, "go.work")), swRead(t, filepath.Join(dest, preparedStampName))
-	fi1, _ := os.Stat(filepath.Join(dest, "build", wasmtimePlatform(), "libwasmtime.a"))
-	rc, stdout, e := swRun("--dir", proj)
-	if rc != 0 {
-		t.Fatalf("second run rc=%d %s", rc, e)
-	}
-	if strings.Contains(stdout, "wrote wasmtime") {
-		t.Errorf("the second run wrote the library again:\n%s", stdout)
-	}
-	fi2, _ := os.Stat(filepath.Join(dest, "build", wasmtimePlatform(), "libwasmtime.a"))
-	if swRead(t, filepath.Join(proj, "go.work")) != work1 || swRead(t, filepath.Join(dest, preparedStampName)) != st1 || !fi1.ModTime().Equal(fi2.ModTime()) {
-		t.Error("the second run changed go.work, the stamp or the library")
-	}
-}
-
-func TestSetupWasmtimeRewritesAPreparedDirectoryWhoseLibraryChanged(t *testing.T) {
-	swLib(t, swFiles())
-	proj, _ := swProject(t)
-	dest := swDest(t)
-	if rc, _, e := swRun("--dir", proj); rc != 0 {
-		t.Fatalf("setup rc=%d %s", rc, e)
-	}
-	lib := filepath.Join(dest, "build", wasmtimePlatform(), "libwasmtime.a")
-	if err := os.WriteFile(lib, []byte("TAMPERED"), 0o644); err != nil {
+	libPath := filepath.Join(dest, "build", plat, "libwasmtime.a")
+	if err := os.MkdirAll(filepath.Dir(libPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if rc, _, _ := swRun("--dir", proj, "--check"); rc != 1 {
-		t.Errorf("--check on a prepared directory with a changed library: rc=%d, want 1", rc)
+	if err := os.WriteFile(libPath, []byte("STRIPPED NEW LIBRARY"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if rc, _, e := swRun("--dir", proj); rc != 0 || swRead(t, lib) != "STRIPPED NEW LIBRARY" {
-		t.Errorf("setup did not restore the library: rc=%d %s, library %q", rc, e, swRead(t, lib))
+	stamp := stampFor(parseWasmtimeManifest(lib.manifest), "v48.0.0") + "\n"
+	if err := os.WriteFile(filepath.Join(dest, preparedStampName), []byte(stamp), 0o644); err != nil {
+		t.Fatal(err)
 	}
-}
+	work := filepath.Join(proj, "go.work")
+	writeWork := func(replaceDir string) {
+		t.Helper()
+		if err := os.WriteFile(work, []byte("go 1.21\n\nuse .\n\nreplace "+wasmtimeGoModule+" => "+replaceDir+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWork(dest)
+	work0 := swRead(t, work)
 
-func TestSetupWasmtimeRefusesADifferentReplaceUnlessForced(t *testing.T) {
-	swLib(t, swFiles())
-	proj, _ := swProject(t)
-	other := filepath.Join(t.TempDir(), "other")
+	rc, stdout, stderr := swRun("--dir", proj, "--check")
+	if rc != 0 || !strings.HasPrefix(stdout, "ok:") {
+		t.Fatalf("a set-up project: rc=%d stdout=%q stderr=%q, want exit 0 and ok:", rc, stdout, stderr)
+	}
+
+	if err := os.WriteFile(libPath, []byte("TAMPERED"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc, stdout, _ := swRun("--dir", proj, "--check"); rc != 1 || strings.HasPrefix(stdout, "ok:") {
+		t.Errorf("a changed library: rc=%d stdout=%q, want exit 1", rc, stdout)
+	}
+	if err := os.WriteFile(libPath, []byte("STRIPPED NEW LIBRARY"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	other := filepath.Join(filepath.Dir(dest), "elsewhere")
 	if err := os.MkdirAll(other, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(proj, "go.work"), []byte("go 1.21\n\nuse .\n\nreplace "+wasmtimeGoModule+" => "+other+"\n"), 0o644); err != nil {
-		t.Fatal(err)
+	writeWork(other)
+	work1 := swRead(t, work)
+	if rc, stdout, _ := swRun("--dir", proj, "--check"); rc != 1 || strings.HasPrefix(stdout, "ok:") {
+		t.Errorf("a replace pointing elsewhere: rc=%d stdout=%q, want exit 1", rc, stdout)
 	}
-	rc, _, stderr := swRun("--dir", proj)
-	if rc != 2 || !strings.Contains(stderr, "already replaces") || !strings.Contains(stderr, "--force") {
-		t.Fatalf("rc=%d stderr=%q, want exit 2 naming --force", rc, stderr)
+	if swRead(t, work) != work1 || work0 == work1 {
+		t.Error("--check changed go.work (or the test did not change the replace)")
 	}
-	if got := swRead(t, filepath.Join(proj, "go.work")); !strings.Contains(got, other) {
-		t.Errorf("a refused run changed go.work:\n%s", got)
+}
+
+// A project that uses wasmtime-go and does not link the library this cleat carries is exit 1, and the message no
+// longer tells the reader to run the command that used to write it.
+func TestSetupWasmtimeCheckExitsOneForAProjectThatDoesNotLinkTheLibrary(t *testing.T) {
+	swLib(t, swFiles())
+	proj, _ := swProject(t)
+	rc, stdout, stderr := swRun("--dir", proj, "--check")
+	if rc != 1 || !strings.Contains(stdout, "not set up") {
+		t.Fatalf("rc=%d stdout=%q stderr=%q, want exit 1 and 'not set up'", rc, stdout, stderr)
 	}
-	if rc, _, e := swRun("--dir", proj, "--force"); rc != 0 {
-		t.Fatalf("--force rc=%d %s", rc, e)
+	if strings.Contains(stdout, "run `cleat setup-wasmtime`") || strings.Contains(stdout, "go1.27.3") {
+		t.Errorf("--check still gives the old instruction: %q", stdout)
 	}
-	if got := swRead(t, filepath.Join(proj, "go.work")); !strings.Contains(got, swDest(t)) || strings.Contains(got, other) {
-		t.Errorf("--force did not replace the directive:\n%s", got)
+	if _, err := os.Stat(filepath.Join(proj, "go.work")); err == nil {
+		t.Error("--check wrote go.work")
 	}
 }
 
 func TestSetupWasmtimeRefusesWhatItCannotTrust(t *testing.T) {
 	cases := []struct {
 		name   string
-		mod    func(p string, l *embeddedLib) map[string]string
 		break_ func(l *embeddedLib)
 		want   string
 	}{
-		{"a damaged tarball", nil, func(l *embeddedLib) {
+		{"a damaged tarball", func(l *embeddedLib) {
 			l.tarball = append([]byte(nil), l.tarball...)
 			l.tarball[len(l.tarball)/2] ^= 0xff
 		}, "this binary is damaged"},
-		{"a manifest for another platform", nil, func(l *embeddedLib) {
+		{"a manifest for another platform", func(l *embeddedLib) {
 			l.manifest = strings.Replace(l.manifest, "platform "+l.platform, "platform nowhere", 1)
 		}, "does not describe this platform"},
-		{"a library whose digest is not the manifest's", nil, func(l *embeddedLib) {
-			l.manifest = strings.Replace(l.manifest, "library_sha256 "+sha256Hex([]byte("STRIPPED NEW LIBRARY")), "library_sha256 "+strings.Repeat("0", 64), 1)
-			l.manifest = strings.Replace(l.manifest, "tarball_sha256 "+sha256Hex(l.tarball), "tarball_sha256 "+sha256Hex(l.tarball), 1)
-		}, "the embedded library's sha256 is"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			l := swLib(t, swFiles())
 			proj, _ := swProject(t)
 			c.break_(l)
-			rc, _, stderr := swRun("--dir", proj)
+			rc, _, stderr := swRun("--dir", proj, "--check")
 			if rc != 2 || !strings.Contains(stderr, c.want) {
 				t.Errorf("rc=%d stderr=%q, want exit 2 mentioning %q", rc, stderr, c.want)
 			}
@@ -323,85 +354,70 @@ func TestSetupWasmtimeRefusesWhatItCannotTrust(t *testing.T) {
 	}
 }
 
-func TestSetupWasmtimeRefusesATarballEntryOutsideBuild(t *testing.T) {
-	p := wasmtimePlatform()
-	// "._name" is the macOS AppleDouble entry that wrote build/<platform>/._libwasmtime.a into a project and broke its link.
-	for _, bad := range []string{"../escape", "/abs", "other/file", "build/../../escape", "build/" + p + "/._libwasmtime.a", "build/include/._wasmtime.h", "build/" + p + "/extra.a", "build/include/notes.txt", "build/go.mod"} {
-		files := swFiles()
-		files[bad] = "x"
-		swLib(t, files)
-		proj, _ := swProject(t)
-		rc, _, stderr := swRun("--dir", proj)
-		if rc != 2 || !strings.Contains(stderr, "holds an entry it should not") {
-			t.Errorf("entry %q: rc=%d stderr=%q, want exit 2", bad, rc, stderr)
-		}
-	}
-}
-
-func TestSetupWasmtimeEditsAnExistingGoWorkAndKeepsItsOtherLines(t *testing.T) {
-	swLib(t, swFiles())
-	proj, _ := swProject(t)
-	if err := os.WriteFile(filepath.Join(proj, "go.work"), []byte("go 1.21\n\nuse .\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if rc, _, e := swRun("--dir", proj); rc != 0 {
-		t.Fatalf("rc=%d %s", rc, e)
-	}
-	got := swRead(t, filepath.Join(proj, "go.work"))
-	if !strings.Contains(got, "use .") || !strings.Contains(got, "replace "+wasmtimeGoModule) {
-		t.Errorf("go.work lost a line or missed the replace:\n%s", got)
-	}
-	if _, err := os.Stat(filepath.Join(proj, ".gitignore")); err == nil {
-		t.Error("an existing go.work was edited, so .gitignore (about a go.work this command created) should not have been touched")
-	}
-}
-
 func TestSetupWasmtimeNeedsAProjectAndRejectsArguments(t *testing.T) {
 	swLib(t, swFiles())
 	proj, _ := swProject(t)
-	if rc, _, e := swRun("--dir", t.TempDir()); rc != 2 || !strings.Contains(e, "no go.mod") {
+	if rc, _, e := swRun("--dir", t.TempDir(), "--check"); rc != 2 || !strings.Contains(e, "no go.mod") {
 		t.Errorf("no go.mod: rc=%d %q, want exit 2", rc, e)
 	}
-	if rc, _, e := swRun("--dir", proj, "surplus"); rc != 2 || !strings.Contains(e, "takes no arguments") {
+	if rc, _, e := swRun("--dir", proj, "--check", "surplus"); rc != 2 || !strings.Contains(e, "takes no arguments") {
 		t.Errorf("a positional argument: rc=%d %q, want exit 2", rc, e)
 	}
 }
 
+// --force went with the write path; the flag package refuses a flag it does not know, with exit 2.
+func TestSetupWasmtimeNoLongerKnowsForce(t *testing.T) {
+	swLib(t, swFiles())
+	proj, _ := swProject(t)
+	rc, _, stderr := swRun("--dir", proj, "--check", "--force")
+	if rc != 2 || !strings.Contains(stderr, "force") {
+		t.Errorf("rc=%d stderr=%q, want exit 2 naming the unknown flag", rc, stderr)
+	}
+}
+
+// GOWORK=off hides go.work, the file the check reads, so it cannot be answered. t.Setenv comes AFTER swProject, which
+// unsets GOWORK.
+func TestSetupWasmtimeCheckRefusesGOWORKOff(t *testing.T) {
+	swLib(t, swFiles())
+	proj, _ := swProject(t)
+	t.Setenv("GOWORK", "off")
+	rc, _, stderr := swRun("--dir", proj, "--check")
+	if rc != 2 || !strings.Contains(stderr, "GOWORK=off") || !strings.Contains(stderr, "this check reads") {
+		t.Errorf("rc=%d stderr=%q, want exit 2 naming GOWORK=off and the file this check reads", rc, stderr)
+	}
+}
+
 // Found in review of #4620: every error of `go list -m` was read as "this project does not depend on the module", so a
-// broken go.mod and a go line newer than the toolchain both exited 0 with "nothing to set up", under --check too.
+// broken go.mod and a go line newer than the toolchain both exited 0 with "nothing to set up".
 func TestSetupWasmtimeDoesNotReadABrokenProjectAsHavingNothingToDo(t *testing.T) {
 	swLib(t, swFiles())
 	for name, gomod := range map[string]string{
 		"an unterminated require":            "module example.com/p\n\ngo 1.21\n\nrequire (\n\t" + wasmtimeGoModule + " v48.0.0\n",
 		"a go line newer than the toolchain": "module example.com/p\n\ngo 1.99\n\nrequire " + wasmtimeGoModule + " v48.0.0\n",
 	} {
-		for _, args := range [][]string{{}, {"--check"}} {
-			proj, _ := swProject(t)
-			if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte(gomod), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			rc, stdout, stderr := swRun(append([]string{"--dir", proj}, args...)...)
-			if rc != 2 || strings.Contains(stdout, "nothing to set up") || !strings.Contains(stderr, "UNMEASURED") || !strings.Contains(stderr, "go could not read") {
-				t.Errorf("%s %v: rc=%d stdout=%q stderr=%q, want exit 2 with go's own message", name, args, rc, stdout, stderr)
-			}
+		proj, _ := swProject(t)
+		if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte(gomod), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc, stdout, stderr := swRun("--dir", proj, "--check")
+		if rc != 2 || strings.Contains(stdout, "nothing to set up") || !strings.Contains(stderr, "UNMEASURED") || !strings.Contains(stderr, "go could not read") {
+			t.Errorf("%s: rc=%d stdout=%q stderr=%q, want exit 2 with go's own message", name, rc, stdout, stderr)
 		}
 	}
 }
 
 func TestSetupWasmtimeSaysNothingToDoOnlyForAProjectWithoutTheDependency(t *testing.T) {
 	swLib(t, swFiles())
-	for _, args := range [][]string{{}, {"--check"}} {
-		proj, _ := swProject(t)
-		if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.com/p\n\ngo 1.21\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		rc, stdout, stderr := swRun(append([]string{"--dir", proj}, args...)...)
-		if rc != 0 || !strings.Contains(stdout, "nothing to set up") {
-			t.Errorf("%v: rc=%d stdout=%q stderr=%q, want exit 0 and 'nothing to set up'", args, rc, stdout, stderr)
-		}
-		if _, err := os.Stat(filepath.Join(proj, "go.work")); err == nil {
-			t.Errorf("%v: wrote go.work for a project that does not use the module", args)
-		}
+	proj, _ := swProject(t)
+	if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module example.com/p\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rc, stdout, stderr := swRun("--dir", proj, "--check")
+	if rc != 0 || !strings.Contains(stdout, "nothing to set up") {
+		t.Errorf("rc=%d stdout=%q stderr=%q, want exit 0 and 'nothing to set up'", rc, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(proj, "go.work")); err == nil {
+		t.Error("wrote go.work for a project that does not use the module")
 	}
 }
 

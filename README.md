@@ -448,12 +448,18 @@ that Homebrew and `go install` both already require guarantee a C toolchain.
 Use Go 1.27.3 for the `go install` by version form (`GOTOOLCHAIN=go1.27.3`; see
 [From source](#from-source-go-and-a-c-toolchain) above).
 
-**Your own project's `go test` on Go 1.27.4 or newer.** A project that imports cleat's
-test packages links the same wasmtime library, which those Go releases reject. Run
-`cleat setup-wasmtime` once in the project with a release `cleat` (the prebuilt download
-or Homebrew): it writes the library to a per-user cache and points the project's `go.work`
-at it. `go install ...@version` builds a `cleat` without the library; use
-`GOTOOLCHAIN=go1.27.3` for that one.
+**Your own project's `go test`.** On Go 1.27.5 or newer, a project that imports cleat's
+test packages links wasmtime with no setup. `cleat setup-wasmtime` used to write a library
+into a per-user cache and point the project's `go.work` at it, because Go 1.27.4's linker
+rejected the library the wasmtime-go module ships. Go 1.27.4 was the only release that
+needed that. Go ships fixes only in the newest patch release of each supported version,
+so 1.27.4 and earlier are out of support, and the command no longer writes anything.
+`cleat setup-wasmtime --check` still reports whether a project links the library a
+release `cleat` carries, and a project an earlier cleat set up keeps working as it is. A
+project's `go.mod` carries no `toolchain` line, so its tests use the Go you have
+installed, not the one a cleat checkout pins: `go env GOVERSION` in the project says
+which. The `go install` by version advice above still names Go 1.27.3; whether Go 1.27.5
+makes it unnecessary is tracked in cleat#4954.
 The formula's test block additionally runs `cleat-worker --verify-backend`, so
 a worker that cannot construct the backend fails the `brew install` rather
 than being discovered later.
