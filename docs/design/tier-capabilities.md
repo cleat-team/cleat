@@ -376,7 +376,7 @@ Each finding carries a code, a capability id, a kind, the spec reference, and a 
 **Text** (the default), in this order: the preconditions, one line per required id, the findings, the notices, then the verdict. The preconditions are printed **beside every verdict**, so that "checked" and "never looked" cannot read alike:
 
 ```
-cleat capability-check  workflow.wasm
+PROPOSED output (the command is not built): cleat capability-check  workflow.wasm
   artefact        form=core  abi_version=1  imports=<n env, n support, n wasi>
   registry        registry_version=3  abi_version=1  (embedded)
   target          source=file deploy/capabilities/database.yaml  registry_version=3
