@@ -22,8 +22,11 @@ figure below is a reading of source.
 
 ## 1. What the contract is
 
-**The rule.** The HTTP API and the SDKs are the only stability surfaces. Everything else is
-implementation.
+**The rule.** The developer contract is the HTTP API's developer routes, the SDKs and the WASM ABI,
+and the plugin manifest and plugin ABI if plugins stay a supported extension point (both below). The
+operator contract (`/api/admin/*`, `cleatctl`, the worker's flags and the operator pages) is contract
+too, and it is tier-aware. Everything else is implementation. Section 1a states this in a reader's
+terms: who may depend on what, and where a tier-specific claim belongs.
 
 **The owner's target, quoted from the #4930 comments (2026-12-11).**
 
@@ -83,6 +86,176 @@ inventory gap, and it is not filed here.
 tier. `change-feed.md` is "Status: Proposal" (`:3`) with its own READ/INFERRED/MEASURED rule (`:7`)
 and chooses a database-trigger mechanism deliberately (`:144`). Where a row below touches it, the
 design is not the defect; the defect is a reference page presenting that choice as contract.
+
+## 1a. The contract statement
+
+This section states the contract as the owner set it on #4930 (comment 3, quoted in section 1). It is
+what the gap list (section 3) is measured against. It decides nothing about any gap and promotes
+nothing: every surface named here is one section 1 or section 2 already classifies.
+
+**Contract is not a stability guarantee.** "Contract" here means what a reader may depend on and what
+a second implementation must serve. The table in 1a.1 is the complete list of developer surfaces, and
+section 1's rule line names the same set. This section declares no versioning or deprecation policy of
+its own. The project's release process is `docs/project/release-process.md`: it follows Semantic
+Versioning, gives deprecated features a two-minor notice period, and says "Before 1.0 the table is the
+intent, not a guarantee" (READ, `:248,:256,:327`, at `271737f2`). `ABI.md:7` states an ABI version of 1
+that gates redeploy compatibility (READ). Whether any surface in 1a.1 gets a stronger promise is
+#4882's question, and section 3 settles none.
+
+**Base.** Section 1a was written at `271737f2`, and its MEASURED lines were taken there. Sections 1
+to 4 were read at `0617b4db`. None of the paths in the first command below changed in between, and the only commit
+to this document in that range is the one that added it (MEASURED 2026-12-11):
+`git diff --stat 0617b4db 271737f2 -- docs/reference docs/operations ABI.md engine/imports.go python-sdk/wit`
+prints nothing, and `git log --oneline 0617b4db..271737f2 -- docs/design/implementation-boundary.md`
+prints only `4bed9937`.
+
+### 1a.1 Developer contract: tier-invisible
+
+*The developer contract is identical on every deployment tier, so a program, workflow or plugin written
+against it cannot tell which tier it runs on.* (Comment 3, section 1.) A tier dependency in these
+surfaces is a defect (1a.3). Each row says what the audience may depend on and where the doc names it:
+
+| audience | may depend on | named at |
+|---|---|---|
+| workflow author, API client | the HTTP API's developer routes, **as behaviour**: request, response status, error codes. Section 1 names the run, query, list, start and signal routes; area 2.1 calls the other routes in its wire table (history, promises, schedules, dead-letters and the rest) developer-plane too, and this section does not classify those beyond that. The response *field set* is not yet declared (#4935). | section 1; area 2.1 |
+| SDK user, all languages | the SDK packages in section 1's table, less the items in 1a.5 | section 1, SDK table |
+| guest code, SDK author | the WASM ABI: the **export set** (names and signatures) that `engine/imports.go` registers, documented in `ABI.md`, and its WIT form `python-sdk/wit/cleat.wit`. The export set is contract; the Go package that registers it is not (embedder row). `scripts/check-doc-consistency.sh` compares `ABI.md` against that export set. | section 1, "The ABI is contract by the owner's own words" |
+| embedder | the Go SDK module `cleat/`, with `cleat/backendkit` as the HTTP client. **Not** the `engine` package: owner direction on #4930 (comment 1, consequence (4)) is that the engine package is not part of the contract. Saying so in the package is #4882. Classifying its raw-handle surface is #4941. | section 1, "The engine package states no stability"; areas 2.4 and 2.7 |
+| plugin author | the plugin manifest and plugin ABI, **if** plugins stay a supported extension point, which is an open owner decision (section 1). Area 2.6 reads that as `Plugin`, `PluginInfo` and `Register`. The storage half (`PluginDB`, `Migration`, `DatabaseAccess`, `CallContext.DB`) is database-tier implementation. This is not the contributor guard set in `docs/contributor/plugins/plugin-contract.md`, which uses "contract" in a different sense. | area 2.6, "Contract classification"; section 1, "Two more surfaces" |
+
+The operator's own API surface (`/api/admin/*`, `cleatctl`) is operator contract, not developer
+contract, and it may differ by tier. See 1a.2.
+
+**Semantics.** Comment 3 puts "replay/durability/idempotency/ordering semantics" in the developer
+contract, and consequence (1) names five that must be stated "as API behaviour, not schema behaviour".
+Where each is stated today (area 2.2 is the source; nothing is added here):
+
+- **Replay** and **durability**: the inventory does not say where either is stated in API terms.
+  UNMEASURED. Reading `ABI.md` and `docs/reference/workflow-lifecycle.md` for such a statement would
+  settle it.
+- **Idempotency**: stated in API terms (`Idempotency-Key`, `idempotent_replay`,
+  `409 idempotency_key_input_mismatch`; `workflow-lifecycle.md:263-330`), except one line (`:375`)
+  that names the table. READ.
+- **Change feed**: the developer half is the opaque cursor and `410 change_feed_cursor_expired`. READ.
+  The epoch reset is the operator half.
+- **Listing**: an opaque cursor. Filters and order were not read. UNMEASURED.
+- **Compaction and retention**: the behaviour is developer contract by consequence (1). Its settings
+  (`--compaction-threshold`, `--retention-days`) are operator material. Area 2.2 finds it stated "in
+  table terms" at `workflow-lifecycle.md:516-518`, `worker-config.md:898` and `:1666-1700`. The
+  inventory names no statement of it in API terms.
+- **Ordering**: in the contract by the owner's direction. "No page states run ordering as API
+  behaviour" (area 2.2; UNMEASURED beyond the pages area 2.3 lists).
+
+So for replay, durability, compaction and ordering the API-terms wording is missing or unlocated, and
+this section does not supply one.
+
+### 1a.2 Operator contract: tier-aware
+
+*The operator contract is what an operator deploys, configures and observes, and it may differ by
+tier.* Comment 3 names five categories: deployment shape, scaling, configuration, limits and failure
+modes. Tier-specific material belongs here and never in the developer surface. Where operator material
+lives today, as a set and not per category (READ, areas 2.2, 2.3, 2.5 and 2.8):
+
+- the worker's flags (area 2.8);
+- `docs/reference/worker-config.md` and `docs/reference/database-backends.md`, which area 2.3 classes
+  as operator pages;
+- `docs/operations/`, among others `zero-downtime-deploy.md`, `workflow-retention.md`,
+  `postgresql-sizing.md` and `disaster-recovery.md` (the pages area 2.3's #4880 census names);
+- the operator API: `/api/admin/*` (section 1) and `cleatctl` (area 2.5), some of whose commands have
+  no route (#4936);
+- the change feed's epoch reset, the one item area 2.2 assigns to the operator.
+
+UNMEASURED: which of these pages carries scaling, limits or failure-mode material. Area 2.3 read the
+two reference pages by headings and greps (section 4). Reading them for those three categories would
+settle it.
+
+**Placement rule, per claim.** A claim that is true on one tier only belongs in operator material,
+labelled with the tier it is true on. It must not reach a developer reader as the semantics. How pages
+are classified follows area 2.3 and "Tier" has the meaning given in the Terminology paragraph:
+
+- **Developer pages**: `sdk-api.md`, `cli.md` and `error-codes.md` (area 2.3 gives each the audience
+  "developer", READ), and `ABI.md` (DERIVED: area 2.3 sweeps only `docs/reference/`; section 1 says the
+  ABI is contract and `ABI.md` is where it is documented). This is a rule, not a finding: a tier claim
+  on any of them is a defect under 1a.3. `cli.md` already records one that the inventory READ: `--db`
+  is "PostgreSQL connection string" (`:12`) for `versions`, `rollback`, `schedule`, `lock` and
+  `deploy`, which is #4878's and #4937's subject.
+- **Mixed pages**: `workflow-lifecycle.md`, `change-feed.md` and `multi-tenancy.md` (area 2.3 gives
+  each both a developer or consumer audience and an operator one). Their tier material must be kept
+  apart from the contract and labelled.
+
+UNMEASURED: whether `sdk-api.md`, `error-codes.md` or `ABI.md` carries a tier claim today. Area 2.3 read
+`sdk-api.md` by headings and greps (section 4) and did not read `ABI.md`. A line-by-line reading would
+settle it. For `sdk-api.md` and `error-codes.md` any claim found is #4939's subject; `ABI.md` is not
+a `docs/reference` page, so no issue in section 3 owns it. Which pages do not meet the rule today, and
+whether the fix is to label, split or move, is for #4939 (semantics) and #4880 (SQL writes). This
+section does not choose.
+
+### 1a.3 The rule
+
+**"A tier dependency in the developer surface is a defect; tier-specific material in operator docs is
+its home."** (#4930, comment 3, as quoted in section 1.)
+
+DERIVED, how to apply it: new developer-surface material that is true on one tier only is a defect,
+and the claim goes to operator material, labelled. Existing cases are the gap list (section 3). A new
+one found later is filed as an issue citing this rule. A developer page does not document a tier
+difference as if it were the semantics. This section does not say whether an existing page is fixed by
+moving or labelling; that is each issue's call.
+
+### 1a.4 The executable form
+
+- The black-box suite over the HTTP API, **#4883**, is the contract in executable form. #4930's body
+  asks to "make the contract executable, and frame it so another implementation can run it as its
+  conformance kit" (READ, #4930 body, 2026-12-11). A second implementation runs it as its conformance
+  kit.
+- To fill that role the suite asserts only through the HTTP API and the SDKs, never through a table,
+  a SQL error class or the engine's transaction model (gap row 14; comment 1, consequence (2)).
+- Status, as measured 2026-12-11: #4883 is OPEN (`gh issue view 4883 --json state`). No tracked file
+  outside this document names it: `git grep -n 4883 271737f2 -- ':!docs/design/implementation-boundary.md'`
+  prints nothing, and as a known-positive `git grep -c 4883 271737f2 -- docs/design/implementation-boundary.md`
+  prints 3. UNMEASURED: whether a suite of that shape exists under another name; a survey of `tests/`
+  for one that drives a running worker only through the HTTP API and the SDKs would settle it.
+
+Until #4883's suite is written, the statement in this section is prose. The tier capability set of
+comment 3 is out of scope (section 1).
+
+### 1a.5 Not yet contract
+
+Taken from gap rows 1 to 14 without re-deciding any. All fourteen issues were OPEN on 2026-12-11
+(MEASURED, `gh issue view <n> --json state`).
+
+**Implementation that developer-facing surfaces expose today.** Not contract: a second implementation
+need not serve these, so a program that depends on them depends on this implementation.
+
+- #4935: HTTP responses send storage structs whole. Fields such as `assigned_to`, `generation` and
+  `next_wake_at`, and the history route's offset and exact count, are implementation until a declared
+  wire type exists.
+- #4938: `cleat/wasmtest` exports engine types and store interfaces.
+- #4941: the `engine` package's pool and `*sql.DB` surface is unclassified.
+- #4879: plugin `CallContext.DB` is the engine's pool.
+- #4940: the plugin public surface (`PluginDB`, `Migration`, `DatabaseAccess`) is SQL-typed. The
+  manifest is an open owner decision.
+- #4939: reference pages state schema as the semantics, including the change-feed mechanism.
+
+**Commands and operator material still implementation-only today.** Each is reachable only through
+the database, or stated in its terms. Whether each gains an API path or becomes labelled tier-specific
+operator material is the issue's call (gap rows 5, 6, 7 and 10), so this list says nothing about
+whether to use them now.
+
+- #4878: `cleat deploy` reaches the database directly.
+- #4937: the other `cleat` commands that reach the database (`schedule`, `build`, `versions`,
+  `rollback`, `lock`, `plugin *`).
+- #4936: `cleatctl` operator commands with no HTTP route.
+- #4880: operator docs carry SQL writes.
+
+**Missing pieces of the contract itself.**
+
+- #4877: the OpenAPI document covers only the typed start routes.
+- #4882: the `engine` package does not yet carry the statement that it is not contract.
+- #4881: no guard yet stops a new SQL write in docs or a raw handle in `plugin/`.
+- #4883: the suite of 1a.4.
+
+Undecided, not contract either way: the `undecided` rows of area 2.1 (among them `min_version` and the
+history route's event-record field families) and the plugin manifest (section 1).
 
 ## 2. Leaks by area
 
