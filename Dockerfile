@@ -15,7 +15,7 @@
 # calls into the host, so a workflow with a 2-second budget ran for 2m35s and
 # was reported as a success. See IMPROVEMENT-PLAN.md 2.28.
 #
-FROM mirror.gcr.io/library/golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
+FROM mirror.gcr.io/library/golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
 
 # xz-utils and binutils (objcopy, which gcc brings) are for scripts/wasmtime-archive.sh below; curl is in the base image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
