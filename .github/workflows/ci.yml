@@ -1627,6 +1627,21 @@ jobs:
           scripts/check-workflow-guards.py
           LINT_GUARD_EOF
 
+      # The per-PR path gate and its 4-hourly mirror. `--self-test` runs the
+      # classifier's fixtures (including an unknown path, an unreadable input and
+      # two output-injection cases); `--check` fails when a gated job's wiring is
+      # incomplete, when a job is in none of the table's sets, or when
+      # full-matrix.yml has drifted from the jobs it is generated from. Exit 2
+      # means the check could not look, which fails Lint as well. pyyaml comes
+      # from the "Workflow files parse" step; this step must stay after it.
+      - name: CI path groups and the full-matrix mirror
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: |
+          bash -e <<'LINT_GUARD_EOF' || echo "CI path groups and the full-matrix mirror" >> "$LINT_FAILURES_FILE"
+          scripts/ci-path-groups.py --self-test
+          scripts/ci-path-groups.py --check
+          LINT_GUARD_EOF
+
       # cleat#3965. Whether the workflow files are VALID, which nothing checked.
       #
       # THE DEFECT THIS EXISTS FOR, cleat#3948: deleting a job's only `env:`
@@ -2313,16 +2328,39 @@ jobs:
     # on the interpreter's own path, which the determinism gate (cleat#1833)
     # imports before componentize-py is ever consulted -- no PYTHONPATH needed.
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: examples
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - uses: actions/setup-go@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           go-version-file: go.mod
           cache: true
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - uses: actions/setup-python@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           python-version: "3.12"
 
@@ -2337,6 +2375,7 @@ jobs:
       # follows the image. cleat#3499. Do NOT pin `runs-on` to 24.04 instead: that
       # delays the same break until 24.04 is retired.
       - name: Setup Java (the java-workflow example's Gradle wrapper)
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -2351,6 +2390,7 @@ jobs:
             examples/java-workflow/gradle/wrapper/gradle-wrapper.properties
 
       - name: Install Python SDK
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         working-directory: python-sdk
         run: |
           pip install --upgrade pip
@@ -2358,6 +2398,7 @@ jobs:
           bash ../scripts/install-componentize-py.sh
 
       - name: Build the cleat CLI
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: go build -o .bin/cleat ./cmd/cleat
 
       # scripts/build-documented-examples.sh kept only the last 8 lines of a failing
@@ -2365,6 +2406,7 @@ jobs:
       # it broke. It prints the log now; this still prints the toolchain where a
       # build log would not (cleat#3499).
       - name: Show the toolchain this job runs on
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           grep PRETTY_NAME /etc/os-release
           echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
@@ -2378,9 +2420,11 @@ jobs:
       # Gradle's epilogue and drops its cause. Also asserts the cap is stated when a
       # log exceeds it, rather than the cause silently vanishing.
       - name: Self-test the failure output of the example builds
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/test-build-documented-examples.sh
 
       - name: Run every documented example build
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/build-documented-examples.sh
 
       # cleat#3793. Every build above runs from inside the checkout, where
@@ -2391,6 +2435,7 @@ jobs:
       # start's own hello.py from a temporary directory, with a copy of the CLI and
       # a fresh virtual environment, and requires the installed package's WIT.
       - name: Build the Python quick start with no checkout
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-python-quick-start-outside-checkout.sh
 
   order-lifecycle-scenario:
@@ -2544,13 +2589,35 @@ jobs:
     # the price of measuring the deployment the README documents on the dialects
     # the README claims.
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: scenarios
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - uses: actions/setup-go@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           go-version-file: go.mod
           cache: true
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Docker and compose are present on ubuntu-latest; the script refuses with
@@ -2558,6 +2625,7 @@ jobs:
       # so a runner image that stops shipping them fails here instead of going
       # quietly green.
       - name: Build the cleat CLI
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: go build -o .bin/cleat ./cmd/cleat
 
       # No "dump the container logs on failure" step after this one, for the
@@ -2565,6 +2633,7 @@ jobs:
       # trap, so such a step would find nothing and print the same output whether
       # the run passed or failed.
       - name: Run the scenario end to end
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/run-integration-hub-scenario.sh ${{ matrix.dialect }}
 
   integration-hub-tenant-sandbox-scenario:
@@ -2618,13 +2687,35 @@ jobs:
       # exact ::1-vs-IPv4 hazard.
       CLEAT_TENANT_SANDBOX_OWNER_DB: postgres://postgres:sandbox@127.0.0.1:5432/postgres?sslmode=disable
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: scenarios
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - uses: actions/setup-go@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           go-version-file: go.mod
           cache: true
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # cleatctl since cleat#2628: the third arm tightens the tenant's own
@@ -2635,6 +2726,7 @@ jobs:
       # review of #2638: this job exited 2 with "no binary at .../.bin/cleatctl"
       # before running ANY arm, old or new.
       - name: Build the cleat CLI, worker and cleatctl
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           go build -o .bin/cleat ./cmd/cleat
           go build -o .bin/cleat-worker ./cmd/cleat-worker
@@ -2644,12 +2736,14 @@ jobs:
       # psql is missing, but installed explicitly rather than relied on --
       # see the DBOS pair scenario's identical reasoning for cloc.
       - name: Install psql
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
 
       # No "dump logs on failure" step after this one, for the same reason as
       # the sibling scenario jobs: the script's own EXIT trap tails the
       # worker's log on failure, before anything here could read it.
       - name: Run the scenario end to end
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/run-integration-hub-tenant-sandbox-scenario.sh
 
   order-lifecycle-dbos-pair-scenario:
@@ -2693,9 +2787,30 @@ jobs:
       # in the named database on launch, so no migration step is needed here.
       DBOS_SYSTEM_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/order_lifecycle_dbos_ci
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: scenarios
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - uses: actions/setup-node@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           node-version: "20"
 
@@ -2705,9 +2820,11 @@ jobs:
       # fails loud here rather than reporting a clean run that counted
       # nothing.
       - name: Install cloc
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: sudo apt-get update && sudo apt-get install -y cloc
 
       - name: Count lines for both sides of the pair
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/dbos-pair-loc.sh order-lifecycle
 
       # cleat#2622: the README's quoted DBOS-side total (261) drifted from
@@ -2726,6 +2843,7 @@ jobs:
       # already talked a stream out of a real red once (cleat#2510,
       # closing-reference-check.yml).
       - name: README line counts agree with the pair's own counter
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           python3 scripts/check-dbos-pair-loc.py --self-test
           python3 scripts/check-dbos-pair-loc.py
@@ -2734,6 +2852,7 @@ jobs:
       # the sibling scenario jobs: the script's own EXIT trap tails the
       # server's log on failure, before anything here could read it.
       - name: Run the scenario end to end
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/run-order-lifecycle-dbos-scenario.sh
 
   integration-hub-dbos-pair-scenario:
@@ -2780,9 +2899,30 @@ jobs:
       # exact ::1-vs-IPv4 hazard.
       DBOS_SYSTEM_DATABASE_URL: postgres://postgres:sandbox@127.0.0.1:5432/integration_hub_dbos_ci
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: scenarios
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - uses: actions/setup-node@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           # 24 ("Krypton"), not 20 or 26 -- the isolated-vm counterpart
           # (src/isolated-workflow.ts) pins isolated-vm@6.1.2, which needs
@@ -2798,6 +2938,7 @@ jobs:
       # fails loud here rather than reporting a clean run that counted
       # nothing.
       - name: Install cloc
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: sudo apt-get update && sudo apt-get install -y cloc
 
       # scripts/dbos-pair-loc-extract.py's structural extraction is what
@@ -2809,12 +2950,15 @@ jobs:
       # every extraction mode against a known-positive and a known-negative,
       # the same discipline as the sibling job's check-dbos-pair-loc.py step.
       - name: LOC extractor's own correctness
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: python3 scripts/dbos-pair-loc-extract.py --self-test
 
       - name: Count lines for both sides of the pair
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/dbos-pair-loc.sh integration-hub
 
       - name: README line counts agree with the pair's own counter
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           python3 scripts/check-dbos-pair-loc.py --self-test
           python3 scripts/check-dbos-pair-loc.py
@@ -2822,6 +2966,7 @@ jobs:
       # No "dump logs on failure" step after this one, for the same reason
       # as the sibling scenario jobs.
       - name: Run the scenario end to end
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/run-integration-hub-dbos-scenario.sh
 
   b2b-saas-control-plane-dbos-pair-scenario:
@@ -2878,9 +3023,30 @@ jobs:
       # exact ::1-vs-IPv4 hazard.
       DBOS_SYSTEM_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/b2b_saas_control_plane_dbos_ci
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: scenarios
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - uses: actions/setup-node@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           node-version: "20"
 
@@ -2890,9 +3056,11 @@ jobs:
       # fails loud here rather than reporting a clean run that counted
       # nothing.
       - name: Install cloc
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: sudo apt-get update && sudo apt-get install -y cloc
 
       - name: Count lines for both sides of the pair
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/dbos-pair-loc.sh b2b-saas-control-plane
 
       # The checker walks every pair dbos-pair-loc.sh knows about, so this
@@ -2906,6 +3074,7 @@ jobs:
       # continue-on-error means this step reports without failing the job.
       # Tracked for reversal as cleat#2700, matching the sibling jobs.
       - name: README line counts agree with the pair's own counter
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         continue-on-error: true
         run: |
           python3 scripts/check-dbos-pair-loc.py --self-test
@@ -2915,6 +3084,7 @@ jobs:
       # the sibling scenario jobs: the script's own EXIT trap tails the
       # server's log on failure, before anything here could read it.
       - name: Run the scenario end to end
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/run-b2b-saas-control-plane-dbos-scenario.sh
 
   ai-agent-platform-scenario:
@@ -2953,13 +3123,35 @@ jobs:
     # a 30s durable settle window plus a worker restart. That is the price of
     # measuring a crash-resume claim rather than asserting one.
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: scenarios
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - uses: actions/setup-go@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           go-version-file: go.mod
           cache: true
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Docker and compose are present on ubuntu-latest; the script refuses with
@@ -2973,6 +3165,7 @@ jobs:
       # the wrong binary. The script refuses with UNMEASURED (exit 2) when either
       # is missing, so this line and that check are a pair.
       - name: Build the cleat CLI
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           go build -o .bin/cleat ./cmd/cleat
           go build -o .bin/cleatctl ./cmd/cleatctl
@@ -2982,6 +3175,7 @@ jobs:
       # trap, so such a step would find nothing and print the same output whether
       # the run passed or failed.
       - name: Run the scenario end to end
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/run-ai-agent-platform-scenario.sh
 
   b2b-saas-control-plane-scenario:
@@ -3009,13 +3203,35 @@ jobs:
     # one was tried and was dead weight, since the script never reads a
     # pre-built binary from anywhere this job could place one.
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: scenarios
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - uses: actions/setup-go@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         with:
           go-version-file: go.mod
           cache: true
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Docker and compose are present on ubuntu-latest; the script's own
@@ -3028,6 +3244,7 @@ jobs:
       # whether the run passed or failed. The script captures the worker's and
       # the backend's logs itself, on the failure path, before tearing down.
       - name: Run the scenario end to end
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: scripts/run-b2b-saas-control-plane-scenario.sh
 
   vulncheck:
@@ -4044,15 +4261,37 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: crash
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - name: Setup Go
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-go@v7
         # cache: true is setup-go@v7's default; see "the file stops reading as though" at test-go.
         with:
           go-version-file: go.mod
           cache: true
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # The agent clients, unchanged from test-go's `for the crash agent client`
@@ -4062,25 +4301,30 @@ jobs:
       # different colour -- ./tests/crash/... is a tier-1 package, and a missing
       # toolchain would read as green.
       - name: Setup Rust + wasm32-unknown-unknown
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
 
       - name: Setup Java
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Setup Gradle
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: gradle/actions/setup-gradle@v6
 
       - name: Setup Python
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Install componentize-py
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash scripts/install-componentize-py.sh
 
       # THE SELECTOR IS ASSERTED AGAINST THE PACKAGE, not trusted. A renamed
@@ -4089,6 +4333,7 @@ jobs:
       # aggregate, and the count is checked against the `run` events the test
       # step actually emits.
       - name: Select this shard's tests
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         id: shard
         run: |
           set -euo pipefail
@@ -4133,6 +4378,7 @@ jobs:
           cat shard-tests.txt
 
       - name: Run tests
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         shell: bash
         env:
           SHARD_COUNT: ${{ steps.shard.outputs.count }}
@@ -4160,6 +4406,12 @@ jobs:
             exit 1
           fi
 
+      - name: Path classifier skip marker
+        if: ${{ steps.ci_paths.outputs.run == 'false' }}
+        env:
+          VERDICT: ${{ steps.ci_paths.outputs.verdict }}
+        run: printf '%s %s %s skipped\n%s\n' 'crash' '${{ matrix.shard }}' '${{ strategy.job-total }}' "$VERDICT" > classifier-skip.txt
+
       - name: Upload this shard's report
         if: always()
         uses: actions/upload-artifact@v7
@@ -4176,6 +4428,7 @@ jobs:
             shard-tests.txt
             all-tests.txt
             shard-id.txt
+            classifier-skip.txt
           retention-days: 30
 
   test-go-crash-summary:
@@ -4206,11 +4459,16 @@ jobs:
             exit 1
           fi
 
+      - name: Shards' path verdict
+        id: shard_paths
+        if: always()
+        run: python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"
+
       # THE TWO FAILURES A STATIC SHARD LIST CAN HAVE, neither of which any
       # green shard can see: a test on no shard (runs nowhere) and a test on two
       # (runs twice, and its budget line is charged twice).
       - name: The three shards together are every test in the package
-        if: always()
+        if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
         run: |
           set -euo pipefail
           # LAYOUT-INDEPENDENT, and identity from a FILE (cleat#3955): one
@@ -4252,7 +4510,7 @@ jobs:
       # ledger line declares how many skips `test-go/crash` may see, and each
       # shard sees only its own.
       - name: Skip budget
-        if: always()
+        if: ${{ (always()) && steps.shard_paths.outputs.mode != 'skipped' }}
         run: |
           set -euo pipefail
           # Assigned, then tested -- `find | grep -q .` mis-fires in the ERROR direction once there are enough files
@@ -4264,7 +4522,6 @@ jobs:
           fi
           find shards -name test-report.json -exec cat {} + > test-report.json
           scripts/check-skip-budget.sh test-go/crash test-report.json
-
 
   # -------------------------------------------------------------------------
   # Test Python (matrix: 3.10 / 3.11 / 3.12 / 3.13)
@@ -4583,20 +4840,40 @@ jobs:
       - name: Nothing to do -- this head already passed
         if: ${{ needs.edit-gate.outputs.skip == 'true' }}
         run: echo "the PR head already passed this workflow; nothing to re-run"
-      - uses: actions/checkout@v7
+      - name: Path classifier
+        id: ci_paths
         if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        env:
+          CI_PATH_GROUP: fuzz
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
+      - uses: actions/checkout@v7
+        if: ${{ (needs.edit-gate.outputs.skip != 'true') && steps.ci_paths.outputs.run != 'false' }}
 
       - name: Setup Go
-        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        if: ${{ (needs.edit-gate.outputs.skip != 'true') && steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Prepare the official wasmtime library
-        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        if: ${{ (needs.edit-gate.outputs.skip != 'true') && steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       - name: Run fuzz tests
-        if: ${{ needs.edit-gate.outputs.skip != 'true' }}
+        if: ${{ (needs.edit-gate.outputs.skip != 'true') && steps.ci_paths.outputs.run != 'false' }}
         run: |
           go test -fuzz=FuzzWASMMetadata -fuzztime=30s -run=^$ ./wasm/...
           go test -fuzz=FuzzULEB128 -fuzztime=30s -run=^$ ./wasm/...
@@ -4611,11 +4888,11 @@ jobs:
       # them lets `if: always()` guarantee the budget is evaluated either way,
       # without `|| true` throwing away the exit status.
       - name: Collect wasm test report
-        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.ci_paths.outputs.run != 'false' }}
         run: go test -json -count=1 ./wasm/... > fuzz-report.json 2>&1
 
       - name: Skip budget
-        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-skip-budget.sh fuzz fuzz-report.json
 
   # -------------------------------------------------------------------------
@@ -4730,9 +5007,30 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: wasmtime_e2e
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - name: Setup Go
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-go@v7
         # cache: true is setup-go@v7's default; see "the file stops reading as though" at test-go.
         with:
@@ -4740,19 +5038,23 @@ jobs:
           cache: true
 
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # embed unpacks what it wrote and fails if an LLVM section remains in it: the same gate the release job runs, on this runner's own platform.
       - name: Pack the library the cleat CLI carries
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" embed --out "$GITHUB_WORKSPACE/cmd/cleat/wasmtime_embedded"
 
       - name: Build cleat with and without the embedded library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           go build -tags cleat_embed_wasmtime -o "$RUNNER_TEMP/cleat-embedded" ./cmd/cleat
           go build -o "$RUNNER_TEMP/cleat-plain" ./cmd/cleat
 
       - name: End to end
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/e2e-setup-wasmtime.sh" "$RUNNER_TEMP/cleat-embedded" "$RUNNER_TEMP/cleat-plain"
 
   # -------------------------------------------------------------------------
@@ -4787,11 +5089,32 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 70  # max 26.4m over 53 successful runs (develop push + pull_request samples), 2026-10-27; cleat#3479
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: release
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       # Must match the CC template in .goreleaser.yml's cleat-worker build. If
       # they drift, the arm64 link fails here rather than at the tag.
       - name: Install the arm64 cross compiler
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-arm64-cross llvm
@@ -4805,6 +5128,7 @@ jobs:
           test -e /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1
 
       - name: Setup Go
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-go@v7
         # cache: true is setup-go@v7's default; see "the file stops reading as though" at test-go.
         with:
@@ -4814,6 +5138,7 @@ jobs:
       # is not prepared links as an empty directory ("cannot find -lwasmtime"). The arm64 library is stripped with aarch64-linux-gnu-objcopy, which the
       # cross compiler package installed above brings with it, so that step comes before this one.
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare --platforms linux-x86_64,linux-aarch64,macos-aarch64,macos-x86_64
 
       # The release `cleat` is CGO-free and cross-built for four targets on this one runner, and `cleat setup-wasmtime` (cleat#4609) carries the stripped library
@@ -4821,6 +5146,7 @@ jobs:
       # `llvm` package installed earlier supplies it and the matching llvm-objdump that counts the sections), and this packs them. embed unpacks what it just
       # wrote and counts the LLVM sections in THOSE bytes: a library the strip did not clean fails the release here, not on a user's machine.
       - name: Pack the libraries the cleat CLI carries
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" embed --out "$GITHUB_WORKSPACE/cmd/cleat/wasmtime_embedded"
 
       # scripts/verify-release-worker.sh executes every cleat-worker artifact
@@ -4828,6 +5154,7 @@ jobs:
       # Without this step it fails with "Exec format error" -- which is the
       # intended behaviour, not a reason to add a skip.
       - name: Set up QEMU for cross-architecture verification
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
@@ -4851,6 +5178,7 @@ jobs:
       # independent of anything in this PR. Once cleat#2107 is fixed, this
       # skip can come out and the dry run will cover archives again.
       - name: GoReleaser release (snapshot, no publish)
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
@@ -4867,6 +5195,7 @@ jobs:
       # the arm64 build is genuinely arm64 -- a cross-compile silently producing
       # x86-64 would pass a hook executed on an x86-64 runner.
       - name: Confirm the worker binaries are the architectures they claim
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           found=0
@@ -4904,12 +5233,14 @@ jobs:
       # release-image-dryrun-arm64.yml, and for real on every tag by
       # release.yml itself.
       - name: Set up Docker Buildx
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: docker/setup-buildx-action@v4
 
       # cleat#3487: the labels a release image must carry, from the script
       # release.yml uses. The version is synthetic: a PR has no tag, and what
       # this proves is that the labels reach the built image, not their values.
       - name: Compute cleat-worker image labels
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         id: labels
         run: |
           set -euo pipefail
@@ -4920,6 +5251,7 @@ jobs:
       # load: true (one platform, so it can be) puts the image in the local
       # daemon, which is the only way to read the labels it was really built with.
       - name: Docker build cleat-worker (linux/amd64, no push)
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -4934,6 +5266,7 @@ jobs:
       # exit 2 if the image cannot be inspected -- so a build step that loses its
       # `labels:` input turns this job red instead of producing `null`.
       - name: The built image carries the release labels
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           python3 scripts/oci_image_labels.py check \
@@ -4945,6 +5278,7 @@ jobs:
       # not a container, so systemctl is the real thing rather than a
       # container-PID-1 workaround.
       - name: Install the cleat-worker .deb
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           deb=$(find dist -maxdepth 1 -name 'cleat-worker_*_linux_amd64.deb')
@@ -4956,6 +5290,7 @@ jobs:
           sudo dpkg -i "$deb"
 
       - name: The package creates its own user, group and config, and the binary proves its backend
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           getent passwd cleat
@@ -4976,6 +5311,7 @@ jobs:
       # Disabled by default is the acceptance criterion (cleat#2069) -- a
       # bare install must not leave a worker pointed at nothing running.
       - name: The unit is installed and disabled, not running
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           systemctl cat cleat-worker.service >/dev/null
@@ -5001,6 +5337,7 @@ jobs:
       # `grep -i cleat` also matched systemd's own "Starting cleat-worker.service",
       # which is printed whether or not the binary ever ran.
       - name: Enabling and starting the unit actually invokes the binary
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           echo 'CLEAT_DATABASE_URL=postgres://cleat:cleat@127.0.0.1:1/nonexistent?connect_timeout=1'             | sudo tee /etc/cleat/cleat-worker.env >/dev/null
@@ -5024,14 +5361,17 @@ jobs:
       # relationship between two fields, a template that helm itself refuses
       # to parse) is caught here and would not be caught there.
       - name: Setup Helm
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: azure/setup-helm@v5
         with:
           version: latest
 
       - name: helm lint
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: helm lint charts/cleat
 
       - name: helm template renders without error
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: helm template cleat charts/cleat --version 0.3.0-dryrun > /tmp/cleat-chart-rendered.yaml
 
       # cleat#4393: Helm deep-merges an install's values over the chart's, so setting only a limit below the default request (or only a request
@@ -5039,6 +5379,7 @@ jobs:
       # templates/resources-guard.yaml refuses it at render time and says what to set. The Go stand-in in tests/manifests cannot run sprig, so this is
       # checked with the real helm, with its positive controls in the same step: a guard that refused everything, or nothing, would otherwise pass.
       - name: a request above its limit is refused at render time, and a consistent override is not
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -uo pipefail
           fail=0
@@ -5074,6 +5415,7 @@ jobs:
       # -p 5050:5000 rather than the image's own 5000, to stay clear of
       # anything else in this job's default network namespace.
       - name: Start a scratch OCI registry
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           docker run -d --rm --name helm-dryrun-registry -p 5050:5000 registry:2
@@ -5086,6 +5428,7 @@ jobs:
           exit 1
 
       - name: Package and push the chart to the scratch registry
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/helm-dist
@@ -5095,7 +5438,7 @@ jobs:
           helm push /tmp/helm-dist/cleat-0.3.0-dryrun.tgz oci://localhost:5050/charts-dryrun --plain-http
 
       - name: Stop the scratch OCI registry
-        if: always()
+        if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
         run: docker rm -f helm-dryrun-registry
 
   build:
