@@ -85,6 +85,11 @@ silently green**; update the marker list then, to text only that statement carri
 
 The smoke prints, and records in its row, which `cleat-worker` binary it tested (sha256 and the `vcs.revision` / `vcs.modified` stamp
 from `go version -m`): `run.py`'s own checkout commit says nothing about a binary built from another tree.
+The row also carries `pg_image_digest`, and `harness_dirty` (non-empty when the harness had uncommitted changes, in which case the
+row's `run_py_blob` is not the file that ran).
+
+One green run (2026-12-11, macOS host) measured `e2e_s=19.906` against the 180 s `SMOKE_RUN_TIMEOUT`, and `event_count == n`
+(so `SMOKE_EXTRA_EVENTS = 0`). That is one run, recorded to justify the bound, not a timing to quote.
 
 The triggers cost one extra INSERT per row, so the smoke's timings mean nothing and must not be quoted. Batch mode
 flaps under this configuration (the exit rate stays at its default), so a run writes some steps through each path; the

@@ -1000,13 +1000,13 @@ def suite_spec(skip_optional):
 # nothing. It exists because the benchmark's D5 run entered batch mode, had every flush refused for a missing tenant, and failed three runs
 # (cleat#4919), and nothing in CI ran that path.
 SMOKE_N = 3000
-# Why 180 s: in batch mode each event waits up to DefaultBatchFlushMaxWait = 8 ms (engine/adaptive_flush.go:97), so an all-batch run takes at
-# least 3000 * 8 ms = 24 s before any database time; an all-direct run is about 10 s at the headline rate (docs/benchmarks/step-throughput.md).
-# 180 s is 7.5x the batch floor. The README records measured e2e_s values and the margin.
+# Why 180 s: a timed batch flush waits at most DefaultBatchFlushMaxWait = 8 ms (engine/adaptive_flush.go:97) and carries up to 200 events, so
+# 3000 * 8 ms = 24 s is a WORST CASE for the flush waits alone (a full batch flushes at once), not a floor. The one green run measured
+# e2e_s=19.906 (2026-12-11, macOS host). 180 s is about 9x that; it only has to separate "slow" from "hung".
 SMOKE_RUN_TIMEOUT = 180
 SMOKE_OUT = os.path.join(TMP, "smoke.jsonl")
 # The statements that write a BATCH of events contain one of these texts, and no direct-path statement does. READ at the head the PR names:
-# engine/adaptive_flush.go:480 and :730 (the batch INSERT and its retry) contain jsonb_populate_recordset; migrations/postgres/003_procedures.sql
+# engine/adaptive_flush.go (the batch INSERT and its retry; `grep -n jsonb_populate_recordset engine/adaptive_flush.go`) contain jsonb_populate_recordset; migrations/postgres/003_procedures.sql
 # defines batch_flush_events(jsonb), which holds the same INSERT, so a flush routed through that function shows up as a call to it and not as the
 # body. If a rewrite of the batch path carries neither text, A7 goes RED (batch_steps == 0), never silently green; update this list then.
 SMOKE_BATCH_MARKERS = ["jsonb_populate_recordset", "batch_flush_events"]
@@ -1016,7 +1016,7 @@ SMOKE_TENANT = "cleat.tenant_id is not set"
 # P4A_WRITE plus the ErrorContext at engine/lifecycle.go ("adaptive flush failed"), which is what a batch write refusal logs on the way to
 # stopAfterFailedEventWrite. Smoke-local: P4A_WRITE is the benchmark's list and is not edited.
 SMOKE_WRITE = P4A_WRITE + ["adaptive flush failed"]
-# Events the guest records beyond one per step. Measured by the first green run (event_count), not assumed; see README.
+# Events the guest records beyond one per step. Measured by the first green run (event_count == n, 2026-12-11), not assumed.
 SMOKE_EXTRA_EVENTS = 0
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -1024,8 +1024,8 @@ RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 def smoke_audit_sql():
     """Triggers in the smoke's OWN scratch database that record how and when each event_history row was first inserted, and which transactions
     are finalize transactions. finalize_workflow_status deletes a finished run's event_history (migrations/postgres/016_...sql), so the rows
-    cannot be counted afterwards; and on a `done` run it re-inserts the whole segment in the same transaction (engine/executor.go ->
-    appendEventsInTx), so a bare row count passes on a tree where no per-step write succeeded. xid8 identifies the transaction.
+    cannot be counted afterwards; and on a `done` run it re-inserts the whole segment in the same transaction (engine/store_lifecycle.go
+    finalizeWorkflowSegmentInner -> appendEventsInTx, defined in engine/store_event_write.go), so a bare row count passes on a tree where no per-step write succeeded. xid8 identifies the transaction.
 
     current_query() is the top-level statement the client sent (under lib/pq's extended protocol: the text with $n placeholders).
     SECURITY DEFINER with postgres as owner means cleat_app needs no grant on the audit tables, which have no RLS."""
@@ -1185,7 +1185,7 @@ def smoke_verdicts(f, n, expected_events):
     """Eight assertions over the facts, as rows (id, name, PASS|FAIL|UNMEASURED, detail, preconditions). Pure.
 
     WHY A5 IS NOT ENOUGH, and why A6 and A7 must not be dropped as redundant. On a run that reaches `done`, finalize re-inserts the whole segment
-    (engine/executor.go -> appendEventsInTx) and sets event_count to the highest step + 1, then deletes the history. So audit_steps ==
+    (engine/store_lifecycle.go finalizeWorkflowSegmentInner -> appendEventsInTx) and sets event_count to the highest step + 1, then deletes the history. So audit_steps ==
     event_count == n holds even on a tree where NO per-step write succeeded. A5 proves only what finalize guarantees anyway. A6 proves every
     step was written BY THE PER-STEP PATHS, before finalize. A7 proves the BATCH path was one of them. A2 proves only that the flusher said it
     entered batch mode; A7 is what catches a change that logs "entered" and routes the writes elsewhere. A7 counts steps and not rows per
@@ -1251,9 +1251,10 @@ def smoke_verdicts(f, n, expected_events):
     else:
         conns = f.get("worker_conns_as_app", 0)
         bad = [k for k in ("app_rolsuper", "app_bypassrls") if f.get(k)]
-        row(nm[0], nm[1], "PASS" if conns > 0 and not bad else "FAIL",
+        verdict = "FAIL" if bad else ("PASS" if conns > 0 else "UNMEASURED")  # no visible session establishes nothing about the role used
+        row(nm[0], nm[1], verdict,
             "worker connections as cleat_app=%s rolsuper=%s rolbypassrls=%s" % (conns, f.get("app_rolsuper"), f.get("app_bypassrls")),
-            "[role_ok=True]")
+            "[role_ok=True worker_conns_as_app=%s]" % conns)
     return rows
 
 
@@ -1361,7 +1362,7 @@ def smoke_batch(a):
                 break
             time.sleep(0.25)
         e2e = now() - t0
-        facts = {"outcome": outcome, "result": result, "run_id": rid, "e2e_s": round(e2e, 3), "n": a.n, "expected_events": expected}
+        facts.update({"outcome": outcome, "result": result, "run_id": rid, "e2e_s": round(e2e, 3), "n": a.n, "expected_events": expected})
         try:
             with open(logpath, "rb") as f:  # bytes: the offset is a byte offset, and one stray non-UTF-8 byte must not abort the run
                 data = f.read()
@@ -1427,6 +1428,7 @@ def smoke_batch(a):
     try:
         prov = provenance(base=False)
         row.update(prov)
+        row["harness_dirty"] = harness_dirty()  # non-empty: the committed run_py_blob above is not the file that ran
         with open(a.out, "a") as o:
             o.write(scrub(json.dumps(row, sort_keys=True)) + "\n")
     except Exception as e:  # noqa: BLE001
