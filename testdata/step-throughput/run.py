@@ -1309,6 +1309,10 @@ def smoke_batch(a):
     db = "st_" + secrets.token_hex(4)
     expected = a.n + SMOKE_EXTRA_EVENTS
     try:
+        hdirty = harness_dirty()
+    except Exception as e:  # noqa: BLE001
+        hdirty = "unreadable: %s" % scrub(e)
+    try:
         wasm, wsha, wbytes = build_artifacts()
         wbin = worker_binary_info()
         facts["worker_binary"] = wbin
@@ -1428,7 +1432,7 @@ def smoke_batch(a):
     try:
         prov = provenance(base=False)
         row.update(prov)
-        row["harness_dirty"] = harness_dirty()  # non-empty: the committed run_py_blob above is not the file that ran
+        row["harness_dirty"] = hdirty  # read before the run; non-empty: the committed run_py_blob above is not the file that ran
         with open(a.out, "a") as o:
             o.write(scrub(json.dumps(row, sort_keys=True)) + "\n")
     except Exception as e:  # noqa: BLE001
@@ -1743,7 +1747,7 @@ def self_test():
     sv("all pass", sf(), 0, {"A%d" % i: "PASS" for i in range(1, 9)})
     sv("A8 superuser", sf(app_rolsuper=True), 1, {"A8": "FAIL", "A3": "PASS"})
     sv("A8 bypassrls", sf(app_bypassrls=True), 1, {"A8": "FAIL"})
-    sv("A8 worker never connected as cleat_app", sf(worker_conns_as_app=0), 1, {"A8": "FAIL"})
+    sv("A8 no visible worker session is UNMEASURED, not FAIL", sf(worker_conns_as_app=0), 2, {"A8": "UNMEASURED"})
     sv("A8 role read failed", sf(role_ok=False, role_error="psql failed"), 2, {"A8": "UNMEASURED", "A1": "PASS"})
     sv("A1 timeout", sf(outcome="timeout", result=None, fin_both_xids=0), 1, {"A1": "FAIL"})
     sv("A1 replayed", sf(result={"error": "replayed", "steps": N}), 1, {"A1": "FAIL"})

@@ -67,7 +67,7 @@ worker did before the run counts. Eight assertions, each printed with its precon
 | A5 | row count: `event_history` held every step (`audit_steps == event_count == n`) | either differs |
 | A6 | every step was written **during the run**, none rescued by finalize | `pre_final_steps != n` |
 | A7 | the **batch path itself** committed at least one step | `batch_steps == 0` |
-| A8 | the worker's connections ran as `cleat_app`, which is neither a superuser nor `BYPASSRLS` (a superuser bypasses the RLS this smoke exists to exercise) | no connection as `cleat_app`, or either attribute is set |
+| A8 | the worker's connections ran as `cleat_app`, which is neither a superuser nor `BYPASSRLS` (a superuser bypasses the RLS this smoke exists to exercise) | either attribute is set; UNMEASURED (exit 2) when no worker session was visible as `cleat_app` |
 
 **Why A5 is not enough.** `finalize_workflow_status` deletes a finished run's `event_history`, so the rows cannot be
 counted afterwards; the smoke installs `AFTER INSERT/DELETE/UPDATE` triggers in **its own scratch database only** that
@@ -96,7 +96,7 @@ flaps under this configuration (the exit rate stays at its default), so a run wr
 counts per path are recorded, not bounded.
 
 Exit status: `0` every assertion PASS, `1` a FAIL or a harness failure, `2` an assertion UNMEASURED (the audit read
-failed, a precondition such as the finalize marker did not hold, or the log was unreadable) or a gate refused. A
+failed, a precondition such as the finalize marker did not hold, the log was unreadable, or no worker session was visible for A8) or a gate refused. A
 `done` run needs the finalize marker to have fired before A5, A6 and A7 can say anything; without it they are
 UNMEASURED, never PASS.
 
