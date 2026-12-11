@@ -420,11 +420,12 @@ class Container:
         self.check_marker()
 
     def wait_ready(self, bound=60):
+        # -h 127.0.0.1: the image entrypoint runs a socket-only bootstrap server first and then restarts; a socket pg_isready passes against it (measured 2026-12-11).
         t = now() + bound
         while now() < t:
             self.port = sh(["docker", "port", self.name, "5432"]).stdout.strip().splitlines()[0].rsplit(":", 1)[1] \
                 if sh(["docker", "port", self.name, "5432"]).returncode == 0 else None
-            if sh(["docker", "exec", self.name, "pg_isready", "-U", "postgres"]).returncode == 0 and self.port:
+            if sh(["docker", "exec", self.name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]).returncode == 0 and self.port:
                 return
             time.sleep(1)
         tail = sh(["docker", "logs", "--tail", "50", self.name])
