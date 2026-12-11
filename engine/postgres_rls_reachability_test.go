@@ -41,6 +41,28 @@ import (
 // whatever the WHERE clause says. So a guard keyed on the SQL mentioning
 // tenant_id passes both known faults, including the one it exists to prevent.
 //
+// AN IN-STATEMENT set_config DOES NOT COUNT, AND IT USED TO. Until cleat#4924
+// this guard accepted a statement carrying
+// `WITH cfg AS (SELECT set_config('cleat.tenant_id', ...))` as establishing its
+// own tenant, on the evidence that the adaptive flusher's batch INSERT used
+// that form and worked. It worked until cleat#4511 (2026-11-28) added a
+// NOT EXISTS (... event_history ... 'update_received') subquery to that INSERT.
+// Observed on cleat#4919 (its body records the P0001 refusal; the clause by
+// clause ordering is recorded in engine/adaptive_flush.go and
+// engine/the_batch_flush_carries_its_tenant_test.go) against the NOSUPERUSER
+// app role: with the subquery the statement was refused with `P0001
+// cleat.tenant_id is not set`; without it, it was accepted; and the identical
+// statement was accepted after a prior set_config in the same transaction. Why
+// the CTE's setting arrives too late for that scan was not measured.
+//
+// So the acceptance was keyed on a correlation -- that statement's plan
+// happened not to rescan its target -- and not on the deciding variable, which
+// is the tenant being in force on the transaction before the statement starts.
+// It was right on the day it was written, it went wrong without anything
+// failing, and the guard blessed the very statement that broke. An in-statement
+// set_config is now a statement like any other: its transaction must carry the
+// tenant.
+//
 // WHY THIS IS STATIC AND NOT AN INTEGRATION TEST. A policy's USING is evaluated
 // PER CANDIDATE ROW, so the same check against an empty table returns
 // `(0 rows)` and no error under every role -- indistinguishable from working.
@@ -48,8 +70,23 @@ import (
 // this check needs a seeded row to mean anything; a static one has no such
 // failure mode.
 //
-// And CI could not find these anyway: every job hands the Go suite a superuser
-// DSN, and a superuser bypasses RLS unconditionally, FORCE included.
+// And a database test would not reliably find these, for a reason that is
+// about the CONNECTION. A superuser connection bypasses RLS even under FORCE;
+// FORCE closes only the table owner's exemption (engine/testutil/schema.go, the
+// PostgresRLSTestRole comment). testutil.TestDB is what connects as a
+// superuser: it opens CLEAT_TEST_POSTGRES / CLEAT_TEST_DB, conventionally the
+// image's bootstrap superuser, and the DSNs CI sets for the Go suite named
+// superuser roles when this was written (re-derive with
+// grep -nE 'CLEAT_TEST_(DB|POSTGRES):' .github/workflows/*.yml, and read the
+// service's POSTGRES_USER beside each, which that grep cannot show). Not every
+// connection the Go suite opens is a superuser: testutil.OpenPostgresRLSTestDB
+// and engine's appRoleDB open a NOSUPERUSER role that does not own the tables,
+// so RLS applies to them.
+//
+// Separately, some CI jobs run the WORKER as the non-superuser cleat_app
+// (grep -n cleat_app .github/workflows/ci.yml). That connection is subject to
+// RLS, but it reaches only the statements the job's workloads happen to
+// execute. Neither is a census of statements, which this guard is.
 //
 // WHAT THIS GUARD DOES NOT COVER, SAID HERE SO ITS SILENCE IS NOT READ AS
 // COVERAGE. There are two ways a statement and a policy can disagree, and this
@@ -59,8 +96,8 @@ import (
 //	              assert_tenant_set() raises. Loud, and what this guard finds.
 //	fail-OPEN     the statement runs unscoped -- it carries no tenant predicate
 //	              of its own and relies entirely on the policy to scope it. On a
-//	              connection that bypasses RLS (a superuser, and every CI job
-//	              uses one) it returns other tenants' rows and nothing errors.
+//	              connection that bypasses RLS (a superuser, such as
+//	              testutil.TestDB's) it returns other tenants' rows and nothing errors.
 //
 // The second is cleat#1180, and it is NOT a defect the way the first is: a
 // statement relying on the policy is the architecture working as intended.
