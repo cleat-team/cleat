@@ -444,9 +444,9 @@ func cycleLog(t *testing.T, r cycleResult) {
 //     its deadline, so the stamp is at most real time at the recording, which is before the cycle ended). The first is exempt: before any event the
 //     clock is seeded from the run row's created_at, which is the DATABASE's clock.
 //
-// A cycle that ends the run (status done) is not read: a finished run's event history is not kept (MEASURED 2026-12-11, both dialects: every done
-// cycle read 0 side effects), so the total of n cannot be asserted from the store. What bounds it is the clauses on the cycles before it: the count
-// stays at or below n, and the run only finishes by the guest running all n iterations.
+// A cycle that ends the run (status done) is not read HERE: `done` deletes the run's event_history (MEASURED 2026-12-11, both dialects: every done
+// cycle read 0 side effects). What that cycle recorded is covered by the scenario's exact total, wantRunTotal, which reads workflow_instances.event_count
+// (done does not clear it). The clauses on the cycles before it, plus that total, bound every cycle.
 func wantSideEffects(t *testing.T, r cycleResult, n int) {
 	t.Helper()
 	if r.status == "done" {
@@ -473,6 +473,24 @@ func wantSideEffects(t *testing.T, r cycleResult, n int) {
 		if r.seTimes[i] > r.after.UnixMilli() {
 			t.Fatalf("cycle %d: side effect %d is stamped %d, after the cycle ended at %d: a sleep completed before its deadline", r.k, i, r.seTimes[i], r.after.UnixMilli())
 		}
+	}
+}
+
+// wantRunTotal asserts the exact number of events a run that finished `done` recorded. `done` deletes the run's event_history (finalize_workflow_status's
+// terminal branch, migrations/postgres/016_the_change_feed_is_written_by_triggers.sql; the MySQL and SQL Server finalize likewise), so the done cycle's
+// own side effects cannot be listed. workflow_instances.event_count is not touched by done, and every append sets it to the highest step plus one
+// (eventCountAfter), which is the run's total because steps are dense from 0. The total is the defer registration, one side effect per iteration, and the
+// cleanup defer's DurableCall: 2+n (MEASURED 2026-12-11, postgres and mysql, transient n=20 -> 22 and interleaved n=80 -> 82, unloaded; the guest's
+// entry point runs its defer bodies before the result is reported, so the cleanup call's event lands in the done finalize). It is n iterations
+// whatever the schedule: a stalled segment runs more iterations per cycle, never more in all, and replay records nothing twice.
+func (e *eventWriteBoundEnv) wantRunTotal(t *testing.T, id string, n int, logs *syncBuffer) {
+	t.Helper()
+	got, err := e.store.GetEventCount(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetEventCount(%s): %v", id, err)
+	}
+	if want := 2 + n; got != want {
+		t.Fatalf("the finished run recorded %d events, want exactly %d (the defer registration, %d side effects and the cleanup call): a step was lost or an extra one recorded (logs:\n%s)", got, want, n, logs.String())
 	}
 }
 
@@ -616,20 +634,22 @@ func (e *eventWriteBoundEnv) transient(t *testing.T) {
 		}
 	})
 	if end.k < 4 {
-		t.Fatalf("the run ended at cycle %d, before the clean cycle 4 that clears the counter (logs:\n%s)", end.k, logs.String())
+		t.Fatalf("UNMEASURED: the run ended at cycle %d, before the clean cycle 4 that clears the counter (logs:\n%s)", end.k, logs.String())
 	}
-	// A finished run keeps no history, so its total is not asserted here; see wantSideEffects.
 	if end.status != "done" {
 		t.Fatalf("the run ended %q, want done (logs:\n%s)", end.status, logs.String())
 	}
+	e.wantRunTotal(t, id, n, logs)
 	if !e.calls.has("cleanup/bound") {
 		t.Errorf("the run's cleanup defer did not run on completion (the service saw %v)", e.calls.all())
 	}
 }
 
 func (e *eventWriteBoundEnv) interleaved(t *testing.T) {
-	// 25 alternating refusals need at least 50 iterations: 25 refused plus 25 clean cycles. Each segment that stalls past its sleep consumes an
-	// extra iteration; n = 80 leaves 30 for those (cleat#4917).
+	// 25 alternating refusals need at least 50 iterations: 25 refused plus 25 clean cycles. A segment that stalls past its sleep consumes an extra
+	// iteration. Under a sustained stall the schedule phase-locks and EVERY clean cycle can spend one: up to 25 of the 30 spare, leaving about 5
+	// (#4945 MEASURED 2026-12-11: all 26 clean interleaved cycles of a run recorded two side effects). n = 80 still covers that; if a heavier stall
+	// exhausts it, the UNMEASURED fatal on `refusals != 25` below reports it instead of a false red (cleat#4917).
 	const n = 80
 	id := e.start(t, "interleaved", n)
 	w, logs := e.worker(t, "interleaved")
@@ -656,6 +676,7 @@ func (e *eventWriteBoundEnv) interleaved(t *testing.T) {
 	if end.status != "done" {
 		t.Fatalf("the run ended %q, want done (logs:\n%s)", end.status, logs.String())
 	}
+	e.wantRunTotal(t, id, n, logs)
 }
 
 // stopped calls countEventWriteFailure directly, because a guest-driven cycle cannot reach it: execute's own shutdown release comes first. A stopped
