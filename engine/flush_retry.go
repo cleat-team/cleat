@@ -155,7 +155,7 @@ const tenantUnsetMessage = "cleat.tenant_id is not set"
 //     only `if e.tenantID != ""` (633-634). With an empty tenant no set_config
 //     ran, so the first statement, `SELECT event_count FROM workflow_instances`
 //     (639) on a policed table, ran with no tenant set and could raise this
-//     refusal. Nothing about the row is involved: the policy calls
+//     refusal. No row value is involved: the policy calls
 //     cleat.assert_tenant_set().
 //   - Its tenanted path, `if e.tenantID != ""` (flush.go:693), opened a
 //     transaction (694) and called setRLSOnFlushTx (699) before its INSERT. It
@@ -180,8 +180,10 @@ const tenantUnsetMessage = "cleat.tenant_id is not set"
 //
 // Evidence, in the past tense: cleat#4919 recorded 20 refusal lines and a
 // suspended run from retrying this refusal to the deadline. In cleat#4919
-// itself the cause was a batch path that set no tenant at all, fixed in
-// cleat#4923; that decision was equally the same on every attempt.
+// itself the batch statement ran with no tenant set on its connection (its
+// WITH cfg AS (SELECT set_config(...)) CTE did not take effect for the
+// NOT EXISTS scan), fixed in cleat#4923 by setting it in a prior statement of
+// an explicit transaction; that state was equally the same on every attempt.
 func isTenantUnsetRefusal(err error) bool {
 	var pqErr *pq.Error
 	return errors.As(err, &pqErr) &&
