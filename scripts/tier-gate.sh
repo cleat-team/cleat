@@ -1518,8 +1518,12 @@ for l in $LANGS; do
        On macOS componentize-py cannot run natively (it dies on EXC_GUARD /
        GUARD_TYPE_MACH_PORT, a Darwin kernel guard). Use the Linux container:
          docker build -f scripts/docker/python-toolchain.Dockerfile -t cleat-py-toolchain .
-         docker run --rm -v \"\$PWD\":/src -w /src -e CGO_ENABLED=1 \\
-           cleat-py-toolchain go test ./engine/ -run 'TestPython'
+         mkdir -p .wasmtime
+         docker run --rm -v \"\$PWD\":/src -v /src/.wasmtime -v cleat-wasmtime-cache:/cache \\
+           -w /src -e CGO_ENABLED=1 cleat-py-toolchain sh -c \\
+           \"scripts/wasmtime-archive.sh prepare --cache /cache && go test ./engine/ -run 'TestPython'\"
+       -v /src/.wasmtime keeps this checkout's .wasmtime (on a Mac, a macOS library)
+       out of the container, which prepares the Linux one itself (cleat#4604).
        CHECK THE MOUNT FIRST -- a runtime that cannot bind-mount this path does
        not fail, it mounts an EMPTY directory, and the run then dies with
        'go.mod file not found', which reads as a checkout problem:

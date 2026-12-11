@@ -14,8 +14,45 @@
 # so an arm64 container producing a component for an amd64 runner is fine.
 #
 # Build:  docker build -f scripts/docker/python-toolchain.Dockerfile -t cleat-py-toolchain .
-# Use:    docker run --rm -v "$PWD":/src -w /src -e CGO_ENABLED=1 \
-#           cleat-py-toolchain go test ./engine/ -run 'TestPython'
+# Use:    mkdir -p .wasmtime
+#         docker run --rm -v "$PWD":/src -v /src/.wasmtime -v cleat-wasmtime-cache:/cache \
+#           -w /src -e CGO_ENABLED=1 cleat-py-toolchain sh -c \
+#           "scripts/wasmtime-archive.sh prepare --cache /cache && go test ./engine/ -run 'TestPython'"
+#
+# WHY /src/.wasmtime GETS A VOLUME OF ITS OWN (cleat#4604). go.work replaces
+# the wasmtime-go module with ./.wasmtime/wasmtime-go (cleat#4569), and
+# `make wasmtime-archive` fills that with the HOST's library -- on a Mac the
+# macOS one. Mounted into Linux as it was, the build looks in
+# build/linux-<arch>, finds no library and stops. Measured 2026-12-11 on an
+# arm64 Mac, the recipe as it stood:
+#
+#   /usr/bin/ld: cannot find -lwasmtime: No such file or directory
+#   FAIL	github.com/cleat-team/cleat/engine [build failed]
+#
+# It does not link a macOS library into Linux; it finds none.
+# `-v /src/.wasmtime` is an ANONYMOUS volume over that path: the container
+# never sees the host's directory, nothing is written to it, and --rm
+# deletes the volume with the container. `prepare` fills it with the pinned
+# LINUX archive for the container's own platform, as the worker image does
+# (cleat#4573).
+#
+# Not a NAMED volume for that tree: a name is shared by every checkout on the
+# host, and prepare replaces the directory wholesale whenever the pins or the
+# script differ -- under any other container linking against it. Only the
+# download cache is shared (cleat-wasmtime-cache); prepare checks a cached
+# tarball's sha256 on every read. TWO FIRST RUNS STARTED TOGETHER into an
+# empty cache are the one local cause of
+#
+#   FINDING: linux-aarch64: the downloaded ... does not match the pinned sha256
+#
+# which reads as upstream having changed the bytes and is not that: run again.
+# A cached run spends about 13s in prepare (measured 2026-12-11, arm64).
+# `docker volume rm cleat-wasmtime-cache` when done.
+#
+# `mkdir -p .wasmtime` first: when it is absent docker creates the mount
+# point itself, and on a Linux host with rootful docker it would be owned by
+# root, so a later host `make wasmtime-archive` could not write there (read
+# from docker's behaviour, not measured).
 #
 # CHECK THE MOUNT FIRST. This is the one precondition worth a command of its
 # own, because failing it does not look like a mount problem:
@@ -50,8 +87,9 @@
 # a reader following it got a connection error rather than a hint. Run the check.
 #
 # CGO_ENABLED=1 for the same reason it is pinned everywhere else: without it
-# NewWasmtimeBackend is compiled out and the Python tests would run on wazero,
-# which is not what they are there to check. With it the run reports
+# NewWasmtimeBackend is the `!cgo` stub (engine/backend_wasmtime_stub.go),
+# which returns ErrWasmtimeCGOUnavailable, and there is no WASM backend at all.
+# The wazero backend was deleted in #459. With it the run reports
 #
 #   wasmtime registered for [go java rust python javascript]
 #
@@ -70,6 +108,7 @@
 #      so confirm the mount before trusting a result:
 #
 #        git archive <ref> | tar -x -C ~/cleat-run
+#        mkdir -p ~/cleat-run/.wasmtime
 #        docker --context colima run --rm -v ~/cleat-run:/src alpine ls /src
 #
 #      Mount ~/go/pkg/mod as /go/pkg/mod too, or the module download dominates.
@@ -82,8 +121,10 @@
 #
 #        docker --context colima run --rm --network host \
 #          -v ~/cleat-run:/src -v ~/go/pkg/mod:/go/pkg/mod -w /src \
+#          -v /src/.wasmtime -v cleat-wasmtime-cache:/cache \
 #          -e CGO_ENABLED=1 -e CLEAT_TEST_POSTGRES \
-#          <tag> go test ./engine/ -run 'Python|Component' -count=1
+#          <tag> sh -c "scripts/wasmtime-archive.sh prepare --cache /cache \
+#            && go test ./engine/ -run 'Python|Component' -count=1"
 #
 #   3. REBUILD BEFORE TRUSTING AN EXISTING IMAGE, and this is the one that
 #      costs a whole session. A `cleat-py-toolchain` built before the
@@ -92,11 +133,17 @@
 #      and the suite prints `ok`. A green run over code nothing executed is
 #      exactly what CLAUDE.md's "Is this result real?" section is about.
 #      Measured 2026-09-04: a stale image gave 6 skips, a rebuilt one gave
-#      23 pass / 0 skip / 0 fail. There is no COPY or ADD in this file, so the
-#      build context is unused and an empty directory builds it:
+#      23 pass / 0 skip / 0 fail. The build context must be the repository
+#      root, because of the COPY of python-sdk/componentize-py-requirements.txt
+#      below (an empty directory built this image until that COPY was added);
+#      the staged tree is a repository root:
 #
 #        docker --context colima build -f scripts/docker/python-toolchain.Dockerfile \
-#          -t cleat-py-toolchain $(mktemp -d)
+#          -t cleat-py-toolchain ~/cleat-run
+#
+#   The colima recipe's `-v /src/.wasmtime` and `prepare --cache /cache` lines
+#   were added for cleat#4604 and are NOT measured on colima; only the plain
+#   recipe above was run (OrbStack, 2026-12-11).
 #
 # Why this is worth the lines: these are the only tests that exercise
 # componentCallRun and the Component Model callback path (engine/component_cgo.go).
