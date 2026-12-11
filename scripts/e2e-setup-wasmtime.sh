@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
 # e2e-setup-wasmtime.sh -- the end-to-end evidence for `cleat setup-wasmtime`
-# (cleat#4609): a fresh `cleat init` project, outside any checkout, on Go 1.27.4
-# or newer, whose `go test ./...` FAILS before the command and PASSES after it.
+# (cleat#4609): a fresh `cleat init` project, outside any checkout, on Go 1.27.4,
+# whose `go test ./...` FAILS before the command and PASSES after it.
+#
+# WHY THE TOOLCHAIN IS PINNED TO go1.27.4 AND NOT "WHATEVER IS INSTALLED". Measured 2026-12-10, one probe module
+# importing the unmodified wasmtime-go v48 (GOWORK=off, macos-aarch64): go1.27.4 fails with `disallowed LTO section
+# __LLVM,__bitcode in #cgo LDFLAGS`, go1.27.5 passes (and the CI runner, linux, passed on go1.27.5 too). The repository
+# moved to go1.27.5 for six reachable GO-2026 findings (cleat#4920), after which "the installed Go" no longer refuses the
+# library and this script's first step reported "nothing left to do". That finding was true of go1.27.5 and says nothing
+# about go1.27.4, where `cleat setup-wasmtime` is still the only way a user's project links wasmtime. So the script
+# measures the release that refuses, by name, and the other releases are not its subject. The pin also keeps the
+# measurement from drifting under a runner image update: it is the same toolchain on every run.
 #
 # Usage: scripts/e2e-setup-wasmtime.sh <cleat-built-with-the-tag> <cleat-built-without> [prepared-dir]
 #   prepared-dir defaults to .wasmtime/wasmtime-go (what `make wasmtime-archive` made).
@@ -16,8 +25,9 @@
 # "after passes" about something else. If upstream fixes wasmtime-go#299 the
 # first step turns this red with a message saying the helper can be deleted.
 #
-#   0  precondition: go is 1.27.4 or newer (an older Go links the bundled
-#      library, so the "before" could not fail) -- exit 2 otherwise
+#   0  precondition: go is exactly 1.27.4, selected by GOTOOLCHAIN (an older Go,
+#      or 1.27.5 and newer, links the bundled library, so the "before" could
+#      not fail) -- exit 2 otherwise
 #   1  `cleat init` makes the project (needs the module proxy)
 #   2  BEFORE: go test fails, and says "disallowed LTO section"
 #   3  `setup-wasmtime --check` says "not set up" (exit 1)
@@ -52,10 +62,12 @@ trap cleanup EXIT
 mkdir -p "$work/home"
 export HOME="$work/home" XDG_CACHE_HOME="$work/home/.cache" GOMODCACHE="$gomodcache" GOCACHE="$gocache"
 unset GOWORK
+# Fetched through the module proxy like `cleat init` below, into GOMODCACHE, so a warm cache makes it free.
+export GOTOOLCHAIN=go1.27.4
 
-step 0 "go is 1.27.4 or newer"
-gov=$(go env GOVERSION) || unmeasured "go env GOVERSION failed"
-case $gov in go1.27.[0-3]|go1.27.[0-3]-*|go1.2[0-6]*|go1.[0-9].*|go1.[0-9]) unmeasured "go is $gov: older than go1.27.4 links the bundled library, so the BEFORE step could not fail and nothing below would mean anything" ;; esac
+step 0 "go is exactly 1.27.4"
+gov=$(go env GOVERSION 2>&1) || unmeasured "could not select the go1.27.4 toolchain: $gov"
+[ "$gov" = go1.27.4 ] || unmeasured "go is $gov, not go1.27.4: the release that refuses the bundled library is the only one the BEFORE step can fail on, so nothing below would mean anything"
 
 step 1 "cleat init, outside any checkout"
 ( cd "$work" && GOFLAGS=-mod=mod "$plain" init --template workflow proj >"$work/init.log" 2>&1 ) || { cat "$work/init.log" >&2; unmeasured "cleat init failed (it needs the module proxy)"; }
