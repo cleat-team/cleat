@@ -60,11 +60,10 @@
 #                    needs revisiting once real timings are in.
 #   tier1            the aggregator. Named exactly "Tier 1 Gate" -- the
 #                    required status context -- so branches/develop/protection
-#                    needs no edit. `if: always()` and an explicit check of
-#                    every dependency's result, rather than relying on
-#                    "skipped" semantics: CLAUDE.md's own record of a
-#                    condition that never decides anything is the reason this
-#                    is spelled out instead of assumed.
+#                    needs no edit. `if: always()`, and a verdict
+#                    (scripts/tier1-verdict.py) read from the run's jobs
+#                    rather than from `needs.*.result`, which is per-attempt
+#                    state (cleat#4766). `needs` only orders the job.
 #
 # What each DB-backed job must provide, and why each one is here rather than
 # optional:
@@ -132,9 +131,10 @@
 # All three now carry `if: github.event_name != 'merge_group'` at the JOB
 # level, so on merge_group they are not started at all -- zero runner
 # assignments instead of the count above. The
-# tier1 aggregator's `needs.*.result` check, below, now reads "skipped" as
-# a pass on merge_group specifically, and nothing else -- see its own
-# comment for why that distinction is load-bearing rather than cosmetic.
+# tier1 aggregator's verdict (scripts/tier1-verdict.py, cleat#4766), below,
+# now reads "skipped" as a pass on merge_group specifically, and nothing else
+# -- see its own comment for why that distinction is load-bearing rather than
+# cosmetic. On merge_group each skipped matrix job is one unexpanded row.
 #
 # THIS REMOVES tier1-coverage's OWN safety net, and that removal is
 # deliberate, not an oversight: tier1-coverage used to be the one shard
@@ -1132,25 +1132,40 @@ jobs:
   # The required status context. Named exactly "Tier 1 Gate" so
   # branches/develop/protection needs no edit for the split above.
   #
-  # `if: always()` plus an explicit check of every dependency's result, rather
-  # than leaving this job to be skipped when a dependency fails. A job that is
-  # SKIPPED because a `needs:` job failed does not read as "success" to branch
-  # protection, but this repo's CLAUDE.md records, under "a condition that
-  # never decides anything cannot be observed to be wrong", exactly how costly
-  # it is to find out an assumption about GitHub's own semantics was wrong only
-  # after relying on it silently. Spelling out the check here costs six lines
-  # and removes that assumption entirely: this job always runs and always
-  # states which dependency, if any, was not a success.
+  # `if: always()` plus an explicit verdict, rather than leaving this job to be
+  # skipped when a dependency fails. A job that is SKIPPED because a `needs:`
+  # job failed does not read as "success" to branch protection, but this
+  # repo's CLAUDE.md records, under "a condition that never decides anything
+  # cannot be observed to be wrong", exactly how costly it is to find out an
+  # assumption about GitHub's own semantics was wrong only after relying on it
+  # silently. This job always runs and always states which required job, if
+  # any, was not a success.
+  #
+  # The verdict was moved out of this file into scripts/tier1-verdict.py
+  # (cleat#4766). It reads the run's jobs (`filter=latest`) and folds them by
+  # name against the jobs this job needs, so it does not rest on
+  # `needs.*.result`, which is per-attempt state. `needs` now only orders this
+  # job on a fresh run; its results are printed and decide nothing.
   tier1:
     name: Tier 1 Gate
     needs: [tier1-coverage, tier1-engine, tier1-rest, edit-gate]
     if: ${{ always() }}
     runs-on: ubuntu-latest
-    # cleat#4766: on a rerun attempt this job was CANCELLED at 5m15s although every one
-    # of its steps had already concluded `success` (run 47231572624 attempt 2, job
-    # 144736879919: eight steps success, job conclusion cancelled). Raising the cap is
-    # insurance, NOT the proven fix; read the patch header before relying on it.
+    # cleat#4766: this job was CANCELLED at 5m15s on run 47231572624 attempt 2 (job
+    # 144736879919) with no failing step. Measured 2026-12-11: 8 recorded steps (step
+    # numbers reach 13), 7 `success` and 1 `skipped`; the last `Complete job` ended at
+    # 01:20:39Z and the job was cancelled at 01:25:41Z, start + 5m15s. Step 6,
+    # `Aggregate shard results`, had concluded `success`, so the verdict had
+    # already passed: the cancel came AFTER the work and nothing in this job's steps
+    # could have prevented it. Attempt 1's umbrella was also `cancelled`
+    # (`filter=all`). Re-derive with
+    # `gh api repos/cleat-team/cleat/actions/jobs/144736879919 --jq '[.steps[]|.conclusion]'`.
+    # Raising the cap is insurance against a post-completion hang this job cannot
+    # affect, NOT the fix; the verdict change below is not claimed to fix that cancel.
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       # A required context must still report SUCCESS on a body edit: a
       # `skipped` one beside its `success` twin leaves the PR un-mergeable
@@ -1161,22 +1176,27 @@ jobs:
       # The three shards now carry `if: github.event_name != 'merge_group'`
       # at the JOB level (not just on their steps), so on merge_group they
       # are skipped entirely rather than started-and-report-only -- one
-      # runner assignment instead of five. That makes their `result`
-      # "skipped", not "success", on exactly the event where skipping them
-      # is correct. "skipped" must read as a pass here ONLY when the event
-      # is merge_group; on pull_request or push a skipped shard is still a
-      # real failure (a job that did not run cannot have passed its tests),
-      # so the acceptance is conditioned on the event, not granted
+      # runner assignment instead of five. That makes their jobs-API
+      # conclusion "skipped", not "success", on exactly the event where
+      # skipping them is correct. "skipped" must read as a pass here ONLY when
+      # the event is merge_group; on pull_request or push a skipped shard is
+      # still a real failure (a job that did not run cannot have passed its
+      # tests), so the acceptance is conditioned on the event, not granted
       # unconditionally to the string "skipped".
-      # cleat#3949 step 1: the step below needs two things this job did not have --
-      # scripts/skip-inventory.py, and a git repository for `gh`. The sparse checkout
-      # pulls only scripts/, which is all it needs; `--repo` in the step is belt and
-      # braces so the command does not depend on the checkout's remotes at all.
-      - name: Checkout scripts/ for the skip inventory
-        if: ${{ github.event_name == 'pull_request' && always() && needs.edit-gate.outputs.skip != 'true' }}
+      # cleat#3949 step 1: the skip steps below need two things this job did not have --
+      # scripts/skip-inventory.py, and a git repository for `gh`. `--repo` in the step is
+      # belt and braces so the command does not depend on the checkout's remotes at all.
+      # cleat#4766: the checkout used to run on pull_request only. The verdict script
+      # and the workflow file it derives the required jobs from are needed on every
+      # event, so the event restriction was removed and `.github/workflows` was added to
+      # the sparse set.
+      - name: Checkout scripts/ and this workflow for the verdict
+        if: ${{ always() && needs.edit-gate.outputs.skip != 'true' }}
         uses: actions/checkout@v7
         with:
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            .github/workflows
 
       # cleat#3949 step 1: REPORT ONLY. This supplies the numbers a skip budget needs,
       # from the job that will be gated, because check-skip-budget.sh has no derive mode
@@ -1267,34 +1287,36 @@ jobs:
       # per-shard verdict printed. Both were cancelled by a later push, so the
       # cancellation is not the difference -- the budget step is.
       #
-      # This is the same reasoning the step's own body gives -- "this job always runs and
-      # always states which dependency, if any, was not a success" -- which was false in
+      # This is the same reasoning the step's own body gives -- this job always runs and
+      # always states which required job, if any, was not a success -- which was false in
       # exactly the case that matters until this line existed. The gate clause is kept so
       # a gated body edit still reports `success` without running this.
+      #
+      # cleat#4766: the decision is scripts/tier1-verdict.py's, from the run's jobs. The
+      # `needs.*.result` values below are printed for the reader and are referenced only
+      # on `echo` lines (self-test case 23 asserts that), so they cannot decide anything.
       - name: Aggregate shard results
         if: ${{ always() && needs.edit-gate.outputs.skip != 'true' }}
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
-          COVERAGE: ${{ needs.tier1-coverage.result }}
-          ENGINE: ${{ needs.tier1-engine.result }}
-          REST: ${{ needs.tier1-rest.result }}
+          # Diagnostic only (cleat#4766): printed beside the verdict, never decides it.
+          NEEDS_COVERAGE: ${{ needs.tier1-coverage.result }}
+          NEEDS_ENGINE: ${{ needs.tier1-engine.result }}
+          NEEDS_REST: ${{ needs.tier1-rest.result }}
         run: |
-          echo "event:          $EVENT"
-          echo "tier1-coverage: $COVERAGE"
-          echo "tier1-engine:   $ENGINE"
-          echo "tier1-rest:     $REST"
-
-          ok() {
-            [ "$1" = "success" ] && return 0
-            [ "$EVENT" = "merge_group" ] && [ "$1" = "skipped" ] && return 0
-            return 1
-          }
-
-          fail=0
-          ok "$COVERAGE" || { echo "::error::tier1-coverage: $COVERAGE"; fail=1; }
-          ok "$ENGINE"   || { echo "::error::tier1-engine: $ENGINE"; fail=1; }
-          ok "$REST"     || { echo "::error::tier1-rest: $REST"; fail=1; }
-          if [ "$fail" -ne 0 ]; then
-            echo "::error::Tier 1 Gate: at least one shard did not succeed"
-            exit 1
+          set -uo pipefail
+          echo "needs (diagnostic, this attempt): coverage=$NEEDS_COVERAGE engine=$NEEDS_ENGINE rest=$NEEDS_REST"
+          if ! python3 scripts/tier1-verdict.py --self-test > tier1-verdict-selftest.txt 2>&1; then
+            cat tier1-verdict-selftest.txt
+            echo "::error title=Tier 1 verdict UNMEASURED::the verdict script's own self-test failed -- a failure of the check, not a finding about the tree"
+            exit 2
           fi
+          tail -1 tier1-verdict-selftest.txt
+          rc=0
+          python3 scripts/tier1-verdict.py --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --event "$EVENT" || rc=$?
+          case "$rc" in
+            0) ;;
+            1) echo "::error::Tier 1 Gate: at least one required shard did not succeed"; exit 1 ;;
+            *) echo "::error title=Tier 1 verdict UNMEASURED::could not establish the run's shard results -- a failure of the check, not a finding about the tree"; exit 2 ;;
+          esac
