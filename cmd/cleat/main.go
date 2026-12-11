@@ -77,7 +77,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  cleat run [--wasm <file>] [--entry-point <name>] [--input <json>] [--api-addr <addr>] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat plugin <validate|install|list|update|uninstall> [flags]\n")
 		fmt.Fprintf(os.Stderr, "  cleat lock [--db <conn>] [--update] <package>\n")
-		fmt.Fprintf(os.Stderr, "  cleat setup-wasmtime [--dir <project>] [--check] [--force]   make `go test` link wasmtime on Go 1.27.4 or newer (release builds)\n")
+		fmt.Fprintf(os.Stderr, "  cleat setup-wasmtime --check [--dir <project>]   verify a project links the wasmtime library this cleat carries (no setup is needed on Go 1.27.5 or newer)\n")
 		fmt.Fprintf(os.Stderr, "  cleat version\n")
 		fmt.Fprintf(os.Stderr, "Common flags:\n")
 		fmt.Fprintf(os.Stderr, "  --db <connstr>  PostgreSQL connection string\n")
