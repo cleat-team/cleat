@@ -740,9 +740,6 @@ func rlsFaultsInFunc(fn *ast.FuncDecl, fset *token.FileSet, rls map[string]bool,
 		}
 
 		cleared++
-		if setsTenantInSQL(sql) {
-			return true
-		}
 		if hit := namesRLSTable(sql, rls); hit != "" {
 			note(call, hit, why)
 		}
@@ -1147,22 +1144,19 @@ func namesRLSTable(sql string, rls map[string]bool) string {
 	return ""
 }
 
-var reSetConfigInSQL = regexp.MustCompile(`(?i)set_config\s*\(\s*'cleat\.tenant_id'`)
-
-// setsTenantInSQL reports whether the statement establishes the tenant itself.
-//
-// THIS IS A THIRD FORM AND THE GUARD WAS BLIND TO IT ON ITS FIRST RUN. The
-// adaptive flusher carries
-//
-//	WITH cfg AS (SELECT set_config('cleat.tenant_id', ($1::jsonb->0->>'tenant_id'), true))
-//	INSERT INTO event_history (...)
-//
-// in the statement rather than calling setRLSOnTx around it -- flush.go:102
-// explains why that CTE form is needed there. A guard looking only for Go-level
-// calls scores both flusher statements a fault, and they are correct.
-func setsTenantInSQL(sql string) bool {
-	return reSetConfigInSQL.MatchString(sql)
-}
+// oldBatchFlushSQL is trimmed from `git show 39ea4224:engine/adaptive_flush.go`
+// (column lists shortened): the shape cleat#4919 measured, an INSERT carrying
+// its own set_config in a CTE and a NOT EXISTS subquery that rescans its target.
+const oldBatchFlushSQL = `
+	WITH cfg AS (SELECT set_config('cleat.tenant_id', ($1::jsonb->0->>'tenant_id'), true))
+	INSERT INTO event_history (workflow_id, step, event_type, response, tenant_id)
+	SELECT workflow_id, step, event_type, response, tenant_id
+	FROM jsonb_populate_recordset(NULL::event_history, $1::jsonb), cfg
+	ON CONFLICT (tenant_id, workflow_id, step) DO UPDATE
+		SET response = EXCLUDED.response, event_type = EXCLUDED.event_type
+		WHERE event_history.event_type IN ('await_child', 'await_promise', 'await_all_children')
+		  AND event_history.response IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM event_history nx WHERE nx.tenant_id = event_history.tenant_id AND nx.workflow_id = event_history.workflow_id AND nx.step = event_history.step + 1 AND nx.event_type = 'update_received')`
 
 // The guard's parts must each be able to disagree.
 //
@@ -1205,17 +1199,76 @@ func TestTheRLSGuardsPartsCanDisagree(t *testing.T) {
 		}
 	})
 
-	t.Run("set_config in the statement itself does establish the tenant", func(t *testing.T) {
-		flusher := `WITH cfg AS (SELECT set_config('cleat.tenant_id', ($1::jsonb->0->>'tenant_id'), true))
-			INSERT INTO event_history (workflow_id) VALUES ($2)`
-		if !setsTenantInSQL(flusher) {
-			t.Error("did not recognise the flusher's CTE form; the guard would score two " +
-				"correct statements a fault, and a guard that reports non-faults gets " +
-				"switched off")
-		}
-		if setsTenantInSQL(`SELECT id FROM workflow_instances WHERE continued_from = $1`) {
-			t.Error("claimed a plain SELECT establishes the tenant")
-		}
+	t.Run("an in-statement set_config does not establish the tenant (cleat#4919)", func(t *testing.T) {
+		// The statement is oldBatchFlushSQL, spliced in as an inline literal. It
+		// must not be declared in the synthetic source as `q := ...`: an
+		// assignment is invisible to withLocalConsts, the query would be
+		// unreadable, and these cases would fail with zero faults for a parse
+		// reason rather than for the reason they assert.
+		t.Run("the old CTE flusher statement on the pool is a fault", func(t *testing.T) {
+			faults, n := faultsInSource(t, `
+			func (af *AdaptiveFlusher) f(ctx context.Context, b string) error {
+				_, err := af.db.ExecContext(ctx, `+"`"+oldBatchFlushSQL+"`"+`, b)
+				return err
+			}`)
+			if n == 0 {
+				t.Fatal("examined no statements; the synthetic parse is broken")
+			}
+			if len(faults) != 1 {
+				t.Fatalf("an in-statement set_config was read as establishing the tenant "+
+					"(cleat#4919): want 1 fault, got %d: %v", len(faults), faults)
+			}
+			if faults[0].table != "event_history" {
+				t.Errorf("fault table = %q, want event_history", faults[0].table)
+			}
+			if !strings.Contains(faults[0].why, "outside any transaction") {
+				t.Errorf("fault reason = %q, want it to say outside any transaction", faults[0].why)
+			}
+		})
+
+		t.Run("the same SQL on an unscoped transaction is a fault", func(t *testing.T) {
+			faults, n := faultsInSource(t, `
+			func (af *AdaptiveFlusher) f(ctx context.Context, b string) error {
+				tx, _ := af.db.BeginTx(ctx, nil)
+				defer tx.Rollback()
+				_, err := tx.ExecContext(ctx, `+"`"+oldBatchFlushSQL+"`"+`, b)
+				return err
+			}`)
+			if n == 0 {
+				t.Fatal("examined no statements; the synthetic parse is broken")
+			}
+			if len(faults) != 1 {
+				t.Fatalf("an in-statement set_config was read as establishing the tenant "+
+					"(cleat#4919): want 1 fault, got %d: %v", len(faults), faults)
+			}
+			if faults[0].table != "event_history" {
+				t.Errorf("fault table = %q, want event_history", faults[0].table)
+			}
+			if !strings.Contains(faults[0].why, "has no setRLSOnTx") {
+				t.Errorf("fault reason = %q, want it to say the transaction has no setRLSOnTx", faults[0].why)
+			}
+		})
+
+		t.Run("the same SQL on a setRLSOnFlushTx transaction is not a fault", func(t *testing.T) {
+			// The negative control, with the SAME SQL as the two above: the
+			// transaction decides, and the SQL does not.
+			faults, n := faultsInSource(t, `
+			func (af *AdaptiveFlusher) f(ctx context.Context, b string) error {
+				tx, _ := af.db.BeginTx(ctx, nil)
+				defer tx.Rollback()
+				if err := setRLSOnFlushTx(ctx, tx, af.tenantID); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `+"`"+oldBatchFlushSQL+"`"+`, b)
+				return err
+			}`)
+			if n == 0 {
+				t.Fatal("examined no statements; the synthetic parse is broken")
+			}
+			if len(faults) != 0 {
+				t.Fatalf("reported a statement that runs after setRLSOnFlushTx: %v", faults)
+			}
+		})
 	})
 
 	// ORDER AND TRANSACTION IDENTITY, the two things the guard could not see
