@@ -483,7 +483,7 @@ func wantSideEffects(t *testing.T, r cycleResult, n int) {
 }
 
 // wantRunTotal asserts the exact number of events a run that finished `done` recorded. `done` deletes the run's event_history (finalize_workflow_status's
-// terminal branch, migrations/postgres/016_the_change_feed_is_written_by_triggers.sql; the MySQL and SQL Server finalize likewise), so the done cycle's
+// terminal branch: migrations/postgres/016_the_change_feed_is_written_by_triggers.sql:258, migrations/mysql/014_query_state_carries_a_version.sql:102, migrations/mssql/022_query_state_carries_a_version.sql:127), so the done cycle's
 // own side effects cannot be listed. workflow_instances.event_count is not touched by done, and every append sets it to the highest step plus one
 // (eventCountAfter), which is the run's total because steps are dense from 0. The total is the defer registration, one side effect per iteration, and the
 // cleanup defer's DurableCall: 2+n (MEASURED 2026-12-11, postgres and mysql, transient n=20 -> 22 and interleaved n=80 -> 82, unloaded; the guest's
@@ -618,11 +618,16 @@ func (e *eventWriteBoundEnv) transient(t *testing.T) {
 			if r.count != 0 {
 				t.Fatalf("cycle 0: counter %d, want 0 (logs:\n%s)", r.count, logs.String())
 			}
-		case r.k <= 3:
+		case r.k <= 3 && r.refusedByTest:
 			if r.count != int64(r.k) {
 				t.Fatalf("cycle %d (refused): counter %d, want %d (logs:\n%s)", r.k, r.count, r.k, logs.String())
 			}
 			backoffBracket(t, r)
+		case r.k <= 3:
+			// runCycles refuses a cycle only while the guest has an iteration left. A stalled cycle 0 that records n-1 side effects leaves cycle 1's
+			// refusal to write the n-th, and cycle 2 then legally replays to done unrefused: not a failure of the counter, but a schedule on which the
+			// refused-counter protocol was never exercised (cleat#4917).
+			t.Fatalf("UNMEASURED: cycle %d was not refused (side effects already at %d), so the refused-counter protocol cannot be checked (logs:\n%s)", r.k, r.prevSideEffects, logs.String())
 		case r.k == 4:
 			if r.status != "ready" {
 				t.Fatalf("UNMEASURED: cycle 4 ended %q; the clear is only made by a clean segment that ends ready (clearEventWriteFailures)", r.status)
