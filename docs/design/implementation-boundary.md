@@ -31,7 +31,7 @@ implementation.
   away from db-only infrastructure, looking more like Temporal."* Its consequence (1): the contract
   must not encode SQL/DB semantics, with *"listing, change feed, compaction, idempotency and ordering
   guarantees stated as API behaviour, not schema behaviour."*
-- Comment 2 (linked, not reproduced): *"no API or doc may present SQL semantics as the semantics."*
+- Comment 2: *"no API or doc may present SQL semantics as the semantics."*
 - Comment 3 splits the contract in two. (1) **Developer contract (tier-invisible):** "ABI, SDK calls,
   replay/durability/idempotency/ordering semantics, APIs", identical on every tier. (2) **Operator
   contract (tier-aware):** "deployment shape, scaling, configuration, limits, failure modes". Its
@@ -54,7 +54,7 @@ start and signal routes are the developer contract; `/api/admin/*` is the operat
 | TypeScript | `packages/cleat-ts` | |
 | C# | `packages/cleat-csharp` | tier 2, prerelease toolchain |
 
-`docs/reference/sdk-api.md:5` says "Four language SDKs are covered here" and its table at `:11-15`
+`docs/reference/sdk-api.md:5` says "Four language SDKs are covered here" and its table at `:11-16`
 lists Go, Python, Rust and Java; the same page covers TypeScript at `:871-908` and `:1454`. The
 opening paragraph is therefore out of step with the page (READ; not filed, see the gap list).
 
@@ -112,7 +112,7 @@ including a future one, is on the wire. All are developer-plane routes; none is 
 | 8 | `library_reads.go:52`, `:92`; `library_install.go:130` | library installs, bundles, install | `[]engine.InstalledLibrary`, `[]engine.LibraryBundleSummary`, `engine.InstallLibraryResult` | nested in map literals |
 | 9 | `library_install.go:104-107`, `plugin_deps_gate.go:58-61` | install and deploy 422 | `[]engine.MissingPlugin` | **the struct has no json tags** (`engine/plugin_deps_check.go:48-54`), so the keys are `Name`, `Constraint`, `DeclaredBy` |
 | 10 | `main.go:2873` | `GET /api/plugins` | `pluginStatus` embedding `plugin.PluginInfo` | `PluginInfo` at `plugin/plugin.go:116-123`; the `DatabaseAccess` field type was not expanded (UNMEASURED) |
-| 11 | `engine/version_handler.go:144,164,184,242`, registered `app.go:112` | `/api/versions`, `/{name}`, `/stale`, `POST /gc` | `[]engine.WorkflowDef` (includes `gc_eligible`), `[]engine.StaleVersionAlert`, `*engine.GCResult` | `/api/definitions` deliberately omits `gc_eligible` (`server.go:3541-3543`); the other three field lists are UNMEASURED |
+| 11 | `engine/version_handler.go:144,164,184,242`, registered `app.go:112` | `/api/versions`, `/{name}`, `/stale`, `POST /gc` | `*engine.VersionMetricsSummary` (`:144`, `engine/version_metrics.go:44`; its fields UNMEASURED), `[]engine.WorkflowDef` (`:164`, includes `gc_eligible`), `[]engine.StaleVersionAlert`, `*engine.GCResult` | `/api/definitions` deliberately omits `gc_eligible` (`server.go:3547-3548`); the other three field lists are UNMEASURED |
 
 DERIVED, for every row: a second implementation has to reproduce each of these Go structs'
 JSON shapes, including fields that exist only because of the database tier, or break the route.
@@ -141,8 +141,8 @@ text (`cmd/cleat-worker/store_errors.go:40-57`), and `scripts/check-no-error-tex
 the build if the `writeError(w, 500, err.Error())` shape returns. "Driver errors leak over HTTP" is
 not a gap.
 
-**`WorkflowInstance` wire fields** (`engine/store_types.go:406-634`; MEASURED with a field script,
-2026-12-11: 31 fields, 29 on the wire, two tagged `json:"-"`: `WriteFailureSuspends :628`,
+**`WorkflowInstance` wire fields** (`engine/store_types.go:406-634`; MEASURED 2026-12-11 with
+`awk 'NR>=406 && NR<=634 && /^\t[A-Z][A-Za-z0-9]* .*json:"/' engine/store_types.go | wc -l`: 31 fields, 29 on the wire (two match `json:"-"`, same command with that tag): `WriteFailureSuspends :628`,
 `PluginCheckReleases :633`). One row per wire field. Classes: `contract` (run-level meaning a
 developer needs on any implementation), `storage/topology` (exists because of how the database tier
 stores, claims, schedules or fences a run), `undecided`. Basis: (1) the field's own comment, (2) the
@@ -169,12 +169,12 @@ block comment above its group, (3) the writer. DERIVED applies to every class.
 | ReclaimCount | `reclaim_count` | 621 | storage/topology | comment: how many times the reaper took the run back from a worker |
 
 Known positives, present: `next_wake_at`, `priority`, `min_version`, `assigned_to`. A second reading
-of the script (every depth-one line it did not parse) printed nothing for either struct (the awk
-command is in the notes, UNMEASURED beyond that run). Of the 29, **18 have no comment on or directly
-above the field**; a field inside a group under one block comment reads as undocumented to the script,
+of the script (every depth-one line it did not parse) printed nothing for either struct (the instrument is the `awk` line above with the tag test removed; UNMEASURED beyond that run). Of the 29, **18 had no comment on or directly
+above the field** (a count by a one-off script that is not reproduced here: UNMEASURED beyond that run); a field inside a group under one block comment reads as undocumented to the script,
 so the table above states the basis for each.
 
-**`EventRecord` wire fields** (`engine/types.go:95-470`; MEASURED 2026-12-11: 88 fields, 87 on the
+**`EventRecord` wire fields** (`engine/types.go:95-470`; MEASURED 2026-12-11 with
+`awk 'NR>=95 && NR<=470 && /^\t[A-Z][A-Za-z0-9]* .*json:"/' engine/types.go | wc -l`: 88 fields, 87 on the
 wire, `Pending :220` is `json:"-"` and is "a derived read" never written). Grouped by the block
 comment that heads each family:
 
@@ -240,8 +240,8 @@ OpenAPI coverage of these routes is #4877's subject: "Not in scope: changing any
   `idempotent_replay`, 201/409 `idempotency_key_input_mismatch`); `:375` names the `idempotency_keys`
   row and foreign key. READ. Tier-invisible except that one line.
 - **Compaction and retention.** In table terms: `workflow-lifecycle.md:516-518` (`event_history`
-  rows, `finalize_workflow_status` deleting at finalize); `worker-config.md:896` (`--compaction-threshold`),
-  `:1664-1700` (`--retention-days` "Deletes `event_history` rows"). Operator pages, so acceptable if
+  rows, `finalize_workflow_status` deleting at finalize); `worker-config.md:898` (`--compaction-threshold`),
+  `:1666-1700` (`--retention-days` "Deletes `event_history` rows"). Operator pages, so acceptable if
   labelled; they are labelled only by silence.
 - **Ordering.** Fence on `(assigned_to, generation)` at `workflow-lifecycle.md:767`; `priority` is a
   wire field (area 2.1). No page states run ordering as API behaviour (UNMEASURED beyond the pages in
@@ -257,13 +257,16 @@ Read for meaning (headings and greps for the four large pages, so UNMEASURED lin
 | `entity-lifecycle.md` | operator and contributor | `## The contract` (`:17-24`) is a table of SQL-typed columns; "`NULL` means live". It is guard-backed (`:9-11`, `scripts/check-entity-contract.py`), so deliberate, but it is a column contract |
 | `workflow-lifecycle.md` | developer, operator, client integrator | `:23` ``workflow_instances.status` is a `TEXT` column``; `:367` "`status` is `workflow_instances.status` copied, not a separate API vocabulary"; `:163-165` tells the reader to grep `UPDATE workflow_instances`; idempotency is in API terms |
 | `change-feed.md` | consumer and operator | mixed, see area 2.2 |
-| `audit-log.md` | operator, verifier author | `:323` describes the events response as "the row's columns"; `:298,:302,:805` schema and locking; `:306-320` the hash encoding is deliberately implementation-neutral |
+| `audit-log.md` | operator, verifier author | `:325-326` describes the events response as "the row's columns"; `:298,:302,:805` schema and locking; `:306-320` the hash encoding is deliberately implementation-neutral |
 | `multi-tenancy.md` | operator, developer | `:18` stores the tenant in `workflow_instances.tenant_id`; the dialect grant at `:22-37` is correctly tier-aware |
 | `sdk-api.md` | developer | API terms; the "Four language SDKs" paragraph (`:5`) contradicts the page |
 | `cli.md` | developer | `--db` is "PostgreSQL connection string" (`:12`) for `versions`, `rollback`, `schedule`, `lock`, `deploy`; honest, and #4878's subject |
 | `database-backends.md` | operator | the home of per-dialect schema, labelled per dialect |
 | `error-codes.md` | developer | determinism errors; tier-invisible |
 | `worker-config.md` | operator | flags; `--retention-days` in table terms |
+
+DERIVED: a reader who learns the run lifecycle, tenancy or audit rows from these pages learns column
+names; a second implementation either keeps those names as a compatibility fiction or breaks the pages' claims.
 
 Explanation pages (cited, not swept): `docs/explanation/postgresql-schema.md:3-4` ("PostgreSQL as its
 sole infrastructure dependency, serving four roles: blob store, state store, work queue, and timer
@@ -350,7 +353,7 @@ two files, and eleven files are helpers.
 | `revoke-api-key` | `admin.tenant_api_keys` (`revokeapikey.go:278`) | partial: `DELETE /api/keys/{id}` revokes the caller's own tenant's key only |
 | `quota` | `tenant_quota` (`quota.go:47-87`) | **none**. MEASURED: `grep -rniE quota cmd/cleat-worker/*.go` hits only unrelated limit flags; outside `cleatctl`, `tenant_quota` is touched only by `plugins/tenantquota`, which meters starts and registers no admin route |
 | `change-feed` | `change_feed_meta` / `change_feed_switch` / `sys.tables` probes (`changefeed.go:139,270,347`) | none |
-| `library publish` | `engine.PublishLibraryBundle` (`library.go:112`) | none (install and list are HTTP) |
+| `library publish` | `engine.PublishLibraryBundle` (`library.go:111`) | none (install and list are HTTP) |
 | `set-tenant-trial`, `set-policy-bounds`, `set-tenant-setting`, `egress-allow`, `service-grant`, `oauth-allow`, `allow-/revoke-public-exposure`, `operator-key`, `set-secret`, `retire-secret`, the deployment-secret and `reseal-*` commands, `queue`, `slack`, `backup` | their own tables | none found |
 | `check-db`, `replay`, `debug` | reads | health routes cover part of `check-db`; `replay` runs the guest locally |
 | `audit`, `cost` | not located (UNMEASURED); `cost` has no storage | |
@@ -386,9 +389,10 @@ All READ at `0617b4db`.
   (`engine/plugin_call_context.go:76`, `cc.DB = s.engine.db`); #4879's subject.
 - Raw-handle functions: `VerifyMigrations` (`plugin/migration.go:289`), `RunMigrations` (`:482`),
   `RegisterPluginTables` (`:751`), `NewTenantPools` (`plugin/tenant_db.go:111`), `TenantPools.For`
-  (`:131`, returns `*sql.DB`), and the pool field `TenantPools.OwnerDB` (`:19`).
+  (`:131`, returns `*sql.DB`), `RunDownMigrations` (`plugin/migration_down.go:95`), `ReconcileTenantRolePasswords`
+  (`plugin/tenant_role_password.go:130`), and the pool field `TenantPools.OwnerDB` (`:19`). Exported `plugin/` functions taking `*sql.DB` are six (MEASURED 2026-12-11, under `bash -c`: `grep -nE '^func [A-Z][A-Za-z]*\(.*\*sql\.DB' plugin/*.go | grep -v _test`), and `For`, which returns one, is the seventh.
 - Built-in plugins reading engine tables (in-tree, so rewritten by a second implementation, not a
-  third-party contract): `plugins/jobqueue/background.go:96,100` (the PostgreSQL arm reads
+  third-party contract): `plugins/jobqueue/background.go:96,100` (the MySQL and SQL Server arms read `workflow_instances`; the PostgreSQL arm, `:92`, reads
   `admin.in_flight_workflow_ids()`), `plugins/datadogexport/background.go:55-56` (MySQL and SQL Server
   read `workflow_instances`; PostgreSQL reads `workflow_leases`), `plugins/blobstore/background.go:508`
   (which arm it is was not read: UNMEASURED).
@@ -421,8 +425,8 @@ Also three signatures on exported store types: `PollSignal ... engine.SignalDeli
 engine storage interfaces (`InMemorySignalStore :54`, `InMemoryPromiseStore :148`,
 `InMemoryChildWorkflowStore :208`, `InMemoryConcurrencyKeyStore :374`), published as `WasmTestEnv`
 fields (`:546-549`). The source instrument `grep -nE '^(func|type) .*engine\.|^\t[A-Z]\w* +.*engine\.|implements engine\.' cleat/wasmtest/*.go | grep -v _test.go`
-(under `bash -c`) printed eleven lines for the package, including two unexported `wasmtimeBackendOptions`
-lines, `mockCaller.Calls` (unexported type), and the four `implements` comments; `InMemoryPromiseStore`
+(under `bash -c`) printed 20 lines for the package: eleven from the first two alternatives (including two unexported `wasmtimeBackendOptions`
+lines and `mockCaller.Calls`, an unexported type) and nine `implements engine.` comments, of which four name the exported types above; `InMemoryPromiseStore`
 and `InMemoryConcurrencyKeyStore` have no engine type in any method signature and appear only through
 the comment. DERIVED: a test reading `env.SignalStore` depends on the engine's storage interfaces,
 not only its types; a second implementation cannot serve `H()` or `Runtime()`, and
@@ -452,6 +456,9 @@ READ and MEASURED (`grep -n 'openPostgresDB(' cmd/cleat/*.go | grep -v _test`): 
 | `main.go:2682` | `resolveBuildChildVersions` (called `:585`) | `cleat build` | developer |
 | `main.go:2881` | `runLock` | `cleat lock` | developer |
 | `plugin_cmd.go:219,301,375,480` | install, list, update, uninstall | `cleat plugin *` | operator |
+| `cmd/deploy-workflow/main.go:30-31` | `main` (flags `-db`, `-driver postgres, mysql, mssql`) | `deploy-workflow` binary | developer, CI; the one multi-dialect deploy path (`cmd/cleat/db.go:35-39`), named by #4878 |
+
+Other `cmd/` binaries swept: `cleat-mcp` talks HTTP only (`-api`, `main.go:95`) and is not a leak; `cleat-bench` uses `engine.NewRuntime`. `cleat-gen`, `cleat-gen-plugin`, `cleat-plugin-verify` and `wit-rewrite` were not read: UNMEASURED.
 
 `--db` help says "PostgreSQL connection string" (`main.go:51,83,1121,2817`; `cli.md:12`).
 
@@ -460,8 +467,8 @@ READ and MEASURED (`grep -n 'openPostgresDB(' cmd/cleat/*.go | grep -v _test`): 
 `versions`, `rollback`, `lock` and `plugin` database-direct for now ... they need API routes that do
 not exist. File those separately if wanted." So `schedule` is in neither the proposal nor the
 exclusion, and `cleat build` is named nowhere; yet `resolveBuildChildVersions` opens the database only
-when a DSN is set and the workflow starts children (`main.go:2678-2679`). The exclusion's reason is
-wrong for two commands: `/api/versions` and `/api/schedules` (`app.go:53-54`) exist. (Whether
+when a DSN is set and the workflow starts children (`main.go:2681`). The exclusion's reason is
+wrong for two commands: `/api/versions` (`app.go:112`) and `/api/schedules` (`app.go:53-54`) exist. (Whether
 `/api/schedules` covers add/list/delete/enable/disable: UNMEASURED.) DERIVED: a developer building
 against a second implementation with no SQL DSN has no non-SQL way to pin child versions except an
 existing `cleat.lock`.
@@ -489,23 +496,23 @@ milestone; their numbers are in the last column.
 
 | # | gap | audience | severity | smallest closing change | issue |
 |---|---|---|---|---|---|
-| 1 | HTTP responses serialise storage types whole (area 2.1), including the history route's offset and exact count | developer | blocks | a declared wire type per route with the same fields, shared with or matching `cleat/backendkit`; mark storage/topology fields non-contract; land before #4877 documents them | #4935 (new) |
+| 1 | HTTP responses serialise storage types whole (area 2.1), including the history route's offset and exact count | developer | blocks | a declared wire type per route with the same fields, shared with or matching `cleat/backendkit`; mark storage/topology fields non-contract; land before #4877 documents them | #4935 (new): declare the HTTP response types |
 | 2 | OpenAPI covers only typed start routes | developer | misleads | extend to the whole API ("Not in scope: changing any route or response") | #4877 |
-| 3 | `wasmtest` exports engine types and store interfaces | developer (SDK) | blocks | SDK-owned event type; declare `H()`, `Runtime()` and store fields non-contract | #4938 (new) |
-| 4 | engine exported types that are a pool, and `*sql.DB` functions | embedder | blocks | publish a classification next to #4882's statement; no narrowing | #4941 (new); statement is #4882 |
+| 3 | `wasmtest` exports engine types and store interfaces | developer (SDK) | blocks | SDK-owned event type; declare `H()`, `Runtime()` and store fields non-contract | #4938 (new): `wasmtest` engine types |
+| 4 | engine exported types that are a pool, and `*sql.DB` functions | embedder | blocks | publish a classification next to #4882's statement; no narrowing | #4941 (new): classify the engine's raw-handle surface; statement is #4882 |
 | 5 | `cleat deploy` DSN-only | developer | inconveniences | HTTP target for `deploy` | #4878 (deploy only) |
-| 6 | `cleat schedule`, `build`, `versions`, `rollback`, `lock`, `plugin *` outside #4878 | developer, operator | inconveniences (blocks on a SQL-less implementation) | per command, HTTP target or documented storage-tier-only | #4937 (new) |
-| 7 | `cleatctl` operator commands with no HTTP route (area 2.5) | operator | misleads | one admin route per command, or declared storage-tier-only in `cli.md` | #4936 (new); prior art #2169, #2679, #3555, #2046 |
+| 6 | `cleat schedule`, `build`, `versions`, `rollback`, `lock`, `plugin *` outside #4878 | developer, operator | inconveniences (blocks on a SQL-less implementation) | per command, HTTP target or documented storage-tier-only | #4937 (new): CLI commands outside #4878 |
+| 7 | `cleatctl` operator commands with no HTTP route (area 2.5) | operator | misleads | one admin route per command, or declared storage-tier-only in `cli.md` | #4936 (new): cleatctl commands with no HTTP route; prior art #2169, #2679, #3555, #2046 |
 | 8 | plugin `CallContext.DB` is the engine's pool | plugin author | blocks | an operator-supplied plugin handle | #4879 |
-| 9 | the plugin public surface (`PluginDB`, `Migration`, `DatabaseAccess`) is SQL-typed; `pluginapi` is an alias | plugin author | blocks if plugins stay supported | an owner decision on the plugin manifest | #4940 (new); #4879 does not name them |
+| 9 | the plugin public surface (`PluginDB`, `Migration`, `DatabaseAccess`) is SQL-typed; `pluginapi` is an alias | plugin author | blocks if plugins stay supported | an owner decision on the plugin manifest | #4940 (new): plugin public surface is SQL-typed; #4879 does not name them |
 | 10 | operator-doc SQL writes | operator | misleads | classify and label | #4880 |
 | 11 | no guard against a new SQL write in docs or a raw handle in `plugin/` | all | inconveniences | guard tests | #4881 |
-| 12 | reference pages state schema as the semantics; change-feed mechanism on the reference page | developer docs | misleads | label tier material; split change-feed into contract and tier parts | #4939 (new); #4880 covers writes only |
+| 12 | reference pages state schema as the semantics; change-feed mechanism on the reference page | developer docs | misleads | label tier material; split change-feed into contract and tier parts | #4939 (new): reference pages state schema as semantics; #4880 covers writes only |
 | 13 | engine package carries no stability statement | embedder | inconveniences | the statement | #4882 |
-| 14 | black-box suite must not assume tables | developer | blocks conformance | | #4883 |
-| 15 | harness measurements must be API-visible | all | inconveniences | | #4885, #4187 (not read in detail: UNMEASURED) |
+| 14 | black-box suite must not assume tables | developer | blocks conformance | #4883's suite asserts only through HTTP and the SDKs, never through a table | #4883 |
+| 15 | harness measurements must be API-visible | all | inconveniences | none: no leak was located, so this is an unmeasured question (section 4) | #4885, #4187 (not read in detail) |
 | 16 | `sdk-api.md:5` "Four language SDKs"; Python docstring names `generation`; dashboard type declares absent fields | developer | inconveniences | prose edits | none filed: below the cap of what was worth an issue |
-| 17 | tier capability set (owner comment 3) | | | design candidate | out of scope, not filed |
+| 17 | tier capability set (owner comment 3) | | | design candidate | none: out of scope | not filed |
 
 **Tracker searches** (`gh issue list -R cleat-team/cleat --state all --search '<terms> in:title,body' --limit 30`,
 2026-12-11), "none found" meaning zero relevant hits: `WorkflowInstance json response`, `assigned_to API`
@@ -531,5 +538,6 @@ plugin`, `pluginapi PluginDB` (none). #4877 to #4883 are all open.
   `POST /api/definitions` carries everything `cleat deploy` writes; whether `/api/schedules` covers all
   schedule operations; `cleat dev` and `cleat run` (no `openPostgresDB` call was found in them).
 - Whether third-party plugins use `CallContext.DB`.
+- Whether harness measurements (#4885, #4187) depend on tables or engine internals: no leak was located, so no gap row is claimed.
 - `cmd/cleat/docs_do_not_teach_methods_that_do_not_exist_test.go` needs a build and runs only in CI.
 - Nothing was built, run against a database, or deployed.
