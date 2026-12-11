@@ -1075,34 +1075,98 @@ def smoke_log_facts(text, off):
     return facts, evidence
 
 
+def smoke_parse_ins(text):
+    """psql -At -F '|' output of SELECT step, via_batch, xid -> [(int, bool, str)].
+    psql prints a boolean as 't' / 'f', so via_batch = (col == 't'). Any other value raises ValueError: never bool(col) (bool('f') is True)
+    and never col == 'true' (always False)."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("|")
+        if len(parts) != 3 or parts[1] not in ("t", "f"):
+            raise ValueError("unparseable st_smoke_ins row: %r" % line)
+        out.append((int(parts[0]), parts[1] == "t", parts[2]))
+    return out
+
+
+def smoke_parse_fin(text):
+    """SELECT DISTINCT xid, kind -> [(str, str)]; a line without exactly 2 fields raises ValueError."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("|")
+        if len(parts) != 2:
+            raise ValueError("unparseable st_smoke_fin row: %r" % line)
+        out.append((parts[0], parts[1]))
+    return out
+
+
+def smoke_classify(ins_rows, fin_rows):
+    """ins_rows: [(step:int, via_batch:bool, xid:str)] from st_smoke_ins; fin_rows: [(xid:str, kind:str)] from st_smoke_fin, one workflow.
+    A FINALIZE transaction is any xid carrying a workflow_payloads:UPDATE: a done finalize (UPDATE + the done-only event_history DELETE), or a
+    non-done one (UPDATE without the DELETE). Returns, all step counts being DISTINCT steps:
+      audit_steps
+      pre_final_steps, batch_steps, direct_steps   (all three exclude finalize xids)
+      fin_both_xids     xids with both kinds: the done-finalize marker that gates fin_ok
+      fin_non_done_xids xids with UPDATE and no DELETE that also inserted >= 1 row
+      rescued_by_done, rescued_by_non_done_finalize   steps whose ONLY inserts are in a finalize xid of that kind
+    'non_done' means ANY payload-UPDATE xid without the done DELETE. The ready finalize (engine/store_lifecycle.go finalizeWorkflowSegmentInner
+    calls appendEventsInTx for both final statuses; only the DELETE is done-only) is the measured case; the defer-phase failure path
+    (engine/store_defer_phase_failure.go: appendEventsInTx, then UPDATE workflow_payloads in one transaction) lands here too.
+    THE INVARIANT: no per-step event flush shares a transaction with a workflow_payloads UPDATE. Re-read the UPDATE sites with
+    `git grep -n 'UPDATE workflow_payloads' -- engine migrations/postgres ':!*_test.go'`. The split between done and non-done is diagnostic only:
+    A6 uses the total. A DELETE-only xid is NOT finalize."""
+    kinds = {}
+    for xid, kind in fin_rows:
+        kinds.setdefault(xid, set()).add(kind)
+    upd, dele = "workflow_payloads:UPDATE", "event_history:DELETE"
+    fin = {x for x, k in kinds.items() if upd in k}
+    done_x = {x for x in fin if dele in kinds[x]}
+    steps_by_xid = {}
+    for step, _vb, xid in ins_rows:
+        steps_by_xid.setdefault(xid, set()).add(step)
+    all_steps = {st for st, _, _ in ins_rows}
+    pre = {st for st, _, x in ins_rows if x not in fin}
+    batch = {st for st, vb, x in ins_rows if vb and x not in fin}
+    direct = {st for st, vb, x in ins_rows if not vb and x not in fin}
+    rescued = all_steps - pre
+    in_done = {st for x in done_x for st in steps_by_xid.get(x, ())}
+    in_nd = {st for x in fin - done_x for st in steps_by_xid.get(x, ())}
+    return {"audit_steps": len(all_steps), "pre_final_steps": len(pre), "batch_steps": len(batch), "direct_steps": len(direct),
+            "fin_both_xids": len(done_x), "fin_non_done_xids": len([x for x in fin - done_x if x in steps_by_xid]),
+            "rescued_by_done": len(rescued & in_done - in_nd),
+            "rescued_by_non_done_finalize": len(rescued & in_nd - in_done)}
+
+
 def smoke_sql_facts(c, db, rid, outcome):
-    """The audit read, as the superuser. A failed read gives sql_ok False and the error, which becomes UNMEASURED and never 0."""
+    """The audit read, as the superuser. A failed read gives sql_ok False and the error, which becomes UNMEASURED and never 0.
+    The rows are read raw and classified in Python (smoke_classify), so the classification is testable without SQL. Keys kept as before:
+    history_left, event_count, fin_kinds (per-kind row counts), qmd5_by_class, outcome_read_at."""
     if not RUN_ID_RE.match(str(rid or "")):
         return {"sql_ok": False, "sql_error": "run id %r is not a plain identifier; not put into SQL" % (rid,)}
-    # A finalize transaction carries BOTH kinds, the same rule as fin_both_xids below. A transaction with only one (the red run's six steps were
-    # in a transaction that only updated workflow_payloads) is not finalize and must not move a step out of pre_final_steps.
-    F = "(SELECT xid FROM st_smoke_fin WHERE workflow_id = '%s' GROUP BY xid HAVING count(DISTINCT kind) = 2)" % rid
     try:
-        r = c.sql("SELECT count(DISTINCT step), count(DISTINCT step) FILTER (WHERE NOT fin), "
-                  "count(DISTINCT step) FILTER (WHERE via_batch AND NOT fin), count(DISTINCT step) FILTER (WHERE NOT via_batch AND NOT fin) "
-                  "FROM (SELECT step, via_batch, xid IN %s AS fin FROM st_smoke_ins WHERE workflow_id = '%s') s" % (F, rid), db=db).split("|")
+        ins = smoke_parse_ins(c.sql("SELECT step, via_batch, xid FROM st_smoke_ins WHERE workflow_id = '%s'" % rid, db=db))
+        fin = smoke_parse_fin(c.sql("SELECT DISTINCT xid, kind FROM st_smoke_fin WHERE workflow_id = '%s'" % rid, db=db))
         kinds = {}
         for line in c.sql("SELECT kind, count(*) FROM st_smoke_fin WHERE workflow_id = '%s' GROUP BY kind" % rid, db=db).splitlines():
             k, v = line.split("|")
             kinds[k] = int(v)
-        both = int(c.sql("SELECT count(*) FROM (SELECT xid FROM st_smoke_fin WHERE workflow_id = '%s' GROUP BY xid "
-                         "HAVING count(DISTINCT kind) = 2) s" % rid, db=db))
-        by_class = c.sql("SELECT via_batch, xid IN %s, qmd5, count(*) FROM st_smoke_ins WHERE workflow_id = '%s' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"
-                         % (F, rid), db=db).splitlines()
+        by_class = c.sql("SELECT via_batch, xid IN (SELECT xid FROM st_smoke_fin WHERE workflow_id = '%s' AND kind = 'workflow_payloads:UPDATE'), "
+                         "qmd5, count(*) FROM st_smoke_ins WHERE workflow_id = '%s' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3" % (rid, rid), db=db).splitlines()
         ec = c.sql("SELECT event_count FROM workflow_instances WHERE id = '%s'" % rid, db=db)
         left = int(c.sql("SELECT count(*) FROM event_history WHERE workflow_id = '%s'" % rid, db=db))
-        return {"sql_ok": True, "audit_steps": int(r[0]), "pre_final_steps": int(r[1]), "batch_steps": int(r[2]), "direct_steps": int(r[3]),
-                "fin_kinds": kinds, "fin_both_xids": both, "qmd5_by_class": by_class, "event_count": int(ec) if ec != "" else None,
-                "history_left": left, "outcome_read_at": outcome}
+        facts = smoke_classify(ins, fin)
+        facts.update({"sql_ok": True, "fin_kinds": kinds, "qmd5_by_class": by_class, "event_count": int(ec) if ec != "" else None,
+                      "history_left": left, "outcome_read_at": outcome})
+        return facts
     except (Fail, ValueError) as e:
         return {"sql_ok": False, "sql_error": scrub(str(e))[:300]}
 
 
+# Note: A8 proves that the worker's single --db DSN is cleat_app. It would not see a second worker DSN; if one were ever added it would need an
+# application_name tag to be told apart in pg_stat_activity.
 def smoke_role_facts(c, db):
     """Which role the worker's connections ran as. RLS is what #4919's class is about and a superuser (or BYPASSRLS) bypasses it, so a green
     from such a role measures nothing. Worker.start hardcodes cleat_app; this reads what Postgres says rather than trusting that. Read while
@@ -1126,21 +1190,20 @@ def smoke_verdicts(f, n, expected_events):
     entered batch mode; A7 is what catches a change that logs "entered" and routes the writes elsewhere. A7 counts steps and not rows per
     transaction, because a single run yields one event per batch.
 
-    The finalize marker is "a transaction that carries both an event_history DELETE and a workflow_payloads UPDATE". That is the `done`
-    finalize's signature; a compaction transaction (DELETE event_history, then UPDATE workflow_payloads) has it too, but it inserts no event
-    rows, so it can never move a step out of pre_final_steps. A flush transaction updates neither table, so a flush is never classed as
-    finalize; if something ever did, pre_final_steps could only fall, which is a loud A6 FAIL and never a false pass.
+    The finalize marker is "a transaction that carries a workflow_payloads UPDATE" (see smoke_classify). A done finalize also deletes the
+    history; a ready (suspend) finalize appends events and updates the payload but does not delete, so it is a rescue too. A flush transaction
+    updates neither table, so a flush is never classed as finalize; if something ever did, pre_final_steps could only fall, which is a loud A6
+    FAIL and never a false pass.
 
-    THE INVARIANT A6 RESTS ON: no event-insert flush shares a transaction with BOTH an event_history DELETE and a workflow_payloads UPDATE (READ,
-    plan review round 2; 4/4 green runs read pre_final_steps == 3000). A future engine change that co-locates a batch commit with a finalize
-    would turn A6 red on a healthy engine; the fix then is this classifier, not the assertion."""
+    THE INVARIANT A6 RESTS ON: no per-step event flush shares a transaction with a workflow_payloads UPDATE. A future engine change that
+    co-locates a batch commit with one would turn A6 red on a healthy engine; the fix then is this classifier, not the assertion."""
     out = f.get("outcome")
     res = f.get("result") if isinstance(f.get("result"), dict) else None
     log_ok = f.get("log_ok", True)
     sql_ok = f.get("sql_ok", False)
     done = out == "done"
     fin_ok = (not done) or f.get("fin_both_xids", 0) >= 1
-    pre = "[outcome=%s fin_both_xids=%s audit_rows=%s]" % (out, f.get("fin_both_xids"), f.get("audit_steps"))
+    pre = "[outcome=%s fin_both_xids=%s fin_non_done_xids=%s audit_rows=%s]" % (out, f.get("fin_both_xids"), f.get("fin_non_done_xids"), f.get("audit_steps"))
     rows = []
 
     def row(i, name, status, detail, pre_=pre):
@@ -1176,7 +1239,8 @@ def smoke_verdicts(f, n, expected_events):
             "audit_steps=%s event_count=%s expected=%s" % (a, ec, expected_events), pre)
         pf = f["pre_final_steps"]
         row("A6", "every step written during the run, none rescued by finalize", "PASS" if pf == expected_events else "FAIL",
-            "pre_final_steps=%s expected=%s rescued=%s" % (pf, expected_events, a - pf), pre)
+            "pre_final_steps=%s expected=%s rescued=%s (done=%s non_done_finalize=%s)"
+            % (pf, expected_events, a - pf, f.get("rescued_by_done"), f.get("rescued_by_non_done_finalize")), pre)
         bs = f["batch_steps"]
         row("A7", "the batch path itself committed rows", "PASS" if bs >= 1 else "FAIL",
             "batch_steps=%s direct_steps=%s" % (bs, f.get("direct_steps")), pre)
@@ -1245,11 +1309,13 @@ def smoke_batch(a):
     try:
         wasm, wsha, wbytes = build_artifacts()
         wbin = worker_binary_info()
+        facts["worker_binary"] = wbin
         say("worker binary: sha256=%s vcs.revision=%s vcs.modified=%s" % (wbin.get("sha256"), wbin.get("vcs_revision"), wbin.get("vcs_modified")))
         c = Container(suffix)
         c.start()
         digest = sh(["docker", "image", "inspect", "--format", "{{index .RepoDigests 0}}", PG_IMAGE]).stdout.strip()
         say("container %s (%s), image %s, port %s" % (c.name, c.cid[:12], digest or PG_IMAGE, c.port))
+        facts["pg_image_digest"] = digest
         wargs = ["--batch-flush-enter-rate", "1"] + a.worker_arg
         w = Worker(c, db, wargs, logpath)
         w.prepare()
@@ -1308,9 +1374,11 @@ def smoke_batch(a):
             facts["log_error"] = str(e)
         facts.update(smoke_sql_facts(c, db, rid, outcome))
         facts.update(smoke_role_facts(c, db))
-        facts["worker_binary"] = wbin
-        facts["show_synchronous_commit"] = c.sql("SHOW synchronous_commit")
-        facts["show_shared_preload_libraries"] = c.sql("SHOW shared_preload_libraries")
+        try:
+            facts["show_synchronous_commit"] = c.sql("SHOW synchronous_commit")
+            facts["show_shared_preload_libraries"] = c.sql("SHOW shared_preload_libraries")
+        except Fail as e:
+            facts["show_error"] = scrub(str(e))[:200]
         w.stop()
         rows = smoke_verdicts(facts, a.n, expected)
         exit_code = smoke_exit(rows)
@@ -1726,18 +1794,49 @@ def self_test():
     class _NoSQL:  # a container that must not be asked anything
         def sql(self, *a, **k):
             raise AssertionError("sql reached with a bad run id")
-    class _Rec:  # records every statement; answers just enough for smoke_sql_facts to run
+    class _Rec:  # records every statement; answers the raw-row reads with fixture rows
         def __init__(self):
             self.q = []
 
         def sql(self, q, **k):
             self.q.append(q)
-            return "0|0|0|0" if q.startswith("SELECT count(DISTINCT step)") else ("" if "GROUP BY kind" in q or "GROUP BY 1, 2, 3" in q else "0")
+            if q.startswith("SELECT step, via_batch, xid"):
+                return "1|f|10\n2|t|11\n3|t|12\n"
+            if q.startswith("SELECT DISTINCT xid, kind"):
+                return "12|workflow_payloads:UPDATE\n12|event_history:DELETE\n"
+            if "GROUP BY kind" in q:
+                return "workflow_payloads:UPDATE|1\nevent_history:DELETE|2\n"
+            return "" if "GROUP BY 1, 2, 3" in q else "0"
     rec = _Rec()
-    smoke_sql_facts(rec, "db", "0b9f3c1e-5d2a-4f61-8a77-1c2d3e4f5a6b", "done")
-    eq("the finalize set needs BOTH kinds in every query that uses it",
-       [("HAVING count(DISTINCT kind) = 2" in q) for q in rec.q if "xid IN" in q], [True] * len([q for q in rec.q if "xid IN" in q]))
-    eq("two queries use the finalize set", len([q for q in rec.q if "xid IN" in q]), 2)
+    got = smoke_sql_facts(rec, "db", "0b9f3c1e-5d2a-4f61-8a77-1c2d3e4f5a6b", "done")
+    eq("sql facts success path", (got["sql_ok"], got["audit_steps"], got["pre_final_steps"], got["batch_steps"], got["direct_steps"],
+                                  got["rescued_by_done"], got["fin_both_xids"]), (True, 3, 2, 1, 1, 1, 1))
+    eq("sql facts keep fin_kinds counts", got["fin_kinds"], {"workflow_payloads:UPDATE": 1, "event_history:DELETE": 2})
+    eq("sql facts keep history_left", got["history_left"], 0)
+    # smoke_classify fixtures
+    U, D = "workflow_payloads:UPDATE", "event_history:DELETE"
+    cl = smoke_classify([(i, False, "520") for i in range(2347)] + [(i, True, "3da") for i in range(2347, N)], [("9", U), ("9", D)])
+    eq("classify (a) healthy green", (cl["pre_final_steps"], cl["batch_steps"], cl["direct_steps"], cl["fin_both_xids"], cl["rescued_by_done"],
+                                      cl["rescued_by_non_done_finalize"]), (N, 653, 2347, 1, 0, 0))
+    cl = smoke_classify([(i, False, "520") for i in range(139)] + [(i, False, "420") for i in range(139, 145)], [("420", U)])
+    eq("classify (b) red shape", (cl["pre_final_steps"], cl["rescued_by_non_done_finalize"], cl["rescued_by_done"], cl["fin_non_done_xids"]), (139, 6, 0, 1))
+    cl = smoke_classify([(i, False, "9") for i in range(N)], [("9", U), ("9", D)])
+    eq("classify (c) engine mutant", (cl["pre_final_steps"], cl["rescued_by_done"], cl["fin_both_xids"]), (0, N, 1))
+    cl = smoke_classify([(i, False, "5") for i in range(5)], [("5", D)])
+    eq("classify (d) DELETE-only is not finalize", (cl["pre_final_steps"], cl["direct_steps"], cl["fin_non_done_xids"], cl["fin_both_xids"]), (5, 5, 0, 0))
+    cl = smoke_classify([(1, False, "5"), (1, False, "9"), (2, False, "9")], [("9", U), ("9", D)])
+    eq("classify (e) written directly and again in finalize", (cl["audit_steps"], cl["pre_final_steps"], cl["direct_steps"], cl["rescued_by_done"]), (2, 1, 1, 1))
+    # row parsers: the t/f conversion is tested where it happens
+    cl = smoke_classify(smoke_parse_ins("1|t|100\n2|f|101\n"), [])
+    eq("parse p1 f is direct", (cl["batch_steps"], cl["direct_steps"]), (1, 1))
+    for badrow in ("1|true|100", "1|t"):
+        try:
+            smoke_parse_ins(badrow)
+            raised = False
+        except ValueError:
+            raised = True
+        eq("parse p2 %r raises" % badrow, raised, True)
+    eq("parse p3 fin", smoke_parse_fin("100|workflow_payloads:UPDATE\n"), [("100", "workflow_payloads:UPDATE")])
     eq("bad run id makes every SQL fact UNMEASURED", smoke_sql_facts(_NoSQL(), "db", "x'; --", "done")["sql_ok"], False)
     # The image: a pure function, so it holds however the shell is set up.
     eq("image default", pg_image_from({}), "postgres:17")

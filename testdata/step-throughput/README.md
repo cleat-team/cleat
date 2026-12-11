@@ -75,8 +75,9 @@ record each first insert, the statement text it came from, and its transaction i
 re-inserts the whole segment in its own transaction and sets `event_count` to the highest step + 1, so
 `audit_steps == event_count == n` holds even where no per-step write succeeded. A5 proves what finalize guarantees
 anyway. A6 proves the per-step paths wrote every step before finalize; A7 proves the batch path was one of them. A
-finalize transaction is the one carrying both an `event_history` DELETE and a `workflow_payloads` UPDATE; one carrying only
-one of them is not, and a step written there still counts as written during the run.
+finalize transaction is any transaction carrying a `workflow_payloads` UPDATE: a `done` finalize also deletes the history, and a
+`ready` (suspend) finalize appends events and updates the payload without the DELETE, so it is a rescue too. A transaction with
+only a DELETE is not finalize.
 
 **A7 keys on the batch statement's text** (`SMOKE_BATCH_MARKERS`: `jsonb_populate_recordset`, and `batch_flush_events`
 for a flush routed through the stored function). A rewrite of that statement that carries neither turns A7 **red, not
