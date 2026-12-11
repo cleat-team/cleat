@@ -337,13 +337,35 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: multidb
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - name: Setup Go
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # Java and Gradle on EVERY shard, because `./engine` is selected by test
@@ -353,11 +375,13 @@ jobs:
       # Java in this job at all is in this file's history (cleat#352, #474); the
       # setup-gradle cache is what took the cold fetch off the common path.
       - name: Setup Java
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
       - name: Setup Gradle
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: gradle/actions/setup-gradle@v6
 
       # THE SELECTION IS DERIVED AND THEN ASSERTED, not trusted. A `-run` that
@@ -366,6 +390,7 @@ jobs:
       # thing that separates them, and the listing this step writes is what the
       # aggregate diffs the union against.
       - name: Select this shard's tests
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         id: shard
         env:
           SHARD: ${{ matrix.shard }}
@@ -411,6 +436,7 @@ jobs:
           echo "shard $SHARD of $SHARDS: $count of $total engine tests"
 
       - name: Run tests
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         shell: bash
         env:
           SHARD_COUNT: ${{ steps.shard.outputs.count }}
@@ -443,7 +469,7 @@ jobs:
       # `tee -a` so the shard uploads one report and the aggregate's union stays a
       # single `cat` over one file per shard.
       - name: Run the testutil and migration suites
-        if: matrix.shard == 1
+        if: ${{ (matrix.shard == 1) && steps.ci_paths.outputs.run != 'false' }}
         shell: bash
         run: |
           set -o pipefail
@@ -454,8 +480,14 @@ jobs:
       # on disk and a live MySQL, which only this job has -- so it stays on one
       # shard rather than being divided.
       - name: MySQL baseline supplementary known-positives
-        if: matrix.shard == 1
+        if: ${{ (matrix.shard == 1) && steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-mysql-baseline-positives.sh
+
+      - name: Path classifier skip marker
+        if: ${{ steps.ci_paths.outputs.run == 'false' }}
+        env:
+          VERDICT: ${{ steps.ci_paths.outputs.verdict }}
+        run: printf '%s %s %s skipped\n%s\n' 'mysql' '${{ matrix.shard }}' '${{ strategy.job-total }}' "$VERDICT" > classifier-skip.txt
 
       - name: Upload this shard's report
         if: always()
@@ -473,6 +505,7 @@ jobs:
             shard-tests.txt
             all-tests.txt
             shard-id.txt
+            classifier-skip.txt
           retention-days: 30
 
   test-mysql-summary:
@@ -512,11 +545,16 @@ jobs:
             exit 1
           fi
 
+      - name: Shards' path verdict
+        id: shard_paths
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"
+
       # The two failures a derived split can have that no green shard can see: a
       # test on no shard (runs nowhere) and a test on two (runs twice, and its
       # skip-budget line is charged twice).
       - name: The three shards together are every test in ./engine
-        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.shard_paths.outputs.mode != 'skipped' }}
         run: |
           set -euo pipefail
           # LAYOUT-INDEPENDENT, identity from a FILE (cleat#3955): one artifact
@@ -556,7 +594,7 @@ jobs:
       # ./migration/... are on shard 1 only, and a shard-1 selection that broke
       # would otherwise report green with those packages simply absent.
       - name: The union also ran the testutil and migration packages
-        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.shard_paths.outputs.mode != 'skipped' }}
         run: |
           set -euo pipefail
           find shards -name test-report.json -exec cat {} + > test-report.json
@@ -574,7 +612,7 @@ jobs:
       # shard sees only part of them. Line-delimited `go test -json` with disjoint
       # slices, so `cat` IS the union.
       - name: Skip budget
-        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.shard_paths.outputs.mode != 'skipped' }}
         run: |
           set -euo pipefail
           if [ ! -s test-report.json ]; then
@@ -656,20 +694,43 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: multidb
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       # Per shard, because each shard gets its OWN container -- that is what
       # keeps `-p 1`'s isolation true by construction rather than by argument
       # (the suite in this job touches this `cleat` database directly).
       - name: Create cleat database
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           docker exec $(docker ps -q --filter "ancestor=mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89") /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -C -Q "CREATE DATABASE cleat"
 
       - name: Setup Go
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # On EVERY shard, not just shard 1: `TestJavaExportsTheDeferRunner` is
@@ -678,11 +739,13 @@ jobs:
       # test into a skip on the other two, silently -- the shape this job's
       # skip budget exists to catch, arriving through a sharding edit.
       - name: Setup Java
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
       - name: Setup Gradle
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: gradle/actions/setup-gradle@v6
 
       # Shard 1 only: this is a guard, not a share of the work. It builds a
@@ -692,7 +755,7 @@ jobs:
       # empty database is per shard, so running it three times would be correct
       # and merely wasteful.
       - name: Verify the committed MSSQL baseline is a fresh emit
-        if: matrix.shard == 1
+        if: ${{ (matrix.shard == 1) && steps.ci_paths.outputs.run != 'false' }}
         run: |
           CONTAINER=$(docker ps -q --filter "ancestor=mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89")
           docker exec "$CONTAINER" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -C \
@@ -710,6 +773,7 @@ jobs:
       # thing that separates them, and the listing this step writes is what the
       # aggregate diffs the union against.
       - name: Select this shard's tests
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         id: shard
         env:
           SHARD: ${{ matrix.shard }}
@@ -756,6 +820,7 @@ jobs:
           echo "shard $SHARD of $SHARDS: $count of $total engine tests"
 
       - name: Run tests
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         shell: bash
         env:
           SHARD_COUNT: ${{ steps.shard.outputs.count }}
@@ -790,12 +855,18 @@ jobs:
       # than it divides. `tee -a` so the shard uploads one report and the
       # aggregate's union stays a single `cat` over one file per shard.
       - name: Run the testutil and migration suites
-        if: matrix.shard == 1
+        if: ${{ (matrix.shard == 1) && steps.ci_paths.outputs.run != 'false' }}
         shell: bash
         run: |
           set -o pipefail
           go test -count=1 -p 1 -timeout=1800s -json \
             ./engine/testutil ./migration/... 2>&1 | tee -a test-report.json
+
+      - name: Path classifier skip marker
+        if: ${{ steps.ci_paths.outputs.run == 'false' }}
+        env:
+          VERDICT: ${{ steps.ci_paths.outputs.verdict }}
+        run: printf '%s %s %s skipped\n%s\n' 'mssql' '${{ matrix.shard }}' '${{ strategy.job-total }}' "$VERDICT" > classifier-skip.txt
 
       - name: Upload this shard's report
         if: always()
@@ -811,6 +882,7 @@ jobs:
             shard-tests.txt
             all-tests.txt
             shard-id.txt
+            classifier-skip.txt
           retention-days: 30
 
   test-mssql-summary:
@@ -848,11 +920,16 @@ jobs:
             exit 1
           fi
 
+      - name: Shards' path verdict
+        id: shard_paths
+        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        run: python3 scripts/ci-path-groups.py shards shards --github-output "$GITHUB_OUTPUT"
+
       # The two failures a derived split can have that no green shard can see:
       # a test on no shard (runs nowhere) and a test on two (runs twice, and its
       # skip-budget line is charged twice).
       - name: The three shards together are every test in ./engine
-        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.shard_paths.outputs.mode != 'skipped' }}
         run: |
           set -euo pipefail
           # LAYOUT-INDEPENDENT, identity from a FILE (cleat#3955): one artifact
@@ -892,7 +969,7 @@ jobs:
       # ./migration/... are on shard 1 only, and a shard-1 selection that broke
       # would otherwise report green with those 48.6s simply absent.
       - name: The union also ran the testutil and migration packages
-        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.shard_paths.outputs.mode != 'skipped' }}
         run: |
           set -euo pipefail
           find shards -name test-report.json -exec cat {} + > test-report.json
@@ -910,7 +987,7 @@ jobs:
       # shard sees only part of them. Line-delimited `go test -json` with
       # disjoint slices, so `cat` IS the union.
       - name: Skip budget
-        if: always() && (needs.edit-gate.outputs.skip != 'true')
+        if: ${{ (always() && (needs.edit-gate.outputs.skip != 'true')) && steps.shard_paths.outputs.mode != 'skipped' }}
         run: |
           set -euo pipefail
           if [ ! -s test-report.json ]; then
@@ -1010,18 +1087,41 @@ jobs:
       CLEAT_TEST_MYSQL: root:cleat@tcp(127.0.0.1:3306)/cleat?tls=false&parseTime=true
       CLEAT_TEST_MSSQL: sqlserver://sa:CleatTest123!@127.0.0.1:1433?database=cleat
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: multidb
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - name: Setup Go
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # --self-test first: it needs no database, and it is the only thing that
       # exercises the floor's REFUSING case, which a passing real run never does.
       - name: Self-test the PostgreSQL baseline verifier's floor
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: python3 scripts/verify-postgres-baseline.py --self-test
 
       # The committed PostgreSQL baseline is a claim about the PROCESS -- "these
@@ -1067,6 +1167,7 @@ jobs:
       # already pinned in six places that Lint requires to move together; a seventh
       # here would be a site nothing checks, and it would break on the next bump.
       - name: Verify the committed PostgreSQL baseline is a fresh emit
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           CONTAINER=$(docker ps -q --filter "publish=5432")
           test -n "$CONTAINER" || { echo "no container publishing 5432"; exit 1; }
@@ -1079,10 +1180,12 @@ jobs:
             --committed migrations/postgres
 
       - name: Create cleat database on MSSQL
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           docker exec $(docker ps --filter "ancestor=mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89" -q) /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -C -Q "CREATE DATABASE cleat"
 
       - name: Run plugin migration tests
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -o pipefail
           go test -count=1 -p 1 -timeout=600s -json -run TestPluginMigrations ./engine/... 2>&1 | tee migration-test-report.json
@@ -1091,7 +1194,7 @@ jobs:
       # means the filtered step above genuinely exercised every dialect
       # rather than a dialect's arm quietly skipping under an unfiltered "ok".
       - name: Skip budget (plugin migration tests)
-        if: always()
+        if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-skip-budget.sh multi-db/plugin-migrations migration-test-report.json
 
       # Unfiltered, and -p 1. cleat#1203.
@@ -1115,6 +1218,7 @@ jobs:
       # concurrently against one server delete each other's fixtures mid-test.
       # That serialisation is part of the 31s above, not an addition to it.
       - name: Run plugin behavioral tests (all backends)
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -o pipefail
           go test -count=1 -p 1 -timeout=900s -json ./plugins/... 2>&1 | tee plugins-test-report.json
@@ -1127,7 +1231,7 @@ jobs:
       # or SQL Server DSN). The per-package -v step below is a convenience
       # once this exists, not the only evidence.
       - name: Skip budget (plugin behavioral tests)
-        if: always()
+        if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-skip-budget.sh multi-db/plugins plugins-test-report.json
 
       # A NARROW, ADDITIONAL step -- not a replacement for the unfiltered run
@@ -1170,6 +1274,7 @@ jobs:
       #   go test ./plugins/eventtriggers/... ./plugins/webhookingest/... -list \
       #     '^Test(AwaitEvent|ClaimQuery|Version7|ClaimOrRegisterAwaiter|ACorrelationKeyFieldMismatch)'
       - name: Verify the oldest-first and lock claim tests ran (not skipped) per dialect
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: go test -count=1 -v -run '^Test(AwaitEvent|ClaimQuery|Version7|ClaimOrRegisterAwaiter|ACorrelationKeyFieldMismatch)' ./plugins/eventtriggers/... ./plugins/webhookingest/...
 
   # -------------------------------------------------------------------------
@@ -1244,13 +1349,35 @@ jobs:
       CLEAT_CRASH_MYSQL: "root:cleat@tcp(127.0.0.1:3306)/cleat?tls=false&parseTime=true&multiStatements=true"
       CLEAT_CRASH_MSSQL: "sqlserver://sa:CleatTest123!@127.0.0.1:1433?database=cleat"
     steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: crash
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
       - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
 
       - name: Setup Go
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
 
       # CGO stays at its default (on). The harness builds cleat-worker itself,
@@ -1262,6 +1389,7 @@ jobs:
       # CLEAT_CRASH_DB and Fatals without it, deliberately. It selects the
       # parent and its four dialect subtests; re-derive with -list.
       - name: Run the shutdown scenarios on MySQL and SQL Server
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
         run: |
           set -o pipefail
           go test -count=1 -timeout=900s -json ./tests/crash/ -run TestShutdownScenariosOnMySQLAndMSSQL 2>&1 | tee test-report.json
@@ -1272,5 +1400,5 @@ jobs:
       # names in ci.yml's PostgreSQL-only crash matrix, where all four skip by
       # design. Budgeted at 0 here for exactly that reason.
       - name: Skip budget
-        if: always()
+        if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-skip-budget.sh multi-db/crash-shutdown test-report.json
