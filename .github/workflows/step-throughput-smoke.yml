@@ -1,0 +1,82 @@
+# ---------------------------------------------------------------------------
+# Step-throughput batch-mode smoke (cleat#4919)
+#
+# testdata/step-throughput/run.py --smoke batch: one stock worker as the
+# non-superuser app role, forced into adaptive batch mode with
+# --batch-flush-enter-rate 1, and one 3000-step run. It asserts the run
+# completes, every step was written during the run (not rescued by finalize)
+# with at least one through the batch path, and the worker logs no
+# `cleat.tenant_id is not set` and no `retrying event flush`.
+#
+# It exists because the step-throughput benchmark found a batch-mode refusal
+# (cleat#4919) that no CI job reached: batch mode starts above 500 steps/s,
+# and every test of the batch statements ran on the RLS-exempt owner
+# connection.
+#
+# Deliberately not a merge gate: it has no pull_request or push trigger, so it
+# is not a required context and does not run on a PR. It runs nightly and on
+# demand.
+# ---------------------------------------------------------------------------
+name: Step Throughput Batch Smoke
+
+on:
+  schedule:
+    - cron: "40 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  batch-smoke:
+    name: Batch-mode smoke (PostgreSQL 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # One container of the script's own, started with `docker run`; the
+      # script reads this variable so CI and a local run use the same image.
+      # Resolved with `docker buildx imagetools inspect
+      # mirror.gcr.io/library/postgres:17` (index digest; version 17.12).
+      ST4885_PG_IMAGE: mirror.gcr.io/library/postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+      CLEW_SESSION: ci
+    steps:
+      # runner.temp is not available in jobs.<id>.env, but RUNNER_TEMP is in a
+      # step's environment, and run.py keeps everything under $TMPDIR/st4885.
+      - name: Point TMPDIR at the runner's temp directory
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      - name: Build the worker and the CLI
+        run: |
+          mkdir -p "$TMPDIR/st4885/bin"
+          go build -o "$TMPDIR/st4885/bin/cleat-worker" ./cmd/cleat-worker
+          go build -o "$TMPDIR/st4885/bin/cleat" ./cmd/cleat
+
+      # The verdict function decides this lane's colour, and nothing else in
+      # the tree runs it. Its fixtures need no Docker and no worker.
+      - name: Smoke self-test
+        run: python3 testdata/step-throughput/run.py --self-test
+
+      - name: Batch-mode smoke
+        run: python3 testdata/step-throughput/run.py --smoke batch
+
+      # Only the scrubbed copy: run.py replaces every credential it minted
+      # in it, and the raw worker.log is not covered by that.
+      - name: Upload the scrubbed worker log and the smoke row
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: step-throughput-batch-smoke
+          path: |
+            ${{ runner.temp }}/st4885/smoke-*/worker.scrubbed.log
+            ${{ runner.temp }}/st4885/smoke.jsonl
+          if-no-files-found: warn

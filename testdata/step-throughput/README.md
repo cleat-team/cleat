@@ -47,3 +47,53 @@ One container named `cleat-st4885-pg-<suffix>-<8 hex>` (`<suffix>` is `$CLEW_SES
 `postgres:17`, published on `127.0.0.1:<ephemeral>`, no memory cap. It is removed with `docker rm -f -v` on every exit
 path. One `cleat-worker` process at a time, started and stopped by pid. It never uses `pkill` and never touches a
 container it did not start.
+
+## Batch-mode smoke (cleat#4919)
+
+    python3 testdata/step-throughput/run.py --smoke batch      # its own container; exit 0 / 1 / 2 as below
+
+One stock `cleat-worker` as `cleat_app` with `--batch-flush-enter-rate 1`, which forces adaptive batch mode within the
+first second at any workload speed, and one 3000-step run. It is a regression test, not a measurement: it records no
+benchmark row, ignores `--role`, and writes one JSON row to `$TMPDIR/st4885/smoke.jsonl` (`--out` overrides it; the
+committed `raw.jsonl` is refused). Its worker log is scanned from the byte offset of the start request, so nothing the
+worker did before the run counts. Eight assertions, each printed with its preconditions in brackets:
+
+| id | asserts | fails when |
+|---|---|---|
+| A1 | the run completed | the outcome is not `done`, or the result lacks `steps == n`, or carries `error` |
+| A2 | **batch mode was entered** (the `adaptive flusher entered batch mode` line is present) | it never is: a smoke that passes without entering the mode is worthless |
+| A3 | no `cleat.tenant_id is not set` anywhere in the run's log | any line carries it |
+| A4 | no `retrying event flush`, no event-write failure line | any of `P4A_WRITE` or `adaptive flush failed` appears |
+| A5 | row count: `event_history` held every step (`audit_steps == event_count == n`) | either differs |
+| A6 | every step was written **during the run**, none rescued by finalize | `pre_final_steps != n` |
+| A7 | the **batch path itself** committed at least one step | `batch_steps == 0` |
+| A8 | the worker's connections ran as `cleat_app`, which is neither a superuser nor `BYPASSRLS` (a superuser bypasses the RLS this smoke exists to exercise) | no connection as `cleat_app`, or either attribute is set |
+
+**Why A5 is not enough.** `finalize_workflow_status` deletes a finished run's `event_history`, so the rows cannot be
+counted afterwards; the smoke installs `AFTER INSERT/DELETE/UPDATE` triggers in **its own scratch database only** that
+record each first insert, the statement text it came from, and its transaction id. And on a `done` run finalize
+re-inserts the whole segment in its own transaction and sets `event_count` to the highest step + 1, so
+`audit_steps == event_count == n` holds even where no per-step write succeeded. A5 proves what finalize guarantees
+anyway. A6 proves the per-step paths wrote every step before finalize; A7 proves the batch path was one of them. A
+finalize transaction is the one carrying both an `event_history` DELETE and a `workflow_payloads` UPDATE; one carrying only
+one of them is not, and a step written there still counts as written during the run.
+
+**A7 keys on the batch statement's text** (`SMOKE_BATCH_MARKERS`: `jsonb_populate_recordset`, and `batch_flush_events`
+for a flush routed through the stored function). A rewrite of that statement that carries neither turns A7 **red, not
+silently green**; update the marker list then, to text only that statement carries.
+
+The smoke prints, and records in its row, which `cleat-worker` binary it tested (sha256 and the `vcs.revision` / `vcs.modified` stamp
+from `go version -m`): `run.py`'s own checkout commit says nothing about a binary built from another tree.
+
+The triggers cost one extra INSERT per row, so the smoke's timings mean nothing and must not be quoted. Batch mode
+flaps under this configuration (the exit rate stays at its default), so a run writes some steps through each path; the
+counts per path are recorded, not bounded.
+
+Exit status: `0` every assertion PASS, `1` a FAIL or a harness failure, `2` an assertion UNMEASURED (the audit read
+failed, a precondition such as the finalize marker did not hold, or the log was unreadable) or a gate refused. A
+`done` run needs the finalize marker to have fired before A5, A6 and A7 can say anything; without it they are
+UNMEASURED, never PASS.
+
+`ST4885_PG_IMAGE` overrides the PostgreSQL image (default `postgres:17`); the scheduled workflow
+(`.github/workflows/step-throughput-smoke.yml`, nightly and on demand, not a merge gate) pins a digest through it.
+`run.py --self-test` holds the verdict fixtures, one per FAIL row, and the workflow runs it before the smoke.
