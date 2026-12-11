@@ -162,6 +162,8 @@ RULES: List[Tuple[List[str], FrozenSet[str], str]] = [
      "a test or manifest outside .github/workflows reads this file"),
     ([".github/workflows/**"], NONE,
      "defines no job these groups run"),
+    (["docs/tutorials/python-quick-start.md"], frozenset({"examples"}),
+     "check-python-quick-start-outside-checkout.sh builds this page's hello.py in build-documented-examples"),
     (DOC_PATTERNS, NONE,
      "docs; engine and migration tests that read them also run ungated in Tier 1 / Tier 2"),
 ]
@@ -329,7 +331,7 @@ def classify_paths(group: str, paths: List[str], compiled=None) -> Tuple[bool, s
         n, groups, why = match_rule(p, compiled)
         rule = "rule %d" % n if n else "catch-all"
         hit = group in groups
-        rows.append("  %-3s %s <- %s (%s)" % ("RUN" if hit else "-", p, rule, why))
+        rows.append("  %-3s %s <- %s (%s)" % ("RUN" if hit else "-", esc(p), rule, why))
         if hit and first_hit is None:
             first_hit = (p, rule, why)
     if first_hit:
@@ -354,6 +356,8 @@ def classify(args) -> int:
         try:
             payload = json.load(open(ep, encoding="utf-8"))
         except (OSError, ValueError):
+            payload = {}
+        if not isinstance(payload, dict):
             payload = {}
 
     def finish(run: bool, verdict: str, rc: int, rows: Iterable[str] = ()) -> int:
@@ -423,7 +427,7 @@ def shards(args) -> int:
         return 0
     if ran or len(totals) != 1 or skipped != next(iter(totals)):
         print("::error::the shards disagree about the path verdict: %d ran, %d skipped "
-              "(totals %s) -- re-run the workflow" % (ran, skipped, sorted(totals)))
+              "(totals %s) -- Re-run all jobs (re-running only the failed jobs keeps the same shard markers)" % (ran, skipped, sorted(totals)))
         return 1
     _emit(args.github_output, "mode", "skipped")
     print("shards: every shard was skipped by the path classifier (%d of %d)" % (skipped, skipped))
@@ -586,6 +590,8 @@ def fold_if(val):
         return val
     wrapped = val.strip().startswith("${{")
     e = strip_expr(val)
+    if re.search(r"\b(?:true|false)\b", re.sub(r"'[^']*'", "''", e)):
+        raise ValueError("fold_if: a bare true/false literal in %r would be folded away" % e)
     e = e.replace("needs.edit-gate.outputs.skip != 'true'", "true")
     e = e.replace("needs.edit-gate.outputs.skip == 'true'", "false")
     prev = None
@@ -749,7 +755,7 @@ def _check_gated_job(wfname: str, jid: str, job: dict, group: str, is_shard: boo
     steps = _steps(job)
     if not steps:
         return ["%s: no steps" % where]
-    k = 1 if EDIT_SKIP_TRUE in _if(steps[0]) and EDIT_SKIP_TRUE in str(steps[0].get("if", "")) else 0
+    k = 1 if EDIT_SKIP_TRUE in _if(steps[0]) else 0
     if len(steps) <= k:
         return f + ["%s: no steps after the sentinel" % where]
     c = steps[k]
@@ -971,8 +977,12 @@ def _run_classify(tmp: str, group: str, event: str, files: Optional[List[str]] =
 
 
 def self_test() -> int:
+    with tempfile.TemporaryDirectory(prefix="ci-path-groups-selftest-") as tmp:
+        return _self_test(tmp)
+
+
+def _self_test(tmp: str) -> int:
     t = _T()
-    tmp = tempfile.mkdtemp(prefix="ci-path-groups-selftest-")
 
     def one(name, group, files, want_run, want_rc=0, text=None, event="pull_request", **kw):
         rc, o, so = _run_classify(tmp, group, event, files, **kw)
@@ -995,6 +1005,9 @@ def self_test() -> int:
     for p in ["README.md", "LICENSE"]:
         one("%s -> release runs" % p, "release", [p], True)
         one("%s -> multidb skips" % p, "multidb", [p], False)
+    one("python quick start -> examples runs", "examples", ["docs/tutorials/python-quick-start.md"], True)
+    one("python quick start -> multidb skips", "multidb", ["docs/tutorials/python-quick-start.md"], False)
+    one("another docs page -> examples skips", "examples", ["docs/tutorials/other.md"], False)
     one("ci.yml -> runs", "crash", [".github/workflows/ci.yml"], True)
     one("typescript-tier2.yml -> examples runs", "examples", [".github/workflows/typescript-tier2.yml"], True)
     one("typescript-tier2.yml -> multidb skips", "multidb", [".github/workflows/typescript-tier2.yml"], False)
@@ -1163,7 +1176,7 @@ def _wiring_fixtures(t: _T, tmp: str) -> None:
         s = d["jobs"]["test-mssql"]["steps"]
         for st in s:
             if _sname(st) == "Run the migrations and the engine suite" or "if" in st and RUN_NOT_FALSE in st["if"]:
-                st["if"] = st["if"].replace(RUN_NOT_FALSE, "true")
+                st["if"] = st["if"].replace(RUN_NOT_FALSE, "github.run_id != ''")
                 break
     mutated("wiring: a gated step lacking its gate is named", edit_wf("multi-db-ci.yml", drop_gate), "is not gated")
 
