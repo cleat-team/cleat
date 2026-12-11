@@ -381,6 +381,12 @@ func (e *eventWriteBoundEnv) runCycles(t *testing.T, w *Worker, id string, n, ma
 			// and wantSideEffects admits it instead of betting against it (cleat#4917).
 			time.Sleep(time.Until(prevAfter.Add(350 * time.Millisecond)))
 		}
+		// This worker has no heartbeat loop, so nothing advances lastHeartbeatOK, which is seeded at the worker's start. A run that outlasts
+		// reclaimAfter() would then be presumed lost, and the cleanup defer's DurableCall (a fresh call) would be refused and record nothing
+		// (callRecordsNothingHeartbeat): the finished run's total would read 1 short, by wall time and not by anything this test measures
+		// (MEASURED 2026-12-11 under CPU load: interleaved read 81 where an unloaded run read 82; with this line, see the PR body). The
+		// real heartbeat loop does this on every tick.
+		w.lastHeartbeatOK.Store(time.Now().UnixNano())
 		wf := claimOne(t, ctx, e.store, w.id, id)
 		if wf.WriteFailureSuspends == nil {
 			t.Fatalf("cycle %d: the claim did not read the counter", k)
