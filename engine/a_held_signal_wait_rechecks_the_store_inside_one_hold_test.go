@@ -85,21 +85,29 @@ func signalSet(t *testing.T, mut func(*ResidencyConfig)) (*ResidentSet, *fakeRes
 	})), clock
 }
 
-func TestASignalWaitIsHeldOnlyWithARecheckAndAnInterval(t *testing.T) {
+// promiseReq is a promise wait due remainingMs from the fake clock's now.
+func promiseReq(remainingMs int64, rc *scriptedRecheck) parkRequest {
+	req := parkRequest{Kind: wakePromise, Key: "p1", DeadlineMs: residentT + remainingMs, Reason: "await_promise(p1)", Until: time.UnixMilli(residentT + remainingMs)}
+	if rc != nil {
+		req.Recheck = rc.fn
+	}
+	return req
+}
+
+// A held wait is a store-driven one, so its kind and the two things that make it wakable are checked together: a signal wait and a promise wait have the same gate.
+func TestAHeldWaitIsAdmittedOnlyWithARecheckAndAnInterval(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		req      func() parkRequest
 		interval time.Duration
 		held     bool
 	}{
-		{"with a recheck and an interval", func() parkRequest { return signalReq(5000, &scriptedRecheck{}) }, 500 * time.Millisecond, true},
-		{"with no recheck: nothing could wake it", func() parkRequest { return signalReq(5000, nil) }, 500 * time.Millisecond, false},
-		{"with no interval: the safe reading of an unset field", func() parkRequest { return signalReq(5000, &scriptedRecheck{}) }, 0, false},
-		{"a promise wait still has no wake source, recheck or not", func() parkRequest {
-			r := signalReq(5000, &scriptedRecheck{})
-			r.Kind = wakePromise
-			return r
-		}, 500 * time.Millisecond, false},
+		{"a signal wait with a recheck and an interval", func() parkRequest { return signalReq(5000, &scriptedRecheck{}) }, 500 * time.Millisecond, true},
+		{"a signal wait with no recheck: nothing could wake it", func() parkRequest { return signalReq(5000, nil) }, 500 * time.Millisecond, false},
+		{"a signal wait with no interval: the safe reading of an unset field", func() parkRequest { return signalReq(5000, &scriptedRecheck{}) }, 0, false},
+		{"a promise wait with a recheck and an interval", func() parkRequest { return promiseReq(5000, &scriptedRecheck{}) }, 500 * time.Millisecond, true},
+		{"a promise wait with no recheck: nothing could wake it", func() parkRequest { return promiseReq(5000, nil) }, 500 * time.Millisecond, false},
+		{"a promise wait with no interval: the safe reading of an unset field", func() parkRequest { return promiseReq(5000, &scriptedRecheck{}) }, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newReplayMetrics(t)
@@ -114,7 +122,7 @@ func TestASignalWaitIsHeldOnlyWithARecheckAndAnInterval(t *testing.T) {
 				mustOutcome(t, out, parkDeadline, "the signal wait")
 				return
 			}
-			mustOutcome(t, out, parkRefused, "a signal wait that cannot be woken")
+			mustOutcome(t, out, parkRefused, "a wait that cannot be woken")
 			if n := residentCounter(t, m, "cleat_resident_refusals_total", `reason="kind"`); n != 1 {
 				t.Errorf("the refusal was counted %d time(s) as kind, want 1", n)
 			}
