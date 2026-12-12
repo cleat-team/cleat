@@ -187,16 +187,22 @@ elif [ "$cap_rc" -ne 0 ]; then
   cap_fail=1
 fi
 
-# The Go tests for the two new packages. This step runs at the "ABI doc/code
-# consistency guard" step, ~550 lines BEFORE the Lint job's "Setup Go" and "Prepare
-# the official wasmtime library" steps. GOWORK=off is required for THAT reason: with
-# go.work in force, go cannot load the root module, because go.work replaces
-# wasmtime-go with ./.wasmtime/wasmtime-go (go.work), which does not exist yet at this
-# point in the job. The Lint job as a whole DOES prepare the library (CLAUDE.md rule
-# 8 holds for the job); this step simply runs earlier than that step. Both packages
-# import only the standard library and gopkg.in/yaml.v3, so they build without the
-# workspace.
-go_out="$(GOWORK=off go test ./contract/ ./deploy/capabilities/ -count=1 2>&1)" && go_rc=0 || go_rc=$?
+# The Go tests for the three capability-contract packages. This step runs at the
+# "ABI doc/code consistency guard" step, ~550 lines BEFORE the Lint job's "Setup Go"
+# and "Prepare the official wasmtime library" steps. GOWORK=off is required for THAT
+# reason: with go.work in force, go cannot load the root module, because go.work
+# replaces wasmtime-go with ./.wasmtime/wasmtime-go (go.work), which does not exist yet
+# at this point in the job. The Lint job as a whole DOES prepare the library
+# (CLAUDE.md rule 8 holds for the job); this step simply runs earlier than that step.
+#
+# What the three packages need without the workspace: contract and deploy/capabilities
+# use only the standard library and gopkg.in/yaml.v3; contract/validate adds ./wasm,
+# which pulls internal/analyzer, internal/callgraph, internal/closure,
+# golang.org/x/mod and golang.org/x/tools. All of those are root-module packages and
+# none links wasmtime (go list -deps ./contract/validate | grep -i wasmtime is empty),
+# so GOWORK=off builds them. Verified with a COLD module cache:
+#   GOMODCACHE=$(mktemp -d) GOWORK=off go test ./contract/ ./contract/validate ./deploy/capabilities/
+go_out="$(GOWORK=off go test ./contract/ ./contract/validate ./deploy/capabilities/ -count=1 2>&1)" && go_rc=0 || go_rc=$?
 if [ "$go_rc" -ne 0 ]; then
   if ! printf '%s\n' "$go_out" | grep -qE '^(ok|FAIL)[[:space:]]'; then
     # No package line: the run never started. Before Setup Go, go is the runner's

@@ -314,11 +314,11 @@ The second row is CLAUDE.md's "a condition that never decides anything", named r
 |---|---|
 | `env.<name>` where `<name>` is in the export set | requires `call.<name>` |
 | `env.abort`, `teavm.*` | **support imports** (E16): host-provided, in no registry row. Notice `support-import`, no finding |
-| `wasi_snapshot_preview1.*` | notice `wasi-import`, no finding, **pending O5** |
+| `wasi_snapshot_preview1.*` | notice `wasi-import`, no finding (owner decision O5: a notice in v1) |
 | any other `env.<name>` | `not-in-registry` |
 | any other module | `not-in-registry`, naming the module |
 | component: `cleat:host-calls/<interface>#<function>` | requires the id whose `wit:` names it (R8), so it can never be `not-in-registry` if the source WIT declares it. Only a function the contract does not have (E15's stale names) reaches that finding |
-| component: `wasi:<package>/<interface>@<version>` | notice `wasi-import`, pending O5 |
+| component: `wasi:<package>/<interface>@<version>` | notice `wasi-import` (owner decision O5: a notice in v1) |
 | component: an interface that declares no function | maps nothing |
 
 **Because of R8, a component importing a function that the source WIT declares can never be `not-in-registry`.**
@@ -382,9 +382,10 @@ Example output of `cleat capability-check` (built in slice 2): cleat capability-
   registry        registry_version=3  abi_version=1  (embedded)
   target          source=file deploy/capabilities/database.yaml  registry_version=3
   known tiers     source=embedded
-required (<n>): call.cleat_sleep ...
+required (<n>), one per line:
+  required  call.cleat_sleep  kind=call  spec=ABI.md#...  role=workflow-facing
 FINDING tier-lacks-capability call.cleat_acquire_lock  ABI.md#...  not in target's capabilities
-NOTICE  wasi-import wasi_snapshot_preview1.fd_write  pending owner decision O5
+NOTICE  wasi-import  wasi_snapshot_preview1.fd_write: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
 NOTICE  guarantees: not judged per workflow (v1: client-side commitments; see tier coverage)
 verdict: findings  (exit 1)
 ```

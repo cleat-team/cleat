@@ -401,3 +401,54 @@ Example:
 
     cleat lock ./testdata/basic/
     cleat lock --update
+
+---
+
+## capability-check
+
+Judge a built workflow `.wasm` against a deployment tier's advertised capability
+set (cleat#4946). The required call set is derived from the artefact's own WASM
+import section, so the check is about the binary that was actually built, not a
+source-level prediction. Each finding names its subject, and the imports that
+required it ride under the finding in the text report.
+
+    cleat capability-check --deployment-tier <file> <workflow.wasm>
+    cleat capability-check --worker-url <base-url> <workflow.wasm>
+
+Flags must come before the workflow path; a flag written after it is refused
+with a suggestion rather than silently ignored.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--deployment-tier <file>` | `""` | Judge against a tier advertisement file (offline) |
+| `--worker-url <base-url>` | `""` | Judge against a running worker's served form; exactly one of this and `--deployment-tier` is required |
+| `--registry <file>` | embedded | Override the embedded capability registry (tests) |
+| `--known-deployment-tiers <dir>` | embedded | Override the embedded known-tier set (tests) |
+| `--json` | `false` | Print the declared JSON report instead of text |
+
+The `--worker-url` credential comes from `CLEAT_API_KEY_FILE` (a file holding
+the key) or `CLEAT_API_KEY`, sent as a bearer token, and is never printed. A URL
+carrying userinfo, a query string or a fragment is refused rather than echoed:
+credentials belong in those variables, not in the URL.
+
+Exit codes:
+
+| Exit | Meaning |
+|------|---------|
+| 0 | every required call id is in the target's effective set |
+| 1 | a finding: `tier-lacks-capability`, `no-tier-implements`, `disabled-by-deployment` or `not-in-registry` |
+| 2 | could not establish (`UNMEASURED`): an unreadable or unparseable artefact, a component artefact (until component listing ships), an artefact ABI newer than the tool's registry, an unreadable target or `invalid-tier-set`, or a known-tier set that could not be read while an id is absent from the target |
+
+Exit 2 is a failure of the check, not a finding about the workflow, and the
+message says so. No result of a check that did not run is a 0.
+
+Example (offline, file form; flags first):
+
+    cleat capability-check --deployment-tier deploy/capabilities/database.yaml workflow.wasm
+
+The text report prints the preconditions beside the verdict — the artefact form,
+ABI version and digest, the registry version, the target's source and version,
+and the known-tier source — so a report that never looked cannot read like one
+that checked and passed. `--json` prints one object with the declared schema:
+`schema_version`, `verdict`, `exit`, `preconditions`, `required`, `findings`,
+`notices`, and `unmeasured` only when the verdict is `unmeasured`.

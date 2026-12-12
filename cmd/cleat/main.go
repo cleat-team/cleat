@@ -62,7 +62,7 @@ func main() {
 	flag.StringVar(&dbCredProviderName, "db-credential-provider", "env", "DB credential provider: env, vault, or aws-secrets-manager")
 	flag.StringVar(&dbCredPath, "db-credential-path", "", "Path/name for credential provider (vault path or AWS secret name)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: cleat <build|vet|deploy|versions|rollback|dev|schedule|run|dag|plugin|lock|init|setup-wasmtime|version> [flags] <args>\n")
+		fmt.Fprintf(os.Stderr, "Usage: cleat <build|vet|deploy|versions|rollback|dev|schedule|run|dag|plugin|lock|init|setup-wasmtime|capability-check|version> [flags] <args>\n")
 		fmt.Fprintf(os.Stderr, "  cleat build [-o <dir>] [--target <target>] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat vet [--lang go|rust|java|as|python] [--json] [--ci] [--channel <channel>] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat deploy [--db <conn>] [--name <name>] [--task-queue <queue>] <wasm-file>\n")
@@ -78,6 +78,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  cleat plugin <validate|install|list|update|uninstall> [flags]\n")
 		fmt.Fprintf(os.Stderr, "  cleat lock [--db <conn>] [--update] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat setup-wasmtime --check [--dir <project>]   verify a project links the wasmtime library this cleat carries (no setup is needed on Go 1.27.5 or newer)\n")
+		fmt.Fprintf(os.Stderr, "  cleat capability-check --deployment-tier <file>|--worker-url <base-url> [--json] <workflow.wasm>\n")
 		fmt.Fprintf(os.Stderr, "  cleat version\n")
 		fmt.Fprintf(os.Stderr, "Common flags:\n")
 		fmt.Fprintf(os.Stderr, "  --db <connstr>  PostgreSQL connection string\n")
@@ -96,6 +97,13 @@ func main() {
 	// setup-wasmtime works on the project in the current directory, not on a package argument (cleat#4609).
 	if len(args) >= 1 && args[0] == "setup-wasmtime" {
 		os.Exit(runSetupWasmtime(args[1:], os.Stdout, os.Stderr))
+	}
+	// capability-check takes one artefact and its own target flags, not a package
+	// argument. Dispatched before the switch so the bare form reaches it and can
+	// report the usage error as exit 2; main's len(args) < 2 check below exits 1
+	// (cleat#4946 slice 2).
+	if len(args) >= 1 && args[0] == "capability-check" {
+		os.Exit(runCapabilityCheck(args[1:], os.Stdout, os.Stderr))
 	}
 	// version doesn't take a package argument either. docs/tutorials/quick-start.md
 	// has documented `cleat version` since before this subcommand existed;
@@ -266,7 +274,7 @@ func main() {
 		runLock(flag.Args()[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", command)
-		fmt.Fprintf(os.Stderr, "Valid commands: build, vet, deploy, versions, rollback, dev, schedule, run, dag, plugin, lock, init, version\n")
+		fmt.Fprintf(os.Stderr, "Valid commands: build, vet, deploy, versions, rollback, dev, schedule, run, dag, plugin, lock, init, capability-check, version\n")
 		flag.Usage()
 		os.Exit(1)
 	}

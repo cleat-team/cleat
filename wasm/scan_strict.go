@@ -1,0 +1,140 @@
+package wasm
+
+import (
+	"encoding/binary"
+	"fmt"
+)
+
+// StrictImportList reads a core WASM binary's import section and returns every
+// import entry, or an error. It is the validator's reader (cleat#4946 slice 2),
+// and it exists because ScanWasmImports reports some malformed binaries as
+// "requires nothing":
+//
+//   - a section whose declared size overruns the file is clamped to the file's
+//     end, and the import section offset can then already sit at the clamp, so
+//     the scan returns (nil, nil);
+//   - an import-count LEB that does not decode returns (imports, nil), keeping
+//     whatever was read before it;
+//   - the entry loop stops at sectionEnd even when it has read fewer entries
+//     than the declared count, with no error.
+//
+// A build path may tolerate those readings; a validator must not. "Requires
+// nothing" is a verdict (exit 0), so a truncated binary must be exit 2 instead.
+//
+// ScanWasmImports is deliberately left unchanged: it feeds
+// FindCleatOrphanedImports on real build artefacts, and tightening it would
+// change build behaviour outside this slice.
+func StrictImportList(wasmBytes []byte) ([]ScannedImport, error) {
+	if len(wasmBytes) < 8 {
+		return nil, fmt.Errorf("WASM binary too short: %d bytes", len(wasmBytes))
+	}
+	if wasmBytes[0] != 0x00 || wasmBytes[1] != 0x61 ||
+		wasmBytes[2] != 0x73 || wasmBytes[3] != 0x6d {
+		return nil, fmt.Errorf("invalid WASM magic number")
+	}
+	version := binary.LittleEndian.Uint32(wasmBytes[4:8])
+	if version != 1 {
+		return nil, fmt.Errorf("unsupported WASM version: %d", version)
+	}
+
+	offset := 8
+	var imports []ScannedImport
+	sawImportSection := false
+
+	for offset < len(wasmBytes) {
+		sectionID := wasmBytes[offset]
+		offset++
+
+		sectionSize, n := readLEB128U32(wasmBytes[offset:])
+		if n == 0 {
+			return nil, fmt.Errorf("invalid section size at offset %d", offset)
+		}
+		offset += n
+
+		if uint64(offset)+uint64(sectionSize) > uint64(len(wasmBytes)) {
+			return nil, fmt.Errorf("section %d declares %d bytes at offset %d but the file ends at %d",
+				sectionID, sectionSize, offset, len(wasmBytes))
+		}
+		sectionEnd := offset + int(sectionSize)
+
+		if sectionID != 2 {
+			offset = sectionEnd
+			continue
+		}
+		if sawImportSection {
+			return nil, fmt.Errorf("more than one import section (a core module has at most one)")
+		}
+		sawImportSection = true
+
+		importCount, n := readLEB128U32(wasmBytes[offset:sectionEnd])
+		if n == 0 {
+			return nil, fmt.Errorf("the import section's count did not decode at offset %d", offset)
+		}
+		offset += n
+
+		for i := uint32(0); i < importCount; i++ {
+			if offset >= sectionEnd {
+				return nil, fmt.Errorf("the import section ends before import %d of %d", i, importCount)
+			}
+			moduleStr, n := readName(wasmBytes[offset:sectionEnd])
+			if n == 0 {
+				return nil, fmt.Errorf("failed to read import module name at import %d of %d", i, importCount)
+			}
+			offset += n
+
+			fieldStr, n := readName(wasmBytes[offset:sectionEnd])
+			if n == 0 {
+				return nil, fmt.Errorf("failed to read import field name at import %d of %d", i, importCount)
+			}
+			offset += n
+
+			if offset >= sectionEnd {
+				return nil, fmt.Errorf("truncated import entry %d of %d: no kind byte", i, importCount)
+			}
+			kind := wasmBytes[offset]
+			offset++
+
+			switch kind {
+			case 0: // function: a type index
+				_, n := readLEB128U32(wasmBytes[offset:sectionEnd])
+				if n == 0 {
+					return nil, fmt.Errorf("truncated import entry %d of %d: the type index did not decode", i, importCount)
+				}
+				offset += n
+			case 1, 2: // table/memory: limits
+				if offset >= sectionEnd {
+					return nil, fmt.Errorf("truncated import entry %d of %d: no limits flag", i, importCount)
+				}
+				flag := wasmBytes[offset]
+				offset++
+				_, n := readLEB128U32(wasmBytes[offset:sectionEnd])
+				if n == 0 {
+					return nil, fmt.Errorf("truncated import entry %d of %d: the limits minimum did not decode", i, importCount)
+				}
+				offset += n
+				if flag == 0x01 {
+					_, n = readLEB128U32(wasmBytes[offset:sectionEnd])
+					if n == 0 {
+						return nil, fmt.Errorf("truncated import entry %d of %d: the limits maximum did not decode", i, importCount)
+					}
+					offset += n
+				}
+			case 3: // global: value type + mutability
+				if offset+2 > sectionEnd {
+					return nil, fmt.Errorf("truncated import entry %d of %d: no global type", i, importCount)
+				}
+				offset += 2
+			default:
+				return nil, fmt.Errorf("import entry %d of %d has unknown kind %d", i, importCount, kind)
+			}
+
+			imports = append(imports, ScannedImport{Module: moduleStr, Name: fieldStr, Kind: kind})
+		}
+
+		if offset != sectionEnd {
+			return nil, fmt.Errorf("the import section has %d trailing bytes after %d imports", sectionEnd-offset, importCount)
+		}
+	}
+
+	return imports, nil
+}

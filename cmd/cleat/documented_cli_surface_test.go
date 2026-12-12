@@ -49,11 +49,11 @@ import (
 
 // preSwitchCommands are dispatched by an `args[0] == "x"` comparison before the
 // switch, so a scan of case clauses alone cannot see them. Listed here rather
-// than pattern-matched because there are two of them and a pattern for
+// than pattern-matched because there are three of them and a pattern for
 // "comparison against args[0] anywhere in the function" would also match
 // argument parsing inside a subcommand.
 var preSwitchCommands = map[string][]string{
-	"cleat": {"init", "version"}, // cmd/cleat/main.go, above `switch command`
+	"cleat": {"init", "capability-check", "version"}, // cmd/cleat/main.go, above `switch command`
 }
 
 // docBaseline records `<binary> <subcommand>` pairs that appear in a document
