@@ -1,4 +1,0 @@
----
-section: fixed
----
-- **`cleatctl deploy workflow` recorded the previous version's `plugin_deps` on the new version, not the ones its binary carries (cleat#4856).** The row copied the last version's list (`{}` on a first deploy) while the stored binary kept the names its build stamped, so where they differed a replay on the worker failed with `version validation failed`. The row now records the binary's own list, as `cleat deploy` already did: a first deploy records the binary's names rather than `{}`, and a redeploy records the new binary's names rather than inheriting the old. The deploy-time registry check therefore covers the binary's names only, and a refusal names a missing plugin as declared by "the WASM binary and the definition". Rows already written by the old path are not rewritten; a version whose row disagrees with its binary still fails replay until it is redeployed.
