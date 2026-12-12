@@ -37,7 +37,13 @@ CI_FILE="${1:-$REPO_ROOT/.github/workflows/ci.yml}"
 #     three dialects, no -race, which this guard does not scan). Still run
 #     on every PR via Tier 1 Gate, and under -race on a 4-hour schedule --
 #     .github/workflows/engine-race.yml.
-EXEMPT="examples testdata benchmarks tests packages scripts engine"
+#   contract                      — Go-tested by the chained
+#     `GOWORK=off go test ./contract/ ./deploy/capabilities/ -count=1` in
+#     scripts/check-doc-consistency.sh (Lint), cleat#4946 slice 1.
+#   deploy                        — deploy/capabilities/database_test.go loads the
+#     shipped file form through the startup gate; the same chained step runs it.
+#     The rest of deploy/ is shell scripts, not Go.
+EXEMPT="examples testdata benchmarks tests packages scripts engine contract deploy"
 
 cd "$REPO_ROOT"
 

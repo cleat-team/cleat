@@ -158,6 +158,59 @@ wc_fail=0
 python3 scripts/check-worker-config-table.py --self-test || wc_fail=1
 python3 scripts/check-worker-config-table.py || wc_fail=1
 
+# --- 7. The capability registry and the shipped tier advertisement (cleat#4946 slice 1) ---
+# The registry (contract/capabilities.yaml), the database tier's file form
+# (deploy/capabilities/database.yaml) and the tree they claim to describe. The
+# guard's subject -- "the documented contract agrees with the code" -- is this
+# script's subject, so it is chained here rather than in a new workflow step (that
+# would need a .github/workflows edit, which this task forbids).
+#
+# PyYAML is not guaranteed on the runner image, and depending on image contents is
+# how a guard stops running without failing. Install it here, from the chained
+# script, and let the guard's ImportError path answer 2 if the install fails.
+cap_fail=0
+cap_unmeasured=0
+python3 -c 'import yaml' >/dev/null 2>&1 || python3 -m pip install --quiet pyyaml >/dev/null 2>&1 || true
+
+python3 scripts/check-capabilities.py --self-test
+cap_rc=$?
+if [ "$cap_rc" -eq 2 ]; then
+  cap_unmeasured=1
+elif [ "$cap_rc" -ne 0 ]; then
+  cap_fail=1
+fi
+python3 scripts/check-capabilities.py
+cap_rc=$?
+if [ "$cap_rc" -eq 2 ]; then
+  cap_unmeasured=1
+elif [ "$cap_rc" -ne 0 ]; then
+  cap_fail=1
+fi
+
+# The Go tests for the two new packages. This step runs at the "ABI doc/code
+# consistency guard" step, ~550 lines BEFORE the Lint job's "Setup Go" and "Prepare
+# the official wasmtime library" steps. GOWORK=off is required for THAT reason: with
+# go.work in force, go cannot load the root module, because go.work replaces
+# wasmtime-go with ./.wasmtime/wasmtime-go (go.work), which does not exist yet at this
+# point in the job. The Lint job as a whole DOES prepare the library (CLAUDE.md rule
+# 8 holds for the job); this step simply runs earlier than that step. Both packages
+# import only the standard library and gopkg.in/yaml.v3, so they build without the
+# workspace.
+go_out="$(GOWORK=off go test ./contract/ ./deploy/capabilities/ -count=1 2>&1)" && go_rc=0 || go_rc=$?
+if [ "$go_rc" -ne 0 ]; then
+  if ! printf '%s\n' "$go_out" | grep -qE '^(ok|FAIL)[[:space:]]'; then
+    # No package line: the run never started. Before Setup Go, go is the runner's
+    # preinstalled copy; a missing binary or a failed toolchain download is a failed
+    # PRECONDITION, not a finding about the tree.
+    echo "UNMEASURED: the contract/deploy go test never started (no ok/FAIL package line in its output)" >&2
+    echo "(this is a failure of the check, not a finding about the tree)" >&2
+    cap_unmeasured=1
+  else
+    printf '%s\n' "$go_out"
+    cap_fail=1
+  fi
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo >&2
   echo "ABI.md is a public contract implemented by SDKs in other languages." >&2
@@ -169,7 +222,21 @@ fi
 if [ "$wc_fail" -ne 0 ]; then
   echo "worker-config.md's generated flag table is damaged; run scripts/gen-worker-config-table.sh." >&2
 fi
+if [ "$cap_fail" -ne 0 ]; then
+  echo "The capability registry or the shipped tier advertisement disagrees with the tree; see scripts/check-capabilities.py." >&2
+fi
+if [ "${cap_unmeasured:-0}" -ne 0 ]; then
+  echo "The capability check could not establish what it measures (see its UNMEASURED line); this is a failure of the check, not of the tree." >&2
+fi
 if [ "$fail" -ne 0 ] || [ "$app_fail" -ne 0 ] || [ "$wc_fail" -ne 0 ]; then
+  exit 1
+fi
+# A 2 must exit as 2, not fold into a generic 1: it says the check is broken, which
+# sends the next person somewhere different from a finding about the tree.
+if [ "${cap_unmeasured:-0}" -ne 0 ]; then
+  exit 2
+fi
+if [ "$cap_fail" -ne 0 ]; then
   exit 1
 fi
 
