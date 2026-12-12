@@ -2818,6 +2818,15 @@ func main() {
 		creationGuard = newTenantCreationGuard(db)
 	}
 
+	// cleat#4946 slice 1: validate the embedded capability advertisement against the
+	// embedded registry before serving anything. R1/R3/R4/R7/R10 refuse start (D6); R2
+	// is logged and start continues, because a tier under construction must be able
+	// to run.
+	if err := serveCapabilityAdvertisement(w, store, factory, *maxBodySize, *maxPriorityMagnitude); err != nil {
+		logger.ErrorContext(ctx, "the capability advertisement was refused; refusing to start", "error", err)
+		os.Exit(1)
+	}
+
 	if *apiAddr != "" {
 		subjectVerifier := subjectTokenVerifierFrom(plugList)
 		slog.Info("subject-token verifier", "available", subjectVerifier != nil)
@@ -2836,6 +2845,7 @@ func main() {
 			provisioner:            tenantProvisionerFor(*driver, store, authResolver),
 			tenantCreationGuard:    creationGuard,
 			schema:                 *schemaName,
+			readChangeFeedSwitch:   changeFeedSwitchReader(db, *schemaName),
 			keys:                   authResolver,
 			subjectVerifier:        subjectVerifier,
 

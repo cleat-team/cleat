@@ -159,6 +159,12 @@ type apiServer struct {
 	// drop passes it to admin.drop_tenant, which refuses an empty one rather than resolve through search_path.
 	schema string
 
+	// readChangeFeedSwitch reads the change feed's database switch for the capabilities
+	// route (cleat#4946). The route passes it to contract.BuildServed, which invokes it
+	// lazily and only on an unsharded PostgreSQL worker. Production assigns
+	// changeFeedSwitchReader(db, schema); a test assigns a fake and counts its calls.
+	readChangeFeedSwitch func(context.Context) (bool, error)
+
 	// requireAuth mirrors --require-auth. It decides what an unauthenticated
 	// request means: with auth on, no tenant in context is a bug or a bypass
 	// attempt and is refused; with auth off, there is only ever one tenant and

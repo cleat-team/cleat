@@ -47,6 +47,8 @@ var apiRoutesTheBinaryMustServe = []struct{ method, path string }{
 	{http.MethodPost, "/api/definitions"},
 	{http.MethodPost, "/api/admin/drain"},
 	{http.MethodPost, "/api/admin/retention/sweep"},
+	// The tier capability advertisement (cleat#4946 slice 1).
+	{http.MethodGet, "/api/admin/capabilities"},
 	{http.MethodGet, "/api/keys"},
 	{http.MethodGet, "/api/tenant/policy"},
 	{http.MethodPut, "/api/tenant/policy"},

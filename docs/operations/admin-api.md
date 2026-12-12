@@ -37,6 +37,7 @@ Audited 2026-09-24 from `cmd/cleat-worker/app.go`. The scope column is the prope
 |---|---|---|
 | `POST`, `GET /api/admin/drain` | this worker's claim loop and lifetime | **worker-level**: any key, any tenant |
 | `GET /api/admin/health` | this worker's loops, database error text and every plugin's health message | **worker-level**: any key, any tenant; unreadable during a database outage (its key lookup needs the database) |
+| `GET /api/admin/capabilities` | this process's tier capability advertisement: the ids it serves now, the ones implemented but turned off here (naming the flag or database setting), and the ones the database tier does not grant for this process's dialect or sharding (cleat#4946) | **worker-level**: any key, any tenant. Answers `501` if the change-feed switch cannot be read on an unsharded PostgreSQL worker, rather than inventing a state. The change-feed state is read per request, so a switch flipped by an administrator is reflected without a restart |
 | `POST /api/admin/retention/sweep` | retention through this worker's own store (its own tenant's data under the application login; see above) | **worker-level**: any key, any tenant |
 | `POST /api/admin/instances/{id}/force-complete` | one workflow | tenant-scoped: 404 unless the caller's tenant owns `{id}` |
 | `POST /api/admin/instances/{id}/force-fail` | one workflow | tenant-scoped |

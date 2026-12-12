@@ -32,6 +32,9 @@ func registerRoutes(mux *http.ServeMux, api *apiServer) *http.ServeMux {
 	mux.HandleFunc("/readyz", api.handleReadyz)
 	mux.HandleFunc("/healthz", api.handleHealthz)
 	mux.HandleFunc("/api/admin/health", api.adminAPIOnly(api.handleAdminHealth))
+	// The tier capability advertisement (cleat#4946 slice 1): the operator-contract
+	// view of what THIS process claims to serve. Worker-level, like /api/admin/health.
+	mux.HandleFunc("/api/admin/capabilities", api.adminAPIOnly(api.handleCapabilities))
 	mux.HandleFunc("/metrics", handleMetrics)
 	// Every /api/admin/ route is registered through adminAPIOnly: they are gated on --enable-admin-api,
 	// which is off by default, and answer 404 while it is off (cleat#2267). See docs/operations/admin-api.md
