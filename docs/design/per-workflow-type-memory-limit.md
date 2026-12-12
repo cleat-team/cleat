@@ -111,8 +111,8 @@ cost about 9 MiB or less, section 2). Admit on **measured resident cost**: a was
 is known exactly at the moment it parks, and the worker can sum the real figure.
 
 - `--memory-soft-limit` (default 0.80) scales concurrency down from a fraction of memory (never below 1 until the hard limit, cleat#4498), and its source is `MemoryMonitor`: cgroup v2 `memory.current` less `inactive_file`, else host-wide
-  `/proc/meminfo`, else the Go heap, **which cannot see wasmtime's memory** (macOS lands there). The first two sources do see guest memory (the second is host-wide, so it also counts everything else on
-  the machine); **only the Go-heap fallback is blind** (cleat#4196).
+  `/proc/meminfo`, else this process's current RSS against the machine total (`procrss`, cleat#4196 — the macOS source), else the Go heap, **which cannot see wasmtime's memory**. The first three sources do see guest memory (the second is host-wide, so it also counts everything else on
+  the machine; the third counts no other process, so on it the reading is this worker's own footprint, not the machine's pressure); **only the Go-heap fallback is blind**, and the worker now warns at start-up on a host reduced to it (cleat#4196).
   A guard that reads nothing is worse than none: an operator believes it is on.
 - The residency admission (0.6.0, per the coordinator's order) is **measured per-language cost plus a count backstop**; this design's guard is the same
   thing with per-type numbers once those exist.
@@ -130,7 +130,7 @@ is known exactly at the moment it parks, and the worker can sum the real figure.
 The estimate is a useful rough guide to a typical footprint, and it is **not what a limit needs**, by reading (none of this was measured): (1) it is a mean, and a
 limit is set from a peak; (2) the delta spans a whole execution on a worker that runs others concurrently, so another execution's allocation lands in this one's
 sample, and a sample is dropped when the end reading is not above the start; (3) it measures whatever the monitor's source measures (cgroup memory, host-wide
-available memory, or, on the Go-heap fallback, nothing a guest allocates), not the guest's linear memory; (4) it carries no language label.
+available memory, this process's RSS, or, on the Go-heap fallback, nothing a guest allocates), not the guest's linear memory; (4) it carries no language label.
 
 The guest's linear-memory size is read in exactly one place outside tests, to place a scratch buffer (`engine/backend_wasmtime.go:1167`), and is never recorded.
 The searches behind both statements, each run with its known positives (the three gauges and the estimate must all appear in the first):

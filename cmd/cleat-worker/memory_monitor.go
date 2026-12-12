@@ -1,7 +1,10 @@
 // Package main implements OS-level memory monitoring for the cleat-worker
 // daemon. It probes for the best available memory source (cgroup v2,
-// /proc/meminfo, or Go heap stats) and provides cached reads with a
-// configurable check interval.
+// /proc/meminfo, or this process's current RSS against the machine total) and
+// provides cached reads with a configurable check interval. The Go heap is the
+// fallback when no source probes, and it does not see the linear memory a wasm
+// guest allocates through wasmtime; the worker warns at startup when that is
+// the only source the host offers (cleat#4196).
 package main
 
 import (
@@ -22,17 +25,26 @@ type MemoryInfo struct {
 	AvailableBytes uint64
 	UsedBytes      uint64
 	TotalBytes     uint64
-	Source         string // "cgroupv2", "procmeminfo", "goheap"
-	CollectedAt    time.Time
+	// Source names where the reading came from: "cgroupv2", "procmeminfo", "procrss" (this process's current RSS against the machine total), or
+	// "goheap" (the Go runtime's own heap, which does not see the linear memory a wasm guest allocates through wasmtime). A monitor whose chosen
+	// source is not "goheap" also reports "goheap" for an individual reading when that source's helper failed on it — see fallbackWarn.
+	Source      string
+	CollectedAt time.Time
 }
 
 // MemoryMonitor reads system/container memory on demand with caching.
 type MemoryMonitor struct {
 	checkInterval time.Duration
 	readFn        func() (MemoryInfo, error)
-	lastReading   *MemoryInfo
-	lastReadAt    time.Time
-	mu            sync.RWMutex
+	// source is the name of the source the CONSTRUCTOR chose. It does not change after startup, so it is not the same as a reading's Source: a
+	// procrss monitor reports individual "goheap" readings while its helper is failing.
+	source      string
+	lastReading *MemoryInfo
+	lastReadAt  time.Time
+	mu          sync.RWMutex
+
+	fallbackWarnMu   sync.Mutex
+	lastFallbackWarn time.Time
 
 	logger *slog.Logger
 }
@@ -50,27 +62,143 @@ func (m *MemoryMonitor) log() *slog.Logger {
 // Probe order:
 //  1. cgroup v2 (/sys/fs/cgroup/memory.max + memory.current - memory.stat inactive_file)
 //  2. /proc/meminfo (MemTotal + MemAvailable)
-//  3. Go runtime heap stats (runtime.ReadMemStats)
+//  3. procrss (this process's current RSS against the machine total: /proc/self/statm on Linux, proc_info on macOS, hw.memsize for the total)
+//
+// The Go runtime heap (runtime.ReadMemStats) is the fallback when none of the
+// three probes: it does not include the linear memory a wasm guest allocates
+// through wasmtime, so --memory-soft-limit and --memory-hard-limit are blind to
+// workflow memory on such a host and the worker says so at startup
+// (BlindWarning, cleat#4196).
 func NewMemoryMonitor(interval time.Duration) *MemoryMonitor {
-	mm := &MemoryMonitor{
-		checkInterval: interval,
-	}
+	return newMemoryMonitor(interval, productionMemorySources())
+}
 
-	// Probe cgroup v2.
-	if fn, ok := probeCgroupV2(); ok {
-		mm.readFn = fn
-		return mm
-	}
+// memorySource is one candidate memory source: a name and a probe that either
+// returns a read function or declines.
+type memorySource struct {
+	name  string
+	probe func() (func() (MemoryInfo, error), bool)
+}
 
-	// Fall back to /proc/meminfo.
-	if fn, ok := probeProcMeminfo(); ok {
-		mm.readFn = fn
-		return mm
+// productionMemorySources is the probe order, in one place so a test can assert
+// both the order and the set. Sources 1 and 2 stay preferred: they describe the
+// limit this process actually runs under, where procrss describes the process
+// against the whole machine.
+func productionMemorySources() []memorySource {
+	return []memorySource{
+		{"cgroupv2", probeCgroupV2},
+		{"procmeminfo", probeProcMeminfo},
+		{"procrss", probeProcessRSS},
 	}
+}
 
-	// Final fallback: Go heap stats.
+// newMemoryMonitor walks sources IN ORDER and uses the first that accepts. With
+// none, the Go heap is the fallback and source says so.
+func newMemoryMonitor(interval time.Duration, sources []memorySource) *MemoryMonitor {
+	mm := &MemoryMonitor{checkInterval: interval}
+	for _, s := range sources {
+		if fn, ok := s.probe(); ok {
+			mm.readFn = fn
+			mm.source = s.name
+			return mm
+		}
+	}
 	mm.readFn = readGoHeap
+	mm.source = "goheap"
 	return mm
+}
+
+// probeProcessRSS offers this process's current RSS against the machine total.
+func probeProcessRSS() (func() (MemoryInfo, error), bool) {
+	return probeProcessRSSWith(processRSS, machineTotal)
+}
+
+// probeProcessRSSWith is probeProcessRSS against injected readers, so a test can
+// drive every branch without depending on the host.
+//
+// HELPER CONTRACT: ok == true implies a non-zero value. Both production helpers
+// satisfy it (a live process's RSS is never 0, and machineTotal is the machine's
+// RAM). The read closure does not trust it: a (0, true) answer is treated as
+// failure and falls back, the same as a helper that says false. That is what
+// keeps PressureLevel's TotalBytes == 0 -> 1.0 (hard pressure, EvictAll every
+// tick) unreachable from a half-broken helper and not only from a fully dead one.
+//
+// A FAILED READ FALLS BACK rather than returning an error. MemoryMonitor.Read
+// logs an error and returns the LAST reading, or the zero MemoryInfo if none has
+// ever succeeded — and a zero TotalBytes is hard pressure forever. Falling back
+// to the Go heap degrades to exactly what this host did before the procrss
+// source existed, and fallbackWarn makes the interval visible instead of silent.
+func probeProcessRSSWith(rss, total func() (uint64, bool)) (func() (MemoryInfo, error), bool) {
+	u, ok := rss()
+	if !ok || u == 0 {
+		return nil, false
+	}
+	t, ok := total()
+	if !ok || t == 0 {
+		return nil, false
+	}
+	return func() (MemoryInfo, error) {
+		u, ok := rss()
+		if !ok || u == 0 {
+			return readGoHeap()
+		}
+		t, ok := total()
+		if !ok || t == 0 {
+			return readGoHeap()
+		}
+		avail := uint64(0)
+		if t > u {
+			avail = t - u
+		}
+		return MemoryInfo{AvailableBytes: avail, UsedBytes: u, TotalBytes: t, Source: "procrss", CollectedAt: time.Now()}, nil
+	}, true
+}
+
+// blind reports whether the source the constructor chose is the Go heap, which
+// does not see workflow memory. It answers about the SOURCE, not about a
+// reading: Read().Source is "goheap" during a fallback interval even when this
+// monitor's chosen source is "procrss". The per-reading degradation is
+// fallbackWarn's job; a per-reading blind answer would flap for a transient
+// helper failure and would be wrong about the host.
+func (m *MemoryMonitor) blind() bool { return m.source == "goheap" }
+
+// BlindWarning returns the operator-facing warning for a host on which the only
+// memory source is the Go heap, or "" when some source sees workflow memory. The
+// caller logs it, once, at startup; the constructor stays logger-free because
+// compile_headroom.go builds a monitor without one.
+func (m *MemoryMonitor) BlindWarning() string {
+	if !m.blind() {
+		return ""
+	}
+	return "--memory-soft-limit/--memory-hard-limit cannot see workflow memory on this host: the only memory source readable is the Go " +
+		"heap, which does not include the linear memory a wasm guest allocates through wasmtime, so the limits are fractions of the Go " +
+		"runtime's own memory and will not fire on the memory guests allocate"
+}
+
+// fallbackWarn logs a warn when a reading fell back to the Go heap while the
+// monitor's chosen source is not goheap — that is, the chosen source's helper
+// failed on this reading and the monitor is temporarily blind to workflow
+// memory. proc_info and statm can fail transiently (EAGAIN under resource
+// pressure), which is correlated with exactly the condition the monitor exists
+// to detect, so silence here would blind the operator when it matters.
+//
+// Rate-limited to one line per checkInterval: Read only calls the read function
+// on a cache miss, so its natural rate is already the interval; SampleUsage
+// bypasses the cache and needs the limiter. A zero interval (the compile-headroom
+// monitor) keeps no cache and so warns per reading.
+func (m *MemoryMonitor) fallbackWarn(info MemoryInfo) {
+	if m.source == "" || m.source == "goheap" || info.Source != "goheap" {
+		return
+	}
+	m.fallbackWarnMu.Lock()
+	defer m.fallbackWarnMu.Unlock()
+	if time.Since(m.lastFallbackWarn) < m.checkInterval {
+		return
+	}
+	m.lastFallbackWarn = time.Now()
+	m.log().WarnContext(context.Background(),
+		"memory monitor source failed; this reading is the Go heap, which does not see workflow memory",
+		"configured_source", m.source)
 }
 
 // probeCgroupV2 reads the process's own cgroup, from the real root.
@@ -267,6 +395,7 @@ func (m *MemoryMonitor) Read() MemoryInfo {
 
 	m.lastReading = &info
 	m.lastReadAt = time.Now()
+	m.fallbackWarn(info)
 	return info
 }
 
@@ -278,6 +407,7 @@ func (m *MemoryMonitor) SampleUsage() uint64 {
 		m.log().WarnContext(context.Background(), "memory monitor sample failed", "error", err)
 		return 0
 	}
+	m.fallbackWarn(info)
 	return info.UsedBytes
 }
 
