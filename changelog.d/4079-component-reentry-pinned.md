@@ -1,4 +1,0 @@
----
-section: changed
----
-- **A trapped component instance's inability to be re-entered is now pinned by a test, and a killed C# component's defers are tested through a worker (cleat#4079).** No behaviour changed. The defer segment that runs a killed component run's cleanup on a fresh instance was built on a measurement that existed only as a comment: wasmtime refuses to re-enter an instance after a trap (`component run-deferred: wasm trap: cannot enter component instance`, measured 2026-12-07 on wasmtime 48). A test now re-enters a trapped instance and a returned one and fails, naming cleat#4079, if the refusal ever goes away. A C# twin of the killed Python component's worker test checks that its `payments/Refund` defer runs exactly once, in the segment. The engine gained a probe, carried on the execution's context and never set outside tests.
