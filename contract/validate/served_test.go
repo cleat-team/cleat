@@ -270,20 +270,24 @@ func TestTheDefaultClientFollowsASameHostRedirect(t *testing.T) {
 	mustExit(t, res, 0)
 }
 
-// A served entry whose `by` is the zero value is still an entry the target
-// reported. Presence, not a non-empty by.kind, decides: reading the empty kind
-// as absence would turn the deployment's own refusal into no-tier-implements.
-func TestAServedEntryWithAnEmptySourceIsStillPresent(t *testing.T) {
+// R4(i)'s source clause refuses a served state that names no source, so an
+// entry with the zero-value `by` makes the whole target invalid rather than a
+// per-id verdict: the validator cannot say what decided the state, and a
+// disabled-by-deployment claim would invent one.
+func TestAServedEntryWithNoSourceMakesTheTargetInvalid(t *testing.T) {
 	ad := servedAdvertisement()
 	ad.Capabilities = []string{"call.plugin_call_streaming"}
 	ad.Disabled = []contract.StateEntry{{ID: "call.plugin_call"}} // By is the zero value
 	srv := newServedServer(t, http.StatusOK, ad, nil)
 
 	res := Check(Options{ArtifactPath: javaFixture, WorkerURL: srv.URL})
-	mustExit(t, res, 1)
-	if len(res.Findings) != 1 || res.Findings[0].Code != contract.DisabledByDeployment {
-		t.Errorf("findings = %v, want one %q for an id the target disabled",
-			findingCodes(res), contract.DisabledByDeployment)
+	mustExit(t, res, 2)
+	if !strings.Contains(res.Unmeasured, contract.InvalidTierSet) {
+		t.Errorf("unmeasured = %q, want it to name %q", res.Unmeasured, contract.InvalidTierSet)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Code != contract.InvalidTierSet {
+		t.Errorf("findings = %v, want one %q for the sourceless entry",
+			findingCodes(res), contract.InvalidTierSet)
 	}
 }
 

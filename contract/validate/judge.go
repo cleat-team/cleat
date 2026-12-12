@@ -43,9 +43,11 @@ func Judge(reg *contract.Registry, target contract.Advertisement, required []Req
 			// Present in the target's effective set.
 			continue
 		}
-		// Presence, not a non-empty by.kind: a served entry whose `by` is {}
-		// is still a state the target reported, and reading its empty Kind as
-		// absence would turn a deployment's own refusal into no-tier-implements.
+		// The id appears in the state the target reported, so this is not
+		// absence: reading a blank detail as absence would turn a deployment's
+		// own refusal into no-tier-implements. contract.Validate has already
+		// refused a served entry that names no source (R4(i)), so a target that
+		// reaches here carries a source the state's vocabulary allows.
 		if src, ok := disabled[req.ID]; ok {
 			findings = append(findings, Finding{
 				Code:    contract.DisabledByDeployment,
