@@ -2771,6 +2771,11 @@ func main() {
 		logger.Info("memory monitor", "source", mi.Source, "total_mib", mi.TotalBytes>>20, "used_mib", mi.UsedBytes>>20,
 			"soft_limit", *memorySoftLimit, "hard_limit", *memoryHardLimit)
 	}
+	// A host whose only readable source is the Go heap cannot see the memory a wasm guest allocates, so the two limits above are blind to workflow
+	// memory there. Say so rather than doing nothing (cleat#4196).
+	if msg := monitor.BlindWarning(); msg != "" {
+		logger.Warn(msg, "worker_id", workerID)
+	}
 	mc := NewMemoryController(monitor, store, workerID, *concurrency, *memorySoftLimit, *memoryHardLimit)
 	mc.logger = logger
 	// At most one COUNT(*) over the ready leases per --poll, however often the dispatch loop passes (cleat#4311).

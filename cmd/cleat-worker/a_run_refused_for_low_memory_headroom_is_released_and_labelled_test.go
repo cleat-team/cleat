@@ -61,6 +61,9 @@ func TestTheCompileHeadroomReaderTreatsAnUnreadableOrGoHeapReadingAsCannotRead(t
 		{"a cgroup v2 reading is used", MemoryInfo{Source: "cgroupv2", AvailableBytes: 900 << 20}, true, 900 << 20},
 		{"a /proc/meminfo reading is used", MemoryInfo{Source: "procmeminfo", AvailableBytes: 5 << 30}, true, 5 << 30},
 		{"the Go heap is not the container's memory", MemoryInfo{Source: "goheap", AvailableBytes: 1 << 40}, false, 0},
+		// The machine total minus THIS process's RSS ignores every other process, so it is not memory left: refusing a compile on it would be worse
+		// than not checking (cleat#4196).
+		{"process RSS against the machine total is not memory left", MemoryInfo{Source: "procrss", AvailableBytes: 1 << 40}, false, 0},
 		{"no source at all is no reading", MemoryInfo{}, false, 0},
 	}
 	for _, c := range cases {
