@@ -42,7 +42,8 @@ func promiseEventTypes(s *execSession, from int) []EventType {
 }
 
 // Woken with the promise still pending, then settled: ONE await record, then the outcome; the source is asked once per park with the same request;
-// the second poll finds the outcome that arrived with the wake.
+// the second poll finds the outcome that arrived with the wake. This row's history assertion ([await, resolved], never an await per park) is also the
+// exactly-once guarantee on the held-wait wake path: a parkWoke from a hold is the same return the scripted source gives here.
 func TestAnAwaitPromiseWokenWithNothingParksAgainAndThenDelivers(t *testing.T) {
 	clock := promiseT
 	w := &promiseWorld{status: "pending"}
@@ -69,6 +70,11 @@ func TestAnAwaitPromiseWokenWithNothingParksAgainAndThenDelivers(t *testing.T) {
 	for i, r := range ws.reqs {
 		if r.Kind != wakePromise || r.Key != "p1" || r.Baseline != 0 || r.DeadlineMs != promiseT+60000 || r.Reason != "await_promise(p1)" {
 			t.Errorf("park %d carried %+v, want a promise wait on p1, Baseline 0, the deadline now+60s and the await's reason", i, r)
+		}
+		// cleat#4301: the request carries the non-consuming read that wakes a hold, so a resident set can hold it. A request without one is refused
+		// at admission and the wait suspends, silently slower than this row can see.
+		if r.Recheck == nil {
+			t.Errorf("park %d carried no Recheck: a held promise wait would be refused at admission", i)
 		}
 	}
 	// one read before the first park, one after each wake
