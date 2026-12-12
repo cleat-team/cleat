@@ -38,8 +38,9 @@ CI_FILE="${1:-$REPO_ROOT/.github/workflows/ci.yml}"
 #     on every PR via Tier 1 Gate, and under -race on a 4-hour schedule --
 #     .github/workflows/engine-race.yml.
 #   contract                      — Go-tested by the chained
-#     `GOWORK=off go test ./contract/ ./deploy/capabilities/ -count=1` in
-#     scripts/check-doc-consistency.sh (Lint), cleat#4946 slice 1.
+#     `GOWORK=off go test ./contract/ ./contract/validate ./deploy/capabilities/ -count=1`
+#     in scripts/check-doc-consistency.sh (Lint), cleat#4946 slices 1-2. The
+#     exemption is by top-level directory, so `contract/validate` is covered by it.
 #   deploy                        — deploy/capabilities/database_test.go loads the
 #     shipped file form through the startup gate; the same chained step runs it.
 #     The rest of deploy/ is shell scripts, not Go.

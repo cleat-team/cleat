@@ -161,6 +161,13 @@ def self_defined(path):
 # exempted from the plan's namespace, not merely find one by accident.
 FOREIGN_DOCS = [
     "docs/contributor/design/event-routing-design.md",
+    # The tier-capability design document owns §6-§9 and its §9 is the
+    # validation contract that contract/validate and cmd/cleat/capability-check
+    # implement, so those files cite it directly (cleat#4946 slice 2). Its
+    # numbers do not collide with any plan heading or any baseline entry; a
+    # collision would be the accident that lets a genuinely dangling plan
+    # reference resolve, which is why this is an explicit list.
+    "docs/design/tier-capabilities.md",
 ]
 
 
