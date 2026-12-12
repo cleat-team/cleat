@@ -13,15 +13,23 @@ import (
 func WriteText(w io.Writer, r Result) {
 	p := r.Preconditions
 
-	fmt.Fprintf(w, "  artefact        form=%s  abi_version=%s  sha256=%s  imports=%d env, %d support, %d wasi\n",
-		p.Artifact.Form, abiText(p.Artifact.ABIVersion), p.Artifact.SHA256,
-		p.Artifact.ImportsEnv, p.Artifact.ImportsSupport, p.Artifact.ImportsWASI)
+	// A count of imports that were never read would read as "requires nothing"
+	// in the census line, the same ambiguity "required (not derived)" removes
+	// one line below.
+	importsText := "not read"
+	if r.Derived {
+		importsText = fmt.Sprintf("%d env, %d support, %d wasi",
+			p.Artifact.ImportsEnv, p.Artifact.ImportsSupport, p.Artifact.ImportsWASI)
+	}
+	fmt.Fprintf(w, "  artefact        form=%s  abi_version=%s  sha256=%s  imports=%s\n",
+		p.Artifact.Form, abiText(p.Artifact.ABIVersion), p.Artifact.SHA256, importsText)
 
-	registrySource := p.Registry.Source
-	if registrySource != "embedded" {
-		registrySource = "(" + registrySource + ")"
-	} else {
+	registrySource := "(not read)"
+	switch {
+	case p.Registry.Source == "embedded":
 		registrySource = "(embedded)"
+	case p.Registry.Source != "":
+		registrySource = "(" + p.Registry.Source + ")"
 	}
 	fmt.Fprintf(w, "  registry        registry_version=%d  abi_version=%d  %s\n",
 		p.Registry.RegistryVersion, p.Registry.ABIVersion, registrySource)
@@ -70,6 +78,14 @@ func WriteText(w io.Writer, r Result) {
 		for _, n := range r.Notices {
 			fmt.Fprintf(w, "  NOTICE  %s  %s\n", n.Code, n.Detail)
 		}
+	}
+
+	// The reason rides in the body as well as on stderr: a reader who captures
+	// stdout alone would otherwise see an unmeasured verdict with no statement
+	// of what could not be established -- the "checked and never looked read
+	// alike" ambiguity the preconditions remove, applied to the reason.
+	if r.Unmeasured != "" {
+		fmt.Fprintf(w, "UNMEASURED: %s\n", r.Unmeasured)
 	}
 
 	fmt.Fprintf(w, "verdict: %s  (exit %d)\n", r.Verdict(), r.Exit())

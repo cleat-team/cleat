@@ -160,6 +160,11 @@ func TestCapabilityCheckUnmeasuredGoesToBothStreams(t *testing.T) {
 	if !strings.Contains(stdout, "verdict: unmeasured  (exit 2)") {
 		t.Errorf("the report is not on stdout:\n%s", stdout)
 	}
+	// The reason rides in the body too, so a captured stdout is not a verdict
+	// with no explanation.
+	if !strings.Contains(stdout, "UNMEASURED: not a wasm binary") {
+		t.Errorf("stdout carries no unmeasured reason:\n%s", stdout)
+	}
 	for _, want := range []string{"UNMEASURED:", "not a wasm binary", "This is a failure of the check, not a finding about the workflow."} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr is missing %q:\n%s", want, stderr)

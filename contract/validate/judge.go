@@ -39,11 +39,14 @@ func Judge(reg *contract.Registry, target contract.Advertisement, required []Req
 
 	var absent []Requirement
 	for _, req := range required {
-		switch {
-		case caps[req.ID]:
+		if caps[req.ID] {
 			// Present in the target's effective set.
-		case disabled[req.ID].Kind != "":
-			src := disabled[req.ID]
+			continue
+		}
+		// Presence, not a non-empty by.kind: a served entry whose `by` is {}
+		// is still a state the target reported, and reading its empty Kind as
+		// absence would turn a deployment's own refusal into no-tier-implements.
+		if src, ok := disabled[req.ID]; ok {
 			findings = append(findings, Finding{
 				Code:    contract.DisabledByDeployment,
 				ID:      req.ID,
@@ -52,8 +55,9 @@ func Judge(reg *contract.Registry, target contract.Advertisement, required []Req
 				Detail:  withRole(req, fmt.Sprintf("the target has it and this deployment turns it off (by %s %s)", src.Kind, src.Name)),
 				Imports: req.Imports,
 			})
-		case unavailable[req.ID].Kind != "":
-			src := unavailable[req.ID]
+			continue
+		}
+		if src, ok := unavailable[req.ID]; ok {
 			findings = append(findings, Finding{
 				Code:    contract.TierLacksCapability,
 				ID:      req.ID,
@@ -62,9 +66,9 @@ func Judge(reg *contract.Registry, target contract.Advertisement, required []Req
 				Detail:  withRole(req, fmt.Sprintf("the target marks it unavailable (by %s %s)", src.Kind, src.Name)),
 				Imports: req.Imports,
 			})
-		default:
-			absent = append(absent, req)
+			continue
 		}
+		absent = append(absent, req)
 	}
 
 	if len(absent) > 0 {

@@ -428,8 +428,12 @@ with a suggestion rather than silently ignored.
 
 The `--worker-url` credential comes from `CLEAT_API_KEY_FILE` (a file holding
 the key) or `CLEAT_API_KEY`, sent as a bearer token, and is never printed. A URL
-carrying userinfo, a query string or a fragment is refused rather than echoed:
-credentials belong in those variables, not in the URL.
+carrying userinfo, a query string or a fragment is refused rather than echoed —
+including a URL that does not parse and carries userinfo — because credentials
+belong in those variables, not in the URL. A worker that redirects the
+capability fetch to a different host is refused (exit 2) rather than followed:
+the report names the URL it was given, so it must judge the advertisement that
+URL served.
 
 Exit codes:
 

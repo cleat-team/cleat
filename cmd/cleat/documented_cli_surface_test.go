@@ -49,9 +49,14 @@ import (
 
 // preSwitchCommands are dispatched by an `args[0] == "x"` comparison before the
 // switch, so a scan of case clauses alone cannot see them. Listed here rather
-// than pattern-matched because there are three of them and a pattern for
-// "comparison against args[0] anywhere in the function" would also match
-// argument parsing inside a subcommand.
+// than pattern-matched because a pattern for "comparison against args[0]
+// anywhere in the function" would also match argument parsing inside a
+// subcommand.
+//
+// `setup-wasmtime` is the one pre-switch comparison deliberately absent: main's
+// `Valid commands:` line omits it too, and the two set-equality guards compare
+// this map against that line, so listing it here alone would fail them. Adding
+// it means adding it to both; that is a separate change.
 var preSwitchCommands = map[string][]string{
 	"cleat": {"init", "capability-check", "version"}, // cmd/cleat/main.go, above `switch command`
 }

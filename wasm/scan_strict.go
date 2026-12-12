@@ -5,6 +5,50 @@ import (
 	"fmt"
 )
 
+// readLEB128U32Strict reads a LEB128-encoded unsigned 32-bit integer and
+// rejects any encoding that does not fit a u32. Returns (value, bytesRead), or
+// (0, 0) when the input is truncated, runs past five bytes, or sets bits above
+// bit 31 in the fifth byte. It is separate from readLEB128U32 on purpose: that
+// one is the tolerant build-path decoder and is left unchanged (see
+// StrictImportList's doc comment).
+func readLEB128U32Strict(data []byte) (uint32, int) {
+	var result uint32
+	var shift uint
+	bytesRead := 0
+	for {
+		if bytesRead >= len(data) || bytesRead >= 5 {
+			return 0, 0
+		}
+		b := data[bytesRead]
+		// The fifth byte supplies bits 28..31. Only its low four bits may be
+		// set, so anything above 0x0f -- including a continuation bit -- is
+		// either out of range or longer than five bytes.
+		if bytesRead == 4 && b > 0x0f {
+			return 0, 0
+		}
+		bytesRead++
+		result |= uint32(b&0x7f) << shift
+		if b&0x80 == 0 {
+			return result, bytesRead
+		}
+		shift += 7
+	}
+}
+
+// readNameStrict reads a WASM name (length-prefixed UTF-8 string) with the
+// strict length decoder, so an over-long LEB cannot silently truncate to a
+// shorter name. Returns ("", 0) on error.
+func readNameStrict(data []byte) (string, int) {
+	length, n := readLEB128U32Strict(data)
+	if n == 0 {
+		return "", 0
+	}
+	if uint64(len(data)) < uint64(n)+uint64(length) {
+		return "", 0
+	}
+	return string(data[n : n+int(length)]), n + int(length)
+}
+
 // StrictImportList reads a core WASM binary's import section and returns every
 // import entry, or an error. It is the validator's reader (cleat#4946 slice 2),
 // and it exists because ScanWasmImports reports some malformed binaries as
@@ -24,6 +68,15 @@ import (
 // ScanWasmImports is deliberately left unchanged: it feeds
 // FindCleatOrphanedImports on real build artefacts, and tightening it would
 // change build behaviour outside this slice.
+//
+// This reader uses readLEB128U32Strict rather than the tolerant package-level
+// readLEB128U32 for the same reason. The tolerant decoder accepts a 5-byte LEB
+// whose final byte carries bits above the u32 range (0x10..0x7f) and silently
+// discards the overflow: `80 80 80 80 10` decodes as (0, 5). An import count
+// read that way is zero, so a malformed section reads as "requires nothing" --
+// the exact false green that this function's doc comment lists as its second
+// reason to exist. The WebAssembly binary format caps a u32 at five bytes and
+// requires the fifth byte's unused bits to be zero.
 func StrictImportList(wasmBytes []byte) ([]ScannedImport, error) {
 	if len(wasmBytes) < 8 {
 		return nil, fmt.Errorf("WASM binary too short: %d bytes", len(wasmBytes))
@@ -45,7 +98,7 @@ func StrictImportList(wasmBytes []byte) ([]ScannedImport, error) {
 		sectionID := wasmBytes[offset]
 		offset++
 
-		sectionSize, n := readLEB128U32(wasmBytes[offset:])
+		sectionSize, n := readLEB128U32Strict(wasmBytes[offset:])
 		if n == 0 {
 			return nil, fmt.Errorf("invalid section size at offset %d", offset)
 		}
@@ -66,7 +119,7 @@ func StrictImportList(wasmBytes []byte) ([]ScannedImport, error) {
 		}
 		sawImportSection = true
 
-		importCount, n := readLEB128U32(wasmBytes[offset:sectionEnd])
+		importCount, n := readLEB128U32Strict(wasmBytes[offset:sectionEnd])
 		if n == 0 {
 			return nil, fmt.Errorf("the import section's count did not decode at offset %d", offset)
 		}
@@ -76,13 +129,13 @@ func StrictImportList(wasmBytes []byte) ([]ScannedImport, error) {
 			if offset >= sectionEnd {
 				return nil, fmt.Errorf("the import section ends before import %d of %d", i, importCount)
 			}
-			moduleStr, n := readName(wasmBytes[offset:sectionEnd])
+			moduleStr, n := readNameStrict(wasmBytes[offset:sectionEnd])
 			if n == 0 {
 				return nil, fmt.Errorf("failed to read import module name at import %d of %d", i, importCount)
 			}
 			offset += n
 
-			fieldStr, n := readName(wasmBytes[offset:sectionEnd])
+			fieldStr, n := readNameStrict(wasmBytes[offset:sectionEnd])
 			if n == 0 {
 				return nil, fmt.Errorf("failed to read import field name at import %d of %d", i, importCount)
 			}
@@ -96,7 +149,7 @@ func StrictImportList(wasmBytes []byte) ([]ScannedImport, error) {
 
 			switch kind {
 			case 0: // function: a type index
-				_, n := readLEB128U32(wasmBytes[offset:sectionEnd])
+				_, n := readLEB128U32Strict(wasmBytes[offset:sectionEnd])
 				if n == 0 {
 					return nil, fmt.Errorf("truncated import entry %d of %d: the type index did not decode", i, importCount)
 				}
@@ -107,13 +160,13 @@ func StrictImportList(wasmBytes []byte) ([]ScannedImport, error) {
 				}
 				flag := wasmBytes[offset]
 				offset++
-				_, n := readLEB128U32(wasmBytes[offset:sectionEnd])
+				_, n := readLEB128U32Strict(wasmBytes[offset:sectionEnd])
 				if n == 0 {
 					return nil, fmt.Errorf("truncated import entry %d of %d: the limits minimum did not decode", i, importCount)
 				}
 				offset += n
 				if flag == 0x01 {
-					_, n = readLEB128U32(wasmBytes[offset:sectionEnd])
+					_, n = readLEB128U32Strict(wasmBytes[offset:sectionEnd])
 					if n == 0 {
 						return nil, fmt.Errorf("truncated import entry %d of %d: the limits maximum did not decode", i, importCount)
 					}

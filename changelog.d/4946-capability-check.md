@@ -10,4 +10,4 @@ section: added
   import listing ships), an artefact ABI newer than the tool, an unreadable input, or an invalid tier set — and the message says it is a failure of the
   check rather than a finding about the workflow. `--json` prints a declared schema, and the text report prints the preconditions beside every verdict so
   "checked" and "never looked" cannot read alike. The `--worker-url` credential comes from `CLEAT_API_KEY_FILE` or `CLEAT_API_KEY` and is never printed;
-  a URL carrying userinfo or a query is refused rather than echoed.
+  a URL carrying userinfo or a query is refused rather than echoed, and a redirect to a different host is refused rather than followed.

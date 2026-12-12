@@ -49,6 +49,17 @@ func importEntry(module, name string) []byte {
 	return append(out, leb(0)...)
 }
 
+// tableImport is a non-function import entry: kind 1 (table), limits flag 0
+// (minimum only), minimum 1. wasm-ld emits one of these for
+// env.__indirect_function_table, so the shape is real rather than invented.
+func tableImport(module, name string) []byte {
+	out := wasmName(module)
+	out = append(out, wasmName(name)...)
+	out = append(out, 0x01) // table
+	out = append(out, 0x00) // limits: no maximum
+	return append(out, leb(1)...)
+}
+
 func coreModule(entries ...[]byte) []byte {
 	content := leb(uint32(len(entries)))
 	for _, e := range entries {
@@ -306,8 +317,17 @@ func TestCheckGarbageIsUnmeasuredAndStillPrintsPreconditions(t *testing.T) {
 			t.Errorf("text report is missing %q:\n%s", line, text)
 		}
 	}
+	if !strings.Contains(text, "imports=not read") {
+		t.Errorf("the census line counts imports that were never read:\n%s", text)
+	}
 	if !strings.Contains(text, "required (not derived):") {
 		t.Errorf("text report does not say the required set was not derived:\n%s", text)
+	}
+	// The reason must be on stdout too, not only on stderr: a reader who
+	// captures the report alone would otherwise see an unmeasured verdict with
+	// no statement of what could not be established.
+	if !strings.Contains(text, "UNMEASURED: not a wasm binary") {
+		t.Errorf("the text report carries no unmeasured reason:\n%s", text)
 	}
 	if !strings.Contains(text, "verdict: unmeasured  (exit 2)") {
 		t.Errorf("text report has no unmeasured verdict line:\n%s", text)
@@ -348,6 +368,80 @@ func TestCheckUndecodableImportCountIsUnmeasured(t *testing.T) {
 	mustExit(t, res, 2)
 	if !strings.Contains(res.Unmeasured, "import section did not parse") {
 		t.Errorf("unmeasured = %q, want the import-section sentence", res.Unmeasured)
+	}
+}
+
+// An import count that fits in five bytes but not in a u32: `80 80 80 80 10`.
+// The tolerant decoder truncates it to zero, so a reader built on it would
+// report "requires nothing" and pass. The strict reader must refuse it, and
+// this is the validator-level assertion that exit 2 is what that produces.
+func TestCheckOverflowingImportCountIsUnmeasured(t *testing.T) {
+	dir := t.TempDir()
+	b := append(coreHeader(), 0x02, 0x05, 0x80, 0x80, 0x80, 0x80, 0x10)
+	artefact := writeTemp(t, dir, "overflow.wasm", b)
+
+	res := Check(Options{ArtifactPath: artefact, TargetFile: shippedTier})
+	mustExit(t, res, 2)
+	if !strings.Contains(res.Unmeasured, "import section did not parse") {
+		t.Errorf("unmeasured = %q, want the import-section sentence", res.Unmeasured)
+	}
+	if res.Derived {
+		t.Error("Derived = true on an import section that did not parse")
+	}
+}
+
+// The census line and the notice list must agree. Resolve judges function
+// imports only (§9.3 is about calls), so a table import raises no notice; the
+// census must not count it either. The second half is the control: the same
+// module shape as a function import does both.
+func TestCheckANonFunctionImportIsNeitherCountedNorJudged(t *testing.T) {
+	dir := t.TempDir()
+	table := writeTemp(t, dir, "table.wasm",
+		coreModule(tableImport("wasi_snapshot_preview1", "__indirect_function_table")))
+
+	res := Check(Options{ArtifactPath: table, TargetFile: shippedTier})
+	mustExit(t, res, 0)
+	if !res.Derived {
+		t.Fatal("Derived = false: the module parses, so the census must be a measurement")
+	}
+	if res.Preconditions.Artifact.ImportsWASI != 0 {
+		t.Errorf("imports wasi = %d, want 0: a table import is not a call and raises no notice",
+			res.Preconditions.Artifact.ImportsWASI)
+	}
+	if contains(noticeCodes(res), NoticeWASIImport) {
+		t.Errorf("notices = %v: a table import must not raise %q", noticeCodes(res), NoticeWASIImport)
+	}
+
+	fn := writeTemp(t, dir, "fn.wasm",
+		coreModule(importEntry("wasi_snapshot_preview1", "fd_write")))
+	res = Check(Options{ArtifactPath: fn, TargetFile: shippedTier})
+	mustExit(t, res, 0)
+	if res.Preconditions.Artifact.ImportsWASI != 1 || !contains(noticeCodes(res), NoticeWASIImport) {
+		t.Errorf("the function control disagrees: imports wasi = %d, notices = %v; want 1 and a %q notice",
+			res.Preconditions.Artifact.ImportsWASI, noticeCodes(res), NoticeWASIImport)
+	}
+}
+
+// A component header whose version is not 13 is still a component: version 13
+// is what the first real fixture carried, and wasm.HasComponentHeader
+// deliberately leaves the field free. This row is the one a hardcoded 0x0d
+// would report as "not a wasm binary".
+func TestCheckComponentWithANonThirteenVersionIsStillAComponent(t *testing.T) {
+	dir := t.TempDir()
+	header := writeTemp(t, dir, "component-v14.wasm",
+		[]byte{0x00, 0x61, 0x73, 0x6d, 0x0e, 0x00, 0x01, 0x00}) // version 14, layer 1
+
+	res := Check(Options{ArtifactPath: header, TargetFile: shippedTier})
+	mustExit(t, res, 2)
+	if res.Preconditions.Artifact.Form != FormComponent {
+		t.Errorf("form = %q, want %q: the layer, not the version, makes it a component",
+			res.Preconditions.Artifact.Form, FormComponent)
+	}
+	if !strings.Contains(res.Unmeasured, "component import listing not implemented; required set unknown") {
+		t.Errorf("unmeasured = %q, want §9.4's component sentence", res.Unmeasured)
+	}
+	if strings.Contains(res.Unmeasured, "not a wasm binary") {
+		t.Errorf("unmeasured = %q: a valid component must not be reported as not-wasm", res.Unmeasured)
 	}
 }
 

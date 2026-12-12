@@ -209,6 +209,26 @@ func TestTheTextReportCarriesOneLinePerRequiredIDAndImportsUnderAFinding(t *test
 	}
 }
 
+// A stage that was never reached must say "not read", never a zero. The
+// registry line used to print an empty parenthetical when its source was the
+// zero value; the target/known-tier lines already said "(not read)".
+func TestWriteTextMarksEveryStageThatWasNeverRead(t *testing.T) {
+	var out bytes.Buffer
+	WriteText(&out, Result{})
+	text := out.String()
+	for _, want := range []string{
+		"imports=not read",
+		"  registry        registry_version=0  abi_version=0  (not read)",
+		"  target          (not read)",
+		"  known tiers     (not read)",
+		"required (not derived):",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text report is missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestPreconditionsArePrintedBesideEveryVerdict(t *testing.T) {
 	dir := t.TempDir()
 	target := writeTemp(t, dir, "tier.yaml", tierFile("call.cleat_sleep"))

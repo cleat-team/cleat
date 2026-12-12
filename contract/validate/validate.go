@@ -23,6 +23,7 @@ package validate
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -182,7 +183,9 @@ type Options struct {
 	RegistryPath  string // "" = the embedded registry
 	KnownTiersDir string // "" = the embedded known-tier set
 	// HTTPClient is used only for WorkerURL. Tests inject one; the default has
-	// a 10s timeout and no redirects to another host.
+	// a 10s timeout and refuses a redirect to a different host (see
+	// defaultHTTPClient), so the advertisement judged is the one the flag's URL
+	// served.
 	HTTPClient *http.Client
 	// Getenv and ReadFile are injectable so a test can drive the credential
 	// path and the unreadable-file paths without touching the real environment.
@@ -209,7 +212,11 @@ func DeriveImports(b []byte) (form string, imports []Import, abi *int, unmeasure
 	}
 
 	header := b[:8]
-	if string(header) == "\x00asm\x0d\x00\x01\x00" {
+	// One definition of "is this a component": wasm.HasComponentHeader leaves
+	// the version field unconstrained, exactly as ReadMetadata does. Hardcoding
+	// one version here (it read 13 in the first real component fixture) would
+	// report a valid component from another toolchain as "not a wasm binary".
+	if wasm.HasComponentHeader(b) {
 		return FormComponent, nil, abi, "component import listing not implemented; required set unknown"
 	}
 	if string(header) != "\x00asm\x01\x00\x00\x00" {
@@ -397,10 +404,16 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// countImports classifies the artefact's imports into the three counts the
-// precondition line prints: env, support (teavm.* and env.abort), wasi.
+// countImports classifies the artefact's function imports into the three
+// counts the precondition line prints: env, support (teavm.* and env.abort),
+// wasi. Non-function imports are excluded, matching Resolve: a table, memory or
+// global import is not a call, so counting one here would print a count that
+// no notice or required id accounts for.
 func countImports(imports []Import) (env, support, wasi int) {
 	for _, imp := range imports {
+		if imp.Kind != 0 {
+			continue
+		}
 		switch {
 		case imp.Module == "wasi_snapshot_preview1":
 			wasi++
@@ -422,6 +435,18 @@ func countImports(imports []Import) (env, support, wasi int) {
 func fetchServed(base string, client *http.Client, getenv func(string) string, readFile func(string) ([]byte, error)) (*contract.ServedAdvertisement, string, error) {
 	u, err := url.Parse(base)
 	if err != nil {
+		// A parse error must never echo the URL: net/url's error string carries
+		// the raw URL verbatim, and the userinfo refusal below only runs when
+		// parsing succeeded. So a value whose authority could hold userinfo gets
+		// a fixed sentence instead of the cause, and every other value reports
+		// the underlying cause with the *url.Error wrapper removed.
+		if urlCouldCarryUserinfo(base) {
+			return nil, "", fmt.Errorf("the --worker-url did not parse and carries userinfo; credentials come from CLEAT_API_KEY / CLEAT_API_KEY_FILE, not the URL")
+		}
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return nil, "", fmt.Errorf("the --worker-url did not parse: %v", err)
 	}
 	if u.User != nil {
@@ -458,7 +483,7 @@ func fetchServed(base string, client *http.Client, getenv func(string) string, r
 	}
 
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = defaultHTTPClient()
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -486,6 +511,42 @@ func fetchServed(base string, client *http.Client, getenv func(string) string, r
 		return nil, ref, fmt.Errorf("the worker's capabilities response did not parse: %v", err)
 	}
 	return ad, ref, nil
+}
+
+// defaultHTTPClient is the client used when Options.HTTPClient is nil. It
+// refuses a redirect whose target has a different host from the request that
+// started the chain: a worker that bounced the capability fetch to another
+// server would otherwise have that server's advertisement judged while the
+// report named the flag's URL. A same-host redirect (a path move, an added
+// slash) is still followed. Refusing surfaces as exit 2 like any other failed
+// request.
+func defaultHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+				return fmt.Errorf("the worker redirected to a different host (%s); refusing to judge a server the --worker-url did not name", req.URL.Host)
+			}
+			return nil
+		},
+	}
+}
+
+// urlCouldCarryUserinfo reports whether raw's authority section holds an '@'.
+// It is the pre-parse test used on a URL that did not parse: it must answer
+// true whenever a credential could reach the parse error's text, and a false
+// positive only costs a less specific message. The authority is everything
+// after "://" up to the first '/', '?' or '#'.
+func urlCouldCarryUserinfo(raw string) bool {
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return false
+	}
+	authority := raw[i+3:]
+	if j := strings.IndexAny(authority, "/?#"); j >= 0 {
+		authority = authority[:j]
+	}
+	return strings.Contains(authority, "@")
 }
 
 // apiKey reads the credential without ever naming its path or value in an

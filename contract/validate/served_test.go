@@ -182,6 +182,111 @@ func TestWorkerURLCarryingUserinfoIsRefusedNotEchoed(t *testing.T) {
 	}
 }
 
+// The userinfo refusal above runs only when url.Parse SUCCEEDS. A URL that
+// carries userinfo and does not parse reaches the parse-error branch instead,
+// and net/url's *url.Error string carries the raw URL -- so the credential
+// would be echoed through unmeasured.reason, stdout under --json and stderr
+// otherwise. These rows are the known-positive for that branch.
+func TestAMalformedWorkerURLWithUserinfoIsRefusedNotEchoed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		raw    string
+		secret string
+	}{
+		{"invalid escape in the password", "https://user:pa%ss@worker.example.com", "pa%ss"},
+		{"invalid port after the userinfo", "http://user:pass@worker.example.com:badport", "pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Check(Options{ArtifactPath: javaFixture, WorkerURL: tc.raw})
+			mustExit(t, res, 2)
+
+			var text, js bytes.Buffer
+			WriteText(&text, res)
+			if err := WriteJSON(&js, res); err != nil {
+				t.Fatalf("WriteJSON: %v", err)
+			}
+			for _, out := range []string{res.Unmeasured, text.String(), js.String()} {
+				if strings.Contains(out, tc.secret) {
+					t.Errorf("the credential fragment %q appears in a report:\n%s", tc.secret, out)
+				}
+			}
+			if !strings.Contains(res.Unmeasured, "CLEAT_API_KEY") {
+				t.Errorf("unmeasured = %q, want the credential variables named", res.Unmeasured)
+			}
+			if res.Preconditions.Target.Ref != "" {
+				t.Errorf("target.ref = %q, want empty: a URL carrying a credential must not reach a report",
+					res.Preconditions.Target.Ref)
+			}
+		})
+	}
+}
+
+// The control for the row above: a malformed URL with no userinfo still names
+// its cause, so the fix is not "stop reporting parse errors".
+func TestAMalformedWorkerURLWithoutUserinfoNamesTheCause(t *testing.T) {
+	res := Check(Options{ArtifactPath: javaFixture, WorkerURL: "https://worker.example.com/%zz"})
+	mustExit(t, res, 2)
+	if !strings.Contains(res.Unmeasured, "invalid URL escape") {
+		t.Errorf("unmeasured = %q, want the underlying parse cause", res.Unmeasured)
+	}
+	if strings.Contains(res.Unmeasured, "https://worker.example.com/%zz") {
+		t.Errorf("unmeasured echoes the raw URL: %q", res.Unmeasured)
+	}
+}
+
+// The default client refuses a cross-host redirect: otherwise a worker could
+// bounce the capability fetch to a different server, and the report would
+// attribute that server's advertisement to the --worker-url. A same-host
+// redirect is the control -- the policy refuses the wrong hop, not all hops.
+func TestTheDefaultClientRefusesACrossHostRedirect(t *testing.T) {
+	target := newServedServer(t, http.StatusOK, servedAdvertisement(), nil)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(other.Close)
+
+	res := Check(Options{ArtifactPath: javaFixture, WorkerURL: other.URL})
+	mustExit(t, res, 2)
+	if !strings.Contains(res.Unmeasured, "different host") {
+		t.Errorf("unmeasured = %q, want the cross-host refusal", res.Unmeasured)
+	}
+}
+
+func TestTheDefaultClientFollowsASameHostRedirect(t *testing.T) {
+	ad := servedAdvertisement()
+	same := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/base/api/admin/capabilities" {
+			http.Redirect(w, r, "/api/admin/capabilities", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(ad); err != nil {
+			t.Errorf("encode served advertisement: %v", err)
+		}
+	}))
+	t.Cleanup(same.Close)
+
+	res := Check(Options{ArtifactPath: javaFixture, WorkerURL: same.URL + "/base"})
+	mustExit(t, res, 0)
+}
+
+// A served entry whose `by` is the zero value is still an entry the target
+// reported. Presence, not a non-empty by.kind, decides: reading the empty kind
+// as absence would turn the deployment's own refusal into no-tier-implements.
+func TestAServedEntryWithAnEmptySourceIsStillPresent(t *testing.T) {
+	ad := servedAdvertisement()
+	ad.Capabilities = []string{"call.plugin_call_streaming"}
+	ad.Disabled = []contract.StateEntry{{ID: "call.plugin_call"}} // By is the zero value
+	srv := newServedServer(t, http.StatusOK, ad, nil)
+
+	res := Check(Options{ArtifactPath: javaFixture, WorkerURL: srv.URL})
+	mustExit(t, res, 1)
+	if len(res.Findings) != 1 || res.Findings[0].Code != contract.DisabledByDeployment {
+		t.Errorf("findings = %v, want one %q for an id the target disabled",
+			findingCodes(res), contract.DisabledByDeployment)
+	}
+}
+
 func TestWorkerURLCarryingAQueryIsRefusedNotEchoed(t *testing.T) {
 	srv := newServedServer(t, http.StatusOK, servedAdvertisement(), nil)
 	raw := srv.URL + "/?api_key=top-secret-token"
