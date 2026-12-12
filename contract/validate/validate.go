@@ -338,9 +338,7 @@ func Check(opts Options) Result {
 	known := loadKnownTiers(opts.KnownTiersDir, reg, readFile)
 	res.Preconditions.KnownTiers = KnownTiersPrecondition{Source: known.Source, Files: known.Files}
 	if known.Invalid != "" {
-		for _, f := range known.InvalidFindings {
-			res.Findings = append(res.Findings, f)
-		}
+		res.Findings = append(res.Findings, known.InvalidFindings...)
 		res.Notices = appendFixedNotices(res.Notices, abi, target)
 		return failf("%s", known.Invalid)
 	}

@@ -221,7 +221,7 @@ func WriteJSON(w io.Writer, r Result) error {
 		})
 	}
 	for _, n := range r.Notices {
-		out.Notices = append(out.Notices, noticeWire{Code: n.Code, Detail: n.Detail})
+		out.Notices = append(out.Notices, noticeWire(n))
 	}
 	if r.Unmeasured != "" {
 		out.Unmeasured = &unmeasuredWire{Reason: r.Unmeasured}
