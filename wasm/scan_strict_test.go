@@ -48,6 +48,65 @@ func strictTestModule(entries ...[]byte) []byte {
 	return append(strictTestHeader(), strictTestSection(2, content)...)
 }
 
+// strictTestHex decodes a hex string, so a case can carry the exact bytes a
+// toolchain emitted rather than this file's idea of the encoding.
+func strictTestHex(t *testing.T, s string) []byte {
+	t.Helper()
+	const digits = "0123456789abcdef"
+	s = strings.ReplaceAll(s, " ", "")
+	if len(s)%2 != 0 {
+		t.Fatalf("strictTestHex: %q has an odd number of hex digits after the spaces are stripped", s)
+	}
+	out := make([]byte, 0, len(s)/2)
+	for i := 0; i+1 < len(s); i += 2 {
+		hi := strings.IndexByte(digits, s[i])
+		lo := strings.IndexByte(digits, s[i+1])
+		if hi < 0 || lo < 0 {
+			t.Fatalf("strictTestHex: %q is not hex", s)
+		}
+		out = append(out, byte(hi<<4|lo))
+	}
+	return out
+}
+
+// strictTestTableImport builds one table import. A table's descriptor is
+// `reftype limits`: the element reference type comes first (0x70 funcref,
+// 0x6f externref), then the limits. bounds holds the minimum, and the maximum
+// too when flags is 0x01. The bounds count is checked against flags so a
+// future fixture whose count disagrees fails here, naming the helper, rather
+// than as a section-size or trailing-byte error naming the case's subject.
+func strictTestTableImport(t *testing.T, module, name string, reftype, flags byte, bounds ...uint32) []byte {
+	t.Helper()
+	if flags == 0x00 && len(bounds) != 1 || flags == 0x01 && len(bounds) != 2 {
+		t.Fatalf("strictTestTableImport: flags 0x%02x with %d bounds; want 1 bound for flags 0x00 and 2 for flags 0x01", flags, len(bounds))
+	}
+	out := strictTestName(module)
+	out = append(out, strictTestName(name)...)
+	out = append(out, 0x01, reftype, flags)
+	for _, v := range bounds {
+		out = append(out, strictTestLEB(v)...)
+	}
+	return out
+}
+
+// strictTestMemoryImport builds one memory import. A memory's descriptor is
+// bare limits: a flags byte first (0x00 minimum, 0x01 minimum and maximum),
+// then the bounds. bounds holds the minimum, and the maximum too when flags
+// is 0x01. The bounds count is checked against flags as in strictTestTableImport.
+func strictTestMemoryImport(t *testing.T, module, name string, flags byte, bounds ...uint32) []byte {
+	t.Helper()
+	if flags == 0x00 && len(bounds) != 1 || flags == 0x01 && len(bounds) != 2 {
+		t.Fatalf("strictTestMemoryImport: flags 0x%02x with %d bounds; want 1 bound for flags 0x00 and 2 for flags 0x01", flags, len(bounds))
+	}
+	out := strictTestName(module)
+	out = append(out, strictTestName(name)...)
+	out = append(out, 0x02, flags)
+	for _, v := range bounds {
+		out = append(out, strictTestLEB(v)...)
+	}
+	return out
+}
+
 func TestStrictImportListReadsEveryEntry(t *testing.T) {
 	b := strictTestModule(
 		strictTestFuncImport("env", "cleat_sleep"),
@@ -226,5 +285,200 @@ func TestStrictImportListReadsTheJavaFixture(t *testing.T) {
 	}
 	if plugin != 2 || teavm != 5 {
 		t.Errorf("got %d env.plugin_* and %d teavm.* imports, want 2 and 5: %+v", plugin, teavm, got)
+	}
+}
+
+// A table import is `reftype limits`, not a memory's bare limits. cleat#4973:
+// this reader took the reference type for the limits flags, so it read the real
+// limits as trailing bytes and refused every legal module that imports a table.
+//
+// The first two cases are the bytes `wasm-tools parse` emits (1.261.0), because
+// the builder above is only as right as the person who wrote it:
+//
+//	(module (import "env" "tbl" (table 1 funcref)))       -> 70 00 01
+//	(module (import "env" "tbl" (table 1 16 externref)))  -> 6f 01 01 10
+func TestStrictImportListReadsATableImport(t *testing.T) {
+	cases := []struct {
+		name string
+		b    []byte
+	}{
+		{"wasm-tools funcref, minimum 1", strictTestHex(t,
+			"0061736d01000000 020d 01 03656e76 0374626c 01 70 00 01")},
+		{"wasm-tools externref, minimum 1 maximum 16", strictTestHex(t,
+			"0061736d01000000 020e 01 03656e76 0374626c 01 6f 01 01 10")},
+		// A minimum of zero is a table with no slots: the limits still have to
+		// be read, and the first bug report's shape is a minimum of one.
+		{"funcref, minimum 0", strictTestModule(strictTestTableImport(t, "env", "tbl", 0x70, 0x00, 0))},
+		{"externref, minimum and maximum", strictTestModule(strictTestTableImport(t, "env", "tbl", 0x6f, 0x01, 1, 16))},
+		// A maximum that needs two LEB bytes, so a decoder that reads only the
+		// first is visible.
+		{"funcref, two-byte maximum", strictTestModule(strictTestTableImport(t, "env", "tbl", 0x70, 0x01, 1, 200))},
+		// The import section followed by another section: the reading has to end
+		// exactly at this section's end and not run into the next one.
+		{"import section followed by a type section", append(
+			strictTestModule(strictTestTableImport(t, "env", "tbl", 0x70, 0x00, 1)),
+			strictTestSection(1, []byte{0x01, 0x60, 0x00, 0x00})...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := StrictImportList(tc.b)
+			if err != nil {
+				t.Fatalf("StrictImportList: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %d imports, want 1: %+v", len(got), got)
+			}
+			if got[0].Kind != 1 || got[0].Module != "env" || got[0].Name != "tbl" {
+				t.Errorf("import = %+v, want {env tbl 1}", got[0])
+			}
+		})
+	}
+}
+
+// A table beside a function import, so a byte count that happens to line up on
+// a single-import module cannot pass. The second order is the one that fails
+// worst without the fix: the misread table entry desynchronises the section, and
+// the error names the FUNCTION import that follows it.
+//
+// There is no ScanWasmImports assertion here, and the absence is deliberate. The
+// tests above pair a strict refusal with a tolerant success because there the
+// tolerant reader is a known-positive. A table import is not one: ScanWasmImports
+// reads these same bytes without an error under either encoding (measured), so
+// asserting that it agrees would pass for a wrong reason.
+func TestStrictImportListReadsATableBesideAFunctionImport(t *testing.T) {
+	cases := []struct {
+		name  string
+		entry []byte
+		want  []ScannedImport
+	}{
+		{
+			"function then table",
+			strictTestModule(
+				strictTestFuncImport("env", "cleat_sleep"),
+				strictTestTableImport(t, "env", "__indirect_function_table", 0x70, 0x00, 1),
+			),
+			[]ScannedImport{{"env", "cleat_sleep", 0}, {"env", "__indirect_function_table", 1}},
+		},
+		{
+			"table then function",
+			strictTestModule(
+				strictTestTableImport(t, "env", "tbl", 0x6f, 0x01, 2, 4),
+				strictTestFuncImport("wasi_snapshot_preview1", "fd_write"),
+			),
+			[]ScannedImport{{"env", "tbl", 1}, {"wasi_snapshot_preview1", "fd_write", 0}},
+		},
+		{
+			"wasm-tools function then table",
+			strictTestHex(t,
+				"0061736d01000000 010401600000 0215 02 03656e76 0166 00 00 03656e76 0374626c 01 70 00 01"),
+			[]ScannedImport{{"env", "f", 0}, {"env", "tbl", 1}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := StrictImportList(tc.entry)
+			if err != nil {
+				t.Fatalf("StrictImportList: %v", err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %d imports, want %d: %+v", len(got), len(tc.want), tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Errorf("import %d = %+v, want %+v", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// The strict refusals. Each asserts the SENTENCE, not only that an error came
+// back: at 49e2e0a5 every case below except "no minimum" also errored, with
+// "the import section has N trailing bytes", so a status-only assertion would
+// have been satisfied by the defect itself. "No minimum" is the exception and
+// the sharpest case here: the misread consumed exactly those bytes, so a
+// truncated table descriptor was ACCEPTED as a valid import.
+//
+// The 0x6e case is real wasm-tools output for `(table 1 anyref)`. The 0x02,
+// 0x03, 0x04 and 0x05 cases are constructed: wasm-tools 1.261.0 cannot emit a
+// shared table, and the spec's limits production has 0x00/0x01 (i32) and
+// 0x04/0x05 (i64) only. They are refused by name either way, which is the
+// property being pinned.
+func TestStrictImportListRefusesATableShapeItDoesNotModel(t *testing.T) {
+	names := func(tail ...byte) []byte {
+		out := append(strictTestName("env"), strictTestName("tbl")...)
+		return append(out, append([]byte{0x01}, tail...)...)
+	}
+	cases := []struct {
+		name string
+		b    []byte
+		want string
+	}{
+		// The whole module, not a descriptor: wasm-tools' own bytes for
+		// (module (import "env" "tbl" (table 1 anyref))).
+		{"anyref reference type", strictTestHex(t,
+			"0061736d01000000 020d 01 03656e76 0374626c 01 6e 00 01"),
+			"table reference type 0x6e"},
+		{"shared limits flag 0x02", strictTestModule(names(0x70, 0x02, 0x01)), "table limits flag 0x02"},
+		{"shared limits flag 0x03", strictTestModule(names(0x70, 0x03, 0x01, 0x02)), "table limits flag 0x03"},
+		{"i64 limits flag 0x04", strictTestModule(names(0x70, 0x04, 0x01)), "table limits flag 0x04"},
+		{"i64 limits flag 0x05", strictTestModule(names(0x70, 0x05, 0x01, 0x02)), "table limits flag 0x05"},
+		{"no reference type", strictTestModule(names()), "no table reference type"},
+		{"no limits flag", strictTestModule(names(0x70)), "no table limits flag"},
+		{"no minimum", strictTestModule(names(0x70, 0x00)), "table limits minimum did not decode"},
+		{"no maximum", strictTestModule(names(0x70, 0x01, 0x01)), "table limits maximum did not decode"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := StrictImportList(tc.b)
+			if err == nil {
+				t.Fatalf("StrictImportList accepted the entry and returned %d imports; want an error containing %q",
+					len(got), tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The memory arm is moved by this change (case 1, 2: splits into case 1: and
+// case 2:), and nothing in the tree exercises it with a memory import:
+// StrictImportList's one non-test caller (contract/validate/validate.go:226)
+// has function and table fixtures only, and every other test in this file is
+// function or table. These two sub-cases are the control that the moved arm
+// still reads what it read before. They are GREEN at 49e2e0a5 and must stay
+// green: a red here after the change means the refactor altered the memory
+// arm, not the table fix.
+//
+// There is no ScanWasmImports assertion here either, and the reason is sharper
+// than the table one: the tolerant reader's kind-1/2 arm decides whether a
+// maximum exists from the PREVIOUS byte (`wasm/scan.go:113`), which for a
+// min-only memory is the minimum byte itself -- so its agreement would be a
+// coincidence of the fixture, not a reading anyone relies on.
+func TestStrictImportListReadsAMemoryImport(t *testing.T) {
+	cases := []struct {
+		name string
+		b    []byte
+		want ScannedImport
+	}{
+		{"minimum only", strictTestModule(strictTestMemoryImport(t, "env", "mem", 0x00, 1)),
+			ScannedImport{"env", "mem", 2}},
+		{"minimum and maximum", strictTestModule(strictTestMemoryImport(t, "env", "mem", 0x01, 1, 16)),
+			ScannedImport{"env", "mem", 2}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := StrictImportList(tc.b)
+			if err != nil {
+				t.Fatalf("StrictImportList: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %d imports, want 1: %+v", len(got), got)
+			}
+			if got[0] != tc.want {
+				t.Errorf("import = %+v, want %+v", got[0], tc.want)
+			}
+		})
 	}
 }

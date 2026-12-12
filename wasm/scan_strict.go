@@ -154,7 +154,56 @@ func StrictImportList(wasmBytes []byte) ([]ScannedImport, error) {
 					return nil, fmt.Errorf("truncated import entry %d of %d: the type index did not decode", i, importCount)
 				}
 				offset += n
-			case 1, 2: // table/memory: limits
+			case 1: // table: a reference type byte, then limits
+				// A table's descriptor is not a memory's. The binary format's
+				// table type is `tabletype ::= reftype limits`
+				// (https://webassembly.github.io/spec/core/binary/types.html):
+				// the element reference type comes first, then the limits.
+				// Reading the limits straight after the kind byte -- as a
+				// memory import does -- took 0x70 or 0x6f for the flags and
+				// left the real limits behind as trailing bytes, so a legal
+				// module importing a table was refused and a truncated one
+				// could be accepted (cleat#4973). Confirm the shape with
+				// `wasm-tools parse` on
+				// `(module (import "env" "tbl" (table 1 funcref)))`, whose
+				// descriptor is 70 00 01.
+				//
+				// A reference type this reader does not model (0x6e anyref, or
+				// the 0x63 form that carries a type index) and a limits flag
+				// other than 0x00 or 0x01 are refused by name rather than
+				// skipped: skipImportDesc skips a reference type because it only
+				// has to find the next import, but this reader returns a verdict.
+				if offset >= sectionEnd {
+					return nil, fmt.Errorf("truncated import entry %d of %d: no table reference type", i, importCount)
+				}
+				reftype := wasmBytes[offset]
+				offset++
+				if reftype != 0x70 && reftype != 0x6f {
+					return nil, fmt.Errorf("import entry %d of %d has table reference type 0x%02x; only funcref (0x70) and externref (0x6f) are read",
+						i, importCount, reftype)
+				}
+				if offset >= sectionEnd {
+					return nil, fmt.Errorf("truncated import entry %d of %d: no table limits flag", i, importCount)
+				}
+				flag := wasmBytes[offset]
+				offset++
+				if flag != 0x00 && flag != 0x01 {
+					return nil, fmt.Errorf("import entry %d of %d has table limits flag 0x%02x; only 0x00 (minimum) and 0x01 (minimum and maximum) are read",
+						i, importCount, flag)
+				}
+				_, n := readLEB128U32Strict(wasmBytes[offset:sectionEnd])
+				if n == 0 {
+					return nil, fmt.Errorf("truncated import entry %d of %d: the table limits minimum did not decode", i, importCount)
+				}
+				offset += n
+				if flag == 0x01 {
+					_, n = readLEB128U32Strict(wasmBytes[offset:sectionEnd])
+					if n == 0 {
+						return nil, fmt.Errorf("truncated import entry %d of %d: the table limits maximum did not decode", i, importCount)
+					}
+					offset += n
+				}
+			case 2: // memory: limits
 				if offset >= sectionEnd {
 					return nil, fmt.Errorf("truncated import entry %d of %d: no limits flag", i, importCount)
 				}
