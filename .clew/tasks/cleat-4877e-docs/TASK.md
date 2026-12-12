@@ -1,0 +1,1 @@
+Document the contract and retire the stale prose: a reference page for what /api/openapi.json covers, the one-document decision recorded on the admin API page, the implementation-boundary claims that become false when this lands (gap row 2 and line 267), and the single changelog fragment. This is the child that carries Closes #4877.
