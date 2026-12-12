@@ -125,7 +125,7 @@ So a difference that is declared and enumerable is not a hidden dependency. A si
 | workflow author, API client | the HTTP API's developer routes, **as behaviour**: request, response status, error codes. Section 1 names the run, query, list, start and signal routes; area 2.1 calls the other routes in its wire table (history, promises, schedules, dead-letters and the rest) developer-plane too, and this section does not classify those beyond that. The response *field set* is not yet declared (#4935). | section 1; area 2.1 |
 | SDK user, all languages | the SDK packages in section 1's table, less the items in 1a.5 | section 1, SDK table |
 | guest code, SDK author | the WASM ABI: the **export set** (names and signatures) that `engine/imports.go` registers, documented in `ABI.md`, and its WIT form `python-sdk/wit/cleat.wit`. The export set is contract; the Go package that registers it is not (embedder row). `scripts/check-doc-consistency.sh` compares `ABI.md` against that export set. | section 1, "The ABI is contract by the owner's own words" |
-| embedder | the Go SDK module `cleat/`, with `cleat/backendkit` as the HTTP client. **Not** the `engine` package: owner direction on #4930 (comment 1, consequence (4)) is that the engine package is not part of the contract. Saying so in the package is #4882. Classifying its raw-handle surface is #4941. | section 1, "The engine package states no stability"; areas 2.4 and 2.7 |
+| embedder | the Go SDK module `cleat/`, less the items in 1a.5 (notably `cleat/wasmtest`, #4938: engine types and store interfaces), with `cleat/backendkit` as the HTTP client. **Not** the `engine` package: owner direction on #4930 (comment 1, consequence (4)) is that the engine package is not part of the contract. Saying so in the package is #4882. Classifying its raw-handle surface is #4941. | section 1, "The engine package states no stability"; areas 2.4 and 2.7 |
 | plugin author | the plugin manifest and plugin ABI, **if** plugins stay a supported extension point, which is an open owner decision (section 1). Area 2.6 reads that as `Plugin`, `PluginInfo` and `Register`. The storage half (`PluginDB`, `Migration`, `DatabaseAccess`, `CallContext.DB`) is database-tier implementation. This is not the contributor guard set in `docs/contributor/plugins/plugin-contract.md`, which uses "contract" in a different sense. | area 2.6, "Contract classification"; section 1, "Two more surfaces" |
 
 The operator's own API surface (`/api/admin/*`, `cleatctl`) is operator contract, not developer
@@ -205,13 +205,13 @@ section does not choose.
 **"A tier dependency in the developer surface is a defect; tier-specific material in operator docs is
 its home."** (#4930, comment 3, as quoted in section 1.)
 
-DERIVED, how to apply it: new developer-surface material that is true on one tier only and is neither
-declared nor enumerable is a defect, and the claim goes to operator material, labelled. (A difference
-declared per tier is comment 3's "declared, enumerable difference", not a silent one; how it is
-declared is the out-of-scope capability set.) Existing cases are the gap list (section 3). A new
-one found later is filed as an issue citing this rule. A developer page does not document a tier
-difference as if it were the semantics. This section does not say whether an existing page is fixed by
-moving or labelling; that is each issue's call.
+DERIVED, how to apply it: new developer-surface material that is true on one tier only and is
+not both declared and enumerable is a defect, and the claim goes to operator material, labelled. (A
+difference is comment 3's "declared, enumerable difference", and not a silent one, only when it is
+**both declared and enumerable**; how it is declared is the out-of-scope capability set.) Existing
+cases are the gap list (section 3). A new one found later is filed as an issue citing this rule. A
+developer page does not document a tier difference as if it were the semantics. This section does not
+say whether an existing page is fixed by moving or labelling; that is each issue's call.
 
 ### 1a.4 The executable form
 
