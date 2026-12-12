@@ -69,7 +69,7 @@ const (
 	nameUnshardedWorkerName = "unsharded worker"
 )
 
-// Finding codes, from the design's closed set (§9.6).
+// Finding codes, from the closed set in tier-capabilities.md §9.6.
 const (
 	TierLacksCapability  = "tier-lacks-capability"
 	NoTierImplements     = "no-tier-implements"
@@ -142,8 +142,8 @@ func (r *Registry) liveIDs(v int) map[string]Capability {
 	return out
 }
 
-// FileAdvertisement is the file form of a tier advertisement (§6.2). It has no json
-// tags: it is never served.
+// FileAdvertisement is the file form of a tier advertisement
+// (tier-capabilities.md §6.2). It has no json tags: it is never served.
 type FileAdvertisement struct {
 	SchemaVersion   int              `yaml:"schema_version"`
 	DeploymentTier  string           `yaml:"deployment_tier"`
@@ -196,7 +196,7 @@ func (o *Only) Includes(shape Shape) bool {
 
 // exclusionBy returns the shape fact that excludes this id, if one does. Dialect
 // wins over sharding when both apply, which keeps the served form's `by`
-// deterministic (design §6.2, "the two are told apart by name").
+// deterministic (tier-capabilities.md §6.2, "the two are told apart by name").
 func exclusionBy(o *Only, shape Shape) (StateSource, bool) {
 	if o == nil {
 		return StateSource{}, false
@@ -371,9 +371,9 @@ type Limits struct {
 	MaxQueued            int    `yaml:"max-queued" json:"max-queued"`
 }
 
-// ServedAdvertisement is the served form (§6.2): the declared wire type with json
-// tags. Every slice is always allocated so an empty state marshals as [] and never
-// null.
+// ServedAdvertisement is the served form (tier-capabilities.md §6.2): the
+// declared wire type with json tags. Every slice is always allocated so an empty
+// state marshals as [] and never null.
 type ServedAdvertisement struct {
 	SchemaVersion   int          `json:"schema_version"`
 	DeploymentTier  string       `json:"deployment_tier"`
@@ -407,7 +407,8 @@ type Shape struct {
 	WorkflowFetchEnabled bool
 }
 
-// Finding is one verdict about an advertisement or a tier (design §9.6).
+// Finding is one verdict about an advertisement or a tier
+// (tier-capabilities.md §9.6).
 type Finding struct {
 	Code   string
 	ID     string

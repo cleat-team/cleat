@@ -116,7 +116,8 @@ func processShape(store engine.WorkflowStore, factory engine.StoreFactory) (cont
 // serveCapabilityAdvertisement validates the embedded file form against the embedded
 // registry at startup. It refuses (returns an error) on R1, R3, R4, R7 and R10, and
 // reports R2 without refusing: advertising less than the registry is true, and
-// refusing would leave a tier under construction unable to run at all (design §7.1).
+// refusing would leave a tier under construction unable to run at all
+// (tier-capabilities.md §7.1).
 //
 // The built Served form is deliberately unused. Startup validates the FILE form; E25
 // requires the route to rebuild the served form per request with the real database
