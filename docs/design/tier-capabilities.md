@@ -314,11 +314,11 @@ The second row is CLAUDE.md's "a condition that never decides anything", named r
 |---|---|
 | `env.<name>` where `<name>` is in the export set | requires `call.<name>` |
 | `env.abort`, `teavm.*` | **support imports** (E16): host-provided, in no registry row. Notice `support-import`, no finding |
-| `wasi_snapshot_preview1.*` | notice `wasi-import`, no finding, **pending O5** |
+| `wasi_snapshot_preview1.*` | notice `wasi-import`, no finding (owner decision O5: a notice in v1) |
 | any other `env.<name>` | `not-in-registry` |
 | any other module | `not-in-registry`, naming the module |
 | component: `cleat:host-calls/<interface>#<function>` | requires the id whose `wit:` names it (R8), so it can never be `not-in-registry` if the source WIT declares it. Only a function the contract does not have (E15's stale names) reaches that finding |
-| component: `wasi:<package>/<interface>@<version>` | notice `wasi-import`, pending O5 |
+| component: `wasi:<package>/<interface>@<version>` | notice `wasi-import` (owner decision O5: a notice in v1) |
 | component: an interface that declares no function | maps nothing |
 
 **Because of R8, a component importing a function that the source WIT declares can never be `not-in-registry`.**
@@ -382,9 +382,10 @@ Example output of `cleat capability-check` (built in slice 2): cleat capability-
   registry        registry_version=3  abi_version=1  (embedded)
   target          source=file deploy/capabilities/database.yaml  registry_version=3
   known tiers     source=embedded
-required (<n>): call.cleat_sleep ...
+required (<n>), one per line:
+  required  call.cleat_sleep  kind=call  spec=ABI.md#...  role=workflow-facing
 FINDING tier-lacks-capability call.cleat_acquire_lock  ABI.md#...  not in target's capabilities
-NOTICE  wasi-import wasi_snapshot_preview1.fd_write  pending owner decision O5
+NOTICE  wasi-import  wasi_snapshot_preview1.fd_write: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
 NOTICE  guarantees: not judged per workflow (v1: client-side commitments; see tier coverage)
 verdict: findings  (exit 1)
 ```
@@ -487,17 +488,19 @@ All hypothetical and DERIVED from the rules above. No claim is made about what a
 
 ---
 
-## 13. Open decisions for the owner
+## 13. Decisions for the owner
 
-Proposals with a recommendation each, not decisions. None blocks slice 1.
+**O1, O2 and O5 were taken by the owner for slices 1–2**; their rows say so, and §9.3/§9.8
+state the ruling where it applies. O3, O4 and O6 remain proposals with a recommendation
+each, not decisions. None blocks slice 1.
 
 | # | decision | recommendation | what it costs to reverse |
 |---|---|---|---|
-| O1 | **Is any workflow-facing call `optional`?** For example `cleat_wait_for_event`, locks and crons, which a Temporal-like tier might serve later. Taking it adds a `requirement` field and makes finding (b) live in more cases. It is a departure from comment 3, not a consequence of it. | No, until a second tier exists to say which. Default every `workflow-facing` id to mandatory. | Adding a field later is cheap and compatible; removing a promised id is not. |
-| O2 | **Limits: operator data (a) or a contract floor (b).** | (a), as designed. | Moving a limit into the registry later is an additive change. |
+| O1 | **Is any workflow-facing call `optional`?** For example `cleat_wait_for_event`, locks and crons, which a Temporal-like tier might serve later. Taking it adds a `requirement` field and makes finding (b) live in more cases. It is a departure from comment 3, not a consequence of it. **Decided: no.** | Every workflow-facing id is mandatory, until a second tier exists to say which. Default every `workflow-facing` id to mandatory. | Adding a field later is cheap and compatible; removing a promised id is not. |
+| O2 | **Limits: operator data (a) or a contract floor (b).** **Decided: (a).** | (a), as designed. | Moving a limit into the registry later is an additive change. |
 | O3 | **Where the registry lives.** `contract/capabilities.yaml` or `docs/reference/capabilities.yaml`, and how it is embedded (a Go package beside it, or a `go generate` copy). | `contract/`. The package beside it is natural there. | Moving the file changes every `spec:` that is path-relative and the embed. |
 | O4 | **Names.** The subcommand (`cleat capability-check`), the route (`GET /api/admin/capabilities`), the flags (`--deployment-tier`, `--worker-url`, `--known-deployment-tiers`), the field `deployment_tier`. Every name here avoids the bare word "tier" where a reader could take it for `tiers.yaml`'s. | As proposed. | Cheap before release, an API change after. |
-| O5 | **WASI imports: a notice, a finding, or a capability family** (`wasi.*`). A tier with a different WASI surface (E16) would otherwise accept a workflow it cannot run. | A notice in v1, because the WASI surface is served under a refusal policy in the engine and there is no single export set to close a registry against (E16), and no second tier to measure. | Raising a notice to a finding is a behaviour change for existing users. |
+| O5 | **WASI imports: a notice, a finding, or a capability family** (`wasi.*`). A tier with a different WASI surface (E16) would otherwise accept a workflow it cannot run. **Decided: a notice in v1.** | A notice in v1, because the WASI surface is served under a refusal policy in the engine and there is no single export set to close a registry against (E16), and no second tier to measure. | Raising a notice to a finding is a behaviour change for existing users. |
 | O6 | **Is a per-dialect or per-shape gap inside the database tier acceptable under comment 3?** The change feed (E25) is the case. This design records it (qualifier, `unavailable`, a shrink-only baseline) and does not judge it. | Report it, with the baseline, and decide in #4939's context, which owns the change-feed reference page. | The baseline is a file; making the guard fail on it is a one-line change. |
 
 Slice-level decisions that are **not** owner decisions are listed with the slices: the file-form path, the counter choice in slice 3, and the component-decoder library in slice 5.

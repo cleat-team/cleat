@@ -486,6 +486,14 @@ func Load() (*Registry, error) {
 	return r, nil
 }
 
+// ParseRegistry decodes a registry from the caller's bytes (the validator's
+// --registry override, cleat#4946 slice 2). It is Load's parse path with the
+// caller's bytes, so an override and the embedded registry cannot disagree
+// about the rules: the same vocabulary and the same abi_version check apply.
+func ParseRegistry(b []byte) (*Registry, error) {
+	return parseRegistry(b)
+}
+
 func parseRegistry(b []byte) (*Registry, error) {
 	var r Registry
 	dec := yaml.NewDecoder(bytes.NewReader(b))

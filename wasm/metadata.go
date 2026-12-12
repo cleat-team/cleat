@@ -484,6 +484,13 @@ func hasComponentHeader(b []byte) bool {
 		b[6] == 0x01 && b[7] == 0x00
 }
 
+// HasComponentHeader reports whether b opens with a Component Model binary
+// header. It is the one definition of "is this a component" for callers
+// outside this package: the version field is deliberately unconstrained (see
+// hasComponentHeader), and a caller that hardcoded a version would disagree
+// with ReadMetadata about a binary a newer toolchain emits.
+func HasComponentHeader(b []byte) bool { return hasComponentHeader(b) }
+
 // decodeULEB128 decodes an unsigned LEB128 value from b and returns the
 // decoded value and the number of bytes consumed.
 func decodeULEB128(b []byte) (uint32, int) {
