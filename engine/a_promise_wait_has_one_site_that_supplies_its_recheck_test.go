@@ -45,8 +45,38 @@ func promiseParkLiterals(t *testing.T, file, src string) []bool {
 	return out
 }
 
+// promiseLiteralsSet says whether any promise park literal in src sets the named field.
+//
+// RecheckUpdate is the one that matters: it makes the hold also run the pending-UPDATE read, and residentStartUpSeries deliberately has no
+// {promise, update} park series because a promise wait never sets it. A promise literal that started to would run the update read under
+// kind="promise" and emit at go-live a park pair the set does not start at zero, and the start-up-zero test reads the CONSTANTS, so nothing
+// would fail. This is where that future mistake is made to fail.
+func promiseLiteralsSet(t *testing.T, file, src, field string) bool {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), file, src, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", file, err)
+	}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok && isPromiseParkLiteral(lit) && literalSets(lit, field) {
+			found = true
+		}
+		return true
+	})
+	return found
+}
+
+// isParkRequestLiteral says whether lit is a `parkRequest{…}` of ANY kind. The shape rule needs this and not isPromiseParkLiteral:
+// to tell "this argument is a signal request, so not my business" from "this argument is not a literal at all, so I cannot tell",
+// it has to resolve the signal literals too.
+func isParkRequestLiteral(lit *ast.CompositeLit) bool {
+	id, ok := lit.Type.(*ast.Ident)
+	return ok && id.Name == "parkRequest"
+}
+
 func isPromiseParkLiteral(lit *ast.CompositeLit) bool {
-	if id, ok := lit.Type.(*ast.Ident); !ok || id.Name != "parkRequest" {
+	if !isParkRequestLiteral(lit) {
 		return false
 	}
 	for _, e := range lit.Elts {
@@ -65,10 +95,15 @@ func isPromiseParkLiteral(lit *ast.CompositeLit) bool {
 	return false
 }
 
-func literalHasRecheck(lit *ast.CompositeLit) bool {
+func literalHasRecheck(lit *ast.CompositeLit) bool { return literalSets(lit, "Recheck") }
+
+// literalSets says whether lit sets the named field. It is keyed on the FIELD NAME, so `Recheck` does not match `RecheckUpdate`: a flag
+// that matched by prefix would let a promise request carry the UPDATE read, which runs under kind="promise" and needs a park series
+// residentStartUpSeries deliberately does not have (a promise wait never sets RecheckUpdate).
+func literalSets(lit *ast.CompositeLit, field string) bool {
 	for _, e := range lit.Elts {
 		if kv, ok := e.(*ast.KeyValueExpr); ok {
-			if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Recheck" {
+			if key, ok := kv.Key.(*ast.Ident); ok && key.Name == field {
 				return true
 			}
 		}
@@ -99,13 +134,17 @@ func promiseSiteShapeProblems(t *testing.T, file, src string) []string {
 	// both kinds of function body. It is written this way because missing the literals made this guard pass on a tree with the invented-deadline request
 	// wired — the exact failure it exists to catch.
 	scanBody := func(body *ast.BlockStmt) {
+		// Every identifier this body assigns a parkRequest literal to, of ANY kind, so an argument that is a signal request reads as
+		// "not a promise wait" rather than as "unresolvable". A request held in a field, in a slice element or returned by a helper stays
+		// unresolvable, and that is reported rather than skipped: `nil` used to mean both "no problem" and "could not tell", so a second
+		// promise-wait site built that way would have passed the shape rule AND the counts.
 		assigned := map[string]*ast.CompositeLit{}
 		ast.Inspect(body, func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.AssignStmt:
 				for i, rhs := range x.Rhs {
 					lit, ok := rhs.(*ast.CompositeLit)
-					if !ok || !isPromiseParkLiteral(lit) || i >= len(x.Lhs) {
+					if !ok || !isParkRequestLiteral(lit) || i >= len(x.Lhs) {
 						continue
 					}
 					if id, ok := x.Lhs[i].(*ast.Ident); ok {
@@ -113,28 +152,46 @@ func promiseSiteShapeProblems(t *testing.T, file, src string) []string {
 					}
 				}
 			case *ast.CallExpr:
-				lit := func(arg ast.Expr) *ast.CompositeLit {
+				// resolve reports the literal an argument names, and whether it could be resolved at all. The two are different answers and
+				// the callers below must not collapse them.
+				resolve := func(arg ast.Expr) (*ast.CompositeLit, bool) {
 					if id, ok := arg.(*ast.Ident); ok {
-						return assigned[id.Name]
+						lit, ok := assigned[id.Name]
+						return lit, ok
 					}
-					if cl, ok := arg.(*ast.CompositeLit); ok && isPromiseParkLiteral(cl) {
-						return cl
+					if cl, ok := arg.(*ast.CompositeLit); ok && isParkRequestLiteral(cl) {
+						return cl, true
 					}
-					return nil
+					return nil, false
 				}
 				switch name := callName(x); name {
 				case "awaitSuspendOrPark":
 					if len(x.Args) < 3 {
 						break
 					}
-					if l := lit(x.Args[2]); l != nil && !literalHasRecheck(l) {
+					l, ok := resolve(x.Args[2])
+					if !ok {
+						problems = append(problems, file+": the park request passed to awaitSuspendOrPark is not a literal this scan can resolve (a field, a slice element or a call result), so it cannot tell whether a promise wait carries its Recheck")
+						break
+					}
+					if isPromiseParkLiteral(l) && !literalHasRecheck(l) {
 						problems = append(problems, file+": the promise park request passed to awaitSuspendOrPark carries no Recheck: the wait would be refused at admission and never held, silently")
 					}
 				case "suspendFor":
 					if len(x.Args) != 1 {
 						break
 					}
-					if l := lit(x.Args[0]); l != nil && literalHasRecheck(l) {
+					if !promiseParkRequestFiles[file] {
+						// park.go forwards its own parameter here, and that is the helper's body, not a wait. Only a file that may build a
+						// promise request is asked to show what it suspends with.
+						break
+					}
+					l, ok := resolve(x.Args[0])
+					if !ok {
+						problems = append(problems, file+": the park request consumed by suspendFor is not a literal this scan can resolve (a field, a slice element or a call result), so it cannot tell which wait suspends here")
+						break
+					}
+					if isPromiseParkLiteral(l) && literalHasRecheck(l) {
 						problems = append(problems, file+": the promise park request consumed by suspendFor carries a Recheck: the invented-deadline await must never hand a wake source a deadline of about now (cleat-review3 #4249)")
 					}
 				}
@@ -184,6 +241,9 @@ func promiseWaitSiteProblems(t *testing.T, srcs map[string]string) []string {
 			}
 		}
 		problems = append(problems, promiseSiteShapeProblems(t, file, src)...)
+		if promiseLiteralsSet(t, file, src, "RecheckUpdate") {
+			problems = append(problems, file+`: a promise park request sets RecheckUpdate: that runs the pending-update read under kind="promise", and residentStartUpSeries has no {promise, update} park series because a promise wait never sets it`)
+		}
 		if countCallsOf(t, file, src, "parkOrSuspend") > 0 && !parkHelperCallerFiles[file] {
 			problems = append(problems, file+": calls the park helper, which only signaller.go and durablecalls.go do: a new wait has to say what wakes it")
 		}
@@ -254,6 +314,11 @@ func (s *S) f() {
 	s.suspendFor(req)
 	awaitSuspendOrPark(c, d, parkRequest{Kind: wakePromise, Key: "p", DeadlineMs: 2, Recheck: rc}, t)
 	awaitSuspendOrPark(c, d, parkRequest{Kind: wakePromise, Key: "p", DeadlineMs: 3, Recheck: rc}, t)
+	// A SIGNAL request passed by name is not a promise wait, and must not be reported as one: this is the control for the unresolvable-argument
+	// rule, which would otherwise turn every identifier argument into a finding.
+	sig := parkRequest{Kind: wakeSignal, Key: "s", DeadlineMs: 4, Recheck: rc}
+	s.suspendFor(sig)
+	awaitSuspendOrPark(c, d, sig, t)
 }
 `
 	const entry = "package engine\nfunc g() { h.AwaitPromise() }\n"
@@ -274,6 +339,15 @@ func (s *S) f() {
 			`Key: "p", DeadlineMs: 1, Reason: "r"`, `Key: "p", DeadlineMs: 1, Reason: "r", Recheck: rc`, 1)}), "consumed by suspendFor carries a Recheck"},
 		{"a held literal with no Recheck", with(map[string]string{"promises.go": strings.Replace(good,
 			`DeadlineMs: 2, Recheck: rc`, `DeadlineMs: 2`, 1)}), "passed to awaitSuspendOrPark carries no Recheck"},
+		// The shape the old rule could not see: an argument it cannot resolve used to return nil, and nil meant "no problem", so a second
+		// promise-wait site that held its request in a field, a slice element or a helper's result passed the shape rule AND the counts.
+		{"a held request the scan cannot resolve", with(map[string]string{"promises.go": strings.Replace(good,
+			`awaitSuspendOrPark(c, d, parkRequest{Kind: wakePromise, Key: "p", DeadlineMs: 3, Recheck: rc}, t)`,
+			`awaitSuspendOrPark(c, d, s.held, t)`, 1)}), "is not a literal this scan can resolve"},
+		{"a suspended request the scan cannot resolve", with(map[string]string{"promises.go": strings.Replace(good,
+			`s.suspendFor(req)`, `s.suspendFor(s.build())`, 1)}), "consumed by suspendFor is not a literal this scan can resolve"},
+		{"a promise literal carrying the UPDATE read", with(map[string]string{"promises.go": strings.Replace(good,
+			`DeadlineMs: 3, Recheck: rc`, `DeadlineMs: 3, Recheck: rc, RecheckUpdate: ur`, 1)}), "sets RecheckUpdate"},
 		{"a promise park request in another file", with(map[string]string{"other.go": "package engine\nfunc f() { _ = parkRequest{Kind: wakePromise, Recheck: rc} }\n"}), "builds a promise park request"},
 		{"a new caller of the park helper", with(map[string]string{"other.go": "package engine\nfunc f() { s.parkOrSuspend(nil, req) }\n"}), "calls the park helper"},
 		{"a new entry to the await", with(map[string]string{"other.go": "package engine\nfunc f() { h.AwaitPromise() }\n"}), "not one of its three known entry points"},

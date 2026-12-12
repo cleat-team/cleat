@@ -60,6 +60,14 @@ func (w *promiseWorld) settle(result string) {
 	w.status, w.result = "resolved", result
 }
 
+// reject makes the promise answer as rejected with errMsg from now on: a SECOND settlement a held wait must wake on, and the one an approval
+// workflow sees when the request is declined (see the held-wait row for it).
+func (w *promiseWorld) reject(errMsg string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.status, w.errMsg = "rejected", errMsg
+}
+
 func (w *promiseWorld) fail(err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

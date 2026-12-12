@@ -125,6 +125,78 @@ func TestAHeldPromiseWaitIsWokenByARealResolutionAndTheRecheckDoesNotConsumeIt(t
 	}
 }
 
+// A REJECTED promise, on a real store, on every configured dialect. The settle test is a disjunction (`resolved` || `rejected`) and this is
+// the arm the resolved rows cannot exercise: without it, dropping that arm keeps every test green while a declined approval — the commonest
+// settlement an approval workflow sees — holds until the await's own deadline. It is also the settlement whose write does NOT send a
+// PostgreSQL NOTIFY (`RejectPromise` bumps promise_seq and commits without pgNotify), so on every dialect this row can only be woken by the
+// interval recheck, which is what it asserts.
+func TestAHeldPromiseWaitIsWokenByARealRejectionAndTheRecheckDoesNotConsumeIt(t *testing.T) {
+	if testing.Short() {
+		t.Skip("no database in -short mode; every per-dialect subtest would skip")
+	}
+	const why = "declined by the approver"
+	var ran []string
+	for _, backend := range registeredBackends {
+		backend := backend
+		t.Run(backend.Name(), func(t *testing.T) {
+			store, teardown := backend.Setup(t)
+			defer teardown()
+			setupTestData(t, store)
+			truncateAll(t, store)
+			ctx := context.Background()
+			wf := startRealRun(t, store, "promise-reject-"+backend.Name())
+			if err := store.CreatePromise(ctx, wf, "approval", "p1"); err != nil {
+				t.Fatalf("CreatePromise: %v", err)
+			}
+
+			var calls atomic.Int64
+			production := promiseRecheckFor(realPromiseSession(t, store, wf), "p1")
+			recheck := func(c context.Context) (bool, error) { calls.Add(1); return production(c) }
+			set, rechecks := realPromiseSet(t, 40*time.Millisecond)
+			out := make(chan parkOutcome, 1)
+			go func() { out <- set.ForRun(ResidentRunInfo{Language: "go"}).Wait(ctx, promiseWaitRequest(recheck)) }()
+
+			// CONTROL: a pending promise leaves the hold running, so a parkWoke below can only be the rejection.
+			waitForCalls(t, &calls, 4)
+			select {
+			case got := <-out:
+				t.Fatalf("the hold ended with %d before any settlement", got)
+			default:
+			}
+
+			rejected := time.Now()
+			if err := store.RejectPromise(ctx, "p1", why); err != nil {
+				t.Fatalf("RejectPromise: %v", err)
+			}
+			select {
+			case got := <-out:
+				if got != parkWoke {
+					t.Fatalf("the hold ended with %d, want parkWoke", got)
+				}
+				if lat := time.Since(rejected); lat > 3*time.Second {
+					t.Errorf("the wake came %s after the rejection, against a 40ms recheck interval: it was not the next recheck", lat)
+				} else {
+					t.Logf("%s: woke %s after the rejection (interval 40ms)", backend.Name(), lat.Round(time.Millisecond))
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the hold never saw a real rejection")
+			}
+			if rechecks("found") != 1 {
+				t.Errorf("counted %d found promise recheck(s), want 1", rechecks("found"))
+			}
+			// THE RECHECK IS PURE: it saw the rejection and left it, message and all, for the call's own read.
+			status, _, errMsg, err := store.GetPromise(ctx, wf, "p1")
+			if err != nil || status != "rejected" || errMsg != why {
+				t.Fatalf("after the wake GetPromise = (%q, %q, %v), want the rejection (%q) still there: the recheck consumed it", status, errMsg, err, why)
+			}
+			ran = append(ran, backend.Name())
+		})
+	}
+	if len(ran) == 0 {
+		t.Fatal("no backend ran, so this test measured nothing")
+	}
+}
+
 // promiseLateMode says when, relative to the claim and the hold, the promise under test is resolved.
 type promiseLateMode int
 

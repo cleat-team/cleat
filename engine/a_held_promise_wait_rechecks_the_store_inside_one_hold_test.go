@@ -74,6 +74,35 @@ func TestAHeldPromiseWaitRechecksTheStoreInsideOneHold(t *testing.T) {
 	}
 }
 
+// A REJECTED promise ends the hold exactly as a resolved one does. It is a separate row because the settle test is a disjunction
+// (`resolved` || `rejected`) and every other row here drives only the first half: without this one, dropping the `rejected` arm keeps the
+// whole suite green, and the cost is that a declined approval — the commonest settlement an approval workflow sees — holds until the
+// await's own deadline instead of waking, which is the latency regression the hold exists to remove. The two statuses are exactly the two
+// the call's own read (deliver) answers, so the recheck cannot settle the hold on something the call would then not deliver.
+func TestAHeldPromiseWaitWakesWhenThePromiseIsRejected(t *testing.T) {
+	m := newReplayMetrics(t)
+	w := &promiseWorld{status: "pending"}
+	set, clock := promiseHoldSet(t, func(c *ResidencyConfig) { c.Metrics = m })
+	out := park(set.ForRun(ResidentRunInfo{Language: "go"}), context.Background(), promiseWaitReq(w, 5000))
+	waitTimers(t, clock, 2) // the deadline and the first tick
+	notYet(t, out, "before the first tick")
+	clock.fireShorterThan(time.Second) // a tick that reads "pending": a no-op, so the hold continues
+	waitTimers(t, clock, 3)
+	notYet(t, out, "after a tick that found the promise still pending")
+	w.reject("declined")
+	clock.fireShorterThan(time.Second)
+	mustOutcome(t, out, parkWoke, "the tick that found the rejection")
+	if n := residentCounter(t, m, "cleat_resident_rechecks_total", `kind="promise"`, `result="found"`); n != 1 {
+		t.Errorf("counted %d found promise recheck(s), want 1: a rejected promise settles the hold exactly as a resolved one does", n)
+	}
+	if n := residentCounter(t, m, "cleat_resident_rechecks_total", `kind="promise"`, `result="none"`); n != 2 {
+		t.Errorf("counted %d none promise recheck(s), want 2 (the immediate recheck at admission and the tick before the rejection)", n)
+	}
+	if n := residentCounter(t, m, "cleat_resident_parks_total", `kind="promise"`); n != 1 {
+		t.Errorf("%d promise holds counted for a wait that rechecked twice, want 1: the pending tick must not end the hold", n)
+	}
+}
+
 // The ordering that closes the lost-wakeup window: the call read the store, then asked to be held, and a settlement committed in between is found by the recheck
 // that runs straight after admission. A settlement already there never waits an interval, so no timer is armed at all.
 func TestAPromiseSettledBeforeAdmissionEndsTheHoldWithoutWaitingATick(t *testing.T) {
