@@ -335,7 +335,7 @@ func New(cfg Config) (*Metrics, error) {
 
 	m.residentRechecks, err = meter.Int64Counter(
 		"cleat_resident_rechecks_total",
-		metric.WithDescription("Store reads a HELD signal wait made to see whether its delivery had arrived, by what it waited for and the result (found: a delivery was there and the run resumes; none: nothing yet; error: the store could not be read, so the hold ended and the run suspended). This is the cost of holding such a wait: one read per awaited name per held run per --poll interval, bounded by --resident-max-runs"),
+		metric.WithDescription("Store reads a held store-driven wait (a signal or a promise) made to see whether what it waits for has arrived, by kind and the result (found: a delivery was there and the run resumes; none: nothing yet; error: the store could not be read, so the hold ended and the run suspended). This is the cost of holding such a wait: one read per held run per --poll interval for a promise, and one per awaited name for a signal, bounded by --resident-max-runs"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_resident_rechecks_total: %w", err)
@@ -1208,7 +1208,7 @@ func (m *Metrics) RecordResidentRefusal(ctx context.Context, kind, reason string
 	m.residentRefusals.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
-// RecordResidentRecheck counts one store read a held signal wait made to see whether its delivery had arrived. It is the visible cost of holding a signal wait.
+// RecordResidentRecheck counts one store read a held store-driven wait (a signal or a promise) made to see whether what it waits for had arrived. It is the visible cost of holding such a wait.
 func (m *Metrics) RecordResidentRecheck(ctx context.Context, kind, result string) {
 	attrs := m.mergeAttrs(attribute.String("kind", kind), attribute.String("result", result))
 	m.residentRechecks.Add(ctx, 1, metric.WithAttributes(attrs...))

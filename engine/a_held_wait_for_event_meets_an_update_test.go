@@ -6,7 +6,7 @@ package engine
 // runs the worker PARKS (suspends and replays). This file measures the same real guest (testdata/updatewaitforevent) with a real resident set, no database.
 //
 // WHAT THE CODE SAYS, READ at f799b384 and MEASURED by the rows below:
-//   - A held signal wait is woken by a recheck that reads the signal store: ResidentRun.Wait admits only the timer and signal kinds (resident.go), and holdForSignal runs
+//   - A held signal wait is woken by a recheck that reads the signal store: ResidentRun.Wait admits the timer and the store-driven kinds (signal and promise; resident.go), and holdForRecheck runs
 //     req.Recheck — signalRecheckFor (signaller.go), a PollSignal per awaited name. Since cleat#4750 a wait that is a SLICE of a resumable WaitForEvent also runs
 //     req.RecheckUpdate on the same ticks, after the signal read finds nothing, and that read is a GetPendingUpdateRequests of the update store (updateRecheckFor). A plain
 //     await_signals and a wait that is not a resumable WaitForEvent's slice never read it at all.

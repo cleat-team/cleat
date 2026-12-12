@@ -195,7 +195,7 @@ func TestAWaitThatIsNotHeldSaysWhyAndSuspendsAsItAlwaysDid(t *testing.T) {
 		req    parkRequest
 		reason string
 	}{
-		{"only a timer has a caller on the park helper", nil, ResidentRunInfo{Language: "go"}, parkRequest{Kind: wakeSignal, Key: "s", DeadlineMs: residentT + 5000}, "kind"},
+		{"a store-driven wait with no Recheck (a signal here)", nil, ResidentRunInfo{Language: "go"}, parkRequest{Kind: wakeSignal, Key: "s", DeadlineMs: residentT + 5000}, "kind"},
 		{"a language with no measured cost", nil, ResidentRunInfo{Language: "java"}, timerReq(residentT + 5000), "language"},
 		{"a language the metadata spells another way", nil, ResidentRunInfo{Language: "tinygo"}, timerReq(residentT + 5000), "language"},
 		{"no language at all", nil, ResidentRunInfo{}, timerReq(residentT + 5000), "language"},
