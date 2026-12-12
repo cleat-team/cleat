@@ -40,7 +40,8 @@ func machineTotal() (uint64, bool) {
 		if unit == 0 {
 			unit = 1
 		}
-		if total := si.Totalram * unit; total > 0 {
+		ram := uint64(si.Totalram) //nolint:unconvert // Totalram is uint32 on linux/386 and linux/arm; the conversion is required there
+		if total := ram * unit; total > 0 {
 			return total, true
 		}
 	}

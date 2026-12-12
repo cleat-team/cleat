@@ -625,3 +625,219 @@ capabilities:
 		t.Fatalf("Conformance at v2 = %+v, want one naming call.introduced_at_two", findings)
 	}
 }
+
+// ---- R4(i)'s source clause: every non-served state names its source ----
+
+// stateSourceAd builds a served form with exactly one state entry, so a finding
+// count of one is the source clause and nothing else.
+func stateSourceAd(state, id string, by StateSource) *ServedAdvertisement {
+	s := &ServedAdvertisement{
+		SchemaVersion:   1,
+		DeploymentTier:  "database",
+		Implementation:  "cleat-worker",
+		RegistryVersion: 1,
+		Capabilities:    []string{},
+		Disabled:        []StateEntry{},
+		Unavailable:     []StateEntry{},
+	}
+	e := StateEntry{ID: id, By: by}
+	if state == "disabled" {
+		s.Disabled = append(s.Disabled, e)
+	} else {
+		s.Unavailable = append(s.Unavailable, e)
+	}
+	return s
+}
+
+func TestValidateRefusesAServedFormWhoseStateNamesNoSource(t *testing.T) {
+	reg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+
+	cases := []struct {
+		name        string
+		state       string
+		id          string
+		by          StateSource
+		wantContain []string
+	}{
+		{"disabled with no kind", "disabled", IDWorkflowFetch, StateSource{},
+			[]string{`by.kind ""`, "flag, database-setting"}},
+		{"disabled flag with no name", "disabled", IDWorkflowFetch, StateSource{Kind: ByFlag},
+			[]string{"by.name must be non-empty"}},
+		{"disabled flag with a blank name", "disabled", IDWorkflowFetch, StateSource{Kind: ByFlag, Name: "   "},
+			[]string{"by.name must be non-empty"}},
+		{"disabled with an unknown kind", "disabled", IDWorkflowFetch, StateSource{Kind: "nonsense", Name: "x"},
+			[]string{"nonsense", "flag, database-setting"}},
+		{"disabled with the unavailable vocabulary", "disabled", IDWorkflowFetch,
+			StateSource{Kind: ByDialect, Name: "mysql"}, []string{"dialect"}},
+		{"unavailable with no kind", "unavailable", IDChangeFeed, StateSource{},
+			[]string{`by.kind ""`}},
+		{"unavailable with the disabled vocabulary", "unavailable", IDChangeFeed,
+			StateSource{Kind: ByFlag, Name: FlagWorkflowFetch}, []string{"flag"}},
+		{"unavailable sharding with no name", "unavailable", IDChangeFeed, StateSource{Kind: BySharding},
+			[]string{"by.name must be non-empty"}},
+		{"unavailable sharding with a blank name", "unavailable", IDChangeFeed,
+			StateSource{Kind: BySharding, Name: " \t "}, []string{"by.name must be non-empty"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := Validate(reg, stateSourceAd(tc.state, tc.id, tc.by))
+			if err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+			if len(findings) != 1 {
+				t.Fatalf("findings = %+v, want exactly the source finding", findings)
+			}
+			f := findings[0]
+			if f.Code != InvalidTierSet || f.ID != tc.id {
+				t.Fatalf("finding = %+v, want %s naming %s", f, InvalidTierSet, tc.id)
+			}
+			if !strings.Contains(f.Detail, tc.id) {
+				t.Errorf("detail %q does not name the id %s", f.Detail, tc.id)
+			}
+			for _, want := range tc.wantContain {
+				if !strings.Contains(f.Detail, want) {
+					t.Errorf("detail %q does not contain %q", f.Detail, want)
+				}
+			}
+		})
+	}
+
+	// The defect reached from BYTES: the served form's third read mode.
+	t.Run("from bytes", func(t *testing.T) {
+		body := []byte(`{"schema_version":1,"deployment_tier":"database","implementation":"cleat-worker","registry_version":1,"capabilities":[],"disabled":[{"id":"call.cleat_fetch","by":{"kind":"","name":""}}],"unavailable":[],"limits":{}}`)
+		served, err := ParseServed(body)
+		if err != nil {
+			t.Fatalf("ParseServed: %v", err)
+		}
+		findings, err := Validate(reg, served)
+		if err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		if len(findings) != 1 || findings[0].Code != InvalidTierSet || findings[0].ID != IDWorkflowFetch {
+			t.Fatalf("findings = %+v, want one %s naming %s", findings, InvalidTierSet, IDWorkflowFetch)
+		}
+		if !strings.Contains(findings[0].Detail, `by.kind ""`) {
+			t.Errorf("detail %q does not report the empty kind", findings[0].Detail)
+		}
+	})
+
+	// The other direction: four distinct live ids, one per (state, kind) pair, pass.
+	t.Run("valid control", func(t *testing.T) {
+		served := &ServedAdvertisement{
+			SchemaVersion:   1,
+			DeploymentTier:  "database",
+			Implementation:  "cleat-worker",
+			RegistryVersion: 1,
+			Capabilities:    []string{},
+			Disabled: []StateEntry{
+				{ID: IDWorkflowFetch, By: StateSource{Kind: ByFlag, Name: FlagWorkflowFetch}},
+				{ID: "call.cleat_sleep", By: StateSource{Kind: ByDatabaseSetting, Name: NameChangeFeedSwitch}},
+			},
+			Unavailable: []StateEntry{
+				{ID: IDChangeFeed, By: StateSource{Kind: ByDialect, Name: "mysql"}},
+				{ID: "call.cleat_now", By: StateSource{Kind: BySharding, Name: NameShardedWorker}},
+			},
+		}
+		findings, err := Validate(reg, served)
+		if err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		if len(findings) != 0 {
+			t.Fatalf("findings = %+v, want none for a well-formed served form", findings)
+		}
+	})
+}
+
+func TestStateSourceProblemRefusesAStateWithNoSourceVocabulary(t *testing.T) {
+	// The two states Validate loops over pass literals, so the default branch is not
+	// reachable from a served form today. Driving it directly keeps a third state (or
+	// a typo at a future call site) from inheriting a rule meant for another one.
+	why := stateSourceProblem("capabilities", StateEntry{
+		ID: IDWorkflowFetch,
+		By: StateSource{Kind: ByFlag, Name: FlagWorkflowFetch},
+	})
+	if !strings.Contains(why, "no source vocabulary") {
+		t.Fatalf("why = %q, want a refusal naming the state's missing vocabulary", why)
+	}
+}
+
+func TestTheBuiltServedFormPassesValidateInEveryShape(t *testing.T) {
+	// Known-positive half: BuildServed's output must keep passing Validate. It is
+	// green before and after the source clause; it reds if the producer ever emits
+	// an empty by.name, which is what pins producer to validator.
+	reg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	cases := []struct {
+		name        string
+		shape       Shape
+		switchOn    bool
+		readsSwitch bool
+	}{
+		{"postgres", Shape{Dialect: "postgres"}, true, true},
+		{"postgres flag on", Shape{Dialect: "postgres", WorkflowFetchEnabled: true}, true, true},
+		{"postgres sharded flag on", Shape{Dialect: "postgres", Sharded: true, WorkflowFetchEnabled: true}, false, false},
+		{"mysql", Shape{Dialect: "mysql"}, false, false},
+		{"mssql", Shape{Dialect: "mssql"}, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			reader := func() (bool, error) {
+				reads++
+				if !tc.readsSwitch {
+					t.Fatalf("the switch reader was invoked for a shape the qualifier excludes")
+				}
+				return tc.switchOn, nil
+			}
+			served, err := BuildServed(reg, shippedAd(t), tc.shape, Limits{}, reader)
+			if err != nil {
+				t.Fatalf("BuildServed: %v", err)
+			}
+			findings, err := Validate(reg, &served)
+			if err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+			if len(findings) != 0 {
+				t.Fatalf("Validate reported %+v for a form BuildServed just built", findings)
+			}
+			if tc.readsSwitch && reads == 0 {
+				t.Error("the switch reader was never invoked for a shape the qualifier admits")
+			}
+		})
+	}
+}
+
+func TestBuildServedRefusesAnUnavailableEntryThatNamesNoDialect(t *testing.T) {
+	// Serve mode applies the same source clause: an empty Shape.Dialect beside a
+	// dialect-qualified claim would otherwise serve `unavailable: {kind: dialect,
+	// name: ""}`. Production refuses the shape first (processShape), and this test
+	// is what makes the branch decide something.
+	reg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	ad := &FileAdvertisement{
+		SchemaVersion:   1,
+		DeploymentTier:  "database",
+		Implementation:  "cleat-worker",
+		RegistryVersion: 1,
+		Capabilities: []FileCapability{
+			{ID: IDChangeFeed, Only: &Only{Dialect: []string{"postgres"}}},
+		},
+	}
+	_, err = BuildServed(reg, ad, Shape{Dialect: "", WorkflowFetchEnabled: true}, Limits{}, func() (bool, error) {
+		t.Fatal("the switch reader must not be invoked for an excluded id")
+		return false, nil
+	})
+	if err == nil {
+		t.Fatal("BuildServed accepted an unavailable entry whose by.name is empty")
+	}
+	if !strings.Contains(err.Error(), IDChangeFeed) || !strings.Contains(err.Error(), "R4(i)") {
+		t.Fatalf("err = %v, want it to name %s and R4(i)", err, IDChangeFeed)
+	}
+}

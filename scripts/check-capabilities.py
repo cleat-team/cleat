@@ -34,11 +34,12 @@ fails, and a baseline line no longer qualified fails as stale. That is the repo'
 ratchet convention.
 
 Exit status: 0 passed, 1 a finding, 2 UNMEASURED (PyYAML missing, git failed, a source
-file is unreadable, the dialect literal cannot be found). 1 and 2 both fail CI; 2 says
-the check is broken and the tree may be fine.
+file is unreadable, the dialect literal cannot be found, or an extractor matched
+nothing). 1 and 2 both fail CI; 2 says the check is broken and the tree may be fine.
 
-Modes: no argument checks the tree; --self-test runs fixtures K1-K10 and K8b and the
-baseline ratchet, asserting on message TEXT, not only on a non-zero exit.
+Modes: no argument checks the tree; --self-test runs fixtures K1-K10, K8b, K11-K13
+(extractor vacuity) and the baseline ratchet, asserting on message TEXT, not only on a
+non-zero exit.
 
 Go test cache note: this reads files outside any Go package directory, so a Go test
 that read them could say (cached) while they changed. CI runs the chained go test with
@@ -332,7 +333,7 @@ def strip_comments(src):
     return "\n".join(re.sub(r"//.*$", "", line) for line in src.split("\n"))
 
 
-def parse_wit(src):
+def parse_wit(src, name="the WIT source"):
     src = strip_comments(src)
     imports, declared = set(), set()
     m = re.search(r"world\s+cleat-workflow\s*\{(.*?)\n\}", src, re.S)
@@ -342,23 +343,62 @@ def parse_wit(src):
         iface, body = im.group(1), im.group(2)
         for fn in re.findall(r"^\s*([A-Za-z0-9_-]+)\s*:\s*func\(", body, re.M):
             declared.add((iface, fn))
+    if not declared:
+        # Both callers need this: an extractor that stopped matching would hand
+        # R8 and R8b an empty set, and both would pass while checking nothing. It
+        # also governs the tracked fixture copies, which is deliberate -- a copy
+        # whose interfaces cannot be extracted is the same blindness as the source.
+        raise Unmeasured(
+            "the WIT interface extractor found no `interface` declaration in %s; "
+            "the WIT shape changed and R8/R8b would check nothing" % name)
     world_funcs = {(i, f) for (i, f) in declared if i in imports}
     return imports, declared, world_funcs
 
 
+def parse_source_wit(src, name):
+    """parse_wit plus the world half's vacuity check -- the source WIT only.
+
+    The world check stays out of parse_wit so R8b does not become UNMEASURED
+    because a tracked fixture copy is pinned to an older build and carries no
+    world. R8's closure is the one that reads world_funcs.
+    """
+    imports, declared, world_funcs = parse_wit(src, name)
+    if not world_funcs:
+        raise Unmeasured(
+            "the WIT world extractor found no function imported by `world cleat-workflow` "
+            "in %s; the world block changed shape and R8 would check nothing" % name)
+    return imports, declared, world_funcs
+
+
+def parse_exports(src):
+    names = set(re.findall(r'\.Export\("([^"]+)"\)', src))
+    if not names:
+        raise Unmeasured(
+            'the export extractor found no .Export("...") call in the Go source it was '
+            "given; R6 would compare the registry against an empty set")
+    return names
+
+
 def export_set():
-    src = read(EXPORTS_GO)
-    return set(re.findall(r'\.Export\("([^"]+)"\)', src))
+    return parse_exports(read(EXPORTS_GO))
 
 
-def abi_internal_names():
+def parse_abi_internal_names(text):
     names = set()
-    for line in read(ABI).split("\n"):
+    for line in text.split("\n"):
         if line.startswith("####") and "(internal" in line:
             m = re.search(r"`([^`]+)`", line)
             if m:
                 names.add(m.group(1))
+    if not names:
+        raise Unmeasured(
+            'the ABI.md extractor found no heading marked "(internal" in the text it was '
+            "given; R9 would check nothing")
     return names
+
+
+def abi_internal_names():
+    return parse_abi_internal_names(read(ABI))
 
 
 def go_dialect_literal():
@@ -405,7 +445,7 @@ def check_tree():
 
     tracked = git_tracked()
     slugger = load_slugger()
-    _imports, declared, world_funcs = parse_wit(read(SOURCE_WIT))
+    _imports, declared, world_funcs = parse_source_wit(read(SOURCE_WIT), SOURCE_WIT)
     exports = export_set()
     version = reg.get("registry_version", 0)
     dialects = tiers_dialects()
@@ -436,7 +476,7 @@ def check_tree():
             continue
         src = read(path)
         if re.search(r"^\s*package\s+cleat:host-calls\b", src, re.M):
-            _i, funcs, _w = parse_wit(src)
+            _i, funcs, _w = parse_wit(src, path)
             copies[path] = funcs
 
     findings = []
@@ -524,6 +564,41 @@ def _selftest_ad():
         ],
         "limits": {"max-body-size": 1},
     }
+
+
+# Extractor fixtures. Each pair is (something the extractor must refuse, something it
+# must read); both go THROUGH the extractor, never around it, because a fixture that
+# hands a rule a pre-built set cannot see an extractor that stopped matching.
+_WIT_WITH_WORLD = (
+    "package cleat:host-calls;\n\n"
+    "interface durable-sleep {\n    durable-sleep: func();\n}\n\n"
+    "world cleat-workflow {\n    import durable-sleep;\n}\n"
+)
+_WIT_NO_WORLD = (
+    "package cleat:host-calls;\n\n"
+    "interface durable-sleep {\n    durable-sleep: func();\n}\n"
+)
+_WIT_NO_IFACE = (
+    "package cleat:host-calls;\n\n"
+    "world cleat-workflow {\n    import durable-sleep;\n}\n"
+)
+_GO_NO_EXPORTS = "package engine\n\n// a fixture with no export call\n"
+_GO_EXPORT = 'var x = h.Export("cleat_sleep")\n'
+_ABI_NO_INTERNAL = "# ABI\n\n#### 2.4 `cleat_sleep`\n\nA sleep.\n"
+_ABI_INTERNAL = "# ABI\n\n#### 2.58 `cleat_poll_work` (internal - Go dispatch protocol)\n"
+
+
+def _expect_unmeasured(name, fn, want):
+    """Run fn; return a failure sentence unless it raised Unmeasured containing want."""
+    try:
+        fn()
+    except Unmeasured as exc:
+        if want not in str(exc):
+            return "raised, but %r is not in %r" % (want, str(exc))
+        return None
+    except Exception as exc:  # noqa: BLE001 - any other exception is a failed case
+        return "raised %s, not Unmeasured: %s" % (type(exc).__name__, exc)
+    return "reported nothing; the extractor returned an empty set"
 
 
 def self_test():
@@ -635,6 +710,36 @@ def self_test():
         print("FAIL K5 positive control: ABI.md#24-cleat_sleep does not resolve", file=sys.stderr)
     else:
         print("ok   K5 positive control")
+
+    # K11-K13: the extractors themselves. Every case asserts on the raise's TEXT, so a
+    # raise that fires for the wrong reason is not mistaken for the one under test.
+    for name, fn, want in [
+        ("K11a no interface", lambda: parse_wit(_WIT_NO_IFACE, "the fixture"), "interface"),
+        ("K11b no world", lambda: parse_source_wit(_WIT_NO_WORLD, "the fixture"), "world cleat-workflow"),
+        ("K12 no exports", lambda: parse_exports(_GO_NO_EXPORTS), ".Export("),
+        ("K13 no internal heading", lambda: parse_abi_internal_names(_ABI_NO_INTERNAL), "(internal"),
+    ]:
+        why = _expect_unmeasured(name, fn, want)
+        if why:
+            failed += 1
+            print("FAIL %s: %s" % (name, why), file=sys.stderr)
+        else:
+            print("ok   %s" % name)
+
+    # The positive controls assert CONTENT, not merely a non-empty set: a fixture that
+    # reads nothing and a control that says "some set came back" agree with each other.
+    controls = [
+        ("K11 control", ("durable-sleep", "durable-sleep")
+         in parse_source_wit(_WIT_WITH_WORLD, "the fixture")[2]),
+        ("K12 control", "cleat_sleep" in parse_exports(_GO_EXPORT)),
+        ("K13 control", parse_abi_internal_names(_ABI_INTERNAL) == {"cleat_poll_work"}),
+    ]
+    for name, ok in controls:
+        if not ok:
+            failed += 1
+            print("FAIL %s: the extractor did not read the fixture's member" % name, file=sys.stderr)
+        else:
+            print("ok   %s" % name)
 
     if failed:
         print("check-capabilities --self-test: %d failure(s)" % failed, file=sys.stderr)
