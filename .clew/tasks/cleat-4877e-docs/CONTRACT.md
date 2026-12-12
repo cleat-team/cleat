@@ -2,7 +2,7 @@
 
 ## Goal
 
-Prose matches the shipped document: what it covers, its auth schemes, the admin marking, and the #4935 interim marking. Retires the claims that this task makes false.
+Prose matches the shipped document: what it covers, its auth schemes, the admin marking, and the #4935 interim marking. Retires the claims that this task makes false. Carries `Closes #4877`, and therefore runs last: every other child's parent-acceptance item (the inventory derivation, the document, the wire components, the generated-client run against a non-start route) is landed before the issue closes.
 
 ## Files
 
@@ -19,6 +19,6 @@ Prose matches the shipped document: what it covers, its auth schemes, the admin 
 
 ## Acceptance
 
-- The docs guards are green: `scripts/check-doc-consistency.sh` and the plan/doc guards; any new heading carries its status marker.
-- The PR body carries the parent ledger's closing items: `Closes #4877` on its own line, `Refs #4930`, `Refs #4883`, plus a summary pointing at the route inventory derivation (child A) and the admin decision (child B).
+- The docs guards are green: `scripts/check-doc-consistency.sh` and the plan/doc guards; any new heading carries its status marker. **E runs no Go build** (the docs guards are scripts), so no `make wasmtime-archive` step is needed here — the other children carry it where they build.
+- The PR body carries the parent ledger's closing items: `Closes #4877` on its own line, `Refs #4930`, `Refs #4883`, plus a summary pointing at the route inventory derivation (child A), the admin decision (child B), and the generated-client run against a non-start route (child D).
 - Public wording throughout; any count in the prose carries its date and re-derivation command, or is stated as the predicate it stands for.
