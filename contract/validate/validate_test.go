@@ -49,13 +49,16 @@ func importEntry(module, name string) []byte {
 	return append(out, leb(0)...)
 }
 
-// tableImport is a non-function import entry: kind 1 (table), limits flag 0
-// (minimum only), minimum 1. wasm-ld emits one of these for
-// env.__indirect_function_table, so the shape is real rather than invented.
+// tableImport is a non-function import entry: kind 1 (table), reference type
+// 0x70 (funcref), limits flag 0x00 (minimum only), minimum 1. A table's
+// descriptor is `reftype limits`, so the reference type comes first:
+// `wasm-tools parse` of (module (import "env" "tbl" (table 1 funcref))) emits
+// 70 00 01 after the two names.
 func tableImport(module, name string) []byte {
 	out := wasmName(module)
 	out = append(out, wasmName(name)...)
 	out = append(out, 0x01) // table
+	out = append(out, 0x70) // funcref: a table's descriptor is reftype then limits
 	out = append(out, 0x00) // limits: no maximum
 	return append(out, leb(1)...)
 }
