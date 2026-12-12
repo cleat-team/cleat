@@ -24,7 +24,7 @@ gitflow is defined by the merge graph, so the method is not a matter of taste:
 | Hop | Method | Why |
 |-----|--------|-----|
 | `feature/*` -> `develop` | **Squash** | Keeps develop's history one commit per change. |
-| `fix/*`, `bugfix/*` -> `release/*` | **Merge commit** | A squash leaves `Claude-Stream:` outside the final paragraph, git stops reading it as a trailer, and that commit then fails `Stream Trailer Check` on the release PR to `main` with nothing left to amend (cleat#3496). If a squash is unavoidable, edit its message so the trailer stays in the last paragraph. |
+| `fix/*`, `bugfix/*` -> `release/*` | **Merge commit** | A squash leaves `Claude-Stream:` outside the final paragraph, git stops reading it as a trailer, and that commit then fails `Stream Trailer Check` on the release PR to `main` with nothing left to amend (cleat#3496). The `release branches` ruleset now allows only a merge commit on this hop (read 2026-12-07, see below). |
 | `release/*` -> `main` | **Merge commit** | `main` must descend from the released history. |
 | `main` -> `develop` | **Merge commit** | Carries the tag back with the version bump; the only merge that makes the tag an ancestor of `develop`. |
 | `hotfix/*` -> `main` | **Merge commit** | Same as a release. |
@@ -52,15 +52,16 @@ and `hotfix/* -> develop` — cannot be merged as written.** The queue squashes
 them, and `bypass_actors` is empty, so nobody can step around it. The `-> main`
 rows are unaffected: `main` carries no ruleset and the dropdown governs there.
 
-The `fix/*` -> `release/*` row is a convention for the same reason: the
-**`release branches`** ruleset (`25901002`, `release/**`) has no merge queue, and
-its pull-request rule allows `merge`, `squash` and `rebase`, so the merger
-chooses. Re-derive it, because that is the whole basis for the row:
+The `fix/*` -> `release/*` row is **enforced**, not a convention: the
+**`release branches`** ruleset (`25901002`, `release/**`) has no merge queue, but
+its pull-request rule allows only `merge` (it allowed `merge`, `squash` and
+`rebase` when read on 2026-10-28). Re-derive it, because that is the whole basis
+for the row:
 
 ```bash
 gh api repos/cleat-team/cleat/rulesets/25901002 \
   --jq '.rules[]|select(.type=="pull_request")|.parameters.allowed_merge_methods'
-# -> ["merge","squash","rebase"]                        (2026-10-28)
+# -> ["merge"]                                         (2026-12-07)
 ```
 
 Rebase merging is disabled. Re-derive the repo-wide settings with:
@@ -357,18 +358,190 @@ Follow these steps for each release:
 ### 1. Cut the release branch
 
 Release preparation happens on a branch off `develop`, never on `main` or
-`develop` directly:
+`develop` directly. The release branch itself is created at a commit that has
+landed, and holds nothing else; the cut is committed on a `fix/` branch and
+reaches the release branch through a pull request:
 
 ```bash
 git fetch origin
-git checkout -b release/vX.Y.Z origin/develop
+BASE=$(git rev-parse origin/develop)    # a landed commit: the release starts here, never at an unmerged commit
+gh api --paginate "repos/cleat-team/cleat/commits/$BASE/check-runs?per_page=100" \
+  --jq '.check_runs[]|select(.name=="Build" or .name=="Lint")|[.name,(.conclusion//"pending")]|@tsv' |
+  awk -F'\t' '$2=="success"{ok[$1]=1} $2=="pending"{p=1}
+              END{print (ok["Build"] && ok["Lint"] && !p) ? "ready" : "wait"}'
+# ready: Build and Lint each have a success and nothing is still running.
+# wait: a name is missing (no output at all means no run has registered yet), or one is still running.
+git push origin "$BASE:refs/heads/release/vX.Y.Z"   # only after "ready": creates the release branch, nothing else on it
+git checkout -b fix/release-vX.Y.Z-cut "$BASE"      # steps 2-3 commit here; step 5 merges it by pull request
 ```
 
+`skipped` is not read as a failure: on `9f2e37af` the latest `Build` and `Lint`
+runs were `skipped`, beside an earlier `success`, and `release/0.7.0` was
+created there (read 2026-12-07). That predicate is the one consistent with
+every create observed on 2026-12-07; it is not GitHub's documented rule. A later
+failure beside an earlier `success` still reads `ready`, and a name that only
+ever `skipped` reads `wait`; if the push is refused, or the query says `wait` on
+a head you believe landed, read the latest run per name.
+
+The CHANGELOG fold and the version stamp do **not** go directly onto
+`release/vX.Y.Z`. They are committed on `fix/release-vX.Y.Z-cut` and reach the
+release branch through a merged pull request, because a commit pushed directly
+to a release branch has not landed and `Develop Image` will not publish an rc
+image for it (next sub-section). This is how 0.6.1 went: `release/v0.6.1` was
+created at a `develop` commit, and its version stamp arrived as #4564 from
+`fix/release-v0.6.1-version-stamps`.
+
 From here until the release lands, only version bumps, CHANGELOG edits, and
-bugfixes go on this branch. New features continue to land on `develop` and ship
-in the next release.
+bugfixes go on this branch, each arriving through a pull request. New features
+continue to land on `develop` and ship in the next release.
+
+#### The release branch starts at a commit that has landed
+
+`Develop Image` publishes an `rc-*` image only for a head that is an ancestor of
+`develop`, or the merge commit of a merged pull request into that release
+branch whose first-parent chain reaches a `develop` ancestor
+(`scripts/check-rc-sha-landed.py`; the rule is in
+[Release candidates](../operations/container-images.md#release-candidates-rc-)).
+
+Measured 2026-12-07 on the 0.7.0 cut (#4811, #4814, #4815):
+
+- `release/v0.7.0` was created at the cut commit `723e2640`, which had not
+  landed. `Develop Image` run 47823560932 refused it: `REFUSED: 723e2640… on
+  release/v0.7.0 has not landed through develop or a pull request.`
+- #4814 merged the cut into that branch (merge commit `652a2f56`). Run
+  47832456822 refused it too: `… is on top of a commit that never landed.` and
+  `A PR merged onto a branch created at an unlanded commit carries that commit
+  with it.` Merging more onto the branch does not help.
+- `release/0.7.0` was created at `9f2e37af`, develop's head, and #4815 merged the
+  cut into it as `3a78b16d` (parents `9f2e37af`, `723e2640`). Both runs
+  succeeded. That is the route above.
+
+A release branch created at the wrong commit is hard to undo: the `release
+branches` ruleset has a `deletion` rule with an empty bypass list (read
+2026-12-07), so it cannot be deleted while that ruleset is active, and removing
+it needs an admin to change the ruleset first. That is why the check above runs
+before the create. 0.7.0 used a new name, `release/0.7.0`, beside the abandoned
+`release/v0.7.0`.
+
+For a base that is not develop's head, run both of these (the query is the one
+above, with `$BASE` set to that sha):
+
+```bash
+git merge-base --is-ancestor <40-hex base> origin/develop && echo landed || echo "NOT landed"
+```
+
+Measured 2026-12-07: `723e2640` prints `NOT landed`, `9f2e37af` prints `landed`.
+To judge an existing head without publishing, see "When a develop or rc tag is
+missing" in [container images](../operations/container-images.md#when-a-develop-or-rc-tag-is-missing).
+
+#### Creating the branch can be refused
+
+Read 2026-12-07 from #4811: an attempt to create `release/v0.7.0` was refused
+with `push declined due to repository rule violations`. Read the same day from
+the ruleset:
+
+```bash
+gh api repos/cleat-team/cleat/rulesets/25901002 \
+  --jq '{rules:[.rules[]|{type,parameters}],bypass:.bypass_actors}'
+```
+
+There is no `creation` rule, and the required checks `Build` and `Lint` are
+enforced on create (`do_not_enforce_on_create: false`), so a branch can be
+created only at a commit whose `Build` and `Lint` have passed. Which rule
+refused that push was not measured. The timeline fits the checks: at the refusal
+`Lint` on `723e2640` had failed twice with no success yet, and the same commit
+was created successfully at 12:46Z, after both names had a success. The account
+behind the refused push is not recorded, and nothing shows the refusal depended
+on who pushed.
+
+If a create is refused, run the query above first, then read the whole `git
+push` output and not only its last line. Fix the cause rather than moving the
+cut elsewhere. Do not use an API call that creates a ref as a diagnostic: if it
+succeeds it leaves a `release/**` branch behind.
+
+#### If the cut was already committed elsewhere
+
+On 0.7.0 the cut commits were on a feature branch. The base is
+`git merge-base <cut 40-hex> origin/develop` (`9f2e37af` for 0.7.0), not the cut
+sha: the cut is exactly the commit that has not landed. Create the release
+branch at that base as above, open a pull request from the feature branch into
+it, and merge it **as a merge commit**. The ruleset allows nothing else on
+`release/**`, and the merge commit's first parent is the landed base, which is
+what the gate's first-parent walk needs.
+
+#### Pin the full rc tag
+
+A push to `release/**` publishes `rc-<9 hex>` and `rc-<40 hex>`. Measured
+2026-12-07 on 0.7.0, both `rc-3a78b16d9` and
+`rc-3a78b16d90358d658869f662fd2ba84d77a0af60` carry the same index digest:
+
+```bash
+docker buildx imagetools inspect ghcr.io/cleat-team/cleat-worker:rc-<40-hex> | grep -m1 '^Digest:'
+```
+
+Pin `ghcr.io/cleat-team/cleat-worker:rc-<40-hex sha>@sha256:<index digest>`.
+The full form matters because a consumer's check may accept only it: the 0.7.0
+cut found that clew's `Build` check (not this repository's `Build` job) accepted
+only the 40-character tag. Not measured from this repository.
+
+#### The changelog guard reads a pull request against its base
+
+`scripts/check-changelog-fragments.py` judges the PR's changed files against its
+base.
+
+- **Cut PR into the release branch** (`fix/release-vX.Y.Z-cut` ->
+  `release/vX.Y.Z`). It edits `CHANGELOG.md` from a `fix/` head, so the
+  `release/*` branch exemption does not apply; it passes only because the fold's
+  fragment deletions are in its diff. `scripts/fold-changelog.py` deletes the
+  files and stages nothing, so step 5 stages them. The real 0.7.0 cut committed
+  90 deletions beside 17 edits. (With an empty `changelog.d/` the fold edits
+  nothing; a manual `CHANGELOG.md` edit then needs `changelog-edit:` in the body.)
+- **Release PR into `main`.** Fragments created on `develop` since the last
+  release and deleted by the fold are in neither endpoint, so the fold is
+  invisible. From `release/vX.Y.Z` the `CHANGELOG.md` edit passes by branch name,
+  but shipped code with no fragment needs `no-changelog: <reason>` in the body.
+  `changelog-edit:` is needed only when the head is not `release/*` or `hotfix/*`:
+  #4811, from `feature/release-0.7.0`, read 988 paths and failed until its body
+  gained the lines. The 0.6.1 release PR (#4705) carried `changelog-edit: none; …`,
+  `no-changelog: a release merge; …` and `Closes nothing: a release merge.`; its
+  `changelog-edit:` line was not required by the guard.
+- **An empty changed-file list is refused as UNMEASURED** (exit 2). A PR whose
+  only purpose is to give a release branch a landed head needs one real file;
+  #4814 added `docs/project/releases/0.7.0.md` (on the abandoned
+  `release/v0.7.0` only). The route above never needs one.
+- The PR files API returns at most 3000 files, and a truncated list reads as a
+  smaller diff, not an error (0.7.0's was 988, under the cap).
+
+Before opening the PR into `main`, from a checkout of the release branch:
+
+```bash
+python3 scripts/check-changelog-fragments.py --base origin/main --body-file body.txt --branch release/vX.Y.Z
+```
+
+For an open PR use CI's own list: `gh api --paginate
+"repos/cleat-team/cleat/pulls/<N>/files?per_page=100" --jq '.[]|[.status,.filename]|@tsv' > files.tsv`,
+then pass `--files-file files.tsv` in place of `--base`.
+
+#### Verify the landing
+
+After the pull request into the release branch merges:
+
+```bash
+git fetch origin && git diff --name-only <cut 40-hex> origin/release/vX.Y.Z
+```
+
+It prints nothing, or exactly the landing file. Measured 2026-12-07: empty for
+`723e2640`..`3a78b16d`, and `docs/project/releases/0.7.0.md` for
+`723e2640`..`652a2f56`.
 
 ### 2. Prepare the CHANGELOG
+
+The entries for the release are `changelog.d/` fragments.
+`scripts/fold-changelog.py --release X.Y.Z --date YYYY-MM-DD` folds them into
+the release heading and deletes them (see `changelog.d/README.md`). Run it on
+`fix/release-vX.Y.Z-cut`; its deletions are part of the commit in step 5, and
+are what lets that pull request edit `CHANGELOG.md` (see
+[the changelog guard](#the-changelog-guard-reads-a-pull-request-against-its-base)).
 
 Open `CHANGELOG.md` and:
 
@@ -417,7 +590,7 @@ hardcoding it, so there is nothing for the script to compare.
 
 It also will not find `python-sdk/pyproject.toml`, which is TOML
 (`version = "0.2.0"`, no `v` prefix, so the pattern's own anchor can't see
-it). Bump it by hand on the release branch before tagging. This one is not
+it). Bump it by hand on `fix/release-vX.Y.Z-cut` (it reaches the release branch through the pull request in step 5) before tagging. This one is not
 optional the way the Homebrew formula isn't needed: as of cleat#2127,
 `.github/workflows/publish-pypi.yml` reads `python-sdk/pyproject.toml`'s
 version on every `v*` tag push and refuses to publish if it disagrees with
@@ -668,12 +841,21 @@ real only by a tag, per the Helm section above.
 ### 5. Commit and open the release PR into `main`
 
 ```bash
-git add CHANGELOG.md
+# on fix/release-vX.Y.Z-cut, after steps 2 and 3; BASE is step 1's
+# (in a new shell: BASE=$(git merge-base HEAD origin/develop))
+git status --short     # expect step 2's `D changelog.d/…` lines and `M CHANGELOG.md`, step 3's `M` lines, nothing else
+git add -A
+git diff --cached --name-only --diff-filter=D -- changelog.d | grep -c .   # non-zero: the fold's deletions are staged
 git commit --signoff -m "release: vX.Y.Z"
-git push -u origin release/vX.Y.Z
-
+python3 scripts/check-changelog-fragments.py --base "$BASE" --no-body --branch fix/release-vX.Y.Z-cut
+git push -u origin fix/release-vX.Y.Z-cut
+gh pr create --base release/vX.Y.Z --head fix/release-vX.Y.Z-cut --title "release: vX.Y.Z changelog and version stamp"
+# once that has merged (a merge commit, the only method the ruleset allows):
 gh pr create --base main --head release/vX.Y.Z --title "release: vX.Y.Z"
 ```
+
+The PR into `main` carries a `no-changelog:` line in its body (see
+[the changelog guard](#the-changelog-guard-reads-a-pull-request-against-its-base)).
 
 Wait for `Build` and `Lint`, then merge — **with "Create a merge commit"**, not
 squash. Squashing here discards the second parent and breaks the branch model;

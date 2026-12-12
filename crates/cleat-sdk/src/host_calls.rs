@@ -123,8 +123,10 @@ mod imports {
 
         // cleatdefer - one string in, one string out
         pub fn cleat_defer(
-            desc_ptr: *const u8, desc_len: u32,
-            defer_id_ptr: *mut u8, defer_id_max_len: u32,
+            desc_ptr: *const u8,
+            desc_len: u32,
+            defer_id_ptr: *mut u8,
+            defer_id_max_len: u32,
         ) -> i64;
 
         // cleat_defer_phase - reports the start (1) and end (0) of the defer
@@ -140,120 +142,148 @@ mod imports {
         pub fn cleat_defer_phase(on: u32) -> i64;
 
         // cleatpoll_cancellation - one string out
-        pub fn cleat_poll_cancellation(
-            reason_ptr: *mut u8, reason_max_len: u32,
-        ) -> i64;
+        pub fn cleat_poll_cancellation(reason_ptr: *mut u8, reason_max_len: u32) -> i64;
 
         // cleatpoll_signal - one string in, one string out
         pub fn cleat_poll_signal(
-            name_ptr: *const u8, name_len: u32,
-            payload_ptr: *mut u8, payload_max_len: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            payload_ptr: *mut u8,
+            payload_max_len: u32,
         ) -> i64;
 
         // cleat_poll_update - one string out (a JSON envelope)
-        pub fn cleat_poll_update(
-            envelope_ptr: *mut u8, envelope_max_len: u32,
-        ) -> i64;
+        pub fn cleat_poll_update(envelope_ptr: *mut u8, envelope_max_len: u32) -> i64;
 
         // cleat_complete_update - three strings in
         pub fn cleat_complete_update(
-            request_id_ptr: *const u8, request_id_len: u32,
-            result_ptr: *const u8, result_len: u32,
-            err_ptr: *const u8, err_len: u32,
+            request_id_ptr: *const u8,
+            request_id_len: u32,
+            result_ptr: *const u8,
+            result_len: u32,
+            err_ptr: *const u8,
+            err_len: u32,
         ) -> i64;
 
         // cleatcontinue_as_new - one string in
-        pub fn cleat_continue_as_new(
-            input_ptr: *const u8, input_len: u32,
-        ) -> i64;
+        pub fn cleat_continue_as_new(input_ptr: *const u8, input_len: u32) -> i64;
 
         // cleatchild_workflow - two strings in, one string out
         pub fn cleat_child_workflow(
-            name_ptr: *const u8, name_len: u32,
-            input_ptr: *const u8, input_len: u32,
-            run_id_ptr: *mut u8, run_id_max_len: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
+            run_id_ptr: *mut u8,
+            run_id_max_len: u32,
         ) -> i64;
 
         // cleat_child_workflow_with_options - two strings, i64 version, i64 priority, parentClosePolicy string, one string out
         pub fn cleat_child_workflow_with_options(
-            name_ptr: *const u8, name_len: u32,
-            input_ptr: *const u8, input_len: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
             version: i64,
             priority: i64,
-            policy_ptr: *const u8, policy_len: u32,
-            run_id_ptr: *mut u8, run_id_max_len: u32,
+            policy_ptr: *const u8,
+            policy_len: u32,
+            run_id_ptr: *mut u8,
+            run_id_max_len: u32,
         ) -> i64;
-
 
         // cleatawait_child - one string in, one string out
         pub fn cleat_await_child(
-            run_id_ptr: *const u8, run_id_len: u32,
-            result_ptr: *mut u8, result_max_len: u32,
+            run_id_ptr: *const u8,
+            run_id_len: u32,
+            result_ptr: *mut u8,
+            result_max_len: u32,
         ) -> i64;
 
         // durableawait_signals - strings + i64 mixed
         pub fn cleat_await_signals(
-            names_ptr: *const u8, names_len: u32,
+            names_ptr: *const u8,
+            names_len: u32,
             timeout_ms: i64,
-            sig_name_ptr: *mut u8, sig_name_max_len: u32,
-            payload_ptr: *mut u8, payload_max_len: u32,
+            sig_name_ptr: *mut u8,
+            sig_name_max_len: u32,
+            payload_ptr: *mut u8,
+            payload_max_len: u32,
         ) -> i64;
 
         // durablewait_for_event - 4 strings in, i64, 1 string out
         //   (ptr,len x4, i64 timeout-ms, ptr, max-len) -> i64
         pub fn cleat_wait_for_event(
-            plugin_ptr: *const u8, plugin_len: u32,
-            func_ptr: *const u8, func_len: u32,
-            input_ptr: *const u8, input_len: u32,
-            names_ptr: *const u8, names_len: u32,
+            plugin_ptr: *const u8,
+            plugin_len: u32,
+            func_ptr: *const u8,
+            func_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
+            names_ptr: *const u8,
+            names_len: u32,
             timeout_ms: i64,
-            out_ptr: *mut u8, out_max_len: u32,
+            out_ptr: *mut u8,
+            out_max_len: u32,
         ) -> i64;
 
         // durablewait_for_event_resumable (ABI 2.61): cleat_wait_for_event plus the original deadline and the attempt to
         // continue from. READ: ABI.md 2.61 -- returns call-error 9 with errCode 0 when the host interrupts the wait.
         pub fn cleat_wait_for_event_resumable(
-            plugin_ptr: *const u8, plugin_len: u32,
-            func_ptr: *const u8, func_len: u32,
-            input_ptr: *const u8, input_len: u32,
-            names_ptr: *const u8, names_len: u32,
+            plugin_ptr: *const u8,
+            plugin_len: u32,
+            func_ptr: *const u8,
+            func_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
+            names_ptr: *const u8,
+            names_len: u32,
             timeout_ms: i64,
             deadline_ms: i64,
             start_attempt: i64,
-            out_ptr: *mut u8, out_max_len: u32,
+            out_ptr: *mut u8,
+            out_max_len: u32,
         ) -> i64;
 
         // setquerystate - two strings in
         pub fn set_query_state(
-            key_ptr: *const u8, key_len: u32,
-            val_ptr: *const u8, val_len: u32,
+            key_ptr: *const u8,
+            key_len: u32,
+            val_ptr: *const u8,
+            val_len: u32,
         ) -> i64;
 
         // durablecall - 4 strings in, 1 string out
         pub fn cleat_call(
-            svc_ptr: *const u8, svc_len: u32,
-            op_ptr: *const u8, op_len: u32,
-            req_ptr: *const u8, req_len: u32,
-            resp_ptr: *mut u8, resp_max_len: u32,
+            svc_ptr: *const u8,
+            svc_len: u32,
+            op_ptr: *const u8,
+            op_len: u32,
+            req_ptr: *const u8,
+            req_len: u32,
+            resp_ptr: *mut u8,
+            resp_max_len: u32,
         ) -> i64;
 
         // durablecreate_promise - one string in, one string out (ABI 2.20)
         pub fn cleat_create_promise(
-            name_ptr: *const u8, name_len: u32,
-            id_out_ptr: *mut u8, id_out_max: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            id_out_ptr: *mut u8,
+            id_out_max: u32,
         ) -> i64;
 
         // durableawait_promise - one string in, i64 timeout, one string out (ABI 2.21)
         pub fn cleat_await_promise(
-            id_ptr: *const u8, id_len: u32,
+            id_ptr: *const u8,
+            id_len: u32,
             timeout_ms: i64,
-            result_out_ptr: *mut u8, result_out_max: u32,
+            result_out_ptr: *mut u8,
+            result_out_max: u32,
         ) -> i64;
 
         // durableregister_update_handler - one string in, void return (ABI 2.22)
-        pub fn cleat_register_update_handler(
-            name_ptr: *const u8, name_len: u32,
-        ) -> i64;
+        pub fn cleat_register_update_handler(name_ptr: *const u8, name_len: u32) -> i64;
 
         // cleat_send_signal_and_wait (ABI 2.23) and cleat_reply_to_signal
         // (ABI 2.24) are deliberately NOT imported. Both were inert
@@ -266,37 +296,51 @@ mod imports {
 
         // cleat_signal_workflow - 3 strings in (ABI 2.25)
         pub fn cleat_signal_workflow(
-            target_ptr: *const u8, target_len: u32,
-            signal_ptr: *const u8, signal_len: u32,
-            payload_ptr: *const u8, payload_len: u32,
+            target_ptr: *const u8,
+            target_len: u32,
+            signal_ptr: *const u8,
+            signal_len: u32,
+            payload_ptr: *const u8,
+            payload_len: u32,
         ) -> i64;
 
         // cleat_set_scope - 2 strings in, 1 string out (ABI 2.26)
         pub fn cleat_set_scope(
-            obj_type_ptr: *const u8, obj_type_len: u32,
-            inst_key_ptr: *const u8, inst_key_len: u32,
-            prev_scope_ptr: *mut u8, prev_scope_max_len: u32,
+            obj_type_ptr: *const u8,
+            obj_type_len: u32,
+            inst_key_ptr: *const u8,
+            inst_key_len: u32,
+            prev_scope_ptr: *mut u8,
+            prev_scope_max_len: u32,
         ) -> i64;
 
         // cleat_get_scope - 2 string buffers out (ABI 2.27)
         pub fn cleat_get_scope(
-            obj_type_ptr: *mut u8, obj_type_max_len: u32,
-            inst_key_ptr: *mut u8, inst_key_max_len: u32,
+            obj_type_ptr: *mut u8,
+            obj_type_max_len: u32,
+            inst_key_ptr: *mut u8,
+            inst_key_max_len: u32,
         ) -> i64;
 
         // cleat_uuid - 1 string in, 1 string out (ABI 2.28)
         pub fn cleat_uuid(
-            seed_ptr: *const u8, seed_len: u32,
-            uuid_ptr: *mut u8, uuid_max_len: u32,
+            seed_ptr: *const u8,
+            seed_len: u32,
+            uuid_ptr: *mut u8,
+            uuid_max_len: u32,
         ) -> i64;
 
         // plugin_call - ABI 2.19 (WASM import name is "plugin_call")
         #[link_name = "plugin_call"]
         pub fn cleat_plugin_call(
-            plugin_name_ptr: *const u8, plugin_name_len: u32,
-            function_name_ptr: *const u8, function_name_len: u32,
-            input_ptr: *const u8, input_len: u32,
-            response_ptr: *mut u8, response_max_len: u32,
+            plugin_name_ptr: *const u8,
+            plugin_name_len: u32,
+            function_name_ptr: *const u8,
+            function_name_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
+            response_ptr: *mut u8,
+            response_max_len: u32,
         ) -> i64;
 
         // cleat_workflow_id - ABI 2.29, no params, one string out
@@ -306,23 +350,53 @@ mod imports {
         pub fn cleat_run_id(id_ptr: *mut u8, id_max_len: u32) -> i64;
 
         // cleat_resolve_promise - ABI 2.31, two strings in
-        pub fn cleat_resolve_promise(id_ptr: *const u8, id_len: u32, value_ptr: *const u8, value_len: u32) -> i64;
+        pub fn cleat_resolve_promise(
+            id_ptr: *const u8,
+            id_len: u32,
+            value_ptr: *const u8,
+            value_len: u32,
+        ) -> i64;
 
         // cleat_reject_promise - ABI 2.32, two strings in
-        pub fn cleat_reject_promise(id_ptr: *const u8, id_len: u32, error_ptr: *const u8, error_len: u32) -> i64;
+        pub fn cleat_reject_promise(
+            id_ptr: *const u8,
+            id_len: u32,
+            error_ptr: *const u8,
+            error_len: u32,
+        ) -> i64;
 
         // cleat_send - ABI 2.33, three strings in
-        pub fn cleat_send(svc_ptr: *const u8, svc_len: u32, op_ptr: *const u8, op_len: u32, req_ptr: *const u8, req_len: u32) -> i64;
+        pub fn cleat_send(
+            svc_ptr: *const u8,
+            svc_len: u32,
+            op_ptr: *const u8,
+            op_len: u32,
+            req_ptr: *const u8,
+            req_len: u32,
+        ) -> i64;
 
         // schedule_invoke - ABI 2.34, three strings in, i64 delay.
         // The host exports this as cleat_schedule_invoke. Without the
         // link_name the import is env::schedule_invoke, which no runtime
         // defines, and any module referencing it fails INSTANTIATION.
         #[link_name = "cleat_schedule_invoke"]
-        pub fn schedule_invoke(svc_ptr: *const u8, svc_len: u32, op_ptr: *const u8, op_len: u32, req_ptr: *const u8, req_len: u32, delay_ms: i64) -> i64;
+        pub fn schedule_invoke(
+            svc_ptr: *const u8,
+            svc_len: u32,
+            op_ptr: *const u8,
+            op_len: u32,
+            req_ptr: *const u8,
+            req_len: u32,
+            delay_ms: i64,
+        ) -> i64;
 
         // cleat_run_detached - ABI 2.36, two strings in
-        pub fn cleat_run_detached(name_ptr: *const u8, name_len: u32, input_ptr: *const u8, input_len: u32) -> i64;
+        pub fn cleat_run_detached(
+            name_ptr: *const u8,
+            name_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
+        ) -> i64;
 
         // cleat_start_detached - ABI 2.24a, two strings in, one string out.
         // The same work as cleat_run_detached, returning the run id. A separate
@@ -330,9 +404,12 @@ mod imports {
         // of an import's type: widening one stops every already-deployed
         // binary INSTANTIATING, not just that call.
         pub fn cleat_start_detached(
-            name_ptr: *const u8, name_len: u32,
-            input_ptr: *const u8, input_len: u32,
-            run_id_ptr: *mut u8, run_id_max_len: u32,
+            name_ptr: *const u8,
+            name_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
+            run_id_ptr: *mut u8,
+            run_id_max_len: u32,
         ) -> i64;
 
         // The cron family. Present on the host since ABI 2.31 and bound by the
@@ -342,11 +419,16 @@ mod imports {
 
         // cleat_schedule_cron - four string pairs in, one string out (schedule ID)
         pub fn cleat_schedule_cron(
-            wf_ptr: *const u8, wf_len: u32,
-            cron_ptr: *const u8, cron_len: u32,
-            tz_ptr: *const u8, tz_len: u32,
-            input_ptr: *const u8, input_len: u32,
-            id_ptr: *mut u8, id_max_len: u32,
+            wf_ptr: *const u8,
+            wf_len: u32,
+            cron_ptr: *const u8,
+            cron_len: u32,
+            tz_ptr: *const u8,
+            tz_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
+            id_ptr: *mut u8,
+            id_max_len: u32,
         ) -> i64;
 
         // cleat_delete_cron - one string in (schedule ID)
@@ -355,48 +437,61 @@ mod imports {
         // cleat_list_crons - one string out (JSON array of schedules)
         pub fn cleat_list_crons(out_ptr: *mut u8, out_max_len: u32) -> i64;
 
-
-
-
-
-
-
         // cleat_await_all_children - ABI 2.43, one string in (JSON run_ids), one string out
-        pub fn cleat_await_all_children(run_ids_ptr: *const u8, run_ids_len: u32, out_ptr: *mut u8, max_len: u32) -> i64;
+        pub fn cleat_await_all_children(
+            run_ids_ptr: *const u8,
+            run_ids_len: u32,
+            out_ptr: *mut u8,
+            max_len: u32,
+        ) -> i64;
 
         // cleat_poll_child - ABI 2.44, one string in (run_id), one string out, non-blocking
         pub fn cleat_poll_child(
-            run_id_ptr: *const u8, run_id_len: u32,
-            result_ptr: *mut u8, result_max_len: u32,
+            run_id_ptr: *const u8,
+            run_id_len: u32,
+            result_ptr: *mut u8,
+            result_max_len: u32,
         ) -> i64;
 
         // cleat_await_any_child - ABI 2.45, one string in (JSON run_ids), one string out, blocking
         pub fn cleat_await_any_child(
-            run_ids_ptr: *const u8, run_ids_len: u32,
-            result_ptr: *mut u8, result_max_len: u32,
+            run_ids_ptr: *const u8,
+            run_ids_len: u32,
+            result_ptr: *mut u8,
+            result_max_len: u32,
         ) -> i64;
 
         // cleat_call_retry - 3 string pairs, 4 i64, 1 string pair (nonRetryableErrorsJSON), 1 string out
         #[link_name = "cleat_call_retry"]
         pub fn cleat_call_with_retry(
-            svc_ptr: *const u8, svc_len: u32,
-            op_ptr: *const u8, op_len: u32,
-            req_ptr: *const u8, req_len: u32,
+            svc_ptr: *const u8,
+            svc_len: u32,
+            op_ptr: *const u8,
+            op_len: u32,
+            req_ptr: *const u8,
+            req_len: u32,
             max_attempts: i64,
             initial_interval_ms: i64,
             backoff_coefficient_100x: i64,
             max_interval_ms: i64,
-            non_retryable_ptr: *const u8, non_retryable_len: u32,
-            resp_ptr: *mut u8, resp_max_len: u32,
+            non_retryable_ptr: *const u8,
+            non_retryable_len: u32,
+            resp_ptr: *mut u8,
+            resp_max_len: u32,
         ) -> i64;
 
         // cleat_fetch - ABI 2.45, 4 strings in, 1 string out
         pub fn cleat_fetch(
-            method_ptr: *const u8, method_len: u32,
-            url_ptr: *const u8, url_len: u32,
-            headers_ptr: *const u8, headers_len: u32,
-            body_ptr: *const u8, body_len: u32,
-            resp_ptr: *mut u8, resp_max_len: u32,
+            method_ptr: *const u8,
+            method_len: u32,
+            url_ptr: *const u8,
+            url_len: u32,
+            headers_ptr: *const u8,
+            headers_len: u32,
+            body_ptr: *const u8,
+            body_len: u32,
+            resp_ptr: *mut u8,
+            resp_max_len: u32,
         ) -> i64;
 
         // cleat_acquire_lock - ABI 2.46, one string in, i64 ttl
@@ -407,45 +502,56 @@ mod imports {
 
         // cleat_continue_as_new_versioned - (ptr,len,i32) -> i64
         pub fn cleat_continue_as_new_versioned(
-            input_ptr: *const u8, input_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
             new_version: i32,
         ) -> i64;
 
         // cleat_call_heartbeat - (ptr,len x3, i64, ptr,maxLen) -> i64
         pub fn cleat_call_heartbeat(
-            svc_ptr: *const u8, svc_len: u32,
-            op_ptr: *const u8, op_len: u32,
-            req_ptr: *const u8, req_len: u32,
+            svc_ptr: *const u8,
+            svc_len: u32,
+            op_ptr: *const u8,
+            op_len: u32,
+            req_ptr: *const u8,
+            req_len: u32,
             heartbeat_interval_ms: i64,
-            resp_ptr: *mut u8, resp_max_len: u32,
+            resp_ptr: *mut u8,
+            resp_max_len: u32,
         ) -> i64;
 
         // cleat_side_effect - (ptr,len, ptr,maxLen) -> i64
         pub fn cleat_side_effect(
-            result_ptr: *const u8, result_len: u32,
-            out_ptr: *mut u8, out_max_len: u32,
+            result_ptr: *const u8,
+            result_len: u32,
+            out_ptr: *mut u8,
+            out_max_len: u32,
         ) -> i64;
 
         // cleat_side_effect_recorded - (ptr,maxLen) -> i64 (ABI 2.43a, cleat#4113)
-        pub fn cleat_side_effect_recorded(
-            out_ptr: *mut u8, out_max_len: u32,
-        ) -> i64;
+        pub fn cleat_side_effect_recorded(out_ptr: *mut u8, out_max_len: u32) -> i64;
 
         // plugin_call_streaming - (ptr,len x4, ptr,maxLen) -> i64
         #[link_name = "plugin_call_streaming"]
         pub fn cleat_plugin_call_streaming(
-            plugin_name_ptr: *const u8, plugin_name_len: u32,
-            function_name_ptr: *const u8, function_name_len: u32,
-            input_ptr: *const u8, input_len: u32,
-            response_ptr: *mut u8, response_max_len: u32,
+            plugin_name_ptr: *const u8,
+            plugin_name_len: u32,
+            function_name_ptr: *const u8,
+            function_name_len: u32,
+            input_ptr: *const u8,
+            input_len: u32,
+            response_ptr: *mut u8,
+            response_max_len: u32,
         ) -> i64;
 
         // cleat_json_parse - (ptr,len, ptr,maxLen) -> i64 (ABI 2.51)
         // Validates and canonicalizes JSON via the host's encoding/json.
         #[cfg(target_arch = "wasm32")]
         pub fn cleat_json_parse(
-            json_ptr: *const u8, json_len: u32,
-            out_ptr: *mut u8, out_max_len: u32,
+            json_ptr: *const u8,
+            json_len: u32,
+            out_ptr: *mut u8,
+            out_max_len: u32,
         ) -> i64;
 
         // cleat_json_stringify - (ptr,len, ptr,maxLen) -> i64 (ABI 2.52)
@@ -453,8 +559,10 @@ mod imports {
         // Identical behavior to cleat_json_parse; provided as a semantic alias.
         #[cfg(target_arch = "wasm32")]
         pub fn cleat_json_stringify(
-            ptr: *const u8, len: u32,
-            out_ptr: *mut u8, out_max_len: u32,
+            ptr: *const u8,
+            len: u32,
+            out_ptr: *mut u8,
+            out_max_len: u32,
         ) -> i64;
     }
 }
@@ -493,7 +601,6 @@ pub struct ChildWorkflowOptions {
     pub priority: i32,
 }
 
-
 /// High-level Rust wrapper around the WASM host function imports.
 /// Mirrors the Go `cleat.HostCalls` interface (was `durable.HostCalls`; the
 /// package was renamed and this pointer was not).
@@ -503,7 +610,12 @@ impl HostCalls {
     /// Make a durable API call. Primary name: `call`.
     /// Mirrors Go's Call. This is the preferred name.
     /// `cleat_call` is retained for backward compatibility.
-    pub fn call(&self, service: &str, operation: &str, request_json: &str) -> (String, Option<String>) {
+    pub fn call(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+    ) -> (String, Option<String>) {
         self.cleat_call(service, operation, request_json)
     }
 
@@ -511,14 +623,23 @@ impl HostCalls {
     /// Returns (response_json, error_message).
     ///
     /// Deprecated: Use `call` instead.
-    pub fn cleat_call(&self, service: &str, operation: &str, request_json: &str) -> (String, Option<String>) {
+    pub fn cleat_call(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+    ) -> (String, Option<String>) {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_call(
-                service.as_ptr(), service.len() as u32,
-                operation.as_ptr(), operation.len() as u32,
-                request_json.as_ptr(), request_json.len() as u32,
-                resp_buf.as_mut_ptr(), memory::out_buf_cap(),
+                service.as_ptr(),
+                service.len() as u32,
+                operation.as_ptr(),
+                operation.len() as u32,
+                request_json.as_ptr(),
+                request_json.len() as u32,
+                resp_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -526,12 +647,25 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (String::new(), Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                String::new(),
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
 
         let (response_len, _call_error_code, err_code) = memory::decode_cleat_call_result(result);
         if err_code != 0 {
-            let err_msg = memory::host_message_or(&resp_buf, response_len, format!("cleat_call(service=\"{}\", operation=\"{}\") failed: host error code {}.", service, operation, err_code));
+            let err_msg = memory::host_message_or(
+                &resp_buf,
+                response_len,
+                format!(
+                    "cleat_call(service=\"{}\", operation=\"{}\") failed: host error code {}.",
+                    service, operation, err_code
+                ),
+            );
             return (String::new(), Some(err_msg));
         }
         let resp = memory::read_result(&resp_buf, response_len);
@@ -597,8 +731,10 @@ impl HostCalls {
         let mut id_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_defer(
-                description.as_ptr(), description.len() as u32,
-                id_buf.as_mut_ptr(), memory::out_buf_cap(),
+                description.as_ptr(),
+                description.len() as u32,
+                id_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (id_len, err_code) = memory::decode_simple_result(result);
@@ -625,7 +761,10 @@ impl HostCalls {
     /// remaining defers, and `Err(Suspended)` for a body that hit a suspending
     /// host call, which suspends the segment. It must not `panic!` -- see
     /// `defer::DeferEntry` for why nothing can catch that here.
-    pub fn defer_func<F: FnOnce() -> Result<(), CallError> + 'static>(&self, f: F) -> (String, Option<String>) {
+    pub fn defer_func<F: FnOnce() -> Result<(), CallError> + 'static>(
+        &self,
+        f: F,
+    ) -> (String, Option<String>) {
         // Refused BEFORE the host call -- IMPROVEMENT-PLAN 3.35 phase 4.
         // Registering here used to mint a real defer ID and write a durable
         // `defer` event that nothing could ever run, because run_deferred
@@ -648,9 +787,7 @@ impl HostCalls {
     pub fn poll_cancellation(&self) -> (bool, String) {
         let mut reason_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
-            imports::cleat_poll_cancellation(
-                reason_buf.as_mut_ptr(), memory::out_buf_cap(),
-            )
+            imports::cleat_poll_cancellation(reason_buf.as_mut_ptr(), memory::out_buf_cap())
         };
         let (reason_len, cancelled) = memory::decode_poll_cancellation_result(result);
         let reason = if cancelled && reason_len > 0 {
@@ -666,8 +803,10 @@ impl HostCalls {
         let mut payload_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_poll_signal(
-                name.as_ptr(), name.len() as u32,
-                payload_buf.as_mut_ptr(), memory::out_buf_cap(),
+                name.as_ptr(),
+                name.len() as u32,
+                payload_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (payload_len, found, err_code) = memory::decode_poll_signal_result(result);
@@ -690,14 +829,14 @@ impl HostCalls {
         if crate::defer::in_defer_phase() {
             return Err(crate::defer::defer_phase_refusal("continue_as_new"));
         }
-        let result = unsafe {
-            imports::cleat_continue_as_new(
-                input_json.as_ptr(), input_json.len() as u32,
-            )
-        };
+        let result =
+            unsafe { imports::cleat_continue_as_new(input_json.as_ptr(), input_json.len() as u32) };
         // cleat#4159: the host refuses a continuation in a defer segment. Read as a plain error code a stop is a success.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (_extra, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -711,9 +850,12 @@ impl HostCalls {
         let mut run_id_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_child_workflow(
-                name.as_ptr(), name.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
-                run_id_buf.as_mut_ptr(), memory::out_buf_cap(),
+                name.as_ptr(),
+                name.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
+                run_id_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -721,7 +863,13 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (String::new(), Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                String::new(),
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
 
         let (run_id_len, err_code) = memory::decode_simple_result(result);
@@ -734,17 +882,24 @@ impl HostCalls {
 
     /// Start a child workflow with options. Mirrors Go's ChildWorkflowWithOptions.
     pub fn child_workflow_with_options(
-        &self, name: &str, input_json: &str, opts: &ChildWorkflowOptions,
+        &self,
+        name: &str,
+        input_json: &str,
+        opts: &ChildWorkflowOptions,
     ) -> (String, Option<String>) {
         let mut run_id_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_child_workflow_with_options(
-                name.as_ptr(), name.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
+                name.as_ptr(),
+                name.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
                 opts.version,
                 opts.priority as i64,
-                opts.parent_close_policy.as_ptr(), opts.parent_close_policy.len() as u32,
-                run_id_buf.as_mut_ptr(), memory::out_buf_cap(),
+                opts.parent_close_policy.as_ptr(),
+                opts.parent_close_policy.len() as u32,
+                run_id_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -752,7 +907,13 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (String::new(), Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                String::new(),
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
 
         let (run_id_len, err_code) = memory::decode_simple_result(result);
@@ -763,15 +924,16 @@ impl HostCalls {
         (run_id, None)
     }
 
-
     /// Await child workflow completion. Mirrors Go's AwaitChild.
     pub fn await_child(&self, run_id: &str) -> Result<String, CallError> {
         self.dispatch_updates(); // dispatch point; see updates::dispatch_updates
         let mut result_buf = vec![0u8; memory::out_buf_cap() as usize];
         let r = unsafe {
             imports::cleat_await_child(
-                run_id.as_ptr(), run_id.len() as u32,
-                result_buf.as_mut_ptr(), memory::out_buf_cap(),
+                run_id.as_ptr(),
+                run_id.len() as u32,
+                result_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host returns SUSPEND_SENTINEL when the child has not completed
@@ -790,23 +952,37 @@ impl HostCalls {
     ///
     /// A zero `Duration` does NOT wait: a signal already pending is returned, and otherwise the result is a timeout at once. A positive
     /// `Duration` under a millisecond waits 1 ms. To wait without a limit pass `Duration::MAX`, which saturates (cleat#4144).
-    pub fn await_signals(&self, signal_names: &[&str], timeout: Duration) -> Result<AwaitedSignal, CallError> {
+    pub fn await_signals(
+        &self,
+        signal_names: &[&str],
+        timeout: Duration,
+    ) -> Result<AwaitedSignal, CallError> {
         self.await_signals_ms(signal_names, wait_ms(timeout))
     }
 
     /// Await external signals in milliseconds. Mirrors Go's AwaitSignals. Zero or negative does not wait; `i64::MAX` waits without a limit.
-    pub fn await_signals_ms(&self, signal_names: &[&str], timeout_ms: i64) -> Result<AwaitedSignal, CallError> {
+    pub fn await_signals_ms(
+        &self,
+        signal_names: &[&str],
+        timeout_ms: i64,
+    ) -> Result<AwaitedSignal, CallError> {
         self.dispatch_updates(); // dispatch point; see updates::dispatch_updates
-        // JSON-marshal the signal names array, matching Go's adapter.go behavior.
-        let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| { eprintln!("warning: failed to serialize signal names: {}", e); "[]".to_string() });
+                                 // JSON-marshal the signal names array, matching Go's adapter.go behavior.
+        let names_json = serde_json::to_string(signal_names).unwrap_or_else(|e| {
+            eprintln!("warning: failed to serialize signal names: {}", e);
+            "[]".to_string()
+        });
         let mut sig_name_buf = vec![0u8; memory::out_buf_cap() as usize];
         let mut payload_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_await_signals(
-                names_json.as_ptr(), names_json.len() as u32,
+                names_json.as_ptr(),
+                names_json.len() as u32,
                 timeout_ms,
-                sig_name_buf.as_mut_ptr(), memory::out_buf_cap(),
-                payload_buf.as_mut_ptr(), memory::out_buf_cap(),
+                sig_name_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
+                payload_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host returns SUSPEND_SENTINEL when no signal is available and a
@@ -822,7 +998,8 @@ impl HostCalls {
             return Err(suspend());
         }
 
-        let (sig_name_len, payload_len, timed_out, err_code) = memory::decode_await_signals_result(result);
+        let (sig_name_len, payload_len, timed_out, err_code) =
+            memory::decode_await_signals_result(result);
         if err_code != 0 {
             // Two buffers here, unlike the others. The signal NAME buffer is
             // the one the host would write a reason into -- packAwaitSignalsResult
@@ -852,7 +1029,12 @@ impl HostCalls {
             Some((addr, inner)) => (addr, inner),
             None => (String::new(), payload),
         };
-        Ok(AwaitedSignal { name, payload, timed_out, reply_to })
+        Ok(AwaitedSignal {
+            name,
+            payload,
+            timed_out,
+            reply_to,
+        })
     }
 
     /// Block until this workflow claims an external event, or until the timeout
@@ -876,7 +1058,13 @@ impl HostCalls {
         signal_names: &[&str],
         timeout: Duration,
     ) -> Result<String, CallError> {
-        self.wait_for_event_ms(plugin, function, input_json, signal_names, timeout.as_millis() as i64)
+        self.wait_for_event_ms(
+            plugin,
+            function,
+            input_json,
+            signal_names,
+            timeout.as_millis() as i64,
+        )
     }
 
     /// Wait for an external event in milliseconds. Mirrors Go's WaitForEvent.
@@ -905,10 +1093,19 @@ impl HostCalls {
             let (mut deadline_ms, mut attempt) = (0i64, 0i64);
             loop {
                 match self.wait_for_event_resumable_ms(
-                    plugin, function, input_json, signal_names, timeout_ms, deadline_ms, attempt,
+                    plugin,
+                    function,
+                    input_json,
+                    signal_names,
+                    timeout_ms,
+                    deadline_ms,
+                    attempt,
                 )? {
                     WaitForEventOutcome::Event(e) => return Ok(e),
-                    WaitForEventOutcome::Interrupted { deadline_ms: d, attempt: k } => {
+                    WaitForEventOutcome::Interrupted {
+                        deadline_ms: d,
+                        attempt: k,
+                    } => {
                         // READ: ABI.md 2.61 -- this poll lands on the interrupted slice's await row and delivers the update.
                         self.dispatch_updates();
                         deadline_ms = d;
@@ -928,12 +1125,17 @@ impl HostCalls {
         let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_wait_for_event(
-                plugin.as_ptr(), plugin.len() as u32,
-                function.as_ptr(), function.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
-                names_json.as_ptr(), names_json.len() as u32,
+                plugin.as_ptr(),
+                plugin.len() as u32,
+                function.as_ptr(),
+                function.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
+                names_json.as_ptr(),
+                names_json.len() as u32,
                 timeout_ms,
-                out_buf.as_mut_ptr(), memory::out_buf_cap(),
+                out_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // Ask BEFORE decoding, and the reason is the layout: the host marks a
@@ -985,14 +1187,19 @@ impl HostCalls {
         let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_wait_for_event_resumable(
-                plugin.as_ptr(), plugin.len() as u32,
-                function.as_ptr(), function.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
-                names_json.as_ptr(), names_json.len() as u32,
+                plugin.as_ptr(),
+                plugin.len() as u32,
+                function.as_ptr(),
+                function.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
+                names_json.as_ptr(),
+                names_json.len() as u32,
                 timeout_ms,
                 deadline_ms,
                 start_attempt,
-                out_buf.as_mut_ptr(), memory::out_buf_cap(),
+                out_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // Ask BEFORE decoding, for the reason given in wait_for_event_ms: a stop reads as an empty successful event once decoded.
@@ -1017,15 +1224,20 @@ impl HostCalls {
                 format!("wait_for_event({}/{}) failed: host error code {}. The awaited function must be claim-shaped, and its source must match the registration.", plugin, function, err_code),
             )));
         }
-        Ok(WaitForEventOutcome::Event(memory::read_result(&out_buf, response_len)))
+        Ok(WaitForEventOutcome::Event(memory::read_result(
+            &out_buf,
+            response_len,
+        )))
     }
 
     /// Set query state. Mirrors Go's SetQueryState.
     pub fn set_query_state(&self, key: &str, value: &str) {
         unsafe {
             imports::set_query_state(
-                key.as_ptr(), key.len() as u32,
-                value.as_ptr(), value.len() as u32,
+                key.as_ptr(),
+                key.len() as u32,
+                value.as_ptr(),
+                value.len() as u32,
             );
         }
     }
@@ -1036,15 +1248,23 @@ impl HostCalls {
         let mut id_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_create_promise(
-                name.as_ptr(), name.len() as u32,
-                id_buf.as_mut_ptr(), memory::out_buf_cap(),
+                name.as_ptr(),
+                name.len() as u32,
+                id_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses a promise created by a defer segment's workflow body
         // (cleat#4079 audit). The refusal reads as error code 0 with an empty id in
         // this layout, a SUCCESSFUL create_promise, so ask before decoding.
         if stop_requested(result) {
-            return (String::new(), Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                String::new(),
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
         let (id_len, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -1058,21 +1278,31 @@ impl HostCalls {
     ///
     /// A zero `Duration` does NOT wait: an already-settled promise is returned, and otherwise the result is a timeout at once. To wait
     /// without a limit pass `Duration::MAX`, which saturates (cleat#4144).
-    pub fn await_promise(&self, promise_id: &str, timeout: Duration) -> (String, bool, Option<String>) {
+    pub fn await_promise(
+        &self,
+        promise_id: &str,
+        timeout: Duration,
+    ) -> (String, bool, Option<String>) {
         self.await_promise_ms(promise_id, wait_ms(timeout))
     }
 
     /// Await a durable promise in milliseconds. Mirrors Go's AwaitPromise (ABI 2.21). Zero or negative does not wait; `i64::MAX` waits
     /// without a limit.
     /// Returns (result, timed_out, error).
-    pub fn await_promise_ms(&self, promise_id: &str, timeout_ms: i64) -> (String, bool, Option<String>) {
+    pub fn await_promise_ms(
+        &self,
+        promise_id: &str,
+        timeout_ms: i64,
+    ) -> (String, bool, Option<String>) {
         self.dispatch_updates(); // dispatch point; see updates::dispatch_updates
         let mut result_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_await_promise(
-                promise_id.as_ptr(), promise_id.len() as u32,
+                promise_id.as_ptr(),
+                promise_id.len() as u32,
                 timeout_ms,
-                result_buf.as_mut_ptr(), memory::out_buf_cap(),
+                result_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // A fresh await that has to wait answers with the stop sentinel, not a
@@ -1082,7 +1312,11 @@ impl HostCalls {
         // stop_requested marks the segment suspending, so a body that discards
         // this tuple still ends it.
         if stop_requested(result) {
-            return (String::new(), false, Some("cleat: await_promise stopped -- the workflow is suspending".to_string()));
+            return (
+                String::new(),
+                false,
+                Some("cleat: await_promise stopped -- the workflow is suspending".to_string()),
+            );
         }
         let (result_len, timed_out, err_code) = memory::decode_await_promise_result(result);
         if err_code != 0 {
@@ -1107,9 +1341,7 @@ impl HostCalls {
     /// Register an update handler. Mirrors Go's RegisterUpdateHandler (ABI 2.22).
     pub fn register_update_handler(&self, name: &str) {
         unsafe {
-            imports::cleat_register_update_handler(
-                name.as_ptr(), name.len() as u32,
-            );
+            imports::cleat_register_update_handler(name.as_ptr(), name.len() as u32);
         }
     }
 
@@ -1122,17 +1354,31 @@ impl HostCalls {
     /// recorded as delivered whether or not you complete it.
     pub fn poll_update(&self) -> (String, bool, Option<String>) {
         let mut envelope_buf = vec![0u8; memory::out_buf_cap() as usize];
-        let result = unsafe {
-            imports::cleat_poll_update(envelope_buf.as_mut_ptr(), memory::out_buf_cap())
-        };
+        let result =
+            unsafe { imports::cleat_poll_update(envelope_buf.as_mut_ptr(), memory::out_buf_cap()) };
         // Ask before decoding: a stop is bit 31, which in this layout sits
         // inside the flags word a decoder would read as an ordinary result.
         if stop_requested(result) {
-            return (String::new(), false, Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                String::new(),
+                false,
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
         let (envelope_len, found, err_code) = memory::decode_poll_signal_result(result);
         if err_code != 0 {
-            return (String::new(), false, Some(memory::host_message_or(&envelope_buf, envelope_len, format!("poll_update failed: host error code {}", err_code))));
+            return (
+                String::new(),
+                false,
+                Some(memory::host_message_or(
+                    &envelope_buf,
+                    envelope_len,
+                    format!("poll_update failed: host error code {}", err_code),
+                )),
+            );
         }
         if !found || envelope_len == 0 {
             return (String::new(), false, None);
@@ -1149,20 +1395,34 @@ impl HostCalls {
     ///
     /// Low-level: prefer [`dispatch_updates`](Self::dispatch_updates), which
     /// cannot forget to call this.
-    pub fn complete_update(&self, request_id: &str, result_json: &str, err_msg: &str) -> Result<(), String> {
+    pub fn complete_update(
+        &self,
+        request_id: &str,
+        result_json: &str,
+        err_msg: &str,
+    ) -> Result<(), String> {
         let result = unsafe {
             imports::cleat_complete_update(
-                request_id.as_ptr(), request_id.len() as u32,
-                result_json.as_ptr(), result_json.len() as u32,
-                err_msg.as_ptr(), err_msg.len() as u32,
+                request_id.as_ptr(),
+                request_id.len() as u32,
+                result_json.as_ptr(),
+                result_json.len() as u32,
+                err_msg.as_ptr(),
+                err_msg.len() as u32,
             )
         };
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let err_code = (result as u64 & 0xFFFF_FFFF) as u32;
         if err_code != 0 {
-            return Err(format!("complete_update failed: host error code {}", err_code));
+            return Err(format!(
+                "complete_update failed: host error code {}",
+                err_code
+            ));
         }
         Ok(())
     }
@@ -1172,14 +1432,23 @@ impl HostCalls {
     ///
     /// Plugin calls target Go host plugins rather than external services.
     /// They are journaled for deterministic replay, same as [`call`](Self::call).
-    pub fn plugin_call(&self, plugin_name: &str, function_name: &str, input_json: &str) -> (String, Option<String>) {
+    pub fn plugin_call(
+        &self,
+        plugin_name: &str,
+        function_name: &str,
+        input_json: &str,
+    ) -> (String, Option<String>) {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_plugin_call(
-                plugin_name.as_ptr(), plugin_name.len() as u32,
-                function_name.as_ptr(), function_name.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
-                resp_buf.as_mut_ptr(), memory::out_buf_cap(),
+                plugin_name.as_ptr(),
+                plugin_name.len() as u32,
+                function_name.as_ptr(),
+                function_name.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
+                resp_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -1187,12 +1456,25 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (String::new(), Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                String::new(),
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
 
         let (response_len, _call_error_code, err_code) = memory::decode_cleat_call_result(result);
         if err_code != 0 {
-            let err_msg = memory::host_message_or(&resp_buf, response_len, format!("plugin_call(plugin=\"{}\", function=\"{}\") failed: host error code {}.", plugin_name, function_name, err_code));
+            let err_msg = memory::host_message_or(
+                &resp_buf,
+                response_len,
+                format!(
+                    "plugin_call(plugin=\"{}\", function=\"{}\") failed: host error code {}.",
+                    plugin_name, function_name, err_code
+                ),
+            );
             return (String::new(), Some(err_msg));
         }
         let resp = memory::read_result(&resp_buf, response_len);
@@ -1215,8 +1497,19 @@ impl HostCalls {
     }
 
     /// Send a signal to a target workflow and wait for a response with a timeout duration. Preferred over send_signal_and_wait_ms.
-    pub fn send_signal_and_wait(&self, target_run_id: &str, signal_name: &str, payload: &str, timeout: Duration) -> Result<String, CallError> {
-        self.send_signal_and_wait_ms(target_run_id, signal_name, payload, timeout.as_millis() as i64)
+    pub fn send_signal_and_wait(
+        &self,
+        target_run_id: &str,
+        signal_name: &str,
+        payload: &str,
+        timeout: Duration,
+    ) -> Result<String, CallError> {
+        self.send_signal_and_wait_ms(
+            target_run_id,
+            signal_name,
+            payload,
+            timeout.as_millis() as i64,
+        )
     }
 
     /// Send a signal to a target workflow and wait for a response in milliseconds. Mirrors Go's SendSignalAndWait.
@@ -1226,19 +1519,29 @@ impl HostCalls {
     /// and answering is resolving it (IMPROVEMENT-PLAN 3.220). `cleat_send_signal_and_wait`
     /// was inert engine-side -- it never delivered the signal it then waited
     /// for -- so this is the first version that works at all.
-    pub fn send_signal_and_wait_ms(&self, target_run_id: &str, signal_name: &str, payload: &str, timeout_ms: i64) -> Result<String, CallError> {
+    pub fn send_signal_and_wait_ms(
+        &self,
+        target_run_id: &str,
+        signal_name: &str,
+        payload: &str,
+        timeout_ms: i64,
+    ) -> Result<String, CallError> {
         let (reply_to, err) = self.create_promise(&format!("__reply:{}", signal_name));
         if let Some(e) = err {
-            return Err(CallError::Failed(format!("send_signal_and_wait: create reply promise: {}", e)));
+            return Err(CallError::Failed(format!(
+                "send_signal_and_wait: create reply promise: {}",
+                e
+            )));
         }
         let envelope = encode_signal_envelope(&reply_to, payload)
             .map_err(|e| CallError::Failed(format!("send_signal_and_wait: {}", e)))?;
-        self.signal_workflow(target_run_id, signal_name, &envelope).map_err(|e| {
-            CallError::Failed(format!(
-                "send_signal_and_wait: send signal \"{}\" to \"{}\": {}",
-                signal_name, target_run_id, e
-            ))
-        })?;
+        self.signal_workflow(target_run_id, signal_name, &envelope)
+            .map_err(|e| {
+                CallError::Failed(format!(
+                    "send_signal_and_wait: send signal \"{}\" to \"{}\": {}",
+                    signal_name, target_run_id, e
+                ))
+            })?;
         let (response, timed_out, err) = self.await_promise_ms(&reply_to, timeout_ms);
         if let Some(e) = err {
             return Err(CallError::Failed(format!(
@@ -1275,8 +1578,12 @@ impl HostCalls {
         if correlation_id.is_empty() {
             return Err("reply_to_signal: empty correlation ID. Pass AwaitedSignal::reply_to from the signal being answered; it is empty when the sender used signal_workflow and is not waiting for a reply.".to_string());
         }
-        self.resolve_promise(correlation_id, response)
-            .map_err(|e| format!("reply_to_signal(correlation_id=\"{}\"): {}", correlation_id, e))
+        self.resolve_promise(correlation_id, response).map_err(|e| {
+            format!(
+                "reply_to_signal(correlation_id=\"{}\"): {}",
+                correlation_id, e
+            )
+        })
     }
 
     /// Wait for at least min_count signals from the named set, with rejection tracking.
@@ -1286,14 +1593,25 @@ impl HostCalls {
     /// the inner `await_signals_ms` PROPAGATES rather than being flattened into
     /// a failure message. Flattening it would hand the workflow an `Err` that
     /// reads like a quorum error for a segment that merely needs to resume.
-    pub fn await_signals_with_quorum(&self, signal_names: &[String], min_count: i32, max_rejections: i32, timeout_ms: i64) -> Result<Vec<SignalResult>, CallError> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
+    pub fn await_signals_with_quorum(
+        &self,
+        signal_names: &[String],
+        min_count: i32,
+        max_rejections: i32,
+        timeout_ms: i64,
+    ) -> Result<Vec<SignalResult>, CallError> {
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
         Self::quorum_over(
             signal_names,
             min_count,
             max_rejections,
             timeout_ms,
-            || deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as i64,
+            || {
+                deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_millis() as i64
+            },
             |names, remaining| self.await_signals_ms(names, remaining),
         )
     }
@@ -1333,7 +1651,10 @@ impl HostCalls {
             return Err(CallError::Failed(format!(
                 "await_signals_with_quorum: quorum of {} over {} name(s) {:?} is unsatisfiable; \
                  a quorum counts DISTINCT names, so it cannot exceed the size of the set",
-                min_count, signal_names.len(), signal_names)));
+                min_count,
+                signal_names.len(),
+                signal_names
+            )));
         }
 
         let mut results: Vec<SignalResult> = Vec::new();
@@ -1347,13 +1668,23 @@ impl HostCalls {
         while (results.len() as i32) < min_count {
             let remaining_time = remaining_ms();
             if remaining_time <= 0 {
-                return Err(CallError::Failed(format!("quorum timeout after {}ms: got {}/{} signals", timeout_ms, results.len(), min_count)));
+                return Err(CallError::Failed(format!(
+                    "quorum timeout after {}ms: got {}/{} signals",
+                    timeout_ms,
+                    results.len(),
+                    min_count
+                )));
             }
 
             let awaited: Vec<&str> = remaining.iter().map(|s| s.as_str()).collect();
             let sig = await_signals(&awaited, remaining_time)?;
             if sig.timed_out {
-                return Err(CallError::Failed(format!("quorum timeout after {}ms: got {}/{} signals", timeout_ms, results.len(), min_count)));
+                return Err(CallError::Failed(format!(
+                    "quorum timeout after {}ms: got {}/{} signals",
+                    timeout_ms,
+                    results.len(),
+                    min_count
+                )));
             }
 
             // A name outside the requested set has not been asked for, and
@@ -1368,7 +1699,8 @@ impl HostCalls {
                 return Err(CallError::Failed(format!(
                     "await_signals_with_quorum: awaited {:?} and received {:?}, which is not \
                      among them; a quorum counts distinct names and cannot count this one",
-                    remaining, sig.name)));
+                    remaining, sig.name
+                )));
             }
 
             let payload = sig.payload.clone();
@@ -1402,7 +1734,10 @@ impl HostCalls {
                         if rejected {
                             rejection_count += 1;
                             if rejection_count > max_rejections {
-                                return Err(CallError::Failed(format!("quorum exceeded max rejections ({})", max_rejections)));
+                                return Err(CallError::Failed(format!(
+                                    "quorum exceeded max rejections ({})",
+                                    max_rejections
+                                )));
                             }
                         }
                     }
@@ -1415,12 +1750,20 @@ impl HostCalls {
 
     /// Send a signal to a target workflow (fire-and-forget).
     /// Mirrors Go's SignalWorkflow.
-    pub fn signal_workflow(&self, target_run_id: &str, signal_name: &str, payload: &str) -> Result<(), String> {
+    pub fn signal_workflow(
+        &self,
+        target_run_id: &str,
+        signal_name: &str,
+        payload: &str,
+    ) -> Result<(), String> {
         let result = unsafe {
             imports::cleat_signal_workflow(
-                target_run_id.as_ptr(), target_run_id.len() as u32,
-                signal_name.as_ptr(), signal_name.len() as u32,
-                payload.as_ptr(), payload.len() as u32,
+                target_run_id.as_ptr(),
+                target_run_id.len() as u32,
+                signal_name.as_ptr(),
+                signal_name.len() as u32,
+                payload.as_ptr(),
+                payload.len() as u32,
             )
         };
         // The host refuses new work in a defer segment and marks the refusal with
@@ -1428,7 +1771,10 @@ impl HostCalls {
         // reads errCode from the low byte, where a stop is 0 -- an ordinary success
         // for a fire-and-forget call, so the guest would report the send as done.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (_extra, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -1443,9 +1789,12 @@ impl HostCalls {
         let mut prev_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_set_scope(
-                object_type.as_ptr(), object_type.len() as u32,
-                instance_key.as_ptr(), instance_key.len() as u32,
-                prev_buf.as_mut_ptr(), memory::out_buf_cap(),
+                object_type.as_ptr(),
+                object_type.len() as u32,
+                instance_key.as_ptr(),
+                instance_key.len() as u32,
+                prev_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses a scope taken by a defer segment's workflow body
@@ -1470,8 +1819,10 @@ impl HostCalls {
         let mut inst_key_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_get_scope(
-                obj_type_buf.as_mut_ptr(), memory::out_buf_cap(),
-                inst_key_buf.as_mut_ptr(), memory::out_buf_cap(),
+                obj_type_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
+                inst_key_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (obj_type_len, inst_key_len) = memory::decode_get_scope_result(result);
@@ -1495,9 +1846,12 @@ impl HostCalls {
         let mut prev_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_set_scope(
-                std::ptr::null(), 0u32,
-                std::ptr::null(), 0u32,
-                prev_buf.as_mut_ptr(), memory::out_buf_cap(),
+                std::ptr::null(),
+                0u32,
+                std::ptr::null(),
+                0u32,
+                prev_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (prev_len, _err_code) = memory::decode_simple_result(result);
@@ -1514,8 +1868,10 @@ impl HostCalls {
         let mut uuid_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_uuid(
-                seed.as_ptr(), seed.len() as u32,
-                uuid_buf.as_mut_ptr(), memory::out_buf_cap(),
+                seed.as_ptr(),
+                seed.len() as u32,
+                uuid_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (uuid_len, _err_code) = memory::decode_simple_result(result);
@@ -1529,9 +1885,7 @@ impl HostCalls {
     /// Get the current workflow ID.
     pub fn workflow_id(&self) -> String {
         let mut buf = vec![0u8; memory::out_buf_cap() as usize];
-        let result = unsafe {
-            imports::cleat_workflow_id(buf.as_mut_ptr(), memory::out_buf_cap())
-        };
+        let result = unsafe { imports::cleat_workflow_id(buf.as_mut_ptr(), memory::out_buf_cap()) };
         let (id_len, _err_code) = memory::decode_simple_result(result);
         if id_len > 0 {
             memory::read_result(&buf, id_len)
@@ -1543,9 +1897,7 @@ impl HostCalls {
     /// Get the current run ID.
     pub fn run_id(&self) -> String {
         let mut buf = vec![0u8; memory::out_buf_cap() as usize];
-        let result = unsafe {
-            imports::cleat_run_id(buf.as_mut_ptr(), memory::out_buf_cap())
-        };
+        let result = unsafe { imports::cleat_run_id(buf.as_mut_ptr(), memory::out_buf_cap()) };
         let (id_len, _err_code) = memory::decode_simple_result(result);
         if id_len > 0 {
             memory::read_result(&buf, id_len)
@@ -1558,15 +1910,20 @@ impl HostCalls {
     pub fn resolve_promise(&self, promise_id: &str, value: &str) -> Result<(), String> {
         let result = unsafe {
             imports::cleat_resolve_promise(
-                promise_id.as_ptr(), promise_id.len() as u32,
-                value.as_ptr(), value.len() as u32,
+                promise_id.as_ptr(),
+                promise_id.len() as u32,
+                value.as_ptr(),
+                value.len() as u32,
             )
         };
         // The host refuses this call in a defer segment (cleat#4079): settling a promise is an effect another run may be
         // waiting on. Ask BEFORE decoding: decode_simple_result reads errCode from the low byte, where a stop is 0, an
         // ordinary success, so the guest would report the promise settled.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (_extra, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -1579,15 +1936,20 @@ impl HostCalls {
     pub fn reject_promise(&self, promise_id: &str, error: &str) -> Result<(), String> {
         let result = unsafe {
             imports::cleat_reject_promise(
-                promise_id.as_ptr(), promise_id.len() as u32,
-                error.as_ptr(), error.len() as u32,
+                promise_id.as_ptr(),
+                promise_id.len() as u32,
+                error.as_ptr(),
+                error.len() as u32,
             )
         };
         // The host refuses this call in a defer segment (cleat#4079): settling a promise is an effect another run may be
         // waiting on. Ask BEFORE decoding: decode_simple_result reads errCode from the low byte, where a stop is 0, an
         // ordinary success, so the guest would report the promise settled.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (_extra, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -1597,12 +1959,20 @@ impl HostCalls {
     }
 
     /// Fire-and-forget durable call. Mirrors Go's DurableSend.
-    pub fn cleat_send(&self, service: &str, operation: &str, request_json: &str) -> Result<(), String> {
+    pub fn cleat_send(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+    ) -> Result<(), String> {
         let result = unsafe {
             imports::cleat_send(
-                service.as_ptr(), service.len() as u32,
-                operation.as_ptr(), operation.len() as u32,
-                request_json.as_ptr(), request_json.len() as u32,
+                service.as_ptr(),
+                service.len() as u32,
+                operation.as_ptr(),
+                operation.len() as u32,
+                request_json.as_ptr(),
+                request_json.len() as u32,
             )
         };
         // The host refuses new work in a defer segment and marks the refusal with
@@ -1610,7 +1980,10 @@ impl HostCalls {
         // reads errCode from the low byte, where a stop is 0 -- an ordinary success
         // for a fire-and-forget call, so the guest would report the send as done.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (_extra, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -1620,17 +1993,32 @@ impl HostCalls {
     }
 
     /// Schedule an invoke with a delay duration. Preferred over schedule_invoke_ms.
-    pub fn schedule_invoke(&self, service: &str, operation: &str, request_json: &str, delay: Duration) -> Result<(), String> {
+    pub fn schedule_invoke(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+        delay: Duration,
+    ) -> Result<(), String> {
         self.schedule_invoke_ms(service, operation, request_json, delay.as_millis() as i64)
     }
 
     /// Schedule an invoke with a delay in milliseconds. Mirrors Go's ScheduleInvoke.
-    pub fn schedule_invoke_ms(&self, service: &str, operation: &str, request_json: &str, delay_ms: i64) -> Result<(), String> {
+    pub fn schedule_invoke_ms(
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+        delay_ms: i64,
+    ) -> Result<(), String> {
         let result = unsafe {
             imports::schedule_invoke(
-                service.as_ptr(), service.len() as u32,
-                operation.as_ptr(), operation.len() as u32,
-                request_json.as_ptr(), request_json.len() as u32,
+                service.as_ptr(),
+                service.len() as u32,
+                operation.as_ptr(),
+                operation.len() as u32,
+                request_json.as_ptr(),
+                request_json.len() as u32,
                 delay_ms,
             )
         };
@@ -1639,7 +2027,10 @@ impl HostCalls {
         // reads errCode from the low byte, where a stop is 0 -- an ordinary success
         // for a fire-and-forget call, so the guest would report the send as done.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (_extra, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -1666,11 +2057,16 @@ impl HostCalls {
         let mut buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_schedule_cron(
-                workflow_name.as_ptr(), workflow_name.len() as u32,
-                cron_expr.as_ptr(), cron_expr.len() as u32,
-                timezone.as_ptr(), timezone.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
-                buf.as_mut_ptr(), memory::out_buf_cap(),
+                workflow_name.as_ptr(),
+                workflow_name.len() as u32,
+                cron_expr.as_ptr(),
+                cron_expr.len() as u32,
+                timezone.as_ptr(),
+                timezone.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
+                buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // Ask BEFORE decoding. A cron schedule is new work with the longest
@@ -1680,7 +2076,10 @@ impl HostCalls {
         // from the low byte, where a stop is 0, and the length as 0: an empty
         // SUCCESSFUL response carrying an empty schedule ID.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (result_len, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -1703,10 +2102,14 @@ impl HostCalls {
             // to the (zero-filled) buffer and returns 64 KiB of NULs -- which is
             // non-empty, so the fallback below it was unreachable on exactly the
             // path it existed for. cleat#4035.
-            return Err(memory::host_message_or(&buf, result_len, format!(
+            return Err(memory::host_message_or(
+                &buf,
+                result_len,
+                format!(
                 "schedule_cron(workflow_name=\"{}\", cron_expr=\"{}\") failed: host error code {}.",
                 workflow_name, cron_expr, err_code
-            )));
+            ),
+            ));
         }
         Ok(memory::read_result(&buf, result_len))
     }
@@ -1720,11 +2123,13 @@ impl HostCalls {
     /// 0 in this layout, which is a SUCCESSFUL delete, so the stop is tested
     /// before the result is decoded. A defer body's own call is not refused.
     pub fn delete_cron(&self, schedule_id: &str) -> Result<(), String> {
-        let result = unsafe {
-            imports::cleat_delete_cron(schedule_id.as_ptr(), schedule_id.len() as u32)
-        };
+        let result =
+            unsafe { imports::cleat_delete_cron(schedule_id.as_ptr(), schedule_id.len() as u32) };
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (_extra, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -1743,19 +2148,18 @@ impl HostCalls {
     /// Unlike `delete_cron`, a refusal is not possible.
     pub fn list_crons(&self) -> Result<String, String> {
         let mut buf = vec![0u8; memory::out_buf_cap() as usize];
-        let result = unsafe {
-            imports::cleat_list_crons(buf.as_mut_ptr(), memory::out_buf_cap())
-        };
+        let result = unsafe { imports::cleat_list_crons(buf.as_mut_ptr(), memory::out_buf_cap()) };
         let (result_len, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
             // The host's message, not the code -- and host_message_or rather
             // than read_result, for the reason spelled out in schedule_cron:
             // an unwritten buffer decodes to a bogus length and reads back as
             // 64 KiB of NULs. cleat#4035.
-            return Err(memory::host_message_or(&buf, result_len, format!(
-                "list_crons() failed: host error code {}.",
-                err_code
-            )));
+            return Err(memory::host_message_or(
+                &buf,
+                result_len,
+                format!("list_crons() failed: host error code {}.", err_code),
+            ));
         }
         Ok(memory::read_result(&buf, result_len))
     }
@@ -1782,8 +2186,10 @@ impl HostCalls {
     pub fn run_detached(&self, name: &str, input_json: &str) -> Result<(), String> {
         let result = unsafe {
             imports::cleat_run_detached(
-                name.as_ptr(), name.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
+                name.as_ptr(),
+                name.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -1791,7 +2197,10 @@ impl HostCalls {
         // decodes as a simple result, in which bit 31 is not a field, so a stop
         // read field-first is an err_code of 0 -- a SUCCESS.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
 
         let (_extra, err_code) = memory::decode_simple_result(result);
@@ -1814,9 +2223,12 @@ impl HostCalls {
         let mut run_id_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_start_detached(
-                name.as_ptr(), name.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
-                run_id_buf.as_mut_ptr(), memory::out_buf_cap(),
+                name.as_ptr(),
+                name.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
+                run_id_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -1824,7 +2236,10 @@ impl HostCalls {
         // decodes as a simple result, in which bit 31 is not a field, so a stop
         // read field-first is an err_code of 0 -- a SUCCESS.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
 
         let (run_id_len, err_code) = memory::decode_simple_result(result);
@@ -1836,12 +2251,15 @@ impl HostCalls {
 
     /// Await all children workflows. Returns aggregated JSON results.
     pub fn await_all_children(&self, run_ids: &[&str]) -> Result<String, CallError> {
-        let run_ids_json = serde_json::to_string(run_ids).map_err(|e| CallError::Failed(format!("serialize run_ids: {}", e)))?;
+        let run_ids_json = serde_json::to_string(run_ids)
+            .map_err(|e| CallError::Failed(format!("serialize run_ids: {}", e)))?;
         let mut buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_await_all_children(
-                run_ids_json.as_ptr(), run_ids_json.len() as u32,
-                buf.as_mut_ptr(), memory::out_buf_cap(),
+                run_ids_json.as_ptr(),
+                run_ids_json.len() as u32,
+                buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         if result == memory::SUSPEND_SENTINEL {
@@ -1860,8 +2278,10 @@ impl HostCalls {
         let mut result_buf = vec![0u8; memory::out_buf_cap() as usize];
         let r = unsafe {
             imports::cleat_poll_child(
-                run_id.as_ptr(), run_id.len() as u32,
-                result_buf.as_mut_ptr(), memory::out_buf_cap(),
+                run_id.as_ptr(),
+                run_id.len() as u32,
+                result_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (result_len, err_code) = memory::decode_simple_result(r);
@@ -1874,12 +2294,15 @@ impl HostCalls {
 
     /// Await any of the given child workflows to complete. Returns the result JSON.
     pub fn await_any_child(&self, run_ids: &[&str]) -> Result<String, CallError> {
-        let run_ids_json = serde_json::to_string(run_ids).map_err(|e| CallError::Failed(format!("serialize run_ids: {}", e)))?;
+        let run_ids_json = serde_json::to_string(run_ids)
+            .map_err(|e| CallError::Failed(format!("serialize run_ids: {}", e)))?;
         let mut buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_await_any_child(
-                run_ids_json.as_ptr(), run_ids_json.len() as u32,
-                buf.as_mut_ptr(), memory::out_buf_cap(),
+                run_ids_json.as_ptr(),
+                run_ids_json.len() as u32,
+                buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         if result == memory::SUSPEND_SENTINEL {
@@ -1894,8 +2317,13 @@ impl HostCalls {
     }
 
     /// Typed version of child_workflow using serde for serialization.
-    pub fn child_workflow_typed<T: serde::Serialize>(&self, name: &str, input: &T) -> Result<String, String> {
-        let input_json = serde_json::to_string(input).map_err(|e| format!("serialize input: {}", e))?;
+    pub fn child_workflow_typed<T: serde::Serialize>(
+        &self,
+        name: &str,
+        input: &T,
+    ) -> Result<String, String> {
+        let input_json =
+            serde_json::to_string(input).map_err(|e| format!("serialize input: {}", e))?;
         let (run_id, err) = self.child_workflow(name, &input_json);
         if let Some(e) = err {
             return Err(e);
@@ -1904,16 +2332,23 @@ impl HostCalls {
     }
 
     /// Typed version of await_child using serde for deserialization.
-    pub fn await_child_typed<T: serde::de::DeserializeOwned>(&self, run_id: &str) -> Result<T, String> {
+    pub fn await_child_typed<T: serde::de::DeserializeOwned>(
+        &self,
+        run_id: &str,
+    ) -> Result<T, String> {
         let result_json = self.await_child(run_id).map_err(|e| e.to_string())?;
         serde_json::from_str(&result_json).map_err(|e| format!("deserialize result: {}", e))
     }
 
     /// Typed version of cleat_call using serde for serialization/deserialization.
     pub fn cleat_call_typed<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &self, service: &str, operation: &str, request: &T,
+        &self,
+        service: &str,
+        operation: &str,
+        request: &T,
     ) -> Result<R, String> {
-        let request_json = serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
+        let request_json =
+            serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
         let (resp_json, err) = self.cleat_call(service, operation, &request_json);
         if let Some(e) = err {
             return Err(e);
@@ -1949,7 +2384,11 @@ impl HostCalls {
     /// crate. It moved to the host so a tenant can set its own budget and an
     /// operator can cap it; IMPROVEMENT-PLAN 3.94 step 4.
     pub fn cleat_call_with_retry<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &self, service: &str, operation: &str, request: &T, retry_policy: &RetryPolicy,
+        &self,
+        service: &str,
+        operation: &str,
+        request: &T,
+        retry_policy: &RetryPolicy,
     ) -> Result<R, CallError> {
         match self.cleat_call_with_host_retry(service, operation, request, retry_policy) {
             // Refused as too long for one segment. Nothing was called and no
@@ -1982,7 +2421,11 @@ impl HostCalls {
     /// points are substitutable and a caller can switch between them without
     /// rewriting its error handling.
     pub fn cleat_call_with_host_retry<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &self, service: &str, operation: &str, request: &T, retry_policy: &RetryPolicy,
+        &self,
+        service: &str,
+        operation: &str,
+        request: &T,
+        retry_policy: &RetryPolicy,
     ) -> Result<R, CallError> {
         let request_json = serde_json::to_string(request)
             .map_err(|e| CallError::Failed(format!("serialize request: {}", e)))?;
@@ -1992,15 +2435,20 @@ impl HostCalls {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_call_with_retry(
-                service.as_ptr(), service.len() as u32,
-                operation.as_ptr(), operation.len() as u32,
-                request_json.as_ptr(), request_json.len() as u32,
+                service.as_ptr(),
+                service.len() as u32,
+                operation.as_ptr(),
+                operation.len() as u32,
+                request_json.as_ptr(),
+                request_json.len() as u32,
                 retry_policy.max_attempts as i64,
                 retry_policy.initial_interval_ms as i64,
                 backoff_coefficient_100x,
                 retry_policy.maximum_interval_ms as i64,
-                non_retryable_json.as_ptr(), non_retryable_json.len() as u32,
-                resp_buf.as_mut_ptr(), memory::out_buf_cap(),
+                non_retryable_json.as_ptr(),
+                non_retryable_json.len() as u32,
+                resp_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (response_len, call_error_code, err_code) = memory::decode_cleat_call_result(result);
@@ -2039,7 +2487,11 @@ impl HostCalls {
     /// which the panic version could not, because a panic left the loop by
     /// aborting the instance.
     fn sdk_level_retry<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &self, service: &str, operation: &str, request: &T, retry_policy: &RetryPolicy,
+        &self,
+        service: &str,
+        operation: &str,
+        request: &T,
+        retry_policy: &RetryPolicy,
     ) -> Result<R, CallError> {
         let request_json = serde_json::to_string(request)
             .map_err(|e| CallError::Failed(format!("serialize request: {}", e)))?;
@@ -2066,9 +2518,7 @@ impl HostCalls {
 
             if attempt < retry_policy.max_attempts {
                 let mut backoff = (retry_policy.initial_interval_ms as f64)
-                    * retry_policy
-                        .backoff_multiplier
-                        .powi((attempt - 1) as i32);
+                    * retry_policy.backoff_multiplier.powi((attempt - 1) as i32);
                 if retry_policy.maximum_interval_ms > 0
                     && backoff > retry_policy.maximum_interval_ms as f64
                 {
@@ -2088,16 +2538,25 @@ impl HostCalls {
     /// The headers parameter is a JSON object of string key-value pairs.
     /// Returns a FetchResult with status, headers, and body.
     pub fn cleat_fetch(
-        &self, method: &str, url: &str, headers: &str, body: &str,
+        &self,
+        method: &str,
+        url: &str,
+        headers: &str,
+        body: &str,
     ) -> Result<FetchResult, String> {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_fetch(
-                method.as_ptr(), method.len() as u32,
-                url.as_ptr(), url.len() as u32,
-                headers.as_ptr(), headers.len() as u32,
-                body.as_ptr(), body.len() as u32,
-                resp_buf.as_mut_ptr(), memory::out_buf_cap(),
+                method.as_ptr(),
+                method.len() as u32,
+                url.as_ptr(),
+                url.len() as u32,
+                headers.as_ptr(),
+                headers.len() as u32,
+                body.as_ptr(),
+                body.len() as u32,
+                resp_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -2105,7 +2564,10 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
 
         // cleat_fetch is packed with packSimpleResult (engine/memory.go:427), which puts the response length at bits
@@ -2115,7 +2577,14 @@ impl HostCalls {
         // six wrappers that use the durable decoder call hosts that really do pack durably; this one did not.
         let (response_len, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
-            let err_msg = memory::host_message_or(&resp_buf, response_len, format!("cleat_fetch(method=\"{}\", url=\"{}\") failed: host error code {}.", method, url, err_code));
+            let err_msg = memory::host_message_or(
+                &resp_buf,
+                response_len,
+                format!(
+                    "cleat_fetch(method=\"{}\", url=\"{}\") failed: host error code {}.",
+                    method, url, err_code
+                ),
+            );
             return Err(err_msg);
         }
         let resp = memory::read_result(&resp_buf, response_len);
@@ -2135,19 +2604,20 @@ impl HostCalls {
     /// Acquire a concurrency lock in milliseconds. Mirrors Go's AcquireLockMs.
     /// Returns (acquired, error_message).
     pub fn acquire_lock_ms(&self, key: &str, ttl_ms: i64) -> (bool, Option<String>) {
-        let result = unsafe {
-            imports::cleat_acquire_lock(
-                key.as_ptr(), key.len() as u32,
-                ttl_ms,
-            )
-        };
+        let result = unsafe { imports::cleat_acquire_lock(key.as_ptr(), key.len() as u32, ttl_ms) };
         // The host refuses new work in a defer segment and marks the refusal with
         // bit 31 (IMPROVEMENT-PLAN 3.301). Ask BEFORE decoding: this layout puts
         // `acquired` at bit 8 and errCode in the low byte, so a stop decodes as
         // errCode=0, acquired=false -- an ordinary "someone else holds it", and
         // the workflow takes its did-not-get-the-lock branch and runs on.
         if stop_requested(result) {
-            return (false, Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                false,
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
 
         let err_code = (result as u64 & 0xFF) as u8;
@@ -2162,11 +2632,7 @@ impl HostCalls {
     /// Mirrors Go's ReleaseLock.
     /// Returns None on success, or Some(error_message) on failure.
     pub fn release_lock(&self, key: &str) -> Option<String> {
-        let result = unsafe {
-            imports::cleat_release_lock(
-                key.as_ptr(), key.len() as u32,
-            )
-        };
+        let result = unsafe { imports::cleat_release_lock(key.as_ptr(), key.len() as u32) };
         let err_code = (result as u64 & 0xFF) as u8;
         if err_code != 0 {
             return Some(format!("release_lock(key=\"{}\") failed: host error code {}. Check that the lock key is valid and the lock is held.", key, err_code));
@@ -2177,22 +2643,32 @@ impl HostCalls {
     // ── R1.1: continue_as_new_versioned ───────────────────────────────────
 
     /// Continue as new with an explicit version. Mirrors Go's ContinueAsNewWithVersion.
-    pub fn continue_as_new_versioned(&self, input_json: &str, new_version: i32) -> Result<(), String> {
+    pub fn continue_as_new_versioned(
+        &self,
+        input_json: &str,
+        new_version: i32,
+    ) -> Result<(), String> {
         // IMPROVEMENT-PLAN 3.35 phase 4. Before the host call: the workflow's
         // result is already decided by the time defers run, so a recorded
         // continuation is one the worker will never take.
         if crate::defer::in_defer_phase() {
-            return Err(crate::defer::defer_phase_refusal("continue_as_new_versioned"));
+            return Err(crate::defer::defer_phase_refusal(
+                "continue_as_new_versioned",
+            ));
         }
         let result = unsafe {
             imports::cleat_continue_as_new_versioned(
-                input_json.as_ptr(), input_json.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
                 new_version,
             )
         };
         // cleat#4159: the host refuses a continuation in a defer segment. Read as a plain error code a stop is a success.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (_extra, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
@@ -2206,16 +2682,24 @@ impl HostCalls {
     /// Durable call with heartbeat. Mirrors Go's DurableCallWithHeartbeat.
     /// Returns (response_json, error_message).
     pub fn cleat_call_heartbeat(
-        &self, service: &str, operation: &str, request_json: &str, heartbeat_interval_ms: i64,
+        &self,
+        service: &str,
+        operation: &str,
+        request_json: &str,
+        heartbeat_interval_ms: i64,
     ) -> (String, Option<String>) {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_call_heartbeat(
-                service.as_ptr(), service.len() as u32,
-                operation.as_ptr(), operation.len() as u32,
-                request_json.as_ptr(), request_json.len() as u32,
+                service.as_ptr(),
+                service.len() as u32,
+                operation.as_ptr(),
+                operation.len() as u32,
+                request_json.as_ptr(),
+                request_json.len() as u32,
                 heartbeat_interval_ms,
-                resp_buf.as_mut_ptr(), memory::out_buf_cap(),
+                resp_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -2223,7 +2707,13 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (String::new(), Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                String::new(),
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
 
         let (response_len, _call_error_code, err_code) = memory::decode_cleat_call_result(result);
@@ -2237,10 +2727,16 @@ impl HostCalls {
 
     /// Typed version of cleat_call_heartbeat using serde for serialization/deserialization.
     pub fn cleat_call_heartbeat_typed<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &self, service: &str, operation: &str, request: &T, heartbeat_interval_ms: i64,
+        &self,
+        service: &str,
+        operation: &str,
+        request: &T,
+        heartbeat_interval_ms: i64,
     ) -> Result<R, String> {
-        let request_json = serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
-        let (resp_json, err) = self.cleat_call_heartbeat(service, operation, &request_json, heartbeat_interval_ms);
+        let request_json =
+            serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
+        let (resp_json, err) =
+            self.cleat_call_heartbeat(service, operation, &request_json, heartbeat_interval_ms);
         if let Some(e) = err {
             return Err(e);
         }
@@ -2258,17 +2754,29 @@ impl HostCalls {
         let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_side_effect(
-                computed_result.as_ptr(), computed_result.len() as u32,
-                out_buf.as_mut_ptr(), memory::out_buf_cap(),
+                computed_result.as_ptr(),
+                computed_result.len() as u32,
+                out_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // Bit 31 before any field. IMPROVEMENT-PLAN 3.300.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (out_len, err_code) = memory::decode_simple_result(result);
         if err_code != 0 {
-            return Err(memory::host_message_or(&out_buf, out_len, format!("side_effect(...) failed: host error code {}. Check that the input is valid.", err_code)));
+            return Err(memory::host_message_or(
+                &out_buf,
+                out_len,
+                format!(
+                    "side_effect(...) failed: host error code {}. Check that the input is valid.",
+                    err_code
+                ),
+            ));
         }
         let out = memory::read_result(&out_buf, out_len);
         Ok(out)
@@ -2279,9 +2787,11 @@ impl HostCalls {
     /// Takes an already computed value, so it cannot freeze anything: the computation ran before the host could be asked. Prefer
     /// [`Self::side_effect_typed_with`].
     pub fn side_effect_typed<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &self, computed: &T,
+        &self,
+        computed: &T,
     ) -> Result<R, String> {
-        let input_json = serde_json::to_string(computed).map_err(|e| format!("serialize input: {}", e))?;
+        let input_json =
+            serde_json::to_string(computed).map_err(|e| format!("serialize input: {}", e))?;
         let result_json = self.side_effect(&input_json)?;
         serde_json::from_str(&result_json).map_err(|e| format!("deserialize result: {}", e))
     }
@@ -2297,13 +2807,20 @@ impl HostCalls {
         };
         // Bit 31 before any field: a fresh lookup in a stopped workflow is refused so the function never runs.
         if stop_requested(result) {
-            return Err("cleat: host refused this call -- the workflow is running its defer phase".to_string());
+            return Err(
+                "cleat: host refused this call -- the workflow is running its defer phase"
+                    .to_string(),
+            );
         }
         let (out_len, status) = memory::decode_simple_result(result);
         match status {
             0 => Ok(Some(memory::read_result(&out_buf, out_len))),
             2 => Ok(None),
-            code => Err(memory::host_message_or(&out_buf, out_len, format!("side_effect_recorded() failed: host status {}.", code))),
+            code => Err(memory::host_message_or(
+                &out_buf,
+                out_len,
+                format!("side_effect_recorded() failed: host status {}.", code),
+            )),
         }
     }
 
@@ -2324,7 +2841,9 @@ impl HostCalls {
         R: serde::Serialize + serde::de::DeserializeOwned,
         F: FnOnce() -> R,
     {
-        let json = self.side_effect_with(|| serde_json::to_string(&f()).unwrap_or_else(|e| format!("\"__serialize_error: {}\"", e)))?;
+        let json = self.side_effect_with(|| {
+            serde_json::to_string(&f()).unwrap_or_else(|e| format!("\"__serialize_error: {}\"", e))
+        })?;
         serde_json::from_str(&json).map_err(|e| format!("deserialize result: {}", e))
     }
 
@@ -2333,15 +2852,22 @@ impl HostCalls {
     /// Call a plugin function with streaming support. Mirrors Go's PluginCallStreaming.
     /// Returns (response_json, error_message).
     pub fn plugin_call_streaming(
-        &self, plugin_name: &str, function_name: &str, input_json: &str,
+        &self,
+        plugin_name: &str,
+        function_name: &str,
+        input_json: &str,
     ) -> (String, Option<String>) {
         let mut resp_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_plugin_call_streaming(
-                plugin_name.as_ptr(), plugin_name.len() as u32,
-                function_name.as_ptr(), function_name.len() as u32,
-                input_json.as_ptr(), input_json.len() as u32,
-                resp_buf.as_mut_ptr(), memory::out_buf_cap(),
+                plugin_name.as_ptr(),
+                plugin_name.len() as u32,
+                function_name.as_ptr(),
+                function_name.len() as u32,
+                input_json.as_ptr(),
+                input_json.len() as u32,
+                resp_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         // The host refuses new work in a defer segment and marks the refusal
@@ -2349,7 +2875,13 @@ impl HostCalls {
         // await-signals layout that bit overlaps a real field, so decoding
         // first would read a stop as an ordinary result.
         if stop_requested(result) {
-            return (String::new(), Some("cleat: host refused this call -- the workflow is running its defer phase".to_string()));
+            return (
+                String::new(),
+                Some(
+                    "cleat: host refused this call -- the workflow is running its defer phase"
+                        .to_string(),
+                ),
+            );
         }
 
         let (response_len, _call_error_code, err_code) = memory::decode_cleat_call_result(result);
@@ -2363,10 +2895,15 @@ impl HostCalls {
 
     /// Typed version of plugin_call_streaming using serde for serialization/deserialization.
     pub fn plugin_call_streaming_typed<T: serde::Serialize, R: serde::de::DeserializeOwned>(
-        &self, plugin_name: &str, function_name: &str, request: &T,
+        &self,
+        plugin_name: &str,
+        function_name: &str,
+        request: &T,
     ) -> Result<R, String> {
-        let request_json = serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
-        let (resp_json, err) = self.plugin_call_streaming(plugin_name, function_name, &request_json);
+        let request_json =
+            serde_json::to_string(request).map_err(|e| format!("serialize request: {}", e))?;
+        let (resp_json, err) =
+            self.plugin_call_streaming(plugin_name, function_name, &request_json);
         if let Some(e) = err {
             return Err(e);
         }
@@ -2384,8 +2921,10 @@ impl HostCalls {
         let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_json_parse(
-                json.as_ptr(), json.len() as u32,
-                out_buf.as_mut_ptr(), memory::out_buf_cap(),
+                json.as_ptr(),
+                json.len() as u32,
+                out_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (written, err_code) = memory::decode_simple_result(result);
@@ -2414,8 +2953,10 @@ impl HostCalls {
         let mut out_buf = vec![0u8; memory::out_buf_cap() as usize];
         let result = unsafe {
             imports::cleat_json_stringify(
-                value.as_ptr(), value.len() as u32,
-                out_buf.as_mut_ptr(), memory::out_buf_cap(),
+                value.as_ptr(),
+                value.len() as u32,
+                out_buf.as_mut_ptr(),
+                memory::out_buf_cap(),
             )
         };
         let (written, err_code) = memory::decode_simple_result(result);
@@ -2500,9 +3041,12 @@ mod stop_bit_tests {
     fn a_refused_call_is_recognised_and_marks_the_segment_suspending() {
         crate::clear_suspended();
         assert!(stop_requested(memory::SUSPEND_STOP_BIT));
-        assert!(crate::is_suspended(), "stop_requested must route through suspend() so the \
+        assert!(
+            crate::is_suspended(),
+            "stop_requested must route through suspend() so the \
             #[cleat_entry] backstop still ends the segment when a workflow body discards the \
-            error half of a tuple return");
+            error half of a tuple return"
+        );
     }
 
     // cleat_fetch is packed with packSimpleResult (length at bits 32-63), and used to be decoded with
@@ -2517,13 +3061,21 @@ mod stop_bit_tests {
             // What engine/memory.go packSimpleResult(errCode=0, written=len) returns.
             let packed: i64 = (len as i64) << 32;
             let (simple_len, err_code) = memory::decode_simple_result(packed);
-            assert_eq!(simple_len, len, "decode_simple_result lost the length of a {}-byte response", len);
+            assert_eq!(
+                simple_len, len,
+                "decode_simple_result lost the length of a {}-byte response",
+                len
+            );
             assert_eq!(err_code, 0);
 
             // The durable decoder reads bits 40-63, which is len >> 8 -- the defect, stated as an assertion so the two
             // layouts cannot be confused again without this failing.
             let (durable_len, _, _) = memory::decode_cleat_call_result(packed);
-            assert_eq!(durable_len, len >> 8, "the durable decoder reads a different field; that is why fetch broke");
+            assert_eq!(
+                durable_len,
+                len >> 8,
+                "the durable decoder reads a different field; that is why fetch broke"
+            );
         }
     }
 
@@ -2573,8 +3125,11 @@ mod stop_bit_tests {
         // If this ever fails because the layout moved, the ordering requirement
         // has not gone away; it has moved to whichever field now overlaps bit 31.
         let (_, _, timed_out, _) = memory::decode_await_signals_result(memory::SUSPEND_STOP_BIT);
-        assert!(timed_out, "bit 31 no longer lands in the await-signals timed-out field; \
-            re-check which field it overlaps and update the ordering note on stop_requested");
+        assert!(
+            timed_out,
+            "bit 31 no longer lands in the await-signals timed-out field; \
+            re-check which field it overlaps and update the ordering note on stop_requested"
+        );
     }
 }
 
@@ -2613,7 +3168,11 @@ mod quorum_conformance {
     }
 
     fn strings(v: &Value) -> Vec<String> {
-        v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_string())
+            .collect()
     }
 
     #[test]
@@ -2682,16 +3241,21 @@ mod quorum_conformance {
 
             match expect["outcome"].as_str().unwrap() {
                 "ok" => {
-                    let got = outcome.unwrap_or_else(|e| {
-                        panic!("{}: expected success, got {:?}", name, e)
-                    });
+                    let got = outcome
+                        .unwrap_or_else(|e| panic!("{}: expected success, got {:?}", name, e));
                     let got_names: Vec<String> = got.iter().map(|r| r.name.clone()).collect();
-                    assert_eq!(got_names, strings(&expect["result_names"]), "{}: result names", name);
+                    assert_eq!(
+                        got_names,
+                        strings(&expect["result_names"]),
+                        "{}: result names",
+                        name
+                    );
                 }
                 "error" => {
                     let err = match outcome {
                         Ok(got) => {
-                            let got_names: Vec<String> = got.iter().map(|r| r.name.clone()).collect();
+                            let got_names: Vec<String> =
+                                got.iter().map(|r| r.name.clone()).collect();
                             panic!("{}: expected an error, got {:?}", name, got_names)
                         }
                         Err(e) => e,
@@ -2699,7 +3263,9 @@ mod quorum_conformance {
                     assert_eq!(
                         kind_of(&err),
                         expect["error_kind"].as_str().unwrap(),
-                        "{}: failed for the wrong reason: {:?}", name, err
+                        "{}: failed for the wrong reason: {:?}",
+                        name,
+                        err
                     );
                 }
                 other => panic!("{}: unknown expected outcome {:?}", name, other),
@@ -2709,11 +3275,23 @@ mod quorum_conformance {
             // sees it. Checking only the outcome passes against an
             // implementation that fails for an unrelated reason.
             let want_asked: Vec<Vec<String>> = expect["awaited_sets"]
-                .as_array().unwrap().iter().map(strings).collect();
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(strings)
+                .collect();
             assert_eq!(asked, want_asked, "{}: the sets it awaited", name);
 
-            if expect.get("caller_set_unchanged").and_then(|v| v.as_bool()).unwrap_or(false) {
-                assert_eq!(signal_names, caller_set, "{}: the caller's set was edited", name);
+            if expect
+                .get("caller_set_unchanged")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                assert_eq!(
+                    signal_names, caller_set,
+                    "{}: the caller's set was edited",
+                    name
+                );
             }
         }
     }
@@ -2741,49 +3319,117 @@ mod refused_parameter_tests {
 
     #[no_mangle]
     pub extern "C" fn cleat_schedule_cron(
-        _a: *const u8, _b: u32, _c: *const u8, _d: u32, _e: *const u8, _f: u32,
-        _g: *const u8, _h: u32, _out: *mut u8, _out_max: u32,
-    ) -> i64 { ERR_BAD_PARAM }
+        _a: *const u8,
+        _b: u32,
+        _c: *const u8,
+        _d: u32,
+        _e: *const u8,
+        _f: u32,
+        _g: *const u8,
+        _h: u32,
+        _out: *mut u8,
+        _out_max: u32,
+    ) -> i64 {
+        ERR_BAD_PARAM
+    }
 
     #[no_mangle]
-    pub extern "C" fn cleat_list_crons(_out: *mut u8, _out_max: u32) -> i64 { ERR_BAD_PARAM }
+    pub extern "C" fn cleat_list_crons(_out: *mut u8, _out_max: u32) -> i64 {
+        ERR_BAD_PARAM
+    }
 
     #[no_mangle]
     pub extern "C" fn cleat_call(
-        _a: *const u8, _b: u32, _c: *const u8, _d: u32, _e: *const u8, _f: u32,
-        _out: *mut u8, _out_max: u32,
-    ) -> i64 { ERR_BAD_PARAM }
+        _a: *const u8,
+        _b: u32,
+        _c: *const u8,
+        _d: u32,
+        _e: *const u8,
+        _f: u32,
+        _out: *mut u8,
+        _out_max: u32,
+    ) -> i64 {
+        ERR_BAD_PARAM
+    }
 
     #[no_mangle]
     pub extern "C" fn cleat_call_retry(
-        _a: *const u8, _b: u32, _c: *const u8, _d: u32, _e: *const u8, _f: u32,
-        _g: i64, _h: i64, _i: i64, _j: i64, _k: *const u8, _l: u32,
-        _out: *mut u8, _out_max: u32,
-    ) -> i64 { ERR_BAD_PARAM }
+        _a: *const u8,
+        _b: u32,
+        _c: *const u8,
+        _d: u32,
+        _e: *const u8,
+        _f: u32,
+        _g: i64,
+        _h: i64,
+        _i: i64,
+        _j: i64,
+        _k: *const u8,
+        _l: u32,
+        _out: *mut u8,
+        _out_max: u32,
+    ) -> i64 {
+        ERR_BAD_PARAM
+    }
 
     #[no_mangle]
     pub extern "C" fn cleat_call_heartbeat(
-        _a: *const u8, _b: u32, _c: *const u8, _d: u32, _e: *const u8, _f: u32,
-        _g: i64, _out: *mut u8, _out_max: u32,
-    ) -> i64 { ERR_BAD_PARAM }
+        _a: *const u8,
+        _b: u32,
+        _c: *const u8,
+        _d: u32,
+        _e: *const u8,
+        _f: u32,
+        _g: i64,
+        _out: *mut u8,
+        _out_max: u32,
+    ) -> i64 {
+        ERR_BAD_PARAM
+    }
 
     #[no_mangle]
     pub extern "C" fn plugin_call(
-        _a: *const u8, _b: u32, _c: *const u8, _d: u32, _e: *const u8, _f: u32,
-        _out: *mut u8, _out_max: u32,
-    ) -> i64 { ERR_BAD_PARAM }
+        _a: *const u8,
+        _b: u32,
+        _c: *const u8,
+        _d: u32,
+        _e: *const u8,
+        _f: u32,
+        _out: *mut u8,
+        _out_max: u32,
+    ) -> i64 {
+        ERR_BAD_PARAM
+    }
 
     #[no_mangle]
     pub extern "C" fn plugin_call_streaming(
-        _a: *const u8, _b: u32, _c: *const u8, _d: u32, _e: *const u8, _f: u32,
-        _out: *mut u8, _out_max: u32,
-    ) -> i64 { ERR_BAD_PARAM }
+        _a: *const u8,
+        _b: u32,
+        _c: *const u8,
+        _d: u32,
+        _e: *const u8,
+        _f: u32,
+        _out: *mut u8,
+        _out_max: u32,
+    ) -> i64 {
+        ERR_BAD_PARAM
+    }
 
     #[no_mangle]
     pub extern "C" fn cleat_fetch(
-        _a: *const u8, _b: u32, _c: *const u8, _d: u32, _e: *const u8, _f: u32,
-        _g: *const u8, _h: u32, _out: *mut u8, _out_max: u32,
-    ) -> i64 { ERR_BAD_PARAM }
+        _a: *const u8,
+        _b: u32,
+        _c: *const u8,
+        _d: u32,
+        _e: *const u8,
+        _f: u32,
+        _g: *const u8,
+        _h: u32,
+        _out: *mut u8,
+        _out_max: u32,
+    ) -> i64 {
+        ERR_BAD_PARAM
+    }
 
     /// Every call site that decoded the error payload by hand before cleat#4035.
     /// Each entry returns the wrapper's error text.
@@ -2791,32 +3437,75 @@ mod refused_parameter_tests {
     fn a_refused_parameter_never_returns_the_unwritten_buffer() {
         type Case = (&'static str, Box<dyn Fn() -> String>);
         let cases: Vec<Case> = vec![
-            ("schedule_cron", Box::new(|| {
-                HostCalls.schedule_cron("", "0 0 1 1 *", "", "{}").expect_err("refused")
-            })),
-            ("list_crons", Box::new(|| HostCalls.list_crons().expect_err("refused"))),
-            ("cleat_call", Box::new(|| {
-                HostCalls.cleat_call("", "", "{}").1.expect("refused")
-            })),
-            ("cleat_call_with_retry", Box::new(|| {
-                let r: Result<serde_json::Value, _> = HostCalls.cleat_call_with_host_retry(
-                    "", "", &serde_json::json!({}), &RetryPolicy{max_attempts:1, initial_interval_ms:1, backoff_multiplier:1.0, maximum_interval_ms:1, non_retryable_errors: vec![]});
-                // The MESSAGE, not the Debug form: `{:?}` escapes a NUL as `\0`, which
-                // would slip past the NUL count this table is built on.
-                match r { Err(CallError::Failed(m)) => m, _ => panic!("refused") }
-            })),
-            ("cleat_call_heartbeat", Box::new(|| {
-                HostCalls.cleat_call_heartbeat("", "", "{}", 1000).1.expect("refused")
-            })),
-            ("plugin_call", Box::new(|| {
-                HostCalls.plugin_call("", "", "{}").1.expect("refused")
-            })),
-            ("plugin_call_streaming", Box::new(|| {
-                HostCalls.plugin_call_streaming("", "", "{}").1.expect("refused")
-            })),
-            ("cleat_fetch", Box::new(|| {
-                HostCalls.cleat_fetch("GET", "", "", "").expect_err("refused")
-            })),
+            (
+                "schedule_cron",
+                Box::new(|| {
+                    HostCalls
+                        .schedule_cron("", "0 0 1 1 *", "", "{}")
+                        .expect_err("refused")
+                }),
+            ),
+            (
+                "list_crons",
+                Box::new(|| HostCalls.list_crons().expect_err("refused")),
+            ),
+            (
+                "cleat_call",
+                Box::new(|| HostCalls.cleat_call("", "", "{}").1.expect("refused")),
+            ),
+            (
+                "cleat_call_with_retry",
+                Box::new(|| {
+                    let r: Result<serde_json::Value, _> = HostCalls.cleat_call_with_host_retry(
+                        "",
+                        "",
+                        &serde_json::json!({}),
+                        &RetryPolicy {
+                            max_attempts: 1,
+                            initial_interval_ms: 1,
+                            backoff_multiplier: 1.0,
+                            maximum_interval_ms: 1,
+                            non_retryable_errors: vec![],
+                        },
+                    );
+                    // The MESSAGE, not the Debug form: `{:?}` escapes a NUL as `\0`, which
+                    // would slip past the NUL count this table is built on.
+                    match r {
+                        Err(CallError::Failed(m)) => m,
+                        _ => panic!("refused"),
+                    }
+                }),
+            ),
+            (
+                "cleat_call_heartbeat",
+                Box::new(|| {
+                    HostCalls
+                        .cleat_call_heartbeat("", "", "{}", 1000)
+                        .1
+                        .expect("refused")
+                }),
+            ),
+            (
+                "plugin_call",
+                Box::new(|| HostCalls.plugin_call("", "", "{}").1.expect("refused")),
+            ),
+            (
+                "plugin_call_streaming",
+                Box::new(|| {
+                    HostCalls
+                        .plugin_call_streaming("", "", "{}")
+                        .1
+                        .expect("refused")
+                }),
+            ),
+            (
+                "cleat_fetch",
+                Box::new(|| {
+                    HostCalls
+                        .cleat_fetch("GET", "", "", "")
+                        .expect_err("refused")
+                }),
+            ),
         ];
 
         // Collect every case rather than stopping at the first: a mutation that reverts
@@ -2878,7 +3567,10 @@ mod wait_ms_tests {
     #[test]
     fn parse_wait_interruption_parses_the_hosts_d_k() {
         assert_eq!(parse_wait_interruption("60000,3"), Some((60000, 3)));
-        assert_eq!(parse_wait_interruption("1764720000000,0"), Some((1764720000000, 0)));
+        assert_eq!(
+            parse_wait_interruption("1764720000000,0"),
+            Some((1764720000000, 0))
+        );
         for bad in ["", "5", "a,b", "1,2,3", " 1,2", "1,"] {
             assert_eq!(parse_wait_interruption(bad), None, "{:?}", bad);
         }

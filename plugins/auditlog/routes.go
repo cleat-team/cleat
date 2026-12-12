@@ -31,6 +31,9 @@ type auditEvent struct {
 	UserAgent  string         `json:"user_agent"`
 	DurationMs int            `json:"duration_ms"`
 	Metadata   map[string]any `json:"metadata"`
+	// MetadataSealed is true only when metadata is a sealed envelope this
+	// request could not open (cleat#4550); Metadata then holds the envelope.
+	MetadataSealed bool `json:"metadata_sealed,omitempty"`
 }
 
 // errBadStream refuses a stream parameter that names no chain.
@@ -199,6 +202,15 @@ func (p *Plugin) handleQueryEvents(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(hdrEventsNextCursor,
 			encodeEventsCursor(tid, stream, lp.legacy, last.Seq, micros[limit-1], last.ID.String()))
 	}
+	sealedRows := 0
+	for _, e := range page {
+		if e.MetadataSealed {
+			sealedRows++
+		}
+	}
+	if sealedRows > 0 {
+		p.logger.Warn("audit-log: sealed details could not be opened", "tenant", tid, "rows", sealedRows)
+	}
 	p.writeJSON(w, http.StatusOK, page)
 }
 
@@ -310,7 +322,7 @@ func (p *Plugin) queryEventsPage(ctx context.Context, q url.Values, tid uuid.UUI
 			v := seq.Int64
 			e.Seq = &v
 		}
-		_ = json.Unmarshal(metadataJSON, &e.Metadata)
+		e.Metadata, e.MetadataSealed = p.openMetadata(ctx, metadataJSON)
 		evs, ms = append(evs, e), append(ms, micros)
 	}
 	if err := rows.Err(); err != nil {

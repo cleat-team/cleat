@@ -48,7 +48,7 @@ import json
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from .json_text import JsonText
 from .memory import (
@@ -1859,9 +1859,10 @@ class HostCalls:
         """
         response = self.call(service, operation, request)
         data = json.loads(response)
+        factory = cast(Callable[..., T], result_type)
         if isinstance(data, dict):
-            return result_type(**data)
-        return result_type(data)
+            return factory(**data)
+        return factory(data)
 
     # --------------------------------------------------------------------
     # 8. call_with_retry — server-side retry
@@ -2086,7 +2087,9 @@ class HostCalls:
         method: str = "GET",
         headers: dict | None = None,
         body: str = "",
-        result_type: type[T] = dict,
+        # mypy cannot accept a default for a TypeVar-bound parameter, and
+        # the public signature must stay as it is (mirrored by LocalHostCalls).
+        result_type: type[T] = dict,  # type: ignore[assignment]
     ) -> T:
         """Perform a cleat HTTP fetch and deserialize the JSON response.
 
@@ -2116,7 +2119,7 @@ class HostCalls:
         data = json.loads(resp_body)
         if isinstance(data, dict) and result_type is not dict:
             return result_type(**data)
-        return data  # type: ignore[return-value]
+        return data
 
     # --------------------------------------------------------------------
     # 11c. fetch_get — shorthand GET
@@ -2144,7 +2147,9 @@ class HostCalls:
     def fetch_get_json(
         self,
         url: str,
-        result_type: type[T] = dict,
+        # mypy cannot accept a default for a TypeVar-bound parameter, and
+        # the public signature must stay as it is (mirrored by LocalHostCalls).
+        result_type: type[T] = dict,  # type: ignore[assignment]
     ) -> T:
         """Shorthand for a cleat GET request with JSON deserialization.
 
@@ -3723,9 +3728,10 @@ class HostCalls:
         """
         response = self.plugin_call(plugin_name, function_name, input)
         data = json.loads(response)
+        factory = cast(Callable[..., T], result_type)
         if isinstance(data, dict):
-            return result_type(**data)
-        return result_type(data)
+            return factory(**data)
+        return factory(data)
 
     # --------------------------------------------------------------------
     # 32. send_signal_and_wait — send a signal and wait for a response

@@ -356,7 +356,8 @@ about tables:
     pool's own migration state still reads the older version. "Rolled out per
     pool" was true of tables and false of behaviour — cleat#1368.
   * The documented deploy path could not build the configuration at all:
-    migration 033's `CREATE EXTENSION IF NOT EXISTS pg_trgm` no-ops for the
+    the `CREATE EXTENSION IF NOT EXISTS pg_trgm` in
+    `migrations/postgres/001_schema.sql` no-ops for the
     second pool, and the GIN index then fails because `gin_trgm_ops` is not on
     its `search_path` — cleat#1366.
 

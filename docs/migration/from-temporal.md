@@ -240,7 +240,7 @@ func PaymentWorkflow(h cleat.HostCalls, order Order) error {
 **Cleat (Python):**
 ```python
 @cleat_entry("payment_workflow")
-def payment_workflow(h: HostCalls, order: dict) -> str:
+def payment_workflow(h: HostCalls, order: dict) -> dict:
     # Reserve inventory
     reserve_resp = h.call("inventory", "Reserve", order.get("items"))
 
@@ -258,7 +258,7 @@ def payment_workflow(h: HostCalls, order: dict) -> str:
     # Create shipment
     h.call("shipping", "CreateShipment", order["id"])
 
-    return json.dumps({"status": "completed"})
+    return {"status": "completed"}
 ```
 
 ---

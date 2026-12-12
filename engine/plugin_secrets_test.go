@@ -464,8 +464,9 @@ func TestPluginPayloadsCannotOpenEnginesOwnEventHistoryCiphertext(t *testing.T) 
 // engine's own Decrypt, it must NOT fall back to PayloadFormLegacy (master
 // key, nil AAD) or PayloadFormBound (master key, tenant AAD) -- those two
 // exist solely to keep PRE-cleat#1776 engine rows readable, and no plugin
-// has ever written through this path, so there is no plugin-written legacy
-// shape to carry forward. Sealed directly with sealGCM/the ring's raw key,
+// had written through this path before the narrowing (audit-log's record_event,
+// cleat#4550, the first writer since, writes only the derived form), so there
+// is no plugin-written legacy shape to carry forward. Sealed directly with sealGCM/the ring's raw key,
 // bypassing both Encrypt and SealForPlugin, to simulate exactly the
 // pre-cleat#1776 shape rather than anything either current seal path
 // produces.

@@ -183,7 +183,9 @@ const (
 	eventFlushFailed
 )
 
-// eventWriteRetryAfter is how long a run that stopped after a failed event write waits before it is claimed again.
+// eventWriteRetryAfter is how long a run that stopped after a failed event write waits before it is claimed again the first time. It is
+// the base the worker doubles on each consecutive failure (EventWriteBackoff, cleat#4167), and it is still the fixed wait of the two
+// update-outcome suspends in updater.go, which the bound does not cover.
 const eventWriteRetryAfter = 5 * time.Second
 
 // stopAfterFailedEventWrite is what a failed write of a recorded event does to the session (cleat#4160). The guest used to carry on: the
@@ -208,7 +210,8 @@ func (s *execSession) stopAfterFailedEventWrite(rec EventRecord, err error) {
 	if s.engine.Metrics != nil {
 		s.engine.Metrics.RecordEventWriteFailure(context.Background(), reason)
 	}
-	// Named for an operator to alert on: a run that keeps landing here is being suspended and reclaimed by a store that will not take its events.
+	// Named for an operator to alert on: a run that keeps landing here is being suspended and reclaimed by a store that will not take its
+	// events. cleat#4167 bounded that: the worker counts each such segment (MaxConsecutiveEventWriteFailures) and fails the run at the limit.
 	s.engine.log().WarnContext(context.Background(), "recorded event could not be written; stopping the run at its next host call",
 		"workflow_id", s.workflowID, "tenant_id", s.tenantID, "step", rec.Step, "event_type", rec.EventType, "reason", reason, "error", err)
 	if errors.Is(err, ErrEventQuotaExceeded) {

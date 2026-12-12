@@ -27,7 +27,7 @@ import (
 // tenantKeyManager is what the routes need from the store; an interface so the handlers are testable
 // without a database.
 type tenantKeyManager interface {
-	MintKey(ctx context.Context, tenantID uuid.UUID, description string, expiresAt *time.Time) (auth.TenantKey, string, error)
+	MintKey(ctx context.Context, tenantID uuid.UUID, description string, expiresAt *time.Time, grant *auth.OnBehalfGrant) (auth.TenantKey, string, error)
 	ListKeys(ctx context.Context, tenantID uuid.UUID) ([]auth.TenantKey, error)
 	RevokeKey(ctx context.Context, tenantID, keyID uuid.UUID, force bool) (auth.RevokeResult, error)
 }
@@ -37,9 +37,20 @@ const (
 	maxKeyDescription = 255
 )
 
+// onBehalfJSON is a key's act_on_behalf grant on the wire (cleat#4514 S3, docs/design/attested-actor.md
+// row 9): the one issuer, the audience and the largest token age under which a request made with the key
+// may present an end-user subject token. A grant written by SQL without an issuer lists with an empty one.
+type onBehalfJSON struct {
+	Issuer        string `json:"issuer"`
+	Audience      string `json:"audience"`
+	MaxAgeSeconds int64  `json:"max_age_seconds"`
+}
+
 type mintKeyRequest struct {
 	Description string `json:"description"`
 	ExpiresAt   string `json:"expires_at"`
+	// ActOnBehalf absent or null mints a key with no grant, exactly as before.
+	ActOnBehalf *onBehalfJSON `json:"act_on_behalf,omitempty"`
 }
 
 type tenantKeyJSON struct {
@@ -50,6 +61,8 @@ type tenantKeyJSON struct {
 	DisabledAt  *string `json:"disabled_at"`
 	Provisional bool    `json:"provisional"`
 	Status      string  `json:"status"`
+	// ActOnBehalf is the key's grant, null when it has none.
+	ActOnBehalf *onBehalfJSON `json:"act_on_behalf"`
 	// Secret is set in the response to a mint and nowhere else: the database holds its hash.
 	Secret string `json:"secret,omitempty"`
 }
@@ -62,11 +75,15 @@ func keyJSON(k auth.TenantKey, secret string, now time.Time) tenantKeyJSON {
 		s := t.UTC().Format(time.RFC3339)
 		return &s
 	}
-	return tenantKeyJSON{
+	out := tenantKeyJSON{
 		KeyID: k.KeyID.String(), Description: k.Description, CreatedAt: k.CreatedAt.UTC().Format(time.RFC3339),
 		ExpiresAt: ts(k.ExpiresAt), DisabledAt: ts(k.DisabledAt), Provisional: k.Provisional,
 		Status: k.Status(now), Secret: secret,
 	}
+	if g := k.OnBehalf; g != nil {
+		out.ActOnBehalf = &onBehalfJSON{Issuer: g.Issuer, Audience: g.Audience, MaxAgeSeconds: int64(g.MaxAge / time.Second)}
+	}
+	return out
 }
 
 // keyCaller returns the tenant whose keys are being managed, or writes the refusal.
@@ -125,6 +142,20 @@ func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{"keys": out})
 }
 
+// handleMintKey mints a key. The body may carry an act_on_behalf grant, which lets a request made with the
+// key present an end-user subject token (X-Cleat-Subject-Token) that the worker verifies and records as the
+// acting subject (docs/design/attested-actor.md rows 9-14).
+//
+// HOW A GRANT CHANGES IN v1: it does not. Mint a new key with the new grant, deploy it, then revoke the old
+// key. Nothing updates a key's grant after the insert, and there is no cleatctl command for it.
+//
+// A grant can be minted and listed on every dialect, but it is only USABLE on PostgreSQL for now: off
+// PostgreSQL every request that carries the header answers 501, because the verifier lives in the
+// oauth-provider plugin, which the design (row 12) keeps PostgreSQL-only. Refusing the mint there would be a
+// decision the design did not make.
+//
+// The body is decoded with DisallowUnknownFields, so a worker that predates the grant refuses the new field
+// with a 400 rather than minting a key without the grant the caller asked for. That is the safe direction.
 func (s *apiServer) handleMintKey(w http.ResponseWriter, r *http.Request) {
 	tid, ok := s.keyCaller(w, r)
 	if !ok {
@@ -152,6 +183,21 @@ func (s *apiServer) handleMintKey(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "description is longer than 255 bytes")
 		return
 	}
+	var grant *auth.OnBehalfGrant
+	if b := body.ActOnBehalf; b != nil {
+		g := auth.OnBehalfGrant{Issuer: b.Issuer, Audience: b.Audience}
+		// Out-of-range seconds must not wrap through the Duration multiply into a valid-looking age.
+		if b.MaxAgeSeconds > int64(auth.MaxOnBehalfMaxAge/time.Second) || b.MaxAgeSeconds < 0 {
+			s.writeError(w, http.StatusBadRequest, auth.ErrInvalidOnBehalfGrant.Error()+": max_age_seconds must be between 1 and "+strconv.FormatInt(int64(auth.MaxOnBehalfMaxAge/time.Second), 10))
+			return
+		}
+		g.MaxAge = time.Duration(b.MaxAgeSeconds) * time.Second
+		if err := auth.ValidateOnBehalfGrant(g); err != nil {
+			s.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		grant = &g
+	}
 	var expires *time.Time
 	if body.ExpiresAt != "" {
 		t, err := time.Parse(time.RFC3339, body.ExpiresAt)
@@ -171,7 +217,7 @@ func (s *apiServer) handleMintKey(w http.ResponseWriter, r *http.Request) {
 		}
 		expires = &t
 	}
-	key, secret, err := s.keys.MintKey(r.Context(), tid, body.Description, expires)
+	key, secret, err := s.keys.MintKey(r.Context(), tid, body.Description, expires, grant)
 	switch {
 	case errors.Is(err, auth.ErrKeyLimit):
 		s.writeJSON(w, http.StatusConflict, map[string]any{
@@ -182,12 +228,15 @@ func (s *apiServer) handleMintKey(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, auth.ErrTenantNotFound):
 		s.writeError(w, http.StatusNotFound, "tenant not found")
 		return
+	case errors.Is(err, auth.ErrInvalidOnBehalfGrant):
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
 	case err != nil:
 		slog.Error("api keys: mint failed", "tenant_id", tid, "error", err)
 		s.writeError(w, http.StatusInternalServerError, "minting the API key failed")
 		return
 	}
-	slog.Info("api keys: minted", "tenant_id", tid, "key_id", key.KeyID, "expires", expires != nil)
+	slog.Info("api keys: minted", "tenant_id", tid, "key_id", key.KeyID, "expires", expires != nil, "act_on_behalf", grant != nil)
 	// A response that carries a secret is never cached.
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, http.StatusCreated, map[string]any{"key": keyJSON(key, secret, time.Now())})

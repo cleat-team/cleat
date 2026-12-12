@@ -292,7 +292,7 @@ from cleat_sdk import HostCalls, cleat_entry, Saga
 import json
 
 @cleat_entry("process_order")
-def process_order(h: HostCalls, input: dict) -> str:
+def process_order(h: HostCalls, input: dict) -> dict:
     saga = Saga(h)
     order_id = input["orderId"]
 
@@ -326,7 +326,7 @@ def process_order(h: HostCalls, input: dict) -> str:
 
     results = saga.execute()
     h.set_query_state("status", '"completed"')
-    return json.dumps({"status": "shipped"})
+    return {"status": "shipped"}
 ```
 
 ### Retry Configuration

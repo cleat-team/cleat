@@ -46,105 +46,223 @@ func sameRequest(a, b string) bool {
 const maxCanonicalDepth = 256
 
 // canonicalJSON is s as one canonical JSON value, or ok=false when s is not exactly one JSON value or has no canonical form (see sameRequest).
+//
+// COST. A body is guest-controlled, so this costs a constant times the body whatever its nesting (cleat#4446). It used to build each object level's canonical text in a builder of
+// its own and write that into the parent's, so an object nested N deep copied its innermost text N times: a 2 MiB string under 255 nested objects with keys reordered cost ~140 ms
+// and ~1 GiB of allocation. An object cannot simply write into its parent, because canonical keys are emitted sorted and the decoder yields them in source order: where a value's
+// text goes is unknown until its object closes. So the parse records each value once (scalars and array punctuation into one arena, canonBuf.text), keeps a closed object as a small
+// node of sorted pairs, and writes the whole result once, into a buffer of exactly its length. A small object is the exception: see canonNodeCost.
 func canonicalJSON(s string) (canon string, ok bool) {
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
-	var sb strings.Builder
-	if !writeCanonical(dec, &sb, 0) {
+	var root canonValue
+	c := canonBuf{cur: &root}
+	st, ok := writeCanonical(dec, &c, 0)
+	if !ok {
 		return "", false
 	}
 	// Nothing but whitespace may follow the one value.
 	if _, err := dec.Token(); err != io.EOF {
 		return "", false
 	}
-	return sb.String(), true
+	// The capacity is exact: len(c.text) is the text that will be emitted, and st.nodeBytes is the punctuation the nodes will add.
+	out := c.appendValue(make([]byte, 0, len(c.text)+st.nodeBytes), root)
+	c.text, root = nil, nil // the arena and the nodes are garbage before the string copy allocates
+	return string(out), true
 }
 
-func writeCanonical(dec *json.Decoder, sb *strings.Builder, depth int) bool {
+// A closed object is written into canonBuf.text as plain text when its canonical text is no longer than the memory it would hold as a node until the final write (cleat#4446). The two
+// costs below estimate that memory (a canonObject and its piece; a canonPair, its value's piece slice and the decoded key). They are estimates: they set where the rule cuts, not whether
+// the result is right. Every node kept therefore holds less than its own text, and every byte copied by flattening is paid for by node memory that is never held, so the copying is linear
+// in the body whatever its depth.
+const (
+	canonNodeCost = 64
+	canonPairCost = 128
+)
+
+// canonBuf holds one body's canonical form as it is parsed.
+//
+// INVARIANT, which the span extension in addSpan depends on: every byte of text is referenced by exactly one text piece, and is emitted verbatim. The bytes are scalars, array
+// punctuation, and the whole canonical text of flattened objects. A NODE object's '{', keys, ':', ',' and '}' are never in text: appendValue writes them. A node is appended to its
+// parent as an obj piece when it closes, which ends the parent's last text piece. If an edit writes node punctuation into text, or adds a node without an obj piece, adjacent spans
+// merge and the output is wrong with no error.
+type canonBuf struct {
+	text []byte
+	cur  *canonValue // the value being written
+}
+
+// canonValue is one JSON value's canonical text, in output order: spans of canonBuf.text and node objects.
+type canonValue []canonPiece
+
+type canonPiece struct {
+	start, end int          // a span of canonBuf.text, when obj is nil
+	obj        *canonObject // a node object, emitted from its sorted pairs
+}
+
+type canonObject struct{ pairs []canonPair } // sorted by key when the object closes
+
+type canonPair struct {
+	key     string // the decoded key: the pairs are sorted by it
+	keyJSON []byte // json.Marshal(key)
+	val     canonValue
+}
+
+// canonStat is what writeCanonical reports about the value it wrote.
+type canonStat struct {
+	nodeBytes int // bytes appendValue will add for the value's node objects: braces, keys, colons, commas
+	cost      int // the estimated memory those node objects hold (canonNodeCost, canonPairCost)
+}
+
+// addSpan records text[start:end] as the next bytes of the current value, extending its last text piece when that piece ends at start.
+func (c *canonBuf) addSpan(start, end int) {
+	if end == start {
+		return
+	}
+	v := *c.cur
+	if n := len(v); n > 0 && v[n-1].obj == nil && v[n-1].end == start {
+		v[n-1].end = end
+		return
+	}
+	*c.cur = append(v, canonPiece{start: start, end: end})
+}
+
+func (c *canonBuf) write(b []byte) {
+	start := len(c.text)
+	c.text = append(c.text, b...)
+	c.addSpan(start, len(c.text))
+}
+
+func (c *canonBuf) writeString(s string) {
+	start := len(c.text)
+	c.text = append(c.text, s...)
+	c.addSpan(start, len(c.text))
+}
+
+// appendValue appends v's canonical text to dst. It is the one writer, for the flatten step and for the final output, so the two cannot drift apart. It is safe for dst to be c.text:
+// it reads spans below the old len(c.text) through c.text, and append only writes beyond that.
+func (c *canonBuf) appendValue(dst []byte, v canonValue) []byte {
+	for _, p := range v {
+		if p.obj == nil {
+			dst = append(dst, c.text[p.start:p.end]...)
+			continue
+		}
+		dst = append(dst, '{')
+		for i, pr := range p.obj.pairs {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, pr.keyJSON...)
+			dst = append(dst, ':')
+			dst = c.appendValue(dst, pr.val)
+		}
+		dst = append(dst, '}')
+	}
+	return dst
+}
+
+// writeCanonical parses one value from dec into c. A closed object either becomes plain text in c.text, when its canonical text is no longer than the memory its node would hold
+// (canonNodeCost), or stays a node. So the memory held by nodes is always less than the canonical length, and a flatten copies at most what its node estimate paid for.
+func writeCanonical(dec *json.Decoder, c *canonBuf, depth int) (st canonStat, ok bool) {
 	if depth > maxCanonicalDepth {
-		return false
+		return canonStat{}, false
 	}
 	tok, err := dec.Token()
 	if err != nil {
-		return false
+		return canonStat{}, false
 	}
 	switch t := tok.(type) {
 	case json.Delim:
 		switch t {
 		case '{':
-			type pair struct{ key, val string }
-			var pairs []pair
+			objStart := len(c.text)
+			outer := c.cur
+			o := &canonObject{}
 			seen := map[string]bool{}
+			var in canonStat
+			keyBytes := 0
 			for dec.More() {
 				kt, err := dec.Token()
 				if err != nil {
-					return false
+					return canonStat{}, false
 				}
 				key, isStr := kt.(string)
 				if !isStr || seen[key] || strings.ContainsRune(key, utf8.RuneError) {
-					return false // a non-string key cannot happen from the decoder, a repeated one has no canonical form, and a U+FFFD may stand for an invalid byte or a lone surrogate
+					return canonStat{}, false // a non-string key cannot happen from the decoder, a repeated one has no canonical form, and a U+FFFD may stand for an invalid byte or a lone surrogate
 				}
 				seen[key] = true
-				var vb strings.Builder
-				if !writeCanonical(dec, &vb, depth+1) {
-					return false
+				kj, _ := json.Marshal(key)
+				keyBytes += len(kj)
+				var val canonValue
+				c.cur = &val
+				vs, ok := writeCanonical(dec, c, depth+1)
+				if !ok {
+					return canonStat{}, false
 				}
-				pairs = append(pairs, pair{key, vb.String()})
+				in.nodeBytes += vs.nodeBytes
+				in.cost += vs.cost
+				o.pairs = append(o.pairs, canonPair{key, kj, val})
 			}
 			if _, err := dec.Token(); err != nil { // the closing brace
-				return false
+				return canonStat{}, false
 			}
-			sort.Slice(pairs, func(i, j int) bool { return pairs[i].key < pairs[j].key })
-			sb.WriteByte('{')
-			for i, p := range pairs {
-				if i > 0 {
-					sb.WriteByte(',')
-				}
-				kb, _ := json.Marshal(p.key)
-				sb.Write(kb)
-				sb.WriteByte(':')
-				sb.WriteString(p.val)
+			c.cur = outer
+			sort.Slice(o.pairs, func(i, j int) bool { return o.pairs[i].key < o.pairs[j].key })
+			own := 2 + keyBytes + len(o.pairs) + max(len(o.pairs)-1, 0) // braces, keys, colons, commas
+			end := len(c.text)
+			size := (end - objStart) + in.nodeBytes + own
+			cost := canonNodeCost + len(o.pairs)*canonPairCost + 2*keyBytes + in.cost
+			if size <= cost {
+				// Flatten: write the object's canonical text after its values' bytes, then move it down over them.
+				c.text = c.appendValue(c.text, canonValue{{obj: o}})
+				n := copy(c.text[objStart:], c.text[end:])
+				c.text = c.text[:objStart+n]
+				c.addSpan(objStart, objStart+n)
+				return canonStat{}, true
 			}
-			sb.WriteByte('}')
+			*c.cur = append(*c.cur, canonPiece{obj: o})
+			return canonStat{nodeBytes: in.nodeBytes + own, cost: cost}, true
 		case '[':
-			sb.WriteByte('[')
+			c.writeString("[")
 			first := true
 			for dec.More() {
 				if !first {
-					sb.WriteByte(',')
+					c.writeString(",")
 				}
 				first = false
-				if !writeCanonical(dec, sb, depth+1) {
-					return false
+				es, ok := writeCanonical(dec, c, depth+1)
+				if !ok {
+					return canonStat{}, false
 				}
+				st.nodeBytes += es.nodeBytes
+				st.cost += es.cost
 			}
 			if _, err := dec.Token(); err != nil { // the closing bracket
-				return false
+				return canonStat{}, false
 			}
-			sb.WriteByte(']')
+			c.writeString("]")
 		default:
-			return false
+			return canonStat{}, false
 		}
 	case string:
 		if strings.ContainsRune(t, utf8.RuneError) {
-			return false // a U+FFFD may stand for an invalid byte or a lone surrogate escape: see sameRequest
+			return canonStat{}, false // a U+FFFD may stand for an invalid byte or a lone surrogate escape: see sameRequest
 		}
 		b, _ := json.Marshal(t)
-		sb.Write(b)
+		c.write(b)
 	case json.Number:
 		n, ok := canonicalNumber(string(t))
 		if !ok {
-			return false
+			return canonStat{}, false
 		}
-		sb.WriteString(n)
+		c.writeString(n)
 	case bool:
-		sb.WriteString(strconv.FormatBool(t))
+		c.writeString(strconv.FormatBool(t))
 	case nil:
-		sb.WriteString("null")
+		c.writeString("null")
 	default:
-		return false
+		return canonStat{}, false
 	}
-	return true
+	return st, true
 }
 
 // maxNumberExponent bounds how large a power of ten canonicalNumber will expand: big.Rat would build 10^n, and a body is guest-controlled.

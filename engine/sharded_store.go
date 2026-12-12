@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -896,11 +897,39 @@ func (s *ShardedStore) ConsumeSignal(ctx context.Context, workflowID string, id 
 	return shard.Store.ConsumeSignal(ctx, workflowID, id)
 }
 
+// shardedRunIDShape is the only id ShardedStore admits from a caller: the shape it
+// mints itself (uuid.New().String(), or <root>.c<step>.<12 hex> for a child).
+// The merge in ListWorkflows compares ids as bytes (workflowListOrderLess), and each
+// shard orders them by its id column's collation; for this shape those agree on
+// every dialect (cleat#4656). A free-form id does not: case-insensitive MySQL and
+// SQL Server collations order some pairs differently from bytes, and a keyset page
+// then drops or repeats a run at the seam between shards.
+var shardedRunIDShape = regexp.MustCompile(
+	`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.c[0-9]+\.[0-9a-f]{12})?$`)
+
+// errRunIDNotShardable is what a refused supplied id returns. It is unexported on
+// purpose: callers fix it by passing "" and reading the generated id back, not by
+// branching on the error.
+var errRunIDNotShardable = errors.New(
+	"run id is not one ShardedStore can order across shards: want a lowercase canonical UUID, or <uuid>.c<step>.<12 lowercase hex>; pass \"\" to have one generated")
+
+// checkSuppliedRunID refuses a caller-supplied id outside shardedRunIDShape. "" is
+// admitted: the caller is asking for a generated id, which always conforms.
+func checkSuppliedRunID(op, id string) error {
+	if id == "" || shardedRunIDShape.MatchString(id) {
+		return nil
+	}
+	return fmt.Errorf("%s: %w (got %q)", op, errRunIDNotShardable, id)
+}
+
 // StartNewRun generates a UUID and routes by it, so the workflow lands on a
 // shard determined by its own ID (not its definition name). This ensures all
 // subsequent operations (LoadEventHistory, child workflows, signals, etc.)
 // route to the same shard.
 func (s *ShardedStore) StartNewRun(ctx context.Context, runID, defName string, defVersion int, input json.RawMessage, idempotencyKey string, tenantID string, priority int) (string, bool, error) {
+	if err := checkSuppliedRunID("start_new_run", runID); err != nil {
+		return "", false, err
+	}
 	if runID == "" {
 		runID = uuid.New().String()
 	}
@@ -938,6 +967,9 @@ func (s *ShardedStore) StartNewRunWithConcurrencyKey(ctx context.Context, runID,
 // rather than silently dropping what it cannot record. See StartOptions.
 func (s *ShardedStore) StartNewRunWithOptions(ctx context.Context, runID, defName string, defVersion int, input json.RawMessage, idempotencyKey string, tenantID string, priority int, opts StartOptions) (string, bool, error) {
 	if err := opts.Validate(); err != nil {
+		return "", false, err
+	}
+	if err := checkSuppliedRunID("start_new_run", runID); err != nil {
 		return "", false, err
 	}
 	if runID == "" {
@@ -981,6 +1013,9 @@ func (s *ShardedStore) StartChildWorkflow(ctx context.Context, parentID, defName
 // ".c{step}.{rand}" child ID if childID is empty. The random suffix guarantees
 // uniqueness across generations (a parent and its child can both be at step 5).
 func (s *ShardedStore) StartChildWorkflowAtomic(ctx context.Context, childID, parentID, defName, inputJSON string, defVersion int, parentClosePolicy string, event EventRecord, priority int) (string, error) {
+	if err := checkSuppliedRunID("start_child_workflow_atomic", childID); err != nil {
+		return "", err
+	}
 	if childID == "" {
 		rootID := stripChildSuffix(parentID)
 		// 12 hex chars from the UUID (48 bits) guarantees uniqueness within
@@ -1120,6 +1155,18 @@ func (s *ShardedStore) ListWorkflows(ctx context.Context, filter WorkflowFilter)
 // result -- it produces a WRONG one, because it will take a row from one shard
 // believing the others have nothing earlier when they do, and that row is then
 // lost from the page rather than misplaced.
+//
+// It compares ids as BYTES, while each shard compares them under its id column's
+// collation (case- and accent-insensitive on MySQL and SQL Server, and not byte
+// order on PostgreSQL under a locale such as en_US.utf8). The two agree only
+// because ShardedStore admits no supplied id outside shardedRunIDShape (see
+// checkSuppliedRunID, cleat#4656): lowercase hex and digits at fixed positions
+// order the same under every collation in play. Before that guard a supplied id
+// such as "B..." beside "a..." was ordered differently by the merge and by a
+// MySQL shard, and a run was lost at the seam. Widening that shape, or adding
+// another creation path that takes an id, breaks this merge. The agreement holds
+// for rows written through the sharded layer; rows written beneath it (per-shard
+// stores via Shards()/ShardStore) or before the guard are outside it.
 func workflowListOrderLess(a, b *WorkflowInstance, asc bool) bool {
 	if !a.CreatedAt.Equal(b.CreatedAt) {
 		if asc {
@@ -2297,25 +2344,50 @@ type keyIDResolver interface {
 	ResolveAPIKey(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, err error)
 }
 
+// keyGrantResolver is keyIDResolver plus the key's act_on_behalf grant (cleat#4514 S3): the engine-side
+// spelling of auth.GrantResolver's method, repeated for the same reason.
+type keyGrantResolver interface {
+	ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error)
+}
+
 // ResolveAPIKey is ResolveTenantFromAPIKey plus the key's own id (cleat#3623), asked of the shards in
 // the same order. A shard whose store cannot name the key still resolves the tenant, with a nil key id,
-// which the middleware reads as "no subject" -- the behaviour before this existed.
+// which the middleware reads as "no subject" -- the behaviour before this existed. It answers through
+// ResolveAPIKeyGrant, dropping the grant.
 func (s *ShardedStore) ResolveAPIKey(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, err error) {
+	tenantID, keyID, _, _, _, _, err = s.ResolveAPIKeyGrant(ctx, keyHash)
+	return tenantID, keyID, err
+}
+
+// ResolveAPIKeyGrant is ResolveAPIKey plus the key's act_on_behalf grant (cleat#4514 S3), asked of the
+// shards in the same order. It satisfies auth.GrantResolver.
+//
+// A shard whose store cannot load a grant falls back to the key-id and then the tenant-only paths, with NO
+// grant: that is the behaviour before this existed, and a key with no grant refuses a subject token. A shard
+// whose grant statement ERRORS is a failed resolution for that shard, never "no grant": the grant arrives in
+// the same row as the key, so there is no second query that could fail into a grant-less answer.
+func (s *ShardedStore) ResolveAPIKeyGrant(ctx context.Context, keyHash []byte) (tenantID, keyID uuid.UUID, actOnBehalf bool, issuer, audience string, maxAgeSeconds int64, err error) {
 	s.mu.RLock()
 	shards := s.shards
 	s.mu.RUnlock()
 	for _, shard := range shards {
+		if gr, ok := shard.Store.(keyGrantResolver); ok {
+			if tid, kid, on, iss, aud, age, err := gr.ResolveAPIKeyGrant(ctx, keyHash); err == nil {
+				return tid, kid, on, iss, aud, age, nil
+			}
+			continue
+		}
 		if kr, ok := shard.Store.(keyIDResolver); ok {
 			if tid, kid, err := kr.ResolveAPIKey(ctx, keyHash); err == nil {
-				return tid, kid, nil
+				return tid, kid, false, "", "", 0, nil
 			}
 			continue
 		}
 		if tid, err := shard.Store.ResolveTenantFromAPIKey(ctx, keyHash); err == nil {
-			return tid, uuid.Nil, nil
+			return tid, uuid.Nil, false, "", "", 0, nil
 		}
 	}
-	return uuid.Nil, uuid.Nil, fmt.Errorf("tenant not found for API key")
+	return uuid.Nil, uuid.Nil, false, "", "", 0, fmt.Errorf("tenant not found for API key")
 }
 
 // AdminForceComplete marks a workflow as done, bypassing worker ownership.

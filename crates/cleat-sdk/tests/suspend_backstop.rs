@@ -73,12 +73,16 @@ fn completes(_h: &HostCalls, _input: serde_json::Value) -> Result<String, String
 }
 
 /// Calls a generated export the way the host does, and returns its i64.
-fn invoke(
-    f: unsafe extern "C" fn(*const u8, u32, *mut u8, u32) -> i64,
-    out: &mut [u8],
-) -> i64 {
+fn invoke(f: unsafe extern "C" fn(*const u8, u32, *mut u8, u32) -> i64, out: &mut [u8]) -> i64 {
     let args = b"{}";
-    unsafe { f(args.as_ptr(), args.len() as u32, out.as_mut_ptr(), out.len() as u32) }
+    unsafe {
+        f(
+            args.as_ptr(),
+            args.len() as u32,
+            out.as_mut_ptr(),
+            out.len() as u32,
+        )
+    }
 }
 
 #[test]
@@ -153,7 +157,10 @@ fn a_suspension_does_not_leak_into_the_next_call() {
     cleat_sdk::clear_suspended();
     let mut out = vec![0u8; 4096];
 
-    assert_eq!(invoke(discards, &mut out), cleat_sdk::memory::SUSPEND_SENTINEL);
+    assert_eq!(
+        invoke(discards, &mut out),
+        cleat_sdk::memory::SUSPEND_SENTINEL
+    );
 
     let mut out2 = vec![0u8; 4096];
     let r = invoke(completes, &mut out2);

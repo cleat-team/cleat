@@ -49,6 +49,24 @@ export interface UpdatesCtx {
    * ordinary workflow needs no update-specific code; call it where you want an update handled at a point of your own choosing.
    */
   dispatchUpdates(): Promise<void>;
+  /**
+   * Who sent the update whose validator or handler is running, or `null` when it has no caller (or no update is running).
+   *
+   * Mirrors Go's `UpdateCaller`. `subject` is a name the edge attributed to the sender, NOT a verified end user; it is `""` when the
+   * caller document has no string `sub`. `document` is the caller's JSON text exactly as delivered, never re-encoded: parse it
+   * yourself. The value is read from the delivery on a live update and from the recorded history event on replay, so it is the same
+   * on both. It is set for the validator and the handler and cleared when they finish.
+   *
+   * Read it only inside the validator or handler (DERIVED from `drain`/`runOne`, no test pins it): handlers run one at a time, so
+   * workflow code running concurrently with an awaiting handler (another `Promise.all` branch) sees that handler's caller.
+   */
+  updateCaller(): UpdateCaller | null;
+}
+
+/** The caller of an update: `subject` is not a verified end user, and `document` is the caller's JSON text as delivered. */
+export interface UpdateCaller {
+  subject: string;
+  document: string;
 }
 
 /** What `__cleat_poll_update` hands back for one delivery. `request_id` is opaque: it goes back to `complete` unchanged. */
@@ -56,6 +74,17 @@ interface Delivery {
   name: string;
   payload: string;
   request_id: string;
+  /** The update's caller, or null (cleat#4514). Built by `poll`, never copied from the envelope. */
+  caller: UpdateCaller | null;
+}
+
+// The caller of the update whose validator or handler is running. Set only when the delivery has one and cleared in `runOne`'s `finally`.
+let current: UpdateCaller | null = null;
+
+function asCaller(c: unknown): UpdateCaller | null {
+  if (typeof c !== "object" || c === null) return null;
+  const { subject, document } = c as { subject?: unknown; document?: unknown };
+  return typeof subject === "string" && typeof document === "string" ? { subject, document } : null;
 }
 
 type Handler = { run: (input: never) => unknown; validate?: (input: never) => void | Promise<void> };
@@ -71,13 +100,19 @@ let dispatching = false;
 type Polled = { none: true } | { suspended: true } | { delivery: Delivery };
 
 function poll(): Polled {
-  const r = JSON.parse(__cleat_poll_update()) as { ok?: Delivery | null; err?: string; suspended?: true };
+  const r = JSON.parse(__cleat_poll_update()) as {
+    ok?: { name: string; payload: string; request_id: string } | null;
+    caller?: unknown;
+    err?: string;
+    suspended?: true;
+  };
   if (r.suspended) return { suspended: true };
   // An error from the host (a defer phase refuses new work; an unreadable envelope) is "nothing to deliver": the call this was
   // placed before goes ahead, as it does in Rust, where `poll_update` reporting an error ends the dispatch loop.
   if (r.err !== undefined || r.ok === null || r.ok === undefined) return { none: true };
   delivered++;
-  return { delivery: r.ok };
+  // Field by field: `r.ok` holds the envelope's own `caller` object, which is not an `UpdateCaller` and must not leak through.
+  return { delivery: { name: r.ok.name, payload: r.ok.payload, request_id: r.ok.request_id, caller: asCaller(r.caller) } };
 }
 
 function message(e: unknown): string {
@@ -85,23 +120,31 @@ function message(e: unknown): string {
 }
 
 async function runOne(d: Delivery): Promise<void> {
-  const entry = handlers.get(d.name);
-  let result = "null";
-  let failure = "";
-  if (entry === undefined) {
-    failure = `cleat: no update handler registered for "${d.name}"`;
-  } else {
-    try {
-      const input = helpers.parseJSON(d.payload) as never;
-      if (entry.validate) await entry.validate(input);
-      const out = await entry.run(input);
-      result = helpers.encode(out === undefined ? null : out);
-    } catch (e) {
-      failure = message(e) || "the update handler failed";
+  // Set only when the delivery has a caller, as Go does: an unconditional set would write null for a caller-less delivery and
+  // hide a clear that did not run. A handler that suspends never reaches the `finally`, which is right: the segment ends there and
+  // the replay sets the caller again from the history event.
+  try {
+    if (d.caller) current = d.caller;
+    const entry = handlers.get(d.name);
+    let result = "null";
+    let failure = "";
+    if (entry === undefined) {
+      failure = `cleat: no update handler registered for "${d.name}"`;
+    } else {
+      try {
+        const input = helpers.parseJSON(d.payload) as never;
+        if (entry.validate) await entry.validate(input);
+        const out = await entry.run(input);
+        result = helpers.encode(out === undefined ? null : out);
+      } catch (e) {
+        failure = message(e) || "the update handler failed";
+      }
     }
+    // Every path completes the request. A completion the host refuses is not retried here: it is the host's answer.
+    await helpers.settle<null>(__cleat_complete_update(d.request_id, failure === "" ? result : "", failure)).catch(() => undefined);
+  } finally {
+    current = null;
   }
-  // Every path completes the request. A completion the host refuses is not retried here: it is the host's answer.
-  await helpers.settle<null>(__cleat_complete_update(d.request_id, failure === "" ? result : "", failure)).catch(() => undefined);
 }
 
 // Number of updates delivered so far (counted when a poll answers with one), read by waitForEvent's resume path (cleat#4539).
@@ -210,5 +253,6 @@ export function makeUpdates(h: Helpers): UpdatesCtx {
       if ("suspended" in p) return new Promise<void>(() => {});
       return drain(p.delivery);
     },
+    updateCaller: () => current,
   };
 }

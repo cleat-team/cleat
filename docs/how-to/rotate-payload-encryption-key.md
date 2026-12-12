@@ -23,20 +23,21 @@ gave you), different flag.
 
 The same key also backs `plugin.Payloads`, the interface a plugin uses to
 seal a value that does not fit `Secrets`' shape -- high-churn, no fixed
-name, no operator-set-it-once step. Nothing in the shipped plugin set uses
-it today: `oauthprovider` was the first and only caller, and cleat#2295/
-cleat#2296 removed it (a nil key with no `--encryption-key-file` set made
-every login fail closed, since `Payloads.Seal` refuses rather than falling
-back to plaintext -- and nothing read the sealed columns back, so the fix
-was to stop sealing them rather than to require the flag). The mechanism
-stays, documented here, for the next plugin that needs it -- everything
-below applies to it identically, because it is the same `PayloadEncryption`
-underneath.
+name, no operator-set-it-once step. `oauthprovider` was the first caller,
+and cleat#2295/cleat#2296 removed it (a nil key with no
+`--encryption-key-file` set made every login fail closed, since
+`Payloads.Seal` refuses rather than falling back to plaintext -- and nothing
+read the sealed columns back, so the fix was to stop sealing them rather than
+to require the flag). As of cleat#4550, audit-log's `record_event` seals its
+`details` with it under `--encrypt-sensitive-payloads`, and **the procedure
+below does not apply to those rows identically**: they are never re-sealed,
+because the audit chain hashes the ciphertext. See step 6.
 
 ## What rotating requires
 
 `--encryption-key-file-previous` (cleat#1992 part 2, #2308) lets a worker
-hold two keys at once: `--encryption-key-file` is the current key (every
+hold the current key and one previous key (and, since cleat#4843, any number
+of further read-only retired keys, see below): `--encryption-key-file` is the current key (every
 new seal uses it), `--encryption-key-file-previous` is a previous one,
 read-only -- `engine.OpenAndClassify` tries it after the current key fails,
 and reports a value opened that way as `PayloadFormPreviousKey` so a sweep
@@ -172,11 +173,110 @@ any worker starts writing it:
    `cmd/cleatctl/reseal_payloads_two_workers_test.go`,
    `TestPayloadKeyRotationAcrossTwoWorkers`.
 
+   Do not destroy a retired key file while any audit row sealed under it is
+   still within `domain_retention_days`: archive it. Under
+   `--encrypt-sensitive-payloads`, audit-log's `record_event` details are
+   sealed into `audit_events.metadata` with the same key ring, and the audit
+   chain hashes the ciphertext, so those rows can never be re-sealed:
+   `reseal-payloads` does not touch `audit_events`, and its `unreadable: 0`
+   says nothing about them. Dropping `--encryption-key-file-previous` from the
+   flags is fine; the rows stay in place and the chain still verifies. What
+   goes away is `GET /audit/events` opening them, on any worker that holds
+   neither the sealing key as current nor as previous. To read such rows
+   later, list the archived file in the retired-key manifest (next section),
+   which keeps it readable on every worker at once. Before cleat#4843 a worker
+   held one previous key, so loading an archived key displaced the one it held
+   and two rotations inside `domain_retention_days` left the oldest audit rows
+   unreadable on a normally configured fleet. Destroying the key file makes
+   the rows permanently unreadable.
+
+## Keep retired keys readable: `--encryption-key-file-retired`
+
+`--encryption-key-file-retired=<manifest>` (cleat#4843) names a file listing
+**retired** keys, one `<version> <key-file>` per line:
+
+```
+# retired payload keys -- open-only, never seal
+3 key-2026-06.b64
+4 /etc/cleat/keys/key-2026-09.b64
+```
+
+- Blank lines and lines starting with `#` are ignored. Each line has exactly
+  two whitespace-separated fields; a key path containing a space is refused.
+- A relative key path resolves against **the manifest's own directory**, not
+  the working directory, so a manifest and its keys mounted together (one
+  Kubernetes Secret, say) need no absolute paths.
+- Every retired key is **open-only**: it opens what it sealed, is reported as
+  `PayloadFormPreviousKey`, and is never used to seal anything. The current
+  key is still the one `--encryption-key-file` names.
+- The flag requires `--encryption-key-file`. A manifest listing no keys, a
+  malformed line, a non-positive or duplicate version, a version equal to the
+  current or `-previous` key's, an unreadable or wrong-length key file, or the
+  same key bytes under two versions, stops the worker at start with an error
+  naming the manifest line. Unset, the ring is exactly what it was before:
+  the current key plus the optional `--encryption-key-file-previous` key.
+- A worker may hold any number of retired keys. Every value that opens under
+  none of them costs one decryption attempt per key held, on the read path and
+  in `reseal-payloads`, so keep the list to the keys that still guard data,
+  which is a handful, not hundreds.
+
+**A missing retired key is a read failure, not a rotation.** Rows stay in
+place and the chain still verifies, but those rows stop opening
+(`GET /audit/events` returns them with `metadata_sealed: true`).
+
+**Which keys must stay listed:**
+- every key that sealed a row still inside `domain_retention_days`;
+- every key that sealed an audit-log `record_event` row that must stay
+  readable. Those are never re-sealed (the chain hashes the ciphertext), so
+  for them the decision to drop is a retention decision, not a sweep result.
+
+**When a key X may be dropped.** `cleatctl reseal-payloads` builds a ring of
+`--encryption-key-file` plus ONE `--from-key-file`; it does not read the
+manifest. So run it once per retired key that may still hold rows in the
+generic tables, each with `--from-key-file <that key>`. A run can report a row
+`UNREADABLE` (and exit non-zero) because it was sealed under *another* retired
+key; that is expected until that key's own run. X may be dropped when (1) the
+run for X converted every row it could open, (2) a final run after all the
+per-key runs reports `unreadable: 0`, and (3) no audit-log row sealed under X
+still needs to be read. Archive the key file anyway; never destroy it.
+
+**Editing the manifest.**
+- Replace it atomically: write a new file beside it and rename it over the old
+  one. A SIGHUP that reads a manifest truncated at a line boundary applies the
+  smaller ring and only warns about the drop.
+- The manifest is re-read on every `SIGHUP`, so a retired key with a version
+  the ring never held can be added with no restart.
+- **The first retired key needs a restart.** The flag itself is fixed for the
+  life of the process, so a worker started without `--encryption-key-file-retired`
+  never reads a manifest on SIGHUP, and a SIGHUP that moves the previous key out
+  of `-previous` would drop it (with a warning). Start the fleet once with the
+  flag and a manifest listing at least one key; after that, edits are by SIGHUP.
+  For the same reason an empty manifest is refused, and dropping the last
+  retired key means unsetting the flag (a restart).
+- **Demoting the previous key in one SIGHUP.** A key may not sit both in
+  `--encryption-key-file-previous` and in the manifest, so the move is one
+  edit of all the files, then one signal (use the `-version-file` forms, since
+  flag values cannot change):
+
+  | | current | previous | retired manifest |
+  |---|---|---|---|
+  | live | 3:B | 2:A | older keys |
+  | after one edit + SIGHUP | 4:C | 3:B | older keys + `2 a.b64` |
+
+  Pinned by `TestRetiredKeys_AReloadCanAddARetiredKey/demote_previous_in_one_step`.
+
+**What a reload does with the manifest.** It never silently drops a key the
+worker held:
+- a manifest or key file it cannot read: the reload is refused, the live ring
+  is kept, and an ERROR names the line;
+- a key file whose bytes changed under a version the ring holds: refused, ERROR;
+- an entry removed on purpose: applied, with a WARN naming the dropped version.
+
 ## SIGHUP can now execute the rolling rotation above, with the version flags
 
 Since cleat#2298 (PR 2), every worker that catches `SIGHUP` re-reads
-`--encryption-key-file`/`--encryption-key-file-previous` and tries to apply
-them, alongside the tenant-secrets reload `use-secrets.md` documents. Until
+`--encryption-key-file`/`--encryption-key-file-previous` (and, since cleat#4843,
+the `--encryption-key-file-retired` manifest) and tries to apply them, alongside the tenant-secrets reload `use-secrets.md` documents. Until
 cleat#3203, that reload could **never** actually change which bytes
 "current" and "previous" mean: `loadPayloadKeyRing` assigned the fixed
 labels "version 2" to whatever `--encryption-key-file` held and "version 1"
@@ -232,13 +332,17 @@ defaults is still safely refused, not silently rotated; see
 ## What is not covered, either way
 
 - **An external KMS.** The key is supplied directly, from a file.
-- **A plugin's own `Payloads`-sealed value, once one exists.**
+- **A plugin's own `Payloads`-sealed value.** One has existed since
+  cleat#4550 (audit-log's `record_event` details), and unlike the generic case
+  below those rows cannot be re-sealed at all: the operator's obligation is to
+  archive the key (step 6) and keep it in the retired-key manifest for as long
+  as the rows must stay readable (see "Keep retired keys readable").
   `cleatctl reseal-payloads` rewrites `event_history`'s own encrypted columns
   (`engine.EncryptedEventColumns`) and, since cleat#3241, the six tables
   cleat#2312 added encryption to (`workflow_instances`, `workflow_signals`,
   `workflow_promises`, `workflow_update_requests`, `workflow_schedules`,
   `idempotency_keys`) and, since cleat#4553, the change feed's copy of a run's
-  state (`workflow_changes.state`, PostgreSQL) -- see `plugin.Payloads`'s own doc comment. A plugin
+  state (`workflow_changes.state`, PostgreSQL) -- see `plugin.Payloads`'s own doc comment. Any other plugin
   storing a long-lived sealed value elsewhere is responsible for its own
   re-seal on rotation, the same way it is responsible for its own storage.
 - **PostgreSQL only.** `--encrypt-sensitive-payloads` is refused unless

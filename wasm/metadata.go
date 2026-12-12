@@ -23,9 +23,16 @@ type Metadata struct {
 	ABIVersion           int               `json:"abi_version"`
 	MinCompatibleVersion int               `json:"min_compatible_version"`
 	PluginDeps           map[string]string `json:"plugin_deps,omitempty"`
-	ChildVersions        map[string]int    `json:"child_versions,omitempty"`
-	ChildBindingPolicy   string            `json:"child_binding_policy,omitempty"` // deployment channel / binding policy
-	Language             string            `json:"language,omitempty"`
+	// PluginDepsUnknown lists the plugin call sites whose plugin name the build could not reduce to a constant
+	// (cleat#4526), each as "<file base name>: <call as written>", sorted and de-duplicated. There are no line
+	// numbers, so a whitespace-only edit does not change the artifact. PluginDeps holds only the names the build
+	// could read. A non-empty list means "this workflow ALSO calls plugins it names at run time", which the
+	// deploy gate cannot check and deploy says so. Empty means no such site was found IN THE SOURCES THE BUILD
+	// SCANNED; for a binary built before cleat#4526 it means nothing, because no build looked.
+	PluginDepsUnknown  []string       `json:"plugin_deps_unknown,omitempty"`
+	ChildVersions      map[string]int `json:"child_versions,omitempty"`
+	ChildBindingPolicy string         `json:"child_binding_policy,omitempty"` // deployment channel / binding policy
+	Language           string         `json:"language,omitempty"`
 
 	// EntryPoints names the WASM exports a caller may start this workflow at,
 	// in source declaration order -- nothing about their parameters, types or

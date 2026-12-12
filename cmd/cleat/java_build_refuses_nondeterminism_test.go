@@ -158,6 +158,7 @@ func TestJavaBuildRefusesNondeterminism(t *testing.T) {
 		{"j001_static_import", "J001"},
 		{"j004_fully_qualified_time", "J007"},
 		{"j020_reflection", "J020"},
+		{"j021_nanotime", "J021"},
 		{"naming_does_not_decide", "J015"},
 	}
 	for _, tc := range positives {

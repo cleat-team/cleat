@@ -3,14 +3,10 @@
 package chaos
 
 import (
-	"bytes"
 	"fmt"
-	"net/http"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 )
@@ -69,50 +65,6 @@ func summarise(d []time.Duration) (p50, p99, mx time.Duration) {
 	s := append([]time.Duration(nil), d...)
 	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
 	return percentile(s, 0.50), percentile(s, 0.99), s[len(s)-1]
-}
-
-// signalOverHTTP delivers the signal through the worker's own API, the way a client does, so the store it writes through is the production one with its notify channel.
-func signalOverHTTP(addr, key, run, name string) error {
-	body := fmt.Sprintf(`{"signal_name":%q,"payload":"{}"}`, name)
-	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/api/workflows/"+run+"/signal", bytes.NewBufferString(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("POST signal: HTTP %d", resp.StatusCode)
-	}
-	return nil
-}
-
-// apiKey mints a key for the default tenant, the way tests/typescript does: the worker binary's own --generate-api-key against the app DSN. It needs the schema, which a worker applies at
-// start (--migrate-on-start), so it is retried until the first worker has finished migrating.
-func apiKey(t *testing.T, bin string) string {
-	t.Helper()
-	const defaultTenant = "00000000-0000-0000-0000-000000000000"
-	var last string
-	for deadline := time.Now().Add(timingStepWait); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
-		out, err := exec.Command(bin, "--driver=postgres", "--db="+appDSN(t), "--generate-api-key="+defaultTenant).CombinedOutput()
-		last = string(out)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.HasPrefix(line, "Key:") {
-				if f := strings.Fields(line); len(f) == 2 {
-					return f[1]
-				}
-			}
-		}
-	}
-	t.Fatalf("UNMEASURED: no API key could be minted for the signal calls:\n%s", last)
-	return ""
 }
 
 func TestAHeldSignalWaitResumesNoLaterThanASuspendedOneOnPostgres(t *testing.T) {

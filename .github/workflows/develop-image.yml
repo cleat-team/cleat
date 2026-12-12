@@ -295,8 +295,29 @@ jobs:
 
       # Only the sha tags here. `:develop` is moved separately below, so that a
       # slower build of an older commit cannot finish last and drag it back.
+      # cleat#4689: the build failed on `mirror.gcr.io` answering 429 Too Many Requests
+      # for golang base blobs (run 46674348013) -- registry throttling, before any push.
+      # Two attempts, each a direct docker/build-push-action step, so the label guard
+      # (scripts/check-workflow-guards.py, guard 9) still sees every image build: wrapping
+      # the action in a composite would take the build out of that guard's sight.
       - name: Build and push cleat-worker image (linux/amd64, linux/arm64)
+        id: image_build
         if: steps.exists.outputs.exists != 'true'
+        continue-on-error: true
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.worker_image.outputs.short }}
+            ${{ steps.worker_image.outputs.full }}
+          labels: ${{ steps.labels.outputs.labels }}
+
+      # cleat#4689: retry once after a failed first attempt (a registry throttle fails the
+      # build before any push, so a retry costs a minute rather than the tag).
+      - name: Build and push cleat-worker image (retry after a failed attempt)
+        if: steps.exists.outputs.exists != 'true' && steps.image_build.outcome == 'failure'
         uses: docker/build-push-action@v7
         with:
           context: .

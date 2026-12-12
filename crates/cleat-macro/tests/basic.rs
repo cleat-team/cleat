@@ -88,7 +88,10 @@ struct GreetingOutput {
 
 #[cleat_entry]
 fn greet(_h: &cleat_sdk::HostCalls, input: PersonInput) -> Result<String, String> {
-    Ok(format!("Hello, {}! You are {} years old.", input.name, input.age))
+    Ok(format!(
+        "Hello, {}! You are {} years old.",
+        input.name, input.age
+    ))
 }
 
 #[test]
@@ -168,7 +171,11 @@ fn test_deserialization_error() {
     let (err_code, output) = run_export(export_fn!(greet), r#"this is not valid json"#);
     assert_eq!(err_code, 1, "bad input should produce error code 1");
     // The generated error handler wraps the serde error in {"error": "..."}
-    assert!(output.contains("error"), "output should contain error field: {}", output);
+    assert!(
+        output.contains("error"),
+        "output should contain error field: {}",
+        output
+    );
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -180,14 +187,7 @@ fn test_no_extra_input_null_ptr() {
     // Passing null pointer with len 0 — `read_string` returns empty string,
     // and the no-input workflow ignores it.
     let mut out_buf = vec![0u8; 65536];
-    let result = unsafe {
-        no_input(
-            std::ptr::null(),
-            0u32,
-            out_buf.as_mut_ptr(),
-            65536,
-        )
-    };
+    let result = unsafe { no_input(std::ptr::null(), 0u32, out_buf.as_mut_ptr(), 65536) };
     let (err_code, actual_len) = decode_export_result(result);
     assert_eq!(err_code, 0);
     let output = std::str::from_utf8(&out_buf[..actual_len as usize]).unwrap();
@@ -208,9 +208,12 @@ fn test_inner_function_exists() {
     // The macro renames the original body to `__cleat_inner_<fn_name>`.
     // This test verifies the inner function is accessible and has the correct
     // signature (safe Rust, not extern "C").
-    let result = __cleat_inner_inner_check(&cleat_sdk::HostCalls, SingleField {
-        value: "from-inner".to_string(),
-    });
+    let result = __cleat_inner_inner_check(
+        &cleat_sdk::HostCalls,
+        SingleField {
+            value: "from-inner".to_string(),
+        },
+    );
     assert_eq!(result, Ok("from-inner".to_string()));
 }
 

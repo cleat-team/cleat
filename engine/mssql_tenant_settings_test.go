@@ -145,7 +145,7 @@ func TestMSSQLTenantSettingsAreIsolatedByTheSecurityPolicy(t *testing.T) {
 		`SELECT is_enabled FROM sys.security_policies WHERE name = N'TenantFilter_Settings'`,
 	).Scan(&enabled); err != nil {
 		t.Fatalf("looking up TenantFilter_Settings: %v\n\n"+
-			"migrations/mssql/042_tenant_settings.sql creates it. If it is missing, "+
+			"migrations/mssql/003_procedures.sql creates it (since the cleat#2434 compaction; before that it was migrations/mssql/042_tenant_settings.sql). If it is missing, "+
 			"dbo.tenant_settings has no isolation on this dialect at all.", err)
 	}
 	if !enabled {
@@ -174,8 +174,8 @@ func TestMSSQLTenantSettingsAreIsolatedByTheSecurityPolicy(t *testing.T) {
 		t.Errorf("with TenantFilter_Settings disabled, tenant A's pool still saw "+
 			"only %d row(s).\n\n"+
 			"The count above therefore proved nothing about the policy: something "+
-			"else was hiding tenant B's row, and this test would stay green if 042 "+
-			"shipped without the policy at all.", unfiltered)
+			"else was hiding tenant B's row, and this test would stay green if the shipped "+
+			"schema carried no policy at all.", unfiltered)
 	}
 	if n := countVisible(t); n != 1 {
 		t.Errorf("after re-enabling the policy tenant A sees %d rows, want 1", n)

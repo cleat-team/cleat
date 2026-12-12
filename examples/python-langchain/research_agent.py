@@ -176,7 +176,7 @@ def _execute_tool(h: HostCalls, tool_name: str, arguments: dict) -> str:
 # ========================================================================
 
 
-def _research_agent_impl(h: HostCalls, topic: str) -> str:
+def _research_agent_impl(h: HostCalls, topic: str) -> dict:
     """Research *topic* using an LLM with tools, backed by Cleat durability.
 
     Parameters
@@ -223,11 +223,11 @@ def _research_agent_impl(h: HostCalls, topic: str) -> str:
         cancelled, reason = h.poll_cancellation()
         if cancelled:
             h.cleat_log(f"Agent cancelled at step {step + 1}: {reason}")
-            return json.dumps({
+            return {
                 "cancelled": True,
                 "reason": reason,
                 "steps": step,
-            })
+            }
 
         h.cleat_log(f"Step {step + 1}/{MAX_RESEARCH_STEPS}")
 
@@ -250,12 +250,12 @@ def _research_agent_impl(h: HostCalls, topic: str) -> str:
         # Handle empty response.
         if not llm_result.choices:
             h.cleat_log(f"No choices returned at step {step + 1}")
-            return json.dumps({
+            return {
                 "error": "No response from LLM",
                 "steps": step + 1,
                 "llm_calls": llm_calls,
                 "total_cost": round(total_cost, 6),
-            })
+            }
 
         choice = llm_result.choices[0]
         message = choice.get("message", {})
@@ -269,12 +269,12 @@ def _research_agent_impl(h: HostCalls, topic: str) -> str:
                 f"Research complete: {step + 1} steps, "
                 f"{llm_calls} LLM calls, ${total_cost:.4f}"
             )
-            return json.dumps({
+            return {
                 "result": content,
                 "steps": step + 1,
                 "llm_calls": llm_calls,
                 "total_cost": round(total_cost, 6),
-            })
+            }
 
         # No tool calls but the model hasn't signalled stop yet — just
         # append the assistant message and continue the conversation.
@@ -304,12 +304,12 @@ def _research_agent_impl(h: HostCalls, topic: str) -> str:
 
     # --- Max steps reached ----------------------------------------------
     h.cleat_log("Max research steps reached")
-    return json.dumps({
+    return {
         "error": "Max steps reached",
         "steps": MAX_RESEARCH_STEPS,
         "llm_calls": llm_calls,
         "total_cost": round(total_cost, 6),
-    })
+    }
 
 
 # ========================================================================
@@ -318,7 +318,7 @@ def _research_agent_impl(h: HostCalls, topic: str) -> str:
 
 
 @cleat_entry("LangChainResearchAgent")
-def langchain_research_agent(h: HostCalls, topic: str) -> str:
+def langchain_research_agent(h: HostCalls, topic: str) -> dict:
     """WASM entry point for the Cleat runtime.
 
     The ``@cleat_entry`` decorator generates a WASM-export-compatible
@@ -330,6 +330,9 @@ def langchain_research_agent(h: HostCalls, topic: str) -> str:
     wrapper replays the event history from the beginning, but every
     ``plugin_call`` or ``call`` returns the cached result from the
     previous run — no duplicate API calls, no lost progress.
+
+    It returns a ``dict``, not ``json.dumps(...)`` of one: the SDK encodes the result,
+    and a string serialised here would be stored as a JSON string, not as the object.
     """
     return _research_agent_impl(h, topic)
 
@@ -490,7 +493,7 @@ def run_test() -> None:
     result = _research_agent_impl(mock, topic)
 
     print("-" * 40)
-    print(f"\nFinal result snippet:\n  {result[:400]}...")
+    print(f"\nFinal result snippet:\n  {json.dumps(result)[:400]}...")
 
     print(f"\nPlugin calls ({len(mock.call_history)}):")
     for i, (plugin, func, _) in enumerate(mock.call_history):

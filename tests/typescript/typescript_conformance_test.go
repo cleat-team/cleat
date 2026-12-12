@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Conformance with Node (cleat#3829). The guest's JavaScript engine is QuickJS; where it differs from Node the answer is not
@@ -47,6 +49,14 @@ func nodeOracle(t *testing.T, root, src, entry string) []string {
 // array it passes to __cleat_result.
 func guestResult(t *testing.T, root, src, entry string, env ...string) []string {
 	t.Helper()
+	lines, _ := guestResultTimed(t, root, src, entry, env...)
+	return lines
+}
+
+// guestResultTimed is guestResult, and also returns how long `Execute` alone took. The build is not part of it: the guest's 30s
+// wall-clock budget limits execution, so that is the only span a margin against it can be read from.
+func guestResultTimed(t *testing.T, root, src, entry string, env ...string) ([]string, time.Duration) {
+	t.Helper()
 	res := build(t, root, src, entry, env...)
 	if res.exit != 0 {
 		t.Fatalf("building %s failed (exit %d):\n%s", src, res.exit, res.output)
@@ -57,7 +67,9 @@ func guestResult(t *testing.T, root, src, entry string, env ...string) []string 
 	}
 	e, closeRT := newBenchEngine(t)
 	defer closeRT()
+	start := time.Now()
 	result, _, susp, _, _, err := e.Execute(context.Background(), wasm, entry, json.RawMessage(`{}`))
+	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("running %s in the guest: %v", src, err)
 	}
@@ -68,7 +80,7 @@ func guestResult(t *testing.T, root, src, entry string, env ...string) []string 
 	if err := json.Unmarshal([]byte(result), &lines); err != nil {
 		t.Fatalf("the guest returned something that is not a JSON array of strings: %v\n%.300s", err, result)
 	}
-	return lines
+	return lines, elapsed
 }
 
 // compareLines fails with the number of differing cases and the first few, each shown as the guest's line and Node's.
@@ -111,6 +123,15 @@ func TestTypeScriptDateSettersAgreeWithNode(t *testing.T) {
 // corpus reports differences that are the oracle's age and not the shim's.
 func needNodeAtLeast(t *testing.T, major int) {
 	t.Helper()
+	v, got := nodeVersion(t)
+	if got < major {
+		t.Fatalf("the URL corpus needs Node %d or newer as its oracle (older URL parsers disagree with the current specification); this is Node %s", major, v)
+	}
+}
+
+// nodeVersion returns the oracle's exact version and its major.
+func nodeVersion(t *testing.T) (string, int) {
+	t.Helper()
 	out, err := exec.Command("node", "-p", "process.versions.node").Output()
 	if err != nil {
 		t.Fatalf("node is needed as the oracle: %v", err)
@@ -120,20 +141,28 @@ func needNodeAtLeast(t *testing.T, major int) {
 	if err != nil {
 		t.Fatalf("cannot read the Node version %q", v)
 	}
-	if got < major {
-		t.Fatalf("the URL corpus needs Node %d or newer as its oracle (older URL parsers disagree with the current specification); this is Node %s", major, v)
-	}
+	return v, got
 }
 
 // TestTypeScriptURLAgreesWithNode is the second silent divergence: QuickJS has no URL, so `new URL(x)` was a ReferenceError and
 // zod's z.url(), which calls it inside a try/catch, reported every URL invalid. The shim is the WHATWG algorithm for what can be
-// done exactly. Every getter of every result, over absolute inputs, a relative-resolution grid against twelve bases, the two
-// setters it supports, and the way zod decides.
+// done exactly. Every getter of every result, over absolute inputs, a relative-resolution grid against twelve bases, the `search`
+// and `hash` setters, and the way zod decides. The other eight setters are TestTypeScriptURLSettersAgreeWithNode.
 func TestTypeScriptURLAgreesWithNode(t *testing.T) {
 	root := needToolchain(t)
 	needNodeAtLeast(t, 24)
 	src := "tests/typescript/testdata/conformance/urls.ts"
 	compareLines(t, "URL", guestResult(t, root, src, "urls"), nodeOracle(t, root, src, "urls"))
+}
+
+// TestTypeScriptURLOpaquePathSpaceAgreesWithNode holds cleat#4021: a trailing space in an opaque path is percent-encoded when a query
+// or fragment follows it (`foo:a #x` is `foo:a%20#x`), at parse time, so clearing the hash afterwards leaves `foo:a%20`. Node 24 and
+// 26 answered the same on every input measured (2026-12-09).
+func TestTypeScriptURLOpaquePathSpaceAgreesWithNode(t *testing.T) {
+	root := needToolchain(t)
+	needNodeAtLeast(t, 24)
+	src := "tests/typescript/testdata/conformance/urls_opaque.ts"
+	compareLines(t, "opaque-path space", guestResult(t, root, src, "urls_opaque"), nodeOracle(t, root, src, "urlsOpaque"))
 }
 
 // TestTypeScriptURLSearchParamsAgreeWithNode covers every constructor form, every method, iteration (including mutation during
@@ -143,6 +172,18 @@ func TestTypeScriptURLSearchParamsAgreeWithNode(t *testing.T) {
 	needNodeAtLeast(t, 24)
 	src := "tests/typescript/testdata/conformance/searchparams.ts"
 	compareLines(t, "URLSearchParams", guestResult(t, root, src, "search_params"), nodeOracle(t, root, src, "searchParams")) // the guest takes the ABI name, Node calls the function
+}
+
+// TestTypeScriptURLSettersAgreeWithNode holds cleat#4016: the shim threw for `href`, `protocol`, `username`, `password`, `host`,
+// `hostname`, `port` and `pathname`, where Node accepts a valid value and silently ignores an invalid one. Every value of every
+// setter, applied to every receiver (special, non-special, file, opaque, with and without credentials and a port), compared on
+// every getter afterwards, plus the accessor shapes and `searchParams` following `href`. The values the shim refuses on purpose
+// are not here; they are TestTypeScriptURLRefusesWhatItCannotAnswer's.
+func TestTypeScriptURLSettersAgreeWithNode(t *testing.T) {
+	root := needToolchain(t)
+	needNodeAtLeast(t, 24)
+	src := "tests/typescript/testdata/conformance/urls_setters.ts"
+	compareLines(t, "URL setters", guestResult(t, root, src, "urls_setters"), nodeOracle(t, root, src, "urlsSetters"))
 }
 
 // TestTypeScriptURLRefusesWhatItCannotAnswer is the other half of the contract. The shim does not guess: an input or an operation
@@ -340,9 +381,77 @@ func TestTypeScriptURLHostCodePointSweep(t *testing.T) {
 	}
 }
 
+// contextLoud is, per Node major, the set of contextual probes (urls_context.ts) the guest REFUSES and that version of Node
+// ACCEPTS. A loud probe is the safe direction and is allowed, but the set is pinned, so it can only change on purpose: a probe
+// the guest starts refusing fails as new, and one it stops refusing fails as stale. Measured 2026-12-09 on Node 24.21.0 and
+// 26.4.0 (the version CI pins is 24, and `node-version: "24"` floats within it). What is in it, and why:
+//   - the Arabic-Indic digit class (bidi AN) is refused whole by the shim, because Node's two versions disagree about it
+//     (`foldRefused` in shims.js): `RTL arabic digit`, `AN digits only`, `extended digits only`, `RTL arabic extended digit`;
+//   - `RTL starts digit` is refused by the shim's RFC 5893 rule 1 and accepted by Node, which does not apply it;
+//   - the Latin letter Node skips as transparent inside an Arabic label (`arabic Latin ZWNJ`) trips the shim's bidi rule, not
+//     its joiner rule;
+//   - on Node 24 only, an xn-- label is never checked by Node (it accepts `xn--ab-j1t`), so every joiner or bidi refusal the shim
+//     makes of a decoded xn-- label reads as loud there.
+var contextLoud = map[int][]string{
+	24: {
+		"AN digits only (xn--)",
+		"RTL EN and AN (xn--)",
+		"RTL arabic digit (raw)",
+		"RTL arabic digit (xn--)",
+		"RTL arabic extended digit (raw)",
+		"RTL arabic extended digit (xn--)",
+		"RTL starts digit (xn--)",
+		"RTL with Latin (xn--)",
+		"ZWNJ ZWNJ between arabic (raw)",
+		"ZWNJ ZWNJ between arabic (xn--)",
+		"adlam ZWNJ (xn--)",
+		"arabic Latin ZWNJ (raw)",
+		"arabic Latin ZWNJ (xn--)",
+		"arabic ZWJ after letter (xn--)",
+		"arabic alef ZWNJ (xn--)",
+		"arabic dual ZWJ (xn--)",
+		"arabic nonjoin ZWNJ (xn--)",
+		"brahmi no virama ZWNJ (xn--)",
+		"devanagari no virama ZWJ (xn--)",
+		"devanagari no virama ZWNJ (xn--)",
+		"extended digits only (raw)",
+		"extended digits only (xn--)",
+		"latin ZWNJ (xn--)",
+		"leading ZWJ (xn--)",
+		"leading ZWNJ (xn--)",
+		"lone ZWNJ (xn--)",
+		"syriac ZWNJ (xn--)",
+		"virama ZWJ ZWNJ (raw)",
+		"virama ZWJ ZWNJ (xn--)",
+		"virama ZWNJ ZWJ (raw)",
+		"virama ZWNJ ZWJ (xn--)",
+	},
+	26: {
+		"AN digits only (raw)",
+		"AN digits only (xn--)",
+		"RTL arabic digit (raw)",
+		"RTL arabic digit (xn--)",
+		"RTL arabic extended digit (raw)",
+		"RTL arabic extended digit (xn--)",
+		"RTL starts digit (raw)",
+		"RTL starts digit (xn--)",
+		"ZWNJ ZWNJ between arabic (raw)",
+		"ZWNJ ZWNJ between arabic (xn--)",
+		"arabic Latin ZWNJ (raw)",
+		"arabic Latin ZWNJ (xn--)",
+		"extended digits only (raw)",
+		"extended digits only (xn--)",
+		"virama ZWJ ZWNJ (raw)",
+		"virama ZWJ ZWNJ (xn--)",
+		"virama ZWNJ ZWJ (raw)",
+		"virama ZWNJ ZWJ (xn--)",
+	},
+}
+
 // TestTypeScriptURLContextualRules covers what a single-code-point sweep cannot see: UTS46's CheckJoiners and CheckBidi.
-// Each case is a whole host, answered by both sides, so the comparison is about the rule. The guest refusing a host Node
-// accepts is loud and is reported; the guest ACCEPTING one Node refuses is a silent divergence and fails.
+// Each case is a whole host, answered by both sides, so the comparison is about the rule. The guest ACCEPTING a host Node
+// refuses, or accepting it as a different host, is a silent divergence and fails. The guest refusing one Node accepts is loud,
+// and is allowed only for the probes pinned in contextLoud for this Node major (cleat#4020).
 func TestTypeScriptURLContextualRules(t *testing.T) {
 	root := needToolchain(t)
 	needNodeAtLeast(t, 24)
@@ -355,19 +464,183 @@ func TestTypeScriptURLContextualRules(t *testing.T) {
 	if len(guest) == 0 {
 		t.Fatal("no cases ran, so nothing was compared")
 	}
+	// Each line is `name -> refuse` or `name -> accept <hostname>`.
+	verdict := func(l string) (name, v string, accepted bool) {
+		i := strings.LastIndex(l, " -> ")
+		if i < 0 {
+			t.Fatalf("malformed contextual line %q", l)
+		}
+		name, v = l[:i], l[i+4:]
+		return name, v, strings.HasPrefix(v, "accept ")
+	}
 	var silent, loud []string
 	for i := range guest {
-		g, n := strings.HasSuffix(guest[i], "accept"), strings.HasSuffix(node[i], "accept")
-		if g && !n {
+		gn, gv, g := verdict(guest[i])
+		nn, nv, n := verdict(node[i])
+		if gn != nn {
+			t.Fatalf("line %d is a different probe on each side: %q and %q", i, gn, nn)
+		}
+		switch {
+		case g && !n:
 			silent = append(silent, guest[i])
-		} else if n && !g {
-			loud = append(loud, guest[i])
+		case g && n && gv != nv:
+			silent = append(silent, gn+": guest "+gv+", Node "+nv)
+		case n && !g:
+			loud = append(loud, gn)
 		}
 	}
 	if len(silent) > 0 {
-		t.Errorf("the guest accepts %d host(s) Node refuses: %v -- a silent divergence", len(silent), silent)
+		t.Errorf("the guest accepts %d host(s) Node refuses, or accepts them as another host: %v -- a silent divergence", len(silent), silent)
 	}
-	t.Logf("%d contextual probes: %d silent, %d loud: %v", len(guest), len(silent), len(loud), loud)
+	exact, major := nodeVersion(t)
+	t.Logf("%d contextual probes on Node %s: %d silent, %d loud: %v", len(guest), exact, len(silent), len(loud), loud)
+	sort.Strings(loud)
+	want, ok := contextLoud[major]
+	if !ok {
+		// A Node major nobody has measured: the loud set must at least stay inside what some version was measured to have.
+		known := map[string]bool{}
+		for _, set := range contextLoud {
+			for _, name := range set {
+				known[name] = true
+			}
+		}
+		for _, name := range loud {
+			if !known[name] {
+				t.Errorf("no loud set is recorded for Node %s (major %d) and %q is loud in none that is: measure it and add it to contextLoud", exact, major, name)
+			}
+		}
+		return
+	}
+	wantSet, gotSet := map[string]bool{}, map[string]bool{}
+	for _, name := range want {
+		wantSet[name] = true
+	}
+	for _, name := range loud {
+		gotSet[name] = true
+		if !wantSet[name] {
+			t.Errorf("%q is loud on Node %s and is not in contextLoud[%d]: the guest started refusing something new. contextLoud[%d] was measured on the version in its comment; if this change touches no URL code, the cause is the Node version CI installed, so re-measure on Node %s and update contextLoud", name, exact, major, major, exact)
+		}
+	}
+	for _, name := range want {
+		if !gotSet[name] {
+			t.Errorf("%q is in contextLoud[%d] and is no longer loud on Node %s: a stale entry. If this change touches no URL code, the cause is the Node version CI installed, so re-measure on Node %s and update contextLoud", name, major, exact, exact)
+		}
+	}
+}
+
+// joinerKnownLoud is the joiner-specific loud code points, per sweep shape, that the shim refuses and Node accepts even though the
+// shape without the joiner is accepted. Measured 2026-12-09 on Node 24.21.0 and 26.4.0 (the two agree). It is a literal so it can
+// only change on purpose, and it is empty where the tables are exact.
+var joinerKnownLoud = map[string][]int{
+	// Another ZWNJ beside the ZWNJ: Node skips it as transparent, the shim stops at a joiner and refuses.
+	"skipLeft": {0x200c},
+	// The same. (U+A872, the Phags-pa letter that used to be listed here, is skipped by the right scan like every code point that is
+	// not in URL_JOIN_RIGHT, so the shim now agrees with Node on it.)
+	"skipRight": {0x200c},
+}
+
+// TestTypeScriptURLJoinerContextSweep holds the CheckJoiners TABLES of shims.js (URL_VIRAMA, URL_JOIN_LEFT, URL_JOIN_RIGHT,
+// URL_JOINING) at code-point level, which the whole-host probes of TestTypeScriptURLContextualRules cannot (cleat#4020). For
+// every sampled code point placed in each position a joiner cares about (urls_joiners.ts), the guest ACCEPTING a host Node
+// refuses, or accepting it as another host, is a silent divergence and fails. The guest refusing a host Node accepts is loud, and
+// fails only when it is a joiner refusal: the host without the joiner is accepted, so the table is what refused it, and the code
+// point is not in joinerKnownLoud. A refusal whose control is refused too is a bidi rule or an allow-table gap, not this check.
+//
+// The sweep is the BMP in full and every 61st code point above it; the tables were generated over the whole range, and the
+// supplementary cases are held by the Brahmi and Adlam probes in urls_context.ts, so a table truncated to the BMP is red there and
+// not here.
+func TestTypeScriptURLJoinerContextSweep(t *testing.T) {
+	root := needToolchain(t)
+	needNodeAtLeast(t, 24)
+	// One entry per shape, and two halves of the sample list for each skip shape, because they do not fit one guest execution (30s
+	// wall-clock): two shapes together timed out on the CI runner. part/parts name the same contiguous slice urls_joiners.ts takes.
+	for i, part := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J"} {
+		k, n := 0, 1
+		if i >= 6 {
+			k, n = (i-6)%2, 2
+		}
+		joinerSweep(t, root, "urls_joiners_"+strings.ToLower(part), "urlsJoiners"+part, k, n)
+	}
+}
+
+func joinerSweep(t *testing.T, root, guestEntry, nodeEntry string, part, parts int) {
+	t.Helper()
+	src := "tests/typescript/testdata/conformance/urls_joiners.ts"
+	guest, took := guestResultTimed(t, root, src, guestEntry)
+	// The guest's budget is 30s wall-clock for EXECUTION; say how much of it an entry used (the build is not counted), so a creeping
+	// sweep is seen before it times out.
+	t.Logf("%s: guest execution took %s of the 30s budget", guestEntry, took.Round(100*time.Millisecond))
+	node := nodeOracle(t, root, src, nodeEntry)
+	if len(guest) != len(node) || len(guest) < 3 || (len(guest)-2)%3 != 0 {
+		t.Fatalf("expected a count, a value list and three elements per shape, got %d (guest) and %d (Node)", len(guest), len(node))
+	}
+	all := sweepSamples()
+	samples := all[part*len(all)/parts : (part+1)*len(all)/parts]
+	if guest[0] != node[0] || guest[0] != strconv.Itoa(len(samples)) {
+		t.Fatalf("the sweeps covered %s (guest) and %s (Node) code points, this test expects %d", guest[0], node[0], len(samples))
+	}
+	// Values: `shape:cp:hostname` for a sample both sides accepted, compared where both are present.
+	nodeVal := map[string]string{}
+	var nv, gv []string
+	if err := json.Unmarshal([]byte(node[1]), &nv); err != nil {
+		t.Fatalf("Node value sample is not a JSON array: %v", err)
+	}
+	if err := json.Unmarshal([]byte(guest[1]), &gv); err != nil {
+		t.Fatalf("guest value sample is not a JSON array: %v", err)
+	}
+	for _, e := range nv {
+		i := strings.LastIndex(e, ":")
+		nodeVal[e[:i]] = e[i+1:]
+	}
+	var valSilent []string
+	for _, e := range gv {
+		i := strings.LastIndex(e, ":")
+		if want, ok := nodeVal[e[:i]]; ok && want != e[i+1:] {
+			valSilent = append(valSilent, e[:i]+": guest "+e[i+1:]+", Node "+want)
+		}
+	}
+	if len(valSilent) > 0 {
+		t.Errorf("hosts both sides accept as different hosts (%d, first 10): %v", len(valSilent), valSilent[:min(10, len(valSilent))])
+	}
+	for s := 2; s < len(guest); s += 3 {
+		name := guest[s]
+		if node[s] != name {
+			t.Fatalf("shape %d is %q in the guest and %q in Node", (s-2)/3, name, node[s])
+		}
+		gj, nj := parseRanges(t, guest[s+1]), parseRanges(t, node[s+1])
+		gc := parseRanges(t, guest[s+2])
+		known := map[int]bool{}
+		for _, cp := range joinerKnownLoud[name] {
+			known[cp] = true
+		}
+		var silent, loud, loudOther, stale []int
+		for _, cp := range samples {
+			if cp >= 0xd800 && cp <= 0xdfff {
+				continue
+			}
+			g, n := inRanges(gj, cp), inRanges(nj, cp)
+			switch {
+			case g && !n:
+				silent = append(silent, cp)
+			case n && !g && inRanges(gc, cp) && !known[cp]:
+				loud = append(loud, cp)
+			case n && !g && !inRanges(gc, cp):
+				loudOther = append(loudOther, cp)
+			case known[cp] && (g || !n):
+				stale = append(stale, cp)
+			}
+		}
+		if len(silent) > 0 {
+			t.Errorf("%s: the guest accepts %d code point(s) Node refuses (first 20): %v -- a silent divergence", name, len(silent), silent[:min(20, len(silent))])
+		}
+		if len(loud) > 0 {
+			t.Errorf("%s: the guest refuses %d code point(s) Node accepts although the label without the joiner is accepted (first 20): %x -- a joiner table is wrong, or add them to joinerKnownLoud", name, len(loud), loud[:min(20, len(loud))])
+		}
+		if len(stale) > 0 {
+			t.Errorf("%s: joinerKnownLoud lists %v, which are no longer loud", name, stale)
+		}
+		t.Logf("%s: %d silent, %d joiner-loud, %d loud for another reason (the control is refused too)", name, len(silent), len(loud), len(loudOther))
+	}
 }
 
 // TestTypeScriptURLIDNASpecRefusesMalformedLabels pins the IDNA rule where Node's own versions disagree: a malformed
@@ -399,7 +672,8 @@ func TestTypeScriptURLIDNASpecRefusesMalformedLabels(t *testing.T) {
 }
 
 // TestTypeScriptURLIDNAContextRules pins the rules that need a preceding code point: the capital-sigma fold, the
-// combining-mark order after lowercasing, and the Arabic-Indic digit class Node's versions disagree about. Found by
+// combining-mark order after lowercasing, and the Arabic-Indic digit class, which Node 24 refuses only as a raw label made of
+// nothing else (measured 2026-12-09; every case below is one). Found by
 // cleat-review's pairs probe, which the single-code-point sweep cannot replace (cleat#3898).
 func TestTypeScriptURLIDNAContextRules(t *testing.T) {
 	root := needToolchain(t)

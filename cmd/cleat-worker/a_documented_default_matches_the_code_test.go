@@ -50,7 +50,8 @@ const workerConfigDoc = "../../docs/reference/worker-config.md"
 // a heading style that changes, a table that grows a column, a file that moves
 // -- produces the same symptom: zero flags scanned and a comparison that agrees
 // with everything. An empty parse is what a clean run looks like, so the parse
-// has to assert its own size. 60 flags are documented today.
+// has to assert its own size. The floor is a sanity bound, not a census: re-derive
+// the current count with `grep -c '^### --' docs/reference/worker-config.md`.
 const documentedFloor = 55
 
 type docDefault struct {
@@ -68,9 +69,24 @@ func parseDocumentedDefaults(src string) []docDefault {
 	var pending string
 	var pendingLine int
 	var header []string
+	inGenerated := false
 
 	for i, line := range strings.Split(src, "\n") {
 		trimmed := strings.TrimSpace(line)
+
+		// The generated flag table is an index, not a section: it must never be
+		// read as the attribute table of a '### --flag' that lost its own.
+		if trimmed == flagTableBegin {
+			inGenerated, pending = true, ""
+			continue
+		}
+		if trimmed == flagTableEnd {
+			inGenerated = false
+			continue
+		}
+		if inGenerated {
+			continue
+		}
 
 		if strings.HasPrefix(trimmed, "### ") {
 			name := strings.TrimSpace(strings.TrimPrefix(trimmed, "### "))

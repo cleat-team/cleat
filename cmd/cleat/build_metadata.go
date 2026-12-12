@@ -36,7 +36,7 @@ import "github.com/cleat-team/cleat/wasm"
 // builds left wasm.Metadata.EntryPoints empty -- the same "cannot determine
 // entry point" failure #2096 fixed for Go, still live for the other three
 // SDKs, since none of them emit a `handle_`-prefixed export either.
-func nonGoMetadata(language, workflowName string, workflowVersion int, entryPoints []string) *wasm.Metadata {
+func nonGoMetadata(language, workflowName string, workflowVersion int, entryPoints []string, deps map[string]string, unknown []string) *wasm.Metadata {
 	// `cleat build` defaults --version to 1; guard anyway, because a
 	// non-positive value here fails Validate() at deploy time rather than
 	// here, which is the displacement this whole change is about.
@@ -50,5 +50,7 @@ func nonGoMetadata(language, workflowName string, workflowVersion int, entryPoin
 		MinCompatibleVersion: wasm.CurrentABIVersion,
 		Language:             language,
 		EntryPoints:          entryPoints,
+		PluginDeps:           deps,
+		PluginDepsUnknown:    unknown,
 	}
 }

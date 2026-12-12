@@ -18,6 +18,7 @@ func main() {
 	name := flag.String("name", "", "workflow name")
 	entries := flag.String("entries", "", "comma-separated entry point names")
 	language := flag.String("language", "javascript", "language label; the engine routes on it and accepts only the labels in engine.WasmtimeLanguages")
+	source := flag.String("source", "", "the workflow's entry .ts file; its plugin calls, and those of the files it imports, are recorded in the metadata (cleat#4526)")
 	pin := flag.String("pin", "", "JSON file describing the exact engine this module carries; stored as the custom section "+pinSection)
 	flag.Parse()
 	if *in == "" || *out == "" || *name == "" || *entries == "" {
@@ -36,6 +37,14 @@ func main() {
 		MinCompatibleVersion: 1,
 		Language:             *language,
 		EntryPoints:          names,
+	}
+	if *source != "" {
+		scan, err := scanTS(*source)
+		if err != nil {
+			fatal(err)
+		}
+		meta.PluginDeps = scan.Deps()
+		meta.PluginDepsUnknown = scan.UnknownSites()
 	}
 	if err := meta.Validate(); err != nil {
 		fatal(err)

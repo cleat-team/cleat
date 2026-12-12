@@ -582,6 +582,10 @@ type SuspendResult struct {
 	// NewRunID is the new workflow run ID when ContinueAsNew has been handled
 	// by the engine. Empty if not handled or if the suspend is for another reason.
 	NewRunID string
+
+	// EventWriteFailure is the first non-quota failure to persist a recorded event in this segment (cleat#4160), as text; empty when
+	// there was none. The worker counts it across suspensions (cleat#4167) and does not parse Reason to learn it.
+	EventWriteFailure string
 }
 
 // ExecutionResult holds the complete outcome of a workflow run.
@@ -739,7 +743,8 @@ type execSession struct {
 	cancelPollAt      int
 	cancelPollOrdinal int
 
-	// operatorRows holds the indices of the operator audit rows the eager skip has passed (operator_audit_rows.go). Atomic and copy-on-write because
+	// operatorRows holds the indices that are not guest steps: the operator audit rows the eager skip has passed, and a child-await pending record that was
+	// superseded past them (operator_audit_rows.go, cleat#4535, cleat#4728). Atomic and copy-on-write because
 	// callService reads it from goroutines that can start during replay.
 	operatorRows atomic.Pointer[[]int]
 

@@ -351,6 +351,7 @@ func (d Dialect) scanWorkflowInstanceExtra(row scanner, wf *WorkflowInstance) er
 	var tenantID sql.NullString
 	var errorCode, errorOp sql.NullString
 	var pendingTerminal sql.NullString
+	var writeFailureSuspends, pluginCheckReleases int64
 
 	if d == DialectMSSQL {
 		var inputStr string
@@ -358,7 +359,7 @@ func (d Dialect) scanWorkflowInstanceExtra(row scanner, wf *WorkflowInstance) er
 			&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status,
 			&inputStr, &wf.AssignedTo, &nextWakeAt,
 			&tenantID, &createdAt, &errorCode, &errorOp, &wf.Generation, &wf.Priority, &wf.TraceID,
-			&pendingTerminal,
+			&pendingTerminal, &writeFailureSuspends, &pluginCheckReleases,
 		); err != nil {
 			return err
 		}
@@ -368,12 +369,14 @@ func (d Dialect) scanWorkflowInstanceExtra(row scanner, wf *WorkflowInstance) er
 			&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status,
 			&wf.Input, &wf.AssignedTo, &nextWakeAt,
 			&tenantID, &createdAt, &errorCode, &errorOp, &wf.Generation, &wf.Priority, &wf.TraceID,
-			&pendingTerminal,
+			&pendingTerminal, &writeFailureSuspends, &pluginCheckReleases,
 		); err != nil {
 			return err
 		}
 	}
 	wf.PendingTerminalStatus = pendingTerminal.String
+	wf.WriteFailureSuspends = &writeFailureSuspends
+	wf.PluginCheckReleases = &pluginCheckReleases
 
 	if nextWakeAt.Valid {
 		wf.NextWakeAt = nextWakeAt.Time

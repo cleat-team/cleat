@@ -207,6 +207,26 @@ var tenantPredicateAllowlist = map[string]stmtExemption{
 		SQL:    "update workflow_instances set heartbeat_at = sysutcdatetime() where id = @p1 a",
 		Reason: scopedByCaller,
 	},
+	// cleat#4167: the event-write failure counter's two statements are fenced on (id, assigned_to, generation) exactly as heartbeatOnce is, and are called on the
+	// store the worker opened for the run's own tenant, so the caller scopes them for the same reason.
+	"event_write_failure_counter.go:noteEventWriteFailureOnce#b9c3e50bf527": {
+		SQL:    "declare @t table (n bigint); update workflow_instances set write_failure_suspe",
+		Reason: scopedByCaller,
+	},
+	"event_write_failure_counter.go:ClearEventWriteFailures#bad8b595e394": {
+		SQL:    "update workflow_instances set write_failure_suspends = 0 where id = @p1 and as",
+		Reason: scopedByCaller,
+	},
+	// cleat#4857: the plugin_check release counter's two statements are fenced on (id, assigned_to, generation) exactly as releaseWorkflowOnce and
+	// heartbeatOnce are, and are called on the store the worker opened for the run's own tenant, so the caller scopes them for the same reason.
+	"plugin_check_release_counter.go:releaseForPluginCheckOnce#3b3765ec7b62": {
+		SQL:    "update workflow_instances set status = case when pending_terminal_status is no",
+		Reason: scopedByCaller,
+	},
+	"plugin_check_release_counter.go:ClearPluginCheckReleases#82ff045c5c7a": {
+		SQL:    "update workflow_instances set plugin_check_releases = 0 where id = @p1 and ass",
+		Reason: scopedByCaller,
+	},
 	// cleat#2008: HeartbeatBatchFenced replaced BatchHeartbeat at the
 	// worker's one heartbeat-loop call site, and carries the same exemption
 	// for the same reason -- see the doc comment on HeartbeatBatchFenced in
@@ -396,11 +416,13 @@ var tenantPredicateAllowlist = map[string]stmtExemption{
 	// Digest moved when cleat#3623 added key_id to the projection, so the middleware can record
 	// WHICH key authenticated a request. Same statement, same reason (mustNotScope), text only. The
 	// engine store's function is now ResolveAPIKey: ResolveTenantFromAPIKey answers through it.
-	"tenant_store.go:resolveAPIKeyStmt#e27b83837841": {
+	// Moved again when cleat#4514 added the four act_on_behalf grant columns to the projection; same statement,
+	// same reason, text only. The function is now ResolveAPIKeyGrant, which ResolveAPIKey answers through.
+	"tenant_store.go:resolveAPIKeyStmt#e197638c4742": {
 		SQL:    "select lower(convert(nvarchar(36), tenant_id)), lower(convert(nvarchar(36), ke",
 		Reason: mustNotScope,
 	},
-	"mssql_deployment.go:ResolveAPIKey#e27b83837841": {
+	"mssql_deployment.go:ResolveAPIKeyGrant#e197638c4742": {
 		SQL:    "select lower(convert(nvarchar(36), tenant_id)), lower(convert(nvarchar(36), ke",
 		Reason: mustNotScope,
 	},

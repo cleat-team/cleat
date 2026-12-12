@@ -54,13 +54,20 @@ impl Saga {
                     let mut comp_errs: Vec<String> = Vec::new();
                     for &j in completed.iter().rev() {
                         if let Err(ce) = (self.steps[j].compensate)(h) {
-                            comp_errs.push(format!("compensation cleanup failed for step '{}': {}", self.steps[j].name, ce));
+                            comp_errs.push(format!(
+                                "compensation cleanup failed for step '{}': {}",
+                                self.steps[j].name, ce
+                            ));
                         }
                     }
                     if comp_errs.is_empty() {
                         return Err(e);
                     }
-                    return Err(format!("{} (forward error; compensation cleanup errors: {})", e, comp_errs.join("; ")));
+                    return Err(format!(
+                        "{} (forward error; compensation cleanup errors: {})",
+                        e,
+                        comp_errs.join("; ")
+                    ));
                 }
             }
         }
@@ -97,15 +104,22 @@ mod tests {
         let compensated_comp = compensated.clone();
 
         let saga = Saga::new()
-            .add_step("step1", |_h| Ok("result1".to_string()), move |_h| {
-                compensated_comp.store(true, Ordering::SeqCst);
-                Ok(())
-            })
+            .add_step(
+                "step1",
+                |_h| Ok("result1".to_string()),
+                move |_h| {
+                    compensated_comp.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            )
             .add_step("step2", |_h| Err("step2 failed".to_string()), |_h| Ok(()));
 
         let result = saga.run(&HostCalls);
         assert!(result.is_err());
-        assert!(compensated.load(Ordering::SeqCst), "step1 should have been compensated");
+        assert!(
+            compensated.load(Ordering::SeqCst),
+            "step1 should have been compensated"
+        );
     }
 
     // Test 3: Multi-step ordering — verify LIFO compensation order
@@ -121,27 +135,39 @@ mod tests {
         let c3 = order.clone();
 
         let saga = Saga::new()
-            .add_step("step1", move |_h| {
-                f1.lock().unwrap().push("forward1");
-                Ok("result1".to_string())
-            }, move |_h| {
-                c1.lock().unwrap().push("compensate1");
-                Ok(())
-            })
-            .add_step("step2", move |_h| {
-                f2.lock().unwrap().push("forward2");
-                Ok("result2".to_string())
-            }, move |_h| {
-                c2.lock().unwrap().push("compensate2");
-                Ok(())
-            })
-            .add_step("step3", move |_h| {
-                f3.lock().unwrap().push("forward3");
-                Err("step3 failed".to_string())
-            }, move |_h| {
-                c3.lock().unwrap().push("compensate3");
-                Ok(())
-            });
+            .add_step(
+                "step1",
+                move |_h| {
+                    f1.lock().unwrap().push("forward1");
+                    Ok("result1".to_string())
+                },
+                move |_h| {
+                    c1.lock().unwrap().push("compensate1");
+                    Ok(())
+                },
+            )
+            .add_step(
+                "step2",
+                move |_h| {
+                    f2.lock().unwrap().push("forward2");
+                    Ok("result2".to_string())
+                },
+                move |_h| {
+                    c2.lock().unwrap().push("compensate2");
+                    Ok(())
+                },
+            )
+            .add_step(
+                "step3",
+                move |_h| {
+                    f3.lock().unwrap().push("forward3");
+                    Err("step3 failed".to_string())
+                },
+                move |_h| {
+                    c3.lock().unwrap().push("compensate3");
+                    Ok(())
+                },
+            );
 
         let result = saga.run(&HostCalls);
         assert!(result.is_err());
@@ -156,7 +182,11 @@ mod tests {
     #[test]
     fn test_saga_error_in_compensation() {
         let saga = Saga::new()
-            .add_step("step1", |_h| Ok("ok".to_string()), |_h| Err("compensation failed".to_string()))
+            .add_step(
+                "step1",
+                |_h| Ok("ok".to_string()),
+                |_h| Err("compensation failed".to_string()),
+            )
             .add_step("step2", |_h| Err("forward failed".to_string()), |_h| Ok(()));
 
         let result = saga.run(&HostCalls);

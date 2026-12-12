@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 //
 // THE GUARD (seven copies, one rule): a pending await_child, await_promise or await_all_children row is reopened only when the NEXT step is not an update_received. Narrow on
 // purpose, because the broader "only while it is the last row" would drop a case the engine documents as legitimate and the store accepts today: a pending row with a defer
-// drain's own records behind it (OverPending, cleat#3429; TestAnAnswerOverAPendingChildRowWithADeferDrainsRecordsBehindItStillLands). Only this change's delivery path puts an
+// drain's own records behind it (OverPending, cleat#3429; TestAnAnswerOverAPendingChildRowWithADeferDrainsRecordsBehindItLandsAndBreaksTheChainAtTheNextStep). Only this change's delivery path puts an
 // update_received directly behind a pending row: a pending row suspends the guest, and a defer drain refuses fresh polls, so a drain never records one.
 //
 // What each test below covers, and which copy each one reaches, is in its own comment.
@@ -288,7 +289,7 @@ func TestTheAdaptiveBatchFlusherRefusesAStrayAnswerOverTheStaleEmptyChildRowAndS
 // THE DRAIN CASE, measured before the guard changes (cleat-review2's first condition on #4536): a pending child row with a defer drain's OWN records behind it is a state the
 // engine documents as legitimate (step_dispatcher.go, OverPending: "a defer drain's own records (cleat#3429)"), so a guard that refused every reopen with a row behind it would drop its
 // answer. The record behind it here is the shape a drain writes: a call stamped InDeferPhase. The answer over the pending row must land.
-func TestAnAnswerOverAPendingChildRowWithADeferDrainsRecordsBehindItStillLands(t *testing.T) {
+func TestAnAnswerOverAPendingChildRowWithADeferDrainsRecordsBehindItLandsAndBreaksTheChainAtTheNextStep(t *testing.T) {
 	eachDialectDB(t, func(t *testing.T, d testutil.Dialect, db *sql.DB, store WorkflowStore) {
 		ctx := context.Background()
 		wfID := uniqueRunID("drain-behind-" + string(d))
@@ -312,9 +313,14 @@ func TestAnAnswerOverAPendingChildRowWithADeferDrainsRecordsBehindItStillLands(t
 			t.Fatalf("answering over the pending row: %v", err)
 		}
 		got := staleChildRow(t, store, wfID, 0)
-		t.Logf("drain case: step 0 response %q; verify after: %v", got.Response, cv.VerifyWorkflowEvents(ctx, wfID))
+		verr := cv.VerifyWorkflowEvents(ctx, wfID)
 		if got.Response != `{"ok":true}` {
 			t.Errorf("the answer over a pending child row with a defer drain's record behind it did not land: response %q", got.Response)
+		}
+		// Measured on PostgreSQL, MySQL and SQL Server (cleat#4537): the answer lands and the chain breaks at the row behind it. A real run reaches this shape
+		// (a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go).
+		if verr == nil || !strings.Contains(verr.Error(), "step 1:") {
+			t.Errorf("want the chain broken at step 1 (the row behind the answered one), got verify=%v. If it verifies now, the defect is fixed: rename this test", verr)
 		}
 	})
 }

@@ -110,7 +110,7 @@ class ChildWorkflow(Generic[T]):
         if self.run_id is None:
             raise RuntimeError("ChildWorkflow.await_result() called before start()")
         result_json = h.await_child(self.run_id)
-        result: T = json.loads(result_json)  # type: ignore[assignment]
+        result: T = json.loads(result_json)
         return result
 
 
@@ -348,6 +348,8 @@ class Saga(Generic[SagaResultT]):
         if terminal_exceptions is None:
             terminal_exceptions = ()
         all_terminal = self._terminal_exceptions + terminal_exceptions
+        # Hoisted so the except clause names one tuple of exception classes.
+        catchable: tuple[type[BaseException], ...] = (*all_terminal, TerminalError)
 
         results: list[SagaStepResult] = []
         completed: list[SagaStep[Any]] = []
@@ -364,7 +366,7 @@ class Saga(Generic[SagaResultT]):
                     )
                 )
                 completed.append(step)
-            except (*all_terminal, TerminalError) as exc:
+            except catchable as exc:
                 # Terminal error: compensate and re-raise.
                 results.append(
                     SagaStepResult(

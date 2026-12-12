@@ -124,7 +124,7 @@ func OpenTestDB(t *testing.T, dialect plugin.Dialect, connStr string) (*sql.DB, 
 // failure committed.
 //
 // On SQL Server that was not a window, it was permanent. 001 cannot re-run
-// against a database that already carries migration 031: 031 adds
+// against a database that already carries the later migrations: 003_procedures.sql adds
 // TenantFilter_Promises, which 001 predates and so does not drop, and which
 // holds a hard dependency on dbo.fn_tenant_filter -- so the CREATE OR ALTER
 // FUNCTION fails with "Cannot ALTER 'dbo.fn_tenant_filter' because it is being
@@ -166,7 +166,7 @@ func runCoreMigrations(ctx context.Context, db *sql.DB, dialect plugin.Dialect, 
 	//
 	// The hand-rolled loop re-applied EVERY migration file on every call, which
 	// is what IMPROVEMENT-PLAN 3.237 is about: migrations/mssql/001_schema.sql
-	// cannot be applied twice once migration 031 exists, because 031 adds
+	// cannot be applied twice once the later migrations exist, because 003_procedures.sql adds
 	// TenantFilter_Promises -- schemabound to dbo.fn_tenant_filter, and not in
 	// 001's drop list, since 001 predates it. So the CREATE OR ALTER FUNCTION
 	// fails and TestPluginCalls_MultiDB/mssql fails for anyone whose database

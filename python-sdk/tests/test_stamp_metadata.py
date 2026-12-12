@@ -110,7 +110,7 @@ def test_inject_and_read_metadata_round_trips_on_a_real_component_binary():
         "plugin_deps": {},
         "child_binding_policy": "",
         "sdk_language": "python",
-        "sdk_version": "0.7.0",
+        "sdk_version": "0.7.1",
         "created_at": "2026-10-01T00:00:00Z",
         "language": "python",
         "entry_points": ["call_all_plugins"],
@@ -169,6 +169,7 @@ def _metadata_args(**overrides):
         "child_binding_policy": None,
         "language": None,
         "entry_points": None,
+        "source": None,  # cleat#4526: the entry file whose plugin calls are scanned
     }
     base.update(overrides)
     return argparse.Namespace(**base)

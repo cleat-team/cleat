@@ -27,6 +27,7 @@ type fakeKeys struct {
 	gotTenant                         uuid.UUID
 	gotDesc                           string
 	gotExpires                        *time.Time
+	gotGrant                          *auth.OnBehalfGrant
 	gotKey                            uuid.UUID
 	gotForce                          bool
 	mintErr, listErr, revokeErr       error
@@ -36,10 +37,10 @@ type fakeKeys struct {
 
 var testKeyID = uuid.MustParse("dddddddd-0000-4000-8000-000000000004")
 
-func (f *fakeKeys) MintKey(_ context.Context, tid uuid.UUID, desc string, exp *time.Time) (auth.TenantKey, string, error) {
+func (f *fakeKeys) MintKey(_ context.Context, tid uuid.UUID, desc string, exp *time.Time, grant *auth.OnBehalfGrant) (auth.TenantKey, string, error) {
 	f.mintCalls++
-	f.gotTenant, f.gotDesc, f.gotExpires = tid, desc, exp
-	return auth.TenantKey{KeyID: testKeyID, Description: desc, CreatedAt: time.Now().UTC(), ExpiresAt: exp}, "cleat_sk_minted_secret", f.mintErr
+	f.gotTenant, f.gotDesc, f.gotExpires, f.gotGrant = tid, desc, exp, grant
+	return auth.TenantKey{KeyID: testKeyID, Description: desc, CreatedAt: time.Now().UTC(), ExpiresAt: exp, OnBehalf: grant}, "cleat_sk_minted_secret", f.mintErr
 }
 func (f *fakeKeys) ListKeys(_ context.Context, tid uuid.UUID) ([]auth.TenantKey, error) {
 	f.listCalls++

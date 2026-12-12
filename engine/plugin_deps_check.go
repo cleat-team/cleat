@@ -8,7 +8,7 @@ package engine
 // never installed anywhere, and it does not fail across a rolling restart or a maintenance
 // window. It says nothing about versions or about whether a worker carrying the plugin is up
 // now: the claiming worker still checks its own loaded set and versions at claim time
-// (checkPluginDeps in cmd/cleat-worker), and that stays the backstop. So a pass here is advisory
+// (pluginDepProblems in cmd/cleat-worker), and that stays the backstop. So a pass here is advisory
 // at write time, and the claim-time release is what actually decides whether a run can proceed.
 //
 // Two declarations are read. The worker enforces the WASM binary's embedded plugin_deps, and

@@ -965,7 +965,7 @@ func TestMSSQLStore_GetActiveInstanceCountsByVersion_BeginTxError(t *testing.T) 
 func TestMSSQLStore_ResolveTenantFromAPIKey(t *testing.T) {
 	expectedUUID := uuid.New()
 	db := newMockDBForPostgres(t, []mockRowsResult{
-		{match: "FROM admin.tenant_api_keys", data: [][]driver.Value{{expectedUUID.String(), uuid.New().String()}}},
+		{match: "FROM admin.tenant_api_keys", data: [][]driver.Value{{expectedUUID.String(), uuid.New().String(), nil, nil, nil, nil}}},
 	}, nil)
 	defer db.Close()
 
@@ -984,7 +984,7 @@ func TestMSSQLStore_ResolveTenantFromAPIKey(t *testing.T) {
 func TestMSSQLStore_ResolveAPIKey_ReturnsTheKeyIDBesideTheTenant(t *testing.T) {
 	tenant, key := uuid.New(), uuid.New()
 	db := newMockDBForPostgres(t, []mockRowsResult{
-		{match: "FROM admin.tenant_api_keys", data: [][]driver.Value{{tenant.String(), key.String()}}},
+		{match: "FROM admin.tenant_api_keys", data: [][]driver.Value{{tenant.String(), key.String(), nil, nil, nil, nil}}},
 	}, nil)
 	defer db.Close()
 

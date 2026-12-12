@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +25,9 @@ import (
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/internal/jsonschema"
 	"github.com/cleat-team/cleat/plugin"
+	"github.com/cleat-team/cleat/plugins/oauthprovider"
 	"github.com/cleat-team/cleat/wasm"
+	"github.com/google/uuid"
 	"golang.org/x/time/rate"
 )
 
@@ -87,6 +90,10 @@ type apiServer struct {
 	// base64 inside JSON. 0 means the default, definitionMaxBodySize (cleat#4400).
 	maxDefinitionBodySize int64
 	db                    *sql.DB
+
+	// subjectVerifier verifies X-Cleat-Subject-Token (cleat#4514 S3). nil when the oauth-provider plugin is
+	// not loaded and healthy, which the handlers answer 501.
+	subjectVerifier subjectTokenVerifier
 
 	// queryStateSearchWindow is how many of a tenant's most recent runs a published-state search examines
 	// on a deployment that seals query_state (cleat#3775). 0 refuses that search, naming the flag.
@@ -1706,6 +1713,17 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 	if s.refuseIfInternalRun(w, r, st, id, "not found") {
 		return
 	}
+	// The caller this request authenticated as, as the opaque document the store records on the request
+	// row and the poll copies onto the event (cleat#4514, design rows 4 and 13). "" when the edge resolved
+	// no subject -- today's behaviour, which writes no column.
+	//
+	// RESOLVED HERE, before the body is decoded and before the signal-auth check and both idempotency paths:
+	// a request whose X-Cleat-Subject-Token is present and bad must never reach a delivery or a replay
+	// answer as the service key (row 13). With no header this is requestCaller, exactly as before.
+	caller, ok := s.requestCallerFor(w, r, st)
+	if !ok {
+		return
+	}
 	var req struct {
 		SignalName string `json:"signal_name"`
 		Payload    string `json:"payload"`
@@ -1718,10 +1736,6 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	payload := req.Payload
-	// The caller this request authenticated as, as the opaque document the store records on the
-	// request row and the poll copies onto the event (cleat#4514, design row 4). "" when the edge
-	// resolved no subject -- today's behaviour, which writes no column.
-	caller := requestCaller(r.Context())
 	// Check signal authorization for HTTP API callers.
 	// External callers have no defName; they must be allowed via "*" wildcard.
 	if s.worker.requireSignalAuth != nil && *s.worker.requireSignalAuth {
@@ -1776,6 +1790,7 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 			s.writeStoreError(w, r, err)
 			return
 		}
+		s.worker.wakeIdleDispatch() // the store accepted the signal: a suspended wait is claimed now, not at the next idle rung (cleat#4507)
 		// 200 either way, and `status` says only WHAT HAPPENED. It used to
 		// also carry whether this was a retry -- "already_delivered" -- which
 		// welded two questions into one field: a caller wanting the outcome had
@@ -1804,6 +1819,7 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 		s.writeStoreError(w, r, err)
 		return
 	}
+	s.worker.wakeIdleDispatch() // the store accepted the signal: a suspended wait is claimed now, not at the next idle rung (cleat#4507)
 	// Keyless: no token, so nothing to replay -- the caller keeps the right to
 	// send the same signal deliberately twice. The flag is still present and
 	// false, because "this is not a replay" is an answer and an absent field is
@@ -1827,6 +1843,179 @@ func requestCaller(ctx context.Context) string {
 		return ""
 	}
 	return engine.Caller{Subject: sub}.Document()
+}
+
+// subjectTokenHeader carries an end user's token on a request made with a key that holds an act_on_behalf
+// grant (docs/design/attested-actor.md row 10).
+const subjectTokenHeader = "X-Cleat-Subject-Token" //nolint:gosec // G101: the name of an HTTP header, not a credential; the token arrives as the header's value and is never held in source.
+
+// subjectTokenVerifier is what the handlers need to verify that token. The oauth-provider plugin
+// implements it, and it is asserted over the loaded plugins at startup (subjectTokenVerifierFrom), so the
+// worker names no plugin and the plugin imports nothing of the worker.
+type subjectTokenVerifier interface {
+	VerifySubjectToken(ctx context.Context, rawToken string, g oauthprovider.SubjectTokenGrant,
+		allowHost func(context.Context, string) (bool, error)) (oauthprovider.VerifiedSubject, error)
+}
+
+var _ subjectTokenVerifier = (*oauthprovider.Plugin)(nil)
+
+// subjectTokenVerifierFrom returns the first healthy loaded plugin that can verify subject tokens, or nil.
+// nil is the answer 501 gives: the oauth-provider plugin is not loaded or did not start.
+func subjectTokenVerifierFrom(plugList []*plugin.LoadedPlugin) subjectTokenVerifier {
+	for _, lp := range plugList {
+		if lp == nil || lp.Plugin == nil || !lp.Healthy {
+			continue
+		}
+		if v, ok := lp.Plugin.(subjectTokenVerifier); ok {
+			return v
+		}
+	}
+	return nil
+}
+
+// subjectTokenAllowHost is the egress pre-check for tenant, handed to the verifier. It is asked about the
+// issuer host before any discovery request and about the JWKS host before any JWKS request, so a host the
+// tenant has not allowed starts no fetch at all (docs/operations/egress-policy.md, "Verifying an
+// on-behalf-of token"). In order:
+//
+//  1. an IP-literal host is refused outright. That is stricter than the dial guard's floor, which refuses
+//     only denied ranges; an OIDC issuer is a name, and the grant's issuer is refused as an IP at mint;
+//  2. the operator's list (--egress-allow-host), which the guard's operator hook applies, nil or empty
+//     meaning unset and permitting;
+//  3. the tenant's list, from the same TenantEgressStore the dial guard reads.
+//
+// (2) and (3) are the dial guard's two allowlist layers; the dial guard still runs on the fetch itself, as
+// the second layer. A nil worker or a nil store denies, as the guest guard does. A read error is returned,
+// never swallowed: the verifier answers it 503, which blames no token.
+func (s *apiServer) subjectTokenAllowHost(tenant uuid.UUID) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, host string) (bool, error) {
+		if _, err := netip.ParseAddr(host); err == nil {
+			return false, nil
+		}
+		w := s.worker
+		if w == nil || w.egressAllow == nil {
+			return false, nil
+		}
+		// operatorAllowFunc returns a NIL func for an unset list, which means allow: never call it.
+		if operator := operatorAllowFunc(w.operatorEgress); operator != nil {
+			ok, err := operator(ctx, host)
+			if err != nil || !ok {
+				return false, err
+			}
+		}
+		list, err := w.egressAllow.For(ctx, tenant.String())
+		if err != nil {
+			return false, err
+		}
+		return list.Permits(host), nil
+	}
+}
+
+// requestCallerFor is requestCaller plus design row 13: the caller document for a request that may carry
+// X-Cleat-Subject-Token. It writes the refusal and returns ok=false, or returns the caller to record.
+//
+// With no header it is requestCaller(ctx) exactly, with or without a grant. With the header, in order
+// (authorisation, then capability, then the token, so a key that is not authorised never reaches a fetch
+// and a store that cannot record the subject never triggers one):
+//
+//	no grant on the context (no key resolved, --require-auth=false, or a key with no grant)   403
+//	a grant but no tenant on the context (cannot happen through the middleware; fails closed)  403
+//	the store cannot record a caller, or no verifier is registered                             501
+//	an empty header, or more than one value                                                    401
+//	the verifier: unavailable 501; rejected or egress-denied 401; unverifiable 503 (+Retry-After)
+//	verified                                                                                   {"sub":<key>,"obo":{...}}
+func (s *apiServer) requestCallerFor(w http.ResponseWriter, r *http.Request, st engine.WorkflowStore) (string, bool) {
+	ctx := r.Context()
+	values := r.Header.Values(subjectTokenHeader)
+	if len(values) == 0 {
+		return requestCaller(ctx), true
+	}
+	grant, ok := auth.OnBehalfGrantFromContext(ctx)
+	if !ok {
+		s.writeError(w, http.StatusForbidden, "this request's API key holds no act_on_behalf grant")
+		return "", false
+	}
+	tid, ok := auth.TenantIDFromContext(ctx)
+	if !ok || tid == uuid.Nil {
+		s.writeError(w, http.StatusForbidden, "this request's API key holds no act_on_behalf grant")
+		return "", false
+	}
+	if _, ok := st.(engine.CallerRecordingStore); !ok || s.subjectVerifier == nil {
+		s.writeError(w, http.StatusNotImplemented, "this worker cannot verify a subject token")
+		return "", false
+	}
+	// A header that is present but empty, or sent twice, is never read as "no header": that would let a
+	// bad one proceed as the service key.
+	raw := ""
+	if len(values) == 1 {
+		raw = strings.TrimSpace(values[0])
+	}
+	if raw == "" {
+		s.writeError(w, http.StatusUnauthorized, "the "+subjectTokenHeader+" header must carry exactly one token")
+		return "", false
+	}
+	vs, err := s.subjectVerifier.VerifySubjectToken(ctx, raw, oauthprovider.SubjectTokenGrant{
+		Tenant: tid.String(), Issuer: grant.Issuer, Audience: grant.Audience, MaxAge: grant.MaxAge,
+	}, s.subjectTokenAllowHost(tid))
+	if err != nil {
+		// The body names the class and nothing else: never the token, a claim, or the IdP's text.
+		switch {
+		case errors.Is(err, oauthprovider.ErrSubjectTokenUnavailable):
+			s.writeError(w, http.StatusNotImplemented, "this worker cannot verify a subject token")
+		case errors.Is(err, oauthprovider.ErrSubjectTokenEgressDenied):
+			s.writeError(w, http.StatusUnauthorized, "the subject token's issuer or key host is not on this tenant's egress allowlist")
+		case errors.Is(err, oauthprovider.ErrSubjectTokenRejected):
+			s.writeError(w, http.StatusUnauthorized, "the subject token was not accepted")
+		default: // Unverifiable, or anything unforeseen: it blames no token
+			slog.Warn("subject token: cannot be verified now", "tenant_id", tid, "error", err)
+			var retry *oauthprovider.SubjectTokenRetryError
+			if errors.As(err, &retry) {
+				secs := int((retry.After + time.Second - 1) / time.Second)
+				if secs < 1 {
+					secs = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+			}
+			s.writeError(w, http.StatusServiceUnavailable, "the subject token cannot be verified right now")
+		}
+		return "", false
+	}
+	subject, _ := auth.SubjectFromContext(ctx)
+	doc := onBehalfCallerDocument(subject, vs)
+	if doc == "" {
+		s.writeError(w, http.StatusUnauthorized, "the subject token was not accepted")
+		return "", false
+	}
+	return doc, true
+}
+
+// onBehalfCallerDocument is the caller document for a verified subject acting through a key:
+// {"sub":"<key subject>","obo":{"iss":"<issuer>","sub":"<subject>"}} (design row 4). The engine reads the
+// caller as opaque text, so the nested object needs no engine change. It returns "" if any of the three is
+// empty or contains a NUL, the guard engine.Caller.Document applies: a NUL cannot be held by a PostgreSQL
+// text value, and "" records no caller rather than failing.
+//
+// "sub" is the FIRST key, deliberately: a reader that finds a field by searching the document text for
+// `"sub":` (as the Rust SDK does for the envelope's fields) reads the key's subject, not the end user's,
+// which sits inside "obo".
+func onBehalfCallerDocument(subject string, v oauthprovider.VerifiedSubject) string {
+	for _, f := range []string{subject, v.Issuer, v.Subject} {
+		if f == "" || strings.ContainsRune(f, 0) {
+			return ""
+		}
+	}
+	type obo struct {
+		Iss string `json:"iss"`
+		Sub string `json:"sub"`
+	}
+	b, err := json.Marshal(struct {
+		Sub string `json:"sub"`
+		Obo obo    `json:"obo"`
+	}{Sub: subject, Obo: obo{Iss: v.Issuer, Sub: v.Subject}})
+	if err != nil { // unreachable for string fields
+		return ""
+	}
+	return string(b)
 }
 
 // noteSignalAudit notes what the audit row can be joined on: the signal row's id and the run it was
@@ -2876,6 +3065,15 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	// Authorisation before workflow state (cleat#4514, design row 13): a request whose X-Cleat-Subject-Token
+	// is present is answered for the token before it is answered for the state of the workflow, so the
+	// state is not disclosed to a caller whose subject was not verified. With no header this is
+	// requestCaller and nothing here changes. It is resolved ONCE, here, and used at the create below.
+	caller, ok := s.requestCallerFor(w, r, st)
+	if !ok {
+		return
+	}
+
 	// Refuse an update against a workflow that has already finished, cleat#910.
 	//
 	// An update is delivered at a dispatch point inside a segment. A terminal
@@ -3008,8 +3206,7 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 	// one is accepted the moment that one is answered.
 	// Record who made the request (cleat#4514, design rows 2 and 4), and get back the request id the
 	// audit row is joined on (design row 7). A store that cannot record a caller is asked the old way
-	// and notes nothing: nothing it returns names the row.
-	caller := requestCaller(r.Context())
+	// and notes nothing: nothing it returns names the row. caller was resolved above, with the header.
 	requestID := ""
 	if cs, ok := st.(engine.CallerRecordingStore); ok {
 		var cErr error

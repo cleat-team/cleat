@@ -26,7 +26,7 @@ class ApprovalRequest:
 
 
 @cleat_entry("approval_workflow")
-def approval_workflow(h: HostCalls, request: ApprovalRequest) -> str:
+def approval_workflow(h: HostCalls, request: ApprovalRequest) -> dict:
     """Wait for an "approve" update, then finish."""
     h.log(f"Starting approval workflow for task {request.task_id}")
     decision: dict = {}
@@ -56,8 +56,8 @@ def approval_workflow(h: HostCalls, request: ApprovalRequest) -> str:
         if decision:
             break
         if not h.await_signals(["cancel"], WAIT_SECONDS).timed_out:
-            return json.dumps({"status": "cancelled", "task_id": request.task_id})
+            return {"status": "cancelled", "task_id": request.task_id}
     if not decision:
-        return json.dumps({"status": "timed_out", "task_id": request.task_id})
+        return {"status": "timed_out", "task_id": request.task_id}
     status = "approved" if decision["approved"] else "rejected"
-    return json.dumps({"status": status, "task_id": request.task_id, **decision})
+    return {"status": status, "task_id": request.task_id, **decision}

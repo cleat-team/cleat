@@ -16,6 +16,7 @@ cmd/cleat	TestBuildRefusesAnEntryPointsManifestMismatch	1
 cmd/cleat	TestBuildRefusesTheOldMapShapedManifest	1
 cmd/cleat	TestBuildStillAcceptsTheDocumentedOrder	1
 cmd/cleat	TestCLIDeployUnderAPublishedLibraryPrefixIsRefused	1
+cmd/cleat	TestCleatVetLangTSIsRegistered	1
 cmd/cleat	TestDeployDryRunNeedsNoDatabaseAndExitsZero	1
 cmd/cleat	TestDeployReadsSchemaSidecar	1
 cmd/cleat	TestDeployUnderTheAppRoleSetsTenantContext	1
@@ -159,6 +160,8 @@ cmd/cleat-worker	newPostgresRotationRig	1
 cmd/cleat-worker	newRealWorkerEnv	1
 cmd/cleat-worker	newSignalAuthStore	1
 cmd/cleat-worker	newUpdateStateEnv	1
+cmd/cleat-worker	privateMSSQLWorkerRig	1
+cmd/cleat-worker	privateMySQLWorkerDB	1
 cmd/cleat-worker	requireShutdownTestDB	1
 cmd/cleatctl	TestAPythonFixtureWorkflowDeploysWithASchema	2
 cmd/cleatctl	TestAuditVerifyExitStatusesAreDistinct	1
@@ -182,6 +185,7 @@ engine	TestAReclaimWindowPast24DaysDoesNotOverflowOnMSSQLStaleHolderReaper	2
 engine	TestAScheduleTimeReachesPast2038AndIsDueExactlyOnAnyMySQLSession	1
 engine	TestASignalLandingAfterTheLastRecheckIsNotLostWhenTheHoldIsSentBack	1
 engine	TestASignalToAForeignOrNonexistentTargetReportsOneOutcome	1
+engine	TestATrappedComponentInstanceCannotBeReEntered	2
 engine	TestAnInvisibleRowIsNotAMissingRow	1
 engine	TestAnUpdatePayloadReadsBackTheSameOnEveryDialect	1
 engine	TestAnUpdateResultReadsBackTheSameOnEveryDialect	1
@@ -331,9 +335,10 @@ engine	adminLoginStores	1
 engine	bootstrapScratchDB	1
 engine	buildFixtureWasm	1
 engine	buildJavaWasm	2
-engine	buildPythonClaimWasm	1
+engine	buildPythonGuestWasm	1
 engine	buildRustWasm	2
 engine	buildStaleComponent	1
+engine	eachRealStore	1
 engine	emptyScratchDB	1
 engine	forEachBackend	1
 engine	mssqlDropTenantDB	2

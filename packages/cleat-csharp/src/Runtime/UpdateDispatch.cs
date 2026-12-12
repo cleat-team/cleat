@@ -29,8 +29,20 @@ internal enum UpdateEnvelopeKind
 internal static class UpdateEnvelope
 {
     internal static UpdateEnvelopeKind TryDecode(string raw, out string name, out string requestId, out string payload)
+        => TryDecode(raw, out name, out requestId, out payload, out _);
+
+    /// <summary>
+    /// As the four-argument overload, and also the caller (cleat#4514): <c>(Subject, Document)</c> when the envelope carries a
+    /// <c>caller</c> that is a JSON OBJECT, else null. <c>null</c>, an array, a string and a number are not a caller. The subject is
+    /// <c>sub</c> when that is a string that decodes, and "" otherwise. The document is <see cref="JsonElement.GetRawText"/>, the
+    /// source text of the object and not a re-encoding of it. A caller never decides whether the delivery decodes.
+    /// <c>TryGetProperty</c> takes the last of a duplicated key, as Go and Python do.
+    /// </summary>
+    internal static UpdateEnvelopeKind TryDecode(
+        string raw, out string name, out string requestId, out string payload, out (string Subject, string Document)? caller)
     {
         name = requestId = payload = "";
+        caller = null;
         if (string.IsNullOrEmpty(raw)) return UpdateEnvelopeKind.None;
         JsonDocument doc;
         try { doc = JsonDocument.Parse(raw); }
@@ -50,6 +62,18 @@ internal static class UpdateEnvelope
             requestId = requestValue;
             // A payload that is absent or not a string is the empty payload, as Python reads it.
             payload = root.TryGetProperty("payload", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "";
+            if (root.TryGetProperty("caller", out var c) && c.ValueKind == JsonValueKind.Object)
+            {
+                var subject = "";
+                if (c.TryGetProperty("sub", out var sub) && sub.ValueKind == JsonValueKind.String)
+                {
+                    // GetString throws InvalidOperationException on a lone-surrogate escape ("\ud800"), which the engine accepts as
+                    // valid JSON. Such a subject is "", and the caller stays one: a value in the caller must not fail the delivery.
+                    try { subject = sub.GetString() ?? ""; }
+                    catch (InvalidOperationException) { subject = ""; }
+                }
+                caller = (subject, c.GetRawText());
+            }
             return UpdateEnvelopeKind.Update;
         }
     }
@@ -78,6 +102,9 @@ internal sealed class UpdateHandlers
     private readonly Dictionary<string, (Func<string, JsonResult?> Handler, Func<string, bool>? Validator)> _handlers = new();
     private bool _dispatching;
 
+    /// <summary>The caller of the update whose validator or handler is running, or null (cleat#4514).</summary>
+    internal (string Subject, string Document)? Caller { get; private set; }
+
     internal void Register(string name, Func<string, JsonResult?> handler, Func<string, bool>? validator)
         => _handlers[name] = (handler, validator);
 
@@ -97,15 +124,27 @@ internal sealed class UpdateHandlers
         {
             while (true)
             {
-                if (UpdateEnvelope.TryDecode(poll(), out var name, out var requestId, out var payload) != UpdateEnvelopeKind.Update)
+                if (UpdateEnvelope.TryDecode(poll(), out var name, out var requestId, out var payload, out var caller) != UpdateEnvelopeKind.Update)
                     return;
-                Run(name, payload, requestId, complete);
+                Run(name, payload, requestId, caller, complete);
             }
         }
         finally { _dispatching = false; }
     }
 
-    private void Run(string name, string payload, string requestId, Action<string, string, string> complete)
+    private void Run(string name, string payload, string requestId, (string Subject, string Document)? caller, Action<string, string, string> complete)
+    {
+        // Set only when the delivery has a caller, as Go does: an unconditional set would write null for a caller-less delivery and hide a
+        // clear that did not run. The finally clears it on every exit, the early returns and a stop included.
+        try
+        {
+            if (caller is { } c) Caller = c;
+            RunCore(name, payload, requestId, complete);
+        }
+        finally { Caller = null; }
+    }
+
+    private void RunCore(string name, string payload, string requestId, Action<string, string, string> complete)
     {
         if (!_handlers.TryGetValue(name, out var entry))
         {

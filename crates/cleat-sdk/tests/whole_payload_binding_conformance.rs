@@ -76,7 +76,8 @@ fn an_absent_field_is_refused() {
 /// where every payload is refused.
 #[test]
 fn a_present_field_binds_its_value() {
-    let got: Required = serde_json::from_str(r#"{"note":"hi"}"#).expect("a present field must bind");
+    let got: Required =
+        serde_json::from_str(r#"{"note":"hi"}"#).expect("a present field must bind");
     assert_eq!(got.note, "hi");
 }
 

@@ -105,7 +105,7 @@ func applyWorkflowFilters(qb *QueryBuilder, d Dialect, filter WorkflowFilter, id
 		// indexable as its WORST branch, so ORing input and result -- JSONB
 		// cast to text, which no index covers -- forced a sequential scan over
 		// the whole filter. It dragged down error_msg with it, which has had a
-		// pg_trgm GIN index since migration 033 and could never be used from
+		// pg_trgm GIN index (migrations/postgres/001_schema.sql) and could never be used from
 		// here: the index existed, was maintained on every write, and returned
 		// nothing to any Search.
 		//

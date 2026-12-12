@@ -60,16 +60,27 @@ either -- it need not match the artifact's filename at all.
 
 ### On MySQL or SQL Server, use `deploy-workflow` (or `cleatctl deploy workflow`)
 
-The `cleat deploy` command on this page is **PostgreSQL-only**, and it says so rather than failing
-partway through. If your database is MySQL or SQL Server, deploy with one of these instead — both
-accept `--driver postgres|mysql|mssql` and apply the same version and plugin checks:
+The `cleat deploy` command on this page is **PostgreSQL-only**. Given a MySQL connection string in
+the usual `user:password@tcp(host:3306)/db` or `mysql://…` form, or a `sqlserver://…`, `mssql://…` or
+`jdbc:sqlserver:` URL, it refuses before connecting. The message names the dialect, suggests
+`deploy-workflow --driver mysql` (or `--driver mssql`), and asks you to point `--db` /
+`CLEAT_DATABASE_URL` at a PostgreSQL connection string instead.
+
+It recognises only those forms. Others, such as a unix-socket MySQL DSN
+(`user:password@unix(/path)/db`) or `user@/db`, are not recognised: they reach the PostgreSQL driver
+and fail with its message, for example `missing "=" after "…" in connection info string`, which does
+not name the dialect. An ADO-style SQL Server string is not recognised either, and what it fails
+with depends on the host. So do not rely on the refusal to tell you which database you pointed it at.
+
+If your database is MySQL or SQL Server, deploy with one of these instead — both accept
+`--driver postgres|mysql|mssql` and apply the same version and plugin checks:
 
 ```bash
 # Standalone command; works on all three dialects.
 deploy-workflow --driver mysql --db "$CLEAT_DATABASE_URL" place_order ./out/place_order.wasm
 
 # cleatctl: 'deploy workflow' and 'versions' work on all three; 'deploy plugin' is still
-# PostgreSQL-only and refuses with a message saying so.
+# PostgreSQL-only and, with -driver set as here, refuses with a message saying so.
 cleatctl -driver mssql -db "$CLEAT_DATABASE_URL" deploy workflow place_order ./out/place_order.wasm
 ```
 
@@ -217,6 +228,30 @@ A definition can declare the plugins it needs (`plugin_deps`: plugin name to ver
 non-zero exit from the commands, naming **every** missing plugin and which declaration named it (the WASM
 binary's embedded `plugin_deps`, the definition's own, or both). Nothing is written when it refuses
 (cleat#3600).
+
+**What a build records (cleat#4526).** Every SDK's build reads the plugin names a workflow passes as **string
+literals** to a plugin call (`PluginCall`/`pluginCall`/`plugin_call`, their streaming and typed forms, and
+`WaitForEvent`, because the engine calls a plugin for a wait as it does for a call) and stamps them into the
+binary's `plugin_deps`, so the check above has something to check. `cleat deploy` prints them:
+
+```
+  Plugin deps: audit-log, notifications
+```
+
+A plugin whose name the build cannot read, because the call passes a variable or a computed string, is
+not guessed at and not dropped. It is listed under **`unknown`**:
+
+```
+  Plugin deps: audit-log; unknown: 1 call site(s) choose the plugin at run time and are not checked at deploy (wf.go: h.PluginCall(name))
+```
+
+**`unknown` means the deploy check does not cover that call.** `plugin_deps_unknown` is carried in the binary for
+the output and is read by nothing that refuses a deploy, an install or a claim; only the named plugins are
+checked. Changing a literal plugin name into a variable therefore takes that plugin out of every check. For a
+build that is not Go the line adds that the names come from the scanned sources: a plugin call in a file the scan
+does not read (a path-dependency crate, a second Gradle module, a referenced C# project) is not seen. A binary
+built before this carries no plugin names at all, and `none recorded` on one cannot be told from a workflow that
+calls no plugin.
 
 "Registered" means a worker recorded a plugin of that **name** when it started. That record is kept
 (nothing deletes from it), so a deploy does not fail across a rolling restart or a maintenance window, and

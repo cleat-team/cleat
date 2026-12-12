@@ -13,8 +13,11 @@ import (
 //  1. The previous scope is written into the guest's buffer, on both arrivals, BEFORE history is read and before the call can be refused: the
 //     guest has no other way to learn how many of those bytes are its previous scope, and a replayed call must hand it what the fresh one did.
 //     The result of that write is the call's answer on every path that does not fail, so it travels to the step packed in args.i1.
-//  2. SetScope("", "") clears the scope. It records no event and is never refused, so it is not a step: a fresh clear releases the key, and a
-//     replayed one only forgets it, because the segment that ran the step originally already released it.
+//  2. SetScope("", "") clears the scope. It records no event and is never refused, so it is not a step. A clear behind the replay frontier
+//     (stepCount < len(history)) only forgets the key, because the segment that recorded that history already released it. A clear at the
+//     frontier is new work, and releases the key as a fresh clear does: that includes the first call after a resume, which arrives while the
+//     session is still replaying because a clear records nothing and so never ends replay. Until cleat#4704 every clear during replay only
+//     forgot the key, which left it held until the run ended or its TTL expired.
 //  3. Anything else takes a scope, which is the step below.
 func (s *execSession) SetScope(ctx context.Context, m api.Module, objectType, instanceKey string, prevScopePtr, prevScopeMaxLen uint32) int64 {
 	var prevLen uint32
@@ -25,7 +28,8 @@ func (s *execSession) SetScope(ctx context.Context, m api.Module, objectType, in
 	prev := packSimpleResult(prevEC, prevLen)
 
 	if objectType == "" && instanceKey == "" {
-		if s.isReplay {
+		// The same frontier test canPark and AwaitPromise use.
+		if s.isReplay && s.stepCount < len(s.history) {
 			s.replayClearScope()
 		} else {
 			s.ClearScope(ctx)
@@ -90,10 +94,13 @@ func init() { registerStepSpec(&setScopeStep) }
 // forgetHeldScope drops scopeKey from the held set WITHOUT releasing it.
 //
 // The two halves of "the workflow no longer holds this scope" are separable on
-// purpose. Releasing is a side effect on the concurrency-key store and must
-// happen exactly once, in the segment that originally ran the step; forgetting
-// is Go-side bookkeeping that every replay of that step has to reproduce, or
-// releaseHeldScopes frees a key the workflow already gave up.
+// purpose. Releasing is a side effect on the concurrency-key store and happens
+// in the segment where the clear is new work: a fresh run, or a replaying
+// session at its frontier. A clear behind the frontier only forgets, and every
+// replay of it has to reproduce that forget, or releaseHeldScopes frees a key
+// the workflow already gave up. One case releases twice: a clear the original
+// segment ran after its last recorded event looks like a first-time clear on
+// replay. The second release is a holder-matched no-op (cleat#4704).
 func (s *execSession) forgetHeldScope(scopeKey string) {
 	for i, held := range s.heldScopes {
 		if held == scopeKey {
@@ -226,8 +233,9 @@ func (s *execSession) freshSetScope(c *stepCtx, a scopeAttempt) int64 {
 	return prev
 }
 
-// replayClearScope reproduces ClearScope's bookkeeping, not its release. The fresh path released this key in the segment that originally ran
-// the step; re-releasing here would be a side effect during replay. Dropping it from heldScopes is what replay owes, and skipping that left
+// replayClearScope reproduces ClearScope's bookkeeping, not its release. It is reached only for a clear behind the replay frontier
+// (stepCount < len(history)), whose key the recorded segment already released; a clear at the frontier goes to ClearScope (cleat#4704).
+// Re-releasing here would be a side effect during replay. Dropping it from heldScopes is what replay owes, and skipping that left
 // releaseHeldScopes to free a key the workflow had explicitly cleared -- which, once another workflow has acquired that virtual object, is
 // releasing somebody else's lock.
 func (s *execSession) replayClearScope() {

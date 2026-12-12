@@ -441,6 +441,7 @@ func payloadKeyVersionsFromFlags() payloadKeyVersions {
 		currentFile:  *encryptionKeyFileVersionFile,
 		previous:     *encryptionKeyFilePreviousVersion,
 		previousFile: *encryptionKeyFilePreviousVersionFile,
+		retiredFile:  *encryptionKeyFileRetired,
 	}
 }
 
@@ -982,6 +983,8 @@ func main() {
 			os.Exit(1)
 		}
 		metricsInstance = m
+		// Every worker, residency on or off: these four families exist from the first scrape, at 0, rather than after the first event (cleat#4664).
+		metricsInstance.StartReplayAndCompactionCountersAtZero(context.Background())
 	}
 	defer metricsInstance.Shutdown(context.Background())
 
@@ -1896,9 +1899,10 @@ func main() {
 		// (cleat#3589). When it is nil, every method on both returns a clear "not configured" error
 		// rather than panicking, which is what lets these be assigned
 		// unconditionally instead of behind an if.
-		Secrets:           engine.NewPluginSecrets(secretStore),
-		Payloads:          engine.NewPluginPayloads(payloadEncryption),
-		DeploymentSecrets: engine.NewPluginDeploymentSecrets(deploymentSecretStore),
+		Secrets:                  engine.NewPluginSecrets(secretStore),
+		Payloads:                 engine.NewPluginPayloads(payloadEncryption),
+		EncryptSensitivePayloads: *encryptSensitivePayloads,
+		DeploymentSecrets:        engine.NewPluginDeploymentSecrets(deploymentSecretStore),
 	}
 
 	var err error
@@ -2815,6 +2819,8 @@ func main() {
 	}
 
 	if *apiAddr != "" {
+		subjectVerifier := subjectTokenVerifierFrom(plugList)
+		slog.Info("subject-token verifier", "available", subjectVerifier != nil)
 		api := &apiServer{
 			store:                  store,
 			worker:                 w,
@@ -2831,6 +2837,7 @@ func main() {
 			tenantCreationGuard:    creationGuard,
 			schema:                 *schemaName,
 			keys:                   authResolver,
+			subjectVerifier:        subjectVerifier,
 
 			maxStreamPollReaders: *maxStreamPollReadersFlag,
 			streamPollInterval:   *streamPollIntervalFlag,
@@ -3378,6 +3385,20 @@ func applyEngineGlobalsFromFlags() {
 // Bound wasmtime execution: epoch interruption (wall-clock, primary defense against a runaway workflow hanging the worker -- see IMPROVEMENT-PLAN.md 1.5)
 // and StoreLimits (memory/table/instance ceilings), plus optional fuel-based instruction metering when --wasm-instruction-limit is set.
 // The memory limit is the flag's value, or the engine's default (256 MiB) for 0: see wasmtimeMemoryLimitBytes.
+//
+// Each option below is observed by a test that builds a real backend from this function (cleat#4219), so deleting or hard-coding one turns a test red:
+//
+//	ExecutionTimeout       TestAWorkersBackendStopsASpinningGuestWithTheFlagsInstanceTimeout (the fence's error prints the configured duration; the stock 30s is not
+//	                       run because it would hold the test 30s, and its value is compared with the engine's constant by every_engine_default_has_one_owner_test.go)
+//	InstructionLimit       TestAWorkersBackendEndsALoopWithTheFuelErrorOnlyWhenItsInstructionLimitFlagIsSet
+//	MemoryLimits           TestAStockWorkersBackendEnforcesA256MiBMemoryLimit (its 512 row is what catches a deleted option: the stock row alone cannot,
+//	                       because the backend's own fallback is the same 256 MiB)
+//	DeferBudget, Logger    TestAWorkersBackendBoundsAKilledGuestsDefersByItsDeferBudgetFlagAndLogsToTheWorkersLogger
+//	ModuleCacheMaxEntries  TestAWorkersBackendKeepsNoMoreCompiledModulesThanItsCacheEntriesFlag
+//	ModuleCacheMaxBytes    TestAWorkersBackendEvictsPastItsCacheMegabytesFlag
+//
+// The options componentPrecompileOptionFromFlags builds are covered by a_component_precompile_is_on_by_default_test.go; compileHeadroomOptionFromFlags had no
+// test of its own when this was written, and is outside the seven this comment covers.
 func wasmtimeOptionsFromFlags(logger *slog.Logger) []engine.WasmtimeOption {
 	return append(append(componentPrecompileOptionFromFlags(logger), compileHeadroomOptionFromFlags(logger)...), []engine.WasmtimeOption{
 		engine.WithWasmtimeExecutionTimeout(*wasmInstanceTimeout),

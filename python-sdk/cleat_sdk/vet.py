@@ -21,7 +21,7 @@ from __future__ import annotations
 import ast
 import json
 import sys
-from typing import Any
+from typing import Any, TypeGuard
 
 from ._stdlib_preload import PRELOADED_MODULES
 
@@ -336,7 +336,7 @@ class AnalysisResult:
         self.call_graph: dict[str, set[str]] = {}
         self.durable_closure: set[str] = set()
         self.durable_leaf_callers: set[str] = set()
-        self.function_defs: dict[str, ast.FunctionDef] = {}
+        self.function_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
 
     def add_error(
         self,
@@ -405,11 +405,11 @@ class CallGraphBuilder(ast.NodeVisitor):
         # caller_name -> set of callee attribute names (e.g., "call", "sleep")
         self.leaf_calls: dict[str, set[str]] = {}
         # Module-level function defs
-        self.function_defs: dict[str, ast.FunctionDef] = {}
+        self.function_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         # Current function being analyzed
         self._current_func: str | None = None
 
-    def _process_function(self, node: ast.FunctionDef) -> None:
+    def _process_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         """Record module-level function definitions and their calls."""
         name = node.name
         # Only track module-level functions (nesting depth 0 in the class means
@@ -486,7 +486,7 @@ class ForbiddenAPIChecker(ast.NodeVisitor):
         self.errors: list[dict[str, Any]] = []
         self._current_func: str | None = None
 
-    def _check_function(self, node: ast.FunctionDef) -> None:
+    def _check_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         """Check calls in a function if it is in the target set."""
         if node.name in self.target_funcs:
             old = self._current_func
@@ -507,7 +507,7 @@ class ForbiddenAPIChecker(ast.NodeVisitor):
         # Builtin/unqualified calls: open(), print(), eval(), exec()
         if isinstance(func, ast.Name):
             name = func.id
-            key = (None, name)
+            key: tuple[str | None, str] = (None, name)
             if key in FORBIDDEN_API_RULES:
                 code, msg, suggestion = FORBIDDEN_API_RULES[key]
                 self.errors.append(
@@ -844,6 +844,11 @@ class RealTimeClockChecker(ast.NodeVisitor):
     ``from time import monotonic as m``); a bare ``time`` is taken to be the module as the existing rules do. A ``time.sleep`` written plainly is the
     PY004 error and is skipped here; the same call through an alias is reported as the same PY004 ERROR (cleat#4403): it blocks the same way, and an
     alias must not be the way round the rule.
+
+    Module-level aliases chain, in file order and without recursion (``clock = perf_counter`` after ``from time import perf_counter``): a name is
+    recorded only when its value is already recorded, so a cycle, a forward reference or an unknown name is not followed. Only direct statements of
+    the module body count. A def's decorators and defaults run at build time, so a clock call there is not flagged; a bare clock reference as a
+    default is (cleat#4436).
     """
 
     def __init__(self, filepath: str, tree: ast.AST, target_funcs: set[str]) -> None:
@@ -868,16 +873,19 @@ class RealTimeClockChecker(ast.NodeVisitor):
         # A module-level REFERENCE (``clock = time.perf_counter``) reads the clock when it is CALLED, which can be in the entry, at run time. A
         # module-level CALL (``T0 = time.monotonic()``) is a build-time constant: componentize-py runs module code while it builds, so both runs of a
         # workflow read the same value (measured in review, cleat#4428). So the reference is recorded here as an alias, and the call is not flagged.
+        # A name bound to a name already recorded is recorded too, as the same ``time`` function, so a chain of any length resolves in this one pass.
         for stmt in getattr(tree, "body", []):
             value = stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) else None
-            if not (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)):
-                continue
-            if value.value.id not in self._modules or value.attr not in interesting:
+            if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id in self._modules and value.attr in interesting:
+                function = value.attr
+            elif isinstance(value, ast.Name) and value.id in self._functions:
+                function = self._functions[value.id]
+            else:
                 continue
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             for target in targets:
                 if isinstance(target, ast.Name):
-                    self._functions[target.id] = value.attr
+                    self._functions[target.id] = function
 
     def _warn(self, node: ast.AST, function: str) -> None:
         if function == "sleep":
@@ -927,10 +935,20 @@ class RealTimeClockChecker(ast.NodeVisitor):
         )
 
     def _check_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if node.name in self.target_funcs:
-            self._depth += 1
-            self.generic_visit(node)
-            self._depth -= 1
+        if node.name not in self.target_funcs:
+            return
+        self._depth += 1
+        # A def's header (decorators, defaults) runs when the ``def`` statement runs: while componentize-py builds, for the defs in scope (module-level,
+        # or methods of a module-level class; nested defs are not call-graph nodes, apart from one whose name collides with an in-scope function). So
+        # a CALL there is a build-time constant and is not flagged (cleat#4436). A bare REFERENCE as a default (``def f(clock=time.perf_counter)``)
+        # reads the clock when the parameter is called, at run time, and is flagged at the default as before. Residual: a clock read deferred inside a
+        # header (a lambda or generator default, a decorator argument holding a reference) is no longer visited. Annotations are not visited.
+        for default in [*node.args.defaults, *node.args.kw_defaults]:
+            if isinstance(default, ast.Name) or (isinstance(default, ast.Attribute) and isinstance(default.value, ast.Name)):
+                self.visit(default)
+        for stmt in node.body:
+            self.visit(stmt)
+        self._depth -= 1
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._check_function(node)
@@ -994,9 +1012,15 @@ class BlockingWaitChecker(ast.NodeVisitor):
                     elif node.module == "queue" and alias.name in _QUEUE_CLASSES:
                         self._queue_classes.add(alias.asname or alias.name)
         for node in ast.walk(tree):
-            value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+            if isinstance(node, ast.Assign):
+                value: ast.expr | None = node.value
+                targets: list[ast.expr] = node.targets
+            elif isinstance(node, ast.AnnAssign):
+                value = node.value
+                targets = [node.target]
+            else:
+                continue
             if isinstance(value, ast.Call) and self._is_queue_constructor(value):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:
                     if isinstance(target, ast.Name):
                         self._queues.add(target.id)
@@ -1198,8 +1222,8 @@ class RuntimeImportChecker(ast.NodeVisitor):
                         ):
                             codec = kw.value.value
                 if codec is not None:
-                    modules = LAZY_IMPORT_CODECS.get(_codec_module(codec))
-                    missing = self._missing(modules) if modules else []
+                    codec_modules = LAZY_IMPORT_CODECS.get(_codec_module(codec))
+                    missing = self._missing(codec_modules) if codec_modules else []
                     if missing:
                         self._warn(
                             WARN_LAZY_IMPORT_CALL,
@@ -1223,14 +1247,14 @@ class ThreadingChecker(ast.NodeVisitor):
     """
 
     def __init__(
-        self, filepath: str, func_defs: dict[str, ast.FunctionDef], closure_funcs: set[str]
+        self, filepath: str, func_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef], closure_funcs: set[str]
     ) -> None:
         self.filepath = filepath
         self.func_defs = func_defs
         self.closure_funcs = closure_funcs
         self.errors: list[dict[str, Any]] = []
 
-    def _has_host_calls_param(self, func_node: ast.FunctionDef) -> bool:
+    def _has_host_calls_param(self, func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         """Check if a function has a HostCalls-like parameter."""
         return any(arg.arg in HOSTCALLS_PARAM_NAMES for arg in func_node.args.args)
 
@@ -1282,7 +1306,7 @@ def decorate_name(decorator: ast.expr) -> str | None:
     return None
 
 
-def _is_function_def(node: ast.AST) -> bool:
+def _is_function_def(node: ast.AST) -> TypeGuard[ast.FunctionDef | ast.AsyncFunctionDef]:
     """Check if *node* is a function definition (sync or async).
 
     ``AsyncFunctionDef`` is a separate class from ``FunctionDef`` in
@@ -1296,7 +1320,7 @@ def find_cleat_entry_functions(
     filepath: str,
 ) -> list[tuple[str, Any]]:
     """Find all ``@cleat_entry`` decorated functions in the AST."""
-    results: list[tuple[str, ast.FunctionDef]] = []
+    results: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
     for node in ast.iter_child_nodes(tree):
         if _is_function_def(node):
             for dec in node.decorator_list:
@@ -1309,7 +1333,7 @@ def find_cleat_entry_functions(
 
 def build_call_graph_and_leaf_callers(
     tree: ast.Module,
-) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, ast.FunctionDef]]:
+) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
     """Build call graph and identify leaf callers from AST."""
     builder = CallGraphBuilder()
     builder.visit(tree)
@@ -1730,7 +1754,7 @@ def main() -> int:
         if len(all_results) == 1:
             print_json_output(all_results[0])
         else:
-            combined = {
+            combined: dict[str, Any] = {
                 "errors": [],
                 "warnings": [],
                 "summary": {"total_files": len(all_results)},

@@ -59,7 +59,9 @@ chain is --retention-days for access and --domain-retention-days for domain.
 audit export writes every row exactly as it was stored and hashed. It is NOT redacted,
 because a redacted export cannot be verified against the chain. A row a workflow
 recorded (record_event) carries whatever event_type and details that workflow supplied,
-in path and metadata; a row recorded for an HTTP request carries no payload or body.
+in path and metadata (details are sealed under --encrypt-sensitive-payloads; no shipped
+tool decrypts a sealed row's export offline, and GET /audit/events is the reader that
+opens it); a row recorded for an HTTP request carries no payload or body.
 Treat the output file as sensitive, like a secret.
 
 Flags:

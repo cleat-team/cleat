@@ -174,7 +174,20 @@ These apply in every SDK unless a line says otherwise.
   nothing more**: a handler that returns bare text is a type error under mypy **only where
   the checker can see its return type** (a lambda, or a def annotated with a return type; an
   unannotated def passes, measured with mypy 2.4.1; pyright was not run) and still runs, and the host's check above is
-  what refuses it. Nothing in this repository's CI type-checks a workflow (cleat#4615, cleat#4671).
+  what refuses it. CI's Lint job runs mypy over a fixture holding these forms
+  (`python-sdk/tests/typecheck/update_handler_types.py`) and fails if a bare-text handler stops being an
+  error there or a correct form starts being one; it does not type-check your workflow, so run mypy over
+  your own code (cleat#4615, cleat#4671). A Python guest is not told that the host refused its
+  result (measured on the engine with a real Python component and an in-memory store,
+  cleat#4672): the handler runs once and returns, `complete_update` returns `None` without
+  raising (the host import answers it `0`, the same word a JSON result gets, because the
+  refusal is itself the outcome the host stored), and `dispatch_updates` goes on to the next
+  pending update and back to the workflow body. The refusal reaches the caller's promise and
+  the request: the promise is `rejected` with the message above and the request is completed
+  with that error. To see it, read the promise. `complete_update` does raise when the host
+  answers it an error code, whatever the result was; the case measured is a store that can
+  hold neither the outcome nor the failure, which raises
+  `RuntimeError: complete_update(request_id=…) failed: CallErrorTimeout (code 1)`.
 - **In C#** the handler returns a `JsonResult?`, and bare text does not compile (CS0029):
   `JsonResult.Of("done")` encodes a value once (that is the document `"done"`), `JsonResult.Of(node)`
   encodes a `JsonNode`, `JsonResult.Of(value, context)` encodes a typed value through your
@@ -365,10 +378,10 @@ measured by `TestAReplayTakesTheCallerFromTheEventAndNeverFromTheRow`).
 
 **The limits, in plain words.** A **signal** has no such accessor: a signal's
 guest is handed a name and a payload, and nothing else (read: the design,
-`docs/design/attested-actor.md` section 6). The Rust, Java, TypeScript and C#
-SDKs have **no accessor yet** in this release; they ignore the key, which is
-additive (read: each SDK's decoder; unmeasured by this task). And the low-level
-`poll_update()` / `PollUpdate()` path does not set it — only
+`docs/design/attested-actor.md` section 6). The other SDKs have the same
+accessor: Rust `update_caller()`, Java and TypeScript `updateCaller()`, C# `UpdateCaller()`; their
+`document` is the caller's text as delivered (`docs/reference/sdk-api.md` lists each). And the low-level
+`poll_update()` / `PollUpdate()` path does not set it in any SDK — only
 `dispatch_updates()` / `DispatchUpdates()` know which update a handler is
 serving (read: `PollUpdate` leaves the state untouched, `cleat/runtime_updates.go`;
 no test exercises the low-level pair, so unmeasured).

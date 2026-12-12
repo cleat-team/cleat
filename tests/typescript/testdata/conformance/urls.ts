@@ -1,7 +1,7 @@
 // URL, compared with Node (cleat#3829). QuickJS has no URL, so `new URL(x)` was a ReferenceError, and zod's z.url() calls it inside a
 // try/catch: every URL read as invalid, a plausible, silent, wrong answer. The shim in crates/cleat-js-plugin/src/shims.js is the
 // WHATWG algorithm for the part that can be done exactly, and THROWS for the rest; this corpus is only the inputs it answers, and
-// the inputs it refuses are in urls_loud.ts.
+// the inputs it refuses are in urls_loud.ts. The eight setters are compared in urls_setters.ts.
 //
 // Plain JavaScript in a .ts name: the SAME source runs in the guest and in Node (typescript_conformance_test.go compares the lines).
 declare function __cleat_result(json: string): void;

@@ -50,6 +50,10 @@ var goFixtureExpectations = map[string]string{
 	"crosslang":       "",
 	// cleat#3408: one entry point, one string input, one DurableFetch. Must verify cleanly.
 	"fetchprobe": "",
+	// cleat#4167: the guest of the event-write bound test -- one SideEffect and one durable sleep per segment, with a cleanup defer. Must verify cleanly.
+	"eventwritebound": "",
+	// cleat#4526: one entry returns JSON text once, one passes it through json.Marshal again. Must verify cleanly.
+	"returnsobject": "",
 	// cleat#1617: its only host-call route is cleat/dagrun, whose needs are
 	// declared by a //cleat:require directive in that package rather than in
 	// this fixture. It must verify cleanly -- if it does not, the directive is

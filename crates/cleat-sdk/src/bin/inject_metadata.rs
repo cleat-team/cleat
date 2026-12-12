@@ -66,11 +66,19 @@ Options:
             }
             "--min-version" => {
                 i += 1;
-                min_version = Some(args[i].parse::<u32>().expect("min-version must be a number"));
+                min_version = Some(
+                    args[i]
+                        .parse::<u32>()
+                        .expect("min-version must be a number"),
+                );
             }
             "--abi-version" => {
                 i += 1;
-                abi_version = Some(args[i].parse::<u32>().expect("abi-version must be a number"));
+                abi_version = Some(
+                    args[i]
+                        .parse::<u32>()
+                        .expect("abi-version must be a number"),
+                );
             }
             "--plugin-deps" => {
                 i += 1;
@@ -163,7 +171,7 @@ Options:
         "child_binding_policy": resolved_child_binding_policy,
         "sdk_language": "rust",
         "language": "rust",
-        "sdk_version": "0.7.0",
+        "sdk_version": "0.7.1",
         "created_at": chrono_now(),
     });
 

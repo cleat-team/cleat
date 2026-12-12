@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/tetratelabs/wazero/api"
 )
 
 const fakeEvent EventType = "fake_step_event"
@@ -707,7 +709,8 @@ func (s *execSession) grabsItAsAValue() { f := s.valueHelper; _ = f }
 }
 
 // OverPending (cleat#4152, W3a): a step that finds its OWN pending record does not consume it. It leaves replay with the step count ON that record and runs
-// fresh, and the answer is recorded at that step. Six cases of the one mechanism, on a fake spec whose Fresh counts runs.
+// fresh, and the answer is recorded at that step. Six cases of the one mechanism, on a fake spec whose Fresh counts runs. (Not when operator rows follow
+// the record: it is then superseded and the answer is recorded at the tail, cleat#4728; the rows for that are in an_operator_audit_row_and_the_poll_clock_and_key_test.go.)
 func TestAStepFindingItsOwnPendingRecordLeavesReplayAtItWithoutConsumingIt(t *testing.T) {
 	ctx := context.Background()
 	pendingSpec := func(ran *int32) *stepSpec {
@@ -1117,6 +1120,61 @@ func TestContinueAsNewAtEventCapIsCountedAndStartingItBehindTheHandleIsReported(
 			}
 			if tc.want != "" && !strings.Contains(joined, tc.want) {
 				t.Errorf("reported %q, want it to contain %q", joined, tc.want)
+			}
+		})
+	}
+}
+
+// cleat#4694: a Record whose write the quota refuses starts the event cap's continue-as-new from inside recordEvent, and that continuation is its own step.
+// It is left out of THIS step's count and nothing else is: rows 2 to 4 are the reports that must stay.
+func TestARecordWhoseWriteStartsTheCapContinuationIsCountedOnceAndAnyOtherWriteIsReported(t *testing.T) {
+	fake := func(c *stepCtx) EventRecord { return EventRecord{Step: c.s.stepCount, EventType: fakeEvent} }
+	for _, tc := range []struct {
+		name      string
+		record    func(c *stepCtx)
+		swapCap   bool
+		wantSteps int
+		want      string
+	}{
+		{"1 through the handle", func(c *stepCtx) { c.Record(fake(c)) }, false, 2, ""},
+		{"2 behind the handle (control)", func(c *stepCtx) { c.s.recordEvent(fake(c)) }, false, 2,
+			"step spec \"fake\": declares shape 0 but recorded 0 event(s); step spec \"fake\": recorded 0 event(s) through the handle but the step count moved by 2"},
+		// The first Record latched the continuation and left out its one event. The second write is raw, so nothing leaves it out (and it cannot nest:
+		// stopAfterFailedEventWrite returns at once once eventWriteFailure is set). The report shows the real movement and names the one event left out.
+		{"3 through, then a raw write", func(c *stepCtx) { c.Record(fake(c)); c.s.recordEvent(fake(c)) }, false, 3,
+			"step spec \"fake\": recorded 1 event(s) through the handle but the step count moved by 3 (1 of them the event cap's continue-as-new, which its own step counted)"},
+		// Some OTHER extra write inside recordEvent, with the latch not set: the discount without the latch would report nothing here.
+		{"4 another extra write inside recordEvent", func(c *stepCtx) { c.Record(fake(c)) }, true, 2,
+			"step spec \"fake\": recorded 1 event(s) through the handle but the step count moved by 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.swapCap {
+				orig := eventCapContinuation
+				t.Cleanup(func() { eventCapContinuation = orig })
+				eventCapContinuation = func(s *execSession, _ context.Context, _ api.Module) {
+					s.recordEvent(EventRecord{Step: s.stepCount, EventType: fakeEvent})
+				}
+			}
+			db := newMockDBForPostgres(t, []mockRowsResult{{match: "event_count", data: [][]driverValue{{int64(100)}}}},
+				[]mockExecResult{{match: "INSERT INTO event_history", affected: 1}})
+			defer db.Close()
+			s := stepSession([]EngineOption{WithDB(db), WithWorkflowID("wf-step"), WithMaxQuotaEvents(50),
+				WithWorkflowStore(&stubWorkflowStore{}), WithFlushRetryWindow(time.Second)}, nil)
+			s.originalInput = `{}`
+			var ran int32
+			s.step(context.Background(), nil, fakeSpec(effectEffect, recordsOne, &ran, tc.record), stepArgs{})
+			if tc.swapCap {
+				if s.autoContinueAsNewTriggered || s.suspendErr != nil {
+					t.Fatalf("PRECONDITION FAILED: the latch was set (triggered=%v suspendErr=%v)", s.autoContinueAsNewTriggered, s.suspendErr)
+				}
+			} else if s.suspendErr == nil || s.suspendErr.Reason != "continue_as_new" {
+				t.Fatalf("PRECONDITION FAILED: suspendErr = %v, the quota refusal did not start the continuation", s.suspendErr)
+			}
+			if s.stepCount != tc.wantSteps {
+				t.Errorf("stepCount = %d, want %d", s.stepCount, tc.wantSteps)
+			}
+			if joined := strings.Join(s.stepViolations, "; "); joined != tc.want {
+				t.Errorf("reported %q, want %q", joined, tc.want)
 			}
 		})
 	}

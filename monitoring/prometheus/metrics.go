@@ -72,6 +72,7 @@ type Metrics struct {
 	replaySteps                  metric.Int64Counter
 	calls                        metric.Int64Counter
 	callRetries                  metric.Int64Counter
+	serviceCalls                 metric.Int64Counter // declared-service attempts by service and outcome (cleat#4515 S5)
 	replayFailures               metric.Int64Counter
 	residentParks                metric.Int64Counter
 	residentRefusals             metric.Int64Counter
@@ -85,6 +86,7 @@ type Metrics struct {
 	decryptionErrors             metric.Int64Counter
 	continueAsNew                metric.Int64Counter
 	eventWriteFailures           metric.Int64Counter
+	eventWriteSuspends           metric.Int64Counter
 	wasmFuelExhausted            metric.Int64Counter
 	componentPrecompileFallbacks metric.Int64Counter
 	workflowsDeadLettered        metric.Int64Counter
@@ -136,6 +138,7 @@ type Metrics struct {
 
 	// --- Int64Gauges ---
 	queueDepth                   metric.Int64Gauge
+	concurrencySlotsInUse        metric.Int64Gauge
 	retentionLastRunTimestamp    metric.Int64Gauge
 	backgroundLoopItemsProcessed metric.Int64Gauge
 	freshStepCountGauge          metric.Int64Gauge
@@ -155,6 +158,7 @@ type Metrics struct {
 	dbQueryLatency      metric.Float64Histogram
 	workflowDuration    metric.Float64Histogram
 	pluginCallDuration  metric.Float64Histogram
+	serviceCallDuration metric.Float64Histogram // declared-service attempt duration by service and outcome (cleat#4515 S5)
 	replayDuration      metric.Float64Histogram
 	freshDuration       metric.Float64Histogram
 	pollWaitDuration    metric.Float64Histogram
@@ -277,6 +281,26 @@ func New(cfg Config) (*Metrics, error) {
 		return nil, fmt.Errorf("cleat_call_retries_total: %w", err)
 	}
 
+	m.serviceCalls, err = meter.Int64Counter(
+		"cleat_service_calls_total",
+		metric.WithDescription("Declared-service call attempts by service and outcome (ok, client_error, server_error, timeout, refused, not_granted, redirect, oversize); one per HTTP attempt, so a call retried once counts twice. No operation label: the workflow chooses the operation"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_service_calls_total: %w", err)
+	}
+
+	m.serviceCallDuration, err = meter.Float64Histogram(
+		"cleat_service_call_duration_seconds",
+		metric.WithDescription("Declared-service call attempt duration by service and outcome"),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(
+			0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600,
+		),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_service_call_duration_seconds: %w", err)
+	}
+
 	m.replayFailures, err = meter.Int64Counter(
 		"cleat_replay_failures_total",
 		metric.WithDescription("Number of replay divergence errors"),
@@ -379,6 +403,14 @@ func New(cfg Config) (*Metrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cleat_event_write_failures_total: %w", err)
+	}
+
+	m.eventWriteSuspends, err = meter.Int64Counter(
+		"cleat_event_write_suspends_total",
+		metric.WithDescription("Segments that ended in a failed event write, by what the consecutive-failure bound did (cleat#4167): retrying, exhausted, or uncounted"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_event_write_suspends_total: %w", err)
 	}
 
 	m.wasmFuelExhausted, err = meter.Int64Counter(
@@ -763,6 +795,17 @@ func New(cfg Config) (*Metrics, error) {
 		return nil, fmt.Errorf("cleat_queue_depth: %w", err)
 	}
 
+	m.concurrencySlotsInUse, err = meter.Int64Gauge(
+		"cleat_concurrency_slots_in_use",
+		metric.WithDescription("Runs occupying a concurrency slot on this worker: in flight minus held. A woken run waiting for its slot counts; a held run and a claim still being made do not. Read against cleat_concurrency_limit, which it can exceed when the limit drops under memory pressure. Refreshed each dispatch tick: within --poll at capacity, up to --idle-pass-period when idle"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_concurrency_slots_in_use: %w", err)
+	}
+	// 0 from startup: the exporter writes an instrument only after its first measurement (see StartResidentSeriesAtZero), so without this a worker whose
+	// dispatch loop has not ticked has no series, and "no slots in use" cannot be told from "not exported" (cleat#4665).
+	m.SetConcurrencySlotsInUse(context.Background(), 0)
+
 	m.retentionLastRunTimestamp, err = meter.Int64Gauge(
 		"cleat_retention_last_run_timestamp",
 		metric.WithDescription("Unix timestamp of the last retention policy run"),
@@ -1109,6 +1152,44 @@ func (m *Metrics) RecordCallRetry(ctx context.Context, extraAttrs ...attribute.K
 	m.callRetries.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
+// ServiceCallOutcome is the closed set of outcomes a declared-service call
+// attempt settles in (docs/design/declared-services.md section 7). A struct
+// with an unexported field so no caller outside this package can make a
+// ninth; the zero value is "unset" and is never recorded.
+type ServiceCallOutcome struct{ v string }
+
+// String returns the label value.
+func (o ServiceCallOutcome) String() string { return o.v }
+
+var (
+	ServiceCallOK          = ServiceCallOutcome{"ok"}
+	ServiceCallClientError = ServiceCallOutcome{"client_error"}
+	ServiceCallServerError = ServiceCallOutcome{"server_error"}
+	ServiceCallTimeout     = ServiceCallOutcome{"timeout"}
+	ServiceCallRefused     = ServiceCallOutcome{"refused"}
+	ServiceCallNotGranted  = ServiceCallOutcome{"not_granted"}
+	ServiceCallRedirect    = ServiceCallOutcome{"redirect"}
+	ServiceCallOversize    = ServiceCallOutcome{"oversize"}
+)
+
+// RecordServiceCall records ONE declared-service attempt: one increment of
+// cleat_service_calls_total and one observation of
+// cleat_service_call_duration_seconds, each labelled exactly service and
+// outcome (plus worker_id from defaultAttrs). It takes no extra attributes on
+// purpose: a caller cannot add a label, and in particular not operation, which
+// the workflow chooses. The zero outcome records nothing.
+func (m *Metrics) RecordServiceCall(ctx context.Context, service string, outcome ServiceCallOutcome, d time.Duration) {
+	if outcome.v == "" {
+		return
+	}
+	attrs := m.mergeAttrs(
+		attribute.String("service", service),
+		attribute.String("outcome", outcome.v),
+	)
+	m.serviceCalls.Add(ctx, 1, metric.WithAttributes(attrs...))
+	m.serviceCallDuration.Record(ctx, d.Seconds(), metric.WithAttributes(attrs...))
+}
+
 // RecordReplayFailure increments the replay-failures counter.
 func (m *Metrics) RecordReplayFailure(ctx context.Context, extraAttrs ...attribute.KeyValue) {
 	attrs := m.mergeAttrs(extraAttrs...)
@@ -1181,6 +1262,21 @@ func (m *Metrics) StartResidentSeriesAtZero(ctx context.Context, s ResidentSerie
 	}
 }
 
+// StartReplayAndCompactionCountersAtZero records a 0 on cleat_replay_steps_total, cleat_replay_failures_total, cleat_replay_checksum_failures_total and
+// cleat_compaction_events_deleted_total. The exporter writes an instrument out only after its first measurement (see StartResidentSeriesAtZero), so before the first replay,
+// divergence, checksum failure or compaction a scrape had none of these families, and "none yet" could not be told from "not exported" (cleat#4664). It is called once at
+// worker startup whatever the residency policy. A 0 is an Add of 0 on the worker_id series: the failure and compaction recorders add to that same series, and it changes no
+// total. cleat_replay_steps_total's real series also carry def_name, which no startup knows, so its zero is a worker_id-only series of its own that stays at 0. That differs
+// from cleat_workflows_active, which is deliberately not started at zero, because the acceptance for this change names the replay-steps family and a counter held at a flat 0
+// adds nothing to any rate or sum; the cost is one series with no def_name under a query that groups by it.
+func (m *Metrics) StartReplayAndCompactionCountersAtZero(ctx context.Context) {
+	attrs := metric.WithAttributes(m.mergeAttrs()...)
+	m.replaySteps.Add(ctx, 0, attrs)
+	m.replayFailures.Add(ctx, 0, attrs)
+	m.replayChecksumFailures.Add(ctx, 0, attrs)
+	m.compactionEventsDeleted.Add(ctx, 0, attrs)
+}
+
 // RecordReplayShortHistory increments the replay-short-histories counter.
 //
 // NOT RecordReplayFailure, and the distinction is the whole point: a short
@@ -1237,6 +1333,19 @@ func (m *Metrics) RecordEventWriteFailure(ctx context.Context, reason string, ex
 		attribute.String("reason", reason),
 	}, extraAttrs...)...)
 	m.eventWriteFailures.Add(ctx, 1, metric.WithAttributes(attrs...))
+}
+
+// RecordEventWriteSuspend increments the counter of segments that ended in a failed event write by what the bound did with the run:
+// "retrying" (suspended again, with a backoff), "exhausted" (the run is failed) or "uncounted" (the store could not count it, so
+// the retry is unbounded as it was before cleat#4167). Nil-safe.
+func (m *Metrics) RecordEventWriteSuspend(ctx context.Context, state string, extraAttrs ...attribute.KeyValue) {
+	if m == nil {
+		return
+	}
+	attrs := m.mergeAttrs(append([]attribute.KeyValue{
+		attribute.String("state", state),
+	}, extraAttrs...)...)
+	m.eventWriteSuspends.Add(ctx, 1, metric.WithAttributes(attrs...))
 }
 
 // RecordWasmFuelExhausted increments the wasm-fuel-exhausted counter.
@@ -1723,6 +1832,13 @@ func (m *Metrics) RecordWorkflowMemoryEstimate(ctx context.Context, tenantID, de
 func (m *Metrics) SetQueueDepth(ctx context.Context, depth int64, extraAttrs ...attribute.KeyValue) {
 	attrs := m.mergeAttrs(extraAttrs...)
 	m.queueDepth.Record(ctx, depth, metric.WithAttributes(attrs...))
+}
+
+// SetConcurrencySlotsInUse records the runs occupying a concurrency slot (in flight minus held). The dispatch loop calls it on every tick, beside
+// RecordConcurrencyLimit, and on every pass of its drain branch, which skips the tick (cleat#4665).
+func (m *Metrics) SetConcurrencySlotsInUse(ctx context.Context, n int64, extraAttrs ...attribute.KeyValue) {
+	attrs := m.mergeAttrs(extraAttrs...)
+	m.concurrencySlotsInUse.Record(ctx, n, metric.WithAttributes(attrs...))
 }
 
 // SetRetentionLastRunTimestamp sets the retention last run timestamp gauge.

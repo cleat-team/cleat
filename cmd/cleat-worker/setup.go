@@ -14,9 +14,11 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"sort"
@@ -403,6 +405,87 @@ type dbServiceCaller struct {
 	// engine.Redact, a field-name heuristic that matches seven substrings and
 	// returns non-JSON input untouched. That is a guess; this is a guarantee.
 	secrets *engine.SecretStore
+
+	// metrics records each declared-service attempt (cleat#4515 S5). Nil
+	// records nothing: most tests build a bare &dbServiceCaller{}.
+	metrics *prometheus.Metrics
+	// logger receives the one Info line per declared-service attempt. Nil is
+	// slog.Default(); a field so a test can read the line without swapping the
+	// process-wide default.
+	logger *slog.Logger
+}
+
+func (c *dbServiceCaller) log() *slog.Logger {
+	if c.logger != nil {
+		return c.logger
+	}
+	return slog.Default()
+}
+
+// serviceAttempt is how one declared-service HTTP attempt settled: the one
+// outcome, and the response status when a response arrived (0 otherwise). The
+// zero value is "not a declared-service attempt" and records nothing.
+type serviceAttempt struct {
+	outcome prometheus.ServiceCallOutcome
+	status  int
+}
+
+func settled(o prometheus.ServiceCallOutcome, status int) serviceAttempt {
+	return serviceAttempt{outcome: o, status: status}
+}
+
+// outcomeOfClassified maps a classified error to an outcome: permanent is
+// permOutcome, anything else (transient, unclassified) is transOutcome.
+func outcomeOfClassified(err error, permOutcome, transOutcome prometheus.ServiceCallOutcome) prometheus.ServiceCallOutcome {
+	var ce *engine.CleatError
+	if errors.As(err, &ce) && ce.Code == engine.ErrPermanent {
+		return permOutcome
+	}
+	return transOutcome
+}
+
+// grantOutcome: a permanent requireGrant refusal is not_granted; a transient
+// one (the grant store could not be read) is server_error, because an outage is
+// not a policy answer.
+func grantOutcome(err error) prometheus.ServiceCallOutcome {
+	return outcomeOfClassified(err, prometheus.ServiceCallNotGranted, prometheus.ServiceCallServerError)
+}
+
+// statusErrorOutcome follows serviceStatusError's permanent/transient
+// classification, not the raw status class: permanent is client_error, anything
+// else server_error.
+func statusErrorOutcome(err error) prometheus.ServiceCallOutcome {
+	return outcomeOfClassified(err, prometheus.ServiceCallClientError, prometheus.ServiceCallServerError)
+}
+
+// transportOutcome classifies a failure to get a response (or to read it). An
+// egress refusal is refused, because the worker refused and nothing reached the
+// service; a deadline is timeout; everything else, caller cancellation
+// included, is server_error, because the outcome set has no neutral value.
+func transportOutcome(err error) prometheus.ServiceCallOutcome {
+	var denied *engine.EgressDeniedError
+	if errors.As(err, &denied) {
+		return prometheus.ServiceCallRefused
+	}
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return prometheus.ServiceCallTimeout
+	}
+	return prometheus.ServiceCallServerError
+}
+
+// settleServiceCall records one declared-service attempt and writes its Info
+// line: service, outcome, duration and status, and nothing the workflow or the
+// service chose (no operation, body, header, key or secret).
+func (c *dbServiceCaller) settleServiceCall(ctx context.Context, msg, service string, a serviceAttempt, d time.Duration) {
+	if a.outcome == (prometheus.ServiceCallOutcome{}) {
+		return
+	}
+	if c.metrics != nil {
+		c.metrics.RecordServiceCall(ctx, service, a.outcome, d)
+	}
+	c.log().InfoContext(ctx, msg, "service", service, "outcome", a.outcome.String(),
+		"duration_ms", d.Milliseconds(), "status", a.status)
 }
 
 func (c *dbServiceCaller) Call(ctx context.Context, service, operation, requestJSON string) (string, error) {
@@ -474,26 +557,17 @@ func (c *dbServiceCaller) requireGrant(ctx context.Context, d serviceDecl, servi
 }
 
 func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJSON, idempotencyKey string) (string, error) {
-	// THE OPERATIONS ALLOWLIST COMES FIRST, before a tenant secret is
-	// substituted into a request that is then refused and before any dial.
-	// http.fetch keeps its precedence over a service of the same name, as it
-	// does below. cleat#4515.
+	// A registered service is settled here, once per call, so the grant and
+	// allowlist refusals below are counted as well as the dial. The engine calls
+	// this once per attempt, so this is once per HTTP attempt. http.fetch and the
+	// --bench-svc-url fall-through are not recorded: the guest chooses `service`
+	// on those, and recording it would publish an unbounded label. cleat#4515 S5.
 	if !(service == "http" && operation == "fetch") {
 		if d, ok := c.serviceEndpoints[service]; ok {
-			// The GRANT comes first: an ungranted tenant learns nothing about
-			// the service's operations list, and no secret is resolved for a
-			// call that is going to be refused. cleat#4515 S4.
-			if err := c.requireGrant(ctx, d, service); err != nil {
-				return "", err
-			}
-			if err := d.permits(service, operation); err != nil {
-				return "", err
-			}
-			// Row 18. BEFORE resolveSecrets, so a name the allowlist refuses
-			// is never resolved, never put into the request and never dialled.
-			if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
-				return "", err
-			}
+			started := time.Now()
+			body, att, err := c.callDeclared(ctx, d, service, operation, requestJSON, idempotencyKey)
+			c.settleServiceCall(ctx, "declared service call", service, att, time.Since(started))
+			return body, err
 		}
 	}
 	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
@@ -503,15 +577,9 @@ func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJ
 	if service == "http" && operation == "fetch" {
 		return c.handleHTTPFetch(ctx, requestJSON, idempotencyKey)
 	}
-	// A REGISTERED ENDPOINT WINS OVER THE CATCH-ALL, so adding one changes
-	// nothing for a deployment that has none. --bench-svc-url stays what it was:
-	// a single forwarder for every service, which a benchmark wants and a real
-	// deployment does not.
-	if d, ok := c.serviceEndpoints[service]; ok {
-		return c.forwardToService(ctx, d, service, operation, requestJSON, idempotencyKey)
-	}
 	if c.benchSvcURL != "" {
-		return c.forwardToService(ctx, serviceDecl{base: c.benchSvcURL, grants: serviceGrantsOpen, legacy: true}, service, operation, requestJSON, idempotencyKey)
+		body, _, err := c.forwardToService(ctx, serviceDecl{base: c.benchSvcURL, grants: serviceGrantsOpen, legacy: true}, service, operation, requestJSON, idempotencyKey)
+		return body, err
 	}
 	// Names the way out, because "not configured" without it sends a reader to
 	// look for a plugin they do not need to write.
@@ -519,6 +587,34 @@ func (c *dbServiceCaller) call(ctx context.Context, service, operation, requestJ
 		"service %s.%s not configured: no endpoint registered. Register one with "+
 			"--service-endpoints %s=https://your-service, or implement it as a plugin",
 		service, operation, service))
+}
+
+// callDeclared runs a registered service's pre-dial refusals in their S1-S4
+// order, then dials. Every return names its outcome; the first reached wins.
+//
+// THE OPERATIONS ALLOWLIST COMES BEFORE a tenant secret is substituted into a
+// request that is then refused and before any dial. A registered endpoint wins
+// over the --bench-svc-url catch-all. cleat#4515.
+func (c *dbServiceCaller) callDeclared(ctx context.Context, d serviceDecl, service, operation, requestJSON, idempotencyKey string) (string, serviceAttempt, error) {
+	// The GRANT comes first: an ungranted tenant learns nothing about the
+	// service's operations list, and no secret is resolved for a call that is
+	// going to be refused. cleat#4515 S4.
+	if err := c.requireGrant(ctx, d, service); err != nil {
+		return "", settled(grantOutcome(err), 0), err
+	}
+	if err := d.permits(service, operation); err != nil {
+		return "", settled(prometheus.ServiceCallRefused, 0), err
+	}
+	// Row 18. BEFORE resolveSecrets, so a name the allowlist refuses is never
+	// resolved, never put into the request and never dialled.
+	if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
+		return "", settled(prometheus.ServiceCallRefused, 0), err
+	}
+	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
+	if err != nil {
+		return "", settled(prometheus.ServiceCallRefused, 0), err
+	}
+	return c.forwardToService(ctx, d, service, operation, requestJSON, idempotencyKey)
 }
 
 // resolveSecrets substitutes ${secret:name} in a request on its way to the
@@ -647,14 +743,14 @@ func refuseDotSegments(service, operation string) error {
 // else here was already right for the job: the conventional route, the trace
 // header, the idempotency key, and an error classification that decides whether
 // the engine retries.
-func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, service, operation, requestJSON, idempotencyKey string) (string, error) {
+func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, service, operation, requestJSON, idempotencyKey string) (string, serviceAttempt, error) {
 	if err := refuseDotSegments(service, operation); err != nil {
-		return "", err
+		return "", settled(prometheus.ServiceCallRefused, 0), err
 	}
 	target := d.requestURL(service, operation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
-		return "", engine.NewPermanentError(service+"."+operation, "", fmt.Errorf("create request: %w", err))
+		return "", settled(prometheus.ServiceCallRefused, 0), engine.NewPermanentError(service+"."+operation, "", fmt.Errorf("create request: %w", err))
 	}
 	plugin.SetTraceparent(req, c.traceID)
 	req.Header.Set("Content-Type", "application/json")
@@ -666,7 +762,7 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 	// The operator credential and the three caller-identity headers (S3). A
 	// refusal here is PERMANENT and happens before the dial.
 	if err := c.applyServiceHeaders(req, d); err != nil {
-		return "", err
+		return "", settled(prometheus.ServiceCallRefused, 0), err
 	}
 	// GUARDED, AND PER CALL RATHER THAN POOLED, which reverses the trade this
 	// used to make. It held a package-level http.Client with a bare
@@ -717,13 +813,13 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 	t0 := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", engine.NewTransientError(service+"."+operation, "", err)
+		return "", settled(transportOutcome(err), 0), engine.NewTransientError(service+"."+operation, "", err)
 	}
 	defer resp.Body.Close()
 	limit := d.responseLimit()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return "", engine.NewTransientError(service+"."+operation, "", fmt.Errorf("read response: %w", err))
+		return "", settled(transportOutcome(err), resp.StatusCode), engine.NewTransientError(service+"."+operation, "", fmt.Errorf("read response: %w", err))
 	}
 	op := service + "." + operation
 	switch {
@@ -731,30 +827,31 @@ func (c *dbServiceCaller) forwardToService(ctx context.Context, d serviceDecl, s
 		// Permanent. Names the status and the word redirect; Location is NOT
 		// copied, because the service chose it and this text is written into
 		// history.
-		return "", engine.NewPermanentError(op, "", fmt.Errorf(
+		return "", settled(prometheus.ServiceCallRedirect, resp.StatusCode), engine.NewPermanentError(op, "", fmt.Errorf(
 			"service %s.%s answered %d, a redirect; a registered service call does not follow redirects",
 			service, operation, resp.StatusCode))
 	case resp.StatusCode == http.StatusOK, resp.StatusCode == http.StatusCreated,
 		resp.StatusCode == http.StatusNonAuthoritativeInfo, resp.StatusCode == http.StatusNoContent:
 		if int64(len(body)) > limit {
-			return "", engine.NewPermanentError(op, "", fmt.Errorf(
+			return "", settled(prometheus.ServiceCallOversize, resp.StatusCode), engine.NewPermanentError(op, "", fmt.Errorf(
 				"response body from service %s.%s is larger than the %d-byte cap", service, operation, limit))
 		}
 		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
 			body = []byte("null") // a typed call unmarshals this into its zero value; "" fails to
 		}
 		slog.Debug("BENCH-SVC-CALL", "duration_ms", time.Since(t0).Milliseconds(), "body_bytes", len(body))
-		return string(body), nil
+		return string(body), settled(prometheus.ServiceCallOK, resp.StatusCode), nil
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 		// 202 is "accepted", not a result; 205, 206, 207... are not a final result either.
-		return "", engine.NewPermanentError(op, "", fmt.Errorf(
+		return "", settled(prometheus.ServiceCallClientError, resp.StatusCode), engine.NewPermanentError(op, "", fmt.Errorf(
 			"service %s.%s answered %d, which is not a result: a durable call takes 200, 201, 203 or 204",
 			service, operation, resp.StatusCode))
 	default:
 		if int64(len(body)) > limit {
 			body = body[:int(limit)] // an error status keeps the cut it always had
 		}
-		return "", serviceStatusError(resp.StatusCode, body)
+		serr := serviceStatusError(resp.StatusCode, body)
+		return "", settled(statusErrorOutcome(serr), resp.StatusCode), serr
 	}
 }
 
@@ -905,20 +1002,36 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 			service, operation, service)
 	}
 
+	// A replay is an HTTP attempt of the same call, so it settles like one
+	// (cleat#4515 S5): att is set before each return below and recorded when the
+	// method exits. The two returns above set none, so they record nothing:
+	// neither is an attempt at a declared service. ResolveCall is not recorded:
+	// it dials the operator's fixed lookup operation, a question about a call.
+	// The client stays in this method, not a helper, because
+	// TestDurableCallClientSitesDeriveTheirTimeoutRatherThanHardcodingOne reads it here.
+	var att serviceAttempt
+	started := time.Now()
+	defer func() {
+		c.settleServiceCall(ctx, "declared service replay", service, att, time.Since(started))
+	}()
+
 	// The grant is checked BEFORE any secret is resolved and before any dial,
 	// like the first dispatch. A refusal here leaves the call [AMBIGUOUS] --
 	// IdempotencyReplayCannotSay with the error -- until the operator re-grants
 	// or resolves it. cleat#4515 S4, design section 4.
 	if err := c.requireGrant(ctx, d, service); err != nil {
+		att = settled(grantOutcome(err), 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
 	if err := refuseDotSegments(service, operation); err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 	// An operation outside the declared list is "cannot say" with that error,
 	// before any secret is resolved and before any dial.
 	if err := d.permits(service, operation); err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 	// Row 18 applies to the replay too: it re-sends the same body, so an
@@ -926,6 +1039,7 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	// replaying. Checked before resolveSecrets, so a refused name is never
 	// resolved or sent.
 	if err := d.permitsSecrets(service, operation, requestJSON); err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
@@ -939,12 +1053,14 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	// contract resolveSecrets's own doc comment states for call().
 	requestJSON, err := c.resolveSecrets(ctx, service, operation, requestJSON)
 	if err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 
 	target := d.requestURL(service, operation)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(requestJSON))
 	if err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: create request: %w", service, operation, err)
 	}
 	plugin.SetTraceparent(req, c.traceID)
@@ -955,6 +1071,7 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 	// The operator credential and the caller identity (S3, row 17), via the
 	// same helper as the other two callers. A refusal is "cannot say".
 	if err := c.applyServiceHeaders(req, d); err != nil {
+		att = settled(prometheus.ServiceCallRefused, 0)
 		return "", engine.IdempotencyReplayCannotSay, err
 	}
 	// Same per-call, egress-guarded client as forwardToService and
@@ -974,27 +1091,42 @@ func (c *dbServiceCaller) ReplayUnderOriginalKey(ctx context.Context, service, o
 		// A transport failure answers nothing about the call's outcome --
 		// cannot say, not an error the caller must propagate. Same reasoning
 		// as ResolveCall's identical branch.
+		att = settled(transportOutcome(err), 0)
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: %w", service, operation, err)
 	}
 	defer resp.Body.Close()
 	limit := d.responseLimit()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
+		att = settled(transportOutcome(err), resp.StatusCode)
 		return "", engine.IdempotencyReplayCannotSay, fmt.Errorf("idempotency-key replay for %s.%s: read response: %w", service, operation, err)
 	}
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusCreated, http.StatusNonAuthoritativeInfo, http.StatusNoContent:
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		att = settled(prometheus.ServiceCallRedirect, resp.StatusCode)
+		return "", engine.IdempotencyReplayCannotSay, nil
+	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated ||
+		resp.StatusCode == http.StatusNonAuthoritativeInfo || resp.StatusCode == http.StatusNoContent:
 		if int64(len(body)) > limit {
+			att = settled(prometheus.ServiceCallOversize, resp.StatusCode)
 			return "", engine.IdempotencyReplayCannotSay, fmt.Errorf(
 				"idempotency-key replay for %s.%s: response body is larger than the %d-byte cap", service, operation, limit)
 		}
 		if resp.StatusCode == http.StatusNoContent && len(body) == 0 {
 			body = []byte("null")
 		}
+		att = settled(prometheus.ServiceCallOK, resp.StatusCode)
 		return string(body), engine.IdempotencyReplayResolved, nil
-	case http.StatusConflict:
+	case resp.StatusCode == http.StatusConflict:
+		att = settled(prometheus.ServiceCallClientError, resp.StatusCode)
 		return "", engine.IdempotencyReplayRetryLater, nil
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		// Same as the first dispatch: 202, 205 ... are not a result (permanent).
+		att = settled(prometheus.ServiceCallClientError, resp.StatusCode)
+		return "", engine.IdempotencyReplayCannotSay, nil
 	default:
+		// A pure classification call; its error is discarded, the replay answers CannotSay.
+		att = settled(statusErrorOutcome(serviceStatusError(resp.StatusCode, body)), resp.StatusCode)
 		return "", engine.IdempotencyReplayCannotSay, nil
 	}
 }
@@ -2040,7 +2172,9 @@ func loadShardConfigs(path string) ([]engine.ShardConfig, error) {
 // cmd/cleatctl/resealpayloads.go's ring, which is the only other place a
 // PayloadEncryption ring is built -- a previous key's version is never
 // persisted anywhere (see engine.PayloadEncryption's doc comment), so this
-// is a convention, not a compatibility requirement.
+// is a convention, not a compatibility requirement. Keys listed in
+// --encryption-key-file-retired (cleat#4843) join the ring as further
+// previous keys: open-only, never sealing.
 //
 // Returns (nil, nil, nil) when currentKeyFile is empty: encryption is off.
 //
@@ -2080,9 +2214,16 @@ func loadPayloadEncryption(currentKeyFile, previousKeyFile string, versions payl
 // to the defaults exactly as if these flags had never been added, which is
 // why existing callers (tests, cleatctl) can leave this unset rather than
 // needing to learn about it.
+//
+// retiredFile (cleat#4843) is the one field that is not a version: it is
+// --encryption-key-file-retired, the manifest of open-only retired keys.
+// It lives here because this bundle is already what the boot call, the
+// Worker copy and the SIGHUP reload all carry, so the manifest is re-read
+// by every one of them with no new plumbing. Empty means no retired keys.
 type payloadKeyVersions struct {
 	current, currentFile   string
 	previous, previousFile string
+	retiredFile            string
 }
 
 // loadPayloadKeyRing reads --encryption-key-file and, optionally,
@@ -2105,6 +2246,15 @@ type payloadKeyVersions struct {
 // possible now: each reload can introduce a version number the live ring
 // never held, the same way a secrets-side rotation always could.
 //
+// RETIRED KEYS (cleat#4843). versions.retiredFile, when set, names a
+// manifest that loadRetiredPayloadKeys reads fresh on every call. Its keys
+// join the ring as PREVIOUS keys only, so they open what they sealed and
+// KeyRing.Current() -- the only key a seal uses -- is never one of them.
+// The loader refuses, naming the manifest line: a missing current key, an
+// unreadable or malformed entry, a duplicate version, a version equal to the
+// current or previous slot's. The same key bytes under two versions are
+// refused by engine.NewKeyRing alone.
+//
 // Returns (nil, nil) when currentKeyFile is empty: encryption is off. This
 // is the same "no master key configured" state engine.NewReloadableKeyRing
 // already treats as legal.
@@ -2112,6 +2262,9 @@ func loadPayloadKeyRing(currentKeyFile, previousKeyFile string, versions payload
 	if currentKeyFile == "" {
 		if previousKeyFile != "" {
 			return nil, fmt.Errorf("--encryption-key-file-previous requires --encryption-key-file")
+		}
+		if versions.retiredFile != "" {
+			return nil, fmt.Errorf("--encryption-key-file-retired requires --encryption-key-file")
 		}
 		return nil, nil
 	}
@@ -2127,33 +2280,124 @@ func loadPayloadKeyRing(currentKeyFile, previousKeyFile string, versions payload
 	if err != nil {
 		return nil, err
 	}
-	if previousKeyFile == "" {
+	retired, err := loadRetiredPayloadKeys(versions.retiredFile)
+	if err != nil {
+		return nil, err
+	}
+	if previousKeyFile == "" && len(retired) == 0 {
 		ring, err := engine.NewKeyRing(engine.VersionedKey{Version: currentVersion, Key: currentKey})
 		if err != nil {
 			return nil, fmt.Errorf("invalid encryption key — expected a base64-encoded 256-bit AES key: %w", err)
 		}
 		return ring, nil
 	}
-	previousData, err := os.ReadFile(previousKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("read previous encryption key file %q: %w", previousKeyFile, err)
+	var prevs []engine.VersionedKey
+	previousVersion := 0 // 0 = no previous key; versions are always >= 1
+	if previousKeyFile != "" {
+		previousData, err := os.ReadFile(previousKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read previous encryption key file %q: %w", previousKeyFile, err)
+		}
+		previousKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(previousData)))
+		if err != nil {
+			return nil, fmt.Errorf("decode previous encryption key: %w", err)
+		}
+		previousVersion, err = resolvePayloadKeyVersion(versions.previous, versions.previousFile, "encryption-key-file-previous-version", 1)
+		if err != nil {
+			return nil, err
+		}
+		prevs = append(prevs, engine.VersionedKey{Version: previousVersion, Key: previousKey})
 	}
-	previousKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(previousData)))
-	if err != nil {
-		return nil, fmt.Errorf("decode previous encryption key: %w", err)
+	for _, r := range retired {
+		if r.vk.Version == currentVersion {
+			return nil, fmt.Errorf("--encryption-key-file-retired %q: line %d: version %d is the current key's version (--encryption-key-file-version)", versions.retiredFile, r.line, r.vk.Version)
+		}
+		if previousVersion != 0 && r.vk.Version == previousVersion {
+			return nil, fmt.Errorf("--encryption-key-file-retired %q: line %d: version %d is --encryption-key-file-previous's version", versions.retiredFile, r.line, r.vk.Version)
+		}
+		// Previous only, never current: KeyRing.Current() is the only key a seal uses.
+		prevs = append(prevs, r.vk)
 	}
-	previousVersion, err := resolvePayloadKeyVersion(versions.previous, versions.previousFile, "encryption-key-file-previous-version", 1)
+	ring, err := engine.NewKeyRing(engine.VersionedKey{Version: currentVersion, Key: currentKey}, prevs...)
 	if err != nil {
-		return nil, err
-	}
-	ring, err := engine.NewKeyRing(
-		engine.VersionedKey{Version: currentVersion, Key: currentKey},
-		engine.VersionedKey{Version: previousVersion, Key: previousKey},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("build encryption key ring: %w", err)
+		if len(retired) == 0 {
+			return nil, fmt.Errorf("build encryption key ring: %w", err)
+		}
+		return nil, fmt.Errorf("build encryption key ring (with %d retired key(s) from --encryption-key-file-retired %q): %w", len(retired), versions.retiredFile, err)
 	}
 	return ring, nil
+}
+
+// retiredPayloadKey is one manifest line: the key, and the line it came
+// from, so a later check can name the line rather than only a version.
+type retiredPayloadKey struct {
+	line int // 1-based line number in the manifest
+	vk   engine.VersionedKey
+}
+
+// loadRetiredPayloadKeys reads --encryption-key-file-retired's manifest
+// (cleat#4843): one "<version> <key-file>" per line, '#' comments and blank
+// lines ignored, a relative key path resolved against the MANIFEST's
+// directory (never the working directory, so a manifest and its keys
+// mounted together need no absolute paths). "" yields (nil, nil). Every
+// error names the manifest and the line, and the key file's path -- never
+// key bytes. Entries are kept in a slice, not a map keyed by version: a map
+// would let the last of two lines with one version win and the duplicate
+// would never be seen.
+func loadRetiredPayloadKeys(manifestPath string) ([]retiredPayloadKey, error) {
+	if manifestPath == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("read --encryption-key-file-retired %q: %w", manifestPath, err)
+	}
+	prefix := fmt.Sprintf("--encryption-key-file-retired %q: ", manifestPath)
+	var out []retiredPayloadKey
+	firstLine := map[int]int{}
+	for i, raw := range strings.Split(string(data), "\n") {
+		n := i + 1
+		text := strings.TrimSpace(raw)
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		fields := strings.Fields(text)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("%sline %d: want \"<version> <key-file>\", got %d fields", prefix, n, len(fields))
+		}
+		version, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return nil, fmt.Errorf("%sline %d: version %q is not an integer", prefix, n, fields[0])
+		}
+		if version < 1 {
+			return nil, fmt.Errorf("%sline %d: version %d must be a positive integer", prefix, n, version)
+		}
+		if first, dup := firstLine[version]; dup {
+			return nil, fmt.Errorf("%sversion %d is listed on lines %d and %d", prefix, version, first, n)
+		}
+		firstLine[version] = n
+		keyPath := fields[1]
+		resolved := keyPath
+		if !filepath.IsAbs(keyPath) {
+			resolved = filepath.Join(filepath.Dir(manifestPath), keyPath)
+		}
+		kd, err := os.ReadFile(resolved) //nolint:gosec // G703: the path comes from the operator's own --encryption-key-file-retired manifest, the same trust level as the manifest path read above and as every other --*-file flag this worker reads; no request-supplied value reaches it.
+		if err != nil {
+			return nil, fmt.Errorf("%sline %d: read key file %q: %w", prefix, n, keyPath, err)
+		}
+		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(kd)))
+		if err != nil {
+			return nil, fmt.Errorf("%sline %d: decode key file %q: %w", prefix, n, keyPath, err)
+		}
+		if len(key) != 32 {
+			return nil, fmt.Errorf("%sline %d: key file %q must hold 32 bytes after base64 decode, got %d", prefix, n, keyPath, len(key))
+		}
+		out = append(out, retiredPayloadKey{line: n, vk: engine.VersionedKey{Version: version, Key: key}})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%slists no keys; to run with none, unset the flag", prefix)
+	}
+	return out, nil
 }
 
 // resolvePayloadKeyVersion resolves one of payloadKeyVersions' two pairs:
@@ -2683,7 +2927,8 @@ type Worker struct {
 	// unchanged on every call. Its zero value resolves to today's
 	// hardcoded 2/1 defaults (payloadKeyVersions' own doc comment), so a
 	// Worker built without setting this field -- every existing test --
-	// behaves exactly as before cleat#3203.
+	// behaves exactly as before cleat#3203. It also carries the retired-key
+	// manifest path (cleat#4843), so every SIGHUP re-reads that manifest too.
 	payloadKeyVersions payloadKeyVersions
 
 	// afterSecretsRingMovedForTest, when set, runs inside
@@ -3039,8 +3284,9 @@ type Worker struct {
 	// idle sleep, waking immediately to claim the newly-ready parent.
 	parentWakeCh chan struct{}
 
-	// timerWakeCh is signaled (non-blocking, one token) when a run this worker suspended on a timer comes due, by timerNudge. ONLY the idle backoff in dispatchLoop reads it, so
-	// that it polls then and not at the next rung of the ladder (cleat#4491). nil in a Worker built without it, which makes the send a no-op and the case never ready.
+	// timerWakeCh is signaled (non-blocking, one token) when a run this worker suspended on a timer comes due, by timerNudge (cleat#4491), and when this worker's API accepted a
+	// signal, by wakeIdleDispatch from handleSignal (cleat#4507). ONLY the idle backoff in dispatchLoop reads it, so that it polls then and not at the next rung of the ladder.
+	// nil in a Worker built without it, which makes the send a no-op and the case never ready. The name predates the second producer and is kept: a rename touches main.go.
 	timerWakeCh chan struct{}
 	timerNudge  *dispatchNudger
 
@@ -3692,6 +3938,23 @@ func dispatchHealthInterval(poll, period time.Duration, byPass bool) time.Durati
 	return period/maxIdleTicks + poll
 }
 
+// wakeIdleDispatch puts one token on timerWakeCh without blocking, so the idle backoff in dispatchLoop polls now instead of at the next rung of its ladder. A token already waiting
+// absorbs this one (the loop polls once for both). A nil channel is a no-op (a send to a nil channel in a select with a default takes the default). So is a nil Worker: handleSignal
+// cannot pass one (it reads s.worker before it reaches the call), so that check is for a future call site and not for a reachable case.
+//
+// cleat#4507: handleSignal calls it after the store accepted a signal, so a SUSPENDED signal wait on this worker is claimed then, on every dialect. Before it, on MySQL and SQL Server
+// (no NOTIFY, so notifyCh is nil) the wait was claimed at the loop's next empty-claim tick. It reaches only this worker's idle loop: another worker behind the same load balancer keeps its
+// ladder, and a run this worker holds in memory (residency) is not woken by it either: a held wait rechecks the store on its own --poll (config.go, --resident-max-runs).
+func (w *Worker) wakeIdleDispatch() {
+	if w == nil {
+		return
+	}
+	select {
+	case w.timerWakeCh <- struct{}{}:
+	default: // a token is already waiting, or there is no channel: the loop polls once for both, or at its next rung as it always did
+	}
+}
+
 func (w *Worker) dispatchLoop() {
 	defer w.wg.Done()
 	w.healthTracker.setInterval("dispatch", w.pollInterval)
@@ -3720,6 +3983,10 @@ func (w *Worker) dispatchLoop() {
 			w.heldSlots.signal()
 			inflight := 0
 			w.inflight.Range(func(_, _ any) bool { inflight++; return true })
+			// After the count, not before: the only w.inflight.Store is in this goroutine's claim path (below), so nothing adds a run while this branch runs, and
+			// the value read here is at most the count, and 0 on the pass that returns. A cordon does not exit the process (cleat#2285), so a value recorded
+			// before the count could outlive the last run for the rest of the process's life (cleat#4665).
+			w.Metrics.SetConcurrencySlotsInUse(w.ctx, int64(w.slotsInUse()))
 			if inflight == 0 {
 				w.logger.InfoContext(w.ctx, "drain complete", "worker_id", w.id)
 				// A cordon stops here and does NOT exit the process (cleat#2285): POST /api/admin/drain means
@@ -3752,6 +4019,7 @@ func (w *Worker) dispatchLoop() {
 		w.Metrics.RecordMemoryAvailable(w.ctx, int64(state.AvailableBytes))
 		w.Metrics.RecordMemoryTotal(w.ctx, int64(state.TotalBytes))
 		w.Metrics.RecordConcurrencyLimit(w.ctx, int64(state.DynamicConcurrency))
+		w.Metrics.SetConcurrencySlotsInUse(w.ctx, int64(w.slotsInUse()))
 		w.Metrics.SetMemoryPressure(w.ctx, state.Pressure)
 		w.Metrics.SetScalingPressure(w.ctx, state.ScalingPressure)
 		// At the memory HARD limit a held run is the cheapest thing to give back: sending it back returns the stop the host would have returned anyway.
@@ -3940,7 +4208,7 @@ func (w *Worker) dispatchLoop() {
 			case <-w.notifyCh:
 				idleTicks = 0 // PostgreSQL NOTIFY: reset backoff, poll immediately
 			case <-w.timerWakeCh:
-				idleTicks = 0 // a timer this worker suspended came due (cleat#4491): poll now, not at the next rung of the ladder
+				idleTicks = 0 // a timer this worker suspended came due (cleat#4491), or this worker accepted a signal (cleat#4507): poll now, not at the next rung of the ladder
 			case <-w.reclaimWakeCh:
 				idleTicks = 0 // READ: reclaimWakeCh field doc above (cleat#4719): this worker's reaper reclaimed a run; the loop polls now
 			case <-time.After(sleep):
@@ -4382,10 +4650,21 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		// workerPlugins is what THIS process linked in. A pool mid-rollout is
 		// heterogeneous by definition, so an unsatisfied dep means this worker
 		// is the wrong one, not that the run is unrunnable. cleat#1710.
-		if err := checkPluginDeps(workerPlugins, wfMeta.PluginDeps); err != nil {
-			w.releaseForAnotherWorker(wf, err.Error(), "plugin_check")
+		if problems := pluginDepProblems(workerPlugins, wfMeta.PluginDeps); len(problems) > 0 {
+			if pluginCheckExhausted(wf.PluginCheckReleases) {
+				// cleat#4857: the one bounded exception to cleat#1710. See plugin_check_bound.go.
+				w.failRunForPluginCheckExhausted(wf, workflowStartTime, *wf.PluginCheckReleases, problems)
+				return
+			}
+			w.releaseForAnotherWorker(wf, strings.Join(problems, "; "), "plugin_check")
 			return
 		}
+	}
+	// THE RESET (cleat#4857): this claim passed the plugin check, or the run declares no dependencies (a redeploy that dropped them). It
+	// sits outside the block above on purpose, and is skipped only when the claim read a 0, so a healthy run costs no write. "Consecutive"
+	// is judged here: a release for any other reason neither adds to the count nor resets it.
+	if n := wf.PluginCheckReleases; n == nil || *n != 0 {
+		w.clearPluginCheckReleases(wf, execStore)
 	}
 
 	// Extract child binding policy from WASM metadata for the engine.
@@ -4414,6 +4693,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		workflowName:       wf.DefName,
 		secrets:            w.secrets,
 		serviceCallTimeout: durableCallClientTimeout(w.heartbeatInterval),
+		metrics:            w.Metrics,
 	}
 	engineOpts := []engine.EngineOption{
 		engine.WithSignalStore(execStore.(engine.SignalStore)),
@@ -4936,6 +5216,19 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	if suspended != nil {
 		finalStatus = "ready"
 		nextWakeAt = suspended.SuspendUntil
+		if suspended.EventWriteFailure != "" {
+			// A recorded event could not be written (cleat#4160): count it across the suspend, back off, and fail the run at the bound
+			// (cleat#4167). stop means the run was released, failed or handed over, and there is nothing left to finalize.
+			wake, stop := w.countEventWriteFailure(wf, execStore, suspended, newEvents, workflowStartTime, queryState)
+			if stop {
+				return
+			}
+			nextWakeAt = wake
+		} else if wf.WriteFailureSuspends == nil || *wf.WriteFailureSuspends != 0 {
+			// A clean segment ending 'ready'. Never on 'done': a finished run is never read again. nil means the claim did not read the
+			// count, and then it is cleared anyway: a missed reset would fail a healthy run.
+			w.clearEventWriteFailures(wf, execStore)
+		}
 	}
 
 	queryStart := time.Now()
@@ -5015,7 +5308,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 			w.logger.InfoContext(context.Background(), "TIMING: breakdown", "worker_id", w.id, "workflow_id", wf.ID, "total_ms", duration.Milliseconds(), "setup_ms", setupElapsed.Milliseconds(), "replay_ms", engineElapsed.Milliseconds(), "finalize_ms", finalizeElapsed.Milliseconds())
 		}
 	} else {
-		w.logger.InfoContext(context.Background(), "workflow suspended", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID, "reason", suspended.Reason, "wake_at", suspended.SuspendUntil)
+		w.logger.InfoContext(context.Background(), "workflow suspended", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID, "reason", suspended.Reason, "wake_at", nextWakeAt)
 	}
 }
 
@@ -7943,6 +8236,10 @@ func (w *Worker) compactOnce() {
 // remembered ones; it is capped (compactionSkipBatchCap), so the starvation is
 // reduced rather than eliminated, and a capped pass in which every fetched
 // candidate was skipped is counted separately as the signal that it happened.
+//
+// cleat#4318: a run whose compaction is refused for its own data
+// (engine.ErrCompactionRefused) is remembered the same way, with the same window,
+// so that it does not take an attempt slot on every tick either.
 func (w *Worker) compactStoreOnce(tenant string, st engine.WorkflowStore) (int, error) {
 	skips := w.compactionSkipSetFor()
 	skips.prune()
@@ -7967,19 +8264,35 @@ func (w *Worker) compactStoreOnce(tenant string, st engine.WorkflowStore) (int, 
 		}
 		attempts++
 		if err := engine.CompactWorkflowHistory(w.ctx, st, wfID, w.compactionThreshold, w.Metrics); err != nil {
-			// ONLY a decryption failure is remembered. A connection failure or a
-			// stopped worker is transient, and remembering it would park a healthy
-			// run for compactionSkipWindow. The whole error is matched, never a
-			// message: a full key rotation fails at GetWorkflowByID and a mixed row
-			// at LoadCompactionState, and both mean the same thing here.
-			if errors.Is(err, engine.ErrPayloadDecryption) {
+			// ONLY a decryption failure or a compaction refused for the run's own
+			// data (engine.ErrCompactionRefused, cleat#4318) is remembered. A
+			// connection failure or a stopped worker is transient, and remembering
+			// it would park a healthy run for compactionSkipWindow. The whole error
+			// is matched, never a message.
+			switch {
+			case errors.Is(err, engine.ErrPayloadDecryption):
+				// A full key rotation fails at GetWorkflowByID and a mixed row at
+				// LoadCompactionState, and both mean the same thing here.
 				if skips.remember(tenant, wfID) {
 					w.Metrics.RecordBackgroundLoop(w.ctx, "compaction", "sealed_skipped")
 					w.logger.WarnContext(w.ctx, "compaction: this worker cannot open the run's compaction state; leaving it out of the batch until the key is available",
 						"worker_id", w.id, "workflow_id", wfID, "tenant_id", tenant,
 						"skipped_for", compactionSkipWindow.String(), "error", err)
 				}
-			} else {
+			case errors.Is(err, engine.ErrCompactionRefused):
+				if skips.remember(tenant, wfID) {
+					w.Metrics.RecordBackgroundLoop(w.ctx, "compaction", "refused_skipped")
+					// Error, not Warn: a refusal means this build cannot represent an
+					// event type it wrote, or the stored state and the rows disagree.
+					// remember() limits it to one line per run per window. (The
+					// rows/state mismatch can also fire once on a healthy run when
+					// another worker compacts between the two reads; see
+					// engine.ErrCompactionRefused.)
+					w.logger.ErrorContext(w.ctx, "compaction: the run's history was refused for compaction; leaving it out of the batch for the skip window",
+						"worker_id", w.id, "workflow_id", wfID, "tenant_id", tenant,
+						"skipped_for", compactionSkipWindow.String(), "error", err)
+				}
+			default:
 				w.logger.ErrorContext(w.ctx, "compaction error", "worker_id", w.id, "workflow_id", wfID, "error", err)
 			}
 		}
@@ -9494,20 +9807,21 @@ const defaultUnservableBackoff = 5 * time.Second
 // 'ready', it keeps its history, and it is visible to ListWorkflows and to this
 // log line, which names the unmet requirement.
 //
-// That is deliberately a QUIESCENT STUCK STATE rather than a terminal one. A
-// run nothing can serve today is served the moment a capable worker is
-// deployed, which is the ordinary end of a rolling deploy; killing it at some
-// attempt threshold would make the rollout window destroy exactly the work it
-// is trying to preserve. The same argument, in the same direction, is already
-// written down for ReclaimCount in engine/store_types.go: the count exists so
-// an operator can SEE a loop, and is deliberately not a bound, because
-// "dead-lettering past a threshold would turn a node being redeployed into
-// permanent failure of a workflow that did nothing wrong".
+// That is deliberately a QUIESCENT STUCK STATE rather than a terminal one, for the rollout window. A run nothing can serve today is served
+// the moment a capable worker is deployed, which is the ordinary end of a rolling deploy; killing it at some attempt threshold would make
+// the rollout window destroy exactly the work it is trying to preserve. The same argument, in the same direction, is already written down
+// for ReclaimCount in engine/store_types.go: the count exists so an operator can SEE a loop, and is deliberately not a bound.
 //
-// So this deliberately adds no counter and no threshold. If a bound is wanted
-// later it needs persisted per-run state, and cleat#1702 is sequencing the
-// shape of that for the non-workflow entities; inventing a column here would be
-// the second place it gets designed.
+// Until cleat#4857 a plugin_check release was unbounded and added no counter. A run that NO worker in the pool could serve then cycled for
+// ever, with only a per-worker, in-memory, throttled WARN to say so. Since cleat#4857 a plugin_check release is counted in the same UPDATE
+// that releases the run (engine.PluginCheckReleaser), the claim reads the count back, and a claim that still finds a plugin missing after
+// engine.MaxConsecutivePluginCheckReleases of them fails the run, naming every unmet dependency (plugin_check_bound.go). N is sized for the
+// rollout window, about five minutes at the default backoff. The bound counts CLAIMS and nothing routes a claim by plugin, so it assumes
+// the workers that have the plugin are not a small minority of the pool that claims; (1-f)^N is the chance N claims in a row all miss when a
+// fraction f of them can serve the run (DERIVED, not measured). The run it fails ends `failed` and RetryWorkflow does not bring it back.
+//
+// Only plugin_check is bounded. version_check, history_decrypt and compaction_state_decrypt stay unbounded, and a release for any other
+// reason leaves the count alone.
 func (w *Worker) releaseForAnotherWorker(wf *engine.WorkflowInstance, reason, op string) {
 	ctx := context.Background()
 	if w.Metrics != nil {
@@ -9523,6 +9837,12 @@ func (w *Worker) releaseForAnotherWorker(wf *engine.WorkflowInstance, reason, op
 		"def_name", wf.DefName, "def_version", wf.DefVersion,
 		"check", op, "reason", reason)
 
+	if op == opPluginCheck {
+		w.returnToQueueWith(wf, 0, func(ctx context.Context, st engine.WorkflowStore, until time.Time) error {
+			return w.releaseCountingPluginCheck(ctx, wf, reason, st, until)
+		})
+		return
+	}
 	w.returnToQueueAfterBackoff(wf)
 }
 
@@ -9597,9 +9917,18 @@ func (w *Worker) returnToQueueAfterBackoff(wf *engine.WorkflowInstance) {
 // returnToQueueAfter releases wf with next_wake_at forward by the LONGER of the unservable backoff and at: a caller that knows how long a retry is pointless for says so, and the
 // shared backoff is the floor so nothing releases with none.
 func (w *Worker) returnToQueueAfter(wf *engine.WorkflowInstance, at time.Duration) {
+	w.returnToQueueWith(wf, at, func(ctx context.Context, st engine.WorkflowStore, until time.Time) error {
+		return st.ReleaseWorkflow(ctx, wf.ID, w.id, wf.Generation, until)
+	})
+}
+
+// returnToQueueWith is returnToQueueAfter with the release itself supplied by the caller, so that the one release reason that is counted
+// (plugin_check, cleat#4857) can use a store call that adds to the stored count in the same UPDATE. The backoff, the lost-fence DEBUG and
+// the "stays claimed" WARN are the same for every release.
+func (w *Worker) returnToQueueWith(wf *engine.WorkflowInstance, at time.Duration, release func(ctx context.Context, st engine.WorkflowStore, until time.Time) error) {
 	ctx := context.Background()
-	st, release := w.storeFor(wf)
-	defer release()
+	st, done := w.storeFor(wf)
+	defer done()
 	backoff := w.unservableBackoff
 	if backoff <= 0 {
 		backoff = defaultUnservableBackoff
@@ -9607,7 +9936,7 @@ func (w *Worker) returnToQueueAfter(wf *engine.WorkflowInstance, at time.Duratio
 	if at > backoff {
 		backoff = at
 	}
-	err := st.ReleaseWorkflow(ctx, wf.ID, w.id, wf.Generation, time.Now().Add(backoff))
+	err := release(ctx, st, time.Now().Add(backoff))
 	if errors.Is(err, engine.ErrFenceLost) {
 		// Another worker already has it, which is the outcome this function
 		// exists to produce. Not a failure.
@@ -9659,8 +9988,11 @@ func (w *Worker) shouldWarnUnservable(workflowID, check string, now time.Time) b
 // This list used to include "a version check". It does not any more, and the
 // distinction is cleat#1710: the version and plugin pre-flight checks fail on
 // facts local to THIS worker, so they release the run for a worker that can
-// serve it rather than destroying it. See releaseForAnotherWorker above for
-// which side of that line a new pre-flight check belongs on.
+// serve it rather than destroying it -- the plugin check for up to
+// engine.MaxConsecutivePluginCheckReleases consecutive releases, after which
+// the run is failed naming the unmet plugins (cleat#4857, plugin_check_bound.go).
+// See releaseForAnotherWorker above for which side of that line a new
+// pre-flight check belongs on.
 func (w *Worker) recordTerminalFailure(wf *engine.WorkflowInstance, startedAt time.Time, errMsg, errorCode, errorOp string) {
 	w.recordTerminalFailureWithHistory(wf, startedAt, errMsg, errorCode, errorOp, nil, nil)
 }
@@ -10236,18 +10568,25 @@ func (w *Worker) claimGeneral(limit int) ([]*engine.WorkflowInstance, error) {
 	return w.store.ClaimWorkflows(w.ctx, w.id, limit)
 }
 
-// checkPluginDeps reports whether the plugins loaded in this worker satisfy a
-// workflow's declared dependencies.
-//
-// Extracted from the inline check it replaces so that it can be tested at all:
-// the behaviour it encodes had no test, which is how the defect below survived.
-func checkPluginDeps(workerPlugins, deps map[string]string) error {
-	for pluginName, requiredVersion := range deps {
+// pluginDepProblems returns one text per unmet dependency, in plugin-name order, so that the error a run fails with (cleat#4857) names
+// EVERY missing plugin and does so the same way on every call. the inline check it replaced returned the first problem it met, and map
+// iteration order is random, so which one it named varied between runs. The two texts are unchanged. Extracted so that it can be tested at all:
+// the behaviour it encodes had no test, which is how cleat#1260 survived.
+func pluginDepProblems(workerPlugins, deps map[string]string) []string {
+	names := make([]string, 0, len(deps))
+	for name := range deps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var problems []string
+	for _, pluginName := range names {
+		requiredVersion := deps[pluginName]
 		workerVersion, ok := workerPlugins[pluginName]
 		if !ok {
-			return fmt.Errorf(
+			problems = append(problems, fmt.Sprintf(
 				"missing plugin: workflow requires plugin %q version %s but it is not installed in this worker. Available plugins: %v",
-				pluginName, requiredVersion, pluginNames(workerPlugins))
+				pluginName, requiredVersion, pluginNames(workerPlugins)))
+			continue
 		}
 		// A CONSTRAINT, not a version, and this used to compare the two with
 		// `!=`. cleat/version.go documents plugin_deps as "a JSON object
@@ -10260,12 +10599,12 @@ func checkPluginDeps(workerPlugins, deps map[string]string) error {
 		// the installed version, which needs no constraint vocabulary at all.
 		// cleat#1260.
 		if !engine.VersionSatisfies(workerVersion, requiredVersion) {
-			return fmt.Errorf(
+			problems = append(problems, fmt.Sprintf(
 				"plugin version mismatch: workflow requires plugin %q %s but worker has version %s",
-				pluginName, requiredVersion, workerVersion)
+				pluginName, requiredVersion, workerVersion))
 		}
 	}
-	return nil
+	return problems
 }
 
 // checkHostBindingConfigured refuses a worker that was told to enforce host
@@ -10602,6 +10941,20 @@ func (w *Worker) reserveClaim(max int) int {
 	}
 	h.claiming = free
 	return free
+}
+
+// slotsInUse is the runs occupying a concurrency slot: in flight minus held, the same executing count reserveClaim subtracts from the cap. A run waiting at the
+// wake gate counts, as it does for claims (it is NOT the gate's own running, which also leaves waiters out); a held run does not; a claim in flight is not a run
+// yet. It takes h.mu: never call it with h.mu held. Exported as cleat_concurrency_slots_in_use (cleat#4665).
+func (w *Worker) slotsInUse() int {
+	h := &w.heldSlots
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := w.inflightCount() - h.held
+	if n < 0 {
+		n = 0
+	}
+	return n
 }
 
 // holdAdmittedFor returns the HoldAdmitted hook for one run: its hold was admitted, and until holdEndedFor's hook it stops counting against --concurrency. The run

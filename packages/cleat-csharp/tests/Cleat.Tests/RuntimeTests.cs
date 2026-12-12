@@ -711,6 +711,184 @@ public class UpdateDispatchTests
         u.Dispatch(h.Poll, h.Complete);
         Assert.Equal("\"new\"", Assert.Single(h.Completed).Result);
     }
+
+    // ---- the caller accessor (cleat#4514) ----------------------------------------------------------------------------------
+    //
+    // Envelopes are built by CONCATENATION and never through a serializer (Env above re-serialises, which would normalise the
+    // fixture), so the document is asserted byte for byte. F holds a `}` and an escaped quote inside a string, nested braces and
+    // brackets, a space (a re-encode drops it) and 1.0.
+    private const string F = "{\"sub\":\"a}b\\\"c\",\"n\":1.0,\"k\":[1, {\"x\":2}]}";
+    private const string FSubject = "a}b\"c";
+
+    private static string EnvTail(string name, string id, string tail)
+        => "{\"name\":\"" + name + "\",\"payload\":\"{}\",\"request_id\":\"" + id + "\"" + tail + "}";
+
+    private static string EnvCaller(string name, string id, string caller) => EnvTail(name, id, ",\"caller\":" + caller);
+
+    private static string Show((string Subject, string Document)? c) => c is { } v ? v.Subject + "<>" + v.Document : "null";
+
+    private static string SeenF => FSubject + "<>" + F;
+
+    /// <summary>The update's own handler records what <c>Caller</c> holds while it runs.</summary>
+    private static UpdateHandlers Recording(List<string> seen, string name = "who")
+    {
+        var u = new UpdateHandlers();
+        u.Register(name, p => { seen.Add(Show(u.Caller)); return JsonResult.Of("ok"); }, null);
+        return u;
+    }
+
+    [Fact]
+    public void TheEnvelopeEnvHelperWouldNormaliseTheFixture_SoTheTestsDoNotUseIt()
+    {
+        // The control for the byte-for-byte assertions below: a serializer round trip of F is NOT F.
+        var roundTripped = JsonSerializer.Serialize(JsonDocument.Parse(F).RootElement);
+        Assert.NotEqual(F, roundTripped);
+    }
+
+    [Fact]
+    public void TheValidatorAndTheHandlerEachSeeTheDeliveredCaller()
+    {
+        var seen = new List<string>();
+        var u = new UpdateHandlers();
+        u.Register("who", p => { seen.Add(Show(u.Caller)); return JsonResult.Of("ok"); }, p => { seen.Add(Show(u.Caller)); return true; });
+        var h = new FakeHost(EnvCaller("who", "r1", F));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { SeenF, SeenF }, seen);
+    }
+
+    [Fact]
+    public void OutsideAHandlerItIsNullEvenAfterADeliveryThatHadACaller()
+    {
+        var seen = new List<string>();
+        var u = Recording(seen);
+        Assert.Null(u.Caller);
+        var h = new FakeHost(EnvCaller("who", "r1", F));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { SeenF }, seen); // control: this delivery had a caller, so only the clear can make the next read null
+        Assert.Null(u.Caller);
+    }
+
+    [Fact]
+    public void TheSecondOfTwoUpdatesWithoutACallerSeesNull()
+    {
+        var seen = new List<string>();
+        var u = Recording(seen);
+        var h = new FakeHost(EnvCaller("who", "r1", F), EnvTail("who", "r2", ""));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { SeenF, "null" }, seen);
+    }
+
+    [Fact]
+    public void ARefusedUnregisteredOrFailedUpdateStillClearsTheCaller()
+    {
+        var u = new UpdateHandlers();
+        u.Register("refused", p => JsonResult.Of("x"), p => false);
+        u.Register("failed", p => throw new InvalidOperationException("boom"), null);
+        foreach (var name in new[] { "refused", "failed", "missing" })
+        {
+            var h = new FakeHost(EnvCaller(name, "r1", F));
+            u.Dispatch(h.Poll, h.Complete);
+            Assert.Single(h.Completed);
+            Assert.Null(u.Caller);
+        }
+    }
+
+    [Fact]
+    public void AStopFromAHandlerPropagatesAndClearsTheCaller()
+    {
+        var u = new UpdateHandlers();
+        u.Register("stop", p => throw new CleatSuspendException(), null);
+        var h = new FakeHost(EnvCaller("stop", "r1", F));
+        Assert.Throws<CleatSuspendException>(() => u.Dispatch(h.Poll, h.Complete));
+        Assert.Null(u.Caller);
+        Assert.Empty(h.Completed);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("\"s\"")]
+    [InlineData("1")]
+    public void ANonObjectCallerIsNoCaller(string doc)
+    {
+        var seen = new List<string>();
+        var u = Recording(seen);
+        var h = new FakeHost(EnvCaller("who", "r1", doc));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { "null" }, seen);
+        Assert.Single(h.Completed); // the update is still delivered and completed
+    }
+
+    [Fact]
+    public void ANonStringSubIsAnEmptySubject()
+    {
+        var seen = new List<string>();
+        var u = Recording(seen);
+        var h = new FakeHost(EnvCaller("who", "r1", "{\"sub\":5}"), EnvCaller("who", "r2", "{}"));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { "<>{\"sub\":5}", "<>{}" }, seen);
+    }
+
+    [Fact]
+    public void TheSubjectDecodesEscapesAndNonAscii()
+    {
+        var seen = new List<string>();
+        var u = Recording(seen);
+        const string doc = "{\"sub\":\"éé \\\\ \\u00e9 \\/\"}";
+        var h = new FakeHost(EnvCaller("who", "r1", doc));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { "éé \\ é /<>" + doc }, seen);
+    }
+
+    [Fact]
+    public void ALoneSurrogateSubKeepsTheCallerAndNeverFailsTheDelivery()
+    {
+        // GetString throws on a lone-surrogate escape (UNMEASURED on the library until this test runs); the guard in TryDecode keeps
+        // the caller and gives the subject "".
+        var seen = new List<string>();
+        var u = Recording(seen);
+        const string doc = "{\"sub\":\"\\ud800\",\"x\":1}";
+        var h = new FakeHost(EnvCaller("who", "r1", doc));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { "<>" + doc }, seen);
+        Assert.Equal("ok", Assert.Single(h.Completed).Result.Trim('"'));
+    }
+
+    [Fact]
+    public void ACallerWhoseTextHoldsTheEnvelopeKeysIsReadWhole()
+    {
+        const string doc = "{\"sub\":\"key:a\",\"name\":\"X\",\"request_id\":\"Y\",\"caller\":{\"sub\":\"Z\"}}";
+        var seen = new List<string>();
+        var u = Recording(seen, "add");
+        var h = new FakeHost(EnvCaller("add", "r1", doc));
+        u.Dispatch(h.Poll, h.Complete);
+        Assert.Equal(new[] { "key:a<>" + doc }, seen);
+        Assert.Equal("r1", Assert.Single(h.Completed).Id);
+    }
+
+    [Fact]
+    public void ACallerKeyNestedInAnotherValueIsNotTheCaller()
+    {
+        Assert.Equal(UpdateEnvelopeKind.Update, UpdateEnvelope.TryDecode(
+            EnvTail("add", "r1", ",\"x\":{\"caller\":{\"sub\":\"WRONG\"}},\"caller\":" + F), out _, out _, out _, out var caller));
+        Assert.Equal((FSubject, F), caller);
+    }
+
+    [Fact]
+    public void ADuplicateCallerKeyTakesTheLast()
+    {
+        // Pins the claim that System.Text.Json agrees with Go here (it was READ, not measured, until this ran).
+        Assert.Equal(UpdateEnvelopeKind.Update, UpdateEnvelope.TryDecode(
+            EnvTail("add", "r1", ",\"caller\":{\"sub\":\"first\"},\"caller\":" + F), out _, out _, out _, out var caller));
+        Assert.Equal((FSubject, F), caller);
+    }
+
+    [Fact]
+    public void TheFourArgumentDecodeIsUnchanged()
+    {
+        Assert.Equal(UpdateEnvelopeKind.Update, UpdateEnvelope.TryDecode(EnvCaller("add", "r1", F), out var n, out var id, out var p));
+        Assert.Equal(("add", "r1", "{}"), (n, id, p));
+    }
 }
 
 public class SignalEnvelopeTests

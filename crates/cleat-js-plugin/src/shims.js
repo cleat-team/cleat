@@ -52,10 +52,11 @@
   // URL and URLSearchParams (cleat#3829). QuickJS has neither, so `new URL(x)` was a ReferenceError; zod's z.url() calls it
   // inside a try/catch, which turned that into "invalid" for every URL: a plausible, silent, wrong answer. This is the WHATWG
   // algorithm for the part of it that can be done exactly: the special schemes (http, https, ws, wss, ftp, file) and generic
-  // ones, relative resolution against a base, percent-encoding, IPv4 and IPv6 hosts, URLSearchParams in full, and the `search`
-  // and `hash` setters. Internationalised hosts go through the part of IDNA that needs no tables (NFKC, the three non-ASCII
-  // dots, Punycode). Everything else THROWS rather than guess (the eight setters), because a value that is plausible and wrong
-  // is the failure this exists to remove. typescript_conformance_test.go runs a
+  // ones, relative resolution against a base, percent-encoding, IPv4 and IPv6 hosts, URLSearchParams in full, and all ten setters
+  // (cleat#4016: a value the specification refuses is ignored, as in Node). Internationalised hosts go through NFKC, the three
+  // non-ASCII dots, Punycode, the measured allow-table and the joiner tables (cleat#4020). Everything else THROWS rather than guess
+  // -- a host the shim cannot answer, whether in the constructor or in a `host`/`hostname` setter -- because a value that is
+  // plausible and wrong is the failure this exists to remove. typescript_conformance_test.go runs a
   // corpus through this and through Node and compares every getter.
   if (on("url") && typeof g.URL === "undefined") {
     // Membership is what makes a scheme "special" (backslash is a separator, the host is parsed, the query uses the special
@@ -392,6 +393,39 @@
       ",1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d,1ee5f,1ee61-1ee62,1ee64,1ee67-1ee6a,1ee6c-1ee72,1ee74-1ee77,1ee79-1" +
       "ee7c,1ee7e,1ee80-1ee89,1ee8b-1ee9b,1eea1-1eea3,1eea5-1eea9,1eeab-1eebb"
     );
+    // UTS46 CheckJoiners (RFC 5892 Appendix A.1/A.2, cleat#4020), MEASURED from Node, 2026-12-09, Node 24.21.0 and 26.4.0 (the
+    // two agreed on all four), and committed with the generator that re-derives them: tests/typescript/testdata/conformance/
+    // gen_url_joiners.js. Every code point U+0000-U+10FFFF that URL_ALLOWED or URL_RTL admits was probed, with no stride, and a
+    // probe counted only when the URL kept its shape (a `#` or `/` ends the host and would read as accepted).
+    //   URL_VIRAMA      X in `क X ZWNJ` or `क X ZWJ`: the 61 viramas (ccc 9), 27 of them above U+FFFF.
+    //   URL_JOIN_LEFT   X in `X ZWNJ P`, for P in {ب, ᠠ}: what may stand left of a ZWNJ.
+    //   URL_JOIN_RIGHT  X in `P ZWNJ X`: what may stand right of one.
+    // Node's two scans are asymmetric and the two tables are all that is needed to model them (MEASURED over every code point:
+    // tests/typescript/testdata/conformance/gen_url_joiners.js checks it against Node and must report 0 mismatches). The scan to the
+    // LEFT of a ZWNJ stops only at a code point in URL_JOIN_LEFT, and the scan to the RIGHT only at one in URL_JOIN_RIGHT; every other
+    // code point is skipped, whatever its joining type. So `ب ا ZWNJ ب` is accepted (ALEF is right-joining only, so the left scan
+    // skips it and reaches ب), where the RFC's rule would stop at the alef and refuse. A joiner is never skipped here (below).
+    const URL_VIRAMA = (
+      "94d,9cd,a4d,acd,b4d,bcd,c4d,ccd,d3b-d3c,d4d,dca,e3a,eba,f84,1039-103a,1714,1734,17d2,1a60,1b44,1baa-1bab,1bf2-1bf3" +
+      ",2d7f,a806,a82c,a8c4,a953,a9c0,aaf6,abed,10a3f,11046,1107f,110b9,11133-11134,111c0,11235,112ea,1134d,11442,114c2,1" +
+      "15bf,1163f,116b6,1172b,11839,1193d-1193e,119e0,11a34,11a47,11a99,11c3f,11d44-11d45,11d97"
+    );
+    const URL_JOIN_LEFT = (
+      "620,626,628,62a-62e,633-63f,641-647,649-64a,66e-66f,678-687,69a-6bf,6c1-6c2,6cc,6ce,6d0-6d1,6fa-6fc,6ff,712-714,71" +
+      "a-71d,71f-727,729,72b,72d-72e,74e-758,75c-766,850-853,855,8a0,8a2-8a9,1807,1820-1877,1887-18a8,18aa,a840-a872,fb52" +
+      "-fb81,fb8e-fba3,fba6-fbad,fbd3-fbd6,fbe4-fc5a,fc5d,fc64-fcf1,fcf5-fd3b,fd50-fd8f,fd92-fdc7,fdf0-fdf9,fdfc,fe89-fe8" +
+      "c,fe8f-fe92,fe95-fea8,feb1-feec,feef-fefc,1ee01-1ee02,1ee07-1ee12,1ee14-1ee17,1ee19-1ee1f,1ee21-1ee22,1ee24,1ee27," +
+      "1ee29-1ee32,1ee34-1ee37,1ee39,1ee3b,1ee42,1ee47,1ee49,1ee4b,1ee4d-1ee4f,1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d," +
+      "1ee5f,1ee61-1ee62,1ee64,1ee67-1ee6a,1ee6c-1ee72,1ee74-1ee77,1ee79-1ee7c,1ee7e,1ee81-1ee82,1ee84,1ee87-1ee89,1ee8b-" +
+      "1ee92,1ee94-1ee97,1ee99-1ee9b,1eea1-1eea2,1eea7-1eea9,1eeab-1eeb2,1eeb4-1eeb7,1eeb9-1eebb"
+    );
+    const URL_JOIN_RIGHT = (
+      "620,622-63f,641-64a,66e-66f,671-673,675-6d3,6d5,6ee-6ef,6fa-6fc,6ff,710,712-72f,74d-766,850-855,8a0,8a2-8ac,1807,1" +
+      "820-1877,1887-18a8,18aa,a840-a871,fb50-fbb1,fbd3-fc5d,fc64-fcf1,fcf5-fd3d,fd50-fd8f,fd92-fdc7,fdf0-fdf9,fdfc,fe81-" +
+      "fefc,1ee00-1ee03,1ee05-1ee1f,1ee21-1ee22,1ee24,1ee27,1ee29-1ee32,1ee34-1ee37,1ee39,1ee3b,1ee42,1ee47,1ee49,1ee4b,1" +
+      "ee4d-1ee4f,1ee51-1ee52,1ee54,1ee57,1ee59,1ee5b,1ee5d,1ee5f,1ee61-1ee62,1ee64,1ee67-1ee6a,1ee6c-1ee72,1ee74-1ee77,1" +
+      "ee79-1ee7c,1ee7e,1ee80-1ee89,1ee8b-1ee9b,1eea1-1eea3,1eea5-1eea9,1eeab-1eebb"
+    );
     const rangeTable = (str) => str.split(",").map((r) => {
       const i = r.indexOf("-");
       return i < 0 ? [parseInt(r, 16), parseInt(r, 16)] : [parseInt(r.slice(0, i), 16), parseInt(r.slice(i + 1), 16)];
@@ -406,10 +440,36 @@
       }
       return false;
     };
-    let ALLOWED_RS = null, RTL_RS = null;
+    let ALLOWED_RS = null, RTL_RS = null, VIRAMA_RS = null, JOIN_LEFT_RS = null, JOIN_RIGHT_RS = null;
     const isRtlCp = (c) => { if (!RTL_RS) RTL_RS = rangeTable(URL_RTL); return inTable(RTL_RS, c); };
+    const isViramaCp = (c) => { if (!VIRAMA_RS) VIRAMA_RS = rangeTable(URL_VIRAMA); return inTable(VIRAMA_RS, c); };
+    const isJoinLeftCp = (c) => { if (!JOIN_LEFT_RS) JOIN_LEFT_RS = rangeTable(URL_JOIN_LEFT); return inTable(JOIN_LEFT_RS, c); };
+    const isJoinRightCp = (c) => { if (!JOIN_RIGHT_RS) JOIN_RIGHT_RS = rangeTable(URL_JOIN_RIGHT); return inTable(JOIN_RIGHT_RS, c); };
     const isDigitCp = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9);
     const isMarkCp = (c) => /\p{M}/u.test(String.fromCodePoint(c));
+    // UTS46 CheckJoiners (cleat#4020). ZWJ is valid only directly after a virama. ZWNJ is valid after a virama, or when the scan
+    // to its left reaches a code point in URL_JOIN_LEFT and the scan to its right one in URL_JOIN_RIGHT (see the tables above for
+    // what a scan skips). Another joiner is never skipped, which refuses `ب ZWNJ ZWNJ ب` where Node accepts it: a refusal is loud,
+    // a guess would not be. Takes the label as a STRING and indexes it by code point.
+    const joinersOk = (label) => {
+      if (!/[\u200c\u200d]/.test(label)) return true;
+      const cp = Array.from(label, (c) => c.codePointAt(0));
+      const stopsLeft = (c) => c === 0x200c || c === 0x200d || isJoinLeftCp(c);
+      const stopsRight = (c) => c === 0x200c || c === 0x200d || isJoinRightCp(c);
+      for (let i = 0; i < cp.length; i++) {
+        const c = cp[i];
+        if (c !== 0x200c && c !== 0x200d) continue;
+        if (i > 0 && isViramaCp(cp[i - 1])) continue;
+        if (c === 0x200d) return false;
+        let j = i - 1;
+        while (j >= 0 && !stopsLeft(cp[j])) j--;
+        if (j < 0 || !isJoinLeftCp(cp[j])) return false;
+        let k = i + 1;
+        while (k < cp.length && !stopsRight(cp[k])) k++;
+        if (k >= cp.length || !isJoinRightCp(cp[k])) return false;
+      }
+      return true;
+    };
     // A label's code points, checked against the measured allow-table and RFC 5893's bidi rule (approximated with the
     // measured RTL class: an RTL label may hold RTL letters, digits, marks and hyphens, and no other letter).
     const labelOk = (label) => {
@@ -419,7 +479,9 @@
       for (const c of cp) {
         // The allow-table was measured with a Latin neighbour, so it says nothing about a right-to-left code point; those are
         // governed by the bidi rule below instead, and a right-to-left label is checked against the RTL class.
-        if (c > 0x7f && !inTable(ALLOWED_RS, c) && !isRtlCp(c)) return false;
+        // ZWNJ and ZWJ are not in the allow-table; joinersOk (called before this) is what decides them, and RFC 5893 permits a BN in an
+        // RTL label.
+        if (c > 0x7f && c !== 0x200c && c !== 0x200d && !inTable(ALLOWED_RS, c) && !isRtlCp(c)) return false;
         if (isRtlCp(c)) rtl = true;
         if (c >= 0x30 && c <= 0x39) hasEn = true;
         if ((c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9)) hasAn = true;
@@ -451,13 +513,13 @@
       for (let i = 0; i < labels.length; i++) {
         let l = labels[i];
         for (const c of Array.from(l, (x) => x.codePointAt(0))) {
-          if (c > 0x7f && !isRtlCp(c) && !inTable(ALLOWED_RS || (ALLOWED_RS = rangeTable(URL_ALLOWED)), c)) return null;
+          if (c > 0x7f && c !== 0x200c && c !== 0x200d && !isRtlCp(c) && !inTable(ALLOWED_RS || (ALLOWED_RS = rangeTable(URL_ALLOWED)), c)) return null;
           if (foldRefused(c)) return null;
         }
         // The default-ignorable code points are removed by UTS46 before anything else, so `a\u00ADb` is `ab` and not a
         // Punycode label for a soft hyphen. Node does this and the first version of the shim did not, which a value sweep
         // (not an accept/refuse sweep) caught. The same set the xn-- branch checks for.
-        l = l.replace(/[\u00AD\u034F\u061C\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "");
+        l = l.replace(/[\u00AD\u034F\u061C\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "");
         // UTS46 folds capital sigma to sigma ALWAYS; JavaScript's toLowerCase applies Final_Sigma and would turn a
         // label-final capital sigma into final sigma. A per-label lowercase cannot see the following label, and a single
         // code point sweep cannot see it either -- it needs a preceding cased letter (`ΕΛΛΑΣ.gr`), found by pairs.
@@ -480,7 +542,7 @@
             if (foldRefused(c)) return null;
           }
           const decoded = String.fromCodePoint.apply(null, cp);
-          const canon = decoded.replace(/[­͏؜ᅟ-ᅠ឴-឵᠋-᠏​-‏‪-‮⁠-⁯ㅤ︀-️﻿ﾠ￰-￸\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "").normalize("NFKC");
+          const canon = decoded.replace(/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu, "").normalize("NFKC");
           if (canon !== decoded) return null;
           if (/[A-Z]/.test(decoded)) return null;
           // UTS46 maps by case folding rather than by lowercasing. `toUpperCase().toLowerCase()` is that fold for the classes
@@ -489,12 +551,18 @@
           if (decoded.toUpperCase().toLowerCase() !== decoded) {
             if (!Array.from(decoded).every((ch) => { const c = ch.codePointAt(0); return c < 0x80 || c === 0xdf || (c >= 0x13a0 && c <= 0x13f5); })) return null;
           }
+          if (!joinersOk(decoded)) return null;
           if (!labelOk(decoded)) return null;
           const back = puny(decoded);
           if (back !== payload) return null;
           labels[i] = "xn--" + back;
           continue;
         }
+        // CheckJoiners on the MAPPED label (after NFKC, lowercase and NFC), as Node does: NFC can move a mark between a virama and a
+        // ZWJ (`क U+0951 virama ZWJ` becomes `क virama U+0951 ZWJ` and is refused, MEASURED on Node 24 and 26), and a presentation
+        // form such as U+FBEA is checked as the letters it maps to. An "xn--" label is checked on its decoded form above (Node 24
+        // skips the check on that form and Node 26 applies it; the shim follows the specification, as it does for a malformed one).
+        if (!joinersOk(l)) return null;
         labels[i] = l;
         if (!/[^\x00-\x7f]/.test(l)) continue;
         if (/[\x00-\x20#%\/:<>?@[\\\]^|\x7f]/.test(l)) return null;
@@ -548,11 +616,15 @@
     const foldRefused = (c) => (c >= 0x13a0 && c <= 0x13fd) || (c >= 0xab70 && c <= 0xabbf) ||
       (c >= 0x1c80 && c <= 0x1c88) || (c >= 0x1f80 && c <= 0x1fff) ||
       c === 0x345 || c === 0x3f2 || c === 0x3f9 || (c >= 0x1d6a8 && c <= 0x1d7cb) ||
-      // Arabic-Indic and Extended Arabic-Indic digits: Node 26 accepts a label made of them and Node 24 (the version CI
-      // pins) refuses, so they are refused here -- loud against 26, exact against 24, which is the version-split rule.
+      // Arabic-Indic digits (bidi class AN) and the Extended Arabic-Indic digits, refused whole. Measured 2026-12-09 on Node 24.21.0
+      // and 26.4.0: Node 24 refuses a RAW label made only of AN digits (`\u0661\u0662\u0663`) and accepts a valid right-to-left
+      // label that contains one (`\u0627\u0628\u0661`) and every `xn--` form (`xn--9hbcd`); Node 26 accepts all of them. Both
+      // versions accept the Extended digits (`\u06F1\u06F2`), which are bidi class EN. So the refusal is loud against 26 and loud
+      // against 24, except for a raw all-AN label, where it is exact. It is never silent. It is wider than it needs to be, and
+      // narrowing it is a separate change (cleat#4020 left it alone, because loud is the safe direction).
       (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9) || c === 0x66b || c === 0x66c ||
       // The property that matters is bidi class AN, not "Arabic digits": U+0600-U+0605, U+06DD, U+0890-U+0891, U+08E2,
-      // U+10D30-U+10D39 (Hanifi Rohingya) and U+10E60-U+10E7E (Rumi) are AN too, and Node 24 refuses a label of them.
+      // U+10D30-U+10D39 (Hanifi Rohingya) and U+10E60-U+10E7E (Rumi) are AN too, and Node 24 refuses a raw label of them.
       (c >= 0x600 && c <= 0x605) || c === 0x6dd || (c >= 0x890 && c <= 0x891) || c === 0x8e2 ||
       (c >= 0x10d30 && c <= 0x10d39) || (c >= 0x10e60 && c <= 0x10e7e);
     const pathState = (path, str, special, file) => {
@@ -577,6 +649,12 @@
     const applyPath = (path, str, special) => pathState(path, str.length && (str[0] === "/" || (special && str[0] === "\\")) ? str.slice(1) : str, special);
     const pathFrom = (rest, special) => rest === "" ? (special ? [""] : []) : applyPath([], rest, special);
 
+    // The inside of a bracketed host: an IPv6 address, written back in its canonical form. The address only; a port is the caller's.
+    const parseBracketed = (inner) => {
+      const addr = ipv6(inner);
+      return addr === null ? null : "[" + ipv6Str(addr) + "]";
+    };
+
     // The authority: [user[:pass]@]host[:port]. Returns null on failure.
     const parseAuthority = (str, scheme, special) => {
       let user = "", pass = "", hostport = str;
@@ -594,9 +672,8 @@
         // start the port, so the authority is split here rather than below.
         const close = hostport.indexOf("]");
         if (close < 0) return null;
-        const addr = ipv6(hostport.slice(1, close));
-        if (addr === null) return null;
-        host = "[" + ipv6Str(addr) + "]";
+        host = parseBracketed(hostport.slice(1, close));
+        if (host === null) return null;
         const after = hostport.slice(close + 1);
         if (after !== "") {
           const portStr = after[0] === ":" ? after.slice(1) : null;
@@ -709,7 +786,11 @@
         }
         if (rest.slice(0, 2) === "//") return authorityAndPath(rest.slice(2), scheme, false);
         if (rest[0] === "/") return { scheme, user: "", pass: "", host: null, port: null, path: pathFrom(rest, false), query: encQuery(false), frag };
-        return { scheme, user: "", pass: "", host: null, port: null, path: pct(rest, C0), query: encQuery(false), frag };
+        // A trailing space in an opaque path is percent-encoded when a query or fragment follows it (cleat#4021); otherwise the
+        // space would end the path in the serialisation and be lost once the query or fragment was removed. Node does this at
+        // PARSE time, so `foo:a #x` with its hash cleared is `foo:a%20`, not `foo:a`. With nothing after it the parser's trim has
+        // already removed it, so no opaque path can end in a raw space while a query or fragment exists.
+        return { scheme, user: "", pass: "", host: null, port: null, path: pct(rest, C0).replace(/ $/, query !== null || frag !== null ? "%20" : " "), query: encQuery(false), frag };
       }
       return relative(s);
 
@@ -756,8 +837,78 @@
       return out;
     };
     const pathname = (r) => typeof r.path === "string" ? r.path : r.path.map((p) => "/" + p).join("");
-    // A URL with an opaque path loses trailing spaces from it when it has neither query nor fragment left.
-    const stripOpaque = (r) => { if (typeof r.path === "string" && r.query === null && r.frag === null) r.path = r.path.replace(/ +$/, ""); };
+
+    // The setters (cleat#4016). Each is the specification's state override on the parsed record, so the same parts the constructor
+    // uses answer it, and a value the specification refuses is IGNORED, as Node ignores it. The one place that is not simply "port
+    // the state override" is a host, because `parseHost` returns null both for "Node refuses this too" and for "the shim cannot
+    // answer this" (the `foldRefused` classes, a malformed `xn--` label, a joiner the tables do not know), and Node 24 and 26
+    // disagree about some of them in BOTH directions. In the constructor that is harmless (a TypeError either way). In a setter it
+    // would turn "Node sets the host, the shim ignores it" into a SILENT divergence, which is what the shim exists to remove. So a
+    // setter ignores a host only on a refusal that is CERTAIN on every Node version, and throws for any other.
+    const hostRefusalIsCertain = (buffer, special) => {
+      // A non-special host is parsed as an opaque host: a fixed set of ASCII forbidden code points and a percent-encode, with no
+      // IDNA and no table, so nothing in it approximates Node.
+      if (!special) return true;
+      let d = buffer;
+      if (/%[89A-Fa-f][0-9A-Fa-f]/.test(d)) {
+        // Invalid UTF-8 after percent-decoding is a failed host on every version (`%FF.com`, `a%C3`).
+        try { d = decodeURIComponent(d); } catch (_) { return true; }
+      } else {
+        d = d.replace(/%([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      }
+      // Pure ASCII with no `xn--` label involves no IDNA table: forbidden code points, IPv4 and IPv6 failures.
+      return !/[^\x00-\x7f]/.test(d) && !d.split(".").some((l) => l.slice(0, 4).toLowerCase() === "xn--");
+    };
+    const refusedHost = (name, buffer, special) => {
+      if (hostRefusalIsCertain(buffer, special)) return;
+      throw unsupported("setting URL." + name + " to a host the guest cannot answer");
+    };
+    const canHaveCredentials = (r) => !(r.host === null || r.host === "" || r.scheme === "file");
+    // The host and hostname setters (the host state with a state override). `withPort` is the `host` setter: a ":" outside brackets
+    // ends the host and what follows is read as a port; for `hostname` such a ":" makes the whole set a no-op.
+    const setHost = (r, value, withPort, name) => {
+      if (typeof r.path === "string") return;
+      const input = usv(value).replace(/[\t\n\r]/g, "");
+      const special = r.scheme in DEFAULT_PORT, file = r.scheme === "file";
+      let i = 0, inBrackets = false, colon = false;
+      for (; i < input.length; i++) {
+        const c = input[i];
+        if (c === "/" || c === "?" || c === "#" || (c === "\\" && special)) break;
+        // `:` is a terminator in the host state and NOT in the file host state.
+        if (c === ":" && !inBrackets && !file) { colon = true; break; }
+        if (c === "[") inBrackets = true;
+        else if (c === "]") inBrackets = false;
+      }
+      const buffer = input.slice(0, i);
+      if (colon && (buffer === "" || !withPort)) return;
+      let host;
+      if (buffer === "") {
+        if (file) host = "";
+        else {
+          if (special) return;
+          if (r.host === null) throw unsupported("setting URL." + name + " to an empty host on a URL that has none");
+          if (r.user !== "" || r.pass !== "" || r.port !== null) return;
+          host = "";
+        }
+      } else if (buffer[0] === "[") {
+        // A bracketed buffer is an IPv6 literal for every scheme, and must END with its bracket.
+        if (buffer[buffer.length - 1] !== "]") return;
+        host = parseBracketed(buffer.slice(1, -1));
+        if (host === null) return;
+      } else {
+        host = parseHost(buffer, special);
+        if (host === null) return refusedHost(name, buffer, special);
+        if (file && host === "localhost") host = "";
+      }
+      // The host is set NOW, so a port that then fails leaves it set, as in Node: the setter is not atomic.
+      r.host = host;
+      if (!colon) return;
+      const m = /^[0-9]+/.exec(input.slice(i + 1));
+      if (!m) return;
+      const port = parseInt(m[0], 10);
+      if (port > 65535) return;
+      r.port = port === DEFAULT_PORT[r.scheme] ? null : port;
+    };
 
     const RECORDS = new WeakMap(), PARAMS = new WeakMap(), LINKED = new WeakMap();
     const rec = (o) => { const r = RECORDS.get(o); if (!r) throw new TypeError("Illegal invocation"); return r; };
@@ -776,7 +927,6 @@
       if (!state.url) return;
       const r = rec(state.url), q = listString(state.list);
       r.query = q === "" ? null : q;
-      stripOpaque(r);
     };
 
     const IterProto = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
@@ -901,22 +1051,70 @@
       get hash() { const f = rec(this).frag; return f === null || f === "" ? "" : "#" + f; }
       set search(v) {
         const r = rec(this); let q = usv(v);
-        if (q === "") { r.query = null; stripOpaque(r); }
+        if (q === "") r.query = null;
         else { if (q[0] === "?") q = q.slice(1); r.query = pct(q.replace(/[\t\n\r]/g, ""), r.scheme in DEFAULT_PORT ? SPECIAL_QUERY : QUERY); }
         const sp = LINKED.get(this);
         if (sp) PARAMS.get(sp).list = r.query === null ? [] : parseList(r.query);
       }
       set hash(v) {
         const r = rec(this); let f = usv(v);
-        if (f === "") { r.frag = null; stripOpaque(r); }
+        if (f === "") r.frag = null;
         else { if (f[0] === "#") f = f.slice(1); r.frag = pct(f.replace(/[\t\n\r]/g, ""), FRAGMENT); }
       }
       toString() { return serialize(rec(this)); }
       toJSON() { return serialize(rec(this)); }
     }
-    for (const name of ["href", "protocol", "username", "password", "host", "hostname", "port", "pathname"]) {
+    // The eight setters, and `search`/`hash` above, are defined as accessors of the one prototype, enumerable as in Node.
+    const SETTERS = {
+      href(v) {
+        const r = parse(usv(v), null);
+        if (r === null) throw new TypeError("Invalid URL");
+        RECORDS.set(this, r);
+        const sp = LINKED.get(this);
+        if (sp) PARAMS.get(sp).list = r.query === null ? [] : parseList(r.query);
+      },
+      protocol(v) {
+        const r = rec(this);
+        // The setter appends ":" itself, so `https` and `https:` and `https://x` all name the scheme `https`.
+        const s = (usv(v).replace(/[\t\n\r]/g, "") + ":").split(":")[0];
+        if (!/^[A-Za-z][A-Za-z0-9+.\-]*$/.test(s)) return;
+        const scheme = s.toLowerCase();
+        if ((scheme in DEFAULT_PORT) !== (r.scheme in DEFAULT_PORT)) return;
+        if (scheme === "file" && (r.user !== "" || r.pass !== "" || r.port !== null)) return;
+        if (r.scheme === "file" && r.host === "") return;
+        r.scheme = scheme;
+        if (r.port === DEFAULT_PORT[scheme]) r.port = null;
+      },
+      // `username` and `password` do not run the parser: no `\t\n\r` is stripped, each is percent-encoded (`a\tb` is `a%09b`).
+      username(v) { const r = rec(this); if (canHaveCredentials(r)) r.user = pct(usv(v), USERINFO); },
+      password(v) { const r = rec(this); if (canHaveCredentials(r)) r.pass = pct(usv(v), USERINFO); },
+      host(v) { setHost(rec(this), v, true, "host"); },
+      hostname(v) { setHost(rec(this), v, false, "hostname"); },
+      port(v) {
+        const r = rec(this);
+        if (!canHaveCredentials(r)) return;
+        // Only a value that is exactly "" clears the port, and it is tested BEFORE the parser strips `\t\n\r`: `"\t"` strips to
+        // nothing, finds no digits, and leaves the port alone.
+        const raw = usv(v);
+        if (raw === "") { r.port = null; return; }
+        const m = /^[0-9]+/.exec(raw.replace(/[\t\n\r]/g, ""));
+        if (!m) return;
+        const port = parseInt(m[0], 10);
+        if (port > 65535) return;
+        r.port = port === DEFAULT_PORT[r.scheme] ? null : port;
+      },
+      pathname(v) {
+        const r = rec(this);
+        if (typeof r.path === "string") return;
+        const s = usv(v).replace(/[\t\n\r]/g, ""), special = r.scheme in DEFAULT_PORT;
+        // `?` and `#` are not terminators here: they are percent-encoded into the path.
+        if (s === "" && !special) { r.path = r.host === null ? [""] : []; return; }
+        r.path = pathState([], s.length && (s[0] === "/" || (special && s[0] === "\\")) ? s.slice(1) : s, special, r.scheme === "file");
+      },
+    };
+    for (const name of Object.keys(SETTERS)) {
       const getter = Object.getOwnPropertyDescriptor(URL.prototype, name).get;
-      Object.defineProperty(URL.prototype, name, { get: getter, set(v) { throw unsupported("setting URL." + name); }, enumerable: true, configurable: true });
+      Object.defineProperty(URL.prototype, name, { get: getter, set: SETTERS[name], enumerable: true, configurable: true });
     }
     for (const name of ["origin", "searchParams", "search", "hash"]) {
       const d = Object.getOwnPropertyDescriptor(URL.prototype, name);

@@ -43,6 +43,23 @@ public static class GroupE
     }
 
     /// <summary>
+    /// <c>UpdateCaller()</c> read before a dispatch, inside a validator and a handler, and after the dispatch (cleat#4514). Each read is
+    /// <c>{subject, document}</c> or null. Nothing suspends, so everything observable is in the returned value.
+    /// </summary>
+    [CleatEntry("e_update_caller")]
+    public static JsonNode UpdateCaller(HostCalls h, JsonElement input)
+    {
+        static JsonNode? Show((string Subject, string Document)? c)
+            => c is { } v ? new JsonObject { ["subject"] = v.Subject, ["document"] = v.Document } : null;
+        var seen = new JsonArray();
+        var outsideBefore = Show(h.UpdateCaller());
+        h.RegisterUpdateHandler("who", p => { seen.Add(Show(h.UpdateCaller())); return JsonResult.Of("ok"); }, p => { seen.Add(Show(h.UpdateCaller())); return true; });
+        h.DispatchUpdates();
+        var outsideAfter = Show(h.UpdateCaller());
+        return new JsonObject { ["seen"] = seen, ["outsideBefore"] = outsideBefore, ["outsideAfter"] = outsideAfter };
+    }
+
+    /// <summary>
     /// One handler, served once (cleat#4615). It exists so the history the SDK writes for an update can be recorded BEFORE the handler's
     /// result gets a type and compared AFTER: a result is a recorded value, not re-derived, so the history must not change.
     /// </summary>

@@ -272,6 +272,83 @@ def test_py016_a_module_level_reference_to_an_unrelated_object_is_not_an_alias(t
     assert _by_code(_analyze(tmp_path, _wrap("tick()", top=top)), "PY016") == []
 
 
+def test_py016_a_clock_call_in_a_module_level_def_header_is_a_build_time_constant(tmp_path) -> None:
+    """A default and a decorator are evaluated when the ``def`` statement runs, which for a module-level ``def`` is while componentize-py builds.
+
+    So ``def helper(t0=time.monotonic())`` is the module-level ``T0 = time.monotonic()`` above in another place, and is not flagged (cleat#4436).
+    KNOWN POSITIVE in the same source: the call in ``helper``'s BODY is flagged, so ``helper`` is in scope and the empty header is not "never checked".
+    """
+    top = (
+        "import functools\n"
+        "import time\n"
+        "@functools.lru_cache(maxsize=int(time.monotonic()))\n"
+        "def helper(t0=time.monotonic(), *, t1=time.perf_counter_ns()):\n"
+        "    x = time.perf_counter()\n"
+        "    return t0\n"
+    )
+    warnings = _by_code(_analyze(tmp_path, _wrap("helper()", top=top)), "PY016")
+    assert [w["line"] for w in warnings] == [6], warnings
+    assert "time.perf_counter()" in warnings[0]["message"]
+
+
+def test_py016_a_clock_reference_as_a_default_is_flagged_at_the_default(tmp_path) -> None:
+    """``def helper(clock=time.perf_counter): return clock()`` reads the real clock at run time, through the parameter.
+
+    The default is evaluated at build time like a module-level statement, so the module-level split applies: a CALL is a constant, a REFERENCE
+    is a live clock. The parameter is not tracked, so the warning is at the default, as it was before cleat#4436.
+    """
+    top = (
+        "import time\n"
+        "from time import monotonic_ns as m\n"
+        "def helper(clock=time.perf_counter, *, ns=m):\n"
+        "    return clock() + ns()\n"
+    )
+    warnings = _by_code(_analyze(tmp_path, _wrap("helper()", top=top)), "PY016")
+    assert sorted((w["line"], w["message"].split("(")[0]) for w in warnings) == [
+        (4, "time.monotonic_ns"),
+        (4, "time.perf_counter"),
+    ], warnings
+
+
+def test_py016_an_alias_of_an_imported_clock_is_flagged_where_it_is_called(tmp_path) -> None:
+    """KNOWN POSITIVE for the false negative in cleat#4436: ``from time import perf_counter`` then ``clock = perf_counter``, two hops from the import."""
+    result = _analyze(
+        tmp_path, _wrap("t0 = clock()", top="from time import perf_counter\nclock = perf_counter\n")
+    )
+    warnings = _by_code(result, "PY016")
+    assert len(warnings) == 1, result.warnings
+    assert "time.perf_counter()" in warnings[0]["message"]
+    assert warnings[0]["line"] == 7, warnings
+
+
+def test_py016_an_alias_chain_resolves_at_any_depth_in_file_order(tmp_path) -> None:
+    """Each alias is recorded as the ``time`` function it names, so one pass in file order resolves a chain of any length, from either form."""
+    for top, body, function in (
+        ("from time import monotonic_ns as m\na = m\nb = a\nc: object = b\n", "c()", "time.monotonic_ns()"),
+        ("import time\na = time.perf_counter\nb = a\n", "b()", "time.perf_counter()"),
+    ):
+        warnings = _by_code(_analyze(tmp_path, _wrap(body, top=top)), "PY016")
+        assert len(warnings) == 1, (top, warnings)
+        assert function in warnings[0]["message"]
+
+
+def test_py016_a_name_not_already_recorded_as_a_clock_is_not_an_alias(tmp_path) -> None:
+    """``a = b``, ``b = a`` and ``x = len`` name nothing recorded, so none of them is followed, and the cycle cannot loop.
+
+    The chain is one in-order pass that records a name only when its value is ALREADY recorded. A resolver that followed names recursively would
+    raise ``RecursionError`` on ``a = b`` / ``b = a``; one that recorded any name would warn ``time.len()`` here.
+    """
+    result = _analyze(tmp_path, _wrap("y = (a, b, x)\nx()", top="a = b\nb = a\nx = len\n"))
+    assert _by_code(result, "PY016") == []
+    assert [e for e in result.errors if e["code"] == "PY004"] == []
+
+
+def test_a_two_hop_alias_of_time_sleep_is_the_py004_error_where_it_is_called(tmp_path) -> None:
+    """``from time import sleep`` then ``nap = sleep``: the chain is shared with ``time.sleep``, so the alias is the PY004 error, as one hop is."""
+    result = _analyze(tmp_path, _wrap("nap(1)", top="from time import sleep\nnap = sleep\n"))
+    assert [(e["code"], e["line"]) for e in result.errors if e["code"] == "PY004"] == [("PY004", 7)], result.errors
+
+
 # ---------------------------------------------------------------------------
 # time.process_time / time.process_time_ns
 # ---------------------------------------------------------------------------

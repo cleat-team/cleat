@@ -1,10 +1,10 @@
 package engine
 
-// cleat#4553, slice 2: the read side of the change feed (PostgreSQL only). Slice 1 wrote the rows, with triggers; this
-// reads a page of them after a cursor. docs/design/change-feed.md sections 4 and 7 are the specification, and
+// cleat#4553, slice 2: the read side of the change feed (PostgreSQL here; MySQL's read is engine/mysql_change_feed_read.go; SQL Server's is engine/mssql_change_feed_read.go). Slice 1 wrote the rows, with
+// triggers; this reads a page of them after a cursor. docs/design/change-feed.md sections 4 and 7 are the specification, and
 // docs/reference/change-feed.md says what a consumer may rely on.
 //
-// THE ONE RULE OF THE READ: a page holds only rows whose transaction is older than every transaction still open on the
+// ON POSTGRESQL, THE ONE RULE OF THE READ: a page holds only rows whose transaction is older than every transaction still open on the
 // cluster (xid < pg_snapshot_xmin(pg_current_snapshot())), and `next` never passes that bound. A writer's row is
 // inserted before it commits, so a position the database could hand out to a transaction that has not committed yet
 // would be skipped for ever by a consumer that moved past it. The bound is read in the SAME statement as the rows, from
@@ -30,6 +30,9 @@ import (
 
 // ChangeFeedPosition is a place in the feed: the transaction id (xid8) of the writer and the row's sequence within the
 // outbox. Compared as (XID, Seq), never as text.
+//
+// On PostgreSQL XID is the writer's xid8 and Seq the outbox sequence. On MySQL XID is change_feed_counter.pos and Seq is always 0 (a counter position needs no
+// second key). On SQL Server XID is CONVERT(bigint, workflow_changes.pos), a rowversion, and Seq is always 0.
 type ChangeFeedPosition struct {
 	XID uint64
 	Seq int64
@@ -70,10 +73,19 @@ type ChangeFeedRead struct {
 	MaxStateBytes int // 0 = no budget
 
 	// afterPage, when non-nil, is called once per read after the scan stops and before `next` is computed, with the
-	// bound and high-water the statement itself returned and the number of rows OPENED. Only engine tests set it.
+	// bound and high-water the statement itself returned and the number of rows OPENED. On MySQL, bound and hi are both the counter value the statement
+	// read (there is no visibility bound). On SQL Server, bound is MIN_ACTIVE_ROWVERSION() read in its own statement BEFORE the page, and hi is @@DBTS read
+	// in the page's statement; the two differ. Only engine tests set it.
 	afterPage func(bound, hi uint64, opened int)
 	// wrapRows, when non-nil, wraps the statement's result set before the scan loop reads it. Only engine tests set it.
 	wrapRows func(feedRowSource) feedRowSource
+	// mysqlIdentitySQL, when non-empty, replaces the MySQL epoch probe's statement (`SELECT @@server_uuid`). PostgreSQL ignores it. Only engine tests set it.
+	mysqlIdentitySQL string
+	// mssqlIdentitySQL, when non-empty, replaces the SQL Server epoch probe's statement. Other dialects ignore it. Only engine tests set it.
+	mssqlIdentitySQL string
+	// mssqlAfterBound, when non-nil, is called exactly once on SQL Server, after the bound statement and before the page statement, with the bound. Only engine
+	// tests set it; it is how a test commits a writer between the two statements.
+	mssqlAfterBound func(bound uint64)
 }
 
 // feedRowSource is the part of *sql.Rows the scan loop uses.
@@ -91,22 +103,22 @@ var ErrChangeFeedDisabled = errors.New("change_feed_disabled")
 // below the tenant's low-water mark (the retention sweeper deleted rows at or below that mark).
 var ErrChangeFeedCursorExpired = errors.New("change_feed_cursor_expired")
 
-// SQL SERVER HAS THE TABLES AND THE SWITCH, AND NOTHING ELSE YET (cleat#4553, the producers half).
+// SQL SERVER HAS THE TABLES, THE SWITCH, THE TRIGGER, THE READ, THE SWEEPER AND THE RETENTION SETTER (cleat#4553: producers, read, then sweeper and setter).
 // migration 026 creates dbo.workflow_changes, dbo.workflow_change_heads, dbo.workflow_change_marks and the one-row
-// dbo.change_feed_meta switch, with their TenantFilter_* policies and admin.change_feed_enable /
-// admin.change_feed_disable. THE FEED IS OFF. No statement trigger produces a row yet, so nothing is written on this
-// dialect, and *MSSQLStore implements neither ChangeFeedReader nor ChangeFeedSweeper below, so the read route still
-// answers 501 there. (READ at 7a60a886; migration 026 is this change and adds no CREATE TRIGGER, so this paragraph is
-// true of it too.)
+// dbo.change_feed_meta switch, with their TenantFilter_* policies and admin.change_feed_enable / admin.change_feed_disable;
+// migration 031 adds the statement trigger on dbo.workflow_instances; migration 032 adds admin.change_feed_set_retention and admin.change_feed_reset_epoch.
+// *MSSQLStore implements ChangeFeedReader (mssql_change_feed_read.go) and ChangeFeedSweeper (mssql_change_feed_sweep.go). THE FEED IS STILL OFF: the switch
+// ships disabled, and the read route answers 409 change_feed_disabled on SQL Server, not 501 (READ: the route's type assertion and writeChangeFeedReadError).
+// Whether the dialect is supported is tiers.yaml's to say, not this comment's.
 
-// MYSQL HAS THE COUNTER, SWITCH, TABLES AND ROW TRIGGERS, AND NOTHING ELSE YET (cleat#4553, the producers half).
-// migration 018 creates change_feed_counter, change_feed_switch, workflow_changes, workflow_change_heads and
-// workflow_change_marks, with change_feed_capture and three row triggers on workflow_instances. THE FEED IS OFF: the
-// switch ships disabled, nothing sweeps it on MySQL, and an enabled feed nothing sweeps grows without bound, so it must
-// not be switched on outside a test. *MySQLStore implements neither ChangeFeedReader nor ChangeFeedSweeper below, so
-// the read route still answers 501 there. (READ at 2e648da4; migration 018 is this change.)
+// MYSQL HAS THE COUNTER, SWITCH, TABLES, ROW TRIGGERS, THE READ, THE SWEEPER AND THE RETENTION SETTER (cleat#4553: producers, read, then sweeper and setter).
+// migration 018 creates change_feed_counter, change_feed_switch, workflow_changes, workflow_change_heads and workflow_change_marks, with change_feed_capture
+// and three row triggers on workflow_instances; migration 021 adds change_feed_set_retention and change_feed_reset_epoch. *MySQLStore implements
+// ChangeFeedReader (mysql_change_feed_read.go) and ChangeFeedSweeper (mysql_change_feed_sweep.go). THE FEED IS STILL OFF: the switch ships disabled, and the
+// read route answers 409 change_feed_disabled on MySQL, not 501 (READ: the route's type assertion and writeChangeFeedReadError). Whether the dialect is
+// supported is tiers.yaml's to say, not this comment's.
 
-// ChangeFeedReader is implemented by *PostgresStore only. ShardedStore, MySQLStore and MSSQLStore do not implement it.
+// ChangeFeedReader is implemented by *PostgresStore, *MySQLStore and *MSSQLStore. ShardedStore does not implement it.
 type ChangeFeedReader interface {
 	ReadChanges(ctx context.Context, req ChangeFeedRead) (ChangeFeedPage, error)
 }
@@ -116,8 +128,8 @@ var _ ChangeFeedReader = (*PostgresStore)(nil)
 // ChangeFeedSweep is what one sweep of one tenant did.
 type ChangeFeedSweep struct {
 	Enabled      bool               // false: the feed is off; nothing was deleted
-	Cutoff       time.Time          // now() - change_feed_meta.retention, read in the sweep's transaction
-	Bound        uint64             // pg_snapshot_xmin(pg_current_snapshot()) read at the start; only rows with xid < Bound are eligible
+	Cutoff       time.Time          // now() - the retention, read in the sweep's transaction (PostgreSQL: change_feed_meta.retention; MySQL: change_feed_switch.retention_days, in UTC; SQL Server: change_feed_meta.retention_days, in UTC)
+	Bound        uint64             // PostgreSQL: pg_snapshot_xmin(pg_current_snapshot()) read at the start; only rows with xid < Bound are eligible. MySQL: always 0, there is no visibility bound (the position is the counter). SQL Server: CONVERT(bigint, MIN_ACTIVE_ROWVERSION()) read at the start; only rows with pos below it are eligible
 	Swept        bool               // a position P was found, and the rows at or below it were deleted
 	P            ChangeFeedPosition // the highest eligible position this sweep found, when Swept, else zero
 	LowWater     ChangeFeedPosition // the tenant's STORED mark after this sweep, read back in the same transaction. It can be above P (the upsert never lowers it). Zero when the tenant has no mark row.
@@ -125,8 +137,8 @@ type ChangeFeedSweep struct {
 	HeadsDeleted int64
 }
 
-// ChangeFeedSweeper is implemented by *PostgresStore only, as ChangeFeedReader is. The worker reaches it by a type
-// assertion. ShardedStore, MySQLStore and MSSQLStore do not implement it.
+// ChangeFeedSweeper is implemented by *PostgresStore, *MySQLStore and *MSSQLStore. The worker reaches it by a type
+// assertion. ShardedStore does not implement it. On MySQL the position is the counter, carried in XID with Seq 0; on SQL Server it is CONVERT(bigint, pos) of a rowversion, in XID with Seq 0.
 type ChangeFeedSweeper interface {
 	SweepChangeFeed(ctx context.Context) (ChangeFeedSweep, error)
 }

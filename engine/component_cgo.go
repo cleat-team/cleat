@@ -526,7 +526,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/bytecodealliance/wasmtime-go/v48"
@@ -657,6 +659,36 @@ const (
 	// value moves.
 	runOutcomeFailed
 )
+
+// moduleNotFoundHint is appended to a component run's failure when the guest
+// raised ModuleNotFoundError (cleat#4356). A componentize-py component carries
+// only the modules that were imported when it was built, so a module a workflow
+// imports for the first time inside a function body can be absent at run time.
+// The guest's own text names the module but not that cause, and no reading of
+// the workflow's source shows it. Moving the import to the top level makes the
+// build see it, and a module that cannot be included then fails the build, which
+// says so. The wording agrees with the Python SDK's vet warning
+// (python-sdk/cleat_sdk/vet.py, WARN_FUNCTION_IMPORT).
+const moduleNotFoundHint = " (hint: the module was not imported when the component was built, " +
+	"so it may not be in the component; import it at the top level of the workflow module)"
+
+// withModuleNotFoundHint returns guestText unchanged unless the guest raised
+// ModuleNotFoundError, in which case it returns guestText followed by
+// moduleNotFoundHint. The guest's text is always the verbatim prefix: the hint
+// is an addition, never a replacement.
+//
+// "Raised" is read from the text's own shape: the Python entry wrapper writes a
+// failure as "<type name>: <message>", or just "<type name>" when the message is
+// empty (python-sdk/cleat_sdk/entry.py). Matching that prefix, rather than the
+// name anywhere in the text, keeps the hint off a workflow that catches a
+// ModuleNotFoundError and re-raises something else around it.
+func withModuleNotFoundHint(guestText string) string {
+	const kind = "ModuleNotFoundError"
+	if guestText != kind && !strings.HasPrefix(guestText, kind+":") {
+		return guestText
+	}
+	return guestText + moduleNotFoundHint
+}
 
 // componentCallRun calls the world's `run` export and decodes its `run-outcome`.
 //
@@ -906,7 +938,9 @@ func (sc *cbScope) register(b *wasmtimeBackend, typ cbType) uintptr {
 
 // release removes every entry this scope registered. It must run AFTER nothing can call back: the linker, the store and the component are
 // released by the execution's own defers, so the scope's release is deferred FIRST and therefore runs LAST. Calling it earlier would leave a
-// live instance whose callbacks find no entry; goComponentCallback answers that with a silent success that writes no results.
+// live instance whose callbacks find no entry. goComponentCallback now answers that with a trap naming the id (cleat#4259). It used to answer
+// with a success that wrote no results: a callback with a result then failed in wasmtime with an anonymous type mismatch that named
+// nothing, and a callback with no result could succeed silently (read from the code, UNMEASURED). The counts are in the PR body, dated.
 func (sc *cbScope) release() {
 	if len(sc.ids) == 0 {
 		return
@@ -1307,6 +1341,21 @@ func refusePre050AwaitPromise(ty *C.wasmtime_component_func_type_t) *C.wasmtime_
 	return C.wasmtime_error_new(msg)
 }
 
+// missingCallbackEntryMessage is the trap text for a callback whose registry entry is missing (cleat#4259). It is read on the HOST side, in the
+// failed run's error: a trap unwinds the guest, and neither SDK can catch it. A registered entry with a nil backend reads the same as a missing
+// one at the guard, hence "no registry entry, or one with no backend".
+func missingCallbackEntryMessage(id uintptr) string {
+	return fmt.Sprintf("cleat: component callback id %d has no registry entry (or one with no backend): the host released this execution's "+
+		"callbacks while its guest could still call them, or never registered this id. This is a host bug, not a workflow error (cleat#4259)", id)
+}
+
+// missingCallbackEntryTrap returns the wasmtime error for a missing callback entry. The id is a token (cleat#4417), formatted as a number.
+func missingCallbackEntryTrap(id uintptr) *C.wasmtime_error_t {
+	msg := C.CString(missingCallbackEntryMessage(id))
+	defer C.free(unsafe.Pointer(msg))
+	return C.wasmtime_error_new(msg)
+}
+
 // awaitOutcomeKind is the case of the WIT `await-outcome` variant a settled
 // wait lands in. The values are the C helper's `kind` argument.
 type awaitOutcomeKind int
@@ -1466,7 +1515,20 @@ func goComponentCallback(
 	results *C.wasmtime_component_val_t, nresults C.size_t,
 ) *C.wasmtime_error_t {
 	entry := lookupCB(uintptr(env))
-	if entry.backend == nil || entry.backend.handler == nil {
+	// TWO HALVES, DELIBERATELY DIFFERENT (cleat#4259).
+	// A MISSING ENTRY TRAPS. In production no live entry is ever overwritten and a removed id is not handed to a later caller (the counter only
+	// advances; some tests reset it). An execution removes its entries only after its store, linker and component are released
+	// (cbScope.release), so a callback that finds no entry fired after its execution ended, or carries an id nobody registered. Both are host
+	// bugs. This used to return a success without writing the results. A callback with a result then failed in wasmtime with "type mismatch:
+	// expected result, found bool", which names nothing. A callback with no result has nothing left unwritten, so it returned success and the
+	// guest carried on (read from the code, UNMEASURED). There is no defer-phase carve-out here, unlike refuseWithoutAResult: a drain that
+	// finds its entries gone is the very case that must not be silent.
+	// A NIL HANDLER STILL SUCCEEDS SILENTLY. A backend with no session attached is how tools and tests run a component, and most dispatchers
+	// repeat the same check (component_callbacks.go; dispatchComponentDefault and dispatchWasiWallClockResolution do not). That half is deliberate and unchanged.
+	if entry.backend == nil {
+		return missingCallbackEntryTrap(uintptr(env))
+	}
+	if entry.backend.handler == nil {
 		return nil
 	}
 	// The guest is not running while the host is, so what the host does on its behalf (a service call, a plugin call, a retry's backoff, a
@@ -1789,6 +1851,9 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 	b.budget.arm()
 	outcome, resultStr, callErr := componentCallRun(fn, store, string(dispatchInput))
 	if callErr != nil {
+		if p := componentReentryProbeFrom(ctx); p != nil {
+			p("trapped", func() componentReentryResult { return b.componentProbeReenter(store, instance) })
+		}
 		// Name the limit that stopped it, the same way the core-module and
 		// decomposition paths do. Without this an exhausted budget arrived as
 		// a bare `wasm trap: interrupt` wrapped in a page of guest backtrace,
@@ -1812,7 +1877,7 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 		// reader hunting a memory fault. The wrapper has already run the
 		// registered defers on its way out.
 		return nil, &GuestReturnedError{
-			Err: fmt.Errorf("host: component export %q failed: %s", entryPoint, resultStr),
+			Err: fmt.Errorf("host: component export %q failed: %s", entryPoint, withModuleNotFoundHint(resultStr)),
 		}
 	}
 
@@ -1837,6 +1902,10 @@ func (b *wasmtimeBackend) ExecuteComponentCGo(
 		return &ExecResult{Suspended: true}, nil
 	}
 
+	if p := componentReentryProbeFrom(ctx); p != nil {
+		p("completed", func() componentReentryResult { return b.componentProbeReenter(store, instance) })
+	}
+
 	if resultStr == "" {
 		return &ExecResult{Result: `"ok"`, Suspended: false}, nil
 	}
@@ -1849,6 +1918,64 @@ func suspendedForContinueAsNew(h HostHandler) bool {
 		return s.suspendedForContinueAsNew()
 	}
 	return false
+}
+
+// componentReentryProbeKey carries a TEST-ONLY probe on an execution's context. Nothing outside engine's tests attaches one, so in
+// production componentReentryProbeFrom returns nil and ExecuteComponentCGo does nothing with it. It exists to pin one measurement
+// (cleat#4079): whether wasmtime permits a component instance to be re-entered after a trap. The fresh-instance defer segment for
+// a killed component run (flush.go runDefers; cmd/cleat-worker markKilledRunForItsDefers; docs/reference/workflow-lifecycle.md)
+// is built on the answer being no. An in-place drain at the kill site cannot run the defers at all on a trapped instance, and if
+// it could it would run each one a second time beside the segment. The probe is carried on the context rather than a package
+// variable so that only the execution the test started can see it.
+type componentReentryProbeKey struct{}
+
+// componentReentryResult is what one re-entry attempt did. Step names which of the two steps produced Err: "lookup" is
+// componentGetFunc (the run-deferred export index), "call" is componentRunDeferred. Step is empty when Err is nil.
+type componentReentryResult struct {
+	Step    string
+	Ran     uint32
+	Err     error
+	Elapsed time.Duration
+}
+
+// componentReentryProbe is called once per execution, at stage "trapped" (the run export returned an error, the epoch fence
+// included) or "completed" (the run export returned the completed outcome), with a function that re-enters THE SAME instance
+// through run-deferred. It is never a drain: it runs no setDeferDrain bracket, and production never sets it. The callback must
+// call reenter synchronously and must not keep it: the store and instance behind it are freed when ExecuteComponentCGo returns.
+type componentReentryProbe func(stage string, reenter func() componentReentryResult)
+
+func componentReentryProbeFrom(ctx context.Context) componentReentryProbe {
+	p, _ := ctx.Value(componentReentryProbeKey{}).(componentReentryProbe)
+	return p
+}
+
+// componentReentryProbeBound bounds a re-entry the probe makes. It is long enough that "the fence was still exhausted" (an
+// interrupt within a tick or two) and "the guest ran" are told apart by Elapsed, and short enough that a permitted re-entry whose
+// drain loops cannot hang the suite.
+const componentReentryProbeBound = 10 * time.Second
+
+// componentProbeReenter re-enters the instance through run-deferred and reports what happened. See componentReentryProbe.
+func (b *wasmtimeBackend) componentProbeReenter(store *wasmtime.Store, instance *C.wasmtime_component_instance_t) componentReentryResult {
+	// THE BUDGET, NOT ONLY THE DEADLINE. Every component host callback is bracketed by b.budget.enterHost/leaveHost
+	// (goComponentCallback), and leaveHost re-arms the epoch deadline from the budget's remaining time, which after a fence kill
+	// is exhausted and floors at one tick. Both guests' run-deferred make a host call first, so with the budget live a re-entry
+	// that wasmtime PERMITS would be interrupted again one tick after its first host call and would read as "the fence was still
+	// exhausted" rather than "re-entry worked". A nil budget is a no-op at every call site.
+	saved := b.budget
+	b.budget = nil
+	defer func() { b.budget = saved }()
+	store.SetEpochDeadline(uint64(componentReentryProbeBound / epochTickInterval))
+
+	start := time.Now()
+	fn, err := componentGetFunc(instance, store, componentDeferRunnerExport)
+	if err != nil {
+		return componentReentryResult{Step: "lookup", Err: err, Elapsed: time.Since(start)}
+	}
+	n, err := componentRunDeferred(fn, store)
+	if err != nil {
+		return componentReentryResult{Step: "call", Ran: n, Err: err, Elapsed: time.Since(start)}
+	}
+	return componentReentryResult{Ran: n, Elapsed: time.Since(start)}
 }
 
 // componentRunGuestDefersAfterSuspend drains a suspended component guest's

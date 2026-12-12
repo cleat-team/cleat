@@ -93,9 +93,9 @@ var portedOn = map[string][]string{
 	// re-seal on the other two, and a port would be a sweep over nothing.
 	"reseal-payloads": {"postgres"},
 
-	// change-feed, cleat#4553: PostgreSQL only. The change feed exists only there (migrations 014-017); MySQL and SQL Server have no
-	// change_feed_meta and no admin.change_feed_* functions.
-	"change-feed": {"postgres"},
+	// change-feed, cleat#4553: PostgreSQL (migrations 014-017), MySQL (migrations 018 and 021: change_feed_set_retention, change_feed_reset_epoch) and SQL Server
+	// (migrations 026 and 032: admin.change_feed_set_retention, admin.change_feed_reset_epoch).
+	"change-feed": {"postgres", "mysql", "mssql"},
 
 	// reseal-secrets, cleat#1991: all three, from the start, because tenant
 	// secrets exist on all three and a rotation that worked on one would leave the
@@ -283,7 +283,7 @@ func requireDeployPluginPorted(d engine.Dialect) {
 			"The plugin loader it uses issues SQL that is not re-bound or upserted for %s\n"+
 			"(`ON CONFLICT (name, version)`), so failing partway through would leave the database\n"+
 			"in a state no one asked for.\n\n"+
-			"`cleatctl deploy workflow` and `cleatctl versions` DO work on %s -- deploy the module\n"+
+			"`cleatctl deploy workflow` and `cleatctl versions` DO work on %s.\n"+
 			"Use those, or run this command against PostgreSQL.\n",
 		name, strings.Join(deployPluginOn, ", "), name, name)
 	osExit(1)

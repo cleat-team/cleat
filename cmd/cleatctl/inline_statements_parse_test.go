@@ -127,6 +127,17 @@ func TestEveryInlineStatementParsesOnPostgres(t *testing.T) {
 	// -- applied to one package. A list that is not required to shrink is an
 	// allowlist, and an allowlist is how a guard stops guarding.
 	pinned := map[string]string{
+		// cleat#4553 (MySQL, sweeper and setter). runChangeFeedMySQL's two static statements are MySQL-only, so PREPARE on PostgreSQL cannot accept them:
+		// change_feed_switch is a MySQL table (PostgreSQL's is change_feed_meta) and DATABASE() is a MySQL function. Reached only on the MySQL arm.
+		"SELECT enabled, retention_days FROM change_feed_switch WHERE id = 1":                                                  "MySQL-only table, reached only on runChangeFeed's MySQL arm; exercised against a real MySQL by TestTheChangeFeedCommandOnMySQLActsOnTheTenantDatabaseNotTheBase",
+		"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'change_feed_switch'": "MySQL-only function (DATABASE()), reached only on runChangeFeed's MySQL arm; exercised against a real MySQL by TestTheChangeFeedCommandOnMySQLRefusesAnUnmigratedDatabase",
+
+		// cleat#4553 (SQL Server, sweeper and setter). runChangeFeedMSSQL's static statements are T-SQL (DB_NAME(), sys.tables, dbo.change_feed_meta), so PREPARE on
+		// PostgreSQL cannot accept them. Reached only on runChangeFeed's SQL Server arm.
+		"SELECT DB_NAME()": "T-SQL-only function, reached only on runChangeFeed's SQL Server arm; exercised against a real SQL Server by TestTheChangeFeedCommandOnSQLServerSetsTheRetention",
+		"SELECT COUNT(*) FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = 'dbo' AND t.name = 'change_feed_meta'": "SQL Server catalogue views, reached only on the SQL Server arm; exercised by TestTheChangeFeedCommandOnSQLServerRefusesAnUnmigratedDatabase",
+		"SELECT enabled, retention_days FROM dbo.change_feed_meta WHERE id = 1":                                                                  "SQL Server table name (dbo.change_feed_meta), reached only on the SQL Server arm; exercised by TestTheChangeFeedCommandOnSQLServerResetEpochWithYesEmptiesTheFeedAndKeepsTheSwitch",
+
 		"SELECT COUNT(*) FROM %s": "a format string: the table name is substituted at the call site, so there is no statement here to parse",
 
 		// check-db's two RUNTIME counts, assembled because the database they

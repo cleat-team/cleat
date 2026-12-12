@@ -167,8 +167,11 @@ runnable workflows are found. Without `--claim-across-tenants` (or with
 progressive backoff up to 6× the configured value. When claiming across tenants
 it backs off per completed pass over the tenant list: 1× to 5× the value, then
 `--idle-pass-period` (30 s by default). A run this worker suspended on a timer is claimed when the timer comes due,
-not at the next backoff tick (cleat#4491); a suspended signal wait on MySQL or SQL
-Server still waits for the next tick.
+not at the next backoff tick (cleat#4491). A signal this worker's own API accepts wakes its
+idle loop the same way, so a suspended signal wait is claimed then on every dialect
+(cleat#4507); a signal received by another worker, or delivered by a plugin, a webhook or an
+event trigger, is still claimed at this worker's next tick on MySQL and SQL Server (on
+PostgreSQL a NOTIFY wakes it).
 
 `--idle-pass-period` applies to PostgreSQL and SQL Server. It has no effect on
 MySQL, which is single-tenant and claims only its own tenant. It covers every

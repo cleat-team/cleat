@@ -74,6 +74,21 @@ func TestForeignSessionsSeesAnotherProcess(t *testing.T) {
 				selfPPID = func() int { return restorePPID() + 1 } // ...with someone else's parent
 				defer func() { selfPID, selfPPID = restorePID, restorePPID }()
 				foreign, basis, ok = ForeignSessions(dialect)
+
+				// cleat#4463: the at-start wait keys on the pid each entry
+				// carries, and ForeignSessions drops it, so the line check
+				// below cannot notice a stored pid that is the wrong column
+				// (a connection id, a session id). The staged stranger is
+				// this process, so its attributed pid is the real one.
+				entries, _, eok := foreignSessionEntries(dialect)
+				if !eok || len(entries) == 0 {
+					t.Fatalf("foreignSessionEntries reported no staged stranger (ok=%v)", eok)
+				}
+				for _, e := range entries {
+					if e.pid != os.Getpid() {
+						t.Errorf("entry %q carries pid %d, want the client's real pid %d", e.line, e.pid, os.Getpid())
+					}
+				}
 			}
 
 			if !ok {

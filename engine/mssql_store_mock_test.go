@@ -77,6 +77,8 @@ func TestMSSQLStore_ClaimWorkflow_Success(t *testing.T) {
 					int64(0),   // priority
 					"",         // trace_id
 					"",         // pending_terminal_status
+					int64(0),   // write_failure_suspends
+					int64(0),   // plugin_check_releases
 				},
 			},
 		},
@@ -101,6 +103,12 @@ func TestMSSQLStore_ClaimWorkflow_Success(t *testing.T) {
 	}
 	if wf.Generation != 1 {
 		t.Errorf("expected generation 1, got %d", wf.Generation)
+	}
+	if wf.WriteFailureSuspends == nil || *wf.WriteFailureSuspends != 0 {
+		t.Errorf("the claim must read the event-write failure count (cleat#4167): got %v, want a non-nil 0", wf.WriteFailureSuspends)
+	}
+	if wf.PluginCheckReleases == nil || *wf.PluginCheckReleases != 0 {
+		t.Errorf("the claim must read the plugin_check release count (cleat#4857): got %v, want a non-nil 0", wf.PluginCheckReleases)
 	}
 }
 

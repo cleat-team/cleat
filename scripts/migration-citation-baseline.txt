@@ -41,7 +41,6 @@ cmd/cleatctl/slackworkspace_test.go	migrations/mysql/103
 cmd/cleatctl/slackworkspace_test.go	migrations/postgres/104
 cmd/cleatctl/speaks_three_dialects_test.go	migrations/mssql/074
 docs/contributor/design/cleat-execution-design.md	015_heartbeat_hot_updates.sql
-docs/contributor/design/cleat-execution-design.md	migration 033
 docs/contributor/migrations.md	004_fix_finalize_workflow_status_fence.sql
 docs/contributor/migrations.md	004_scope_plugin_grants_to_the_install.sql
 docs/contributor/migrations.md	008_app_login.sql
@@ -149,7 +148,6 @@ engine/routine_definition_drift_test.go	004_fix_finalize_workflow_status_fence.s
 engine/schedule_tenant_test.go	005_app_role.sql
 engine/schedules_retire_through_disabled_at_test.go	migration 089
 engine/schema_doc_matches_the_database_test.go	migration 040
-engine/search_does_not_scan_every_payload_test.go	migration 033
 engine/store_backends_test.go	migration 075
 engine/store_backends_test.go	migration 103
 engine/store_backends_test.go	migrations/postgres/032
@@ -189,7 +187,6 @@ engine/types.go	migration 053
 engine/update_request_key_test.go	migrations/postgres/068
 engine/updater.go	migrations/postgres/068
 engine/workflow_def_tenant_test.go	migration 035
-engine/workflow_list_query.go	migration 033
 migration/a_non_default_schema_test.go	020_event_intent.sql
 migration/catalogdiff/mssql.go	008_app_login.sql
 migration/catalogdiff/the_mssql_snapshot_sees_schema_grants_and_denies_test.go	008_app_login.sql
@@ -266,8 +263,6 @@ specs/CleatQueueAdmission.tla	migration 097
 specs/CleatQueueAdmission.tla	migrations/postgres/094
 specs/CleatQueueAdmission.tla	migrations/postgres/098
 tests/crash/dialects_test.go	migration 075
-tests/plugin-harness/mssql_migration_rerun_test.go	migration 031
-tests/plugin-harness/testdb.go	migration 031
 tiers.yaml	038_single_tenant_guard.sql
 tiers.yaml	077_a_plugin_policy_can_use_its_index.sql
 tiers.yaml	migration 077

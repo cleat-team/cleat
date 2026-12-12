@@ -109,7 +109,9 @@ var mysqlTenantPredicateAllowlist = map[string]stmtExemption{
 		SQL:    "update workflow_instances set status = 'running', signal_seq_at_claim = signal",
 		Reason: mysqlScopedByCandidateQuery,
 	},
-	"mysql_lifecycle.go:ClaimWorkflows#6b3e9b9eba74": {
+	// Digest moved when cleat#4167 appended write_failure_suspends to the projection of the two fetches -- same statements, same reason, text only.
+	// Digest moved again when cleat#4857 appended plugin_check_releases to the same projection -- same statements, same reason, text only.
+	"mysql_lifecycle.go:ClaimWorkflows#807e07aef3ea": {
 		SQL:    "select id, def_name, def_version, status, input, coalesce(assigned_to, ''), ne",
 		Reason: mysqlScopedByCandidateQuery,
 	},
@@ -117,7 +119,7 @@ var mysqlTenantPredicateAllowlist = map[string]stmtExemption{
 		SQL:    "update workflow_instances set status = 'running', signal_seq_at_claim = signal",
 		Reason: mysqlScopedByCandidateQuery,
 	},
-	"mysql_lifecycle.go:ClaimStickyWorkflows#df24f728e6ed": {
+	"mysql_lifecycle.go:ClaimStickyWorkflows#aead6427c7af": {
 		SQL:    "select id, def_name, def_version, status, input, coalesce(assigned_to, ''), ne",
 		Reason: mysqlScopedByCandidateQuery,
 	},
@@ -126,8 +128,10 @@ var mysqlTenantPredicateAllowlist = map[string]stmtExemption{
 	// Digest moved again when cleat#3623 added key_id to the projection -- same statement, same
 	// reason (mysqlMustNotScope), text only. The function is now ResolveAPIKey; ResolveTenantFromAPIKey
 	// answers through it.
-	"mysql_store.go:ResolveAPIKey#958bc1eb0a55": {
-		SQL:    "select tenant_id, key_id from tenant_api_keys where key_hash = ? and disabled_",
+	// Moved again when cleat#4514 added the four act_on_behalf grant columns to the projection; same statement,
+	// same reason, text only. The function is now ResolveAPIKeyGrant, which ResolveAPIKey answers through.
+	"mysql_store.go:ResolveAPIKeyGrant#0655ce47ff6e": {
+		SQL:    "select tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience,",
 		Reason: mysqlMustNotScope,
 	},
 
@@ -144,8 +148,8 @@ var mysqlTenantPredicateAllowlist = map[string]stmtExemption{
 	// expiry clause"). Same reason, for the same cause: tenant_id is the
 	// UNKNOWN this statement exists to resolve from a key hash, not something
 	// already known to scope by.
-	"tenant_store.go:resolveAPIKeyStmt#958bc1eb0a55": {
-		SQL:    "select tenant_id, key_id from tenant_api_keys where key_hash = ? and disabled_",
+	"tenant_store.go:resolveAPIKeyStmt#0655ce47ff6e": {
+		SQL:    "select tenant_id, key_id, act_on_behalf, on_behalf_issuer, on_behalf_audience,",
 		Reason: mysqlMustNotScope,
 	},
 	// apikeycount.go:liveAPIKeyCountQuery runs at worker startup, before any

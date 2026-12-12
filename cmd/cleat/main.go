@@ -188,7 +188,7 @@ func main() {
 		}
 	case "vet":
 		fs := flag.NewFlagSet("vet", flag.ExitOnError)
-		vetLang := fs.String("lang", "", "language target: go, rust, java, csharp, python (auto-detected if empty)")
+		vetLang := fs.String("lang", "", "language target: go, rust, java, csharp, python, ts (auto-detected if empty)")
 		vetJSON := fs.Bool("json", false, "output results as JSON")
 		vetCI := fs.Bool("ci", false, "output in GitHub Actions annotation format (takes precedence over --json)")
 		vetChannel := fs.String("channel", "", "child version resolution channel, as for build: only frozen changes the verdict (Go)")
@@ -221,8 +221,10 @@ func main() {
 			code = runVetCSharp(pattern, useJSON, os.Stdout, os.Stderr)
 		case "python":
 			code = runVetPython(pattern, useJSON)
+		case "ts":
+			code = runVetTS(pattern, os.Stderr)
 		default:
-			fmt.Fprintf(os.Stderr, "Error: unknown vet language %q. Valid: go, rust, java, csharp, python\n", lang)
+			fmt.Fprintf(os.Stderr, "Error: unknown vet language %q. Valid: go, rust, java, csharp, python, ts\n", lang)
 			os.Exit(1)
 		}
 		os.Exit(code)
@@ -509,14 +511,17 @@ func runBuild(pattern, outDir, target, runtime, channel string, jsonOut bool, di
 	// Scoping to the actual local module path keeps the original intent
 	// (this module's own replace target never hits the network or sumdb
 	// regardless) while letting every other dependency use the proxy.
-	tidyCmd := exec.Command("go", "mod", "tidy")
-	tidyCmd.Dir = outDir
-	tidyCmd.Env = append(os.Environ(),
-		"GONOSUMCHECK="+wasm.SDKModulePath,
-		"GONOSUMDB="+wasm.SDKModulePath,
-		"GOPRIVATE="+wasm.SDKModulePath,
-	)
-	if out, err := tidyCmd.CombinedOutput(); err != nil {
+	// Retried on a transient fetch error, never on a checksum mismatch (cleat#4453, go_fetch_retry.go).
+	if out, err := runGoFetch("go mod tidy", goFetchAttempts, goFetchSleep, os.Stderr, func() ([]byte, error) {
+		tidyCmd := exec.Command("go", "mod", "tidy")
+		tidyCmd.Dir = outDir
+		tidyCmd.Env = append(os.Environ(),
+			"GONOSUMCHECK="+wasm.SDKModulePath,
+			"GONOSUMDB="+wasm.SDKModulePath,
+			"GOPRIVATE="+wasm.SDKModulePath,
+		)
+		return tidyCmd.CombinedOutput()
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Error running go mod tidy in build directory: %v\n%s\n", err, out)
 		os.Exit(1)
 	}
@@ -536,20 +541,21 @@ func runBuild(pattern, outDir, target, runtime, channel string, jsonOut bool, di
 	// vcs.revision, vcs.time and vcs.modified, so the bytes changed on every
 	// commit, including one touching an unrelated file. Nothing in guest code
 	// reads the stamp.
-	buildCmd := exec.Command("go", "build",
-		"-trimpath",
-		"-buildvcs=false",
-		"-o", wasmPath,
-		".",
-	)
-	buildCmd.Env = os.Environ()
-	buildCmd.Env = append(buildCmd.Env,
-		"GOOS=wasip1",
-		"GOARCH=wasm",
-	)
-	buildCmd.Dir = outDir
-
-	if out, err := buildCmd.CombinedOutput(); err != nil {
+	// Retried like the tidy above (cleat#4453).
+	if out, err := runGoFetch("go build", goFetchAttempts, goFetchSleep, os.Stderr, func() ([]byte, error) {
+		buildCmd := exec.Command("go", "build",
+			"-trimpath",
+			"-buildvcs=false",
+			"-o", wasmPath,
+			".",
+		)
+		buildCmd.Env = append(os.Environ(),
+			"GOOS=wasip1",
+			"GOARCH=wasm",
+		)
+		buildCmd.Dir = outDir
+		return buildCmd.CombinedOutput()
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Error compiling WASM module:\n%s\n", string(out))
 		os.Exit(1)
 	}
@@ -591,13 +597,15 @@ func runBuild(pattern, outDir, target, runtime, channel string, jsonOut bool, di
 	// The source's exposure declaration is validated with the other refusals,
 	// before the compile (analysisRefusals above), not here.
 
+	pluginDeps, pluginDepsUnknown := derivePluginDeps(usage)
 	meta := &wasm.Metadata{
 		WorkflowName:         workflowName,
 		WorkflowVersion:      workflowVersion,
 		ABIVersion:           wasm.CurrentABIVersion,
 		MinCompatibleVersion: wasm.CurrentABIVersion,
 		Language:             "go",
-		PluginDeps:           derivePluginDeps(usage),
+		PluginDeps:           pluginDeps,
+		PluginDepsUnknown:    pluginDepsUnknown,
 		ChildVersions:        childVersions,
 		ChildBindingPolicy:   channel,
 		EntryPoints:          entryPoints,
@@ -1153,9 +1161,7 @@ func runDeploy(args []string) {
 		fmt.Printf("  Workflow: %s v%d (ABI v%d, min compatible: %d)\n",
 			meta.WorkflowName, meta.WorkflowVersion,
 			meta.ABIVersion, meta.MinCompatibleVersion)
-		if len(meta.PluginDeps) > 0 {
-			fmt.Printf("  Plugin deps: %v\n", meta.PluginDeps)
-		}
+		fmt.Printf("  Plugin deps: %s\n", formatPluginDeps(meta))
 		if err := meta.Validate(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: metadata validation failed: %v\n", err)
 			os.Exit(1)
@@ -1294,6 +1300,11 @@ func runDeploy(args []string) {
 		}
 		os.Exit(1)
 	}
+	// cleat#4526: the gate above checked only the names the build could read. Say what it could not check.
+	if metaErr == nil && len(meta.PluginDepsUnknown) > 0 {
+		fmt.Fprintf(os.Stderr, "Warning: %d plugin call site(s) choose their plugin at run time; deploy checked only the named plugins and cannot check these: %s\n",
+			len(meta.PluginDepsUnknown), strings.Join(meta.PluginDepsUnknown, "; "))
+	}
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -1360,9 +1371,9 @@ func runDeploy(args []string) {
 
 	fmt.Printf("Deployed workflow %q version %d (%d bytes) to queue %q\n", name, version, len(wasmBytes), *taskQueueFlag)
 	if metaErr == nil {
-		fmt.Printf("  Metadata: %s v%d (ABI: %d, min ver: %d, plugins: %v)\n",
+		fmt.Printf("  Metadata: %s v%d (ABI: %d, min ver: %d, plugins: %s)\n",
 			meta.WorkflowName, meta.WorkflowVersion,
-			meta.ABIVersion, meta.MinCompatibleVersion, meta.PluginDeps)
+			meta.ABIVersion, meta.MinCompatibleVersion, formatPluginDeps(meta))
 		if meta.SourceDigest != "" {
 			fmt.Printf("  Source digest: %s\n", meta.SourceDigest)
 		}
@@ -2047,17 +2058,95 @@ func checkEntryPointsAgainstManifest(srcDir string, exported []string) {
 	os.Exit(1)
 }
 
-// derivePluginDeps infers plugin dependencies from the host functions used
-// by the workflow. PluginCall usage implies a dependency on that plugin.
-func derivePluginDeps(usage *wasm.UsageInfo) map[string]string {
-	if usage == nil || !usage.Used["plugin_call"] {
-		return nil
+// pluginCallFloor is the one PluginDepsUnknown entry that is not a call site (cleat#4526).
+const pluginCallFloor = "a plugin-call host function is linked but no call site naming a plugin was found"
+
+// maxUnknownExprBytes bounds how much of an unreadable expression an unknown entry carries.
+const maxUnknownExprBytes = 80
+
+// derivePluginDeps returns the plugin names the workflow passes as constants, each with the "any version"
+// constraint "*", and the call sites whose name the build could not read (cleat#4526).
+//
+// An unknown entry is "<file base>: <call>(<expression>)": no line number, so a whitespace edit does not change
+// the artifact. If a plugin-call host function is linked but nothing at all was found, the result is the floor
+// entry, never (nil, nil): a build that links plugin_call and reports "no plugins" would be a silent empty.
+func derivePluginDeps(usage *wasm.UsageInfo) (deps map[string]string, unknown []string) {
+	if usage == nil {
+		return nil, nil
 	}
-	// We know plugin_call is used but not which specific plugins.
-	// Return a sentinel that deploy can recognize; the actual plugin list
-	// should come from the workflow author's configuration.
-	_ = usage
-	return nil
+	for name := range usage.Plugins {
+		if deps == nil {
+			deps = map[string]string{}
+		}
+		deps[name] = "*"
+	}
+	seen := map[string]bool{}
+	for _, u := range usage.UnresolvedPlugins {
+		expr := u.Expr
+		if len(expr) > maxUnknownExprBytes {
+			expr = expr[:maxUnknownExprBytes] + "..."
+		}
+		entry := u.File + ": " + u.Call + "(" + expr + ")"
+		if !seen[entry] {
+			seen[entry] = true
+			unknown = append(unknown, entry)
+		}
+	}
+	sort.Strings(unknown)
+	if len(deps) == 0 && len(unknown) == 0 && (usage.Used["plugin_call"] || usage.Used["plugin_call_streaming"]) {
+		unknown = []string{pluginCallFloor}
+	}
+	return deps, unknown
+}
+
+// formatPluginDeps renders the plugin dependencies a binary carries for the deploy output (cleat#4526). It
+// never prints a raw map: an empty map reads as "this workflow uses no plugins", which a build that could not
+// look cannot say.
+func formatPluginDeps(m *wasm.Metadata) string {
+	// The scan caveat applies to a binary whose build scanned source files, which is every non-Go build.
+	caveat := ""
+	if m.Language != "" && m.Language != "go" {
+		caveat = " (from the scanned sources; a plugin call outside them is not seen)"
+	}
+	names := make([]string, 0, len(m.PluginDeps))
+	for n := range m.PluginDeps {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		if c := m.PluginDeps[n]; c != "" && c != "*" {
+			parts = append(parts, n+" "+c)
+		} else {
+			parts = append(parts, n)
+		}
+	}
+	list := strings.Join(parts, ", ")
+	unk := m.PluginDepsUnknown
+	switch {
+	case len(unk) == 1 && unk[0] == pluginCallFloor && m.Language == "go":
+		if list == "" {
+			list = "none named"
+		}
+		return list + "; unknown: " + pluginCallFloor + ", so deploy cannot check which plugins it calls"
+	case len(unk) > 0:
+		if list == "" {
+			list = "none named"
+		}
+		shown := unk
+		more := ""
+		if len(shown) > 3 {
+			shown = shown[:3]
+			more = ", ..."
+		}
+		return fmt.Sprintf("%s; unknown: %d call site(s) choose the plugin at run time and are not checked at deploy (%s%s)%s",
+			list, len(unk), strings.Join(shown, "; "), more, caveat)
+	case list != "":
+		return list + caveat
+	case m.Language == "":
+		return "none recorded (this binary may predate plugin-name recording)"
+	}
+	return "none recorded" + caveat
 }
 
 // runVersion implements "cleat version". docs/tutorials/quick-start.md has

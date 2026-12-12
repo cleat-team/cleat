@@ -344,6 +344,99 @@ func TestAPythonBuildAndThePythonSDKStampTheSameArtifacts(t *testing.T) {
 		}
 	})
 
+	// cleat#4526. The plugin names the entry (and the local modules it imports) call are stamped by BOTH paths, and
+	// the sibling module that nothing imports is stamped by neither. Without --source in build_wasm.py the Go side
+	// would stamp no plugin_deps while the Python module path names them, and this is the only test that sees it.
+	t.Run("plugin deps the source names are stamped the same by both paths", func(t *testing.T) {
+		pluginsFixture := filepath.Join(root, "cmd", "cleat", "testdata", "python_parity", "plugins")
+		goDir, pyDir := parityDirs(t, filepath.Join(pluginsFixture, "workflow.py"))
+		for _, dir := range []string{goDir, pyDir} {
+			for _, f := range []string{"helper.py", "sibling.py"} {
+				b, err := os.ReadFile(filepath.Join(pluginsFixture, f))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, f), b, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		env := cleanEnv("PYTHONPATH="+sdk, "SOURCE_DATE_EPOCH=1700000000")
+		if out, err := runChild(t, root, env, cleatBinary,
+			"build", "--target", "python", "-o", goDir,
+			"--entry", filepath.Join(goDir, "workflow.py")+":place_order"); err != nil {
+			t.Fatalf("cleat build failed: %v\n%s", err, out)
+		}
+		if out, err := runChild(t, root, env, "python3",
+			"-m", "cleat_sdk.build",
+			"--wasm", filepath.Join(pyDir, "place_order.wasm"),
+			"--entry", filepath.Join(pyDir, "workflow.py")+":place_order"); err != nil {
+			t.Fatalf("python -m cleat_sdk.build failed: %v\n%s", err, out)
+		}
+		goWasm := filepath.Join(goDir, "place_order.wasm")
+		pyWasm := filepath.Join(pyDir, "place_order.wasm")
+
+		// PRECONDITION, from the Go artifact: the names are there, and the unimported sibling's is not.
+		doc := readMetadataDoc(t, sdk, goWasm)
+		mustField(t, doc, "plugin_deps", `{"audit-log": "*", "notifications": "*"}`,
+			"the entry's own call and the imported helper's, and not sibling.py's")
+		if _, ok := doc["plugin_deps_unknown"]; ok {
+			t.Errorf("plugin_deps_unknown is stamped for a source whose every plugin name is a literal: %s", doc["plugin_deps_unknown"])
+		}
+
+		goBytes, err := os.ReadFile(goWasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pyBytes, err := os.ReadFile(pyWasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(goBytes, pyBytes) {
+			t.Fatalf("the two build paths stamped different plugin deps:\nGo:     %s\nPython: %s",
+				metadataPretty(t, sdk, goWasm), metadataPretty(t, sdk, pyWasm))
+		}
+	})
+
+	// cleat#4526. A call site whose plugin cannot be read is stamped as plugin_deps_unknown, a key Go's own metadata
+	// struct also knows (in a different position). Both build paths must still write the same bytes, which is the
+	// property that a Go re-marshal of the section would break.
+	t.Run("an unreadable plugin call is stamped the same by both paths", func(t *testing.T) {
+		fixture := filepath.Join(root, "cmd", "cleat", "testdata", "python_parity", "plugins_unknown", "workflow.py")
+		goDir, pyDir := parityDirs(t, fixture)
+		env := cleanEnv("PYTHONPATH="+sdk, "SOURCE_DATE_EPOCH=1700000000")
+		if out, err := runChild(t, root, env, cleatBinary,
+			"build", "--target", "python", "-o", goDir,
+			"--entry", filepath.Join(goDir, "workflow.py")+":place_order"); err != nil {
+			t.Fatalf("cleat build failed: %v\n%s", err, out)
+		}
+		if out, err := runChild(t, root, env, "python3",
+			"-m", "cleat_sdk.build",
+			"--wasm", filepath.Join(pyDir, "place_order.wasm"),
+			"--entry", filepath.Join(pyDir, "workflow.py")+":place_order"); err != nil {
+			t.Fatalf("python -m cleat_sdk.build failed: %v\n%s", err, out)
+		}
+		goWasm := filepath.Join(goDir, "place_order.wasm")
+		pyWasm := filepath.Join(pyDir, "place_order.wasm")
+		doc := readMetadataDoc(t, sdk, goWasm)
+		mustField(t, doc, "plugin_deps", `{"audit-log": "*"}`, "the literal call")
+		if got := string(doc["plugin_deps_unknown"]); !strings.Contains(got, "h.plugin_call(which") {
+			t.Fatalf("the Go artifact's plugin_deps_unknown is %s, want the call that names its plugin by a variable", got)
+		}
+		goBytes, err := os.ReadFile(goWasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pyBytes, err := os.ReadFile(pyWasm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(goBytes, pyBytes) {
+			t.Fatalf("the two build paths stamped different unknown sites:\nGo:     %s\nPython: %s",
+				metadataPretty(t, sdk, goWasm), metadataPretty(t, sdk, pyWasm))
+		}
+	})
+
 	t.Run("with no readable componentize-py neither side stamps a digest", func(t *testing.T) {
 		goDir, pyDir := parityDirs(t, fixture)
 		env := cleanEnv(

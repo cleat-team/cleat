@@ -88,6 +88,9 @@ type AnalysisResult struct {
 	// dep answers what a function from another package makes on the workflow's behalf; see
 	// DepHostCalls. Built on first use.
 	dep depIndex
+
+	// plugVars indexes package-level variable initialisers for PluginTarget (cleat#4526).
+	plugVars pluginVarIndex
 }
 
 // FullyQualifiedName returns the fully-qualified name for a function,

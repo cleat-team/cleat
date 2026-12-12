@@ -47,6 +47,18 @@ public sealed partial class HostCalls
     }
 
     /// <summary>
+    /// Who sent the update whose validator or handler is running: <c>(Subject, Document)</c>, or <see langword="null"/> when the update has
+    /// no caller or none is running. Mirrors Go's <c>UpdateCaller</c> (cleat#4514).
+    /// </summary>
+    /// <remarks>
+    /// The subject is a name the edge attributed to the sender, NOT a verified end user; it is "" when the caller document has no string
+    /// <c>sub</c>. The document is the caller's JSON text exactly as delivered, never re-encoded. It is read from the delivery on a
+    /// live update and from the recorded history event on replay, so it is the same on both. It is set for the validator and the handler
+    /// and cleared on every exit. The low-level <see cref="PollUpdate"/> never sets it.
+    /// </remarks>
+    public (string Subject, string Document)? UpdateCaller() => _updates.Caller;
+
+    /// <summary>
     /// The next pending update as the host's JSON envelope (<c>{"name", "payload", "request_id"}</c>), or the empty string when
     /// there is none. Low level: prefer <see cref="DispatchUpdates"/>. Delivery is durable, so an update returned here is recorded
     /// as delivered whether or not it is completed.

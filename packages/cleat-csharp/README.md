@@ -126,6 +126,12 @@ measured. A `Compile` item in the project file is not interpreted.
 code). An exception that leaves the entry method becomes `run-outcome::failed` with `"<Type>: <message>"`, after the
 workflow's defers run. **Do not set `UseSystemResourceKeys` in the project**: under it an exception's `Message` is a
 resource key such as `Arg_PlatformNotSupported`, and `Message` is what the failure carries.
+The first argument to `Call` (`"payments"` in the example above) is a service name the worker resolves, from a
+`--service-endpoints` entry or a declared service in a `--services-file`
+([schema](../../docs/reference/worker-config.md#--services-file),
+[grants](../../docs/operations/egress-policy.md#per-tenant-service-grants)); the workflow never supplies an address.
+A call the declaration refuses, such as one from a tenant not granted a `"grants": "required"` service, throws a
+`CleatCallException` (`tenant is not granted service "payments"`) before any request is sent.
 
 **Defers** run last-registered-first. The guest drains them when the workflow finishes or fails; when the workflow is
 terminated the host drains them on the same instance (`run-deferred`). A body that throws does not stop the others. A

@@ -232,8 +232,13 @@ func runBuildJava(pattern, outDir, channel string, workflowVersion int) {
 
 	// Inject cleat.metadata. Must pass wasm.Metadata.Validate(), which
 	// `cleat deploy` runs and exits 1 on; see cleat#1077.
+	scan, scanErr := scanJavaPluginDeps(javaDir)
+	if scanErr != nil {
+		fmt.Fprintf(os.Stderr, "Error: java build: %v\n", scanErr)
+		os.Exit(1)
+	}
 	if enriched, metaErr := wasm.WriteMetadata(input,
-		nonGoMetadata("java", name, workflowVersion, entryPoints)); metaErr == nil {
+		nonGoMetadataWithScan(input, "java", name, workflowVersion, entryPoints, scan)); metaErr == nil {
 		input = enriched
 	}
 

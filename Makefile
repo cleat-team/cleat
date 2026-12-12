@@ -47,6 +47,15 @@ lint-rust:
 lint-sh:
 	shellcheck scripts/*.sh benchmarks/*.sh
 
+# cleat#4685: type-check cleat-team/cleat-ports' workflow packages against this
+# checkout's Go SDK. Needs the network (it clones cleat-ports), so it is not part
+# of `lint`. It compiles COMMITTED revs (git archive): uncommitted SDK edits are
+# not seen. This target and the script header are the guard's only entry: there
+# is no scripts/README.
+.PHONY: check-ports
+check-ports:
+	scripts/check-ports-compile.sh $(or $(BASE),origin/develop) HEAD
+
 # ---- test ------------------------------------------------------------------
 
 .PHONY: test
@@ -401,10 +410,56 @@ fmt-go:
 fmt-python:
 	ruff format python-sdk/
 
+# cleat#4667: the Rust crates whose formatting is checked, and the toolchain whose
+# rustfmt checks them. CI's Lint job runs `make rustfmt-toolchain fmt-check-rust`,
+# so this is the only copy of the list and of the version. No crate carries a
+# rustfmt.toml, so each is formatted at rustfmt's defaults for its own edition.
+# The other Rust packages in the tree (examples/rust-all-host-calls,
+# tests/plugin-harness/testdata/hostcallsrust, testdata/agentclientrust and the
+# testdata/vet-checks/rust fixtures) are left out on purpose: the vet fixtures'
+# layout may be what they test, and the rest are not part of cleat#4667's scope.
+# RUST_FMT_COUNT is the number of entries below; fmt-check-rust fails when the
+# list stops matching it, so a crate cannot be dropped (or added) unnoticed.
+RUST_FMT_COUNT := 7
+RUST_FMT_DIRS := \
+	crates/cleat-js-link \
+	crates/cleat-js-plugin \
+	crates/cleat-macro \
+	crates/cleat-sdk \
+	crates/cleat-test \
+	examples/rust-workflow \
+	tests/plugin-harness/testdata/rustworkflow
+
+# rustc 1.96.0 ships rustfmt 1.9.0-stable (ac68faa20c 2026-05-25), the rustfmt
+# these crates were formatted with. `make rustfmt-toolchain` installs it once.
+# A toolchain carrying the same rustfmt can stand in: RUSTFMT_TOOLCHAIN=stable.
+# RUSTUP_AUTO_INSTALL=0 stops rustup from installing a missing pin by itself
+# (its default, measured 2026-12-08 on rustup 1.29.0): without the pin these targets fail
+# with "toolchain ... is not installed" and leave the rustup home alone.
+RUSTFMT_TOOLCHAIN ?= 1.96.0
+RUSTFMT_CARGO = RUSTUP_AUTO_INSTALL=0 cargo +$(RUSTFMT_TOOLCHAIN)
+
+.PHONY: rustfmt-toolchain
+rustfmt-toolchain:
+	rustup toolchain install $(RUSTFMT_TOOLCHAIN) --profile minimal --component rustfmt --no-self-update
+
 .PHONY: fmt-rust
 fmt-rust:
-	cd crates/cleat-macro && cargo fmt
-	cd crates/cleat-sdk && cargo fmt
+	@for d in $(RUST_FMT_DIRS); do (cd "$$d" && $(RUSTFMT_CARGO) fmt) || exit 1; done
+
+# Checks every directory before failing, and names each one that fails, so one
+# unformatted crate does not hide another. Prints the rustfmt version once and
+# one line per directory, so a green log shows what was checked.
+.PHONY: fmt-check-rust
+fmt-check-rust:
+	@[ $(words $(RUST_FMT_DIRS)) -eq $(RUST_FMT_COUNT) ] || { echo "RUST_FMT_DIRS has $(words $(RUST_FMT_DIRS)) entries, RUST_FMT_COUNT says $(RUST_FMT_COUNT): update both together" >&2; exit 2; }
+	@$(RUSTFMT_CARGO) fmt --version
+	@fail=0; for d in $(RUST_FMT_DIRS); do \
+	  echo "cargo fmt --check: $$d"; \
+	  if ! (cd "$$d" && $(RUSTFMT_CARGO) fmt --check); then \
+	    echo "cargo fmt --check failed in $$d" >&2; fail=1; \
+	  fi; \
+	done; exit $$fail
 
 # ---- clew (Neon-backed durable dev) -----------------------------------------
 

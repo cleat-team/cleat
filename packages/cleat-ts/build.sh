@@ -169,6 +169,6 @@ json.dump({"pin_version": 1, "javy": subprocess.check_output([javy, "--version"]
           open(out, "w"), sort_keys=True, indent=1)
 PY
 ( cd "$ROOT" && go run ./cmd/cleat-ts-meta -in "$HERE/$W/$out.linked.wasm" -out "$HERE/$W/$out.wasm" -name "$out" \
-    -entries "$entries" -language javascript -pin "$HERE/$W/$out.pin.json" ) || unmeasured "cmd/cleat-ts-meta failed"
+    -entries "$entries" -language javascript -source "$SRC_ABS" -pin "$HERE/$W/$out.pin.json" ) || unmeasured "cmd/cleat-ts-meta failed"
 if [ -n "${OUT_DIR:-}" ]; then mkdir -p "$OUT_DIR" && cp "$W/$out.wasm" "$OUT_DIR/$out.wasm"; fi
 echo "built $W/$out.wasm $(wc -c < "$W/$out.wasm" | tr -d ' ') bytes"

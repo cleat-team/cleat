@@ -155,7 +155,7 @@ jobs:
         # A STEP timeout below the job's, and above go test's own: go test -timeout 20m fires first for a hang inside a test and dumps its goroutines to the log; this fires for a
         # hang go test cannot reach (cleat#4432: one run sat in this step for 35 minutes, was cancelled at the job's 30-minute limit plus the 5-minute cancellation grace, and
         # left NO log at all, so nothing could say why). A step the runner stops while the runner is alive still lets the `if: always()` upload below run; a job-level cancel
-        # does not, so the artifact and the diagnosis step were never reached. tests/guards pin the ordering go test < step < job.
+        # does not, so the artifact and the diagnosis step were never reached. cmd/cleat/a_chaos_sample_hang_leaves_a_diagnosis_test.go pins the ordering go test < step < job.
         timeout-minutes: 25
         env:
           CLEAT_CHAOS_SEED: ${{ github.event.pull_request.number || github.event.inputs.seed }}
@@ -193,11 +193,14 @@ jobs:
           # TestChaosSeeded is the sample. The three TestBench... names beside it are the benchmark's pure-unit tests (cleat#4493): the knob parser, the percentile and median, and the
           # rank-separation rule. They need no worker and no database and take milliseconds, and they were behind a build tag no job used, so a change that broke one was found by nobody.
           # They are named here, and their pass events are required below, so that a RENAME cannot silently drop them: -run matches by name, selects TestChaosSeeded either way, and exits 0.
-          go test -json -tags chaos -count=1 -timeout 20m ./tests/chaos -run 'TestChaosSeeded|TestBenchConfigRefusesWhatItCannotParse|TestBenchPercentilesAreRight|TestBenchSeparationIsRight' 2>&1 | tee chaos-sample.log
+          # The at-limit wake row (cleat#4485) is named here too, so that a pull request touching the dispatch loop runs cleat#4311's fix end to end: a real worker, real PostgreSQL, the NOTIFY path. Its pass event is required below for the same reason.
+          go test -json -tags chaos -count=1 -timeout 20m ./tests/chaos -run 'TestChaosSeeded|TestBenchConfigRefusesWhatItCannotParse|TestBenchPercentilesAreRight|TestBenchSeparationIsRight|TestAWorkerAtItsConcurrencyLimitWakesForAFreedSlotWithAnHourlyPollOnPostgres' 2>&1 | tee chaos-sample.log
           for row in TestBenchConfigRefusesWhatItCannotParse TestBenchPercentilesAreRight TestBenchSeparationIsRight; do
             grep -E "\"Action\":\"pass\",\"Package\":\"[^\"]*\",\"Test\":\"${row}\"" chaos-sample.log > /dev/null \
               || { echo "::error::the benchmark unit test ${row} reported no pass in the sample: the -run pattern no longer selects it (a rename?), it failed, or it never finished"; exit 1; }
           done
+          grep -E '"Action":"pass","Package":"[^"]*","Test":"TestAWorkerAtItsConcurrencyLimitWakesForAFreedSlotWithAnHourlyPollOnPostgres"' chaos-sample.log > /dev/null \
+            || { echo "::error::the at-limit freed-slot wake row (cleat#4485) reported no pass in the sample: the -run pattern no longer selects it (a rename?), it failed, or it never finished"; exit 1; }
       # What the machine looked like, when the sample did not succeed and the runner is still there to say. It prints ONLY machine facts, never a line of chaos-sample.log: that
       # file is go test -json, and a copy of its events in this log would be counted a second time by scripts/chaos-flake-log.py. It sets no continue-on-error (scripts/
       # check-workflow-guards.py refuses one in a required job: it would let a step fail without failing the check) and needs none: it runs only when the job is already failing

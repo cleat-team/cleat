@@ -1,6 +1,6 @@
 package main
 
-// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL only). Since slice 4 it
+// cleat#4553, slice 2: GET /api/workflows/changes, the change feed's read route (PostgreSQL; MySQL and SQL Server since cleat#4553's read slices; the sweepers of MySQL and SQL Server have landed, and the feed stays off on both). Since slice 4 it
 // also takes `wait=<ms>`, whose wait and waiter cap live in change_feed_wait.go.
 // docs/reference/change-feed.md is the page a consumer reads; docs/design/change-feed.md is the specification.
 
@@ -19,9 +19,9 @@ import (
 	"github.com/cleat-team/cleat/engine"
 )
 
-// changeFeedUnavailableMessage is the 501 body, in the form of librariesUnavailableMessage. It names both reasons a
-// store has no feed.
-const changeFeedUnavailableMessage = "this deployment's store cannot read the change feed (a sharded deployment cannot: serving many tenants on a sharded worker is not supported yet, cleat#3606; the change feed is built for PostgreSQL only, so MySQL and SQL Server have none)"
+// changeFeedUnavailableMessage is the 501 body, in the form of librariesUnavailableMessage. It names the one reason a
+// store has no feed left: a sharded store.
+const changeFeedUnavailableMessage = "this deployment's store cannot read the change feed (a sharded deployment cannot: serving many tenants on a sharded worker is not supported yet, cleat#3606)"
 
 const changeFeedCursorVersion = 1
 
@@ -31,7 +31,7 @@ const changeFeedCursorVersion = 1
 // credential: the read names the tenant in its own statement.
 type changeFeedCursor struct {
 	V int    `json:"v"`
-	X string `json:"x"` // xid8, base 10
+	X string `json:"x"` // xid8 on PostgreSQL; change_feed_counter.pos on MySQL; CONVERT(bigint, pos) of the rowversion on SQL Server; base 10
 	S *int64 `json:"s"` // seq; 0 is valid (it is what `latest` and every non-full page issue), only absence is refused
 	E string `json:"e"` // the epoch, as the engine reports it
 	H string `json:"h"` // changeFeedCursorHash

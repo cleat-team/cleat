@@ -287,7 +287,8 @@ func (s *execSession) childWorkflowWithVersion(ctx context.Context, m api.Module
 
 // AwaitChild waits for one child's result. It is a step on the replay dispatcher (cleat#4152, W3a); awaitChildStep says what it records and how it
 // replays. Its history is ONE record, [await_child]: recorded EMPTY while the child is still running, and answered OVER that same record (the same step,
-// the store's conflict clause reopening it) by the wake that finds the child done.
+// the store's conflict clause reopening it) by the wake that finds the child done, unless an operator's rows follow the pending record: then the answer
+// is recorded at the tail instead (cleat#4728), and the history is longer.
 func (s *execSession) AwaitChild(ctx context.Context, m api.Module, runID string, resultPtr, resultMaxLen uint32) int64 {
 	s.takeWaitCarry() // cleat#4511: a child wait has no deadline to carry, and is still the first wait after the completion, so it clears it
 	return s.step(ctx, m, &awaitChildStep, stepArgs{s1: runID, outPtr: resultPtr, outMaxLen: resultMaxLen})
@@ -301,8 +302,8 @@ func (s *execSession) AwaitChild(ctx context.Context, m api.Module, runID string
 //   - never refused (neverRefuse), as before: no stopBeforeNewWork check here, in a segment's body, after a shutdown or after a failed write;
 //   - a store error is recorded as the child's ANSWER (cleat#1115), a failed child as an error, a child still running as an EMPTY record and the
 //     child-await suspend word (packAwaitChildResultSuspend, 1<<62, NOT callSuspendSentinel: ABI.md 2.22);
-//   - a pending record is answered OVER. Later history after it is a divergence when it holds a call the body recorded, and is left unread when it holds only a
-//     drain's records or compacted records (cleat#4285: OverPending says so). An operator's admin_action row anywhere after it is a divergence outside a defer segment (cleat#4535).
+//   - a pending record is answered OVER, unless operator rows follow it: then it is superseded and the answer is recorded at the tail (cleat#4728). Later history after it is a divergence when it holds a call the body recorded, and is left unread when it holds only a
+//     drain's records or compacted records (cleat#4285: OverPending says so). An operator's admin_action row after it is read past with it when only operator rows and this call's own records follow (cleat#4728), and is a divergence outside a defer segment when anything else follows it (cleat#4535).
 var awaitChildStep = stepSpec{
 	Name:             "await_child",
 	DivergenceDetail: func(a stepArgs, _ *EventRecord) string { return fmt.Sprintf("\n  run ID: %s", a.s1) },
@@ -643,7 +644,8 @@ var awaitAnyChildStep = stepSpec{
 func init() { registerStepSpec(&awaitAnyChildStep) }
 
 // AwaitAllChildren waits for every child in a list. It is a step on the replay dispatcher (cleat#4152, W3a), and like AwaitChild its history is ONE
-// record, [await_all_children], recorded EMPTY while any child is running and answered OVER that record by the wake that finds them all done.
+// record, [await_all_children], recorded EMPTY while any child is running and answered OVER that record by the wake that finds them all done, unless
+// an operator's rows follow it: then the answer is recorded at the tail (cleat#4728).
 func (s *execSession) AwaitAllChildren(ctx context.Context, m api.Module, runIDsJSON string, resultsPtr, resultsMaxLen uint32) int64 {
 	s.takeWaitCarry() // cleat#4511: a child wait has no deadline to carry, and is still the first wait after the completion, so it clears it
 	return s.step(ctx, m, &awaitAllChildrenStep, stepArgs{s1: runIDsJSON, outPtr: resultsPtr, outMaxLen: resultsMaxLen})
@@ -653,7 +655,7 @@ func (s *execSession) AwaitAllChildren(ctx context.Context, m api.Module, runIDs
 // CONSUMES NOTHING now (the old code consumed the record BEFORE it checked its type or its request, so a divergence moved the step count by one,
 // cleat#4157), and a PENDING record that names other run ids is a divergence where the old code re-checked this call's ids over it. It keeps the rest
 // (the old table pins it): never refused, the request compared as TEXT (the same ids in another order are another request), a pending record answered
-// OVER (with a call the body recorded after it a divergence, and a drain's records left unread: cleat#4285), and the child-await suspend word (1<<62, ABI.md 2.23).
+// OVER (with a call the body recorded after it a divergence, and a drain's records left unread: cleat#4285; superseded, and answered at the tail, when only operator rows follow it: cleat#4728), and the child-await suspend word (1<<62, ABI.md 2.23).
 //
 // It records MANY by the dispatcher's vocabulary because one of its answers records nothing: a request that is not valid JSON answers an error and
 // writes no event, which the shape check reads as declared (RecordsNothing).

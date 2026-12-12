@@ -36,11 +36,23 @@ type DepSummary struct {
 	// Opaque lists the places the walk met a call it cannot follow while holding the host-call runtime, so
 	// that "reaches no host call" would be a guess rather than a finding.
 	Opaque []OpaqueCall
+	// PluginNames are the plugins the function (or anything it reaches) calls by a name the build can read,
+	// sorted (cleat#4526).
+	PluginNames []string
+	// PluginUnresolved are the plugin calls in it whose plugin name the build cannot read.
+	PluginUnresolved []PluginUnresolved
+}
+
+// PluginUnresolved is a plugin call inside a dependency whose plugin name is not a constant.
+type PluginUnresolved struct {
+	Pos  string // file:line:col, inside the dependency
+	Call string
+	Expr string
 }
 
 // Empty reports whether the function reaches nothing at all, opaque places included.
 func (s *DepSummary) Empty() bool {
-	return s == nil || (len(s.Methods) == 0 && !s.PluginCall && len(s.Opaque) == 0)
+	return s == nil || (len(s.Methods) == 0 && !s.PluginCall && len(s.Opaque) == 0 && len(s.PluginNames) == 0 && len(s.PluginUnresolved) == 0)
 }
 
 // OpaqueCall is a call inside a dependency that hands the host-call runtime to code the build cannot read.
@@ -56,6 +68,9 @@ type depDirect struct {
 	pluginCall bool
 	callees    map[string]bool
 	opaque     []OpaqueCall
+
+	pluginNames      map[string]bool
+	pluginUnresolved []PluginUnresolved
 }
 
 type depDecl struct {
@@ -109,12 +124,14 @@ func (r *AnalysisResult) DepHostCalls(fn *types.Func) *DepSummary {
 	methods := map[string]bool{}
 	var opaque []OpaqueCall
 	plugin := false
+	pnames := map[string]bool{}
+	var punres []PluginUnresolved
 	seen := map[string]bool{key: true}
 	queue := []string{key}
 	for len(queue) > 0 {
 		k := queue[0]
 		queue = queue[1:]
-		d := r.dep.directOf(k)
+		d := r.dep.directOf(r, k)
 		if d == nil {
 			continue
 		}
@@ -123,6 +140,10 @@ func (r *AnalysisResult) DepHostCalls(fn *types.Func) *DepSummary {
 		}
 		plugin = plugin || d.pluginCall
 		opaque = append(opaque, d.opaque...)
+		for n := range d.pluginNames {
+			pnames[n] = true
+		}
+		punres = append(punres, d.pluginUnresolved...)
 		for c := range d.callees {
 			if !seen[c] && r.dep.decls[c] != nil {
 				seen[c] = true
@@ -131,7 +152,12 @@ func (r *AnalysisResult) DepHostCalls(fn *types.Func) *DepSummary {
 		}
 	}
 
-	s := &DepSummary{PluginCall: plugin, Opaque: opaque}
+	s := &DepSummary{PluginCall: plugin, Opaque: opaque, PluginUnresolved: punres}
+	for n := range pnames {
+		s.PluginNames = append(s.PluginNames, n)
+	}
+	sort.Strings(s.PluginNames)
+	sort.Slice(s.PluginUnresolved, func(i, j int) bool { return s.PluginUnresolved[i].Pos < s.PluginUnresolved[j].Pos })
 	for m := range methods {
 		s.Methods = append(s.Methods, m)
 	}
@@ -168,8 +194,8 @@ func (r *AnalysisResult) buildDepIndex() {
 	}
 }
 
-// directOf reads one function's own body. The caller holds mu.
-func (ix *depIndex) directOf(key string) *depDirect {
+// directOf reads one function's own body. The caller holds mu. r supplies the plugin-name resolution.
+func (ix *depIndex) directOf(r *AnalysisResult, key string) *depDirect {
 	if d, ok := ix.direct[key]; ok {
 		return d
 	}
@@ -177,7 +203,7 @@ func (ix *depIndex) directOf(key string) *depDirect {
 	if decl == nil {
 		return nil
 	}
-	d := &depDirect{methods: map[string]bool{}, callees: map[string]bool{}}
+	d := &depDirect{methods: map[string]bool{}, callees: map[string]bool{}, pluginNames: map[string]bool{}}
 	info := decl.pkg.Info
 	note := func(fn *types.Func) {
 		if fn == nil || fn.Pkg() == nil {
@@ -209,6 +235,18 @@ func (ix *depIndex) directOf(key string) *depDirect {
 		case *ast.CallExpr:
 			if o := opaqueCall(x, decl.pkg); o != nil {
 				d.opaque = append(d.opaque, *o)
+			}
+			// The SDK root package forwards a parameter; the name is read at the caller (cleat#4526).
+			if r != nil && decl.pkg.Name != "cleat" {
+				if site, ok := r.PluginCallSite(decl.pkg, decl.decl.Body, x); ok {
+					if site.Resolved {
+						d.pluginNames[site.Name] = true
+					} else {
+						d.pluginUnresolved = append(d.pluginUnresolved, PluginUnresolved{
+							Pos: decl.pkg.Fset.Position(x.Pos()).String(), Call: site.Call, Expr: site.Expr,
+						})
+					}
+				}
 			}
 		}
 		return true

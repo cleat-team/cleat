@@ -285,7 +285,7 @@ func TestAFailedPluginWriteLeavesNoPublishedWorker(t *testing.T) {
 // The registry answers the way the worker will: a plugin name is matched exactly. Two of the three
 // dialects fold case by default, so without an explicit binary collation "Slack-Notify" would match
 // a registered "slack-notify" there and not on PostgreSQL, while a worker's claim-time check
-// (checkPluginDeps) is an exact map lookup and would refuse it.
+// (pluginDepProblems) is an exact map lookup and would refuse it.
 func TestAPluginNameIsMatchedExactlyOnEveryDialect(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

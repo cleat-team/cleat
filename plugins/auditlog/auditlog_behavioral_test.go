@@ -383,11 +383,11 @@ func (c *fakeConn) queryTenantLookup(args []driver.NamedValue) (driver.Rows, err
 	hashHex := fmt.Sprintf("%x", keyHash)
 	tid, ok := c.store.apiKeys[hashHex]
 	if !ok {
-		return &fakeRows{columns: []string{"tenant_id", "key_id"}}, nil
+		return &fakeRows{columns: plugintest.APIKeyLookupColumns}, nil
 	}
 	return &fakeRows{
-		columns: []string{"tenant_id", "key_id"},
-		data:    [][]driver.Value{{tid, fakeKeyID(hashHex).String()}},
+		columns: plugintest.APIKeyLookupColumns,
+		data:    [][]driver.Value{{tid, fakeKeyID(hashHex).String(), nil, nil, nil, nil}},
 	}, nil
 }
 

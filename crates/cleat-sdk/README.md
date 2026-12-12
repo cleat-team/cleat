@@ -58,20 +58,34 @@ use serde::{Deserialize, Serialize};
 struct GreetInput { name: String }
 
 #[cleat_entry]
-fn greet_workflow(h: &HostCalls, input: GreetInput) -> Result<String, String> {
+fn greet_workflow(h: &HostCalls, input: GreetInput) -> Result<serde_json::Value, String> {
     h.cleat_log(&format!("Hello workflow started for {}", input.name));
     let (resp, err) = h.cleat_call("greeter", "Greet",
         &serde_json::json!({"name": input.name}).to_string());
     match err {
         Some(e) => Err(e),
-        None => Ok(resp),
+        None if resp.is_empty() => Ok(serde_json::Value::Null),
+        None => serde_json::from_str(&resp).map_err(|e| format!("greeter.Greet returned non-JSON: {e}")),
     }
 }
 ```
 
+**Return a value, not a JSON string.** `#[cleat_entry]` encodes the `Ok` value for you, so a `String` you
+serialised yourself (`Ok(resp)` above, before this sample parsed it) is stored as a JSON string, which decodes to
+text, not an object. Return a `serde_json::Value` or a struct that derives `Serialize`.
+
 `cleat_call` returns `(String, Option<String>)`, not `(Option<String>, Option<String>)`
 -- `resp` is always a `String` (empty on error), so match on `err` rather than
 calling `Option` methods on `resp`.
+
+`"greeter"` is a service name the worker resolves, from a `--service-endpoints` entry or a declared service in a
+`--services-file` ([schema](../../docs/reference/worker-config.md#--services-file),
+[grants](../../docs/operations/egress-policy.md#per-tenant-service-grants)); the workflow never supplies an address,
+and `cleat_call` is the same either way. A call the declaration refuses, such as one from a tenant not granted a
+`"grants": "required"` service, returns `Some` in `err` (`tenant is not granted service "greeter"`) before any request
+is sent. `cleat_call_with_host_retry` does not retry it. `cleat_call_with_retry` does not either, unless the host
+refuses its policy as too long and it falls back to its own loop, which retries any error that none of
+`non_retryable_errors` appears in.
 
 ## The `#[cleat_entry]` Macro
 

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -44,6 +46,74 @@ var (
 	ErrKeyLimit = errors.New("auth: the tenant already holds the maximum number of live api keys")
 )
 
+// OnBehalfGrant is a key's act_on_behalf grant (docs/design/attested-actor.md rows 9, 11 and 12): the
+// one issuer, the audience and the largest token age under which a request made with the key may present an
+// end-user subject token (header X-Cleat-Subject-Token). A key with no grant is a nil *OnBehalfGrant.
+//
+// A grant changes by minting a new key with the new grant and revoking the old one. Nothing updates the
+// columns after the insert.
+type OnBehalfGrant struct {
+	// Issuer is an https URL. It is "" on a grant written by SQL without one, and the verifier refuses
+	// every token for such a grant.
+	Issuer string
+	// Audience is the app's client id the token's aud claim must name.
+	Audience string
+	// MaxAge is the largest accepted now-minus-iat.
+	MaxAge time.Duration
+}
+
+const (
+	// MaxOnBehalfMaxAge is the largest max age a grant may carry. A proposal (cleat#4514 S3), not a value
+	// the design gives: the design says "a maximum" without a number.
+	MaxOnBehalfMaxAge = 24 * time.Hour
+	// MinOnBehalfMaxAge is the smallest.
+	MinOnBehalfMaxAge = time.Second
+
+	maxOnBehalfIssuer   = 2048
+	maxOnBehalfAudience = 512
+)
+
+// ErrInvalidOnBehalfGrant: the grant a mint asked for is not acceptable. The message says which part.
+var ErrInvalidOnBehalfGrant = errors.New("auth: invalid act_on_behalf grant")
+
+// ValidateOnBehalfGrant is the mint-time check on a grant: an https issuer whose host is a name and not an
+// IP literal, with no userinfo, query or fragment; a non-empty audience; and a max age between
+// MinOnBehalfMaxAge and MaxOnBehalfMaxAge. The error wraps ErrInvalidOnBehalfGrant.
+//
+// An IP-literal issuer is refused because the verifier refuses every IP-literal host before it asks the
+// tenant's egress allowlist, so such a grant could never verify anything.
+func ValidateOnBehalfGrant(g OnBehalfGrant) error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%w: %s", ErrInvalidOnBehalfGrant, fmt.Sprintf(format, args...))
+	}
+	if g.Issuer == "" {
+		return bad("issuer is required")
+	}
+	if len(g.Issuer) > maxOnBehalfIssuer {
+		return bad("issuer is longer than %d bytes", maxOnBehalfIssuer)
+	}
+	u, err := url.Parse(g.Issuer)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return bad("issuer must be an https URL with a host")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return bad("issuer must not carry userinfo, a query or a fragment")
+	}
+	if _, err := netip.ParseAddr(u.Hostname()); err == nil {
+		return bad("issuer host must be a name, not an IP address")
+	}
+	if g.Audience == "" {
+		return bad("audience is required")
+	}
+	if len(g.Audience) > maxOnBehalfAudience {
+		return bad("audience is longer than %d bytes", maxOnBehalfAudience)
+	}
+	if g.MaxAge < MinOnBehalfMaxAge || g.MaxAge > MaxOnBehalfMaxAge {
+		return bad("max age must be between %s and %s", MinOnBehalfMaxAge, MaxOnBehalfMaxAge)
+	}
+	return nil
+}
+
 // TenantKey is a key's metadata. It never carries the secret or the hash: the secret exists once, in
 // the response to the mint, and the database holds only the hash.
 type TenantKey struct {
@@ -55,6 +125,9 @@ type TenantKey struct {
 	// Provisional: minted by the provisioning handshake and not yet confirmed. Always false on MySQL,
 	// which cannot provision.
 	Provisional bool
+	// OnBehalf is the key's act_on_behalf grant, or nil when it has none. Non-nil only when the flag
+	// column is true; a grant written by SQL without an issuer is non-nil with an empty Issuer.
+	OnBehalf *OnBehalfGrant
 }
 
 // Status is "revoked", "expired", "provisional" or "active". Computed against now, so it is a label
@@ -82,8 +155,8 @@ func keyStatements(dialect string) (keyStmts, error) {
 		return keyStmts{
 			lockTenant: `SELECT 1 FROM admin.tenants WHERE tenant_id = $1 FOR UPDATE`,
 			liveCount:  `SELECT count(*) FROM admin.tenant_api_keys WHERE tenant_id = $1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`,
-			insertKey:  `INSERT INTO admin.tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at) VALUES ($1, $2, $3, $4, $5)`,
-			list:       `SELECT key_id::text, description, created_at, expires_at, disabled_at, provisional FROM admin.tenant_api_keys WHERE tenant_id = $1 ORDER BY created_at DESC, key_id LIMIT ` + listLimit,
+			insertKey:  `INSERT INTO admin.tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			list:       `SELECT key_id::text, description, created_at, expires_at, disabled_at, provisional, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE tenant_id = $1 ORDER BY created_at DESC, key_id LIMIT ` + listLimit,
 			keyRow:     `SELECT disabled_at FROM admin.tenant_api_keys WHERE tenant_id = $1 AND key_id = $2`,
 			liveOthers: `SELECT count(*) FROM admin.tenant_api_keys WHERE tenant_id = $1 AND key_id <> $2 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > now())`,
 			revoke:     `UPDATE admin.tenant_api_keys SET disabled_at = now(), updated_at = now() WHERE tenant_id = $1 AND key_id = $2 AND disabled_at IS NULL`,
@@ -92,8 +165,8 @@ func keyStatements(dialect string) (keyStmts, error) {
 		return keyStmts{
 			lockTenant: `SELECT 1 FROM admin.tenants WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1`,
 			liveCount:  `SELECT COUNT(*) FROM admin.tenant_api_keys WHERE tenant_id = @p1 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`,
-			insertKey:  `INSERT INTO admin.tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at) VALUES (@p1, @p2, @p3, @p4, @p5)`,
-			list:       `SELECT TOP (` + listLimit + `) LOWER(CONVERT(NVARCHAR(36), key_id)), description, created_at, expires_at, disabled_at, provisional FROM admin.tenant_api_keys WHERE tenant_id = @p1 ORDER BY created_at DESC, key_id`,
+			insertKey:  `INSERT INTO admin.tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds) VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9)`,
+			list:       `SELECT TOP (` + listLimit + `) LOWER(CONVERT(NVARCHAR(36), key_id)), description, created_at, expires_at, disabled_at, provisional, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM admin.tenant_api_keys WHERE tenant_id = @p1 ORDER BY created_at DESC, key_id`,
 			keyRow:     `SELECT disabled_at FROM admin.tenant_api_keys WHERE tenant_id = @p1 AND key_id = @p2`,
 			liveOthers: `SELECT COUNT(*) FROM admin.tenant_api_keys WHERE tenant_id = @p1 AND key_id <> @p2 AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > SYSUTCDATETIME())`,
 			revoke:     `UPDATE admin.tenant_api_keys SET disabled_at = SYSUTCDATETIME(), updated_at = SYSUTCDATETIME() WHERE tenant_id = @p1 AND key_id = @p2 AND disabled_at IS NULL`,
@@ -102,8 +175,8 @@ func keyStatements(dialect string) (keyStmts, error) {
 		return keyStmts{
 			lockTenant: `SELECT 1 FROM tenants WHERE tenant_id = ? FOR UPDATE`,
 			liveCount:  `SELECT count(*) FROM tenant_api_keys WHERE tenant_id = ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6))`,
-			insertKey:  `INSERT INTO tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at) VALUES (?, ?, ?, ?, ?)`,
-			list:       `SELECT key_id, description, created_at, expires_at, disabled_at, 0 FROM tenant_api_keys WHERE tenant_id = ? ORDER BY created_at DESC, key_id LIMIT ` + listLimit,
+			insertKey:  `INSERT INTO tenant_api_keys (key_id, tenant_id, key_hash, description, expires_at, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			list:       `SELECT key_id, description, created_at, expires_at, disabled_at, 0, act_on_behalf, on_behalf_issuer, on_behalf_audience, on_behalf_max_age_seconds FROM tenant_api_keys WHERE tenant_id = ? ORDER BY created_at DESC, key_id LIMIT ` + listLimit,
 			keyRow:     `SELECT disabled_at FROM tenant_api_keys WHERE tenant_id = ? AND key_id = ?`,
 			liveOthers: `SELECT count(*) FROM tenant_api_keys WHERE tenant_id = ? AND key_id <> ? AND disabled_at IS NULL AND (expires_at IS NULL OR expires_at > NOW(6))`,
 			revoke:     `UPDATE tenant_api_keys SET disabled_at = NOW(6), updated_at = NOW(6) WHERE tenant_id = ? AND key_id = ? AND disabled_at IS NULL`,
@@ -116,11 +189,20 @@ func keyStatements(dialect string) (keyStmts, error) {
 // MintKey creates a permanent key for the tenant and returns its metadata and its secret, which exists
 // nowhere else. expiresAt is optional; a key with none does not expire.
 //
+// grant is the key's act_on_behalf grant, or nil for a key that has none (nil writes NULLs, which every
+// reader takes as "no grant"). A non-nil grant is validated BEFORE the transaction begins, so a refused
+// grant locks nothing and inserts nothing; the error wraps ErrInvalidOnBehalfGrant.
+//
 // The tenant's row is locked first, so the live-key count and the insert are one decision: two mints
 // racing at the cap cannot both succeed.
-func (s *TenantStore) MintKey(ctx context.Context, tenantID uuid.UUID, description string, expiresAt *time.Time) (TenantKey, string, error) {
+func (s *TenantStore) MintKey(ctx context.Context, tenantID uuid.UUID, description string, expiresAt *time.Time, grant *OnBehalfGrant) (TenantKey, string, error) {
 	if err := CheckKeyExpiry(expiresAt); err != nil {
 		return TenantKey{}, "", err
+	}
+	if grant != nil {
+		if err := ValidateOnBehalfGrant(*grant); err != nil {
+			return TenantKey{}, "", err
+		}
 	}
 	st, err := keyStatements(s.dialect)
 	if err != nil {
@@ -147,13 +229,22 @@ func (s *TenantStore) MintKey(ctx context.Context, tenantID uuid.UUID, descripti
 	if expiresAt != nil {
 		exp = expiresAt.UTC()
 	}
-	if _, err := tx.ExecContext(ctx, st.insertKey, keyID.String(), tenantID.String(), sha256Hash(secret), description, exp); err != nil {
+	// Four nullable values: all NULL for a key with no grant.
+	var gFlag, gIssuer, gAudience, gMaxAge any
+	if grant != nil {
+		gFlag, gIssuer, gAudience, gMaxAge = true, grant.Issuer, grant.Audience, int64(grant.MaxAge/time.Second)
+	}
+	if _, err := tx.ExecContext(ctx, st.insertKey, keyID.String(), tenantID.String(), sha256Hash(secret), description, exp, gFlag, gIssuer, gAudience, gMaxAge); err != nil {
 		return TenantKey{}, "", err
 	}
 	if err := tx.Commit(); err != nil {
 		return TenantKey{}, "", err
 	}
 	k := TenantKey{KeyID: keyID, Description: description, CreatedAt: time.Now().UTC()}
+	if grant != nil {
+		g := *grant
+		k.OnBehalf = &g
+	}
 	if expiresAt != nil {
 		e := expiresAt.UTC()
 		k.ExpiresAt = &e
@@ -191,8 +282,12 @@ func (s *TenantStore) ListKeys(ctx context.Context, tenantID uuid.UUID) ([]Tenan
 			created     time.Time
 			exp, dis    sql.NullTime
 			provisional bool
+			flag        sql.NullBool
+			gIssuer     sql.NullString
+			gAudience   sql.NullString
+			gMaxAge     sql.NullInt64
 		)
-		if err := rows.Scan(&raw, &desc, &created, &exp, &dis, &provisional); err != nil {
+		if err := rows.Scan(&raw, &desc, &created, &exp, &dis, &provisional, &flag, &gIssuer, &gAudience, &gMaxAge); err != nil {
 			return nil, err
 		}
 		id, err := uuid.Parse(raw)
@@ -207,6 +302,9 @@ func (s *TenantStore) ListKeys(ctx context.Context, tenantID uuid.UUID) ([]Tenan
 		if dis.Valid {
 			t := dis.Time.UTC()
 			k.DisabledAt = &t
+		}
+		if flag.Valid && flag.Bool {
+			k.OnBehalf = &OnBehalfGrant{Issuer: gIssuer.String, Audience: gAudience.String, MaxAge: time.Duration(gMaxAge.Int64) * time.Second}
 		}
 		out = append(out, k)
 	}

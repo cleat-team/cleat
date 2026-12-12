@@ -108,6 +108,11 @@ updates:
       # again by update-type instead of by name.
       web-toolchain:
         patterns:
+          # Named explicitly as well as by the scope wildcard: on 2026-12-07
+          # Dependabot put @sveltejs/vite-plugin-svelte 7.3.3 in
+          # npm-minor-and-patch instead, splitting it from the set it must move
+          # with (and that partial PR could not go green). Keep this line.
+          - "@sveltejs/vite-plugin-svelte"
           - "typescript"
           - "svelte"
           - "svelte-check"
