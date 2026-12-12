@@ -573,10 +573,11 @@ func ParseServed(b []byte) (*ServedAdvertisement, error) {
 	return &a, nil
 }
 
-// Validate applies R1 (subset), R3 (version), R4(i) when the input is a served form,
-// and the decode-time rules R7/R10 (already enforced by the parsers). It never
-// applies R4(ii): that needs the process's own file form beside the served form, and
-// only Serve holds both.
+// Validate applies R1 (subset), R3 (version), R4(i) — pairwise disjoint, and each
+// state names its source — when the input is a served form, and the decode-time
+// rules R7/R10 (already enforced by the parsers). It never applies R4(ii): that
+// needs the process's own file form beside the served form, and only Serve holds
+// both.
 func Validate(reg *Registry, ad Advertisement) ([]Finding, error) {
 	if reg == nil || ad == nil {
 		return nil, errors.New("contract: nil registry or advertisement")
@@ -604,11 +605,13 @@ func Validate(reg *Registry, ad Advertisement) ([]Finding, error) {
 	}
 	if s, ok := ad.(*ServedAdvertisement); ok && s.servedForm() {
 		out = append(out, servedDisjointFindings(s)...)
+		out = append(out, servedSourceFindings(s)...)
 	}
 	return out, nil
 }
 
-// servedDisjointFindings is R4(i): the three states are pairwise disjoint.
+// servedDisjointFindings is R4(i)'s first clause: the three states are pairwise
+// disjoint.
 func servedDisjointFindings(s *ServedAdvertisement) []Finding {
 	seen := make(map[string]string, len(s.Capabilities)+len(s.Disabled)+len(s.Unavailable))
 	var out []Finding
@@ -636,6 +639,62 @@ func servedDisjointFindings(s *ServedAdvertisement) []Finding {
 		unavailable = append(unavailable, e.ID)
 	}
 	add("unavailable", unavailable)
+	return out
+}
+
+// stateSourceProblem is R4(i)'s second clause (tier-capabilities.md §6.2): each
+// state names the source that decides it, drawn from that state's own vocabulary.
+// `disabled` is what an operator can change — a flag or a database setting.
+// `unavailable` is a grant no operator setting changes — a dialect or a sharding
+// fact. It returns "" when e is valid, and otherwise a sentence naming the defect.
+func stateSourceProblem(state string, e StateEntry) string {
+	var kinds []string
+	switch state {
+	case "disabled":
+		kinds = []string{ByFlag, ByDatabaseSetting}
+	case "unavailable":
+		kinds = []string{ByDialect, BySharding}
+	default:
+		return fmt.Sprintf("the state %q has no source vocabulary", state)
+	}
+	known := false
+	for _, k := range kinds {
+		if e.By.Kind == k {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return fmt.Sprintf("by.kind %q is not one of %s", e.By.Kind, strings.Join(kinds, ", "))
+	}
+	if strings.TrimSpace(e.By.Name) == "" {
+		return fmt.Sprintf("by.kind %q names no source; by.name must be non-empty", e.By.Kind)
+	}
+	return ""
+}
+
+// servedSourceFindings is R4(i)'s second clause over a served form: every disabled
+// and unavailable entry names the source that decides it.
+func servedSourceFindings(s *ServedAdvertisement) []Finding {
+	states := []struct {
+		name    string
+		entries []StateEntry
+	}{
+		{"disabled", s.Disabled},
+		{"unavailable", s.Unavailable},
+	}
+	var out []Finding
+	for _, state := range states {
+		for _, e := range state.entries {
+			if why := stateSourceProblem(state.name, e); why != "" {
+				out = append(out, Finding{
+					Code:   InvalidTierSet,
+					ID:     e.ID,
+					Detail: fmt.Sprintf("id %q is in the %s state with %s", e.ID, state.name, why),
+				})
+			}
+		}
+	}
 	return out
 }
 
@@ -819,10 +878,11 @@ func BuildServed(reg *Registry, ad *FileAdvertisement, shape Shape, limits Limit
 	return served, nil
 }
 
-// assertServedConsistent is R4(i) and R4(ii) over the form BuildServed just built.
-// It is defensive — on a form this function built, correctness follows from the
-// state-resolution above — so the mutation that shows it decides anything drops one
-// id's state entry and requires this to go red naming the id.
+// assertServedConsistent is R4(i) — disjointness and the source clause — and R4(ii)
+// over the form BuildServed just built. It is defensive — on a form this function
+// built, correctness follows from the state-resolution above — so the mutation that
+// shows it decides anything drops one id's state entry and requires this to go red
+// naming the id.
 func assertServedConsistent(ad *FileAdvertisement, s ServedAdvertisement) error {
 	seen := make(map[string]string, len(ad.Capabilities))
 	add := func(state string, ids []string) error {
@@ -863,6 +923,16 @@ func assertServedConsistent(ad *FileAdvertisement, s ServedAdvertisement) error 
 	for id := range seen {
 		if !want[id] {
 			return fmt.Errorf("contract: served form lists %q, which the file form does not (R4(ii))", id)
+		}
+	}
+	for _, e := range s.Disabled {
+		if why := stateSourceProblem("disabled", e); why != "" {
+			return fmt.Errorf("contract: served id %q is in the disabled state with %s (R4(i))", e.ID, why)
+		}
+	}
+	for _, e := range s.Unavailable {
+		if why := stateSourceProblem("unavailable", e); why != "" {
+			return fmt.Errorf("contract: served id %q is in the unavailable state with %s (R4(i))", e.ID, why)
 		}
 	}
 	return nil
