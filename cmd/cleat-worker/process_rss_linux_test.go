@@ -36,10 +36,11 @@ func TestMachineTotalAgreesWithMemTotal(t *testing.T) {
 	if unit == 0 {
 		unit = 1
 	}
-	t.Logf("machineTotal=%d MiB sysinfo=%d MiB meminfo=%d MiB (machineTotal/meminfo=%.4f)", total>>20, (si.Totalram*unit)>>20, meminfo>>20, float64(total)/float64(meminfo))
+	ram := uint64(si.Totalram) //nolint:unconvert // Totalram is uint32 on linux/386 and linux/arm; the conversion is required there
+	t.Logf("machineTotal=%d MiB sysinfo=%d MiB meminfo=%d MiB (machineTotal/meminfo=%.4f)", total>>20, (ram*unit)>>20, meminfo>>20, float64(total)/float64(meminfo))
 
 	// The secondary, same-mechanism reading: the machine total is exactly what sysinfo reports times its unit. This is consistency, not independence.
-	if want := si.Totalram * unit; total != want {
+	if want := ram * unit; total != want {
 		t.Errorf("machineTotal = %d, want sysinfo's totalram*unit = %d", total, want)
 	}
 	// MemTotal excludes some kernel reservations, so it is a little BELOW the total the sysinfo syscall reports; a few percent either way is expected,
