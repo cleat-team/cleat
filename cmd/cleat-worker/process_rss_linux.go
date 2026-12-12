@@ -40,7 +40,7 @@ func machineTotal() (uint64, bool) {
 		if unit == 0 {
 			unit = 1
 		}
-		if total := uint64(si.Totalram) * unit; total > 0 {
+		if total := si.Totalram * unit; total > 0 {
 			return total, true
 		}
 	}
