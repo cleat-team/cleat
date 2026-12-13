@@ -271,7 +271,7 @@ whether to use them now.
 
 **Missing pieces of the contract itself.**
 
-- #4877: the OpenAPI document covers only the typed start routes.
+- #4877: the OpenAPI document covers only the typed start routes. Superseded 2026-12-13. The [OpenAPI document](../reference/openapi.md) now covers the externally documented HTTP surface. #4930 tracks the remaining parent work.
 - #4882: the `engine` package does not yet carry the statement that it is not contract.
 - #4881: no guard yet stops a new SQL write in docs or a raw handle in `plugin/`.
 - #4883: the suite of 1a.4.
@@ -698,7 +698,7 @@ milestone; their numbers are in the last column.
 | # | gap | audience | severity | smallest closing change | issue |
 |---|---|---|---|---|---|
 | 1 | HTTP responses serialise storage types whole (area 2.1), including the history route's offset and exact count | developer | blocks | a declared wire type per route with the same fields, shared with or matching `cleat/backendkit`; mark storage/topology fields non-contract; land before #4877 documents them | #4935 (new): declare the HTTP response types |
-| 2 | OpenAPI covers only typed start routes | developer | misleads | extend to the whole API ("Not in scope: changing any route or response") | #4877 |
+| 2 | OpenAPI covers only typed start routes. Superseded 2026-12-13. The [OpenAPI document](../reference/openapi.md) now covers the externally documented HTTP surface. #4930 tracks the remaining parent work. | developer | misleads | extend to the whole API ("Not in scope: changing any route or response") | #4877 |
 | 3 | `wasmtest` exports engine types and store interfaces | developer (SDK) | blocks | SDK-owned event type; declare `H()`, `Runtime()` and store fields non-contract | #4938 (new): `wasmtest` engine types |
 | 4 | engine exported types that are a pool, and `*sql.DB` functions | embedder | blocks | publish a classification next to #4882's statement; no narrowing | #4941 (new): classify the engine's raw-handle surface; statement is #4882 |
 | 5 | `cleat deploy` DSN-only | developer | inconveniences | HTTP target for `deploy` | #4878 (deploy only) |
