@@ -304,6 +304,58 @@ an upgraded worker has started). During a rolling upgrade (supported only where 
 an older worker still claims and releases runs exactly as before: the check a worker makes against its own loaded plugins when it claims a run is unchanged,
 and the registry plays no part in it.
 
+## Capabilities are checked at deploy
+
+A workflow's module requires a set of `call.*` capability ids: the `env.cleat_*` functions it imports. Every
+core-module guest an SDK builds imports at least one (`cleat_complete` from the Go codegen, `cleat_defer_phase`
+from the Rust and Java SDKs), so this applies to every core-module workflow, not only ones that use a plugin.
+
+**This check runs at `POST /api/definitions` only.** The CLI deploy paths are not capability-gated yet:
+`cleatctl deploy workflow` and `deploy-workflow` are not gated at all, and `cleat deploy` prints the warning
+below and admits. A run that a deployment cannot serve is caught when a worker claims it, which is a later slice.
+
+At that endpoint, each required id is checked against the pool's capability record, which workers write when
+they register (and which nothing deletes from):
+
+- some worker has recorded the id as **served** → met;
+- only **disabled** rows → `422` with `code: "disabled-by-deployment"`, naming in `detail` what disabled it;
+- **no row** → `422` with `code: "tier-lacks-capability"`.
+
+The refusal body is declared: `{"error": …, "missing_capabilities": [{"id", "code", "detail"}]}`.
+
+Because the record is written by workers, **a first deploy of a core-module guest must come after a worker that
+serves what the workflow calls has started once**, or the deploy must say it is deliberate:
+
+    POST /api/definitions   {..., "allow_missing_capabilities": true}
+
+The field name must be spelled exactly: unknown JSON fields are ignored, so a misspelt name silently means
+`false`. An override changes **only the deploy that carries it**, is logged at `WARN`, and is **recorded, not
+just logged**: before the definition is written, one append-only row goes into
+`admin.capability_admission_overrides` (the tenant, the definition and version, who asked, and each missing id
+with its code and detail). If that row cannot be written the deploy is **refused** with `501` and nothing else
+is written. It is kept after a tenant is dropped, as an audit record is.
+
+If the pool record cannot be read while there is something to check, the deploy fails closed with `501`.
+
+**A component's required set is not judged yet.** A component (rather than a core module) is **admitted and says
+so**: the response carries `capability_check: {"status": "unmeasured", "reason": …}` on whichever success body
+the handler writes (`201`, or `200` for an identical redeploy), a `WARN` names the definition and version, and
+nothing is recorded. `cleat deploy` prints the same warning. An artefact with an unparseable import section, or
+one newer than this tool's ABI, is treated the same way.
+
+**`--enable-workflow-fetch`.** A workflow importing `cleat_fetch` needs a worker started with that flag to be
+*runnable*. At deploy, the POST refuses it with `disabled-by-deployment` naming the flag only while the pool has
+**never** recorded `call.cleat_fetch` as served. Once any worker has served it, a later flag-off restart's
+`disabled` row does not flip that answer (a served and a disabled row coexist, and the served row wins), so the
+deploy is admitted even if every worker currently running has the flag off. That admitted-but-unserved run is
+released at claim time by the worker that cannot serve it. Before this check existed, such a deploy succeeded and
+the run failed at runtime; the difference is that the refusal now comes at deploy time for a pool that has never
+served the call.
+
+**Met is advisory until the claim-time backstop lands.** "Met" means some worker has served the id at least once.
+It does not say a worker serving it is up now, and it says nothing about versions. Until the claim-time check
+ships, a met deploy is not a promise that a run will start.
+
 ## Locking child workflow versions
 
 If your workflow calls child workflows, pin their versions at build time for reproducible deployments:

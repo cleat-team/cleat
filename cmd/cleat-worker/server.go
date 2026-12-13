@@ -73,6 +73,13 @@ type createDefRequest struct {
 	// has ever registered is refused with 422. With it the deploy proceeds and the
 	// missing names are logged at WARN. There is no such override on a library install.
 	AllowMissingPlugins bool `json:"allow_missing_plugins,omitempty"`
+	// AllowMissingCapabilities is the explicit override of the capability-admission check
+	// (cleat#4946, design tier-capabilities.md §9.9): without it a definition whose module
+	// requires a call.* id no worker in the pool has ever served is refused with 422. With it
+	// the deploy proceeds, the missing ids are logged at WARN, and one append-only row is
+	// written to admin.capability_admission_overrides. The docs spell this name exactly:
+	// decodeBody does not reject unknown fields, so a misspelt name silently means false.
+	AllowMissingCapabilities bool `json:"allow_missing_capabilities,omitempty"`
 }
 
 // ---- HTTP API server ----
@@ -123,6 +130,12 @@ type apiServer struct {
 	// plugin-name registry in db; it exists so a test can supply them without registering a
 	// real worker.
 	pluginReg engine.PluginRegistryAccess
+
+	// capabilityReg is the pool capability record the deploy gate reads and records an
+	// override in (cleat#4946). nil in production, where capabilityRegistry() builds it from
+	// db and the store factory's dialect; it exists so a test can inject a fake for the 501
+	// and override-unwritable paths.
+	capabilityReg engine.CapabilityRecordAccess
 
 	// maxPriorityMagnitude mirrors --max-priority-magnitude and bounds the
 	// `priority` field of a start request in either direction. 0 means the
@@ -3696,6 +3709,15 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// cleat#4946 §9.9 item 2. After the plugin gate, so a plugin refusal writes no capability
+	// override, and before DeployWorkflowDef, so a capability refusal leaves no row either.
+	// unmeasured is the §9.10 payload for the success body when the required set could not be
+	// judged; nil when it was known.
+	unmeasured, refused := s.capabilityAdmission(w, r, req.Name, version, wasmBytes, req.AllowMissingCapabilities)
+	if refused {
+		return
+	}
+
 	def := &engine.WorkflowDef{
 		Name:       req.Name,
 		Version:    version,
@@ -3721,6 +3743,11 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 			} else {
 				slog.Warn(c.LogMsg, "name", def.Name, "version", def.Version, "error", err)
 			}
+			// §9.10: the deploy RESPONSE carries capability_check, and an identical redeploy
+			// succeeds through here with its own 200 body, before the 201 body below exists.
+			if c.Status == http.StatusOK && unmeasured != nil {
+				c.Body["capability_check"] = unmeasured
+			}
 			s.writeJSON(w, c.Status, c.Body)
 			return
 		}
@@ -3732,12 +3759,16 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 	// Invalidate WASM cache
 	s.worker.wasmCache.remove(fmt.Sprintf("%s:%d", def.Name, def.Version))
 
-	s.writeJSON(w, http.StatusCreated, map[string]any{
+	body := map[string]any{
 		"name":        def.Name,
 		"version":     def.Version,
 		"plugin_deps": def.PluginDeps,
 		"created":     true,
-	})
+	}
+	if unmeasured != nil {
+		body["capability_check"] = unmeasured
+	}
+	s.writeJSON(w, http.StatusCreated, body)
 }
 
 // generateUpdatePromiseID creates a unique ID for tracking an update's outcome.

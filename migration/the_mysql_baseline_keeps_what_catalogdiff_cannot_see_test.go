@@ -109,6 +109,11 @@ var mysqlBaselineCollationExceptions = map[string]string{
 	"workflow_memory_stats.def_name":       "utf8mb4_0900_bin",
 	"event_history.child_name":             "utf8mb4_0900_bin",
 	"plugin_dep_overrides.definition_name": "utf8mb4_0900_bin",
+	// cleat#4946 slice 3b. The capability-admission override record is the same kind of row as
+	// plugin_dep_overrides above, and migration 027 declares its definition_name with the same
+	// NO PAD byte comparison rather than leaving the one definition-name column in the schema
+	// folding case and accent.
+	"capability_admission_overrides.definition_name": "utf8mb4_0900_bin",
 	// cleat#4553, migration 018. The change feed's outbox copies workflow_instances.def_name,
 	// which 012 made exact above; a feed row that folded case would name a different workflow
 	// than the run it describes.
