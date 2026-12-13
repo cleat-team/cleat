@@ -239,9 +239,7 @@ func (s *apiServer) handleConfirmProvisionedTenant(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	var body struct {
-		KeyID string `json:"key_id"`
-	}
+	var body ConfirmTenantRequest
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
@@ -277,8 +275,8 @@ func (s *apiServer) handleConfirmProvisionedTenant(w http.ResponseWriter, r *htt
 	auth.NoteAuditTarget(r.Context(), tid)
 	slog.Warn("admin: confirm tenant", "tenant_id", tid, "key_id", kid, "confirmed", res.Confirmed,
 		"already_confirmed", res.AlreadyConfirmed, "creator", creator, "operator", operatorFromContext(r))
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"tenant_id": tid.String(), "key_id": kid.String(), "confirmed": res.Confirmed, "already_confirmed": res.AlreadyConfirmed,
+	s.writeJSON(w, http.StatusOK, ConfirmTenantReplyWire{
+		TenantID: tid.String(), KeyID: kid.String(), Confirmed: res.Confirmed, AlreadyConfirmed: res.AlreadyConfirmed,
 	})
 }
 

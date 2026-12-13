@@ -97,34 +97,31 @@ func (s *apiServer) handleDeleteTombstone(w http.ResponseWriter, r *http.Request
 	}
 	slog.Warn("admin: deleted a tenant tombstone; the id can be provisioned again and the audit chain anchors are gone", attrs...)
 
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"tenant_id":         tid.String(),
-		"tombstone_deleted": true,
-		"tombstone":         tombstoneJSON(t),
+	s.writeJSON(w, http.StatusOK, TombstoneDeleteReplyWire{
+		TenantID:         tid.String(),
+		TombstoneDeleted: true,
+		Tombstone:        tombstoneJSON(t),
 	})
 }
 
 // tombstoneJSON is everything a tombstone row holds, under the names the drop's reply uses where it has them.
-func tombstoneJSON(t auth.Tombstone) map[string]any {
-	body := map[string]any{
-		"tenant_id":   t.TenantID.String(),
-		"name":        t.Name,
-		"org_id":      t.OrgID.String(),
-		"created_by":  nil,
-		"dropped_by":  t.DroppedBy,
-		"dropped_at":  t.DroppedAt.UTC().Format(tombstoneTimeFormat),
-		"audit_chain": nil,
-		// Null independently of the access pair: a tenant can have a head in one stream and not the other.
-		"audit_domain_chain": nil,
+func tombstoneJSON(t auth.Tombstone) TombstoneWire {
+	body := TombstoneWire{
+		TenantID:  t.TenantID.String(),
+		Name:      t.Name,
+		OrgID:     t.OrgID.String(),
+		DroppedBy: t.DroppedBy,
+		DroppedAt: t.DroppedAt.UTC().Format(tombstoneTimeFormat),
 	}
 	if t.CreatedBy != "" {
-		body["created_by"] = t.CreatedBy
+		createdBy := t.CreatedBy
+		body.CreatedBy = &createdBy
 	}
 	if t.AuditChainSeq != nil && t.AuditChainHash != nil {
-		body["audit_chain"] = map[string]any{"seq": *t.AuditChainSeq, "hash": *t.AuditChainHash}
+		body.AuditChain = &AuditChainWire{Seq: *t.AuditChainSeq, Hash: *t.AuditChainHash}
 	}
 	if t.AuditDomainChainSeq != nil && t.AuditDomainChainHash != nil {
-		body["audit_domain_chain"] = map[string]any{"seq": *t.AuditDomainChainSeq, "hash": *t.AuditDomainChainHash}
+		body.AuditDomainChain = &AuditChainWire{Seq: *t.AuditDomainChainSeq, Hash: *t.AuditDomainChainHash}
 	}
 	return body
 }

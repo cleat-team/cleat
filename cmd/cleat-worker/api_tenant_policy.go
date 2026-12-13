@@ -57,28 +57,35 @@ func policyWindowJSON(v engine.RetentionWindow) (*int, *bool) {
 	return policyNullableDays(v.Days), &v.Forever
 }
 
-func policyResponse(p engine.TenantPolicy, rev engine.TenantPolicyRevision, b engine.TenantPolicyBounds) map[string]any {
+func policyResponse(p engine.TenantPolicy, rev engine.TenantPolicyRevision, b engine.TenantPolicyBounds) TenantPolicyWire {
 	ed, ef := policyWindowJSON(p.RetentionEvents)
 	cd, cf := policyWindowJSON(p.RetentionCompleted)
 	dd, df := policyWindowJSON(p.RetentionDeadLetter)
-	return map[string]any{
-		"revision": policyRevisionString(rev), "in_effect": false,
-		"effect_notice":         "No worker reads these values yet: audit read logging waits for S4 and retention waits for S6.",
-		"audit_read_logging":    policyNullableLevel(p.ReadLogging),
-		"retention_events_days": ed, "retention_events_forever": ef,
-		"retention_completed_days": cd, "retention_completed_forever": cf,
-		"retention_dead_letter_days": dd, "retention_dead_letter_forever": df,
-		"bounds": map[string]any{
-			"audit_read_floor":            b.ReadFloor,
-			"retention_events_floor_days": policyNullableDays(b.EventsFloorDays), "retention_events_ceiling_days": policyNullableDays(b.EventsCeilingDays),
-			"retention_completed_floor_days": policyNullableDays(b.CompletedFloorDays), "retention_completed_ceiling_days": policyNullableDays(b.CompletedCeilingDays),
-			"retention_dead_letter_floor_days": policyNullableDays(b.DeadLetterFloorDays), "retention_dead_letter_ceiling_days": policyNullableDays(b.DeadLetterCeilingDays),
+	return TenantPolicyWire{
+		Revision:                   policyRevisionString(rev),
+		InEffect:                   false,
+		EffectNotice:               "No worker reads these values yet: audit read logging waits for S4 and retention waits for S6.",
+		AuditReadLogging:           policyNullableLevel(p.ReadLogging),
+		RetentionEventsDays:        ed,
+		RetentionEventsForever:     ef,
+		RetentionCompletedDays:     cd,
+		RetentionCompletedForever:  cf,
+		RetentionDeadLetterDays:    dd,
+		RetentionDeadLetterForever: df,
+		Bounds: TenantPolicyBoundsWire{
+			AuditReadFloor:                 b.ReadFloor,
+			RetentionEventsFloorDays:       policyNullableDays(b.EventsFloorDays),
+			RetentionEventsCeilingDays:     policyNullableDays(b.EventsCeilingDays),
+			RetentionCompletedFloorDays:    policyNullableDays(b.CompletedFloorDays),
+			RetentionCompletedCeilingDays:  policyNullableDays(b.CompletedCeilingDays),
+			RetentionDeadLetterFloorDays:   policyNullableDays(b.DeadLetterFloorDays),
+			RetentionDeadLetterCeilingDays: policyNullableDays(b.DeadLetterCeilingDays),
 		},
 	}
 }
 
 type tenantPolicyWriteRequest struct {
-	Revision          json.RawMessage `json:"revision"`
+	Revision          json.RawMessage `json:"revision" cleat:"required"`
 	Level             json.RawMessage `json:"audit_read_logging"`
 	EventsDays        json.RawMessage `json:"retention_events_days"`
 	EventsForever     json.RawMessage `json:"retention_events_forever"`
