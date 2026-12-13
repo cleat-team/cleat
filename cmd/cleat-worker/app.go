@@ -320,9 +320,7 @@ func (s *apiServer) handleDeadLetterTerminate(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	var req struct {
-		Reason string `json:"reason"`
-	}
+	var req TerminateDeadLetterRequestWire
 	{
 		// The error was DISCARDED here until cleat#1337, and this is the only
 		// request-body decode in the worker that did not branch on it. The
@@ -409,7 +407,7 @@ func (s *apiServer) handleWorkflowRetry(w http.ResponseWriter, r *http.Request, 
 		s.handleAdminOpError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"id": id, "status": "retried"})
+	s.writeJSON(w, 200, RetryReplyWire{ID: id, Status: "retried"})
 }
 
 // adminAPIExposure is the startup warning for --enable-admin-api, or "" when there is nothing to say. The
