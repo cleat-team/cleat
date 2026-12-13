@@ -322,10 +322,13 @@ starting point for an offline verifier.
 
 ## Reading events: GET /audit/events
 
-`GET /audit/events` answers the caller's tenant's rows as a bare JSON array. Each element has the row's
-columns (`id`, `tenant_id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`,
-`user_agent`, `duration_ms`, `metadata`) and `seq`, the row's place in the chain, which is `null` on a row
-written before the chain existed. A sealed `record_event` row comes back with its `metadata` opened. If
+`GET /audit/events` returns the caller's tenant's events as a bare JSON array. Each event carries
+the API fields `id`, `tenant_id`, `timestamp`, `method`, `path`, `status_code`, `user_id`, `ip_address`,
+`user_agent`, `duration_ms`, `metadata` and `seq`. The `seq` field gives the event's place in the
+chain and is `null` for events written before the chain existed. The database tier stores these
+fields under the same names.
+
+A sealed `record_event` row comes back with its `metadata` opened. If
 the worker that served the read cannot open it (it holds neither the sealing key as current nor as
 previous), the row carries `metadata_sealed: true` and `metadata` holds the envelope; the field is
 absent on every other row. The read still answers 200, and logs one warning with the count. A column that is NULL in the table reads as `0` or `""`. A query that
