@@ -533,6 +533,7 @@ def run_cell(args):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", suffix):
         raise Fail("invalid CLEW_SESSION")
     c = common.Container("wake-" + suffix)
+    db_suffix = re.sub(r"[^A-Za-z0-9_]", "_", suffix)[:24].lower()
     flags = []
     if is_capacity:
         flags += ["--pprof-addr", "127.0.0.1:0"]
@@ -569,8 +570,8 @@ def run_cell(args):
         row["image"] = checked(["docker", "image", "inspect", common.PG_IMAGE,
                                 "--format", "{{json .RepoDigests}}"])
         with tempfile.TemporaryDirectory(prefix="wake4885-") as scratch:
-            worker = common.Worker(c, "wake_" + uuid.uuid4().hex[:10], flags,
-                                   str(Path(scratch) / "worker.log"))
+            database = f"wake_{uuid.uuid4().hex[:10]}_{db_suffix}"
+            worker = common.Worker(c, database, flags, str(Path(scratch) / "worker.log"))
             try:
                 worker.prepare()
                 worker.start()
