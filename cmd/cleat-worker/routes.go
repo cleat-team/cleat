@@ -134,7 +134,10 @@ type apiOperation struct {
 
 	// Doc metadata declared now and filled by child B. parameters is a typed
 	// struct rather than []map[string]any so the document's path/query
-	// parameters have a typed source; child B may extend it.
+	// parameters have a typed source; child B may extend it. Nothing reads
+	// these slots yet -- this child may not change the document -- so
+	// scripts/deadcode-baseline.txt grants them by name. Delete the grant when
+	// child B fills them.
 	tags        []string
 	summary     string
 	parameters  []apiParameter
