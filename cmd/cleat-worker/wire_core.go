@@ -612,18 +612,6 @@ func init() {
 // Slot helpers
 // ---------------------------------------------------------------------------
 
-// jsonRequestBody is the whole requestBody object for an operation that decodes
-// its body with decodeJSONBody (or an equivalent strict decode): an absent body
-// is a 400 there, so required is true.
-func jsonRequestBody(component string) map[string]any {
-	return map[string]any{
-		"required": true,
-		"content": map[string]any{
-			"application/json": map[string]any{"schema": refSchema(component)},
-		},
-	}
-}
-
 // optionalJSONRequestBody is the whole requestBody object for an operation that
 // tolerates an absent or empty body. Two operations in this child are in that
 // class: POST /api/keys (an empty body is a mint with nothing set) and POST
@@ -724,19 +712,19 @@ func applyConstructedCoreSlots() {
 			switch {
 			case strings.HasSuffix(op.template, "/force-complete"):
 				op.responses = map[string]any{"2XX": statusOnlyResponse("The run was force-completed.")}
-				op.requestBody = jsonRequestBody("ForceCompleteRequest")
+				op.requestBody = jsonRequestBody("ForceCompleteRequest", true)
 			case strings.HasSuffix(op.template, "/force-fail"):
 				op.responses = map[string]any{"2XX": statusOnlyResponse("The run was force-failed.")}
-				op.requestBody = jsonRequestBody("ForceFailRequest")
+				op.requestBody = jsonRequestBody("ForceFailRequest", true)
 			case strings.HasSuffix(op.template, "/re-replay"):
 				op.responses = map[string]any{"2XX": statusOnlyResponse("The run was queued for replay.")}
-				op.requestBody = jsonRequestBody("ReReplayRequest")
+				op.requestBody = jsonRequestBody("ReReplayRequest", true)
 			case strings.HasSuffix(op.template, "/resolve"):
 				op.responses = map[string]any{
 					"2XX": jsonBodyResponse("The outcome was recorded for the step.",
 						refSchema("ResolveStepReplyWire"), nil),
 				}
-				op.requestBody = jsonRequestBody("ResolveStepRequest")
+				op.requestBody = jsonRequestBody("ResolveStepRequest", true)
 			}
 		}
 	}
@@ -745,7 +733,7 @@ func applyConstructedCoreSlots() {
 	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/confirm", map[string]any{
 		"2XX": jsonBodyResponse("The provisional key was made permanent.",
 			refSchema("ConfirmTenantReplyWire"), nil),
-	}, jsonRequestBody("ConfirmTenantRequest"))
+	}, jsonRequestBody("ConfirmTenantRequest", true))
 	fill(adminTenantsSubtreeRoute, "GET", "/api/admin/tenants/{tenant}/drop-plan", map[string]any{
 		"2XX": jsonBodyResponse("What dropping the tenant would remove, and whether it may be dropped now.",
 			refSchema("DropPlan"), nil),
@@ -759,7 +747,7 @@ func applyConstructedCoreSlots() {
 	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/recovery-key", map[string]any{
 		"2XX": jsonBodyResponse("A recovery key, its lifetime, and what to do next.",
 			refSchema("RecoveryKeyReplyWire"), noStoreSecretHeader()),
-	}, jsonRequestBody("RecoveryKeyRequest"))
+	}, jsonRequestBody("RecoveryKeyRequest", true))
 	fill(adminTenantsSubtreeRoute, "DELETE", "/api/admin/tenants/{tenant}/tombstone", map[string]any{
 		"2XX": jsonBodyResponse("The tombstone was deleted, and here is what it held.",
 			refSchema("TombstoneDeleteReplyWire"), nil),

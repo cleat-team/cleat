@@ -164,7 +164,7 @@ var adminTenantsRoute = &apiRoute{
 		method: http.MethodPost, template: "/api/admin/tenants", handlerName: "handleProvisionTenant",
 		examplePath: "/api/admin/tenants", auth: authOperator, admin: true,
 		tags: []string{"admin"}, summary: "Provision a tenant",
-		requestBody: jsonRequestBody("ProvisionTenantRequest"),
+		requestBody: jsonRequestBody("ProvisionTenantRequest", true),
 		responses: map[string]any{
 			"2XX": jsonBodyResponse("The tenant was provisioned: 201 on create, 200 on a replay. Give exactly one of org_id and org_name; neither is a required property because required cannot express that rule.",
 				refSchema("ProvisionTenantReply"), noStoreSecretHeader()),
@@ -265,7 +265,7 @@ var tenantPolicyRoute = &apiRoute{
 			examplePath: "/api/tenant/policy", auth: authTenant, tags: []string{"tenant-policy"},
 			summary:     "Write this tenant's policy",
 			serve:       func(s *apiServer, c *routeCall) { s.handleTenantPolicyPut(c.w, c.r) },
-			requestBody: jsonRequestBody("TenantPolicyWriteRequest"),
+			requestBody: jsonRequestBody("TenantPolicyWriteRequest", true),
 			responses: map[string]any{
 				"2XX": jsonBodyResponse("The policy as written.",
 					refSchema("TenantPolicyWire"), noStoreHeader()),
@@ -347,7 +347,7 @@ var schedulesListRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleCreateSchedule(c.w, c.r)
 			},
-			requestBody: jsonRequestBody("ScheduleCreateRequest"),
+			requestBody: jsonRequestBody("ScheduleCreateRequest", true),
 			responses: map[string]any{
 				"2XX": jsonBodyResponse("The schedule was created. idempotent_replay is true when this was a retry of the same Idempotency-Key.",
 					refSchema("ScheduleCreateReplyWire"), nil),
@@ -385,7 +385,7 @@ var definitionsPostRoute = &apiRoute{
 		method: http.MethodPost, template: "/api/definitions", handlerName: "handleCreateDefinition",
 		examplePath: "/api/definitions", auth: authTenant, tags: []string{"definitions"},
 		summary:     "Deploy a workflow definition",
-		requestBody: jsonRequestBody("CreateDefRequest"),
+		requestBody: jsonRequestBody("CreateDefRequest", true),
 		responses: map[string]any{
 			"2XX": anyOfBody("The definition was deployed: 201 with the created reply, or 200 with the unchanged reply when the source digest matches what is already deployed.",
 				"CreateDefinitionReplyWire", "UnchangedReplyWire"),
@@ -403,7 +403,7 @@ var installLibraryRoute = &apiRoute{
 		method: http.MethodPost, template: "/api/libraries/{library}/install", handlerName: "handleInstallLibrary",
 		examplePath: "/api/libraries/lib-1/install", auth: authTenant, tags: []string{"libraries"},
 		summary:     "Install a published workflow library bundle",
-		requestBody: jsonRequestBody("LibraryInstallRequest"),
+		requestBody: jsonRequestBody("LibraryInstallRequest", true),
 		responses: map[string]any{
 			"2XX": jsonBodyResponse("The bundle is installed, and these are its members.",
 				refSchema("InstallLibraryResultWire"), nil),
