@@ -5,9 +5,8 @@ are terminal.
 
 Derived from the code on **2026-09-02**, revised **2026-09-04** when the defer phase gained its
 first writer (IMPROVEMENT-PLAN §3.112), and re-verified against `develop` on **2026-09-19** — not
-from intent. Every claim below names the symbol that implements it, and the enumerations carry the
-command that re-derives them, because the natural mental model of this state machine is wrong in
-two places and both are recorded here rather than left to be rediscovered.
+from intent. The sections below name the implementation symbols and link to the lifecycle spec
+for the status vocabulary and transitions.
 
 **This file cites SYMBOLS, not `file:line`.** It used to cite lines, and on 2026-09-19 all twelve
 were stale — several landing in a *different function this same document names*, so
@@ -157,54 +156,22 @@ Two open questions, both for the owner and neither decided here: whether a signa
 be **forwarded** to its successor (cleat#4340), and whether the three redrivable statuses should **refuse** like the
 others (cleat#4345).
 
-Re-derive the written set with:
+The [status table](#the-statuses) describes the values in `Statuses` in the
+[run lifecycle spec](../../specs/CleatRunLifecycle.tla). The spec defines these sets:
 
-```
-grep -rn "UPDATE workflow_instances" -A 3 --include="*.go" engine/ \
-  | grep -v _test.go | grep -oE "SET status = '[a-z_]+'" | sort -u
-grep -rn "UPDATE workflow_instances" -A 3 migrations/postgres/*.sql \
-  | grep -oE "status = '[a-z_]+'" | sort -u
-```
+- `SettledStatuses`: `done`, `failed`, `dead_lettered`, `terminated`, and `cancelled`
+  (`settledStatusList` in `engine/status_vocabulary.go`).
+- `Claimable(s)`: `ready` and `running` for the normal claim path. The defer phase
+  has its own claim path for `terminating`.
+- `ReReplayable`: `failed`, `terminated`, and `dead_lettered`
+  (`reReplayableStatuses` in `engine/store_admin.go`).
+- `Outcomes`: `done`, `failed`, `terminated`, and `cancelled` as pending terminal
+  outcomes in the spec's defer-phase model.
 
-plus the two that no literal-matching grep can find:
-
-```
-grep -rn "preemptivelySettle\|preemptivelySettleOnce" --include="*.go" engine/ \
-  | grep -v _test.go | grep -oE "status(Terminated|Cancelled)" | sort -u
-```
-
-**Three halves are needed, and the third is the one that bites.** Some transitions are written in
-Go, some inside `finalize_workflow_status` (a PL/pgSQL function), and `terminated` and `cancelled`
-are written through a **parameter** — `preemptivelySettle(ctx, id, reason, statusTerminated)` —
-rather than a literal, so the first command cannot see them.
-
-That is not a hypothetical gap. The first command returns six values, this document describes
-eight, and until 2026-09-19 the sentence here said "the Go command returns all six" — written when
-six was the whole vocabulary, and left standing as two more were added. Anyone re-deriving the set
-from the published command got six and had no way to know what was missing.
-
-The SQL command returns `done`, `failed`, `ready` and `running` only: `terminated`,
-`cancelled` and `dead_lettered` are never set from a procedure.
-
-**Read that command's output with the migration-004 caveat above already applied, not naively.**
-It greps every file in `migrations/postgres/`, so `failed` in that list includes text from
-004's and 075's now-superseded bodies — `finalize_workflow_status` has not set `status = 'failed'`
-since migration 101 (cleat#1973). The live procedure sets only `done` and `ready`; `failed` is
-still one of the eight statuses, but as of 101 it reaches `workflow_instances` exclusively through
-`FailWorkflow`'s own Go `UPDATE`, never through this procedure.
-
-**Scope the grep to `UPDATE workflow_instances`.** An unscoped
-`grep -rhoE "SET status = '[a-z_]+'"` also sweeps `promises`, `signals` and the plugins' own tables,
-which have their own `status` columns with their own vocabularies (`completed`, `resolved`,
-`rejected`, `pending`, `delivered`, `dispatched`, …). What comes back is the union of all of them,
-and nothing in the result says which values belong to *this* column.
-
-**No total is quoted here on purpose.** This sentence gave one until 2026-09-25 ("nine values for
-what is a six-value column") and both halves had rotted: the column is eight-valued, and the
-unscoped command returns 17. A count over a growing set is a census, and this document's own rule is
-to state the question instead — *does this value come from `UPDATE workflow_instances`?* — and keep
-the command, which re-derives either way. Confirm the scoped command is returning 7 and not 6 before
-trusting its output, since the eighth and ninth values are written through a parameter (see below).
+The spec's `Next` operator ties together the transitions. Some are written directly in
+Go. The PostgreSQL `finalize_workflow_status` procedure writes only `done` and `ready`
+since cleat#1973. The Go helper `preemptivelySettle` takes `terminated` or `cancelled`
+as a status argument.
 
 ### `suspended` is not a workflow status
 
