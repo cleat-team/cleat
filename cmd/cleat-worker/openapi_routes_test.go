@@ -523,16 +523,41 @@ func TestTheDocumentCarriesThePinnedDetails(t *testing.T) {
 		prev = name
 	}
 
-	// The one request body this child pins.
+	// The one request body this child pins. It is now a $ref to the declared
+	// SignalRequest component, so the assertions RESOLVE the reference and check
+	// the resolved object. Digging .required off the inline body would read nil
+	// the moment the schema became a reference, and a nil read would silently
+	// weaken the one shape child D's fixtures type-check against.
 	rb := dig(t, doc, "paths", "/api/workflows/{id}/signal", "post", "requestBody").(map[string]any)
 	if rb["required"] != true {
 		t.Errorf("the signal requestBody is required=%v; an absent body is a 400, so required is the truth",
 			rb["required"])
 	}
-	required := dig(t, doc, "paths", "/api/workflows/{id}/signal", "post",
-		"requestBody", "content", "application/json", "schema", "required").([]any)
+	bodySchema := dig(t, doc, "paths", "/api/workflows/{id}/signal", "post",
+		"requestBody", "content", "application/json", "schema").(map[string]any)
+	ref, _ := bodySchema["$ref"].(string)
+	const signalRef = "#/components/schemas/SignalRequest"
+	if ref != signalRef {
+		t.Fatalf("the signal requestBody schema is %v, want a $ref to %s -- an inlined copy would drift from "+
+			"the type the handler decodes into", bodySchema, signalRef)
+	}
+	resolved := dig(t, doc, "components", "schemas", "SignalRequest").(map[string]any)
+	if resolved["type"] != "object" {
+		t.Errorf("the resolved SignalRequest has type %v, want object", resolved["type"])
+	}
+	required, ok := resolved["required"].([]any)
+	if !ok {
+		t.Fatalf("the resolved SignalRequest carries no required list; want [\"signal_name\"]")
+	}
 	if len(required) != 1 || required[0] != "signal_name" {
 		t.Errorf("the signal body requires %v, want [\"signal_name\"] -- payload is optional despite its tag", required)
+	}
+	properties, ok := resolved["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("the resolved SignalRequest carries no properties")
+	}
+	if _, present := properties["payload"]; !present {
+		t.Error("the resolved SignalRequest has no payload property; the handler accepts one")
 	}
 
 	// The shared Error component, and the default response that references it.

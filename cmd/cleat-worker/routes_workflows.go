@@ -42,6 +42,10 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Read the change feed",
 			match: matchRoute(http.MethodGet, "changes"),
 			serve: func(s *apiServer, c *routeCall) { s.handleChangeFeed(c.w, c.r) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("One page of the change feed (200): the changed runs and the "+
+					"cursor for the next page.", refSchema("ChangeFeedPageWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}", handlerName: "handleGetWorkflow",
@@ -49,6 +53,19 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Get a run",
 			match: matchRoute(http.MethodGet, ""),
 			serve: func(s *apiServer, c *routeCall) { s.handleGetWorkflow(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The run (200), or one published state key. The branch is "+
+					"`key := q.Get(\"key\"); key != \"\"`, so an EMPTY ?key= returns the whole run and "+
+					"only a non-empty ?key= returns {key, value}. The key variant may carry "+
+					"X-State-Version, which is why it is documented optional; the run itself sets no "+
+					"response header.",
+					anyOfSchemas("WorkflowInstanceWire", "QueryStateKeyWire"),
+					map[string]any{
+						"X-State-Version": headerObject("The run's published-state version at the "+
+							"moment the key was read. Sent only on the ?key= variant, and only when the "+
+							"store keeps a version.", "integer", false),
+					}),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/workflows/{name}/start", handlerName: "handleStartWorkflow",
@@ -64,27 +81,20 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Signal a run",
 			match: matchRoute(http.MethodPost, "", "signal"),
 			serve: func(s *apiServer, c *routeCall) { s.handleSignal(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The signal was accepted (200). `status` says what happened to "+
+					"it; `run_status`/`detail` appear when the target run is settled but re-drivable, "+
+					"and `workflow_id`/`forwarded_from` when the signal was forwarded to the end of a "+
+					"continued run.", refSchema("SignalReplyWire"), nil),
+			},
 			// The WHOLE requestBody object, emitted verbatim by the renderer.
 			// required:true because decodeJSONBody refuses an absent body
 			// (server.go), and signal_name is the only key the handler insists
 			// on: it 400s an empty signal_name and accepts an empty payload
-			// (server.go's handleSignal). payload is declared optional rather
-			// than required-with-a-zero-value for that reason.
-			requestBody: map[string]any{
-				"required": true,
-				"content": map[string]any{
-					"application/json": map[string]any{
-						"schema": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"signal_name": map[string]any{"type": "string"},
-								"payload":     map[string]any{"type": "string"},
-							},
-							"required": []string{"signal_name"},
-						},
-					},
-				},
-			},
+			// (handleSignal). The shape is SignalRequest, and the handler
+			// decodes into that very type, so this $ref and the code cannot
+			// drift apart. child D's fixtures type-check against it.
+			requestBody: jsonRequestBody("SignalRequest", true),
 		},
 		{
 			method: http.MethodPost, template: "/api/workflows/{id}/cancel", handlerName: "handleCancel",
@@ -92,6 +102,13 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Cancel a run",
 			match: matchRoute(http.MethodPost, "", "cancel"),
 			serve: func(s *apiServer, c *routeCall) { s.handleCancel(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The cancellation was requested or performed (200). "+
+					"`status` names the outcome; `workflow_id`/`forwarded_from` appear when the verb "+
+					"was forwarded to the end of a continued run.",
+					refSchema("SettleReplyWire"), nil),
+			},
+			requestBody: jsonRequestBody("CancelRequest", true),
 		},
 		{
 			method: http.MethodPost, template: "/api/workflows/{id}/retry", handlerName: "handleWorkflowRetry",
@@ -99,6 +116,11 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Retry a dead-lettered run",
 			match: matchRoute(http.MethodPost, "", "retry"),
 			serve: func(s *apiServer, c *routeCall) { s.handleWorkflowRetry(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The dead-lettered run was re-driven (200). The handler decodes "+
+					"no request body, so this operation documents none.",
+					refSchema("RetryReplyWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}/terminal", handlerName: "handleGetTerminalRun",
@@ -132,6 +154,29 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Stream a run's plugin chunks (SSE)",
 			match: matchRoute(http.MethodGet, "", "stream"),
 			serve: func(s *apiServer, c *routeCall) { s.handleStreamWorkflow(c.w, c.r, c.args[0]) },
+			// Hand-built rather than jsonBodyResponse: the media type is not
+			// JSON. The event payloads are prose here, and SSEStream's own doc
+			// comment says that prose is what stands in for a schema -- no test
+			// can red a drift in it.
+			responses: map[string]any{
+				"2XX": map[string]any{
+					"description": "A text/event-stream (200). Each event is one `event:`/`data:` " +
+						"block: `attached` {workflow_id, generation, status, live, transport, resumed, " +
+						"durable_only}; `chunk` {step, index, content, finish, replay, stream_start, " +
+						"durable, plugin?, func?}; `gap` {from, to, message} when history compaction " +
+						"removed chunks; `end` {reason} when the stream is over; and `lagged`/`error` " +
+						"{message}.",
+					"content": map[string]any{
+						"text/event-stream": map[string]any{"schema": refSchema("SSEStream")},
+					},
+					"headers": map[string]any{
+						"Cache-Control": headerObject("no-cache: the stream must not be cached.", "string", true),
+						"Connection":    headerObject("keep-alive: the connection stays open while events are written.", "string", true),
+						"X-Accel-Buffering": headerObject("no: a buffering reverse proxy must forward each "+
+							"event as it is written.", "string", true),
+					},
+				},
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}/query", handlerName: "handleGetQueryState",
@@ -139,6 +184,19 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Read published query state",
 			match: matchRoute(http.MethodGet, "", "query"),
 			serve: func(s *apiServer, c *routeCall) { s.handleGetQueryState(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The run's published state (200). With NO ?key parameter at "+
+					"all it is the whole map under `state`; with ?key= it is that one key's {key, value}. "+
+					"The branch is `Has(\"key\")`, so an EMPTY ?key= reads the empty key -- the opposite "+
+					"of GET /api/workflows/{id}, which returns the run. X-State-Version is sent only "+
+					"when the store keeps a version.",
+					anyOfSchemas("QueryStateKeyWire", "QueryStateMapWire"),
+					map[string]any{
+						"X-State-Version": headerObject("The run's published-state version at the "+
+							"moment the state was read. Sent only when the store keeps a version.",
+							"integer", false),
+					}),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}/dag", handlerName: "handleGetDAG",
@@ -146,6 +204,10 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Read the run's DAG",
 			match: matchRoute(http.MethodGet, "", "dag"),
 			serve: func(s *apiServer, c *routeCall) { s.handleGetDAG(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The run's DAG (200): the stored DAG specification plus the run "+
+					"it belongs to.", refSchema("DAGWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}/promises", handlerName: "handleListPromises",
@@ -153,6 +215,10 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"promises"}, summary: "List a run's promises",
 			match: matchRoute(http.MethodGet, "", "promises"),
 			serve: func(s *apiServer, c *routeCall) { s.handleListPromises(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The run's promises (200), as a JSON array; an empty list is "+
+					"[] rather than null.", refArray("PromiseInfoWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}/promises/{promise_id}", handlerName: "handleGetPromise",
@@ -161,6 +227,15 @@ var workflowsSubtreeRoute = &apiRoute{
 			match: matchRoute(http.MethodGet, "", "promises", ""),
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleGetPromise(c.w, c.r, c.args[0], c.args[1])
+			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The promise (200). A pending promise carries X-Run-Status "+
+					"when the store can read the run, which is why the header is documented optional.",
+					refSchema("PromiseInfoWire"),
+					map[string]any{
+						"X-Run-Status": headerObject("The run's status, read when the promise is still "+
+							"pending and the store can read the run.", "string", false),
+					}),
 			},
 		},
 		{
@@ -171,6 +246,10 @@ var workflowsSubtreeRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleResolvePromise(c.w, c.r, c.args[0], c.args[1])
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The promise was resolved (200).", refSchema("StatusReplyWire"), nil),
+			},
+			requestBody: jsonRequestBody("PromiseResolveRequest", true),
 		},
 		{
 			method: http.MethodPost, template: "/api/workflows/{id}/promises/{promise_id}/reject", handlerName: "handleRejectPromise",
@@ -180,6 +259,10 @@ var workflowsSubtreeRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleRejectPromise(c.w, c.r, c.args[0], c.args[1])
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The promise was rejected (200).", refSchema("StatusReplyWire"), nil),
+			},
+			requestBody: jsonRequestBody("PromiseRejectRequest", true),
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{name}/routing", handlerName: "handleListRoutingRules",
@@ -187,6 +270,10 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"routing"}, summary: "List a definition's routing rules",
 			match: matchRoute(http.MethodGet, "", "routing"),
 			serve: func(s *apiServer, c *routeCall) { s.handleListRoutingRules(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The definition's routing rules (200), as a JSON array; an empty "+
+					"table is [] rather than null.", refArray("RoutingRuleWire"), nil),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/workflows/{name}/routing", handlerName: "handleSetRoutingRule",
@@ -194,6 +281,11 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"routing"}, summary: "Set a definition's routing rule",
 			match: matchRoute(http.MethodPost, "", "routing"),
 			serve: func(s *apiServer, c *routeCall) { s.handleSetRoutingRule(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The routing rule as stored (201).",
+					refSchema("RoutingWriteReplyWire"), nil),
+			},
+			requestBody: jsonRequestBody("RoutingRuleRequest", true),
 		},
 		{
 			method: http.MethodDelete, template: "/api/workflows/{name}/routing/{rule_id}", handlerName: "handleRemoveRoutingRule",
@@ -203,6 +295,9 @@ var workflowsSubtreeRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleRemoveRoutingRule(c.w, c.r, c.args[0], c.args[1])
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The routing rule was removed (200).", refSchema("StatusReplyWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{name}/tags", handlerName: "handleListWorkflowTags",
@@ -210,6 +305,10 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"tags"}, summary: "List a definition's tags",
 			match: matchRoute(http.MethodGet, "", "tags"),
 			serve: func(s *apiServer, c *routeCall) { s.handleListWorkflowTags(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The definition's tags (200), as an object mapping tag name to "+
+					"version; no tags is {} rather than null.", refSchema("WorkflowTagsWire"), nil),
+			},
 		},
 		{
 			method: http.MethodPut, template: "/api/workflows/{name}/tags", handlerName: "handleSetWorkflowTag",
@@ -217,6 +316,11 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"tags"}, summary: "Set a definition's tag",
 			match: matchRoute(http.MethodPut, "", "tags"),
 			serve: func(s *apiServer, c *routeCall) { s.handleSetWorkflowTag(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The tag now points at that version (200).",
+					refSchema("TagWriteReplyWire"), nil),
+			},
+			requestBody: jsonRequestBody("TagSetRequest", true),
 		},
 		{
 			method: http.MethodDelete, template: "/api/workflows/{name}/tags/{tag}", handlerName: "handleRemoveWorkflowTag",
@@ -226,6 +330,9 @@ var workflowsSubtreeRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleRemoveWorkflowTag(c.w, c.r, c.args[0], c.args[1])
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The tag was removed (200).", refSchema("StatusReplyWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}/allowed-signals", handlerName: "handleGetAllowedSignals",
@@ -233,6 +340,11 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"signals"}, summary: "Read a run's allowed signals",
 			match: matchRoute(http.MethodGet, "", "allowed-signals"),
 			serve: func(s *apiServer, c *routeCall) { s.handleGetAllowedSignals(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The callers allowed to signal this run (200), always a JSON "+
+					"array -- an unset column reads back as [] so a client can tell \"denies everyone\" "+
+					"from \"missing\".", refSchema("AllowedSignalsWire"), nil),
+			},
 		},
 		{
 			method: http.MethodPut, template: "/api/workflows/{id}/allowed-signals", handlerName: "handleSetAllowedSignals",
@@ -240,6 +352,11 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"signals"}, summary: "Write a run's allowed signals",
 			match: matchRoute(http.MethodPut, "", "allowed-signals"),
 			serve: func(s *apiServer, c *routeCall) { s.handleSetAllowedSignals(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The list as now stored (200). The reply echoes what was sent, "+
+					"including null for an explicit JSON null.", refSchema("AllowedSignalsWire"), nil),
+			},
+			requestBody: jsonRequestBody("AllowedSignalsRequest", true),
 		},
 		{
 			method: http.MethodPost, template: "/api/workflows/{id}/update/{name}", handlerName: "handleWorkflowUpdate",
@@ -249,6 +366,17 @@ var workflowsSubtreeRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleWorkflowUpdate(c.w, c.r, c.args[0], c.args[1])
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The update was accepted (202) and a promise tracks its "+
+					"outcome; poll GET /api/workflows/{id}/promises/{promise_id}.",
+					refSchema("UpdateReplyWire"), nil),
+			},
+			// The body is an OPAQUE payload, not JSON: the handler reads raw bytes
+			// (readBody, not decodeJSONBody) and treats an empty body as {}. It is
+			// the family's one request body with no component $ref, and the
+			// slot-$ref test names the exemption.
+			requestBody: opaqueRequestBody("The update payload, passed through as opaque bytes " +
+				"rather than parsed as JSON. An empty body is accepted and delivered as {}."),
 		},
 	},
 }
@@ -290,6 +418,11 @@ var deadLettersSubtreeRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleDeadLetterReprocess(c.w, c.r, c.args[0])
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("A new run was created from the dead-lettered one (201), plus "+
+					"the standard replay flag. The handler decodes no request body, so this operation "+
+					"documents none.", refSchema("ReprocessReplyWire"), nil),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/dead-letters/{id}/terminate", handlerName: "handleDeadLetterTerminate",
@@ -299,6 +432,15 @@ var deadLettersSubtreeRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleDeadLetterTerminate(c.w, c.r, c.args[0])
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The run was terminated (200). `status` names the outcome; "+
+					"`workflow_id`/`forwarded_from` appear when the verb was forwarded to the end of a "+
+					"continued run.", refSchema("SettleReplyWire"), nil),
+			},
+			// required:false and an optional `reason`, because an ABSENT body is a
+			// supported call: the handler decodes with decodeOptionalJSONBody
+			// (cleat#1337), so a terminate with no reason at all is a 200.
+			requestBody: jsonRequestBody("TerminateDeadLetterRequestWire", false),
 		},
 	},
 }

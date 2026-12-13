@@ -192,11 +192,26 @@ func (s *apiServer) currentStateVersion(ctx context.Context, st engine.WorkflowS
 	return info.Version, true
 }
 
+// stateReplyBody is the sealed body a query-state answer writes.
+//
+// The two implementations are the two documented wire shapes (QueryStateKeyWire
+// and QueryStateMapWire). Sealing it means the builder cannot be handed a body
+// that has no state_version to stamp, which is what keeps the body field and the
+// X-State-Version header from disagreeing: both are written from one `have` flag
+// in one place.
+//
+// The methods are on POINTER receivers, so a call site passes &QueryStateKeyWire{}
+// / &QueryStateMapWire{}. That changes no response bytes -- encoding/json marshals
+// *T identically to T -- and the component REGISTRATION stays a value, because
+// registerEntry panics on a pointer. Those are different requirements, not a
+// contradiction.
+type stateReplyBody interface{ setStateVersion(int64) }
+
 // writeStateReply writes a query-state answer with the run's state_version in the body and in X-State-Version, when it is known. A reader that keeps the number can pass it back
 // as min_state_version.
-func (s *apiServer) writeStateReply(w http.ResponseWriter, body map[string]any, version int64, have bool) {
+func (s *apiServer) writeStateReply(w http.ResponseWriter, body stateReplyBody, version int64, have bool) {
 	if have {
-		body["state_version"] = version
+		body.setStateVersion(version)
 		w.Header().Set("X-State-Version", strconv.FormatInt(version, 10))
 	}
 	s.writeJSON(w, http.StatusOK, body)
