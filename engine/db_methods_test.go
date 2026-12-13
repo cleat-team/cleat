@@ -1553,7 +1553,7 @@ func TestPostgresStore_ClaimWorkflows_Success(t *testing.T) {
 		{
 			match: "UPDATE workflow_leases",
 			data: [][]driver.Value{
-				{"wf-1", "test-wf", int64(1), "running", []byte(`{"input":"data"}`), "worker-1", nextWakeAt, "tenant-1", createdAt, nil, nil, int64(0), int64(0), "", "", int64(0), int64(0)}, // + pending_terminal_status, write_failure_suspends, plugin_check_releases
+				{"wf-1", "test-wf", int64(1), "running", []byte(`{"input":"data"}`), "worker-1", nextWakeAt, "tenant-1", createdAt, nil, nil, int64(0), int64(0), "", "", int64(0), int64(0), int64(0)}, // + pending_terminal_status, write_failure_suspends, plugin_check_releases, capability_check_releases
 			},
 		},
 	}, nil)
@@ -1576,6 +1576,9 @@ func TestPostgresStore_ClaimWorkflows_Success(t *testing.T) {
 	if wfs[0].PluginCheckReleases == nil || *wfs[0].PluginCheckReleases != 0 {
 		t.Errorf("the claim must read the plugin_check release count (cleat#4857): got %v, want a non-nil 0", wfs[0].PluginCheckReleases)
 	}
+	if wfs[0].CapabilityCheckReleases == nil || *wfs[0].CapabilityCheckReleases != 0 {
+		t.Errorf("the claim must read the capability_check release count (cleat#4946): got %v, want a non-nil 0", wfs[0].CapabilityCheckReleases)
+	}
 }
 
 func TestPostgresStore_ClaimWorkflows_NoTenantID(t *testing.T) {
@@ -1588,7 +1591,7 @@ func TestPostgresStore_ClaimWorkflows_NoTenantID(t *testing.T) {
 		{
 			match: "UPDATE workflow_leases",
 			data: [][]driver.Value{
-				{"wf-1", "test-wf", int64(1), "running", []byte(`{}`), "worker-1", nextWakeAt, nil, nil, nil, nil, int64(0), int64(0), "", "", int64(0), int64(0)}, // + pending_terminal_status, write_failure_suspends, plugin_check_releases
+				{"wf-1", "test-wf", int64(1), "running", []byte(`{}`), "worker-1", nextWakeAt, nil, nil, nil, nil, int64(0), int64(0), "", "", int64(0), int64(0), int64(0)}, // + pending_terminal_status, write_failure_suspends, plugin_check_releases, capability_check_releases
 			},
 		},
 	}, nil)
@@ -1613,7 +1616,7 @@ func TestPostgresStore_ClaimStickyWorkflows_Success(t *testing.T) {
 		{
 			match: "UPDATE workflow_leases",
 			data: [][]driver.Value{
-				{"stickywf-1", "test-wf", int64(1), "running", []byte(`{}`), "worker-1", nextWakeAt, "tenant-1", nil, nil, nil, int64(0), int64(0), "", int64(0), int64(0)},
+				{"stickywf-1", "test-wf", int64(1), "running", []byte(`{}`), "worker-1", nextWakeAt, "tenant-1", nil, nil, nil, int64(0), int64(0), "", int64(0), int64(0), int64(0)},
 			},
 		},
 	}, nil)
@@ -1646,7 +1649,7 @@ func TestPostgresStore_ClaimWorkflow_ReturnsFirst(t *testing.T) {
 		{
 			match: "UPDATE workflow_leases",
 			data: [][]driver.Value{
-				{"wf-1", "test-wf", int64(1), "running", []byte(`{}`), "worker-1", nextWakeAt, nil, nil, nil, nil, int64(0), int64(0), "", "", int64(0), int64(0)}, // + pending_terminal_status, write_failure_suspends, plugin_check_releases
+				{"wf-1", "test-wf", int64(1), "running", []byte(`{}`), "worker-1", nextWakeAt, nil, nil, nil, nil, int64(0), int64(0), "", "", int64(0), int64(0), int64(0)}, // + pending_terminal_status, write_failure_suspends, plugin_check_releases, capability_check_releases
 			},
 		},
 	}, nil)

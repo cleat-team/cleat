@@ -49,7 +49,8 @@ func TestMySQLStore_ClaimWorkflow_ReturnsFirst(t *testing.T) {
 		// Step 3: SELECT after update — return full workflow row.
 		// Columns: id, def_name, def_version, status, input, assigned_to,
 		//          next_wake_at, tenant_id, created_at, error_code, error_op,
-		//          generation, priority, trace_id, pending_terminal_status, write_failure_suspends, plugin_check_releases
+		//          generation, priority, trace_id, pending_terminal_status, write_failure_suspends, plugin_check_releases,
+		//          capability_check_releases
 		{match: "COALESCE(priority", data: [][]driver.Value{{
 			"wf-1",                  // id
 			"test-wf",               // def_name
@@ -68,6 +69,7 @@ func TestMySQLStore_ClaimWorkflow_ReturnsFirst(t *testing.T) {
 			"",                      // pending_terminal_status
 			int64(0),                // write_failure_suspends
 			int64(0),                // plugin_check_releases
+			int64(0),                // capability_check_releases
 		}}},
 	}, []mockExecResult{
 		// Step 2: UPDATE
@@ -97,6 +99,9 @@ func TestMySQLStore_ClaimWorkflow_ReturnsFirst(t *testing.T) {
 	}
 	if wf.PluginCheckReleases == nil || *wf.PluginCheckReleases != 0 {
 		t.Errorf("the claim must read the plugin_check release count (cleat#4857): got %v, want a non-nil 0", wf.PluginCheckReleases)
+	}
+	if wf.CapabilityCheckReleases == nil || *wf.CapabilityCheckReleases != 0 {
+		t.Errorf("the claim must read the capability_check release count (cleat#4946): got %v, want a non-nil 0", wf.CapabilityCheckReleases)
 	}
 }
 
