@@ -230,6 +230,7 @@ definitions (Stage 1 wrote one); the statements never filter on it, so it only w
 **The generator, in full** (committed in `seedSynthetic`; order instances → payloads → heads → feed rows → ANALYZE):
 
 ```sql
+-- ILLUSTRATION: seed data for the benchmark's scratch database.
 -- 1. one instance row per run
 INSERT INTO workflow_instances (id, tenant_id)
 SELECT 'syn-' || r || '-' || (r % $2),

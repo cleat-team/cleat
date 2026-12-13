@@ -56,6 +56,7 @@ The dispatch loop uses `SELECT ... FOR UPDATE SKIP LOCKED` on
 `workflow_instances` to atomically claim work.
 
 ```sql
+-- ILLUSTRATION: the worker claim write.
 UPDATE workflow_instances
 SET status = 'running', assigned_to = $1, heartbeat_at = now()
 WHERE id IN (
@@ -125,6 +126,7 @@ If a worker crashes, the **reaper loop** runs every 30s on every surviving
 worker:
 
 ```sql
+-- ILLUSTRATION: the reaper's stale-claim write.
 UPDATE workflow_instances
 SET status = 'ready', assigned_to = NULL, heartbeat_at = NULL
 WHERE status = 'running'

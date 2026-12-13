@@ -158,6 +158,7 @@ the stored procedure does.** `finalize_workflow_status` -- the stored
 procedure `FinalizeWorkflowSegment` calls -- ends its `done` branch with
 
 ```sql
+-- ILLUSTRATION: the engine's finalization procedure.
 -- Delete this workflow's events -- they are no longer needed
 -- for replay once the workflow has reached a terminal state.
 -- This keeps event_history bounded to active workflows only,

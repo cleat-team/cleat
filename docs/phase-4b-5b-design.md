@@ -42,6 +42,7 @@ SignalWorkflow func(ctx context.Context, workflowID, signalName, payload string)
 
 This wraps `WorkflowStore.DeliverSignal` (already exists at `internal/host/db.go:650`):
 ```go
+// ILLUSTRATION: a signal-delivery design sketch.
 // DeliverSignal satisfies the SignalStore interface.
 func (s *PostgresStore) DeliverSignal(ctx context.Context, workflowID, signalName, payload string) error {
     _, err := s.db.ExecContext(ctx, `
