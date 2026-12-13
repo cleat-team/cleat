@@ -368,6 +368,10 @@ def log_record(worker, message):
             try:
                 record = json.loads(line)
             except ValueError:
+                # Residency is configured before the worker installs its JSON
+                # logger, so this startup message uses slog's text format.
+                if f"INFO {message} " in line:
+                    return dict(re.findall(r"(bytes|source|addr)=([^\s]+)", line))
                 continue
             if record.get("msg") == message:
                 return record
@@ -379,14 +383,15 @@ def run_capacity(b, cell, row, requested):
     budget = log_record(b.worker, "residency memory budget")
     if not budget:
         raise Refuse("missing memory budget log")
-    derived = budget["bytes"] // CHARGE
+    budget_bytes = int(budget["bytes"])
+    derived = budget_bytes // CHARGE
     count = requested if requested is not None else (count if count is not None else derived + 16)
     expected = min(count, limit if limit is not None else derived, 1024)
     if count > expected and refusal is None:
         refusal = "memory"
     pprof = "http://" + until(lambda: log_record(b.worker, "pprof listening"), 10, "pprof listener")["addr"]
     row.update(asked=count, expected_held=expected, expected_refusal=refusal,
-               budget_bytes=budget["bytes"], budget_source=budget["source"], go_charge_bytes=CHARGE)
+               budget_bytes=budget_bytes, budget_source=budget["source"], go_charge_bytes=CHARGE)
     before = b.residency()["refusals"]
     entry = "HoldSignalLoop" if cell == "C-signal-hold" else "HoldLoop"
     ids = [b.start(entry, {})[0] for _ in range(count)]
