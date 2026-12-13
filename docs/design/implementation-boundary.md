@@ -73,8 +73,9 @@ export set, re-derived rather than counted:
 
 **Resolved 2026-12-13 (cleat#4940).** Plugins are in-tree drivers, like device
 drivers in a kernel. Their Go API is internal by intent and carries no stability
-promise. Workflows depend on each plugin's host-call surface through `ABI.md`
-§2.49 and its WIT form, as described in the workflow-author row of section 1a.1.
+promise. Workflows depend on each plugin's host-call surface through
+[`plugin_call` in the ABI](../../ABI.md#249-plugin_call) and its WIT form, as described in the
+workflow-author row of section 1a.1.
 The driver manifest and SQL migrations belong to the implementation.
 
 **The engine package states no stability.** `engine/doc.go` presents the package as a library ("Key
@@ -130,7 +131,7 @@ So a difference that is declared and enumerable is not a hidden dependency. A si
 | SDK user, all languages | the SDK packages in section 1's table, less the items in 1a.5 | section 1, SDK table |
 | guest code, SDK author | the WASM ABI: the **export set** (names and signatures) that `engine/imports.go` registers, documented in `ABI.md`, and its WIT form `python-sdk/wit/cleat.wit`. The export set is contract; the Go package that registers it is not (embedder row). `scripts/check-doc-consistency.sh` compares `ABI.md` against that export set. | section 1, "The ABI is contract by the owner's own words" |
 | embedder | the Go SDK module `cleat/`, less the items in 1a.5 (notably `cleat/wasmtest`, #4938: engine types and store interfaces), with `cleat/backendkit` as the HTTP client. **Not** the `engine` package: owner direction on #4930 (comment 1, consequence (4)) is that the engine package is not part of the contract. Saying so in the package is #4882. Classifying its raw-handle surface is #4941. | section 1, "The engine package states no stability"; areas 2.4 and 2.7 |
-| workflow author calling a plugin | Each plugin's host-call names, arguments, results, and durability, idempotency and error semantics are contract across implementations. | `ABI.md` §2.49; `python-sdk/wit/cleat.wit`; the SDK plugin wrappers |
+| workflow author calling a plugin | Each plugin's host-call names, arguments, results, and durability, idempotency and error semantics are contract across implementations. | [`plugin_call` in the ABI](../../ABI.md#249-plugin_call); `python-sdk/wit/cleat.wit`; the SDK plugin wrappers |
 | in-tree plugin contributor | The Go interface in `plugin/` is internal by intent and carries no stability promise. The manifest is also in-tree implementation under the resolution in section 1. The contributor guard set uses "contract" for the invariants it checks. | area 2.6, "Contract classification"; the [plugin developer guide](../contributor/plugins/plugin-developer-guide.md#plugins-are-part-of-the-os); `docs/contributor/plugins/plugin-contract.md` |
 
 The operator's own API surface (`/api/admin/*`, `cleatctl`) is operator contract, not developer
@@ -596,7 +597,7 @@ Contract classification (2026-12-13, #4940, section 1). The Go names above,
 including `Plugin`, `PluginInfo`, `Register`, `PluginDB`, `Migration` and
 `DatabaseAccess`, belong to the internal in-tree driver API. Each plugin's
 workflow-visible host-call surface is contract, including names, arguments,
-results, durability, idempotency and error semantics (`ABI.md` §2.49, its WIT
+results, durability, idempotency and error semantics ([`plugin_call` in the ABI](../../ABI.md#249-plugin_call), its WIT
 form, and the workflow-author row in section 1a.1). #4989 removed the raw
 `CallContext.DB` field on 2026-12-13. Drivers receive their database handle
 through `Environment.DB` according to their declared `DatabaseAccess`.

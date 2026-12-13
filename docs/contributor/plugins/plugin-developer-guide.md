@@ -30,7 +30,7 @@ the plugin and function names a workflow calls, their arguments and results, and
 their durability, idempotency and error semantics — is the same across cleat
 implementations. A workflow calling `llm.chat` or `blobstore.put` sees the same
 behavior regardless of the driver. The SDKs expose this surface through the
-ABI's [`plugin_call`](../../../ABI.md#249-plugin_call) (§2.49) and its WIT
+ABI's [`plugin_call`](../../../ABI.md#249-plugin_call) and its WIT
 form ([`cleat.wit`](../../../python-sdk/wit/cleat.wit)).
 
 Porting drivers to another cleat implementation is an engineering task for
