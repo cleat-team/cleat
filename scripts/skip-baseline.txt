@@ -125,6 +125,7 @@ cmd/cleat-worker	TestMainRefusesToStartWithoutAKeyOnceEncryptionHasEverBeenEnabl
 cmd/cleat-worker	TestMigrateOnlyMigratesEveryShard	2
 cmd/cleat-worker	TestMigrateOnlySucceedsWithADatabaseScopedLoginOnMySQLAndMSSQL	2
 cmd/cleat-worker	TestMigrationIsADeployStepOnEveryDialect	2
+cmd/cleat-worker	TestPluginDatabaseWorkerBoot	2
 cmd/cleat-worker	TestReapOnceRecoveryTailAgainstARealDatabase	2
 cmd/cleat-worker	TestRequireHostMatchBootsAsTheAppRoleAndServesOnEveryDialect	2
 cmd/cleat-worker	TestSignalPluginWorkflowWithAuth_OnlyAnAllowedCallerCanSignal	1

@@ -894,6 +894,51 @@ Set to `0` to let each plugin use the main worker connection pool directly.
 
 ---
 
+### --plugin-db
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | PostgreSQL URL for the plugin runtime pool |
+
+An empty value uses the engine database, or the first (admin) shard. A
+configured `postgres://` or `postgresql://` URL must include a database name
+and requires `--max-plugin-connections > 0`. The worker supports this flag
+only with PostgreSQL. At startup it compares PostgreSQL system identifiers
+and database OIDs to require a distinct database on the same cluster as the
+engine database or admin shard. All shards share this plugin pool.
+
+For every target the worker probes, grant the connecting role
+`EXECUTE ON FUNCTION pg_catalog.pg_control_system()` in that database if it
+lacks access. This is a startup requirement for the engine or admin shard
+as well as the plugin database. It also applies to the migration role when
+an override is supplied. Use writable primary endpoints on the same live
+cluster. A physical clone can retain the system identifier, and a streaming
+standby can pass the identity check and then reject writes.
+
+Plugin migrations and schema verification still target the engine database.
+The worker refuses this flag with `--migrate-only`, `--migrate-on-start`, or
+`--uninstall-plugin`. The feature remains unreleasable until cleat#4879 S3–S6.
+
+---
+
+### --plugin-migrate-db
+
+| Type | Default | Description |
+|------|---------|-------------|
+| string | `""` | PostgreSQL URL for the plugin database owner |
+
+Requires `--plugin-db`. Supply a PostgreSQL URL with a database name and
+credentials for an owner distinct from the runtime role, which lacks DDL
+rights. The worker probes the override with those credentials to verify it
+names the same plugin database. An empty value defaults to the runtime
+connection and needs no additional probe. S2 checks the override only at
+startup.
+
+Both flags are set explicitly on the command line with no environment
+fallback. Command-line credentials can appear in process listings.
+
+---
+
 ## Compaction
 
 ### --compaction-threshold
@@ -2554,8 +2599,10 @@ The sections above carry the full description of each flag that has one.
 | `--otel-disabled` | bool | `false` | Disable OpenTelemetry trace export |
 | `--otel-endpoint` | string | `""` | OTLP HTTP endpoint for trace export (e.g., localhost:4318) |
 | `--plugin-config` | string | `""` | path to plugin config JSON file |
+| `--plugin-db` | string | `""` | Plugin runtime database as a postgres:// or postgresql:// URL with a database name. Must be distinct on the same cluster as --db or the admin shard, and requires --max-plugin-connections &gt; 0. Empty uses the engine/admin database. Startup checks require EXECUTE on pg_catalog.pg_control_system() in each target database. Credentials can appear in process listings. No environment fallback. Unreleasable until cleat#4879 S3–S6. |
 | `--plugin-egress-allow-private` | string | `""` | Hosts a PLUGIN may reach even though they resolve into private address space, comma-separated. Empty (the default) means none, and the floor refuses every private address as before. This exists for a plugin endpoint the operator runs on purpose -- a self-hosted model server is the motivating case, since plugins/llm's ollama provider defaults to http://localhost:11434 and was otherwise unreachable with no way to permit it. It applies to PLUGIN egress only. A workflow's own fetches and the embedded runner are unaffected: a guest is code cleat did not write, and nothing it supplies should reach a private address whatever is configured here. It CANNOT reach link-local (169.254.0.0/16, fe80::/10), the unspecified, multicast or reserved ranges. Naming a host in one of those is accepted at startup and still refused at call time, saying which range and why -- the cloud metadata endpoint is what this whole policy exists to refuse. Entry forms: an exact host as it appears in the endpoint URL. Matching is on the HOST, so "localhost" and "127.0.0.1" are different entries. cleat#1627 |
 | `--plugin-max-body-size` | int64 | `1048576` | Maximum request body size in bytes for plugin HTTP routes, unless a route declares a larger ceiling of its own (e.g. blobstore's PUT, sized by max_blob_size). Separate from --max-body-size, which bounds only the core API. cleat#2232 (default 1 MiB) |
+| `--plugin-migrate-db` | string | `""` | Migration owner's postgres:// or postgresql:// URL with the same database name as --plugin-db. Use an owner distinct from the runtime role, which lacks DDL rights. Empty defaults to the runtime connection; requires --plugin-db when set. Startup probes the override using its own credentials. Credentials can appear in process listings. No environment fallback. |
 | `--poll` | duration | `500ms` | Poll interval when no work. Also how often a run held through a store-driven wait (a signal or a promise; --resident-max-runs) checks the store, which is what bounds how long a signal, or a promise settlement, can wait on a held run |
 | `--pprof-addr` | string | `""` | Go pprof HTTP listen address (e.g., :6060) |
 | `--query-state-search-window` | int | `5000` | With --encrypt-sensitive-payloads, GET /api/workflows?state.&lt;key&gt;=&lt;value&gt; cannot be answered by the database (query_state is ciphertext), so the worker decrypts and matches the tenant's most recent N runs. This is N. The response says how many runs it examined and whether older ones were not, so a search that finds nothing is never mistaken for 'no such run'. 0 turns it off (the request is refused, naming this flag). Ignored without --encrypt-sensitive-payloads, where the database answers exactly. cleat#3775 |

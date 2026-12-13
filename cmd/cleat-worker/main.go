@@ -14,6 +14,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -637,6 +638,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := validatePluginDatabase(*driver, *shardsFile, *pluginDBURL, *pluginMigrateDBURL,
+		*maxPluginConnections, *migrateOnly, *migrateOnStart, *uninstallPlugin != ""); err != nil {
+		logger.ErrorContext(context.Background(), "plugin database configuration refused", "worker_id", workerID, "error", err)
+		os.Exit(1)
+	}
+	configuredPluginDSN := pluginDatabaseDSN(*pluginDBURL, *schemaName)
+
 	// Handle --uninstall-plugin (standalone mode: reverse migrations and exit).
 	//
 	// cleat#1290. Migration.Down is populated by 18 plugins across 29 sites and
@@ -1196,10 +1204,14 @@ func main() {
 		if len(shardDBs) > 0 {
 			db = shardDBs[0]
 		}
-		// Create plugin-dedicated connection pool from the first shard's DSN.
+		// Default the plugin pool to the first shard.
 		if *maxPluginConnections > 0 && len(configs) > 0 {
-			pdb, pErr := sql.Open("postgres", configs[0].ConnStr)
+			pdb, pErr := sql.Open("postgres", cmp.Or(configuredPluginDSN, configs[0].ConnStr))
 			if pErr != nil {
+				if configuredPluginDSN != "" {
+					logger.ErrorContext(ctx, "--plugin-db: could not open the configured database pool", "worker_id", workerID)
+					os.Exit(1)
+				}
 				logger.WarnContext(context.Background(), "failed to open plugin connection pool", "worker_id", workerID, "error", pErr)
 			} else {
 				pluginDB = pdb
@@ -1346,8 +1358,12 @@ func main() {
 
 			// Create plugin-dedicated connection pool.
 			if *maxPluginConnections > 0 {
-				pluginDB, err = sql.Open(sqlDriver, dbDSN)
+				pluginDB, err = sql.Open(sqlDriver, cmp.Or(configuredPluginDSN, dbDSN))
 				if err != nil {
+					if configuredPluginDSN != "" {
+						logger.ErrorContext(ctx, "--plugin-db: could not open the configured database pool", "worker_id", workerID)
+						os.Exit(1)
+					}
 					logger.ErrorContext(context.Background(), "failed to open plugin connection pool", "worker_id", workerID, "error", err)
 					os.Exit(1)
 				}
@@ -1580,6 +1596,22 @@ func main() {
 		// Server with nothing that ever removed a key (cleat#1256).
 		go idempotencyCleanupLoop(ctx, db, *driver, 1*time.Hour)
 
+	}
+
+	if configuredPluginDSN != "" {
+		// Each probe reports the flag for the target it actually connects to.
+		engineFlag := "--db"
+		if *shardsFile != "" {
+			engineFlag = "the admin shard of --shards-file"
+		}
+		id, err := checkPluginDatabaseIdentity(ctx, db, pluginDB, engineFlag, *pluginMigrateDBURL, *schemaName)
+		if err != nil {
+			logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
+			os.Exit(1)
+		}
+		logger.InfoContext(ctx, "plugin database configured and identity-verified",
+			"worker_id", workerID, "database", id.databaseName, "max_connections", *maxPluginConnections)
+		logger.WarnContext(ctx, "plugin migrations and schema verification still target the engine database; --plugin-db is unreleasable until cleat#4879 S3–S6", "worker_id", workerID)
 	}
 
 	// ---- Plugin loading (always, regardless of --api-addr) ----
