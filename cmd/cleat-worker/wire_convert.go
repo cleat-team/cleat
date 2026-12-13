@@ -155,7 +155,7 @@ func eventRecordWiresFrom(in []engine.EventRecord) []EventRecordWire {
 	}
 	out := make([]EventRecordWire, len(in))
 	for i, item := range in {
-		out[i] = eventRecordWireFrom(engine.RedactEventRecordForEgress(item))
+		out[i] = eventRecordWireFrom(item)
 	}
 	return out
 }

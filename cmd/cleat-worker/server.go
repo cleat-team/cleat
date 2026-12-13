@@ -378,7 +378,7 @@ func (s *apiServer) writeJSON(w http.ResponseWriter, status int, v any) {
 	// that wants those redacted asks for it, see wantsRedaction.
 	switch t := v.(type) {
 	case []engine.EventRecord:
-		v = eventRecordWiresFrom(t)
+		v = eventRecordWiresFrom(engine.RedactEventRecordsForEgress(t))
 	case engine.EventRecord:
 		v = eventRecordWireFrom(engine.RedactEventRecordForEgress(t))
 	case *engine.EventRecord:
