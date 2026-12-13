@@ -18,6 +18,7 @@ var coreTables = []string{
 	"admin.orgs",
 	"admin.plugin_tables",
 	"admin.plugin_dep_overrides",
+	"admin.capability_admission_overrides",
 	"admin.registered_capabilities",
 	"admin.registered_plugins",
 	"admin.operator_api_keys",

@@ -63,6 +63,12 @@ var (
 		// Migration 008, cleat#3600. The record of each use of the plugin-dependency override.
 		// Shared for the same reason: it describes a deploy, and a deploy is of the database.
 		"admin.plugin_dep_overrides",
+		// Migration 029, cleat#4946. The record of each use of the capability-admission
+		// override, and shared for exactly the reason the plugin-dep override record above is:
+		// it describes a deploy of the database, and the pool capability record it bypasses is
+		// itself deployment-wide. A per-pool copy would let two pools disagree about what was
+		// overridden and by whom.
+		"admin.capability_admission_overrides",
 		"admin.tenant_api_keys",
 		"admin.tenant_roles",
 		// 007_a_dropped_tenant_leaves_a_tombstone.sql, cleat#3552 (B3b-2). Shared for the same reason

@@ -97,14 +97,22 @@ type RetainedTable struct {
 // there deletes from every table that does (migrations/mssql/003_procedures.sql). The tombstone is keyed by
 // dropped_tenant_id for exactly that reason.
 //
-// admin.plugin_dep_overrides is the second entry. Its tenant column is for_tenant_id and not tenant_id for the
-// same SQL Server reason as the tombstone's key, and engine/an_override_record_outlives_its_tenant_test.go pins
-// both halves: the column name on all three dialects, and a real drop leaving the record behind.
+// admin.plugin_dep_overrides and admin.capability_admission_overrides (cleat#4946 slice 3b) are the operator-override
+// audit records. Their tenant column is for_tenant_id and not tenant_id for the same SQL Server reason as the
+// tombstone's key, and engine/an_override_record_outlives_its_tenant_test.go pins both halves of the plugin one:
+// the column name on all three dialects, and a real drop leaving the record behind.
 var Retained = []RetainedTable{
 	{
 		Table: "admin.tenant_tombstones",
 		Reason: "the record this drop leaves: who dropped the tenant, when, and where its own audit chain ended. " +
 			"It is written in the drop's transaction and is what stops the id being reused",
+	},
+	{
+		Table: "admin.capability_admission_overrides",
+		Reason: "append-only audit record of an operator using allow_missing_capabilities past an unmet " +
+			"capability requirement (cleat#4946); kept after a tenant drop deliberately, as the plugin-dep " +
+			"override record beside it is. It holds the tenant id, the definition name and version, who asked " +
+			"and by which path, and the missing call ids with their codes, and no payloads",
 	},
 	{
 		Table: "admin.plugin_dep_overrides",

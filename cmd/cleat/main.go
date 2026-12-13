@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cleat-team/cleat/contract"
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/internal/analyzer"
 	"github.com/cleat-team/cleat/internal/callgraph"
@@ -1313,6 +1314,10 @@ func runDeploy(args []string) {
 		fmt.Fprintf(os.Stderr, "Warning: %d plugin call site(s) choose their plugin at run time; deploy checked only the named plugins and cannot check these: %s\n",
 			len(meta.PluginDepsUnknown), strings.Join(meta.PluginDepsUnknown, "; "))
 	}
+	// cleat#4946 §9.10: say when the artefact's required capability set cannot be judged, as the
+	// line above does for plugin deps. `cleat deploy` is not capability-gated (the definition
+	// POST is), so this is information, not a decision.
+	warnUnmeasuredCapabilitySet(os.Stderr, wasmBytes)
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -1386,6 +1391,28 @@ func runDeploy(args []string) {
 			fmt.Printf("  Source digest: %s\n", meta.SourceDigest)
 		}
 	}
+}
+
+// warnUnmeasuredCapabilitySet prints the design's §9.10 sentence when the artefact's required
+// capability set cannot be judged (a component before slice 5, an unparseable import section, or
+// a newer artefact ABI). It is information: `cleat deploy` is not capability-gated -- the
+// definition POST is -- so the deploy proceeds either way, and this is the CLI's counterpart of
+// the POST's capability_check payload.
+//
+// It calls engine.RequiredCallIDs over contract.Load, the SAME predicate the POST uses, not a
+// second implementation. A registry-load failure prints NOTHING and leaves the decision to the
+// POST's own check, which still runs server-side; failing the CLI deploy on a registry-load
+// error would refuse an artefact the POST would have judged.
+func warnUnmeasuredCapabilitySet(stderr io.Writer, wasmBytes []byte) {
+	reg, err := contract.Load()
+	if err != nil {
+		return
+	}
+	_, reason, err := engine.RequiredCallIDs(reg, wasmBytes)
+	if err != nil || reason == "" {
+		return
+	}
+	fmt.Fprintf(stderr, "Warning: the workflow's required capability set is unknown, so a server-side deploy check would admit it as unmeasured: %s\n", reason)
 }
 
 // reportDeployCheckError prints what `cleat deploy` says about a non-nil error from
