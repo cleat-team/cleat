@@ -4718,7 +4718,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		// is the wrong one, not that the run is unrunnable. cleat#1710.
 		if problems := pluginDepProblems(workerPlugins, wfMeta.PluginDeps); len(problems) > 0 {
 			if pluginCheckExhausted(wf.PluginCheckReleases) {
-				// cleat#4857: the one bounded exception to cleat#1710. See plugin_check_bound.go.
+				// cleat#4857: one of the two bounded exceptions to cleat#1710 (the other is capability_check, cleat#4946). See plugin_check_bound.go.
 				w.failRunForPluginCheckExhausted(wf, workflowStartTime, *wf.PluginCheckReleases, problems)
 				return
 			}
@@ -9951,7 +9951,7 @@ func (w *Worker) preflightCapabilityCheck(wf *engine.WorkflowInstance, startedAt
 		}
 		if len(missing) > 0 {
 			if capabilityCheckExhausted(wf.CapabilityCheckReleases) {
-				// cleat#4946: the one bounded exception to cleat#1710. See capability_check_bound.go.
+				// cleat#4946: one of the two bounded exceptions to cleat#1710 (the other is plugin_check, cleat#4857). See capability_check_bound.go.
 				w.failRunForCapabilityCheckExhausted(wf, startedAt, *wf.CapabilityCheckReleases, missing)
 			} else {
 				w.releaseForAnotherWorker(wf, "required capabilities this worker does not serve: "+strings.Join(missing, ", "), "capability_check")
@@ -10042,9 +10042,9 @@ func (w *Worker) returnToQueueAfter(wf *engine.WorkflowInstance, at time.Duratio
 	})
 }
 
-// returnToQueueWith is returnToQueueAfter with the release itself supplied by the caller, so that the one release reason that is counted
-// (plugin_check, cleat#4857) can use a store call that adds to the stored count in the same UPDATE. The backoff, the lost-fence DEBUG and
-// the "stays claimed" WARN are the same for every release.
+// returnToQueueWith is returnToQueueAfter with the release itself supplied by the caller, so that the release reasons that are counted
+// (plugin_check, cleat#4857, and capability_check, cleat#4946) can use a store call that adds to their stored count in the same UPDATE. The
+// backoff, the lost-fence DEBUG and the "stays claimed" WARN are the same for every release.
 func (w *Worker) returnToQueueWith(wf *engine.WorkflowInstance, at time.Duration, release func(ctx context.Context, st engine.WorkflowStore, until time.Time) error) {
 	ctx := context.Background()
 	st, done := w.storeFor(wf)

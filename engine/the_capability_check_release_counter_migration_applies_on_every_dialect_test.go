@@ -13,8 +13,8 @@ import (
 // runner has no down path and records applied versions only, so "every migration needs a down-path" resolves to: it applies, and a re-run
 // stays green.
 //
-// Red-before: point the existence query at the plugin column (or remove the migration file) and this fails naming the column it could not
-// find, rather than passing on a column the chain did add.
+// Red-before: move the migration file aside and this fails naming the column it could not find. (Pointing the existence query at the
+// plugin column would NOT fail -- that column exists on every dialect -- so it is not the mutation.)
 func TestTheCapabilityCheckReleaseCounterMigrationAppliesOnEveryDialect(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

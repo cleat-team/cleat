@@ -23,6 +23,8 @@ import (
 //	               required capabilities no claiming worker served, and cleat_workflow_releases_total{check="capability_check"} is
 //	               exactly N (the failing claim is not a release)
 //	reset          a claim by a worker that DOES serve them executes the guest and sets the count to zero
+//	other_reasons  a release for any other reason leaves the count where it was -- the routing comparison op == opCapabilityCheck, which
+//	               TestNeitherPreflightCheckTerminatesTheRun does not see
 //
 // What it does not show (UNMEASURED beyond this): a real pool. Two Worker values over one store stand in for two processes; the count is
 // in the store, which is what makes that sound, but the claim race between real processes is not exercised.
@@ -33,6 +35,7 @@ func TestARunNoWorkerCanServeItsRequiredCapabilitiesFailsAtTheBound(t *testing.T
 			env := newCapabilityBoundEnv(t, dialect)
 			t.Run("bounded", func(t *testing.T) { env.bounded(t) })
 			t.Run("reset", func(t *testing.T) { env.reset(t) })
+			t.Run("other_reasons", func(t *testing.T) { env.otherReasons(t) })
 		})
 	}
 }
@@ -274,5 +277,42 @@ func (e *capabilityBoundEnv) reset(t *testing.T) {
 	}
 	if got := e.count(t, id); got != 0 {
 		t.Fatalf("after a claim that passed the check the count is %d, want 0: a healthy run would be failed by a later, unrelated string of releases (logs:\n%s)", got, logs())
+	}
+}
+
+func (e *capabilityBoundEnv) otherReasons(t *testing.T) {
+	ctx := context.Background()
+	id := e.start(t, "other", 1000)
+	a, logsA := e.worker(t, "oa", nil) // serves nothing
+	for k := 1; k <= 3; k++ {
+		e.cycle(t, a, id)
+	}
+	if got := e.count(t, id); got != 3 {
+		t.Fatalf("PRECONDITION: three capability_check releases left the count at %d, want 3 (logs:\n%s)", got, logsA.String())
+	}
+	releases := []struct {
+		name    string
+		release func(wf *engine.WorkflowInstance)
+	}{
+		{"history_decrypt", func(wf *engine.WorkflowInstance) { a.releaseForAnotherWorker(wf, "x", "history_decrypt") }},
+		{"compaction_state_decrypt", func(wf *engine.WorkflowInstance) { a.releaseForAnotherWorker(wf, "x", "compaction_state_decrypt") }},
+		{"version_check", func(wf *engine.WorkflowInstance) { a.releaseForAnotherWorker(wf, "x", "version_check") }},
+		{"returnToQueueAfter", func(wf *engine.WorkflowInstance) { a.returnToQueueAfter(wf, 0) }},
+		{"releaseWorkflow", func(wf *engine.WorkflowInstance) { a.releaseWorkflow(wf) }},
+	}
+	for _, r := range releases {
+		e.makeDue(t, id)
+		wf := claimOne(t, ctx, e.store, a.id, id)
+		r.release(wf)
+		if st := e.state(t, id); st.Status != "ready" || st.AssignedTo != "" {
+			t.Fatalf("%s: the run is %q assigned to %q after the release, want ready and unassigned -- the release did not happen, so the count below proves nothing", r.name, st.Status, st.AssignedTo)
+		}
+		if got := e.count(t, id); got != 3 {
+			t.Fatalf("a %s release left the count at %d, want 3: only capability_check counts", r.name, got)
+		}
+	}
+	// Leave nothing behind: the package refuses to finish with a run ready in its databases.
+	if err := e.store.TerminateWorkflow(ctx, id, "cleat#4946 test cleanup"); err != nil {
+		t.Fatalf("TerminateWorkflow: %v", err)
 	}
 }

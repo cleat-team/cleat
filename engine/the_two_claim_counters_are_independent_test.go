@@ -14,8 +14,8 @@ import (
 // every rows.Scan. A projection that gained one without its scan -- or two scan arguments in the wrong order -- swaps them with NO error:
 // both are int64 and both scan into a plain int64. Every other test around this column sets only one of the two, so none of them can see it.
 // This one sets DIFFERENT values in each and asserts each field carries its own, through each dialect's claim paths: the general claim
-// (scanClaimedWorkflows / scanWorkflowInstanceExtra / the MSSQL inline scan) and the sticky claim (the 16-column one that omits
-// pending_terminal_status, where a copy-paste from the 17-column general claim is off by one).
+// (scanClaimedWorkflows / scanWorkflowInstanceExtra / the MSSQL inline scan) and the sticky claim (the 17-column one that omits
+// pending_terminal_status, where a copy-paste from the 18-column general claim is off by one).
 //
 // Red-before: append the column to a projection but not its scan (or swap two scan arguments); the assertion below goes red naming the two
 // values it read.
