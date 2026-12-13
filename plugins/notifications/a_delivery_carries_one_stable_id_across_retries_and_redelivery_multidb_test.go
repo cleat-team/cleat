@@ -70,7 +70,7 @@ func TestADeliveryCarriesOneStableIdAcrossRetriesAndRedelivery(t *testing.T) {
 			tenantCtx := auth.WithTenantID(context.Background(), tenantID)
 			operatorCtx := auth.WithSubject(tenantCtx, "operator@example.com")
 			sendCtx := plugin.WithCallContext(auth.WithTenantID(context.Background(), tenantID),
-				&plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-delivery-id", DB: be.DB})
+				&plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-delivery-id"})
 			sweepCtx := plugin.AcrossAllTenants(ctx, "test: multidb delivery id sweep")
 
 			var mu sync.Mutex

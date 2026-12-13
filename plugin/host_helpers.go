@@ -1,12 +1,14 @@
 package plugin
 
-import (
-	"context"
-	"database/sql"
-)
+import "context"
 
 // CallContext carries per-invocation metadata injected by the engine
 // before calling plugin host functions.
+//
+// For database access, use the scoped Environment.DB handle the worker
+// supplies at Init according to the plugin's declared DatabaseAccess.
+// A nil handle means the plugin received no database access. Pass the
+// operation's context to Exec and Query so the adapter can apply tenant scope.
 type CallContext struct {
 	TenantID   string `json:"tenant_id"`
 	WorkflowID string `json:"workflow_id"`
@@ -55,8 +57,6 @@ type CallContext struct {
 	// cleat#1596 counts the sites -- and they cannot fix it without being told
 	// which trace they are in, which is what this field is for.
 	TraceID string `json:"trace_id,omitempty"`
-
-	DB *sql.DB // tenant-scoped database connection
 }
 
 type callContextKeyType struct{}

@@ -302,7 +302,7 @@ func TestADeletedWebhooksPendingDeliveriesAreCancelledNotSent(t *testing.T) {
 			}
 
 			// ---- sendWebhook (host function) refuses the deleted webhook ----
-			cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-2220", DB: be.DB}
+			cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-2220"}
 			sendCtx := plugin.WithCallContext(auth.WithTenantID(context.Background(), tenantID), cc)
 			sendInput := fmt.Sprintf(`{"webhook_id":"%s","event_type":"test.event"}`, webhookID)
 			if _, err := p.sendWebhook(sendCtx, sendInput); err == nil {

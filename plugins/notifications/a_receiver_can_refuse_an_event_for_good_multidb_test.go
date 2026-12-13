@@ -90,7 +90,7 @@ func TestAReceiverCanRefuseAnEventForGoodAndOnlyBySayingSo(t *testing.T) {
 			}
 			webhookID := created["id"].(string)
 
-			cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-refusal", DB: be.DB}
+			cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-refusal"}
 			sendCtx := plugin.WithCallContext(auth.WithTenantID(context.Background(), tenantID), cc)
 			sweepCtx := plugin.AcrossAllTenants(ctx, "test: multidb refusal sweep")
 

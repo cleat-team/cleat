@@ -72,9 +72,6 @@ func (s *execSession) pluginCallContext(ctx context.Context, step int) context.C
 	}
 	cc.RunID = s.execRunID
 	cc.Step = s.guestStepAt(step)
-	if s.engine.db != nil {
-		cc.DB = s.engine.db
-	}
 	// cleat#1596. Set unconditionally-if-present rather than guarded like the
 	// two above: an empty trace-id is a legitimate state (a run started by a
 	// scheduler has no inbound request to join), and plugin.SetTraceparent

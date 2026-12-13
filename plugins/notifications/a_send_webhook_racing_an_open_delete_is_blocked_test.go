@@ -202,7 +202,7 @@ func runSendWebhookRaceTest(t *testing.T, dialect plugin.Dialect, db *sql.DB) {
 	}
 
 	// Start the racing send_webhook call concurrently.
-	cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-race", DB: db}
+	cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-race"}
 	sendCtx := plugin.WithCallContext(auth.WithTenantID(context.Background(), tenantID), cc)
 	sendInput := fmt.Sprintf(`{"webhook_id":"%s","event_type":"raced.event"}`, webhookID)
 
