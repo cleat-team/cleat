@@ -32,6 +32,13 @@ only NEW files in `tests/contractsuite/` and edits no file any sibling owns.
   input. (Copy the call shape from an existing parent/child fixture in the tree, e.g. the
   engine suite's or `tests/crash`'s — do not import `engine`.)
 
+**Who names the child — pinned.** `contractparent`'s `Parent` entry takes the child definition
+name from its input (`{"child_name": …}`) and calls `ChildWorkflow` with THAT name; the fixture
+never hardcodes one. The test deploys BOTH fixtures under per-run distinctive names (per the
+package rule above) and passes the deployed child name in the parent's start input. Nothing else
+pins which side owns the name, and an unpinned pair fails silently — the child is simply never
+found.
+
 ## Scenarios (one top-level test each, `t.Run(dialect)` over the harness dialect table)
 
 - `a_a_signal_wakes_a_suspended_workflow_test.go` / `TestASignalWakesASuspendedWorkflow`
@@ -42,7 +49,8 @@ only NEW files in `tests/contractsuite/` and edits no file any sibling owns.
   to `done`; the two readings in the result differ by ≥ 2000 (virtual time per
   `docs/determinism.md` — no test-side wall clock).
 - `a_a_child_workflow_completes_test.go` / `TestAChildWorkflowCompletes` (scenario 4): the parent
-  run reaches `done`; its `result` carries the child's returned value.
+  run reaches `done`; its `result` carries the child's returned value (the child name reached it
+  through the parent's input, per the pin above).
 
 All three deploy under a distinctive definition name per test and use the harness client
 constructed with the default-tenant key (`newClient(baseURL, mintKey(t, d, defaultTenantUUID))` —

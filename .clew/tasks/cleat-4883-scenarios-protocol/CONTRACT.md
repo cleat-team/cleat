@@ -27,7 +27,10 @@ route-document guard that links the suite to #4877. This child creates only NEW 
   its error.
 - `testdata/contractcancel` — entry `Wait`: `SetQueryState("phase","waiting")`; then loop
   `PollCancellation()` with a 1s `DurableSleepMs`; return `{"cancelled":true}` when cancellation is
-  observed.
+  observed. (One fixture serves BOTH halves of scenario 10 below; a run that honours a
+  cooperative cancellation request and returns normally is an ordinary success — the worker
+  finalizes it `done`, `cmd/cleat-worker/setup.go:5286` — which is exactly what the cooperative
+  half asserts.)
 
 ## Scenarios (one top-level test each, `t.Run(dialect)` over the harness dialect table)
 
@@ -41,42 +44,62 @@ route-document guard that links the suite to #4877. This child creates only NEW 
   — the recorder's 400 is a permanent error, so no retry backoff; run `contractfail`;
   `waitForTerminal`; status `failed`, `error` non-empty and containing the recorder's text.
 - `a_a_cancelled_run_reports_cancelled_test.go` / `TestACancelledRunReportsCancelled`
-  (scenario 10): start `contractcancel`; wait for query `phase`=`waiting` (the protocol-prefixed
-  poll helper); `POST …/cancel {"reason":…}`; run reaches terminal `cancelled`; **a second cancel
-  against the terminal run is refused with 409 and the body names `state_conflict`; the run stays
-  `cancelled`.** This is the pinned claim, and it is read from the tree, not an aspiration: the
-  cooperative path of `handleCancel` calls `RequestCancellation`, and `requestCancellationTo`
-  refuses a chain end that has closed for good with `ErrAdminStateConflict`
-  (`engine/store_signals.go:42-60`, `engine/settle_forward.go:45-62`), which `handleCancel` maps
-  to 409 `state_conflict` (`cmd/cleat-worker/server.go:2081-2083`); `cancelled` is a settled
-  status (`engine/status_vocabulary.go:169-175`) and is not in
-  `reReplayableStatuses = {failed, terminated, dead_lettered}` (`engine/store_admin.go:101`).
-  The refusal IS the contract: a client that repeats a cancel against a finished run learns
-  exactly this, and it pairs with the `settleReply` surface the first cancel answers 200 on.
+  (scenario 10): **one test, two runs of `contractcancel` — the two documented cancel forms, each
+  asserted as the API actually behaves.**
+
+  *Cooperative half.* Start run 1; wait for query `phase`=`waiting` (the protocol-prefixed poll
+  helper); `cancel(t, runID, reason)` → 200 (the body carries only `{"reason":…}`;
+  `CancelRequest.Preemptive` defaults false, `cmd/cleat-worker/wire_workflows.go:252-256`, so the
+  handler takes `RequestCancellation`, which only sets the flag — `engine/store_signals.go:817`);
+  `get` then shows `cancellation_requested` true while the run has not settled (a cooperative
+  cancel on an open run "stores the request", `docs/reference/workflow-lifecycle.md:90-98`); the
+  run reaches terminal **`done`** carrying the fixture's result `{"cancelled":true}` — a run that
+  honours the request is an ordinary success and finalizes `done`
+  (`cmd/cleat-worker/setup.go:5284-5307`, `finalStatus := "done"` at `:5286`), NOT `cancelled`:
+  the only writer of status `cancelled` is the pre-emptive `CancelWorkflow`
+  (`engine/db.go:2068-2085`), whose own doc distinguishes it from "the 'done' a cooperatively
+  cancelled run used to report" (cleat#1153). Then a **second** cancel against the settled run is
+  refused with 409 and the body names `state_conflict` (`server.go:2081-2083`,
+  `engine/store_admin.go:101` — `done` is closed for good).
+
+  *Pre-emptive half.* Start run 2 of the same fixture; wait for `phase`=`waiting`;
+  `cancelPreemptive(t, runID, reason)` (the pinned harness method — body
+  `{"reason":…,"preemptive":true}`) → 200; the run reaches terminal **`cancelled`**
+  (`CancelWorkflow` = `preemptivelySettle(…, statusCancelled)`, `engine/db.go:2068-2085`); a
+  second cancel against it — either form — is refused 409 `state_conflict` and the run stays
+  `cancelled`.
+
   Chosen as the tenth scenario because the issue's list is a lifecycle list with no stop path,
-  cancel is the one reachable contract-level verb it omits, and it pairs with the operator
-  surface (`SettleReplyWire`).
+  cancel is the one reachable contract-level verb it omits, and both of its documented forms now
+  have executable oracles; the pre-emptive half pairs with the operator surface
+  (`SettleReplyWire`).
 - `a_the_suites_routes_are_documented_test.go` / `TestTheSuitesRoutesAreDocumented` (route
-  guard): `openapi(t)` returns 200 and the document contains every route+method the suite drives.
-  **The start arm is asserted as a LITERAL path, not the templated one.** `POST
-  /api/workflows/{name}/start` is never in `GET /api/openapi.json` and cannot be: the operation is
-  `dynamicFamily: true` (`cmd/cleat-worker/routes_workflows.go:71-77`), `staticOperations()` skips
-  dynamic-family operations (`openapi_components.go:279-290`), it is not in `x-cleat-excluded`
-  either, and the document's form for the start arm is per-definition **literal** paths,
-  `paths["/api/workflows/"+name+"/start"]` (`cmd/cleat-worker/openapi.go:200`), emitted only for
-  definitions whose entry point carries a build-time schema — untyped definitions are omitted
-  from the document (its own `info.description` says so). Every Go fixture built by `cleat build`
-  emits `EntryPointSchemas.Params` (`cmd/cleat/entrypoint_schemas.go:22-52`), so the literal is
-  emitted for any fixture this suite deploys. The test therefore deploys its own `contractfail`
-  wasm under a protocol-prefixed definition name with the same client it fetches with, then
-  asserts `paths` contains `POST /api/workflows/<that-name>/start`. The templated expectations
-  stay for the `/{id}/…` family (GET `/api/workflows/{id}`, GET `…/query`, POST `…/signal`, POST
-  `…/cancel`), plus POST `/api/definitions`, GET `/api/workflows` and GET `/api/openapi.json`.
-  Fail if the fetch is not 200 — never skip. This is the executable link to `Refs #4877`; the
-  issue's "generated client" cannot be used from a Go test package (the generated client is
+  guard): `openapi(t)` returns 200 (fail if not — never skip), and the document's `paths` carry,
+  with the right method, **the static surface the suite drives**: POST `/api/definitions`; GET
+  `/api/workflows`; GET `/api/workflows/{id}`; GET `…/{id}/query`; POST `…/{id}/signal`; POST
+  `…/{id}/cancel`; GET `/api/openapi.json`. The `/{id}` family is static — `staticOperations()`
+  drops only `dynamicFamily` operations (`cmd/cleat-worker/openapi_components.go:279-290`).
+
+  **The start arm is the DOCUMENTED EXCEPTION, asserted as an absence: the document contains NO
+  `…/start` path at all.** A literal `/api/workflows/<name>/start` is emitted only for definitions
+  whose stored `entry_point_schemas` is non-empty (`buildOpenAPIDocument` skips the rest,
+  `cmd/cleat-worker/openapi.go:128`), and the HTTP deploy route this suite uses cannot store one:
+  `createDefRequest` has no schema field (`cmd/cleat-worker/server.go:65-83`),
+  `handleCreateDefinition` builds `engine.WorkflowDef{Name, Version, WASMBytes, ABIVersion,
+  PluginDeps, Exposure}` (`:3694-3701`) with no `EntryPointSchemas`, so the store writes SQL NULL
+  (`engine/store_deployment.go:273-281`); the schemas `cleat build` computes go to a sidecar file
+  beside the wasm (`cmd/cleat/main.go:640-656`) and the only in-tree reader is `cleatctl deploy`
+  (`cmd/cleatctl/deploy.go:135-152,334`), which writes the database directly and is therefore
+  outside the parent's HTTP-only rule — using it here would need an exception this contract does
+  not grant. Every definition in this suite's database arrived through `POST /api/definitions`,
+  so the absence is observable, not just documented, and asserting it gives the exception teeth:
+  if the document ever grows a start path — a schema field on the deploy route, or the templated
+  `dynamicFamily` arm leaking in (`cmd/cleat-worker/routes_workflows.go:71-77`) — this test goes
+  red. This is the executable link to `Refs #4877`: the guard asserts the whole-API document's
+  static surface; the issue's "generated client" cannot be used from a Go test package (it is
   TypeScript), and this guard is the named deviation. README ownership note: `README.md` belongs
-  to `cleat-4883-scenarios-hard`; report the per-definition-literals fact to that child's PR
-  context (its README content list already carries the line) rather than editing it here.
+  to `cleat-4883-scenarios-hard`; report the documented-exception fact to that child's PR context
+  (its README content list already carries the sentence) rather than editing it here.
 
 ## Files
 
@@ -94,10 +117,10 @@ test and fixture files, `engine/`, `cmd/`, `cleat/`, `CHANGELOG.md`.
 - `cleat-4883-harness`: consumed edge — dialect table, `scratchDB` (one database per dialect per
   process), `ownerDSN`, `startWorker`/`workerOpts`/`workerProc`, `mintKey`, `buildGuest(t, dir,
   version)`, the client (`newClient`; `start` with `startOpts.idempotencyKey`, `get`, `cancel`,
-  `query`, `waitForTerminal`, `openapi`), the recorder (`setOp`, `count`), `skipDialect`,
-  `defaultTenantUUID`. MEDIUM (one package, disjoint files, must keep the package compiling).
-  Report a missing/mismatched helper as a bug against the harness contract; do not edit its
-  files.
+  `cancelPreemptive`, `query`, `waitForTerminal`, `openapi`), the recorder (`setOp`, `count`),
+  `skipDialect`, `defaultTenantUUID`. MEDIUM (one package, disjoint files, must keep the package
+  compiling). Report a missing/mismatched helper as a bug against the harness contract; do not
+  edit its files.
 - `cleat-4883-scenarios-lifecycle`, `cleat-4883-scenarios-hard`: MEDIUM — disjoint files in one
   package; no shared file or type with either. The package rules above are what makes
   side-by-side safe: no `t.Parallel`, prefixed identifiers (both children need a
@@ -108,10 +131,13 @@ test and fixture files, `engine/`, `cmd/`, `cleat/`, `CHANGELOG.md`.
 - Green locally with only PostgreSQL configured (other dialects skip through `skipDialect` — no
   new skip site, so no baseline or ledger edit); green in the all-three `Contract Suite` job, or
   the blocker stated per scenario as UNMEASURED.
-- Mutation proof: (a) route guard — remove the literal start path from the expectation set → red
-  naming the missing route; (b) scenario 9 — change the `setOp` body text → red because `error` no
-  longer contains it; (c) scenario 8 — send the second start under a different idempotency key →
-  red because the replay assertion fails; (d) scenario 10 — assert 200 instead of 409 on the
-  second cancel → red with the status reason. Restores verified by content.
+- Mutation proof: (a) route guard — drop one static route (e.g. `…/{id}/cancel`) from the
+  expectation set → red naming the missing route; restore; (b) scenario 9 — change the `setOp`
+  body text → red because `error` no longer contains it; (c) scenario 8 — send the second start
+  under a different idempotency key → red because the replay assertion fails; (d) scenario 10 —
+  assert 200 instead of 409 on the second cancel → red with the status reason; (e) scenario 10 —
+  swap `cancelPreemptive` for `cancel` in the pre-emptive half → red because `waitForTerminal`
+  returns `done`, not `cancelled` (this is the proof that the pre-emptive form, not the fixture,
+  produces the terminal status). Restores verified by content.
 - PR: `Refs #4883`; `Closes nothing.` (the checker's accepted phrasing); `no-changelog:` line
   (test-only additions to an existing suite).
