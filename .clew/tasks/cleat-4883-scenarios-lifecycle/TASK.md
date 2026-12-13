@@ -1,0 +1,1 @@
+Scenarios 2-4 of #4883 on the harness as delivered: a signal waking a suspended workflow (phase query-state synchronisation, then POST /signal), a durable timer asserted through two virtual-time readings in the result (no test-side wall clock), and a parent/child pair completing, with fixtures contractsignal, contracttimer, contractparent and contractchild.
