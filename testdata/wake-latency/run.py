@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+from selectors import DefaultSelector, EVENT_READ
 import shlex
 import shutil
 import signal
@@ -129,14 +130,61 @@ def bracket(wake, sent, returned, ceiling):
             "bracket_ms": returned - sent}
 
 
-class Bench:
+class HistoryReader:
+    """Reuse a local psql connection while polling live history and leases."""
+
     def __init__(self, worker):
         self.worker = worker
+
+    def __enter__(self):
+        self.proc = subprocess.Popen(
+            ["docker", "exec", "-i", self.worker.c.name, "psql", "-X", "-qAt",
+             "-U", "postgres", "-d", self.worker.db, "-F", "|", "-v", "ON_ERROR_STOP=1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        return self
+
+    def __exit__(self, *_):
+        self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+        finally:
+            self.proc.stdout.close()
+
+    def query(self, sql):
+        boundary = uuid.uuid4().hex.encode()
+        self.proc.stdin.write(sql.encode() + b";\n\\echo " + boundary + b"\n")
+        self.proc.stdin.flush()
+        result = bytearray()
+        deadline = time.monotonic() + 10
+        with DefaultSelector() as ready:
+            ready.register(self.proc.stdout, EVENT_READ)
+            while ready.select(max(0, deadline - time.monotonic())):
+                chunk = os.read(self.proc.stdout.fileno(), 4096)
+                if not chunk:
+                    raise Fail("history query: psql closed its output")
+                result.extend(chunk)
+                if result.endswith(boundary + b"\n"):
+                    return result[:-len(boundary) - 1].decode().strip()
+                if time.monotonic() >= deadline:
+                    break
+        raise Refuse("history-query timeout")
+
+
+class Bench:
+    def __init__(self, worker, history=None):
+        self.worker = worker
+        self.history = history
 
     def request(self, method, path, body=None):
         return common.http(method, self.worker.api + path, self.worker.key, body, timeout=15)
 
     def sql(self, query):
+        if self.history:
+            return self.history.query(query)
         return self.worker.c.sql(query, db=self.worker.db, timeout=10)
 
     def start(self, entry, args):
@@ -589,7 +637,8 @@ def run_wake(b, cell, trigger, arm, wait, n, row):
     if trigger == "start":
         run_starts(b, cell, n, row["samples"])
     else:
-        run_cycles(b, cell, trigger, arm, wait, n, row)
+        with HistoryReader(b.worker) as history:
+            run_cycles(Bench(b.worker, history), cell, trigger, arm, wait, n, row)
     readings = [s["ms"] for s in row["samples"]]
     if cell == "D-notify-off-start" and statistics.median(readings) < 2000:
         raise Refuse("control notify-off starts did not reach ladder scale")
