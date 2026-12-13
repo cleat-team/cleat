@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import statistics
@@ -44,13 +45,13 @@ WAKE.update({
     "D-timer-late": ("timer", "parked", 10500, 10, "idle"),
 })
 CAPACITY = {
-    "C-16": (16, None, None),
-    "C-64": (64, None, None),
-    "C-128": (128, None, None),
-    "C-default-limit": (None, None, None),
-    "C-count-32": (48, 32, "count"),
-    "C-memory-512": (37, None, "memory"),
-    "C-signal-hold": (64, None, None),
+    "C-16": (16, None),
+    "C-64": (64, None),
+    "C-128": (128, None),
+    "C-default-limit": (None, None),
+    "C-count-32": (48, 32),
+    "C-memory-512": (37, None),
+    "C-signal-hold": (64, None),
 }
 
 
@@ -362,6 +363,11 @@ def check_capacity(samples, expected, refusal, deltas):
         raise Refuse(f"holds-refused unexpected reasons={deltas}")
 
 
+def startup_fields(line, message):
+    _, _, fields = line.partition(f"INFO {message} ")
+    return dict(field.split("=", 1) for field in shlex.split(fields) if "=" in field)
+
+
 def log_record(worker, message):
     with open(worker.logpath) as log:
         for line in log:
@@ -370,8 +376,9 @@ def log_record(worker, message):
             except ValueError:
                 # Residency is configured before the worker installs its JSON
                 # logger, so this startup message uses slog's text format.
-                if f"INFO {message} " in line:
-                    return dict(re.findall(r"(bytes|source|addr)=([^\s]+)", line))
+                fields = startup_fields(line, message)
+                if fields:
+                    return fields
                 continue
             if record.get("msg") == message:
                 return record
@@ -379,16 +386,19 @@ def log_record(worker, message):
 
 
 def run_capacity(b, cell, row, requested):
-    count, limit, refusal = CAPACITY[cell]
+    count, limit = CAPACITY[cell]
     budget = log_record(b.worker, "residency memory budget")
     if not budget:
         raise Refuse("missing memory budget log")
     budget_bytes = int(budget["bytes"])
     derived = budget_bytes // CHARGE
     count = requested if requested is not None else (count if count is not None else derived + 16)
-    expected = min(count, limit if limit is not None else derived, 1024)
-    if count > expected and refusal is None:
-        refusal = "memory"
+    count_limit = limit if limit is not None else 1024
+    expected = min(count, count_limit, derived)
+    if count > expected:
+        refusal = "count" if count_limit <= derived else "memory"
+    else:
+        refusal = None
     pprof = "http://" + until(lambda: log_record(b.worker, "pprof listening"), 10, "pprof listener")["addr"]
     row.update(asked=count, expected_held=expected, expected_refusal=refusal,
                budget_bytes=budget_bytes, budget_source=budget["source"], go_charge_bytes=CHARGE)
@@ -564,6 +574,9 @@ def expect_refusal(reason, function, *args):
 
 
 def self_test():
+    budget = startup_fields('time INFO residency memory budget bytes=5153960755 of_bytes=25769803776 source="physical memory"',
+                            "residency memory budget")
+    assert budget["bytes"] == "5153960755" and budget["source"] == "physical memory", "startup budget fields"
     held = ("held", "worker", 1, None)
     parked = ("parked", "", 1, 100)
     check_arm([held, held, held], "held")
