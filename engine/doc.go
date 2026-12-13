@@ -7,8 +7,6 @@
 //
 // See the [engine surface classification] for the current inventory of exports.
 //
-// [engine surface classification]: https://github.com/cleat-team/cleat/blob/develop/docs/reference/engine-surface.md
-//
 // It executes WASM modules on wasmtime, the sole WASM backend. The wazero
 // Runtime serves the CLI and test tooling. The package also manages
 // event-sourced workflow state, HTTP service integration, and plugin lifecycle.
@@ -20,4 +18,6 @@
 //   - WasmBackend — interface for WASM execution backends
 //   - StoreFactory / WorkflowStore — event-sourced workflow persistence
 //   - HostHandler — host function wiring for WASM modules
+//
+// [engine surface classification]: https://github.com/cleat-team/cleat/blob/develop/docs/reference/engine-surface.md
 package engine
