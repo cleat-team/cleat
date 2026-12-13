@@ -1069,6 +1069,9 @@ pool.SetMaxIdleConns(2)
 > corrected elsewhere in this sweep. Tracked as its own item; see
 > IMPROVEMENT-PLAN §3.314.
 
+**2026-12-13 update.** The worker also has `--plugin-db` and
+`--plugin-migrate-db` for PostgreSQL plugin database selection (cleat#4879 S2).
+
 The limits below are the design intent, not the shipped behaviour:
 
 | Resource | Intended limit | Intended configuration |
