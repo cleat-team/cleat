@@ -1,16 +1,22 @@
 **Parent:** cleat-4877c-wire-schemas
 
-Binding parent contract: task_state `cleat-4877c-wire-schemas` CONTRACT.md. Standing rules for this child: **no route, response, status or body change** — the wire shapes must match what the handlers serialise today, field for field; public wording; `Closes nothing.` on its own line; `Refs #4877`, `Refs #4935`; `no-changelog: <reason>` (the single changelog fragment for the document growth is carried by the parent's closing child); `make wasmtime-archive` first in a fresh worktree (CLAUDE.md rule 8); every number labelled measured/derived with its date and the command that re-derives it.
+Binding parent contract: task_state `cleat-4877c-wire-schemas` CONTRACT.md. Standing rules for this child: **no route, response, status or body change** — the wire shapes must match what the handlers serialise today, field for field; public wording; `Closes nothing.` on its own line; `Refs #4877`, `Refs #4935`; `make wasmtime-archive` first in a fresh worktree (CLAUDE.md rule 8); every number labelled measured/derived with its date and the command that re-derives it.
+
+**Changelog — a recorded deviation from the parent contract.** The parent contract's `no-changelog:` line was written for a single C PR. This decomposition splits C into three PRs, each growing the operator-visible `GET /api/openapi.json`; three PRs each saying no entry was needed would leave the release record empty. This PR therefore carries its own `changelog.d/<issue>-<slug>.md` fragment describing what it documented, and states this deviation in the PR body. The `implementation-boundary.md:687` ('land before #4877 documents them') reconciliation is NOT this child's — it is owned by the parent task's child `cleat-4877e-docs` (present in the parent task's dag.json); record the #4935 ordering deviation in the PR body and do not edit the design doc.
 
 ## Goal
 
-A reflect -> JSON-Schema emitter with two stated requiredness rules, doc-owned mirrors for the two storage types the run/history surface returns, the registries and guards that stop them drifting, and the eight response slots those two types serve. This child builds the machinery the two surface children consume.
+A reflect -> JSON-Schema emitter with two stated requiredness rules, doc-owned mirrors for the two storage types the run/history surface returns, the registries and guards that stop them drifting, and the seven response slots those two types serve. This child builds the machinery the two surface children consume.
 
 ## Files
 
 - New: `cmd/cleat-worker/wire_schema.go` (emitter + registries + the doc comment), `cmd/cleat-worker/wire_types.go` (the two mirrors + `StatusReplyWire`), `cmd/cleat-worker/wire_schema_test.go`, `cmd/cleat-worker/wire_refs_test.go`.
 - Edit: `cmd/cleat-worker/openapi_components.go` (emit the registered components into `components.schemas`, names sorted; respect the initialization-cycle constraint the `init()` idiom at :224 exists for), `openapi.go` (`operationObject` reads and passes through `op.responses`; add the document-level `x-cleat-non-contract-note`), `routes_workflows.go` + `routes_core.go` (the response slots listed below, and nothing else), `openapi_test.go` (narrow one test — below), `scripts/deadcode-baseline.txt` (delete the `field responses` grant — line 14 — once `operationObject` reads `op.responses`; KEEP the `parameters` and `security` grants, still unused).
-- Do NOT touch: the dynamic start renderer, the signal `requestBody` (child C2 owns it), any handler's behaviour, `wire_workflows.go`/`wire_core.go` (the siblings own those names), `openapi_routes_test.go`.
+- Do NOT touch: the dynamic start renderer, the signal `requestBody` (child C2 owns it), `GET /api/workflows/{id}` (child C2 owns the whole operation — see Response slots), any handler's behaviour, `idempotent_replay.go` (the ruling below), `wire_workflows.go`/`wire_core.go` (the siblings own those names), `openapi_routes_test.go`.
+
+**Mirror struct fields must be EXPORTED.** `scripts/check-test-only-code.sh` runs staticcheck U1000 with `-tests=false`; U1000's rule 6.2 exempts *exported* fields but reports unexported ones, and a mirror read only by reflection is invisible to the compiler — so a mirror with lower-case fields would be legal Go, correct at runtime, and add ~116 `field …` entries to the deadcode baseline. Exported fields keep the baseline flat. State this precondition in the PR body.
+
+**`idempotent_replay.go` ruling (binding on all three children; state it, do not re-derive it):** neither child edits `cmd/cleat-worker/idempotent_replay.go`, and `withReplayFlag` keeps its `map[string]any` signature serving the map-bodied callers that remain (the dynamic start family, `server.go:1423`/`:1601`). Both surface children stamp `idempotent_replay` as a declared struct field on their own component at the call site (C2: `SignalReplyWire`, `ReprocessReplyWire`; C3: `ScheduleCreateReplyWire`), each field commented as stamping that file's policy. Do NOT give the helper a struct form: it would break the sibling's call sites at merge, which is not the mechanical text conflict the C2<->C3 coupling note promises, and would fork the duplicate-call policy this file exists to keep in one place.
 
 ## Emitter (`wire_schema.go`)
 
@@ -18,6 +24,7 @@ A reflect -> JSON-Schema emitter with two stated requiredness rules, doc-owned m
 - **A field whose Go type is a registered mirror emits `{"$ref": "#/components/schemas/<name>"}`** rather than re-inlining the nested struct — this is what keeps arrays of `WorkflowInstanceWire` and nested `memory` references from duplicating 29 fields inline.
 - Deterministic: no map iteration reaches an ordered position; the emitted `required` list is sorted (or in declaration order — pick one and assert byte-equal emission twice in the test).
 - `json:"-"` fields are skipped. A `cleat:"non-contract"` struct tag emits `x-cleat-non-contract: true` on that property only.
+- **What `op.responses` holds (`routes.go:146` types it `map[string]any`), stated so C2 and C3 fill one structure:** the map is keyed by response code or range — `"2XX"` and `"default"` — and each entry is the WHOLE OpenAPI response object, e.g. `"2XX": {"description": …, "content": {"application/json": {"schema": <schema-or-$ref>}}}`. `operationObject` emits a filled slot's entries verbatim, no wrapping or restructuring — the same pass-through rule `op.requestBody` already follows (`openapi.go:340-350`). When the slot is nil, the existing hard-coded `"2XX"` + shared `default` entries stand unchanged. When the slot is filled, the renderer still emits the shared `default` ($ref Error) unless the slot itself carries a `default` — error documentation is shared, not per-slot copied. Assert this behaviour (filled slot keeps `default`, nil slot unchanged) in a test.
 - The doc comment states BOTH requiredness rules, because they differ:
   - (a) RESPONSE mirrors: a field is required iff its json tag has no `omitempty` **or** its Go type is a struct. Measured 2026-12-12: `encoding/json`'s `isEmptyValue` returns false for structs, so `omitempty` never omits a `time.Time` (`WorkflowInstance.CreatedAt`, `EventRecord.CreatedAt` always serialise and must be required); `*time.Time` IS omitted and follows the plain rule.
   - (b) REQUEST mirrors: requiredness is declared explicitly with a `cleat:"required"` struct tag, read by the emitter, and NEVER derived from `omitempty` — `omitempty` describes Go marshalling, not endpoint validation. Proof case: `server.go:1640-1650` — the signal request's `payload` tag carries no `omitempty`, yet the handler enforces only `signal_name`. This child declares the hook; the surface children fill it.
@@ -63,18 +70,21 @@ A reflect -> JSON-Schema emitter with two stated requiredness rules, doc-owned m
 
 - Walk the served document's `paths` and `components` for every `$ref`, resolve each against the document, fail naming the dangling pointer. Vacuity: fail if the walk found no `$ref` at all — a refactor that inlined everything would otherwise pass.
 
-## Response slots (eight; `op.responses` holding the success schema)
+## Response slots (SEVEN; the eighth is C2's)
 
-The renderer keeps the `2XX` range key and the shared `default` — do NOT hand-copy per-status codes (a status copied from a handler is a second place to drift; statuses that differ are described in the operation's `description`):
+The renderer keeps the `2XX` range key and the shared `default`, with the slot structure stated under Emitter. Do NOT hand-copy per-status codes (a status copied from a handler is a second place to drift; statuses that differ are described in the operation's `description`):
 
 1. `GET /api/workflows` — array of `WorkflowInstanceWire`.
-2. `GET /api/workflows/{id}` — the instance branch only; the non-empty `?key=` variant is child C2's.
-3. `GET /api/workflows/{id}/terminal` — `WorkflowInstanceWire`.
-4. `GET /api/instances/{id}` — `WorkflowInstanceWire`.
-5. `GET /api/instances/{id}/state` — `WorkflowInstanceWire`.
-6. `GET /api/instances/{id}/events` — array of `EventRecordWire`.
-7. `GET /api/workflows/{id}/history` — array of `EventRecordWire`; the handler returns the exact total in the `X-Total-Count` header (`server.go:2542`) — document that response header on the operation; check whether `/events` sets it too and document where present.
-8. `GET /api/dead-letters` — array of `WorkflowInstanceWire`.
+2. `GET /api/workflows/{id}/terminal` — `WorkflowInstanceWire`.
+3. `GET /api/instances/{id}` — `WorkflowInstanceWire`.
+4. `GET /api/instances/{id}/state` — `WorkflowInstanceWire`.
+5. `GET /api/instances/{id}/events` — array of `EventRecordWire`.
+6. `GET /api/workflows/{id}/history` — array of `EventRecordWire`.
+7. `GET /api/dead-letters` — array of `WorkflowInstanceWire`.
+
+**Deferred, and why:** `GET /api/workflows/{id}` is NOT in this child. The operation has ONE response schema, and a non-empty `?key=` returns query state, not the instance (branch measured `server.go:968`: `key := q.Get("key"); key != ""`); filling it with `WorkflowInstanceWire` now would publish a wrong shape on an operator-visible document from this child's merge until C2 replaces it with the anyOf — and if C2 stalls, the wrong shape persists. C2 owns the whole operation, both variants. Split check, one-time: seven slots here, twenty-three operations in C2, forty-eight in C3, of the 78 static operations (`go test ./cmd/cleat-worker/ -run TestTheRouteInventoryIsWellFormed -count=1 -v` logs the counts; every operation lands in exactly one child's list — a partition check, not a published census).
+
+**Response headers — the predicate, not one name:** document every header the handler sets on a response this child documents. Named sites on these slots: `GET /api/workflows` sets `X-Total-Count` (`server.go:907`) and `X-Next-Cursor` (`:912`); `GET /api/workflows/{id}/history` sets `X-Total-Count` (`:2542`); `GET /api/instances/{id}/events` — check the handler and document where present; `GET /api/dead-letters` sets `X-Total-Count` (`app.go:228`). Re-derive each from its handler before documenting it; the slot's test asserts what the handler actually sets, so a header the handler stops setting cannot survive in the document.
 
 ## openapi_test.go fix
 
@@ -88,5 +98,10 @@ Narrow `TestTwoWorkflowsWhoseNamesSanitiseAlikeDoNotCollide` (`openapi_test.go:2
   (i) add a field to `engine.WorkflowInstance` -> the comparison test names it;
   (ii) add a field to `WorkflowInstanceWire` the storage type does not carry -> red;
   (iii) break one `$ref` string -> the ref walk names it.
-- Run `scripts/run-openapi-client-check.sh`; record its output and exit status (a dangling `$ref` or malformed component makes it exit 2).
-- PR body: the wire-count derivation command above; the non-contract criterion and the chosen field list; the **#4935 ordering deviation**: `docs/design/implementation-boundary.md` gap row 1 (:687) prescribes the declared wire types 'land before #4877 documents them' — this task documents first and marks storage/topology fields non-contract as the interim. That is a **deviation from a recorded dependency, not a permission the row grants** (the parent contract's 'explicitly permitted by gap row 1' wording is wrong; do not repeat it). The parent's closing child reconciles the row's 'land before' sentence. `Closes nothing.`; `Refs #4877`, `Refs #4935`; `no-changelog:` with the reason.
+- Run `scripts/run-openapi-client-check.sh`; record its output and exit status. **Exit 2 is UNMEASURED, not a finding about the document** — the script classifies every generator failure as a failure of the CHECK (`scripts/run-openapi-client-check.sh:65-69`, reached at `:113-116`). Treat exit 2 as "the check could not look": fix the document, re-run, and record the unmeasured -> measured sequence in the PR body. Only exit 0 is a result about the document.
+- PR body: the wire-count derivation command above; the non-contract criterion and the chosen field list; the **#4935 ordering deviation**: `docs/design/implementation-boundary.md` gap row 1 (:687) prescribes the declared wire types 'land before #4877 documents them' — this task documents first and marks storage/topology fields non-contract as the interim. That is a **deviation from a recorded dependency, not a permission the row grants** (the parent contract's 'explicitly permitted by gap row 1' wording is wrong; do not repeat it). The row's reconciliation is carried by the parent task's child `cleat-4877e-docs`. Also record the changelog deviation (above) and the exported-fields precondition. `Closes nothing.`; `Refs #4877`, `Refs #4935`; the changelog fragment per the deviation.
+
+## Coupling
+
+- `cleat-4877c2-workflow-wire`: **TIGHT** — it consumes your emitter, registries, ref walk, and the `WorkflowInstanceWire`, `EventRecordWire` and `StatusReplyWire` types. Edge required (parents).
+- `cleat-4877c3-core-admin-wire`: **TIGHT** — it consumes your emitter, registries, ref walk, and the `StatusReplyWire` type. Edge required (parents).
