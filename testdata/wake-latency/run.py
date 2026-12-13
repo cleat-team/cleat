@@ -335,13 +335,18 @@ class BusyPool:
             raise Refuse(self.error or "busy-pool-thinned refill shutdown")
 
 
-def capacity_reading(b, pprof):
-    load = guard_host()
-    pid = str(b.worker.proc.pid)
+def worker_memory(worker):
+    pid = str(worker.proc.pid)
     ps = checked(["ps", "-o", "pid=,rss=,%cpu=", "-p", pid])
     rss = int(ps.split()[1])
     if rss > 4 * 1024**2:
         raise Refuse(f"worker-rss-gate rss_kib={rss} ps={ps}")
+    return pid, ps, rss
+
+
+def capacity_reading(b, pprof):
+    load = guard_host()
+    pid, ps, rss = worker_memory(b.worker)
     code, dump = common.http("GET", pprof + "/debug/pprof/goroutine?debug=1", timeout=10)
     match = re.search(r"goroutine profile: total (\d+)", str(dump))
     if code != 200 or not match:
@@ -404,8 +409,21 @@ def run_capacity(b, cell, row, requested):
                budget_bytes=budget_bytes, budget_source=budget["source"], go_charge_bytes=CHARGE)
     before = b.residency()["refusals"]
     entry = "HoldSignalLoop" if cell == "C-signal-hold" else "HoldLoop"
-    ids = [b.start(entry, {})[0] for _ in range(count)]
-    until(lambda: True if b.residency()["held"] >= expected else None, 25, "holds-refused plateau not reached")
+    ids = []
+    ramp = row["ramp"] = []
+    for _ in range(count):
+        ids.append(b.start(entry, {})[0])
+        if len(ids) % 16 == 0 or len(ids) == count:
+            ramp.append(dict(**b.residency(), started=len(ids), load1=guard_host(),
+                             rss_kib=worker_memory(b.worker)[2]))
+
+    def plateau():
+        reading = dict(**b.residency(), started=count, load1=guard_host(),
+                       rss_kib=worker_memory(b.worker)[2])
+        ramp.append(reading)
+        return reading if reading["held"] >= expected else None
+
+    until(plateau, 25, "holds-refused plateau not reached", interval=0.5)
     duration = 60 if cell in {"C-default-limit", "C-memory-512", "C-signal-hold"} else 20
     start = time.monotonic()
     x0 = common.pg_stat(b.worker.c, b.worker.db)[0]
