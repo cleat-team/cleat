@@ -38,10 +38,13 @@ func TestWakeLoopMarksOnlyAFinalReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got []sample
-		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		var result struct {
+			Cycles []sample `json:"cycles"`
+		}
+		if err := json.Unmarshal([]byte(raw), &result); err != nil {
 			t.Fatal(err)
 		}
+		got := result.Cycles
 		if len(got) != 2 || got[0].Replayed || got[1].Replayed != replayFinal || got[1].Wake != 400 {
 			t.Fatalf("final replay=%v produced %#v", replayFinal, got)
 		}

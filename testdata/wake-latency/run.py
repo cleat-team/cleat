@@ -315,8 +315,9 @@ def run_cycles(b, cell, trigger, arm, wait, n, row):
             item["post_lease"] = after
             if arm == "held" and after[:3] != third[:3] or arm == "parked" and after[2] <= third[2]:
                 raise Refuse(f"post-wake-arm cycle={i} lease={after}")
-    results = b.done(rid, wait / 1000 + 40)
-    row["guest_result"] = results
+    result = b.done(rid, wait / 1000 + 40)
+    results = result.get("cycles") if isinstance(result, dict) else None
+    row["guest_result"] = result
     if not isinstance(results, list) or len(results) != n:
         raise Refuse("final-cycle-result cycle count")
     for i, (record, item) in enumerate(zip(results, observations), 1):
@@ -381,16 +382,20 @@ class BusyPool:
 
     def refill(self):
         try:
-            while not self.stop.is_set():
-                for i, (rid, started) in enumerate(self.ids):
-                    if self.stop.is_set():
-                        return
-                    state = self.b.state(rid).get("status")
-                    if state == "done":
-                        self.ids[i] = self.launch()
-                    elif state in TERMINAL or time.monotonic() - started > 35:
-                        raise Refuse(f"busy-pool-thinned state={state}")
-                self.stop.wait(0.08)
+            with HistoryReader(self.b.worker) as history:
+                while not self.stop.is_set():
+                    ids = ",".join(f"'{rid}'" for rid, _ in self.ids)
+                    rows = history.query(f"SELECT id, status FROM workflow_leases WHERE id IN ({ids})")
+                    states = dict(line.split("|") for line in rows.splitlines())
+                    for i, (rid, started) in enumerate(self.ids):
+                        if self.stop.is_set():
+                            return
+                        state = states.get(rid)
+                        if state == "done":
+                            self.ids[i] = self.launch()
+                        elif state is None or state in TERMINAL or time.monotonic() - started > 35:
+                            raise Refuse(f"busy-pool-thinned state={state}")
+                    self.stop.wait(0.08)
         except (Fail, Refuse, OSError) as exc:
             self.error = str(exc)
 

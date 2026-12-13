@@ -64,7 +64,9 @@ func WakeLoop(h cleat.HostCalls, input string) (string, error) {
 		s.Replayed = i == opts.Cycles && !ran
 		samples = append(samples, s)
 	}
-	result, err := json.Marshal(samples)
+	result, err := json.Marshal(struct {
+		Cycles []sample `json:"cycles"`
+	}{Cycles: samples})
 	return string(result), err
 }
 
@@ -82,7 +84,10 @@ func StartOnce(h cleat.HostCalls) (string, error) {
 
 //cleat:entry
 func Quick(h cleat.HostCalls) (string, error) {
-	return h.SideEffect(func() (string, error) { return "q", nil })
+	if _, err := h.SideEffect(func() (string, error) { return "q", nil }); err != nil {
+		return "", err
+	}
+	return "{}", nil
 }
 
 //cleat:entry
@@ -97,7 +102,11 @@ func Busy(h cleat.HostCalls, input string) (string, error) {
 		x ^= x >> 7
 		x ^= x << 17
 	}
-	return h.SideEffect(func() (string, error) { return strconv.FormatUint(x, 10), nil })
+	cooked := strconv.FormatUint(x, 10)
+	if _, err := h.SideEffect(func() (string, error) { return cooked, nil }); err != nil {
+		return "", err
+	}
+	return `{"value":` + cooked + `}`, nil
 }
 
 //cleat:entry
