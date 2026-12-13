@@ -989,7 +989,7 @@ func (s *apiServer) handleGetWorkflow(w http.ResponseWriter, r *http.Request, id
 			s.writeStoreError(w, r, err)
 			return
 		}
-		s.writeStateReply(w, map[string]any{"key": key, "value": queryValueFor(r, value)}, version, haveVersion)
+		s.writeStateReply(w, &QueryStateKeyWire{Key: key, Value: queryValueFor(r, value)}, version, haveVersion)
 		return
 	}
 
@@ -1649,10 +1649,10 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 	if !ok {
 		return
 	}
-	var req struct {
-		SignalName string `json:"signal_name"`
-		Payload    string `json:"payload"`
-	}
+	// The decode target is the documented request component (SignalRequest), so
+	// a rename on either side is a compile error rather than a document that
+	// drifts from the handler.
+	var req SignalRequest
 	if !s.decodeJSONBody(w, r, signalBodyLimit(), &req) {
 		return
 	}
@@ -2031,20 +2031,16 @@ func (s *apiServer) handleCancel(w http.ResponseWriter, r *http.Request, id stri
 	if s.refuseIfInternalRun(w, r, st, id, "not found") {
 		return
 	}
-	var req struct {
-		Reason string `json:"reason"`
-		// Preemptive selects the cleat#1153 behaviour: stop the workflow and
-		// record 'cancelled' as its terminal status, rather than setting a flag
-		// and hoping it looks.
-		//
-		// DEFAULTS TO FALSE, AND THAT IS THE WHOLE COMPATIBILITY STORY. An
-		// existing client sends {"reason": "..."} and gets exactly what it got
-		// before, including the "cancellation_requested" response. Making
-		// pre-emption the default would silently convert every cooperative
-		// caller into a forceful one, which is a behaviour change nobody asked
-		// for on a request body that did not change.
-		Preemptive bool `json:"preemptive"`
-	}
+	// The decode target is the documented request component (CancelRequest).
+	//
+	// PREEMPTIVE DEFAULTS TO FALSE, AND THAT IS THE WHOLE COMPATIBILITY STORY.
+	// An existing client sends {"reason": "..."} and gets exactly what it got
+	// before, including the "cancellation_requested" response. Making
+	// pre-emption the default would silently convert every cooperative caller
+	// into a forceful one, which is a behaviour change nobody asked for on a
+	// request body that did not change. The field and its optionality are
+	// declared once, in wire_workflows.go.
+	var req CancelRequest
 	if !s.decodeJSONBody(w, r, signalBodyLimit(), &req) {
 		return
 	}
@@ -2102,11 +2098,11 @@ func settleWithReceipt(st engine.WorkflowStore, withReceipt func(engine.SettleRe
 // settleReply is the 200 body for a cancel or a terminate the store ACCEPTED: {"status": ...}, plus, when the verb was forwarded, WHICH run it acted on (`workflow_id`) and which run
 // the caller addressed (`forwarded_from`), as a forwarded signal's reply does. Both keys are absent when it acted where it was addressed, so a client that does not read them sees
 // exactly what it saw before.
-func settleReply(status, addressed string, r engine.SettleReceipt) map[string]string {
-	body := map[string]string{"status": status}
+func settleReply(status, addressed string, r engine.SettleReceipt) SettleReplyWire {
+	body := SettleReplyWire{Status: status}
 	if r.Forwarded && r.SettledRun != "" {
-		body["workflow_id"] = r.SettledRun
-		body["forwarded_from"] = addressed
+		body.WorkflowID = r.SettledRun
+		body.ForwardedFrom = addressed
 	}
 	return body
 }
@@ -2270,13 +2266,17 @@ func (s *apiServer) handleListRoutingRules(w http.ResponseWriter, r *http.Reques
 	}
 	// A list, never null: an empty routing table is the normal state, and a
 	// caller iterating the response should not have to special-case it.
-	out := make([]map[string]any, 0, len(rules))
+	//
+	// RoutingRuleWire is the documented element shape; engine.RoutingRule has no
+	// json tags, which is why the mapping is written out here rather than
+	// marshalling the engine type.
+	out := make([]RoutingRuleWire, 0, len(rules))
 	for _, rule := range rules {
-		out = append(out, map[string]any{
-			"id":             rule.ID,
-			"workflow_name":  rule.WorkflowName,
-			"target_version": rule.TargetVersion,
-			"weight":         rule.Weight,
+		out = append(out, RoutingRuleWire{
+			ID:            rule.ID,
+			WorkflowName:  rule.WorkflowName,
+			TargetVersion: rule.TargetVersion,
+			Weight:        rule.Weight,
 		})
 	}
 	s.writeJSON(w, 200, out)
@@ -2290,10 +2290,7 @@ func (s *apiServer) handleSetRoutingRule(w http.ResponseWriter, r *http.Request,
 	if s.refuseIfAbsentOrInternalDef(w, r, st, name, fmt.Sprintf("no workflow named %q", name)) {
 		return
 	}
-	var req struct {
-		TargetVersion int      `json:"target_version"`
-		Weight        *float64 `json:"weight"`
-	}
+	var req RoutingRuleRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2336,10 +2333,10 @@ func (s *apiServer) handleSetRoutingRule(w http.ResponseWriter, r *http.Request,
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 201, map[string]any{
-		"workflow_name":  name,
-		"target_version": req.TargetVersion,
-		"weight":         weight,
+	s.writeJSON(w, 201, RoutingWriteReplyWire{
+		WorkflowName:  name,
+		TargetVersion: req.TargetVersion,
+		Weight:        weight,
 	})
 }
 
@@ -2370,7 +2367,7 @@ func (s *apiServer) handleRemoveRoutingRule(w http.ResponseWriter, r *http.Reque
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"status": "removed"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "removed"})
 }
 
 // ---- Deployment channel tags, cleat#889 ----
@@ -2418,10 +2415,12 @@ func (s *apiServer) handleListWorkflowTags(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// An object, never null: no tags is the normal state for most definitions.
+	// WorkflowTagsWire is a named map, so this coerces and names the documented
+	// shape in one step and marshals exactly as the bare map did.
 	if tags == nil {
 		tags = map[string]int{}
 	}
-	s.writeJSON(w, 200, tags)
+	s.writeJSON(w, 200, WorkflowTagsWire(tags))
 }
 
 func (s *apiServer) handleSetWorkflowTag(w http.ResponseWriter, r *http.Request, name string) {
@@ -2432,10 +2431,7 @@ func (s *apiServer) handleSetWorkflowTag(w http.ResponseWriter, r *http.Request,
 	if s.refuseIfAbsentOrInternalDef(w, r, st, name, fmt.Sprintf("no workflow named %q", name)) {
 		return
 	}
-	var req struct {
-		Tag     string `json:"tag"`
-		Version int    `json:"version"`
-	}
+	var req TagSetRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2495,10 +2491,10 @@ func (s *apiServer) handleSetWorkflowTag(w http.ResponseWriter, r *http.Request,
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]any{
-		"workflow_name": name,
-		"tag":           req.Tag,
-		"version":       req.Version,
+	s.writeJSON(w, 200, TagWriteReplyWire{
+		WorkflowName: name,
+		Tag:          req.Tag,
+		Version:      req.Version,
 	})
 }
 
@@ -2514,7 +2510,7 @@ func (s *apiServer) handleRemoveWorkflowTag(w http.ResponseWriter, r *http.Reque
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"status": "removed"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "removed"})
 }
 
 func (s *apiServer) handleGetHistory(w http.ResponseWriter, r *http.Request, id string) {
@@ -2705,7 +2701,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 			}
 			all = red
 		}
-		s.writeStateReply(w, map[string]any{"state": all}, version, haveVersion)
+		s.writeStateReply(w, &QueryStateMapWire{State: all}, version, haveVersion)
 		return
 	}
 	key := r.URL.Query().Get("key")
@@ -2714,7 +2710,7 @@ func (s *apiServer) handleGetQueryState(w http.ResponseWriter, r *http.Request, 
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeStateReply(w, map[string]any{"key": key, "value": queryValueFor(r, value)}, version, haveVersion)
+	s.writeStateReply(w, &QueryStateKeyWire{Key: key, Value: queryValueFor(r, value)}, version, haveVersion)
 }
 
 func (s *apiServer) handleGetDAG(w http.ResponseWriter, r *http.Request, id string) {
@@ -2774,11 +2770,7 @@ func (s *apiServer) handleGetDAG(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 
-	response := map[string]any{
-		"workflow_id": wf.ID,
-		"dag":         dagData,
-	}
-	s.writeJSON(w, 200, response)
+	s.writeJSON(w, 200, DAGWire{WorkflowID: wf.ID, Dag: dagData})
 }
 
 // ---- Promise API handlers ----
@@ -2812,7 +2804,7 @@ func (s *apiServer) handleGetAllowedSignals(w http.ResponseWriter, r *http.Reque
 	if callers == nil {
 		callers = []string{}
 	}
-	s.writeJSON(w, 200, map[string]any{"allowed_signals": callers})
+	s.writeJSON(w, 200, AllowedSignalsWire{AllowedSignals: callers})
 }
 
 // handleSetAllowedSignals handles PUT /api/workflows/:id/allowed-signals
@@ -2833,9 +2825,7 @@ func (s *apiServer) handleSetAllowedSignals(w http.ResponseWriter, r *http.Reque
 	if s.refuseIfAbsentOrInternalRun(w, r, st, id, "workflow not found") {
 		return
 	}
-	var req struct {
-		AllowedSignals []string `json:"allowed_signals"`
-	}
+	var req AllowedSignalsRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2855,7 +2845,11 @@ func (s *apiServer) handleSetAllowedSignals(w http.ResponseWriter, r *http.Reque
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]any{"allowed_signals": req.AllowedSignals})
+	// A conversion, not a struct literal: the two types are declarations of the
+	// same shape (a JSON null echo included), and Go only permits the
+	// conversion while that stays true -- so a tag that diverges on one side is
+	// a compile error rather than a document that quietly stops matching.
+	s.writeJSON(w, 200, AllowedSignalsWire(req))
 }
 
 // handleListPromises handles GET /api/workflows/:id/promises
@@ -2887,9 +2881,7 @@ func (s *apiServer) handleResolvePromise(w http.ResponseWriter, r *http.Request,
 	if s.refuseIfAbsentOrInternalRun(w, r, st, id, "no such promise for this workflow") {
 		return
 	}
-	var req struct {
-		Result string `json:"result"`
-	}
+	var req PromiseResolveRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2908,7 +2900,7 @@ func (s *apiServer) handleResolvePromise(w http.ResponseWriter, r *http.Request,
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"status": "resolved"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "resolved"})
 }
 
 // handleRejectPromise handles POST /api/workflows/:id/promises/:promiseId/reject
@@ -2920,9 +2912,7 @@ func (s *apiServer) handleRejectPromise(w http.ResponseWriter, r *http.Request, 
 	if s.refuseIfAbsentOrInternalRun(w, r, st, id, "no such promise for this workflow") {
 		return
 	}
-	var req struct {
-		Reason string `json:"reason"`
-	}
+	var req PromiseRejectRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -2936,7 +2926,7 @@ func (s *apiServer) handleRejectPromise(w http.ResponseWriter, r *http.Request, 
 		s.writeStoreError(w, r, err)
 		return
 	}
-	s.writeJSON(w, 200, map[string]string{"status": "rejected"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "rejected"})
 }
 
 // isTerminalStatus reports whether a workflow can no longer run guest code, and
@@ -3161,7 +3151,7 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	s.writeJSON(w, 202, map[string]string{"promise_id": promiseID})
+	s.writeJSON(w, 202, UpdateReplyWire{PromiseID: promiseID})
 }
 
 // ---- Schedule API handlers ----

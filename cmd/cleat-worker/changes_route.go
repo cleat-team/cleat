@@ -173,8 +173,8 @@ func (s *apiServer) handleChangeFeed(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, wr)
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"changes": out,
-		"next":    encodeChangeFeedCursor(page.Next, tenant, defName),
+	s.writeJSON(w, http.StatusOK, ChangeFeedPageWire{
+		Changes: out,
+		Next:    encodeChangeFeedCursor(page.Next, tenant, defName),
 	})
 }
