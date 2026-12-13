@@ -12,8 +12,8 @@ go build -o "$wake_bin/" ./cmd/cleat ./cmd/cleat-worker
 "$wake_bin/cleat" build --target go -o "$wake_bin/wasm" ./testdata/wake-latency/guest
 python3 testdata/wake-latency/run.py --self-test
 python3 testdata/wake-latency/report.py --self-test
-python3 testdata/wake-latency/run.py --bin "$wake_bin" --role check --cell smoke --out "$wake_bin/results.jsonl"
-python3 testdata/wake-latency/run.py --bin "$wake_bin" --role check --cell ST-idle --cycles 1 --out "$wake_bin/results.jsonl"
+python3 testdata/wake-latency/run.py --bin "$wake_bin" --role check --cell smoke --out "$wake_bin/checks.jsonl"
+python3 testdata/wake-latency/run.py --bin "$wake_bin" --role check --cell ST-idle --cycles 1 --out "$wake_bin/checks.jsonl"
 ```
 
 Each invocation creates a fresh database in a dedicated container with an
@@ -23,7 +23,10 @@ pprof listener also bind ephemeral loopback ports. Run cells serially on a
 shared host. The host gate requires at least 55 GiB free and one-minute load at
 most twice the number of cores. Capacity sampling also caps worker RSS at 4 GiB.
 
-Run these cells from a checkout with the harness committed. Leave enough time
+Run these cells from a checkout with the harness committed. The default
+image is `postgres:17`. To repeat with the recorded digest, export
+`ST4885_PG_IMAGE=postgres@sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe`
+before running the driver. Leave enough time
 for both 40-cycle parked timer cells, which each take about seven minutes before
 setup and teardown.
 
@@ -47,3 +50,25 @@ harness, and 130 for an interrupt. Failed cells retain their observations in
 JSONL and receive no latency percentile. Dedicated diagnostic cells have
 different worker settings or deliberately delayed timers. Their names identify
 them in the report.
+
+## Capacity preconditions
+
+For the stock 24 GiB host, the default 20% memory share and 24 MiB Go charge
+give a derived 204-run ceiling. The driver reads the budget from the worker
+at runtime and uses the lower of the charge and count limits.
+
+| Cell | Starts requested | Expected held on this host | Expected refusal |
+|---|---:|---:|---|
+| C-16 | 16 | 16 | none |
+| C-64 | 64 | 64 | none |
+| C-128 | 128 | 128 | none |
+| C-default-limit | derived ceiling + 16 | 204 | memory |
+| C-count-32 | 48 | 32 | count |
+| C-memory-512 | 37 | 21 | memory |
+| C-signal-hold | 64 | 64 | none |
+
+C-default-limit, C-memory-512, and C-signal-hold use a 60-second observation
+window. The remaining windows are 20 seconds. A plateau must reach the
+expected count. For the median, the driver tolerates momentary dips as
+individual waits wake and re-enter residency. The raw rows retain the ramp,
+observation series, refusal deltas, SQL activity, and probe result.

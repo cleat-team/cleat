@@ -83,6 +83,16 @@ def render(rows):
         refusals = ", ".join(f"{key}={value}" for key, value in row["refusal_deltas"].items()) or "0"
         print(f"| {row['cell']} | {row['asked']} | {min(held)} / {statistics.median(held):g} / {max(held)} "
               f"| {rss/1024:.1f} | {threads:g} | {goroutines:g} | {db} | {rate:.1f} | {rechecks} | {row['probe_ms']:.1f} | {refusals} |")
+    busy_rows = [row for row in measured if "busy" in row]
+    if busy_rows:
+        print()
+        print("| MEASURED busy cell | Solo compute run ms | Busy starts | Window s | Worker CPU s/s | PostgreSQL CPU s/s |")
+        print("|---|---:|---:|---:|---:|---:|")
+        for row in busy_rows:
+            busy = row["busy"]
+            wall = row["wall_s"]
+            print(f"| {row['cell']} | {busy['solo_ms']:.1f} | {len(busy['starts_ms'])} | {wall:.1f} "
+                  f"| {row['worker_cpu_s']/wall:.2f} | {row['postgres_cpu_s']/wall:.2f} |")
     if missing:
         print()
         print("| UNMEASURED cell | Samples retained for inspection | Reason |")
