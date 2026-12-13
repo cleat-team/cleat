@@ -289,8 +289,15 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 		// is deliberately not covering: an x- extension is where a document says
 		// something about itself.
 		"x-cleat-excluded": xCleatExcluded(),
+		// The companion note for the properties the wire mirrors mark
+		// x-cleat-non-contract: those fields are in the storage row and reach
+		// the wire today, but no client contracts on them.
+		"x-cleat-non-contract-note": "Properties marked x-cleat-non-contract are storage and topology " +
+			"fields: they exist because of how the engine stores or leases a row, not because a client " +
+			"contracts on them. They are documented as an interim measure; cleat#4935 replaces them with " +
+			"declared wire types, at which point the marking is removed.",
 		"components": map[string]any{
-			"schemas":         resultSchemas,
+			"schemas":         documentSchemas(resultSchemas),
 			"responses":       map[string]any{"Error": errorResponse()},
 			"securitySchemes": securitySchemes(),
 		},
@@ -301,18 +308,33 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 // operationObject renders one inventory operation as an OpenAPI operation
 // object.
 //
-// Specific success codes and response bodies are NOT emitted here. Every
-// operation answers "2XX" plus the shared Error on "default"; child C replaces
-// those with the declared wire types. A status hand-copied from a handler into
-// this function would be a second place it could drift from the code, which is
-// the defect this whole task exists to remove.
+// A success body comes from the operation's responses slot where a child has
+// filled one (seven operations as of child C1; C2 and C3 fill the rest), and the
+// nil-slot "2XX" placeholder stands for the operations whose slot is still
+// empty. Every operation still answers the shared Error on "default", whether or
+// not its slot carries one. A status hand-copied from a handler into this
+// function would be a second place it could drift from the code, which is the
+// defect this whole task exists to remove -- so nothing here names a status.
+//
+// The slot's entries are emitted VERBATIM, the same pass-through rule
+// op.requestBody follows, and they are COPIED into this request's response map.
+// op.responses is package-level and buildOpenAPIDocument runs once per request
+// with no lock, so a renderer that wrote the shared entry into the slot would
+// make two concurrent GET /api/openapi.json requests a concurrent map write.
 func operationObject(op *apiOperation, operationID string) map[string]any {
+	responses := map[string]any{}
+	for code, resp := range op.responses {
+		responses[code] = resp
+	}
+	if _, ok := responses["2XX"]; !ok {
+		responses["2XX"] = map[string]any{"description": "The operation succeeded."}
+	}
+	if _, ok := responses["default"]; !ok {
+		responses["default"] = map[string]any{"$ref": "#/components/responses/Error"}
+	}
 	o := map[string]any{
 		"operationId": operationID,
-		"responses": map[string]any{
-			"2XX":     map[string]any{"description": "The operation succeeded."},
-			"default": map[string]any{"$ref": "#/components/responses/Error"},
-		},
+		"responses":   responses,
 	}
 	if op.summary != "" {
 		o["summary"] = op.summary

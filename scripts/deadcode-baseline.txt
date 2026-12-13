@@ -11,11 +11,11 @@ cleat/embedded	type signalWaiter
 cmd/cleat-worker	field backoffUntil
 cmd/cleat-worker	field circuitOpen
 cmd/cleat-worker	field parameters
-cmd/cleat-worker	field responses
 cmd/cleat-worker	field security
 cmd/cleat-worker	func (*Worker).waitForDB
 cmd/cleat-worker	func (*healthTracker).maxAge
 cmd/cleat-worker	func baseDSNFromDSN
+cmd/cleat-worker	func registerRequest
 cmd/cleat-worker	type apiParameter
 cmd/cleat-worker	var lastFreshStepCount
 cmd/cleatctl	func printCheckDBUsage

@@ -226,6 +226,32 @@ func init() {
 	inventoryExclusionRows = inventoryExclusions()
 }
 
+// documentSchemas merges the registered components into the document's schemas.
+//
+// The result-schema map is per-request (its keys come from the caller tenant's
+// workflow names); the component registry is process-wide. Merging them is where
+// the two namespaces meet, so a collision is a PANIC naming the key rather than
+// a silent overwrite: an overwritten schema is invisible in the response and is
+// exactly what TestTwoWorkflowsWhoseNamesSanitiseAlikeDoNotCollide exists to
+// catch one namespace over. Because result-schema keys are tenant-derived, the
+// panic is reachable from a live GET /api/openapi.json, and its message is the
+// only diagnosis the handler log will carry.
+//
+// Called at document-build time, never in init(): see componentSchemas.
+func documentSchemas(resultSchemas map[string]any) map[string]any {
+	out := make(map[string]any, len(resultSchemas)+len(componentRegistry))
+	for name, schema := range resultSchemas {
+		out[name] = schema
+	}
+	for name, schema := range componentSchemas() {
+		if _, exists := out[name]; exists {
+			panic("openapi: component schema " + name + " collides with an existing schema under the same key")
+		}
+		out[name] = schema
+	}
+	return out
+}
+
 // inventoryExclusionRows is the x-cleat-excluded rows the inventory itself
 // supplies (one per entry with no operations). Bound in init() for the same
 // reason staticOps is: xCleatExcluded is reached from the OpenAPI handler, which
@@ -285,12 +311,15 @@ func pathParamNames(template string) []string {
 //
 // Total and unable to drift: OpenAPI requires every placeholder in a path to be
 // declared, and the placeholder set is visible in the template itself, so there
-// is no list here to keep in step by hand. Every one is typed "string";
-// two handlers parse their placeholder as an integer ({step} in the admin
-// resolve-step operation and {version} in the engine's version routes), which
-// this documents as a string. That inaccuracy is deliberate and recorded: a
-// per-template integer typing is a hand-maintained special case, which is the
-// drift this task exists to stop. Child C owns whether to type them.
+// is no list here to keep in step by hand.
+//
+// DECIDED (cleat#4877 child C1), so the item has an owner rather than a comment
+// naming one that never picked it up: every placeholder is typed "string", and
+// no later child types them. Two handlers parse their placeholder as an integer
+// ({step} in the admin resolve-step operation and {version} in the engine's
+// version routes), which this documents as a string. OpenAPI path parameters are
+// strings on the wire, and a per-template integer typing would be a
+// hand-maintained special case -- exactly the drift this task exists to stop.
 func pathParameters(template string) []any {
 	names := pathParamNames(template)
 	if len(names) == 0 {

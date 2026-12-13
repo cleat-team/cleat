@@ -106,6 +106,10 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "The terminal run of a continuation chain",
 			match: matchRoute(http.MethodGet, "", "terminal"),
 			serve: func(s *apiServer, c *routeCall) { s.handleGetTerminalRun(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The run at the end of the continuation chain.",
+					refSchema("WorkflowInstanceWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}/history", handlerName: "handleGetHistory",
@@ -113,6 +117,14 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "A run's event history",
 			match: matchRoute(http.MethodGet, "", "history"),
 			serve: func(s *apiServer, c *routeCall) { s.handleGetHistory(c.w, c.r, c.args[0]) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The run's event history, as a JSON array.",
+					refArray("EventRecordWire"),
+					map[string]any{
+						"X-Total-Count": headerObject(
+							"The number of events in the run's history, before paging.", "integer", true),
+					}),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/workflows/{id}/stream", handlerName: "handleStreamWorkflow",
@@ -251,6 +263,18 @@ var workflowsListRoute = &apiRoute{
 		method: http.MethodGet, template: "/api/workflows", handlerName: "handleWorkflowsList",
 		examplePath: "/api/workflows", auth: authTenant, tags: []string{"workflows"},
 		summary: "List runs",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The caller tenant's runs, as a JSON array.",
+				refArray("WorkflowInstanceWire"),
+				map[string]any{
+					"X-Total-Count": headerObject(
+						"The number of runs matching the request, before paging.", "integer", true),
+					"X-Next-Cursor": headerObject(
+						"An opaque cursor for the next page. Sent only when the request asked for an "+
+							"order (order_by=created_at) and the returned page is full; absent otherwise.",
+						"string", false),
+				}),
+		},
 	}},
 }
 
@@ -289,5 +313,13 @@ var deadLettersListRoute = &apiRoute{
 		method: http.MethodGet, template: "/api/dead-letters", handlerName: "handleDeadLettersList",
 		examplePath: "/api/dead-letters", auth: authTenant, tags: []string{"dead-letters"},
 		summary: "List dead-lettered runs",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The caller tenant's dead-lettered runs, as a JSON array.",
+				refArray("WorkflowInstanceWire"),
+				map[string]any{
+					"X-Total-Count": headerObject(
+						"The number of dead-lettered runs, before paging.", "integer", true),
+				}),
+		},
 	}},
 }
