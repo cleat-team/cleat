@@ -11,7 +11,6 @@ cleat/embedded	type signalWaiter
 cmd/cleat-worker	field backoffUntil
 cmd/cleat-worker	field circuitOpen
 cmd/cleat-worker	field parameters
-cmd/cleat-worker	field requestBody
 cmd/cleat-worker	field responses
 cmd/cleat-worker	field security
 cmd/cleat-worker	func (*Worker).waitForDB

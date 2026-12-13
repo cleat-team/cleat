@@ -64,6 +64,27 @@ var workflowsSubtreeRoute = &apiRoute{
 			tags: []string{"workflows"}, summary: "Signal a run",
 			match: matchRoute(http.MethodPost, "", "signal"),
 			serve: func(s *apiServer, c *routeCall) { s.handleSignal(c.w, c.r, c.args[0]) },
+			// The WHOLE requestBody object, emitted verbatim by the renderer.
+			// required:true because decodeJSONBody refuses an absent body
+			// (server.go), and signal_name is the only key the handler insists
+			// on: it 400s an empty signal_name and accepts an empty payload
+			// (server.go's handleSignal). payload is declared optional rather
+			// than required-with-a-zero-value for that reason.
+			requestBody: map[string]any{
+				"required": true,
+				"content": map[string]any{
+					"application/json": map[string]any{
+						"schema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"signal_name": map[string]any{"type": "string"},
+								"payload":     map[string]any{"type": "string"},
+							},
+							"required": []string{"signal_name"},
+						},
+					},
+				},
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/workflows/{id}/cancel", handlerName: "handleCancel",
