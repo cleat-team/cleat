@@ -224,10 +224,11 @@ def run_cycles(b, cell, trigger, arm, wait, n, row):
         guard_host()
         final = i == n
         park = b.marker(rid, f"p:{i}", 45)
-        # The park marker precedes suspension. Wait for parked to become
-        # visible before observing its settle window.
-        first = until(lambda: parked_lease(b, rid), 0.35, "arm-flip parked lease never settled") \
-            if arm == "parked" else b.lease(rid)
+        item = {"i": i, "park_ms": park}
+        observations.append(item)
+        # The marker precedes suspension. Wait for the arm to become visible
+        # before starting the settle window, with a bound well inside the wait.
+        first = await_arm(b, rid, arm, min(2.0, wait / 4000), item)
         opening = time.monotonic()
         lead = 0.8 if trigger == "signal" else min(0.8, wait / 1000 * 0.6)
         eventually(opening + lead / 2)
@@ -235,8 +236,7 @@ def run_cycles(b, cell, trigger, arm, wait, n, row):
         eventually(opening + lead)
         third = b.lease(rid)
         reads = [first, second, third]
-        item = {"i": i, "park_ms": park, "leases": reads}
-        observations.append(item)
+        item["leases"] = reads
         check_arm(reads, arm)
         if trigger == "signal":
             sent = time.time_ns() / 1e6
@@ -275,9 +275,16 @@ def run_cycles(b, cell, trigger, arm, wait, n, row):
         samples.append(dict(i=i, wake_ms=wake, **reading))
 
 
-def parked_lease(b, rid):
-    lease = b.lease(rid)
-    return lease if lease[0] == "parked" else None
+def await_arm(b, rid, arm, timeout, item):
+    if arm != "parked":
+        return b.lease(rid)
+
+    def read():
+        lease = b.lease(rid)
+        item["opening_lease"] = lease
+        return lease if lease[0] == arm else None
+
+    return until(read, timeout, "arm-flip parked lease never settled")
 
 
 class BusyPool:
