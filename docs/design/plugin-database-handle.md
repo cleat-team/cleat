@@ -9,17 +9,17 @@ The recommendations describe the proposed feature.
 
 ## 1. Questions a maintainer must answer
 
-| Question | Recommended answer | Section |
-|---|---|---|
-| Which type and carrier form the contract? | `plugin.PluginDB` on `Environment.DB`; remove `CallContext.DB`. | §2 |
-| What can a plugin rely on? | Adapter-managed transactions, tenant scope from the context, and statement rebinding. | §2 |
-| How does the operator select the database? | Two worker DSN flags, PostgreSQL only, with no environment variable or new engine option. | §3 |
-| Does it compose with sharding? | No per-shard plugin routing. All plugins use one database on the admin shard's cluster. | §3 |
-| Where do plugin migrations run? | In the selected plugin database, with its own bootstrap, grants, migration history, and table registry. | §4 |
-| What happens to existing plugin data? | Cut over explicitly; move the data during a maintenance window or start empty. | §4 |
-| What enforces tenant isolation? | The existing transaction adapter sets the tenant and PostgreSQL row-level security enforces it. | §5 |
-| What happens on tenant drop? | Commit the engine drop, then purge the plugin database through both production entry points, with retry after partial failure. | §6 |
-| Is the change operator-visible only? | The database option is operator-facing; removing an exported Go field is a source compatibility break. | §7 |
+| # | Question | Recommended answer | § |
+|---|---|---|---|
+| 1 | Which type and carrier form the contract? | `plugin.PluginDB` on `Environment.DB`. Remove `CallContext.DB`. | §2 |
+| 2 | What can a plugin rely on? | Adapter-managed transactions, tenant scope from the context, and statement rebinding. | §2 |
+| 3 | How does the operator select the database? | Two worker DSN flags, PostgreSQL only, with no environment variable or new engine option. | §3 |
+| 4 | Does it compose with sharding? | No per-shard plugin routing. All plugins use one database on the admin shard's cluster. | §3 |
+| 5 | Where do plugin migrations run? | In the selected plugin database, with its own bootstrap, grants, migration history, and table registry. | §4 |
+| 6 | What happens to existing plugin data? | Cut over explicitly by moving the data during a maintenance window or starting empty. | §4 |
+| 7 | What enforces tenant isolation? | The existing transaction adapter sets the tenant and PostgreSQL row-level security enforces it. | §5 |
+| 8 | What happens on tenant drop? | Commit the engine drop, then purge the plugin database through both production entry points, with retry after partial failure. | §6 |
+| 9 | Is the change operator-visible only? | The option is operator-facing. Removing an exported Go field is a source compatibility break. | §7 |
 
 ## 2. The Go contract
 
@@ -50,6 +50,12 @@ statements, flushes, and lifecycle work.
 | Tenant switching | Pass the context through to the handle. Use `plugin.ForTenant` to select a tenant deliberately and `plugin.AcrossAllTenants` with a reason for intentional sweeps. These helpers select transaction scope; the database's policies and privileges govern access. READ, `plugin/crosstenant.go:26`, `engine/plugindb_tenant.go:100`, `:296`. |
 | Statement interception | Write queries in the supported PostgreSQL-style syntax and pass bind arguments to the interface. The adapter calls `plugin.RebindArgs` for the active dialect. Avoid manual rebinding. READ, `engine/plugindb_adapter.go:61-93`, `plugin/query.go:29`. |
 
+The contract exposes `PluginDB` methods such as `Exec` and `Query`.
+A raw `*sql.DB`, its `QueryContext` and `ExecContext` methods, and the
+identity of the backing pool are outside the contract. `DatabaseAccessNone`
+yields a nil `Environment.DB`. A nil handle tells the plugin only that it
+received no database handle.
+
 ## 3. Worker configuration
 
 **READ.** The worker already creates a dedicated plugin pool on the engine DSN
@@ -67,19 +73,26 @@ belongs there.
 | `--migrate-on-start` | Applies subsequent migrations; first initialization of a plugin database requires `--migrate-only`. |
 | `--max-plugin-connections` | Sizes the existing plugin pool. A configured plugin DSN requires a positive limit. |
 
-The config keys are worker flags. Neither has an environment variable. The
-operator supplies a `postgres://` URL with a database name, following the
-existing PostgreSQL DSN format. MySQL and SQL Server have no DSN form for these
-flags. Reject plugin migration credentials without a plugin runtime URL. When a
-plugin URL is configured, an unusable pool or mismatched migration target is a
-startup error; silently falling back would send writes to the engine database.
+The primary database's `--db` flag falls back to `CLEAT_DATABASE_URL`. For
+the opt-in plugin database, the two worker flags are the only configuration
+keys so a shared process environment cannot implicitly select a second
+database. If environment support is added later,
+use `CLEAT_PLUGIN_DATABASE_URL` for the runtime URL and keep generic DSN
+variables out of the fallback chain (`cmd/cleat-worker/config.go:730-752`).
+The operator supplies a `postgres://` URL with a database name, following the
+existing PostgreSQL DSN format. The worker rejects these options with MySQL
+and SQL Server drivers. Reject plugin migration credentials without a plugin
+runtime URL. When a plugin URL is configured, an unusable pool or mismatched
+migration target is a startup error. Falling back would send writes to the
+engine database.
 
 **DERIVED.** Reject `--plugin-db` on non-PostgreSQL drivers. MySQL's
 database-per-tenant model has no shared plugin-table scoping in this migration
-path. SQL Server has session-context policies, but its drop tooling derives
+path (`plugin/migration.go:776-779`, `:787-788`). SQL Server has
+session-context policies, but its drop tooling derives
 tenant tables from the catalog of the database it is connected to. Supporting a
 second SQL Server database would require its own catalog-based purge and
-preview integration (`plugin/migration.go:780-785`, `:1077`,
+preview integration (`plugin/migration.go:784-785`, `:1077`,
 `cmd/cleatctl/droptenant_mssql.go:35`).
 
 Require a distinct database on the same PostgreSQL cluster as the engine
@@ -89,9 +102,11 @@ including `cleat_sweep`, and keeps the existing plugin pool count in the
 connection budget for the server hosting the admin database. Validate the
 targets before applying DDL. Compare `pg_control_system().system_identifier`
 on the engine/admin and plugin connections and check database identity to
-reject the same database or a migration override pointing elsewhere. An
-operator must supply endpoints on the same live cluster; a physical clone can
-retain the source's identifier.
+reject the same database or a migration override pointing elsewhere. A
+physical clone can retain the source's identifier, and a streaming standby
+shares both the cluster identifier and the database OID. A standby can pass
+the identity check and then reject writes. Operators must supply writable
+primary endpoints on the same live cluster.
 
 Probe each configured target using its own credentials, including any
 migration override. Compare the cluster identifier and the current database's
@@ -132,7 +147,9 @@ Pass an idempotent PostgreSQL bootstrap via `RunMigrations`' existing
 - The `cleat` and `admin` schemas.
 - The newest `cleat.assert_tenant_set()` definition. READ, currently
   `migrations/postgres/001_schema.sql:2333`. Compare its body with the
-  highest-numbered defining migration in a drift test.
+  highest-numbered defining migration in a drift test. Generating the
+  bootstrap from that migration would require a new build step for the
+  worker's SQL constants, so keep the bootstrap in source and test for drift.
 - `admin.plugin_tables` with the core columns `plugin_name`, `schema_name`,
   `table_name`, `tenant_scoped` and the three-column primary key on
   `(plugin_name, schema_name, table_name)` required by the registry upsert.
@@ -153,6 +170,9 @@ Pass an idempotent PostgreSQL bootstrap via `RunMigrations`' existing
 
 Each registry describes tables in its own database. Migration registration and
 unregistration continue to run locally, using the existing registry contract.
+The exported two-column `RegisterPluginTables` helper has no production
+caller (READ, `plugin/migration.go:751-760`,
+`plugin/migration_down.go:216-222`).
 The engine registry continues to track legacy plugin tables so the engine
 drop still covers those copies. The plugin database gets its own
 `plugin_migrations` history through the normal migration runner.
@@ -170,9 +190,13 @@ target schema, and copy the selected plugin data into it in dependency order.
 If the old schema is behind, bring it to the matching plugin version before
 copying. Preserve keys and tenant IDs, reset sequences as needed, and validate
 row counts and representative tenant reads in the target before starting the
-fleet with the new DSN. Run the copy with an authorized maintenance identity
-that can read and write under the applicable RLS policies. Copy data only;
-the destination gets its own migration history and registry. Warn during
+fleet with the new DSN. Use an authorized PostgreSQL superuser for the
+cross-tenant copy, or run `SET LOCAL ROLE cleat_sweep` in the copy
+transactions where the role has the required source and destination grants.
+`FORCE ROW LEVEL SECURITY` subjects the migration owner to the policies, and
+the sweep policy and grants permit cross-tenant DML on scoped tables
+(`plugin/migration.go:798`, `:821-826`). Copy data only. The destination
+gets its own migration history and registry. Warn during
 initialization if the engine registry identifies legacy tables; name the
 tables that may contain data and explain that initialization creates schema
 only. Keeping this warning in the explicit migration step makes it visible
@@ -272,9 +296,11 @@ it cannot infer consistency from two independently selected backups.
 
 Removing the exported `CallContext.DB` field is a Go source break for callers
 that reference it, including struct literals. Plugin authors should retain
-`Environment.DB` at initialization and pass the call context to it. The option
-itself is operator-facing. The support surface includes `cleatctl audit`,
-`audit-export`, `backup`, `check-db`, and `tenant drop`. They need the plugin
+`Environment.DB` at initialization and pass the operation's context to
+`Exec` and `Query` so the adapter can derive the tenant scope. The option
+itself is operator-facing. The support surface includes `cleatctl audit verify`,
+`cleatctl audit export`, `cleatctl backup`, `cleatctl check-db`, and
+`cleatctl drop-tenant`. These commands need the plugin
 DSN for their plugin reads, backups, checks, or purges and should identify
 which database they inspected. Engine-local tenant role grant/revoke helpers
 would also need a plugin-database path before any production caller can use
@@ -309,11 +335,11 @@ update the plugin developer guide's `*sql.DB` examples to use its declared
 
 | Slice | Scope | Depends on | Size |
 |---|---|---|---|
-| S1. Go contract | Remove `CallContext.DB` and its assignment and update the carrier and engine database comments. | Maintainer acceptance of the public field removal | Small |
+| S1. Go contract | Remove `CallContext.DB`, its engine assignment and the `DB:` initializers in `CallContext` test literals in notifications and webhookingest, and update the carrier and engine database comments. | Maintainer acceptance of the public field removal | Small |
 | S2. Worker configuration | Add and validate the two PostgreSQL DSN flags and select the plugin pool in sharded and unsharded worker startup. | None | Medium |
 | S3. Migrations | Target the plugin database for plugin migrations and verification, with the bootstrap, grants, drift test, explicit initialization and adoption warning. | S2 | Large |
-| S4. Tenant drop | Add the shared purge, audit snapshot, previews and retry semantics to the API and `cleatctl tenant drop` with its plugin DSN. | S3 | Large |
-| S5. Operator tools | Add the plugin DSN and database-specific output to `audit`, `audit-export`, `backup` and `check-db`. | S2, S3 | Medium |
+| S4. Tenant drop | Add the shared purge, audit snapshot, previews and retry semantics to the API and `cleatctl drop-tenant` with its plugin DSN. | S3 | Large |
+| S5. Operator tools | Add the plugin DSN and database-specific output to `cleatctl audit verify`, `cleatctl audit export`, `cleatctl backup` and `cleatctl check-db`. | S2, S3 | Medium |
 | S6. Verification | Exercise the full bootstrap and non-owner tenant isolation through the worker, including sweep, pool routing and purge failure/retry coverage. | S3, S4 | Medium |
 | S7. Documentation | Update the inventory above and document flag usage, grants, transaction scope, maintenance cutover and paired recovery. | S1–S6 | Large |
 
