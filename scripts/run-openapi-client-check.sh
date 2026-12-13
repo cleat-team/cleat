@@ -37,10 +37,10 @@
 #
 # That paragraph is scoped to the start family because it is not true of the
 # whole document: the signal body is CLOSED (it carries no additionalProperties
-# key) and an extra key there is REFUSED (measured TS2353). So no fixture
-# asserts "an extra key compiles" against the signal route, and the case both
-# families have in common -- a misspelled REQUIRED field must be refused -- is
-# the one checked on each.
+# key) and an extra key there is REFUSED (measured 2026-12-12: TS2353). So no
+# fixture asserts "an extra key compiles" against the signal route, and the
+# case both families have in common -- a misspelled REQUIRED field must be
+# refused -- is the one checked on each.
 #
 # ---------------------------------------------------------------------------
 # EXIT STATUS. Three outcomes, because a check that measured nothing agrees
@@ -237,7 +237,8 @@ check_negative() { # <label> <tsconfig> <route> [required-field]
       ;;
     ok)
       echo "FAIL: a client generated from this document ACCEPTS a misspelled required field" >&2
-      echo "  (${field:-required field}) on $route. The document's types do not constrain the call." >&2
+      echo "  (${field:-required field}) on $route. The document's types do not constrain the call," >&2
+      echo "  so a client generated from it cannot catch the error the acceptance is about." >&2
       failures=$((failures + 1))
       ;;
     *) cat "$WORK/$label.out" >&2; unmeasured "tsc could not run for the $label fixture" ;;
