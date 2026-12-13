@@ -1,17 +1,18 @@
 # The plugin database handle (cleat#4879)
 
 **Status: Proposal.** Written 2026-12-12 against develop at
-`c3c1599fe9867359cb7e75d7df3417ad685f9f3c`.
+`c3c1599fe9867359cb7e75d7df3417ad685f9f3c`. The carrier change in §2
+shipped in #4989 on 2026-12-13.
 
-**READ** describes the current tree, **DERIVED** identifies a conclusion from
-that evidence, and **UNMEASURED** names a question that needs a future check.
+**READ** describes that baseline unless otherwise noted. **DERIVED** identifies
+a conclusion from that evidence. **UNMEASURED** names an open question.
 The recommendations describe the proposed feature.
 
 ## 1. Questions a maintainer must answer
 
 | # | Question | Recommended answer | § |
 |---|---|---|---|
-| 1 | Which type and carrier form the contract? | `plugin.PluginDB` on `Environment.DB`. Remove `CallContext.DB`. | §2 |
+| 1 | Which type and carrier should drivers use? | `plugin.PluginDB` on `Environment.DB`. Remove `CallContext.DB`. | §2 |
 | 2 | What can a plugin rely on? | Adapter-managed transactions, tenant scope from the context, and statement rebinding. | §2 |
 | 3 | How does the operator select the database? | Two worker DSN flags, PostgreSQL only, with no environment variable or new engine option. | §3 |
 | 4 | Does it compose with sharding? | No per-shard plugin routing. All plugins use one database on the admin shard's cluster. | §3 |
@@ -21,20 +22,25 @@ The recommendations describe the proposed feature.
 | 8 | What happens on tenant drop? | Commit the engine drop, then purge the plugin database through both production entry points, with retry after partial failure. | §6 |
 | 9 | Is the change operator-visible only? | The option is operator-facing. Removing an exported Go field is a source compatibility break. | §7 |
 
-## 2. The Go contract
+## 2. The Go interface for in-tree drivers
 
-**READ.** `Environment.DB` is already `PluginDB` (`plugin/plugin.go:138-149`,
-`:190`). Built-in plugins keep that handle at initialization (search
-`rg -n '\.db = env\.DB' plugins`), and `pluginapi/pluginapi.go:10-17` re-exports
+The Go API serves in-tree drivers and is internal by intent, with no stability
+promise (cleat#4940, 2026-12-13). Workflows can depend on the host-call surface
+described in the [plugin developer guide](../contributor/plugins/plugin-developer-guide.md#plugins-are-part-of-the-os).
+
+**READ.** `Environment.DB` was already typed as `PluginDB` at the proposal
+baseline. In the current tree, see `plugin/plugin.go:145-160` and `:203`.
+Built-in plugins keep that handle at initialization (search `rg -n '\.db = env\.DB' plugins`), and `pluginapi/pluginapi.go:10-17` re-exports
 the scoped interface. The worker's `DatabaseAccess` switch supplies a writable
 adapter, a read-only adapter, or nil for `DatabaseAccessNone`
-(`cmd/cleat-worker/main.go:2244`). The raw field in `plugin/host_helpers.go:59`
-gets the engine pool at `engine/plugin_call_context.go:76`. The in-tree caller
-audit recorded in `cmd/cleat-worker/setup.go:4843-4852` found no built-in plugin
-reading it. The two worker adapters select the plugin pool when available
-(`cmd/cleat-worker/server.go:3762-3778`).
+(`cmd/cleat-worker/main.go:2244` at the proposal baseline). The two worker
+adapters select the plugin pool when available (`cmd/cleat-worker/server.go:3762-3778`
+at that baseline). At the same baseline, `CallContext.DB` held the engine pool
+(`plugin/host_helpers.go:59`, `engine/plugin_call_context.go:76`). The in-tree
+audit in `cmd/cleat-worker/setup.go:4843-4852` found no built-in plugin reading
+it. #4989 removed that field and its assignment.
 
-**DERIVED.** `Environment.DB` is the sole intended carrier. A new reader of the
+**DERIVED at the proposal baseline.** `Environment.DB` was the sole intended carrier. A new reader of the
 raw field would skip the worker's access selection and the adapter's tenant
 transaction. Retyping the field and adding an engine resolver would create a
 second carrier with no identified consumer. Remove the field and its assignment.
@@ -44,15 +50,14 @@ Extend the interface comment to say that plugins receive a scoped handle in
 `engine.Engine.db` at `engine/engine.go:48` as the engine's database for engine
 statements, flushes, and lifecycle work.
 
-| Property | What plugin authors may rely on |
+| Property | What an in-tree driver may rely on |
 |---|---|
 | Transactions | The adapter owns the scoped transaction used by a standalone statement. Close query rows and check their errors; the adapter completes the query transaction as the rows are consumed or closed. Use `Begin` and `PluginTx` for a multi-statement transaction. A plugin write and the run's event-history write commit independently. Cases where the adapter uses the pool directly still share no engine transaction. READ, `engine/plugindb_adapter.go:61-120`. |
 | Tenant switching | Pass the context through to the handle. Use `plugin.ForTenant` to select a tenant deliberately and `plugin.AcrossAllTenants` with a reason for intentional sweeps. These helpers select transaction scope; the database's policies and privileges govern access. READ, `plugin/crosstenant.go:26`, `engine/plugindb_tenant.go:100`, `:296`. |
 | Statement interception | Write queries in the supported PostgreSQL-style syntax and pass bind arguments to the interface. The adapter calls `plugin.RebindArgs` for the active dialect. Avoid manual rebinding. READ, `engine/plugindb_adapter.go:61-93`, `plugin/query.go:29`. |
 
-The contract exposes `PluginDB` methods such as `Exec` and `Query`.
-A raw `*sql.DB`, its `QueryContext` and `ExecContext` methods, and the
-identity of the backing pool are outside the contract. `DatabaseAccessNone`
+The scoped driver interface exposes `PluginDB` methods such as `Exec` and
+`Query`. The adapter manages the backing pool. `DatabaseAccessNone`
 yields a nil `Environment.DB`. A nil handle tells the plugin only that it
 received no database handle.
 
@@ -295,7 +300,7 @@ it cannot infer consistency from two independently selected backups.
 ## 7. Compatibility and documentation
 
 Removing the exported `CallContext.DB` field is a Go source break for callers
-that reference it, including struct literals. Plugin authors should retain
+that reference it, including struct literals. Drivers should retain
 `Environment.DB` at initialization and pass the operation's context to
 `Exec` and `Query` so the adapter can derive the tenant scope. The option
 itself is operator-facing. The support surface includes `cleatctl audit verify`,

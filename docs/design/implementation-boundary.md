@@ -3,7 +3,7 @@
 Date: 2026-12-11. Base: `develop` at `0617b4db`. Refs #4930 (plain hash).
 
 This is a measurement document. It changes nothing and proposes no code. It inventories the places a
-user, embedder, plugin author or operator can depend on something that is implementation rather than
+user, embedder, in-tree plugin contributor or operator can depend on something that is implementation rather than
 contract, judged against the owner's target for 0.8.0, and sizes the existing 0.8.0 issues
 (#4877 to #4883) against what it found.
 
@@ -23,8 +23,8 @@ figure below is a reading of source.
 ## 1. What the contract is
 
 **The rule.** The developer contract is the HTTP API's developer routes, the SDKs and the WASM ABI,
-and the plugin manifest and plugin ABI if plugins stay a supported extension point (the ABI's two
-forms and the plugin surfaces are described below). The operator contract (`/api/admin/*`, `cleatctl`,
+including each plugin's workflow-facing host calls. The [plugin decision below](#plugin-contract-resolution)
+classifies the Go driver API and manifest as implementation. The operator contract (`/api/admin/*`, `cleatctl`,
 the worker's flags and the operator pages, less the items in 1a.5) is contract too, and it is
 tier-aware. Everything else is implementation. Section 1a states this in a reader's
 terms: who may depend on what, and where a tier-specific claim belongs.
@@ -69,9 +69,13 @@ Component Model form `python-sdk/wit/cleat.wit` that the Python and C# SDKs comp
 export set, re-derived rather than counted:
 `grep -oE '\.Export\("[^"]+"\)' engine/imports.go | sed 's/.*Export("//;s/")//' | sort -u`.
 
-**Two more surfaces a second implementation must match.** The plugin manifest and plugin ABI are an
-owner decision: if plugins stay a supported extension point, the manifest is contract, and its
-storage half is SQL migrations today (area 6). This document flags that and does not settle it.
+### Plugin contract resolution
+
+**Resolved 2026-12-13 (cleat#4940).** Plugins are in-tree drivers, like device
+drivers in a kernel. Their Go API is internal by intent and carries no stability
+promise. Workflows depend on each plugin's host-call surface through `ABI.md`
+§2.49 and its WIT form, as described in the workflow-author row of section 1a.1.
+The driver manifest and SQL migrations belong to the implementation.
 
 **The engine package states no stability.** `engine/doc.go` presents the package as a library ("Key
 types: App, Runtime, WasmBackend, StoreFactory / WorkflowStore") and carries no stability statement
@@ -126,7 +130,8 @@ So a difference that is declared and enumerable is not a hidden dependency. A si
 | SDK user, all languages | the SDK packages in section 1's table, less the items in 1a.5 | section 1, SDK table |
 | guest code, SDK author | the WASM ABI: the **export set** (names and signatures) that `engine/imports.go` registers, documented in `ABI.md`, and its WIT form `python-sdk/wit/cleat.wit`. The export set is contract; the Go package that registers it is not (embedder row). `scripts/check-doc-consistency.sh` compares `ABI.md` against that export set. | section 1, "The ABI is contract by the owner's own words" |
 | embedder | the Go SDK module `cleat/`, less the items in 1a.5 (notably `cleat/wasmtest`, #4938: engine types and store interfaces), with `cleat/backendkit` as the HTTP client. **Not** the `engine` package: owner direction on #4930 (comment 1, consequence (4)) is that the engine package is not part of the contract. Saying so in the package is #4882. Classifying its raw-handle surface is #4941. | section 1, "The engine package states no stability"; areas 2.4 and 2.7 |
-| plugin author | the plugin manifest and plugin ABI, **if** plugins stay a supported extension point, which is an open owner decision (section 1). Area 2.6 reads that as `Plugin`, `PluginInfo` and `Register`. The storage half (`PluginDB`, `Migration`, `DatabaseAccess`, `CallContext.DB`) is database-tier implementation. This is not the contributor guard set in `docs/contributor/plugins/plugin-contract.md`, which uses "contract" in a different sense. | area 2.6, "Contract classification"; section 1, "Two more surfaces" |
+| workflow author calling a plugin | Each plugin's host-call names, arguments, results, and durability, idempotency and error semantics are contract across implementations. | `ABI.md` §2.49; `python-sdk/wit/cleat.wit`; the SDK plugin wrappers |
+| in-tree plugin contributor | The Go interface in `plugin/` is internal by intent and carries no stability promise. The manifest is also in-tree implementation under the resolution in section 1. The contributor guard set uses "contract" for the invariants it checks. | area 2.6, "Contract classification"; the [plugin developer guide](../contributor/plugins/plugin-developer-guide.md#plugins-are-part-of-the-os); `docs/contributor/plugins/plugin-contract.md` |
 
 The operator's own API surface (`/api/admin/*`, `cleatctl`) is operator contract, not developer
 contract, and it may differ by tier. See 1a.2.
@@ -246,9 +251,10 @@ need not serve these, so a program that depends on them depends on this implemen
   wire type exists.
 - #4938: `cleat/wasmtest` exports engine types and store interfaces.
 - #4941: the `engine` package's pool and `*sql.DB` surface is unclassified.
-- #4879: plugin `CallContext.DB` is the engine's pool.
+- #4879: at the `0617b4db` baseline, plugin `CallContext.DB` exposed the engine's pool.
+  #4989 removed the field.
 - #4940: the plugin public surface (`PluginDB`, `Migration`, `DatabaseAccess`) is SQL-typed. The
-  manifest is an open owner decision.
+  2026-12-13 decision classifies the Go surface as internal by intent (section 1).
 - #4939: reference pages state schema as the semantics, including the change-feed mechanism.
 
 **Commands and operator material still implementation-only today.** Each is reachable only through
@@ -270,7 +276,8 @@ whether to use them now.
 - #4883: the suite of 1a.4.
 
 Undecided, not contract either way: the `undecided` rows of area 2.1 (among them `min_version` and the
-history route's event-record field families) and the plugin manifest (section 1).
+history route's event-record field families). The manifest is in-tree implementation under the
+driver model resolved in section 1.
 
 ## 2. Leaks by area
 
@@ -560,7 +567,7 @@ Prior art, all CLOSED and so not mappings: #2169 (operator credential and cross-
 closed COMPLETED 2026-10-03), #2679 (2026-09-29), #3555 (2026-10-29), #2046 (2026-09-24; shipped
 `cleatctl quota` and deferred the quota HTTP route to #2169; that route was not shipped).
 
-### 2.6 Plugin API (plugin author)
+### 2.6 Plugin API (in-tree drivers)
 
 All READ at `0617b4db`.
 
@@ -585,9 +592,14 @@ All READ at `0617b4db`.
   read `workflow_instances`; PostgreSQL reads `workflow_leases`), `plugins/blobstore/background.go:508`
   (which arm it is was not read: UNMEASURED).
 
-Contract classification (the owner decision of section 1): `Plugin`, `PluginInfo`, `Register` are the
-extension point; `PluginDB`, `Migration` and `DatabaseAccess` are the SQL storage half, database-tier
-implementation under a public name. Third-party plugins using `CallContext.DB` are UNMEASURED.
+Contract classification (2026-12-13, #4940, section 1). The Go names above,
+including `Plugin`, `PluginInfo`, `Register`, `PluginDB`, `Migration` and
+`DatabaseAccess`, belong to the internal in-tree driver API. Each plugin's
+workflow-visible host-call surface is contract, including names, arguments,
+results, durability, idempotency and error semantics (`ABI.md` §2.49, its WIT
+form, and the workflow-author row in section 1a.1). #4989 removed the raw
+`CallContext.DB` field on 2026-12-13. Drivers receive their database handle
+through `Environment.DB` according to their declared `DatabaseAccess`.
 
 ### 2.7 SDKs and host internals
 
@@ -691,8 +703,8 @@ milestone; their numbers are in the last column.
 | 5 | `cleat deploy` DSN-only | developer | inconveniences | HTTP target for `deploy` | #4878 (deploy only) |
 | 6 | `cleat schedule`, `build`, `versions`, `rollback`, `lock`, `plugin *` outside #4878 | developer, operator | inconveniences (blocks on a SQL-less implementation) | per command, HTTP target or documented storage-tier-only | #4937 (new): CLI commands outside #4878 |
 | 7 | `cleatctl` operator commands with no HTTP route (area 2.5) | operator | misleads | one admin route per command, or declared storage-tier-only in `cli.md` | #4936 (new): cleatctl commands with no HTTP route; prior art #2169, #2679, #3555, #2046 |
-| 8 | plugin `CallContext.DB` is the engine's pool | plugin author | blocks | an operator-supplied plugin handle | #4879 |
-| 9 | the plugin public surface (`PluginDB`, `Migration`, `DatabaseAccess`) is SQL-typed; `pluginapi` is an alias | plugin author | blocks if plugins stay supported | an owner decision on the plugin manifest | #4940 (new): plugin public surface is SQL-typed; #4879 does not name them |
+| 8 | plugin `CallContext.DB` exposed the engine's pool at the baseline | in-tree driver | raw field removed by #4989 | an operator-supplied plugin handle | #4879 |
+| 9 | the plugin public surface (`PluginDB`, `Migration`, `DatabaseAccess`) is SQL-typed; `pluginapi` is an alias | in-tree driver | resolved (decision) | The Go surface is internal by intent | #4940 (owner decision of 2026-12-13); #4879 does not name these types |
 | 10 | operator-doc SQL writes | operator | misleads | classify and label | #4880 |
 | 11 | no guard against a new SQL write in docs or a raw handle in `plugin/` | all | inconveniences | guard tests | #4881 |
 | 12 | reference pages state schema as the semantics; change-feed mechanism on the reference page | developer docs | misleads | label tier material; split change-feed into contract and tier parts | #4939 (new): reference pages state schema as semantics; #4880 covers writes only |
@@ -725,7 +737,7 @@ plugin`, `pluginapi PluginDB` (none). #4877 to #4883 are all open.
 - `cleatctl audit`'s storage path; the SQL behind `versions`, `deploy` and `queue`; whether
   `POST /api/definitions` carries everything `cleat deploy` writes; whether `/api/schedules` covers all
   schedule operations; `cleat dev` and `cleat run` (no `openPostgresDB` call was found in them).
-- Whether third-party plugins use `CallContext.DB`.
+- Whether third-party plugins used `CallContext.DB` at the `0617b4db` baseline.
 - Whether harness measurements (#4885, #4187) depend on tables or engine internals: no leak was located, so no gap row is claimed.
 - `cmd/cleat/docs_do_not_teach_methods_that_do_not_exist_test.go` needs a build and runs only in CI.
 - Nothing was built, run against a database, or deployed.
