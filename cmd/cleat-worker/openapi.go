@@ -92,6 +92,20 @@ func (s *apiServer) handleOpenAPIDocument(w http.ResponseWriter, r *http.Request
 //     and not oneOf because the branches are open objects and therefore
 //     overlap -- see the comment at the assignment.
 //
+//  4. EVERY OTHER EXTERNALLY VISIBLE OPERATION IS RENDERED TOO (cleat#4877),
+//     from the route inventory in routes.go -- the same list the router
+//     registers from, not a second one kept beside it. An operation is
+//     documented at paths[template][lowercase method], with its auth derived
+//     from the inventory's authKind, its operationId from the pinned mapping in
+//     openapi_components.go, and the shared Error response on "default". The
+//     one deliberate exception is the dynamic family, the POST
+//     /api/workflows/{name}/start arm: its document form is the per-definition
+//     literal paths above, so it is never rendered as a templated path. What
+//     the document deliberately does not describe -- plugin-contributed routes,
+//     the internal listener's holds route, pprof -- is listed in
+//     x-cleat-excluded with the reason, so the document's stated coverage
+//     reconciles with the registrations a reader can find in the binary.
+//
 // Result schemas are published under components.schemas rather than being
 // typed onto a response: the start endpoint returns a run id, not the
 // workflow's result, so attaching a result schema to it would describe a
@@ -135,7 +149,7 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 	stems := stemsFor(names)
 
 	paths := map[string]any{}
-	components := map[string]any{}
+	resultSchemas := map[string]any{}
 
 	for _, name := range names {
 		c := newest[name]
@@ -161,7 +175,7 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 			typed = append(typed, ep)
 			inputs = append(inputs, sch.Params)
 			if len(sch.Result) > 0 {
-				components[resultSchemaName(stems[name], ep)] = sch.Result
+				resultSchemas[resultSchemaName(stems[name], ep)] = sch.Result
 			}
 		}
 		if len(typed) == 0 {
@@ -218,6 +232,35 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 		}
 	}
 
+	// The rest of the HTTP API (cleat#4877, child B), rendered from the route
+	// inventory. Every operation the inventory declares is emitted here EXCEPT
+	// the dynamic family -- the per-definition start arm -- whose document form
+	// is the literal paths the section above emits. Rendering it here too would
+	// put a templated "/api/workflows/{name}/start" beside those literals with a
+	// body schema nobody has defined.
+	ids := operationIDs(staticOps)
+	for _, op := range staticOps {
+		item, ok := paths[op.template].(map[string]any)
+		if !ok {
+			// SHARED TEMPLATES MERGE INTO ONE PATH ITEM. Eight templates carry
+			// two or more methods (GET+POST on /api/keys and /api/admin/drain,
+			// GET+PUT on /api/tenant/policy, and so on); assigning the path item
+			// per OPERATION would drop one of each pair, because the second
+			// assignment would replace the first's object rather than add a
+			// method to it.
+			item = map[string]any{}
+			if params := pathParameters(op.template); params != nil {
+				item["parameters"] = params
+			}
+			paths[op.template] = item
+		}
+		item[strings.ToLower(op.method)] = operationObject(op, ids[op])
+	}
+
+	// Published alongside the workflows' result schemas, not in place of them:
+	// every operation's "default" response references it.
+	resultSchemas["Error"] = errorSchema()
+
 	doc := map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
@@ -227,14 +270,76 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 			// HTTP surface for the CALLING tenant, which changes when a
 			// workflow is deployed, not when the worker is upgraded.
 			"description": "Assembled per tenant from the deployed workflow definitions that " +
-				"carry a build-time entry-point schema. Untyped definitions are omitted.",
+				"carry a build-time entry-point schema, plus the worker's whole HTTP API. Untyped " +
+				"definitions are omitted. Every operation requires a tenant credential unless its " +
+				"security says otherwise, and the two tenant credentials are alternatives: a bearer " +
+				"key (tenantBearer) or the X-Cleat-API-Key header (tenantHeader). With " +
+				"--require-auth=false the worker authenticates no caller and none of the security " +
+				"requirements below is enforced. Operations marked x-cleat-admin-api answer the same " +
+				"404 an unregistered path does unless the worker runs --enable-admin-api. " +
+				"Registrations this document deliberately does not describe are listed in " +
+				"x-cleat-excluded with the reason.",
 		},
-		"paths": paths,
-	}
-	if len(components) > 0 {
-		doc["components"] = map[string]any{"schemas": components}
+		// An array of alternative requirement objects: a tenant caller presents
+		// a bearer key OR the header, never both.
+		"security": tenantSecurity(),
+		"tags":     tagObjects(staticOps),
+		"paths":    paths,
+		// Not an OpenAPI field, but the only way the document can state what it
+		// is deliberately not covering: an x- extension is where a document says
+		// something about itself.
+		"x-cleat-excluded": xCleatExcluded(),
+		"components": map[string]any{
+			"schemas":         resultSchemas,
+			"responses":       map[string]any{"Error": errorResponse()},
+			"securitySchemes": securitySchemes(),
+		},
 	}
 	return doc
+}
+
+// operationObject renders one inventory operation as an OpenAPI operation
+// object.
+//
+// Specific success codes and response bodies are NOT emitted here. Every
+// operation answers "2XX" plus the shared Error on "default"; child C replaces
+// those with the declared wire types. A status hand-copied from a handler into
+// this function would be a second place it could drift from the code, which is
+// the defect this whole task exists to remove.
+func operationObject(op *apiOperation, operationID string) map[string]any {
+	o := map[string]any{
+		"operationId": operationID,
+		"responses": map[string]any{
+			"2XX":     map[string]any{"description": "The operation succeeded."},
+			"default": map[string]any{"$ref": "#/components/responses/Error"},
+		},
+	}
+	if op.summary != "" {
+		o["summary"] = op.summary
+	}
+	// Only when non-empty: a nil slot marshals as `"tags": null`, and the tag
+	// union at the top level is built from these lists.
+	if tags := tagsFor(op); len(tags) > 0 {
+		o["tags"] = tags
+	}
+	if sec, emit := securityFor(op.auth); emit {
+		o["security"] = sec
+	}
+	if d := descriptionFor(op); d != "" {
+		o["description"] = d
+	}
+	if op.admin {
+		o["x-cleat-admin-api"] = true
+	}
+	// The slot holds the WHOLE requestBody object, and it is emitted verbatim:
+	// no wrapping and no restructuring here. Only the signal operation fills it
+	// today; an operation whose slot is nil emits no requestBody at all, rather
+	// than a synthesized placeholder that would describe a body nobody defined.
+	// Child C replaces the slot's contents with declared components.
+	if op.requestBody != nil {
+		o["requestBody"] = op.requestBody
+	}
+	return o
 }
 
 // stemsFor returns a TOTAL mapping from workflow name to the identifier stem

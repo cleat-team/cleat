@@ -107,14 +107,28 @@ func TestEmitOpenAPIDocumentForTheGeneratedClientCheck(t *testing.T) {
 	if !ok {
 		t.Fatalf("paths is %T, not an object: %s", doc["paths"], resp.Body.String())
 	}
-	// buildOpenAPIDocument publishes one path per workflow name, keyed by the
+	// The typed start path is published per definition, keyed by the workflow
 	// name verbatim, so this is exact rather than a prefix match.
 	want := "/api/workflows/" + name + "/start"
 	if _, present := paths[want]; !present {
 		t.Fatalf("the document is missing %s, so there is nothing for a client to be generated from: %s", want, resp.Body.String())
 	}
-	if len(paths) != 1 {
-		t.Errorf("document has %d path(s) for a single definition, want 1: %v", len(paths), paths)
+	// And a route outside the typed-start family must be there too, because the
+	// client this check generates is now generated from the WHOLE API: a count
+	// would be a census of a growing population, so assert the second family by
+	// name. The signal operation is pinned because child D indexes it.
+	signal := "/api/workflows/{id}/signal"
+	item, ok := paths[signal].(map[string]any)
+	if !ok {
+		t.Fatalf("the document is missing %s, so a client generated from it would cover only the start "+
+			"routes: %s", signal, resp.Body.String())
+	}
+	if _, ok := item["post"].(map[string]any); !ok {
+		t.Errorf("%s carries no post operation: %v", signal, item)
+	}
+	if got := len(paths); got < 2 {
+		t.Errorf("document has %d path(s), which cannot carry both the start path and a non-start route: %v",
+			got, paths)
 	}
 
 	if out != "" {
