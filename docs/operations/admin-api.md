@@ -31,25 +31,28 @@ the port off the public network, and leave it off otherwise.
 
 ## Which routes are worker-level and which are tenant-scoped
 
-Audited 2026-09-24 from `cmd/cleat-worker/app.go`. The scope column is the property that matters:
+The [OpenAPI document](../reference/openapi.md) includes the admin operations
+alongside the tenant API. It supplies methods, paths, path parameters, and
+schemas where the generator has them. Using a single document gives both
+surfaces one drift guard and one input for client generation. The entries
+carry `x-cleat-admin-api: true` even when the flag is off. See below for
+credential scope, concrete status codes, refusal reasons, and `X-Confirm`
+requirements.
 
-| Route | What it acts on | Scope |
-|---|---|---|
-| `POST`, `GET /api/admin/drain` | this worker's claim loop and lifetime | **worker-level**: any key, any tenant |
-| `GET /api/admin/health` | this worker's loops, database error text and every plugin's health message | **worker-level**: any key, any tenant; unreadable during a database outage (its key lookup needs the database) |
-| `GET /api/admin/capabilities` | this process's tier capability advertisement: the ids it serves now, the ones implemented but turned off here (naming the flag or database setting), and the ones the database tier does not grant for this process's dialect or sharding (cleat#4946) | **worker-level**: any key, any tenant. Answers `501` if the change-feed switch cannot be read on an unsharded PostgreSQL worker, rather than inventing a state. The change-feed state is read per request, so a switch flipped by an administrator is reflected without a restart |
-| `POST /api/admin/retention/sweep` | retention through this worker's own store (its own tenant's data under the application login; see above) | **worker-level**: any key, any tenant |
-| `POST /api/admin/instances/{id}/force-complete` | one workflow | tenant-scoped: 404 unless the caller's tenant owns `{id}` |
-| `POST /api/admin/instances/{id}/force-fail` | one workflow | tenant-scoped |
-| `POST /api/admin/instances/{id}/re-replay` | one workflow | tenant-scoped |
-| `POST /api/admin/instances/{id}/steps/{n}/resolve` | one workflow's step | tenant-scoped |
-| `POST /api/admin/tenants/{tenant}/instances/{id}/force-complete` | one workflow, in the named tenant | tenant-scoped, **and cross-tenant for an operator** |
-| `POST /api/admin/tenants/{tenant}/instances/{id}/force-fail` | one workflow, in the named tenant | as above |
-| `POST /api/admin/tenants/{tenant}/instances/{id}/re-replay` | one workflow, in the named tenant | as above |
-| `POST /api/admin/tenants/{tenant}/instances/{id}/steps/{n}/resolve` | one workflow's step, in the named tenant | as above |
-| `POST /api/admin/tenants` | creates a tenant (and its org, by name) and mints its first key | **operator credential only**: a tenant key gets `403`. `409` on a worker whose database connection is not subject to row-level security (cleat#3772): see [the startup check](../explanation/postgresql-schema.md#the-startup-check) |
-| `POST /api/admin/tenants/{tenant}/confirm` with `{"key_id": …}` | makes that key permanent | **operator credential only**, and only the principal that created the tenant |
-| `POST /api/admin/tenants/{tenant}/recovery-key` with `{"reason": …}` | mints a provisional key for a tenant with **no live key** | **admin-scoped operator key only**: a provision-scoped key and a tenant key get `403` |
+Scope was audited on 2026-09-24 from `cmd/cleat-worker/app.go`. The registrations
+now live in the inventory in `routes.go` and `routes_core.go`.
+
+| Operation or family | Scope and operational constraints |
+|---|---|
+| Drain | **Worker-level.** Any admitted key from any tenant. See [the drain lifecycle](#get-apiadmindrain-is-read-only-and-post-is-a-cordon). |
+| Admin health | **Worker-level.** Any admitted key from any tenant can read database error text and plugin health messages. During a database outage, key lookup prevents access. |
+| Admin capabilities | **Worker-level.** Any admitted key from any tenant. On an unsharded PostgreSQL worker, failure to read the change-feed switch returns `501`. The worker reads the switch per request, so changes take effect without a restart. |
+| Retention sweep | **Worker-level.** Any admitted key from any tenant. With the application login the sweep operates on the worker's own tenant data. |
+| Id-only instance actions | **Tenant-scoped.** The caller's tenant must own the instance. |
+| Tenant-named instance actions | **Tenant-scoped.** An operator can act across tenants as described [below](#acting-on-another-tenant). |
+| Tenant creation | **Operator credential only.** A tenant key gets `403`. Creation returns `409` on a worker whose connection is exempt from row-level security. See [the startup check](../explanation/postgresql-schema.md#the-startup-check). |
+| Provisioning confirmation | **Operator credential only.** The caller must be the principal that created the tenant. |
+| Recovery key | **Admin-scoped operator key only.** A provision-scoped key or tenant key gets `403`. The tenant must have no live key. |
 
 The id-only tenant-scoped routes are checked by `callerOwnsTarget` before anything runs, and answer 404 (never
 403) for another tenant's workflow, so they do not confirm it exists. They sit behind the flag because they are
@@ -69,9 +72,8 @@ A service that only creates tenants should hold a **provision-scoped** operator 
 cleatctl operator-key create --scope provision --principal clew-service --description "tenant provisioning"
 ```
 
-That key reaches exactly these two routes, and nothing else under `/api/admin/` (drain, force-complete and the
-rest are `403`). The `principal` is a name you choose; rotating the key keeps the principal, so it keeps
-authority over the tenants it created.
+The `principal` is a name you choose. Rotating the key keeps authority over the tenants it created.
+The lifecycle sections below describe which other operations that scope permits.
 
 ```bash
 curl -X POST -H "Authorization: Bearer $PROVISION_KEY" -H 'Content-Type: application/json' \
@@ -79,13 +81,15 @@ curl -X POST -H "Authorization: Bearer $PROVISION_KEY" -H 'Content-Type: applica
   -d '{"tenant_id":"<uuid, optional>","display_name":"Acme","org_name":"Acme Org","key":{"description":"first key"}}'
 ```
 
-| Field | |
+See `ProvisionTenantRequest` in the [OpenAPI document](../reference/openapi.md)
+for the JSON schema. These fields affect identity and retries.
+
+| Field | Operational meaning |
 |---|---|
 | `tenant_id` | optional. A UUID **you** choose makes the create idempotent. The nil UUID is refused (it is the default tenant). Omitted, one is generated. |
 | `name` | optional, unique across the whole deployment (not per org). Omitted, it is the tenant id. |
-| `display_name` | optional, not part of identity. |
+| `display_name` | does not affect identity. |
 | `org_id` **or** `org_name` | exactly one. `org_name` finds the org or creates it. |
-| `key.description` | optional label for the first key. |
 
 **The key is provisional until you confirm it.** The create returns `201` with a key that authenticates
 immediately and **lapses after 15 minutes** (`valid_for_seconds`). Store it durably, then
@@ -152,11 +156,14 @@ A tenant manages its own API keys with its own key. These routes are **not** und
 did not authenticate has no identity to rotate. With authentication off they answer `403`. An **operator** key is
 refused with `403` here too: an operator has no tenant, so there is no key set for it to manage.
 
+The [OpenAPI document](../reference/openapi.md) supplies the key schemas.
+The operation names below orient the status, limit, and ordering rules.
+
 | Request | Result |
 |---|---|
-| `POST /api/keys` with `{"description"?, "expires_at"?}` | `201` with the key's metadata and its **`secret`, shown once**, `Cache-Control: no-store`. `expires_at` is RFC 3339, must be in the future, and may not be later than **2038-01-01T00:00:00Z** (a `400` names the limit; one limit on every database, because MySQL's timestamp columns end in January 2038). The key is permanent from the start (there is no handshake). |
-| `GET /api/keys` | `200 {"keys": [...]}`, newest first: `key_id`, `description`, `created_at`, `expires_at`, `disabled_at`, `provisional` and a `status` of `active`, `provisional`, `expired` or `revoked`. Never a secret or a hash. |
-| `DELETE /api/keys/{key_id}` | `200 {"key_id", "revoked": true, "already_revoked"}`. A key id that is not this tenant's is `404`; revoking a revoked key is `200` with `already_revoked`. |
+| Mint a key | `201`. The secret is shown once. `expires_at` must be in the future and at or before **2038-01-01T00:00:00Z**. A `400` names the limit, which applies to all databases because MySQL's timestamp columns end in January 2038. The key is permanent immediately. |
+| List keys | `200`, newest first. The list omits secrets and hashes. |
+| Revoke a key | `404` for a key outside the caller's tenant. Revoking an already revoked key returns `200` with `already_revoked`. |
 | a revoke that would leave the tenant with **no live key** | `409 last_key`. Repeat with `?force=true` to do it anyway. |
 | a mint when the tenant holds 25 live keys | `409 key_limit`: revoke one first. |
 | a malformed body, an unknown field, trailing data, a past `expires_at`, an `expires_at` past 2038-01-01, a `key_id` that is not a UUID, a `force` that is not a boolean | `400`; a body over 16 KiB is `413`. |
@@ -575,7 +582,14 @@ that had been asked to drain, and a drain nobody polled never finished. What end
 
 ## Adding an admin route
 
-Register it in `registerRoutes` through `api.adminAPIOnly(...)`.
-`TestEveryAdminRouteIsAbsentUntilTheAdminAPIIsEnabled` reads the registrations and fails on a
-`/api/admin/` route that is not wrapped, and on one registered anywhere else. Say in the table above whether
-it is worker-level or tenant-scoped.
+Follow the [inventory procedure](../reference/openapi.md#adding-an-operation)
+and set `gate: gateAdminAPIOnly` on the route. Use `auth: authOperator` and
+`admin: true` on each operation, alongside its method, template, handler name,
+summary, and example path. For a single handler, use the same handler name on
+the route and operation. For a method walk or family, provide the operation
+`serve` closures in addition to the route's dispatcher. The registration loop
+applies the gate, and the document entry follows from the inventory.
+
+`TestEveryAdminRouteIsAbsentUntilTheAdminAPIIsEnabled` checks the gate and
+the admin metadata. Record whether the operation is worker-level or
+tenant-scoped in the scope table above.
