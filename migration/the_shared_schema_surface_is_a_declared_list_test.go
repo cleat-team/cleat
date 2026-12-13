@@ -54,6 +54,12 @@ var (
 		// plugin. Never deleted from, so unlike admin.workers a pool upgrading cannot
 		// make it lose rows.
 		"admin.registered_plugins",
+		// Migration 028, cleat#4946. Which call.* capability ids any worker in the pool has
+		// ever served is a deployment-wide fact: the deploy admission check asks it of every
+		// worker's claim, and a per-pool copy would let two pools disagree about whether a
+		// definition is admissible. Never deleted from, so unlike admin.workers a pool
+		// upgrading cannot make it lose rows.
+		"admin.registered_capabilities",
 		// Migration 008, cleat#3600. The record of each use of the plugin-dependency override.
 		// Shared for the same reason: it describes a deploy, and a deploy is of the database.
 		"admin.plugin_dep_overrides",

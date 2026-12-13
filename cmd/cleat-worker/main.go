@@ -2107,6 +2107,20 @@ func main() {
 	// specs/CleatKeyRotation.tla). See checkSecretsUsable for why an unreadable
 	// table refuses to start rather than passing.
 	workerRegistry := &engine.WorkerRegistry{DB: db, Dialect: engine.Dialect(*driver)}
+	// This process's served form as rows for the pool capability record (cleat#4946). It is
+	// computed here, before the Worker exists, and carried to the &Worker{} literal below; the
+	// SIGHUP re-registration reuses it rather than recomputing. An error is REFUSED, not
+	// logged and continued: this call performs the first real load of the embedded registry
+	// and advertisement, and an empty record would make the deploy check refuse every
+	// definition with tier-lacks-capability.
+	servedRows, err := servedCalls(store, factory, *enableWorkflowFetch)
+	if err != nil {
+		logger.ErrorContext(context.Background(),
+			"refusing to start: could not build this worker's served capability form",
+			"worker_id", workerID, "error", err)
+		os.Exit(1)
+	}
+	servedIDs := servedCallIDsFrom(servedRows)
 	// Before the call, not after it: the registry stamps last_heartbeat_at when the
 	// INSERT runs inside RegisterUnderKeyGate, which can first wait for the gate lock
 	// (up to 45s), and a clock started when the call returns would be short by all of
@@ -2120,6 +2134,7 @@ func main() {
 		Concurrency:      *concurrency,
 		ConnectionBudget: *clusterConnectionBudgetFlag,
 		Plugins:          loadedPluginNames(plugList),
+		Capabilities:     servedRows,
 	}, func(msg string) {
 		logger.WarnContext(context.Background(), msg, "worker_id", workerID)
 	}); err != nil {
@@ -2685,6 +2700,8 @@ func main() {
 		operatorEgress:                   operatorEgress,
 		workflowFetch:                    *enableWorkflowFetch,
 		workflowFetchMaxBody:             *workflowFetchMaxResponseBytes,
+		servedCapabilityRows:             servedRows,
+		servedCallIDs:                    servedIDs,
 		workerRegistry:                   workerRegistry,
 		internalAuthSecret:               os.Getenv("CLEAT_INTERNAL_AUTH_KEY"),
 		connectionShare:                  share,
