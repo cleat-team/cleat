@@ -27,6 +27,10 @@ var livezRoute = &apiRoute{
 		method: http.MethodGet, template: "/livez", handlerName: "handleLivez",
 		examplePath: "/livez", auth: authPublic, tags: []string{"infrastructure"},
 		summary: "Whether this worker is live",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The worker is live.", refSchema("HealthWire"), nil),
+			"503": jsonBodyResponse("The worker is not live.", refSchema("HealthWire"), nil),
+		},
 	}},
 }
 
@@ -40,6 +44,10 @@ var readyzRoute = &apiRoute{
 		method: http.MethodGet, template: "/readyz", handlerName: "handleReadyz",
 		examplePath: "/readyz", auth: authPublic, tags: []string{"infrastructure"},
 		summary: "Whether this worker is ready to take work",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The worker is ready.", refSchema("HealthWire"), nil),
+			"503": jsonBodyResponse("The worker is not ready.", refSchema("HealthWire"), nil),
+		},
 	}},
 }
 
@@ -53,6 +61,10 @@ var healthzRoute = &apiRoute{
 		method: http.MethodGet, template: "/healthz", handlerName: "handleHealthz",
 		examplePath: "/healthz", auth: authPublic, tags: []string{"infrastructure"},
 		summary: "Liveness under its pre-split name",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The worker is live.", refSchema("HealthWire"), nil),
+			"503": jsonBodyResponse("The worker is not live.", refSchema("HealthWire"), nil),
+		},
 	}},
 }
 
@@ -66,6 +78,12 @@ var metricsRoute = &apiRoute{
 		method: http.MethodGet, template: "/metrics", handlerName: "handleMetrics",
 		examplePath: "/metrics", auth: authPublic, tags: []string{"infrastructure"},
 		summary: "Prometheus-format metrics",
+		responses: map[string]any{
+			"2XX": refBodyResponse("The worker's Prometheus-format metrics.", "MetricsText", "text/plain"),
+			// The 503 body is http.Error's plain text, not the MetricsText
+			// payload and not the shared JSON Error: it has no registry to read.
+			"503": textBodyResponse("No metrics registry is configured on this worker."),
+		},
 	}},
 }
 
@@ -80,6 +98,9 @@ var adminHealthRoute = &apiRoute{
 		method: http.MethodGet, template: "/api/admin/health", handlerName: "handleAdminHealth",
 		examplePath: "/api/admin/health", auth: authOperator, admin: true,
 		tags: []string{"admin"}, summary: "Health detail this worker does not publish publicly",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("This worker's health detail.", refSchema("AdminHealthWire"), nil),
+		},
 	}},
 }
 
@@ -94,6 +115,10 @@ var adminCapabilitiesRoute = &apiRoute{
 		method: http.MethodGet, template: "/api/admin/capabilities", handlerName: "handleCapabilities",
 		examplePath: "/api/admin/capabilities", auth: authOperator, admin: true,
 		tags: []string{"admin"}, summary: "The operator-contract view of what this process serves",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The operator-contract view of what this process serves.",
+				refSchema("ServedAdvertisement"), nil),
+		},
 	}},
 }
 
@@ -107,12 +132,20 @@ var drainRoute = &apiRoute{
 			examplePath: "/api/admin/drain", auth: authOperator, admin: true,
 			tags: []string{"admin"}, summary: "Read the drain status",
 			serve: func(s *apiServer, c *routeCall) { s.handleDrainStatus(c.w, c.r) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The current drain status: 200. complete appears only when the worker is draining with nothing in flight.",
+					refSchema("DrainStatusWire"), nil),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/admin/drain", handlerName: "handleDrainStart",
 			examplePath: "/api/admin/drain", auth: authOperator, admin: true,
 			tags: []string{"admin"}, summary: "Start a graceful drain",
 			serve: func(s *apiServer, c *routeCall) { s.handleDrainStart(c.w, c.r) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The drain was started: 202. complete is never set by this operation.",
+					refSchema("DrainStatusWire"), nil),
+			},
 		},
 	},
 }
@@ -131,6 +164,11 @@ var adminTenantsRoute = &apiRoute{
 		method: http.MethodPost, template: "/api/admin/tenants", handlerName: "handleProvisionTenant",
 		examplePath: "/api/admin/tenants", auth: authOperator, admin: true,
 		tags: []string{"admin"}, summary: "Provision a tenant",
+		requestBody: jsonRequestBody("ProvisionTenantRequest"),
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The tenant was provisioned: 201 on create, 200 on a replay. Give exactly one of org_id and org_name; neither is a required property because required cannot express that rule.",
+				refSchema("ProvisionTenantReply"), noStoreSecretHeader()),
+		},
 	}},
 }
 
@@ -145,6 +183,11 @@ var adminRetentionSweepRoute = &apiRoute{
 		method: http.MethodPost, template: "/api/admin/retention/sweep", handlerName: "handleRetentionSweep",
 		examplePath: "/api/admin/retention/sweep", auth: authOperator, admin: true,
 		tags: []string{"admin"}, summary: "Run a retention sweep, or preview one",
+		requestBody: optionalJSONRequestBody("RetentionSweepRequest"),
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("What the sweep did or would do, per arm: 200, or 207 when one arm failed and the others ran.",
+				refSchema("RetentionSweepResult"), nil),
+		},
 	}},
 }
 
@@ -163,12 +206,21 @@ var keysRoute = &apiRoute{
 			examplePath: "/api/keys", auth: authTenant, tags: []string{"keys"},
 			summary: "List this tenant's API keys",
 			serve:   func(s *apiServer, c *routeCall) { s.handleListKeys(c.w, c.r) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("This tenant's API keys. No response in this listing carries a secret.",
+					refSchema("KeyListWire"), noStoreHeader()),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/keys", handlerName: "handleMintKey",
 			examplePath: "/api/keys", auth: authTenant, tags: []string{"keys"},
-			summary: "Mint an API key",
-			serve:   func(s *apiServer, c *routeCall) { s.handleMintKey(c.w, c.r) },
+			summary:     "Mint an API key",
+			serve:       func(s *apiServer, c *routeCall) { s.handleMintKey(c.w, c.r) },
+			requestBody: optionalJSONRequestBody("MintKeyRequest"),
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The minted key, including its secret -- this is the only response that carries it.",
+					refSchema("MintKeyReplyWire"), noStoreSecretHeader()),
+			},
 		},
 	},
 }
@@ -186,6 +238,10 @@ var keyByIDRoute = &apiRoute{
 		method: http.MethodDelete, template: "/api/keys/{key_id}", handlerName: "handleKeyByID",
 		examplePath: "/api/keys/aaaaaaaa-0000-4000-8000-000000000001", auth: authTenant,
 		tags: []string{"keys"}, summary: "Revoke one of this tenant's API keys",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The key was revoked, or had already been revoked.",
+				refSchema("RevokeKeyReplyWire"), nil),
+		},
 	}},
 }
 
@@ -199,12 +255,21 @@ var tenantPolicyRoute = &apiRoute{
 			examplePath: "/api/tenant/policy", auth: authTenant, tags: []string{"tenant-policy"},
 			summary: "Read this tenant's policy",
 			serve:   func(s *apiServer, c *routeCall) { s.handleTenantPolicyGet(c.w, c.r) },
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("This tenant's policy, its revision and the operator bounds it is held to.",
+					refSchema("TenantPolicyWire"), noStoreHeader()),
+			},
 		},
 		{
 			method: http.MethodPut, template: "/api/tenant/policy", handlerName: "handleTenantPolicyPut",
 			examplePath: "/api/tenant/policy", auth: authTenant, tags: []string{"tenant-policy"},
-			summary: "Write this tenant's policy",
-			serve:   func(s *apiServer, c *routeCall) { s.handleTenantPolicyPut(c.w, c.r) },
+			summary:     "Write this tenant's policy",
+			serve:       func(s *apiServer, c *routeCall) { s.handleTenantPolicyPut(c.w, c.r) },
+			requestBody: jsonRequestBody("TenantPolicyWriteRequest"),
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The policy as written.",
+					refSchema("TenantPolicyWire"), noStoreHeader()),
+			},
 		},
 	},
 }
@@ -224,6 +289,9 @@ var schedulesSubtreeRoute = &apiRoute{
 			examplePath: "/api/schedules/s-1/enable", auth: authTenant, tags: []string{"schedules"},
 			summary: "Enable a schedule",
 			match:   matchRoute(http.MethodPost, "", "enable"),
+			responses: map[string]any{
+				"2XX": statusOnlyResponse("The schedule is enabled."),
+			},
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleEnableSchedule(c.w, c.r, c.args[0], c.store)
 			},
@@ -233,6 +301,9 @@ var schedulesSubtreeRoute = &apiRoute{
 			examplePath: "/api/schedules/s-1/disable", auth: authTenant, tags: []string{"schedules"},
 			summary: "Disable a schedule",
 			match:   matchRoute(http.MethodPost, "", "disable"),
+			responses: map[string]any{
+				"2XX": statusOnlyResponse("The schedule is disabled."),
+			},
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleDisableSchedule(c.w, c.r, c.args[0], c.store)
 			},
@@ -242,6 +313,9 @@ var schedulesSubtreeRoute = &apiRoute{
 			examplePath: "/api/schedules/s-1", auth: authTenant, tags: []string{"schedules"},
 			summary: "Delete a schedule",
 			match:   matchRoute(http.MethodDelete, ""),
+			responses: map[string]any{
+				"2XX": statusOnlyResponse("The schedule is deleted."),
+			},
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleDeleteSchedule(c.w, c.r, c.args[0], c.store)
 			},
@@ -262,6 +336,9 @@ var schedulesListRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleScheduleList(c.w, c.r, c.store)
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The tenant's schedules.", refArray("ScheduleWire"), nil),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/schedules", handlerName: "handleCreateSchedule",
@@ -269,6 +346,11 @@ var schedulesListRoute = &apiRoute{
 			summary: "Create a schedule",
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleCreateSchedule(c.w, c.r)
+			},
+			requestBody: jsonRequestBody("ScheduleCreateRequest"),
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The schedule was created. idempotent_replay is true when this was a retry of the same Idempotency-Key.",
+					refSchema("ScheduleCreateReplyWire"), nil),
 			},
 		},
 	},
@@ -286,6 +368,10 @@ var definitionsGetRoute = &apiRoute{
 		method: http.MethodGet, template: "/api/definitions", handlerName: "handleDefinitions",
 		examplePath: "/api/definitions", auth: authTenant, tags: []string{"definitions"},
 		summary: "List this tenant's workflow definitions",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("This tenant's workflow definitions, with active-instance counts and memory statistics where available.",
+				refArray("WorkflowDefSummaryWire"), nil),
+		},
 	}},
 }
 
@@ -298,7 +384,12 @@ var definitionsPostRoute = &apiRoute{
 	ops: []*apiOperation{{
 		method: http.MethodPost, template: "/api/definitions", handlerName: "handleCreateDefinition",
 		examplePath: "/api/definitions", auth: authTenant, tags: []string{"definitions"},
-		summary: "Deploy a workflow definition",
+		summary:     "Deploy a workflow definition",
+		requestBody: jsonRequestBody("CreateDefRequest"),
+		responses: map[string]any{
+			"2XX": anyOfBody("The definition was deployed: 201 with the created reply, or 200 with the unchanged reply when the source digest matches what is already deployed.",
+				"CreateDefinitionReplyWire", "UnchangedReplyWire"),
+		},
 	}},
 }
 
@@ -311,7 +402,12 @@ var installLibraryRoute = &apiRoute{
 	ops: []*apiOperation{{
 		method: http.MethodPost, template: "/api/libraries/{library}/install", handlerName: "handleInstallLibrary",
 		examplePath: "/api/libraries/lib-1/install", auth: authTenant, tags: []string{"libraries"},
-		summary: "Install a published workflow library bundle",
+		summary:     "Install a published workflow library bundle",
+		requestBody: jsonRequestBody("LibraryInstallRequest"),
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The bundle is installed, and these are its members.",
+				refSchema("InstallLibraryResultWire"), nil),
+		},
 	}},
 }
 
@@ -325,6 +421,10 @@ var libraryInstallsRoute = &apiRoute{
 		method: http.MethodGet, template: "/api/library-installs", handlerName: "handleListLibraryInstalls",
 		examplePath: "/api/library-installs", auth: authTenant, tags: []string{"libraries"},
 		summary: "List the library bundles this tenant holds",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The library bundles this tenant holds.",
+				refSchema("LibraryInstallsReplyWire"), nil),
+		},
 	}},
 }
 
@@ -338,6 +438,10 @@ var librariesRoute = &apiRoute{
 		method: http.MethodGet, template: "/api/libraries", handlerName: "handleListLibraries",
 		examplePath: "/api/libraries", auth: authTenant, tags: []string{"libraries"},
 		summary: "List the published library bundles",
+		responses: map[string]any{
+			"2XX": jsonBodyResponse("The published library bundles the caller may install.",
+				refSchema("LibraryBundlesReplyWire"), nil),
+		},
 	}},
 }
 
@@ -353,6 +457,9 @@ var openAPIDocumentRoute = &apiRoute{
 		method: http.MethodGet, template: "/api/openapi.json", handlerName: "handleOpenAPIDocument",
 		examplePath: "/api/openapi.json", auth: authTenant, tags: []string{"definitions"},
 		summary: "The per-tenant OpenAPI document",
+		responses: map[string]any{
+			"2XX": refBodyResponse("The per-tenant OpenAPI document.", "OpenAPIDocumentWire", "application/json"),
+		},
 	}},
 }
 
@@ -367,30 +474,53 @@ var versionsRoute = &apiRoute{
 		{
 			method: http.MethodGet, template: "/api/versions", examplePath: "/api/versions",
 			auth: authTenant, tags: []string{"versions"}, summary: "List every version with metrics",
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("Version metrics across every definition.",
+					refSchema("VersionMetricsSummaryWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/versions/stale", examplePath: "/api/versions/stale",
 			auth: authTenant, tags: []string{"versions"}, summary: "List stale version alerts",
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("Versions that may need attention.", refArray("StaleVersionAlertWire"), nil),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/versions/gc", examplePath: "/api/versions/gc",
 			auth: authTenant, tags: []string{"versions"}, summary: "Run version garbage collection",
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("What the sweep removed, skipped and failed on.",
+					refSchema("GCResultWire"), nil),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/versions/{name}", examplePath: "/api/versions/wfd",
 			auth: authTenant, tags: []string{"versions"}, summary: "List one definition's versions",
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("One definition's deployed versions.", refArray("WorkflowDefWire"), nil),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/versions/{name}/{version}/deprecate", examplePath: "/api/versions/wfd/1/deprecate",
 			auth: authTenant, tags: []string{"versions"}, summary: "Mark a version deprecated",
+			responses: map[string]any{
+				"2XX": statusOnlyResponse("The version is deprecated."),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/versions/{name}/{version}/restore", examplePath: "/api/versions/wfd/1/restore",
 			auth: authTenant, tags: []string{"versions"}, summary: "Mark a version active again",
+			responses: map[string]any{
+				"2XX": statusOnlyResponse("The version is restored."),
+			},
 		},
 		{
 			method: http.MethodPost, template: "/api/versions/{name}/{version}/purge", examplePath: "/api/versions/wfd/1/purge",
 			auth: authTenant, tags: []string{"versions"}, summary: "Delete a version permanently",
+			responses: map[string]any{
+				"2XX": statusOnlyResponse("The version is purged."),
+			},
 		},
 	},
 }

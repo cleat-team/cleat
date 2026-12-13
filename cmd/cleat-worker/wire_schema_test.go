@@ -709,9 +709,13 @@ func TestEveryRegisteredComponentReachesTheDocument(t *testing.T) {
 // would make two concurrent GET /api/openapi.json requests a concurrent map
 // write.
 func TestTheResponseSlotIsCopiedNotMutated(t *testing.T) {
-	nilSlot := findStaticOp(t, http.MethodGet, "/livez")
+	// The nil-slot half runs against a SYNTHETIC operation, not a real one: after
+	// child C3 every static operation carries a slot, so naming one would make
+	// this test fatal on the first run. The subject is "a nil slot is not written
+	// through and emits the placeholder", which a synthetic op states directly.
+	nilSlot := &apiOperation{method: http.MethodGet, template: "/synthetic", auth: authPublic}
 	if nilSlot.responses != nil {
-		t.Fatalf("the /livez slot is filled; pick an operation whose slot is nil for this test")
+		t.Fatalf("the synthetic operation carries a slot; this test would measure nothing")
 	}
 
 	filled := findStaticOp(t, http.MethodGet, "/api/workflows")
@@ -730,9 +734,15 @@ func TestTheResponseSlotIsCopiedNotMutated(t *testing.T) {
 		"2XX":     map[string]any{"description": "The operation succeeded."},
 		"default": map[string]any{"$ref": "#/components/responses/Error"},
 	}
-	gotNil := dig(t, doc, "paths", "/livez", "get", "responses")
+	gotNil, ok := operationObject(nilSlot, "synthetic")["responses"].(map[string]any)
+	if !ok {
+		t.Fatalf("the synthetic operation's rendered responses are not an object")
+	}
 	if !reflect.DeepEqual(gotNil, wantNil) {
 		t.Errorf("a nil slot's served responses are %v, want the placeholder literal %v", gotNil, wantNil)
+	}
+	if nilSlot.responses != nil {
+		t.Error("the document build wrote the shared default into a nil slot")
 	}
 
 	// A filled slot keeps its own 2XX and gains the shared default.
@@ -753,9 +763,6 @@ func TestTheResponseSlotIsCopiedNotMutated(t *testing.T) {
 	}
 	if !reflect.DeepEqual(filled.responses["2XX"], beforeCursor) {
 		t.Error("the document build replaced the slot's 2XX entry")
-	}
-	if nilSlot.responses != nil {
-		t.Error("the document build wrote the shared default into a nil slot")
 	}
 }
 

@@ -309,9 +309,11 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 // object.
 //
 // A success body comes from the operation's responses slot where a child has
-// filled one (seven operations as of child C1; C2 and C3 fill the rest), and the
-// nil-slot "2XX" placeholder stands for the operations whose slot is still
-// empty. Every operation still answers the shared Error on "default", whether or
+// filled one (child C1 filled seven; the surface children filled the rest), and
+// the nil-slot "2XX" placeholder stands for an operation whose slot is empty --
+// which, after child C3, is none of the static inventory and can still be a
+// workflow-family operation this document synthesises. Every operation still
+// answers the shared Error on "default", whether or
 // not its slot carries one. A status hand-copied from a handler into this
 // function would be a second place it could drift from the code, which is the
 // defect this whole task exists to remove -- so nothing here names a status.
@@ -354,10 +356,11 @@ func operationObject(op *apiOperation, operationID string) map[string]any {
 		o["x-cleat-admin-api"] = true
 	}
 	// The slot holds the WHOLE requestBody object, and it is emitted verbatim:
-	// no wrapping and no restructuring here. Only the signal operation fills it
-	// today; an operation whose slot is nil emits no requestBody at all, rather
-	// than a synthesized placeholder that would describe a body nobody defined.
-	// Child C replaces the slot's contents with declared components.
+	// no wrapping and no restructuring here. The signal operation's hand-written
+	// slot was the only one that filled it until the surface children replaced
+	// the rest with declared request components; an operation whose slot is nil
+	// emits no requestBody at all, rather than a synthesized placeholder that
+	// would describe a body nobody defined.
 	if op.requestBody != nil {
 		o["requestBody"] = op.requestBody
 	}

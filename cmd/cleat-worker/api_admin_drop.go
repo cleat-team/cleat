@@ -103,22 +103,20 @@ func (s *apiServer) handleDropTenant(w http.ResponseWriter, r *http.Request, ten
 	t := res.Tombstone
 	slog.Warn("admin: dropped tenant", "tenant_id", tid, "name", t.Name, "dropped_by", t.DroppedBy,
 		"already_dropped", res.AlreadyDropped, "admin", op.IsAdmin(), "operator", operatorFromContext(r))
-	body := map[string]any{
-		"tenant_id":       tid.String(),
-		"dropped":         true,
-		"already_dropped": res.AlreadyDropped,
-		"dropped_at":      t.DroppedAt.UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
-		"dropped_by":      t.DroppedBy,
-		"audit_chain":     nil,
-		// The domain chain's head, independently of the access pair: a tenant can have one and
+	body := DropTenantReplyWire{
+		TenantID:       tid.String(),
+		Dropped:        true,
+		AlreadyDropped: res.AlreadyDropped,
+		DroppedAt:      t.DroppedAt.UTC().Format("2006-01-02T15:04:05.000000Z07:00"),
+		DroppedBy:      t.DroppedBy,
+		// The two chains are reported independently: a tenant can have a head in one stream and
 		// not the other, and each key says so on its own.
-		"audit_domain_chain": nil,
 	}
 	if t.AuditChainSeq != nil && t.AuditChainHash != nil {
-		body["audit_chain"] = map[string]any{"seq": *t.AuditChainSeq, "hash": *t.AuditChainHash}
+		body.AuditChain = &AuditChainWire{Seq: *t.AuditChainSeq, Hash: *t.AuditChainHash}
 	}
 	if t.AuditDomainChainSeq != nil && t.AuditDomainChainHash != nil {
-		body["audit_domain_chain"] = map[string]any{"seq": *t.AuditDomainChainSeq, "hash": *t.AuditDomainChainHash}
+		body.AuditDomainChain = &AuditChainWire{Seq: *t.AuditDomainChainSeq, Hash: *t.AuditDomainChainHash}
 	}
 	s.writeJSON(w, http.StatusOK, body)
 }

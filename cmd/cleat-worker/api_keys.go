@@ -135,7 +135,7 @@ func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		out = append(out, keyJSON(k, "", now))
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	s.writeJSON(w, http.StatusOK, map[string]any{"keys": out})
+	s.writeJSON(w, http.StatusOK, KeyListWire{Keys: out})
 }
 
 // handleMintKey mints a key. The body may carry an act_on_behalf grant, which lets a request made with the
@@ -235,7 +235,7 @@ func (s *apiServer) handleMintKey(w http.ResponseWriter, r *http.Request) {
 	slog.Info("api keys: minted", "tenant_id", tid, "key_id", key.KeyID, "expires", expires != nil, "act_on_behalf", grant != nil)
 	// A response that carries a secret is never cached.
 	w.Header().Set("Cache-Control", "no-store")
-	s.writeJSON(w, http.StatusCreated, map[string]any{"key": keyJSON(key, secret, time.Now())})
+	s.writeJSON(w, http.StatusCreated, MintKeyReplyWire{Key: keyJSON(key, secret, time.Now())})
 }
 
 // handleKeyByID serves DELETE /api/keys/{key_id}.
@@ -281,5 +281,5 @@ func (s *apiServer) handleKeyByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("api keys: revoked", "tenant_id", tid, "key_id", keyID, "already_revoked", res.AlreadyRevoked, "force", force)
-	s.writeJSON(w, http.StatusOK, map[string]any{"key_id": keyID.String(), "revoked": true, "already_revoked": res.AlreadyRevoked})
+	s.writeJSON(w, http.StatusOK, RevokeKeyReplyWire{KeyID: keyID.String(), Revoked: true, AlreadyRevoked: res.AlreadyRevoked})
 }

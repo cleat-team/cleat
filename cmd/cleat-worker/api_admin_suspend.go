@@ -68,5 +68,5 @@ func (s *apiServer) handleSetTenantSuspended(w http.ResponseWriter, r *http.Requ
 	// Said only once the tenant is known to exist, so the audit row lands on ITS chain.
 	auth.NoteAuditTarget(r.Context(), tid)
 	slog.Warn("admin: set tenant suspended", "tenant_id", tid, "suspended", suspended, "admin", op.IsAdmin(), "operator", operatorFromContext(r))
-	s.writeJSON(w, http.StatusOK, map[string]any{"tenant_id": tid.String(), "suspended": suspended})
+	s.writeJSON(w, http.StatusOK, SuspendTenantReplyWire{TenantID: tid.String(), Suspended: suspended})
 }

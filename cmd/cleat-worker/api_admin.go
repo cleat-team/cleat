@@ -355,10 +355,7 @@ func (s *apiServer) handleAdminForceComplete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var req struct {
-		Generation int64  `json:"generation"`
-		Result     string `json:"result"`
-	}
+	var req ForceCompleteRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -369,7 +366,7 @@ func (s *apiServer) handleAdminForceComplete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	s.writeJSON(w, 200, map[string]string{"status": "completed"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "completed"})
 }
 
 func (s *apiServer) handleAdminForceFail(w http.ResponseWriter, r *http.Request, id string, st engine.WorkflowStore) {
@@ -378,11 +375,7 @@ func (s *apiServer) handleAdminForceFail(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	var req struct {
-		Generation int64  `json:"generation"`
-		ErrorMsg   string `json:"error_message"`
-		ErrorCode  string `json:"error_code"`
-	}
+	var req ForceFailRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -393,7 +386,7 @@ func (s *apiServer) handleAdminForceFail(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	s.writeJSON(w, 200, map[string]string{"status": "failed"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "failed"})
 }
 
 // handleAdminResolveStep records an outcome for a call left ambiguous by a
@@ -411,9 +404,7 @@ func (s *apiServer) handleAdminResolveStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var req struct {
-		Response string `json:"response"`
-	}
+	var req ResolveStepRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -424,7 +415,7 @@ func (s *apiServer) handleAdminResolveStep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	s.writeJSON(w, 200, map[string]any{"status": "resolved", "step": step, "resolved_by": op})
+	s.writeJSON(w, 200, ResolveStepReplyWire{Status: "resolved", Step: step, ResolvedBy: op})
 }
 
 func (s *apiServer) handleAdminReReplay(w http.ResponseWriter, r *http.Request, id string, st engine.WorkflowStore) {
@@ -433,9 +424,7 @@ func (s *apiServer) handleAdminReReplay(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	var req struct {
-		Generation int64 `json:"generation"`
-	}
+	var req ReReplayRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -446,7 +435,7 @@ func (s *apiServer) handleAdminReReplay(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	s.writeJSON(w, 200, map[string]string{"status": "queued_for_replay"})
+	s.writeJSON(w, 200, StatusReplyWire{Status: "queued_for_replay"})
 }
 
 // handleAdminOpError maps engine admin operation errors to HTTP status codes.
@@ -547,12 +536,7 @@ func (s *apiServer) handleRetentionSweep(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var req struct {
-		OlderThan string `json:"older_than"`
-		// DryRun reports what the sweep would remove and removes nothing.
-		// cleat#1457.
-		DryRun bool `json:"dry_run"`
-	}
+	var req RetentionSweepRequest
 	if r.Body != nil {
 		// An absent or empty body means "use the configured windows", which is
 		// the operator-facing case: apply my config change now.

@@ -168,15 +168,15 @@ func (w *Worker) databaseExplainsStaleLoop(db dbSnapshot, l staleLoop) bool {
 
 // publicBody is the unauthenticated body: ok, degraded and reason codes, nothing else. `reason` is the
 // first code and `reasons` all of them (a worker under memory pressure no longer hides an unhealthy plugin).
-func publicBody(ok bool, notOK, degraded []string) map[string]any {
-	body := map[string]any{"ok": ok}
+func publicBody(ok bool, notOK, degraded []string) HealthWire {
+	body := HealthWire{OK: ok}
 	if len(degraded) > 0 {
-		body["degraded"] = true
+		body.Degraded = true
 	}
 	reasons := append(append([]string{}, notOK...), degraded...)
 	if len(reasons) > 0 {
-		body["reason"] = reasons[0]
-		body["reasons"] = reasons
+		body.Reason = reasons[0]
+		body.Reasons = reasons
 	}
 	return body
 }
@@ -210,40 +210,40 @@ func (s *apiServer) handleAdminHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rep := s.worker.healthReport()
-	db := map[string]any{
-		"known":                rep.db.Known,
-		"reachable":            rep.db.Reachable,
-		"consecutive_failures": rep.db.Failures,
-		"last_error":           rep.db.LastError,
-		"last_probe_ms":        rep.db.LastElapsed.Milliseconds(),
+	db := AdminHealthDatabaseWire{
+		Known:               rep.db.Known,
+		Reachable:           rep.db.Reachable,
+		ConsecutiveFailures: rep.db.Failures,
+		LastError:           rep.db.LastError,
+		LastProbeMs:         rep.db.LastElapsed.Milliseconds(),
 	}
 	if !rep.db.LastSuccess.IsZero() {
-		db["last_success"] = rep.db.LastSuccess.UTC().Format(time.RFC3339)
+		db.LastSuccess = rep.db.LastSuccess.UTC().Format(time.RFC3339)
 	}
 	if !rep.db.FailingSince.IsZero() {
-		db["unreachable_since"] = rep.db.FailingSince.UTC().Format(time.RFC3339)
+		db.UnreachableSince = rep.db.FailingSince.UTC().Format(time.RFC3339)
 	}
 	// cleat#2264.
-	schema := map[string]any{"behind": rep.schema.Behind}
+	schema := AdminHealthSchemaWire{Behind: rep.schema.Behind}
 	if rep.schema.Err != nil {
-		schema["last_error"] = rep.schema.Err.Error()
+		schema.LastError = rep.schema.Err.Error()
 	}
 	if rep.schema.Behind {
-		schema["latest_shipped"] = rep.schema.State.LatestShipped
-		schema["latest_applied"] = rep.schema.State.LatestApplied
-		schema["pending"] = rep.schema.State.Pending
+		schema.LatestShipped = rep.schema.State.LatestShipped
+		schema.LatestApplied = rep.schema.State.LatestApplied
+		schema.Pending = rep.schema.State.Pending
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{
-		"live":                      len(rep.notLive) == 0,
-		"ready":                     len(rep.notReady) == 0,
-		"not_ready":                 rep.notReady,
-		"degraded":                  rep.degraded,
-		"stale_loops":               rep.staleLoops,
-		"loops_blocked_on_database": rep.blockedOnDatabase,
-		"plugins":                   rep.plugins,
-		"memory_pressure":           rep.memoryPressure,
-		"draining":                  rep.draining,
-		"database":                  db,
-		"schema":                    schema,
+	s.writeJSON(w, http.StatusOK, AdminHealthWire{
+		Live:                   len(rep.notLive) == 0,
+		Ready:                  len(rep.notReady) == 0,
+		NotReady:               rep.notReady,
+		Degraded:               rep.degraded,
+		StaleLoops:             rep.staleLoops,
+		LoopsBlockedOnDatabase: rep.blockedOnDatabase,
+		Plugins:                rep.plugins,
+		MemoryPressure:         rep.memoryPressure,
+		Draining:               rep.draining,
+		Database:               db,
+		Schema:                 schema,
 	})
 }

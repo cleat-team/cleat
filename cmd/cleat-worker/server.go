@@ -63,9 +63,9 @@ type fetchRequest struct {
 }
 
 type createDefRequest struct {
-	Name        string            `json:"name"`
+	Name        string            `json:"name" cleat:"required"`
 	Version     int               `json:"version,omitempty"`
-	WASMBase64  string            `json:"wasm_bytes_base64"`
+	WASMBase64  string            `json:"wasm_bytes_base64" cleat:"required"`
 	EntryPoints []string          `json:"entry_points,omitempty"`
 	PluginDeps  map[string]string `json:"plugin_deps,omitempty"`
 	// AllowMissingPlugins is the explicit override of the plugin-dependency check
@@ -742,9 +742,9 @@ func (s *apiServer) handleDrainStart(w http.ResponseWriter, r *http.Request) {
 		return true
 	})
 
-	s.writeJSON(w, 202, map[string]any{
-		"draining":  true,
-		"in_flight": count,
+	s.writeJSON(w, 202, DrainStatusWire{
+		Draining: true,
+		InFlight: count,
 	})
 }
 
@@ -758,16 +758,16 @@ func (s *apiServer) handleDrainStatus(w http.ResponseWriter, r *http.Request) {
 		return true
 	})
 
-	resp := map[string]any{
-		"draining":  draining,
-		"in_flight": count,
+	resp := DrainStatusWire{
+		Draining: draining,
+		InFlight: count,
 	}
 
 	// READ-ONLY. This used to close the drain channel and cancel the worker when the drain was done, so a
 	// drain only completed if something polled it, and a monitor polling the status stopped a worker that
 	// had been asked to drain (cleat#2285). The dispatch loop and gracefulShutdown complete the drain now.
 	if draining && count == 0 {
-		resp["complete"] = true
+		resp.Complete = true
 	}
 
 	s.writeJSON(w, 200, resp)
@@ -3266,17 +3266,7 @@ func (s *apiServer) handleCreateSchedule(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, 405, "method not allowed")
 		return
 	}
-	var req struct {
-		Name       string          `json:"name"`
-		Cron       string          `json:"cron"`
-		DefName    string          `json:"def_name"`
-		EntryPoint string          `json:"entry_point"`
-		Input      json.RawMessage `json:"input"`
-		Timezone   string          `json:"timezone"`
-		Misfire    string          `json:"misfire_policy"`
-		CatchUp    int             `json:"catch_up_limit"`
-		Overlap    string          `json:"overlap_policy"`
-	}
+	var req ScheduleCreateRequest
 	if !s.decodeJSONBody(w, r, s.configuredBodyLimit(), &req) {
 		return
 	}
@@ -3298,15 +3288,15 @@ func (s *apiServer) handleCreateSchedule(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, 400, err.Error())
 		return
 	}
-	if err := engine.ValidateMisfirePolicy(req.Misfire); err != nil {
+	if err := engine.ValidateMisfirePolicy(req.MisfirePolicy); err != nil {
 		s.writeError(w, 400, err.Error())
 		return
 	}
-	if err := engine.ValidateOverlapPolicy(req.Overlap); err != nil {
+	if err := engine.ValidateOverlapPolicy(req.OverlapPolicy); err != nil {
 		s.writeError(w, 400, err.Error())
 		return
 	}
-	if req.CatchUp < 0 {
+	if req.CatchUpLimit < 0 {
 		s.writeError(w, 400, "catch_up_limit must not be negative")
 		return
 	}
@@ -3332,9 +3322,9 @@ func (s *apiServer) handleCreateSchedule(w http.ResponseWriter, r *http.Request)
 		// A new schedule is live, which after cleat#1702 is the zero value.
 		NextRunAt:     engine.NextCronTimeIn(req.Cron, time.Now(), loc),
 		Timezone:      req.Timezone,
-		MisfirePolicy: req.Misfire,
-		CatchUpLimit:  req.CatchUp,
-		OverlapPolicy: req.Overlap,
+		MisfirePolicy: req.MisfirePolicy,
+		CatchUpLimit:  req.CatchUpLimit,
+		OverlapPolicy: req.OverlapPolicy,
 	}
 	// The key is what lets this endpoint tell a retry from a name collision.
 	// Without one it cannot be asked the question: both arrive as a second
@@ -3453,21 +3443,10 @@ func (s *apiServer) handleDefinitions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	type defResponse struct {
-		Name            string                      `json:"name"`
-		Version         int                         `json:"version"`
-		ABIVersion      int                         `json:"abi_version"`
-		MinVersion      int                         `json:"min_version"`
-		CreatedAt       time.Time                   `json:"created_at"`
-		Deprecated      bool                        `json:"deprecated"`
-		ActiveInstances int                         `json:"active_instances"`
-		Memory          *engine.WorkflowMemoryStats `json:"memory,omitempty"`
-	}
-
-	var response []defResponse
+	var response []WorkflowDefSummaryWire
 	for _, def := range defs {
 		count, _ := st.CountActiveInstances(r.Context(), def.Name, def.Version)
-		dr := defResponse{
+		dr := WorkflowDefSummaryWire{
 			Name:       def.Name,
 			Version:    def.Version,
 			ABIVersion: def.ABIVersion,
@@ -3483,12 +3462,16 @@ func (s *apiServer) handleDefinitions(w http.ResponseWriter, r *http.Request) {
 			ActiveInstances: count,
 		}
 		if ms, ok := memoryStats[def.Name]; ok {
-			dr.Memory = ms
+			// The wire type, not the storage pointer: with *engine.WorkflowMemoryStats
+			// the emitter would inline the storage struct instead of publishing the
+			// nullable $ref.
+			mem := WorkflowMemoryStatsWire(*ms)
+			dr.Memory = &mem
 		}
 		response = append(response, dr)
 	}
 	if response == nil {
-		response = []defResponse{}
+		response = []WorkflowDefSummaryWire{}
 	}
 	s.writeJSON(w, 200, response)
 }
