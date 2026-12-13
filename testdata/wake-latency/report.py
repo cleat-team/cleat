@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Render Markdown tables from recorded benchmark rows."""
+import argparse
+import json
+import math
+from pathlib import Path
+import statistics
+import sys
+
+
+def percentile(values, p):
+    return sorted(values)[math.ceil(p * len(values)) - 1]
+
+
+def summary(values):
+    return " | ".join(f"{percentile(values, p):.1f}" for p in (0.50, 0.99, 1))
+
+
+def verdict(row):
+    samples = row["samples"]
+    if row["status"] != "ok":
+        if not row["reasons"]:
+            raise ValueError(f"{row['cell']}: missing reason")
+        return "UNMEASURED"
+    if row["reasons"] or not samples:
+        raise ValueError(f"{row['cell']}: successful row has reasons or no samples")
+    if row["kind"] == "wake":
+        if row["cycles_requested"] != len(samples) or row["cycles_ok"] != len(samples):
+            raise ValueError(f"{row['cell']}: cycle count mismatch")
+        if any(s["ms"] < 0 or not math.isfinite(s["ms"]) for s in samples):
+            raise ValueError(f"{row['cell']}: invalid latency")
+        for s in samples:
+            if "bracket_ms" in s and (s["bracket_ms"] < 0 or
+                    not math.isclose(s["ms"] - s["lower_ms"], s["bracket_ms"], abs_tol=1e-6)):
+                raise ValueError(f"{row['cell']}: invalid HTTP bracket")
+    elif max(s["held"] for s in samples) != row["expected_held"] or not row["drained"]:
+        raise ValueError(f"{row['cell']}: plateau mismatch or holds did not drain")
+    return "MEASURED"
+
+
+def render(rows):
+    measured, missing = [], []
+    for row in rows:
+        (measured if verdict(row) == "MEASURED" else missing).append(row)
+    print("| MEASURED wake cell | n | p50 ms | p99 ms | max ms | HTTP lower p50 ms | HTTP width p50 ms | First / last ms |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    for row in measured:
+        if row["kind"] != "wake":
+            continue
+        samples = row["samples"]
+        bounds = "— | —"
+        if "bracket_ms" in samples[0]:
+            bounds = " | ".join(f"{percentile([s[k] for s in samples], .5):.1f}"
+                                for k in ("lower_ms", "bracket_ms"))
+        values = [s["ms"] for s in samples]
+        print(f"| {row['cell']} | {len(values)} | {summary(values)} | {bounds} | {values[0]:.1f} / {values[-1]:.1f} |")
+    print()
+    print("| MEASURED capacity cell | Asked | Held min / median / max | RSS median MiB | Threads median | Goroutines median | DB connections max | DB commits/s | Probe ms | Refusals |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    for row in measured:
+        if row["kind"] != "capacity":
+            continue
+        samples = row["samples"]
+        held = [s["held"] for s in samples]
+        rss, threads, goroutines = (statistics.median(s[k] for s in samples)
+                                    for k in ("rss_kib", "threads", "goroutines"))
+        db = max(sum(int(line.rsplit("|", 1)[1]) for line in s["pg_activity"].splitlines()) for s in samples)
+        rate = row["postgres_commits"] / row["observation_s"]
+        refusals = ", ".join(f"{key}={value}" for key, value in row["refusal_deltas"].items()) or "0"
+        print(f"| {row['cell']} | {row['asked']} | {min(held)} / {statistics.median(held):g} / {max(held)} "
+              f"| {rss/1024:.1f} | {threads:g} | {goroutines:g} | {db} | {rate:.1f} | {row['probe_ms']:.1f} | {refusals} |")
+    if missing:
+        print()
+        print("| UNMEASURED cell | Samples retained for inspection | Reason |")
+        print("|---|---:|---|")
+        for row in missing:
+            reasons = ", ".join(row["reasons"]).replace("|", r"\|").replace("\n", " ")
+            print(f"| {row['cell']} | {len(row['samples'])} | {reasons} |")
+
+
+def self_test():
+    values = list(range(1, 41))
+    assert (percentile(values, .50), percentile(values, .95), percentile(values, .99)) == (20, 38, 40), "nearest-rank index"
+    row = {"cell": "sample", "kind": "wake", "status": "ok", "reasons": [],
+           "cycles_requested": 1, "cycles_ok": 1, "samples": [{"ms": 5, "lower_ms": -3, "bracket_ms": 8}]}
+    assert verdict(row) == "MEASURED"
+    for patch, reason in [
+        ({"cycles_ok": 0}, "cycle count mismatch"),
+        ({"samples": [{"ms": 5, "lower_ms": 8, "bracket_ms": -3}]}, "invalid HTTP bracket"),
+        ({"status": "unmeasured"}, "missing reason"),
+    ]:
+        try:
+            verdict(dict(row, **patch))
+        except ValueError as exc:
+            assert reason in str(exc), str(exc)
+        else:
+            raise AssertionError(f"expected {reason}")
+    print("wake report self-test passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rows", nargs="?", type=Path, default=Path(__file__).with_name("raw.jsonl"))
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.self_test:
+            self_test()
+        else:
+            with args.rows.open() as source:
+                render([json.loads(line) for line in source if line.strip()])
+    except (ValueError, KeyError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
