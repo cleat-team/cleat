@@ -85,6 +85,14 @@ var mysqlBaselineCollationExceptions = map[string]string{
 	// the wrong-case name on MySQL and SQL Server.
 	"registered_plugins.plugin_name": "utf8mb4_bin",
 
+	// cleat#4946. The pool capability record is matched against a worker's own exact call id
+	// at the deploy check, so the record must agree byte for byte, for the reason
+	// registered_plugins.plugin_name above does. `state` is in the primary key beside it and is
+	// a closed two-value vocabulary, so it carries the same binary treatment: the tuple is
+	// compared exactly and a case-folding collation would let one key be spelled two ways.
+	"registered_capabilities.capability_id": "utf8mb4_bin",
+	"registered_capabilities.state":         "utf8mb4_bin",
+
 	// A workflow-definition NAME is compared exactly on every dialect (cleat#3640, owner
 	// decision D60-b; PostgreSQL and, since migration 011, SQL Server do), so migration 012
 	// gave these ten columns utf8mb4_0900_bin: NO PAD byte comparison, the one MySQL collation

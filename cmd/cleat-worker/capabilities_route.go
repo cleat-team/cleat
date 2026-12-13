@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 
@@ -149,6 +150,101 @@ func serveCapabilityAdvertisement(worker *Worker, store engine.WorkflowStore, fa
 			"missing", strings.Join(res.NonConforming, ", "))
 	}
 	return nil
+}
+
+// servedCalls builds this process's served form as rows for the pool capability record
+// (cleat#4946 slice 3a). It runs once, at the registration site in main, so it warms
+// loadedRegistry/embeddedFileAd itself; serveCapabilityAdvertisement, which also calls them,
+// runs later and finds them parsed.
+//
+// ONLY `call.*` ids become rows, and that filter is load-bearing rather than tidy. The file
+// form this iterates -- deploy/capabilities/database.yaml, read by embeddedFileAd -- also
+// carries exactly two `guarantee.*` rows (guarantee.idempotency.start-key and
+// guarantee.change-feed.cursor-expiry). A guarantee is never a call a workflow can require,
+// and unfiltered the helper would write guarantee rows into a table nothing deletes from --
+// worse, under the constant-false switch reader it would record
+// guarantee.change-feed.cursor-expiry as `disabled` even on a PostgreSQL worker where the
+// change feed is on. (contract/capabilities.yaml is the registry, not the file this iterates.)
+//
+// The three served states map as: `capabilities` -> served; `disabled` -> disabled with
+// By.Name as the source; `unavailable` -> NO ROW. The row vocabulary is exactly
+// served|disabled, and "the tier does not claim it here" must read as tier-lacks-capability at
+// the deploy check, which is what no-row already produces.
+//
+// The switch reader is constant-false, as serveCapabilityAdvertisement's is: the only
+// `only:`-qualified registry row is a guarantee, not a call, so the filter above removes
+// every id the reader could have changed.
+func servedCalls(store engine.WorkflowStore, factory engine.StoreFactory, fetchEnabled bool) ([]engine.CapabilityRow, error) {
+	shape, err := processShape(store, factory)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := loadedRegistry()
+	if err != nil {
+		return nil, err
+	}
+	ad, err := embeddedFileAd()
+	if err != nil {
+		return nil, err
+	}
+	// Set explicitly, not left at its zero value: a worker started with
+	// --enable-workflow-fetch on must record call.cleat_fetch as served, and the flag-off
+	// case cannot tell a wired field from an unwired one. Limits do not affect the ids
+	// written, so the builder's limits argument is the nil-worker default.
+	shape.WorkflowFetchEnabled = fetchEnabled
+	served, err := contract.BuildServed(reg, ad, shape,
+		effectiveLimits(nil, *maxBodySize, *maxPriorityMagnitude),
+		func() (bool, error) { return false, nil })
+	if err != nil {
+		return nil, err
+	}
+
+	rows := make([]engine.CapabilityRow, 0, len(served.Capabilities)+len(served.Disabled))
+	for _, id := range served.Capabilities {
+		if !strings.HasPrefix(id, "call.") {
+			continue
+		}
+		rows = append(rows, engine.CapabilityRow{ID: id, State: engine.CapabilityServed})
+	}
+	for _, e := range served.Disabled {
+		if !strings.HasPrefix(e.ID, "call.") {
+			continue
+		}
+		rows = append(rows, engine.CapabilityRow{
+			ID:         e.ID,
+			State:      engine.CapabilityDisabled,
+			DisabledBy: e.By.Name,
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].ID != rows[j].ID {
+			return rows[i].ID < rows[j].ID
+		}
+		if rows[i].State != rows[j].State {
+			return rows[i].State < rows[j].State
+		}
+		return rows[i].DisabledBy < rows[j].DisabledBy
+	})
+	return rows, nil
+}
+
+// servedCallIDsFrom returns the ids of the SERVED rows only. It is the claim-time backstop's
+// input (slice 3c): the set of call ids this worker claims to serve right now.
+//
+// Served rows only, not all rows, and the difference is real rather than pedantic. servedCalls
+// returns served AND disabled rows, and a disabled call id is a call this worker explicitly
+// does NOT serve -- with --enable-workflow-fetch off, call.cleat_fetch is a disabled row. A
+// backstop that checked a run's required ids against the disabled ones too would release the
+// run for ever on a worker that can never serve it, which is the exact loop the backstop
+// exists to prevent.
+func servedCallIDsFrom(rows []engine.CapabilityRow) map[string]bool {
+	ids := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if r.State == engine.CapabilityServed {
+			ids[r.ID] = true
+		}
+	}
+	return ids
 }
 
 // loadedRegistry and embeddedFileAd parse the immutable embedded data once and share

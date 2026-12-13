@@ -343,5 +343,12 @@ func (w *Worker) registerInWorkerRegistry(ctx context.Context) error {
 		Concurrency:      w.concurrency,
 		ConnectionBudget: w.clusterConnectionBudget,
 		Plugins:          loadedPluginNames(w.plugList),
+		// The pool capability record (cleat#4946) is written from every registration, this
+		// one included: a lapse re-registers the worker row, and a registration that
+		// recorded only the plugin names would leave the two records disagreeing about a
+		// worker that is demonstrably registering. The rows were computed once at startup
+		// and are not recomputed here; insert-if-absent makes re-sending them a no-op, so
+		// this costs the statements and changes nothing that is already recorded.
+		Capabilities: w.servedCapabilityRows,
 	}, func(msg string) { w.logger.WarnContext(ctx, msg, "worker_id", w.id) })
 }

@@ -2891,6 +2891,15 @@ type Worker struct {
 	workflowFetch        bool
 	workflowFetchMaxBody int64
 
+	// servedCapabilityRows is this process's served form as rows for the pool capability
+	// record (cleat#4946), computed once at startup by servedCalls and carried on the SIGHUP
+	// re-registration so it is never recomputed.
+	servedCapabilityRows []engine.CapabilityRow
+	// servedCallIDs is the set of call.* ids this worker claims to serve right now, built
+	// from the SERVED rows only (servedCallIDsFrom). The claim-time backstop (slice 3c)
+	// checks a run's required ids against it.
+	servedCallIDs map[string]bool
+
 	// secrets resolves ${secret:name} in a DurableCall's request, on the way
 	// out to the service. Nil leaves references as literal text -- the same
 	// pass-through a worker started without CLEAT_SECRET_MASTER_KEY has always

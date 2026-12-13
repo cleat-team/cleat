@@ -148,6 +148,10 @@ func (w *Worker) reloadKeyRingsOnSIGHUP(ctx context.Context) {
 		ConnectionBudget:  w.clusterConnectionBudget,
 		SecretKeyVersions: candidateSecrets.Versions(),
 		Plugins:           loadedPluginNames(w.plugList),
+		// The pool capability record (cleat#4946) carries the rows computed once at startup;
+		// re-registration must not recompute them, and insert-if-absent means re-sending
+		// them is a no-op.
+		Capabilities: w.servedCapabilityRows,
 	}
 	// revertSecretsTo/secretsMoved cover a gap cleat-review found and
 	// falsified live: RegisterUnderKeyGate runs this callback, including the
