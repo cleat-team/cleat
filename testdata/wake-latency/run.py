@@ -245,8 +245,18 @@ def run_cycles(b, cell, trigger, arm, wait, n, row):
             returned = time.time_ns() / 1e6
             item.update(sent_ms=sent, returned_ms=returned, signal_status=code)
             signal_reply(code)
-        elif cell == "D-timer-late":
-            b.sql(f"UPDATE workflow_leases SET next_wake_at=next_wake_at+interval '2 seconds' WHERE id='{rid}'")
+        else:
+            due = park + wait
+            settled = time.time_ns() / 1e6
+            item["timer_settled_ms"] = settled
+            if settled >= due:
+                raise Refuse(f"timer-settle cycle={i} lease read ended after due")
+            if cell == "D-timer-late":
+                b.sql(f"UPDATE workflow_leases SET next_wake_at=next_wake_at+interval '2 seconds' WHERE id='{rid}'")
+                due += 2000
+            # The stamp is recorded by the worker. Sampling for it throughout
+            # a multi-second sleep only adds load to the measured host.
+            time.sleep(max(0, (due - time.time_ns() / 1e6 - 50) / 1000))
         if not final:
             item["live_wake_ms"] = b.marker(rid, f"w:{i}", wait / 1000 + 35)
             # The next wait can already have parked by the time we read.
