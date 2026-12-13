@@ -44,13 +44,14 @@ const (
 	DeclaredByBinaryAndRow = "the WASM binary and the definition"
 )
 
-// MissingPlugin is one unmet dependency.
+// MissingPlugin is one unmet dependency in a 422 missing_plugins response.
+// The stored override uses its own overrideMissingJSON representation.
 type MissingPlugin struct {
-	Name string
+	Name string `json:"name"`
 	// Constraint is the version constraint as declared. When the binary and the row both
 	// declare the plugin with different constraints, both are shown ("a; b").
-	Constraint string
-	DeclaredBy string
+	Constraint string `json:"constraint"`
+	DeclaredBy string `json:"declared_by"`
 }
 
 // UnmetPluginDepsError lists every unmet dependency, not just the first.

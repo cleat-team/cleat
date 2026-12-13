@@ -18,12 +18,6 @@
 // its own struct and compared against the storage type by a test
 // (wire_schema_test.go): a field added to one side without the other fails.
 //
-// The x-cleat-non-contract marker on individual properties records the interim
-// position: those fields are in the storage row and reach the wire today, but no
-// client contracts on them and cleat#4935 will replace this mirror with declared
-// wire types. The criterion for the marking is beside the structs in
-// wire_types.go.
-//
 // # Type mapping
 //
 // The mapping mirrors internal/jsonschema (the package that types entry-point
@@ -469,10 +463,6 @@ func structSchema(t reflect.Type, mode requiredness, names map[reflect.Type]stri
 			if hasTagOption(cleatTag, "required") {
 				required = append(required, name)
 			}
-		}
-
-		if hasTagOption(cleatTag, "non-contract") {
-			properties[name].(map[string]any)["x-cleat-non-contract"] = true
 		}
 	}
 

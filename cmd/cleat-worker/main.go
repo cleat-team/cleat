@@ -2913,29 +2913,7 @@ func main() {
 			mux = http.NewServeMux()
 		}
 
-		// Plugin discovery endpoint. Closes over the loaded plugin list, so it
-		// is built here and handed to the route table rather than declared in
-		// it.
-		api.plugins = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			type pluginStatus struct {
-				plugin.PluginInfo
-				Healthy bool   `json:"healthy"`
-				Error   string `json:"error,omitempty"`
-			}
-			var statuses []pluginStatus
-			for _, lp := range plugList {
-				ps := pluginStatus{
-					PluginInfo: lp.Plugin.Info(),
-					Healthy:    lp.Healthy,
-				}
-				if lp.Error != nil {
-					ps.Error = lp.Error.Error()
-				}
-				statuses = append(statuses, ps)
-			}
-			json.NewEncoder(w).Encode(statuses)
-		})
+		api.plugins = http.HandlerFunc(api.servePluginStatuses)
 
 		// Embedded SPA for non-API paths. registerRoutes wraps it so that an
 		// unmatched /api/ path is a JSON 404 instead of index.html.

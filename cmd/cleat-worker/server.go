@@ -184,10 +184,8 @@ type apiServer struct {
 	// the default-tenant store is correct. See storeFor.
 	requireAuth bool
 
-	// plugins and spa are the two handlers only the shipped binary has: the
-	// plugin discovery endpoint closes over the loaded plugin list, and the
-	// SPA serves the embedded web/dist. Both are nil in tests, and
-	// registerRoutes skips a nil one.
+	// run sets plugins to the worker's plugin discovery handler and spa to
+	// the embedded web/dist handler. registerRoutes skips absent handlers.
 	//
 	// They are fields rather than registerRoutes parameters so that there is
 	// one route table with one signature. The reason that matters is what this
@@ -380,13 +378,12 @@ func (s *apiServer) writeJSON(w http.ResponseWriter, status int, v any) {
 	// that wants those redacted asks for it, see wantsRedaction.
 	switch t := v.(type) {
 	case []engine.EventRecord:
-		v = engine.RedactEventRecordsForEgress(t)
+		v = eventRecordWiresFrom(t)
 	case engine.EventRecord:
-		v = engine.RedactEventRecordForEgress(t)
+		v = eventRecordWireFrom(engine.RedactEventRecordForEgress(t))
 	case *engine.EventRecord:
 		if t != nil {
-			red := engine.RedactEventRecordForEgress(*t)
-			v = &red
+			v = eventRecordWireFrom(engine.RedactEventRecordForEgress(*t))
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -410,7 +407,11 @@ func (s *apiServer) writeWorkflow(w http.ResponseWriter, r *http.Request, wf *en
 		red := engine.RedactWorkflowInstanceForEgress(*wf)
 		wf = &red
 	}
-	s.writeJSON(w, 200, wf)
+	if wf == nil {
+		s.writeJSON(w, 200, nil)
+		return
+	}
+	s.writeJSON(w, 200, workflowInstanceWireFrom(*wf))
 }
 
 // writeWorkflows is writeWorkflow for a list.
@@ -423,14 +424,7 @@ func (s *apiServer) writeWorkflows(w http.ResponseWriter, r *http.Request, workf
 			n, maxListedStateBytes))
 		return
 	}
-	if wantsRedaction(r) {
-		out := make([]engine.WorkflowInstance, len(workflows))
-		for i := range workflows {
-			out[i] = engine.RedactWorkflowInstanceForEgress(workflows[i])
-		}
-		workflows = out
-	}
-	s.writeJSON(w, 200, workflows)
+	s.writeJSON(w, 200, workflowInstanceWiresFrom(workflows, wantsRedaction(r)))
 }
 
 // queryValueFor returns a published query value, redacted when the caller asked.
@@ -2869,7 +2863,7 @@ func (s *apiServer) handleListPromises(w http.ResponseWriter, r *http.Request, i
 	if promises == nil {
 		promises = []engine.PromiseInfo{}
 	}
-	s.writeJSON(w, 200, promises)
+	s.writeJSON(w, 200, promiseInfoWiresFrom(promises))
 }
 
 // handleResolvePromise handles POST /api/workflows/:id/promises/:promiseId/resolve
@@ -3200,7 +3194,7 @@ func (s *apiServer) handleScheduleList(w http.ResponseWriter, r *http.Request, s
 		}
 		hideInternalScheduleTargets(internalNames, schedules)
 	}
-	s.writeJSON(w, 200, schedules)
+	s.writeJSON(w, 200, scheduleWiresFrom(schedules))
 }
 
 // handleSchedules routes /api/schedules/* requests.

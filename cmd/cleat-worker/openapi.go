@@ -289,13 +289,6 @@ func buildOpenAPIDocument(defs []engine.WorkflowDef) map[string]any {
 		// is deliberately not covering: an x- extension is where a document says
 		// something about itself.
 		"x-cleat-excluded": xCleatExcluded(),
-		// The companion note for the properties the wire mirrors mark
-		// x-cleat-non-contract: those fields are in the storage row and reach
-		// the wire today, but no client contracts on them.
-		"x-cleat-non-contract-note": "Properties marked x-cleat-non-contract are storage and topology " +
-			"fields: they exist because of how the engine stores or leases a row, not because a client " +
-			"contracts on them. They are documented as an interim measure; cleat#4935 replaces them with " +
-			"declared wire types, at which point the marking is removed.",
 		"components": map[string]any{
 			"schemas":         documentSchemas(resultSchemas),
 			"responses":       map[string]any{"Error": errorResponse()},

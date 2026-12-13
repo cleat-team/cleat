@@ -103,7 +103,7 @@ func (s *apiServer) handleGetPromise(w http.ResponseWriter, r *http.Request, id,
 				w.Header().Set("X-Run-Status", info.Status)
 			}
 		}
-		s.writeJSON(w, http.StatusOK, p)
+		s.writeJSON(w, http.StatusOK, promiseInfoWireFrom(p))
 	}
 	// finish re-reads the promise and answers with what it holds, after whatever ended the wait.
 	finish := func() {

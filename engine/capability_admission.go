@@ -42,9 +42,9 @@ const detailNoServedRow = "no worker in the pool has ever served this call; an i
 
 // MissingCapability is one unmet requirement.
 //
-// The json tags are load-bearing: the 422 body's missing_capabilities entries are these structs,
-// and a client reads id/code/detail. The plugin-dependency precedent's MissingPlugin has no tags
-// and leaks Go field names into the wire body (cleat#4935); this deliberately does not copy that.
+// The JSON tags declare the id, code and detail keys in the 422 response's
+// missing_capabilities entries. The plugin dependency check also declares
+// its missing_plugins keys (cleat#4935).
 type MissingCapability struct {
 	ID     string `json:"id"`
 	Code   string `json:"code"`

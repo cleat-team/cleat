@@ -1,8 +1,7 @@
 package main
 
-// The workflow-family wire components (cleat#4877, child C2): the shapes the
-// run surface returns, the mirror over the one engine storage type this family
-// serialises whole, and the request bodies the family decodes.
+// The workflow-family components describe the responses the run surface
+// serves and the request bodies it decodes.
 //
 // # Three kinds of component, and why they are registered differently
 //
@@ -50,12 +49,6 @@ package main
 // Idempotency-Key, and handleSignal and handleDeadLetterReprocess both do. The
 // two components below are documentation and a probe target, not the type the
 // handler marshals.
-//
-// # x-cleat-non-contract
-//
-// Nothing registered here is marked. engine.PromiseInfo carries no lease or
-// storage-only field: promise_id, promise_name, status, result, error_msg,
-// created_at and resolved_at are all things a client contracts on.
 
 import (
 	"time"
