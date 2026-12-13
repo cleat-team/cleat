@@ -49,7 +49,6 @@ docs/contributor/plugins/plugin-security.md	074_a_dropped_tenants_rows_go_with_i
 docs/contributor/plugins/plugin-security.md	077_every_entity_records_when_it_last_changed.sql
 docs/explanation/postgresql-schema.md	001_initial_schema.sql
 docs/explanation/postgresql-schema.md	077_a_plugin_policy_can_use_its_index.sql
-docs/explanation/postgresql-schema.md	migration 045
 docs/explanation/postgresql-schema.md	migration 052
 docs/explanation/postgresql-schema.md	migration 074
 docs/explanation/postgresql-schema.md	migration 075
@@ -162,7 +161,6 @@ engine/tag_tenant_key_test.go	migration 035
 engine/tenant_list.go	migration 023
 engine/tenant_secrets.go	migration 075
 engine/tenant_secrets.go	migration 081
-engine/testutil/migrations.go	migration 030
 engine/testutil/mssql_admin.go	075_the_admin_bypass_is_opt_in.sql
 engine/testutil/mssql_admin.go	migration 075
 engine/testutil/mssql_admin.go	migration 102
@@ -170,10 +168,8 @@ engine/testutil/mssql_admin.go	migration 103
 engine/testutil/mssql_admin.go	migrations/mssql/013
 engine/testutil/mssql_admin_replay_list_test.go	migrations/mssql/013
 engine/testutil/mssql_row_disappearance.go	migration 075
-engine/testutil/mysql_schema.go	migration 030
 engine/testutil/plugin_backend.go	migration 103
 engine/testutil/schema.go	migration 073
-engine/testutil/schema_source_guard_test.go	migration 030
 engine/the_baseline_creates_the_cluster_scoped_objects_test.go	migration 077
 engine/the_documented_tenant_coverage_is_measured_test.go	008_operator_api_keys.sql
 engine/the_in_flight_query_runs_as_the_bypass_role_test.go	migration 073
@@ -196,8 +192,6 @@ migration/minimum_server_version.go	077_a_plugin_policy_can_use_its_index.sql
 migration/minimum_server_version.go	migration 077
 migration/mssql_admin_role_test.go	migration 103
 migration/mssql_json_scalar_test.go	migration 103
-migration/mysql_event_columns_test.go	migration 030
-migration/mysql_event_columns_test.go	migrations/mysql/030
 migration/mysql_single_tenant_test.go	migration 038
 migration/mysql_single_tenant_test.go	migrations/mysql/038
 migration/runner.go	020_event_intent.sql

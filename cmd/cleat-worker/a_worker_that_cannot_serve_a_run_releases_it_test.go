@@ -194,6 +194,13 @@ func TestAFailedReleaseDoesNotFallBackToDestroyingTheRun(t *testing.T) {
 //   - that function has exactly one caller, and the call sits in the body of an
 //     if whose condition calls pluginCheckExhausted (what that returns is
 //     pinned by TestOnlyAStoredCountAtTheLimitEndsARun).
+//   - capability_check is the same shape (cleat#4946 slice 3c): released in
+//     setup.go's pre-flight, terminal only through
+//     failRunForCapabilityCheckExhausted, which has exactly one caller inside an
+//     if whose condition calls capabilityCheckExhausted. Without this the new
+//     release-and-fail path would sit outside the only guard that asserts a
+//     pre-flight release does not terminate a run -- the "condition that never
+//     decides anything" shape.
 //
 // An op passed as a CONSTANT, at package or function scope, counts the same as
 // the literal: the guard keys on meaning, not spelling. It does NOT see the
@@ -269,7 +276,7 @@ func TestNeitherPreflightCheckTerminatesTheRun(t *testing.T) {
 				candidates = append(append([]string{}, candidates...), stringConsts(enclosing)[a.Name]...)
 			}
 			for _, s := range candidates {
-				if s == "version_check" || s == "plugin_check" {
+				if s == "version_check" || s == "plugin_check" || s == "capability_check" {
 					return s
 				}
 			}
@@ -279,8 +286,9 @@ func TestNeitherPreflightCheckTerminatesTheRun(t *testing.T) {
 
 	type use struct{ file, enclosing, callee string }
 	usedBy := map[string][]use{}
-	var failCalls []string // file:line of each call to failRunForPluginCheckExhausted
-	gated := 0             // how many of them sit in the body of an if whose condition calls pluginCheckExhausted
+	// Terminal-write calls per bounded check, and how many of them are gated by that check's own exhausted predicate.
+	terminalCalls := map[string][]string{} // predicate name -> file:line of each call
+	gatedBy := map[string]int{}            // predicate name -> calls in the body of an if whose condition calls it
 
 	for i, f := range parsed {
 		var stack []ast.Node
@@ -311,9 +319,15 @@ func TestNeitherPreflightCheckTerminatesTheRun(t *testing.T) {
 					usedBy[op] = append(usedBy[op], use{names[i], enclosing, sel.Sel.Name})
 				}
 			}
-			if sel.Sel.Name == "failRunForPluginCheckExhausted" {
-				failCalls = append(failCalls, fset.Position(call.Pos()).String())
-				// The nearest enclosing IfStmt must call pluginCheckExhausted in its Cond, with this call in its Body (not its Else).
+			// Each bounded check's terminal write must be gated by its OWN exhausted predicate. The predicate names differ per check
+			// (pluginCheckExhausted, capabilityCheckExhausted), so a single fixed name here would let a second bounded check reuse the
+			// first's gate silently.
+			if predicate, ok := map[string]string{
+				"failRunForPluginCheckExhausted":     "pluginCheckExhausted",
+				"failRunForCapabilityCheckExhausted": "capabilityCheckExhausted",
+			}[sel.Sel.Name]; ok {
+				terminalCalls[predicate] = append(terminalCalls[predicate], fset.Position(call.Pos()).String())
+				// The nearest enclosing IfStmt must call the predicate in its Cond, with this call in its Body (not its Else).
 				for j := len(stack) - 2; j >= 0; j-- {
 					ifs, ok := stack[j].(*ast.IfStmt)
 					if !ok {
@@ -323,14 +337,14 @@ func TestNeitherPreflightCheckTerminatesTheRun(t *testing.T) {
 					calls := false
 					ast.Inspect(ifs.Cond, func(c ast.Node) bool {
 						if ce, ok := c.(*ast.CallExpr); ok {
-							if id, ok := ce.Fun.(*ast.Ident); ok && id.Name == "pluginCheckExhausted" {
+							if id, ok := ce.Fun.(*ast.Ident); ok && id.Name == predicate {
 								calls = true
 							}
 						}
 						return true
 					})
 					if inBody && calls {
-						gated++
+						gatedBy[predicate]++
 					}
 					break
 				}
@@ -373,11 +387,47 @@ func TestNeitherPreflightCheckTerminatesTheRun(t *testing.T) {
 			"This guard keys on that string. If the check was renamed, rename it here too -- do not delete the case, or cleat#1710 becomes unguarded silently.", "plugin_check")
 	}
 
-	// The bound gates the terminal write.
-	if len(failCalls) != 1 {
-		t.Errorf("failRunForPluginCheckExhausted is called %d times (%v), want exactly 1: the bounded exception to cleat#1710 has ONE entrance", len(failCalls), failCalls)
-	} else if gated != 1 {
-		t.Errorf("the call to failRunForPluginCheckExhausted at %s is not in the body of an if whose condition calls pluginCheckExhausted; "+
-			"a plugin_check failure that is not under the bound destroys work a sibling could have done (cleat#4857)", failCalls[0])
+	// capability_check: the release stays in setup.go, and the one bounded terminal write is the only other use.
+	releasedCap, terminalUses := 0, 0
+	for _, u := range usedBy["capability_check"] {
+		switch {
+		case u.callee == "releaseForAnotherWorker":
+			if u.file == "setup.go" {
+				releasedCap++
+			}
+		case u.callee == "writeTerminalFailure" && u.enclosing == "failRunForCapabilityCheckExhausted":
+			// the bounded exception (cleat#4946)
+			terminalUses++
+		default:
+			t.Errorf("%q is passed to %s in %s (%s); the only terminal write allowed to carry it is failRunForCapabilityCheckExhausted's, reached at the bound (cleat#4946).\n\n"+
+				"cleat#1710: the capability check fails on a WORKER-LOCAL fact, so until the stored count reaches the bound the run is released for a worker that serves it.",
+				"capability_check", u.callee, u.enclosing, u.file)
+		}
+	}
+	if releasedCap == 0 {
+		t.Errorf("no call in setup.go passes %q to releaseForAnotherWorker.\n\n"+
+			"This guard keys on that string. If the check was renamed, rename it here too -- do not delete the case, or cleat#1710 becomes unguarded silently.", "capability_check")
+	}
+	// The terminal write passes the op as a CONSTANT (opCapabilityCheck), so it is recognised only if opOf's vocabulary includes it. Zero
+	// here means the vocabulary gate no longer resolves it and this guard cannot see that use at all -- exactly the "condition that never
+	// decides anything" shape the gate exists to prevent. The release literal above is a BasicLit and is always recognised, so it cannot
+	// stand in for this check.
+	if terminalUses != 1 {
+		t.Errorf("failRunForCapabilityCheckExhausted's writeTerminalFailure call carries %q %d time(s), want 1; opOf's op vocabulary must resolve opCapabilityCheck, or the terminal write is outside this guard", "capability_check", terminalUses)
+	}
+
+	// Each bound gates its own terminal write.
+	for _, c := range []struct{ write, predicate, why string }{
+		{"failRunForPluginCheckExhausted", "pluginCheckExhausted",
+			"a plugin_check failure that is not under the bound destroys work a sibling could have done (cleat#4857)"},
+		{"failRunForCapabilityCheckExhausted", "capabilityCheckExhausted",
+			"a capability_check failure that is not under the bound destroys work a sibling could have done (cleat#4946)"},
+	} {
+		calls := terminalCalls[c.predicate]
+		if len(calls) != 1 {
+			t.Errorf("%s is called %d times (%v), want exactly 1: the bounded exception to cleat#1710 has ONE entrance", c.write, len(calls), calls)
+		} else if gatedBy[c.predicate] != 1 {
+			t.Errorf("the call to %s at %s is not in the body of an if whose condition calls %s; %s", c.write, calls[0], c.predicate, c.why)
+		}
 	}
 }

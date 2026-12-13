@@ -22,9 +22,9 @@ package testutil
 //   - MySQL had no connection to the shipped files whatsoever: mysql_schema.go
 //     was a second, hand-written schema, missing entire tables the shipped
 //     one has (tenants, tenant_roles, workflow_tags, workflow_routing,
-//     plugin_tables) and disagreeing on nullability for the three columns
-//     migration 030 exists to fix. Every MySQL test in the repo ran against a
-//     schema production never uses.
+//     plugin_tables) and disagreeing on nullability for the three event_history
+//     columns that migrations/mysql/001_schema.sql declares nullable. Every
+//     MySQL test in the repo ran against a schema production never uses.
 //
 // Routing every dialect through the same Runner the worker itself runs
 // removes the class rather than the individual instances: a new migration

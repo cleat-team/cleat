@@ -79,6 +79,7 @@ func TestMSSQLStore_ClaimWorkflow_Success(t *testing.T) {
 					"",         // pending_terminal_status
 					int64(0),   // write_failure_suspends
 					int64(0),   // plugin_check_releases
+					int64(0),   // capability_check_releases
 				},
 			},
 		},
@@ -109,6 +110,9 @@ func TestMSSQLStore_ClaimWorkflow_Success(t *testing.T) {
 	}
 	if wf.PluginCheckReleases == nil || *wf.PluginCheckReleases != 0 {
 		t.Errorf("the claim must read the plugin_check release count (cleat#4857): got %v, want a non-nil 0", wf.PluginCheckReleases)
+	}
+	if wf.CapabilityCheckReleases == nil || *wf.CapabilityCheckReleases != 0 {
+		t.Errorf("the claim must read the capability_check release count (cleat#4946): got %v, want a non-nil 0", wf.CapabilityCheckReleases)
 	}
 }
 

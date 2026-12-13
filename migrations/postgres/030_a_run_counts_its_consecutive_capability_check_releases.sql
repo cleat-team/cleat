@@ -1,0 +1,30 @@
+-- cleat#4946 slice 3c: a run counts the consecutive times a worker released it because the worker does not serve a capability the run's
+-- binary requires (the capability_check pre-flight), so that a run no worker in the pool can serve ends in a named failure instead of
+-- cycling for ever. This is the claim-time backstop behind the deploy admission check (design docs/design/tier-capabilities.md §9.9).
+--
+-- The column is written by exactly two statements, both under the claim's fence (assigned_to AND generation): ReleaseForCapabilityCheck
+-- releases the run and adds one in the SAME UPDATE, and ClearCapabilityCheckReleases sets it to 0
+-- (engine/capability_check_release_counter.go). The claim reads it (ClaimWorkflows and ClaimStickyWorkflows RETURN it). ReleaseWorkflow,
+-- the reapers, finalize_workflow_status and the claim never write it, which is how it survives the release: the value rides on the run's
+-- own row across the release and the next claim, whichever worker makes it.
+--
+-- Why workflow_leases and not workflow_instances: the lease row is the hot per-run row (assigned_to, generation, heartbeat_at and
+-- reclaim_count live there, 001_schema.sql), and the fence a write must hold is on it. The PostgreSQL column is the only copy; the
+-- migrations/mysql/028 and migrations/mssql/045 twins sit on workflow_instances because those dialects keep the fence there.
+--
+-- It is a column of its own rather than the shared plugin_check_releases counter: the two bounds are independent, and a claim that
+-- passes the capability check must not reset the plugin bound (or the reverse). Both are bigint and adjacent in the claim projections,
+-- which is exactly why the projections append this one LAST everywhere and engine/the_two_claim_counters_are_independent_test.go pins
+-- each field to its own value.
+--
+-- The change feed is unaffected: its PostgreSQL trigger is AFTER UPDATE OF status (016), so a write that touches only this column emits
+-- nothing, and the release already wrote status before this change.
+--
+-- Additive, no backfill: 0 is "no capability_check release in a row", which is what every existing run is.
+--
+-- Cost on a populated table (PostgreSQL 11 and later): a constant DEFAULT is stored in the catalog, so there is no table rewrite and no
+-- per-row work, the same statement shape as 027's.
+--
+-- Safe to run twice: ADD COLUMN IF NOT EXISTS.
+ALTER TABLE workflow_leases
+    ADD COLUMN IF NOT EXISTS capability_check_releases BIGINT NOT NULL DEFAULT 0;
