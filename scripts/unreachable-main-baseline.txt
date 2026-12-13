@@ -3,5 +3,4 @@ cmd/cleat-worker	Worker.DrainComplete
 cmd/cleat-worker	Worker.waitForDB
 cmd/cleat-worker	baseDSNFromDSN
 cmd/cleat-worker	healthTracker.maxAge
-cmd/cleat-worker	registerRequest
 cmd/cleatctl	printCheckDBUsage
