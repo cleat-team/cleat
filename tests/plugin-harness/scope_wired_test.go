@@ -128,7 +128,7 @@ func TestACompiledGoWorkflowActuallyReachesTheHostForScope(t *testing.T) {
 
 	var acquired []string
 	for _, rec := range history {
-		if rec.EventType == engine.EventTypeScopeAcquired {
+		if rec.EventType == wasmtest.EventType(engine.EventTypeScopeAcquired) {
 			acquired = append(acquired, rec.ScopeKey)
 		}
 	}

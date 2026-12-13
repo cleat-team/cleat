@@ -1,0 +1,13 @@
+(module
+  (import "env" "cleat_call"     (func $call     (param i32 i32 i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "cleat_complete" (func $complete (param i32 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 1024) "catalog")
+  (data (i32.const 1040) "LookupItem")
+  (data (i32.const 1056) "{}")
+  (data (i32.const 2048) "\"ok\"")
+  (func (export "run") (param i32 i32 i32 i32) (result i64)
+    (drop (call $call (i32.const 1024) (i32.const 7) (i32.const 1040) (i32.const 10)
+                      (i32.const 1056) (i32.const 2) (i32.const 4096) (i32.const 4096)))
+    (drop (call $complete (i32.const 0) (i32.const 2048) (i32.const 4)))
+    (i64.const 0)))

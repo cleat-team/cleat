@@ -11,22 +11,24 @@
 //
 //	    // Compile workflow source to WASM.
 //	    wasmBytes := env.BuildWasm(t, "testdata/myworkflow")
-//	    // Or compile using the cleat build pipeline:
-//	    //   wasmBytes := env.BuildCleat(t, "testdata/myworkflow", "entry_point")
 //
 //	    // Execute the workflow.
 //	    result, history, err := env.Execute(t, wasmBytes, "entry_point", `{"key":"val"}`)
 //	    if err != nil { t.Fatal(err) }
 //
+//	    for _, event := range history {
+//	        t.Log(event.Step, event.EventType, event.Service, event.Op)
+//	    }
+//
 //	    // Replay from the recorded history.
-//	    result2, _, err := env.Replay(t, wasmBytes, "entry_point", `{"key":"val"}`, history)
+//	    result2, err := env.Replay(t, wasmBytes, "entry_point", `{"key":"val"}`, history)
 //	    if err != nil { t.Fatal(err) }
 //	    if result != result2 { t.Error("replay mismatch") }
 //	}
 //
 // Build tag note: This package compiles on all platforms but requires the
-// `go` binary in PATH for WASM compilation. Tests using BuildWasm or
-// BuildCleat should be gated with `testing.Short()` so they are excluded
+// TinyGo in PATH for WASM compilation. Tests using BuildWasm
+// should be gated with `testing.Short()` so they are excluded
 // from `go test ./... -short`.
 package wasmtest
 
@@ -50,7 +52,10 @@ import (
 // In-memory store implementations
 // ---------------------------------------------------------------------------
 
-// InMemorySignalStore implements engine.SignalStore with in-memory maps.
+// InMemorySignalStore stores signals in memory for the engine.
+//
+// Non-contract extension for advanced use at the database tier.
+// It has no SDK stability guarantee.
 type InMemorySignalStore struct {
 	mu        sync.Mutex
 	nextID    int64
@@ -144,7 +149,10 @@ func (s *InMemorySignalStore) ClearCancelled(workflowID string) {
 	delete(s.cancelled, workflowID)
 }
 
-// InMemoryPromiseStore implements engine.PromiseStore with an in-memory map.
+// InMemoryPromiseStore stores promises in memory for the engine.
+//
+// Non-contract extension for advanced use at the database tier.
+// It has no SDK stability guarantee.
 type InMemoryPromiseStore struct {
 	mu       sync.Mutex
 	promises map[string]*promiseState // promiseID -> state
@@ -201,10 +209,13 @@ func (s *InMemoryPromiseStore) GetPromise(_ context.Context, _, promiseID string
 	return ps.status, ps.result, ps.errMsg, nil
 }
 
-// InMemoryChildWorkflowStore implements engine.ChildWorkflowStore with an
-// in-memory map. Child workflows are simulated: StartChildWorkflow records
-// the invocation with a generated run ID and stores the input; GetChildResult
-// returns the pre-configured result immediately (simulating instant completion).
+// InMemoryChildWorkflowStore stores child workflow state in memory for the engine.
+//
+// StartChildWorkflow records the input and assigns a run ID. GetChildResult
+// returns the configured outcome immediately to simulate instant completion.
+//
+// Non-contract extension for advanced use at the database tier.
+// It has no SDK stability guarantee.
 type InMemoryChildWorkflowStore struct {
 	mu sync.Mutex
 	// childResults maps runID -> JSON result
@@ -318,7 +329,7 @@ func (s *InMemoryChildWorkflowStore) StartChildWorkflowAtomic(_ context.Context,
 	return s.StartChildWorkflow(context.Background(), parentID, defName, inputJSON, defVersion, parentClosePolicy, priority)
 }
 
-// GetChildResult implements engine.ChildWorkflowStore.
+// GetChildResult returns the child's outcome for a run ID.
 //
 // A registered child ERROR is now reported as a completed-and-failed outcome
 // rather than as a returned error. It used to come back as
@@ -339,7 +350,7 @@ func (s *InMemoryChildWorkflowStore) GetChildResult(_ context.Context, runID str
 	return engine.ChildOutcome{}, nil
 }
 
-// GetChildCompletedAtMs implements engine.ChildWorkflowStore.
+// GetChildCompletedAtMs returns the completion time for a known child.
 //
 // This store completes a child synchronously when it is registered, before the
 // parent runs a step -- so any child it knows about was already complete at
@@ -363,14 +374,15 @@ func (s *InMemoryChildWorkflowStore) GetChildCompletedAtMs(_ context.Context, ru
 	return 0, false, nil
 }
 
-// ResolveVersionByTag implements engine.ChildWorkflowStore.
-// In-memory stores have no tags, so this always returns an error.
+// ResolveVersionByTag always returns an error because the in-memory store has no tags.
 func (s *InMemoryChildWorkflowStore) ResolveVersionByTag(_ context.Context, workflowName, tag string) (int, error) {
 	return 0, fmt.Errorf("ResolveVersionByTag: tag %q not found for workflow %s", tag, workflowName)
 }
 
-// InMemoryConcurrencyKeyStore implements engine.ConcurrencyKeyStore with an
-// in-memory map.
+// InMemoryConcurrencyKeyStore stores concurrency keys in memory for the engine.
+//
+// Non-contract extension for advanced use at the database tier.
+// It has no SDK stability guarantee.
 type InMemoryConcurrencyKeyStore struct {
 	mu   sync.Mutex
 	keys map[string]concurrencyKeyEntry
@@ -425,7 +437,10 @@ func (s *InMemoryConcurrencyKeyStore) ReleaseConcurrencyKey(_ context.Context, k
 	return true, nil
 }
 
-// TestWorkflowState implements engine.WorkflowState for testing.
+// TestWorkflowState provides in-memory workflow state for the engine.
+//
+// Non-contract extension for advanced use at the database tier.
+// It has no SDK stability guarantee.
 type TestWorkflowState struct {
 	VersionVal    int
 	MinVersionVal int
@@ -450,7 +465,7 @@ func (s *TestWorkflowState) ChildVersion(name string) (int, bool) {
 	return v, ok
 }
 
-// mockCaller implements engine.ServiceCaller and records all calls made.
+// mockCaller records engine service calls for the non-contract Caller accessor.
 type mockCaller struct {
 	mu    sync.Mutex
 	Calls []engine.EventRecord
@@ -543,11 +558,16 @@ type WasmTestEnv struct {
 
 	pluginRegistry *engine.PluginRegistry
 
-	SignalStore        *InMemorySignalStore
-	PromiseStore       *InMemoryPromiseStore
+	// SignalStore is non-contract. See the type documentation.
+	SignalStore *InMemorySignalStore
+	// PromiseStore is non-contract. See the type documentation.
+	PromiseStore *InMemoryPromiseStore
+	// ChildWorkflowStore is non-contract. See the type documentation.
 	ChildWorkflowStore *InMemoryChildWorkflowStore
-	ConcurrencyStore   *InMemoryConcurrencyKeyStore
-	WorkflowState      *TestWorkflowState
+	// ConcurrencyStore is non-contract. See the type documentation.
+	ConcurrencyStore *InMemoryConcurrencyKeyStore
+	// WorkflowState is non-contract. See the type documentation.
+	WorkflowState *TestWorkflowState
 
 	// WorkflowID is the workflow instance ID used for this env.
 	WorkflowID string
@@ -604,6 +624,9 @@ func (e *WasmTestEnv) callCtx() (context.Context, context.CancelFunc) {
 }
 
 // WithPluginRegistry sets the plugin registry for plugin host function dispatch.
+//
+// Non-contract extension for advanced use at the database tier.
+// It has no SDK stability guarantee.
 func WithPluginRegistry(pr *engine.PluginRegistry) WasmTestEnvOption {
 	return func(e *WasmTestEnv) { e.pluginRegistry = pr }
 }
@@ -662,16 +685,25 @@ func NewWasmTestEnv(t *testing.T, opts ...WasmTestEnvOption) *WasmTestEnv {
 
 // H returns the underlying Engine for direct access (e.g., to set up
 // additional options not exposed by WasmTestEnv).
+//
+// Non-contract extension for advanced use at the database tier.
+// It has no SDK stability guarantee.
 func (e *WasmTestEnv) H() *engine.Engine {
 	return e.engine
 }
 
 // Runtime returns the underlying Runtime.
+//
+// Non-contract extension for advanced use at the database tier.
+// It has no SDK stability guarantee.
 func (e *WasmTestEnv) Runtime() *engine.Runtime {
 	return e.rt
 }
 
 // Caller returns the mock caller for inspecting recorded calls.
+//
+// Non-contract debugging hook. The caller and its Calls field have no SDK
+// stability guarantee.
 func (e *WasmTestEnv) Caller() *mockCaller {
 	return e.caller
 }
@@ -746,7 +778,7 @@ func (e *WasmTestEnv) BuildWasm(t *testing.T, pkgPath string) []byte {
 
 // Execute runs a fresh workflow execution and returns the result, event
 // history, and any error.
-func (e *WasmTestEnv) Execute(t *testing.T, wasmBytes []byte, entryPoint string, inputJSON string) (string, []engine.EventRecord, error) {
+func (e *WasmTestEnv) Execute(t *testing.T, wasmBytes []byte, entryPoint string, inputJSON string) (string, []Event, error) {
 	t.Helper()
 
 	ctx, cancel := e.callCtx()
@@ -757,19 +789,18 @@ func (e *WasmTestEnv) Execute(t *testing.T, wasmBytes []byte, entryPoint string,
 	}
 	if suspended != nil {
 		t.Logf("wasmtest: workflow suspended: %s", suspended.Reason)
-		return result, history, nil
 	}
-	return result, history, nil
+	return result, eventsFromEngine(history), nil
 }
 
-// Replay replays a workflow from existing event history and returns the
+// Replay replays a workflow from event history recorded by Execute and returns the
 // result and any divergence error.
-func (e *WasmTestEnv) Replay(t *testing.T, wasmBytes []byte, entryPoint string, inputJSON string, history []engine.EventRecord) (string, error) {
+func (e *WasmTestEnv) Replay(t *testing.T, wasmBytes []byte, entryPoint string, inputJSON string, history []Event) (string, error) {
 	t.Helper()
 
 	ctx, cancel := e.callCtx()
 	defer cancel()
-	result, _, suspended, _, _, err := e.engine.Replay(ctx, wasmBytes, entryPoint, json.RawMessage(inputJSON), history)
+	result, _, suspended, _, _, err := e.engine.Replay(ctx, wasmBytes, entryPoint, json.RawMessage(inputJSON), eventsToEngine(history))
 	if err != nil {
 		return "", fmt.Errorf("wasmtest: Replay: %w", err)
 	}
