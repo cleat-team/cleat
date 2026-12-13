@@ -223,9 +223,9 @@ check_negative() { # <label> <tsconfig> <route> [required-field]
   out="$(compile "$label" "$cfg")"
   case "$out" in
     typeerror)
+      # grep -qF: the field is a FIXED string, not a pattern.
       if [[ -z "$field" ]]; then
         echo "    ok (rejected, as required)"
-      # grep -qF: the field is a FIXED string, not a pattern.
       elif grep -qF "$field" "$WORK/$label.out"; then
         echo "    ok (rejected on $field, as required)"
       else
