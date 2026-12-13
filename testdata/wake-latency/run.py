@@ -248,7 +248,9 @@ class Bench:
             if line.startswith("cleat_resident_refusals_total{"):
                 reason = re.search(r'reason="([^"]+)"', line)[1]
                 refusals[reason] = refusals.get(reason, 0) + int(float(line.split()[-1]))
-        return {"held": int(runs), "charged_bytes": int(charge), "refusals": refusals}
+        rechecks = common.metric_sum(metrics, "cleat_resident_rechecks_total")[1]
+        return {"held": int(runs), "charged_bytes": int(charge), "refusals": refusals,
+                "rechecks": int(rechecks) if rechecks is not None else None}
 
 
 def run_starts(b, cell, n, samples):
@@ -493,8 +495,10 @@ def run_capacity(b, cell, row, requested):
     start = time.monotonic()
     x0 = common.pg_stat(b.worker.c, b.worker.db)[0]
     while True:
-        row["samples"].append(capacity_reading(b, pprof))
-        if time.monotonic() - start >= duration:
+        sample = capacity_reading(b, pprof)
+        sample["elapsed_s"] = time.monotonic() - start
+        row["samples"].append(sample)
+        if sample["elapsed_s"] >= duration:
             break
         time.sleep(2)
     x1 = common.pg_stat(b.worker.c, b.worker.db)[0]

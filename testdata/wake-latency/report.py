@@ -33,8 +33,18 @@ def verdict(row):
             if "bracket_ms" in s and (s["bracket_ms"] < 0 or
                     not math.isclose(s["ms"] - s["lower_ms"], s["bracket_ms"], abs_tol=1e-6)):
                 raise ValueError(f"{row['cell']}: invalid HTTP bracket")
-    elif max(s["held"] for s in samples) != row["expected_held"] or not row["drained"]:
-        raise ValueError(f"{row['cell']}: plateau mismatch or holds did not drain")
+    elif row["kind"] == "capacity":
+        held = [s["held"] for s in samples]
+        expected = row["expected_held"]
+        if (max(held) != expected or statistics.median(held) < expected - max(1, expected // 20)
+                or not row["drained"] or row["asked"] < expected):
+            raise ValueError(f"{row['cell']}: plateau mismatch or holds did not drain")
+        expected_reason = row["expected_refusal"]
+        reasons = {reason for reason, value in row["refusal_deltas"].items() if value > 0}
+        if reasons != ({expected_reason} if expected_reason else set()):
+            raise ValueError(f"{row['cell']}: refusal reasons mismatch")
+    else:
+        raise ValueError(f"{row['cell']}: unknown row kind")
     return "MEASURED"
 
 
@@ -55,8 +65,8 @@ def render(rows):
         values = [s["ms"] for s in samples]
         print(f"| {row['cell']} | {len(values)} | {summary(values)} | {bounds} | {values[0]:.1f} / {values[-1]:.1f} |")
     print()
-    print("| MEASURED capacity cell | Asked | Held min / median / max | RSS median MiB | Threads median | Goroutines median | DB connections max | DB commits/s | Probe ms | Refusals |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    print("| MEASURED capacity cell | Asked | Held min / median / max | RSS median MiB | Threads median | Goroutines median | DB connections max | DB commits/s | Resident rechecks/s | Probe ms | Refusals |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for row in measured:
         if row["kind"] != "capacity":
             continue
@@ -66,9 +76,13 @@ def render(rows):
                                     for k in ("rss_kib", "threads", "goroutines"))
         db = max(sum(int(line.rsplit("|", 1)[1]) for line in s["pg_activity"].splitlines()) for s in samples)
         rate = row["postgres_commits"] / row["observation_s"]
+        first, last = samples[0], samples[-1]
+        rechecks = "—"
+        if first.get("rechecks") is not None and last.get("rechecks") is not None:
+            rechecks = f"{(last['rechecks'] - first['rechecks']) / (last['elapsed_s'] - first['elapsed_s']):.1f}"
         refusals = ", ".join(f"{key}={value}" for key, value in row["refusal_deltas"].items()) or "0"
         print(f"| {row['cell']} | {row['asked']} | {min(held)} / {statistics.median(held):g} / {max(held)} "
-              f"| {rss/1024:.1f} | {threads:g} | {goroutines:g} | {db} | {rate:.1f} | {row['probe_ms']:.1f} | {refusals} |")
+              f"| {rss/1024:.1f} | {threads:g} | {goroutines:g} | {db} | {rate:.1f} | {rechecks} | {row['probe_ms']:.1f} | {refusals} |")
     if missing:
         print()
         print("| UNMEASURED cell | Samples retained for inspection | Reason |")
@@ -95,6 +109,16 @@ def self_test():
             assert reason in str(exc), str(exc)
         else:
             raise AssertionError(f"expected {reason}")
+    capacity = {"cell": "capacity", "kind": "capacity", "status": "ok", "reasons": [],
+                "samples": [{"held": 32}], "expected_held": 32, "asked": 48, "drained": True,
+                "expected_refusal": "count", "refusal_deltas": {"count": 16}}
+    assert verdict(capacity) == "MEASURED"
+    try:
+        verdict(dict(capacity, refusal_deltas={"window": 16}))
+    except ValueError as exc:
+        assert "refusal reasons mismatch" in str(exc)
+    else:
+        raise AssertionError("expected refusal reasons mismatch")
     print("wake report self-test passed")
 
 
