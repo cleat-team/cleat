@@ -150,8 +150,14 @@ for c in scripts/openapi-client-check/tsconfig.*.json; do
   b="$(basename "$c")"
   # Anchored to the invocation lines, so a config named in a comment does not
   # count as wired. The loose form would pass on this script's own `cp` glob.
-  grep -E '^check_(positive|negative) ' scripts/run-openapi-client-check.sh |
-    grep -qF "$b" ||
+  # awk rather than `grep ... | grep -q`: under `set -o pipefail` a `grep -q`
+  # that matches early closes the pipe, the writer dies of SIGPIPE, and the
+  # pipeline reports 141 -- measured on a 200k-line input, and silent only
+  # because this file is short today.
+  awk -v b="$b" '
+    $1 == "check_positive" || $1 == "check_negative" { if (index($0, b)) found = 1 }
+    END { exit(found ? 0 : 1) }
+  ' scripts/run-openapi-client-check.sh ||
     unmeasured "tsconfig $b is named by no compile call in this script"
 done
 
