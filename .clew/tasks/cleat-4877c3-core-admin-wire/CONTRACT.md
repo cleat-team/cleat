@@ -1,0 +1,44 @@
+**Parent:** cleat-4877c-wire-schemas
+
+Binding parent contract: task_state `cleat-4877c-wire-schemas` CONTRACT.md. Standing rules: **no route, response, status or body change** — the wire shapes must match what the handlers serialise today, field for field; public wording; `Closes nothing.`; `Refs #4877`, `Refs #4935`; `no-changelog: <reason>` (the single fragment is carried by the parent's closing child); `make wasmtime-archive` first in a fresh worktree; every number labelled with its date and re-derivation command.
+
+## Goal
+
+Every operation served by the `routes_core.go` entries the foundation child did not cover (infrastructure, worker-level admin routes, keys, tenant policy, schedules, definitions, libraries, the OpenAPI document, and the seven engine-installed version routes) carries a request and response schema from declared components.
+
+## Files
+
+- New: `cmd/cleat-worker/wire_core.go` (components + `init()` registrations + tag-test rows), `cmd/cleat-worker/wire_core_test.go`.
+- Edit: `routes_core.go` (the slots), `health.go`, `api_keys.go`, `api_tenant_policy.go`, `api_admin_*.go` (type extraction only — identical JSON), `server.go` ONLY in three disjoint regions: the drain handler (`:749`), `defResponse` (`:3447`), the schedule-create reply (`:3335`), and `openapi.go` (the `GET /api/openapi.json` slot only).
+- Do NOT touch: `routes_workflows.go`, `wire_workflows.go`, `wire_schema.go`, `wire_types.go`, `openapi_test.go`, the `/api/plugins` exclusion entry, any handler behaviour beyond moving an anonymous struct to a named wire type with identical field order, tags and bytes.
+
+## Response dispositions (every shape in the family, named)
+
+- **Reuse declared wire types ($ref; no mirror, no tag row)**: `GET /api/admin/capabilities` -> `contract.ServedAdvertisement` (register it as a component — it is already the declared wire shape; do not mirror it); `GET /api/admin/tenants/{tenant}/drop-plan` -> `tenantdrop.Plan` (+ its nested row-count/retained-table shapes); `POST /api/admin/retention/sweep` -> `retentionSweepResult`; `GET`/`POST /api/keys` -> `tenantKeyJSON` (+ `OnBehalfWire`); `POST /api/admin/tenants` -> `provisionTenantResponse`.
+- **Engine-mirror components (tag-test rows via `registerMirror`)**: `ScheduleWire` (`engine.Schedule`) -> `GET /api/schedules` (array); `WorkflowDefWire` (`engine.WorkflowDef`) -> `GET /api/versions/{name}` (array); `InstalledLibraryWire` (`engine.InstalledLibrary`) -> `GET /api/library-installs` (array); `InstallLibraryResultWire` + `InstalledLibraryMemberWire` (`engine.InstallLibraryResult`) -> `POST /api/libraries/{library}/install`; `LibraryBundleSummaryWire` + `LibraryMemberSummaryWire` (`engine.LibraryBundleSummary`) -> `GET /api/libraries` (array); `VersionMetricsSummaryWire` + `VersionMetricsWire` (`engine.VersionMetricsSummary`) -> `GET /api/versions`; `StaleVersionAlertWire` (`engine.StaleVersionAlert`) -> `GET /api/versions/stale` (array); `GCResultWire` (`engine.GCResult`) -> `POST /api/versions/gc`; `WorkflowMemoryStatsWire` (`engine.WorkflowMemoryStats`) -> the `memory` property of the definitions list item (nested, optional).
+- **`GCResultWire` is the untagged trap**: `engine.GCResult` has NO json tags (`engine/version_gc.go:52`), so the wire keys are the Go field names, and `Errors []error` marshals to an array of empty objects (measured 2026-12-12: `{"VersionsRemoved":2,"VersionsSkipped":1,"Errors":[{}]}`). Do NOT rename the fields to snake_case; the honest schema is `array of {}` for Errors, and the comparison row compares Go field names, not tags.
+- **Extracted from handlers (the handler uses the named type; identical JSON)**: `HealthWire` `{ok,degraded?,reason?,reasons?}` (`publicBody`, `health.go:171`) -> `/livez`, `/readyz`, `/healthz`; `AdminHealthWire` (+`AdminHealthDatabaseWire`, `AdminHealthSchemaWire`) (`health.go:236`) -> `GET /api/admin/health`; `KeyListWire`/`MintKeyReplyWire`/`RevokeKeyReplyWire` (`api_keys.go:138,238,284`); `TenantPolicyWire` (+`TenantPolicyBoundsWire`) (`api_tenant_policy.go:60`); the tenant-tail and admin-instance replies in `api_admin_*.go`: `ConfirmTenantReplyWire`, `SuspendTenantReplyWire`, `RecoveryKeyReplyWire`, `DropTenantReplyWire` (+`AuditChainWire`), `TombstoneDeleteReplyWire` (+`TombstoneWire`), `ResolveStepReplyWire` `{status,step,resolved_by}`.
+- **Extracted from your three `server.go` regions**: `DrainStatusWire` `{draining,in_flight,complete?}` -> `GET /api/admin/drain`; `POST /api/admin/drain` (202, no `complete` — describe, do not hand-copy codes); `WorkflowDefSummaryWire` (`defResponse`, `:3447`) -> `GET /api/definitions` (array); `ScheduleCreateReplyWire` `{status,idempotent_replay}` -> `POST /api/schedules`.
+- **Reuse the foundation's `StatusReplyWire`** wherever the reply is exactly `{status}` — versions deprecate/restore/purge, admin force-complete/force-fail/re-replay, the bare-tenant DELETE and the six tenant lifecycle tails — verifying each handler's actual reply before sharing; a reply with more fields gets its own component.
+- **Hand-declared, with the comment saying it has no mechanical guard**: `MetricsText` (`GET /metrics`, `text/plain`, `type:string`); `OpenAPIDocumentWire` (`GET /api/openapi.json`, `type:object`).
+- **Two success variants documented, not flattened** (`anyOf` + description, as child C2 does): `POST /api/definitions` (201 created via `CreateDefinitionReplyWire` `{name,version,plugin_deps,created}` / 200 unchanged via `UnchangedReplyWire` `{status,name,version,source_digest?}`), `POST /api/admin/tenants` (201 created / 200 replayed), `POST /api/admin/retention/sweep` (200/207).
+- **Recorded decision on the parent contract's `PluginInfo`**: `/api/plugins` is an `x-cleat-excluded` exclusion entry (`routes_core.go:556`, `routes.go:172`), so `PluginInfo` has NO document slot. Do NOT declare an unused component — the deadcode guard would flag it. Record this in the PR body as the disposition of the parent contract's `PluginInfo` line (the parent contract names it among the mirrors; the tree does not give it an operation).
+
+## Request mirrors (explicit requiredness)
+
+`cleat:"required"` per what the endpoint ENFORCES, measured from the handler's validation — never from `omitempty`. Already-declared types get the tags added, not mirrored: `createDefRequest`, `mintKeyRequest`, `tenantPolicyWriteRequest`, `provisionTenantRequest`, `recoveryKeyRequest`. New mirrors: install library, schedule create, retention sweep, confirm tenant, force-complete, force-fail, re-replay, resolve-step. Do NOT mark request mirrors `x-cleat-non-contract` — they are client-authored; do not let the tag leak into request schemas.
+
+## Acceptance
+
+- Byte-identity: for each type extraction, `GET /api/definitions` and the version routes decode-and-compare identical before and after (a fixture decode-and-compare test, or the existing handler tests green — state which you relied on).
+- Mutations recorded, each red FOR THE STATED REASON, restored, verified by content, unmutated green run after:
+  (i) remove one required field from a request mirror -> the affected endpoint's test/assertion fails for that reason;
+  (ii) break one `$ref` -> the foundation's ref walk names it.
+- `scripts/run-openapi-client-check.sh` exits 0.
+- PR body: `Closes nothing.`; `Refs #4877`, `Refs #4935`; `no-changelog:` with the reason; the `PluginInfo` disposition above; the `GCResult` untagged note; the #4935 ordering deviation (implementation-boundary.md gap row 1 :687 prescribes the wire types 'land before #4877 documents them'; this task documents first and marks storage/topology fields non-contract as the interim — a deviation, not a permission).
+- In the PR body, enumerate your family's inventory operations (`go test ./cmd/cleat-worker/ -run TestTheRouteInventoryIsWellFormed -count=1 -v`) and confirm your slots account for every non-dynamic operation in your entries — a one-time verification, not a published census.
+
+## Coupling
+
+- `cleat-4877c1-schema-foundation`: **TIGHT** — you consume its emitter, registries, ref walk, and the `StatusReplyWire` type. Edge required (parents).
+- `cleat-4877c2-workflow-wire`: **TIGHT, runs side by side** — both children edit `server.go`, in DISJOINT handler regions: C2's are the workflow-family handlers (signal `:442`/`:1987`/`:1640`, cancel `:2092`, routing `:2261`/`:2326`, tags `:2485`, allowed-signals `:2802`/`:2845`, update `:3151`, query-state and DAG); yours are drain (`:749`), `defResponse` (`:3447`) and schedule-create (`:3335`). No shared type, no shared list; a textual merge conflict, if one appears, is mechanical. Side-by-side is safe on that basis.
