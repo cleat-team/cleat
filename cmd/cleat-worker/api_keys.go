@@ -110,16 +110,12 @@ func (s *apiServer) keyCaller(w http.ResponseWriter, r *http.Request) (uuid.UUID
 }
 
 // handleKeys serves the collection: GET lists, POST mints.
+//
+// A method walk. The method is checked BEFORE any authentication, and the miss
+// carries Allow: GET, POST -- both unchanged, and the Allow value is declared on
+// the route so well-formedness can check it against the operations.
 func (s *apiServer) handleKeys(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		s.handleListKeys(w, r)
-	case http.MethodPost:
-		s.handleMintKey(w, r)
-	default:
-		w.Header().Set("Allow", "GET, POST")
-		s.writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-	}
+	s.walkMethod(keysRoute, w, r)
 }
 
 func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {

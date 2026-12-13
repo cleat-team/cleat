@@ -9,31 +9,16 @@ import (
 )
 
 // handleInstancesRoutes routes /api/instances/* requests.
+//
+// An empty remainder is a 400 here, not a list: this family has no collection,
+// and that answer is preserved rather than folded into the walk's 404.
 func (s *apiServer) handleInstancesRoutes(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/api/instances/")
+	path := strings.TrimPrefix(r.URL.Path, instancesSubtreeRoute.pattern)
 	if path == "" || path == "/" {
 		s.writeError(w, 400, "bad request")
 		return
 	}
-
-	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(parts) < 1 {
-		s.writeError(w, 400, "bad request")
-		return
-	}
-
-	id := parts[0]
-
-	switch {
-	case len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodGet:
-		s.handleGetInstanceEvents(w, r, id)
-	case len(parts) == 2 && parts[1] == "state" && r.Method == http.MethodGet:
-		s.handleGetInstanceState(w, r, id)
-	case len(parts) == 1 && r.Method == http.MethodGet:
-		s.handleGetInstanceState(w, r, id)
-	default:
-		s.writeError(w, 404, "not found")
-	}
+	s.walkFamily(instancesSubtreeRoute, w, r, path, nil)
 }
 
 // handleGetInstanceEvents returns paginated event history for a workflow instance.

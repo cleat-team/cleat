@@ -2,12 +2,8 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"regexp"
-	"sort"
 	"strings"
 	"testing"
 
@@ -65,45 +61,85 @@ type externalRoute struct {
 	body string
 }
 
-// everyWorkflowRoute drives handleWorkflows (server.go).
-var everyWorkflowRoute = []externalRoute{
-	{"handleChangeFeed", "read the change feed", http.MethodGet, "/api/workflows/changes?def_name=DEF&after=latest", false, ""},
-	{"handleGetWorkflow", "get a run", http.MethodGet, "/api/workflows/RUN", false, ""},
-	{"handleStartWorkflow", "start a definition", http.MethodPost, "/api/workflows/DEF/start", false, ""},
-	{"handleSignal", "signal a run", http.MethodPost, "/api/workflows/RUN/signal", false, `{"signal_name":"s"}`},
-	{"handleCancel", "cancel a run", http.MethodPost, "/api/workflows/RUN/cancel", false, ""},
-	{"handleWorkflowRetry", "retry a run", http.MethodPost, "/api/workflows/RUN/retry", false, ""},
-	{"handleGetTerminalRun", "terminal run", http.MethodGet, "/api/workflows/RUN/terminal", false, ""},
-	{"handleGetHistory", "run history", http.MethodGet, "/api/workflows/RUN/history", false, ""},
-	{"handleStreamWorkflow", "stream a run", http.MethodGet, "/api/workflows/RUN/stream", false, ""},
-	{"handleGetQueryState", "read query state", http.MethodGet, "/api/workflows/RUN/query?key=k", false, ""},
-	{"handleGetDAG", "read the DAG", http.MethodGet, "/api/workflows/RUN/dag", false, ""},
-	{"handleListPromises", "list promises", http.MethodGet, "/api/workflows/RUN/promises", false, ""},
-	{"handleGetPromise", "read a promise", http.MethodGet, "/api/workflows/RUN/promises/P", false, ""},
-	{"handleResolvePromise", "resolve a promise", http.MethodPost, "/api/workflows/RUN/promises/P/resolve", false, `{"result":"r"}`},
-	{"handleRejectPromise", "reject a promise", http.MethodPost, "/api/workflows/RUN/promises/P/reject", false, `{"reason":"r"}`},
-	{"handleListRoutingRules", "list routing rules", http.MethodGet, "/api/workflows/DEF/routing", false, ""},
-	{"handleSetRoutingRule", "set a routing rule", http.MethodPost, "/api/workflows/DEF/routing", false, `{"target_version":1,"weight":1}`},
-	{"handleRemoveRoutingRule", "remove a routing rule", http.MethodDelete, "/api/workflows/DEF/routing/RID", false, ""},
-	{"handleListWorkflowTags", "list tags", http.MethodGet, "/api/workflows/DEF/tags", false, ""},
-	{"handleSetWorkflowTag", "set a tag", http.MethodPut, "/api/workflows/DEF/tags", false, `{"tag":"t","version":1}`},
-	{"handleRemoveWorkflowTag", "remove a tag", http.MethodDelete, "/api/workflows/DEF/tags/T", false, ""},
-	{"handleGetAllowedSignals", "read allowed signals", http.MethodGet, "/api/workflows/RUN/allowed-signals", false, ""},
-	{"handleSetAllowedSignals", "write allowed signals", http.MethodPut, "/api/workflows/RUN/allowed-signals", false, `{"allowed_signals":["*"]}`},
-	{"handleWorkflowUpdate", "update a run", http.MethodPost, "/api/workflows/RUN/update/U", false, ""},
-	// The list is reached through the same entry point: handleWorkflows strips
-	// the prefix and delegates an empty remainder here, which is what the mux
-	// does for /api/workflows too.
-	{"handleWorkflowsList", "list runs", http.MethodGet, "/api/workflows/", true, ""},
+// externalRouteFixture carries what the route inventory does not: the human name
+// a subtest displays (which routesThatAnswerAStoreError, in another test file,
+// also keys on) and a request each operation ACCEPTS, so the refusal comparison
+// below reaches the existence question rather than stopping at body validation.
+// An empty body makes several routes answer 400 before they ever ask whether the
+// target exists, and the comparison would then be about this fixture rather than
+// about the guard. Keyed by "METHOD template"; "" is a supported empty body.
+//
+// TestTheExternalRouteFixtureCoversEveryFamilyOperation checks this map against
+// the inventory in BOTH directions, so a newly inventoried operation cannot be
+// driven here with an accidental empty body, and an entry here cannot outlive
+// the operation it describes.
+var externalRouteFixture = map[string]struct{ name, body string }{
+	"GET /api/workflows/changes":                             {"read the change feed", ""},
+	"GET /api/workflows/{id}":                                {"get a run", ""},
+	"POST /api/workflows/{name}/start":                       {"start a definition", ""},
+	"POST /api/workflows/{id}/signal":                        {"signal a run", `{"signal_name":"s"}`},
+	"POST /api/workflows/{id}/cancel":                        {"cancel a run", ""},
+	"POST /api/workflows/{id}/retry":                         {"retry a run", ""},
+	"GET /api/workflows/{id}/terminal":                       {"terminal run", ""},
+	"GET /api/workflows/{id}/history":                        {"run history", ""},
+	"GET /api/workflows/{id}/stream":                         {"stream a run", ""},
+	"GET /api/workflows/{id}/query":                          {"read query state", ""},
+	"GET /api/workflows/{id}/dag":                            {"read the DAG", ""},
+	"GET /api/workflows/{id}/promises":                       {"list promises", ""},
+	"GET /api/workflows/{id}/promises/{promise_id}":          {"read a promise", ""},
+	"POST /api/workflows/{id}/promises/{promise_id}/resolve": {"resolve a promise", `{"result":"r"}`},
+	"POST /api/workflows/{id}/promises/{promise_id}/reject":  {"reject a promise", `{"reason":"r"}`},
+	"GET /api/workflows/{name}/routing":                      {"list routing rules", ""},
+	"POST /api/workflows/{name}/routing":                     {"set a routing rule", `{"target_version":1,"weight":1}`},
+	"DELETE /api/workflows/{name}/routing/{rule_id}":         {"remove a routing rule", ""},
+	"GET /api/workflows/{name}/tags":                         {"list tags", ""},
+	"PUT /api/workflows/{name}/tags":                         {"set a tag", `{"tag":"t","version":1}`},
+	"DELETE /api/workflows/{name}/tags/{tag}":                {"remove a tag", ""},
+	"GET /api/workflows/{id}/allowed-signals":                {"read allowed signals", ""},
+	"PUT /api/workflows/{id}/allowed-signals":                {"write allowed signals", `{"allowed_signals":["*"]}`},
+	"POST /api/workflows/{id}/update/{name}":                 {"update a run", ""},
+	"GET /api/instances/{id}/events":                         {"instance events", ""},
+	"GET /api/instances/{id}/state":                          {"instance state", ""},
+	"GET /api/instances/{id}":                                {"instance state by id", ""},
+	"GET /api/workflows":                                     {"list runs", ""},
 }
 
-// everyInstanceRoute drives handleInstancesRoutes (api_instances.go) -- the
-// switch OUTSIDE server.go, and the reason these tables are two.
-var everyInstanceRoute = []externalRoute{
-	{"handleGetInstanceEvents", "instance events", http.MethodGet, "/api/instances/RUN/events", false, ""},
-	{"handleGetInstanceState", "instance state", http.MethodGet, "/api/instances/RUN/state", false, ""},
-	{"handleGetInstanceState", "instance state by id", http.MethodGet, "/api/instances/RUN", false, ""},
+// buildExternalRoutes derives the two tables from the inventory. Each row is one
+// family operation, in declaration order; collectionPath adds the row that drives
+// the subtree's empty-remainder delegation (the list is reached through
+// handleWorkflows/handleInstancesRoutes when the remainder is empty, which is what
+// the mux does for the collection path too).
+func buildExternalRoutes(rt *apiRoute, collectionPath, collectionHandler, collectionName string) []externalRoute {
+	var out []externalRoute
+	for _, op := range rt.ops {
+		if op.match == nil {
+			continue
+		}
+		fixture := externalRouteFixture[op.method+" "+op.template]
+		out = append(out, externalRoute{
+			handler: op.handlerName,
+			name:    fixture.name,
+			method:  op.method,
+			path:    op.examplePath,
+			body:    fixture.body,
+		})
+	}
+	if collectionPath != "" {
+		out = append(out, externalRoute{
+			handler: collectionHandler, name: collectionName,
+			method: http.MethodGet, path: collectionPath, collection: true,
+		})
+	}
+	return out
 }
+
+// everyWorkflowRoute drives handleWorkflows (server.go), derived from
+// workflowsSubtreeRoute plus the run-list row.
+var everyWorkflowRoute = buildExternalRoutes(workflowsSubtreeRoute, "/api/workflows/", "handleWorkflowsList", "list runs")
+
+// everyInstanceRoute drives handleInstancesRoutes (api_instances.go) -- the
+// dispatcher OUTSIDE server.go, and the reason these tables are two.
+var everyInstanceRoute = buildExternalRoutes(instancesSubtreeRoute, "", "", "")
 
 // routesWithoutANotFound names the routes whose behaviour for a target that does
 // not exist is NOT a not-found, and which therefore cannot be matched by this
@@ -454,61 +490,82 @@ func TestAnInternalDefinitionIsRefusedAtAVersionItDoesNotHave(t *testing.T) {
 	}
 }
 
-// TestTheRouteTablesCoverEveryArm reads EACH switch's own source and fails if it
-// can reach a handler these tables do not drive.
+// TestTheRouteTablesCoverEveryArm keeps the "every" property the tables exist
+// for, on the side the tables can still check themselves.
 //
-// This is the instrument that carries "every". A guard added to one family of
-// routes proves nothing about the other -- runExists is id-scoped and defExists
-// is the name-scoped twin -- and MOST arms resolve their own object rather than
-// using either gate, which is how /api/instances/{id}/state went unguarded until
-// cleat-review found it. Only an enumeration that reads the source can fail when
-// the next author adds an arm.
-//
-// TWO switches, because there are two: reading only server.go's would exclude
-// the instances route, which is the exclusion this test now exists to prevent.
+// The source-reading form of this test located each dispatcher's switch by name
+// and failed if it could reach a handler the tables did not drive. That property
+// did not disappear with the switches; it MOVED, and it now lives in
+// route_inventory_test.go's G2 (TestEveryDispatchArmIsAnInventoryEntry), which
+// asserts that every arm is an inventory entry and that no dispatcher body
+// carries a hand-written arm. This test checks the other half: the tables are
+// DERIVED from the inventory, so every family operation has exactly one row, in
+// declaration order, and the fixture carries a body for each of them.
 func TestTheRouteTablesCoverEveryArm(t *testing.T) {
 	for _, c := range []struct {
-		file    string
-		fn      string
-		rows    []externalRoute
-		aliases []string // reached by delegation rather than by an arm
+		name           string
+		rt             *apiRoute
+		collectionPath string
+		collectionH    string
+		rows           []externalRoute
 	}{
-		{"server.go", "handleWorkflows", everyWorkflowRoute, []string{"handleWorkflowsList"}},
-		{"api_instances.go", "handleInstancesRoutes", everyInstanceRoute, nil},
+		{"handleWorkflows", workflowsSubtreeRoute, "/api/workflows/", "handleWorkflowsList", everyWorkflowRoute},
+		{"handleInstancesRoutes", instancesSubtreeRoute, "", "", everyInstanceRoute},
 	} {
 		c := c
-		t.Run(c.fn, func(t *testing.T) {
-			src, err := os.ReadFile(c.file)
-			if err != nil {
-				t.Fatalf("read %s: %v", c.file, err)
+		t.Run(c.name, func(t *testing.T) {
+			var want []externalRoute
+			for _, op := range c.rt.ops {
+				if op.match == nil {
+					continue
+				}
+				want = append(want, externalRoute{
+					handler: op.handlerName, method: op.method, path: op.examplePath,
+					body: externalRouteFixture[op.method+" "+op.template].body,
+				})
 			}
-			body, err := switchBody(string(src), c.fn)
-			if err != nil {
-				t.Fatalf("locate %s in %s: %v", c.fn, c.file, err)
+			if c.collectionPath != "" {
+				want = append(want, externalRoute{
+					handler: c.collectionH, method: http.MethodGet, path: c.collectionPath, collection: true,
+				})
 			}
-
-			inSource := map[string]bool{}
-			for _, m := range regexp.MustCompile(`s\.(handle[A-Za-z]+)\(`).FindAllStringSubmatch(body, -1) {
-				inSource[m[1]] = true
+			if len(c.rows) != len(want) {
+				t.Fatalf("%s drives %d rows but the inventory has %d family operations (+collection): the table "+
+					"has drifted from the code it claims to cover", c.name, len(c.rows), len(want))
 			}
-			for _, a := range c.aliases {
-				inSource[a] = true
-			}
-
-			inTable := map[string]bool{}
-			for _, r := range c.rows {
-				inTable[r.handler] = true
-			}
-
-			if uncovered := diffKeys(inSource, inTable); len(uncovered) > 0 {
-				t.Errorf("%s can reach %d handler(s) these tests do not drive, so their exposure behaviour is "+
-					"asserted nowhere: %v\nAdd a row for each.", c.fn, len(uncovered), uncovered)
-			}
-			if stale := diffKeys(inTable, inSource); len(stale) > 0 {
-				t.Errorf("these tests drive %d handler(s) %s can no longer reach, so the table has drifted from "+
-					"the code it claims to cover: %v", len(stale), c.fn, stale)
+			for i := range want {
+				if c.rows[i].method != want[i].method || c.rows[i].path != want[i].path || c.rows[i].handler != want[i].handler {
+					t.Errorf("row %d is {%s %s %s}, want {%s %s %s} from the inventory",
+						i, c.rows[i].method, c.rows[i].path, c.rows[i].handler,
+						want[i].method, want[i].path, want[i].handler)
+				}
 			}
 		})
+	}
+}
+
+// TestTheExternalRouteFixtureCoversEveryFamilyOperation checks the body fixture
+// against the inventory in BOTH directions: an operation the fixture does not
+// carry would be driven with an accidental empty body, and an entry whose
+// operation is gone is a stale grant that covers nothing.
+func TestTheExternalRouteFixtureCoversEveryFamilyOperation(t *testing.T) {
+	want := map[string]bool{}
+	for _, rt := range []*apiRoute{workflowsSubtreeRoute, instancesSubtreeRoute, workflowsListRoute} {
+		for _, op := range rt.ops {
+			want[op.method+" "+op.template] = true
+		}
+	}
+	for key := range want {
+		if _, ok := externalRouteFixture[key]; !ok {
+			t.Errorf("the fixture carries no body for %q: the route tables above would drive it with an "+
+				"accidental empty body", key)
+		}
+	}
+	for key := range externalRouteFixture {
+		if !want[key] {
+			t.Errorf("the fixture carries a body for %q, which is no operation of these routes: a grant "+
+				"covering nothing", key)
+		}
 	}
 }
 
@@ -565,30 +622,4 @@ func TestTheAdminAndDeadLetterRoutesStillSeeAnInternalRun(t *testing.T) {
 		t.Fatal("callerOwnsTarget refused an `internal` run, so the admin API can no longer manage it. Exposure " +
 			"governs ingress, not administration -- see the note beside the /api/workflows mounts.")
 	}
-}
-
-// switchBody returns the source of the named function, from its declaration to
-// the next top-level func.
-func switchBody(src, fn string) (string, error) {
-	re := regexp.MustCompile(`(?m)^func \(s \*apiServer\) ` + fn + `\(`)
-	loc := re.FindStringIndex(src)
-	if loc == nil {
-		return "", fmt.Errorf("no declaration of %s in this file", fn)
-	}
-	rest := src[loc[1]:]
-	if nxt := regexp.MustCompile(`(?m)^func `).FindStringIndex(rest); nxt != nil {
-		return rest[:nxt[0]], nil
-	}
-	return rest, nil
-}
-
-func diffKeys(a, b map[string]bool) []string {
-	var out []string
-	for k := range a {
-		if !b[k] {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
 }

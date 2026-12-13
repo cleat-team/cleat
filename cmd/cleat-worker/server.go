@@ -711,15 +711,12 @@ func (w *Worker) pluginHealthLoop() {
 }
 
 // handleDrain handles POST and GET /api/admin/drain for graceful worker drain.
+//
+// A method walk: the operations behind the one registration are told apart by
+// method alone, and a method with no operation is the 405 the switch's default
+// arm wrote (with no Allow header, as before).
 func (s *apiServer) handleDrain(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodPost:
-		s.handleDrainStart(w, r)
-	case http.MethodGet:
-		s.handleDrainStatus(w, r)
-	default:
-		s.writeError(w, 405, "method not allowed")
-	}
+	s.walkMethod(drainRoute, w, r)
 }
 
 // handleDrainStart initiates a worker drain.
@@ -940,109 +937,18 @@ func (s *apiServer) writeListWorkflowsError(w http.ResponseWriter, r *http.Reque
 }
 
 // handleWorkflows routes /api/workflows/* requests.
+//
+// The arms are the operations of workflowsSubtreeRoute, matched in declaration
+// order -- which is why "changes" is offered before the {id} catch-all, and
+// promises/{p} before promises/{p}/resolve|reject. An empty remainder delegates
+// to the list handler, the same delegation the mux makes for /api/workflows.
 func (s *apiServer) handleWorkflows(w http.ResponseWriter, r *http.Request) {
-	// Strip /api/workflows/ prefix.
-	path := strings.TrimPrefix(r.URL.Path, "/api/workflows/")
+	path := strings.TrimPrefix(r.URL.Path, workflowsSubtreeRoute.pattern)
 	if path == "" || path == "/" {
 		s.handleWorkflowsList(w, r)
 		return
 	}
-
-	// Split remaining path.
-	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(parts) == 0 {
-		s.writeError(w, 400, "bad request")
-		return
-	}
-
-	id := parts[0]
-
-	switch {
-	case len(parts) == 1 && parts[0] == "changes" && r.Method == http.MethodGet:
-		// GET /api/workflows/changes -- the change feed (cleat#4553). BEFORE the :id case below, which would hand
-		// "changes" to handleGetWorkflow as a run id.
-		s.handleChangeFeed(w, r)
-	case len(parts) == 1 && r.Method == http.MethodGet:
-		// GET /api/workflows/:id or GET /api/workflows/:id?key=X
-		s.handleGetWorkflow(w, r, id)
-	case len(parts) == 2 && parts[1] == "start" && r.Method == http.MethodPost:
-		// POST /api/workflows/:name/start
-		s.handleStartWorkflow(w, r, id)
-	case len(parts) == 2 && parts[1] == "signal" && r.Method == http.MethodPost:
-		// POST /api/workflows/:id/signal
-		s.handleSignal(w, r, id)
-	case len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost:
-		// POST /api/workflows/:id/cancel
-		s.handleCancel(w, r, id)
-	case len(parts) == 2 && parts[1] == "retry" && r.Method == http.MethodPost:
-		// POST /api/workflows/:id/retry
-		s.handleWorkflowRetry(w, r, id)
-	case len(parts) == 2 && parts[1] == "terminal" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/terminal
-		s.handleGetTerminalRun(w, r, id)
-	case len(parts) == 2 && parts[1] == "history" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/history
-		s.handleGetHistory(w, r, id)
-	case len(parts) == 2 && parts[1] == "stream" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/stream  -- SSE of plugin stream chunks
-		s.handleStreamWorkflow(w, r, id)
-	case len(parts) == 2 && parts[1] == "query" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/query?key=X
-		s.handleGetQueryState(w, r, id)
-	case len(parts) == 2 && parts[1] == "dag" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/dag
-		s.handleGetDAG(w, r, id)
-	case len(parts) == 2 && parts[1] == "promises" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/promises
-		s.handleListPromises(w, r, id)
-	case len(parts) == 3 && parts[1] == "promises" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/promises/:promiseId[?wait=<ms>] (cleat#4513). Three parts, so the >= 4 resolve/reject case below cannot see it.
-		s.handleGetPromise(w, r, id, parts[2])
-	case len(parts) >= 4 && parts[1] == "promises":
-		// /api/workflows/:id/promises/:promiseId/resolve|reject
-		if len(parts) == 4 {
-			promiseID := parts[2]
-			switch {
-			case parts[3] == "resolve" && r.Method == http.MethodPost:
-				s.handleResolvePromise(w, r, id, promiseID)
-			case parts[3] == "reject" && r.Method == http.MethodPost:
-				s.handleRejectPromise(w, r, id, promiseID)
-			default:
-				s.writeError(w, 404, "not found")
-			}
-		} else {
-			s.writeError(w, 404, "not found")
-		}
-	case len(parts) == 2 && parts[1] == "routing" && r.Method == http.MethodGet:
-		// GET /api/workflows/:name/routing
-		s.handleListRoutingRules(w, r, id)
-	case len(parts) == 2 && parts[1] == "routing" && r.Method == http.MethodPost:
-		// POST /api/workflows/:name/routing
-		s.handleSetRoutingRule(w, r, id)
-	case len(parts) == 3 && parts[1] == "routing" && r.Method == http.MethodDelete:
-		// DELETE /api/workflows/:name/routing/:ruleID
-		s.handleRemoveRoutingRule(w, r, id, parts[2])
-	case len(parts) == 2 && parts[1] == "tags" && r.Method == http.MethodGet:
-		// GET /api/workflows/:name/tags
-		s.handleListWorkflowTags(w, r, id)
-	case len(parts) == 2 && parts[1] == "tags" && r.Method == http.MethodPut:
-		// PUT /api/workflows/:name/tags
-		s.handleSetWorkflowTag(w, r, id)
-	case len(parts) == 3 && parts[1] == "tags" && r.Method == http.MethodDelete:
-		// DELETE /api/workflows/:name/tags/:tag
-		s.handleRemoveWorkflowTag(w, r, id, parts[2])
-	case len(parts) == 2 && parts[1] == "allowed-signals" && r.Method == http.MethodGet:
-		// GET /api/workflows/:id/allowed-signals
-		s.handleGetAllowedSignals(w, r, id)
-	case len(parts) == 2 && parts[1] == "allowed-signals" && r.Method == http.MethodPut:
-		// PUT /api/workflows/:id/allowed-signals
-		s.handleSetAllowedSignals(w, r, id)
-	case len(parts) == 3 && parts[1] == "update" && r.Method == http.MethodPost:
-		// POST /api/workflows/:id/update/:name
-		s.handleWorkflowUpdate(w, r, id, parts[2])
-	default:
-		s.writeError(w, 404, "not found")
-	}
+	s.walkFamily(workflowsSubtreeRoute, w, r, path, nil)
 }
 
 func (s *apiServer) handleGetWorkflow(w http.ResponseWriter, r *http.Request, id string) {
@@ -3247,20 +3153,27 @@ func (s *apiServer) handleWorkflowUpdate(w http.ResponseWriter, r *http.Request,
 
 // ---- Schedule API handlers ----
 
-// handleSchedulesList handles GET /api/schedules and POST /api/schedules
+// handleSchedulesList handles GET /api/schedules and POST /api/schedules.
+//
+// The store is resolved BEFORE the method is matched, exactly as before: an
+// unauthenticated PUT /api/schedules answers the store error (401/403), not 405.
+// The resolved store is handed to the GET operation on its routeCall; create
+// re-resolves it, which is what it has always done.
 func (s *apiServer) handleSchedulesList(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.scopedStore(w, r)
 	if !ok {
 		return
 	}
-	if r.Method == http.MethodPost {
-		s.handleCreateSchedule(w, r)
-		return
-	}
-	if r.Method != http.MethodGet {
+	op := matchMethod(schedulesListRoute.ops, r.Method)
+	if op == nil {
 		s.writeError(w, 405, "method not allowed")
 		return
 	}
+	op.serve(s, &routeCall{w: w, r: r, store: st})
+}
+
+// handleScheduleList serves GET /api/schedules.
+func (s *apiServer) handleScheduleList(w http.ResponseWriter, r *http.Request, st engine.WorkflowStore) {
 	schedules, err := st.ListSchedules(r.Context())
 	if err != nil {
 		s.writeStoreError(w, r, err)
@@ -3288,45 +3201,46 @@ func (s *apiServer) handleSchedulesList(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleSchedules routes /api/schedules/* requests.
+//
+// The store is resolved before the path is matched (as before), and the
+// operations are the three mutation arms of schedulesSubtreeRoute. A path or
+// method no operation takes is the 404 the switch's default arm wrote -- never a
+// dispatcher-level 405, which is why the family's matchers carry the method.
 func (s *apiServer) handleSchedules(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.scopedStore(w, r)
 	if !ok {
 		return
 	}
-	path := strings.TrimPrefix(r.URL.Path, "/api/schedules/")
+	path := strings.TrimPrefix(r.URL.Path, schedulesSubtreeRoute.pattern)
 	if path == "" || path == "/" {
 		s.handleSchedulesList(w, r)
 		return
 	}
-	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(parts) == 0 {
-		s.writeError(w, 400, "bad request")
+	s.walkFamily(schedulesSubtreeRoute, w, r, path, st)
+}
+
+func (s *apiServer) handleEnableSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
+	if err := st.SetScheduleEnabled(r.Context(), name, true); err != nil {
+		s.writeScheduleError(w, r, "enable", name, err)
 		return
 	}
-	name := parts[0]
+	s.writeJSON(w, 200, map[string]string{"status": "enabled"})
+}
 
-	switch {
-	case len(parts) == 2 && parts[1] == "enable" && r.Method == http.MethodPost:
-		if err := st.SetScheduleEnabled(r.Context(), name, true); err != nil {
-			s.writeScheduleError(w, r, "enable", name, err)
-			return
-		}
-		s.writeJSON(w, 200, map[string]string{"status": "enabled"})
-	case len(parts) == 2 && parts[1] == "disable" && r.Method == http.MethodPost:
-		if err := st.SetScheduleEnabled(r.Context(), name, false); err != nil {
-			s.writeScheduleError(w, r, "disable", name, err)
-			return
-		}
-		s.writeJSON(w, 200, map[string]string{"status": "disabled"})
-	case len(parts) == 1 && r.Method == http.MethodDelete:
-		if err := st.DeleteSchedule(r.Context(), name); err != nil {
-			s.writeScheduleError(w, r, "delete", name, err)
-			return
-		}
-		s.writeJSON(w, 200, map[string]string{"status": "deleted"})
-	default:
-		s.writeError(w, 404, "not found")
+func (s *apiServer) handleDisableSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
+	if err := st.SetScheduleEnabled(r.Context(), name, false); err != nil {
+		s.writeScheduleError(w, r, "disable", name, err)
+		return
 	}
+	s.writeJSON(w, 200, map[string]string{"status": "disabled"})
+}
+
+func (s *apiServer) handleDeleteSchedule(w http.ResponseWriter, r *http.Request, name string, st engine.WorkflowStore) {
+	if err := st.DeleteSchedule(r.Context(), name); err != nil {
+		s.writeScheduleError(w, r, "delete", name, err)
+		return
+	}
+	s.writeJSON(w, 200, map[string]string{"status": "deleted"})
 }
 
 // handleCreateSchedule handles POST /api/schedules
