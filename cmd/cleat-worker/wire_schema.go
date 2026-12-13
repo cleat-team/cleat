@@ -214,7 +214,7 @@ func registerMirror(name string, mirror, storage any) {
 		panic("openapi: registerMirror(" + name + ") needs a storage value")
 	}
 	st := reflect.TypeOf(storage)
-	if st.Kind() == reflect.Ptr {
+	if st.Kind() == reflect.Pointer {
 		st = st.Elem()
 	}
 	registerEntry(name, mirror, st, requiredFromTag)
@@ -230,7 +230,7 @@ func registerEntry(name string, v any, storage reflect.Type, mode requiredness) 
 	if v == nil {
 		panic("openapi: component " + name + " has no value")
 	}
-	if reflect.TypeOf(v).Kind() == reflect.Ptr {
+	if reflect.TypeOf(v).Kind() == reflect.Pointer {
 		panic("openapi: component " + name + " is registered by pointer; register a value, " +
 			"or its own schema emits a $ref to itself")
 	}
@@ -335,7 +335,7 @@ func schemaForType(t reflect.Type, mode requiredness, names map[reflect.Type]str
 	}
 
 	switch t.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		return nullable(schemaForType(t.Elem(), mode, names, visiting))
 	case reflect.Slice:
 		return nullable(sliceOrArraySchema(t.Elem(), mode, names, visiting))
@@ -499,7 +499,7 @@ func fieldSchema(t reflect.Type, mode requiredness, names map[reflect.Type]strin
 		return refSchema(name)
 	}
 	switch t.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if name, ok := names[t.Elem()]; ok {
 			return nullableRef(name)
 		}

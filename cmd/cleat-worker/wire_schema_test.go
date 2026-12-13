@@ -66,7 +66,7 @@ func jsonTypeOf(t reflect.Type) string {
 		return "date-time"
 	}
 	switch t.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		return jsonTypeOf(t.Elem()) + "|null"
 	case reflect.Slice:
 		if t.Elem().Kind() == reflect.Uint8 {
