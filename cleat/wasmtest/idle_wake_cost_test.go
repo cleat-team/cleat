@@ -171,15 +171,16 @@ func measureWake(t *testing.T, lang string) {
 		t.Fatalf("wakecost: the history ends in [], not await_signals: the guest returned without making a durable call")
 	}
 	last := history[len(history)-1]
-	if last.EventType != engine.EventTypeAwaitSignals {
+	if last.EventType != EventType(engine.EventTypeAwaitSignals) {
 		t.Fatalf("wakecost: the history ends in %v, not await_signals: the guest did not suspend in a wait, so this "+
 			"number would be the cost of something else", eventTypes(history))
 	}
 	var in struct {
 		WaitMs int64 `json:"wait_ms"`
 	}
-	if err := json.Unmarshal([]byte(input), &in); err == nil && in.WaitMs > 0 && last.TimeoutMs != in.WaitMs {
-		t.Fatalf("wakecost: the recorded wait has TimeoutMs=%d, not the %d asked for", last.TimeoutMs, in.WaitMs)
+	// The wake-cost probe inspects the recorded engine timeout.
+	if err := json.Unmarshal([]byte(input), &in); err == nil && in.WaitMs > 0 && last.rec.TimeoutMs != in.WaitMs {
+		t.Fatalf("wakecost: the recorded wait has TimeoutMs=%d, not the %d asked for", last.rec.TimeoutMs, in.WaitMs)
 	}
 
 	times := make([]float64, 0, wakeSamples)
@@ -233,7 +234,7 @@ func percentile(samples []float64, p float64) float64 {
 	return s[idx]
 }
 
-func eventTypes(history []engine.EventRecord) []string {
+func eventTypes(history []Event) []string {
 	out := make([]string, len(history))
 	for i, ev := range history {
 		out[i] = string(ev.EventType)

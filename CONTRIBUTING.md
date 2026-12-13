@@ -379,8 +379,10 @@ When changing an exported engine identifier, update every in-repository
 consumer in the same pull request. Derive the set of names used by those
 consumers from current source when needed to avoid maintaining a stale list.
 
-Some Go SDK signatures expose engine types, including `cleat/wasmtest`'s
-`H()` and `Execute`. Where an SDK API exposes an engine type, support covers
+In `cleat/wasmtest`, `Execute` and `Replay` use the SDK's `Event` type.
+`H()`, `Runtime()`, `WithPluginRegistry`, `Caller()`, and the in-memory stores
+and workflow state are documented as non-contract extensions.
+Where an SDK API exposes an engine type, support covers
 only the behavior documented by the SDK. See [#4938](https://github.com/cleat-team/cleat/issues/4938)
 and the package stability statement in [engine/doc.go](engine/doc.go).
 
