@@ -246,8 +246,8 @@ walkthrough with a real-world example.
   today, and refuses a MySQL or SQL Server connection string with an explicit error
   rather than a confusing driver failure. `cmd/deploy-workflow --driver mysql|mssql`
   is the one multi-dialect entry point, and it covers `deploy` only (see `tiers.yaml`).
-- **Plugin system** -- extensible via LLM, Slack, webhooks, and custom plugins;
-  plugins run in-process with lifecycle hooks.
+- **Plugin system** -- LLM, Slack, webhooks and other capabilities are in-tree
+  drivers compiled into the worker and run in-process with lifecycle hooks.
 - **WASM workflows** -- write in Go, Rust, Python, Java,
   [TypeScript](docs/tutorials/typescript-quick-start.md), or
   [C#](docs/tutorials/csharp-quick-start.md) (the last two are tier 2: see

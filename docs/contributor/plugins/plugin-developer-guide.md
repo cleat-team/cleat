@@ -1,18 +1,55 @@
 # Plugin Developer's Guide
 
-A cleat plugin is a Go package compiled into the worker binary. It adds
+A cleat plugin is an in-tree Go driver that can add
 tables, HTTP endpoints, workflow functions, and background workers — all
 sharing cleat's PostgreSQL, auth, tenant isolation, and observability.
 
 This guide captures everything learned from building the reference blobstore
 plugin.
 
+## Plugins are part of the OS
+
+*Owner decision, 2026-12-13 (cleat#4940).*
+
+Plugins are part of cleat itself, the way device drivers are part of an
+operating-system kernel. They live in this repository (`plugins/`) and ship
+compiled into the worker binary. The `pgvector` driver is currently excluded
+from that build (IMPROVEMENT-PLAN §3.315). This guide is for contributors adding
+or changing an in-tree driver.
+
+The Go surface this guide describes — `plugin.Plugin`, `PluginDB`, `Migration`,
+`DatabaseAccess`, `Environment` and the host helpers — is **internal by intent**
+and **not a contract**. It exists so in-tree drivers can be written without
+exposing the engine's raw handles. It carries no stability promise, is not an
+extension point for plugins outside this repository, and may change between
+releases; `pluginapi/` is a compatibility shim for the old import path, not a
+guarantee. Do not build against it from outside this repository.
+
+**What is contract is what a workflow sees.** Each plugin's host-call surface —
+the plugin and function names a workflow calls, their arguments and results, and
+their durability, idempotency and error semantics — is the same across cleat
+implementations. A workflow calling `llm.chat` or `blobstore.put` sees the same
+behavior regardless of the driver. The SDKs expose this surface through the
+ABI's [`plugin_call`](../../../ABI.md#249-plugin_call) and its WIT
+form ([`cleat.wit`](../../../python-sdk/wit/cleat.wit)).
+
+Porting drivers to another cleat implementation is an engineering task for
+that implementation. Driver code is expected to be small relative to workflow
+code, so there is no store-neutral redesign planned.
+
+Update this guide and the driver code together. Treat any change a workflow can
+observe as a deliberate contract change.
+
 ## Quick Start: A Minimal Plugin
 
 ```go
 package helloworld
 
-import "github.com/cleat-team/cleat/internal/plugin"
+import (
+    "context"
+
+    "github.com/cleat-team/cleat/plugin"
+)
 
 func init() {
     plugin.Register(plugin.PluginInfo{
@@ -25,7 +62,7 @@ func init() {
 }
 
 type Plugin struct {
-    db   *sql.DB
+    db plugin.PluginDB
 }
 
 func (p *Plugin) Info() plugin.PluginInfo {
@@ -88,7 +125,7 @@ The constructor should allocate nothing heavy. `Init()` does the real setup.
 `Environment` gives you access to cleat infrastructure. This is a curated
 subset of the fields you'll reach for first — see
 [`plugin.Environment`](../../../plugin/plugin.go) for the full, current
-struct (19 fields as of this writing, several of them advanced grants like
+struct (including advanced grants like
 `Audit`, `Secrets` and the OAuth-key management closures, each documented at
 its own field):
 
@@ -451,7 +488,7 @@ package myplugin
 import (
     "context"
     "testing"
-    "github.com/cleat-team/cleat/internal/plugin"
+    "github.com/cleat-team/cleat/plugin"
 )
 
 func TestInfo(t *testing.T) {

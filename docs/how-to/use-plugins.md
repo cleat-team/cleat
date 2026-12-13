@@ -922,6 +922,6 @@ Installed plugins are recorded in the `plugin_defs` database table.
 ## Next steps
 
 - See [Plugin HTTP routes](#plugin-http-routes) and the [audit log reference](../reference/audit-log.md) for a plugin's HTTP side, and [how the plugin system mounts them](../explanation/plugin-system.md#plugin-http-routes)
-- See the [plugin developer guide](../contributor/plugins/plugin-developer-guide.md) for writing custom plugins
+- See the [plugin developer guide](../contributor/plugins/plugin-developer-guide.md) for contributing an in-tree plugin driver
 - See the [plugin security guide](../contributor/plugins/plugin-security.md) for security considerations
 - See the [common patterns guide](common-patterns.md) for combining plugins with Saga, signals, and child workflows

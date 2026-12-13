@@ -358,7 +358,9 @@ Example:
 
 ## plugin
 
-Manage workflow plugins.
+These commands manage packages for the [WASM plugin design](../contributor/plugins/third-party-plugin-guide.md).
+The worker does not load installed modules. Plugins shipped with cleat are
+[in-tree drivers](../contributor/plugins/plugin-developer-guide.md#plugins-are-part-of-the-os).
 
     cleat plugin <validate|install|list|update|uninstall> [flags]
 

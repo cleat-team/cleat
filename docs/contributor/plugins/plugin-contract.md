@@ -1,5 +1,10 @@
 # The plugin contract
 
+> **Terminology (2026-12-13, cleat#4940).** "Contract" on this page refers to
+> the contributor guards for `plugin/`. The Go API is internal by intent and
+> carries no stability promise. Workflows can depend on each plugin's host-call
+> surface, as described in the [plugin developer guide](plugin-developer-guide.md#plugins-are-part-of-the-os).
+
 A plugin is the one place where cleat's two guarantees meet: the determinism
 sandbox that workflow code runs inside, and the host surface that makes cleat a
 backend rather than a scheduler. Every plugin is four surfaces at once —

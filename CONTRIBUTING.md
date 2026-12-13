@@ -372,6 +372,8 @@ The `engine` package implements the worker and the CLI and carries no stability
 guarantee for embedders. Its exported identifiers may change or disappear
 between releases. The supported interfaces are the HTTP API, the WASM ABI
 ([ABI.md](ABI.md)) and the [SDKs](docs/reference/sdk-api.md).
+The [plugin Go API](docs/contributor/plugins/plugin-developer-guide.md#plugins-are-part-of-the-os)
+is internal by intent, with no stability promise. It serves in-tree drivers (cleat#4940).
 
 Code in `cmd/`, the Go SDK module (`cleat/`), and the plugin harness
 (`tests/plugin-harness/`) imports `engine`, as do tests across the repository.
