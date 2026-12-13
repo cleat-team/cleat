@@ -39,6 +39,12 @@
 > `cleat-worker` invocation against Neon, not a separate service binary).
 > Layout re-verified against the actual tree with `ls -d */` and `ls cmd/`.
 
+> **Added 2026-12-12.** The `engine` package implements the worker and the CLI
+> and carries no stability guarantee for embedders. Its exported identifiers
+> may change or disappear between releases. The supported interfaces are the
+> HTTP API, the WASM ABI ([ABI.md](ABI.md)) and the [SDKs](docs/reference/sdk-api.md).
+> The table below maps the repository's packages and their dependencies.
+
 | Package | Owns | Depends On |
 |---------|------|------------|
 | `engine/` | Engine, workflow execution loop, the wasmtime WASM backend, the wazero `Runtime` used by CLI/test tooling, replay, signals | wasm, migration, telemetry |
