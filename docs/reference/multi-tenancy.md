@@ -1,5 +1,8 @@
 # Multi-Tenancy in Cleat
 
+> **Database tier (the default implementation).** This page describes how the shipped database backends
+> enforce tenant isolation. See the [implementation boundary](../design/implementation-boundary.md).
+
 ## Tenant Resolution Modes
 
 Cleat supports three tenant resolution modes via the `--tenant-resolver` flag:
@@ -15,7 +18,7 @@ Cleat supports three tenant resolution modes via the `--tenant-resolver` flag:
 ## Tenant Propagation
 
 1. HTTP request arrives → auth middleware resolves tenant → stored in request context
-2. Workflow started → tenant stored in `workflow_instances.tenant_id`
+2. Workflow started → the run is recorded for that tenant
 3. Workflow executes → engine injects tenant into `plugin.CallContext`
 4. Plugin host functions → extract tenant via `plugin.CallContextFromContext(ctx)`
 

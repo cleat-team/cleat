@@ -1,7 +1,10 @@
 # PostgreSQL Schema
 
-Cleat uses PostgreSQL as its sole infrastructure dependency, serving four
-roles: blob store, state store, work queue, and timer service.
+Cleat's default deployment uses PostgreSQL as its only infrastructure dependency.
+PostgreSQL serves as the blob store, state store, work queue, and timer service.
+
+> **Database tier (the default implementation).** This page describes the PostgreSQL schema.
+> [MySQL and SQL Server](../reference/database-backends.md) serve the same contract using their own schemas.
 
 ## Schema File
 

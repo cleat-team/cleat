@@ -19,10 +19,13 @@ deliberately: a line number changes every time anything above it moves."*
 
 ## The statuses
 
-`workflow_instances.status` is a `TEXT` column with no `CHECK` constraint
-(`migrations/postgres/001_schema.sql`, the `workflow_instances` definition, default `'ready'`). Eight values are written. The
-seventh, `terminating`, gained its writer on 2026-09-04 (see the defer phase below); the eighth,
-`cancelled`, on 2026-09-14 (cleat#1153).
+The eight values below are the run's lifecycle statuses. Routes that report a run's status use
+the same strings. The seventh, `terminating`, gained its writer on 2026-09-04 (see the defer
+phase below). The eighth, `cancelled`, gained its writer on 2026-09-14 (cleat#1153).
+
+**Database tier (the default implementation).** Status is stored as a string with no `CHECK` constraint
+and defaults to `'ready'`. PostgreSQL stores it in `workflow_leases.status`. MySQL and SQL Server
+store it in `workflow_instances.status`.
 
 | status | terminal? | meaning |
 |---|---|---|
@@ -311,7 +314,7 @@ closed.
 key is stored on the schedule row and lives exactly as long as the schedule; it is never returned by
 `GET /api/schedules`, because knowing a key lets a caller join or displace another caller's retry.
 
-### The HTTP API returns this column verbatim
+### The HTTP API returns the run's lifecycle status verbatim
 
 A duplicate start — `POST /api/workflows/<name>/start` re-sent with the same `Idempotency-Key` —
 answers with **the original response plus the standard replay flag** (cleat#1169): same `201`, same
@@ -331,17 +334,16 @@ both, so a caller can read it unconditionally rather than inferring "original" f
 > the alarming direction. `reprocess` and the signal endpoint changed with it; all three now carry
 > `idempotent_replay`.
 
-**`status` is `workflow_instances.status` copied, not a separate API vocabulary.** Every value in
-the table above can appear, plus one that is not a workflow status at all:
+**`status` reports the run's current lifecycle status when the winner can be read.**
+The reply can also report `unknown`.
 
 | value | meaning |
 |---|---|
 | any of the eight in the status table above | the winner's current lifecycle status |
 | `unknown` | the winner could not be read. Stated rather than omitted, so a caller can tell "I cannot tell you" from "I forgot to tell you". |
 
-`unknown` is reachable on a correct tree: a start that is *rejected* records an `idempotency_keys`
-row carrying an `error_msg` and no surviving instance, which is why that column carries no foreign
-key to `workflow_instances`.
+A rejected start can produce `unknown`. The rejection is recorded with its error, and no run
+survives it.
 
 **Branch on terminal versus non-terminal, not on `running`.** A retrying caller is, by definition,
 asking about work that may still be outstanding — and outstanding work is usually `ready`, not
@@ -482,7 +484,10 @@ non-retryable error" is wrong — a plain failure is not in the dead-letter queu
 
 ### What each outcome keeps, and for how long
 
-| outcome | `event_history` | the `workflow_instances` row |
+**Database tier (the default implementation).** The table describes what the database keeps for each outcome
+and which retention settings apply.
+
+| outcome | the run's history | the run's record |
 |---|---|---|
 | `done` | **deleted at finalize** — `finalize_workflow_status` does it | `--completed-workflow-retention-days` (default 0, off) |
 | `failed` | **kept**, then removed by `--retention-days` (default 30) | `--completed-workflow-retention-days` |
