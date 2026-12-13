@@ -135,9 +135,9 @@ type Rows interface {
 	Err() error
 }
 
-// PluginDB is the database handle available to plugins.
-// It intentionally does not mirror *sql.DB — plugins get a scoped
-// interface appropriate to their declared DatabaseAccess level.
+// PluginDB is the scoped database interface for plugins. The worker supplies
+// it in Environment.DB at Init according to the plugin's declared
+// DatabaseAccess. DatabaseAccessNone yields a nil handle.
 type PluginDB interface {
 	Begin(ctx context.Context) (PluginTx, error)
 	Exec(ctx context.Context, query string, args ...any) (int64, error)

@@ -186,7 +186,7 @@ func TestADeletedSourcesPendingEventIsCancelledNotDelivered(t *testing.T) {
 
 			// PULL path: await_webhook must not hand it out -- owner
 			// decision on cleat#2199.
-			cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-review-2221", DB: be.DB}
+			cc := &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-review-2221"}
 			awaitCtx := plugin.WithCallContext(auth.WithTenantID(context.Background(), tenantID), cc)
 			out, err := p.awaitWebhook(awaitCtx, AwaitWebhookInput{SourceID: sourceID})
 			if err != nil {

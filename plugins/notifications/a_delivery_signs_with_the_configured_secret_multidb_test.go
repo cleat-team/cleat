@@ -152,7 +152,6 @@ func TestSendWebhookDeliversWithTheConfiguredSecret(t *testing.T) {
 			cc := &plugin.CallContext{
 				TenantID:   tenantID.String(),
 				WorkflowID: "wf-test",
-				DB:         be.DB,
 			}
 			// auth.WithTenantID, not a bare context.Background(): in
 			// production, engine.pluginCallContext bridges a workflow's

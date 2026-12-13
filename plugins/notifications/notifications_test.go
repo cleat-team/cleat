@@ -1227,7 +1227,6 @@ func TestHostFunctionSendWebhook(t *testing.T) {
 	cc := &plugin.CallContext{
 		TenantID:   testTenantID.String(),
 		WorkflowID: "wf-test",
-		DB:         p.db.(*engine.SQLDBAdapter).DB,
 	}
 	ctx := plugin.WithCallContext(context.Background(), cc)
 
@@ -1273,7 +1272,6 @@ func TestHostFunctionInvalidWebhook(t *testing.T) {
 	cc := &plugin.CallContext{
 		TenantID:   testTenantID.String(),
 		WorkflowID: "wf-test",
-		DB:         p.db.(*engine.SQLDBAdapter).DB,
 	}
 	ctx := plugin.WithCallContext(context.Background(), cc)
 
@@ -1295,7 +1293,6 @@ func TestHostFunctionMissingWebhookID(t *testing.T) {
 	cc := &plugin.CallContext{
 		TenantID:   testTenantID.String(),
 		WorkflowID: "wf-test",
-		DB:         p.db.(*engine.SQLDBAdapter).DB,
 	}
 	ctx := plugin.WithCallContext(context.Background(), cc)
 
@@ -1313,7 +1310,6 @@ func TestHostFunctionMissingEventType(t *testing.T) {
 	cc := &plugin.CallContext{
 		TenantID:   testTenantID.String(),
 		WorkflowID: "wf-test",
-		DB:         p.db.(*engine.SQLDBAdapter).DB,
 	}
 	ctx := plugin.WithCallContext(context.Background(), cc)
 

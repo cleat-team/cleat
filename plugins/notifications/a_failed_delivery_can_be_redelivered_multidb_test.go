@@ -92,7 +92,7 @@ func TestAFailedDeliveryCanBeRedeliveredAndOnlyAFailedOne(t *testing.T) {
 			tenantCtx := auth.WithTenantID(context.Background(), tenantID)
 			operatorCtx := auth.WithSubject(tenantCtx, "operator@example.com")
 			sendCtx := plugin.WithCallContext(auth.WithTenantID(context.Background(), tenantID),
-				&plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-redeliver", DB: be.DB})
+				&plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-redeliver"})
 			sweepCtx := plugin.AcrossAllTenants(ctx, "test: multidb redeliver sweep")
 
 			// A receiver per webhook, so a delivery left pending in one case cannot be swept into

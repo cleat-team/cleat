@@ -45,7 +45,7 @@ type Engine struct {
 	pluginCallGuard        *PluginCallGuard
 	pluginCallObserver     PluginCallObserver
 	tenantID               string
-	db                     *sql.DB // tenant-scoped DB for plugin host functions
+	db                     *sql.DB // the engine's database for engine statements, per-step flushes, and lifecycle work
 	maxRetries             int     // retry ceiling; 0 = MaxRetryAttempts
 	schema                 string  // PostgreSQL schema name
 

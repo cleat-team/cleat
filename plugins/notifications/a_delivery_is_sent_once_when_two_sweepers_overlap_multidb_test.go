@@ -99,7 +99,7 @@ func TestTwoOverlappingSweepsSendADeliveryOnce(t *testing.T) {
 			}
 			webhookID := created["id"].(string)
 
-			sendCtx := plugin.WithCallContext(tenantCtx, &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-claim", DB: be.DB})
+			sendCtx := plugin.WithCallContext(tenantCtx, &plugin.CallContext{TenantID: tenantID.String(), WorkflowID: "wf-claim"})
 			input := fmt.Sprintf(`{"webhook_id":%q,"event_type":"test.event","payload":{"n":1}}`, webhookID)
 			if _, err := p.sendWebhook(sendCtx, input); err != nil {
 				t.Fatalf("sendWebhook: %v", err)
