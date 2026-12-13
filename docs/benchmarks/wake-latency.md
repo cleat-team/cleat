@@ -1,6 +1,6 @@
 # PostgreSQL wake latency and held-run capacity
 
-> **MEASURED** on one Mac on 2026-12-13 for [cleat#4885](https://github.com/cleat-team/cleat/issues/4885). These observations describe this workload and machine. **DERIVED** identifies arithmetic on inputs, **READ** identifies behavior or defaults from the tree, and **UNMEASURED** identifies an omitted or precondition-failed measurement. [Raw rows](../../testdata/wake-latency/raw.jsonl) retain individual readings and precondition outcomes. Run `python3 testdata/wake-latency/report.py` from the repository root to reproduce the tables.
+> **MEASURED** on one Mac on 2026-12-13 for [cleat#4885](https://github.com/cleat-team/cleat/issues/4885). Not a public performance claim. These observations describe this workload and machine. **DERIVED** identifies arithmetic on inputs, **READ** identifies behavior or defaults from the tree, and **UNMEASURED** identifies an omitted or precondition-failed measurement. [Raw rows](../../testdata/wake-latency/raw.jsonl) retain individual readings and precondition outcomes. Run `python3 testdata/wake-latency/report.py` from the repository root to reproduce the tables.
 
 ## Wake interval
 
@@ -29,7 +29,7 @@ replay when the worker reclaims a parked run.
 
 | Trigger | Interval begins | Worker path |
 |---|---|---|
-| Signal, held | Signal POST send, with the response bounding acceptance | NOTIFY nudges the held wait to recheck the store. A 500 ms poll is the fallback. |
+| Signal, held | Signal POST send, with the response bounding acceptance | NOTIFY can trigger an immediate store recheck. The default `NudgeMinInterval` spaces rechecks triggered by nudges at least 50 ms apart for each held wait. A 500 ms poll is the fallback. [Recheck path](../../engine/resident.go#L674) |
 | Signal, parked | Same HTTP bracket | Signal makes the lease runnable. A claim loads history and replays the guest to the waiting step. |
 | Timer, held | Due time, the park stamp plus the requested sleep | In-memory timer resumes the held guest. |
 | Timer, parked | Same due-time calculation, checked against the suspended lease | Local timer nudge, claim, history load and replay. |
@@ -39,8 +39,12 @@ The signal and start latency columns use POST send as the conservative start
 of the interval. The HTTP lower bound subtracts response time and can be
 negative if the guest wakes before the client gets the response. The driver
 checks lease state and assignment or generation across three reads before
-sending a signal or reaching the timer deadline. It checks generation again
-after a nonfinal wake. The settle window reduces the chance of timing a
+sending a signal or reaching the timer deadline. After the park marker, the
+first read waits up to the smaller of 2 s and a quarter of the requested wait
+for the expected lease. The next reads are scheduled at half the lead and the
+full lead after that first read. The lead is 0.8 s for signals and the smaller
+of 0.8 s and 60% of the requested wait for timers. It checks generation
+again after a nonfinal wake. The settle window reduces the chance of timing a
 signal stored before the wait opened. It cannot establish the exact commit
 instant.
 
@@ -58,8 +62,10 @@ time is near.
 
 - **MEASURED configuration** Mac16,12 with Apple M4, arm64, 10 logical cores,
   24 GiB RAM, macOS 27.2.1, Go 1.27.5 and Wasmtime 48.0.10. PostgreSQL 17
-  ran in OrbStack, one fresh container per cell. The server reported 17.11, with fsync, full-page writes
-  and synchronous commit on and max_connections 100. The raw rows include
+  ran in OrbStack, one fresh container per cell without per-container CPU or
+  memory limits. The OrbStack VM had 10 CPUs and 12.6 GB RAM. The server
+  reported 17.11, with `fsync`, `full_page_writes` and `synchronous_commit`
+  on, `max_connections = 100` and `shared_buffers = 128 MiB`. The raw rows include
   the image digest and settings. The driver and worker ran on the host.
   The guest was built as Go WASM. The raw rows record the worker
   binary and guest WASM hashes, the worker's build revision and the harness
@@ -81,6 +87,12 @@ time is near.
   host load and worker and database CPU. The busy pool polls its lease
   statuses in a single SQL query. Starts of replacement workloads also
   generate NOTIFY traffic that can cause additional held-signal rechecks. This is part of the measured load.
+- **MEASURED host load** The shared host's one-minute load gate was 20 on
+  10 cores. The default capacity cell began at 19.69 and ended at 8.60.
+  The held-signal busy cell began at 3.15 and ended at 16.72. Across all
+  accepted cells the start and end readings spanned 2.37 to 19.69. Raw
+  rows give each cell's endpoints. Host load includes the benchmark and
+  other activity. The driver did not attribute it to individual processes.
 - **MEASURED clock check** The database clock sample is bracketed by host
   timestamps. Raw offset intervals include the SQL round trip. Any positive
   database offset can floor the first start stamp, and a database clock
@@ -95,7 +107,8 @@ the resident set to hold more runs than the worker's execution concurrency.
 
 The driver starts held runs at each rung, samples the resident-run gauge and
 charged bytes, and starts a short Quick run to check whether the worker can
-still serve a new run. Timer rungs use repeated 8 s sleeps. The signal rung
+still claim and execute a new run. Quick records one side effect and returns,
+so it never reaches residency admission. Timer rungs use repeated 8 s sleeps. The signal rung
 uses repeated 8 s waits without a driver signal. **READ** Timer holds have no
 periodic signal-store recheck. Signal holds do, so PostgreSQL commit rates
 are reported for the whole observation window and include other database
@@ -142,15 +155,15 @@ shown in cycle order.
 | D-notify-off-signal | 20 | 203.8 | 226.3 | 226.3 | 183.5 | 17.9 | 193.7 / 226.3 |
 | D-notify-off-start | 6 | 17208.7 | 19600.9 | 19600.9 | 17172.3 | 36.4 | 17208.7 / 19600.9 |
 
-| MEASURED capacity cell | Asked | Held min / median / max | RSS median MiB | Threads median | Goroutines median | DB connections max | DB commits/s | Resident rechecks/s | Probe ms | Refusals |
+| MEASURED capacity cell | Asked | Held min / median / max | RSS min / median / max MiB | Threads median | Goroutines median | DB connections max | DB commits/s | Resident rechecks/s | Probe ms | Refusals |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| C-16 | 16 | 16 / 16 / 16 | 325.6 | 49 | 73 | 16 | 20.9 | — | 85.6 | 0 |
-| C-64 | 64 | 63 / 64 / 64 | 477.0 | 98 | 121 | 16 | 60.5 | 0.0 | 71.5 | 0 |
-| C-128 | 128 | 128 / 128 / 128 | 580.3 | 164 | 185 | 17 | 101.4 | — | 72.2 | 0 |
-| C-default-limit | 220 | 194 / 204 / 204 | 197.8 | 241 | 261 | 17 | 137.4 | — | 70.9 | memory=128 |
-| C-count-32 | 48 | 32 / 32 / 32 | 368.9 | 69 | 89 | 14 | 80.5 | — | 81.1 | count=48 |
-| C-memory-512 | 37 | 20 / 21 / 21 | 324.3 | 58 | 78 | 17 | 60.3 | — | 69.9 | memory=128 |
-| C-signal-hold | 64 | 63 / 64 / 64 | 478.3 | 99 | 121 | 17 | 35.8 | 127.7 | 82.5 | 0 |
+| C-16 | 16 | 16 / 16 / 16 | 97.5 / 325.6 / 326.0 | 49 | 73 | 16 | 20.9 | — | 85.6 | 0 |
+| C-64 | 64 | 63 / 64 / 64 | 476.1 / 477.0 / 477.3 | 98 | 121 | 16 | 60.5 | 0.0 | 71.5 | 0 |
+| C-128 | 128 | 128 / 128 / 128 | 571.6 / 580.3 / 705.5 | 164 | 185 | 17 | 101.4 | — | 72.2 | 0 |
+| C-default-limit | 220 | 194 / 204 / 204 | 170.7 / 197.8 / 966.7 | 241 | 261 | 17 | 137.4 | — | 70.9 | memory=128 |
+| C-count-32 | 48 | 32 / 32 / 32 | 40.1 / 368.9 / 370.1 | 69 | 89 | 14 | 80.5 | — | 81.1 | count=48 |
+| C-memory-512 | 37 | 20 / 21 / 21 | 321.9 / 324.3 / 325.2 | 58 | 78 | 17 | 60.3 | — | 69.9 | memory=128 |
+| C-signal-hold | 64 | 63 / 64 / 64 | 476.6 / 478.3 / 478.5 | 99 | 121 | 17 | 35.8 | 127.7 | 82.5 | 0 |
 
 | MEASURED busy cell | Solo compute run ms | Busy starts | Window s | Worker CPU s/s | PostgreSQL CPU s/s |
 |---|---:|---:|---:|---:|---:|
@@ -170,10 +183,12 @@ of the interval the request boundaries can explain.
 **MEASURED** With defaults, 220 starts produced a maximum of 204 concurrent
 holds. The gauge ranged from 194 to 204, with a median of 204. The worker
 charged 5,133,828,096 bytes at the ceiling against a logged 5,153,960,755-byte
-budget. **DERIVED** Adding another 25,165,824-byte Go charge would exceed
-that budget. The over-limit waits suspended, and the worker still completed
-the Quick probe in 70.9 ms. The 128 memory refusals count admission attempts,
+budget. The worker completed the Quick probe in 70.9 ms. The 128 memory refusals count admission attempts,
 including later wait cycles from the same runs.
+
+**DERIVED** Adding another 25,165,824-byte Go charge would exceed the budget.
+**READ** A memory refusal sends the wait down the suspension path.
+[Memory refusal](../../engine/resident.go#L503), [sleep suspension](../../engine/durablecalls.go#L1003).
 
 At a 204-held sample, the `ps` columns were PID, RSS in KiB and %CPU:
 
@@ -188,13 +203,18 @@ idle|17
 goroutine profile: total 261
 ```
 
-**MEASURED** Default-plateau RSS ranged from 174,832 to 989,936 KiB during
-the hold observation window. This spread limits what the median says about
-memory use. Threads and goroutines rose with the held count. The default
-plateau's refusal labels and remaining charge identify the residency memory
+**MEASURED** Three successive default-plateau samples from the same PID
+showed RSS of 989,936, 308,384 and 174,832 KiB. The held count rose from
+203 to 204 between the first two samples. At the last two samples, the
+worker held 204 runs with 5,133,828,096 charged bytes. Other rungs also showed
+declines, so a single median can
+reflect different parts of the observation window depending on when RSS
+fell. The cause is **UNMEASURED**. The samples do not distinguish worker
+memory release from macOS reclaim or compression. Threads and goroutines
+rose with the held count, reaching medians of 241 and 261 at the default
+plateau. Its refusal labels and remaining charge identify the residency memory
 budget as the binding limit in this run. The sampled connection states and
-successful probe provide evidence of continued work. Instantaneous pool
-contention remains **UNMEASURED** because the SQL readings are snapshots.
+successful probe provide evidence of continued work.
 
 **MEASURED** At 64 held runs the signal workload recorded 127.7 resident
 rechecks per second and the timer workload recorded zero. PostgreSQL commit
@@ -228,10 +248,40 @@ The committed rows can be rendered without Docker.
 
 ## Scope
 
-**UNMEASURED** MySQL and SQL Server are deferred to phase 2. A corresponding
-run requires porting the PostgreSQL-only driver and replacing the NOTIFY
-control with the backend's polling path. Additional workers, a dedicated
-host, waits beyond the timer nudge horizon, and hard RSS-limit saturation
-are outside this campaign. To extend the signal-hold ladder on this backend,
-use `run.py --role check --cell C-signal-hold --requested N` with the same
-build and output arguments as the reproduction commands.
+All follow-up measurements below are **UNMEASURED**.
+
+- **Dedicated host.** Run the [same build and cell loop](../../testdata/wake-latency/README.md)
+  on an otherwise idle Mac. Keep the raw output from that campaign separate.
+- **Higher signal-hold rungs and the explicit charge limit.** After the README
+  build, run the commands below. The 512 MiB rung uses
+  `--resident-memory-budget-mb 512` and measures the charged residency budget.
+
+  ```sh
+  python3 testdata/wake-latency/run.py --bin "$wake_bin" --role check \
+      --cell C-signal-hold --requested 128 --out "$wake_bin/followup.jsonl"
+  python3 testdata/wake-latency/run.py --bin "$wake_bin" --role check \
+      --cell C-memory-512 --requested 64 --out "$wake_bin/followup.jsonl"
+  ```
+
+- **Hard RSS-limit saturation.** An end-to-end command needs a dedicated
+  diagnostic cell that sets a low `--memory-hard-limit` and lower
+  `--memory-soft-limit`, captures the worker's pressure and claim capacity,
+  and expects the new-work probe to be blocked. The current capacity cells
+  gate RSS at 4 GiB and require a successful probe. To exercise the
+  controller with synthetic hard pressure, run
+  `go test ./cmd/cleat-worker -run '^TestController_HardPressure$'` after
+  `make wasmtime-archive`.
+- **MySQL and SQL Server.** Phase 2 needs backend support in the
+  PostgreSQL-only driver and a polling control for each backend.
+- **Additional workers and waits beyond the timer nudge horizon.** The driver
+  launches one worker and uses fixed wait lengths. These cases need
+  worker-count and wait-duration controls before a run command is available.
+- **Pool contention and file descriptors.** SQL state snapshots cannot
+  capture waits for pool connections. Measuring contention needs
+  pool-acquisition timing or counters sampled during the observation window.
+  The capacity rows also omit FD counts. A live rung can sample its worker
+  with `lsof -a -p "$wake_worker_pid" -d 0-999999 -Ff`, using the worker PID
+  from the capacity readings and counting the FD lines.
+- **Cause of the RSS drop.** A repeat would need time-aligned process
+  allocation and macOS VM accounting alongside the hold samples. The driver
+  currently records RSS and residency counters.

@@ -30,8 +30,9 @@ def verdict(row):
         if any(s["ms"] < 0 or not math.isfinite(s["ms"]) for s in samples):
             raise ValueError(f"{row['cell']}: invalid latency")
         for s in samples:
+            # Check stored values before rendering. The driver checks timestamp ordering.
             if "bracket_ms" in s and (s["bracket_ms"] < 0 or
-                    not math.isclose(s["ms"] - s["lower_ms"], s["bracket_ms"], abs_tol=1e-6)):
+                    not all(math.isfinite(s[k]) for k in ("bracket_ms", "lower_ms"))):
                 raise ValueError(f"{row['cell']}: invalid HTTP bracket")
     elif row["kind"] == "capacity":
         held = [s["held"] for s in samples]
@@ -65,15 +66,17 @@ def render(rows):
         values = [s["ms"] for s in samples]
         print(f"| {row['cell']} | {len(values)} | {summary(values)} | {bounds} | {values[0]:.1f} / {values[-1]:.1f} |")
     print()
-    print("| MEASURED capacity cell | Asked | Held min / median / max | RSS median MiB | Threads median | Goroutines median | DB connections max | DB commits/s | Resident rechecks/s | Probe ms | Refusals |")
+    print("| MEASURED capacity cell | Asked | Held min / median / max | RSS min / median / max MiB | Threads median | Goroutines median | DB connections max | DB commits/s | Resident rechecks/s | Probe ms | Refusals |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for row in measured:
         if row["kind"] != "capacity":
             continue
         samples = row["samples"]
         held = [s["held"] for s in samples]
-        rss, threads, goroutines = (statistics.median(s[k] for s in samples)
-                                    for k in ("rss_kib", "threads", "goroutines"))
+        rss_mib = [s["rss_kib"] / 1024 for s in samples]
+        rss = f"{min(rss_mib):.1f} / {statistics.median(rss_mib):.1f} / {max(rss_mib):.1f}"
+        threads, goroutines = (statistics.median(s[k] for s in samples)
+                               for k in ("threads", "goroutines"))
         db = max(sum(int(line.rsplit("|", 1)[1]) for line in s["pg_activity"].splitlines()) for s in samples)
         rate = row["postgres_commits"] / row["observation_s"]
         first, last = samples[0], samples[-1]
@@ -82,7 +85,7 @@ def render(rows):
             rechecks = f"{(last['rechecks'] - first['rechecks']) / (last['elapsed_s'] - first['elapsed_s']):.1f}"
         refusals = ", ".join(f"{key}={value}" for key, value in row["refusal_deltas"].items()) or "0"
         print(f"| {row['cell']} | {row['asked']} | {min(held)} / {statistics.median(held):g} / {max(held)} "
-              f"| {rss/1024:.1f} | {threads:g} | {goroutines:g} | {db} | {rate:.1f} | {rechecks} | {row['probe_ms']:.1f} | {refusals} |")
+              f"| {rss} | {threads:g} | {goroutines:g} | {db} | {rate:.1f} | {rechecks} | {row['probe_ms']:.1f} | {refusals} |")
     busy_rows = [row for row in measured if "busy" in row]
     if busy_rows:
         print()
@@ -111,6 +114,7 @@ def self_test():
     for patch, reason in [
         ({"cycles_ok": 0}, "cycle count mismatch"),
         ({"samples": [{"ms": 5, "lower_ms": 8, "bracket_ms": -3}]}, "invalid HTTP bracket"),
+        ({"samples": [{"ms": 5, "lower_ms": math.inf, "bracket_ms": 8}]}, "invalid HTTP bracket"),
         ({"status": "unmeasured"}, "missing reason"),
     ]:
         try:

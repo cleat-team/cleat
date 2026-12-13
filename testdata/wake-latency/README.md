@@ -12,6 +12,7 @@ go build -o "$wake_bin/" ./cmd/cleat ./cmd/cleat-worker
 "$wake_bin/cleat" build --target go -o "$wake_bin/wasm" ./testdata/wake-latency/guest
 python3 testdata/wake-latency/run.py --self-test
 python3 testdata/wake-latency/report.py --self-test
+go test ./testdata/wake-latency/guest
 python3 testdata/wake-latency/run.py --bin "$wake_bin" --role check --cell smoke --out "$wake_bin/checks.jsonl"
 python3 testdata/wake-latency/run.py --bin "$wake_bin" --role check --cell ST-idle --cycles 1 --out "$wake_bin/checks.jsonl"
 ```
@@ -43,7 +44,7 @@ python3 testdata/wake-latency/report.py testdata/wake-latency/raw.jsonl
 ```
 
 The output is append-only. Use a new output file for a new campaign.
-`--role check` permits trial sample counts via `--cycles` and `--requested`.
+A non-headline role permits trial sample counts via `--cycles` and `--requested`.
 The driver exits 0 for a measured cell, 1 for a harness failure, 2 for an
 unestablished measurement precondition, 3 for usage or a dirty headline
 harness, and 130 for an interrupt. Failed cells retain their observations in

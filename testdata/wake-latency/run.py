@@ -443,7 +443,11 @@ def check_capacity(samples, expected, refusal, deltas):
 
 def startup_fields(line, message):
     _, _, fields = line.partition(f"INFO {message} ")
-    return dict(field.split("=", 1) for field in shlex.split(fields) if "=" in field)
+    try:
+        tokens = shlex.split(fields)
+    except ValueError:
+        return {}
+    return dict(field.split("=", 1) for field in tokens if "=" in field)
 
 
 def log_record(worker, message):
@@ -672,6 +676,8 @@ def self_test():
     budget = startup_fields('time INFO residency memory budget bytes=5153960755 of_bytes=25769803776 source="physical memory"',
                             "residency memory budget")
     assert budget["bytes"] == "5153960755" and budget["source"] == "physical memory", "startup budget fields"
+    assert startup_fields('time INFO residency memory budget source="incomplete',
+                          "residency memory budget") == {}, "malformed startup budget line"
     held = ("held", "worker", 1, None)
     parked = ("parked", "", 1, 100)
     check_arm([held, held, held], "held")
