@@ -15,6 +15,7 @@ import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -696,8 +697,14 @@ def interrupt(*_):
     raise KeyboardInterrupt
 
 
+class UsageParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(3, f"{self.prog}: error: {message}\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = UsageParser(description=__doc__)
     parser.add_argument("--cell", choices=sorted(WAKE.keys() | CAPACITY.keys()))
     parser.add_argument("--role", choices=("headline", "diagnostic", "check"), default="headline")
     parser.add_argument("--bin", type=Path, default=Path(tempfile.gettempdir()) / "wake4885")
