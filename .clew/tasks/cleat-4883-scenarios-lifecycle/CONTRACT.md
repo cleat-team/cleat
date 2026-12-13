@@ -5,6 +5,21 @@
 Add scenarios 2, 3 and 4 of #4883 to the package `cleat-4883-harness` creates. This child creates
 only NEW files in `tests/contractsuite/` and edits no file any sibling owns.
 
+## Package rules (from the harness contract; they bind this child)
+
+- **No `t.Parallel` anywhere in the package, ever** — the suite is sequential by construction;
+  scenarios 5-7 (another child's) depend on ordering.
+- **One scratch database per dialect per process**, shared by every child's tests; on MySQL the
+  whole suite shares the default tenant's one database, so use per-run definition names
+  (a distinctive definition name per test) and run sequentially.
+- **Every package-level identifier this child introduces — helpers, types, vars — carries the
+  prefix `lifecycle`** (the mandated test names are excluded; each is a unique sentence name).
+  Example: a query poll helper is `lifecycleWaitForPhase`, never `waitForPhase`. Two children
+  defining the same package-level identifier stop the package compiling in the second child's
+  CI run.
+- Only `skipDialect` may call `t.Skip`; the dialect identifiers are pinned to `postgres`, `mysql`,
+  `mssql`.
+
 ## Fixtures
 
 - `testdata/contractsignal` — entry `Wait`: `SetQueryState("phase","waiting")`;
@@ -29,6 +44,10 @@ only NEW files in `tests/contractsuite/` and edits no file any sibling owns.
 - `a_a_child_workflow_completes_test.go` / `TestAChildWorkflowCompletes` (scenario 4): the parent
   run reaches `done`; its `result` carries the child's returned value.
 
+All three deploy under a distinctive definition name per test and use the harness client
+constructed with the default-tenant key (`newClient(baseURL, mintKey(t, d, defaultTenantUUID))` —
+the tenant is resolved from the bearer key, so key selection is tenant selection).
+
 ## Files
 
 `tests/contractsuite/{a_a_signal_wakes_a_suspended_workflow_test.go,
@@ -42,12 +61,15 @@ test and fixture files, `engine/`, `cmd/`, `cleat/`, `CHANGELOG.md`.
 
 ## Coupling
 
-- `cleat-4883-harness`: consumed edge — dialect table, `scratchDB`, `startWorker`, `buildGuest`,
-  client and `runWire`, `skipDialect`. MEDIUM (one package, disjoint files, must keep the package
-  compiling). If a helper is missing or its signature differs from the harness contract, that is a
-  bug against the harness contract: report it in the PR; do not edit the harness files.
+- `cleat-4883-harness`: consumed edge — dialect table, `scratchDB` (one database per dialect per
+  process), `ownerDSN`, `startWorker`/`workerOpts`/`workerProc`, `mintKey`, `buildGuest(t, dir,
+  version)`, `newClient`/`client`/`runWire`/`startOpts`, `skipDialect`, `defaultTenantUUID`.
+  MEDIUM (one package, disjoint files, must keep the package compiling). If a helper is missing
+  or its signature differs from the harness contract, that is a bug against the harness contract:
+  report it in the PR; do not edit the harness files.
 - `cleat-4883-scenarios-protocol`, `cleat-4883-scenarios-hard`: MEDIUM — disjoint files in one
-  package; no shared file or type with either; each keeps the package compiling.
+  package; no shared file or type with either; each keeps the package compiling. The package rules
+  above are what makes side-by-side safe: no `t.Parallel`, prefixed identifiers.
 
 ## Acceptance
 
@@ -58,4 +80,5 @@ test and fixture files, `engine/`, `cmd/`, `cleat/`, `CHANGELOG.md`.
   fixture sleeps → red naming the delta; (b) scenario 2 — change the expected payload string → red
   for the value reason; (c) scenario 4 — change the child's returned value expectation → red for
   the value reason. Restores verified by content.
-- PR: `Refs #4883`; `no-changelog:` line (test-only additions to an existing suite).
+- PR: `Refs #4883`; `Closes nothing.` (the checker's accepted phrasing); `no-changelog:` line
+  (test-only additions to an existing suite).
