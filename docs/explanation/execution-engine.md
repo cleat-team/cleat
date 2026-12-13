@@ -144,6 +144,7 @@ A background goroutine in the worker updates `heartbeat_at` for all in-flight
 instances at a configurable interval (default 5s, flag: `--heartbeat`):
 
 ```go
+// ILLUSTRATION: the engine's heartbeat write.
 UPDATE workflow_instances
 SET heartbeat_at = now()
 WHERE id = $1 AND assigned_to = $2;
@@ -168,6 +169,7 @@ A background goroutine runs every 30 seconds to reclaim instances with stale
 heartbeats:
 
 ```sql
+-- ILLUSTRATION: the reaper's state transition.
 UPDATE workflow_instances
 SET status = 'ready', assigned_to = NULL
 WHERE status = 'running'

@@ -77,6 +77,7 @@ Stores compiled WASM blobs, versioned by workflow name. Each deploy creates a
 new version.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_defs (
     name TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -145,6 +146,7 @@ its migrations stop before this one.
 | `tenant_library_installs` | application schema | Which bundle of a library a tenant has installed; an explicit upgrade updates `bundle_version` and rewrites `installed_at` in place, so `installed_at` is when the current bundle was installed |
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE tenant_library_installs (
     tenant_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     library TEXT NOT NULL,
@@ -201,6 +203,7 @@ the older, wide table and is refused rather than converted; see
 `docs/operations/upgrading.md`.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_instances (
     id TEXT NOT NULL,
     parent_close_policy TEXT DEFAULT 'ABANDON',
@@ -272,6 +275,7 @@ Ordered list of every cleat call, sleep, signal, defer, and child workflow
 event. This is the core of the replay mechanism.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE event_history (
     workflow_id TEXT NOT NULL,
     step INTEGER NOT NULL,
@@ -329,6 +333,7 @@ executing real calls for the first uncompleted step.
 External signals delivered to running workflows.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_signals (
     workflow_id TEXT NOT NULL,
     signal_name TEXT NOT NULL,
@@ -381,6 +386,7 @@ Cron-based recurring workflow execution. Created via `cleat schedule add` or
 the REST API.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_schedules (
     name TEXT NOT NULL,
     def_name TEXT NOT NULL,
@@ -442,6 +448,7 @@ the same thing everywhere. See `migrations/postgres/072`.
 Inter-workflow promise coordination (for cross-workflow data passing).
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_promises (
     workflow_id TEXT NOT NULL,
     promise_id TEXT NOT NULL,
@@ -478,6 +485,7 @@ still alive. See `claimedKeyTTL`'s doc comment (`engine/concurrency_key_holder.g
 reasoning, including why renewal-on-activity was rejected.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE concurrency_keys (
     key_hash BYTEA NOT NULL,
     key_text TEXT NOT NULL,
@@ -501,6 +509,7 @@ Registration is explicit, not implicit-on-first-use: a name exists before anythi
 against it, so capacity is never conjured by whichever run happened to start first.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE queues (
     tenant_id            UUID NOT NULL REFERENCES admin.tenants(tenant_id) ON DELETE CASCADE,
     name                 TEXT NOT NULL,
@@ -542,6 +551,7 @@ rather than until `expires_at` passes (cleat#1965) -- see `concurrency_keys` abo
 reasoning, which applies here identically.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE queue_holders (
     tenant_id    UUID NOT NULL,
     queue_name   TEXT NOT NULL,
@@ -573,6 +583,7 @@ admission timestamp: "how many admissions fall inside the trailing window right 
 `expires_at` answers both with one comparison against `now()`.
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE queue_rate_tokens (
     tenant_id    UUID NOT NULL REFERENCES admin.tenants(tenant_id) ON DELETE CASCADE,
     queue_name   TEXT NOT NULL,
@@ -592,6 +603,7 @@ a burst through the limiter should have caught. `workflow_id` is carried for dia
 Update handler requests (in-flight workflow mutations).
 
 ```sql
+-- ILLUSTRATION: table shape managed by the migrations.
 CREATE TABLE workflow_update_requests (
     workflow_id TEXT NOT NULL,
     request_id TEXT NOT NULL,   -- the row's identity; update_name is NOT unique

@@ -322,6 +322,8 @@ warm. Add the index only when you have **a very large table and search often**.
 ### Add it
 
 ```sql
+-- DIRECT DATABASE CHANGE: this optional index changes the schema outside the migration chain.
+-- There is no supported API or CLI to create this index.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_payloads_query_state
     ON workflow_payloads USING gin (query_state jsonb_path_ops);
 ```
