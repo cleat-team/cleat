@@ -132,12 +132,12 @@ type apiOperation struct {
 	admin         bool
 	dynamicFamily bool // POST /api/workflows/{name}/start: rendered per definition
 
-	// Doc metadata declared now and filled by child B. parameters is a typed
-	// struct rather than []map[string]any so the document's path/query
-	// parameters have a typed source; child B may extend it. Nothing reads
-	// these slots yet -- this child may not change the document -- so
-	// scripts/deadcode-baseline.txt grants them by name. Delete the grant when
-	// child B fills them.
+	// Doc metadata. parameters is a typed struct rather than []map[string]any
+	// so the document's path/query parameters have a typed source.
+	//
+	// requestBody and responses are READ by operationObject, so they carry no
+	// deadcode-baseline grant. parameters and security are still unread and
+	// remain granted in scripts/deadcode-baseline.txt until a child fills them.
 	tags        []string
 	summary     string
 	parameters  []apiParameter

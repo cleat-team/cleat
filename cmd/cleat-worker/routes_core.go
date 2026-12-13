@@ -407,6 +407,14 @@ var instancesSubtreeRoute = &apiRoute{
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleGetInstanceEvents(c.w, c.r, c.args[0])
 			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The run's event history, as a JSON array.",
+					refArray("EventRecordWire"),
+					map[string]any{
+						"X-Total-Count": headerObject(
+							"The number of events in the run's history, before paging.", "integer", true),
+					}),
+			},
 		},
 		{
 			method: http.MethodGet, template: "/api/instances/{id}/state", handlerName: "handleGetInstanceState",
@@ -415,6 +423,10 @@ var instancesSubtreeRoute = &apiRoute{
 			match:   matchRoute(http.MethodGet, "", "state"),
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleGetInstanceState(c.w, c.r, c.args[0])
+			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The full instance state.",
+					refSchema("WorkflowInstanceWire"), nil),
 			},
 		},
 		{
@@ -427,6 +439,10 @@ var instancesSubtreeRoute = &apiRoute{
 			match:   matchRoute(http.MethodGet, ""),
 			serve: func(s *apiServer, c *routeCall) {
 				s.handleGetInstanceState(c.w, c.r, c.args[0])
+			},
+			responses: map[string]any{
+				"2XX": jsonBodyResponse("The full instance state.",
+					refSchema("WorkflowInstanceWire"), nil),
 			},
 		},
 	},
