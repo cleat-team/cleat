@@ -747,9 +747,14 @@ PostgreSQL: 10 of 10 such reads with two updates in one wake, and 6 of 10 with o
   time. Treat it as "done, outcome unknown", and read the run's state (or ask for a `state_version` as below) before
   deciding. The rejection text starts `the update ran but its outcome could not be stored`; branch on that, not on
   the rest of the sentence, which carries the store's own error.
-- **An engine used as a library** (`engine.NewEngine` with no `engine.WithQueryStatePublisher`) keeps the old
-  behaviour: the state is stored when the segment ends and a promise may settle first. `cleat-worker` always installs
-  one.
+- **An engine constructed directly** with `engine.NewEngine` and no `engine.WithQueryStatePublisher` keeps the old
+  behaviour: the state is stored when the segment ends and a promise may settle first. This includes `cleatctl replay`,
+  `cleat run` and the `cleat/wasmtest` harness. `cleat-worker` always installs a publisher.
+
+  The `engine` package implements the worker and the CLI and carries no stability
+  guarantee for embedders. Its exported identifiers may change or disappear
+  between releases. The supported interfaces are the HTTP API, the WASM ABI
+  ([ABI.md](../../ABI.md)) and the SDKs. See [engine/doc.go](../../engine/doc.go).
 - **A settled promise says the handler returned and its outcome was stored; it does not say the run survives.** If the
   store permanently refuses a write the run needs (for example its event writes), the run fails at the end of its
   segment, after the caller was told the update resolved. A store that is only briefly unavailable loses nothing: the
