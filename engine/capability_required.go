@@ -6,9 +6,8 @@ package engine
 // worker's gate) and the claim-time backstop slice 3c adds. A second implementation would drift
 // from the first, so the derivation lives here and both call it.
 //
-// It is the same predicate `cleat capability-check` (contract/validate.Check) runs, in the same
-// order, minus the target comparison: the deployment tier is not part of the question the pool
-// record answers, so there is no advertisement argument here.
+// It shares the core import derivation and ABI check with `cleat capability-check`.
+// The CLI also derives component imports and judges against a target advertisement.
 
 import (
 	"errors"

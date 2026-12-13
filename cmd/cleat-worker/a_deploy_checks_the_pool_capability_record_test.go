@@ -120,7 +120,7 @@ func capGuest(t *testing.T, name string, imports ...string) []byte {
 }
 
 // capComponentHeader is the exact header of a real componentize-py artifact (version 13, layer
-// 1); a component's required set is unmeasured until slice 5.
+// 1); a component's required set is unmeasured at admission.
 func capComponentHeader() []byte { return []byte{0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00} }
 
 func postCapabilityDeploy(t *testing.T, api *apiServer, name string, wasmBytes []byte, allow bool, subject string) (int, []byte) {

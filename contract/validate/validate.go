@@ -96,7 +96,8 @@ type Finding struct {
 
 // ArtifactPrecondition is the artefact block of the preconditions. ImportsEnv,
 // ImportsSupport and ImportsWASI are text-only counts; the JSON schema declares
-// form, abi_version and sha256.
+// form, abi_version and sha256. For a component they count Cleat functions,
+// other imports, and WASI interfaces, respectively.
 type ArtifactPrecondition struct {
 	Form           string
 	ABIVersion     *int
@@ -199,7 +200,8 @@ type Options struct {
 //
 // Order: metadata first, then form, then the core import section (§9.4's
 // outcomes hold in either of the last two orders; metadata-first is stated in
-// the PR body). A component is unmeasured until slice 5 supplies a reader.
+// the PR body). Admission derives only core imports; Check reads component
+// imports separately for the CLI verdict.
 func DeriveImports(b []byte) (form string, imports []Import, abi *int, unmeasured string) {
 	if len(b) < 8 || (string(b[:4]) != "\x00asm") {
 		return "", nil, nil, "not a wasm binary (no core or component header)"
@@ -296,15 +298,19 @@ func Check(opts Options) Result {
 	if abi != nil && *abi > reg.ABIVersion {
 		return failf("this tool is older than the artefact (artefact ABI %d, registry ABI %d); required set not judged", *abi, reg.ABIVersion)
 	}
-	if reason != "" {
-		return failf("%s", reason)
+	if form == FormComponent {
+		imports, err := componentImports(b)
+		if err != nil {
+			return failf("the component import sections did not parse: %v", err)
+		}
+		res.Preconditions.Artifact.ImportsEnv, res.Preconditions.Artifact.ImportsSupport, res.Preconditions.Artifact.ImportsWASI = countComponentImports(imports)
+		res.Required, res.Findings, res.Notices = resolveComponent(reg, imports)
+	} else {
+		if reason != "" {
+			return failf("%s", reason)
+		}
+		res.Required, res.Findings, res.Notices = Resolve(reg, imports)
 	}
-
-	// 3. Resolve the required set (§9.3).
-	required, findings, notices := Resolve(reg, imports)
-	res.Required = required
-	res.Findings = findings
-	res.Notices = notices
 	res.Derived = true
 
 	// 4. The target.
@@ -344,7 +350,7 @@ func Check(opts Options) Result {
 	}
 
 	// 6. Judge.
-	jf, jn, unmeasured := Judge(reg, target, required, known)
+	jf, jn, unmeasured := Judge(reg, target, res.Required, known)
 	res.Findings = append(res.Findings, jf...)
 	res.Notices = append(res.Notices, jn...)
 

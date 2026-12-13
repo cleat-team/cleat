@@ -1394,7 +1394,7 @@ func runDeploy(args []string) {
 }
 
 // warnUnmeasuredCapabilitySet prints the design's §9.10 sentence when the artefact's required
-// capability set cannot be judged (a component before slice 5, an unparseable import section, or
+// capability set cannot be judged (a component at admission, an unparseable import section, or
 // a newer artefact ABI). It is information: `cleat deploy` is not capability-gated -- the
 // definition POST is -- so the deploy proceeds either way, and this is the CLI's counterpart of
 // the POST's capability_check payload.

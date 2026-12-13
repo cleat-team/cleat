@@ -11,7 +11,7 @@ import (
 )
 
 // The exact header of a real componentize-py artifact (version 13, layer 1), the bytes
-// wasm/component_header_test.go measures: a component is unmeasured until slice 5.
+// wasm/component_header_test.go measures: a component is unmeasured at admission.
 func capComponentHeaderForWarn() []byte {
 	return []byte{0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00}
 }

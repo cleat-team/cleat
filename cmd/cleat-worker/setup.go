@@ -9934,7 +9934,7 @@ func (w *Worker) releaseForAnotherWorker(wf *engine.WorkflowInstance, reason, op
 //
 // An unmeasured required set skips the check entirely (design §9.10): the claim path re-derives exactly the set the deploy check saw, so
 // the same reason applies here, and a component, a truncated module or an artefact newer than this worker's ABI is admitted and runs as
-// today (a component is exempt until slice 5). The counter is still cleared on that path: a claim that served the run -- judged or not
+// today (a component is exempt from claim-time derivation). The counter is still cleared on that path: a claim that served the run -- judged or not
 // -- is the strongest reset signal, and keeping the reset unconditional with respect to the check matches the plugin reset above it.
 //
 // w.servedCallIDs is deliberately NOT guarded against nil: a nil set behaves as an empty one, so a construction path that forgets the

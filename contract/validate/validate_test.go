@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -435,37 +436,147 @@ func TestCheckComponentWithANonThirteenVersionIsStillAComponent(t *testing.T) {
 		[]byte{0x00, 0x61, 0x73, 0x6d, 0x0e, 0x00, 0x01, 0x00}) // version 14, layer 1
 
 	res := Check(Options{ArtifactPath: header, TargetFile: shippedTier})
-	mustExit(t, res, 2)
+	mustExit(t, res, 0)
 	if res.Preconditions.Artifact.Form != FormComponent {
 		t.Errorf("form = %q, want %q: the layer, not the version, makes it a component",
 			res.Preconditions.Artifact.Form, FormComponent)
 	}
-	if !strings.Contains(res.Unmeasured, "component import listing not implemented; required set unknown") {
-		t.Errorf("unmeasured = %q, want §9.4's component sentence", res.Unmeasured)
-	}
-	if strings.Contains(res.Unmeasured, "not a wasm binary") {
-		t.Errorf("unmeasured = %q: a valid component must not be reported as not-wasm", res.Unmeasured)
+	if !res.Derived || len(res.Required) != 0 {
+		t.Fatalf("empty component verdict = %+v", res)
 	}
 }
 
-func TestCheckComponentIsUnmeasured(t *testing.T) {
-	dir := t.TempDir()
-	header := writeTemp(t, dir, "component.wasm", []byte{0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00})
+func TestCheckComponentIsJudged(t *testing.T) {
 	python, err := os.ReadFile(pythonComp)
 	if err != nil {
-		t.Fatalf("read the tracked component fixture: %v", err)
+		t.Fatal(err)
 	}
-	fixture := writeTemp(t, dir, "python.component.wasm", python)
+	if form, imports, _, reason := DeriveImports(python); form != FormComponent || len(imports) != 0 || reason == "" {
+		t.Fatalf("admission derivation = %q, %v, %q", form, imports, reason)
+	}
+	res := Check(Options{ArtifactPath: pythonComp, TargetFile: shippedTier})
+	mustExit(t, res, 1)
+	p := res.Preconditions.Artifact
+	if !res.Derived || p.Form != FormComponent || p.ImportsEnv != 49 || p.ImportsSupport != 0 || p.ImportsWASI != 27 {
+		t.Errorf("component preconditions = %+v, derived = %t", p, res.Derived)
+	}
+	// This fixture predates the current WIT. Independently measured with
+	// wasm-tools print, matching function exports of each top-level imported
+	// instance type to contract/capabilities.yaml's wit keys.
+	wantRequired := strings.Fields(`
+call.cleat_acquire_lock
+call.cleat_await_all_children
+call.cleat_await_child
+call.cleat_await_promise
+call.cleat_await_signals
+call.cleat_call
+call.cleat_call_heartbeat
+call.cleat_call_retry
+call.cleat_child_workflow
+call.cleat_child_workflow_with_options
+call.cleat_continue_as_new
+call.cleat_continue_as_new_versioned
+call.cleat_create_promise
+call.cleat_defer
+call.cleat_fetch
+call.cleat_get_scope
+call.cleat_log
+call.cleat_min_version
+call.cleat_now
+call.cleat_poll_cancellation
+call.cleat_poll_signal
+call.cleat_random
+call.cleat_register_query_handler
+call.cleat_register_update_handler
+call.cleat_reject_promise
+call.cleat_release_lock
+call.cleat_resolve_promise
+call.cleat_run_id
+call.cleat_schedule_invoke
+call.cleat_send
+call.cleat_set_scope
+call.cleat_side_effect
+call.cleat_signal_workflow
+call.cleat_sleep
+call.cleat_uuid
+call.cleat_version
+call.cleat_workflow_id
+call.plugin_call
+call.plugin_call_streaming
+call.set_query_state
+`)
+	var required []string
+	for _, req := range res.Required {
+		required = append(required, req.ID)
+	}
+	if !slices.Equal(required, wantRequired) {
+		t.Errorf("required = %v, want %v", required, wantRequired)
+	}
+	wantFindings := []string{
+		"cleat:host-calls/durable-signals#durable-send-signal-and-wait",
+		"cleat:host-calls/durable-signals#durable-reply-to-signal",
+		"cleat:host-calls/durable-stream-state#set-state",
+		"cleat:host-calls/durable-stream-state#get-state",
+		"cleat:host-calls/durable-stream-state#delete-state",
+		"cleat:host-calls/durable-stream-state#incr-state",
+		"cleat:host-calls/durable-stream-state#has-state",
+		"cleat:host-calls/durable-stream-state#list-state",
+		"cleat:host-calls/durable-extended-children#child-workflow-in-schema",
+	}
+	var findings []string
+	for _, f := range res.Findings {
+		if f.Code != contract.NotInRegistry || len(f.Imports) != 1 || componentSubject(f.Imports[0]) != f.ID {
+			t.Errorf("unexpected finding %+v", f)
+		}
+		findings = append(findings, f.ID)
+	}
+	if !slices.Equal(findings, wantFindings) {
+		t.Errorf("findings = %v, want %v", findings, wantFindings)
+	}
+	wasi := 0
+	for _, n := range res.Notices {
+		if n.Code == NoticeWASIImport {
+			wasi++
+			if !strings.HasPrefix(n.Detail, "wasi:") {
+				t.Errorf("unexpected WASI notice %+v", n)
+			}
+		}
+	}
+	if wasi != 27 {
+		t.Errorf("got %d WASI notices, want 27", wasi)
+	}
+	var report bytes.Buffer
+	WriteText(&report, res)
+	if !strings.Contains(report.String(), "via import "+wantFindings[1]+" (function)") {
+		t.Errorf("report lacks the import for %s", wantFindings[1])
+	}
+}
 
-	for _, path := range []string{header, fixture} {
-		res := Check(Options{ArtifactPath: path, TargetFile: shippedTier})
-		mustExit(t, res, 2)
-		if !strings.Contains(res.Unmeasured, "component import listing not implemented; required set unknown") {
-			t.Errorf("%s: unmeasured = %q, want §9.4's component sentence", path, res.Unmeasured)
-		}
-		if res.Preconditions.Artifact.Form != FormComponent {
-			t.Errorf("%s: form = %q, want %q", path, res.Preconditions.Artifact.Form, FormComponent)
-		}
+func TestCheckComponentUnreadableAndNewerABI(t *testing.T) {
+	header := []byte("\x00asm\x0d\x00\x01\x00")
+	withMetadata, err := wasm.WriteMetadata(header, &wasm.Metadata{
+		WorkflowName: "abi", WorkflowVersion: 1, ABIVersion: 2, MinCompatibleVersion: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name   string
+		bytes  []byte
+		reason string
+	}{
+		{"truncated", header, "the component import sections did not parse"},
+		{"newer ABI", withMetadata, "artefact ABI 2, registry ABI 1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Metadata must precede the overrun so ReadMetadata can find ABI 2.
+			path := writeTemp(t, t.TempDir(), "truncated.wasm", append(tt.bytes, 10, 3, 1))
+			res := Check(Options{ArtifactPath: path, TargetFile: shippedTier})
+			mustExit(t, res, 2)
+			if res.Derived || !strings.Contains(res.Unmeasured, tt.reason) {
+				t.Fatalf("derived = %t, unmeasured = %q, want %q", res.Derived, res.Unmeasured, tt.reason)
+			}
+		})
 	}
 }
 

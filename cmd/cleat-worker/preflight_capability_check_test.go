@@ -68,7 +68,7 @@ func stubDerivation(t *testing.T, f func([]byte) ([]string, string)) {
 }
 
 func TestAnUnmeasuredRequiredSetSkipsTheCapabilityCheck(t *testing.T) {
-	// The real reasons first. A component is unmeasured until slice 5; an import section that does not parse is unmeasured too.
+	// The real reasons first. A component is unmeasured at claim time; an import section that does not parse is unmeasured too.
 	component := []byte{0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00}
 	if _, reason, _ := requiredCallIDsFor(component); reason == "" {
 		t.Fatalf("PRECONDITION FAILED: a component header yielded no unmeasured reason, so the component case below would not exercise the skip branch")

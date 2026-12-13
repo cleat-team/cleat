@@ -17,7 +17,10 @@ func WriteText(w io.Writer, r Result) {
 	// in the census line, the same ambiguity "required (not derived)" removes
 	// one line below.
 	importsText := "not read"
-	if r.Derived {
+	if r.Derived && p.Artifact.Form == FormComponent {
+		importsText = fmt.Sprintf("%d cleat functions, %d other interfaces, %d wasi",
+			p.Artifact.ImportsEnv, p.Artifact.ImportsSupport, p.Artifact.ImportsWASI)
+	} else if r.Derived {
 		importsText = fmt.Sprintf("%d env, %d support, %d wasi",
 			p.Artifact.ImportsEnv, p.Artifact.ImportsSupport, p.Artifact.ImportsWASI)
 	}
@@ -68,7 +71,15 @@ func WriteText(w io.Writer, r Result) {
 				fmt.Fprintf(w, "  FINDING %s %s  %s  %s\n", f.Code, f.ID, f.Spec, f.Detail)
 			}
 			for _, imp := range f.Imports {
-				fmt.Fprintf(w, "    via import %s.%s (%s)\n", imp.Module, imp.Name, kindName(imp.Kind))
+				subject := imp.Module + "." + imp.Name
+				if p.Artifact.Form == FormComponent {
+					subject = componentSubject(imp)
+					if imp.Name == "" {
+						fmt.Fprintf(w, "    via import %s\n", subject)
+						continue
+					}
+				}
+				fmt.Fprintf(w, "    via import %s (%s)\n", subject, kindName(imp.Kind))
 			}
 		}
 	}

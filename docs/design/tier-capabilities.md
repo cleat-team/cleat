@@ -31,7 +31,7 @@ The decisions this design takes, each argued where it appears:
 | D5 | Limits are operator data, outside the subset rule (a recommendation; O2). |
 | D6 | One loader, three read modes. Completeness (R2) is checked by the tier guard, and a worker is not refused start for failing it. |
 | D7 | The registry is closed against `ABI.md`, the export set and the WIT, in both directions. |
-| D8 | Every import module has one rule. A component input exits 2 at the CLI until a reader exists. |
+| D8 | Every import module has one rule. Since slice 5 (2026-12-13), the CLI derives component requirements and exits 2 when it cannot read them. |
 | D9 | Exit codes 0 / 1 / 2, with "could not establish" never sharing a status with a finding. |
 | D10 | Deploy admission is pool-wide and claim time releases with a bound, matching the plugin-dependency precedent. |
 | D11 | An unknown required set is admitted and reported `unmeasured`. An unreadable target record fails closed. |
@@ -328,7 +328,7 @@ The second row is CLAUDE.md's "a condition that never decides anything", named r
 - **The artefact's ABI version first.** If `cleat.metadata` is present and its `abi_version` is above the registry's, exit 2: "this tool is older than the artefact (artefact ABI N, registry ABI M); required set not judged". This is the distinction R3 makes for a newer advertisement. If the section is absent or unreadable, emit notice `abi_version: unknown` and continue: the import list is still evidence, and a missing section is not an error for a deploy today (`cmd/cleat/main.go` prints "no cleat.metadata section found" and continues).
 - **Form next, from the header** (E7). Neither a core nor a component header gives exit 2.
 - **Core:** parse the import section. A parse error gives exit 2. **Never reuse `NeededEnvImports`**: its nil means "register everything", which a validator must not read as "requires nothing". An import section that parses and is empty means "requires nothing", legitimately.
-- **Component:** UNMEASURED, mechanism and names both. A reader does not exist (E7) and the mapping cannot be settled from the only fixture (E15). This is slice 5. Until then the CLI exits 2 with "component import listing not implemented; required set unknown". Admission behaves differently, and says how below.
+- **Component (slice 5, 2026-12-13):** The CLI reads the top-level import sections and maps each function declared by an imported Cleat interface through the registry's `wit:` entries. An import section the reader cannot decode gives exit 2. The reader includes every declared function of an imported interface. It does not determine which ones the workflow executes.
 
 ### 9.5 Guarantees in v1
 
@@ -366,7 +366,7 @@ Each finding carries a code, a capability id, a kind, the spec reference, and a 
 |---|---|
 | 0 | every required call id is in the target's effective set |
 | 1 | at least one `tier-lacks-capability`, `no-tier-implements`, `disabled-by-deployment` or `not-in-registry` |
-| 2 | **could not establish.** Unreadable wasm; neither header; a core import section that did not parse; a component input (until slice 5); an artefact `abi_version` newer than the registry; a target that is unreadable or answered 404; `invalid-tier-set`; a registry older than the advertisement; a known-tier set that is empty or unreadable while any required id is absent from the target |
+| 2 | **could not establish.** Unreadable wasm; neither header; a core or component import section the reader could not decode; an artefact `abi_version` newer than the registry; a target that is unreadable or answered 404; `invalid-tier-set`; a registry older than the advertisement; a known-tier set that is empty or unreadable while any required id is absent from the target |
 
 - Exit 2 prints `UNMEASURED:` and a second line saying *this is a failure of the check, not a finding about the workflow*. Both 1 and 2 fail CI. The distinction is where to send the person who has to fix it.
 - `invalid-tier-set` is 2 for the validator, because its subject is the workflow and it could not establish the verdict; the tier guard reports the same defect at 1, because its subject is the tier.
@@ -422,13 +422,13 @@ verdict: findings  (exit 1)
    A refusal is **422** with a **declared** body `{error, missing_capabilities:[{id, code, detail}]}` (E9). `allow_missing_capabilities: true` overrides, and is logged and recorded as the plugin override is. **If the record cannot be read while there are ids to check, the check fails closed with 501**, the status the precedent gives `ErrPluginSourceUnavailable` (E9), because ask 2 is about what the tool reports and a refusal that reads like a server fault would hide the cause.
    - **"Met" is as weak as the precedent's, and this document says so.** A worker that once served `cleat_fetch` and has since restarted without the flag still makes it "met". That is why the claim check decides.
 3. **Claim-time backstop: release, then a bound.** The claiming worker checks the run's required ids against **its own** served set. **Where the required set comes from (E26): the worker re-derives it from the module it loaded**, as the plugin check reads `wfMeta`. Nothing is persisted on the definition row, so slice 3 needs no schema element for it; the one migration is the pool record. Two consequences, stated aloud:
-   - **A component run is exempt from the claim check until slice 5**, because its required set cannot be derived (E7). It is admitted and runs as it does today.
+   - **A component run is exempt from the claim check.** The shared admission and claim-time derivation reads only core modules. It is admitted and runs as it does today.
    - The derivation is a parse per module. It should be computed **once per loaded module** and cached with it; the cost is UNMEASURED, and the implementer measures it before choosing whether a cache is needed.
    On a miss the worker **releases the run for another worker**, because a mixed pool is the normal case (cleat#1710) and E17 makes it one. Only after a bounded run of consecutive releases does it fail the run with a named capability error (the `pluginCheckExhausted` shape, cleat#4857). **A slice-3 decision, with its trade-off, and a labelled recommendation:** share the plugin-check counter by generalising it to "pre-flight check releases" (no migration, but it changes the documented meaning of an existing count), or give capability checks their own counter column (a migration on every dialect, and the existing count keeps its meaning). The precedent says "a release for any other reason neither adds to the count nor resets it", so sharing is not free. **Recommendation: a separate counter.**
 
 ### 9.10 Admission when the required set is unknown (E20, E21)
 
-When the artefact's required set cannot be established (a component before slice 5, an unparseable import section, or a newer artefact ABI), admission **admits and says so**. It does not refuse:
+When the artefact's required set cannot be established (a component at admission, an unparseable import section, or a newer artefact ABI), admission **admits and says so**. It does not refuse:
 
 - the deploy response's declared body carries `capability_check: {status: "unmeasured", reason}`;
 - the worker logs it at WARN with the definition name and version;
@@ -466,7 +466,7 @@ All hypothetical and DERIVED from the rules above. No claim is made about what a
 5. **`cleat_fetch` against a worker started without `--enable-workflow-fetch`** gives `disabled-by-deployment` naming the flag, exit 1. Against the file form it gives exit 0. At admission in a pool where another worker registered it `served`, the deploy is admitted; if the run is claimed by the flag-off worker, it is released.
 6. **The change feed on a MySQL process.** The served form lists it under `unavailable`, `by: {kind: dialect, name: mysql}`, and does not advertise it, **whether or not an administrator has switched the feed on**: the grant is what is missing (E25), so the route may answer `200` while the tier claims nothing. Nothing a workflow imports is affected (D12), and the guard's coverage table shows it `partial`.
 7. **A truncated `.wasm`** gives exit 2 from the CLI. At admission it is admitted with `capability_check: unmeasured`.
-8. **A componentize-py `.wasm`** gives exit 2 from the CLI until slice 5. At admission it is admitted with `unmeasured`.
+8. **A componentize-py `.wasm`** is judged by the CLI when its import sections can be read. At admission it is admitted with `unmeasured`.
 9. **An artefact whose `cleat.metadata` says `abi_version: 2` against a registry at ABI 1** gives exit 2, "tool older than the artefact".
 10. **An advertisement listing `call.cleat_teleport`** gives exit 2 (`invalid-tier-set`) from the validator, exit 1 from the tier guard, and a worker refusing to start (`serve` mode).
 11. **A Go guest, against a tier that does not advertise `call.cleat_poll_work`.** `tier-lacks-capability call.cleat_poll_work`, whose detail says the id is `plumbing` (the Go `wasip1` dispatch protocol), so the developer learns that the tier cannot run Go-toolchain guests rather than that "a call is missing".
