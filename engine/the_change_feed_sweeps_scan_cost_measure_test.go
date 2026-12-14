@@ -128,7 +128,8 @@ type sweepPlanFacts struct {
 	// assertScanRowsParse covers: seq, parallel seq, index-only, exact bitmap heap, lossy bitmap heap, and parallel
 	// bitmap heap with recheck. On those it is the visible rows the scan nodes examined. Two limits: a tuple rejected as
 	// invisible (dead, or not yet visible) appears in no EXPLAIN counter, so it is not counted; and "Subquery Scan",
-	// "CTE Scan" and "Function Scan" match the name rule but read no heap, so a plan containing one is outside the
+	// "CTE Scan", "Function Scan", "Values Scan", "WorkTable Scan" and "Named Tuplestore Scan" match the name rule but
+	// read no heap, and "Foreign Scan" and "Custom Scan" count non-heap rows, so a plan containing one is outside the
 	// definition: explainAnalyze refuses such a plan (OutsideDefinition) rather than report a number. A parallel node
 	// reports three per-loop averages, each rounded on its own, so the count is APPROXIMATE for it: off by at most
 	// 1.5 x loops per scan node (0.5 x loops from each of rows, removed-by-filter and removed-by-recheck).
@@ -138,6 +139,10 @@ type sweepPlanFacts struct {
 	OutsideDefinition string
 	RootNode          string
 }
+
+// sweepOutsideScanNodes: scan nodes that match the "Scan" name rule but are outside scan_rows' definition.
+var sweepOutsideScanNodes = []string{"Subquery Scan", "CTE Scan", "Function Scan", "Values Scan", "WorkTable Scan",
+	"Named Tuplestore Scan", "Foreign Scan", "Custom Scan"}
 
 func parseSweepPlan(text string) sweepPlanFacts {
 	f := sweepPlanFacts{Text: text}
@@ -169,7 +174,7 @@ func parseSweepPlan(text string) sweepPlanFacts {
 			if inScan {
 				n, _ := strconv.ParseInt(m[1], 10, 64)
 				f.ScanRows += n * loops
-				for _, bad := range []string{"Subquery Scan", "CTE Scan", "Function Scan"} {
+				for _, bad := range sweepOutsideScanNodes {
 					if strings.Contains(name, bad) && f.OutsideDefinition == "" {
 						f.OutsideDefinition = name
 					}
@@ -1009,6 +1014,7 @@ func assertScanRowsParse(t *testing.T) int {
 	cases := []struct {
 		name, text    string
 		want, recheck int64
+		outside       string // OutsideDefinition expected
 	}{
 		{"parallel_seq", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
   ->  Gather Merge  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
@@ -1018,18 +1024,18 @@ func assertScanRowsParse(t *testing.T) int {
               ->  Parallel Seq Scan on workflow_changes  (cost=0.00..2.00 rows=40000 width=16) (actual time=0.1..1.0 rows=40000 loops=3)
                     Filter: ((tenant_id = 't'::text) AND (changed_at < now()))
                     Rows Removed by Filter: 293333
-Execution Time: 1.0 ms`, 999999, 0},
+Execution Time: 1.0 ms`, 999999, 0, ""},
 		{"index_only", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
   ->  Sort  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
         ->  Index Only Scan using synthetic_idx on workflow_changes  (cost=0.00..2.00 rows=120000 width=16) (actual time=0.1..1.0 rows=120000 loops=1)
-Execution Time: 1.0 ms`, 120000, 0},
+Execution Time: 1.0 ms`, 120000, 0, ""},
 		{"bitmap", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
   ->  Sort  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
         ->  Bitmap Heap Scan on workflow_changes  (cost=1.00..2.00 rows=500 width=16) (actual time=0.1..1.0 rows=500 loops=1)
               Filter: (changed_at < now())
               Rows Removed by Filter: 100
               ->  Bitmap Index Scan on synthetic_idx  (cost=0.00..1.00 rows=600 width=0) (actual time=0.1..0.1 rows=600 loops=1)
-Execution Time: 1.0 ms`, 600, 0},
+Execution Time: 1.0 ms`, 600, 0, ""},
 		// SYNTHETIC: a parallel bitmap heap scan with an index recheck, so the loops factor is exercised on the new line, and
 		// neither the Gather root (no "Scan" in its name) nor the Bitmap Index Scan child is summed.
 		{"parallel_bitmap_recheck", `Gather  (cost=1.00..2.00 rows=30000 width=16) (actual time=1.0..1.0 rows=30000 loops=1)
@@ -1041,7 +1047,7 @@ Execution Time: 1.0 ms`, 600, 0},
         Rows Removed by Filter: 500
         Heap Blocks: exact=100 lossy=20
         ->  Bitmap Index Scan on synthetic_idx  (cost=0.00..1.00 rows=31500 width=0) (actual time=0.1..0.1 rows=31500 loops=1)
-Execution Time: 1.0 ms`, 34500, 3000},
+Execution Time: 1.0 ms`, 34500, 3000, ""},
 		// CAPTURED from postgres 16.14 (digest 95206741a5b2...), 2026-12-14, by
 		// TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects. The two numbers were read off this text by hand:
 		// 30000 rows + 30000 removed by filter + 200519 removed by index recheck, and the recheck line alone.
@@ -1059,12 +1065,23 @@ Settings: search_path = 'public, pg_temp', enable_seqscan = 'off', enable_indexs
 Planning:
   Buffers: shared hit=6
 Planning Time: 0.096 ms
-Execution Time: 17.628 ms`, sweepLossyFixtureScanRows, sweepLossyFixtureRecheck},
+Execution Time: 17.628 ms`, sweepLossyFixtureScanRows, sweepLossyFixtureRecheck, ""},
+		// SYNTHETIC: a Subquery Scan above a Seq Scan. The harness must refuse it (OutsideDefinition names the node),
+		// because the Subquery Scan's rows are rows its child produced, not rows read from a heap.
+		{"subquery_scan_refused", `Subquery Scan on s  (cost=0.00..2.00 rows=100 width=16) (actual time=0.1..1.0 rows=100 loops=1)
+  ->  Seq Scan on workflow_changes  (cost=0.00..2.00 rows=100 width=16) (actual time=0.1..1.0 rows=100 loops=1)
+Execution Time: 1.0 ms`, 200, 0, "Subquery Scan on s"},
+		// SYNTHETIC: a Values Scan, one of the other names that contain "Scan" and read no heap.
+		{"values_scan_refused", `Values Scan on "*VALUES*"  (cost=0.00..0.01 rows=2 width=4) (actual time=0.0..0.0 rows=2 loops=1)
+Execution Time: 1.0 ms`, 2, 0, `Values Scan on "*VALUES*"`},
 	}
 	for _, c := range cases {
 		got := parseSweepPlan(c.text)
 		if got.ScanRows != c.want {
 			t.Fatalf("assertScanRowsParse %s: scan_rows=%d, want %d", c.name, got.ScanRows, c.want)
+		}
+		if got.OutsideDefinition != c.outside {
+			t.Fatalf("assertScanRowsParse %s: OutsideDefinition=%q, want %q", c.name, got.OutsideDefinition, c.outside)
 		}
 		if got.RecheckRemoved != c.recheck {
 			t.Fatalf("assertScanRowsParse %s: removed_by_recheck=%d, want %d", c.name, got.RecheckRemoved, c.recheck)
@@ -1359,7 +1376,8 @@ SELECT count(*) FILTER (WHERE prev IS NOT NULL AND changed_at < prev) FROM o`).S
 //
 //	A1  scan_rows - removed_by_recheck == matched: every row the index matched is counted exactly once, and the
 //	    recheck rejects are the only addition.
-//	A2  scan_rows > matched: the recheck rejects are counted at all (the parser before cleat#5018 returned matched + filter).
+//	A2  scan_rows > matched: the recheck rejects are counted at all (the parser before
+//	    cleat#5018 returned matched, which already includes the filter's rejects).
 //	A3  removed_by_recheck is inside bounds computed from SQL, independent of the parser. A lossy page is read whole,
 //	    so it contributes at most max_pp rows: upper bound lossy*max_pp. Each lossy page holds at least min_pp rows,
 //	    and the rows that are not rejected by recheck are at most matched, so rejects >= lossy*min_pp - matched. The

@@ -332,9 +332,10 @@ tables so a background autovacuum cannot move pages mid-table. READ (`printSeedR
 (actual rows + `Rows Removed by Filter` + `Rows Removed by Index Recheck`) × loops, summed. It is defined for the plan
 shapes the harness's self-test covers: seq, parallel seq, index-only, exact bitmap heap, lossy bitmap heap, and parallel
 bitmap heap with recheck. On those it is the visible rows the scan nodes examined. It has two limits. A tuple rejected as
-invisible (dead, or not yet visible) appears in no EXPLAIN counter, so it is not counted. `Subquery Scan`, `CTE Scan` and
-`Function Scan` match the name rule but read no heap, so a plan containing one is outside the definition (the
-harness refuses such a plan). A parallel node reports its per-loop rows, filter removals and recheck removals as three
+invisible (dead, or not yet visible) appears in no EXPLAIN counter, so it is not counted. `Subquery Scan`, `CTE Scan`,
+`Function Scan`, `Values Scan`, `WorkTable Scan` and `Named Tuplestore Scan` match the name rule but read no heap, so a
+plan containing one is outside the definition (the harness refuses such a plan); `Foreign Scan` and `Custom Scan` count
+rows that are not heap rows and are refused the same way. A parallel node reports its per-loop rows, filter removals and recheck removals as three
 independently rounded averages, so for it the count is approximate, off by at most 1.5 × loops per scan node. A lossy bitmap
 heap scan reads every row on a lossy page and rejects some of them by recheck, and until #5018 those rejects were
 missing from the count. MEASURED 2026-12-14 (postgres 16.14, the pinned image, 300,000 rows, `work_mem = '64kB'`,
@@ -548,14 +549,25 @@ shape), and `real` is Stage 1's id.
 ```sh
 # the lossy-bitmap fixture (cleat#5018): its own container, because it creates and drops a per-run scratch database
 # (cleat_scanrows_lossy_<pid>_<suffix>) on the server it is given, and compares exactly only on the pinned image.
-# A unique name is chosen BEFORE the container exists, so cleanup can find it even if `docker run` was interrupted after
-# creating it and before anything was recorded. The record (NAME) is kept until removal is verified.
+# Run it as a standalone script or paste it whole: the leading "(" opens a subshell, so the EXIT trap fires when the
+# recipe ends and not when your interactive shell does. A unique name is chosen and written to a record file BEFORE the
+# container exists, so cleanup can find it even if `docker run` was interrupted after creating it. The record is
+# deleted only after `docker ps -a` has SUCCEEDED and shown the name absent; on a failed listing or a surviving
+# container the record is kept and the recipe exits non-zero, whatever the test's own status was.
+(
 NAME=cleat-5018-lossy-$$-$RANDOM
+REC="${TMPDIR:-/tmp}/$NAME.record"
+echo "$NAME" > "$REC" || exit 1
 cleanup() {
   docker rm -f -v "$NAME" >/dev/null 2>&1
-  if docker ps -a --filter "name=^${NAME}$" --format '{{.Names}}' | grep -q .; then
-    echo "CONTAINER NOT REMOVED: $NAME  (remove it by hand: docker rm -f -v $NAME)" >&2
+  if ! left=$(docker ps -a --filter "name=^${NAME}\$" --format '{{.Names}}'); then
+    echo "REMOVAL UNVERIFIED: $NAME  (record kept in $REC; check by hand: docker ps -a, docker rm -f -v $NAME)" >&2
+    exit 1
+  elif [ -n "$left" ]; then
+    echo "CONTAINER NOT REMOVED: $NAME  (record kept in $REC; remove it by hand: docker rm -f -v $NAME)" >&2
+    exit 1
   fi
+  rm -f "$REC"
 }
 trap cleanup EXIT
 docker run -d --rm --name "$NAME" -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=cleat -p 127.0.0.1::5432 \
@@ -567,11 +579,18 @@ for _ in $(seq 60); do
   sleep 1
 done
 [ "$ready" = 1 ] || { echo "postgres not ready after 60 s" >&2; exit 1; }
-PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')
+# the port lookup must SUCCEED and yield a number: an empty PORT would aim the test's DROP/CREATE DATABASE at
+# localhost's default port, on whatever server answers there.
+ports=$(docker port "$NAME" 5432/tcp) || { echo "docker port failed for $NAME" >&2; exit 1; }
+PORT=$(printf '%s\n' "$ports" | head -1 | sed 's/.*://')
+case "$PORT" in
+  ''|*[!0-9]*|0) echo "no numeric published port for $NAME: '$ports'" >&2; exit 1 ;;
+esac
 CLEAT_TEST_POSTGRES="postgres://postgres:postgres@127.0.0.1:$PORT/cleat?sslmode=disable" \
 CLEAT_FEED_MEASURE_LOSSY_EXACT=1 \
   go test ./engine/ -tags pgfeedmeasure \
   -run '^TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects$' -count=1 -v -timeout 5m
+)
 ```
 
 ```sh
