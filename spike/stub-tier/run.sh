@@ -21,6 +21,7 @@ stubpid=""
 # main runs in a pipeline subshell, so a variable it sets is invisible here; the
 # worker's pid goes through a file, and the trap stops it and waits for it to exit
 # before the scratch directory it writes to is deleted.
+# shellcheck disable=SC2329  # invoked by the EXIT trap below
 cleanup() {
   if [ -s "$out/stub.pid" ]; then
     local p; p=$(cat "$out/stub.pid")
