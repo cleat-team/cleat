@@ -147,6 +147,35 @@ def test_the_entry_wrapper_runs_defers_on_the_error_path():
     assert ran == ["cleanup"], "cleanup did not run for a failed workflow"
 
 
+def test_the_entry_wrapper_returns_the_suspension_when_a_defer_suspends_on_the_error_path():
+    """ABI.md section 2.10c R1, error path (cleat#4183). A body that raised, followed by a
+    defer that suspends: the segment returns the SUSPENSION, not the body's error, and the
+    later defers do not run. The error is reported on the wake, when the replayed body
+    raises it again.
+
+    The engine cannot show this end to end: it lets a recorded suspension win over the
+    error that accompanied it, so a wrapper that returned the failure instead would still
+    read as suspended there. This is the check that sees the wrapper's own return.
+    """
+    from cleat_sdk.entry import SUSPENDED, cleat_entry
+
+    ran: list[str] = []
+
+    def newer():
+        ran.append("newer")
+        raise SuspendSentinel("cleat_sleep(60000ms)")
+
+    @cleat_entry(name="bad_then_suspends")
+    def bad_then_suspends(h: HostCalls):
+        register_defer("older", lambda: ran.append("older"))
+        register_defer("newer", newer)
+        raise RuntimeError("workflow failed")
+
+    out = bad_then_suspends("{}")
+    assert out is SUSPENDED, f"the wrapper returned {out!r}, not the suspension"
+    assert ran == ["newer"], "a later defer ran after a defer suspended"
+
+
 def test_the_entry_wrapper_does_not_run_defers_on_suspension():
     """The control, and the half most likely to be wrong.
 
