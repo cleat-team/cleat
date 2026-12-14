@@ -112,7 +112,13 @@ type sweepPlanFacts struct {
 	Rows      int64 // the root node's actual rows
 	ChildRows int64 // the root's direct child's actual rows: a DELETE without RETURNING reports 0 at the ModifyTable root, and this is what it deleted
 	Removed   int64
-	RootNode  string
+	// ScanRows: rows the scan nodes READ, summed over scan nodes, each (actual rows + Rows Removed by Filter) x loops.
+	// A scan node is a node whose name contains "Scan", EXCEPT "Bitmap Index Scan": its rows are TIDs that the Bitmap
+	// Heap Scan above it re-reads, so counting both would count those rows twice. "Rows Removed by Index Recheck" is
+	// not counted. Defined for the shapes assertScanRowsParse covers (seq, parallel seq, index-only, bitmap heap); a
+	// parallel node's per-loop rows are rounded averages, so the value is exact to +-loops.
+	ScanRows int64
+	RootNode string
 }
 
 func parseSweepPlan(text string) sweepPlanFacts {
@@ -132,10 +138,20 @@ func parseSweepPlan(text string) sweepPlanFacts {
 	// "Rows Removed by Filter" is PER LOOP, so a parallel node's count multiplies by its loops. Walk the lines so
 	// each removed-count is attributed to the node line above it.
 	loops := int64(1)
+	inScan := false // the most recent node is a scan node whose filter removals count as rows read
 	rootSeen, childSeen := false, false
 	for _, line := range strings.Split(text, "\n") {
 		if m := sweepNodeRe.FindStringSubmatch(line); m != nil {
 			loops, _ = strconv.ParseInt(m[2], 10, 64)
+			name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "->"))
+			if i := strings.Index(name, "  ("); i >= 0 {
+				name = name[:i]
+			}
+			inScan = strings.Contains(name, "Scan") && !strings.Contains(name, "Bitmap Index Scan")
+			if inScan {
+				n, _ := strconv.ParseInt(m[1], 10, 64)
+				f.ScanRows += n * loops
+			}
 			if !rootSeen {
 				rootSeen = true
 				continue
@@ -151,6 +167,9 @@ func parseSweepPlan(text string) sweepPlanFacts {
 		if m := sweepRemovedRe.FindStringSubmatch(line); m != nil {
 			n, _ := strconv.ParseInt(m[1], 10, 64)
 			f.Removed += n * loops
+			if inScan {
+				f.ScanRows += n * loops
+			}
 		}
 	}
 	if line := firstLine(text); line != "" {
@@ -573,8 +592,8 @@ func logStatementRow(t *testing.T, r sweepCaseRow, stmt string, reps, discarded 
 		deleted = f.ChildRows
 		stmtRows = 0
 	}
-	t.Logf("%s|stmt=%s|reps=%d|discarded=%d|median_ms=%.1f|spread_ms=%.1f..%.1f|runs_ms=%s|hit=%d|read=%d|stmt_rows=%d|deleted=%d|removed_by_filter=%d|plan=%s|rls=bypassed|plan_cache_mode=%s|candidate_indexes=%s",
-		r.prefix(), stmt, reps, discarded, med, lo, hi, sweepFloatsText(times), f.Hit, f.Read, stmtRows, deleted, f.Removed, f.RootNode, r.planCache, r.candidates)
+	t.Logf("%s|stmt=%s|reps=%d|discarded=%d|facts_rep=last|median_ms=%.1f|spread_ms=%.1f..%.1f|runs_ms=%s|hit=%d|read=%d|stmt_rows=%d|deleted=%d|removed_by_filter=%d|scan_rows=%d|plan=%s|rls=bypassed|plan_cache_mode=%s|candidate_indexes=%s",
+		r.prefix(), stmt, reps, discarded, med, lo, hi, sweepFloatsText(times), f.Hit, f.Read, stmtRows, deleted, f.Removed, f.ScanRows, f.RootNode, r.planCache, r.candidates)
 	// The denominator beside the verdict, TENANT-SCOPED: on a multi-tenant table the whole-table count is a different
 	// population, so deleted/table-count would read as 1 % where the case is a 20 % cut of the measured tenant.
 	switch stmt {
@@ -631,15 +650,16 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 	for i := 0; i < 5; i++ {
 		inSweepTx(t, ctx, conn, tenant, func() {
 			f := explainAnalyze(t, ctx, conn, sweepFindPSQL, tenant, cutoff, bound)
-			if i == 0 {
-				t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=2\n%s", cfg.id, f.Text)
-			}
 			if i > 0 {
 				t2 = append(t2, f.ExecMs)
 			}
 			f2 = f
 		})
 	}
+	// The plan printed is the RETAINED repetition's: f2 is the last execution, and its Text is the plan whose
+	// hit/read/removed_by_filter/scan_rows the stmt row reports. (Until cleat#4863 this printed repetition 1 beside
+	// repetition 5's numbers.)
+	t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=2|rep=last\n%s", cfg.id, f2.Text)
 	logStatementRow(t, r, "2", 5, 1, t2, f2, 0)
 
 	// ---- P, once, BEFORE the timed transaction (a second statement-2 execution inside it would inflate bar (b)).
@@ -658,9 +678,6 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 		for i := 0; i < cfg.delReps; i++ {
 			inSweepTx(t, ctx, conn, tenant, func() {
 				f := explainAnalyze(t, ctx, conn, sweepDeletePrefixSQL, tenant, pXID.String, pSeq.Int64)
-				if i == 0 {
-					t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=3\n%s", cfg.id, f.Text)
-				}
 				if i >= sweepDiscarded(cfg.delReps) {
 					t3 = append(t3, f.ExecMs)
 				}
@@ -670,6 +687,7 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 				vacuumAnalyze(t, db, "workflow_changes")
 			}
 		}
+		t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=3|rep=last\n%s", cfg.id, f3.Text)
 		logStatementRow(t, r, "3", cfg.delReps, sweepDiscarded(cfg.delReps), t3, f3, 0)
 	}
 
@@ -679,9 +697,6 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 	for i := 0; i < 5; i++ {
 		inSweepTx(t, ctx, conn, tenant, func() {
 			f := explainAnalyze(t, ctx, conn, sweepDeleteHeadsSQL, tenant, cutoff)
-			if i == 0 {
-				t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=6\n%s", cfg.id, f.Text)
-			}
 			if i > 0 {
 				t6 = append(t6, f.ExecMs)
 			}
@@ -691,6 +706,7 @@ func measureCase(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun int64, base
 			vacuumAnalyze(t, db, "workflow_change_heads")
 		}
 	}
+	t.Logf("PGFEEDSWEEP|plan_text|case=%s|stmt=6|rep=last\n%s", cfg.id, f6.Text)
 	logStatementRow(t, r, "6", 5, 1, t6, f6, 0)
 
 	// ---- the whole transaction, bar (b): BEGIN; set_config; stmt2; stmt3(P from the timed stmt2); stmt6; ROLLBACK.
@@ -865,7 +881,10 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 	for _, cand := range candidates {
 		start := time.Now()
 		if _, err := db.Exec(cand.ddl); err != nil {
-			t.Fatalf("creating %s: %v", cand.name, err)
+			// A candidate that cannot be built is a measured result for THAT candidate; it must not end the run and
+			// discard the baseline and the candidates already measured.
+			t.Logf("PGFEEDSWEEP|case=%s|candidate=%s|UNMEASURED (create failed: %v)", cfg.id, cand.name, err)
+			continue
 		}
 		buildMs := time.Since(start).Milliseconds()
 		if _, err := db.Exec(`ANALYZE workflow_changes`); err != nil {
@@ -879,15 +898,13 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 		for i := 0; i < 5; i++ {
 			inSweepTx(t, ctx, conn, tenant, func() {
 				f := explainAnalyze(t, ctx, conn, sweepFindPSQL, tenant, cutoff, bound)
-				if i == 0 {
-					t.Logf("PGFEEDSWEEP|plan_text|case=%s|candidate=%s|stmt=2\n%s", cfg.id, cand.name, f.Text)
-				}
 				if i > 0 {
 					t2 = append(t2, f.ExecMs)
 				}
 				f2 = f
 			})
 		}
+		t.Logf("PGFEEDSWEEP|plan_text|case=%s|candidate=%s|stmt=2|rep=last\n%s", cfg.id, cand.name, f2.Text)
 		logStatementRow(t, r, "2", 5, 1, t2, f2, 0)
 
 		var pX sql.NullString
@@ -900,9 +917,6 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 		for i := 0; i < 5; i++ {
 			inSweepTx(t, ctx, conn, tenant, func() {
 				f := explainAnalyze(t, ctx, conn, sweepDeletePrefixSQL, tenant, pX.String, pS.Int64)
-				if i == 0 {
-					t.Logf("PGFEEDSWEEP|plan_text|case=%s|candidate=%s|stmt=3\n%s", cfg.id, cand.name, f.Text)
-				}
 				if i > 0 {
 					t3 = append(t3, f.ExecMs)
 				}
@@ -912,6 +926,7 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 				vacuumAnalyze(t, db, "workflow_changes")
 			}
 		}
+		t.Logf("PGFEEDSWEEP|plan_text|case=%s|candidate=%s|stmt=3|rep=last\n%s", cfg.id, cand.name, f3.Text)
 		logStatementRow(t, r, "3", 5, 1, t3, f3, 0)
 
 		var txn []float64
@@ -951,10 +966,47 @@ func measureIndexCandidates(t *testing.T, db *sql.DB, cfg sweepCase, rowsPerRun 
 	}
 }
 
+// assertScanRowsParse needs no database. The three plan texts are SYNTHETIC (labelled so), written in PostgreSQL 16's
+// EXPLAIN (ANALYZE, BUFFERS) text format with costs present, so the "(cost=... rows=N ...)" group must not be read as
+// actual rows. It is the known-positive for ScanRows' attribution rules.
+func assertScanRowsParse(t *testing.T) {
+	t.Helper()
+	for _, c := range []struct {
+		name, text string
+		want       int64
+	}{
+		{"parallel_seq", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+  ->  Gather Merge  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+        Workers Planned: 2
+        ->  Sort  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=3)
+              Sort Key: (((xid)::text)::xid8) DESC, seq DESC
+              ->  Parallel Seq Scan on workflow_changes  (cost=0.00..2.00 rows=40000 width=16) (actual time=0.1..1.0 rows=40000 loops=3)
+                    Filter: ((tenant_id = 't'::text) AND (changed_at < now()))
+                    Rows Removed by Filter: 293333
+Execution Time: 1.0 ms`, 999999},
+		{"index_only", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+  ->  Sort  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+        ->  Index Only Scan using synthetic_idx on workflow_changes  (cost=0.00..2.00 rows=120000 width=16) (actual time=0.1..1.0 rows=120000 loops=1)
+Execution Time: 1.0 ms`, 120000},
+		{"bitmap", `Limit  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+  ->  Sort  (cost=1.00..2.00 rows=1 width=16) (actual time=1.0..1.0 rows=1 loops=1)
+        ->  Bitmap Heap Scan on workflow_changes  (cost=1.00..2.00 rows=500 width=16) (actual time=0.1..1.0 rows=500 loops=1)
+              Filter: (changed_at < now())
+              Rows Removed by Filter: 100
+              ->  Bitmap Index Scan on synthetic_idx  (cost=0.00..1.00 rows=600 width=0) (actual time=0.1..0.1 rows=600 loops=1)
+Execution Time: 1.0 ms`, 600},
+	} {
+		if got := parseSweepPlan(c.text).ScanRows; got != c.want {
+			t.Fatalf("assertScanRowsParse %s: scan_rows=%d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
 func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 	assertStatementsMatchTheSweeper(t)
+	assertScanRowsParse(t)
 	if os.Getenv("CLEAT_FEED_MEASURE_SELFTEST_ONLY") != "" {
-		t.Log("PGFEEDSWEEP|selftest=ok|the three statements match the sweeper")
+		t.Log("PGFEEDSWEEP|selftest=ok|the three statements match the sweeper|scan_rows parse ok (3 fixtures)")
 		return
 	}
 	if !postgresConfiguredForTest() {
