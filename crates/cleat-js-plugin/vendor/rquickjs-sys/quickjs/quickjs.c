@@ -77,6 +77,11 @@
 #define CONFIG_ATOMICS
 #endif
 
+#include "cleat_native_poll.h"
+#ifdef CLEAT_NATIVE_POLL
+uint32_t cleat_native_ticks;
+#endif
+
 #ifndef __GNUC__
 #define __extension__
 #endif
@@ -8222,6 +8227,9 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
+#ifdef CLEAT_NATIVE_POLL
+    cleat_native_ticks = 0;
+#endif
     if (rt->interrupt_handler) {
         if (rt->interrupt_handler(rt, rt->interrupt_opaque)) {
             JS_ThrowInterrupted(ctx);
@@ -8233,11 +8241,22 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
 
 static inline __exception int js_poll_interrupts(JSContext *ctx)
 {
-    if (unlikely(--ctx->interrupt_counter <= 0)) {
+    if (unlikely(--ctx->interrupt_counter <= 0) CLEAT_OR_NATIVE_DUE) {
         return __js_poll_interrupts(ctx);
     } else {
         return 0;
     }
+}
+
+/* cleat#4182: a poll from inside a long native operation. It fires only on the native count, never on the bytecode
+   counter, and the caller must have an error exit. */
+static inline __exception int js_poll_native(JSContext *ctx)
+{
+#ifdef CLEAT_NATIVE_POLL
+    if (unlikely(cleat_native_ticks >= CLEAT_NATIVE_TICK_LIMIT))
+        return __js_poll_interrupts(ctx);
+#endif
+    return 0;
 }
 
 /* return -1 (exception) or true/false */
@@ -17546,6 +17565,13 @@ static bool needs_backtrace(JSValue exc)
     return !find_own_property1(p, JS_ATOM_stack);
 }
 
+#ifdef CLEAT_NATIVE_POLL
+/* The interpreter's own loop already ticks the bytecode counter. */
+#pragma push_macro("for")
+#pragma push_macro("while")
+#undef for
+#undef while
+#endif
 /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
 static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
@@ -20369,6 +20395,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     rt->current_stack_frame = sf->prev_frame;
     return ret_val;
 }
+#ifdef CLEAT_NATIVE_POLL
+#pragma pop_macro("while")
+#pragma pop_macro("for")
+#endif
 
 JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                 int argc, JSValueConst *argv)
@@ -23114,6 +23144,9 @@ static __exception int json_next_token(JSParseState *s)
         JS_ThrowStackOverflow(s->ctx);
         return -1;
     }
+
+    if (js_poll_native(s->ctx))
+        return -1;
 
     json_free_token(s, &s->token);
 
@@ -43784,6 +43817,11 @@ static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
     if (psc->exception)
         return 0;
 
+    if (js_poll_native(ctx)) {
+        psc->exception = 1;
+        return 0;
+    }
+
     if (psc->has_method) {
         /* custom sort function is specified as returning 0 for identical
          * objects: avoid method call overhead.
@@ -46911,6 +46949,10 @@ static JSValue js_string_repeat(JSContext *ctx, JSValueConst this_val,
     } else {
         while (n-- > 0) {
             string_buffer_concat(b, p, 0, len);
+            if (js_poll_native(ctx)) {
+                string_buffer_free(b);
+                goto fail;
+            }
         }
     }
     JS_FreeValue(ctx, str);
@@ -50325,6 +50367,9 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
         JS_ThrowStackOverflow(ctx);
         goto exception;
     }
+
+    if (js_poll_native(ctx))
+        goto exception;
 
     if (JS_IsObject(val)) {
         p = JS_VALUE_GET_OBJ(val);

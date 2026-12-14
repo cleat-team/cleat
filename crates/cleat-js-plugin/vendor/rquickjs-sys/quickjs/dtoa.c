@@ -34,6 +34,7 @@
 
 #include "cutils.h"
 #include "dtoa.h"
+#include "cleat_native_poll.h"
 
 /* 
    TODO:

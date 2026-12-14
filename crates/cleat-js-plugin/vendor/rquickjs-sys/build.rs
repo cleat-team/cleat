@@ -127,6 +127,7 @@ fn main() {
         "builtin-array-fromasync.h",
         "builtin-iterator-zip-keyed.h",
         "builtin-iterator-zip.h",
+        "cleat_native_poll.h",
         "cutils.h",
         "dtoa.h",
         "libregexp-opcode.h",
@@ -143,6 +144,14 @@ fn main() {
     let source_files = ["libregexp.c", "libunicode.c", "quickjs.c", "dtoa.c"];
 
     let mut defines: Vec<(String, Option<&str>)> = vec![("_GNU_SOURCE".into(), None)];
+
+    // cleat#4182: count native work (vendor/rquickjs-sys/CLEAT-PATCH.md). CLEAT_SHIMS_OFF=nativepoll is the control build
+    // with the counting compiled out, which is plain QuickJS.
+    println!("cargo:rerun-if-env-changed=CLEAT_SHIMS_OFF");
+    let shims_off = env::var("CLEAT_SHIMS_OFF").unwrap_or_default();
+    if !shims_off.split(',').any(|n| n == "nativepoll") {
+        defines.push(("CLEAT_NATIVE_POLL".into(), None));
+    }
 
     #[cfg(feature = "disable-assertions")]
     defines.push(("NDEBUG".into(), None));

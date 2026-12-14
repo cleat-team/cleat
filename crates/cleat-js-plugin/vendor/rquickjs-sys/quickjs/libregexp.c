@@ -30,6 +30,7 @@
 
 #include "cutils.h"
 #include "libregexp.h"
+#include "cleat_native_poll.h"
 
 #if defined(__sun)
 #include <alloca.h>

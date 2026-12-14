@@ -30,6 +30,7 @@
 #include "cutils.h"
 #include "libunicode.h"
 #include "libunicode-table.h"
+#include "cleat_native_poll.h"
 
 // note: stored as 4 bit tag, not much room left
 enum {
