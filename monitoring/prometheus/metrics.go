@@ -617,7 +617,7 @@ func New(cfg Config) (*Metrics, error) {
 
 	m.residentMemoryCharged, err = meter.Int64UpDownCounter(
 		"cleat_resident_memory_charged_bytes",
-		metric.WithDescription("What the runs held on this worker are charged against that budget right now, in bytes: an estimate by language, not a reading"),
+		metric.WithDescription("What the runs held on this worker are charged against that budget right now, in bytes: a Go core module's measured linear memory plus a 1 MiB allowance, and for a component, or a run with no measured size, an estimate by language"),
 		metric.WithUnit("By"),
 	)
 	if err != nil {

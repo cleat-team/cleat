@@ -221,7 +221,7 @@ So the suspicion that a garbage-collected runtime sizes its heap to the limit is
 
 | | per held instance | charged |
 |---|---|---|
-| Go | 2.5 MiB; 19.6 MiB after a guest made garbage | **24 MiB** |
+| Go | 2.5 MiB; 19.6 MiB after a guest made garbage | **24 MiB** for a component or a wait with no measured size; a core module is charged its measured linear memory plus 1 MiB since cleat#4426 |
 | Python | 1.3 to 1.6 MiB (python-hello, private); 12.0 to 12.2 MiB (call_all_plugins, unshared); 16.2 MiB after garbage (9a) | **17 MiB** |
 | C# | 48.8 MiB private, 49.2 to 49.3 MiB RSS, the same at every N from 1 to 60; 65.7 MiB after garbage at a 256 MiB cap (9a) | **66 MiB** |
 

@@ -31,8 +31,9 @@ import (
 //   - the 10x multiplier, the 10 s floor and the 5 min cap are a starting point, not measurements. Tuning them on real workflows is cleat#4187.
 
 // residentStoreAllowance is what a held core module is charged on top of its measured linear memory: the wasmtime store, the engine session and the blocked host
-// call's native thread (cleat#4426). It starts at the 1 MiB the table's Python and C# lines carry; it is UNMEASURED for a Go core module until the Pss aid's rows
-// say otherwise (testdata/residentcharge-pss/README.md).
+// call's native thread (cleat#4426). It is the 1 MiB the table's Python and C# lines carry. Measured 2026-12-14 on linux/arm64 for held Go runs (docs/benchmarks/resident-measured-charge/README.md): the summed
+// charge was 3.6 MiB (idle) to 4.0 MiB (16 MiB held) per run ABOVE the increase in Pss, because memory.size counts pages the guest never touched, so the allowance was not what covered the
+// store and session there. That is one platform and an engine test process, not a worker daemon, and x86-64 is unmeasured.
 const residentStoreAllowance = 1 << 20
 
 // defaultResidentInstanceBytes is what admitting one held instance of a language is charged against the resident-memory budget. A language absent

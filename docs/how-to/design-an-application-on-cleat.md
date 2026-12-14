@@ -275,7 +275,7 @@ Two cases need their own timing:
 held-started and 10 held (settled), and **0 of 1,000 other runs had finished 125 s after the burst
 began** (READ: source measurement, #4757's row R0, which reproduces the issue's row A). On the
 merged fix at `--concurrency` 10 with the default flags, 50 were held-started and **a median of 17
-stayed held** — the memory budget binds: 20 % of a 2 GiB container, charged at 24 MiB for a Go run
+stayed held** — the memory budget binds: 20 % of a 2 GiB container, charged at 24 MiB for a Go run (the figure before cleat#4426; a Go run is now charged its measured memory, so more of them stay held)
 (READ: [`#sizing-a-worker-by-language`](../reference/worker-config.md#sizing-a-worker-by-language)
 and [`--resident-memory-budget-mb`](../reference/worker-config.md#--resident-memory-budget-mb)) —
 while **1,000 other runs finished in 8.4 s, repeated at 8.0 s**, timed from the start of the
@@ -363,7 +363,7 @@ A tested pattern for upgrading open runs that wait on people is not yet document
 | Ordering by the application's own clock instead of `created_at` | The clock disagreed with `created_at` order for 80 of 200 requests; release/v0.6.0 branch | #4548 |
 | Generated fields in a start input that has an idempotency key | Every legitimate retry is refused with a `409` (a behaviour, no figure) | #4542, `TestAKeyReusedWithADifferentInputIsRefused` |
 | A plain-text update result | The handler ran about 88 times a second and the promise stayed pending 400 s; the 0.6.1 release branch before the fix, PostgreSQL (READ: the cited test). Now fails at once; the handler is not run again and the promise is `rejected` (READ: the same test) | `TestAPlainTextUpdateResultFailsTheUpdateOnEveryDialect` |
-| Designing as if every wait is held | READ: row R1-A reports a median of 17 of 50 held-started runs stayed held at `--concurrency` 10 in a 2 GiB / 4 CPU container, PostgreSQL, residency on, `--rate-limit` 0, Go guest looping on an 8 s signal wait; 1,000 other runs finished in 8.4 s (repeat 8.0 s), including the burst. READ: the default budget is 20 % with a 24 MiB Go charge; runs not held suspend and replay on wake | [R1-A](../benchmarks/held-runs-and-concurrency.md#the-table); [budget and replay](../reference/worker-config.md#sizing-a-worker-by-language) |
+| Designing as if every wait is held | READ: row R1-A reports a median of 17 of 50 held-started runs stayed held at `--concurrency` 10 in a 2 GiB / 4 CPU container, PostgreSQL, residency on, `--rate-limit` 0, Go guest looping on an 8 s signal wait; 1,000 other runs finished in 8.4 s (repeat 8.0 s), including the burst. READ: the default budget is 20 % with a 24 MiB Go charge at the time of that measurement (a Go core module is now charged its measured memory, cleat#4426); runs not held suspend and replay on wake | [R1-A](../benchmarks/held-runs-and-concurrency.md#the-table); [budget and replay](../reference/worker-config.md#sizing-a-worker-by-language) |
 | An application table projecting every list | UNMEASURED | none |
 
 ## 8. Using the agent skill
