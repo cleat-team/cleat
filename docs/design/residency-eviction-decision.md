@@ -4,7 +4,11 @@
 **Recommendation: do not build eviction now.** Build it only if X, below.
 
 Labels: **MEASURED** = read from `testdata/wake-latency/arrival.jsonl` (2026-12-14, one 24 GiB
-Apple M4 host, PostgreSQL 17 in a container, stock worker). **DERIVED** = arithmetic or simulation,
+Apple M4 host, PostgreSQL 17 in a container). The worker is the repository's own build with no
+code change, but every row records `vcs_modified: true` at `6bb0c9b5`; the likely cause is the
+uncommitted `testdata/` harness files present when the binary was built (not verified, and
+`harness_dirty` is empty at measurement time). Both default-budget cells ran with the one
+non-default flag `--resident-window-floor 40s` (see below). **DERIVED** = arithmetic or simulation,
 re-derived with `python3 testdata/wake-latency/loss.py --table`. **READ** = read from the code.
 **UNMEASURED** = nothing here measures it.
 
@@ -15,13 +19,16 @@ evidence could answer it, and only one exists:
 
 - A real worker's own `cleat_resident_refusals_total{reason="memory"}` beside
   `cleat_resident_memory_charged_bytes` and `cleat_resident_memory_budget_bytes` over a window.
-  **UNMEASURED.** No window was available to this task (the dogfood worker is out of scope), so
+  **UNMEASURED.** No production metrics window was available to this task, so
   **there is no refusal rate for a real workload in this memo.**
 - A synthetic open-loop harness, measured here. It offers Poisson arrivals of one held wait each
   (guest entry `HoldOnce`, fixed hold) at a chosen load rho = arrival rate x hold / C, where
   C = budget / 24 MiB (the Go charge). It reads the three metrics about once a second. The rate
   published is **memory refusals per wait attempt** in a window after warmup. A refused wait replays
   and asks again, so this is per attempt and says nothing about distinct runs.
+- Two things are called a window below. The **measurement window** is the span after warmup over
+  which counters are differenced. The **residency window** is the engine's rule that only a wait
+  due within a floor of seconds is held in memory at all (default 10 s, `--resident-window-floor`).
 
 The harness answers "what load makes the refusal frequent", not "how loaded are real workers".
 
@@ -34,7 +41,13 @@ The harness answers "what load makes the refusal frequent", not "how loaded are 
 | A-512-75 | 512 MiB | 21 | 8 s | 0.75 / 0.79 | 299 s | 617 | 25 | 4.05 | 5.57 | 1.69-10.15 | pass |
 | A-512-110 | 512 MiB | 21 | 8 s | 1.10 / 1.10 | 299 s | 867 | 186 | 21.45 | 20.70 | 16.56-26.55 | pass |
 
-- **Window:** warmup (64 s, or 16 s at 512 MiB) is discarded, then 240 s (300 s at 512 MiB).
+- **Measurement window:** warmup (64 s, or 16 s at 512 MiB) is discarded, then 240 s (300 s at 512 MiB).
+- **Deviation from the default, `A-default-*` only:** a 32 s hold is longer than the default
+  residency window of 10 s and a stock worker would refuse it as `window` before it reached the
+  memory check, so these two cells ran with `--resident-window-floor 40s`. The flag does not change
+  the budget, and Erlang B depends only on arrival rate x hold, so the measured fractions stand; but
+  these cells are not a stock worker's behaviour. The `A-512-*` cells use the default residency
+  window (8 s holds).
 - **Workload:** every wait is one Go run with a fixed hold, so the hold-time distribution is a point.
 - **The refusal reason was always `memory`:** the checks after each cell found no other refusal
   reason and no eviction, every posted run was decided once, and the memory refusals equalled the
@@ -44,21 +57,31 @@ The harness answers "what load makes the refusal frequent", not "how loaded are 
   memory refusals. It passed on all four, so the **zero at A-default-90 is a measurement of a
   counter that counts**, not a counter that cannot.
 - **Agreement with the model:** all four measured fractions sit inside the simulated band and near
-  Erlang B, so the loss model is a fair description of this workload. The band at ρ 0.9 on C = 204
-  runs 0-3.3%, so a measured 0 confirms "below about 3.3%" and nothing finer.
+  Erlang B, so the loss model is a fair description of this workload. The band is the spread of
+  *individual simulated windows* at one load and capacity, not a confidence bound on the true rate.
+  The model predicts a nonzero 0.95% at the achieved load for A-default-90, so the single observed
+  0 of 1369 is one window **consistent with** that prediction; it does not show the rate is zero
+  and says nothing finer. Average offered load (rho) is also not instantaneous occupancy:
+  refusals happen when occupancy touches C, which a rho below 1 reaches at times.
 - **What the scrape can and cannot say:** one `/metrics` scrape is not one instant, so the window
   attempt count is an estimate; the bracket in the report ("tear range") widens it by a measured
   allowance. At these sizes it moves the rate by well under a percentage point.
 - **A harness failure is kept in the file:** the first `A-default-110` row failed with an API
-  rate-limit (HTTP 429) on the probe's burst of starts. Its window numbers were already identical
-  to the rerun's (same seeded schedule). The driver now backs off on 429 and the cell was rerun.
+  rate-limit (HTTP 429) on the probe's burst of starts. Its measurement-window numbers
+  matched the rerun's (same seeded schedule): 185 refusals, 2133 posted, 236 suspended, and 1666
+  attempts against 1668 (within 2, from scrape timing). The driver now backs off on 429 and the cell was rerun.
 
 ### What load would have to exist to see a refusal at the default
 
-On a 24 GiB host (C = 204 Go runs), **DERIVED**: Erlang B stays under 1% up to about 90% of the
-ceiling and reaches 5% at about 99%. In plain terms a refusal needs the **number of waits due
-within the window at once to be near the ceiling** of 204 (about 83 for C# at 59 MiB, about 447 for
-Python at 11 MiB). Smaller workers reach that load sooner: at 8 GiB (C = 68) 4% at ρ 0.9, at 2 GiB
+On a 24 GiB host (C = 204 Go runs), **DERIVED**: Erlang B is about 1% at 90% of the ceiling and
+reaches about 5% at 99%. In plain terms a refusal needs the **number of waits held at once to be
+near the ceiling** of 204 (about 83 for C# at 59 MiB, about 447 for Python at 11 MiB).
+
+At the **default residency window of 10 s**, only waits due within 10 s are held, so holds are at
+most 10 s. Occupancy is arrival rate x hold, so reaching C = 204 needs at least 204 / 10 = about
+20 holdable waits arriving **every second**, sustained, and more if holds are shorter. The 32 s
+cells above needed only 6.4 per second because the floor was raised to 40 s, so a refusal at the
+default is rarer than the measured rows suggest. Smaller workers reach that load sooner: at 8 GiB (C = 68) 4% at ρ 0.9, at 2 GiB
 (C = 17) 12% at ρ 0.9. So **refusal is rare on a large worker below the ceiling and frequent on a
 small one near it, and the harness cannot say which a deployment is.**
 
@@ -96,34 +119,39 @@ The issue names three; there is a fourth the memo adds.
    victim is chosen, so two newcomers must not pick the same victim and one newcomer must not be
    admitted against bytes that are still charged.
 
-The safe direction of every error is "suspend", which is today's behaviour, so none of these loses
-a run; the cost is a wrong metric or a double count.
+An error toward "suspend" is today's behaviour and loses no run; its cost is a wrong metric or a
+double count. An error the other way is worse: a newcomer admitted against bytes still charged is
+a real overcommit of the memory budget, and that is what an eviction must prove it cannot do.
 
 ## Recommendation
 
 **Do not build eviction now.**
 
-- At the 20% default on a 24 GiB worker, measured refusals were 0 at 90% of the ceiling and 11% at
-  110%. Below the ceiling the budget does not refuse, and above it a fixed-hold workload gains
-  nothing from eviction.
-- The only case where the model says eviction is material is a **small worker near its ceiling
-  with spread wait durations**. That is not measured, so it is not a reason to build.
+- At the 20% default budget on a 24 GiB worker (with the 40 s residency floor above), measured
+  refusals were 0 of 1369 attempts at ρ 0.90 (consistent with the model's ~1%) and 11% at ρ 1.1. A
+  fixed-hold workload gains nothing from eviction at any load.
+- The model says eviction is material only with **spread wait durations near the ceiling**, at any
+  worker size: 28% and 56% fewer suspensions at ρ 1.1 on C = 204. Whether that matters is the
+  absolute number of suspensions saved for the real hold distribution, which is not measured, so it
+  is not a reason to build.
 - A cheaper first move for a worker that does hit the ceiling is a bigger budget or a lower charge,
   which carry none of the races.
 
-**Build only if** a real worker, over a window of at least a day, shows memory refusals above 5% of
-the waits that reached the budget check (`parks + held + memory + code` attempts) **and** the held
-waits' durations are spread (the `duration_ms` in the sleep events), **and** raising the budget is
-not available. The simulation says such a case can reduce suspensions by a quarter or more; the
-thing to prove first is that the case exists.
+**Build only if** a real worker, over a metrics window of at least a day, shows memory refusals
+that are material in absolute terms (a refusal share of the waits that reached the budget check,
+`parks + held + memory + code` attempts, and a count of replays that cost something) **and** the
+held waits' durations are measured as spread (the `duration_ms` in the sleep events), **and**
+raising the budget is not available. Then replay the measured duration distribution through
+`loss.py` at that worker's C to get the absolute suspensions saved, and build only if that is worth
+the four races above. The thing to prove first is that the case exists.
 
 **Follow-up:** this memo does not file one. The refusal is not shown to be frequent and material on
-a real worker, which is the condition in the task for filing. The measurement a follow-up would
-need is the real-worker window above; the coordinator can file it.
+a real worker, which is the condition for filing. A follow-up issue is needed to obtain the
+real-worker metrics window above.
 
 ## Not measured, and why
 
-- A real worker's refusal share (no window available; dogfood is out of scope).
+- A real worker's refusal share (no production metrics window was available).
 - Mixed languages (every run here is Go at 24 MiB), and spread wait durations (every hold here is
   fixed).
 - Distinct refused runs (the worker emits no per-decision run id).
