@@ -23,8 +23,8 @@ export const spinLoop = workflow(async (ctx) => {
 });
 
 // one JSON.parse of 200k objects: the shape behind the 26.2M-fuel gap measured in cleat#3922, with the defer added. Its
-// setup (building the payload) is large, so the test gives this row its own budget (interrupt_shapes.go). On the FUEL arm
-// this row loses its defers, and the reason is not the parse: see fuelResidue in interrupt_shapes.go.
+// setup (building the payload) is large, so the test gives this row its own budget (interrupt_shapes_test.go). On the FUEL arm
+// this row loses its defers, and the reason is not the parse: see fuelResidue in interrupt_shapes_test.go.
 export const spinJson = workflow(async (ctx) => {
   await ctx.defer(async () => {
     await ctx.call("inventory", "cleanup", {});
@@ -331,7 +331,7 @@ export const spinTypedSortCmp = workflow(async (ctx) => {
 
 // JSON.parse of a flat array of 200k integers: one parse plus the release of its result is over the half-reserve bound, and
 // releasing the result alone (about 46 fuel per element) is under it, so what brings the gap under the bound is the poll
-// inside the parser's token loop. This is the row that makes that poll load-bearing. Own budget (interrupt_shapes.go).
+// inside the parser's token loop. This is the row that makes that poll load-bearing. Own budget (interrupt_shapes_test.go).
 export const spinJsonFlat = workflow(async (ctx) => {
   await ctx.defer(async () => {
     await ctx.call("inventory", "cleanup", {});

@@ -19,7 +19,7 @@ import (
 // interrupt poll, so the hard trap ended it and its defers were lost (DIVERGENCES.md D1). QuickJS now counts native work
 // and polls on it (crates/cleat-js-plugin/vendor/rquickjs-sys/CLEAT-PATCH.md).
 //
-// EVERY ROW IS POSITIVE EXCEPT the ones in fuelResidue (interrupt_shapes.go), which are asserted to lose their defers on the
+// EVERY ROW IS POSITIVE EXCEPT the ones in fuelResidue (interrupt_shapes_test.go), which are asserted to lose their defers on the
 // fuel arm and say why. A single native operation longer than the reserve is pinned by typescript_defer_kill_single_op_test.go.
 //
 // Each row asserts that the loop was REACHED (probe/loop is in the caller's record), so a shape whose setup used up the
@@ -112,7 +112,7 @@ func TestTypeScriptAKilledWorkflowRunsItsDefersInEveryEndlessShape(t *testing.T)
 					}
 					got := caller.snapshot()
 					if want := []string{"probe/loop"}; !reflect.DeepEqual(got, want) {
-						t.Fatalf("the residue changed: recorded %v, want %v.\n\nIf inventory/cleanup is there, %q no longer holds: that is an improvement, not a breakage. Update this test (fuelResidue in interrupt_shapes.go), DIVERGENCES.md D1 and the limit paragraph in ABI.md.", got, want, residue)
+						t.Fatalf("the residue changed: recorded %v, want %v.\n\nIf inventory/cleanup is there, %q no longer holds: that is an improvement, not a breakage. Update this test (fuelResidue in interrupt_shapes_test.go), DIVERGENCES.md D1 and the limit paragraph in ABI.md.", got, want, residue)
 					}
 					return
 				}
