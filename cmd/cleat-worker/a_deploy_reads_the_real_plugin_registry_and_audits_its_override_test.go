@@ -58,7 +58,7 @@ func missingNamesIn(resp map[string]any) []string {
 	list, _ := resp["missing_plugins"].([]any)
 	for _, e := range list {
 		m, _ := e.(map[string]any)
-		out = append(out, m["Name"].(string))
+		out = append(out, m["name"].(string))
 	}
 	return out
 }

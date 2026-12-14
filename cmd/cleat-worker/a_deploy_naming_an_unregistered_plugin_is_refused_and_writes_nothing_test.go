@@ -131,7 +131,7 @@ func TestADeployNamingAnUnregisteredPluginIsRefusedAndWritesNothing(t *testing.T
 				list, _ := resp["missing_plugins"].([]any)
 				for _, e := range list {
 					m, _ := e.(map[string]any)
-					out[m["Name"].(string)] = m["DeclaredBy"].(string)
+					out[m["name"].(string)] = m["declared_by"].(string)
 				}
 				return out
 			}

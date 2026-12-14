@@ -588,54 +588,6 @@ func TestTheCoreMirrorRequiredListsAreTheWrittenOutOnes(t *testing.T) {
 	}
 }
 
-// TestTheCoreNonContractFieldsAreExactlyTheChosenOnes pins this child's
-// x-cleat-non-contract markings. It is a SET equality, so an extra marking is a
-// failure too: marking a contract field tells a client not to rely on something
-// it may rely on.
-//
-// C1's TestTheNonContractFieldsAreExactlyTheStorageOnes iterates only its own
-// two components, so without this test a C3 marking would be unchecked.
-func TestTheCoreNonContractFieldsAreExactlyTheChosenOnes(t *testing.T) {
-	want := map[string][]string{
-		"WorkflowDefWire": {"gc_eligible"},
-	}
-	for component, expected := range want {
-		props := componentSchema(component)["properties"].(map[string]any)
-		marked := make([]string, 0)
-		for name, raw := range props {
-			if prop, ok := raw.(map[string]any); ok && prop["x-cleat-non-contract"] == true {
-				marked = append(marked, name)
-			}
-		}
-		sort.Strings(marked)
-		sort.Strings(expected)
-		if !reflect.DeepEqual(marked, expected) {
-			t.Errorf("%s marks %v non-contract, want %v", component, marked, expected)
-		}
-	}
-
-	// The negative controls: the fields considered and DECIDED contract. The
-	// criterion is "exists because of how the engine stores or leases a row",
-	// and these are client- or operator-meaningful statements instead.
-	for _, c := range []struct{ component, property string }{
-		{"WorkflowDefWire", "name"},
-		{"WorkflowDefWire", "disabled_at"},
-		{"ScheduleWire", "tenant_id"},
-		{"InstalledLibraryWire", "installed_by"},
-		{"LibraryBundleSummaryWire", "published_by"},
-	} {
-		props := componentSchema(c.component)["properties"].(map[string]any)
-		prop, ok := props[c.property].(map[string]any)
-		if !ok {
-			t.Fatalf("%s has no property %q", c.component, c.property)
-		}
-		if prop["x-cleat-non-contract"] == true {
-			t.Errorf("%s.%s is marked non-contract; it is client-meaningful and stays contract",
-				c.component, c.property)
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // 5. The served bodies, driven through the real router
 // ---------------------------------------------------------------------------

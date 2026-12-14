@@ -378,15 +378,6 @@ func TestTheEmitterMapsEveryArm(t *testing.T) {
 			want: objectSchema(map[string]any{}),
 		},
 		{
-			name: "non-contract is marked on the property only",
-			typ: reflect.TypeOf(struct {
-				V int `json:"v" cleat:"non-contract"`
-			}{}),
-			want: objectSchema(map[string]any{"v": map[string]any{
-				"type": "integer", "x-cleat-non-contract": true,
-			}}, "v"),
-		},
-		{
 			name: "omitempty string is not required",
 			typ: reflect.TypeOf(struct {
 				V string `json:"v,omitempty"`
@@ -551,64 +542,6 @@ func sortedFieldTupleKeys(m map[string]fieldTuple) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// ---------------------------------------------------------------------------
-// 3. Non-contract marking
-// ---------------------------------------------------------------------------
-
-// TestTheNonContractFieldsAreExactlyTheStorageOnes pins the nine marked
-// properties. Criterion (beside the structs): a field that exists because of how
-// the engine stores or leases a row, not because a client contracts on it.
-//
-// It is a SET equality rather than a subset check, so an extra marking is a
-// failure too: marking a contract field would tell a client not to rely on
-// something it may rely on.
-func TestTheNonContractFieldsAreExactlyTheStorageOnes(t *testing.T) {
-	want := map[string][]string{
-		"WorkflowInstanceWire": {
-			"assigned_to", "completed_by", "generation", "next_wake_at",
-			"pending_terminal_status", "reclaim_count",
-		},
-		"EventRecordWire": {
-			"created_at", "in_defer_phase", "in_defer_segment",
-		},
-	}
-
-	for component, expected := range want {
-		properties := componentSchema(component)["properties"].(map[string]any)
-		marked := make([]string, 0)
-		for name, raw := range properties {
-			if prop, ok := raw.(map[string]any); ok && prop["x-cleat-non-contract"] == true {
-				marked = append(marked, name)
-			}
-		}
-		sort.Strings(marked)
-		sort.Strings(expected)
-		if !reflect.DeepEqual(marked, expected) {
-			t.Errorf("%s marks %v non-contract, want %v", component, marked, expected)
-		}
-	}
-
-	// Negative control: the two cases this child DECIDED stay contract. A
-	// marking added to either would otherwise be caught only by the set
-	// equality above, whose message would not say why the field is contract.
-	for _, c := range []struct{ component, property string }{
-		{"WorkflowInstanceWire", "trace_id"},
-		{"WorkflowInstanceWire", "min_version"},
-		{"WorkflowInstanceWire", "tenant_id"},
-		{"EventRecordWire", "timestamp_ms"},
-	} {
-		props := componentSchema(c.component)["properties"].(map[string]any)
-		prop, ok := props[c.property].(map[string]any)
-		if !ok {
-			t.Fatalf("%s has no property %q", c.component, c.property)
-		}
-		if prop["x-cleat-non-contract"] == true {
-			t.Errorf("%s.%s is marked non-contract; it is client-meaningful and stays contract",
-				c.component, c.property)
-		}
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -929,26 +862,5 @@ func TestARequiredTagUnderRuleAPanics(t *testing.T) {
 	required, _ := got["required"].([]string)
 	if !reflect.DeepEqual(required, []string{"status"}) {
 		t.Errorf("rule (b) emitted required %v, want [\"status\"]", required)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// 10. The document-level note
-// ---------------------------------------------------------------------------
-
-// TestTheDocumentSaysWhatTheNonContractMarkingMeans is the named red for the
-// x-cleat-non-contract-note deliverable, which would otherwise be wired to
-// nothing: a reader who finds x-cleat-non-contract on a property needs the
-// document to say what it means.
-func TestTheDocumentSaysWhatTheNonContractMarkingMeans(t *testing.T) {
-	doc := buildOpenAPIDocument(nil)
-	note, _ := doc["x-cleat-non-contract-note"].(string)
-	if note == "" {
-		t.Fatal("the document carries no x-cleat-non-contract-note")
-	}
-	for _, want := range []string{"x-cleat-non-contract", "cleat#4935"} {
-		if !strings.Contains(note, want) {
-			t.Errorf("the non-contract note does not mention %q: %s", want, note)
-		}
 	}
 }

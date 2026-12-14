@@ -127,7 +127,7 @@ So a difference that is declared and enumerable is not a hidden dependency. A si
 
 | audience | may depend on | named at |
 |---|---|---|
-| workflow author, API client | the HTTP API's developer routes, **as behaviour**: request, response status, error codes. Section 1 names the run, query, list, start and signal routes; area 2.1 calls the other routes in its wire table (history, promises, schedules, dead-letters and the rest) developer-plane too, and this section does not classify those beyond that. The response *field set* is not yet declared (#4935). | section 1; area 2.1 |
+| workflow author, API client | the HTTP API's developer routes, **as behaviour**: request, response status, error codes. Section 1 names the run, query, list, start and signal routes; area 2.1 calls the other routes in its wire table (history, promises, schedules, dead-letters and the rest) developer-plane too, and this section does not classify those beyond that. The routes in area 2.1 with declared types serve those field sets (#4935). Their type comments identify storage and topology fields a second implementation may omit. | section 1; area 2.1 |
 | SDK user, all languages | the SDK packages in section 1's table, less the items in 1a.5 | section 1, SDK table |
 | guest code, SDK author | the WASM ABI: the **export set** (names and signatures) that `engine/imports.go` registers, documented in `ABI.md`, and its WIT form `python-sdk/wit/cleat.wit`. The export set is contract; the Go package that registers it is not (embedder row). `scripts/check-doc-consistency.sh` compares `ABI.md` against that export set. | section 1, "The ABI is contract by the owner's own words" |
 | embedder | the Go SDK module `cleat/`, less the items in 1a.5 (notably `cleat/wasmtest`, #4938: engine types and store interfaces), with `cleat/backendkit` as the HTTP client. **Not** the `engine` package: owner direction on #4930 (comment 1, consequence (4)) is that the engine package is not part of the contract. Saying so in the package is #4882. Classifying its raw-handle surface is #4941. | section 1, "The engine package states no stability"; areas 2.4 and 2.7 |
@@ -247,9 +247,10 @@ Taken from gap rows 1 to 14 without re-deciding any. All fourteen issues were OP
 **Implementation that developer-facing surfaces expose today.** Not contract: a second implementation
 need not serve these, so a program that depends on them depends on this implementation.
 
-- #4935: HTTP responses send storage structs whole. Fields such as `assigned_to`, `generation` and
-  `next_wake_at`, and the history route's offset and exact count, are implementation until a declared
-  wire type exists.
+- #4935: The run and history routes construct declared responses at egress. The type comments
+  identify storage and topology fields such as `assigned_to`, `generation` and `next_wake_at`
+  as non-contract. `EventRecordWire` documents row-offset pagination and an exact count as
+  listing semantics. A second implementation can use its own storage and counting mechanism.
 - #4938: `cleat/wasmtest` exports engine types and store interfaces.
 - #4941: the `engine` package's pool and `*sql.DB` surface is unclassified.
 - #4879: at the `0617b4db` baseline, plugin `CallContext.DB` exposed the engine's pool.
@@ -284,7 +285,7 @@ driver model resolved in section 1.
 
 ### 2.1 HTTP API responses (developer contract, highest weight)
 
-**Method (MEASURED 2026-12-11).** Every `writeJSON(` call in non-test files of `cmd/cleat-worker/`:
+**Baseline method (MEASURED 2026-12-11).** Every `writeJSON(` call in non-test files of `cmd/cleat-worker/`:
 `grep -nE 'writeJSON\(' cmd/cleat-worker/*.go | grep -v _test.go | grep -v 'func (s \*apiServer) writeJSON'`
 printed 103 sites, all read; map literals were read to the closing brace and the type of every value
 resolved. Also read: the four `json.NewEncoder(w)` sites, the ten `json.Marshal` sites (three reach a
@@ -293,37 +294,31 @@ Known positives, all found: bare `[]engine.EventRecord` at `server.go:2631`; `en
 through the wrapper `writeWorkflow` (`server.go:389-394`); `[]engine.InstalledLibrary` nested in a map
 literal at `library_reads.go:52`. A route table was read from `cmd/cleat-worker/app.go:31-137`.
 
-**Types sent whole.** "Whole" means the Go type is encoded as-is, so every JSON-tagged field,
-including a future one, is on the wire. All are developer-plane routes; none is under `/api/admin`.
+**Response shapes.** The table shows the developer-plane responses after #4935. Rows with
+declared types have explicit wire fields. The versions family still encodes engine types
+directly, so a future JSON field on those types reaches the wire.
 
 | # | file:line | route | Go type | note |
 |---|---|---|---|---|
-| 1 | `server.go:394` via `writeWorkflow :389`; callers `:1081,:1120`, `api_instances.go:100` | `GET /api/workflows/{id}`, `/terminal`, `/api/instances/{id}[/state]` | `*engine.WorkflowInstance` | redacted copy only with `?redact=true` (`:390-393`) |
-| 2 | `server.go:414` via `writeWorkflows :398`; callers `:911`, `query_state_search.go:86`, `app.go:302` | `GET /api/workflows`, the state search, `GET /api/dead-letters` | `[]engine.WorkflowInstance` | dead-letters is not admin-gated though its comment (`app.go:63-70`) calls it an operator surface |
-| 3 | `server.go:2631` | `GET /api/workflows/{id}/history` | `[]engine.EventRecord` | offset/limit, cap 1000, `X-Total-Count` (`:2600-2631`) |
-| 4 | `api_instances.go:76` | `GET /api/instances/{id}/events` | `[]engine.EventRecord` | same logic |
-| 5 | `server.go:2953`, `promise_wait.go:106` | promises list and one promise | `engine.PromiseInfo` | |
-| 6 | `server.go:3281` | `GET /api/schedules` | `[]engine.Schedule` | |
-| 7 | `server.go:3560` | `GET /api/definitions` | local `defResponse` plus `*engine.WorkflowMemoryStats` | copy-out except one field |
-| 8 | `library_reads.go:52`, `:92`; `library_install.go:130` | library installs, bundles, install | `[]engine.InstalledLibrary`, `[]engine.LibraryBundleSummary`, `engine.InstallLibraryResult` | nested in map literals |
-| 9 | `library_install.go:104-107`, `plugin_deps_gate.go:58-61` | install and deploy 422 | `[]engine.MissingPlugin` | **the struct has no json tags** (`engine/plugin_deps_check.go:48-54`), so the keys are `Name`, `Constraint`, `DeclaredBy` |
-| 10 | `main.go:2873` | `GET /api/plugins` | `pluginStatus` embedding `plugin.PluginInfo` | `PluginInfo` at `plugin/plugin.go:116-123`; the `DatabaseAccess` field type was not expanded (UNMEASURED) |
+| 1 | `writeWorkflow` | `GET /api/workflows/{id}`, `/terminal`, `/api/instances/{id}[/state]` | `WorkflowInstanceWire` | redacted with `?redact=true` |
+| 2 | `writeWorkflows` | `GET /api/workflows`, the state search, `GET /api/dead-letters` | `[]WorkflowInstanceWire` | redacted with `?redact=true` |
+| 3 | `handleGetHistory` via `writeJSON` | `GET /api/workflows/{id}/history` | `[]EventRecordWire` | offset/limit, cap 1000, exact `X-Total-Count` |
+| 4 | `handleGetInstanceEvents` via `writeJSON` | `GET /api/instances/{id}/events` | `[]EventRecordWire` | same listing semantics |
+| 5 | `handleListPromises`, `handleGetPromise` | promises list and one promise | `[]PromiseInfoWire`, `PromiseInfoWire` |  |
+| 6 | `handleScheduleList` | `GET /api/schedules` | `[]ScheduleWire` |  |
+| 7 | `handleDefinitions` | `GET /api/definitions` | `[]WorkflowDefSummaryWire` | summaries omit `gc_eligible` |
+| 8 | `library_reads.go`, `handleInstallLibrary` | library installs, bundles, install | `LibraryInstallsReplyWire`, `LibraryBundlesReplyWire`, `InstallLibraryResultWire` |  |
+| 9 | `handleInstallLibrary`, `refusePluginDeps` | install and deploy 422 | `[]engine.MissingPlugin` | tagged `name`, `constraint` and `declared_by` since #4935 |
+| 10 | `servePluginStatuses` | `GET /api/plugins` | `[]PluginStatusWire` | plugin descriptor fields appear beside health fields |
 | 11 | `engine/version_handler.go:144,164,184,242`, registered `app.go:112` | `/api/versions`, `/{name}`, `/stale`, `POST /gc` | `*engine.VersionMetricsSummary` (`:144`, `engine/version_metrics.go:44`; its fields UNMEASURED), `[]engine.WorkflowDef` (`:164`, includes `gc_eligible`), `[]engine.StaleVersionAlert`, `*engine.GCResult` | `/api/definitions` deliberately omits `gc_eligible` (`server.go:3547-3548`); the other three field lists are UNMEASURED |
 
-DERIVED, for every row: a second implementation has to reproduce each of these Go structs'
-JSON shapes, including fields that exist only because of the database tier, or break the route.
+**DERIVED, from the writers.** A storage field reaches a declared response only when the
+writer copies it into that type. The versions family still takes its response shape from
+the engine types it encodes. A second implementation may omit the fields marked non-contract.
 
-**The strongest evidence the property is real.** `cmd/cleat-worker/a_cancelled_run_says_so_over_http_test.go:21-25`
-says `handleGetWorkflow` "ends in `s.writeJSON(w, 200, wf)` -- it serialises engine.WorkflowInstance
-whole -- so a field added to that struct appears in the response with no handler change." The call has
-since moved: the handler now ends in `s.writeWorkflow(w, r, wf)` (`server.go:1081`), which passes the
-value whole to `writeJSON` (`:394`). The property holds; the comment's call text is stale. No custom
-marshaller exists (`grep -rn 'MarshalJSON' engine/ | grep -E 'WorkflowInstance|EventRecord'` printed
-nothing; the engine is where both types are declared). A declared response type would touch that test.
-
-**`writeJSON` redacts `EventRecord` by type switch but deliberately not `WorkflowInstance`**
-(`server.go:355-371`, cleat#3581): the choke point is a Go type switch, i.e. the wire contract is
-enforced by Go types.
+`writeWorkflow` and `writeWorkflows` construct declared run values after any requested
+redaction. `writeJSON` always redacts event records before constructing their declared values.
+The worker's HTTP tests decode the response bodies and compare their keys to the declarations.
 
 **Not leaks, listed so they are not re-raised.** Copy-out (hand-built maps or DTOs): start, settle
 and signal replies (`server.go:1527-1545,2075-2086,2180-2187`), the change feed (`changeFeedWireRow`,
@@ -685,8 +680,7 @@ placed; they should be documented as such. `worker-config.md` has headings for `
 
 - `docs/reference/sdk-api.md:5`: "Four language SDKs" over a page that covers six (area 1).
 - `web/src/lib/types.ts` declares fields the worker does not send (area 2.1).
-- `engine.MissingPlugin` untagged keys (row 9 of the wire table); this is the only wire type read whose
-  JSON keys are Go identifiers.
+- `engine.MissingPlugin` now declares snake_case keys for the 422 response (row 9).
 
 ## 3. Prioritised gap list
 
@@ -697,7 +691,7 @@ milestone; their numbers are in the last column.
 
 | # | gap | audience | severity | smallest closing change | issue |
 |---|---|---|---|---|---|
-| 1 | HTTP responses serialise storage types whole (area 2.1), including the history route's offset and exact count | developer | blocks | a declared wire type per route with the same fields, shared with or matching `cleat/backendkit`; mark storage/topology fields non-contract; land before #4877 documents them | #4935 (new): declare the HTTP response types |
+| 1 | Developer routes exposed entire storage structs (area 2.1) | developer | resolved by #4935 | Declare response types with existing fields and document storage details. The versions writer remains a follow-up. | #4935 |
 | 2 | OpenAPI covers only typed start routes. Superseded 2026-12-13. The [OpenAPI document](../reference/openapi.md) now covers the externally documented HTTP surface. #4930 tracks the remaining parent work. | developer | misleads | extend to the whole API ("Not in scope: changing any route or response") | #4877 |
 | 3 | `wasmtest` exports engine types and store interfaces | developer (SDK) | blocks | SDK-owned event type; declare `H()`, `Runtime()` and store fields non-contract | #4938 (new): `wasmtest` engine types |
 | 4 | engine exported types that are a pool, and `*sql.DB` functions | embedder | blocks | publish a classification next to #4882's statement; no narrowing | #4941 (new): classify the engine's raw-handle surface; statement is #4882 |

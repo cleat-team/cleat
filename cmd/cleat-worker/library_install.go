@@ -125,5 +125,5 @@ func (s *apiServer) handleInstallLibrary(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	s.writeJSON(w, http.StatusOK, res)
+	s.writeJSON(w, http.StatusOK, installLibraryResultWireFrom(res))
 }

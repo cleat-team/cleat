@@ -39,9 +39,10 @@ provide Go-side details for worker error handling. Contract-neutral types
 carry ABI or wire error vocabulary.
 
 `SignalDelivery`, `PromiseInfo`, and `ChildOutcome` express durable semantics
-even where a store supplies the values. `WorkflowInstance` describes a SQL row
-that the worker currently serializes directly. Declaring the workflow
-response shape independently is tracked in #4935. The ABI export set defines
+even where a store supplies the values. `WorkflowInstance` describes a SQL row.
+The worker constructs its declared run response from that row (#4935). The
+type comments identify storage and topology fields a second implementation
+may omit. The ABI export set defines
 the guest boundary, while types such as `HostHandler`, `ExecResult`, and
 `WasmBackend` wire up the runtime that serves it.
 

@@ -56,8 +56,9 @@ path segments containing braces (`cmd/cleat-mcp/main.go`).
   advertise operator bearer, tenant bearer, and tenant API-key header as
   alternatives. Individual handlers can restrict callers further. For example,
   provisioning refuses tenant keys with 403.
-- Properties marked `x-cleat-non-contract` expose storage or topology details
-  on an interim basis. See `x-cleat-non-contract-note` and cleat#4935.
+- The run, history and version schemas include storage and topology fields for
+  compatibility. The doc comments on the declared response types identify the
+  fields a second implementation may omit. See cleat#4935.
 
 ## Version and releases
 

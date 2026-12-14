@@ -45,16 +45,6 @@ package main
 //     `array of {}` (measured 2026-12-12:
 //     {"VersionsRemoved":2,"VersionsSkipped":1,"Errors":[{}]}).
 //
-//   - x-cleat-non-contract. The criterion is C1's: a field that exists because
-//     of how the ENGINE STORES OR LEASES a row, not because a client contracts
-//     on it. Applied to this child's mirrors it selects exactly one field,
-//     WorkflowDefWire.gc_eligible (collection eligibility, not a client
-//     statement). installed_by and published_by were considered and are
-//     CONTRACT: they are operator identities a client may read, and the tenant
-//     route blanks published_by rather than exposing an operator. The
-//     set-equality test (wire_core_test.go) pins the marking and both negative
-//     decisions.
-//
 // # The scalar landmine
 //
 // componentTypeNames() maps every registered Go type to its name and panics on a
@@ -78,6 +68,7 @@ import (
 	"github.com/cleat-team/cleat/contract"
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/internal/tenantdrop"
+	"github.com/cleat-team/cleat/plugin"
 )
 
 // ---------------------------------------------------------------------------
@@ -102,13 +93,11 @@ type ScheduleWire struct {
 	CatchUpLimit   int             `json:"catch_up_limit"`
 	OverlapPolicy  string          `json:"overlap_policy"`
 	LastRunID      string          `json:"last_run_id,omitempty"`
-	TenantID       string          `json:"tenant_id"`
+	// TenantID identifies the tenant that owns the schedule.
+	TenantID string `json:"tenant_id"`
 }
 
-// WorkflowDefWire is the wire shape of engine.WorkflowDef.
-//
-// gc_eligible is the ONE field this child marks x-cleat-non-contract: it decides
-// collection, not admission, and nothing outside the worker decides collection.
+// WorkflowDefWire describes a deployed version in the OpenAPI document.
 // ReplaceUnderOpenRuns is absent because the storage type tags it `json:"-"`.
 type WorkflowDefWire struct {
 	Name                    string                             `json:"name"`
@@ -122,8 +111,10 @@ type WorkflowDefWire struct {
 	InputValidationDisabled bool                               `json:"input_validation_disabled,omitempty"`
 	Exposure                engine.ExposureClass               `json:"exposure"`
 	DisabledAt              *time.Time                         `json:"disabled_at,omitempty"`
-	GCEligible              bool                               `json:"gc_eligible" cleat:"non-contract"`
-	MaxHistoryLength        int                                `json:"max_history_length,omitempty"`
+	// Non-contract: the database tier uses this flag to decide version collection.
+	// A second implementation may omit it.
+	GCEligible       bool `json:"gc_eligible"`
+	MaxHistoryLength int  `json:"max_history_length,omitempty"`
 }
 
 // InstalledLibraryWire is the wire shape of engine.InstalledLibrary.
@@ -131,7 +122,8 @@ type InstalledLibraryWire struct {
 	Library       string    `json:"library"`
 	BundleVersion string    `json:"bundle_version"`
 	InstalledAt   time.Time `json:"installed_at"`
-	InstalledBy   string    `json:"installed_by,omitempty"`
+	// InstalledBy identifies the operator that installed the bundle.
+	InstalledBy string `json:"installed_by,omitempty"`
 }
 
 // InstalledLibraryMemberWire is the wire shape of engine.InstalledLibraryMember.
@@ -158,11 +150,12 @@ type InstallLibraryResultWire struct {
 // compares the whole served body as a string, and the two-way tag row compares
 // tags rather than order, so this test is the only guard on the order.
 type LibraryBundleSummaryWire struct {
-	Library       string                     `json:"library"`
-	BundleVersion string                     `json:"bundle_version"`
-	PublishedAt   time.Time                  `json:"published_at"`
-	PublishedBy   string                     `json:"published_by,omitempty"`
-	Members       []LibraryMemberSummaryWire `json:"members"`
+	Library       string    `json:"library"`
+	BundleVersion string    `json:"bundle_version"`
+	PublishedAt   time.Time `json:"published_at"`
+	// PublishedBy identifies the publisher. The tenant route blanks it.
+	PublishedBy string                     `json:"published_by,omitempty"`
+	Members     []LibraryMemberSummaryWire `json:"members"`
 }
 
 // LibraryMemberSummaryWire is the wire shape of engine.LibraryMemberSummary,
@@ -173,6 +166,24 @@ type LibraryMemberSummaryWire struct {
 	WasmSHA256 string               `json:"wasm_sha256"`
 	WasmLength int64                `json:"wasm_length"`
 	Exposure   engine.ExposureClass `json:"exposure"`
+}
+
+// PluginInfoWire is the plugin descriptor in the discovery response.
+type PluginInfoWire struct {
+	Name           string                `json:"name"`
+	Version        string                `json:"version"`
+	Description    string                `json:"description"`
+	Author         string                `json:"author,omitempty"`
+	Requires       []string              `json:"requires,omitempty"`
+	DatabaseAccess plugin.DatabaseAccess `json:"database_access,omitempty"`
+}
+
+// PluginStatusWire is one /api/plugins element. The descriptor is embedded
+// to keep its fields at the same level as the health fields.
+type PluginStatusWire struct {
+	PluginInfoWire
+	Healthy bool   `json:"healthy"`
+	Error   string `json:"error,omitempty"`
 }
 
 // VersionMetricsWire is the wire shape of engine.VersionMetrics.
