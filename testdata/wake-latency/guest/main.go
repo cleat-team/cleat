@@ -125,3 +125,26 @@ func HoldSignalLoop(h cleat.HostCalls) (string, error) {
 		}
 	}
 }
+
+// HoldOnce records one effect and then sleeps once, so a harness can offer
+// arrivals to the residency set at a chosen rate. SameExecution is true when
+// the effect's closure ran in this execution: the wait was held or already
+// due. It is false when the run was suspended and replayed, which is the
+// observable a refused wait leaves behind.
+//
+//cleat:entry
+func HoldOnce(h cleat.HostCalls, input string) (string, error) {
+	var opts options
+	if err := json.Unmarshal([]byte(input), &opts); err != nil {
+		return "", err
+	}
+	same := false
+	if _, err := h.SideEffect(func() (string, error) {
+		same = true
+		return "p", nil
+	}); err != nil {
+		return "", err
+	}
+	h.DurableSleep(time.Duration(opts.Wait) * time.Millisecond)
+	return `{"same_execution":` + strconv.FormatBool(same) + `}`, nil
+}

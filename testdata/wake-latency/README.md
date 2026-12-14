@@ -73,3 +73,41 @@ window. The remaining windows are 20 seconds. A plateau must reach the
 expected count. For the median, the driver tolerates momentary dips as
 individual waits wake and re-enter residency. The raw rows retain the ramp,
 observation series, refusal deltas, SQL activity, and probe result.
+
+## Arrival cells (cleat#4425)
+
+The capacity cells ask for more holds than the budget allows, so they show the
+ceiling and not a refusal rate. An arrival cell offers Poisson arrivals of one
+held wait each (`HoldOnce`, a fixed hold) at a chosen load
+rho = arrival rate x hold / C, where C = budget / 24 MiB, and reads the
+`cleat_resident_*` series about once a second. The measured quantity is
+**memory refusals per wait attempt** in a window after warmup. A refused wait
+replays and asks again, so this is per attempt, not per distinct run.
+
+```sh
+for wake_cell in A-512-110 A-512-75 A-default-110 A-default-90; do
+    python3 testdata/wake-latency/run.py --bin "$wake_bin" --cell "$wake_cell" \
+        --out "$wake_bin/arrival.jsonl"
+done
+python3 testdata/wake-latency/report.py "$wake_bin/arrival.jsonl"
+python3 testdata/wake-latency/loss.py --self-test
+python3 testdata/wake-latency/loss.py --table
+```
+
+- `A-512-*` use `--resident-memory-budget-mb 512` (C = 21, hold 8 s). `A-default-*`
+  use the 20% default (C = 204 on a 24 GiB host) with a 32 s hold, which needs
+  `--resident-window-floor 40s`; that flag does not change the budget.
+- The achieved load is recomputed from the counters (`rho_set`). The model
+  prediction, Erlang B, and a simulated 1st-99th percentile band are computed
+  at that load, not at the requested one.
+- After the cohort drains, aggregate checks must hold, or the row is
+  UNMEASURED with the reason: I1 every posted run was decided once, I2 memory
+  refusals equal the runs the guest saw suspended, I3 no other refusal reason
+  and no eviction. They are consistency checks, not proof of one decision per
+  run (offsetting errors cancel).
+- A **saturation probe** then runs on the same worker: fill to exactly C, send
+  10 more eligible waits, and require exactly 10 memory refusals, with the 10
+  also shown parked by the database lease so the check does not depend on the
+  counter it tests. A zero window is published only if this passes.
+- `loss.py` holds Erlang B and the simulator that compares refusing with
+  evicting the furthest-waking run.

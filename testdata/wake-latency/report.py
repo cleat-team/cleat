@@ -44,6 +44,13 @@ def verdict(row):
         reasons = {reason for reason, value in row["refusal_deltas"].items() if value > 0}
         if reasons != ({expected_reason} if expected_reason else set()):
             raise ValueError(f"{row['cell']}: refusal reasons mismatch")
+    elif row["kind"] == "arrival":
+        if abs(row["p_hat"] - row["window_memory_refusals"] / row["window_attempts"]) > 1e-9:
+            raise ValueError(f"{row['cell']}: p_hat does not match its counts")
+        if row["probe"]["status"] not in ("pass", "unmeasured") or (
+                row["probe"]["status"] != "pass" and row["window_memory_refusals"] == 0):
+            raise ValueError(f"{row['cell']}: probe status {row['probe']['status']!r} "
+                             f"({row['probe'].get('reason')}) and no memory refusals in the window")
     else:
         raise ValueError(f"{row['cell']}: unknown row kind")
     return "MEASURED"
@@ -86,6 +93,17 @@ def render(rows):
         refusals = ", ".join(f"{key}={value}" for key, value in row["refusal_deltas"].items()) or "0"
         print(f"| {row['cell']} | {row['asked']} | {min(held)} / {statistics.median(held):g} / {max(held)} "
               f"| {rss} | {threads:g} | {goroutines:g} | {db} | {rate:.1f} | {rechecks} | {row['probe_ms']:.1f} | {refusals} |")
+    arrivals = [row for row in measured if row["kind"] == "arrival"]
+    if arrivals:
+        print()
+        print("| MEASURED arrival cell | C | hold s | rho asked / set | attempts | memory refusals | refused % [tear range] | Erlang B at set % | 1-99% band % | whole-run % | probe |")
+        print("|---|---:|---:|---|---:|---:|---|---:|---|---:|---|")
+        for row in arrivals:
+            hi = f"{100 * row['p_hi']:.2f}" if row["p_hi"] is not None else "?"
+            print(f"| {row['cell']} | {row['c']} | {row['hold_ms'] / 1000:g} | {row['rho_asked']:.2f} / {row['rho_set']:.2f} "
+                  f"| {row['window_attempts']} | {row['window_memory_refusals']} "
+                  f"| {100 * row['p_hat']:.2f} [{100 * row['p_lo']:.2f}-{hi}] | {100 * row['erlang_b_set']:.2f} "
+                  f"| {100 * row['band'][0]:.2f}-{100 * row['band'][1]:.2f} | {100 * row['p_cohort']:.2f} | {row['probe']['status']} |")
     busy_rows = [row for row in measured if "busy" in row]
     if busy_rows:
         print()
@@ -133,6 +151,16 @@ def self_test():
         assert "refusal reasons mismatch" in str(exc)
     else:
         raise AssertionError("expected refusal reasons mismatch")
+    arrival = {"cell": "a", "kind": "arrival", "status": "ok", "reasons": [], "samples": [{}],
+               "p_hat": 0.1, "window_memory_refusals": 10, "window_attempts": 100, "probe": {"status": "pass"}}
+    assert verdict(arrival) == "MEASURED"
+    for patch in ({"window_attempts": 90}, {"window_memory_refusals": 0, "p_hat": 0.0, "probe": {"status": "unmeasured"}}):
+        try:
+            verdict(dict(arrival, **patch))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected an arrival row to be refused")
     print("wake report self-test passed")
 
 
