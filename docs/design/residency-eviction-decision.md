@@ -78,12 +78,16 @@ reaches about 5% at 99%. In plain terms a refusal needs the **number of waits he
 near the ceiling** of 204 (about 83 for C# at 59 MiB, about 447 for Python at 11 MiB).
 
 At the **default residency window of 10 s**, only waits due within 10 s are held, so holds are at
-most 10 s. Occupancy is arrival rate x hold, so reaching C = 204 needs at least 204 / 10 = about
-20 holdable waits arriving **every second**, sustained, and more if holds are shorter. The 32 s
-cells above needed only 6.4 per second because the floor was raised to 40 s, so a refusal at the
-default is rarer than the measured rows suggest. Smaller workers reach that load sooner: at 8 GiB (C = 68) 4% at ρ 0.9, at 2 GiB
-(C = 17) 12% at ρ 0.9. So **refusal is rare on a large worker below the ceiling and frequent on a
-small one near it, and the harness cannot say which a deployment is.**
+most 10 s. Mean offered load is arrival rate x mean hold, so a mean load equal to C = 204 is
+204 / 10 = 20.4 holdable waits arriving per second; the model's 1% refusal level (ρ about 0.9) is
+therefore about 18.4 waits/s at 10 s holds. The 32 s cells above ran at about 5.7 and 7.0 waits
+per second because the floor was raised to 40 s: at equal offered load, a 10 s hold needs 3.2
+times the arrival rate of a 32 s hold, so at any given arrival rate a refusal at the default is
+rarer than the measured rows suggest. These are mean-load figures: 1% is the share of arrivals
+that find the set full, and a burst of arrivals can fill all 204 slots at a lower average rate, so
+the mean load is not a hard threshold. Smaller workers reach that load sooner: at 8 GiB (C = 68)
+4% at ρ 0.9, at 2 GiB (C = 17) 12% at ρ 0.9. So **refusal is rare on a large worker below the
+ceiling and frequent on a small one near it, and the harness cannot say which a deployment is.**
 
 ## What eviction would buy (DERIVED, simulation)
 
@@ -97,9 +101,15 @@ than the newcomer" (the #4425 rule), same Poisson arrivals, mean hold 5 s, 6 see
   1.1 for C = 204; an exponential-like mix (truncated at 20 s) cuts them by 30-36% at ρ 0.9 and 56%
   at ρ 1.1. At ρ 0.75 the exponential cut is 23-28% for C of 8-34 and 13% at C = 68, and the
   absolute number is small.
-- Eviction does not remove a suspension, it moves it to a different run: the run evicted replays
-  later instead of the newcomer replaying now, so the saving is the replay cost of the difference
-  in wake distance, not "one refusal avoided".
+- Eviction substitutes one suspension for another at the instant the set is full: the newcomer is
+  admitted and the held run that wakes furthest away is suspended in its place. The simulator
+  counts each eviction as a suspension just as it counts a refusal (`loss.py` `r3`), so the
+  immediate substitution is not where the reductions above come from. They come later: the
+  admitted newcomer wakes earlier than the victim (a victim is chosen only when it wakes later,
+  `loss.py` `simulate`), so its slot frees sooner, the set drains earlier, and fewer later arrivals
+  find it full. The simulator reports that net change in suspensions (refusals + evictions) over a
+  run. It models no replay cost, so the replay-cost difference between the victim replaying later
+  and the newcomer replaying now is **UNMEASURED**.
 
 So eviction can only help if real waits have **widely spread durations** and the set sits **near
 its ceiling**. This memo has measured neither on a real worker.
@@ -142,8 +152,9 @@ that are material in absolute terms (a refusal share of the waits that reached t
 `parks + held + memory + code` attempts, and a count of replays that cost something) **and** the
 held waits' durations are measured as spread (the `duration_ms` in the sleep events), **and**
 raising the budget is not available. Then replay the measured duration distribution through
-`loss.py` at that worker's C to get the absolute suspensions saved, and build only if that is worth
-the four races above. The thing to prove first is that the case exists.
+`loss.py` at that worker's C to get the absolute suspensions saved (this needs `loss.py` extended:
+`draw` today offers only its three built-in distributions, fixed, uniform and exp), and build only
+if that is worth the four races above. The thing to prove first is that the case exists.
 
 **Follow-up:** this memo does not file one. The refusal is not shown to be frequent and material on
 a real worker, which is the condition for filing. A follow-up issue is needed to obtain the
@@ -155,4 +166,6 @@ real-worker metrics window above.
 - Mixed languages (every run here is Go at 24 MiB), and spread wait durations (every hold here is
   fixed).
 - Distinct refused runs (the worker emits no per-decision run id).
+- Replay-cost savings from eviction: the simulator counts suspensions only; it does not model
+  replay duration or cost.
 - Another host or worker memory size: C = 204 is this 24 GiB host's 20% share.
