@@ -58,6 +58,10 @@ func runEmbedded(args []string) {
 		defer os.RemoveAll(outDir)
 
 		// Build the workflow.
+		// cleat run builds on a local engine and has only ever resolved children
+		// from the database: an ambient CLEAT_API is not consulted here.
+		rt := selectDatabaseOnlyTarget(globalTargetInputs())
+		buildTarget = &rt
 		runBuild(pkgPath, outDir, *target, "", "", false, false, false, 1)
 
 		// Find the .wasm file.
