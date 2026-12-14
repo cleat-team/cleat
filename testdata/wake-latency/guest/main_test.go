@@ -50,3 +50,30 @@ func TestWakeLoopMarksOnlyAFinalReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestHoldOnceReportsASuspension(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		h := cleat.NewHostCalls(cleat.HostCallsOptions{
+			SideEffectRecorded: func() (string, bool, error) {
+				if replay {
+					return "p", true, nil
+				}
+				return "", false, nil
+			},
+			SideEffect: func(value string) (string, error) { return value, nil },
+		})
+		raw, err := HoldOnce(h, `{"wait_ms":1}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Same bool `json:"same_execution"`
+		}
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Same == replay {
+			t.Fatalf("replay=%v gave same_execution=%v", replay, got.Same)
+		}
+	}
+}

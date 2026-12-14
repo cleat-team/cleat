@@ -5,8 +5,10 @@ from contextlib import contextmanager
 import base64
 import hashlib
 import importlib.util
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import random
 from pathlib import Path
 import re
 from selectors import DefaultSelector, EVENT_READ
@@ -26,6 +28,9 @@ SPEC = importlib.util.spec_from_file_location("step_throughput", HERE.parent / "
 common = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(common)
 Fail, Refuse = common.Fail, common.Refuse
+LOSS_SPEC = importlib.util.spec_from_file_location("loss", HERE / "loss.py")
+loss = importlib.util.module_from_spec(LOSS_SPEC)
+LOSS_SPEC.loader.exec_module(loss)
 CHARGE = 24 * 1024**2
 TERMINAL = {"done", "failed", "terminated", "cancelled"}
 WAKE = {
@@ -55,6 +60,17 @@ CAPACITY = {
     "C-memory-512": (37, None),
     "C-signal-hold": (64, None),
 }
+# Arrival cells (cleat#4425): Poisson arrivals of one held wait each, offered to
+# the residency set at a chosen load rho = lambda * hold / C. Fields: rho,
+# budget MiB (None = the 20% default), hold ms, window floor s, warmup s,
+# measured window s, probe hold ms.
+ARRIVAL = {
+    "A-512-75": (0.75, 512, 8000, None, 16, 300, 9000),
+    "A-512-110": (1.1, 512, 8000, None, 16, 300, 9000),
+    "A-default-90": (0.9, None, 32000, 40, 64, 240, 38000),
+    "A-default-110": (1.1, None, 32000, 40, 64, 240, 38000),
+}
+PROBE_K = 10
 
 
 def checked(cmd, **kwargs):
@@ -250,8 +266,17 @@ class Bench:
                 reason = re.search(r'reason="([^"]+)"', line)[1]
                 refusals[reason] = refusals.get(reason, 0) + int(float(line.split()[-1]))
         rechecks = common.metric_sum(metrics, "cleat_resident_rechecks_total")[1]
+        parks = evictions = 0
+        for line in metrics.splitlines():
+            if line.startswith("cleat_resident_parks_total{"):
+                parks += int(float(line.split()[-1]))
+            elif line.startswith("cleat_resident_evictions_total"):
+                evictions += int(float(line.split()[-1]))
+        budget = common.metric_sum(metrics, "cleat_resident_memory_budget_bytes")[1]
         return {"held": int(runs), "charged_bytes": int(charge), "refusals": refusals,
-                "rechecks": int(rechecks) if rechecks is not None else None}
+                "rechecks": int(rechecks) if rechecks is not None else None,
+                "parks": parks, "evictions": evictions,
+                "budget_bytes": int(budget) if budget is not None else None}
 
 
 def run_starts(b, cell, n, samples):
@@ -528,10 +553,235 @@ def run_capacity(b, cell, row, requested):
     row["drained"] = True
 
 
+def decided(sample):
+    """Admission decisions so far: parks + held + every refusal. A scrape is
+    not one instant, so this is an estimate that can be torn by a few."""
+    return sample["parks"] + sample["held"] + sum(sample["refusals"].values())
+
+
+def arrival_window(samples, warmup_s, window_s, c, hold_ms, rho_asked):
+    """The measured window [warmup, warmup + window]: refused fraction per wait
+    attempt, with the tear allowance, the achieved load and the model's
+    prediction there. Pure, so the self-test can feed it synthetic series."""
+    inside = [x for x in samples if warmup_s <= x["t"] <= warmup_s + window_s]
+    if len(inside) < 3:
+        raise Refuse("window-samples")
+    a, z = inside[0], inside[-1]
+    span = z["t"] - a["t"]
+    attempts = decided(z) - decided(a)
+    refused = z["refusals"].get("memory", 0) - a["refusals"].get("memory", 0)
+    if attempts <= 0 or span <= 0:
+        raise Refuse("window-no-attempts")
+    drop = max([0] + [decided(q) - decided(p) for p, q in zip(samples[1:], samples)])
+    k = max(3, 2 * drop)
+    lam = attempts / span
+    held_mean = sum(x["held"] for x in inside) / len(inside)
+    p_hat = refused / attempts
+    hold_little = held_mean / (lam * (1 - p_hat)) * 1000 if p_hat < 1 else None
+    a_set = lam * hold_ms / 1000
+    out = {"window_attempts": attempts, "window_memory_refusals": refused, "window_span_s": span,
+           "p_hat": p_hat, "p_lo": refused / (attempts + 2 * k),
+           "p_hi": refused / (attempts - 2 * k) if attempts > 2 * k else None,
+           "skew_k": k, "lambda_set": lam, "held_mean": held_mean, "hold_little_ms": hold_little,
+           "rho_asked": rho_asked, "rho_set": a_set / c, "erlang_b_set": loss.erlang_b(a_set, c),
+           "charged_max": max(x["charged_bytes"] for x in inside), "held_max": max(x["held"] for x in inside)}
+    out["load_missed"] = a_set / c < 0.9 * rho_asked
+    out["hold_consistent"] = hold_little is not None and 0.9 * hold_ms <= hold_little <= 1.05 * hold_ms
+    return out
+
+
+def probe_verdict(s1, s2, c, k, parked):
+    """s1: set full, before the K extra waits. s2: after them. `parked` is how
+    many of the K the database lease shows as parked, which does not depend on
+    the counters under test. Returns "pass"; Refuse = the probe did not
+    establish its precondition; Fail = an eligible wait at a full set was not
+    counted as a memory refusal."""
+    if s2["held"] != c or s2["parks"] != s1["parks"]:
+        raise Refuse("probe-occupancy")
+    others = {r: s2["refusals"].get(r, 0) - s1["refusals"].get(r, 0)
+              for r in set(s1["refusals"]) | set(s2["refusals"]) if r != "memory"}
+    if any(others.values()) or s2["evictions"] != s1["evictions"]:
+        raise Refuse(f"probe-other-reason {others} evictions={s2['evictions'] - s1['evictions']}")
+    if parked != k:
+        raise Refuse(f"probe-undecided parked={parked} of {k}")
+    delta = s2["refusals"].get("memory", 0) - s1["refusals"].get("memory", 0)
+    if delta != k:
+        raise Fail(f"probe-counter {k} eligible waits at a full set, {delta} memory refusals counted")
+    return "pass"
+
+
+def saturation_probe(b, c, budget, hold_ms):
+    """Fill the set to exactly C, offer K more eligible waits while it is full,
+    and require K memory refusals. The known-positive for a zero window."""
+    with ThreadPoolExecutor(32) as pool:
+        ids = [f.result()[0] for f in [pool.submit(b.start, "HoldOnce", {"wait_ms": hold_ms}) for _ in range(c)]]
+    t0 = time.monotonic()
+    until(lambda: True if b.residency()["held"] == c else None, 0.6 * hold_ms / 1000, "probe-fill", 0.2)
+
+    def full(r):
+        return r["charged_bytes"] == c * CHARGE <= budget < r["charged_bytes"] + CHARGE
+
+    s1 = b.residency()
+    if not full(s1):
+        s1 = b.residency()  # one scrape is not one instant: look once more
+        if not full(s1):
+            raise Refuse(f"probe-fill charged={s1['charged_bytes']} budget={budget}")
+    extra = [b.start("HoldOnce", {"wait_ms": hold_ms})[0] for _ in range(PROBE_K)]
+
+    def parked():
+        n = sum(1 for rid in extra if b.lease(rid)[0] == "parked")
+        return n if n == PROBE_K else None
+
+    try:
+        n = until(parked, max(1.0, 0.8 * hold_ms / 1000 - (time.monotonic() - t0)), "probe-undecided", 0.3)
+    except Refuse:
+        n = sum(1 for rid in extra if b.lease(rid)[0] == "parked")
+    s2 = b.residency()
+    try:
+        return {"status": probe_verdict(s1, s2, c, PROBE_K, n), "s1": s1, "s2": s2,
+                "fill_s": time.monotonic() - t0}, ids + extra
+    except (Fail, Refuse) as exc:
+        exc.probe = {"s1": s1, "s2": s2, "parked": n}
+        exc.ids = ids + extra
+        raise
+
+
+def cancel_all(b, ids):
+    def one(rid):
+        code, _ = b.request("POST", f"/api/workflows/{rid}/cancel", {"reason": "benchmark complete", "preemptive": True})
+        return code
+
+    with ThreadPoolExecutor(16) as pool:
+        codes = list(pool.map(one, ids))
+    if any(not 200 <= code < 300 for code in codes):
+        raise Fail(f"cancel HTTP {sorted(set(codes))}")
+    until(lambda: True if b.residency()["held"] == 0 else None, 60, "holds did not drain", 0.5)
+
+
+def check_arrival(row):
+    """Aggregate identities after the cohort drained. They are consistency
+    checks, not proof of one decision per run; a failure means a mechanism
+    outside the loss model ran (UNMEASURED), not that the counter is wrong."""
+    if row["decided_final"] != row["n_posted"]:
+        raise Refuse(f"I1 decided={row['decided_final']} posted={row['n_posted']} "
+                     f"db_offset_ms_interval={row.get('db_offset_ms_interval')}")
+    if row["refusals_final"].get("memory", 0) != row["n_suspended"]:
+        raise Refuse(f"I2 memory_refusals={row['refusals_final'].get('memory', 0)} suspended={row['n_suspended']}")
+    other = {r: v for r, v in row["refusals_final"].items() if r != "memory" and v}
+    if other or row["evictions_final"]:
+        raise Refuse(f"I3 other_refusals={other} evictions={row['evictions_final']}")
+    if row["held_max"] > row["c"]:
+        raise Fail(f"ceiling held_max={row['held_max']} c={row['c']}")
+
+
+def run_arrival(b, cell, row):
+    rho, _, hold_ms, _, warmup, window, probe_hold = ARRIVAL[cell]
+    budget = log_record(b.worker, "residency memory budget")
+    if not budget:
+        raise Refuse("missing memory budget log")
+    base = b.residency()
+    if base["budget_bytes"] != int(budget["bytes"]):
+        raise Refuse(f"budget-two-derivations log={budget['bytes']} gauge={base['budget_bytes']}")
+    if base["held"] or base["parks"] or any(base["refusals"].values()):
+        raise Refuse("counter-baseline")
+    budget_bytes = int(budget["bytes"])
+    c = budget_bytes // CHARGE
+    lam = rho * c / (hold_ms / 1000)
+    seed = int(hashlib.sha256(cell.encode()).hexdigest()[:8], 16)
+    rng = random.Random(seed)
+    when, t = [], 0.0
+    while True:
+        t += rng.expovariate(lam)
+        if t > warmup + window:
+            break
+        when.append(t)
+    row.update(c=c, budget_bytes=budget_bytes, budget_source=budget["source"], go_charge_bytes=CHARGE,
+               hold_ms=hold_ms, lambda_asked=lam, rho_asked=rho, seed=seed, warmup_s=warmup,
+               window_s=window, n_scheduled=len(when))
+    t0 = time.monotonic()
+    posted, lags, stop = [], [], threading.Event()
+
+    def sampler():
+        while not stop.is_set():
+            try:
+                r = b.residency()
+                r["t"] = time.monotonic() - t0
+                row["samples"].append(r)
+            except (Refuse, Fail, OSError) as exc:
+                row["samples"].append({"t": time.monotonic() - t0, "error": str(exc)[:80]})
+            stop.wait(1.0)
+
+    def post(at):
+        eventually(t0 + at)
+        sent = time.monotonic()
+        posted.append(b.start("HoldOnce", {"wait_ms": hold_ms})[0])
+        lags.append(sent - (t0 + at))
+
+    thread = threading.Thread(target=sampler, daemon=True)
+    thread.start()
+    try:
+        with ThreadPoolExecutor(48) as pool:
+            for f in [pool.submit(post, at) for at in when]:
+                f.result()
+
+        def settled():
+            r = b.residency()
+            return r if r["held"] == 0 and decided(r) >= len(posted) else None
+
+        until(settled, hold_ms / 1000 + 90, "drain", 0.5)
+    finally:
+        stop.set()
+        thread.join()
+    samples = [x for x in row["samples"] if "error" not in x]
+    lags.sort()
+    row.update(n_posted=len(posted), post_lag_p95_s=lags[int(0.95 * (len(lags) - 1))], post_lag_max_s=lags[-1])
+    final = b.residency()
+    row.update(decided_final=decided(final), refusals_final=final["refusals"], evictions_final=final["evictions"],
+               held_max=max(x["held"] for x in samples))
+
+    def result(rid):
+        for _ in range(240):
+            try:
+                st = b.state(rid)
+            except Fail as exc:
+                if "HTTP 429" not in str(exc):  # the API rate-limits reads: back off, never skip a run
+                    raise
+                time.sleep(0.5)
+                continue
+            if st.get("status") == "done":
+                return json.loads(st["result"])["same_execution"]
+            if st.get("status") in TERMINAL:
+                raise Refuse(f"run-terminal state={st.get('status')}")
+            time.sleep(1)
+        raise Refuse("final-cycle-result timeout")
+
+    with ThreadPoolExecutor(6) as pool:
+        row["n_suspended"] = sum(1 for same in pool.map(result, posted) if not same)
+    row.update(arrival_window(samples, warmup, window, c, hold_ms, rho))
+    row["p_cohort"] = final["refusals"].get("memory", 0) / max(1, decided(final))
+    row["band"] = loss.band(row["lambda_set"], hold_ms / 1000, c, window, warmup)
+    row["band_asked"] = loss.band(lam, hold_ms / 1000, c, window, warmup)
+    row["erlang_b_asked"] = loss.erlang_b(rho * c, c)
+    if row["post_lag_p95_s"] > 2.0:
+        raise Refuse(f"post-lag p95={row['post_lag_p95_s']:.2f}s")
+    check_arrival(row)
+    try:
+        row["probe"], ids = saturation_probe(b, c, budget_bytes, probe_hold)
+        cancel_all(b, ids)
+    except (Fail, Refuse) as exc:
+        row["probe"] = {"status": "fail" if isinstance(exc, Fail) else "unmeasured", "reason": str(exc),
+                        **getattr(exc, "probe", {})}
+        if getattr(exc, "ids", None):
+            cancel_all(b, exc.ids)
+        if isinstance(exc, Fail) or row["window_memory_refusals"] == 0:
+            raise
+
+
 def run_cell(args):
     cell = args.cell
     is_capacity = cell in CAPACITY
-    row = {"cell": cell, "kind": "capacity" if is_capacity else "wake",
+    is_arrival = cell in ARRIVAL
+    row = {"cell": cell, "kind": "capacity" if is_capacity else "arrival" if is_arrival else "wake",
            "ts": common.utc(), "samples": [], "reasons": []}
     suffix = os.environ.get("CLEW_SESSION", "local")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", suffix):
@@ -545,12 +795,18 @@ def run_cell(args):
         flags += ["--resident-max-runs", "32"]
     if cell == "C-memory-512":
         flags += ["--resident-memory-budget-mb", "512"]
+    if is_arrival:
+        _, budget_mb, _, floor, _, _, _ = ARRIVAL[cell]
+        if budget_mb:
+            flags += ["--resident-memory-budget-mb", str(budget_mb)]
+        if floor:
+            flags += ["--resident-window-floor", f"{floor}s"]
     if cell == "D-res-0":
         flags += ["--resident-max-runs", "0"]
     if cell.startswith("D-notify-off"):
         flags += ["--notify-channel", ""]
     row["worker_args"] = flags
-    if not is_capacity:
+    if not is_capacity and not is_arrival:
         trigger, arm, wait, n, load = WAKE[cell]
         n = args.cycles or n
         row.update(trigger=trigger, arm=arm, load_arm=load, cycles_requested=n, wait_ms=wait)
@@ -559,7 +815,7 @@ def run_cell(args):
         row["load_before"] = guard_host()
         common.WORKER = str(args.bin / "cleat-worker")
         common.HARNESS_PATHS = ["testdata/wake-latency/run.py", "testdata/wake-latency/guest",
-                                "testdata/step-throughput/run.py"]
+                                "testdata/wake-latency/loss.py", "testdata/step-throughput/run.py"]
         wasm = args.wasm.read_bytes()
         row.update(machine=common.host_identity(), measured_commit=common.git("rev-parse", "HEAD"),
                    base_sha=common.git("merge-base", "HEAD", "origin/develop"),
@@ -591,7 +847,9 @@ def run_cell(args):
                                     {"name": "wakebench", "wasm_bytes_base64": base64.b64encode(wasm).decode()})
                 if code not in (200, 201):
                     raise Fail(f"deploy HTTP {code}")
-                if is_capacity:
+                if is_arrival:
+                    run_arrival(b, cell, row)
+                elif is_capacity:
                     with cpu_window(worker, c, row):
                         run_capacity(b, cell, row, args.requested)
                 elif load == "busy":
@@ -625,7 +883,7 @@ def run_cell(args):
         except (Fail, OSError, subprocess.TimeoutExpired) as exc:
             row["status"] = "failed"
             row["reasons"].append(str(exc))
-    if not is_capacity:
+    if not is_capacity and not is_arrival:
         row["cycles_ok"] = len(row["samples"])
     with args.out.open("a") as out:
         print(common.scrub(json.dumps(row, sort_keys=True)), file=out)
@@ -697,6 +955,37 @@ def self_test():
     check_capacity([{"held": 32}], 32, "count", {"count": 16})
     expect_refusal("holds-refused", check_capacity, [{"held": 30}], 32, "count", {"count": 18})
     expect_refusal("holds-refused", check_capacity, [{"held": 32}], 32, "count", {"window": 16})
+    # arrival cells: window arithmetic, the saturation probe, the identities
+    def smp(t, parks, held, mem, other=0):
+        return {"t": t, "parks": parks, "held": held, "refusals": {"memory": mem, "code": other},
+                "charged_bytes": held * CHARGE, "evictions": 0}
+    series = [smp(t, 0, 10, 10 * t // 10) for t in range(0, 101, 5)]
+    w = arrival_window(series, 20, 60, 21, 8000, 1.1)
+    assert w["window_memory_refusals"] == 60 and w["window_attempts"] > 0 and w["p_lo"] < w["p_hat"] < w["p_hi"], w
+    assert arrival_window(series, 20, 60, 21, 8000, 3.0)["load_missed"], "rho_set far below asked"
+    expect_refusal("window-no-attempts", arrival_window, [smp(t, 0, 5, 0) for t in range(0, 100, 5)], 10, 50, 21, 8000, 1.1)
+    torn = series[:10] + [dict(series[10], refusals={"memory": 0, "code": 0})] + series[11:]
+    assert arrival_window(torn, 20, 60, 21, 8000, 1.1)["skew_k"] >= 6, "a drop in decided widens the allowance"
+    full = smp(1, 5, 21, 40)
+    probe_verdict(full, dict(full, refusals={"memory": 50, "code": 0}), 21, 10, 10)
+    for case, why in (
+        (lambda: probe_verdict(full, dict(full, refusals={"memory": 49, "code": 0}), 21, 10, 10), "probe-counter"),
+        (lambda: probe_verdict(full, dict(full, parks=6, refusals={"memory": 49, "code": 0}), 21, 10, 10), "probe-occupancy"),
+        (lambda: probe_verdict(full, dict(full, refusals={"memory": 49, "code": 1}), 21, 10, 10), "probe-other-reason"),
+        (lambda: probe_verdict(full, dict(full, refusals={"memory": 40, "code": 0}), 21, 10, 8), "probe-undecided"),
+    ):
+        try:
+            case()
+        except (Fail, Refuse) as exc:
+            assert str(exc).startswith(why), (why, str(exc))
+        else:
+            raise AssertionError(why)
+    ok = {"decided_final": 90, "n_posted": 90, "refusals_final": {"memory": 7}, "n_suspended": 7,
+          "evictions_final": 0, "held_max": 21, "c": 21}
+    check_arrival(ok)
+    expect_refusal("I1", check_arrival, dict(ok, decided_final=88))
+    expect_refusal("I2", check_arrival, dict(ok, n_suspended=6))
+    expect_refusal("I3", check_arrival, dict(ok, refusals_final={"memory": 7, "code": 1}))
     print("wake driver self-test passed")
 
 
@@ -712,7 +1001,7 @@ class UsageParser(argparse.ArgumentParser):
 
 def main():
     parser = UsageParser(description=__doc__)
-    parser.add_argument("--cell", choices=sorted(WAKE.keys() | CAPACITY.keys()))
+    parser.add_argument("--cell", choices=sorted(WAKE.keys() | CAPACITY.keys() | ARRIVAL.keys()))
     parser.add_argument("--role", choices=("headline", "diagnostic", "check"), default="headline")
     parser.add_argument("--bin", type=Path, default=Path(tempfile.gettempdir()) / "wake4885")
     parser.add_argument("--wasm", type=Path)
