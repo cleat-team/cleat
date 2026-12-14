@@ -410,9 +410,11 @@ Example:
 
 Judge a built workflow `.wasm` against a deployment tier's advertised capability
 set (cleat#4946). The required call set is derived from the artefact's own WASM
-import section, so the check is about the binary that was actually built, not a
-source-level prediction. Each finding names its subject, and the imports that
-required it ride under the finding in the text report.
+import section. For components, the check maps every function declared by an
+imported Cleat interface through the registry's `wit:` entries. WASI interface
+imports produce notices. Each finding names its subject and the text report
+lists the imports that produced it. Deploy admission and claim-time checks
+continue to treat component requirements as unmeasured.
 
     cleat capability-check --deployment-tier <file> <workflow.wasm>
     cleat capability-check --worker-url <base-url> <workflow.wasm>
@@ -443,7 +445,7 @@ Exit codes:
 |------|---------|
 | 0 | every required call id is in the target's effective set |
 | 1 | a finding: `tier-lacks-capability`, `no-tier-implements`, `disabled-by-deployment` or `not-in-registry` |
-| 2 | could not establish (`UNMEASURED`): an unreadable or unparseable artefact, a component artefact (until component listing ships), an artefact ABI newer than the tool's registry, an unreadable target or `invalid-tier-set`, or a known-tier set that could not be read while an id is absent from the target |
+| 2 | could not establish (`UNMEASURED`): an unreadable or unparseable artefact, an artefact ABI newer than the tool's registry, an unreadable target or `invalid-tier-set`, or a known-tier set that could not be read while an id is absent from the target |
 
 Exit 2 is a failure of the check, not a finding about the workflow, and the
 message says so. No result of a check that did not run is a 0.

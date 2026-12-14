@@ -157,10 +157,9 @@ func TestRequiredCallIDsAreDerivedFromTheArtefact(t *testing.T) {
 		}
 	})
 
-	// The reason is the one literal duplicated from validate.Check. This asserts the two agree
-	// for the same bytes, so a reworded sentence in one place cannot leave `cleat
-	// capability-check` and the deploy POST describing the same artefact differently.
-	t.Run("the reason agrees with validate.Check for the same bytes", func(t *testing.T) {
+	// Admission and the CLI share the core parser and the newer-ABI check.
+	// Readable components are measured only by the CLI.
+	t.Run("core parse failures and newer ABI agree with validate.Check", func(t *testing.T) {
 		newer, err := wasm.WriteMetadata(rcComponentHeader(), &wasm.Metadata{
 			WorkflowName: "newer", WorkflowVersion: 1,
 			ABIVersion: reg.ABIVersion + 1, MinCompatibleVersion: 1,
@@ -168,7 +167,7 @@ func TestRequiredCallIDsAreDerivedFromTheArtefact(t *testing.T) {
 		if err != nil {
 			t.Fatalf("WriteMetadata: %v", err)
 		}
-		for name, b := range map[string][]byte{"component": rcComponentHeader(), "newer-abi": newer} {
+		for name, b := range map[string][]byte{"truncated-core": append(rcCoreHeader(), 0x02), "newer-abi": newer} {
 			dir := t.TempDir()
 			p := filepath.Join(dir, name+".wasm")
 			if err := os.WriteFile(p, b, 0o600); err != nil {
