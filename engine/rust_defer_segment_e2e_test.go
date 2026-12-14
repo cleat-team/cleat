@@ -113,8 +113,9 @@ func TestRustDeferSegmentRunsOnlyTheDefers(t *testing.T) {
 			"A list of one is the shape the AssemblyScript SDK had (3.106): a "+
 			"drain that stops when it sees the suspension flag, reading a flag "+
 			"that was set by the BODY rather than by a defer. Rust's "+
-			"run_deferred deliberately does not stop, so it should not be "+
-			"reachable here -- if it is, that reasoning is wrong.\n"+
+			"run_deferred now stops on Err(Suspended) (cleat#4183), but this test "+
+			"exercises __cleat_run_deferred, which continues, so it should not "+
+			"be reachable here -- if it is, that reasoning is wrong.\n"+
 			"Reversed order means the drain runs registration-order.", got, want)
 	}
 }

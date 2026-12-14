@@ -18,14 +18,17 @@
 //! only one of them is ever resumed:
 //!
 //!   * the drain the GUEST runs (`run_deferred`, from `#[cleat_entry]`) STOPS at
-//!     the first body that suspends. Its segment is resumed, and the replay
-//!     re-registers the table, so the suspending body finishes on the wake and
-//!     the older bodies run after it, in LIFO order, once each;
+//!     the first body that suspends. In an ordinary segment that segment is
+//!     resumed, and the replay re-registers the table, so the suspending body
+//!     finishes on the wake and the older bodies run after it, in LIFO order,
+//!     once each. In a DEFER segment (the workflow was terminated) nothing
+//!     resumes it, and the older bodies are dropped with the stopped drain (read
+//!     from the code, not measured; a parent-level gap in the rule, cleat#4183);
 //!   * the drain the HOST runs (`__cleat_run_deferred`) CONTINUES past a
 //!     suspending body. Nothing resumes it, so stopping would consume cleanup
 //!     that nobody will run.
 //!
-//! `__cleat_run_deferred` is the same drain, exported for the host to call on a
+//! `__cleat_run_deferred` is the same loop, continuing past a suspension, exported for the host to call on a
 //! workflow it KILLED — one stopped by the execution fence, the instruction
 //! limit, or an unrecoverable runtime failure, which never reaches the wrapper.
 //! See §3.35 phase 4 and engine/backend_wasmtime.go's runGuestDefersAfterKill.
@@ -122,9 +125,11 @@ pub fn defer_phase_refusal(what: &str) -> String {
 ///
 /// **A body that returns `Err(CallError::Suspended)` stops the drain.** The
 /// bodies after it are dropped, and none of their calls reaches the host in
-/// this segment. The segment is resumed and the replay re-registers the table,
-/// so the suspending body continues past its wait on the wake and the older
-/// bodies run after it. Continuing used to record the older bodies' calls
+/// this segment. In an ordinary segment the segment is resumed and the replay
+/// re-registers the table, so the suspending body continues past its wait on the
+/// wake and the older bodies run after it. In a defer segment (a terminated
+/// workflow) nothing resumes it and the older bodies are never run (read, not
+/// measured; a gap in the parent rule). Continuing used to record the older bodies' calls
 /// behind a wait the suspending body had not finished, and ran an older
 /// cleanup while a newer one was mid-wait, which breaks LIFO. On the Rust
 /// fixture's wake the suspending body's post-sleep call then never reached the
