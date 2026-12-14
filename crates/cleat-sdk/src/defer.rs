@@ -124,12 +124,12 @@ pub fn defer_phase_refusal(what: &str) -> String {
 /// this runs.
 ///
 /// **A body that returns `Err(CallError::Suspended)` stops the drain.** The
-/// bodies after it are dropped, and none of their calls reaches the host in
-/// this segment. In an ordinary segment the segment is resumed and the replay
-/// re-registers the table, so the suspending body continues past its wait on the
-/// wake and the older bodies run after it. In a defer segment (a terminated
-/// workflow) nothing resumes it and the older bodies are never run (read, not
-/// measured; a gap in the parent rule). Continuing used to record the older bodies' calls
+/// bodies after it do not run, and none of their calls reaches the host in
+/// this segment. They are left in the table. In an ordinary segment the segment
+/// is resumed and the replay re-registers the table, so the suspending body
+/// continues past its wait on the wake and the older bodies run after it. In a
+/// defer segment (a terminated workflow) nothing resumes it, and the host drain
+/// that follows on the same instance runs the left-over bodies once. Continuing used to record the older bodies' calls
 /// behind a wait the suspending body had not finished, and ran an older
 /// cleanup while a newer one was mid-wait, which breaks LIFO. On the Rust
 /// fixture's wake the suspending body's post-sleep call then never reached the
@@ -148,7 +148,7 @@ pub fn run_deferred() -> i64 {
 /// The one drain. `stop_at_suspend` is the difference between the two callers:
 /// true for the guest's own drain, false for the host's.
 fn drain(stop_at_suspend: bool) -> i64 {
-    let taken: Vec<DeferEntry> = DEFERS.with(|d| d.borrow_mut().drain(..).collect());
+    let mut taken: Vec<DeferEntry> = DEFERS.with(|d| d.borrow_mut().drain(..).collect());
     let mut ran = 0i64;
 
     // Set for the duration of the drain and cleared on EVERY exit -- a flag
@@ -172,15 +172,28 @@ fn drain(stop_at_suspend: bool) -> i64 {
     crate::host_calls::set_defer_phase(true);
     let _phase = PhaseGuard;
 
-    for (_id, f) in taken.into_iter().rev() {
+    while let Some((_id, f)) = taken.pop() {
         ran += 1;
         // A failing body is isolated by ignoring its Err, which is all the
         // isolation this target allows: `catch_unwind` cannot help under
         // panic=abort. A suspending body ends the guest's drain with a `break`
-        // (never a panic: this target aborts), and the rest of `taken` is
-        // dropped, because the replay on the wake re-registers it. The host's
-        // drain carries on past it.
+        // (never a panic: this target aborts). The bodies not yet started are
+        // PUT BACK in the table rather than dropped. In an ordinary segment the
+        // instance ends and the replay on the wake re-registers the table, so
+        // the put-back is never seen. In a defer segment (a terminated
+        // workflow) the host drains this same instance next, finds them, and
+        // runs them: nothing resumes that segment, so dropping them would lose
+        // cleanup that ran before this change. The host's own drain carries on
+        // past a suspending body.
         if matches!(f(), Err(CallError::Suspended)) && stop_at_suspend {
+            DEFERS.with(|d| {
+                let mut d = d.borrow_mut();
+                // Anything registered during the drain stays AFTER the
+                // unstarted bodies, so LIFO order is kept.
+                let later = std::mem::take(&mut *d);
+                *d = taken;
+                d.extend(later);
+            });
             break;
         }
     }
@@ -368,8 +381,10 @@ mod tests {
     }
 
     /// R1 (ABI.md section 2.10c): the guest's drain stops at the body that
-    /// suspends. `a` is dropped, not left in the table: the replay on the wake
-    /// re-registers it.
+    /// suspends, and `a` is NOT run in this segment. It stays in the table so a
+    /// defer segment's host drain, which runs next on the same instance, still
+    /// runs it exactly once (the termination path). An ordinary segment ends
+    /// the instance and the replay re-registers it.
     #[test]
     fn the_guest_drain_stops_after_a_suspending_body() {
         fresh();
@@ -379,8 +394,11 @@ mod tests {
         assert_eq!(run_deferred(), 2);
         assert_eq!(*ran.borrow(), vec!["c"]);
         assert!(crate::is_suspended());
-        assert_eq!(run_deferred(), 0, "the later body was left in the table");
-        crate::clear_suspended();
+        // The unstarted body was kept: the host drain that follows a suspended
+        // defer segment runs it once, and a second host drain finds nothing.
+        assert_eq!(__cleat_run_deferred(), 1);
+        assert_eq!(*ran.borrow(), vec!["c", "a"]);
+        assert_eq!(__cleat_run_deferred(), 0, "the kept body ran twice");
     }
 
     /// R2: the host's drain continues. The table is drained BEFORE the first
