@@ -177,9 +177,11 @@ func TestADeliveryStillSatisfiesTheFirstAwait(t *testing.T) {
 // TestASuspendingAwaitInsideTheHostRunDeferDrainKeepsTheTimeoutWord pins the
 // one exemption in suspendingAwaitResult (cleat#3378). Inside the drain the
 // host runs itself -- runGuestDefersAfterSuspend, bracketed by setDeferDrain --
-// _cleatRunDeferred has already taken the whole defer table, so a stop raised
-// from one defer body would consume the cleanup after it rather than skip it.
-// The run still suspends; only the word differs.
+// _cleatRunDeferred has already taken the whole defer table. When this exemption was written (cleat#3378), a stop
+// raised from one defer body ended every SDK's host drain and so consumed the cleanup after it rather than skipping it.
+// Since cleat#4183 (ABI.md section 2.10c, R2) an SDK's host drain MUST continue past a body that suspends, and Go's does;
+// the exemption still matters for an SDK whose host drain has not yet been brought to R2, and a stop still abandons the
+// rest of the body it lands in. The run still suspends; only the word differs.
 //
 // The control half is an ordinary segment, which must get the stop. Without it, this would pass against a suspendingAwaitResult that
 // had stopped returning the sentinel anywhere.
@@ -206,7 +208,8 @@ func TestASuspendingAwaitInsideTheHostRunDeferDrainKeepsTheTimeoutWord(t *testin
 		switch {
 		case drain && packed != packAwaitSignalsResult(0, 0, true, 0):
 			t.Errorf("inside the host-run drain the await returned %016x, want the timed-out "+
-				"word: a stop here would abandon the cleanup after this defer body", uint64(packed))
+				"word: a stop here would end this defer body, and in an SDK whose host drain still stops "+
+				"(ABI.md section 2.10c, R2), the cleanup after it", uint64(packed))
 		case !drain && packed != callSuspendSentinel:
 			t.Errorf("in an ordinary segment the await returned %016x, want "+
 				"callSuspendSentinel", uint64(packed))
