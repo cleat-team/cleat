@@ -2119,7 +2119,7 @@ jobs:
         # ran and passed", and `go test -list` says what exists, so the step asks it.
         #
         # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
-        # workflow-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
+        # job-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
         # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
         # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
         #
@@ -2277,7 +2277,7 @@ jobs:
         # ran and passed", and `go test -list` says what exists, so the step asks it.
         #
         # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
-        # workflow-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
+        # job-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
         # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
         # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
         #
