@@ -14,6 +14,17 @@
 //! suspended workflow has not exited, and firing its cleanup at the first sleep
 //! would release locks a workflow that is about to continue still holds.
 //!
+//! The two drains differ on purpose (ABI.md section 2.10c, cleat#4183), because
+//! only one of them is ever resumed:
+//!
+//!   * the drain the GUEST runs (`run_deferred`, from `#[cleat_entry]`) STOPS at
+//!     the first body that suspends. Its segment is resumed, and the replay
+//!     re-registers the table, so the suspending body finishes on the wake and
+//!     the older bodies run after it, in LIFO order, once each;
+//!   * the drain the HOST runs (`__cleat_run_deferred`) CONTINUES past a
+//!     suspending body. Nothing resumes it, so stopping would consume cleanup
+//!     that nobody will run.
+//!
 //! `__cleat_run_deferred` is the same drain, exported for the host to call on a
 //! workflow it KILLED — one stopped by the execution fence, the instruction
 //! limit, or an unrecoverable runtime failure, which never reaches the wrapper.
@@ -93,7 +104,9 @@ pub fn defer_phase_refusal(what: &str) -> String {
     )
 }
 
-/// Runs registered defer bodies in LIFO order and returns how many ran.
+/// Runs registered defer bodies in LIFO order and returns how many ran. This is
+/// the drain the GUEST runs: `#[cleat_entry]` calls it after the workflow body
+/// returned `Ok` or `Err` (ABI.md section 2.10c, rule R1).
 ///
 /// The table is drained BEFORE the first body runs, which makes this
 /// idempotent: a second call runs nothing. That matters because the host cannot
@@ -105,18 +118,31 @@ pub fn defer_phase_refusal(what: &str) -> String {
 ///
 /// A body that returns `Err(CallError::Failed)` does not stop the others and
 /// does not disturb the workflow's result, which is already decided by the time
-/// this runs. `Err(CallError::Suspended)` is different: it is not an error, and
-/// `crate::mark_suspended` has already been set by the host-call wrapper that
-/// produced it, so `#[cleat_entry]` suspends the segment. Treating it as a
-/// failure here would complete a workflow the host has already recorded as
-/// suspended.
+/// this runs.
 ///
-/// The remaining bodies still run after a suspending one. That is deliberate
-/// and worth stating, because the alternative is defensible: stopping would
-/// leave the un-run bodies in a table that has ALREADY been drained, so they
-/// would never run at all, and their cleanup would be silently dropped. Running
-/// them is the lesser of the two.
+/// **A body that returns `Err(CallError::Suspended)` stops the drain.** The
+/// bodies after it are dropped, and none of their calls reaches the host in
+/// this segment. The segment is resumed and the replay re-registers the table,
+/// so the suspending body continues past its wait on the wake and the older
+/// bodies run after it. Continuing used to record the older bodies' calls
+/// behind a wait the suspending body had not finished, and ran an older
+/// cleanup while a newer one was mid-wait, which breaks LIFO. On the Rust
+/// fixture's wake the suspending body's post-sleep call then never reached the
+/// host (measured 2026-12-14, cleat#4183). `crate::mark_suspended` has already
+/// been set by the host-call wrapper that produced the `Err`, so
+/// `#[cleat_entry]` suspends the segment; treating it as a failure here would
+/// complete a workflow the host has already recorded as suspended.
+///
+/// The trigger is the `Err(Suspended)` reaching this loop. A body that
+/// discards its own `Err` is outside the rule, so `is_suspended()` is not
+/// consulted here.
 pub fn run_deferred() -> i64 {
+    drain(true)
+}
+
+/// The one drain. `stop_at_suspend` is the difference between the two callers:
+/// true for the guest's own drain, false for the host's.
+fn drain(stop_at_suspend: bool) -> i64 {
     let taken: Vec<DeferEntry> = DEFERS.with(|d| d.borrow_mut().drain(..).collect());
     let mut ran = 0i64;
 
@@ -145,33 +171,43 @@ pub fn run_deferred() -> i64 {
         ran += 1;
         // A failing body is isolated by ignoring its Err, which is all the
         // isolation this target allows: `catch_unwind` cannot help under
-        // panic=abort. Suspension needs nothing here either -- the wrapper that
-        // returned it already called mark_suspended, and #[cleat_entry] reads
-        // that flag after this returns.
-        let _ = f();
+        // panic=abort. A suspending body ends the guest's drain with a `break`
+        // (never a panic: this target aborts), and the rest of `taken` is
+        // dropped, because the replay on the wake re-registers it. The host's
+        // drain carries on past it.
+        if matches!(f(), Err(CallError::Suspended)) && stop_at_suspend {
+            break;
+        }
     }
     ran
 }
 
 /// Lets the HOST drain the defer table, for workflows that never reach the
-/// `#[cleat_entry]` wrapper that normally does it.
+/// `#[cleat_entry]` wrapper that normally does it (ABI.md section 2.10c, rule
+/// R2).
 ///
 /// Safe to call on a guest that has already run its defers: the table is
 /// drained, so a second call runs nothing and returns 0.
 ///
+/// **This drain continues past a body that suspends.** Nothing resumes a host
+/// drain, and the table has already been taken, so stopping would consume the
+/// later bodies' cleanup with nobody left to run it. The residue is that the
+/// suspending body's own work after its wait is not done: the signal unwound
+/// the body.
+///
 /// A suspension raised by a body is discarded here, where `#[cleat_entry]`
-/// acts on it. That difference is deliberate and survives the 3.87 rewrite
-/// unchanged in meaning: the wrapper needs to know so its segment suspends, but
-/// a workflow reached through this export is already dead and has no segment
-/// left to suspend. Leaving the flag set would make the host's cleanup call
-/// look like a suspension of a workflow that has already finished.
+/// acts on it. That difference is deliberate: the wrapper needs to know so its
+/// segment suspends, but a workflow reached through this export is already dead
+/// and has no segment left to suspend. Leaving the flag set would make the
+/// host's cleanup call look like a suspension of a workflow that has already
+/// finished.
 ///
 /// The name cannot collide with a workflow entry point: `#[cleat_entry]`
 /// exports use the Rust function's own name, and a leading double underscore is
 /// reserved by convention here.
 #[no_mangle]
 pub extern "C" fn __cleat_run_deferred() -> i64 {
-    let ran = run_deferred();
+    let ran = drain(false);
     crate::clear_suspended();
     ran
 }
@@ -311,17 +347,9 @@ mod tests {
         );
     }
 
-    /// A body that suspends must not stop the bodies after it.
-    ///
-    /// The table is drained BEFORE the first body runs, so a body skipped here
-    /// is never run by anyone -- there is no table left for a later segment to
-    /// walk. Stopping would silently drop that cleanup, which is worse than
-    /// running it in a segment that is about to suspend.
-    #[test]
-    fn a_suspending_body_does_not_stop_the_others() {
-        fresh();
-        let ran = Rc::new(RefCell::new(Vec::new()));
-        let a = Rc::clone(&ran);
+    /// Registers a, a suspending body, and c; c runs first (LIFO).
+    fn register_a_suspender_and_two_others(ran: &Rc<RefCell<Vec<&'static str>>>) {
+        let a = Rc::clone(ran);
         register_defer("a".into(), ok(move || a.borrow_mut().push("a")));
         register_defer(
             "suspends".into(),
@@ -330,12 +358,60 @@ mod tests {
                 Err(CallError::Suspended)
             }),
         );
+        let c = Rc::clone(ran);
+        register_defer("c".into(), ok(move || c.borrow_mut().push("c")));
+    }
+
+    /// R1 (ABI.md section 2.10c): the guest's drain stops at the body that
+    /// suspends. `a` is dropped, not left in the table: the replay on the wake
+    /// re-registers it.
+    #[test]
+    fn the_guest_drain_stops_after_a_suspending_body() {
+        fresh();
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        register_a_suspender_and_two_others(&ran);
+
+        assert_eq!(run_deferred(), 2);
+        assert_eq!(*ran.borrow(), vec!["c"]);
+        assert!(crate::is_suspended());
+        assert_eq!(run_deferred(), 0, "the later body was left in the table");
+        crate::clear_suspended();
+    }
+
+    /// R2: the host's drain continues. The table is drained BEFORE the first
+    /// body runs and nothing resumes it, so a body skipped here is never run.
+    #[test]
+    fn the_host_drain_continues_past_a_suspending_body() {
+        fresh();
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        register_a_suspender_and_two_others(&ran);
+
+        assert_eq!(__cleat_run_deferred(), 3);
+        assert_eq!(*ran.borrow(), vec!["c", "a"]);
+        assert!(!crate::is_suspended());
+    }
+
+    /// The trigger is the `Err(Suspended)` reaching the loop, not the flag. A
+    /// body that sets the flag and discards its own suspension handles it
+    /// itself, which is outside the rule, so the guest drain does not stop.
+    #[test]
+    fn a_body_that_discards_its_suspension_does_not_stop_the_guest_drain() {
+        fresh();
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        let a = Rc::clone(&ran);
+        register_defer("a".into(), ok(move || a.borrow_mut().push("a")));
+        register_defer(
+            "discards".into(),
+            Box::new(|| {
+                crate::mark_suspended();
+                Ok(())
+            }),
+        );
         let c = Rc::clone(&ran);
         register_defer("c".into(), ok(move || c.borrow_mut().push("c")));
 
         assert_eq!(run_deferred(), 3);
         assert_eq!(*ran.borrow(), vec!["c", "a"]);
-        assert!(crate::is_suspended());
         crate::clear_suspended();
     }
 
@@ -385,6 +461,23 @@ mod phase_tests {
             "the flag must be clear after the drain, or the next segment's \
              first defer_func would be refused"
         );
+    }
+
+    /// An early stop leaves through the same guard, so the flag is clear after it.
+    #[test]
+    fn the_flag_is_cleared_when_the_guest_drain_stops_early() {
+        DEFERS.with(|d| d.borrow_mut().clear());
+        register_defer("later".to_string(), Box::new(|| Ok(())));
+        register_defer(
+            "suspends".to_string(),
+            Box::new(|| {
+                crate::mark_suspended();
+                Err(CallError::Suspended)
+            }),
+        );
+        assert_eq!(run_deferred(), 1);
+        assert!(!in_defer_phase());
+        crate::clear_suspended();
     }
 
     /// The guard clears the flag even when a body fails, which is the case a
