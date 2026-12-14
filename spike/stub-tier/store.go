@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sync"
@@ -374,14 +376,44 @@ func canonicalDigest(parts ...any) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// rawText marks a payload that is not JSON, so the bytes p and the JSON text
+// "p" do not share a digest.
+type rawText struct{ Raw string }
+
+// decodeJSON decodes one JSON value, keeping every number exact and giving
+// equal numbers one spelling: 1, 1.0 and 1e0 are one input (the documented
+// start comparison), while 9007199254740992 and 9007199254740993 stay two
+// (the database tier's float64 round trip makes those collide; this stub
+// does not reproduce that). Anything that is not exactly one JSON value
+// comes back as rawText.
 func decodeJSON(raw []byte) any {
-	// UseNumber keeps a number's own digits, so 9007199254740992 and
-	// 9007199254740993 stay distinct instead of both rounding to one float64.
 	var v any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	if len(raw) == 0 || dec.Decode(&v) != nil || dec.More() {
-		return string(raw)
+	if len(raw) == 0 || dec.Decode(&v) != nil {
+		return rawText{string(raw)}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return rawText{string(raw)}
+	}
+	return normNumbers(v)
+}
+
+func normNumbers(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		if r, ok := new(big.Rat).SetString(string(x)); ok {
+			return json.Number(r.RatString())
+		}
+		return x
+	case map[string]any:
+		for k, e := range x {
+			x[k] = normNumbers(e)
+		}
+	case []any:
+		for i, e := range x {
+			x[i] = normNumbers(e)
+		}
 	}
 	return v
 }

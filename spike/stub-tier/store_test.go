@@ -243,7 +243,24 @@ func TestLargeIntegerInputsAreDistinct(t *testing.T) {
 	if res, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{ "n" : 9007199254740992 }`), "K"); err != nil || !res.Replay {
 		t.Fatalf("reformatted identical input: %+v %v, want a replay", res, err)
 	}
+	// The documented start comparison: 1 and 1.0 are one input.
+	if _, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{"n":1}`), "K2"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{"n":1.0}`), "K2"); err != nil || !res.Replay {
+		t.Fatalf("1 then 1.0: %+v %v, want a replay", res, err)
+	}
+	// A stray closing bracket is not one JSON value, so it is not the same input.
+	if _, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{"n":1}}`), "K2"); !errors.Is(err, errIdemInput) {
+		t.Fatalf("trailing bracket: %v, want %v", err, errIdemInput)
+	}
 	s2, _, id := suspendedOnSignal(t)
+	if _, err := s2.signal(defaultTenantID, id, "go", `p`, "R"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.signal(defaultTenantID, id, "go", `"p"`, "R"); !errors.Is(err, errIdemInput) {
+		t.Fatalf("raw p then JSON \"p\": %v, want %v", err, errIdemInput)
+	}
 	if _, err := s2.signal(defaultTenantID, id, "go", `{"n":9007199254740992}`, "S"); err != nil {
 		t.Fatal(err)
 	}
