@@ -1,0 +1,64 @@
+# Capability tags for tests/contractsuite (cleat#4946 slice 4, tier-capabilities.md §10).
+# A tag says: this scenario's assertions depend on this id having worked. Tags are metadata
+# beside the scenario; no scenario asserts anything about this file.
+# Guards (tests/contractsuite/capability_tags_test.go): every top-level Test is in exactly
+# one list; every id is live in contract/capabilities.yaml; every call.* id is imported by
+# one of the row's guests (built, not predicted); every guest directory exists; the row's
+# shape matches the scenario's t.Run nesting.
+# An import is NOT a tag: a guest imports calls transitively that the scenario never asserts on.
+# A scenario row with no capabilities must say why (untagged_reason).
+# Assertion-bearing depth: every scenario's leaves are T/<dialect>, one per contract.Dialects;
+# a row with cases: has leaves T/<dialect>/<case> instead. A dialect counts as evidence only
+# when every declared leaf for it passed.
+# Tagging rule: tag a call only if the scenario's assertions depend on that call having
+# worked. When in doubt leave the tag out: a missing tag gives an honest `unmeasured`, a
+# wrong one gives a false `demonstrated`.
+schema_version: 1
+scenarios:
+  - test: TestStartWorkflowAndReadItsResult
+    guests: [contractbasic]
+    capabilities: [call.cleat_poll_work, call.cleat_complete]
+  - test: TestAStepErrorSurfacesInTheRunsResult
+    guests: [contractfail]
+    capabilities: [call.cleat_poll_work, call.cleat_complete, call.cleat_call]
+  - test: TestADurableTimerFires
+    guests: [contracttimer]
+    capabilities: [call.cleat_poll_work, call.cleat_complete, call.cleat_now, call.cleat_sleep]
+  - test: TestASignalWakesASuspendedWorkflow
+    guests: [contractsignal]
+    capabilities: [call.cleat_poll_work, call.cleat_complete, call.cleat_await_signals, call.set_query_state]
+  - test: TestAChildWorkflowCompletes
+    guests: [contractparent, contractchild]
+    capabilities: [call.cleat_poll_work, call.cleat_complete, call.cleat_child_workflow, call.cleat_await_child]
+  - test: TestACancelledRunReportsCancelled
+    guests: [contractcancel]
+    capabilities: [call.cleat_poll_work, call.cleat_complete, call.cleat_poll_cancellation, call.cleat_await_signals, call.set_query_state]
+  - test: TestAnIdempotentRestartReturnsTheSameRun
+    guests: [contractbasic]
+    capabilities: [guarantee.idempotency.start-key]
+  - test: TestAWorkerKilledMidRunCompletesExactlyOnceElsewhere
+    guests: [contractcrash]
+    cases: [released, held]
+    capabilities: [call.cleat_poll_work, call.cleat_complete, call.cleat_call, call.cleat_sleep, call.set_query_state]
+  - test: TestARedeployOfANewVersionWhileARunIsInFlight
+    guests: [contractv1, contractv2]
+    capabilities: [call.cleat_poll_work, call.cleat_complete, call.cleat_await_signals, call.set_query_state]
+  - test: TestAReadOfAnotherTenantsRunIsRefused
+    guests: [contractbasic]
+    capabilities: [call.cleat_poll_work, call.cleat_complete]
+  - test: TestTheSuitesRoutesAreDocumented
+    guests: [contractbasic]
+    untagged_reason: asserts the OpenAPI document; no registry id names it
+not_scenarios:
+  - test: TestNoEngineImport
+    reason: a dependency guard; drives no worker
+  - test: TestEveryTopLevelTestHasExactlyOneTagRow
+    reason: tag guard G1
+  - test: TestEveryTagIsALiveRegistryID
+    reason: tag guard G2
+  - test: TestEveryCallTagIsImportedByItsGuests
+    reason: tag guard G3
+  - test: TestEveryListedGuestExists
+    reason: tag guard G4
+  - test: TestEveryTagRowsShapeMatchesItsScenario
+    reason: tag guard G5

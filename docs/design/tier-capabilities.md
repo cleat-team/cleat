@@ -453,6 +453,29 @@ When the artefact's required set cannot be established (a component at admission
 - **Guarantee ids are demonstrated here**, which is the counterpart of D12: the per-workflow validator cannot judge a client-side guarantee, and a scenario that drives the header or the cursor can.
 - The link depends on #4883 existing; #4883 depends on #4877 (E14). Nothing here assumes the suite's shape beyond what #4883 says.
 
+### 10.1 Decisions (slice 4)
+
+- **Tags.** The tags are a table, `tests/contractsuite/capabilitytags/tags.yaml`, embedded by a small non-test package beside the suite, because a tool cannot import `_test.go` symbols. No scenario file carries or asserts anything about it. A call is tagged only when the scenario's assertions depend on that call having worked; an import is not a tag, because a guest imports calls transitively that the scenario never asserts on. When in doubt the tag was left out: a missing tag gives an honest `unmeasured`, a wrong one gives a false `demonstrated`. A scenario with no tag says why (`untagged_reason`). Guards in the suite package check that every top-level test has exactly one row, that every id is live, that every `call.*` tag is imported by a guest the row lists (read from the built artifact), that the guests exist, and that the row's shape matches the scenario's `t.Run` nesting.
+- **The tool is `cleat conformance-report`**, in the `cleat` binary beside `capability-check`, so the commands shards run its tests.
+- **What it is given.** A `go test -json` results file from one run of `tests/contractsuite`, and one form file: `--deployment-tier` (the file form) or `--served-form` (a saved body of `GET /api/admin/capabilities`). It holds no served form of its own and fetches none, so it handles no credential. It applies R1 (at the form's `registry_version`), R3 and, for a served form, R4(i), through `contract.Validate`. It does not apply R4(ii), which needs the worker's own file form, or R2, which is the tier guard's verdict. This supersedes §7.1's listing of the link under `conformance` mode: the link reads a form under `validate`'s rules. A served form is judged on `capabilities`; `disabled` and `unavailable` ids are printed as not judged.
+- **Leaves.** A scenario's assertion-bearing leaves are declared by its row, not inferred from the stream: `T/<dialect>` for each dialect, or `T/<dialect>/<case>` when the row lists cases. A `-run` filter can leave a passing parent with no children, so a parent's `pass` is never evidence. A dialect counts only when every declared leaf for it passed. A scenario with a subtest outside the declared shape, or one executed more than once (`-count=N`), contributes no passes, and the run is refused (exit 2). An observed `fail` is always kept.
+- **States.** `failed` when a carrier failed; `demonstrated` when a carrier passed; otherwise `unmeasured`, with a reason: no scenario carries the tag, a carrier started and did not finish, or every carrier skipped, was filtered out, or did not run.
+- **One invocation.** The input is one run of the package; a second start or final, or events after the first final, are refused.
+
+| exit | when |
+|---|---|
+| 2 | a usage error, or the results file cannot be read |
+| 1 | any test in the suite package failed, whether or not it is tagged; this wins over every check failure below, which are still printed |
+| 2 (`UNMEASURED:`) | the tool could not establish what it measures: no final result, an undecodable event line, no event for the package, a build failure or timeout, a package failure with no test failure, more than one invocation, a refused form, or subtests outside the declared shape or repeated |
+| 2 (`NOT DEMONSTRATED:`) | `--require-demonstrated` and some judged id is `unmeasured` |
+| 0 | otherwise; `unmeasured` ids are printed as a table |
+
+Exit 2 has two meanings, told apart only by the stderr prefix. A complete run in which no tagged scenario passed or failed (no database set, or only untagged scenarios ran) exits 0 with a `NOTE:` on stderr and every id `unmeasured`, as the default above requires; `--require-demonstrated` turns it into exit 2.
+
+**Where this departs from the exit table above.** The table said exit 2 occurs only under `--require-demonstrated`. A stream the tool cannot read as a complete run of the suite also exits 2, with an `UNMEASURED:` prefix, because a check that cannot establish what it measures must not report the reassuring status. `unmeasured` also gained the two reasons listed under States.
+
+**The legacy no-op id.** `call.cleat_register_query_handler` can only be demonstrated by a purpose-built guest that imports it directly, because no SDK emits it. Until such a scenario exists, `--require-demonstrated` cannot pass on the shipped `database` tier.
+
 ---
 
 ## 11. Worked examples
