@@ -81,6 +81,8 @@
 #ifdef CLEAT_NATIVE_POLL
 uint32_t cleat_native_ticks;
 int *cleat_sort_abort;
+int cleat_stop_freeing;
+int cleat_interrupt_pending;
 #endif
 
 #ifndef __GNUC__
@@ -6733,6 +6735,28 @@ static void free_zero_refcount(JSRuntime *rt)
         el = rt->gc_zero_ref_count_list.next;
         if (el == &rt->gc_zero_ref_count_list)
             break;
+#ifdef CLEAT_NATIVE_POLL
+        /* cleat#4182: releasing a large object graph is one operation of hundreds of millions of fuel. Once the host has
+           asked the guest to stop, the instance is discarded after the defers drain, so the rest of the release is wasted
+           work: leave it undone (a leak the instance dies with) and keep the fuel for the defer bodies. The handler is
+           called directly: nothing may be thrown or allocated while objects are half freed. */
+        if (unlikely(cleat_native_ticks >= CLEAT_NATIVE_TICK_LIMIT)) {
+            cleat_native_ticks = 0;
+            if (!cleat_stop_freeing && rt->interrupt_handler &&
+                rt->interrupt_handler(rt, rt->interrupt_opaque))
+            {
+                cleat_stop_freeing = 1;
+                /* The host has been told and has granted the unwind; no exception can be raised from here, so the next
+                   poll raises it without asking again. */
+                cleat_interrupt_pending = 1;
+            }
+        }
+        if (cleat_stop_freeing) {
+            if (cleat_interrupt_pending)
+                cleat_native_ticks = CLEAT_NATIVE_TICK_LIMIT;
+            break;
+        }
+#endif
         p = list_entry(el, JSGCObjectHeader, link);
         assert(p->ref_count == 0);
         free_gc_object(rt, p);
@@ -8235,9 +8259,18 @@ static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
 #ifdef CLEAT_NATIVE_POLL
     cleat_native_ticks = 0;
+    if (cleat_interrupt_pending) {
+        cleat_interrupt_pending = 0;
+        JS_ThrowInterrupted(ctx);
+        return -1;
+    }
 #endif
     if (rt->interrupt_handler) {
         if (rt->interrupt_handler(rt, rt->interrupt_opaque)) {
+#ifdef CLEAT_NATIVE_POLL
+            /* The stop is requested: from here the unwind and the defer drain must not ask the host again from a free. */
+            cleat_stop_freeing = 1;
+#endif
             JS_ThrowInterrupted(ctx);
             return -1;
         }
@@ -48518,8 +48551,13 @@ int lre_check_timeout(void *opaque)
 {
     JSContext *ctx = opaque;
     JSRuntime *rt = ctx->rt;
-    return (rt->interrupt_handler &&
-            rt->interrupt_handler(rt, rt->interrupt_opaque));
+    int r = (rt->interrupt_handler &&
+             rt->interrupt_handler(rt, rt->interrupt_opaque));
+#ifdef CLEAT_NATIVE_POLL
+    if (r)
+        cleat_stop_freeing = 1; /* cleat#4182: the stop is requested; see free_zero_refcount */
+#endif
+    return r;
 }
 
 void *lre_realloc(void *opaque, void *ptr, size_t size)

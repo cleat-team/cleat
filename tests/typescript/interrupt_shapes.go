@@ -73,19 +73,12 @@ var shapeBudgets = map[string]shapeBudget{
 	"spin_stringify_flat": {fuel: 12_000_000_000, epoch: 6 * time.Second},
 }
 
-// fuelResidue lists the shapes that lose their defers on the FUEL arm, and why. Every other row, on both arms, runs the
-// defer. A row here is asserted to lose it, so an improvement is noticed (and DIVERGENCES.md D1 updated) rather than left
-// describing a limit that moved.
-//
-// spin_json parses a 200k-object payload and drops the 200k-object result on every iteration. Releasing that graph is ONE
-// native operation: about 860 fuel per object, 172M for 200k objects (freeing 200k live objects, measured 2026-12-14 on
-// the control build as well as the shipped one: `a.length = 0` over 200k objects, gap 162M and 172M), with no poll
-// inside it. The fuel reserve is at most 32M, so the budget ends inside a release (or the unwind frees the half-built
-// result of an interrupted parse, which costs as much) and the hard trap ends the guest. The epoch arm's reserve is 120 ms
-// at least, an order above the 13 ms such a release takes, so it keeps its defers (asserted).
-var fuelResidue = map[string]string{
-	"spin_json": "dropping a 200k-object JSON.parse result is one native release of about 172M fuel, over the 32M reserve",
-}
+// fuelResidue lists the shapes that lose their defers on the FUEL arm, and why. It is EMPTY: every row, on both arms, runs
+// the defer. It was not empty before the release poll in free_zero_refcount (CLEAT-PATCH.md): spin_json parses a 200k-object
+// payload and drops the result on every iteration, and freeing 200k live objects is ONE native operation of about 860 fuel
+// per object (172M, measured 2026-12-14 on plain QuickJS too), over the 32M reserve. A row put here is asserted to lose its
+// defers, so an improvement is noticed rather than left describing a limit that moved.
+var fuelResidue = map[string]string{}
 
 func budgetFor(shape string) shapeBudget {
 	if b, ok := shapeBudgets[shape]; ok {
@@ -93,3 +86,11 @@ func budgetFor(shape string) shapeBudget {
 	}
 	return defaultShapeBudget
 }
+
+// gapExempt lists the fuel rows whose largest COMPLETED gap is allowed to exceed half the reserve, because a poll-free native
+// operation of that size completes normally between two polls and the guarantee under test is only that a kill LANDING in
+// it (or in the parse around it) still runs the defers. The defers are still asserted on the row. spin_json: releasing the
+// 200k-object result is about 172M fuel with no poll between its frees on plain QuickJS; with the release poll
+// (free_zero_refcount) a kill inside it stops the release, so the gap seen on a run that completes it (195M) is not a
+// statement about what happens at the kill.
+var gapExempt = map[string]bool{"spin_json": true}

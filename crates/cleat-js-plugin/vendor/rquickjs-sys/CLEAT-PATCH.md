@@ -47,3 +47,14 @@ Mutated one at a time on 2026-12-14 (the pull request has the table); two parts 
   proportional to the span, and the heapsort path (a depth over 50) is reached by no row.
 - the `TypedArray.prototype.sort` wrapper, for the same reason (its preamble is 20 fuel per element, so the sizes where the
   leftover scan would matter are past the preamble's own unpolled cost).
+
+## The release poll (`free_zero_refcount`)
+
+Freeing a large live object graph is one native operation (about 860 fuel per object; 172M for 200k objects). `free_zero_refcount`
+spends the same native ticks as every other loop and, at the tick limit, asks the interrupt handler directly. Nothing can be
+thrown or allocated mid-release, so on a 1 it sets `cleat_stop_freeing` (sticky: the instance is discarded after the defers
+drain, so the rest of the release is leaked rather than done) and `cleat_interrupt_pending` (the next poll raises the
+interrupt without asking the host a second time). Every path that sees the host answer 1 (`__js_poll_interrupts`,
+`lre_check_timeout`) sets `cleat_stop_freeing` too: without that, the unwind's own frees asked the host again, the fuel arm
+answered 1 again, and the defer drain was interrupted (measured while developing this; 12 rows lost their defers).
+The cycle collector (`JS_RunGC`) is not polled: UNMEASURED as a kill outcome.

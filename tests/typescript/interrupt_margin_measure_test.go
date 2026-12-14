@@ -117,10 +117,10 @@ func firstLine(err error) string {
 // arms, with the largest gap between two polls from the probe/loop marker on (setup excluded; see loopMarkingCaller) and whether the defer ran. Run it once
 // on the shipped plugin and once on the control build:
 //
-//	go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
+//	CLEAT_SHIMS_OFF= go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
 //	CLEAT_SHIMS_OFF=nativepoll REBUILD_PLUGIN=1 go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
 //
-// (rebuild the plugin with REBUILD_PLUGIN=1 afterwards: the control overwrites the shared one.)
+// (the test forces a plugin rebuild for both variants, so the second run never measures the first one's cached plugin.)
 //
 // WHAT THE FIGURE IS. maxGap is the largest COMPLETED interval between two consecutive polls after probe/loop. It does not
 // include the LEADING interval (from probe/loop to the first poll) nor the TERMINAL interval (from the
@@ -131,12 +131,9 @@ func firstLine(err error) string {
 func TestMeasureInterruptGapPerShape(t *testing.T) {
 	root := needToolchain(t)
 	src := "tests/typescript/testdata/workflows/defer_kill_shapes.ts"
-	var env []string
-	if v := os.Getenv("CLEAT_SHIMS_OFF"); v != "" {
-		env = append(env, "CLEAT_SHIMS_OFF="+v)
-		// build.sh keeps a plugin built by mtime: without REBUILD_PLUGIN a stale shipped plugin would be measured as the control.
-		env = append(env, "REBUILD_PLUGIN=1")
-	}
+	// build.sh keeps a plugin built by mtime, so REBUILD_PLUGIN is forced for BOTH variants: otherwise the shipped run after
+	// the control run measures the cached control plugin.
+	env := []string{"REBUILD_PLUGIN=1", "CLEAT_SHIMS_OFF=" + os.Getenv("CLEAT_SHIMS_OFF")}
 	res := build(t, root, src, strings.Join(interruptShapes, ","), env...)
 	if res.exit != 0 {
 		t.Fatalf("building %s failed (exit %d):\n%s", src, res.exit, res.output)

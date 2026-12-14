@@ -116,7 +116,7 @@ func TestTypeScriptAKilledWorkflowRunsItsDefersInEveryEndlessShape(t *testing.T)
 					}
 					return
 				}
-				if arm.name == "fuel" && dg > engine.DefaultWasmtimeInterruptMarginFuel/2 {
+				if arm.name == "fuel" && !gapExempt[shape] && dg > engine.DefaultWasmtimeInterruptMarginFuel/2 {
 					// A gap longer than the reserve passes only by the phase of the poll against the kill. Half the reserve
 					// is the bound, so that a pass is not luck.
 					t.Fatalf("the largest fuel between two polls was %d, over half of the %d reserve: size the shape so ONE operation is far smaller than the reserve (a single operation longer than the reserve is the documented limit and belongs in the single-operation test)", dg, engine.DefaultWasmtimeInterruptMarginFuel)
