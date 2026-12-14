@@ -64,7 +64,7 @@ The host must check for this value before decoding the normal result. Suspension
 | `cleat_release_lock`, `cleat_register_update_handler` | the ordinary error code `1` |
 | every other call that records or runs something (service calls, plugin calls, child workflows, `cleat_side_effect`, locks, signals, updates, `cleat_continue_as_new`, and the rest) | the stop word `1 << 31`, which those calls' decoders already test first |
 
-Reads that start nothing (`cleat_now`, `cleat_random`, `cleat_uuid`, the polls, the JSON helpers, version and id reads, query state) are not refused. A **defer drain is exempt** when the host runs it, and when the guest runs its own and reports it with `cleat_defer_phase` **only if that drain began before the suspension** (a cleanup in progress whose body awaited a child) **or the suspension is a `cleat_continue_as_new`** (the end of the run, whose defers must run). A drain that begins **after** a wait suspension is not exempt: it is an SDK wrapper running the defers because the guest swallowed the suspension, and its calls are refused like any other. A suspended workflow has not exited, so its cleanup is still pending and runs when the workflow ends. Nothing in this changes what a well-behaved guest sees, because it has already returned.
+Reads that start nothing (`cleat_now`, `cleat_random`, `cleat_uuid`, the polls, the JSON helpers, version and id reads, query state) are not refused. A **defer drain is exempt** when the host runs it, and when the guest runs its own and reports it with `cleat_defer_phase` **only if that drain began before the suspension** (a cleanup in progress whose body awaited a child) **or the suspension is a `cleat_continue_as_new`** (the end of the run, whose defers must run). This exemption is an engine permission, not a licence for the SDK: it does not let an SDK continue a guest drain past a body whose suspension signal ended it ([§2.10c](#210c-a-defer-body-that-suspends), R1). The case it exists for is O1, a cleanup whose body awaited a child and was answered with a value. A drain that begins **after** a wait suspension is not exempt: it is an SDK wrapper running the defers because the guest swallowed the suspension, and its calls are refused like any other. A suspended workflow has not exited, so its cleanup is still pending and runs when the workflow ends. Nothing in this changes what a well-behaved guest sees, because it has already returned.
 
 ### Input/Output format
 
@@ -691,6 +691,58 @@ durable history it belongs to has already been written.
 
 **SDK obligation.** Poll it from any loop that can run long. An SDK that does not import it is
 unaffected: the host answers nothing, and the hard trap is the only stop, exactly as before.
+
+#### 2.10c A defer body that suspends
+
+A defer body can make a call that the host answers with a suspension: a durable sleep, say. This section says what the SDK's **drain** does next. There is one rule for every SDK, and it depends on WHO runs the drain, because only one of the two drains is ever resumed.
+
+**The trigger.** A defer body **suspends**, for this section, when one of its calls is answered with a suspension **and the SDK's suspension signal ends the body**. The signal propagates out of the body (Go's `SuspendSentinel` panic, Java's `SuspendSignal`, Python's `SuspendSentinel`, C#'s suspension exception, a Rust body returning `Err(CallError::Suspended)`, TypeScript's `SuspendSignal` rejection in a host drain), or the body never resumes (TypeScript's never-settling promise in a guest drain). **The trigger is the signal reaching the drain loop, not the host recording a suspension.** Where the two differ, the case is outside the rule (O1, O2 below).
+
+- **R1: a drain the GUEST runs stops at the first body that suspends.** An SDK MUST stop. This is the SDK's own entry wrapper, running after the workflow body returned **or threw**, in an ordinary segment. No later body runs in that segment, none of their calls reaches the host, and the segment returns the **suspension**, not the body's error. On the wake the replay re-registers the table and the suspending body continues past its wait. The later bodies then run after it, in LIFO order, once each. If the replayed workflow body throws again and the drain finishes, the segment reports the body's error then.
+- **R2: a drain the HOST runs continues past a body that suspends.** An SDK MUST continue. This is `__cleat_run_deferred` on a core module, or WIT `run-deferred` on a component: a defer segment, or the cleanup after a kill. Before each later body the SDK MUST clear any suspended state the earlier body left, so the later body's calls reach the host. The clear is **per body, never per call**, so what a body does after catching its own suspension (O2) is unchanged.
+
+**Why (read from the code at `6bb0c9b5`).**
+
+- **R1, stop.** Continuing records the later bodies' calls behind a wait the suspending body has not finished, and runs an older body's cleanup while a newer one is still mid-wait. That breaks LIFO: a defer releases what the one registered before it acquired. What the wake does with those calls depends on the wait. For an await on a child, which records a pending row, the cleat#4537 test (`engine/a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go`, a **Python** component) measured the calls running again on the wake. That is evidence for the **mechanism**, not a measurement of this fixture. **A sleep records no event** (`DurableSleep` is served by the clock on replay), so that test does not predict the sleep case. **For the sleep case, the wake is UNMEASURED here until the Rust measurement lands** (`cleat-4183-c-rust-guest-drain`, recorded by `cleat-4183-g-record-measured-conformance`).
+- **R2, continue.** Stopping consumed cleanup that nothing would run, because the table had already been taken (IMPROVEMENT-PLAN 3.81). The drain runs under the bounded defer budget (`runGuestDefersAfterSuspend` and `AfterKill`, `DefaultWasmtimeDeferBudget`), so continuing spends more of a budget that is already bounded, not an unbounded one.
+- Python (`run_deferred(propagate_suspend=…)`) and C# (`DeferTable.Drain(propagateSuspend)`) already had this split.
+
+**Outside the rule.**
+
+- **O1: a wait the engine answers with a value inside a drain.** On a component guest, an await on a pending child inside a defer segment, or inside the guest's own drain, is answered with an empty value rather than a stop (`stopAtPendingChildAwait`, cleat#3429). No signal reaches the drain, so the later bodies run. It is a **known departure from the rule's purpose**, tracked by cleat#4537 and produced by the engine, not by an SDK's drain loop. No conformance cell marks it ✓, and no fixture pins it.
+- **O2: a body that handles its own suspension** (catches the signal, or discards Rust's `Err`). What it does next is its SDK's in-body behaviour, which this section leaves unchanged: an SDK that latches a suspended state refuses the body's later calls, and one that does not lets them through. The rule decides only what the drain does BETWEEN bodies.
+
+**The engine enforces neither R1 nor R2.** In a host drain `inDeferDrain` exempts every body's calls, and in a guest drain that began before the suspension `guestDrainIsExempt` does. Conformance is each SDK's own. One qualification, for the error path: when a guest drain after a THROWN body suspends and the wrapper still returns the body's error, the engine reports the recorded suspension, not the error (`engine/executor.go`, a run is failed only when `callErr != nil && session.suspendErr == nil`). That fixes the segment's outcome. It does not make the drain stop or continue.
+
+**The R2 residue.** For a body the signal unwinds, its post-wait work is not done, in any SDK. Nothing resumes a host drain: `finishDeferPhase` (`cmd/cleat-worker/setup.go`) finalizes the segment whatever it returns.
+
+**The holding tests.** Each SDK's conformance is held by a test whose name contains `DeferSuspensionRule`; `go test -list DeferSuspensionRule ./engine/ ./tests/typescript/ ./tests/csharp/` lists them. The fixture registers OLDER, then NEWER (`newer_before`, a durable sleep of 60000 ms, `newer_after`), calls `work/body`, and returns `{"result":"done"}`. Arm H is a host drain (a defer segment, empty history), arm G1 a guest drain in the first segment, arm G2 the wake. The want-lists are the `deferSuspensionWant*` variables in `engine/defer_suspension_rule_test.go`.
+
+<!-- defer-suspension-conformance:begin -->
+**When the rule was written (READ from the code at `6bb0c9b5`), for a suspension by a durable sleep, the only suspension the fixture exercises:**
+
+| SDK | guest drain, after the workflow body returned (R1: stop) | host drain (R2: continue) |
+|---|---|---|
+| Go | stopped ✓ | stopped; later bodies lost ✗ |
+| Java | stopped ✓ (`runDeferred()`) | stopped; later bodies lost ✗ (`runDeferredForHost()`) |
+| TypeScript | stopped ✓ (never-settling promise) | stopped ✗ (`await` of a never-settling promise; `guarded()` refuses) |
+| Rust | continued ✗ (`run_deferred` ignores each `Err`) | continued ✓ |
+| Python | stopped ✓ | continued ✓ |
+| C# | stopped ✓ | continued ✓ |
+
+Go's two cells were also MEASURED before the change, by `TestGoDeferSuspensionRule` on 2026-12-14: arm H ops `[newer_before]` (`older` lost), arm G1 ops `[body, newer_before]`, arm G2 ops `[newer_after, older]`. Go's host drain was changed to continue in the same change that added this section (cleat#4183).
+
+**Guest drain after the workflow body THREW (R1 applies; the shared fixture does not exercise it).** READ at `6bb0c9b5`, not measured:
+
+- Go: `writeRunDeferred` re-panics the sentinel, so the drain stops and the segment suspends.
+- Python: `entry.py`'s error path calls `run_deferred()` and returns SUSPENDED.
+- C#: `EntryHost.cs` calls `Drain(propagateSuspend: true)` and returns `Outcome.Suspended()`.
+- Rust: `#[cleat_entry]` calls the same `run_deferred()` on the success and the error path, which runs every body (`let _ = f();`), so the drain continues past the suspending body (✗, as on the success path). The wrapper then reads `is_suspended()` and returns the suspension.
+- TypeScript: the failure path awaits the same `drainDefers()` as the success path, through `finish()`. A suspending body awaits a never-settling promise, so the drain stops there (✓) and the plugin reports the suspension.
+- Java: the generated `TerminalError` and `Exception` handlers (`CleatEntryProcessor.java`) drain through `runDeferredForHost()`, which wraps `runDeferred()`. The signal is rethrown at the suspending body, so no later body runs in that segment (R1 ✓ as to the drain), and then the wrapper swallows it and **returns the body's error code**. That is a departure in the wrapper's return, owned by `cleat-4183-d-java-host-drain`. **The engine reports the segment as suspended** (`err == nil`, the sleep's Reason), because a recorded suspension wins over the error that accompanies it (`engine/executor.go`), so the segment's outcome matched R1.
+
+**O1 (a departure, not pinned).** Python and C# components, an await on a pending child inside a drain: outside the rule (O1). The later bodies' calls were recorded behind the pending await and ran again on the wake: MEASURED on a Python component (cleat#4537). For C#: READ from the code (the shared `stopAtPendingChildAwait`); the wake outcome is UNMEASURED.
+<!-- defer-suspension-conformance:end -->
 
 #### 2.11 `cleat_poll_cancellation`
 
