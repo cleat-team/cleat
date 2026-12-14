@@ -125,6 +125,13 @@ a queue flag from its parser default. The request carries resolved inputs.
 `Meta` is nil when unreadable. Each target owns its transport and returns
 typed errors with the original cause.
 
+The `--task-queue` parser default is `default` (`cmd/cleat/main.go:1132`), so
+"the flag was passed" is what decides whether a queue is written or sent. The
+worker target omits `task_queue` unless the flag was passed, and the direct
+targets write the queue only then; without it, S1's preservation rule keeps a
+custom queue on conflict. Sending the parser default would silently reset a
+`gpu` or `high-memory` queue on every HTTP redeploy.
+
 Two explicit target flags conflict (`errTargetUnsupportedFlag`). A single
 explicit flag wins over environment settings. With neither flag,
 `CLEAT_DATABASE_URL` wins and the CLI reports when it ignores `CLEAT_API`.
@@ -139,10 +146,10 @@ PostgreSQL preview (`cmd/cleat/main.go:1138-1144,1190`,
 | `--force` | Pass to replacement check. | Set `ReplaceUnderOpenRuns`. | Refuse locally with `errTargetUnsupportedFlag`. |
 | `--allow-missing-plugins` | Apply to plugin admission. | Same gate with detected dialect. | Send `allow_missing_plugins`. |
 | `--allow-missing-capabilities` | Refuse locally with `errTargetUnsupportedFlag` because direct deploy has no capability gate. | Same refusal. | Send `allow_missing_capabilities`. |
-| `--task-queue` | Write queue. | Write queue through S1. | Send `task_queue` after S2. |
+| `--task-queue` | Write the queue when the flag was passed; S1 preserves the existing queue otherwise. | Same rule through S1. | Send `task_queue` only when the flag was passed; omit it otherwise. |
 | `--max-history-length` | Write limit. | Write limit through the store. | Send `max_history_length` after S2. |
 | Entry-point schema sidecar | Store schemas when present. | Store schemas when present. | Send `entry_point_schemas` when present after S2. |
-| `--tenant` | Resolve tenant, using `CLEAT_TENANT_ID` as fallback. | Same precedence. | Refuse an explicit flag with `errTargetUnsupportedFlag`. Report an ambient `CLEAT_TENANT_ID` as ignored. Use the key's tenant. |
+| `--tenant` | Resolve tenant, using `CLEAT_TENANT_ID` as fallback. | SQL Server: same precedence. MySQL: refuse an explicit `--tenant` with `errTargetSingleTenant` and report an ambient `CLEAT_TENANT_ID` as ignored — MySQL is single-tenant by decision (`tiers.yaml` `tenancy.multi_tenant: [postgres, mssql]`, enforced by `migrations/mysql/038_single_tenant_guard.sql`), so a tenant other than the one the database holds would deploy where no MySQL worker claims definitions. | Refuse an explicit flag with `errTargetUnsupportedFlag`. Report an ambient `CLEAT_TENANT_ID` as ignored. Use the key's tenant. |
 | `--dry-run` | Preview without connecting. | Preview the detected dialect without connecting. | Preview without reading a credential file or contacting the worker. |
 
 Direct targets keep the positive stamp and next-version fallback. The HTTP
@@ -236,7 +243,8 @@ can enforce its dialect restriction for other commands before delegating
 module dependencies (`go.mod:21,24,25`). Measure the binary size change in
 the implementation.
 
-Scope version lookup and storage to the resolved tenant. Use the detected
+Scope version lookup and storage to the resolved tenant (PostgreSQL and SQL
+Server; MySQL has one tenant, and section 5 refuses a second). Use the detected
 dialect in `engine.PluginNameRegistry` so MySQL reads `registered_plugins`
 and PostgreSQL and SQL Server use `admin.registered_plugins`
 (`engine/plugin_registry.go:38-50`, `cmd/deploy-workflow/main.go:246`).
@@ -328,7 +336,7 @@ direct --db (PostgreSQL) target”.
 | S2. Wire parity | Extend `createDefRequest` with optional `task_queue`, `max_history_length`, and `entry_point_schemas`. Map omitted or empty queue to the S1 unspecified input. Map history and schemas onto existing engine fields. Read ABI and minimum compatible version from the binary, both defaulting to 1 when metadata is unreadable. Coordinate `entry_points` with #4935. Keep it accepted for older clients until that contract decision permits a change. Update the shape tests (`cmd/cleat-worker/wire_core_test.go:287-438`) and generated OpenAPI component. | S1 for queue | Medium |
 | S3. Target interface | Extract the request, result, and error types. Wrap current PostgreSQL deployment, preserving its success and failure text. Add selection and option validation tests and derive the direct outcomes. | None | Small |
 | S4. Worker target | Add `--worker-url`, `CLEAT_API`, credential and URL validation, the schema check in section 11, status mapping, and dry-run summary. Send the readable stamp, plugin metadata, queue, history, and schemas. Send the existing plugin and capability override bits from their CLI flags. Test target selection, local refusals, older worker schemas, and response handling. | S2 and S3 | Medium |
-| S5. Additional direct dialects | Add dialect detection and the scoped store factories, pass the dialect to plugin admission, translate store errors, implement caller-only conflict preservation in the three upserts, and update the database opener guard. | S1 and S3 | Large |
+| S5. Additional direct dialects | Add dialect detection and the scoped store factories, pass the dialect to plugin admission, translate store errors, implement caller-only conflict preservation in the three upserts, update the database opener guard, and refuse a MySQL `--tenant` other than the database's (section 5). When it lands, update `tiers.yaml`'s CLI `cli_dialects` and the comment recording the 2026-08-09 "narrow the claim" decision (section 11). | S1 and S3 | Large |
 | S6. Verification | Deploy through the CLI to fresh databases on all three dialects and through a worker with a tenant key. Verify field persistence, custom queues, two-tenant isolation, and conflict preservation. Compare properties emitted by the HTTP CLI's encoder with `components.schemas.CreateDefRequest.properties` from generated `/api/openapi.json`. Use the actual encoder with all supported fields set in the CLI fixture and generate the schema with the worker harness. Assert the emitted set is covered, since the schema also declares legacy `entry_points`. | S4 and S5 | Medium |
 | S7. CLI and how-to docs | Update `docs/reference/cli.md` and the MySQL/SQL Server deployment block in `docs/how-to/deploy-workflows.md:61-89`. Say which options each target carries and which commands still require a direct database. | S4 and S5 | Small |
 
@@ -345,7 +353,13 @@ a rolling upgrade, point the CLI at a worker or pool already serving S2 on
 every replica. A dry run skips the schema check.
 
 This is a transport and storage access change over the existing tiers.
-`tiers.yaml` and worker configuration need no new entries. #4877 documents
+Worker configuration needs no new entries. `tiers.yaml` needs one when S5
+lands: the CLI component's `cli_dialects` gains `mysql` and `mssql`, and the
+comment recording the 2026-08-09 decision to narrow the claim rather than build
+a multi-dialect CLI is rewritten to match (`tiers.yaml:411-427`). The manifest
+is the declared source of truth and nothing compares it with this document
+(CLAUDE.md: do not claim support in a doc that `tiers.yaml` does not grant), so
+S5 makes both edits together. #4877 documents
 the current wire surface. S2 is an extension to that declared surface under
 #4935.
 
