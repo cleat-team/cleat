@@ -16,16 +16,15 @@ do: it was 1,446,426 on 2026-11-17.
 |---|---|---|
 | Build chain, harness, worker tests | Linux and macOS arm64 | `.github/workflows/typescript-tier2.yml` |
 | **PostgreSQL** | yes | the `TypeScript Tier 2 (Linux x86_64)` job |
-| **MySQL** | yes, the database-backed tests only | the `TypeScript Tier 2 (Linux x86_64, MySQL)` job |
-| **SQL Server** | yes, the database-backed tests only | the `TypeScript Tier 2 (Linux x86_64, SQL Server)` job |
+| **MySQL** | yes, the whole package and the harness tests | the `TypeScript Tier 2 (Linux x86_64, MySQL)` job |
+| **SQL Server** | yes, the whole package and the harness tests | the `TypeScript Tier 2 (Linux x86_64, SQL Server)` job |
 
-"The database-backed tests only" is a real limit: the MySQL and SQL Server jobs run the tests that start a worker against a
-database (`TestTypeScriptRunsAllThreeSuspensionsOnARealWorker`, `TestTypeScriptRunSurvivesAKillInTheMiddleOfExecution`,
-`TestTypeScriptDeferSegmentRunsOnARealWorker`), not the whole package, because the rest never touch a database.
-`TestTypeScriptEveryDatabaseBackedTestRunsInBothDialectJobs` fails if a database-backed test is added and one of those jobs does
-not run it. These jobs are **tier 2: they must run and may fail, and they gate no merge**.
+Until cleat#4181 the MySQL and SQL Server jobs ran only the tests that start a worker against a database. They now run every
+test in `tests/typescript` and the node harness tests, with a missing toolchain or database a failure and not a skip.
+`TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect` fails if a job filters the package, omits a test file, is disabled by a
+condition, or does not declare what it needs. These jobs are **tier 2: they must run and may fail, and they gate no merge**.
 
-Cleat treats multi-database support as a portability discipline. What is measured here is what those three tests do on each database; nothing else about the guest was run on MySQL or SQL Server.
+Cleat treats multi-database support as a portability discipline. What is measured here is what the package's tests do on each database; nothing else about the guest was run on MySQL or SQL Server.
 
 ## 1. Prerequisites
 

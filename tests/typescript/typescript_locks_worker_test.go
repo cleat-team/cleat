@@ -6,7 +6,7 @@ package typescript
 // believes the databases answer. What a guest actually gets back is whatever PostgreSQL, MySQL and SQL Server say, and they have
 // disagreed before (re-acquiring a held key was re-entrant on MySQL alone until IMPROVEMENT-PLAN 3.39; a TTL below a second was
 // truncated to zero on one path, 3.34). So the four answers below are read from the worker's own result, once per dialect
-// (CLEAT_TS_DIALECT), and are listed in both dialect jobs in typescript-tier2.yml.
+// (CLEAT_TS_DIALECT), and run whole in every dialect job of typescript-tier2.yml.
 //
 // ONE DIALECT PER RUN, like every worker test here. The three answers a guest can observe: never re-entrant, release frees only
 // the holder's own key, and the TTL is honoured to the millisecond-scale the guest asked for.
