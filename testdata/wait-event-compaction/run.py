@@ -98,12 +98,13 @@ def gate_cycles(table, n_ok, unclassified, need=3):
     return "; ".join(bad) or None
 
 
-TIMEOUT_RE = re.compile(r"timeout|timed out|deadline", re.I)
+# The engine's own text: engine/wait_for_event.go, "wait_for_event: no event for <plugin>/<fn> within <N>ms". A generic "timeout" match is not accepted.
+TIMEOUT_RE = re.compile(r"wait_for_event: no event for \S+ within \d+ms")
 
 
 def classify_q(chain, n_quota, elapsed_s, timeout_ms, head_text, margin_s=60):
     """Arm Q's verdict -> (exit code, message). 0 only for a chain whose head ended in a wait timeout after the ORIGINAL deadline.
-    chain: one dict per run (id, status, continued_from, event_count, rows_by_kind); head_text: {run id: text of its instance row}."""
+    chain: one dict per run (id, status, continued_from, event_count, rows_by_kind); head_text: {run id: workflow_payloads.error_msg}."""
     succ = [r for r in chain if r["continued_from"]]
     if not n_quota and not succ:
         return 2, "UNMEASURED: the run never reached the cap (no auto-ContinueAsNew line, no successor)"
@@ -120,8 +121,11 @@ def classify_q(chain, n_quota, elapsed_s, timeout_ms, head_text, margin_s=60):
             return 2, "UNMEASURED: the chain head is live but shows no await_signals row, so it is not evidently still waiting"
         return 1, "FINDING: the window restarts: the chain head was still waiting at %.0f s, past the original %.0f s deadline plus margin" % (elapsed_s, deadline)
     for h in heads:
-        if h["status"] != "done" and not TIMEOUT_RE.search(head_text.get(h["id"], "")):
-            return 1, "FINDING: the chain head ended %s without a wait-timeout result" % h["status"]
+        if h["status"] == "done":
+            # Nothing is published in arm Q, so a done head is an unexpected completion, or a continue-as-new whose successor the last sample had not yet seen.
+            return 1, "FINDING: the chain head ended done, which a wait timeout does not produce (or its successor was not yet registered: re-sample before believing this)"
+        if h["status"] != "failed" or not TIMEOUT_RE.search(head_text.get(h["id"], "")):
+            return 1, "FINDING: the chain head ended %s without the wait-timeout error" % h["status"]
     if elapsed_s <= deadline:
         return 2, "UNMEASURED: the chain ended at %.0f s, before the original deadline (%.0f s)" % (elapsed_s, deadline)
     return 0, "the chain ended in a wait timeout after the original deadline"
@@ -378,8 +382,8 @@ class Arm:
         max_ec_audit = max([r["ec"] or 0 for r in audit if r["op"] == "P"] + [0])
         quota = self.loglines("auto-ContinueAsNew triggered")
         say("Q: auto-ContinueAsNew log lines=%d: %s" % (len(quota), [(q.get("event_count"), q.get("max")) for q in quota][:5]))
-        text = {r["id"]: (self.sql("SELECT to_jsonb(i)::text FROM workflow_instances i WHERE id = '%s'" % r["id"]) or "") for r in chain}
-        self.log({"kind": "q_heads", "instance_rows": text})
+        text = {r["id"]: (self.sql("SELECT coalesce(error_msg, '') FROM workflow_payloads WHERE id = '%s'" % r["id"]) or "") for r in chain}
+        self.log({"kind": "q_heads", "error_msgs": text})
         code, msg = classify_q(chain, len(quota), time.time() - self.t0, 900000, text)
         say("Q: " + msg)
         return code
@@ -432,8 +436,10 @@ def self_test():
     case("n live head with no await row is UNMEASURED", classify_q([mk("a", "done"), mk("b", "running", "a", {})], 1, 1000, 900000, {})[0] == 2)
     ended = [mk("a", "done"), mk("b", "failed", "a")]
     case("o a failed head with no timeout text is a finding", classify_q(ended, 1, 1000, 900000, {"b": "boom"})[0] == 1)
-    case("p a head that ended in a wait timeout after the deadline is success", classify_q(ended, 1, 1000, 900000, {"b": "wait failed: await timed out"})[0] == 0)
-    case("q the same ending before the deadline is UNMEASURED", classify_q(ended, 1, 500, 900000, {"b": "wait failed: await timed out"})[0] == 2)
+    case("p a head that ended in a wait timeout after the deadline is success", classify_q(ended, 1, 1000, 900000, {"b": "wait_for_event: no event for event-triggers/await_event within 900000ms"})[0] == 0)
+    case("r a done head is a finding even after the deadline", classify_q([mk("a", "done"), mk("b", "done", "a")], 1, 1000, 900000, {})[0] == 1)
+    case("s a generic timeout word is not the wait timeout", classify_q(ended, 1, 1000, 900000, {"b": "context deadline exceeded"})[0] == 1)
+    case("q the same ending before the deadline is UNMEASURED", classify_q(ended, 1, 500, 900000, {"b": "wait_for_event: no event for event-triggers/await_event within 900000ms"})[0] == 2)
     print("self-test:", "FAILED " + ",".join(fails) if fails else "all cases passed")
     return 1 if fails else 0
 

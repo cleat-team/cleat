@@ -63,21 +63,28 @@ database `event_count` is unchanged across every compaction, and **compaction do
 ### The quota clock of a held run (L's 6 s load): observed, then DERIVED
 
 **MEASURED.** The database `event_count` read **0** at all 118 L samples (20 min, ~500 rows written), and the first Q attempt (`Q-held`, 6 s
-build, `--max-quota-events 150`) never continued-as-new either: it ended `failed` at 983 s with `compaction_step` 248 and 51 live rows, i.e.
-about 299 steps ≈ 150 `plugin_call` + 150 `await_signals` rows when the 15 min timeout fired. **That does not show the cap was bypassed.** About
-150 calls is the cap, so the run stopped at the cap's edge and the arm cannot say which side of it.
+build, `--max-quota-events 150`) never continued-as-new either: it ended `failed` between 892.6 s (`running`) and 902.7 s (`failed`) with `compaction_step` 148 → 248 and 25 live `await_signals` rows,
+consistent with its 900 s timeout (the error text was not read, and the last sample is at 1,003.6 s). **That arm does not show the cap was
+bypassed or reached:** it measures nothing about the cap.
 
-**READ, and a correction of the first draft of this README.** Two counters exist. The database `event_count` is written only by the batch
-append (`engine/store_event_write.go:84`); the per-step flush (`engine/flush.go:625-640`) reads it for its quota check and never writes it. A
-held run is one session, so the cap it meets is the in-memory `execSession.eventCount`, which `freshCall` increments once per `plugin_call`
-(`engine/durablecalls.go:311`, checked against the cap at `:286`) and which a timed `await_signals` does not increment (the increment at `:218`
-is for no-wait awaits, `engine/signaller.go:204-212`). So a held `WaitForEvent` advances the cap by **one per check**, not two, and the
-database counter not at all.
+**READ, and this reverses the second draft of this README, which was wrong.** Two counters exist, and a held `WaitForEvent` advances neither:
 
-**DERIVED**, with those two assumptions (one increment per check; the counter is not reset while the run stays held): L made
-(347 + 51) / 2 = 199 checks in 1,199.6 s, 597 checks/h, so the default 50,000-event cap is about 84 h (3.5 days) away for a **held** 6 s run, and
-`event_count` in the database would still read 0 when it arrives. That is n = 1, unvalidated by a reduced-cap held run that is allowed to cross
-its cap (the 15 min timeout stopped Q-held first), and it is kept separate from the parked extrapolation in C below, which is 87 days.
+- `waitForEventLoop` claims through `s.PluginCall` (`engine/wait_for_event.go:194`), which runs `pluginCallStep`, whose Fresh is `freshPluginCall`
+  (`engine/plugins.go:512`, `:623-664`). It records and flushes the event, and never reads or increments `execSession.eventCount` or checks the cap.
+  `freshCall` is the Fresh of the `call` step (`engine/durablecalls.go:145`), which this guest never makes.
+- A timed `await_signals` does not increment it either (`engine/signaller.go:204-212` covers only `timeoutMs <= 0`).
+- The only `eventCount++` sites are `engine/durablecalls.go:218` and `:311` (`grep -n 'eventCount++' engine/*.go`).
+- The database `event_count` is written by the batch append (`engine/store_event_write.go:84`); the per-step flush reads it for its quota check
+  (`engine/flush.go:639`) and does not write it. L's reading of 0 at all 118 samples is that.
+
+So **while a run stays held, a `WaitForEvent` is not bounded by the event quota at all**: the 50,000 cap is never reached by held re-checks,
+at any count, and there is no horizon to give (the 84 h figure of the second draft is withdrawn). It is bounded only in live rows, by
+compaction. The ~597 checks/h L measured (199 checks in 1,199.6 s, MEASURED) is a row-production rate, not a quota clock.
+
+**How arm Q rolled over, READ:** a run that **parks** has its events written by the batch append, which sets `event_count`
+(`store_event_write.go:84`). At the cap the flush-time quota check refuses the write (`flush.go:640-641`), and that refusal starts the
+continue-as-new from inside `recordEvent` (`engine/step_dispatcher.go:136-139`, `triggerEventCapContinueAsNew`). That is why Q needed a build
+that parks: only the parked path reaches the cap. The parked extrapolation in C (87 days) is separate and unaffected.
 
 **Publish probe (n = 1 pair):** both runs were published to after the third cycle. The matched uncompacted run (0 `P` rows) and the compacted
 main run both ended `done` with the nonce in their result, 1.13 s and 1.19 s after the publish. Both HTTP replies were
@@ -94,8 +101,9 @@ At the shipped cadence (and at the proposed one) a run **parks**, so its wake al
 | 3 | 5 + 6 | 6 | 2 + 3 | 11→5 | 24 | 2,235 |
 
 `event_count` rose 12 → 18 → 24 across the cycles; **compaction wrote no `event_count` and did not reduce it.** Least squares over the last two thirds of the 207
-samples (138 samples; `run.py` `pts[len(pts) // 3:]`, so the first third, where the run was still entering the loop, is excluded) gave **23.8 events/h**, so DERIVED: 50,000 events at `(50000 − 24) / 23.8` ≈ 2,100 h, about 87 days. The wait's replay is bounded; the
-quota clock is not touched.
+samples (138 samples; `run.py` `pts[len(pts) // 3:]`, so the first third, where the run was still entering the loop, is excluded) gave **23.8 events/h**, so DERIVED: 50,000 events at `(50000 − 24) / 23.8` ≈ 2,100 h, about 87 days. The live rows are bounded; the
+quota clock is not touched. Replay is not shown to be bounded: it reconstructs the full history from the compaction state plus the
+retained rows (`engine/compaction.go:884`), and `state_size` grew 886 → 1,560 → 2,235 across the cycles.
 
 ### Q: the event cap, a parked run (cap 60, 12 s re-check, 15 min timeout), followed for 22 min
 
@@ -105,7 +113,7 @@ waiting at 1,320 s, though the wait's `timeout_ms` is 900,000: **each event-cap 
 window restarts.** A `WaitForEvent` whose timeout exceeds its time to the cap never times out. This is the arm's finding (exit 1).
 
 A first Q attempt on the 6 s build with cap 150 (`raw.jsonl`, arm `Q-held`) never reached the cap: the run was held, `event_count` stayed 0
-across 248 steps, and the lease was `failed` by 983 s, consistent with its 15 min timeout (the error text was not read). The arm was redone on a build that parks, because the held run's cap could not be reached inside its timeout.
+across 248 steps, and the lease went `running` → `failed` between 892.6 s and 902.7 s, consistent with its 15 min timeout (the error text was not read). The arm was redone on a build that parks, because the held run's cap could not be reached inside its timeout.
 
 ## Which checks are independent
 
@@ -130,16 +138,16 @@ mutation shows the classifier is load-bearing but not that case c asserts on its
 ## Proposal (step 2; nothing here is implemented)
 
 1. **The finding.** Each event-cap continue-as-new restarts the wait's window (Q, MEASURED, n = 1). A `WaitForEvent` whose timeout exceeds its
-   time to the cap never times out. At the shipped cadence a parked run is about 87 days from 50,000 (DERIVED, C); a held 6 s run is about 84 h
-   (DERIVED above).
+   time to the cap never times out. At the shipped cadence a parked run is about 87 days from 50,000 (DERIVED, C). A held run never reaches the cap at all (READ above),
+   so its wait is bounded only by its timeout and, in rows, by compaction.
 2. **Smallest fix:** carry the remaining deadline across the continue-as-new (the successor's input, in `engine/durablecalls.go`, not
    `engine/wait_for_event.go`). Alternatives: a record kind compaction may drop and the quota does not count; or a larger re-check cap, which
    only rescales (about 4 events/h at 1,800 s).
 3. **Wake latency.** A signalled wake is unchanged by any of these (parked-wake latency is UNMEASURED; only a held-run 1 s-resolution bound
-   exists). The latency of a **failed delivery** is about 45 s while the event-triggers reconciler runs (30 s sweep, delivering once the event is
-   15 s old, `engine/wait_for_event.go:36-53`, cleat#3835), and up to the re-check cap (300 s shipped, 1,800 s if raised) without it.
-4. **Separate gap.** A held `WaitForEvent` never advances the database `event_count`, so the flush-time quota check cannot see it; only the
-   in-memory cap does (READ above).
+   exists). The latency of a **failed delivery** is at most about 45 s plus the re-claim while the event-triggers reconciler runs (a 15 s age threshold plus up to one 30 s
+   sweep, `engine/wait_for_event.go:36-53`, cleat#3835; the re-claim of a parked run is UNMEASURED), and up to the re-check cap (300 s shipped, 1,800 s if raised) without it.
+4. **Separate gap.** A held `WaitForEvent` advances neither the database `event_count` nor the in-memory counter (READ above), so no
+   quota check can see it; it is unbounded by the quota and bounded only in rows, by compaction. Carry this into the follow-up.
 
 ## Deviations
 
@@ -156,7 +164,7 @@ mutation shows the classifier is load-bearing but not that case c asserts on its
 ## Not done
 
 MySQL and SQL Server; a 50,000-event run; the default threshold at the 300 s cadence; a real webhook source; repeat runs; claim, scheduling
-or processing latency beyond the 1.1 s publish-to-terminal reading; the quota clock of a held run; an injected-defect control on the audit's
-compaction trigger; any engine change; a held run allowed to cross a reduced cap (the held horizon is DERIVED only); a parked-wake latency.
-**The follow-up issue is not filed:** this session's token cannot post issues, and no filer is named; its text is
-`task_state/.../follow-up-issue.md`, handed to the coordinator, and the Proposal section above is what it should cite.
+or processing latency beyond the 1.1 s publish-to-terminal reading; an injected-defect control on the audit's
+compaction trigger; any engine change; a measured quota clock for a held run (READ only: it has none); a parked-wake latency.
+**The follow-up issue is not filed:** this session's token cannot post issues. The coordinating agent is the single filer; the
+Proposal section above is the text it should file from.
