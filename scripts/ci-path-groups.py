@@ -77,6 +77,7 @@ GROUP_JOBS: Dict[str, List[Tuple[str, str]]] = {
         ("multi-db-ci.yml", "test-mysql"),
         ("multi-db-ci.yml", "test-mssql"),
         ("multi-db-ci.yml", "test-plugin-migrations"),
+        ("multi-db-ci.yml", "contract-suite"),
     ],
     "crash": [
         ("ci.yml", "test-go-crash"),

@@ -470,6 +470,7 @@ tests/cluster	TestReplayProducesSameHistory	1
 tests/cluster	TestScaleUpWorkers	1
 tests/cluster	openClusterDB	2
 tests/cluster	stopPostgresContainer	1
+tests/contractsuite	skipDialect	1
 tests/crash	missingJavaToolchain	1
 tests/crash	missingPythonToolchain	1
 tests/crash	missingRustToolchain	1

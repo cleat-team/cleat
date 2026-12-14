@@ -1402,3 +1402,116 @@ jobs:
       - name: Skip budget
         if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
         run: scripts/check-skip-budget.sh multi-db/crash-shutdown test-report.json
+
+  contract-suite:
+    name: Contract Suite
+    if: ${{ !cancelled() && needs.edit-gate.outputs.skip != 'true' }}
+    needs: [edit-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+        # Required, and the only service here that was missing it. A job
+        # running directly on the runner does not share the service
+        # network, so without a published port the container is simply
+        # unreachable. The mysql and mssql services below already
+        # --publish in their options; postgres did not, so every
+        # postgres subtest in this workflow skipped itself and the job
+        # reported green without ever connecting.
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cleat
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mysql:
+        image: mirror.gcr.io/library/mysql:8.4.11@sha256:b3b90af2a6552ae30c266fdb7d5dd55f3afb72404bb78d37fe8a23eb857fd3fb
+        env:
+          MYSQL_ROOT_PASSWORD: cleat
+          MYSQL_DATABASE: cleat
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pcleat"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 15
+          --health-start-period 60s
+          --publish 3306:3306
+      mssql:
+        # Pinned by digest 2026-08-07; `2022-latest` is a moving tag and this is
+        # a required check. Full rationale, the re-derive commands, and why the
+        # `ancestor=` filters had to move with it: tier1-gate.yml's mssql
+        # service. Bump all six sites together or `Lint` fails the PR.
+        image: mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: CleatTest123!
+          # SQL Server on Linux sizes its buffer pool to 80% of VISIBLE host
+          # memory by default, with no awareness it shares a runner with
+          # Postgres, MySQL and everything else in this job (cleat#2101).
+          # 2048 is comfortably above what the tier1/multi-db fixtures need
+          # and caps the worst case where several mssql services land on one
+          # runner at once. Bump all six sites together, per the note above.
+          MSSQL_MEMORY_LIMIT_MB: "2048"
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -Q 'SELECT 1' -C"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 30s
+          --publish 1433:1433
+    env:
+      CLEAT_TEST_POSTGRES: postgres://postgres:postgres@127.0.0.1:5432/cleat?sslmode=disable
+      CLEAT_TEST_MYSQL: root:cleat@tcp(127.0.0.1:3306)/cleat?tls=false&parseTime=true
+      CLEAT_TEST_MSSQL: sqlserver://sa:CleatTest123!@127.0.0.1:1433?database=cleat
+    steps:
+      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: multidb
+        run: |
+          # cleat CI path gate (scripts/ci-path-groups.py). run=false skips every
+          # step below and the job still reports success; full-matrix.yml runs
+          # this job every 4 hours on develop. Nothing here can fail the job:
+          # any fault leaves run unset or true, and every step below compares
+          # with != 'false', so it RUNS (fail open).
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            && git -C "$d" fetch -q --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+
+      - uses: actions/checkout@v7
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
+
+      - name: Setup Go
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      - name: Create cleat database on MSSQL
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
+        run: |
+          docker exec $(docker ps --filter "ancestor=mcr.microsoft.com/mssql/server@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89" -q) /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'CleatTest123!' -C -Q "CREATE DATABASE cleat"
+
+      - name: Run contract suite
+        if: ${{ steps.ci_paths.outputs.run != 'false' }}
+        run: |
+          set -o pipefail
+          go test -count=1 -p 1 -timeout=900s -json -v ./tests/contractsuite 2>&1 | tee contract-report.json
+
+      - name: Skip budget
+        if: ${{ (always()) && steps.ci_paths.outputs.run != 'false' }}
+        run: scripts/check-skip-budget.sh multi-db/contract contract-report.json
