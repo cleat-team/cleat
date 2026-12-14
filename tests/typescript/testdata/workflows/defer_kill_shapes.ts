@@ -2,7 +2,7 @@ import { workflow } from "@cleat/ts";
 
 // cleat#4182: every endless shape the interrupt probes cover, each with a defer registered, so that the kill's
 // outcome is whether the defer ran. interrupt_workloads.ts holds the same shapes WITHOUT a defer, for the poll-gap
-// measurement; the first six bodies here are the ones measured there (cleat#3922), unchanged.
+// measurement; the first six bodies here are the ones measured there (cleat#3922) at the sizes measured there, with a defer added.
 //
 // Each shape reaches `probe/loop` once its setup is done, so a test can tell "the loop was reached" from "setup used the
 // whole budget". None of these is a workflow anybody would write; each is one way a guest can hold the runtime without
@@ -22,8 +22,24 @@ export const spinLoop = workflow(async (ctx) => {
   return { ok: true };
 });
 
-// one JSON.parse of 5k objects (the 200k-object parse, 26.2M fuel, is in defer_kill_single_op.ts: building its payload alone is over the fuel arm)
+// one JSON.parse of 200k objects: the shape behind the 26.2M-fuel gap measured in cleat#3922, with the defer added. Its
+// setup (building the payload) is large, so the test gives this row its own budget (interrupt_shapes.go). On the FUEL arm
+// this row loses its defers, and the reason is not the parse: see fuelResidue in interrupt_shapes.go.
 export const spinJson = workflow(async (ctx) => {
+  await ctx.defer(async () => {
+    await ctx.call("inventory", "cleanup", {});
+  });
+  const payload = JSON.stringify(Array.from({ length: 200000 }, (_, i) => ({ i, name: "x".repeat(20) })));
+  await ctx.call("probe", "loop", {});
+  for (;;) {
+    JSON.parse(payload);
+  }
+  return { ok: true };
+});
+
+// one JSON.parse of 5k objects: the same shape as spinJson at a size where dropping the result fits the reserve, so it is
+// positive on both arms.
+export const spinJsonSmall = workflow(async (ctx) => {
   await ctx.defer(async () => {
     await ctx.call("inventory", "cleanup", {});
   });
@@ -98,7 +114,7 @@ export const spinConcat = workflow(async (ctx) => {
   return { ok: true };
 });
 
-// an operator: === on two equal 16 KB strings that are distinct objects (one === on two 1 MB strings was measured at 189M fuel: a single operation, see the single-operation test)
+// an operator: === on two equal 16 KB strings that are distinct objects (one === on two 1 MB strings was measured at 189M fuel: a single operation longer than the reserve, the documented residue)
 export const spinCompare = workflow(async (ctx) => {
   await ctx.defer(async () => {
     await ctx.call("inventory", "cleanup", {});
@@ -290,6 +306,54 @@ export const spinTypedSlice = workflow(async (ctx) => {
   await ctx.call("probe", "loop", {});
   for (;;) {
     ab.slice(0);
+  }
+  return { ok: true };
+});
+
+// TypedArray#sort with a comparator over 500k elements: the comparator is bytecode, so the poll is reached inside each
+// comparison. The sort's own preamble (an index array filled one element at a time, 20 fuel per element, no poll) is 60M at 3M
+// elements, which is why this is not larger. cleat_rqsort stops the rest of the sort once a comparison has raised; NO row
+// shows that failing without it, because the scan left after a stop (about 40 fuel per element) and that preamble (20 per
+// element) grow together, and no size has the scan over the reserve and the preamble under half of it (see CLEAT-PATCH.md).
+export const spinTypedSortCmp = workflow(async (ctx) => {
+  await ctx.defer(async () => {
+    await ctx.call("inventory", "cleanup", {});
+  });
+  // period-100 sawtooth built with native calls only (a bytecode loop over 500k elements would use the setup budget)
+  const ta = new Int32Array(500_000); ta.set(Array.from({ length: 100 }, (_, i) => (i * 37) % 100));
+  for (let k = 100; k < ta.length; k *= 2) ta.copyWithin(k, 0, Math.min(k, ta.length - k));
+  await ctx.call("probe", "loop", {});
+  for (;;) {
+    ta.slice().sort((a, b) => a - b);
+  }
+  return { ok: true };
+});
+
+// JSON.parse of a flat array of 200k integers: one parse plus the release of its result is over the half-reserve bound, and
+// releasing the result alone (about 46 fuel per element) is under it, so what brings the gap under the bound is the poll
+// inside the parser's token loop. This is the row that makes that poll load-bearing. Own budget (interrupt_shapes.go).
+export const spinJsonFlat = workflow(async (ctx) => {
+  await ctx.defer(async () => {
+    await ctx.call("inventory", "cleanup", {});
+  });
+  const payload = "[" + new Array(200_000).fill("1").join(",") + "]";
+  await ctx.call("probe", "loop", {});
+  for (;;) {
+    JSON.parse(payload);
+  }
+  return { ok: true };
+});
+
+// JSON.stringify of a flat array of 500k integers: the same, on the writing side; the poll inside the value walk is what keeps
+// the gap under the bound. Own budget.
+export const spinStringifyFlat = workflow(async (ctx) => {
+  await ctx.defer(async () => {
+    await ctx.call("inventory", "cleanup", {});
+  });
+  const data = new Array(500_000).fill(1);
+  await ctx.call("probe", "loop", {});
+  for (;;) {
+    JSON.stringify(data);
   }
   return { ok: true };
 });

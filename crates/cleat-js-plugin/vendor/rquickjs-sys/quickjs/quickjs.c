@@ -8265,6 +8265,22 @@ static inline __exception int js_poll_native(JSContext *ctx)
     return 0;
 }
 
+/* cleat#4182: rqsort that stops once the comparison has raised (*abort_flag). The pointer is saved and restored, so a
+   comparator that sorts again does not leave the outer sort looking at a dead frame. */
+static inline void cleat_rqsort(void *base, size_t nmemb, size_t size,
+                                int (*cmp)(const void *, const void *, void *), void *arg, int *abort_flag)
+{
+#ifdef CLEAT_NATIVE_POLL
+    int *prev = cleat_sort_abort;
+    cleat_sort_abort = abort_flag;
+    rqsort(base, nmemb, size, cmp, arg);
+    cleat_sort_abort = prev;
+#else
+    (void)abort_flag;
+    rqsort(base, nmemb, size, cmp, arg);
+#endif
+}
+
 /* return -1 (exception) or true/false */
 static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
                                    JSValueConst proto_val, bool throw_flag)
@@ -43923,16 +43939,7 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
         array[pos].pos = i;
         pos++;
     }
-#ifdef CLEAT_NATIVE_POLL
-    {
-        int *cleat_prev_abort = cleat_sort_abort;
-        cleat_sort_abort = &asc.exception;
-        rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
-        cleat_sort_abort = cleat_prev_abort;
-    }
-#else
-    rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
-#endif
+    cleat_rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc, &asc.exception);
     if (asc.exception)
         goto exception;
 
@@ -60097,8 +60104,8 @@ static JSValue js_typed_array_sort(JSContext *ctx, JSValueConst this_val,
             for(i = 0; i < len; i++)
                 array_idx[i] = i;
             tsc.elt_size = elt_size;
-            rqsort(array_idx, len, sizeof(array_idx[0]),
-                   js_TA_cmp_generic, &tsc);
+            cleat_rqsort(array_idx, len, sizeof(array_idx[0]),
+                         js_TA_cmp_generic, &tsc, &tsc.exception);
             if (tsc.exception)
                 goto fail;
             // per spec: typed array can be detached mid-iteration

@@ -26,9 +26,17 @@ import (
 // the limit, and setup is a fraction of it.
 func TestTypeScriptASingleNativeOperationLongerThanTheReserve(t *testing.T) {
 	src := "tests/typescript/testdata/workflows/defer_kill_single_op.ts"
+	// Each limit was chosen from a measurement (2026-12-14, shipped plugin, this test with -v; the "unwind" figure is the fuel
+	// from the soft stop to the end of the run, and the reserve is min(32M, limit/10)):
+	//   one_repeat         limit 200M, reserve 20M: unwind 0.04M, largest gap between polls 0.77M, 644 polls. The 8M-character
+	//                      repeat costs far more than 200M, so the budget ends inside it.
+	//   one_sort           limit 100M, reserve 10M: unwind 6.04M (60% of the reserve), largest gap 10.7M, 4779 polls. Without
+	//                      the comparison and the abort the sort used all of the reserve (see the pull request).
+	//   one_holey_index_of limit 200M, reserve 20M: ONE poll in the whole run; the 40M-element generic indexOf costs more
+	//                      than the limit with nothing polled inside it.
 	rows := []struct {
 		entry   string
-		limit   uint64 // fuel; the reserve is a tenth of it. Chosen from measurement so that setup fits and the operation does not.
+		limit   uint64 // fuel; the reserve is a tenth of it
 		defers  bool   // the operation contains a poll site
 		residue string
 	}{
@@ -61,8 +69,8 @@ func TestTypeScriptASingleNativeOperationLongerThanTheReserve(t *testing.T) {
 				engine.WithBackends(engine.WasmtimeLanguages, wt), engine.WithLogger(logger))
 			engine.MeasureInterrupt()
 			_, _, _, _, _, err = e.Execute(ctx, wasmBytes, r.entry, []byte(`{}`))
-			polls, gap, _, _, _ := engine.InterruptStats()
-			t.Logf("%s: polls=%d maxGapFuel=%d (whole run); err=%s", r.entry, polls, gap, firstErrLine(err))
+			polls, gap, _, unwind, unwindFuel := engine.InterruptStats()
+			t.Logf("%s: polls=%d maxGapFuel=%d (whole run) unwind=%s unwindFuel=%d of a %d reserve; err=%s", r.entry, polls, gap, unwind, unwindFuel, min(32*1024*1024, r.limit/10), firstErrLine(err))
 			if err == nil || !strings.Contains(err.Error(), "instruction limit") {
 				t.Fatalf("the operation was not stopped by the instruction limit (it finished, or setup alone used the budget): %v", err)
 			}

@@ -573,6 +573,11 @@ static inline uint8_t to_upper_ascii(uint8_t c) {
 
 #ifdef CLEAT_NATIVE_POLL
 extern int *cleat_sort_abort;
+/* cleat#4182: the comparison raised (an interrupt, or a throwing comparator). A raised comparison answers 0 from then on,
+   so every loop that is driven by comparisons must look, or it scans its whole span on the fuel kept back for the unwind. */
+#define CLEAT_SORT_ABORTED() (cleat_sort_abort && *cleat_sort_abort)
+#else
+#define CLEAT_SORT_ABORTED() 0
 #endif
 static inline void rqsort(void *base, size_t nmemb, size_t size,
             int (*cmp)(const void *, const void *, void *),
@@ -1390,6 +1395,8 @@ static void heapsortx(void *base, size_t nmemb, size_t size, cmp_f cmp, void *op
         n = nmemb * size;
 
         while (i > 0) {
+            if (CLEAT_SORT_ABORTED())
+                return;
             i -= size;
             for (r = i; (c = r * 2 + size) < n; r = c) {
                 if (c < n - size && cmp(basep + c, basep + c + size, opaque) <= 0)
@@ -1400,6 +1407,8 @@ static void heapsortx(void *base, size_t nmemb, size_t size, cmp_f cmp, void *op
             }
         }
         for (i = n - size; i > 0; i -= size) {
+            if (CLEAT_SORT_ABORTED())
+                return;
             swap(basep, basep + i, size);
 
             for (r = 0; (c = r * 2 + size) < i; r = c) {
@@ -1439,18 +1448,16 @@ static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void
     sp++;
 
     while (sp > stack) {
-#ifdef CLEAT_NATIVE_POLL
-        /* cleat#4182: the comparison raised an exception (an interrupt, or a throwing comparator): the rest of the sort
-           is wasted work, and after an interrupt it comes out of the fuel reserved for the unwind. */
-        if (cleat_sort_abort && *cleat_sort_abort)
+        if (CLEAT_SORT_ABORTED())
             return;
-#endif
         sp--;
         ptr = sp->base;
         nmemb = sp->count;
         depth = sp->depth;
 
         while (nmemb > 6) {
+            if (CLEAT_SORT_ABORTED())
+                return;
             if (++depth > 50) {
                 /* depth check to ensure worst case logarithmic time */
                 heapsortx(ptr, nmemb, size, cmp, opaque);
@@ -1467,7 +1474,11 @@ static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void
             gt = nmemb;
             pj = pgt = top = ptr + nmemb * size;
             for (;;) {
+                if (CLEAT_SORT_ABORTED())
+                    return;
                 while (pi < pj && (c = cmp(ptr, pi, opaque)) >= 0) {
+                    if (CLEAT_SORT_ABORTED())
+                        return;
                     if (c == 0) {
                         swap(plt, pi, size);
                         lt++;
@@ -1477,6 +1488,8 @@ static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void
                     pi += size;
                 }
                 while (pi < (pj -= size) && (c = cmp(ptr, pj, opaque)) <= 0) {
+                    if (CLEAT_SORT_ABORTED())
+                        return;
                     if (c == 0) {
                         gt--;
                         pgt -= size;
@@ -1540,6 +1553,8 @@ static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void
         }
         /* Use insertion sort for small fragments */
         for (pi = ptr + size, top = ptr + nmemb * size; pi < top; pi += size) {
+            if (CLEAT_SORT_ABORTED())
+                return;
             for (pj = pi; pj > ptr && cmp(pj - size, pj, opaque) > 0; pj -= size)
                 swap(pj, pj - size, size);
         }

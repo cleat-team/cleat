@@ -151,7 +151,11 @@ fn main() {
     // The sources are copied to OUT_DIR and compiled from there, so cargo cannot see an edit to quickjs/ unless told to.
     println!("cargo:rerun-if-changed=quickjs");
     let shims_off = env::var("CLEAT_SHIMS_OFF").unwrap_or_default();
-    if !shims_off.split(',').any(|n| n == "nativepoll") {
+    // Only the wasm32 build: the handler that answers the poll is installed there alone (cleat-js-plugin lib.rs), and
+    // the counter and the sort-abort pointer are unsynchronised globals, which a native build running several QuickJS
+    // runtimes on several threads would share.
+    let wasm32 = env::var("CARGO_CFG_TARGET_ARCH").map(|a| a == "wasm32").unwrap_or(false);
+    if wasm32 && !shims_off.split(',').any(|n| n == "nativepoll") {
         defines.push(("CLEAT_NATIVE_POLL".into(), None));
     }
 

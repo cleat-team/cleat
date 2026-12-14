@@ -666,8 +666,8 @@ longest gap measured between two consecutive polls, but a single native operatio
 budget than the margin by itself can still reach the hard trap first, in every SDK. The TypeScript
 guest used to have a second way to lose its defers, a loop whose work never returned to the
 bytecode loop; since cleat#4182 its QuickJS counts native work and polls on that count, so the
-limit there is the same single operation and nothing else (`packages/cleat-ts/DIVERGENCES.md` D1
-has the measurements). An SDK that relies on deferred cleanup should poll often enough that its
+limit there is the same single operation and nothing else, which includes releasing a graph of
+tens of thousands of objects at once (`packages/cleat-ts/DIVERGENCES.md` D1 has the measurements). An SDK that relies on deferred cleanup should poll often enough that its
 own loops stay well inside the margin.
 
 **It is answered `0` for the whole of a deferred drain**, so a drain can never be interrupted by

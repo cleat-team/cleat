@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cleat-team/cleat/engine"
 )
@@ -20,9 +19,8 @@ import (
 // interrupt poll, so the hard trap ended it and its defers were lost (DIVERGENCES.md D1). QuickJS now counts native work
 // and polls on it (crates/cleat-js-plugin/vendor/rquickjs-sys/CLEAT-PATCH.md).
 //
-// EVERY ROW IS POSITIVE. There is no table of shapes that still lose their defers: the one residue is a SINGLE native
-// operation that is longer than the reserve by itself, and it is pinned by typescript_defer_kill_single_op_test.go, not
-// here, because it is not an endless shape.
+// EVERY ROW IS POSITIVE EXCEPT the ones in fuelResidue (interrupt_shapes.go), which are asserted to lose their defers on the
+// fuel arm and say why. A single native operation longer than the reserve is pinned by typescript_defer_kill_single_op_test.go.
 //
 // Each row asserts that the loop was REACHED (probe/loop is in the caller's record), so a shape whose setup used up the
 // budget reads as a sizing failure and not as a pass, and that the defer ran after it.
@@ -67,16 +65,16 @@ func TestTypeScriptAKilledWorkflowRunsItsDefersInEveryEndlessShape(t *testing.T)
 
 	arms := []struct {
 		name string
-		opts func(logger *slog.Logger) []engine.WasmtimeOption
+		opts func(logger *slog.Logger, b shapeBudget) []engine.WasmtimeOption
 		want string
 	}{
-		{"fuel", func(l *slog.Logger) []engine.WasmtimeOption {
-			// A 32M reserve: min(32M, limit/10). 400M, because several shapes build a large input before their loop.
-			return []engine.WasmtimeOption{engine.WithWasmtimeInstructionLimit(400_000_000), engine.WithWasmtimeLogger(l)}
+		{"fuel", func(l *slog.Logger, b shapeBudget) []engine.WasmtimeOption {
+			// Default 400M: a 32M reserve (min(32M, limit/10)). Several shapes build a large input before their loop.
+			return []engine.WasmtimeOption{engine.WithWasmtimeInstructionLimit(b.fuel), engine.WithWasmtimeLogger(l)}
 		}, "instruction limit"},
-		{"epoch", func(l *slog.Logger) []engine.WasmtimeOption {
+		{"epoch", func(l *slog.Logger, b shapeBudget) []engine.WasmtimeOption {
 			// No instruction limit: the epoch fence is the kill, with its 120 ms reserve floor.
-			return []engine.WasmtimeOption{engine.WithWasmtimeExecutionTimeout(800 * time.Millisecond), engine.WithWasmtimeLogger(l)}
+			return []engine.WasmtimeOption{engine.WithWasmtimeExecutionTimeout(b.epoch), engine.WithWasmtimeLogger(l)}
 		}, ""},
 	}
 	for _, shape := range interruptShapes {
@@ -90,11 +88,11 @@ func TestTypeScriptAKilledWorkflowRunsItsDefersInEveryEndlessShape(t *testing.T)
 				t.Cleanup(func() { _ = rt.Close(ctx) })
 				var logs strings.Builder
 				logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-				wt, err := engine.NewWasmtimeBackend(ctx, arm.opts(logger)...)
+				wt, err := engine.NewWasmtimeBackend(ctx, arm.opts(logger, budgetFor(shape))...)
 				if err != nil {
 					t.Fatalf("engine.NewWasmtimeBackend: %v", err)
 				}
-				caller := &recordingCaller{}
+				caller := &loopMarkingCaller{}
 				e := engine.NewEngine(rt, caller,
 					engine.WithWorkflowID("wf-kill-shape-"+shape),
 					engine.WithDefName(shape),
@@ -105,7 +103,19 @@ func TestTypeScriptAKilledWorkflowRunsItsDefersInEveryEndlessShape(t *testing.T)
 				engine.MeasureInterrupt()
 				_, _, _, _, _, err = e.Execute(ctx, wasmBytes, shape, []byte(`{}`))
 				dp, dg, dt, _, _ := engine.InterruptStats()
-				t.Logf("%s/%s: polls=%d maxGapFuel=%d maxGapTime=%s (whole run, setup included)", shape, arm.name, dp, dg, dt)
+				t.Logf("%s/%s: polls=%d maxGapFuel=%d maxGapTime=%s (from probe/loop on; the leading interval is censored)", shape, arm.name, dp, dg, dt)
+				residue, isResidue := fuelResidue[shape]
+				isResidue = isResidue && arm.name == "fuel"
+				if isResidue {
+					if err == nil || !strings.Contains(err.Error(), arm.want) {
+						t.Fatalf("the residue row was not stopped by the %q kill: %v", arm.want, err)
+					}
+					got := caller.snapshot()
+					if want := []string{"probe/loop"}; !reflect.DeepEqual(got, want) {
+						t.Fatalf("the residue changed: recorded %v, want %v.\n\nIf inventory/cleanup is there, %q no longer holds: that is an improvement, not a breakage. Update this test (fuelResidue in interrupt_shapes.go), DIVERGENCES.md D1 and the limit paragraph in ABI.md.", got, want, residue)
+					}
+					return
+				}
 				if arm.name == "fuel" && dg > engine.DefaultWasmtimeInterruptMarginFuel/2 {
 					// A gap longer than the reserve passes only by the phase of the poll against the kill. Half the reserve
 					// is the bound, so that a pass is not luck.
