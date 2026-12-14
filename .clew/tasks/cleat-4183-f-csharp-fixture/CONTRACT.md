@@ -13,7 +13,7 @@ Base: `develop` with `cleat-4183-a-rule-go-harness` merged. The PR targets `deve
 
 **Predicted: no SDK change.**
 
-**O1 applies to C# as well.** `HostCalls.AwaitChild`'s own summary says the answer is empty "inside a defer segment or the guest's own defer drain" (`stopAtPendingChildAwait`). That case is outside the rule. The PR body names it and links ABI.md §2.10c, and never reports C# as conforming "for every suspension".
+**O1 applies to C# as well.** `HostCalls.AwaitChild`'s own summary says the answer is empty "inside a defer segment or the guest's own defer drain" (`stopAtPendingChildAwait`). That case is outside the rule. The PR body names it and links ABI.md §2.10c, and never reports C# as conforming "for every suspension". **What C#'s wake does in that case is UNMEASURED.** The cleat#4537 measurement ran a Python component, so the PR body cites it as Python's, never as C#'s. F does not measure it.
 
 ## Deliver
 
@@ -24,6 +24,9 @@ Base: `develop` with `cleat-4183-a-rule-go-harness` merged. The PR targets `deve
    - It copies `deferSuspensionWantH/G1/G2/Reason/Result` verbatim from `engine/defer_suspension_rule_test.go`, with the `// keep in sync` comment.
    - The csharp-tier2 job runs all of `./tests/csharp/...` and requires every listed top-level test to pass. Confirm that with `-list`, and meet the completion gate in that job.
 3. **The baseline is a run of the unchanged SDK**, locally or through CI's run of the test-only first commit (see *Measure before you change*).
+   - **If the baseline comes from CI, the arm observations come from the report artifact, not the console.** The `C# Tier 2 (Linux x86_64)` job prints aggregate counts, and its failure summary names only failing tests. So the baseline is the `"Action":"output"` records of `TestCSharpDeferSuspensionRule` in that run's `csharp-tier2-report-<sha>` artifact, decoded as *Accepted CI evidence* specifies. The same artifact's `run`/`pass` records are the completion-gate evidence.
+   - Record the run id, job, artifact name, head SHA and tested SHA for each run used.
+   - The error path (READ, `EntryHost.cs` ~l.101: `Drain(propagateSuspend: true)`, `Outcome.Suspended()`) is not exercised by the fixture. Say so in the PR body.
 4. If the measurement disagrees with the prediction, fix `DeferTable.cs` or `EntryHost.cs`, and add a changelog fragment. Otherwise put `no-changelog: semantics pinned, no behaviour change` in the PR body.
 5. Rewrite any comment in `DeferTable.cs` that describes another SDK's drain, so it cites ABI.md §2.10c. In `packages/cleat-csharp/README.md`, the defer paragraph (~line 137) gets one sentence linking §2.10c.
 6. **Mutation:** flip `propagateSuspend` on each path in turn. Each flip must turn its arm red.
@@ -53,7 +56,9 @@ Base: `develop` with `cleat-4183-a-rule-go-harness` merged. The PR targets `deve
 A defer body **suspends**, for this rule, when one of its calls is answered with a suspension **and the SDK's suspension signal ends the body**. The signal can propagate out of the body: Go's `SuspendSentinel` panic, Java's `SuspendSignal`, Python's `SuspendSentinel`, C#'s suspension exception, a Rust body returning `Err(CallError::Suspended)`, or (in a host drain, after `cleat-4183-b-typescript-host-drain`) TypeScript's `SuspendSignal` rejection. Or the body can never resume: TypeScript's never-settling promise in a guest drain. **The trigger is the signal reaching the drain loop, not the host recording a suspension.** The two can differ, and where they do, the case is outside the rule:
 
 - **O1. A wait that the engine answers with a value inside a drain.** On a component guest (Python, C#), an await on a pending child inside a defer segment, or inside the guest's own drain, is answered with an empty value rather than a stop. That is `engine/component_callbacks.go` `stopAtPendingChildAwait` (cleat#3429), read from the code at `6bb0c9b5`. No signal reaches the drain.
-  - In a **guest** drain, the later bodies then run, and the engine lets their calls through (`guestDrainIsExempt`, because the drain began before the suspension). They are recorded behind the pending await. `engine/a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go` measured them running again on the wake (cleat#4537: ops `[B A]`, the chain broken).
+  - In a **guest** drain, the later bodies then run, and the engine lets their calls through (`guestDrainIsExempt`, because the drain began before the suspension). They are recorded behind the pending await.
+  - **What the wake does with them is MEASURED for Python only.** `engine/a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go` runs a **Python** component, and measured them running again on the wake (cleat#4537: ops `[B A]`, the chain broken).
+  - **For C#, the wake outcome is UNMEASURED.** That C# is in O1 at all is READ from the code: the engine callback is shared by every component (`stopAtPendingChildAwait`), and C#'s `HostCalls.AwaitChild` (`packages/cleat-csharp/src/Bindings/HostCalls.Children.cs`) passes the host's answer through. No test runs a C# component through this case, and no child of this task adds one. Never write the #4537 result as a C# measurement.
   - In a **host** drain, the awaiting body itself runs on past its wait.
   - This is a **known departure from the rule's purpose**, tracked by cleat#4537 and produced by the engine, not by an SDK's drain loop. It is pinned by no fixture here. No conformance cell marks it ✓, and this task does not change it, because the engine is out of scope.
 - **O2. A body that handles its own suspension** (catches the signal, or discards Rust's `Err`). What that body does next is its SDK's existing **in-body** behaviour, and this task leaves it unchanged:
@@ -67,6 +72,8 @@ A defer body **suspends**, for this rule, when one of its calls is answered with
 ### R1 and R2
 
 - **R1 — a drain the GUEST runs stops at the first body that suspends.** This is the SDK's own entry wrapper, running after the workflow body returned or threw, in an ordinary segment.
+  - **Both paths are R1.** A drain the wrapper runs after the body THREW is a guest drain too: it stops at the suspending body and the segment returns the **suspension**, not the body's error. The error is reported on the wake, when the replayed body throws it again. Read at `6bb0c9b5`, Go, Python and C# do this. Java's generated error handlers did not: they drained through the host's entry, which swallowed the suspension. `cleat-4183-d-java-host-drain` owns that.
+  - The fixture's body RETURNS, so it exercises only the first path. A conformance cell says which path it measured.
   - No later body runs in that segment, none of their calls reaches the host, and the segment returns the suspension.
   - On resume, the replay re-registers the table and the suspending body continues past its wait. The later bodies run after it, in LIFO order, once each.
 - **R2 — a drain the HOST runs continues past a body that suspends.** This is `__cleat_run_deferred` on a core module, or WIT `run-deferred` on a component: a defer segment, or after a kill.
@@ -79,7 +86,7 @@ A defer body **suspends**, for this rule, when one of its calls is answered with
   - it records the later bodies' calls behind a wait the suspending body has not finished;
   - it runs an older body's cleanup while a newer body is still mid-wait. That breaks LIFO, because a defer releases what the one registered before it acquired.
 
-  What the wake does with those calls depends on the wait. For an await on a child, which records a pending row, cleat#4537's test measured the calls running again. That test is evidence for the **mechanism**, through O1; it is not a measurement of this fixture. **A sleep records no event**: `DurableSleep` is served by the clock on replay. So #4537 does not predict the sleep case. **The sleep case is measured by arms G1 and G2 against the Rust SDK before its change.** `cleat-4183-c-rust-guest-drain` records that measurement, and `cleat-4183-g-record-measured-conformance` writes it into ABI.md. Until then, ABI.md says UNMEASURED for it.
+  What the wake does with those calls depends on the wait. For an await on a child, which records a pending row, cleat#4537's test measured the calls running again, **on a Python component** (C#: UNMEASURED). That test is evidence for the **mechanism**, through O1; it is not a measurement of this fixture. **A sleep records no event**: `DurableSleep` is served by the clock on replay. So #4537 does not predict the sleep case. **The sleep case is measured by arms G1 and G2 against the Rust SDK before its change.** `cleat-4183-c-rust-guest-drain` records that measurement, and `cleat-4183-g-record-measured-conformance` writes it into ABI.md. Until then, ABI.md says UNMEASURED for it.
 - **R2, continue.** Stopping consumes cleanup that nothing will run, because the table has already been taken (IMPROVEMENT-PLAN 3.81). The drain runs under the bounded defer budget (`runGuestDefersAfterSuspend` and `AfterKill`, `DefaultWasmtimeDeferBudget`). So continuing spends more of a budget that is already bounded, not an unbounded one.
 - **Python and C# already implement this split, read from the code:** `run_deferred(propagate_suspend=…)` in Python and `DeferTable.Drain(propagateSuspend)` in C#.
 
@@ -119,11 +126,22 @@ Every test that holds the rule has `DeferSuspensionRule` in its name, so `go tes
 
 ## Measure before you change: a completion gate, not advice
 
-1. **The first commit is the fixture and the test only, with the SDK unchanged.** Run it locally. If the toolchain is not available locally, **push that commit to the PR before the behaviour change** and let CI run it. CI's log for that commit is then the baseline: the run id, the job name, and each arm's logged observation line. **A local skip is not a baseline, and a behaviour change is not pushed until a baseline exists.** In the PR body, give the baseline per arm as **MEASURED**, with the date and the command or the run id.
+1. **The first commit is the fixture and the test only, with the SDK unchanged.** Run it locally. If the toolchain is not available locally, **push that commit to the PR before the behaviour change** and let CI run it. CI's evidence for that commit is then the baseline: the run id, the job name, and each arm's logged observation line, taken from the console or from the job's report artifact (see **Accepted CI evidence** below). **A local skip is not a baseline, and a behaviour change is not pushed until a baseline exists.** In the PR body, give the baseline per arm as **MEASURED**, with the date and the command or the run id.
 2. **If the baseline disagrees with the prediction, the measurement wins.** Change what the rule needs, and say so under Deviations. If the SDK cannot satisfy the rule without an engine change, stop and report it as a finding. Do not change the engine.
-3. **Completion gate.** The child is not done until, on the PR's final head, its `…DeferSuspensionRule` test is **RUN and PASS, not SKIP, in a named CI job**. Quote the `=== RUN` and `--- PASS` lines from that job's log, and show that `go test -list` with that job's `-run` pattern lists the test.
+3. **Completion gate.** The child is not done until, on the PR's final head, its `…DeferSuspensionRule` test is **RUN and PASS, not SKIP, in a named CI job**. Quote the test's RUN and PASS records (see **Accepted CI evidence**), and show that `go test -list` with that job's `-run` pattern lists the test.
    - If no job selects the test, or a job skips it, the owning child closes the gap in its own PR: a selector, a toolchain step, or a skip-ledger fragment for a job where the skip is environmental while another job runs the test. The workflow file then joins its Files list for that purpose only, and it rebases if a sibling touched the same file.
    - Otherwise it stops and reports BLOCKED. **A child never merges with an unselected or skipped guard recorded as a "finding".**
+4. **Accepted CI evidence: the console, or the job's report artifact. Record which.**
+   - Some jobs print per-test lines (`=== RUN`, `--- PASS`, `t.Log` output) to the console. **The tier-2 TypeScript and C# jobs do not.** They write `go test -json` to a file and upload it. Their console shows aggregate counts only, and the C# failure summary names only failing tests. So for those jobs, the evidence is the matching run's **report artifact** (read at `6bb0c9b5`):
+     - TypeScript: workflow `TypeScript Tier 2` (`.github/workflows/typescript-tier2.yml`), job `TypeScript Tier 2 (Linux x86_64)`, artifact `typescript-tier2-postgres-report-<sha>`.
+     - C#: workflow `C# Tier 2` (`.github/workflows/csharp-tier2.yml`), job `C# Tier 2 (Linux x86_64)`, artifact `csharp-tier2-report-<sha>`.
+     - Any other job that writes a `-json` report may be evidenced the same way.
+   - Fetch it with `gh run download <run-id> -n <artifact-name> -D "$TMPDIR/<dir>"`. Read it with a JSON decoder, never a line grep (`Output` strings contain quotes).
+   - **The records that count:**
+     - the test's `"Action":"run"` and `"Action":"pass"` records, each carrying its `"Test"` name, with no `"Action":"skip"` or `"Action":"fail"` for that test, and no package-level `"Action":"fail"` (no `"Test"` field) for its package. `go test -json` names a TEST's start `run`; `start` is the PACKAGE's start record, and does not show that a test ran;
+     - for a baseline, the `"Action":"output"` records of that test carrying each arm's observation line.
+   - **Record in the PR body, for each run used:** the run id, the workflow and job name, the artifact name (or "console"), the PR head SHA, and the SHA the run tested. On a `pull_request` run, `github.sha` (the artifact name's suffix) is the MERGE commit, not the head, so give both, from `gh run view <run-id> --json headSha,event` and the artifact name. Quote the decoded records.
+   - That record is what `cleat-4183-g-record-measured-conformance` re-verifies, by run id, without a workflow change. No child changes a workflow to make its evidence printable.
 
 ## Rules every child follows (CLAUDE.md, "Rules every PR follows")
 
