@@ -377,15 +377,26 @@ func _cleatRegisterDefer(deferID string, fn func()) {
 // a defer that panics would otherwise be retried by any later caller.
 //
 // A panic in one defer does not stop the others and does not disturb the
-// workflow's own result, which is already decided by the time this runs --
-// except for cleat.SuspendSentinel, which is not an error. That one must reach
-// the entry point wrapper so the segment suspends; swallowing it would
-// complete a workflow the host has already recorded as suspended.
+// workflow's own result, which is already decided by the time this runs.
+// cleat.SuspendSentinel is not an error, and what happens to it depends on
+// WHO runs the drain (ABI.md section 2.10c, cleat#4183):
+//
+//   - propagateSuspend true: the entry point wrapper's drain (R1). The sentinel
+//     leaves through the panic below, so the drain stops at the first body that
+//     suspends and the segment suspends; swallowing it would complete a
+//     workflow the host has already recorded as suspended. On the wake the
+//     replay finishes the suspending body and then runs the rest.
+//   - propagateSuspend false: the host's drain, __cleat_run_deferred (R2). The
+//     sentinel is recovered for that body and the loop moves on. Nothing resumes
+//     a host drain, and the table was taken before the first body ran, so
+//     stopping consumed cleanup that nothing would run. The suspending body's
+//     own work after its wait is not done (the R2 residue).
+//
 // The count it returns is best-effort and exists for the host's log line, not
-// for control flow: a SuspendSentinel leaves through the panic above, so the
-// caller sees no value at all in that case. The evidence that a defer really
-// ran is the host calls it made, never this number.
-func _cleatRunDeferred() (ran int) {
+// for control flow: with propagateSuspend true a SuspendSentinel leaves through
+// the panic below, so the caller sees no value at all in that case. The
+// evidence that a defer really ran is the host calls it made, never this number.
+func _cleatRunDeferred(propagateSuspend bool) (ran int) {
 	ids := _cleatDeferIDs
 	_cleatDeferIDs = nil
 
@@ -422,7 +433,7 @@ func _cleatRunDeferred() (ran int) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					if _, ok := r.(cleat.SuspendSentinel); ok {
+					if _, ok := r.(cleat.SuspendSentinel); ok && propagateSuspend {
 						panic(r)
 					}
 				}
@@ -436,7 +447,7 @@ func _cleatRunDeferred() (ran int) {
 
 `
 
-// writeRunDeferred emits the call to _cleatRunDeferred that both entry point
+// writeRunDeferred emits the call to _cleatRunDeferred(true) that both entry point
 // wrappers make once the entry point has finished.
 //
 // It runs on the error path as well as the success path -- a defer is for
@@ -444,8 +455,9 @@ func _cleatRunDeferred() (ran int) {
 // not on suspension, and it runs BEFORE the result is reported to the host, so
 // anything a defer records lands inside the segment that ran it.
 //
-// A defer that suspends turns the whole segment into a suspension. Its result
-// is discarded, which is correct: the entry point will run again on resume and
+// A defer that suspends turns the whole segment into a suspension, and the
+// drain stops at that body (R1, ABI.md section 2.10c). Its result is
+// discarded, which is correct: the entry point will run again on resume and
 // produce it again.
 func writeRunDeferred(buf *bytes.Buffer, indent string) {
 	w := func(s string) { buf.WriteString(indent + s + "\n") }
@@ -458,7 +470,7 @@ func writeRunDeferred(buf *bytes.Buffer, indent string) {
 	w("\t\t\t\t}")
 	w("\t\t\t}")
 	w("\t\t}()")
-	w("\t\t_cleatRunDeferred()")
+	w("\t\t_cleatRunDeferred(true)")
 	w("\t}()")
 	w("}")
 	buf.WriteString("\n")
@@ -867,19 +879,19 @@ const deferRunnerExportSource = `
 // ToSnakeCase of an EXPORTED Go identifier, so they always begin with a
 // lowercase letter; no entry point can produce a leading underscore.
 //
-// Every panic is swallowed here, INCLUDING cleat.SuspendSentinel, which is the
-// one _cleatRunDeferred deliberately lets through. That is right for this
-// caller and wrong for the other one: the entry point wrapper needs the
-// sentinel so its segment suspends, but a workflow reached through this export
-// is already dead and has no segment left to suspend. Letting it out would
-// turn the host's cleanup call into a trap.
+// Every panic is swallowed here, INCLUDING cleat.SuspendSentinel. The caller
+// is a defer segment or a workflow that is already dead, and either way no
+// segment is left to suspend. It passes false, so the drain continues past a
+// body that suspends (R2, ABI.md section 2.10c, cleat#4183): before that
+// change it stopped at the first such body and the later bodies were consumed
+// unrun, because the table had already been taken.
 //
 //go:wasmexport __cleat_run_deferred
 func __cleat_run_deferred() (ran int64) {
 	defer func() {
 		_ = recover()
 	}()
-	ran = int64(_cleatRunDeferred())
+	ran = int64(_cleatRunDeferred(false))
 	return ran
 }
 `
