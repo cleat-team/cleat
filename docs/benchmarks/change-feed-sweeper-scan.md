@@ -529,7 +529,7 @@ scan the build performs does. No migration ships, so these are recorded for whoe
 
 ```sh
 # one PostgreSQL 16.14 container, ephemeral host port
-NAME=cleat-4740-measure-$RANDOM
+NAME="cleat-4740-measure-$$-$(date +%s)"
 docker run --rm -d --name "$NAME" -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=cleat -p 127.0.0.1::5432 \
   mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
 PORT=$(docker port "$NAME" 5432/tcp | sed 's/.*://')
@@ -555,7 +555,7 @@ shape), and `real` is Stage 1's id.
 # deleted only after `docker ps -a` has SUCCEEDED and shown the name absent; on a failed listing or a surviving
 # container the record is kept and the recipe exits non-zero, whatever the test's own status was.
 (
-NAME=cleat-5018-lossy-$$-$RANDOM
+NAME="cleat-5018-lossy-$$-$(date +%s)"
 REC="${TMPDIR:-/tmp}/$NAME.record"
 echo "$NAME" > "$REC" || exit 1
 cleanup() {
