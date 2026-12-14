@@ -214,15 +214,19 @@ func TestTenantScaleBurstSQLServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			snap := func() map[int]int64 {
-				rows, err := c.QueryContext(ctx, `SELECT c.session_id, c.num_reads FROM sys.dm_exec_connections c JOIN sys.dm_exec_sessions s ON s.session_id = c.session_id WHERE s.is_user_process = 1 AND s.database_id = DB_ID() AND c.session_id <> @@SPID`)
+			// A connection is keyed by its identity (session id and connect time), not by session_id alone:
+			// SQL Server reuses session ids, so a replacement could otherwise subtract the old connection's
+			// count from its own. Connections that close before the ending snapshot cannot be seen there and are
+			// reported as churn (gone_before_end), not counted in the deltas.
+			snap := func() map[string]int64 {
+				rows, err := c.QueryContext(ctx, `SELECT CAST(c.session_id AS varchar(20)) + '|' + CONVERT(varchar(30), c.connect_time, 126), c.num_reads FROM sys.dm_exec_connections c JOIN sys.dm_exec_sessions s ON s.session_id = c.session_id WHERE s.is_user_process = 1 AND s.database_id = DB_ID() AND c.session_id <> @@SPID`)
 				if err != nil {
 					t.Fatalf("reading dm_exec_connections: %v", err)
 				}
 				defer rows.Close()
-				m := map[int]int64{}
+				m := map[string]int64{}
 				for rows.Next() {
-					var id int
+					var id string
 					var n int64
 					if err := rows.Scan(&id, &n); err != nil {
 						t.Fatal(err)
@@ -238,8 +242,14 @@ func TestTenantScaleBurstSQLServer(t *testing.T) {
 			after := snap()
 			var deltas []int64
 			var sum int64
+			gone := 0
+			for id := range before {
+				if _, ok := after[id]; !ok {
+					gone++
+				}
+			}
 			for id, n := range after {
-				d := n - before[id] // a session that did not exist before the pass started from 0
+				d := n - before[id] // a connection not present before the pass started from 0
 				if d > 0 {
 					deltas = append(deltas, d)
 					sum += d
@@ -251,7 +261,8 @@ func TestTenantScaleBurstSQLServer(t *testing.T) {
 				mx, p50 = deltas[len(deltas)-1], deltas[len(deltas)/2]
 			}
 			return []any{"method=dm_exec_connections.num_reads_delta", "sessions_before=" + strconv.Itoa(len(before)), "sessions_after=" + strconv.Itoa(len(after)),
-				"connections_with_requests=" + strconv.Itoa(len(deltas)), "max_reads_one_connection=" + fmt.Sprint(mx),
+				"connections_captured_with_positive_delta=" + strconv.Itoa(len(deltas)), "connections_gone_before_end=" + strconv.Itoa(gone),
+				"max_reads_one_connection=" + fmt.Sprint(mx),
 				"p50_reads_among_those=" + fmt.Sprint(p50), "sum_reads=" + fmt.Sprint(sum), "batch_counter_delta=" + fmt.Sprint(b1-b0)}
 		},
 	})
