@@ -92,9 +92,10 @@ client. A generated-client run of the same scenarios would measure that path.
   streaming, updates, promises, pagination, and operator/admin routes remain
   unmeasured here. Each needs an HTTP scenario with an assertion for its
   observable behavior.
-- Capability tags and the conformance report are deferred to #4946. Track the
-  capability-to-test mapping and dialect evidence in the
-  [tier capability design](../../docs/design/tier-capabilities.md).
+- Capability tags are in `capabilitytags/tags.yaml`, and `cleat conformance-report`
+  reads a `go test -json` run of this package against a capability form (see
+  [tier capability design](../../docs/design/tier-capabilities.md) §10.1). Most ids are
+  `unmeasured` until a scenario carries them.
 - The GitHub CI result for these scenarios is unmeasured until the three-dialect
   **Contract Suite** job reports on this change.
 

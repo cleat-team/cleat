@@ -58,7 +58,7 @@ import (
 // this map against that line, so listing it here alone would fail them. Adding
 // it means adding it to both; that is a separate change.
 var preSwitchCommands = map[string][]string{
-	"cleat": {"init", "capability-check", "version"}, // cmd/cleat/main.go, above `switch command`
+	"cleat": {"init", "capability-check", "conformance-report", "version"}, // cmd/cleat/main.go, above `switch command`
 }
 
 // docBaseline records `<binary> <subcommand>` pairs that appear in a document
