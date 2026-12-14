@@ -334,7 +334,10 @@ func (c *workerClient) do(ctx context.Context, method string, segs []string, bod
 		return fmt.Errorf("could not reach the worker at %s: %v", c.baseText(), err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	// Read one byte past the cap so a reply over it is reported, not silently
+	// truncated into a misleading "not the expected JSON" error.
+	const maxReply = 8 << 20
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		msg := ""
 		var e struct {
@@ -348,6 +351,12 @@ func (c *workerClient) do(ctx context.Context, method string, segs []string, bod
 			he.Message = "check the base URL, and that the worker's API address is set"
 		}
 		return he
+	}
+	if readErr != nil {
+		return fmt.Errorf("could not read the worker's reply to %s %s: %v", method, path, readErr)
+	}
+	if len(data) > maxReply {
+		return fmt.Errorf("the worker's reply to %s %s is larger than %d MiB", method, path, maxReply>>20)
 	}
 	if out == nil {
 		return nil

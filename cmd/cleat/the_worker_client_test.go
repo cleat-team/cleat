@@ -128,6 +128,15 @@ func TestAWorkerRedirectIsAnErrorNotFollowed(t *testing.T) {
 	}
 }
 
+func TestAWorkerReplyOverTheLimitIsAnErrorNotATruncatedParse(t *testing.T) {
+	big := `["` + strings.Repeat("a", 9<<20) + `"]`
+	f := newFakeWorker(t, map[string]fakeReply{"GET /api/versions/big": {200, big}})
+	err := versionsOverWorker(context.Background(), testClient(t, f.URL), "big", &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "larger than 8 MiB") {
+		t.Errorf("err = %v, want an explicit size refusal", err)
+	}
+}
+
 func TestVersionsOverAWorkerPrintsDescendingAndNamesTheKeyOn401(t *testing.T) {
 	f := newFakeWorker(t, map[string]fakeReply{
 		"GET /api/versions/orders": {200, `[{"version":1},{"version":3,"disabled_at":"2026-01-01T00:00:00Z"},{"version":2}]`},
