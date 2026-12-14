@@ -2,12 +2,24 @@
 
 Refs #4712, #3552 (item 6, PR 1). Measured 2026-12-14. Nothing in the worker changed.
 
-Every number below is a cell of `idle-pass-burst-and-idle-cost-measured.rows.txt` (this directory), the
-raw `TENANTSCALE|` rows of the two runs that produced it: `run=pg-r1` (PostgreSQL) and `run=ms-r1`
-(SQL Server), each one invocation of one test, N=1,000 then N=10,000, in one container. Nothing here comes
-from any other run. An earlier draft of this note, built on runs whose rows were not kept, was discarded and
-re-measured: its harness skipped the sticky claim, counted the probe's own statements as the worker's, and its
-probe had no baseline that could be believed. Its figures are not carried.
+Every number below is a cell, or a figure derived from cells, of `idle-pass-burst-and-idle-cost-measured.rows.txt`
+(this directory): the raw `TENANTSCALE|` rows of every run made, each labelled `run=`. Which run feeds which
+section is stated where it is used. Two runs are kept only as history: `ms-r1` and `pg-r1` came from an earlier
+revision of the harness and are used for one comparison (the cold pass's wall time, section 1).
+
+**The harness changed between runs, and the rows say which revision made them.** Read this before comparing
+two runs:
+
+| run | harness revision | used for |
+|---|---|---|
+| `pg-r2` | A: a burst window is whole passes for at least 10 s, each control as long as the burst window before it | all PostgreSQL figures |
+| `ms-r2` | A | SQL Server idle rows, statement counts, logins per cycle |
+| `ms-r3` | B: control length fixed from a refresh pass | history: its N=10,000 windows reopened every pool |
+| `ms-r4` | C: windows are exactly 10 s of ticks, fixed control length | history: its N=10,000 burst windows reopened pools |
+| `ms-r5` | D (the committed harness): C, after waiting out the connection lifetime and one refresh pass | SQL Server per-connection, paired windows, warm-pool burst |
+
+PostgreSQL has no per-connection lifetime that matters here, so revision A is the same experiment there; the
+PostgreSQL paired windows were not re-taken under D. That is a deviation, not an equivalence proof.
 
 ## What was run
 
@@ -18,166 +30,267 @@ probe had no baseline that could be believed. Its figures are not carried.
   no real run. Every tenant is empty, so every tick is empty and every pass completes: this is the idle burst
   and the idle cost, not the cost of a pass that finds work.
 - **Databases:** PostgreSQL 17 and SQL Server 2022 (`mcr.microsoft.com/mssql/server:2022-latest`, 9,000 MB
-  memory cap), each one fresh Docker container on a Mac laptop (arm64 host, the SQL Server image under amd64
-  emulation, 10 CPUs and 11.7 GiB visible to Docker). One worker, one database host, the two runs one after the
-  other. Real shipped migrations, the RLS role on PostgreSQL.
+  memory cap), each a fresh Docker container on one Mac laptop (arm64 host, the SQL Server image under amd64
+  emulation, 10 CPUs and 11.7 GiB visible to Docker), one container at a time. PostgreSQL ran with
+  `max_connections=300` and `pg_stat_statements`. One worker, one database host. Real shipped migrations, the RLS
+  role on PostgreSQL. The machine was shared with other work, which is the likely reason the same step varied
+  between runs (below).
 - **Settings:** `--claim-tenants-per-tick` 16 (the default), `--idle-pass-period` 30 s (the default), `--poll`
-  500 ms. N = 1,000 and N = 10,000 registered tenants (the worker lists N + 1).
-- **Counters:** PostgreSQL `pg_stat_statements` calls for the scratch database (counts BEGIN and COMMIT).
-  SQL Server `Batch Requests/sec`, the cumulative counter (instance-wide, nothing else ran on the instance).
-  "Statements" is that counter's delta.
-- **Re-derive** (one test per invocation; a SQL Server run took 750 s here, PostgreSQL 530 s, so the 10-minute
-  default `-timeout` is too short for either with margin):
+  500 ms. N = 1,000 and N = 10,000 registered tenants (the worker lists N + 1). The idle rows use 4 cycles.
+- **Counters:** PostgreSQL `pg_stat_statements` calls for the scratch database (counts BEGIN and COMMIT). SQL
+  Server `Batch Requests/sec`, the cumulative counter, instance-wide with nothing else on the instance.
+  "Statements" is that counter's delta between a pass's start and end. **Counting passes run no probe and no
+  sampler**, so the delta is the worker's, plus at most one or two batches from the counter reads at the two
+  endpoints. `Logins/sec` is read the same way.
+- **Re-derive.** One test per invocation; both databases are made by the invocation and dropped by it, and the
+  test sweeps and drops nothing else (PostgreSQL: `testutil.ScratchDatabase`, which fails if its `CREATE
+  DATABASE` does; SQL Server: `mssqlHBRigWith(..., false)`, which fails rather than drop an existing database of
+  its name). Set only the variable of the dialect under test: the scratch database and the statistics read both
+  go through `testutil.PostgresTestDSN`.
 
-      TENANTSCALE_RUN=<label> TENANTSCALE_OUT=<file> TENANTSCALE_N=1000,10000 \
+      SUF="$$-$(date +%s)"
+      # SQL Server (wait for "SQL Server is now ready for client connections" in the logs)
+      docker run -d --name cleat4712-ms-$SUF --platform linux/amd64 -e ACCEPT_EULA=Y \
+        -e MSSQL_SA_PASSWORD='Cleat4712Pass!' -e MSSQL_MEMORY_LIMIT_MB=9000 \
+        -p 127.0.0.1::1433 mcr.microsoft.com/mssql/server:2022-latest
+      MP=$(docker port cleat4712-ms-$SUF 1433 | cut -d: -f2)
+      export CLEAT_TEST_MSSQL="sqlserver://sa:Cleat4712Pass!@127.0.0.1:$MP?database=master"
+      TENANTSCALE_RUN=ms TENANTSCALE_OUT=/tmp/rows.txt TENANTSCALE_N=1000,10000 TENANTSCALE_PASSES=4 \
         go test -tags tenantscale ./cmd/cleat-worker/ -run TestTenantScaleBurstSQLServer -count=1 -v -timeout 90m
+      docker rm -f -v cleat4712-ms-$SUF
 
-  with `CLEAT_TEST_MSSQL` set, or `-run TestTenantScaleBurstPostgres` with `CLEAT_TEST_DB`/`CLEAT_TEST_POSTGRES`
-  set and `pg_stat_statements` loaded and created. `TENANTSCALE_SKIP_BURST=1` runs only the idle rows. The
-  SQL Server scratch database is named per invocation (process id and clock), so two invocations on one
-  endpoint do not drop each other's database.
-- **Not guaranteed:** a harness guard was not mutated; this is a measurement harness, not a test of a
-  property. The one control it carries is the probe's known-positive, below.
+      # PostgreSQL
+      docker run -d --name cleat4712-pg-$SUF -e POSTGRES_PASSWORD=cleat4712pass -p 127.0.0.1::5432 \
+        postgres:17 -c shared_preload_libraries=pg_stat_statements -c max_connections=300
+      PP=$(docker port cleat4712-pg-$SUF 5432 | cut -d: -f2)
+      docker exec cleat4712-pg-$SUF psql -U postgres -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+      export CLEAT_TEST_POSTGRES="postgres://postgres:cleat4712pass@127.0.0.1:$PP/postgres?sslmode=disable"
+      TENANTSCALE_RUN=pg TENANTSCALE_OUT=/tmp/rows.txt TENANTSCALE_N=1000,10000 TENANTSCALE_PASSES=4 \
+        go test -tags tenantscale ./cmd/cleat-worker/ -run TestTenantScaleBurstPostgres -count=1 -v -timeout 90m
+      docker rm -f -v cleat4712-pg-$SUF
+
+  `TENANTSCALE_SKIP_IDLE=1` runs only the burst rows; `TENANTSCALE_SKIP_BURST=1` only the idle rows. A full SQL
+  Server run took 2,540 s (`ms-r2`), 1,045 s without the idle rows (`ms-r5`); PostgreSQL 1,163 s. The default
+  10-minute `-timeout` is too short for any of them.
+- **Not guaranteed:** no harness guard was mutated; this is a measurement harness, not a test of a property.
+  Its controls are the known-positive window and `logins_in_window`/`pools_warm`, both below.
 
 ## 1. The burst
 
-Three warm passes per row; the range is across them. "Statements" are the worker's: the counter's delta minus
-one statement per probe call and per session sample (`instrument_statements`). That subtraction is a lower
-bound on what the instruments added, because the own-pool probe's `QueueDepth` read is several statements on
-PostgreSQL, so the net figures below are an **upper bound** on the worker's statements. The cleaner figures are
-the statements per visit in section 2, from a window with no instrument running.
+### What one pass does: counts and wall time
+
+Three warm passes per run, nothing else running. The range is across the runs that report it (SQL Server:
+`ms-r2` to `ms-r5`, twelve passes per N; PostgreSQL: `pg-r2`, three).
 
 | | PostgreSQL N=1,000 | PostgreSQL N=10,000 | SQL Server N=1,000 | SQL Server N=10,000 |
 |---|---|---|---|---|
 | ticks in a pass (no sleep) | 63 | 626 | 63 | 626 |
-| wall for one pass (warm) | 1.24-1.39 s | 13.6-13.9 s | 1.67-1.90 s | 34.0-38.6 s |
-| statements in a pass (net, upper bound) | 4,531-4,551 | 45,242-45,273 | 5,805-5,850 | 60,471-61,230 |
-| statements per second (net) | 3,284-3,654 | 3,267-3,316 | 3,073-3,481 | 1,588-1,776 |
-| one tick, p50 / p95 / max | 19-21 / 21-27 / 22-59 ms | 21-22 / 23-26 / 35-60 ms | 25-29 / 29-35 / 36-41 ms | 47-50 / 84-107 / 313-394 ms |
-| sessions on the database at the peak | 6 | 9 | 1,006 | 9,987-10,009 |
-| most requests running at once (sampled every 250 ms, includes the two probes) | 0 | 1 | 0 | 2 |
-| cold first pass (opens the tenant pools) | 1.2 s | 12.9 s | 4.6 s | 61.2 s |
+| statements in a pass | 4,355-4,359 | 43,338-43,342 | 5,497-5,502 | 54,773-54,926 |
+| statements per tenant visit | 4.35 | 4.33 | 5.49-5.50 | 5.48-5.49 |
+| wall for one pass | 1.3-1.4 s | 18.9-19.2 s | 1.5-1.9 s | 32.6-53.2 s |
+| statements per second | 3,084-3,302 | 2,257-2,297 | 2,970-3,590 | 1,031-1,682 |
+| one tick, p50 | 20-21 ms | 22-23 ms | 23-28 ms | 46-56 ms |
+| one tick, max | 22-68 ms | 148-154 ms | 29-90 ms | 219-4,933 ms |
+| cold first pass (opens the tenant pools) | 1.0 s | 16.6 s | 9.6-13.5 s | 101-203 s |
 
-**Per connection or aggregate?** These are the **worker's aggregate** statements, and on SQL Server they spread
-over about N sessions (one pool per tenant). They are not one connection's rate by measurement. What supports
-"one statement stream at a time" is that `claimGeneral` visits tenants one after another, and the sampler never
-saw more than 2 requests running (the probes are 2 of them). That is a sample every 250 ms, so a burst of
-concurrency between samples is UNMEASURED. Read the rate as "the worker, serially".
+Time moves between runs on this machine, and that is measured here and not a guess: the SQL Server cold pass at
+N=10,000 took 61 s in `ms-r1` and 203 s, 140 s, 105 s and 101 s in `ms-r2` to `ms-r5`; the PostgreSQL warm pass
+at N=10,000 took 13.6-13.9 s in `pg-r1` and 18.9-19.2 s in `pg-r2`. Treat every wall time and rate as one
+machine on one afternoon. The statement counts do not move (a spread of 5 at N=1,000 and 150 at N=10,000 over
+twelve SQL Server passes), and are what the issue's estimate should be tested against.
 
-**Effect on other work.** Two probes run every 20 ms: `SELECT 1` on a pool of its own, and
-`QueueDepth` on the worker's **own store pool** (the pool the other loops share; it is the memory controller's
-queue-depth read). A 2 s warm-up is discarded, a 10 s baseline with no burst is taken, then a **known-positive**:
-12 concurrent CPU-bound queries on a third pool for 10 s, to show the probes can see contention, then the three
-burst passes. Failed calls are counted (`err`, 0 in every window here).
+### One connection or many
 
-| | window | other pool p50 / p99 / max (us) | own pool p50 / p99 / max (us) |
-|---|---|---|---|
-| PostgreSQL N=1,000 | baseline | 935 / 2,028 / 2,908 | 3,491 / 6,953 / 14,881 |
-| | known-positive | 1,024 / **22,897** / 99,694 | 3,896 / **51,498** / 105,646 |
-| | during burst | 171 / 746 / 18,646 | 1,010 / 5,933 / 26,957 |
-| PostgreSQL N=10,000 | baseline | 977 / 1,834 / 2,134 | 3,390 / 5,532 / 6,893 |
-| | known-positive | 1,024 / **73,377** / 282,710 | 4,179 / **102,782** / 429,865 |
-| | during burst | 166 / 1,145 / 12,195 | 950 / 3,663 / 16,292 |
-| SQL Server N=1,000 | baseline | 2,623 / 5,062 / 11,698 | 7,957 / 15,346 / 22,246 |
-| | known-positive | 4,311 / **11,731** / 17,598 | 26,777 / **49,984** / 56,127 |
-| | during burst | 452 / 1,534 / 2,684 | 1,492 / 4,941 / 5,590 |
-| SQL Server N=10,000 | baseline | 1,999 / 10,424 / 11,417 | 7,487 / 28,452 / 35,642 |
-| | known-positive | 5,049 / **16,398** / 23,551 | 15,780 / **49,365** / 219,010 |
-| | during burst | 623 / 5,911 / **202,907** | 2,925 / 19,131 / **223,572** |
+The task asks what **one connection** does back to back. It is answered per dialect, from one more pass with a
+per-connection census (`per_connection` rows), and the two dialects differ.
 
-What this shows and does not. The known-positive moves the p99 by 1.6x to 40x (smallest on SQL Server at N=10,000, 1.6-1.7x; 7-40x on
-PostgreSQL), so the probes can see contention, but on SQL Server at N=10,000 only coarsely. The burst did not raise any p50 or p99 above its baseline.
-**But the baseline is not a clean reference:** on every row the burst window is *faster* than the baseline at
-the median (for example 171 vs 935 us), which a burst cannot cause. The likely cause is an idle machine paying
-wake-up costs between 20 ms probes, which is not measured here. So read the burst rows as **absolute latencies**
-(sub-6 ms p99 at N=1,000 on both dialects; 1.1-3.7 ms p99 at N=10,000 on PostgreSQL), not as "no slowdown
-relative to baseline", which is UNMEASURED. The one tail value to name is SQL Server at N=10,000: a max of
-203 ms on the other pool and 224 ms on the worker's own pool, which is the size of the known-positive's own max
-(219 ms) on the same pool, and a p99 of 19 ms on the own pool against 28 ms at baseline.
+**SQL Server: no connection carries the stream.** `sys.dm_exec_connections.num_reads` is the packets the server
+read on each connection. Delta over one pass (`ms-r5`, the same shape in `ms-r2` to `ms-r4`):
 
-**What was not measured:** the burst on a database under a real workload, on more than one worker (their
-passes are staggered by nothing today), on a database on another host, or against the reaper, heartbeat and
-scheduler loops' own statements (the own-pool probe is one read on their pool, not those loops). Container CPU
-was sampled with `docker stats` during the runs but cannot be tied to a phase (the known-positive load is in
-the same samples), so **no CPU figure is claimed**. The harness also skips everything else a real tick does
-(metrics, heartbeat, the wake channel).
+| | N=1,000 | N=10,000 |
+|---|---|---|
+| connections that received a request | 1,002 | 10,002 |
+| the busiest one | 588 reads | 6,015 reads |
+| the median one | 6 reads | 6 reads |
+| all reads / the batch counter's delta | 6,636 / 5,497 | 69,258 / 54,862 |
+| the busiest one's share of the reads | 8.9% | 8.7% |
 
-**Estimate in the issue:** "about 625 back-to-back ticks at N=10,000, roughly 15 s of one connection's
-continuous work". **Confirmed** for the count (626 ticks, measured) and for PostgreSQL's time (13.6-13.9 s).
-**Refined** on SQL Server: 34-39 s here, the cold pass 61 s. SQL Server's time moved 2-3x between runs on this
-machine in earlier unrecorded runs, so treat 34-39 s as one machine's reading and not a figure to plan on. At
-N=1,000 the burst is 1.2-1.9 s.
+Each tenant's connection gets about six reads in one pass, in the few milliseconds of that tenant's visit, and then
+nothing until the next pass. The busiest connection carries about 9% of the pass: by its size (588 reads over 63
+ticks, 9.3 a tick) it is the worker's own store connection, which every tick uses for the memory controller's
+queue-depth read and the sticky claim. That identification is **read from the numbers, not made by session id**.
+Packet reads are not batches (reads exceed the batch delta by 1.2x at N=1,000 and by up to 1.3x at N=10,000, where
+a connection reopened during the pass also contributes its login packets), so this is a per-connection proxy for
+requests, and the ratio is stated rather than hidden.
 
-### Found on the way: a session per tenant on SQL Server, and it is partly the by-pass
+**PostgreSQL: one backend at a time, sampled.** The server keeps no per-backend statement count, so this is a
+sample: `pg_stat_activity` every 5 ms through one pass. At N=1,000 (221 samples) and at N=10,000 (3,191 samples) a
+single backend was the only one ever seen running or inside a transaction, at a share of 1.00 of 168 and of 2,729
+in-use observations; 1 and 5 backends were seen at all. So on PostgreSQL the stream really is one connection's, for the
+length of the pass, and the number is bounded by the sampling, not counted.
 
-The store factory keeps a pool per tenant it has opened. The rows show one session per tenant (1,006 at the
-N=1,000 peak, 10,006 after the cold pass at N=10,000). A first attempt in a container capped at 3,072 MB failed
-at the 3,003rd tenant (`ping tenant pool ...: EOF`, SQL Server error 701); that attempt was not recorded and is
-reported from memory of the session, UNMEASURED beyond that.
+**The issue's "roughly 15 s of one connection's continuous work" at N=10,000:** the count (626 ticks) is
+**confirmed**. On PostgreSQL the connection claim holds as sampled, and the time is 14-19 s across two runs
+(**confirmed**). On SQL Server it is **refuted as phrased**: the stream is the worker's, serially, spread over
+N connections that each work for a few milliseconds per pass, and the pass takes 33-53 s.
 
-Why the sessions stay is a by-pass effect and not outside #4712. Each tenant pool has
-`SetConnMaxLifetime(5 * time.Minute)` (`engine/mssql_store.go:517`) and the factory's reaper closes a pool idle
-for 15 minutes (`tenantPoolReaperLoop`, `setup.go`). By-pass visits every tenant every cycle, so no pool is idle
-for 15 minutes and none is reaped. What the lifetime costs is in section 2: **9,000 logins** in one 154 s idle
-window at N=10,000 (`Logins/sec` counter delta), about 58 a second, which the `Batch Requests/sec` counter does
-not include. A per-tick worker at N=10,000 revisits a tenant about every 31 minutes (626 ticks x 3 s), so its
-idle pools would be reaped and its sessions would be far fewer than 10,000. UNMEASURED: how many, and what a
-per-tick worker pays in logins; the per-tick row below is a **warm-pool** figure and a lower bound on today's cost
-at N=10,000 on SQL Server.
+### The effect on other work
+
+Two probes, 20 ms apart, running only inside a window: `SELECT 1` on a pool of its own ("other pool"), and the
+memory controller's `QueueDepth` read on the worker's **own store pool** (the pool the other loops share: "own
+pool"). Windows alternate **control** (nothing running) and **burst** (ticks back to back for 10 s), starting with
+a control and ending with one, 3 s apart, after the same warm-up, three pairs. A burst window is 10 s of ticks and
+does not end on a pass boundary (the rotation carries on in the next one). A **known-positive** (12 CPU-bound queries on a
+third pool, 10 s, taken alone after the pairs) shows the probes can see contention. A window's `logins_in_window`
+and `pools_warm` say whether the pools stayed open.
+
+**The control is not a quiet twin, and the first thing the pairs showed is why.** The probes' median is **lower
+during the burst in every pairing on both dialects** (SQL Server `ms-r5` N=1,000: other pool 401 us against 2,293 us;
+own pool 1,428 us against 7,757 us). A burst cannot make a probe faster. An idle probe pays something between 20 ms
+calls (a sleeping core, a cold connection) that a busy host does not, which was not measured. So **p50 cannot be
+compared across the two kinds, and a lower burst p99 is not evidence of "no harm"** either. What can be read is the
+**tail**, against the control's own spread from window to window.
+
+Per-window p99, in ms, **warm windows only**; N=10,000 on SQL Server has its first burst window removed because
+it was not warm (`ms-r5`, 758 logins in 96 ticks):
+
+| (`ms-r5` for SQL Server, `pg-r2` for PostgreSQL) | other pool, burst | other pool, control | own pool, burst | own pool, control |
+|---|---|---|---|---|
+| SQL Server N=1,000 | 1.6, 1.7, 2.9 | 4.4, 4.4, 5.9, 4.2 | 3.3, 3.1, 12.6 | 11.2, 11.3, 22.4, 14.0 |
+| SQL Server N=10,000 | 9.8, 5.7 | 11.5, 9.2, 9.3, 11.2 | 21.4, 10.8 | 23.3, 25.4, 44.4, 33.6 |
+| PostgreSQL N=1,000 | 0.4-2.6 | 1.6-3.0 | 1.6-11.2 | 6.7-12.9 |
+| PostgreSQL N=10,000 | 0.7-4.3 | 1.5-4.9 | 2.0-21.6 | 8.5-20.7 |
+
+Across runs, for the same N=1,000 SQL Server windows, pooled p99 burst minus control was **+2.6 ms** (other) and
+**+8.6 ms** (own) in `ms-r2`, and **-3.5 / -10.1 ms** (`ms-r3`), **-3.0 / -8.1** (`ms-r4`), **-2.4 / -6.7**
+(`ms-r5`). The sign changed between repeats of one configuration, so the run-to-run variation is larger than any
+effect these windows can resolve. The largest positive difference seen in any warm comparison is 8.6 ms on the
+own pool (`ms-r2`, N=1,000) and 2.0 ms on PostgreSQL (own pool, N=10,000, per-window p99 2.0-21.6 ms against
+8.5-20.7 ms). For scale, the known-positive moved the own-pool p99 to 26-124 ms across the runs.
+
+**What is therefore measured:** during a back-to-back pass, on one worker and an otherwise idle database, the other
+pool's and the own pool's **p99 stayed within the spread the control windows show among themselves**, and the
+burst's p99 was not above the control's in 3 of the 4 repeats of the SQL Server N=1,000 pairing and in 3 of the 4
+PostgreSQL pairings. **The size of a real slowdown is bounded, not measured**: no warm comparison put the burst's
+p99 more than 8.6 ms above the control's.
+
+**The SQL Server maxima are not the burst's.** At N=10,000 a probe's max on SQL Server is about 200 ms in the burst
+windows (201-204 ms) **and in the control windows** (203-204 ms in three of four, `ms-r5`; 204-212 ms in `ms-r2`), and
+once at N=1,000 in a control (202 ms, `ms-r2`). A stall of that size on this instance occurs without any load, so
+the 203-224 ms maxima an earlier draft of this note attributed to the burst were this. The known-positive's own max
+on the same pool was 204 ms at N=10,000 in `ms-r5` and 23.6 ms in the first run (a window that did not have it): compare
+maxima only after seeing whether the control has it.
+
+### Found on the way: a login storm every five minutes, and it is the by-pass
+
+The store factory keeps a pool per tenant it has opened, so SQL Server shows one session per tenant (1,002 at
+N=1,000, about 10,000 at N=10,000). Each tenant pool has `SetConnMaxLifetime(5 * time.Minute)`
+(`engine/mssql_store.go:517`), a lifetime counted from when the connection was **opened**, whether or not it is
+used. By-pass visits every tenant every cycle, so no pool is ever idle long enough for the factory's reaper
+(15 minutes idle) to close it, and every connection is replaced once per lifetime.
+
+**What that costs is bursty, not a steady rate, and an earlier draft of this note read it wrongly as a rate.** The
+connections a cold pass opens expire together, 5 minutes later, so the pass that reaches them reopens all of them:
+
+| | what the pass saw |
+|---|---|
+| `ms-r5` N=10,000, refresh pass after the connections expired | **9,001 logins in a 96.6 s pass** (a warm pass is 33-38 s) |
+| `ms-r2` N=10,000, idle cycle 1 | 10,001 logins, pass 108.5 s; cycles 2, 3, 4: 0, 1, 61 logins, passes 28-42 s |
+| `ms-r2` N=1,000, idle cycle 3 | 1,001 logins, pass 21.9 s; cycles 1, 2, 4: 1, 0, 0 logins, passes 2.3-5.7 s |
+
+The `ms-r2` windows contained one cohort each (and the start of the next at N=10,000: 61 logins in cycle 4, the
+earliest of it). Logins in the whole window: 10,063 over 333.5 s at N=10,000 (30 a second) and 1,002 over 152.6 s
+at N=1,000 (6.6 a second). **Neither is a by-pass rate**; they are a window's worth of one cohort.
+**Derived** (every connection replaced once per 5 minutes while a cycle is shorter than that): N / 300 s, about
+**33 a second at N=10,000 and 3.3 a second at N=1,000**, delivered as one wave each 5 minutes in which the pass
+is 3 to 13 times slower than a warm one (21.9 s against 1.5-1.9 s; 108 s against 33-42 s). The 0 at N=1,000 in an
+earlier draft's idle window was the same effect, a window that ended before any connection was five minutes old,
+and not "by-pass costs no logins at N=1,000".
+
+None of it shows in `Batch Requests/sec`. A per-tick worker at N=10,000 revisits a tenant about every 31 minutes
+(626 ticks x 3 s), so its idle pools are reaped and each visit reconnects: its login cost, and how many sessions
+it keeps, are **UNMEASURED**, and the per-tick figures in section 2 are warm-pool figures, a lower bound on
+today's cost at N=10,000. A first attempt in a container capped at 3,072 MB failed at the 3,003rd tenant
+(`ping tenant pool ...: EOF`, SQL Server error 701); that attempt was not recorded and is reported from memory,
+**UNMEASURED** beyond that.
+
+**Why the harness spends a refresh pass and a wait.** In `ms-r3` and `ms-r4` the paired burst windows at N=10,000
+read `logins_in_window` of 1,016 to 9,017 and 528 to 944, because the window block ran across the instant the cold
+cohort expired and the control windows (copied from a slow burst window) pushed the next revisit past it: those
+windows measured a login storm. `ms-r5` waits until every cold-pass connection has expired, runs one pass that
+reopens them, and then takes ten seconds at a time inside the next five minutes. The first burst window still read
+758 logins (a different cohort: the N=1,000 phase's tenants, reopened earlier and expiring then), and was
+flagged and dropped above. A window with `pools_warm=false` is not a warm-pool measurement.
+
+**What was not measured:** the burst on a database under a real workload, on more than one worker (their passes are
+staggered by nothing today), on a database on another host, or against the reaper, heartbeat and scheduler loops'
+own statements (the own-pool probe is one read on their pool, not those loops). Container CPU was sampled with
+`docker stats` in earlier runs but cannot be tied to a phase, so **no CPU figure is claimed**. The harness skips
+everything else a real tick does (metrics, heartbeat, the wake channel). Only 2 to 3 warm burst windows per
+dialect and N have the final harness's warm-pool conditions; the spread above is what that sample supports.
 
 ## 2. The by-pass idle cost
 
-`idle_rate` runs two cycles of one pass then a 30 s sleep (as `idleSleep` does), no probe or sampler running,
-and reads the counter over the whole window. `quiet_per_s` is the same counter over a 60 s window with nothing
-running (0.0 in every row). `idle_rate_per_tick_cap` is today's flat cost for comparison: one tick every
-6 x 500 ms = 3 s (the per-tick ladder at its cap, `--idle-pass-period=0`), 20 ticks, on **warm pools**.
+`idle_rate` runs four cycles of one pass then a 30 s sleep (as `idleSleep` does), no probe or sampler running, and
+reads the counter over the whole window. `quiet_per_s` is the same counter over a 120 s window with nothing running
+(0.0 in every row). `idle_rate_per_tick_cap` is today's flat cost for comparison: one tick every 6 x 500 ms = 3 s
+(the per-tick ladder at its cap, `--idle-pass-period=0`), 40 ticks, on **warm pools**. From `pg-r2` and `ms-r2`.
 
 | | PostgreSQL N=1,000 | PostgreSQL N=10,000 | SQL Server N=1,000 | SQL Server N=10,000 |
 |---|---|---|---|---|
-| by-pass: statements / window | 8,718 / 62.5 s | 86,596 / 86.4 s | 11,004 / 63.3 s | 109,776 / 154.5 s |
-| by-pass, per second | 139.5 | 1,002.3 | 173.8 | 710.4 |
-| mean wall of one pass in that run | 1.25 s | 13.2 s | 1.65 s | 47.3 s |
-| statements per tenant visit (idle window) | 4.36 | 4.33 | 5.50 | 5.49 |
-| logins in the window | n/a | n/a | 0 | 9,000 |
-| per-tick cap, per second (warm) | 23.9 | 23.9 | 30.0 | 29.0 |
-| by-pass over per-tick | 5.8x | 42x | 5.8x | 24x |
+| by-pass: statements / window | 17,444 / 125.4 s | 173,220 / 175.6 s | 22,239 / 152.6 s | 219,746 / 333.5 s |
+| by-pass, per second | 139.1 | 986.3 | 145.8 | 658.8 |
+| mean wall of one pass in the window | 1.35 s | 13.9 s | 8.1 s | 53.4 s |
+| statements per tenant visit (per cycle) | 4.35-4.36 | 4.33 | 5.50-5.63 | 5.47-5.54 |
+| per-tick cap, per second (warm) | 23.9 | 23.9 | 31.6 | 28.1 |
+| by-pass over per-tick | 5.8x | 41x | 4.6x | 23x |
 | the issue's estimate (7 x N / 30) | 233 | 2,333 | 233 | 2,333 |
 
-The N=10,000 rows depend on the pass wall: the rate is statements per pass over (pass wall + 30 s), and the
-SQL Server pass wall at N=10,000 was 47 s here against 34-39 s in the burst rows. That the idle window's pass
-is slower than the burst's (and the cold pass slower again) is consistent with the 9,000 logins: the idle window
-reconnects most pools, the burst does not. That is a reading, not a separate measurement.
+The SQL Server windows each contain a login-cohort pass (section 1), which lengthens the cycle and lowers the rate
+below what warm passes would give: at N=1,000 the same cycle with a 1.7 s pass is 5,500 / 31.7 s = 174 per second
+(derived), against the measured 145.8.
 
-**Estimates:** the issue's "7 batches per tenant visit" is **refuted**: 5.5 on SQL Server, 4.3-4.4 on
-PostgreSQL. Its "36/s today" is **not confirmed**: 29-30 on SQL Server (warm), 24 on PostgreSQL. Its "about 6x
-at N=1,000" is **confirmed** (5.8x on both). Its N=10,000 figure of ~2,333 per second is **refuted as a rate**,
-and the reason is structural: the formula assumes the pass takes no time. At N=10,000 the pass takes 13-47 s
-against a 30 s period, so the worker is busy a third to two thirds of the time and the rate is bounded by what
-the worker does during a pass (1,600-3,300 per second) times that duty, not by N / period.
+**Estimates, each against the rows:**
+
+- **"7 batches per tenant visit": refuted.** 5.5 on SQL Server, 4.3-4.4 on PostgreSQL.
+- **"About 230 per second at N=1,000": refuted as a rate.** Measured 145.8 (SQL Server) and 139.1 (PostgreSQL),
+  63% and 60% of 233; 174 on SQL Server if every pass were as fast as a warm one. The formula assumes 7 batches
+  and a pass of no length.
+- **"About 36 per second today" (per-tick): not confirmed.** 28-32 on SQL Server (warm), 24 on PostgreSQL.
+- **"About 6x at N=1,000": about right on PostgreSQL (5.8x) and lower on SQL Server (4.6x measured, 5.5x if passes
+  were warm).**
+- **"About 2,333 per second at N=10,000": refuted as a rate**, and structurally: the formula assumes the pass takes
+  no time. At N=10,000 the pass takes 14-53 s against a 30 s period, so the worker is busy a third to two thirds
+  of the time and the rate is bounded by what it does during a pass (1,000-3,300 per second) times that duty, not
+  by N / period.
 
 ## 3. Recommendation
 
-1. **A minimum gap between continued chunks: not warranted by this measurement.** The burst is the worker
-   issuing 1,600-3,600 statements per second, serially, for 1.2-1.9 s (N=1,000) or 14 s (PostgreSQL) to 34-39 s
-   (SQL Server) at N=10,000, and a second pool and the worker's own pool both stayed at absolute latencies
-   below the known-positive's, p99 under 6 ms at N=1,000 and at most 19.1 ms at N=10,000 (with a 203-224 ms max on
-   SQL Server at N=10,000, which this measurement cannot attribute). The relative slowdown against a quiet
-   baseline is UNMEASURED (the baseline here was slower than the burst). The cost of a gap is real: a 20 ms gap
-   per tick adds 626 x 20 ms = 12.5 s to a pass at N=10,000, and the pass length is first-notice latency for a
-   no-wake dialect. A bound would be justified by evidence this task could not produce: harm to a loaded
-   database or to several workers' interleaved passes at N >= 1,000.
-2. **A period proportional to N: not recommended as a default.** To hold today's rate, the cycle (pass wall
-   plus sleep) must be statements per pass over the target rate. From the rows above, 5,505 / 30.0 = 183 s at
-   SQL Server N=1,000 (sleep about 181 s after a 1.65 s pass), and 54,900 / 29.0 = 1,893 s at N=10,000 (sleep
-   about 1,846 s after a 47 s pass); 4,359 / 23.9 = 182 s and 43,300 / 23.9 = 1,812 s on PostgreSQL. These are
-   about N / 5.5 seconds of cycle. The cycle is the **first-notice latency** of a no-wake dialect, 3 to 31
-   minutes, which is exactly what today's per-tick worker has at those N (31 minutes at N=10,000), so matching
-   today's cost matches today's latency and gains nothing. The flag stays what it is, an operator's choice.
-3. **No follow-up is filed for either bound.** What would change this: a measurement of (1) on a database
-   under load, or with several workers at N >= 1,000, or a baseline taken with a warm machine. If it shows
-   harm, the filer would be the owner of #3552, and the proposed shape is a gap, default 0, so a deployment opts
-   in. This note does not propose a non-zero default.
-4. **For whoever owns tenant scale on SQL Server:** the session-per-tenant finding, and 9,000 logins per
-   150 s under by-pass at N=10,000 (58 a second, invisible to the batch counter), are the first things this
-   measurement turned up that are not estimates. By-pass is part of why the sessions persist, so a by-pass
-   default at large N on SQL Server trades batches for logins and sessions, which is measured here only once.
+1. **A minimum gap between continued chunks: not warranted by this measurement.** The burst is the worker issuing
+   1,000-3,600 statements per second, serially, for 1.3-1.9 s (N=1,000) or 19 s (PostgreSQL) to 33-53 s (SQL Server)
+   at N=10,000. Across the warm windows that were taken, the p99 on a second pool and on the worker's own pool
+   stayed within the spread the control windows show between themselves, with no warm comparison more than 8.6 ms
+   above its control (the PostgreSQL maximum was 2.0 ms). **Say which statistic:** the p99, not the maxima. The
+   SQL Server maxima of about 200 ms occur in control windows too, so they are not the burst's. That is a statement
+   about an idle database and one worker; **harm to a loaded database, or to several workers' interleaved passes
+   at N >= 1,000, was not measured.** The cost of a gap is real: a 20 ms gap per tick adds 626 x 20 ms = 12.5 s to
+   a pass at N=10,000, and the pass length is part of first-notice latency for a no-wake dialect.
+2. **A period proportional to N: not recommended as a default, on a warm-model estimate.** To hold today's warm
+   per-tick rate, a cycle (pass wall plus sleep) must be statements per pass over that rate. From the rows:
+   5,500 / 31.6 = 174 s at SQL Server N=1,000 and 54,850 / 28.1 = 1,952 s at N=10,000; 4,357 / 23.9 = 182 s and
+   43,340 / 23.9 = 1,813 s on PostgreSQL. About N / 5.5 seconds of cycle, 3 to 33 minutes. **That cycle is the
+   revisit interval, not the latency a run sees:** a run that arrives at a random moment waits half of it on
+   average and all of it at worst, and a per-tick worker has the same revisit interval at those N (31 minutes at
+   N=10,000, derived above), so matching today's cost matches today's interval and gains nothing on that
+   measure. **It rests on the per-tick row's warm pools**, whose cold cost is **UNMEASURED** and is higher than
+   its warm cost at N=10,000 (revisits 31 minutes apart reconnect), so the matching cycle there would be shorter
+   than stated. The flag stays what it is, an operator's choice.
+3. **No follow-up is filed for either bound.** What would change this: a measurement of (1) on a database under
+   load or with several workers at N >= 1,000. If it shows harm, the filer would be the owner of #3552, and the
+   proposed shape is a gap with default 0, so a deployment opts in. This note does not propose a non-zero default.
+4. **For whoever owns tenant scale on SQL Server:** by-pass reopens every tenant connection once per
+   5 minutes, about N / 300 s logins on average (derived: 33 a second at N=10,000), delivered as one wave in which a
+   pass runs 3 to 13 times slower than a warm one, none of it in the batch counter; and a session per tenant
+   persists because by-pass keeps every pool in use. These are the first things this measurement turned up that
+   are not estimates. A by-pass default at large N on SQL Server trades batches for logins and sessions, and the
+   logins are measured here in two runs.
