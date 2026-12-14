@@ -87,6 +87,46 @@ def reconcile(cycles, loglines):
     return out, ok
 
 
+def gate_cycles(table, n_ok, unclassified, need=3):
+    """Why the compaction evidence is not complete, or None. Every cycle must reconcile with its own log line, no log line may be unmatched,
+    and no delete transaction may be unclassified: n_ok >= need alone passes three good cycles beside a fourth that did not pair."""
+    bad = [r["unmeasured"] for r in table if r.get("unmeasured")]
+    if unclassified:
+        bad.append("%d delete transaction(s) with no compaction boundary row" % len(unclassified))
+    if n_ok < need:
+        bad.append("%d of %d reconciled cycles" % (n_ok, need))
+    return "; ".join(bad) or None
+
+
+TIMEOUT_RE = re.compile(r"timeout|timed out|deadline", re.I)
+
+
+def classify_q(chain, n_quota, elapsed_s, timeout_ms, head_text, margin_s=60):
+    """Arm Q's verdict -> (exit code, message). 0 only for a chain whose head ended in a wait timeout after the ORIGINAL deadline.
+    chain: one dict per run (id, status, continued_from, event_count, rows_by_kind); head_text: {run id: text of its instance row}."""
+    succ = [r for r in chain if r["continued_from"]]
+    if not n_quota and not succ:
+        return 2, "UNMEASURED: the run never reached the cap (no auto-ContinueAsNew line, no successor)"
+    if n_quota and not succ:
+        return 1, "FINDING: reached the cap without continuing"
+    parents = {x["continued_from"] for x in succ}
+    heads = [r for r in chain if r["id"] not in parents]
+    deadline = timeout_ms / 1000.0 + margin_s
+    live = [h for h in heads if h["status"] in ("ready", "running")]
+    if live:
+        if elapsed_s <= deadline:
+            return 2, "UNMEASURED: the chain head is still waiting at %.0f s, before the original deadline plus margin (%.0f s); run longer" % (elapsed_s, deadline)
+        if not any((h.get("rows_by_kind") or {}).get("await_signals") for h in live):
+            return 2, "UNMEASURED: the chain head is live but shows no await_signals row, so it is not evidently still waiting"
+        return 1, "FINDING: the window restarts: the chain head was still waiting at %.0f s, past the original %.0f s deadline plus margin" % (elapsed_s, deadline)
+    for h in heads:
+        if h["status"] != "done" and not TIMEOUT_RE.search(head_text.get(h["id"], "")):
+            return 1, "FINDING: the chain head ended %s without a wait-timeout result" % h["status"]
+    if elapsed_s <= deadline:
+        return 2, "UNMEASURED: the chain ended at %.0f s, before the original deadline (%.0f s)" % (elapsed_s, deadline)
+    return 0, "the chain ended in a wait timeout after the original deadline"
+
+
 def slope_per_hour(pts):
     """Least squares of (t_s, event_count) -> events per hour; None below 3 points."""
     if len(pts) < 3:
@@ -280,6 +320,8 @@ class Arm:
         table, n_ok = reconcile(cycles, self.loglines("compact completed", main_id))
         pts = [(s["t_s"], r["event_count"]) for s in self.samples for r in s["runs"] if r["id"] == main_id and r["event_count"] is not None]
         rate = slope_per_hour(pts[len(pts) // 3:] if a.arm == "C" else pts[len(pts) // 4:])
+        loglines = self.loglines("compact completed", main_id)
+        self.log({"kind": "compact_log_lines", "lines": loglines})
         self.log({"kind": "cycles", "cycles": table, "unclassified": uncl, "await_signals_timeouts": tmo, "slope_events_per_h": rate})
         say("[arm=%s in_wait=%s await_timeouts=%s worker_sha256=%s cycles=%d/%d reconciled]" % (a.arm, in_wait, tmo, self.pre["worker_sha256"][:12], n_ok, len(cycles)))
         for r in table:
@@ -288,8 +330,8 @@ class Arm:
         if a.arm == "L" and (not tmo or max(tmo) > 6000):
             say("UNMEASURED: wrong build (await_signals timeouts %s, expected <= 6000)" % tmo)
             return 2
-        if a.arm == "C" and 12000 not in tmo:
-            say("UNMEASURED: wrong build (await_signals timeouts %s, expected 12000 in the set)" % tmo)
+        if a.arm == "C" and 300000 not in tmo:
+            say("UNMEASURED: wrong build (await_signals timeouts %s, expected 300000 in the set)" % tmo)
             return 2
         if a.arm == "Q":
             return self.report_q(ids, audit)
@@ -299,8 +341,9 @@ class Arm:
             say("FINDING: " + f)
         if findings:
             return 1
-        if n_ok < 3:
-            say("UNMEASURED: %d of 3 reconciled cycles" % n_ok)
+        why = gate_cycles(table, n_ok, uncl)
+        if why:
+            say("UNMEASURED: compaction evidence incomplete: " + why)
             return 2
         return status
 
@@ -335,18 +378,11 @@ class Arm:
         max_ec_audit = max([r["ec"] or 0 for r in audit if r["op"] == "P"] + [0])
         quota = self.loglines("auto-ContinueAsNew triggered")
         say("Q: auto-ContinueAsNew log lines=%d: %s" % (len(quota), [(q.get("event_count"), q.get("max")) for q in quota][:5]))
-        if not quota and not succ:
-            say("UNMEASURED: the run never reached the cap (no auto-ContinueAsNew line, no successor)")
-            return 2
-        if quota and not succ:
-            say("FINDING: reached the cap without continuing")
-            return 1
-        head = [r for r in chain if r["id"] not in {x["continued_from"] for x in succ}]
-        say("Q: chain head(s) at end: %s" % [(h["status"], h["event_count"]) for h in head])
-        if any(h["status"] in ("ready", "running") for h in head):
-            say("FINDING: the window restarts: the chain head was still waiting after the 15 min deadline plus margin")
-            return 1
-        return 0
+        text = {r["id"]: (self.sql("SELECT to_jsonb(i)::text FROM workflow_instances i WHERE id = '%s'" % r["id"]) or "") for r in chain}
+        self.log({"kind": "q_heads", "instance_rows": text})
+        code, msg = classify_q(chain, len(quota), time.time() - self.t0, 900000, text)
+        say("Q: " + msg)
+        return code
 
 
 def self_test():
@@ -385,6 +421,19 @@ def self_test():
     case("d a log line with no audit cycle is UNMEASURED", n == 1 and "no audit cycle" in t[-1].get("unmeasured", ""))
     case("e slope of 24 events/h", abs(slope_per_hour([(0, 0), (1800, 12), (3600, 24)]) - 24) < 1e-6)
     case("f slope below 3 points is None", slope_per_hour([(0, 0), (1, 1)]) is None)
+    t, n = reconcile(*(lambda c, u: (c, [log(50, 50)] * 4))(*cycles_from_audit(cyc(10, 1000, 1, 50, 50) + cyc(11, 2000, 51, 100, 50) + cyc(12, 3000, 101, 150, 50), "w")))
+    case("i three good cycles plus an unmatched log line do not pass the gate", n == 3 and "no audit cycle" in (gate_cycles(t, n, []) or ""), str(gate_cycles(t, n, [])))
+    case("j three good cycles plus an unclassified delete do not pass", "no compaction boundary" in (gate_cycles(t, 3, [{"xid": 9, "rows": 2}]) or ""))
+    case("k three clean cycles pass the gate", gate_cycles(t[:3], 3, []) is None)
+    mk = lambda i, st, cf=None, k=None: {"id": i, "status": st, "continued_from": cf, "event_count": 0, "rows_by_kind": k}
+    chain = [mk("a", "done"), mk("b", "done", "a"), mk("c", "running", "b", {"await_signals": 2})]
+    case("l live head before the original deadline is UNMEASURED, not a finding", classify_q(chain, 2, 600, 900000, {})[0] == 2)
+    case("m live head after the deadline plus margin is the finding", classify_q(chain, 2, 1000, 900000, {})[0] == 1)
+    case("n live head with no await row is UNMEASURED", classify_q([mk("a", "done"), mk("b", "running", "a", {})], 1, 1000, 900000, {})[0] == 2)
+    ended = [mk("a", "done"), mk("b", "failed", "a")]
+    case("o a failed head with no timeout text is a finding", classify_q(ended, 1, 1000, 900000, {"b": "boom"})[0] == 1)
+    case("p a head that ended in a wait timeout after the deadline is success", classify_q(ended, 1, 1000, 900000, {"b": "wait failed: await timed out"})[0] == 0)
+    case("q the same ending before the deadline is UNMEASURED", classify_q(ended, 1, 500, 900000, {"b": "wait failed: await timed out"})[0] == 2)
     print("self-test:", "FAILED " + ",".join(fails) if fails else "all cases passed")
     return 1 if fails else 0
 

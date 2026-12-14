@@ -42,13 +42,48 @@ The build is checked from data: the `await_signals` rows' `timeout_ms` set was `
 | 3 | 75 + 74 | 99 (50 + 49) | 25 + 25 | 149→50 | 0 | 0 | 38,796 |
 
 (Rows are `plugin_call` + `await_signals`; both kinds are the only ones present.) Compaction keeps the newest `threshold/2` rows and deletes
-the rest, and the run's wait stayed live. `event_count` read **0** at every one of the 118 samples over 20 minutes, in every cycle: a run
-the worker **holds** between checks writes `event_count` when it parks or finishes, not per check, so this arm's quota clock was not
-observable. `compaction_state` grew about 11 KB per cycle.
+the rest, and the run's wait stayed live. `compaction_state` grew about 11 KB per cycle.
+
+**`event_count` in the database, before and after each of the six cycles (L and C; MEASURED).** The sample before and the sample at which
+`compaction_step` first changed, 10.3 s (L) and 10.5 s (C) apart at most, so each cycle happened somewhere in that gap:
+
+| arm, cycle | sample before → after (UTC) | `event_count` before → after | live rows before → after |
+|---|---|---|---|
+| L 1 | 11:21:01 → 11:21:11 | 0 → 0 | 196 → 52 |
+| L 2 | 11:26:06 → 11:26:16 | 0 → 0 | 148 → 52 |
+| L 3 | 11:31:00 → 11:31:10 | 0 → 0 | 146 → 51 |
+| C 1 | 11:05:40 → 11:05:50 | 12 → 12 | 12 → 5 |
+| C 2 | 11:20:33 → 11:20:43 | 18 → 18 | 11 → 5 |
+| C 3 | 11:35:38 → 11:35:48 | 24 → 24 | 11 → 5 |
+
+(Rows are `plugin_call` + `await_signals` from the samples; the audit's pre-delete counts in the cycle tables above are the exact ones.) The
+database `event_count` is unchanged across every compaction, and **compaction does not write it** (READ: `engine/db.go:1221-1244` runs one
+`DELETE FROM event_history` and one `UPDATE workflow_payloads`, and touches `workflow_instances` nowhere).
+
+### The quota clock of a held run (L's 6 s load): observed, then DERIVED
+
+**MEASURED.** The database `event_count` read **0** at all 118 L samples (20 min, ~500 rows written), and the first Q attempt (`Q-held`, 6 s
+build, `--max-quota-events 150`) never continued-as-new either: it ended `failed` at 983 s with `compaction_step` 248 and 51 live rows, i.e.
+about 299 steps ≈ 150 `plugin_call` + 150 `await_signals` rows when the 15 min timeout fired. **That does not show the cap was bypassed.** About
+150 calls is the cap, so the run stopped at the cap's edge and the arm cannot say which side of it.
+
+**READ, and a correction of the first draft of this README.** Two counters exist. The database `event_count` is written only by the batch
+append (`engine/store_event_write.go:84`); the per-step flush (`engine/flush.go:625-640`) reads it for its quota check and never writes it. A
+held run is one session, so the cap it meets is the in-memory `execSession.eventCount`, which `freshCall` increments once per `plugin_call`
+(`engine/durablecalls.go:311`, checked against the cap at `:286`) and which a timed `await_signals` does not increment (the increment at `:218`
+is for no-wait awaits, `engine/signaller.go:204-212`). So a held `WaitForEvent` advances the cap by **one per check**, not two, and the
+database counter not at all.
+
+**DERIVED**, with those two assumptions (one increment per check; the counter is not reset while the run stays held): L made
+(347 + 51) / 2 = 199 checks in 1,199.6 s, 597 checks/h, so the default 50,000-event cap is about 84 h (3.5 days) away for a **held** 6 s run, and
+`event_count` in the database would still read 0 when it arrives. That is n = 1, unvalidated by a reduced-cap held run that is allowed to cross
+its cap (the 15 min timeout stopped Q-held first), and it is kept separate from the parked extrapolation in C below, which is 87 days.
 
 **Publish probe (n = 1 pair):** both runs were published to after the third cycle. The matched uncompacted run (0 `P` rows) and the compacted
 main run both ended `done` with the nonce in their result, 1.13 s and 1.19 s after the publish. Both HTTP replies were
-`{"status":"published"}`; the nonce in the result, not `matched`, is the delivery evidence.
+`{"status":"published"}`; the nonce in the result, not `matched`, is the delivery evidence. The probe samples the lease once a second from the
+publish, so 1.13 s and 1.19 s are **upper bounds at 1 s resolution** (terminal within one sample), not latencies, and the run was **held**.
+At the shipped cadence (and at the proposed one) a run **parks**, so its wake also includes a re-claim, which was never measured.
 
 ### C: the shipped 300 s cap, threshold 10, 3 of 3 cycles reconciled
 
@@ -58,8 +93,8 @@ main run both ended `done` with the nonce in their result, 1.13 s and 1.19 s aft
 | 2 | 5 + 6 | 6 | 2 + 3 | 11→5 | 18 | 1,560 |
 | 3 | 5 + 6 | 6 | 2 + 3 | 11→5 | 24 | 2,235 |
 
-`event_count` rose 12 → 18 → 24 across the cycles; **compaction wrote no `event_count` and did not reduce it.** Least squares over 207 samples
-gave **23.8 events/h**, so DERIVED: 50,000 events at `(50000 − 24) / 23.8` ≈ 2,100 h, about 87 days. The wait's replay is bounded; the
+`event_count` rose 12 → 18 → 24 across the cycles; **compaction wrote no `event_count` and did not reduce it.** Least squares over the last two thirds of the 207
+samples (138 samples; `run.py` `pts[len(pts) // 3:]`, so the first third, where the run was still entering the loop, is excluded) gave **23.8 events/h**, so DERIVED: 50,000 events at `(50000 − 24) / 23.8` ≈ 2,100 h, about 87 days. The wait's replay is bounded; the
 quota clock is not touched.
 
 ### Q: the event cap, a parked run (cap 60, 12 s re-check, 15 min timeout), followed for 22 min
@@ -70,7 +105,7 @@ waiting at 1,320 s, though the wait's `timeout_ms` is 900,000: **each event-cap 
 window restarts.** A `WaitForEvent` whose timeout exceeds its time to the cap never times out. This is the arm's finding (exit 1).
 
 A first Q attempt on the 6 s build with cap 150 (`raw.jsonl`, arm `Q-held`) never reached the cap: the run was held, `event_count` stayed 0
-across 248 steps, and the lease was `failed` by 983 s, consistent with its 15 min timeout (the error text was not read). That is why the arm was redone on a build that parks.
+across 248 steps, and the lease was `failed` by 983 s, consistent with its 15 min timeout (the error text was not read). The arm was redone on a build that parks, because the held run's cap could not be reached inside its timeout.
 
 ## Which checks are independent
 
@@ -79,13 +114,32 @@ across 248 steps, and the lease was `failed` by 983 s, consistent with its 15 mi
 | `deleted == compacted` | yes: audit rows against the worker's load-time index |
 | live set ≥ `kept` (`intervening ≥ 0`) | yes |
 | boundary step contiguous, no gap or overlap | yes |
-| audit cycles and log lines pair one to one | yes |
+| audit cycles and log lines pair one to one | yes; `run.py` now returns UNMEASURED unless **every** cycle pairs, no log line is unmatched and no delete transaction is unclassified (`gate_cycles`) |
 | `events == compacted + kept` | no, an identity of the log line; not checked |
 
-`--self-test` has cases a–h (good cycles, a missing delete row, an unclassified delete, a log line with no cycle, the slope, and both log
-formats). Mutation: deleting the `deleted == compacted` check turns case b red (it reports no `UNMEASURED` reason); restored and green after.
+`--self-test` has cases a–q (good cycles, a missing delete row, an unclassified delete, a log line with no cycle, the slope, both log
+formats, the completeness gate, and arm Q's classifier: a live head before the original deadline is UNMEASURED, after it a finding; a terminal
+head needs a wait-timeout text to count as success). Mutation, this round: making `gate_cycles` return `None` turns i and j red; removing the
+before-the-deadline branch of `classify_q` turns l red; both restored by content and green after. `report_q` now reads each head's instance row
+for the timeout text, which is **not** exercised against a real run: arm Q was not re-run with this harness, nor were L and C, so the committed
+`raw.jsonl` predates the `compact_log_lines` and `q_heads` records the harness now writes (its cycle records do carry `deleted_by_kind`, `before`
+and `after`). Mutation: deleting the `deleted == compacted` check turns case b red (it reports no `UNMEASURED` reason); restored and green after.
 Making the classifier accept a `D`-only transaction crashes the analysis with an `IndexError` rather than failing a case cleanly, so that
 mutation shows the classifier is load-bearing but not that case c asserts on its own text.
+
+## Proposal (step 2; nothing here is implemented)
+
+1. **The finding.** Each event-cap continue-as-new restarts the wait's window (Q, MEASURED, n = 1). A `WaitForEvent` whose timeout exceeds its
+   time to the cap never times out. At the shipped cadence a parked run is about 87 days from 50,000 (DERIVED, C); a held 6 s run is about 84 h
+   (DERIVED above).
+2. **Smallest fix:** carry the remaining deadline across the continue-as-new (the successor's input, in `engine/durablecalls.go`, not
+   `engine/wait_for_event.go`). Alternatives: a record kind compaction may drop and the quota does not count; or a larger re-check cap, which
+   only rescales (about 4 events/h at 1,800 s).
+3. **Wake latency.** A signalled wake is unchanged by any of these (parked-wake latency is UNMEASURED; only a held-run 1 s-resolution bound
+   exists). The latency of a **failed delivery** is about 45 s while the event-triggers reconciler runs (30 s sweep, delivering once the event is
+   15 s old, `engine/wait_for_event.go:36-53`, cleat#3835), and up to the re-check cap (300 s shipped, 1,800 s if raised) without it.
+4. **Separate gap.** A held `WaitForEvent` never advances the database `event_count`, so the flush-time quota check cannot see it; only the
+   in-memory cap does (READ above).
 
 ## Deviations
 
@@ -93,12 +147,16 @@ mutation shows the classifier is load-bearing but not that case c asserts on its
 - (b) C lowers `--compaction-threshold` to 10 (at 100 the first cycle needs about 3.7 h at 24 events/h).
 - (c) Q lowers `--max-quota-events` to 60, and uses a 12 s cap so the run parks.
 - (d) The scratch database carries harness-only audit triggers (extra write cost there, not in the engine).
-- (e) The matched run's `max_history_length` was set with an `UPDATE`: the first attempt passed it in the deploy request and the column stayed 0
-  (`select max_history_length from workflow_defs` → 0), and that run was compacted at 198 events. Not investigated; n = 1.
+- (e) The matched run's `max_history_length` was set with an `UPDATE`: the first attempt passed it in the deploy request and the column stayed 0,
+  and that run was compacted at 198 events. Probably not a defect (READ): the only `max_history_length` JSON tag in `cmd/cleat-worker` is on
+  the response shape `WorkflowDefWire` (`wire_core.go:117`), and nothing in `cmd/` reads it from a request, so the deploy request likely has no
+  such field. Not investigated beyond that; no follow-up filed for it.
 - (f) event-triggers `await_event` rather than a webhook source; one run per arm, one machine, PostgreSQL 17 only.
 
 ## Not done
 
 MySQL and SQL Server; a 50,000-event run; the default threshold at the 300 s cadence; a real webhook source; repeat runs; claim, scheduling
 or processing latency beyond the 1.1 s publish-to-terminal reading; the quota clock of a held run; an injected-defect control on the audit's
-compaction trigger; any engine change.
+compaction trigger; any engine change; a held run allowed to cross a reduced cap (the held horizon is DERIVED only); a parked-wake latency.
+**The follow-up issue is not filed:** this session's token cannot post issues, and no filer is named; its text is
+`task_state/.../follow-up-issue.md`, handed to the coordinator, and the Proposal section above is what it should cite.
