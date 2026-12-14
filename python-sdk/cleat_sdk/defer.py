@@ -136,13 +136,14 @@ def run_deferred(*, propagate_suspend: bool = True) -> int:
       ``run-deferred`` export. There is no result left to lose, and the
       remaining bodies have already been taken off the table -- propagating
       would consume them without running them, which is the destroyed cleanup
-      IMPROVEMENT-PLAN 3.81 measured and 3.106 found again. So the drain
+      IMPROVEMENT-PLAN 3.81 measured and 3.106 found again in another SDK. So the drain
       carries on, and the caller passes
       ``propagate_suspend=False``.
 
     The rule is cross-SDK (ABI.md section 2.10c), held for this SDK by
-    ``examples/defer_suspends_in_drain_workflow.py`` and
-    ``examples/defer_suspends_in_drain_then_raises_workflow.py``. Python's
+    ``TestPythonDeferSuspensionRule`` and ``TestPythonDeferSuspensionRuleErrorPath``
+    (``engine/``, which run the fixtures under ``examples/``) and the
+    defer-suspension test in ``tests/test_defer.py``. Python's
     suspension arrives as an exception, so it has to be caught somewhere, and
     this is the only place that knows which drain is running.
     """

@@ -5,6 +5,7 @@ package engine
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -75,8 +76,14 @@ func TestPythonDeferSuspensionRuleErrorPath(t *testing.T) {
 			g1.Ops, deferSuspensionWantG1)
 	}
 	if g1.Suspended == nil {
-		t.Logf("[arm=G2] not judged: G1 did not suspend (err=%v), so G2 is not a wake", g1.Err)
-		return
+		t.Fatalf("PRECONDITION FAILED (UNMEASURED): G1 did not suspend (err=%v), so G2 is not a wake and R1's resume was not measured", g1.Err)
+	}
+	if g1.reason() != deferSuspensionWantReason {
+		t.Errorf("python arm G1 (R1, error path): suspension reason = %q, want %q", g1.reason(), deferSuspensionWantReason)
+	}
+	// The wake records no new suspension, so the engine reports what the wrapper returns: the replayed body's error.
+	if g2.Suspended != nil || g2.Err == nil || !strings.Contains(g2.Err.Error(), "the body fails after its call, on purpose") {
+		t.Errorf("python arm G2 (R1, error path): suspended=%t err=%v, want no suspension and the body's error", g2.Suspended != nil, g2.Err)
 	}
 	if !slices.Equal(g2.Ops, deferSuspensionWantG2) {
 		t.Errorf("python arm G2 (R1, error path): ops = %v, want %v", g2.Ops, deferSuspensionWantG2)
