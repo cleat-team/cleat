@@ -162,7 +162,7 @@ PYEOF
     go run ./cmd/cleat build --target go --version 1 -o "$out/guests/$g" "./tests/contractsuite/testdata/$g" >/dev/null 2>&1 \
       || { echo "UNMEASURED: building $g failed"; echo 2 >"$out/rc"; return; }
   done
-  local basic; basic=$(ls "$out"/guests/contractbasic/*.wasm | head -1)
+  local basic; basic=$(find "$out/guests/contractbasic" -name "*.wasm" | head -1)
   local n401a n401b
   n401a=$(grep -c '"http 401"' "$out/stub.log")
   (export CLEAT_API_KEY; CLEAT_API_KEY="$(cat "$out/key")"; CLEAT_API_KEY_FILE="$out/wrong-key" "$out/cleat" capability-check --worker-url "http://$addr" "$basic" >/dev/null 2>&1)
@@ -173,7 +173,7 @@ PYEOF
     echo "UNMEASURED C6a: could not show the file variable takes precedence"; echo 2 >"$out/rc"; return
   fi
   for g in contractbasic contracttimer contractsignal; do
-    local w; w=$(ls "$out/guests/$g"/*.wasm | head -1)
+    local w; w=$(find "$out/guests/$g" -name "*.wasm" | head -1)
     echo "=== capability-check $g [CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=<scratch file holding the ephemeral key>] ==="
     CLEAT_API_KEY_FILE="$out/key" "$out/cleat" capability-check --worker-url "http://$addr" "$w" 2>&1
     local crc=$?
