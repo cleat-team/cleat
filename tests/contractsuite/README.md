@@ -22,24 +22,73 @@ runs. MySQL is single-tenant and the default tenant's database name is derived
 from its UUID, so it is shared by runs on the same server. The harness drops its
 base scratch database and leaves the default tenant database in place.
 
-Use `skipDialect` for all dialect skips. The initial three-dialect CI job expects
-zero skips. Scenario 7 will declare its MySQL skip in a separate ledger fragment.
-Scenarios share one migrated scratch database per dialect per process and run
-sequentially. Use unique definition names per run. Prefix new package-level
-scenario identifiers with `lifecycle`, `protocol`, or `hard` as applicable.
-The mandated test names are exempt.
+Scenarios share one scratch database per dialect per process. Use unique
+definition names per run and keep the suite sequential. Do not use `t.Parallel`.
+Use `skipDialect` for dialect skips. Prefix new package-level scenario identifiers
+with `lifecycle`, `protocol`, or `hard` as applicable. The scenario test names are
+exempt. `TestNoEngineImport` checks the suite's test dependency graph.
 
-## Coverage
+## Scenarios
 
-The first scenario deploys a Go workflow, starts it, waits for it to settle, and
-reads back the input value from its result.
+| # | Scenario | HTTP or effect assertion | Status |
+| --- | --- | --- | --- |
+| 1 | Start and read a result | The run settles and its result contains the supplied value. | In suite |
+| 2 | Signal a suspended run | The signal wakes the run and its payload is returned. | Lifecycle follow-up |
+| 3 | Durable timer | A run waiting on a durable timer reaches its expected result. | Lifecycle follow-up |
+| 4 | Child completion | The parent reads back its child's result. | Lifecycle follow-up |
+| 5 | Kill a worker with a run in flight | The run is still running at a resident sleep when worker A is killed. Worker B finishes the original run and the recorder sees each of its two calls exactly once. | In suite |
+| 6 | Redeploy during a run | A signaled in-flight run returns version 1, and a new start of the same name returns version 2. Both GETs report the matching definition version. | In suite |
+| 7 | Isolate tenants | Each tenant can read and list its own run. The other tenant's run is absent from its list and returns 404 on GET. Starting the other tenant's definition also returns 404. | In suite |
+| 8 | Restart with the same idempotency key | Repeating the start returns the original run ID and reports a replay. | Protocol follow-up |
+| 9 | Surface a step error | The run settles with the expected error visible in its response. | Protocol follow-up |
+| 10 | Cancel a run | Cooperative cancellation is published and observed by the guest. Preemptive cancellation settles the run as cancelled. This covers the two cancellation modes exposed by the API. | Protocol follow-up |
 
-| Planned coverage | Follow-up |
-| --- | --- |
-| 2. Signal wake, 3. durable timer, 4. child completion | cleat-4883-scenarios-lifecycle |
-| 5. Worker replacement, 6. redeploy during a run, 7. tenant isolation | cleat-4883-scenarios-hard |
-| 8. Idempotent start, 9. step error, 10. cooperative and preemptive cancellation | cleat-4883-scenarios-protocol |
+The lifecycle follow-up (`cleat-4883-scenarios-lifecycle`) owns 2–4. The
+protocol follow-up (`cleat-4883-scenarios-protocol`) owns 8–10.
 
-Most API operations remain unmeasured by this suite. Its planned scenarios also
-leave parked reclaim of a residency-held run, timing and pacing guarantees, and
-streaming surfaces outside coverage.
+| Dialect | Runs in this change | Planned additions | Ledgered skip |
+| --- | --- | --- | --- |
+| PostgreSQL | 1, 5–7 | 2–4, 8–10 | None |
+| MySQL | 1, 5–6 | 2–4, 8–10 | 7, single-tenant by design |
+| SQL Server | 1, 5–7 | 2–4, 8–10 | None |
+
+The expected all-dialect skip is
+[`TestAReadOfAnotherTenantsRunIsRefused/mysql`](../../scripts/skip-ledger.d/test-a-read-of-another-tenants-run-is-refused.tsv).
+To check the ledger locally, configure all three DSNs, run
+`go test -count=1 -p 1 -timeout=900s -json -v ./tests/contractsuite > contract-report.json`,
+then run `scripts/check-skip-budget.sh multi-db/contract contract-report.json`.
+
+## OpenAPI coverage
+
+The redeploy scenario checks the static route operations in the worker's published
+OpenAPI document. Starting a run uses `POST /api/workflows/<name>/start`, the
+documented dynamic exception. The document renders literal start paths for
+definitions with stored entry point schemas. Deploying through
+`POST /api/definitions` stores no entry point schemas, so the check asserts the
+absence of both the templated start path and the deployed fixture's literal path.
+The suite uses a small HTTP client and does not exercise the generated TypeScript
+client. A generated-client run of the same scenarios would measure that path.
+
+## Coverage limits
+
+- Recovery covers a residency-held Go workflow after its first durable call
+  completed. The ordinary reclaim window for an interrupted in-flight call is
+  covered separately by [tests/crash](../crash) on PostgreSQL. Reclaim on other
+  dialects and worker replacement with residency off during a released sleep
+  would need their own runs. The recorder counts apply to the two calls in this
+  fixture. A freshly started worker waits through the reaper startup grace
+  period, so allow about a minute per dialect for this scenario.
+- Non-Go and component guests are unmeasured here. Equivalent fixtures built
+  with those SDKs would measure them.
+- Timing and pacing guarantees, resource limits, the change feed, SSE and
+  streaming, updates, promises, pagination, and operator/admin routes remain
+  unmeasured here. Each needs an HTTP scenario with an assertion for its
+  observable behavior.
+- Capability tags and the conformance report are deferred to #4946. Track the
+  capability-to-test mapping and dialect evidence in the
+  [tier capability design](../../docs/design/tier-capabilities.md).
+- The GitHub CI result for these scenarios is unmeasured until the three-dialect
+  **Contract Suite** job reports on this change.
+
+See the [implementation boundary](../../docs/design/implementation-boundary.md)
+for the role of the suite in the wider contract.
