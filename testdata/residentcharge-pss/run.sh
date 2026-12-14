@@ -23,7 +23,9 @@ case "${1:-}" in
     case $kind in
     container)
       docker rm -f -v "$ref" >/dev/null 2>&1
-      if docker inspect "$ref" >/dev/null 2>&1; then echo "cleanup: container $ref is still present" >&2; echo "$kind $ref" >>"$keep"; failed=1; fi ;;
+      # Gone only if docker SAYS so ("No such ..."). Any other inspect failure (daemon unreachable) leaves absence unconfirmed, so the entry stays for a retry.
+      if out=$(docker inspect "$ref" 2>&1); then echo "cleanup: container $ref is still present" >&2; echo "$kind $ref" >>"$keep"; failed=1
+      elif ! printf '%s' "$out" | grep -qi 'no such'; then echo "cleanup: cannot confirm container $ref is gone ($out)" >&2; echo "$kind $ref" >>"$keep"; failed=1; fi ;;
     worktree)
       if [ -e "$ref" ]; then
         git -C "$root" worktree remove --force "$ref" 2>/dev/null

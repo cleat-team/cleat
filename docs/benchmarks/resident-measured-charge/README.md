@@ -41,7 +41,7 @@ Split of the live16 gap, from the slopes above: charge 21.50 = size 20.50 + allo
 touched, and the allowance is the other 1.00. The 4 MiB bound was 1 MiB plus *up to 3 MiB* of untouched memory; the measured untouched share is 3.02. So the overrun is 0.02 MiB
 of a quantity counted by `memory.size` and not by Pss, not extra allowance and not a defect in the read.
 
-Recommendation, NOT YET ACCEPTED (no owner decision is recorded; the PR stays open on it): **accept.** The charge errs high, which is the safe direction; the allowance is not lowered to meet the bound
+Recommendation, NOT an acceptance (this file records no owner decision, and merging the PR does not supply one): **accept.** The charge errs high, which is the safe direction; the allowance is not lowered to meet the bound
 (lowering it is the flattering direction, and the plan forbids it); the bound's 3 MiB was an estimate from a 2.3 MiB probe, and the real figure is 3.02. If the owner declines, the
 alternative is to leave the table's flat figure in place, which is charged 24 MiB against 17.5 MiB of Pss, a gap of 6.5 MiB, larger than this one.
 
