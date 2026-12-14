@@ -36,13 +36,25 @@ func hardKillCaseRun(t *testing.T, d dialect, wasm string, c hardKillCase) {
 
 	if c.wantHeld {
 		hardWaitForHoldAdmitted(t, a, id, 15*time.Second)
-	} else {
-		// Settle time for the status read below.
-		time.Sleep(time.Second)
 	}
-	if status, run := ca.get(t, id); status != http.StatusOK || run.Status != c.wantPreKill {
-		t.Fatalf("before kill: run %s returned HTTP %d and status %q, want 200 and %q (ready = the run released its worker (residency off, or a refused hold); running = still assigned)\n%s",
-			id, status, run.Status, c.wantPreKill, a.logTail(40))
+	// Poll for the pre-kill status rather than sampling once after a fixed
+	// delay (cleat#5017 review): seeing phase "sleeping" does not prove the
+	// suspension write has landed, and a fixed sleep flakes on a loaded
+	// runner. Both cases poll: "ready" for a released run, "running" for a
+	// held one; the deadline is the same 15s the hold wait uses.
+	var preStatus int
+	var preRun runWire
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		preStatus, preRun = ca.get(t, id)
+		if preStatus == http.StatusOK && preRun.Status == c.wantPreKill {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("before kill: run %s returned HTTP %d and status %q, want 200 and %q within 15s (ready = the run released its worker (residency off, or a refused hold); running = still assigned)\n%s",
+				id, preStatus, preRun.Status, c.wantPreKill, a.logTail(40))
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	if countA, countB := rec.count("recorder", "A"), rec.count("recorder", "B"); countA != 1 || countB != 0 {
 		t.Fatalf("before kill: recorder counts A=%d B=%d, want A=1 B=0", countA, countB)
