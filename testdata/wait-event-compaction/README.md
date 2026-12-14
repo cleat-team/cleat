@@ -125,15 +125,25 @@ across 248 steps, and the lease went `running` → `failed` between 892.6 s and 
 | audit cycles and log lines pair one to one | yes; `run.py` now returns UNMEASURED unless **every** cycle pairs, no log line is unmatched and no delete transaction is unclassified (`gate_cycles`) |
 | `events == compacted + kept` | no, an identity of the log line; not checked |
 
-`--self-test` has cases a–q (good cycles, a missing delete row, an unclassified delete, a log line with no cycle, the slope, both log
-formats, the completeness gate, and arm Q's classifier: a live head before the original deadline is UNMEASURED, after it a finding; a terminal
-head counts as success only if it is `failed` with the engine's own `wait_for_event: no event for … within …ms` text; a `done` head is a finding, cases r and s). Mutation, this round: making `gate_cycles` return `None` turns i and j red; removing the
-before-the-deadline branch of `classify_q` turns l red; both restored by content and green after. `report_q` now reads each head's `workflow_payloads.error_msg`
-for the timeout text, which is **not** exercised against a real run: arm Q was not re-run with this harness, nor were L and C, so the committed
-`raw.jsonl` predates the `compact_log_lines` and `q_heads` records the harness now writes (its cycle records do carry `deleted_by_kind`, `before`
-and `after`). Mutation: removing the `done` branch of `classify_q` leaves case r green, because the next condition (`status != failed`) also returns the finding, so r pins the verdict and not that branch. Mutation: deleting the `deleted == compacted` check turns case b red (it reports no `UNMEASURED` reason); restored and green after.
-Making the classifier accept a `D`-only transaction crashes the analysis with an `IndexError` rather than failing a case cleanly, so that
-mutation shows the classifier is load-bearing but not that case c asserts on its own text.
+`--self-test` has cases a–w (good cycles, a missing delete row, an unclassified delete, a log line with no cycle, the slope, both log
+formats, the completeness gate, and arm Q's classifier: a live head before the original deadline is UNMEASURED; after it the finding
+requires a new `await_signals` row in a post-deadline sample (`post_deadline_progress`), so a historical await row that does not grow is
+UNMEASURED (case t); a terminal head counts as success only if it is `failed` with the engine's own `wait_for_event: no event for … within
+…ms` text **and** its `workflow_payloads.completed_at` is after the deadline plus margin, so an early result reported late is UNMEASURED
+(case v) and a missing `completed_at` is UNMEASURED (case w), never success because report-time reads ran long; a `done` head is a finding,
+cases r and s). Mutation, this round: removing the post-deadline await-progress requirement turns t and n red; using the last sample time
+for terminal timing instead of `completed_at` turns v red; making `post_deadline_progress` accept any post-deadline sample turns the
+"no rise" case u red; treating a missing `completed_at` as success turns w red; each restored by content and green after. Earlier: making
+`gate_cycles` return `None` turns i and j red; removing the before-the-deadline branch of `classify_q` turns l red. `report_q` reads each
+head's `workflow_payloads.error_msg` and `completed_at`, and logs `completed_s` and `post_deadline_await` in `q_heads`; the query path is
+**not** exercised against a real run: arm Q was not re-run with this harness, nor were L and C, so the committed `raw.jsonl` predates the
+`compact_log_lines` and `q_heads` records the harness now writes (its cycle records do carry `deleted_by_kind`, `before` and `after`).
+Against the committed Q trace the fixed rule still gives the finding: the live head's `await_signals` count rises from 19 to 22 between
+samples at 1,294.1 s and 1,324.5 s, after the 960 s deadline plus margin. Mutation: removing the `done` branch of `classify_q` leaves case r
+green, because the next condition (`status != failed`) also returns the finding, so r pins the verdict and not that branch. Mutation:
+deleting the `deleted == compacted` check turns case b red (it reports no `UNMEASURED` reason); restored and green after. Making the
+classifier accept a `D`-only transaction crashes the analysis with an `IndexError` rather than failing a case cleanly, so that mutation
+shows the classifier is load-bearing but not that case c asserts on its own text.
 
 ## Proposal (step 2; nothing here is implemented)
 
