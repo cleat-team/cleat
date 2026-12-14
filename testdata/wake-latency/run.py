@@ -206,8 +206,12 @@ class Bench:
 
     def start(self, entry, args):
         sent = time.time_ns() / 1e6
-        code, reply = self.request("POST", "/api/workflows/wakebench/start",
-                                   {"entry_point": entry, "input": args})
+        for _ in range(60):
+            code, reply = self.request("POST", "/api/workflows/wakebench/start",
+                                       {"entry_point": entry, "input": args})
+            if code != 429:  # the API rate-limits bursts: back off and ask again
+                break
+            time.sleep(0.5)
         returned = time.time_ns() / 1e6
         if code not in (200, 201) or not isinstance(reply, dict) or not reply.get("id"):
             raise Fail(f"start {entry} HTTP {code}: {str(reply)[:200]}")
