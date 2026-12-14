@@ -10,6 +10,31 @@ Global flags:
 | Flag | Env var | Default | Description |
 |------|---------|---------|-------------|
 | `--db` | `CLEAT_DATABASE_URL` | `""` | PostgreSQL connection string for commands that need a database |
+| `--worker-url` | `CLEAT_API` | `""` | Base URL of a cleat-worker's HTTP API. `build`, `versions` and `schedule` use it as their target |
+| `--api-addr` | | `""` | An alias of `--worker-url` in this position only. `cleat run --api-addr` is `run`'s own listen address |
+
+Both flags go **before** the subcommand: `cleat --worker-url http://worker:8080 versions place_order`.
+
+**A worker target** needs a tenant API key in `CLEAT_API_KEY_FILE` or `CLEAT_API_KEY`. The worker scopes the request to
+that key's tenant, so an explicit `--tenant` is refused with a worker target and `CLEAT_TENANT_ID` is reported as
+ignored. The base URL may carry a path prefix (a reverse proxy); it may not carry userinfo, a query or a fragment.
+
+**Which target is used**, first match wins:
+
+1. `--worker-url` (or `--api-addr`) present: the worker. It is an error to pass it with `--db`, and an empty value
+   (an unset shell variable) is an error, never a fall-through to another target.
+2. `--db` present (even empty) or an explicit `--db-credential-provider` other than `env`: the database. A present
+   `--db` never selects the worker, even when `CLEAT_API` is set. Either one together with `--worker-url` is an error.
+   An explicit `--db-credential-provider env` alone does not count as choosing the database: the ambient rules below
+   still apply. An empty `--db` with no `CLEAT_DATABASE_URL` and no non-env provider selects no target, and never the
+   ambient worker.
+3. `CLEAT_DATABASE_URL`: the database. `CLEAT_API` is then ignored, with one note on stderr.
+4. `CLEAT_API`: the worker.
+5. Otherwise no target.
+
+A command that does not take a worker target (`deploy`, `lock`, `run`, `dev`, `vet`, ...) refuses an explicit
+`--worker-url`/`--api-addr` rather than ignoring it. An ambient `CLEAT_API` is never refused.
+`deploy` over a worker is tracked in #4878 and `lock` in #5029.
 
 ---
 
@@ -28,6 +53,26 @@ and compilation.
 | `--target <name>` | `go` | Compilation target: `go` (standard Go toolchain, fully implemented), `rust`, `java`, or `python` |
 | `--entry <file:func>` | `""` | Entry point in `file.py:func_name` format (Python target only) |
 | `--json` | `false` | Output diagnostics as JSON to stdout (progress goes to stderr) |
+| `--channel <name>` | `stable` with a target, else `latest` | Child version resolution channel |
+
+**A build needs no database.** With no target (no `--db`, `CLEAT_DATABASE_URL`, `--worker-url` or `CLEAT_API`) it
+completes, opens nothing, and reads child versions from `cleat.lock` if there is one. When it resolves child
+versions through a target, it first prints one line naming where it reads them: `from the database named by
+CLEAT_DATABASE_URL` (the connection string is never printed) or `from the worker at <url>`. A build with no child
+workflow to resolve opens nothing and validates no URL, key or DSN.
+
+Over a worker the build resolves each child from `GET /api/workflows/{name}/tags` (the channel) and
+`GET /api/versions/{name}` (the latest non-deprecated version), then writes `cleat.lock` as it does from the
+database. A worker that answers anything other than a plain "this tag is absent" is an error, never a silent
+fallback to the latest version. Three kinds of child cannot be resolved by name over a worker: one whose name
+contains `/` (#5032), one named `stale` (#5031), and one with an internal version, whose channel tags the worker does
+not serve (#5030). For these the build keeps an existing `cleat.lock` pin and says so; with none it refuses, and
+the message lists what works: add the pin to `cleat.lock` by hand, build with `--channel latest`, resolve through
+`--db`, or unset `CLEAT_API` to build from `cleat.lock` alone.
+
+With any target set, including an ambient `CLEAT_API`, the default channel is `stable` for every build, a childless
+one included, because the channel is embedded as the workflow's run-time child binding policy.
+`cleat run <package>` resolves children through the database only, as before; it does not consult `CLEAT_API`.
 
 Example:
 
@@ -276,7 +321,9 @@ List deployed versions of a workflow, latest first.
 
     cleat versions <workflow-name>
 
-Requires `--db` or `CLEAT_DATABASE_URL`.
+Takes a worker (`--worker-url` or `CLEAT_API`, from `GET /api/versions/{name}`) or the database (`--db` or
+`CLEAT_DATABASE_URL`). The output is the same on both. Over a worker a workflow named `stale` (#5031) or one whose
+name contains `/` (#5032) cannot be addressed and is refused with the reason.
 
 Example:
 
@@ -289,8 +336,10 @@ Example:
 Pin new workflow instances to a previous version.
 
     cleat rollback <workflow-name> <version-number>
+    cleat rollback --clear <workflow-name>
 
-Requires `--db` or `CLEAT_DATABASE_URL`.
+Requires `--db` or `CLEAT_DATABASE_URL`. A worker target is refused, naming #5027: the worker has no route that pins
+a version atomically.
 
 Example:
 
@@ -304,10 +353,16 @@ CRUD management of cron-triggered workflow schedules.
 
     cleat schedule <add|list|delete|enable|disable> [args]
 
+All five subcommands take a worker (`--worker-url` or `CLEAT_API`, through `/api/schedules`) or the database.
+Validation of the cron expression, timezone and policies runs on the CLI first, so its errors read the same on both,
+and `--input` must be valid JSON. Over a worker a schedule name containing `/` is refused for every subcommand
+(#5032): the worker accepts such a name on create but cannot address it afterwards, and `list` notes any that
+already exist. The worker blanks the definition name of an internal workflow in `list`.
+
 ### add
 
-    cleat schedule add <name> --cron <expr> --def <wf-name> \
-        [--entry-point <name>] [--input <json>]
+    cleat schedule add --cron <expr> --def <wf-name> \
+        [--entry-point <name>] [--input <json>] <name>
 
 | Flag | Required | Description |
 |------|----------|-------------|
@@ -331,7 +386,7 @@ CRUD management of cron-triggered workflow schedules.
 
 Example:
 
-    cleat schedule add hourly-report --cron "0 * * * *" --def place_order
+    cleat schedule add --cron "0 * * * *" --def place_order hourly-report
     cleat schedule list
     cleat schedule disable hourly-report
 
@@ -372,6 +427,10 @@ The worker does not load installed modules. Plugins shipped with cleat are
 | `update` | Update an installed plugin |
 | `uninstall` | Remove a plugin |
 
+`install`, `list` (installed), `update` and `uninstall` manage the plugin catalogue in the database. A worker target
+(`--worker-url` or `CLEAT_API`) is refused before anything is fetched, naming #5028: the worker has no route for the
+catalogue. `validate` and `list --available` read no catalogue and take no target.
+
 Example:
 
     cleat plugin list
@@ -391,6 +450,10 @@ Resolve and pin child workflow versions for reproducible builds.
 | `--update` | `false` | Without a package, re-resolve every child named in the existing lock file. With a package, the same as without `--update`. |
 
 Writes a `cleat.lock` file with pinned child workflow versions.
+
+`lock` is author-facing: an author pins child versions on a laptop and commits `cleat.lock`, so it will take a worker
+target as `build` does (#5029). Until then it needs `--db` or `CLEAT_DATABASE_URL` and refuses an explicit
+`--worker-url`. A pin can be written into `cleat.lock` by hand, and `build` over a worker keeps it.
 
 `cleat lock <package>` resolves the children the build can see in that package and
 **keeps every other entry in an existing lock as it was**, so a child started from an
