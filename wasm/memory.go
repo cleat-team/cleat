@@ -232,7 +232,10 @@ func CountMemories(wasmBytes []byte) (int, error) {
 				return true
 			}
 			for i := uint32(0); i < count; i++ {
-				if !skipName() || !skipName() || p >= len(sec) {
+				// module name, then field name: two different strings in sequence.
+				modOK := skipName()
+				fieldOK := modOK && skipName()
+				if !fieldOK || p >= len(sec) {
 					return 0, fmt.Errorf("corrupt WASM import %d", i)
 				}
 				kind := sec[p]
