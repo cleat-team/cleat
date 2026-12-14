@@ -157,8 +157,11 @@ type worker struct {
 // a copy would pick its own --driver and silently stop following activeDialect (cleat#3988, cleat#3826).
 func startWorker(t *testing.T, bin, appDSN, ownerDSN string, extra ...string) *worker {
 	t.Helper()
+	// The shared Javy plugin imports cleat_fetch even for workflows that never
+	// call it. The claim-time capability check requires the worker to serve
+	// that import. The tenant's egress policy still governs destinations.
 	args := append([]string{"--driver=" + activeDialect(t).name, "--db=" + appDSN, "--migrate-db=" + ownerDSN, "--api-addr=127.0.0.1:0",
-		"--poll=100ms", "--heartbeat=500ms"}, extra...)
+		"--poll=100ms", "--heartbeat=500ms", "--enable-workflow-fetch"}, extra...)
 	cmd := exec.Command(bin, args...)
 	w := &worker{cmd: cmd, out: &syncBuffer{}, exited: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = w.out, w.out
