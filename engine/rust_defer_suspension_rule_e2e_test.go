@@ -5,8 +5,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/cleat-team/cleat/wasm"
