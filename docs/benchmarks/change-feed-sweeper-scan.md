@@ -328,6 +328,44 @@ own `tenant_id = $1`; the access path should be unchanged — **INFERRED**. READ
 **Analyze before measuring.** `ANALYZE` runs before every measurement and `autovacuum_enabled = false` is set on both
 tables so a background autovacuum cannot move pages mid-table. READ (`printSeedRow`): the seed row prints `analyzed=yes`.
 
+**What `scan_rows` counts (cleat#5018).** For each plan node whose name contains `Scan`, except `Bitmap Index Scan`,
+(actual rows + `Rows Removed by Filter` + `Rows Removed by Index Recheck`) × loops, summed. It is defined for the plan
+shapes the harness's self-test covers: seq, parallel seq, index-only, exact bitmap heap, lossy bitmap heap, and parallel
+bitmap heap with recheck. On those it is the visible rows the scan nodes examined. It has two limits. A tuple rejected as
+invisible (dead, or not yet visible) appears in no EXPLAIN counter, so it is not counted. `Subquery Scan`, `CTE Scan` and
+`Function Scan` match the name rule but read no heap, so a plan containing one is outside the definition. A lossy bitmap
+heap scan reads every row on a lossy page and rejects some of them by recheck, and until #5018 those rejects were
+missing from the count. MEASURED 2026-12-14 (postgres 16.14, the pinned image, 300,000 rows, `work_mem = '64kB'`,
+`TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects`): `Heap Blocks: exact=600 lossy=3104`,
+`Rows Removed by Index Recheck: 200519`, so `scan_rows` is 260,519 (30,000 rows + 30,000 removed by filter + 200,519
+removed by recheck). The parser before this change reported 60,000, the rows the index matched. The same query at
+`work_mem = '64MB'` runs an exact bitmap, has no recheck line, and reports 60,000. #4740's and #4863's step-2 plans carry
+no `Rows Removed by Index Recheck` line (`Parallel Seq Scan`, `Parallel Index Only Scan`), so their numbers stand. The
+section 3.1 `Bitmap Heap Scan` rows predate the `scan_rows` field, and this page does not record whether they were
+lossy (no `Heap Blocks` line is on it), so no claim is made either way.
+
+**A run prices every bar it crosses, not only the furthest.** When a case beyond the bar size crosses more than one bar,
+the run derives a crossing size for **each** bar it crosses, from that run's own figures. It labels each one DERIVED, and
+states the actual crossing as UNMEASURED unless a case was run at it. Worked example, #4863's `first_5m` (figures from
+PR #5015's body, MEASURED 2026-12-13):
+
+| bar | at 1M (the bar case) | at 5M (`first_5m`) | crossed? | crossing size |
+|---|---|---|---|---|
+| (a) stmt 2 median, 250 ms | 42.4 ms | 554.0 ms (485.8..650.1) | yes, 2.2× | DERIVED about 2.6M rows: 1M + 4M × (250 − 42.4) / (554.0 − 42.4) |
+| (c) stmt 2 hit + read, 50,000 | 25,086 | 125,086 | yes, 2.5× | DERIVED about 2.0M rows: 1M + 4M × (50,000 − 25,086) / (125,086 − 25,086) |
+| (b) transaction, 5 s | not in this table | not given for this run | UNMEASURED | none |
+
+PR #5015 priced (c) only. (a) was crossed too, at 2.2×, and was not priced, which is the defect this rule closes. Priced,
+(a) is crossed at a larger table than (c), so (c) is still the first bar reached. With (a) unpriced, that ordering could
+not be stated. The straight line is a chord and the caveat is directional: time grew 13× (42.4 to 554.0 ms) over 5× the
+rows, so growth is not linear, and this page's section 3.2 records the same superlinear growth for #4740's run. If the
+curve between the two points is convex, the chord lies above it and reaches 250 ms at a smaller table than the curve
+does, so about 2.6M is probably an **underestimate** of (a)'s crossing size. The buffer counts grew 5× over 5× the rows,
+so (c)'s chord has no such known bias. Both actual crossing sizes are **UNMEASURED**: no case runs between 1M and 5M.
+(b) is not stated for that run, because #5015's body gives no `first_5m` transaction time; section 3.2's 3,748.6 ms is
+#4740's own run, and this paragraph does not mix runs. Pricing a crossing off the bar case decides nothing: the bars are
+fixed at 1,000,000 and #4863's "measured-and-fine at 1M" stands.
+
 ## 3. Results
 
 **Times** are medians of 4 (the first, cold-cache repetition discarded), except the `reps=1` large
@@ -464,8 +502,10 @@ scan the build performs does. No migration ships, so these are recorded for whoe
    of this run's 25,086, and 36 % of bar (c)'s value rather than 50 % — and would make bar (c) look further from its
    bar than the measured mean width supports. Bar (c) is therefore read at the measured mean width, and a uniformly
    p90 (or sealed) feed would read more — §4 says what would measure it.
-4. **A build-tagged file needs no skip-ledger fragment**: it has no skip site and fails rather than skipping when the DSN
-   is unset.
+4. **Skip registration.** `TestTheChangeFeedSweepsScanCost` fails rather than skipping when the DSN is unset. The
+   lossy-bitmap fixture (cleat#5018) skips without one, with one skip site that fires before any connection. That site
+   is a line in `scripts/skip-baseline.txt` and has no skip-ledger fragment, because no CI job builds the
+   `pgfeedmeasure` tag (coordinator decision, cleat#5018).
 5. **The large first sweeps (`first_1m`, `first_5m`) run one repetition** (§2), and their medians are the single run;
    `first_100k` runs five.
 6. **Both candidate indexes are always measured at the bar case** — there is no env gate; the decision needs them, and
@@ -500,7 +540,23 @@ creates and drops its own scratch databases; it touches no other database. `CLEA
 shape), and `real` is Stage 1's id.
 
 ```sh
-# the statement-fidelity check alone, no container (its mutant reddens it):
+# the lossy-bitmap fixture (cleat#5018): its own container, because it creates and drops a per-run scratch database
+# (cleat_scanrows_lossy_<pid>_<suffix>) on the server it is given, and compares exactly only on the pinned image.
+CIDFILE=$(mktemp -u); trap 'docker rm -f -v "$(cat "$CIDFILE")"; rm -f "$CIDFILE"' EXIT
+docker run -d --rm --cidfile "$CIDFILE" -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=cleat -p 127.0.0.1::5432 \
+  mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+CID=$(cat "$CIDFILE")
+until docker exec "$CID" pg_isready -q -U postgres -h 127.0.0.1; do sleep 1; done
+PORT=$(docker port "$CID" 5432/tcp | head -1 | sed 's/.*://')
+CLEAT_TEST_POSTGRES="postgres://postgres:postgres@127.0.0.1:$PORT/cleat?sslmode=disable" \
+CLEAT_FEED_MEASURE_LOSSY_EXACT=1 \
+  go test ./engine/ -tags pgfeedmeasure \
+  -run '^TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects$' -count=1 -v -timeout 5m
+```
+
+```sh
+# the statement-fidelity and scan_rows parse checks alone, no container (their mutants redden it; it also parses a
+# captured lossy plan):
 CLEAT_FEED_MEASURE_SELFTEST_ONLY=1 go test ./engine/ -tags pgfeedmeasure \
   -run '^TestTheChangeFeedSweepsScanCost$' -count=1 -v
 ```
