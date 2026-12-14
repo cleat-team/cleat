@@ -109,7 +109,7 @@ type parkRequest struct {
 	// core-module wait wrappers on wasmtime (contextWithGuestMemoryBytes), never by a component dispatcher or by wazero, so a non-zero value also says "this run is a core
 	// module", decided by its bytes and not by its declared language. parkOrSuspend fills it from the host call's context; call sites do not set it. Wasm memory never
 	// shrinks, so it is the high-water mark up to this park. A held guest is blocked inside the host call and cannot grow while held; each later park builds a new request
-	// and reads the size again. Only the memory exported as "memory" is read; a core module with a second memory is charged for that one alone.
+	// and reads the size again. Only the memory exported as "memory" is read, and a core module with a second memory reads as 0 here, so it is charged the language table's figure instead.
 	MemoryBytes uint64
 }
 

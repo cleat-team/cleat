@@ -23,7 +23,7 @@ import (
 // assertion. The fixture is testdata/residentheld; the probe that reads memory.size is a second build step because `cleat build` stages only *.go.
 //
 // Rows: sleep with 0 and with 16 MiB. The signal path is pinned on a real guest by the wait_for_event row (a slice of a WaitForEvent IS an await_signals) and
-// all five wrappers by TestOnlyTheCoreModuleWaitsCarryTheGuestMemorySize; a real-guest await_promise row was not written.
+// all five wrappers by TestOnlyTheCoreModuleWaitsCarryTheGuestMemorySize; the await_promise path has its own real-guest row in this file.
 
 const wasmPage = 65536
 

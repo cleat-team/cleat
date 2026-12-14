@@ -179,6 +179,9 @@ func readImportedMemoryMin(wasmBytes []byte) (uint32, error) {
 // CountMemories returns how many linear memories a core module has: those it imports plus those its memory section defines (cleat#4426). The residency charge reads
 // only the memory exported as "memory", so a module with more than one must not be charged from that one alone. An error means the module could not be read, and a caller
 // charging by memory size must treat it as "more than one".
+//
+// Not modelled: the custom-page-sizes limits flag (0x08) and GC-typed global imports. A module using either most likely ends in an error here, which the caller treats
+// as "more than one" and so charges the table figure; that is the intended failure direction, and neither feature is produced by the toolchains cleat builds with.
 func CountMemories(wasmBytes []byte) (int, error) {
 	if len(wasmBytes) < 8 || !hasWasmHeader(wasmBytes) {
 		return 0, fmt.Errorf("not a valid WASM binary")

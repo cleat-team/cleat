@@ -30,3 +30,22 @@ grew and never touched (counted by `memory.size`, not by Pss), so the 1 MiB allo
 NOT measured, and not claimed: x86-64; a worker daemon (this is the engine in a test process, so the worker's own baseline, threads of the HTTP server and database
 pool are in no row); a signal or promise wait on a real guest (those two are pinned by the sandwich test, not by Pss); runs after a guest has churned large objects;
 N above 16. The runs are not released before the process exits, so release is not measured.
+
+## Acceptance decision for the tracking bound (T2), and what the rows do and do not prove
+
+The plan's T2 bound is a charge-minus-Pss slope of at most 4 MiB per run. The live16 slope is 4.02 MiB, 0.02 over; the idle slope is 3.58. **T2 therefore did not pass as written, and
+this section is the explicit decision the plan requires for that case.** T1 (the safety criterion: the charge slope is not below the Pss slope for any pairing of reps) passed
+for both guests, with a margin of 3.58 and 4.02 MiB per run.
+
+Split of the live16 gap, from the slopes above: charge 21.50 = size 20.50 + allowance 1.00; size minus Pss is 20.50 − 17.48 = 3.02 MiB of linear memory the guest grew and never
+touched, and the allowance is the other 1.00. The 4 MiB bound was 1 MiB plus *up to 3 MiB* of untouched memory; the measured untouched share is 3.02. So the overrun is 0.02 MiB
+of a quantity counted by `memory.size` and not by Pss, not extra allowance and not a defect in the read.
+
+Decision recorded here, to be confirmed by the owner on the PR: **accept.** The charge errs high, which is the safe direction; the allowance is not lowered to meet the bound
+(lowering it is the flattering direction, and the plan forbids it); the bound's 3 MiB was an estimate from a 2.3 MiB probe, and the real figure is 3.02. If the owner declines, the
+alternative is to leave the table's flat figure in place, which is charged 24 MiB against 17.5 MiB of Pss, a gap of 6.5 MiB, larger than this one.
+
+**The engine-process proxy.** Every row is the Pss of a test process running the engine, not of `cleat-worker`. The worker's own baseline, HTTP and database threads are in no row.
+That is the part of the plan's worker-Pss proof that is **UNMEASURED**. The charge is a per-run quantity, and the per-run slope removes fixed cost, so the rows are evidence
+about the per-run term; whether a worker adds a per-run term of its own (a goroutine and an OS thread per held run is already in the engine process) was not measured. The
+owner is asked to accept the engine process as the proxy for the per-run claim, or to ask for a worker-daemon row.

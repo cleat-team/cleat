@@ -113,7 +113,7 @@ type ResidencyConfig struct {
 	// thread (design 4.6: about one per instance) and the thread cost at larger counts was not measured.
 	MaxRuns int
 	// MemoryBudgetBytes bounds the sum of the per-instance charges of the runs held. Zero means MaxRuns times the dearest admitted language, which is the bound MaxRuns
-	// already implies. That is the bound the TABLE's figures imply and nothing more: the table is the cost of the RUNTIME, not of what a guest allocates before it blocks
+	// already implies. That is the bound the TABLE's figures imply and nothing more (a Go core module is charged what it measured, up to the per-store limit plus 1 MiB, which can exceed the dearest table figure, so one run's charge is not bounded by it): the table is the cost of the RUNTIME, not of what a guest allocates before it blocks
 	// (measured: that adds on top roughly one for one), so the default can still be exceeded by the real memory of real guests, which is what --memory-soft-limit is for;
 	// it is NOT a promise that nothing is refused on memory, and it must not be read as one.
 	MemoryBudgetBytes uint64
