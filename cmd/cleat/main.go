@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"go/token"
 	"io"
-	"log/slog"
 	"time"
 
 	"os"
@@ -1165,7 +1164,7 @@ func runDeploy(args []string) {
 	// 0 keeps the column default, which means "use the global threshold". Set
 	// per definition rather than per instance because the column is keyed
 	// (tenant_id, name, version) -- see WorkflowDef.MaxHistoryLength and #889.
-	maxHistoryLengthFlag := fs.Int("max-history-length", 0, "cap this definition's event history before compaction, overriding the global threshold (0 = use the global)")
+	fs.Int("max-history-length", 0, "cap this definition's event history before compaction, overriding the global threshold (0 = use the global)")
 	// cleat#2065. Without this, an unset --db/CLEAT_DATABASE_URL silently
 	// printed a preview and exited 0 -- the fullstack template's `make
 	// deploy` hit this on every run, and the operator had no way to tell
@@ -1179,8 +1178,8 @@ func runDeploy(args []string) {
 	// still has open runs is refused: they replay their history under whatever
 	// bytes the version holds, so replacing them under a live run can diverge it.
 	// cleat#3600 (owner D52): the explicit override of the plugin-dependency check.
-	allowMissingPlugins := fs.Bool("allow-missing-plugins", false, "deploy even though a plugin this binary depends on has never been registered by any worker (logged; a run that needs it is released until a worker carrying it registers)")
-	forceFlag := fs.Bool("force", false, "replace the WASM of a version that has open runs and different bytes (a deliberate hot-fix: those runs will replay their history under the new code, and a running worker can keep the previous bytes for up to about 5 seconds after a replacement of the same length)")
+	fs.Bool("allow-missing-plugins", false, "deploy even though a plugin this binary depends on has never been registered by any worker (logged; a run that needs it is released until a worker carrying it registers)")
+	fs.Bool("force", false, "replace the WASM of a version that has open runs and different bytes (a deliberate hot-fix: those runs will replay their history under the new code, and a running worker can keep the previous bytes for up to about 5 seconds after a replacement of the same length)")
 	fs.Parse(args)
 
 	remainder := fs.Args()
@@ -1189,6 +1188,19 @@ func runDeploy(args []string) {
 		os.Exit(1)
 	}
 	wasmPath := remainder[0]
+
+	// cleat#4878: select the deploy target (design §5). Today's only refusal here is an explicit
+	// worker flag, which main() refuses before dispatch, so it is unreachable from the binary.
+	localDBSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "db" {
+			localDBSet = true
+		}
+	})
+	sel, err := selectDeployTarget(deployTargetInputs(*dbFlag, localDBSet, globalTargetInputs()))
+	if err != nil {
+		os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
+	}
 
 	wasmBytes, err := os.ReadFile(wasmPath)
 	if err != nil {
@@ -1219,9 +1231,8 @@ func runDeploy(args []string) {
 		connStr = getDBConnStr()
 	}
 
-	if connStr == "" && !*dryRunFlag {
-		fmt.Fprintln(os.Stderr, "Error: no database configured. Set CLEAT_DATABASE_URL or --db to deploy, or pass --dry-run to preview without one.")
-		os.Exit(1)
+	if err := checkDeployDestination(sel, connStr, *dryRunFlag); err != nil {
+		os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
 	}
 
 	if *dryRunFlag {
@@ -1243,185 +1254,17 @@ func runDeploy(args []string) {
 		return
 	}
 
-	db, err := openPostgresDB(connStr)
+	req, err := buildDeployRequest(fs, name, wasmPath, wasmBytes, meta, metaErr, buildTenantID, explicitGlobalFlags, os.Getenv)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error connecting to database: %v\nCheck that CLEAT_DATABASE_URL is correct and the database is running.\n", err)
-		os.Exit(1)
+		os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
 	}
-	defer db.Close()
-
-	if err := db.Ping(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error pinging database: %v\nCheck that CLEAT_DATABASE_URL is correct and the database is running.\n", err)
-		os.Exit(1)
-	}
-
-	// Build the SQL with metadata columns if available.
-	abiVersion := 1
-	minVersion := 1
-	pluginDepsJSON := "{}"
-	if metaErr == nil {
-		abiVersion = meta.ABIVersion
-		minVersion = meta.MinCompatibleVersion
-		if depsBytes, merr := json.Marshal(meta.PluginDeps); merr == nil {
-			pluginDepsJSON = string(depsBytes)
-		}
-	}
-
-	// cleat#3150: `cleat build` writes a `<wasm>.schema.json` sidecar next to
-	// the binary when it computed one (entrypoint_schemas.go's
-	// buildEntryPointSchemas); `cleatctl deploy workflow` already reads it
-	// (cmd/cleatctl/deploy.go), and this mirrors that read so the documented
-	// `cleat deploy` path stops silently omitting it. Absence is not an
-	// error -- an older build, or a build from a language
-	// internal/jsonschema has no emitter for yet, simply has none.
-	var entryPointSchemas map[string]engine.EntryPointSchema
-	if schemaBytes, serr := os.ReadFile(wasmPath + ".schema.json"); serr == nil {
-		if uerr := json.Unmarshal(schemaBytes, &entryPointSchemas); uerr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: %s.schema.json is not valid JSON, deploying without entry point schemas: %v\n", wasmPath, uerr)
-			entryPointSchemas = nil
-		}
-	}
-	// entry_point_schemas is nullable with no default (migrations/postgres/
-	// 006), unlike pluginDepsJSON above: "no schema was computed" is a real
-	// state, and a nil []byte parameter binds to SQL NULL rather than the
-	// literal `null` json.Marshal(nil map) would produce -- mirroring
-	// engine/store_deployment.go's DeployWorkflowDef.
-	var entryPointSchemasJSON []byte
-	if len(entryPointSchemas) > 0 {
-		var merr error
-		entryPointSchemasJSON, merr = json.Marshal(entryPointSchemas)
-		if merr != nil {
-			fmt.Fprintf(os.Stderr, "Error encoding entry point schemas: %v\n", merr)
-			os.Exit(1)
-		}
-	}
-
-	// The tenant this deploy belongs to, resolved the way `cleat lock` already
-	// resolves it: flag, then environment, then the single-tenant default.
-	//
-	// Until cleat#1038 this INSERT did not list tenant_id at all, so the column
-	// took its schema DEFAULT and every deploy landed on the default tenant
-	// whatever the configuration said. That is not merely misattribution: the
-	// conflict target below is (tenant_id, name, version), so a second tenant
-	// deploying the same name and version OVERWROTE the first one's binary.
-	deployTenantID := resolveDeployTenant(buildTenantID, os.Getenv("CLEAT_TENANT_ID"))
-
-	// cleat#2065. workflow_defs carries row-level security (migrations/postgres/
-	// 001_schema.sql's tenant_isolation_defs), so both the version query below
-	// and the INSERT are RLS-scoped reads/writes: on the cleat_app role -- the
-	// one the worker's own error messages tell an operator to use, since the
-	// worker refuses a superuser or BYPASSRLS connection -- they fail with
-	// "cleat.tenant_id is not set" unless something sets it first. Setting
-	// --tenant alone did nothing before this fix: deployTenantID was computed
-	// but never told to Postgres. Mirror engine/db.go's beginTxWithRLS: open a
-	// transaction and set_config('cleat.tenant_id', ...) before any
-	// tenant-scoped statement in it. (The role that owns migrations bypasses
-	// RLS, so this only bites the app role -- which is the one deploy is
-	// supposed to work under.)
-	// cleat#3600. Before the transaction, so a refusal writes nothing. This path writes
-	// the binary's plugin_deps to the row, so the two declarations are the same map.
-	var declaredDeps map[string]string
-	pluginDepVersion := 0 // 0: the next free number, which is not known until the transaction below
-	if metaErr == nil {
-		declaredDeps = meta.PluginDeps
-		if meta.WorkflowVersion > 0 {
-			pluginDepVersion = meta.WorkflowVersion
-		}
-	}
-	pluginReg := &engine.PluginNameRegistry{DB: db, Dialect: engine.DialectPostgres}
-	if perr := engine.EnforcePluginDeps(context.Background(), pluginReg, declaredDeps, declaredDeps, engine.EnforceOptions{
-		AllowMissing: *allowMissingPlugins,
-		Log:          slog.Default(),
-		Recorder:     pluginReg,
-		Override:     engine.PluginDepOverride{TenantID: deployTenantID, Definition: name, Version: pluginDepVersion, Via: "cleat-deploy", Actor: engine.CommandLineActor()},
-	}); perr != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", perr)
-		if errors.Is(perr, engine.ErrUnmetPluginDeps) {
-			fmt.Fprintln(os.Stderr, engine.UnmetPluginDepsCLIAdvice)
-		}
-		os.Exit(1)
-	}
-	// cleat#4526: the gate above checked only the names the build could read. Say what it could not check.
-	if metaErr == nil && len(meta.PluginDepsUnknown) > 0 {
-		fmt.Fprintf(os.Stderr, "Warning: %d plugin call site(s) choose their plugin at run time; deploy checked only the named plugins and cannot check these: %s\n",
-			len(meta.PluginDepsUnknown), strings.Join(meta.PluginDepsUnknown, "; "))
-	}
-	// cleat#4946 §9.10: say when the artefact's required capability set cannot be judged, as the
-	// line above does for plugin deps. `cleat deploy` is not capability-gated (the definition
-	// POST is), so this is information, not a decision.
-	warnUnmeasuredCapabilitySet(os.Stderr, wasmBytes)
-
-	tx, err := db.Begin()
+	target, err := newDeployTarget(sel, connStr, os.Stderr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error starting deploy transaction: %v\n", err)
-		os.Exit(1)
+		os.Exit(renderDeploy(os.Stdout, os.Stderr, req, deployResult{}, err))
 	}
-	if _, err := tx.Exec("SELECT set_config('cleat.tenant_id', $1, true)", deployTenantID); err != nil {
-		_ = tx.Rollback()
-		fmt.Fprintf(os.Stderr, "Error setting tenant context: %v\n", err)
-		os.Exit(1)
-	}
-
-	// Use the version embedded in WASM metadata if available; otherwise
-	// auto-increment. Deploying the same version again is idempotent only when the
-	// bytes are identical: different bytes on a version that still has open runs
-	// are refused below unless --force is given (cleat#3497), because `cleat build`
-	// stamps version 1 by default and this used to replace v1's WASM under them.
-	version := 1
-	if metaErr == nil && meta.WorkflowVersion > 0 {
-		version = meta.WorkflowVersion
-	} else {
-		err = tx.QueryRow("SELECT COALESCE(MAX(version), 0) + 1 FROM workflow_defs WHERE name = $1", name).Scan(&version)
-		if err != nil {
-			_ = tx.Rollback()
-			fmt.Fprintf(os.Stderr, "Error querying max version: %v\n", err)
-			os.Exit(1)
-		}
-	}
-
-	// The same rule PostgresStore.DeployWorkflowDef applies, from the same function,
-	// so `cleat deploy` and every store-backed deploy path refuse the same thing.
-	if cerr := engine.CheckWorkflowDefReplacementPostgres(context.Background(), tx, deployTenantID, name, version, wasmBytes, *forceFlag); cerr != nil {
-		_ = tx.Rollback()
-		if reportDeployCheckError(os.Stdout, os.Stderr, cerr) {
-			return
-		}
-		os.Exit(1)
-	}
-
-	_, err = tx.Exec(
-		`INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas)
-		 VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)
-		 ON CONFLICT (tenant_id, name, version) DO UPDATE SET
-		   wasm_bytes = EXCLUDED.wasm_bytes,
-		   abi_version = EXCLUDED.abi_version,
-		   plugin_deps = EXCLUDED.plugin_deps,
-		   min_version = EXCLUDED.min_version,
-		   entry_points = EXCLUDED.entry_points,
-		   task_queue = EXCLUDED.task_queue,
-		   max_history_length = EXCLUDED.max_history_length,
-		   entry_point_schemas = EXCLUDED.entry_point_schemas`,
-		name, version, wasmBytes, abiVersion, pluginDepsJSON, minVersion, []string{}, *taskQueueFlag, *maxHistoryLengthFlag,
-		deployTenantID, entryPointSchemasJSON,
-	)
-	if err != nil {
-		_ = tx.Rollback()
-		fmt.Fprintf(os.Stderr, "Error inserting workflow definition: %v\n", err)
-		os.Exit(1)
-	}
-	if err := tx.Commit(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error committing deploy transaction: %v\n", err)
-		os.Exit(1)
-	}
-
-	fmt.Printf("Deployed workflow %q version %d (%d bytes) to queue %q\n", name, version, len(wasmBytes), *taskQueueFlag)
-	if metaErr == nil {
-		fmt.Printf("  Metadata: %s v%d (ABI: %d, min ver: %d, plugins: %s)\n",
-			meta.WorkflowName, meta.WorkflowVersion,
-			meta.ABIVersion, meta.MinCompatibleVersion, formatPluginDeps(meta))
-		if meta.SourceDigest != "" {
-			fmt.Printf("  Source digest: %s\n", meta.SourceDigest)
-		}
+	res, derr := target.Deploy(context.Background(), req)
+	if code := renderDeploy(os.Stdout, os.Stderr, req, res, derr); code != 0 {
+		os.Exit(code)
 	}
 }
 
