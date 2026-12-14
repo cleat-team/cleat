@@ -23,6 +23,10 @@ import java.util.List;
  * are still pending, and firing them at the first sleep would release locks a
  * workflow that is about to continue still holds. That distinction only became
  * expressible once Java could suspend at all (3.74).
+ *
+ * <p>There are two drains and the rule differs between them (ABI.md 2.10c).
+ * {@link #runDeferred()} is the GUEST drain and stops at a suspending body;
+ * {@link #runDeferredForHost()} is the HOST drain and continues past one.
  */
 public final class Defer {
 
@@ -101,15 +105,65 @@ public final class Defer {
      * Swallowing it would complete a workflow the host has already recorded as
      * suspended.
      *
-     * @return how many bodies ran
+     * <p>This is the GUEST drain (ABI.md 2.10c, R1), and the generated wrapper
+     * uses it on every path: after the body returned, and after it threw. It
+     * stops at the first body that suspends, so no later body runs in that
+     * segment. The wake replays the registrations, finishes the suspending body,
+     * and runs the rest. Continuing here would have run an older body's cleanup
+     * while a newer body was still mid-wait, and recorded the older body's calls
+     * behind a wait that had not finished.
+     *
+     * @return how many bodies were started
      */
     public static int runDeferred() {
+        return drain(true);
+    }
+
+    /**
+     * The HOST drain (ABI.md 2.10c, R2). Its only caller is the generated
+     * {@code CleatDeferRunner} export ({@code __cleat_run_deferred}), which the
+     * host calls in a defer segment and after a kill, for a workflow that never
+     * reached the wrapper's own drain. IMPROVEMENT-PLAN 3.35 phase 4.
+     *
+     * <p>It continues past a body that suspends and runs the bodies after it,
+     * because nothing resumes a host drain: the host finalizes the segment
+     * whatever this returns. Until cleat#4183 this method wrapped
+     * {@link #runDeferred()}, so a suspending body ended the drain, and the
+     * bodies already taken off the table were never run. What is still lost
+     * is the suspending body's own work after its wait: the signal unwound it,
+     * and nothing resumes it.
+     *
+     * <p>{@code HostCalls} keeps no suspended state between calls, so the next
+     * body's calls reach the host unaided and no latch needs clearing. A body
+     * that catches its own suspension keeps whatever in-body behaviour it had.
+     *
+     * <p>Safe to call on a guest that already ran its defers: the table is
+     * drained, so a second call runs nothing and returns 0.
+     *
+     * <p>Every throwable is swallowed here, including one that escapes the drain
+     * itself. A signal escaping would turn the host's cleanup call into a trap.
+     *
+     * @return how many bodies were started, or 0 if the drain itself failed
+     */
+    public static int runDeferredForHost() {
+        try {
+            return drain(false);
+        } catch (RuntimeException | Error e) {
+            return 0;
+        }
+    }
+
+    /**
+     * @param propagateSuspend true for the guest drain (stop and rethrow at a
+     *     suspending body), false for the host drain (go on to the next body)
+     */
+    private static int drain(boolean propagateSuspend) {
         List<Runnable> taken = new ArrayList<>(BODIES);
         BODIES.clear();
 
         // try/finally, not a pair of assignments: SuspendSignal is rethrown out
-        // of this method, and a flag left set would make the next segment's
-        // first deferFunc refuse.
+        // of the guest drain, and a flag left set would make the next segment's
+        // first deferFunc refuse. One defer phase spans every body of a drain.
         inDeferPhase = true;
         HostCalls.setDeferPhase(true);
         try {
@@ -119,7 +173,11 @@ public final class Defer {
                 try {
                     taken.get(i).run();
                 } catch (SuspendSignal e) {
-                    throw e;
+                    // Before RuntimeException below: SuspendSignal extends it.
+                    if (propagateSuspend) {
+                        throw e;
+                    }
+                    continue;
                 } catch (RuntimeException | Error e) {
                     // One bad cleanup must not stop the rest.
                     continue;
@@ -129,32 +187,6 @@ public final class Defer {
         } finally {
             inDeferPhase = false;
             HostCalls.setDeferPhase(false);
-        }
-    }
-
-    /**
-     * Drains the table for the HOST, for a workflow that never reached the
-     * generated wrapper that normally does it -- one killed by the execution
-     * fence, the instruction limit, or an unrecoverable runtime failure.
-     * IMPROVEMENT-PLAN 3.35 phase 4.
-     *
-     * <p>Safe to call on a guest that already ran its defers: the table is
-     * drained, so a second call runs nothing and returns 0.
-     *
-     * <p>Every throwable is swallowed here, INCLUDING {@link SuspendSignal},
-     * which {@link #runDeferred()} deliberately lets through. That is right for
-     * this caller and wrong for the other: the wrapper needs the signal so its
-     * segment suspends, but a workflow reached through this entry point is
-     * already dead and has no segment left. Letting it out would turn the host's
-     * cleanup call into a trap.
-     *
-     * @return how many bodies ran, or 0 if the drain itself failed
-     */
-    public static int runDeferredForHost() {
-        try {
-            return runDeferred();
-        } catch (RuntimeException | Error e) {
-            return 0;
         }
     }
 }

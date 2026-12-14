@@ -395,17 +395,29 @@ public class CleatEntryProcessor extends AbstractProcessor {
         out.println("            return cleat.Memory.SUSPEND_SENTINEL;");
         out.println("        } catch (cleat.TerminalError e) {");
         out.println("            // Cleanup exists for the run that did not finish the way it");
-        out.println("            // meant to, so defers run on the error paths too. Drained for");
-        out.println("            // the host rather than plainly, because a defer that suspends");
-        out.println("            // here has no segment left to suspend: the result is already");
-        out.println("            // decided.");
-        out.println("            cleat.Defer.runDeferredForHost();");
+        out.println("            // meant to, so defers run on the error paths too. This is a GUEST");
+        out.println("            // drain (ABI.md 2.10c, R1): it runs in an ordinary segment after the");
+        out.println("            // body threw, so a defer that suspends here suspends the segment.");
+        out.println("            // The wake replays the body, which throws again, and the error is");
+        out.println("            // reported then. Before cleat#4183 this path drained through the");
+        out.println("            // host's entry, which swallowed the suspension and went on to");
+        out.println("            // return the error code.");
+        out.println("            try {");
+        out.println("                cleat.Defer.runDeferred();");
+        out.println("            } catch (cleat.SuspendSignal s) {");
+        out.println("                return cleat.Memory.SUSPEND_SENTINEL;");
+        out.println("            }");
         out.println("            String errorJSON = JsonHelper.errorJson(");
         out.println("                e.getMessage() != null ? e.getMessage() : \"Terminal error\");");
         out.println("            int written = Memory.writeString(outPtr, maxOutLen, errorJSON);");
         out.println("            return Memory.encodeExportResult(cleat.Memory.TERMINAL_ERROR_CODE, written);");
         out.println("        } catch (Exception e) {");
-        out.println("            cleat.Defer.runDeferredForHost();");
+        out.println("            // The same rule as the TerminalError handler above (ABI.md 2.10c, R1).");
+        out.println("            try {");
+        out.println("                cleat.Defer.runDeferred();");
+        out.println("            } catch (cleat.SuspendSignal s) {");
+        out.println("                return cleat.Memory.SUSPEND_SENTINEL;");
+        out.println("            }");
         out.println("            // Catch all exceptions and return as error JSON.");
         out.println("            String errorJSON = JsonHelper.errorJson(");
         out.println("                e.getMessage() != null ? e.getMessage() : \"Unknown error\");");
@@ -557,9 +569,13 @@ public class CleatEntryProcessor extends AbstractProcessor {
      * <p>It calls {@link Defer#runDeferredForHost()} rather than
      * {@link Defer#runDeferred()}, which is the difference that matters. The
      * wrapper needs {@link SuspendSignal} to escape so its segment suspends;
-     * this caller must swallow it, because a workflow reached this way is
-     * already dead and has no segment left. Letting it out would turn the
-     * host's cleanup call into a trap.
+     * this caller must swallow it, because nothing resumes a host drain: a
+     * suspension escaping here would turn the host's cleanup call into a trap.
+     *
+     * <p>This is the ONLY caller of {@code runDeferredForHost()} in generated
+     * code. It continues past a body that suspends and runs the bodies after
+     * it (ABI.md 2.10c, R2). The wrapper's own drains, on the success path and
+     * on both error handlers, are guest drains and call {@code runDeferred()}.
      */
     private void generateDeferRunner() {
         try {
