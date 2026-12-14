@@ -175,9 +175,13 @@ func span(buf []byte, ptr, n int32) ([]byte, bool) {
 
 const errBadParam = int64(1)
 
+// hostFunc is the one place a host function is registered, so that a scan of the signatures handed to it sees every one (as engine's wasmtimeBackend.hostFunc does).
+func (a *attempt) hostFunc(l *wasmtime.Linker, module, name string, f any) error {
+	return l.FuncWrap(module, name, f)
+}
+
 func (a *attempt) link(l *wasmtime.Linker) error {
-	def := func(name string, f any) error { return l.FuncWrap("env", name, f) }
-	if err := def("cleat_poll_work", func(c *wasmtime.Caller, entryPtr, entryMax, argsPtr, argsMax int32) int64 {
+	if err := a.hostFunc(l, "env", "cleat_poll_work", func(c *wasmtime.Caller, entryPtr, entryMax, argsPtr, argsMax int32) int64 {
 		buf := memOf(c)
 		env, _ := json.Marshal(a.snap.Input)
 		args := []byte(`{"inputJSON":` + string(env) + `}`)
@@ -194,7 +198,7 @@ func (a *attempt) link(l *wasmtime.Linker) error {
 	}); err != nil {
 		return err
 	}
-	if err := def("cleat_complete", func(c *wasmtime.Caller, status, ptr, n int32) int64 {
+	if err := a.hostFunc(l, "env", "cleat_complete", func(c *wasmtime.Caller, status, ptr, n int32) int64 {
 		b, ok := span(memOf(c), ptr, n)
 		if !ok || n == 0 {
 			return errBadParam
@@ -208,10 +212,10 @@ func (a *attempt) link(l *wasmtime.Linker) error {
 	}); err != nil {
 		return err
 	}
-	if err := def("cleat_defer_phase", func(c *wasmtime.Caller, on int32) int64 { return 0 }); err != nil {
+	if err := a.hostFunc(l, "env", "cleat_defer_phase", func(c *wasmtime.Caller, on int32) int64 { return 0 }); err != nil {
 		return err
 	}
-	if err := def("cleat_log", func(c *wasmtime.Caller, ptr, n int32) int64 {
+	if err := a.hostFunc(l, "env", "cleat_log", func(c *wasmtime.Caller, ptr, n int32) int64 {
 		if b, ok := span(memOf(c), ptr, n); ok {
 			slog.Info("guest log", "run", a.snap.ID, "text", string(b))
 		}
@@ -219,13 +223,13 @@ func (a *attempt) link(l *wasmtime.Linker) error {
 	}); err != nil {
 		return err
 	}
-	if err := def("cleat_now", func(c *wasmtime.Caller) int64 { return a.cur.now() }); err != nil {
+	if err := a.hostFunc(l, "env", "cleat_now", func(c *wasmtime.Caller) int64 { return a.cur.now() }); err != nil {
 		return err
 	}
-	if err := def("cleat_sleep", func(c *wasmtime.Caller, d int64) int64 { return int64(a.cur.sleep(d)) }); err != nil {
+	if err := a.hostFunc(l, "env", "cleat_sleep", func(c *wasmtime.Caller, d int64) int64 { return int64(a.cur.sleep(d)) }); err != nil {
 		return err
 	}
-	if err := def("cleat_await_signals", func(c *wasmtime.Caller, namesPtr, namesLen int32, timeout int64,
+	if err := a.hostFunc(l, "env", "cleat_await_signals", func(c *wasmtime.Caller, namesPtr, namesLen int32, timeout int64,
 		sigPtr, sigMax, payPtr, payMax int32) int64 {
 		buf := memOf(c)
 		nb, ok := span(buf, namesPtr, namesLen)
@@ -254,7 +258,7 @@ func (a *attempt) link(l *wasmtime.Linker) error {
 	}); err != nil {
 		return err
 	}
-	if err := def("set_query_state", func(c *wasmtime.Caller, kp, kn, vp, vn int32) int64 {
+	if err := a.hostFunc(l, "env", "set_query_state", func(c *wasmtime.Caller, kp, kn, vp, vn int32) int64 {
 		buf := memOf(c)
 		k, ok1 := span(buf, kp, kn)
 		v, ok2 := span(buf, vp, vn)
@@ -268,8 +272,8 @@ func (a *attempt) link(l *wasmtime.Linker) error {
 	}
 	// The stub has no way to submit an update, so a poll finds nothing. Linked
 	// because every Go guest imports them (findings G11).
-	if err := def("cleat_poll_update", func(c *wasmtime.Caller, p, n int32) int64 { return 0 }); err != nil {
+	if err := a.hostFunc(l, "env", "cleat_poll_update", func(c *wasmtime.Caller, p, n int32) int64 { return 0 }); err != nil {
 		return err
 	}
-	return def("cleat_complete_update", func(c *wasmtime.Caller, a1, a2, a3, a4, a5, a6 int32) int64 { return 0 })
+	return a.hostFunc(l, "env", "cleat_complete_update", func(c *wasmtime.Caller, a1, a2, a3, a4, a5, a6 int32) int64 { return 0 })
 }
