@@ -149,3 +149,12 @@ func putU32LE(b []byte, v uint32) {
 	b[2] = byte(v >> 16)
 	b[3] = byte(v >> 24)
 }
+
+// chargeableMemoryBytes is the size a core-module wait records for the residency charge (cleat#4426): the exported "memory" buffer's length, or 0 when the module has
+// another memory the export does not show, which keeps the table figure rather than charging a module for one memory of several.
+func (b *wasmtimeBackend) chargeableMemoryBytes(buf []byte) uint64 {
+	if b.multiMemory {
+		return 0
+	}
+	return uint64(len(buf))
+}

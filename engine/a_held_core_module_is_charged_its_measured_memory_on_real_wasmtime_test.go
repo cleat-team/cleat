@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -76,7 +77,7 @@ type heldProbeRow struct {
 	charge, p0, p1, p2 uint64
 }
 
-func runHeldProbe(t *testing.T, rt *Runtime, wt *wasmtimeBackend, wasmBytes []byte, mb int) heldProbeRow {
+func runHeldProbe(t *testing.T, rt *Runtime, wt *wasmtimeBackend, wasmBytes []byte, entry string, mb int) heldProbeRow {
 	t.Helper()
 	m := newReplayMetrics(t)
 	cfg := DefaultResidencyConfig()
@@ -92,7 +93,8 @@ func runHeldProbe(t *testing.T, rt *Runtime, wt *wasmtimeBackend, wasmBytes []by
 	info := ResidentRunInfo{WorkflowID: "wf-resident-charge", Language: "go", CodeKey: CodeID(wasmBytes), ClaimCheck: claimStillHeld,
 		HoldAdmitted: func() { admitted <- struct{}{} },
 		HoldEnded:    func(context.Context, bool) error { return nil }}
-	eng := NewEngine(rt, &phasedWorkCaller{}, WithBackends(WasmtimeLanguages, wt), WithWorkflowID("wf-resident-charge"), WithResidency(set.ForRun(info)))
+	eng := NewEngine(rt, &phasedWorkCaller{}, WithBackends(WasmtimeLanguages, wt), WithWorkflowID("wf-resident-charge"), WithResidency(set.ForRun(info)),
+		WithSignalStore(&awaitWorld{deliveries: map[string][]SignalDelivery{}}), WithPromiseStore(&promiseWorld{status: "pending"}))
 	eng.Metrics = m
 
 	type result struct {
@@ -102,7 +104,7 @@ func runHeldProbe(t *testing.T, rt *Runtime, wt *wasmtimeBackend, wasmBytes []by
 	}
 	done := make(chan result, 1)
 	go func() {
-		res, _, sus, _, _, err := eng.Execute(context.Background(), wasmBytes, "HoldThenSleep", json.RawMessage(fmt.Sprintf(`{"mb":%d,"ms":3000}`, mb)))
+		res, _, sus, _, _, err := eng.Execute(context.Background(), wasmBytes, entry, json.RawMessage(fmt.Sprintf(`{"mb":%d,"ms":3000}`, mb)))
 		done <- result{res, sus, err}
 	}()
 	var row heldProbeRow
@@ -154,7 +156,7 @@ func TestAHeldCoreModuleIsChargedItsMeasuredMemoryOnRealWasmtime(t *testing.T) {
 	}
 	rows := map[int]heldProbeRow{}
 	for _, mb := range []int{0, 16} {
-		r := runHeldProbe(t, rt, wt, wasmBytes, mb)
+		r := runHeldProbe(t, rt, wt, wasmBytes, "HoldThenSleep", mb)
 		rows[mb] = r
 		A := uint64(residentStoreAllowance)
 		lo, hi := r.p1*wasmPage+A, r.p2*wasmPage+A
@@ -169,7 +171,7 @@ func TestAHeldCoreModuleIsChargedItsMeasuredMemoryOnRealWasmtime(t *testing.T) {
 			if (r.p1-r.p0)*wasmPage < 16<<20 {
 				t.Errorf("the probe is not live: 16 MiB held but memory grew %d bytes", (r.p1-r.p0)*wasmPage)
 			}
-			if r.charge-A < 16<<20 {
+			if r.charge < A+16<<20 {
 				t.Errorf("the 16 MiB of live data is not in the charge: %d", r.charge)
 			}
 		}
@@ -179,9 +181,92 @@ func TestAHeldCoreModuleIsChargedItsMeasuredMemoryOnRealWasmtime(t *testing.T) {
 			}
 		}
 	}
+	if rows[16].charge < rows[0].charge {
+		t.Fatalf("the 16 MiB guest (%d) was charged less than the idle one (%d)", rows[16].charge, rows[0].charge)
+	}
 	d := rows[16].charge - rows[0].charge
 	t.Logf("charge(16 MiB) - charge(0) = %.2f MiB; held at the issue's 410 MiB budget: idle %d runs, 16 MiB %d runs", float64(d)/(1<<20), (410<<20)/rows[0].charge, (410<<20)/rows[16].charge)
 	if d < 12<<20 || d > 20<<20 {
 		t.Errorf("FINDING: charge(16)-charge(0) = %.2f MiB, outside [12, 20] MiB", float64(d)/(1<<20))
+	}
+}
+
+// The other two direct waits, on a real guest: each wrapper must carry the size through its own host call, the engine's await, the park request and the charge.
+// Stripping the size from either wrapper (or the store's context on the way) charges the table's 24 MiB, which is outside the sandwich.
+func TestAHeldAwaitSignalsAndAwaitPromiseAreChargedTheirMeasuredMemoryOnRealWasmtime(t *testing.T) {
+	wasmBytes := buildFixtureWasmWithMemoryProbe(t, "residentheld")
+	rt, wt := newResidentBackend(t, 30*time.Second)
+	{
+		eng := NewEngine(rt, &phasedWorkCaller{}, WithBackends(WasmtimeLanguages, wt), WithWorkflowID("wf-warm"))
+		if _, _, _, _, _, err := eng.Execute(context.Background(), wasmBytes, "HoldThenSleep", json.RawMessage(`{"mb":0,"ms":50}`)); err != nil {
+			t.Fatalf("warm-up: %v", err)
+		}
+	}
+	A := uint64(residentStoreAllowance)
+	for _, entry := range []string{"HoldThenAwaitSignal", "HoldThenAwaitPromise"} {
+		r := runHeldProbe(t, rt, wt, wasmBytes, entry, 16)
+		lo, hi := r.p1*wasmPage+A, r.p2*wasmPage+A
+		t.Logf("%s mb=16: charge=%d (%.2f MiB), sandwich [%d, %d]", entry, r.charge, float64(r.charge)/(1<<20), lo, hi)
+		if r.charge < lo || r.charge > hi {
+			t.Errorf("%s: charge %d is outside the sandwich [%d, %d]: the wait did not carry the guest's measured size", entry, r.charge, lo, hi)
+		}
+		if r.charge == defaultResidentInstanceBytes["go"] {
+			t.Errorf("%s: charged the table's figure", entry)
+		}
+	}
+}
+
+// withSecondMemory returns the module with a second, unused linear memory added to its memory section. Memory 0 stays the "memory" export, so the module runs as before; a
+// crafted module could keep its data in the second one and export a tiny first.
+func withSecondMemory(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	out := append([]byte{}, raw[:8]...)
+	off := 8
+	for off < len(raw) {
+		id := raw[off]
+		size, n := binary.Uvarint(raw[off+1:])
+		if n <= 0 {
+			t.Fatalf("bad section size at %d", off)
+		}
+		end := off + 1 + n + int(size)
+		if id != 5 {
+			out = append(out, raw[off:end]...)
+			off = end
+			continue
+		}
+		body := raw[off+1+n : end]
+		count, cn := binary.Uvarint(body)
+		if count != 1 {
+			t.Fatalf("the fixture has %d memories, want 1", count)
+		}
+		nb := append([]byte{2}, body[cn:]...)
+		nb = append(nb, 0, 1) // memory 1: no maximum, one page
+		out = append(out, 5)
+		out = binary.AppendUvarint(out, uint64(len(nb)))
+		out = append(out, nb...)
+		out = append(out, raw[end:]...)
+		return out
+	}
+	t.Fatal("no memory section")
+	return nil
+}
+
+// A core module with a second memory is charged the table figure: only the memory exported as "memory" is read, and charging one memory of two would let a module keep
+// its data in the other and be charged almost nothing.
+func TestACoreModuleWithASecondMemoryIsChargedTheTableFigureOnRealWasmtime(t *testing.T) {
+	wasmBytes := withSecondMemory(t, buildFixtureWasmWithMemoryProbe(t, "residentheld"))
+	if n, err := wasm.CountMemories(wasmBytes); err != nil || n != 2 {
+		t.Fatalf("PRECONDITION FAILED: the module has %d memories (%v), want 2", n, err)
+	}
+	rt, wt := newResidentBackend(t, 30*time.Second)
+	{
+		eng := NewEngine(rt, &phasedWorkCaller{}, WithBackends(WasmtimeLanguages, wt), WithWorkflowID("wf-warm"))
+		if _, _, _, _, _, err := eng.Execute(context.Background(), wasmBytes, "HoldThenSleep", json.RawMessage(`{"mb":0,"ms":50}`)); err != nil {
+			t.Fatalf("warm-up of the two-memory module: %v", err)
+		}
+	}
+	r := runHeldProbe(t, rt, wt, wasmBytes, "HoldThenSleep", 0)
+	if want := defaultResidentInstanceBytes["go"]; r.charge != want {
+		t.Fatalf("a two-memory module was charged %d, want the table figure %d", r.charge, want)
 	}
 }

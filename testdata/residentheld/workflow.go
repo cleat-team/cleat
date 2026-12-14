@@ -68,3 +68,23 @@ func HoldThenSleep(h cleat.HostCalls, input string) (string, error) {
 	p2 := linearMemoryPages()
 	return report(p0, p1, p2), nil
 }
+
+// HoldThenAwaitSignal holds {"mb"} MiB and then waits {"ms"} milliseconds for a signal nobody sends (cleat_await_signals).
+func HoldThenAwaitSignal(h cleat.HostCalls, input string) (string, error) {
+	p0 := linearMemoryPages()
+	hold(field(input, "mb"))
+	p1 := linearMemoryPages()
+	_, _, _, _ = h.DurableAwaitSignals([]string{"never"}, int64(field(input, "ms")))
+	p2 := linearMemoryPages()
+	return report(p0, p1, p2), nil
+}
+
+// HoldThenAwaitPromise holds {"mb"} MiB and then waits {"ms"} milliseconds for a promise nobody settles (cleat_await_promise).
+func HoldThenAwaitPromise(h cleat.HostCalls, input string) (string, error) {
+	p0 := linearMemoryPages()
+	hold(field(input, "mb"))
+	p1 := linearMemoryPages()
+	_, _, _ = h.AwaitPromiseMs("never", int64(field(input, "ms")))
+	p2 := linearMemoryPages()
+	return report(p0, p1, p2), nil
+}

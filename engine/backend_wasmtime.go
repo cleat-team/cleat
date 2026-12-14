@@ -50,6 +50,9 @@ type wasmMeta struct {
 	envNeeded map[string]bool // "env" imports the module needs
 	hasWasi   bool            // imports from wasi_snapshot_preview1
 	language  string          // detected source language ("go", "python", etc.)
+	// multiMemory is true when the module has more than one linear memory, or its memories could not be counted (cleat#4426): the residency charge reads only the
+	// memory exported as "memory", so such a module keeps the per-language table figure.
+	multiMemory bool
 }
 
 // wasmtimeBackend implements WasmBackend using the wasmtime WASM runtime.
@@ -141,6 +144,9 @@ type wasmtimeBackend struct {
 	// envNeeded is the set of "env" module imports the WASM module requests.
 	// nil means "register everything" (conservative fallback on parse error).
 	envNeeded map[string]bool
+
+	// multiMemory: see wasmMeta.multiMemory.
+	multiMemory bool
 
 	// Work data for the Go dispatcher (cleat_poll_work).
 	workEntryPoint string
@@ -858,9 +864,13 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 			hasWasi:   wasm.HasWasiImports(wasmBytes),
 			language:  wasm.DetectLanguage(wasmBytes),
 		}
+		if n, err := wasm.CountMemories(wasmBytes); err != nil || n > 1 {
+			meta.multiMemory = true
+		}
 		b.metaCache.Store(wKey, meta)
 	}
 	b.envNeeded = meta.envNeeded
+	b.multiMemory = meta.multiMemory
 	needsWasi := meta.hasWasi
 	if needsWasi {
 		wasiConfig := wasmtime.NewWasiConfig()

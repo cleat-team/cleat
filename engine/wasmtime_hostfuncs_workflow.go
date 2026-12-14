@@ -273,7 +273,7 @@ func (b *wasmtimeBackend) registerCleatAwaitSignals(linker *wasmtime.Linker) err
 		if !ok {
 			return errBadParamInt64
 		}
-		return h.DurableAwaitSignals(contextWithGuestMemoryBytes(ctxWithMem(context.Background(), buf), uint64(len(buf))), nil, names, timeoutMs,
+		return h.DurableAwaitSignals(contextWithGuestMemoryBytes(ctxWithMem(context.Background(), buf), b.chargeableMemoryBytes(buf)), nil, names, timeoutMs,
 			uint32(sigNamePtr), uint32(sigNameMaxLen), uint32(payloadPtr), uint32(payloadMaxLen))
 	})
 }
@@ -313,7 +313,7 @@ func (b *wasmtimeBackend) registerCleatWaitForEvent(linker *wasmtime.Linker) err
 		if !ok {
 			return errBadParamInt64
 		}
-		return w.WaitForEvent(contextWithGuestMemoryBytes(ctxWithMem(context.Background(), buf), uint64(len(buf))), nil, pluginName, functionName,
+		return w.WaitForEvent(contextWithGuestMemoryBytes(ctxWithMem(context.Background(), buf), b.chargeableMemoryBytes(buf)), nil, pluginName, functionName,
 			inputJSON, signalNames, timeoutMs, uint32(outPtr), uint32(outMaxLen))
 	})
 }
@@ -351,7 +351,7 @@ func (b *wasmtimeBackend) registerCleatWaitForEventResumable(linker *wasmtime.Li
 		if !ok {
 			return errBadParamInt64
 		}
-		return w.WaitForEventResumable(contextWithGuestMemoryBytes(ctxWithMem(context.Background(), buf), uint64(len(buf))), nil, pluginName, functionName,
+		return w.WaitForEventResumable(contextWithGuestMemoryBytes(ctxWithMem(context.Background(), buf), b.chargeableMemoryBytes(buf)), nil, pluginName, functionName,
 			inputJSON, signalNames, timeoutMs, deadlineMs, startAttempt, uint32(outPtr), uint32(outMaxLen))
 	})
 }

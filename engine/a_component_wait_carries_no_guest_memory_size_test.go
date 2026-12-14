@@ -59,7 +59,11 @@ func TestOnlyTheCoreModuleWaitsCarryTheGuestMemorySize(t *testing.T) {
 	}
 
 	// No non-test file outside the wrappers may CALL it. Comment lines are dropped, so prose about the function is not read as a call.
-	all, _ := filepath.Glob("*.go")
+	all, err := filepath.Glob("*.go")
+	if err != nil || len(all) < 50 {
+		t.Fatalf("the second half read %d files (err %v): the glob has drifted and this half would check nothing", len(all), err)
+	}
+	read := 0
 	for _, f := range all {
 		if strings.HasSuffix(f, "_test.go") || strings.HasPrefix(f, "wasmtime_hostfuncs") {
 			continue
@@ -68,6 +72,7 @@ func TestOnlyTheCoreModuleWaitsCarryTheGuestMemorySize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		read++
 		for i, line := range strings.Split(string(src), "\n") {
 			tl := strings.TrimSpace(line)
 			if strings.HasPrefix(tl, "//") || strings.HasPrefix(tl, "func contextWithGuestMemoryBytes") {
@@ -77,5 +82,8 @@ func TestOnlyTheCoreModuleWaitsCarryTheGuestMemorySize(t *testing.T) {
 				t.Errorf("%s:%d calls contextWithGuestMemoryBytes outside the core-module wait wrappers: %s", f, i+1, tl)
 			}
 		}
+	}
+	if read == 0 {
+		t.Fatal("no non-test, non-wrapper file was read")
 	}
 }

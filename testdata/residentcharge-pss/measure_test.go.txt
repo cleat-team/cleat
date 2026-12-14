@@ -1,0 +1,131 @@
+//go:build cgo && linux
+
+package engine
+
+// cleat#4426 measurement aid, copied to engine/zz_resident_charge_pss_test.go by run.sh and never compiled by CI (this file ends in .txt).
+//
+// TestWriteResidentHeldProbeWasm writes the residentheld fixture, built exactly as the real-wasmtime test builds it, to $RCP_WASM_OUT.
+// TestMeasureResidentChargeAgainstPss holds N real Go runs on one wasmtime backend and prints ONE line, RCP_ROW {json}: the process's Pss before and after the
+// holds, the resident set's summed charge, and the guests' own memory.size readings. It does not release the runs; the process exits.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestWriteResidentHeldProbeWasm(t *testing.T) {
+	out := os.Getenv("RCP_WASM_OUT")
+	if out == "" {
+		t.Skip("RCP_WASM_OUT is not set")
+	}
+	if err := os.WriteFile(out, buildFixtureWasmWithMemoryProbe(t, "residentheld"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rcpSmaps(t *testing.T) map[string]uint64 {
+	t.Helper()
+	b, err := os.ReadFile("/proc/self/smaps_rollup")
+	if err != nil {
+		t.Fatalf("UNMEASURED: %v", err)
+	}
+	m := map[string]uint64{}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) >= 2 && strings.HasSuffix(f[0], ":") {
+			if v, err := strconv.ParseUint(f[1], 10, 64); err == nil {
+				m[strings.TrimSuffix(f[0], ":")] = v // kB
+			}
+		}
+	}
+	if m["Pss"] == 0 {
+		t.Fatalf("UNMEASURED: Pss read as 0")
+	}
+	return m
+}
+
+func rcpCgroup(name string) string {
+	b, err := os.ReadFile("/sys/fs/cgroup/" + name)
+	if err != nil {
+		return "ABSENT"
+	}
+	return strings.Join(strings.Fields(string(b)), ";")
+}
+
+func TestMeasureResidentChargeAgainstPss(t *testing.T) {
+	wasmPath := os.Getenv("RCP_WASM")
+	if wasmPath == "" {
+		t.Skip("RCP_WASM is not set")
+	}
+	n, _ := strconv.Atoi(os.Getenv("RCP_N"))
+	mb, _ := strconv.Atoi(os.Getenv("RCP_MB"))
+	if n < 1 {
+		t.Fatal("RCP_N must be at least 1")
+	}
+	wasmBytes, err := os.ReadFile(wasmPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, wt := newResidentBackend(t, 10*time.Minute)
+	warm := NewEngine(rt, &phasedWorkCaller{}, WithBackends(WasmtimeLanguages, wt), WithWorkflowID("wf-warm"))
+	if _, _, _, _, _, err := warm.Execute(context.Background(), wasmBytes, "HoldThenSleep", json.RawMessage(`{"mb":0,"ms":50}`)); err != nil {
+		t.Fatalf("warm-up: %v", err)
+	}
+	runtime.GC()
+	time.Sleep(700 * time.Millisecond)
+	base := rcpSmaps(t)
+	cgBefore := rcpCgroup("memory.events")
+
+	cfg := DefaultResidencyConfig()
+	cfg.MaxRuns = n
+	cfg.MemoryBudgetBytes = 1 << 30
+	cfg.WindowFloor, cfg.WindowCap = 5*time.Minute, 5*time.Minute
+	cfg.RecheckInterval = 500 * time.Millisecond
+	set, err := NewResidentSet(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.AttachToCodeCache(wt)
+	var admitted sync.WaitGroup
+	admitted.Add(n)
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("wf-rcp-%d", i)
+		info := ResidentRunInfo{WorkflowID: id, Language: "go", CodeKey: CodeID(wasmBytes), ClaimCheck: claimStillHeld,
+			HoldAdmitted: func() { admitted.Done() },
+			HoldEnded:    func(context.Context, bool) error { return nil }}
+		eng := NewEngine(rt, &phasedWorkCaller{}, WithBackends(WasmtimeLanguages, wt), WithWorkflowID(id), WithResidency(set.ForRun(info)))
+		go eng.Execute(context.Background(), wasmBytes, "HoldThenSleep", json.RawMessage(fmt.Sprintf(`{"mb":%d,"ms":120000}`, mb)))
+	}
+	done := make(chan struct{})
+	go func() { admitted.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(120 * time.Second):
+		t.Fatalf("UNMEASURED: only %d of %d runs were admitted (Len=%d)", set.Len(), n, set.Len())
+	}
+	lenBefore := set.Len()
+	time.Sleep(700 * time.Millisecond)
+	held := rcpSmaps(t)
+	charge := chargedBytes(set)
+	lenAfter := set.Len()
+	row := map[string]any{
+		"utc": time.Now().UTC().Format(time.RFC3339), "n": n, "mb": mb, "allowance": residentStoreAllowance,
+		"pss_base_kb": base["Pss"], "pss_held_kb": held["Pss"], "pss_anon_base_kb": base["Pss_Anon"], "pss_anon_held_kb": held["Pss_Anon"],
+		"swap_base_kb": base["Swap"] + base["SwapPss"], "swap_held_kb": held["Swap"] + held["SwapPss"],
+		"charge": charge, "len_before": lenBefore, "len_after": lenAfter,
+		"cg_events_before": cgBefore, "cg_events_after": rcpCgroup("memory.events"), "cg_swap": rcpCgroup("memory.swap.current"),
+	}
+	b, _ := json.Marshal(row)
+	fmt.Printf("RCP_ROW %s\n", b)
+	if lenBefore != n || lenAfter != n {
+		t.Fatalf("UNMEASURED: set.Len() = %d then %d, want %d", lenBefore, lenAfter, n)
+	}
+}
