@@ -127,11 +127,11 @@ across 248 steps, and the lease went `running` → `failed` between 892.6 s and 
 
 `--self-test` has cases a–q (good cycles, a missing delete row, an unclassified delete, a log line with no cycle, the slope, both log
 formats, the completeness gate, and arm Q's classifier: a live head before the original deadline is UNMEASURED, after it a finding; a terminal
-head needs a wait-timeout text to count as success). Mutation, this round: making `gate_cycles` return `None` turns i and j red; removing the
-before-the-deadline branch of `classify_q` turns l red; both restored by content and green after. `report_q` now reads each head's instance row
+head counts as success only if it is `failed` with the engine's own `wait_for_event: no event for … within …ms` text; a `done` head is a finding, cases r and s). Mutation, this round: making `gate_cycles` return `None` turns i and j red; removing the
+before-the-deadline branch of `classify_q` turns l red; both restored by content and green after. `report_q` now reads each head's `workflow_payloads.error_msg`
 for the timeout text, which is **not** exercised against a real run: arm Q was not re-run with this harness, nor were L and C, so the committed
 `raw.jsonl` predates the `compact_log_lines` and `q_heads` records the harness now writes (its cycle records do carry `deleted_by_kind`, `before`
-and `after`). Mutation: deleting the `deleted == compacted` check turns case b red (it reports no `UNMEASURED` reason); restored and green after.
+and `after`). Mutation: removing the `done` branch of `classify_q` leaves case r green, because the next condition (`status != failed`) also returns the finding, so r pins the verdict and not that branch. Mutation: deleting the `deleted == compacted` check turns case b red (it reports no `UNMEASURED` reason); restored and green after.
 Making the classifier accept a `D`-only transaction crashes the analysis with an `IndexError` rather than failing a case cleanly, so that
 mutation shows the classifier is load-bearing but not that case c asserts on its own text.
 
