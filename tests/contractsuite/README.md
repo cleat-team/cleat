@@ -33,18 +33,18 @@ exempt. `TestNoEngineImport` checks the suite's test dependency graph.
 | # | Scenario | HTTP or effect assertion | Status |
 | --- | --- | --- | --- |
 | 1 | Start and read a result | The run settles and its result contains the supplied value. | In suite |
-| 2 | Signal a suspended run | The signal wakes the run and its payload is returned. | Lifecycle follow-up |
-| 3 | Durable timer | A run waiting on a durable timer reaches its expected result. | Lifecycle follow-up |
-| 4 | Child completion | The parent reads back its child's result. | Lifecycle follow-up |
-| 5 | Kill a worker with a run in flight | The run is still running at a resident sleep when worker A is killed. Worker B finishes the original run and the recorder sees each of its two calls exactly once. | In suite |
+| 2 | Signal a suspended run | The signal wakes the run and its payload is returned. | Follow-up: #5016 |
+| 3 | Durable timer | A run waiting on a durable timer reaches its expected result. | Follow-up: #5016 |
+| 4 | Child completion | The parent reads back its child's result. | Follow-up: #5016 |
+| 5 | Kill a worker with a run in flight | Two cases per dialect. *Released*: residency off; the sleep releases the run (`ready` before the kill) and worker B completes it by a due claim (`reclaim_count` 0). *Held*: residency on, held fast path off on both workers; worker A logs that the hold was admitted for this run and the run is `running` when A is killed, and worker B reclaims it at the ordinary window (`reclaim_count` 1). In both cases the recorder sees each of the two calls exactly once. | In suite |
 | 6 | Redeploy during a run | A signaled in-flight run returns version 1, and a new start of the same name returns version 2. Both GETs report the matching definition version. | In suite |
 | 7 | Isolate tenants | Each tenant can read and list its own run. The other tenant's run is absent from its list and returns 404 on GET. Starting the other tenant's definition also returns 404. | In suite |
-| 8 | Restart with the same idempotency key | Repeating the start returns the original run ID and reports a replay. | Protocol follow-up |
-| 9 | Surface a step error | The run settles with the expected error visible in its response. | Protocol follow-up |
-| 10 | Cancel a run | Cooperative cancellation is published and observed by the guest. Preemptive cancellation settles the run as cancelled. This covers the two cancellation modes exposed by the API. | Protocol follow-up |
+| 8 | Restart with the same idempotency key | Repeating the start returns the original run ID and reports a replay. | Follow-up: #5014 |
+| 9 | Surface a step error | The run settles with the expected error visible in its response. | Follow-up: #5014 |
+| 10 | Cancel a run | Cooperative cancellation is published and observed by the guest. Preemptive cancellation settles the run as cancelled. This covers the two cancellation modes exposed by the API. | Follow-up: #5014 |
 
-The lifecycle follow-up (`cleat-4883-scenarios-lifecycle`) owns 2–4. The
-protocol follow-up (`cleat-4883-scenarios-protocol`) owns 8–10.
+Status as of 2026-12-14T02:40Z; scenarios not marked "In suite" land in their own PRs (Refs #4883).
+The lifecycle follow-up (#5016) owns 2–4. The protocol follow-up (#5014) owns 8–10.
 
 | Dialect | Runs in this change | Planned additions | Ledgered skip |
 | --- | --- | --- | --- |
@@ -71,13 +71,21 @@ client. A generated-client run of the same scenarios would measure that path.
 
 ## Coverage limits
 
-- Recovery covers a residency-held Go workflow after its first durable call
-  completed. The ordinary reclaim window for an interrupted in-flight call is
-  covered separately by [tests/crash](../crash) on PostgreSQL. Reclaim on other
-  dialects and worker replacement with residency off during a released sleep
-  would need their own runs. The recorder counts apply to the two calls in this
-  fixture. A freshly started worker waits through the reaper startup grace
-  period, so allow about a minute per dialect for this scenario.
+- Not covered: the held-reclaim **fast path** (`--held-reclaim-after`), which is
+  off on both workers in the held case, and the ordinary window's **duration**.
+  Worker B's reaper start-up grace is about as long as the window, so the test
+  establishes *which* path reclaimed the run, not how fast. A test that starts B
+  well before the kill and times the reclaim would cover both.
+- The held case reads two things outside the HTTP contract: `reclaim_count`
+  (database tier) and worker A's debug log record for hold admission. A second
+  implementation fails the held case unless it provides equivalents; the
+  failure messages say so.
+- An interrupted in-flight call (killed mid-step) is covered by
+  [tests/crash](../crash), on PostgreSQL only.
+- Time: scenario 5 takes about 40s (released) and 52s (held) per dialect on
+  PostgreSQL and SQL Server, and 13s (released) and 52s (held) on MySQL,
+  measured 2026-12-13; the whole package takes about 4m40s with all three
+  dialects.
 - Non-Go and component guests are unmeasured here. Equivalent fixtures built
   with those SDKs would measure them.
 - Timing and pacing guarantees, resource limits, the change feed, SSE and
