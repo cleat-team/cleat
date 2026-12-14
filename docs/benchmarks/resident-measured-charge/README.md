@@ -41,11 +41,12 @@ Split of the live16 gap, from the slopes above: charge 21.50 = size 20.50 + allo
 touched, and the allowance is the other 1.00. The 4 MiB bound was 1 MiB plus *up to 3 MiB* of untouched memory; the measured untouched share is 3.02. So the overrun is 0.02 MiB
 of a quantity counted by `memory.size` and not by Pss, not extra allowance and not a defect in the read.
 
-Decision recorded here, to be confirmed by the owner on the PR: **accept.** The charge errs high, which is the safe direction; the allowance is not lowered to meet the bound
+Recommendation, NOT YET ACCEPTED (no owner decision is recorded; the PR stays open on it): **accept.** The charge errs high, which is the safe direction; the allowance is not lowered to meet the bound
 (lowering it is the flattering direction, and the plan forbids it); the bound's 3 MiB was an estimate from a 2.3 MiB probe, and the real figure is 3.02. If the owner declines, the
 alternative is to leave the table's flat figure in place, which is charged 24 MiB against 17.5 MiB of Pss, a gap of 6.5 MiB, larger than this one.
 
 **The engine-process proxy.** Every row is the Pss of a test process running the engine, not of `cleat-worker`. The worker's own baseline, HTTP and database threads are in no row.
 That is the part of the plan's worker-Pss proof that is **UNMEASURED**. The charge is a per-run quantity, and the per-run slope removes fixed cost, so the rows are evidence
-about the per-run term; whether a worker adds a per-run term of its own (a goroutine and an OS thread per held run is already in the engine process) was not measured. The
-owner is asked to accept the engine process as the proxy for the per-run claim, or to ask for a worker-daemon row.
+about the per-run term; whether a worker adds a per-run term of its own (a goroutine and an OS thread per held run is already in the engine process) was not measured. No
+worker-daemon row is provided by this PR. Two things are needed from the owner, and neither is recorded here: acceptance of the engine process as the proxy for the per-run
+claim, together with the 0.02 MiB T2 deviation above, or a request for a bounded worker-daemon row at stated hold counts.

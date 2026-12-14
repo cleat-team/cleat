@@ -16,13 +16,26 @@ cid=""   # the container ID docker printed for a container THIS invocation start
 trap '[ -n "$cid" ] && docker rm -f -v "$cid" >/dev/null 2>&1' EXIT INT TERM
 case "${1:-}" in
 --cleanup)
+  # Remove each recorded resource, then CHECK it is gone. An entry whose resource is still present stays in the ledger, and the exit status is 1, so cleanup can be retried.
+  keep="$created.keep"; : >"$keep"; failed=0
   while read -r kind ref; do
+    [ -n "$kind" ] || continue
     case $kind in
-    container) docker rm -f -v "$ref" >/dev/null 2>&1 ;;
-    worktree) git -C "$root" worktree remove --force "$ref" 2>/dev/null; rmdir "$ref" 2>/dev/null ;;
+    container)
+      docker rm -f -v "$ref" >/dev/null 2>&1
+      if docker inspect "$ref" >/dev/null 2>&1; then echo "cleanup: container $ref is still present" >&2; echo "$kind $ref" >>"$keep"; failed=1; fi ;;
+    worktree)
+      if [ -e "$ref" ]; then
+        git -C "$root" worktree remove --force "$ref" 2>/dev/null
+        [ -e "$ref" ] && rmdir "$ref" 2>/dev/null
+      fi
+      if [ -e "$ref" ]; then echo "cleanup: worktree $ref is still present" >&2; echo "$kind $ref" >>"$keep"; failed=1; fi ;;
+    *) echo "cleanup: unknown ledger entry '$kind $ref' kept" >&2; echo "$kind $ref" >>"$keep"; failed=1 ;;
     esac
   done <"$created"
-  : >"$created"; echo "cleanup: removed everything recorded in $created"; exit 0 ;;
+  mv "$keep" "$created"
+  if [ "$failed" = 0 ]; then echo "cleanup: removed everything recorded in $created"; exit 0; fi
+  echo "cleanup: FAILED, the entries still present remain in $created; run --cleanup again" >&2; exit 1 ;;
 --build)
   [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] || { echo "UNMEASURED: tracked files are modified; commit first" >&2; exit 2; }
   sha=$(git -C "$root" rev-parse HEAD); src=$(mktemp -d "$RCP_DIR/src.XXXXXX") || exit 2   # a path this run allocated: nothing existing is deleted or reused
