@@ -304,6 +304,28 @@ func TestTwoCompleteInvocationsAreACheckFailure(t *testing.T) {
 		start().pass(signalT+"/postgres", signalT).final("pass")
 	if r := runReport(t, s, "--deployment-tier", form); r.code != 2 || !strings.Contains(r.stderr, "more than one invocation") {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	} else if _, ok := r.inSection("demonstrated", "call.cleat_now"); ok {
+		t.Fatal("a stream that failed a check still reports demonstrated")
+	}
+}
+
+func TestAStreamWithNoStartIsACheckFailure(t *testing.T) {
+	form := writeForm(t, "call.cleat_now")
+	s := new(confStream).pass(timerT+"/postgres", timerT).final("pass")
+	r := runReport(t, s, "--deployment-tier", form)
+	if r.code != 2 || !strings.Contains(r.stderr, "no start event") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
+	}
+	if _, ok := r.inSection("demonstrated", "call.cleat_now"); ok {
+		t.Fatal("a capture without its beginning demonstrated an id")
+	}
+}
+
+func TestAFailureWithAnUnreadableFormStillExitsOne(t *testing.T) {
+	s := new(confStream).start().ev("run", signalT).fail(signalT + "/mysql")
+	r := runReport(t, s, "--deployment-tier", filepath.Join(t.TempDir(), "nope.yaml"))
+	if r.code != 1 || !strings.Contains(r.stderr, "cannot read the form") {
+		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
 }
 

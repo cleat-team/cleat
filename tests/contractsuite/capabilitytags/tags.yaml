@@ -45,7 +45,7 @@ scenarios:
     capabilities: [call.cleat_poll_work, call.cleat_complete, call.cleat_await_signals, call.set_query_state]
   - test: TestAReadOfAnotherTenantsRunIsRefused
     guests: [contractbasic]
-    untagged_reason: asserts a cross-tenant refusal; no registry id names tenant isolation
+    capabilities: [call.cleat_poll_work, call.cleat_complete]
   - test: TestTheSuitesRoutesAreDocumented
     guests: [contractbasic]
     untagged_reason: asserts the OpenAPI document; no registry id names it

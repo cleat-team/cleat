@@ -40,6 +40,7 @@ printed as not judged.
 
 States:
   demonstrated  a tagged scenario passed in every declared leaf of at least one dialect
+                (a file-form "only:" qualifier is printed, not resolved)
   failed        a tagged scenario failed
   unmeasured    no scenario carries the tag, or none that does ran to a verdict here
 
@@ -91,7 +92,7 @@ type confNotJudged struct{ ID, State, By string }
 // confJudged is one id to be classified.
 type confJudged struct{ ID, Only string }
 
-// confClassify applies the §3.3 rule to every judged id. First match wins:
+// confClassify applies the rule in tier-capabilities §10.1 to every judged id. First match wins:
 // failed, demonstrated, unfinished, carriers that did not run, no carrier.
 func confClassify(reg *contract.Registry, tab *capabilitytags.Table, outs map[string]*confTest, res *confResults, ids []confJudged) []confIDReport {
 	carriers := map[string][]string{}
@@ -263,6 +264,9 @@ func confCheckFailures(res *confResults, outs map[string]*confTest, tab *capabil
 	if res.Final == "fail" && res.FailedLeaves == 0 {
 		out = append(out, "the package failed and no test did (a build failure, a timeout, or a TestMain failure)")
 	}
+	if res.Starts == 0 && res.Events > 0 {
+		out = append(out, fmt.Sprintf("the results have no start event for %s; the capture is missing its beginning, so an earlier failure may be lost and no pass is counted", res.Package))
+	}
 	if res.Starts > 1 || res.Terminals > 1 || res.AfterTerminal > 0 {
 		out = append(out, fmt.Sprintf("the results hold more than one invocation of %s (%d start, %d final, %d event(s) after the first final); pass one `go test -json` run", res.Package, res.Starts, res.Terminals, res.AfterTerminal))
 	}
@@ -364,6 +368,7 @@ func confReport(a confArgs, res *confResults, stdout, stderr io.Writer) int {
 
 	outs := confOutcomes(res, tab, contract.Dialects)
 	failures = append(failures, confCheckFailures(res, outs, tab)...)
+	streamBad := len(failures) > 0
 
 	kind, path := "file", a.tier
 	if a.served != "" {
@@ -371,19 +376,32 @@ func confReport(a confArgs, res *confResults, stdout, stderr io.Writer) int {
 	}
 	form, formProblems, ferr := confLoadForm(reg, kind, path)
 	if ferr != nil {
-		fmt.Fprintf(stderr, "UNMEASURED: cannot read the form: %v\n", ferr)
-		return 2
+		// A check failure like a refused form, so an observed test failure still exits 1.
+		failures = append(failures, fmt.Sprintf("cannot read the form: %v", ferr))
+		formProblems = []string{"unreadable"}
+		form = nil
 	}
 	if form == nil {
 		form = &confForm{Kind: kind, Path: path}
-		for _, p := range formProblems {
-			failures = append(failures, "the form is refused: "+p)
+		if ferr == nil {
+			for _, p := range formProblems {
+				failures = append(failures, "the form is refused: "+p)
+			}
 		}
 	}
 
 	var reports []confIDReport
 	if len(formProblems) == 0 {
 		reports = confClassify(reg, tab, outs, res, form.Judged)
+		if streamBad {
+			// Stream integrity is unknown: observed failures stand, passes are withheld.
+			for i := range reports {
+				if reports[i].State == confStateDemonstrated {
+					reports[i].State = confStateUnmeasured
+					reports[i].Reason = "pass withheld: the results failed a stream check"
+				}
+			}
+		}
 	}
 
 	// Header: preconditions beside the verdict.
