@@ -15,9 +15,16 @@ func TestACancelledRunReportsCancelled(t *testing.T) {
 			cooperative := protocolStart(t, c, name)
 			protocolWaitForPhase(t, c, cooperative, "waiting")
 			protocolCancel(t, c, cooperative, false, http.StatusOK, "cancellation_requested")
-			// The request flag persists even if the fixture has already settled.
-			if status, run := c.get(t, cooperative); status != http.StatusOK || !run.CancellationRequested {
-				t.Fatalf("cooperative run %s returned HTTP %d, cancellation_requested=%t, want 200 and true", cooperative, status, run.CancellationRequested)
+			protocolWaitForPhase(t, c, cooperative, "cancel_observed")
+			// The fixture has seen the request and cannot finalize until released, so one
+			// read must show the stored request on a run that has not settled.
+			status, open := c.get(t, cooperative)
+			if status != http.StatusOK || !open.CancellationRequested || protocolSettled(open.Status) {
+				t.Fatalf("cooperative run %s read HTTP %d, status %q, cancellation_requested=%t, want 200, an open status and true\n%s", cooperative, status, open.Status, open.CancellationRequested, c.logs())
+			}
+			t.Logf("cooperative cancel stored on an open run: status %q, cancellation_requested=true", open.Status)
+			if s := c.signal(t, cooperative, "release", "{}"); s != http.StatusOK {
+				t.Fatalf("release signal to %s returned HTTP %d, want 200", cooperative, s)
 			}
 			run := c.waitForTerminal(t, cooperative, 30*time.Second)
 			if run.Status != "done" {
@@ -41,9 +48,7 @@ func TestACancelledRunReportsCancelled(t *testing.T) {
 			}
 			protocolCancel(t, c, preemptive, false, http.StatusConflict, "state_conflict")
 			protocolCancel(t, c, preemptive, true, http.StatusConflict, "state_conflict")
-			if status, run := c.get(t, preemptive); status != http.StatusOK || run.Status != "cancelled" {
-				t.Fatalf("preemptive run %s after refusals returned HTTP %d and status %q, want 200 and cancelled", preemptive, status, run.Status)
-			}
+			protocolHoldStatus(t, c, preemptive, "cancelled", 2500*time.Millisecond)
 		})
 	}
 }
@@ -87,5 +92,33 @@ func protocolCancel(t *testing.T, c *client, id string, preemptive bool, wantHTT
 	}
 	if value != wantValue {
 		t.Fatalf("cancel %s (preemptive=%t) returned %s %q, want %q: %s", id, preemptive, field, value, wantValue, body)
+	}
+}
+
+// protocolSettled mirrors waitForTerminal's settled set (engine/status_vocabulary.go isSettledStatus).
+func protocolSettled(status string) bool {
+	switch status {
+	case "done", "failed", "dead_lettered", "terminated", "cancelled":
+		return true
+	}
+	return false
+}
+
+// protocolHoldStatus fails on the first read in the window whose status is not want.
+func protocolHoldStatus(t *testing.T, c *client, id, want string, window time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(window)
+	reads := 0
+	for {
+		status, run := c.get(t, id)
+		reads++
+		if status != http.StatusOK || run.Status != want {
+			t.Fatalf("run %s read HTTP %d status %q on read %d of the %s hold, want 200 and %q\n%s",
+				id, status, run.Status, reads, window, want, c.logs())
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
