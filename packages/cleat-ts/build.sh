@@ -13,7 +13,8 @@
 # failed): a failure of the setup, not a finding about the workflow.
 #
 # Build-time switches for determinism red controls, all empty in a shipped build: SUSPEND_MODE, RESULT_CANONICAL,
-# NAN_POLICY (read by index.ts) and CLEAT_SHIMS_OFF / CLEAT_FAULT (read by the plugin crate).
+# NAN_POLICY (read by index.ts) and CLEAT_SHIMS_OFF / CLEAT_FAULT (read by the plugin crate). CLEAT_SHIMS_OFF=nativepoll
+# compiles the native-work counting out of QuickJS (cleat#4182): the control build, which is plain QuickJS.
 set -euo pipefail
 unmeasured() { echo "UNMEASURED: $*" >&2; echo "  (this is a failure of the setup, not a finding about the workflow)" >&2; exit 2; }
 
@@ -45,7 +46,7 @@ mkdir -p "$W"
 # The plugin: rebuilt when its sources are newer than the initialised module, or on request.
 newer=""
 if [ -f "$W/cleat-plugin.wasm" ]; then
-  newer=$(find "$PLUGIN_DIR/src" "$PLUGIN_DIR/Cargo.toml" "$ROOT/crates/cleat-sdk/src" -newer "$W/cleat-plugin.wasm" -type f -print -quit)
+  newer=$(find "$PLUGIN_DIR/src" "$PLUGIN_DIR/Cargo.toml" "$PLUGIN_DIR/Cargo.lock" "$PLUGIN_DIR/vendor/rquickjs-sys" "$ROOT/crates/cleat-sdk/src" -newer "$W/cleat-plugin.wasm" -type f -print -quit)
 fi
 if [ -n "${REBUILD_PLUGIN:-}" ] || [ ! -f "$W/cleat-plugin.wasm" ] || [ -n "$newer" ]; then
   # --remap-path-prefix keeps the cargo home directory (a user's name) out of the module's panic-location strings.

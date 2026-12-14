@@ -34,6 +34,8 @@ package typescript
 import (
 	"context"
 	"os"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,4 +111,157 @@ func firstLine(err error) string {
 		}
 	}
 	return s
+}
+
+// TestMeasureInterruptGapPerShape is the cleat#4182 before/after table: every endless shape the kill test covers, on both
+// arms, with the largest gap between two polls from the probe/loop marker on (setup excluded; see loopMarkingCaller) and whether the defer ran. Run it once
+// on the shipped plugin and once on the control build:
+//
+//	CLEAT_SHIMS_OFF= go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
+//	CLEAT_SHIMS_OFF=nativepoll REBUILD_PLUGIN=1 go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
+//
+// (the test forces a plugin rebuild for both variants, so the second run never measures the first one's cached plugin.)
+//
+// WHAT THE FIGURE IS. maxGap is the largest COMPLETED interval between two consecutive polls after probe/loop. It does not
+// include the LEADING interval (from probe/loop to the first poll) nor the TERMINAL interval (from the
+// last poll to the end of the run): those are CENSORED, not measured, and an operation that never polls shows up as
+// polls=0 or as a defer that did not run, not as a large gap. So it is not an upper bound on the loop's gap. The columns that
+// say whether the loop was reached and how the run ended are printed beside it, because a row whose setup used the budget
+// would otherwise read as a loop that polled.
+func TestMeasureInterruptGapPerShape(t *testing.T) {
+	root := needToolchain(t)
+	src := "tests/typescript/testdata/workflows/defer_kill_shapes.ts"
+	// build.sh keeps a plugin built by mtime, so REBUILD_PLUGIN is forced for BOTH variants: otherwise the shipped run after
+	// the control run measures the cached control plugin.
+	env := []string{"REBUILD_PLUGIN=1", "CLEAT_SHIMS_OFF=" + os.Getenv("CLEAT_SHIMS_OFF")}
+	res := build(t, root, src, strings.Join(interruptShapes, ","), env...)
+	if res.exit != 0 {
+		t.Fatalf("building %s failed (exit %d):\n%s", src, res.exit, res.output)
+	}
+	wasmBytes, err := os.ReadFile(res.module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shape := range interruptShapes {
+		b := budgetFor(shape)
+		for _, arm := range []struct {
+			name string
+			opts []engine.WasmtimeOption
+		}{
+			{"fuel", []engine.WasmtimeOption{engine.WithWasmtimeInstructionLimit(b.fuel)}},
+			{"epoch", []engine.WasmtimeOption{engine.WithWasmtimeExecutionTimeout(b.epoch)}},
+		} {
+			func() {
+				ctx := context.Background()
+				rt, err := engine.NewRuntime(ctx, 0, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = rt.Close(ctx) }()
+				wt, err := engine.NewWasmtimeBackend(ctx, arm.opts...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				caller := &loopMarkingCaller{}
+				e := engine.NewEngine(rt, caller, engine.WithWorkflowID("wf-gap-"+shape), engine.WithDefName(shape), engine.WithDefVersion(1),
+					engine.WithBackends(engine.WasmtimeLanguages, wt))
+				engine.MeasureInterrupt()
+				start := time.Now()
+				_, _, _, _, _, execErr := e.Execute(ctx, wasmBytes, shape, []byte(`{}`))
+				elapsed := time.Since(start)
+				polls, gapFuel, gapTime, _, _ := engine.InterruptStats()
+				loop, ran := false, false
+				for _, op := range caller.snapshot() {
+					loop = loop || op == "probe/loop"
+					ran = ran || op == "inventory/cleanup"
+				}
+				t.Logf("%-24s %-5s polls=%-7d maxCompletedGapFuel=%-10d maxCompletedGapTime=%-10s loopReached=%v defersRan=%v elapsed=%s end=%q",
+					shape, arm.name, polls, gapFuel, gapTime, loop, ran, elapsed.Round(time.Millisecond), firstLine(execErr))
+			}()
+		}
+	}
+}
+
+// TestMeasureNativePollOverhead reports what the native-work counting (cleat#4182) costs an ORDINARY finite workflow, on the
+// shipped plugin against the control build: fuel to completion and wall time. Fuel is found by bisecting the instruction
+// limit at which the workflow still returns (the engine exposes no consumed-fuel counter), so a figure carries the bisection
+// tolerance and the kill reserve: a run finishes only if no poll sees the budget within 32M of the end. Run:
+//
+//	go test -tags measure ./tests/typescript/ -run TestMeasureNativePollOverhead -count=1 -v
+func TestMeasureNativePollOverhead(t *testing.T) {
+	root := needToolchain(t)
+	src := "tests/typescript/testdata/workflows/overhead_workloads.ts"
+	entries := []string{"ovh_calls", "ovh_json", "ovh_sort_join", "ovh_text"}
+	buildModule := func(env ...string) []byte {
+		res := build(t, root, src, strings.Join(entries, ","), append(env, "REBUILD_PLUGIN=1")...)
+		if res.exit != 0 {
+			t.Fatalf("building %s failed (exit %d):\n%s", src, res.exit, res.output)
+		}
+		b, err := os.ReadFile(res.module)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	control := buildModule("CLEAT_SHIMS_OFF=nativepoll")
+	shipped := buildModule()
+	// The plugin build is cached by mtime; leave the shipped one in place for whoever runs next.
+	run := func(mod []byte, entry string, limit uint64) (time.Duration, error) {
+		ctx := context.Background()
+		rt, err := engine.NewRuntime(ctx, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rt.Close(ctx) }()
+		wt, err := engine.NewWasmtimeBackend(ctx, engine.WithWasmtimeInstructionLimit(limit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := engine.NewEngine(rt, &recordingCaller{}, engine.WithWorkflowID("wf-ovh-"+entry), engine.WithDefName(entry), engine.WithDefVersion(1),
+			engine.WithBackends(engine.WasmtimeLanguages, wt))
+		start := time.Now()
+		_, _, _, _, _, err = e.Execute(ctx, mod, entry, []byte(`{}`))
+		return time.Since(start), err
+	}
+	// fuel: the smallest limit, to 0.5%, at which the workflow returns.
+	fuel := func(mod []byte, entry string) uint64 {
+		hi := uint64(100_000_000)
+		for {
+			if _, err := run(mod, entry, hi); err == nil {
+				break
+			}
+			hi *= 2
+			if hi > 200_000_000_000 {
+				t.Fatalf("%s did not finish in 200G fuel", entry)
+			}
+		}
+		lo := hi / 2
+		for hi-lo > hi/200 {
+			mid := (lo + hi) / 2
+			if _, err := run(mod, entry, mid); err == nil {
+				hi = mid
+			} else {
+				lo = mid
+			}
+		}
+		return hi
+	}
+	wall := func(mod []byte, entry string) time.Duration {
+		var ds []time.Duration
+		for i := 0; i < 7; i++ {
+			d, err := run(mod, entry, 200_000_000_000)
+			if err != nil {
+				t.Fatalf("%s: %v", entry, err)
+			}
+			ds = append(ds, d)
+		}
+		sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
+		return ds[len(ds)/2]
+	}
+	for _, entry := range entries {
+		fc, fs := fuel(control, entry), fuel(shipped, entry)
+		wc, ws := wall(control, entry), wall(shipped, entry)
+		t.Logf("%-14s fuel control=%d shipped=%d (%+.1f%%)   wall(median of 7) control=%s shipped=%s (%+.1f%%)", entry, fc, fs,
+			100*(float64(fs)-float64(fc))/float64(fc), wc.Round(time.Millisecond), ws.Round(time.Millisecond), 100*(float64(ws)-float64(wc))/float64(wc))
+	}
 }

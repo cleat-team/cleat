@@ -25,3 +25,8 @@ serde_json = "1"
 [profile.release]
 opt-level = "s"
 lto = true
+
+# cleat#4182: QuickJS with native work counted, so a guest in a long native built-in still reaches the interrupt poll.
+# See vendor/rquickjs-sys/CLEAT-PATCH.md. The first commit that added the directory is the registry copy, unmodified.
+[patch.crates-io]
+rquickjs-sys = { path = "vendor/rquickjs-sys" }
