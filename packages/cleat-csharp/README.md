@@ -135,7 +135,7 @@ A call the declaration refuses, such as one from a tenant not granted a `"grants
 
 **Defers** run last-registered-first. The guest drains them when the workflow finishes or fails; when the workflow is
 terminated the host drains them on the same instance (`run-deferred`). A body that throws does not stop the others. A
-suspended run does **not** drain: the workflow has not exited.
+suspended run does **not** drain: the workflow has not exited. If a call in a defer body suspends (a durable sleep, say) and the suspension exception unwinds the body, the guest's own drain stops at that body and the wake finishes it before the older defers run, while the host's drain (`run-deferred`) moves on to the next body. An await on a pending child inside a drain is answered with a value instead, so no exception reaches the drain and that case is outside the rule ([ABI.md §2.10c](../../ABI.md#210c-a-defer-body-that-suspends), O1).
 
 ## JSON, and what typed entries cost
 
