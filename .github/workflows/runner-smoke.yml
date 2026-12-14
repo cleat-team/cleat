@@ -79,7 +79,8 @@ jobs:
           # Loopback only, ephemeral host port. Never a bare "5432", which binds every interface.
           - "127.0.0.1::5432"
         options: >-
-          --health-cmd pg_isready
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h 127.0.0.1"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
