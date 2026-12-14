@@ -125,13 +125,14 @@ def band(lam, hold, c, window, warmup, seeds=200):
 
 
 def table():
+    mean_hold, cap, arrivals, seeds = 5.0, 20.0, 20000, 6
     print("DERIVED (simulation): suspensions per 1000 attempts, refuse -> evict-furthest.")
-    print("mean hold 5 s, truncated at 10 s, 50000 arrivals x 10 seeds. Poisson arrivals.")
+    print(f"mean hold {mean_hold:g} s, truncated at {cap:g} s, {arrivals} arrivals x {seeds} seeds. Poisson arrivals.")
     print("C    rho   Erlang B   dist      refuse -> evict   rel. reduction [min..max]")
     for c in (8, 17, 21, 34, 68, 136, 204):
         for rho in (0.75, 0.9, 1.1):
-            lam = rho * c / 5.0
-            for row in r3(lam, c, 5.0, 20.0, 20000, 6):
+            lam = rho * c / mean_hold
+            for row in r3(lam, c, mean_hold, cap, arrivals, seeds):
                 print(f"{c:<4} {rho:<5} {100*erlang_b(rho*c, c):6.2f}%   {row['dist']:<8} "
                       f"{row['refuse_per_1000']:6.1f} -> {row['evict_per_1000']:6.1f}   "
                       f"{100*row['rel_reduction']:5.1f}% [{100*row['rel_min']:.1f}..{100*row['rel_max']:.1f}]")

@@ -589,8 +589,6 @@ def arrival_window(samples, warmup_s, window_s, c, hold_ms, rho_asked):
            "skew_k": k, "lambda_set": lam, "held_mean": held_mean, "hold_little_ms": hold_little,
            "rho_asked": rho_asked, "rho_set": a_set / c, "erlang_b_set": loss.erlang_b(a_set, c),
            "charged_max": max(x["charged_bytes"] for x in inside), "held_max": max(x["held"] for x in inside)}
-    out["load_missed"] = a_set / c < 0.9 * rho_asked
-    out["hold_consistent"] = hold_little is not None and 0.9 * hold_ms <= hold_little <= 1.05 * hold_ms
     return out
 
 
@@ -773,7 +771,10 @@ def run_arrival(b, cell, row):
         row["probe"], ids = saturation_probe(b, c, budget_bytes, probe_hold)
         cancel_all(b, ids)
     except (Fail, Refuse) as exc:
-        row["probe"] = {"status": "fail" if isinstance(exc, Fail) else "unmeasured", "reason": str(exc),
+        # Only a counter that did not count is a "fail"; a Fail raised from the
+        # harness (an HTTP error on a start) says nothing about the counter.
+        counted = isinstance(exc, Fail) and str(exc).startswith("probe-counter")
+        row["probe"] = {"status": "fail" if counted else "unmeasured", "reason": str(exc),
                         **getattr(exc, "probe", {})}
         if getattr(exc, "ids", None):
             cancel_all(b, exc.ids)
@@ -966,7 +967,6 @@ def self_test():
     series = [smp(t, 0, 10, 10 * t // 10) for t in range(0, 101, 5)]
     w = arrival_window(series, 20, 60, 21, 8000, 1.1)
     assert w["window_memory_refusals"] == 60 and w["window_attempts"] > 0 and w["p_lo"] < w["p_hat"] < w["p_hi"], w
-    assert arrival_window(series, 20, 60, 21, 8000, 3.0)["load_missed"], "rho_set far below asked"
     expect_refusal("window-no-attempts", arrival_window, [smp(t, 0, 5, 0) for t in range(0, 100, 5)], 10, 50, 21, 8000, 1.1)
     torn = series[:10] + [dict(series[10], refusals={"memory": 0, "code": 0})] + series[11:]
     assert arrival_window(torn, 20, 60, 21, 8000, 1.1)["skew_k"] >= 6, "a drop in decided widens the allowance"

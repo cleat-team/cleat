@@ -49,7 +49,8 @@ def verdict(row):
             raise ValueError(f"{row['cell']}: p_hat does not match its counts")
         if row["probe"]["status"] not in ("pass", "unmeasured") or (
                 row["probe"]["status"] != "pass" and row["window_memory_refusals"] == 0):
-            raise ValueError(f"{row['cell']}: zero window without a passing probe")
+            raise ValueError(f"{row['cell']}: probe status {row['probe']['status']!r} "
+                             f"({row['probe'].get('reason')}) and no memory refusals in the window")
     else:
         raise ValueError(f"{row['cell']}: unknown row kind")
     return "MEASURED"
