@@ -1,0 +1,308 @@
+# Runner Smoke: validate a runner in one dispatched run, before a PR depends on it (cleat#5034).
+#
+# workflow_dispatch ONLY. No pull_request, push or merge_group trigger, so it never runs on a PR
+# and can never be a required check. Point it at a runner label with the `runner` input:
+#
+#   gh workflow run runner-smoke.yml --ref develop -f runner=cleat-ci
+#
+# LINUX RUNNERS ONLY. The steps use GNU `stat -f -c`, `sha256sum` and `timeout`; on another OS
+# they go red on this workflow's own tools, not on a runner gap.
+#
+# ONE JOB, so every check below ran on the SAME machine: a label can match several runners, and
+# two jobs could each pass on a different one. The cost is that the job has `services:`, so a
+# runner whose Docker cannot pull or start a container stops at "Initialize containers" before
+# any step runs. That step's log is then the diagnosis (gaps 4, 5 and 6 all surface there);
+# fix it and re-run to see the host-tool steps. Every check step runs `if: ${{ !cancelled() }}`,
+# so once the job starts, one run names EVERY missing facility, not only the first.
+#
+# The postgres service is published on 127.0.0.1 only, on an ephemeral port: its password is in
+# this file, so it must not be reachable from the runner's network. The postgres step checks the
+# binding with `docker port` and goes red if any address other than 127.0.0.1 is bound.
+#
+# WHY IT EXISTS. Bringing minis1 up as a `cleat-ci` runner exposed six host gaps (cleat#5034),
+# each found by a real PR's Tier 1 run (PR #5011; cleat#5010, cleat#5013). Three of them are in
+# GitHub job logs, all in tier1-gate run 49188458509; the strings below are copied from those
+# logs. The other three were found and fixed on the host, and no GitHub log or linked issue
+# records their error text: they are marked "no logged string", and none is invented here.
+#
+#   1. gh missing                     no logged string
+#   2. xz / gcc missing               attempt 4, job 151345964246, step "Prepare the official
+#                                     wasmtime library" (the message is the script's own; it was
+#                                     logged):
+#        UNMEASURED: not installed: xz (Debian and Ubuntu: apt-get install xz-utils for xz, ...)
+#   3. docker compose missing         attempt 5, job 151349815375 (rest shard 6/8):
+#        make: *** [Makefile:14: up] Error 125
+#   4. stale dockerd/containerd pid   no logged string
+#   5. overlay-on-overlay extraction  attempt 3, job 151344682110, "Initialize containers":
+#        failed to convert whiteout file "etc/alternatives/.wh.pager.1.gz": operation not permitted
+#   6. frozen docker group            no logged string
+#
+# Attempt 1 of that run routed no job to minis1; attempt 6 was green. Attempt 2 failed on
+# something else, which this workflow does NOT check: concurrent jobs colliding on fixed service
+# host ports (cleat#5013, "Bind for 0.0.0.0:5432 failed: port is already allocated"). That needs
+# two jobs at once, and one run cannot see it. This workflow publishes on an ephemeral host port,
+# so it cannot cause it either.
+
+name: Runner Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "runs-on label to validate"
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+
+env:
+  # MUST MATCH jobs.smoke.services.postgres.image below: `services.*.image` cannot read `env`,
+  # so the digest is written twice. Same pin as tier1-gate.yml's postgres services.
+  SMOKE_IMAGE: mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+  RUNNER_LABEL: ${{ inputs.runner }}
+
+jobs:
+  smoke:
+    name: Runner smoke
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    services:
+      postgres:
+        # MUST MATCH env.SMOKE_IMAGE above (see the comment there).
+        image: mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
+        env:
+          POSTGRES_USER: smoke
+          POSTGRES_PASSWORD: smoke
+          POSTGRES_DB: smoke
+        ports:
+          # Loopback only, ephemeral host port. Never a bare "5432", which binds every interface.
+          - "127.0.0.1::5432"
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Identify the runner
+        run: |
+          echo "label=${RUNNER_LABEL} name=${RUNNER_NAME} os=${RUNNER_OS} arch=${RUNNER_ARCH}"
+          id
+          uname -a
+
+      - name: "gap 1: gh and jq"
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          for t in gh jq; do
+            command -v "$t" >/dev/null || { echo "::error::not installed: $t"; missing=1; }
+          done
+          [ -z "${missing:-}" ]
+          gh --version | head -1
+          jq --version
+
+      - name: "gap 2: xz, and a C toolchain that builds and archives"
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          for t in xz gcc cc ar objcopy make curl tar sha256sum; do
+            command -v "$t" >/dev/null || { echo "::error::not installed: $t"; missing=1; }
+          done
+          [ -z "${missing:-}" ]
+          xz --version | head -1
+          gcc --version | head -1
+          ar --version | head -1
+          d=$(mktemp -d "$RUNNER_TEMP/runner-smoke-cc.XXXXXX")
+          trap 'rm -rf "$d"' EXIT
+          printf 'int runner_smoke(void) { return 42; }\n' > "$d/s.c"
+          gcc -c "$d/s.c" -o "$d/s.o"
+          ar rcs "$d/libs.a" "$d/s.o"
+          ar t "$d/libs.a" | grep -qx s.o
+          tar -cJf "$d/t.tar.xz" -C "$d" s.c
+          tar -xJf "$d/t.tar.xz" -O s.c | grep -q runner_smoke
+
+      - name: "passwordless sudo, which tier-1's wasm-tools install needs for its sudo mv"
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          command -v sudo >/dev/null || { echo "::error::not installed: sudo"; exit 1; }
+          sudo -n true || { echo "::error::no passwordless sudo; tier-1's wasm-tools install runs sudo mv"; exit 1; }
+          echo "sudo -n true: ok"
+
+      - name: "gaps 4 and 6: the Docker daemon is up and this user can reach it"
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          command -v docker >/dev/null || { echo "::error::not installed: docker CLI"; exit 1; }
+          echo "groups: $(id -nG)"
+          if ! out=$(docker info --format '{{.ServerVersion}}' 2>&1); then
+            echo "$out"
+            case "$out" in
+              *"permission denied"*) echo "::error::this user cannot reach the Docker socket (gap 6: docker group)";;
+              *) echo "::error::the Docker daemon is not answering (gap 4: dockerd/containerd)";;
+            esac
+            exit 1
+          fi
+          echo "dockerd $out"
+          docker run --rm "$SMOKE_IMAGE" true
+
+      - name: "gap 5: the path Docker extracts image layers into is not on overlayfs"
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          if ! daemon=$(docker info --format '{{.Name}}' 2>&1); then
+            echo "$daemon"
+            echo "::error::the Docker daemon is not answering, so gap 5 cannot be checked; the gaps 4 and 6 step names the cause"
+            exit 1
+          fi
+          root=$(docker info --format '{{.DockerRootDir}}')
+          driver=$(docker info --format '{{.Driver}}')
+          status=$(docker info --format '{{json .DriverStatus}}')
+          here=$(hostname)
+          echo "driver=$driver driver status=$status"
+          # The classic graphdriver (overlay2) and a dockerd-managed containerd both extract under
+          # DockerRootDir, which is always checked.
+          # DockerRootDir is a path on the DAEMON's host. Stat it here only if that is this host:
+          # same hostname, and a file written here reads back through a bind mount.
+          m=$(mktemp -d "$RUNNER_TEMP/runner-smoke-local.XXXXXX")
+          tok="${GITHUB_RUN_ID}-$$-${RANDOM}"
+          echo "$tok" > "$m/tok"
+          back=$(docker run --rm --mount "type=bind,source=$m,target=/m,readonly" "$SMOKE_IMAGE" cat /m/tok 2>/dev/null || true)
+          rm -rf "$m"
+          if [ "$daemon" != "$here" ] || [ "$back" != "$tok" ]; then
+            msg="UNMEASURED: the Docker daemon is not local to this job (same hostname: $([ "$daemon" = "$here" ] && echo yes || echo no); marker read back: $([ "$back" = "$tok" ] && echo yes || echo no)), so its data root cannot be measured from here. A limit of this check, not a finding about the runner."
+            echo "::warning::$msg"
+            echo "gap 5: $msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bad=0
+          check() {
+            local fs
+            fs=$(stat -f -c %T "$1")
+            echo "$2: $fs"
+            if [ "$fs" = overlayfs ]; then
+              echo "::error::$2 is on overlayfs (driver $driver): image layer extraction fails there (gap 5)"
+              bad=1
+            fi
+          }
+          if [ -d "$root" ]; then
+            check "$root" "Docker data root"
+          else
+            msg="UNMEASURED: Docker's data root does not exist on this host, although the daemon is local"
+            echo "::warning::$msg"
+            echo "gap 5: $msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # /var/lib/containerd is judged by nothing here: snapshotter mode does not establish that
+          # Docker extracts layers there (a dockerd-managed containerd uses its own root). Report
+          # its filesystem as UNMEASURED for gap 5, so a reader can weigh it against the log.
+          if [ -d /var/lib/containerd ]; then
+            msg="UNMEASURED: /var/lib/containerd is on $(stat -f -c %T /var/lib/containerd); whether Docker (driver $driver) extracts layers there is not established, so it is not judged. If Initialize containers failed with a whiteout or overlayfs error, read this line."
+            echo "::notice::$msg"
+            echo "gap 5: $msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [ "$bad" = 0 ]
+
+      - name: "service container: postgres is bound to loopback and answers on it, from the job"
+        if: ${{ !cancelled() }}
+        env:
+          PG_ID: ${{ job.services.postgres.id }}
+          PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          set -euo pipefail
+          # The binding as Docker reports it: every line must be 127.0.0.1:<port>.
+          if ! bound=$(docker port "$PG_ID" 5432/tcp 2>&1); then
+            echo "$bound"
+            echo "::error::could not read the postgres service's port binding, so its exposure is UNMEASURED"
+            exit 1
+          fi
+          echo "docker port: $(echo "$bound" | tr '\n' ' ')"
+          [ -n "$bound" ] || { echo "::error::the postgres service publishes no port"; exit 1; }
+          wide=$(printf '%s\n' "$bound" | awk '!/^127\.0\.0\.1:[0-9]+$/')
+          [ -z "$wide" ] || { echo "::error::the postgres service is published beyond loopback: $(echo "$wide" | tr '\n' ' ')"; exit 1; }
+          echo "published on 127.0.0.1:${PG_PORT}"
+          # From the job's OWN shell, which is where Tier 1's DSNs connect (127.0.0.1:<port>).
+          # shellcheck disable=SC2016 # $1 is expanded by the inner bash, on purpose
+          timeout 10 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$PG_PORT" \
+            || { echo "::error::127.0.0.1:${PG_PORT} is not reachable from the job's own shell, where Tier 1's DSNs connect"; exit 1; }
+          # Send a postgres SSLRequest; a postgres server answers one byte, N or S.
+          # shellcheck disable=SC2016 # $1 is expanded by the inner bash, on purpose
+          b=$(timeout 10 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && printf "\000\000\000\010\004\322\026\057" >&3 && head -c1 <&3' _ "$PG_PORT" || true)
+          case "$b" in
+            N|S) echo "postgres answered an SSLRequest from the job's own shell: $b";;
+            *) echo "::error::127.0.0.1:${PG_PORT} accepts connections from the job but did not answer as postgres within 10s (got '$b')"; exit 1;;
+          esac
+          # A real query. psql comes from the pinned image, so the host needs no psql.
+          got=$(docker run --rm --network host -e PGPASSWORD=smoke "$SMOKE_IMAGE" \
+            psql -h 127.0.0.1 -p "$PG_PORT" -U smoke -d smoke -tAc 'select 40 + 2')
+          [ "$got" = 42 ] || { echo "::error::expected 42 from postgres, got: $got"; exit 1; }
+          echo "select 40 + 2 = $got"
+
+      - name: "gap 3: docker compose up"
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          docker compose version
+          # Before anything is created or recorded: with no daemon, teardown has nothing to do.
+          docker info >/dev/null 2>&1 \
+            || { echo "::error::the Docker daemon is not answering; nothing was created (the gaps 4 and 6 step names the cause)"; exit 1; }
+          p="runner-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          dir=$(mktemp -d "$RUNNER_TEMP/runner-smoke-compose.XXXXXX")
+          # Recorded BEFORE `up`, so the teardown step runs even if `up` half-succeeds.
+          echo "SMOKE_COMPOSE_DIR=$dir" >> "$GITHUB_ENV"
+          printf 'services:\n  probe:\n    image: %s\n    init: true\n    tmpfs:\n      - /var/lib/postgresql/data\n    command: ["sleep", "120"]\n' "$SMOKE_IMAGE" > "$dir/compose.yaml"
+          docker compose -p "$p" -f "$dir/compose.yaml" up -d
+          n=$(docker compose -p "$p" -f "$dir/compose.yaml" ps --status running -q | wc -l | tr -d ' ')
+          [ "$n" = 1 ] || { echo "::error::expected 1 running compose container, found $n"; exit 1; }
+          echo "compose project $p: $n container running"
+
+      - name: "gap 3: docker compose down, verified by label"
+        if: ${{ always() }}
+        run: |
+          set -uo pipefail
+          p="runner-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          dir="${SMOKE_COMPOSE_DIR:-}"
+          [ -n "$dir" ] || { echo "the compose step created nothing; nothing to remove"; exit 0; }
+          f="label=com.docker.compose.project=$p"
+          fail=0
+          if ! docker info >/dev/null 2>&1; then
+            # The compose step checked the daemon before creating anything, so it answered then.
+            echo "::error::the Docker daemon stopped answering after the compose step began, so compose project $p could be neither removed nor checked"
+            fail=1
+          else
+            down_ok=0
+            for i in 1 2 3; do
+              if docker compose -p "$p" -f "$dir/compose.yaml" down -v --remove-orphans -t 5; then down_ok=1; break; fi
+              echo "::warning::docker compose down, attempt $i of 3, failed"
+              sleep 5
+            done
+            [ "$down_ok" = 1 ] || { echo "::error::docker compose down failed 3 times for project $p"; fail=1; }
+            # Verify by content, not by exit status: nothing carrying this project's label is left.
+            # Each listing's own status is checked: an empty listing from a failed command is not "none left".
+            for kind in container network volume; do
+              case "$kind" in
+                container) cmd=(docker ps -aq);;
+                network) cmd=(docker network ls -q);;
+                volume) cmd=(docker volume ls -q);;
+              esac
+              if ! out=$("${cmd[@]}" --filter "$f" 2>&1); then
+                echo "$out"
+                echo "::error::could not list ${kind}s by $f, so whether any is left is UNMEASURED"
+                fail=1
+              elif [ -n "$out" ]; then
+                echo "${kind}s still carrying the label: $(echo "$out" | tr '\n' ' ')"
+                echo "::error::compose project $p was not removed: ${kind}s remain"
+                fail=1
+              fi
+            done
+          fi
+          # Removal checked by content as well as status.
+          if ! rm -rf "$dir" || [ -e "$dir" ]; then
+            echo "::error::could not remove the compose scratch directory $dir"
+            fail=1
+          fi
+          if [ "$fail" != 0 ]; then
+            echo "::error::on this runner, remove what carries the label (no file needed): docker rm -f \$(docker ps -aq --filter $f); docker network rm \$(docker network ls -q --filter $f); docker volume rm \$(docker volume ls -q --filter $f); and rm -rf $dir"
+            exit 1
+          fi
+          echo "compose project $p removed; nothing carries its label; $dir removed"
