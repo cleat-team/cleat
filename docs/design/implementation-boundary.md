@@ -233,8 +233,8 @@ say whether an existing page is fixed by moving or labelling; that is each issue
 - Status, as measured 2026-12-11: #4883 is OPEN (`gh issue view 4883 --json state`). No tracked file
   outside this document names it: `git grep -n 4883 271737f2 -- ':!docs/design/implementation-boundary.md'`
   prints nothing, and as a known-positive `git grep -c 4883 271737f2 -- docs/design/implementation-boundary.md`
-  prints 3. UNMEASURED: whether a suite of that shape exists under another name; a survey of `tests/`
-  for one that drives a running worker only through the HTTP API and the SDKs would settle it.
+  prints 3. As of 2026-12-13, [tests/contractsuite](../../tests/contractsuite/README.md) drives a
+  running worker through HTTP with Go SDK fixtures and runs in the three-dialect Contract Suite job.
 
 Until #4883's suite is written, the statement in this section is prose. The tier capability set of
 comment 3 is a separate bullet from the suite's tier-capability part, and is out of scope (section 1).
