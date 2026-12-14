@@ -500,7 +500,7 @@ subcommand runs.
 - `cleatctl backup` — create, list, update or delete backup configs, request a backup now, or list backup history.
 - `cleatctl revoke-api-key` — revoke an API key by id, hash or stdin, or list keys; a tenant can revoke its own key over HTTP with `DELETE /api/keys/{key_id}`, which covers only the revoke part. (PostgreSQL only)
 
-`cleatctl library publish` is author-facing, so it is not on this list. It has no HTTP route yet.
+`cleatctl library publish` is author-facing, so it is not on this list. It has no HTTP route yet (cleat#5020).
 
 A command not named here is not thereby available on every tier. Some have an HTTP counterpart
 under `/api/definitions`, `/api/versions` or the operator routes under `/api/admin/tenants/`, and
