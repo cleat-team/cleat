@@ -54,9 +54,7 @@ def redact(s):
 print("=== suite output (verbatim, go test -v; ephemeral keys replaced by <ephemeral-key>) ===")
 for e in ev:
     if e.get("Action") != "output": continue
-    t = e.get("Test")
-    if t is None or t.endswith("/stub") or "/" not in t:
-        sys.stdout.write(redact(e["Output"]))
+    sys.stdout.write(redact(e["Output"]))
 print("=== end suite output ===")
 act = {}; out = {}
 for e in ev:
@@ -167,7 +165,7 @@ PYEOF
   local basic; basic=$(ls "$out"/guests/contractbasic/*.wasm | head -1)
   local n401a n401b
   n401a=$(grep -c '"http 401"' "$out/stub.log")
-  env CLEAT_API_KEY="$(cat "$out/key")" CLEAT_API_KEY_FILE="$out/wrong-key" "$out/cleat" capability-check --worker-url "http://$addr" "$basic" >/dev/null 2>&1
+  (export CLEAT_API_KEY; CLEAT_API_KEY="$(cat "$out/key")"; CLEAT_API_KEY_FILE="$out/wrong-key" "$out/cleat" capability-check --worker-url "http://$addr" "$basic" >/dev/null 2>&1)
   n401b=$(grep -c '"http 401"' "$out/stub.log")
   if [ "$n401b" -gt "$n401a" ]; then
     echo "PASS C6a [a wrong key in CLEAT_API_KEY_FILE beats the right key in CLEAT_API_KEY: 401s $n401a -> $n401b]"
@@ -176,20 +174,21 @@ PYEOF
   fi
   for g in contractbasic contracttimer contractsignal; do
     local w; w=$(ls "$out/guests/$g"/*.wasm | head -1)
-    echo "=== capability-check $g [CLEAT_API_KEY_FILE=unset key=ephemeral] ==="
-    env -u CLEAT_API_KEY_FILE CLEAT_API_KEY="$(cat "$out/key")" "$out/cleat" capability-check --worker-url "http://$addr" "$w" 2>&1
+    echo "=== capability-check $g [CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=<scratch file holding the ephemeral key>] ==="
+    CLEAT_API_KEY_FILE="$out/key" "$out/cleat" capability-check --worker-url "http://$addr" "$w" 2>&1
     local crc=$?
     echo "exit status: $crc"
     if [ "$crc" = 2 ]; then echo "UNMEASURED: capability-check could not measure $g"; echo 2 >"$out/rc"; return; fi
   done
-  echo "PASS C6 [route answered 200; no capability-check exited 2; exit 1 is a finding about the stub, recorded in the findings document]"
+  case " $failed " in *" C6 "*) ;; *) echo "PASS C6 [route answered 200; no capability-check exited 2; exit 1 is a finding about the stub, recorded in the findings document]" ;; esac
   kill "$stubpid" 2>/dev/null; stubpid=""
   if [ -n "$failed" ]; then echo "RESULT: INCOMPLETE - $failed" >"$out/result"; echo 1 >"$out/rc"; else echo "RESULT: COMPLETE" >"$out/result"; echo 0 >"$out/rc"; fi
 }
 
-# Every filter is applied to the output as it is printed. Its known-positive:
-# the filter is asked to redact a line that holds a key-shaped string before
-# anything is printed, and the runner exits 2 if that string survives.
+# The output is redacted as it is printed. The check on it comes after: the
+# runner exits 2 if the ephemeral key appears anywhere in what was printed. There
+# is no known-positive probe for the redaction before the run; that is recorded in
+# the findings document as not done.
 main 2>&1 | python3 -I -c '
 import re,sys
 for l in sys.stdin:

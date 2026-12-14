@@ -5,6 +5,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -125,7 +129,7 @@ func drain(s *store) []string {
 func TestSignalAppendedDuringAttemptIsDeliveredAfterCommit(t *testing.T) {
 	s, l, id := suspendedOnSignal(t)
 	drain(s)
-	if _, _, ok := l.claim(id); !ok {
+	if _, _, ok, _ := l.claim(id); !ok {
 		t.Fatal("claim failed")
 	}
 	if _, err := s.signal(defaultTenantID, id, "go", "p", ""); err != nil { // after the inbox snapshot
@@ -201,9 +205,10 @@ func TestSignalRetryUnderKeyIsDeliveredOnce(t *testing.T) {
 
 // T11: every status the store produces is one of the documented eight.
 func TestEveryStatusIsDocumented(t *testing.T) {
-	// docs/reference/workflow-lifecycle.md "The statuses"; no `pending`.
+	// docs/reference/workflow-lifecycle.md "The statuses": the table's eight rows
+	// (re-derive: awk -F'|' '/^\| `/{print $2}' over that section); no `pending`.
 	documented := map[string]bool{"ready": true, "running": true, "done": true, "failed": true,
-		"dead_lettered": true, "terminated": true, "cancelled": true, "paused": true}
+		"terminated": true, "cancelled": true, "dead_lettered": true, "terminating": true}
 	s, l, id := suspendedOnSignal(t)
 	check := func(step string) {
 		if st := s.runs[id].Status; !documented[st] {
@@ -220,5 +225,90 @@ func TestEveryStatusIsDocumented(t *testing.T) {
 	check("done")
 	if s.runs[id].Status != "done" {
 		t.Fatal("not done")
+	}
+}
+
+// T12: JSON integers beyond 2^53 are distinct inputs, not one rounded float.
+func TestLargeIntegerInputsAreDistinct(t *testing.T) {
+	s := testStore(t, t.TempDir())
+	deployFake(t, s, "d")
+	a := json.RawMessage(`{"n":9007199254740992}`)
+	b := json.RawMessage(`{"n":9007199254740993}`)
+	if _, err := s.startRun(defaultTenantID, "d", "", a, "K"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.startRun(defaultTenantID, "d", "", b, "K"); !errors.Is(err, errIdemInput) {
+		t.Fatalf("start with a changed large integer: %v, want %v", err, errIdemInput)
+	}
+	if res, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{ "n" : 9007199254740992 }`), "K"); err != nil || !res.Replay {
+		t.Fatalf("reformatted identical input: %+v %v, want a replay", res, err)
+	}
+	s2, _, id := suspendedOnSignal(t)
+	if _, err := s2.signal(defaultTenantID, id, "go", `{"n":9007199254740992}`, "S"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.signal(defaultTenantID, id, "go", `{"n":9007199254740993}`, "S"); !errors.Is(err, errIdemInput) {
+		t.Fatalf("signal with a changed large integer: %v, want %v", err, errIdemInput)
+	}
+}
+
+// T13: a recoverable journal failure in claim or commit keeps the run owed an
+// attempt, so the next tick runs it; it is not dropped until a restart.
+func TestRecoverableJournalFailureKeepsTheRunQueued(t *testing.T) {
+	s, l, id := suspendedOnSignal(t)
+	ff := &faultFile{journalFile: s.j.f}
+	s.j.f = ff
+	drain(s)
+
+	ff.shortWrite = true // the claim cannot be journaled
+	l.execute(id)
+	ff.shortWrite = false
+	if len(l.retry) != 1 || s.runs[id].Status != stReady {
+		t.Fatalf("after a failed claim: retry=%v status=%q, want one retry and ready", l.retry, s.runs[id].Status)
+	}
+	l.requeueRetries()
+	if got := drain(s); len(got) != 1 || got[0] != id || len(l.retry) != 0 {
+		t.Fatalf("after requeue: queue=%v retry=%v, want just the run", got, l.retry)
+	}
+
+	ff.failFrom = ff.writes + 2 // the claim lands; the commit does not
+	l.execute(id)
+	if len(l.retry) != 1 || s.runs[id].Status != stRun {
+		t.Fatalf("after a failed commit: retry=%v status=%q, want one retry and running", l.retry, s.runs[id].Status)
+	}
+	ff.failFrom = 0
+	l.requeueRetries()
+	l.execute(drain(s)[0])
+	if st := s.runs[id].Status; st != stFailed { // no wasm blob in this fixture: the retried attempt ends failed
+		t.Fatalf("after the retry the status is %q, want the attempt to have run to its end (failed)", st)
+	}
+}
+
+// T14: the signal route passes Idempotency-Key on to the store, so a retried
+// request is a replay (the store-level test cannot see a handler that drops it).
+func TestSignalRouteHonoursIdempotencyKey(t *testing.T) {
+	s, _, id := suspendedOnSignal(t)
+	key, err := s.mintKey(defaultTenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer((&api{s: s}).handler())
+	defer srv.Close()
+	send := func() string {
+		req, _ := http.NewRequest("POST", srv.URL+"/api/workflows/"+id+"/signal", strings.NewReader(`{"signal_name":"go","payload":"p"}`))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Idempotency-Key", "K")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var b strings.Builder
+		_, _ = io.Copy(&b, resp.Body)
+		return b.String()
+	}
+	first, second := send(), send()
+	if !strings.Contains(first, `"idempotent_replay":false`) || !strings.Contains(second, `"idempotent_replay":true`) || len(s.runs[id].Inbox) != 1 {
+		t.Fatalf("first=%s second=%s inbox=%d, want false, true, 1", first, second, len(s.runs[id].Inbox))
 	}
 }

@@ -20,6 +20,7 @@ type loop struct {
 	poll  time.Duration
 	trace string // STUB_TIER_TRACE: a file the suite's runner reads
 	trMu  sync.Mutex
+	retry []string // runs whose claim or commit failed to journal; loop goroutine only
 }
 
 func (l *loop) run(ctx context.Context) {
@@ -32,12 +33,29 @@ func (l *loop) run(ctx context.Context) {
 			return
 		case <-l.s.wake:
 		case <-t.C:
+			l.requeueRetries()
 			l.scanTimers()
 		}
 		for id, ok := l.s.pop(); ok; id, ok = l.s.pop() {
 			l.execute(id)
 		}
 	}
+}
+
+// requeueRetries puts back, once per tick, the runs whose journal write failed
+// recoverably (a poisoned journal exits the process instead, and startup
+// recovery resumes everything). Retrying on the tick rather than at once keeps a
+// persistent failure from spinning.
+func (l *loop) requeueRetries() {
+	if len(l.retry) == 0 {
+		return
+	}
+	l.s.mu.Lock()
+	for _, id := range l.retry {
+		l.s.enqueueLocked(id)
+	}
+	l.s.mu.Unlock()
+	l.retry = nil
 }
 
 // scanTimers fires due timers and signal deadlines, once per wait: the
@@ -79,7 +97,10 @@ func (l *loop) scanTimers() {
 }
 
 func (l *loop) execute(id string) {
-	snap, sha, ok := l.claim(id)
+	snap, sha, ok, retry := l.claim(id)
+	if retry {
+		l.retry = append(l.retry, id)
+	}
 	if !ok {
 		return
 	}
@@ -92,12 +113,16 @@ func (l *loop) execute(id string) {
 	}
 	if l.commit(id, out) {
 		l.traceAttempt(id, snap, out)
+	} else {
+		// The attempt is lost, as an interrupted commit loses it; the run is
+		// still running in the projection, so claim runs it again.
+		l.retry = append(l.retry, id)
 	}
 }
 
 // claim marks a run running and snapshots what the attempt needs. It reports
 // false when the run is terminal or owed nothing.
-func (l *loop) claim(id string) (snap runSnapshot, sha string, claimed bool) {
+func (l *loop) claim(id string) (snap runSnapshot, sha string, claimed, retry bool) {
 	err := l.s.txn(func() ([]record, error) {
 		r := l.s.runs[id]
 		if r == nil || r.Status == stDone || r.Status == stFailed {
@@ -114,9 +139,9 @@ func (l *loop) claim(id string) (snap runSnapshot, sha string, claimed bool) {
 	})
 	if err != nil {
 		slog.Error("claim", "run", id, "err", err)
-		return snap, sha, false
+		return snap, sha, false, true
 	}
-	return snap, sha, claimed
+	return snap, sha, claimed, false
 }
 
 // commit is one transaction, so one journal line. An interrupted commit loses

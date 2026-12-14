@@ -58,11 +58,12 @@ type faultFile struct {
 	journalFile
 	shortWrite, failTruncate, failSync bool
 	writes                             int
+	failFrom                           int // when > 0, writes number failFrom and later are short
 }
 
 func (f *faultFile) WriteAt(p []byte, off int64) (int, error) {
 	f.writes++
-	if f.shortWrite {
+	if f.shortWrite || (f.failFrom > 0 && f.writes >= f.failFrom) {
 		n, _ := f.journalFile.WriteAt(p[:len(p)/2], off)
 		return n, errors.New("injected short write")
 	}

@@ -77,7 +77,6 @@ type attempt struct {
 	queryState     map[string]string
 	completeResult string
 	completeErr    string
-	trapReason     string
 }
 
 func (h *host) runAttempt(sha string, wasm []byte, snap runSnapshot) (out attemptOutcome) {
@@ -152,8 +151,6 @@ func (h *host) runAttempt(sha string, wasm []byte, snap runSnapshot) (out attemp
 		return attemptOutcome{kind: outSuspended, newEvents: a.cur.fresh, queryState: a.queryState, waiting: a.cur.waiting}
 	case a.completeResult != "":
 		return attemptOutcome{kind: outDone, result: a.completeResult, newEvents: a.cur.fresh, queryState: a.queryState}
-	case a.trapReason != "":
-		return fail(a.trapReason)
 	case startErr != nil:
 		return fail("guest stopped without cleat_complete: " + startErr.Error())
 	}

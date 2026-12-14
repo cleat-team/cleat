@@ -93,12 +93,23 @@ func (a *api) deploy(w http.ResponseWriter, r *http.Request, tenant string) {
 		return
 	}
 	// The blob is renamed into place before the record that names it is appended.
-	tmp := filepath.Join(a.s.dir, "wasm", shaHex+".tmp")
-	if err := os.WriteFile(tmp, blob, 0o600); err != nil {
+	// One temporary file per upload: identical blobs are deployed concurrently
+	// (across tenants too), and a shared name lets one rename consume the other's.
+	tf, err := os.CreateTemp(filepath.Join(a.s.dir, "wasm"), shaHex+".*.tmp")
+	if err != nil {
 		detail(w, 500, "blob write failed")
 		return
 	}
-	if err := os.Rename(tmp, filepath.Join(a.s.dir, "wasm", shaHex+".wasm")); err != nil {
+	tmp := tf.Name()
+	_, werr := tf.Write(blob)
+	if cerr := tf.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, filepath.Join(a.s.dir, "wasm", shaHex+".wasm"))
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
 		detail(w, 500, "blob write failed")
 		return
 	}

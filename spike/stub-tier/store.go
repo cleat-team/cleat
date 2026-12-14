@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -374,8 +375,12 @@ func canonicalDigest(parts ...any) string {
 }
 
 func decodeJSON(raw []byte) any {
+	// UseNumber keeps a number's own digits, so 9007199254740992 and
+	// 9007199254740993 stay distinct instead of both rounding to one float64.
 	var v any
-	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if len(raw) == 0 || dec.Decode(&v) != nil || dec.More() {
 		return string(raw)
 	}
 	return v
