@@ -1,6 +1,6 @@
 package typescript
 
-// continueAsNew against a real worker and each dialect's real store (cleat#3827, group G), listed in both dialect jobs in
+// continueAsNew against a real worker and each dialect's real store (cleat#3827, group G), run whole in every dialect job of
 // typescript-tier2.yml. The in-process tests read the suspension the host reports; what only a worker can answer is whether the new run
 // STARTS, with the input the guest gave, and ends at the answer that input leads to.
 //

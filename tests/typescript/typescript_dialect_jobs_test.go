@@ -35,7 +35,11 @@ package typescript
 //   - The report file is not followed: the guard does not check that the Tests step's `tee` target is the file the Read step
 //     and the skip budget read.
 //   - Control flow is refused only in the Tests and node steps, by line shape (a line starting with if, for, while, exit ...),
-//     and the commands there must start their own line. A shell trick that is neither is not seen.
+//     and the commands there must start their own line. Separately, an `exit` or `return` command anywhere before the go test
+//     or node --test is refused, whatever its place on the line (`[ -z "$X" ] && exit 0`). A shell trick that is none of these
+//     is not seen.
+//   - A Go test package under a `_`/`.`/vendor path component or a nested go.mod is reported, because `./...` never enters it;
+//     the nested-module list comes from `git ls-files`, so an untracked go.mod is not seen.
 //   - Flags are an ALLOWLIST, so a harmless new flag (-race, -cover) is refused until it is added to goTestFlags here. That
 //     is deliberate: an unmodelled flag may take the next word as its value, and then the guard cannot tell it from a package.
 //   - It proves a test is SELECTED, and its job ENABLED, on every dialect. It does not prove the test passes there: CI does.
@@ -46,6 +50,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 
@@ -115,6 +120,54 @@ func goTestPackages(t *testing.T, root string) []string {
 		}
 	}
 	return dirs
+}
+
+// nestedModuleDirs: directories under tests/typescript/ (slash form) with their own tracked go.mod. `go test
+// ./tests/typescript/...` run from the root module does not enter them.
+func nestedModuleDirs(t *testing.T, root string) []string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "tests/typescript/*go.mod").Output()
+	if err != nil {
+		t.Fatalf("git ls-files for nested modules failed (%v): the guard cannot say what ./... reaches, so it fails", err)
+	}
+	var dirs []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" && filepath.Base(f) == "go.mod" {
+			dirs = append(dirs, filepath.ToSlash(filepath.Dir(f)))
+		}
+	}
+	return dirs
+}
+
+// unreachable says why `go test ./tests/typescript/...` would not enter dir, or "" if it would: a path component starting
+// with `_` or `.` or named vendor is skipped by the go tool, and a nested go.mod makes a separate module.
+func unreachable(dir string, modDirs []string) string {
+	for _, c := range strings.Split(strings.TrimPrefix(dir, "tests/typescript"), "/") {
+		if strings.HasPrefix(c, "_") || strings.HasPrefix(c, ".") || c == "vendor" {
+			return fmt.Sprintf("its path component %q is skipped by `./...`", c)
+		}
+	}
+	for _, m := range modDirs {
+		if m != "tests/typescript" && (dir == m || strings.HasPrefix(dir, m+"/")) {
+			return fmt.Sprintf("%s is a nested module, which the root module's `./...` does not enter", m)
+		}
+	}
+	return ""
+}
+
+// exitsBefore returns the exit/return commands that precede the first command target accepts: an early exit makes the step
+// succeed without running it, and `cond && exit 0` hides it from a first-word scan.
+func exitsBefore(cmds []command, target func(command) bool) []string {
+	var out []string
+	for _, c := range cmds {
+		if target(c) {
+			break
+		}
+		if len(c.Argv) > 0 && (c.Argv[0] == "exit" || c.Argv[0] == "return") {
+			out = append(out, strings.Join(c.Argv, " "))
+		}
+	}
+	return out
 }
 
 // nodeTestExclusions are *.test.ts files that are not the TypeScript guest's tests. A new *.test.ts anywhere else is IN
@@ -498,7 +551,7 @@ func controlFlowLines(run string) []string {
 // The check.
 
 // checkTypeScriptJobs is the pure check: one human-readable problem per finding, each naming the job (and step).
-func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles []string) []string {
+func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []string {
 	var problems []string
 	add := func(job, format string, a ...any) {
 		problems = append(problems, fmt.Sprintf("job %s: %s", job, fmt.Sprintf(format, a...)))
@@ -533,7 +586,7 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles []string) []string {
 			ids = append(ids, id)
 		}
 	}
-	sortStrings(ids)
+	sort.Strings(ids)
 	envAt := func(j tsJob, s *tsStep, k string) string {
 		if s != nil {
 			if v, ok := s.Env[k]; ok {
@@ -569,6 +622,11 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles []string) []string {
 			problems = append(problems, fmt.Sprintf("missing dialect %s: no typescript-tier2 job runs the package on it", d))
 		case n > 1:
 			problems = append(problems, fmt.Sprintf("dialect %s is claimed by %d jobs (%s): one job per dialect", d, n, strings.Join(dialects[d], ", ")))
+		}
+	}
+	for _, p := range goPkgs {
+		if why := unreachable(p, modDirs); why != "" {
+			problems = append(problems, fmt.Sprintf("the Go test package %s is never run by ./tests/typescript/...: %s, so no dialect job reaches it", p, why))
 		}
 	}
 	for d, js := range dialects {
@@ -673,6 +731,9 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles []string) []string {
 			}
 			cmds, err := commands(tests.Run)
 			gt := subcommand(cmds, "go", "test")
+			for _, x := range exitsBefore(cmds, func(c command) bool { return len(c.Argv) > 1 && c.Argv[0] == "go" && c.Argv[1] == "test" }) {
+				add(id, "the Tests step %q runs `%s` before go test: the step can succeed without running it", tests.Name, x)
+			}
 			switch {
 			case err != nil:
 			case len(gt) != 1:
@@ -768,6 +829,10 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles []string) []string {
 			}
 			cmds, _ := commands(s.Run)
 			nt := nodeTests(cmds)
+			isNode := func(c command) bool { return len(nodeTests([]command{c})) == 1 }
+			for _, x := range exitsBefore(cmds, isNode) {
+				add(id, "the node step %q runs `%s` before node --test: the step can succeed without running the harness", s.Name, x)
+			}
 			if len(nt) != 1 {
 				add(id, "the node step %q holds %d `node --test` commands, and the guard needs exactly one", s.Name, len(nt))
 				break
@@ -873,20 +938,13 @@ func anyCovers(operands []string, dir string) bool {
 	return false
 }
 
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Tests.
 
 func TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect(t *testing.T) {
 	root := repoRoot(t)
 	goPkgs := goTestPackages(t, root)
+	modDirs := nestedModuleDirs(t, root)
 	nodeFiles, stale := nodeTestFiles(t, root)
 	if len(stale) > 0 {
 		t.Fatalf("these node test exclusions match no tracked file, so they hide nothing and should go: %v", stale)
@@ -915,7 +973,7 @@ func TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
 		t.Fatalf("parsing typescript-tier2.yml: %v", err)
 	}
-	if problems := checkTypeScriptJobs(wf, goPkgs, nodeFiles); len(problems) > 0 {
+	if problems := checkTypeScriptJobs(wf, goPkgs, nodeFiles, modDirs); len(problems) > 0 {
 		t.Fatalf("the TypeScript tier-2 jobs do not each run the whole suite on their dialect:\n  - %s\n\n"+
 			"First run the change on that dialect: this guard proves a test is selected and its job enabled, not that it passes.",
 			strings.Join(problems, "\n  - "))
@@ -998,6 +1056,7 @@ func fixtureBase() string {
 func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 	goPkgs := []string{"tests/typescript", "tests/typescript/sub"}
 	nodeFiles := []string{"a.test.ts", "b.test.ts"}
+	var modDirs []string
 	const (
 		pg    = "typescript-tier2"
 		mysql = "typescript-tier2-mysql"
@@ -1054,6 +1113,9 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 		{"41 node behind &&", mysql, "          node --test a.test.ts b.test.ts", "          false && node --test a.test.ts b.test.ts", []string{"does not start its own line"}},
 		{"42 node under an if", mssql, "          node --test a.test.ts b.test.ts", "          if false; then\n          node --test a.test.ts b.test.ts\n          fi", []string{"control flow"}},
 		{"43 an early exit before node", pg, "          node --test a.test.ts b.test.ts", "          exit 0\n          node --test a.test.ts b.test.ts", []string{"control flow"}},
+		{"44 exit behind && before node", pg, "          node --test a.test.ts b.test.ts", "          [ -z \"${RUN_HARNESS:-}\" ] && exit 0\n          node --test a.test.ts b.test.ts", []string{"before node --test"}},
+		{"45 exit behind || before go test", mysql, "          go test -count=1", "          [ -n \"$X\" ] || exit 0\n          go test -count=1", []string{"before go test"}},
+		{"46 exit after node (negative control)", pg, "node --test a.test.ts b.test.ts | tee node-report.txt", "node --test a.test.ts b.test.ts | tee node-report.txt || { echo bad >&2; exit 1; }", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1065,7 +1127,7 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 			if err := yaml.Unmarshal([]byte(text), &wf); err != nil {
 				t.Fatalf("the planted fixture does not parse: %v\n%s", err, text)
 			}
-			problems := strings.Join(checkTypeScriptJobs(wf, goPkgs, nodeFiles), "\n")
+			problems := strings.Join(checkTypeScriptJobs(wf, goPkgs, nodeFiles, modDirs), "\n")
 			if c.want == nil {
 				if problems != "" {
 					t.Fatalf("a negative control produced problems:\n%s", problems)
@@ -1080,7 +1142,7 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 		})
 	}
 
-	t.Run("the base was exercised (every case's old string occurs once or more)", func(t *testing.T) {
+	t.Run("the base fixture declares three jobs", func(t *testing.T) {
 		if got := fixtureBase(); strings.Count(got, "typescript-tier2") < 6 {
 			t.Fatalf("the base fixture is malformed:\n%s", got)
 		}
@@ -1118,6 +1180,39 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 		_, _, u, ops = goArgs([]string{"-race", "./a/..."}, false)
 		if len(u) != 1 || u[0] != "race" || len(ops) != 0 {
 			t.Fatalf("-race: unknown=%v operands=%v", u, ops)
+		}
+	})
+
+	t.Run("unreachable packages", func(t *testing.T) {
+		for _, c := range []struct {
+			dir  string
+			mods []string
+			want string
+		}{
+			{"tests/typescript", nil, ""},
+			{"tests/typescript/sub", nil, ""},
+			{"tests/typescript/_extra", nil, "_extra"},
+			{"tests/typescript/a/.hid", nil, ".hid"},
+			{"tests/typescript/vendor", nil, "vendor"},
+			{"tests/typescript/nested", []string{"tests/typescript/nested"}, "nested module"},
+			{"tests/typescript/nested/deep", []string{"tests/typescript/nested"}, "nested module"},
+			{"tests/typescript", []string{"tests/typescript"}, ""},
+		} {
+			got := unreachable(c.dir, c.mods)
+			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+				t.Errorf("unreachable(%q, %v) = %q, want mention of %q", c.dir, c.mods, got, c.want)
+			}
+		}
+		wf := fixtureBase()
+		var w tsWorkflow
+		if err := yaml.Unmarshal([]byte(wf), &w); err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(checkTypeScriptJobs(w, []string{"tests/typescript", "tests/typescript/_extra", "tests/typescript/nest"}, nodeFiles, []string{"tests/typescript/nest"}), "\n")
+		for _, want := range []string{"_extra", "nested module"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("want %q in the problems, got:\n%s", want, got)
+			}
 		}
 	})
 

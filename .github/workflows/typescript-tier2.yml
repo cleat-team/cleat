@@ -432,7 +432,7 @@ jobs:
       # and sends stdout to /dev/null, so this step is the only thing that ever prints which test failed -- and it was
       # skipped exactly when that mattered (cleat#3826: the first run of a new test failed, and the log showed only
       # "Process completed with exit code 1").
-      # cleat#4051: the full-package report on the PostgreSQL job, uploaded so a PACKAGE failure (a timeout names the test that was
+      # cleat#4051: the full-package report on the MySQL job, uploaded so a PACKAGE failure (a timeout names the test that was
       # running only in this file, and the runner is gone by the time anyone looks) can be read. `if: always()` because a failing
       # step is exactly when it is wanted. No run_attempt in the name and overwrite, as in ci.yml's report uploads (cleat#3955): a
       # partial re-run must replace, not fork, the one report for this sha.
@@ -502,7 +502,7 @@ jobs:
           # ran and passed", and `go test -list` says what exists, so the step asks it.
           #
           # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
-          # workflow-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
+          # job-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
           # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
           # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
           #
@@ -657,7 +657,7 @@ jobs:
       # and sends stdout to /dev/null, so this step is the only thing that ever prints which test failed -- and it was
       # skipped exactly when that mattered (cleat#3826: the first run of a new test failed, and the log showed only
       # "Process completed with exit code 1").
-      # cleat#4051: the full-package report on the PostgreSQL job, uploaded so a PACKAGE failure (a timeout names the test that was
+      # cleat#4051: the full-package report on the SQL Server job, uploaded so a PACKAGE failure (a timeout names the test that was
       # running only in this file, and the runner is gone by the time anyone looks) can be read. `if: always()` because a failing
       # step is exactly when it is wanted. No run_attempt in the name and overwrite, as in ci.yml's report uploads (cleat#3955): a
       # partial re-run must replace, not fork, the one report for this sha.
@@ -727,7 +727,7 @@ jobs:
           # ran and passed", and `go test -list` says what exists, so the step asks it.
           #
           # SAME PACKAGE PATTERN, SAME ENVIRONMENT as the test step above: `./tests/typescript/...`, no -tags, the
-          # workflow-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
+          # job-level env, CGO as the runner has it. Otherwise `listed` and `top` would measure different packages.
           # Re-derive by hand with: go test -list '^Test' ./tests/typescript/... | grep -c '^Test'  (NOT grep for
           # '^func Test': a raw string in a test file can carry such a line, so it over-counts).
           #

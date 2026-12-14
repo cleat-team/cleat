@@ -4,8 +4,8 @@ package typescript
 //
 // The in-process tests have no WorkflowStore, so they can show the argument checks, the "no workflow store configured" answer and
 // the guard, and nothing about a schedule that exists. What a guest actually gets back from `scheduleCron`, `listCrons` and
-// `deleteCron` is whatever PostgreSQL, MySQL and SQL Server's stores say, read here once per dialect (CLEAT_TS_DIALECT), listed in
-// both dialect jobs in typescript-tier2.yml.
+// `deleteCron` is whatever PostgreSQL, MySQL and SQL Server's stores say, read here once per dialect (CLEAT_TS_DIALECT), run whole in
+// every dialect job of typescript-tier2.yml.
 //
 // A SCHEDULE OUTLIVES THE RUN THAT MADE IT, so this test is careful to leave none behind: the workflow deletes its own and the
 // test asserts it is gone, and a t.Cleanup removes anything still addressed to this run's target through the worker's HTTP API,
