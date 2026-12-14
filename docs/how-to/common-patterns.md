@@ -170,15 +170,17 @@ Use the `cleat schedule` CLI to create recurring workflows:
 
 ```bash
 # Run every hour
-cleat schedule add hourly-report \
+cleat schedule add \
     --cron "0 * * * *" \
-    --def generate_report
+    --def generate_report \
+    hourly-report
 
 # Run daily at midnight
-cleat schedule add daily-cleanup \
+cleat schedule add \
     --cron "0 0 * * *" \
     --def cleanup_task \
-    --input '{"retention_days": 30}'
+    --input '{"retention_days": 30}' \
+    daily-cleanup
 
 # List schedules
 cleat schedule list

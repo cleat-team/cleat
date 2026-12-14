@@ -15,23 +15,27 @@ import (
 	"github.com/cleat-team/cleat/engine"
 )
 
-// refuseMisplacedFlagName catches a global flag written after the subcommand:
-// `cleat versions --worker-url U x` would otherwise list the versions of a
-// workflow named "--worker-url". Only the names of global flags are refused, so
-// an existing workflow name such as "-nightly" still works.
-func refuseMisplacedFlagName(name string) error {
-	if !strings.HasPrefix(name, "-") {
+// refuseMisplacedFlagName diagnoses `versions` arguments that are not exactly
+// one workflow name. A global flag written after the subcommand, as in
+// `cleat versions --worker-url U x`, arrives as several arguments; with exactly
+// one argument the name is taken literally, whatever it looks like, so a
+// workflow named "--db" or "-nightly" still works. rest is the arguments after
+// the subcommand.
+func refuseMisplacedFlagName(rest []string) error {
+	if len(rest) == 1 {
 		return nil
 	}
-	bare := strings.TrimLeft(name, "-")
-	if i := strings.Index(bare, "="); i >= 0 {
-		bare = bare[:i]
+	if len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+		bare := strings.TrimLeft(rest[0], "-")
+		if i := strings.Index(bare, "="); i >= 0 {
+			bare = bare[:i]
+		}
+		switch bare {
+		case "worker-url", "api-addr", "db", "tenant", "db-credential-provider", "db-credential-path":
+			return fmt.Errorf("flags go before the subcommand: cleat [--worker-url <url> | --db <dsn>] versions <workflow-name>")
+		}
 	}
-	switch bare {
-	case "worker-url", "api-addr", "db", "tenant", "db-credential-provider", "db-credential-path":
-		return fmt.Errorf("flags go before the subcommand: cleat [--worker-url <url> | --db <dsn>] versions <workflow-name>")
-	}
-	return nil
+	return fmt.Errorf("versions takes exactly one workflow name, got %d arguments; flags go before the subcommand: cleat [--worker-url <url> | --db <dsn>] versions <workflow-name>", len(rest))
 }
 
 // versionsOverWorker prints the versions of name, newest first, in exactly the

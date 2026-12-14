@@ -148,14 +148,18 @@ func TestWorkerAddressable(t *testing.T) {
 }
 
 func TestAMisplacedGlobalFlagIsNotAWorkflowName(t *testing.T) {
-	for _, n := range []string{"--worker-url", "-worker-url", "--api-addr=http://x", "--db", "--tenant"} {
-		if refuseMisplacedFlagName(n) == nil {
-			t.Errorf("%q must be refused: flags go before the subcommand", n)
+	for _, rest := range [][]string{
+		{"--worker-url", "http://x", "orders"}, {"-worker-url", "u", "x"}, {"--api-addr=http://x", "x"},
+		{"--db", "dsn", "x"}, {"--tenant", "t", "x"}, {"a", "b"}, {},
+	} {
+		if refuseMisplacedFlagName(rest) == nil {
+			t.Errorf("%q must be refused: versions takes exactly one name", rest)
 		}
 	}
-	for _, n := range []string{"-nightly", "--odd", "orders", "-"} {
-		if err := refuseMisplacedFlagName(n); err != nil {
-			t.Errorf("%q is a legal workflow name and was refused: %v", n, err)
+	// A single argument is a workflow name, whatever it looks like.
+	for _, n := range []string{"-nightly", "--odd", "orders", "-", "--db", "--worker-url", "--api-addr=x"} {
+		if err := refuseMisplacedFlagName([]string{n}); err != nil {
+			t.Errorf("%q is a legal single workflow name and was refused: %v", n, err)
 		}
 	}
 }

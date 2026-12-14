@@ -233,7 +233,10 @@ func Parent(h cleat.HostCalls, input string) (string, error) {
 	if f.hits() != 0 || strings.Contains(so.String()+se.String(), "from the worker at") {
 		t.Errorf("cleat run consulted the ambient worker (hits %d)\n%s%s", f.hits(), so.String(), se.String())
 	}
-	if !strings.Contains(so.String()+se.String(), "Building") && !strings.Contains(so.String()+se.String(), "child") {
-		t.Logf("UNMEASURED if the build ran at all: output was\n%s%s", so.String(), se.String())
+	// Precondition: the build ran and scanned the child. With no cleat.lock and
+	// no database, the fixed build reports no target; a run that failed before
+	// building makes zero worker requests too and would pass the check above.
+	if !strings.Contains(so.String()+se.String(), "no cleat.lock and no target") {
+		t.Fatalf("UNMEASURED: the build did not reach child resolution, so zero worker hits proves nothing\n%s%s", so.String(), se.String())
 	}
 }

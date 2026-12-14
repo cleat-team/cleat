@@ -269,7 +269,7 @@ func main() {
 	case "deploy":
 		runDeploy(flag.Args()[1:])
 	case "versions":
-		if err := refuseMisplacedFlagName(args[1]); err != nil {
+		if err := refuseMisplacedFlagName(args[1:]); err != nil {
 			exitErr(err)
 		}
 		runVersions(args[1])

@@ -284,7 +284,7 @@ func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, childr
 				// A 404 with no internal version listed is not the worker's
 				// exposure refusal (a proxy, say): the lock's pin says nothing
 				// about this target's channel, so do not keep it.
-				return nil, nil, fmt.Errorf("resolve child %q: %w", name, err)
+				return nil, nil, fmt.Errorf("resolve child %q: %w (no listed version is internal, so this is not the worker's exposure refusal and a committed pin is not kept)", name, err)
 			}
 			cannot = append(cannot, unresolvable{Name: name, Internal: true,
 				Reason: fmt.Sprintf("the worker does not serve its channel tags: a definition with an internal version is not readable by name (cleat#1986, #%d)", issueInternalChildTags)})

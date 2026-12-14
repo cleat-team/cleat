@@ -23,8 +23,11 @@ ignored. The base URL may carry a path prefix (a reverse proxy); it may not carr
 
 1. `--worker-url` (or `--api-addr`) present: the worker. It is an error to pass it with `--db`, and an empty value
    (an unset shell variable) is an error, never a fall-through to another target.
-2. `--db` present (even empty) or an explicit `--db-credential-provider`: the database. A present `--db` never selects
-   the worker, even when `CLEAT_API` is set.
+2. `--db` present (even empty) or an explicit `--db-credential-provider` other than `env`: the database. A present
+   `--db` never selects the worker, even when `CLEAT_API` is set. Either one together with `--worker-url` is an error.
+   An explicit `--db-credential-provider env` alone does not count as choosing the database: the ambient rules below
+   still apply. An empty `--db` with no `CLEAT_DATABASE_URL` and no non-env provider selects no target, and never the
+   ambient worker.
 3. `CLEAT_DATABASE_URL`: the database. `CLEAT_API` is then ignored, with one note on stderr.
 4. `CLEAT_API`: the worker.
 5. Otherwise no target.
@@ -383,7 +386,7 @@ already exist. The worker blanks the definition name of an internal workflow in 
 
 Example:
 
-    cleat schedule add hourly-report --cron "0 * * * *" --def place_order
+    cleat schedule add --cron "0 * * * *" --def place_order hourly-report
     cleat schedule list
     cleat schedule disable hourly-report
 
