@@ -12,7 +12,7 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 
 **What a replay is here.** The guest is re-run from its start on every attempt, in a fresh wasmtime instance, and every journaled host call (`cleat_now`, `cleat_sleep`, `cleat_await_signals`) is answered from the recorded event at the same position. Nothing is kept resident between attempts. That is measured, not assumed: the run's trace (step C5 below) shows the timer run as attempt 1 `suspended` and attempt 2 `done` with 3 recorded events replayed, and the signal run likewise with 1.
 
-**The command.** `spike/stub-tier/run.sh`, from the repository root, on commit `ced2cb38` (code tree; this document is the only later difference). It needs CGO and `make wasmtime-archive`, binds `127.0.0.1:0` only, starts no container and touches no database (every `CLEAT_TEST_*` variable is unset by the runner). Exit 0 is complete, 1 a finding, 2 unmeasured.
+**The command.** `spike/stub-tier/run.sh`, from the repository root, on commit `997131ad` (code tree; this document is the only later difference, and was re-run there after the round 3 digest fix, so the block below is from the tree that merges apart from this file). It needs CGO and `make wasmtime-archive`, binds `127.0.0.1:0` only, starts no container and touches no database (every `CLEAT_TEST_*` variable is unset by the runner). Exit 0 is complete, 1 a finding, 2 unmeasured.
 
 **Fate.** The spike tree, the suite hook (`tests/contractsuite/stub_tier_test.go` and its three call sites) and the `spike` word in `scripts/check-ci-package-coverage.sh` are deleted by a follow-up change; the source stays reachable through the pull request that added it. This document stays.
 
@@ -21,7 +21,7 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 `spike/stub-tier/run.sh`, 2026-12-14, `RESULT: COMPLETE`, printed in full. The only transformation is that an ephemeral API key, if one were printed, is replaced by `<ephemeral-key>`; the runner exits 2 if the key survives in what it printed. Nothing is filtered out: the `postgres`, `mysql` and `mssql` subtests appear as the `SKIP … is unset` blocks they are, because the runner unsets every DSN. (An earlier version of this document printed only the `/stub` subtests and said otherwise; that filter is removed.)
 
 ```
-[CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=unset CLEAT_TEST_*=unset tree=ced2cb38]
+[CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=unset CLEAT_TEST_*=unset tree=997131ad]
 === suite output (verbatim, go test -v; ephemeral keys replaced by <ephemeral-key>) ===
 === RUN   TestACancelledRunReportsCancelled
 === RUN   TestACancelledRunReportsCancelled/postgres
@@ -59,11 +59,11 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 === RUN   TestADurableTimerFires/mssql
     a_a_durable_timer_fires_test.go:18: mssql: CLEAT_TEST_MSSQL is unset
 === RUN   TestADurableTimerFires/stub
---- PASS: TestADurableTimerFires (5.70s)
+--- PASS: TestADurableTimerFires (3.62s)
     --- SKIP: TestADurableTimerFires/postgres (0.00s)
     --- SKIP: TestADurableTimerFires/mysql (0.00s)
     --- SKIP: TestADurableTimerFires/mssql (0.00s)
-    --- PASS: TestADurableTimerFires/stub (5.70s)
+    --- PASS: TestADurableTimerFires/stub (3.62s)
 === RUN   TestAReadOfAnotherTenantsRunIsRefused
 === RUN   TestAReadOfAnotherTenantsRunIsRefused/postgres
     a_a_read_of_another_tenants_run_is_refused_test.go:16: postgres: CLEAT_TEST_POSTGRES is unset and CLEAT_TEST_DB is unset
@@ -72,13 +72,13 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 === RUN   TestAReadOfAnotherTenantsRunIsRefused/mssql
     a_a_read_of_another_tenants_run_is_refused_test.go:16: mssql: CLEAT_TEST_MSSQL is unset
 === RUN   TestAReadOfAnotherTenantsRunIsRefused/stub
-    a_a_read_of_another_tenants_run_is_refused_test.go:30: GET /api/workflows/e9212110-fdbf-4ce1-823a-c112b613f5d2 returned 404: {"detail":"not_found"}
-    a_a_read_of_another_tenants_run_is_refused_test.go:33: POST /api/workflows/tenant-a-dedb79fe66d676624dd95236/start returned 404: {"detail":"definition_not_found"}
---- PASS: TestAReadOfAnotherTenantsRunIsRefused (1.76s)
+    a_a_read_of_another_tenants_run_is_refused_test.go:30: GET /api/workflows/ae272a6b-4986-4bb5-9caa-91bc9645503f returned 404: {"detail":"not_found"}
+    a_a_read_of_another_tenants_run_is_refused_test.go:33: POST /api/workflows/tenant-a-4aacdbba28ae8fe78e9c1d31/start returned 404: {"detail":"definition_not_found"}
+--- PASS: TestAReadOfAnotherTenantsRunIsRefused (1.52s)
     --- SKIP: TestAReadOfAnotherTenantsRunIsRefused/postgres (0.00s)
     --- SKIP: TestAReadOfAnotherTenantsRunIsRefused/mysql (0.00s)
     --- SKIP: TestAReadOfAnotherTenantsRunIsRefused/mssql (0.00s)
-    --- PASS: TestAReadOfAnotherTenantsRunIsRefused/stub (1.76s)
+    --- PASS: TestAReadOfAnotherTenantsRunIsRefused/stub (1.52s)
 === RUN   TestARedeployOfANewVersionWhileARunIsInFlight
 === RUN   TestARedeployOfANewVersionWhileARunIsInFlight/postgres
     a_a_redeploy_of_a_new_version_while_a_run_is_in_flight_test.go:13: postgres: CLEAT_TEST_POSTGRES is unset and CLEAT_TEST_DB is unset
@@ -101,12 +101,12 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 === RUN   TestASignalWakesASuspendedWorkflow/mssql
     a_a_signal_wakes_a_suspended_workflow_test.go:18: mssql: CLEAT_TEST_MSSQL is unset
 === RUN   TestASignalWakesASuspendedWorkflow/stub
-    a_a_signal_wakes_a_suspended_workflow_test.go:33: GET /api/workflows/5e0f191e-0b03-4c68-8753-c22e3374f123/query?key=phase returned 404: {"detail":"query_key_not_found"}
---- PASS: TestASignalWakesASuspendedWorkflow (1.25s)
+    a_a_signal_wakes_a_suspended_workflow_test.go:33: GET /api/workflows/7f866a42-dedc-4bd5-b5c7-f9ce6983f2b9/query?key=phase returned 404: {"detail":"query_key_not_found"}
+--- PASS: TestASignalWakesASuspendedWorkflow (1.37s)
     --- SKIP: TestASignalWakesASuspendedWorkflow/postgres (0.00s)
     --- SKIP: TestASignalWakesASuspendedWorkflow/mysql (0.00s)
     --- SKIP: TestASignalWakesASuspendedWorkflow/mssql (0.00s)
-    --- PASS: TestASignalWakesASuspendedWorkflow/stub (1.25s)
+    --- PASS: TestASignalWakesASuspendedWorkflow/stub (1.37s)
 === RUN   TestAStepErrorSurfacesInTheRunsResult
 === RUN   TestAStepErrorSurfacesInTheRunsResult/postgres
     a_a_step_error_surfaces_in_the_runs_result_test.go:16: postgres: CLEAT_TEST_POSTGRES is unset and CLEAT_TEST_DB is unset
@@ -143,12 +143,12 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 === RUN   TestAnIdempotentRestartReturnsTheSameRun/mssql
     a_an_idempotent_restart_returns_the_same_run_test.go:12: mssql: CLEAT_TEST_MSSQL is unset
 === RUN   TestAnIdempotentRestartReturnsTheSameRun/stub
-    a_an_idempotent_restart_returns_the_same_run_test.go:23: POST /api/workflows/contractbasic-c40dc088534738a7305e1d71/start returned 409: {"detail":"idempotency_key_input_mismatch"}
---- PASS: TestAnIdempotentRestartReturnsTheSameRun (0.49s)
+    a_an_idempotent_restart_returns_the_same_run_test.go:23: POST /api/workflows/contractbasic-2a5d6031e35b505b2a67affc/start returned 409: {"detail":"idempotency_key_input_mismatch"}
+--- PASS: TestAnIdempotentRestartReturnsTheSameRun (0.48s)
     --- SKIP: TestAnIdempotentRestartReturnsTheSameRun/postgres (0.00s)
     --- SKIP: TestAnIdempotentRestartReturnsTheSameRun/mysql (0.00s)
     --- SKIP: TestAnIdempotentRestartReturnsTheSameRun/mssql (0.00s)
-    --- PASS: TestAnIdempotentRestartReturnsTheSameRun/stub (0.49s)
+    --- PASS: TestAnIdempotentRestartReturnsTheSameRun/stub (0.48s)
 === RUN   TestStartWorkflowAndReadItsResult
 === RUN   TestStartWorkflowAndReadItsResult/postgres
     a_start_workflow_and_read_its_result_test.go:18: postgres: CLEAT_TEST_POSTGRES is unset and CLEAT_TEST_DB is unset
@@ -157,11 +157,11 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 === RUN   TestStartWorkflowAndReadItsResult/mssql
     a_start_workflow_and_read_its_result_test.go:18: mssql: CLEAT_TEST_MSSQL is unset
 === RUN   TestStartWorkflowAndReadItsResult/stub
---- PASS: TestStartWorkflowAndReadItsResult (0.90s)
+--- PASS: TestStartWorkflowAndReadItsResult (0.99s)
     --- SKIP: TestStartWorkflowAndReadItsResult/postgres (0.00s)
     --- SKIP: TestStartWorkflowAndReadItsResult/mysql (0.00s)
     --- SKIP: TestStartWorkflowAndReadItsResult/mssql (0.00s)
-    --- PASS: TestStartWorkflowAndReadItsResult/stub (0.90s)
+    --- PASS: TestStartWorkflowAndReadItsResult/stub (0.99s)
 === RUN   TestTheSuitesRoutesAreDocumented
 === RUN   TestTheSuitesRoutesAreDocumented/postgres
     a_the_suites_routes_are_documented_test.go:15: postgres: CLEAT_TEST_POSTGRES is unset and CLEAT_TEST_DB is unset
@@ -177,9 +177,9 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
     --- SKIP: TestTheSuitesRoutesAreDocumented/mssql (0.00s)
     --- SKIP: TestTheSuitesRoutesAreDocumented/stub (0.00s)
 === RUN   TestNoEngineImport
---- PASS: TestNoEngineImport (0.17s)
+--- PASS: TestNoEngineImport (0.16s)
 PASS
-ok  	github.com/cleat-team/cleat/tests/contractsuite	16.945s
+ok  	github.com/cleat-team/cleat/tests/contractsuite	12.421s
 === end suite output ===
 PASS C1 [suite_rc=0]
 PASS C2 [test-level fail=0 package-level fail=0 build-failed=0 timeout=no]
@@ -210,12 +210,12 @@ PASS C5 [each of the timer and signal runs: >=2 attempts, first suspended, last 
 {"schema_version":1,"deployment_tier":"stub","implementation":"cleat-stub-tier-spike","registry_version":1,"capabilities":["call.cleat_poll_work","call.cleat_complete","call.cleat_now","call.cleat_sleep","call.cleat_log","call.cleat_await_signals","call.set_query_state","guarantee.idempotency.start-key"],"disabled":[],"unavailable":[],"limits":{"max-body-size":67108864,"max-priority-magnitude":0,"wasm-memory-max-mb":0,"wasm-instance-timeout":"30s","max-queued":0}}
 PASS served-form check [tier=stub served=8 file-form ids=8 R4(ii) union equal=True]
 === R2 non-conforming record (verbatim) ===
-{"time":"2026-12-14T01:28:15.52238-05:00","level":"WARN","msg":"capabilities: non-conforming (R2)","missing":["call.cleat_call","call.cleat_call_retry","call.cleat_call_heartbeat","call.cleat_random","call.cleat_version","call.cleat_min_version","call.cleat_defer","call.cleat_defer_phase","call.cleat_interrupt_requested","call.cleat_poll_cancellation","call.cleat_poll_signal","call.cleat_signal_workflow","call.cleat_continue_as_new","call.cleat_continue_as_new_versioned","call.cleat_child_workflow","call.cleat_child_workflow_with_options","call.cleat_await_child","call.cleat_await_all_children","call.cleat_run_detached","call.cleat_start_detached","call.cleat_register_update_handler","call.cleat_poll_update","call.cleat_complete_update","call.cleat_create_promise","call.cleat_await_promise","call.cleat_resolve_promise","call.cleat_reject_promise","call.cleat_set_scope","call.cleat_get_scope","call.cleat_uuid","call.cleat_acquire_lock","call.cleat_release_lock","call.cleat_side_effect","call.cleat_side_effect_recorded","call.cleat_workflow_id","call.cleat_run_id","call.cleat_send","call.cleat_schedule_invoke","call.cleat_fetch","call.cleat_json_parse","call.cleat_json_stringify","call.plugin_call","call.plugin_call_streaming","call.cleat_await_any_child","call.cleat_poll_child","call.cleat_schedule_cron","call.cleat_delete_cron","call.cleat_list_crons","call.cleat_wait_for_event","call.cleat_wait_for_event_resumable","guarantee.change-feed.cursor-expiry"],"count":51}
+{"time":"2026-12-14T04:28:03.045487-05:00","level":"WARN","msg":"capabilities: non-conforming (R2)","missing":["call.cleat_call","call.cleat_call_retry","call.cleat_call_heartbeat","call.cleat_random","call.cleat_version","call.cleat_min_version","call.cleat_defer","call.cleat_defer_phase","call.cleat_interrupt_requested","call.cleat_poll_cancellation","call.cleat_poll_signal","call.cleat_signal_workflow","call.cleat_continue_as_new","call.cleat_continue_as_new_versioned","call.cleat_child_workflow","call.cleat_child_workflow_with_options","call.cleat_await_child","call.cleat_await_all_children","call.cleat_run_detached","call.cleat_start_detached","call.cleat_register_update_handler","call.cleat_poll_update","call.cleat_complete_update","call.cleat_create_promise","call.cleat_await_promise","call.cleat_resolve_promise","call.cleat_reject_promise","call.cleat_set_scope","call.cleat_get_scope","call.cleat_uuid","call.cleat_acquire_lock","call.cleat_release_lock","call.cleat_side_effect","call.cleat_side_effect_recorded","call.cleat_workflow_id","call.cleat_run_id","call.cleat_send","call.cleat_schedule_invoke","call.cleat_fetch","call.cleat_json_parse","call.cleat_json_stringify","call.plugin_call","call.plugin_call_streaming","call.cleat_await_any_child","call.cleat_poll_child","call.cleat_schedule_cron","call.cleat_delete_cron","call.cleat_list_crons","call.cleat_wait_for_event","call.cleat_wait_for_event_resumable","guarantee.change-feed.cursor-expiry"],"count":51}
 PASS C6a [a wrong key in CLEAT_API_KEY_FILE beats the right key in CLEAT_API_KEY: 401s 0 -> 1]
 === capability-check contractbasic [CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=<scratch file holding the ephemeral key>] ===
-  artefact        form=core  abi_version=1  sha256=f42e181314c5a2d6b0fa7c60034f8f71d9246ad115e1b7f1cd2b0b1a886f6efb  imports=3 env, 0 support, 17 wasi
+  artefact        form=core  abi_version=1  sha256=2fb1c026cec9fb9a2b95a210bc8e45de3a191ec9efacf7450c148d0b2a3f446a  imports=3 env, 0 support, 17 wasi
   registry        registry_version=1  abi_version=1  (embedded)
-  target          source=worker http://127.0.0.1:59134  registry_version=1
+  target          source=worker http://127.0.0.1:54555  registry_version=1
   known tiers     source=embedded (1 file)
 required (3), one per line:
   required  call.cleat_complete  kind=call  spec=ABI.md#259-cleat_complete-internal--go-wasip1-dispatch-protocol  role=plumbing
@@ -246,9 +246,9 @@ notices:
 verdict: findings  (exit 1)
 exit status: 1
 === capability-check contracttimer [CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=<scratch file holding the ephemeral key>] ===
-  artefact        form=core  abi_version=1  sha256=0daf73a4b6bd83b2b6ac079636a0f7bcfe608c873c0ef4d8c517158d95229a27  imports=8 env, 0 support, 17 wasi
+  artefact        form=core  abi_version=1  sha256=965a1d5d53e7740925c18fc4c04ecfd886ce00b9a90e0d48e5d7d81c10560233  imports=8 env, 0 support, 17 wasi
   registry        registry_version=1  abi_version=1  (embedded)
-  target          source=worker http://127.0.0.1:59134  registry_version=1
+  target          source=worker http://127.0.0.1:54555  registry_version=1
   known tiers     source=embedded (1 file)
 required (8), one per line:
   required  call.cleat_complete  kind=call  spec=ABI.md#259-cleat_complete-internal--go-wasip1-dispatch-protocol  role=plumbing
@@ -288,9 +288,9 @@ notices:
 verdict: findings  (exit 1)
 exit status: 1
 === capability-check contractsignal [CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=<scratch file holding the ephemeral key>] ===
-  artefact        form=core  abi_version=1  sha256=2264ae3cb3f85fc3d7ec6f07c227a6e5eeeea108ef321e4a758b27f0097bbddb  imports=8 env, 0 support, 17 wasi
+  artefact        form=core  abi_version=1  sha256=5179309cbdff0791912ab07777c332be52a718d94604cbddd68355ea975df1fb  imports=8 env, 0 support, 17 wasi
   registry        registry_version=1  abi_version=1  (embedded)
-  target          source=worker http://127.0.0.1:59134  registry_version=1
+  target          source=worker http://127.0.0.1:54555  registry_version=1
   known tiers     source=embedded (1 file)
 required (8), one per line:
   required  call.cleat_await_signals  kind=call  spec=ABI.md#213-cleat_await_signals  role=workflow-facing
@@ -342,7 +342,7 @@ What the suite needed and no contract document states. Each names the scenario t
 - **G3. A fresh `cleat_await_signals` that has to wait returns `1<<31`, and §2.13 does not say so.** ABI.md lists the call in its stop-sentinel table, and the generated decoder tests bit 31 first, but §2.13's own packing table never mentions bit 31; the sentence "returns it from a fresh await that has to wait" is written only for `cleat_await_promise`. A second implementer reading §2.13 alone would return a timed-out or zero word. MEASURED: the signal scenario passes with `1<<31` (C3), which shows the guest treats it as a suspend. *Exposed by: signal.*
 - **G4. When query state becomes visible relative to the status it describes.** The signal scenario reads status `ready` while the run waits, and waits for the query key `phase` before signalling. The stub publishes query state only in the transaction that ends an attempt, so a phase is never visible before the status it describes. Nothing in the contract says which order a tier must keep. The status half is documented: `workflow-lifecycle.md`, "The statuses" opens "Routes that report a run's status use the same strings" (only its storage paragraph is marked "Database tier"), and the section on branching on terminal versus non-terminal says a run that "waits on a signal" is `ready`. (An earlier version of this entry said the vocabulary was documented only for the database tier; it is not, and the `ready` row's own wording, "never started" and "sleeping until `next_wake_at`", is the only part that omits a signal wait.) The scenario also depends on `--resident-max-runs=0`, a worker flag the stub accepts and ignores. *Exposed by: signal.* A mutation that publishes at call time was not run (M4, see Not done), so whether the window is observable is UNMEASURED.
 - **G5. The idempotency rule is documented; the definition-mismatch refusal is documented outside the reference.** The scope `(tenant, key)`, the input comparison (but see G5a for how numbers compare) and the 409 `idempotency_key_input_mismatch` are documented. `idempotency_key_definition_mismatch` is documented to callers in `docs/how-to/model-a-long-lived-entity.md` ("get `409` with `\"detail\":\"idempotency_key_definition_mismatch\"`") and named in `docs/how-to/design-an-application-on-cleat.md`; both pages say "Read from the code". It is absent from the reference section "Duplicate calls: one policy, every endpoint" in `workflow-lifecycle.md`. Re-derive: `grep -rln 'idempotency_key_definition_mismatch' docs/` lists the two how-to pages (and this document); `grep -c 'idempotency_key_definition_mismatch' docs/reference/workflow-lifecycle.md` prints 0. The stub copied the string from the worker's start handler. Whether a how-to page is contract is the open question. *Exposed by: idempotent re-start.*
-- **G5a. The documented input comparison decodes numbers to `float64`; the stub does not, and no scenario can tell.** READ from the code and docs, not run against the database tier: the start path uses `IdempotencyInputDigest` (`engine/idempotency_input_digest.go`), which unmarshals into `any`. `docs/how-to/design-an-application-on-cleat.md`, "Start idempotency: what is compared", documents the result: `1` and `1.0` compare equal, and two integers that differ only beyond 2^53 can too. (This is not `sameRequest` in `engine/request_identity.go`, which compares a guest's calls during replay.) The stub decodes with `UseNumber` and rewrites each number to an exact rational, so `1`, `1.0` and `1e0` are one input, as documented, but `9007199254740992` and `9007199254740993` are two inputs and answer 409, where the database tier, as documented, replays. That is a deliberate stricter choice here, so the stub follows the documented behaviour except for the collision. Whether the collision is contract or a defect of the database tier is an open question. No suite scenario can tell the two apart: the idempotency scenario never varies a number. *Exposed by: idempotent re-start.*
+- **G5a. The documented input comparison decodes numbers to `float64`; the stub does not, and no scenario can tell.** READ from the code and docs, not run against the database tier: the start path uses `IdempotencyInputDigest` (`engine/idempotency_input_digest.go`), which unmarshals into `any`. `docs/how-to/design-an-application-on-cleat.md`, "Start idempotency: what is compared", documents the result: `1` and `1.0` compare equal, and two integers that differ only beyond 2^53 can too. (This is not `sameRequest` in `engine/request_identity.go`, which compares a guest's calls during replay.) The stub decodes with `UseNumber` and rewrites each number to an exact rational, so `1`, `1.0` and `1e0` are one input, as documented, but `9007199254740992` and `9007199254740993` are two inputs and answer 409, where the database tier, as documented, replays. That is a deliberate stricter choice here, so the stub follows the documented behaviour except for the collision. Fractions are spelled as the exact decimal (`0.5`, `5e-1` and `0.50` are one input; `0.5` and `0.25` are two), which T12 covers for starts and signals; an earlier version spelled them as a rational (`1/2`), which the JSON encoder rejects, and the digest ignored the error, so every fractional input hashed alike (found in review round 3, fixed in `997131ad`). Whether the collision is contract or a defect of the database tier is an open question. No suite scenario can tell the two apart: the idempotency scenario never varies a number. *Exposed by: idempotent re-start.*
 - **G6. A tier that implements a subset is non-conforming for good, and the served form cannot say "not implemented".** The decision is recorded: `unavailable` means "not granted here", never "not implemented" (owner decision O6, quoted in the database tier's file form; `tier-capabilities.md` §6.2). What this spike measured is the consequence. `contract.Serve` accepted the stub's eight-id file form and returned **51** ids as R2 non-conforming (the record is in the run output above, verbatim), and a client reading the served form cannot tell those 51 from ids a tier has not got round to listing. *Exposed by: `run.sh` step 8. No suite scenario requests the capabilities route at all.*
 - **G7. Cross-tenant reads answer 404, not 403, and only the signal route says so.** A read of another tenant's run, and a start by another tenant's definition name, both answer 404; lists are scoped to the caller's tenant, are a bare array, and echo `tenant_id`. The suite asserts the 404s and the list scoping. `workflow-lifecycle.md` states the 404 for the signal route ("A run that does not exist, or belongs to another tenant, is still `404`, identically"); no document states it for GET, for start-by-name or for list scoping. Re-derive: `grep -n -i 'another tenant' docs/reference/workflow-lifecycle.md` finds that one sentence. *Exposed by: tenant isolation.*
 - **G8. `result` is the guest's JSON text carried as a JSON string, and `def_version` and `tenant_id` are part of the run read.** The suite decodes `result` a second time. *Exposed by: start-and-read-result.*
@@ -405,13 +405,16 @@ Each guard was mutated, run, and restored, with the restore verified by `diff -q
 | M20 | the signal handler passes no `Idempotency-Key` | unit T14 | `first={"idempotent_replay":false,"status":"delivered"} second=…` (printed; the `inbox=2, want false, true, 1` tail is DERIVED from the test's format string, because the output was cut before that line) |
 | M21 | numbers not normalised (`1` and `1.0` differ) | unit T12 | `1 then 1.0: {… Replay:false} idempotency_key_input_mismatch, want a replay` |
 | M22 | a non-JSON payload digested as a plain string, so `p` and `"p"` agree | unit T12 | `raw p then JSON "p": <nil>, want idempotency_key_input_mismatch` |
+| M23 | fractions spelled as a rational (`1/2`), not a valid JSON number | unit T12 | `stub: cannot canonicalise input: json: error calling MarshalJSONTo for type *json.Number: cannot parse "1/2" as JSON number: invalid syntax` |
+| M24 | the raw-text marker disabled, so `p` and `{"Raw":"p"}` agree | unit T12 | `raw p then {"Raw":"p"}: <nil>, want idempotency_key_input_mismatch` |
 
 M13 went red at the first complete line of a torn attempt (the signal record), not at the `run_state` line the design predicted; the reason, a partial attempt surviving a tear, is the one the test exists for. A first M15 did not compile (`declared and not used: port`) and was rewritten to keep the tree compiling before it was counted.
 
-M4 is absent from the table because it was not run (it needs a hook from the host into the store); G4 records the window as UNMEASURED. M17 to M20 were made after review round 1 and restored by `diff -q` against a saved copy, then the whole unit package was run green. M21 and M22 were made after review round 2 (restore verified by `diff -q`, then the unit package run green). The stub tier has no PR yet from this phase; the PR body, CI, `check-dead-exports.sh` and `check-skips.sh` on this SHA are UNMEASURED here. Deviations for the PR body: `scripts/check-ci-package-coverage.sh` (EXEMPT word for the tagged tree, deleted with the spike) and `tests/contractsuite/{harness_test,stub_tier_test,tenant_provision_test}.go` (the stub hook, gated on `CLEAT_CONTRACT_STUB_WORKER`, no `a_*` assertion changed).
+M4 is absent from the table because it was not run (it needs a hook from the host into the store); G4 records the window as UNMEASURED. M17 to M20 were made after review round 1 and restored by `diff -q` against a saved copy, then the whole unit package was run green. M21 and M22 were made after review round 2 (restore verified by `diff -q`, then the unit package run green). The stub tier is PR #5024; its CI on the earlier head was green, and CI on the final head is read from the PR, not from this document. Deviations for the PR body: `scripts/check-ci-package-coverage.sh` (EXEMPT word for the tagged tree, deleted with the spike) and `tests/contractsuite/{harness_test,stub_tier_test,tenant_provision_test}.go` (the stub hook, gated on `CLEAT_CONTRACT_STUB_WORKER`, no `a_*` assertion changed).
 
 ## Not done
 
+- A number such as `1e999999` makes `canonicalNumber` build a string of about a million digits. The cost is bounded by Go's exponent cap and the spike binds loopback only; not hardened.
 - **M4**: query state published at call time, to see whether the G4 window is observable. UNMEASURED.
 - The redaction in `run.sh` has no known-positive run before the real run; its check is after the fact (the runner exits 2 if the ephemeral key appears in what was printed). No key was printed in this run. UNMEASURED beforehand.
 - The spike is not hardened: `api.fail`'s default branch returns `err.Error()` in a 500, which can include journal and file errors. The API binds loopback with port 0 only (M15), which is the whole of the exposure control.
