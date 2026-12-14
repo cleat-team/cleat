@@ -1,0 +1,303 @@
+# Stub-tier spike: what a second store showed about the contract (cleat#5003)
+
+**Status: findings of a spike. The spike is not shipped and is deleted by a follow-up change.** Refs #4883 and #5003 (plain hash). Written 2026-12-14.
+
+**Labels.** **MEASURED**: a command was run, and the command is given. **READ**: a line read in the tree; re-find it by its quoted words, because line numbers drift. **DERIVED**: reasoning from a READ or MEASURED line beside it. **UNMEASURED**: not checked, with what would check it.
+
+## What the spike is
+
+A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in `tests/contractsuite` exercises, from a store that has no database in it. It implements five scenarios (start and read a result, a signal waking a suspended run, a durable timer firing, tenant isolation across two tenants, an idempotent re-start) and reports the other six as unmeasured with their reasons, through the suite's existing `skipDialect`.
+
+**Store: an in-memory projection plus an append-only JSON-lines write-ahead file, not SQLite.** SQLite would add a dependency that the root module does not have, and would bring SQL semantics back into a spike whose point is a store without them. It would also hide one finding behind SQLite's own locking: the suite drives the worker through operator commands (`--migrate-only`, `--generate-api-key`, `--create-org`, `--create-tenant`) that run as separate processes **while the server is up**, so a tier's store has to take writes from more than one process. The stub does it with one `flock`ed file, one journal line per transaction, one `fsync` per transaction, and a torn final line discarded whole on open.
+
+**What a replay is here.** The guest is re-run from its start on every attempt, in a fresh wasmtime instance, and every journaled host call (`cleat_now`, `cleat_sleep`, `cleat_await_signals`) is answered from the recorded event at the same position. Nothing is kept resident between attempts. That is measured, not assumed: the run's trace (step C5 below) shows the timer run as attempt 1 `suspended` and attempt 2 `done` with 3 recorded events replayed, and the signal run likewise with 1.
+
+**The command.** `spike/stub-tier/run.sh`, from the repository root, on commit `7f83670f` (code tree; this document is the only later difference). It needs CGO and `make wasmtime-archive`, binds `127.0.0.1:0` only, starts no container and touches no database (every `CLEAT_TEST_*` variable is unset by the runner). Exit 0 is complete, 1 a finding, 2 unmeasured.
+
+**Fate.** The spike tree, the suite hook (`tests/contractsuite/stub_tier_test.go` and its three call sites) and the `spike` word in `scripts/check-ci-package-coverage.sh` are deleted by a follow-up change; the source stays reachable through the pull request that added it. This document stays.
+
+## The run, verbatim
+
+`spike/stub-tier/run.sh`, 2026-12-14, `RESULT: COMPLETE`. The only transformation is that an ephemeral API key, if one were printed, is replaced by `<ephemeral-key>`; the runner exits 2 if the key survives in what it printed.
+
+```
+[CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=unset CLEAT_TEST_*=unset tree=7f83670f]
+=== suite output (verbatim, go test -v; ephemeral keys replaced by <ephemeral-key>) ===
+=== RUN   TestACancelledRunReportsCancelled
+=== RUN   TestACancelledRunReportsCancelled/stub
+    a_a_cancelled_run_reports_cancelled_test.go:13: stub: UNMEASURED on the stub tier: needs the cancel route and cancellation; the stub implements neither
+--- PASS: TestACancelledRunReportsCancelled (0.00s)
+    --- SKIP: TestACancelledRunReportsCancelled/stub (0.00s)
+=== RUN   TestAChildWorkflowCompletes
+=== RUN   TestAChildWorkflowCompletes/stub
+    a_a_child_workflow_completes_test.go:13: stub: UNMEASURED on the stub tier: needs the child-workflow host calls; the stub implements none
+--- PASS: TestAChildWorkflowCompletes (0.00s)
+    --- SKIP: TestAChildWorkflowCompletes/stub (0.00s)
+=== RUN   TestADurableTimerFires
+=== RUN   TestADurableTimerFires/stub
+--- PASS: TestADurableTimerFires (5.34s)
+    --- PASS: TestADurableTimerFires/stub (5.34s)
+=== RUN   TestAReadOfAnotherTenantsRunIsRefused
+=== RUN   TestAReadOfAnotherTenantsRunIsRefused/stub
+    a_a_read_of_another_tenants_run_is_refused_test.go:30: GET /api/workflows/91d5faaf-20c6-4d08-9543-f809bf55d8a2 returned 404: {"detail":"not_found"}
+    a_a_read_of_another_tenants_run_is_refused_test.go:33: POST /api/workflows/tenant-a-4e9591fb41391c60014e0e1a/start returned 404: {"detail":"definition_not_found"}
+--- PASS: TestAReadOfAnotherTenantsRunIsRefused (2.32s)
+    --- PASS: TestAReadOfAnotherTenantsRunIsRefused/stub (2.32s)
+=== RUN   TestARedeployOfANewVersionWhileARunIsInFlight
+=== RUN   TestARedeployOfANewVersionWhileARunIsInFlight/stub
+    a_a_redeploy_of_a_new_version_while_a_run_is_in_flight_test.go:13: stub: UNMEASURED on the stub tier: needs an in-flight run pinned to its version across a redeploy; the stub does not implement version pinning
+--- PASS: TestARedeployOfANewVersionWhileARunIsInFlight (0.00s)
+    --- SKIP: TestARedeployOfANewVersionWhileARunIsInFlight/stub (0.00s)
+=== RUN   TestASignalWakesASuspendedWorkflow
+=== RUN   TestASignalWakesASuspendedWorkflow/stub
+    a_a_signal_wakes_a_suspended_workflow_test.go:33: GET /api/workflows/0a93b9fd-b2bd-42df-982b-50a789497892/query?key=phase returned 404: {"detail":"query_key_not_found"}
+--- PASS: TestASignalWakesASuspendedWorkflow (2.55s)
+    --- PASS: TestASignalWakesASuspendedWorkflow/stub (2.55s)
+=== RUN   TestAStepErrorSurfacesInTheRunsResult
+=== RUN   TestAStepErrorSurfacesInTheRunsResult/stub
+    a_a_step_error_surfaces_in_the_runs_result_test.go:16: stub: UNMEASURED on the stub tier: needs service calls through the bench service URL; the stub makes no outbound calls
+--- PASS: TestAStepErrorSurfacesInTheRunsResult (0.00s)
+    --- SKIP: TestAStepErrorSurfacesInTheRunsResult/stub (0.00s)
+=== RUN   TestAWorkerKilledMidRunCompletesExactlyOnceElsewhere
+=== RUN   TestAWorkerKilledMidRunCompletesExactlyOnceElsewhere/stub
+    a_a_worker_killed_mid_run_completes_exactly_once_elsewhere_test.go:16: stub: UNMEASURED on the stub tier: needs two workers sharing one store and a reclaim of a held run; the stub has one worker loop and no leases
+--- PASS: TestAWorkerKilledMidRunCompletesExactlyOnceElsewhere (0.00s)
+    --- SKIP: TestAWorkerKilledMidRunCompletesExactlyOnceElsewhere/stub (0.00s)
+=== RUN   TestAnIdempotentRestartReturnsTheSameRun
+=== RUN   TestAnIdempotentRestartReturnsTheSameRun/stub
+    a_an_idempotent_restart_returns_the_same_run_test.go:23: POST /api/workflows/contractbasic-6abe965cb0357919baf1aa39/start returned 409: {"detail":"idempotency_key_input_mismatch"}
+--- PASS: TestAnIdempotentRestartReturnsTheSameRun (0.93s)
+    --- PASS: TestAnIdempotentRestartReturnsTheSameRun/stub (0.93s)
+=== RUN   TestStartWorkflowAndReadItsResult
+=== RUN   TestStartWorkflowAndReadItsResult/stub
+--- PASS: TestStartWorkflowAndReadItsResult (1.43s)
+    --- PASS: TestStartWorkflowAndReadItsResult/stub (1.43s)
+=== RUN   TestTheSuitesRoutesAreDocumented
+=== RUN   TestTheSuitesRoutesAreDocumented/stub
+    a_the_suites_routes_are_documented_test.go:15: stub: UNMEASURED on the stub tier: needs an OpenAPI document; serving one would claim routes the stub does not serve
+--- PASS: TestTheSuitesRoutesAreDocumented (0.00s)
+    --- SKIP: TestTheSuitesRoutesAreDocumented/stub (0.00s)
+=== RUN   TestNoEngineImport
+--- PASS: TestNoEngineImport (0.34s)
+PASS
+ok  	github.com/cleat-team/cleat/tests/contractsuite	20.538s
+=== end suite output ===
+PASS C1 [suite_rc=0]
+PASS C2 [test-level fail=0 package-level fail=0 build-failed=0 timeout=no]
+   C3 TestStartWorkflowAndReadItsResult/stub pass
+   C3 TestASignalWakesASuspendedWorkflow/stub pass
+   C3 TestADurableTimerFires/stub pass
+   C3 TestAReadOfAnotherTenantsRunIsRefused/stub pass
+   C3 TestAnIdempotentRestartReturnsTheSameRun/stub pass
+PASS C3 [five named scenarios must each pass]
+   C4 TestAWorkerKilledMidRunCompletesExactlyOnceElsewhere/stub skip reason-ok
+      stub: UNMEASURED on the stub tier: needs two workers sharing one store and a reclaim of a held run; the stub has one worker loop and no leases
+   C4 TestARedeployOfANewVersionWhileARunIsInFlight/stub skip reason-ok
+      stub: UNMEASURED on the stub tier: needs an in-flight run pinned to its version across a redeploy; the stub does not implement version pinning
+   C4 TestAChildWorkflowCompletes/stub skip reason-ok
+      stub: UNMEASURED on the stub tier: needs the child-workflow host calls; the stub implements none
+   C4 TestAStepErrorSurfacesInTheRunsResult/stub skip reason-ok
+      stub: UNMEASURED on the stub tier: needs service calls through the bench service URL; the stub makes no outbound calls
+   C4 TestACancelledRunReportsCancelled/stub skip reason-ok
+      stub: UNMEASURED on the stub tier: needs the cancel route and cancellation; the stub implements neither
+   C4 TestTheSuitesRoutesAreDocumented/stub skip reason-ok
+      stub: UNMEASURED on the stub tier: needs an OpenAPI document; serving one would claim routes the stub does not serve
+PASS C4 [six named skips with reasons, none outside them]
+   C5 contracttimer- [(1, 'suspended', 0), (2, 'done', 3)]
+   C5 contractsignal- [(1, 'suspended', 0), (2, 'done', 1)]
+PASS C5 [each of the timer and signal runs: >=2 attempts, first suspended, last done; replayed_events shows the history re-read]
+   (runs recovered after a SIGKILLed worker, attempt>=2 with no history: 1 )
+=== GET /api/admin/capabilities (served form, verbatim) ===
+{"schema_version":1,"deployment_tier":"stub","implementation":"cleat-stub-tier-spike","registry_version":1,"capabilities":["call.cleat_poll_work","call.cleat_complete","call.cleat_now","call.cleat_sleep","call.cleat_log","call.cleat_await_signals","call.set_query_state","guarantee.idempotency.start-key"],"disabled":[],"unavailable":[],"limits":{"max-body-size":67108864,"max-priority-magnitude":0,"wasm-memory-max-mb":0,"wasm-instance-timeout":"30s","max-queued":0}}
+PASS served-form check [tier=stub served=8 file-form ids=8 R4(ii) union equal=True]
+=== R2 non-conforming record (verbatim) ===
+{"time":"2026-12-14T01:12:18.697459-05:00","level":"WARN","msg":"capabilities: non-conforming (R2)","missing":["call.cleat_call","call.cleat_call_retry","call.cleat_call_heartbeat","call.cleat_random","call.cleat_version","call.cleat_min_version","call.cleat_defer","call.cleat_defer_phase","call.cleat_interrupt_requested","call.cleat_poll_cancellation","call.cleat_poll_signal","call.cleat_signal_workflow","call.cleat_continue_as_new","call.cleat_continue_as_new_versioned","call.cleat_child_workflow","call.cleat_child_workflow_with_options","call.cleat_await_child","call.cleat_await_all_children","call.cleat_run_detached","call.cleat_start_detached","call.cleat_register_update_handler","call.cleat_poll_update","call.cleat_complete_update","call.cleat_create_promise","call.cleat_await_promise","call.cleat_resolve_promise","call.cleat_reject_promise","call.cleat_set_scope","call.cleat_get_scope","call.cleat_uuid","call.cleat_acquire_lock","call.cleat_release_lock","call.cleat_side_effect","call.cleat_side_effect_recorded","call.cleat_workflow_id","call.cleat_run_id","call.cleat_send","call.cleat_schedule_invoke","call.cleat_fetch","call.cleat_json_parse","call.cleat_json_stringify","call.plugin_call","call.plugin_call_streaming","call.cleat_await_any_child","call.cleat_poll_child","call.cleat_schedule_cron","call.cleat_delete_cron","call.cleat_list_crons","call.cleat_wait_for_event","call.cleat_wait_for_event_resumable","guarantee.change-feed.cursor-expiry"],"count":51}
+PASS C6a [a wrong key in CLEAT_API_KEY_FILE beats the right key in CLEAT_API_KEY: 401s 0 -> 1]
+=== capability-check contractbasic [CLEAT_API_KEY_FILE=unset key=ephemeral] ===
+  artefact        form=core  abi_version=1  sha256=802280d442e28c8d0310845830372de22ff093481c115e0bccb540347aabaee9  imports=3 env, 0 support, 17 wasi
+  registry        registry_version=1  abi_version=1  (embedded)
+  target          source=worker http://127.0.0.1:50348  registry_version=1
+  known tiers     source=embedded (1 file)
+required (3), one per line:
+  required  call.cleat_complete  kind=call  spec=ABI.md#259-cleat_complete-internal--go-wasip1-dispatch-protocol  role=plumbing
+  required  call.cleat_defer_phase  kind=call  spec=ABI.md#210a-cleat_defer_phase  role=workflow-facing
+  required  call.cleat_poll_work  kind=call  spec=ABI.md#258-cleat_poll_work-internal--go-wasip1-dispatch-protocol  role=plumbing
+findings:
+  FINDING tier-lacks-capability call.cleat_defer_phase  ABI.md#210a-cleat_defer_phase  not in the target's capabilities
+    via import env.cleat_defer_phase (function)
+notices:
+  NOTICE  wasi-import  wasi_snapshot_preview1.sched_yield: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.proc_exit: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.args_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.args_sizes_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.clock_time_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.environ_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.environ_sizes_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_write: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.random_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.poll_oneoff: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_close: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_read: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_fdstat_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_fdstat_set_flags: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_prestat_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_prestat_dir_name: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  guarantees  not judged per workflow (v1: client-side commitments; see tier coverage)
+  NOTICE  limits  max-body-size=67108864  max-priority-magnitude=0  wasm-memory-max-mb=0  wasm-instance-timeout=30s  max-queued=0  (served form: effective values)
+verdict: findings  (exit 1)
+exit status: 1
+=== capability-check contracttimer [CLEAT_API_KEY_FILE=unset key=ephemeral] ===
+  artefact        form=core  abi_version=1  sha256=4ad290ef4371bbbfa61b7834359db877f3b8c054ea54ee3fbf14e2945708f0d9  imports=8 env, 0 support, 17 wasi
+  registry        registry_version=1  abi_version=1  (embedded)
+  target          source=worker http://127.0.0.1:50348  registry_version=1
+  known tiers     source=embedded (1 file)
+required (8), one per line:
+  required  call.cleat_complete  kind=call  spec=ABI.md#259-cleat_complete-internal--go-wasip1-dispatch-protocol  role=plumbing
+  required  call.cleat_complete_update  kind=call  spec=ABI.md#226b-cleat_complete_update  role=workflow-facing
+  required  call.cleat_defer_phase  kind=call  spec=ABI.md#210a-cleat_defer_phase  role=workflow-facing
+  required  call.cleat_log  kind=call  spec=ABI.md#27-cleat_log  role=workflow-facing
+  required  call.cleat_now  kind=call  spec=ABI.md#25-cleat_now  role=workflow-facing
+  required  call.cleat_poll_update  kind=call  spec=ABI.md#226a-cleat_poll_update  role=workflow-facing
+  required  call.cleat_poll_work  kind=call  spec=ABI.md#258-cleat_poll_work-internal--go-wasip1-dispatch-protocol  role=plumbing
+  required  call.cleat_sleep  kind=call  spec=ABI.md#24-cleat_sleep  role=workflow-facing
+findings:
+  FINDING tier-lacks-capability call.cleat_complete_update  ABI.md#226b-cleat_complete_update  not in the target's capabilities
+    via import env.cleat_complete_update (function)
+  FINDING tier-lacks-capability call.cleat_defer_phase  ABI.md#210a-cleat_defer_phase  not in the target's capabilities
+    via import env.cleat_defer_phase (function)
+  FINDING tier-lacks-capability call.cleat_poll_update  ABI.md#226a-cleat_poll_update  not in the target's capabilities
+    via import env.cleat_poll_update (function)
+notices:
+  NOTICE  wasi-import  wasi_snapshot_preview1.sched_yield: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.proc_exit: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.args_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.args_sizes_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.clock_time_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.environ_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.environ_sizes_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_write: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.random_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.poll_oneoff: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_close: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_read: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_fdstat_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_fdstat_set_flags: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_prestat_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_prestat_dir_name: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  guarantees  not judged per workflow (v1: client-side commitments; see tier coverage)
+  NOTICE  limits  max-body-size=67108864  max-priority-magnitude=0  wasm-memory-max-mb=0  wasm-instance-timeout=30s  max-queued=0  (served form: effective values)
+verdict: findings  (exit 1)
+exit status: 1
+=== capability-check contractsignal [CLEAT_API_KEY_FILE=unset key=ephemeral] ===
+  artefact        form=core  abi_version=1  sha256=7ca649ec87b45b87819b1b7b134a0c913422ba8f90440e15f88b8af27bd62e43  imports=8 env, 0 support, 17 wasi
+  registry        registry_version=1  abi_version=1  (embedded)
+  target          source=worker http://127.0.0.1:50348  registry_version=1
+  known tiers     source=embedded (1 file)
+required (8), one per line:
+  required  call.cleat_await_signals  kind=call  spec=ABI.md#213-cleat_await_signals  role=workflow-facing
+  required  call.cleat_complete  kind=call  spec=ABI.md#259-cleat_complete-internal--go-wasip1-dispatch-protocol  role=plumbing
+  required  call.cleat_complete_update  kind=call  spec=ABI.md#226b-cleat_complete_update  role=workflow-facing
+  required  call.cleat_defer_phase  kind=call  spec=ABI.md#210a-cleat_defer_phase  role=workflow-facing
+  required  call.cleat_log  kind=call  spec=ABI.md#27-cleat_log  role=workflow-facing
+  required  call.cleat_poll_update  kind=call  spec=ABI.md#226a-cleat_poll_update  role=workflow-facing
+  required  call.cleat_poll_work  kind=call  spec=ABI.md#258-cleat_poll_work-internal--go-wasip1-dispatch-protocol  role=plumbing
+  required  call.set_query_state  kind=call  spec=ABI.md#227-set_query_state  role=workflow-facing
+findings:
+  FINDING tier-lacks-capability call.cleat_complete_update  ABI.md#226b-cleat_complete_update  not in the target's capabilities
+    via import env.cleat_complete_update (function)
+  FINDING tier-lacks-capability call.cleat_defer_phase  ABI.md#210a-cleat_defer_phase  not in the target's capabilities
+    via import env.cleat_defer_phase (function)
+  FINDING tier-lacks-capability call.cleat_poll_update  ABI.md#226a-cleat_poll_update  not in the target's capabilities
+    via import env.cleat_poll_update (function)
+notices:
+  NOTICE  wasi-import  wasi_snapshot_preview1.sched_yield: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.proc_exit: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.args_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.args_sizes_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.clock_time_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.environ_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.environ_sizes_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_write: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.random_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.poll_oneoff: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_close: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_read: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_fdstat_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_fdstat_set_flags: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_prestat_get: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  wasi-import  wasi_snapshot_preview1.fd_prestat_dir_name: a WASI import; a notice in v1 (owner decision O5); the WASI surface is not judged against a tier
+  NOTICE  guarantees  not judged per workflow (v1: client-side commitments; see tier coverage)
+  NOTICE  limits  max-body-size=67108864  max-priority-magnitude=0  wasm-memory-max-mb=0  wasm-instance-timeout=30s  max-queued=0  (served form: effective values)
+verdict: findings  (exit 1)
+exit status: 1
+PASS C6 [route answered 200; no capability-check exited 2; exit 1 is a finding about the stub, recorded in the findings document]
+RESULT: COMPLETE
+```
+
+## A. Contract gaps
+
+What the suite needed and no contract document states. Each names the scenario that exposed it.
+
+- **G1. The operator CLI is a de facto interface.** `--migrate-only`, `--generate-api-key=<tenant>`, `--create-org <name>`, `--create-tenant <name> --org <id>`, the output lines `Key:`, `Org ID:` and `Tenant ID:`, and the log record `{"msg":"HTTP API listening","addr":…}` are what the harness execs and parses (READ: `harness_test.go` `startWorker`, `mintKey`; `tenant_provision_test.go`). No contract document names them. They run as separate processes against a running server, so a tier's store has to be multi-process. *Exposed by: start-and-read-result (`mintKey`) and tenant isolation (`hardProvision`).* The stub had to implement all of them before any HTTP scenario could start.
+- **G2. Go guest dispatch is not in ABI.md.** READ in `engine/backend_wasmtime.go`: before `_start`, the host writes `[entryLen u32 LE][inputLen u32 LE][entry][input]` at linear-memory offset 1024; `cleat_poll_work` copies the entry name and an envelope `{"inputJSON":"<input as a JSON string>"}` and returns `argsLen | entryLen<<32`; suspension arrives as `cleat_complete(0, "\"__cleat_suspended__\"")`; a failing guest calls `cleat_complete(1, err)` and then `cleat_complete(0, …)`, and the error wins; `_start` ends in a `proc_exit` trap even on success, so the exit status of `_start` says nothing. ABI.md §1 describes a `1<<62` export return and §2.58 says the host stub "always returns 0"; neither describes the path a Go guest takes. The stub implements the READ behaviour and the three Go guests run on it (MEASURED: C3). *Exposed by: start-and-read-result.*
+- **G3. A fresh `cleat_await_signals` that has to wait returns `1<<31`, and §2.13 does not say so.** ABI.md lists the call in its stop-sentinel table, and the generated decoder tests bit 31 first, but §2.13's own packing table never mentions bit 31; the sentence "returns it from a fresh await that has to wait" is written only for `cleat_await_promise`. A second implementer reading §2.13 alone would return a timed-out or zero word. MEASURED: the signal scenario passes with `1<<31` (C3), which shows the guest treats it as a suspend. *Exposed by: signal.*
+- **G4. Status `ready` while suspended, and when query state becomes visible.** The signal scenario reads status `ready` while the run waits, and waits for the query key `phase` before signalling. The stub publishes query state only in the transaction that ends an attempt, so a phase is never visible before the status it describes. Nothing in the contract says which order a tier must keep; the status vocabulary is documented only for the database tier (`workflow-lifecycle.md`, "The statuses"). The scenario also depends on `--resident-max-runs=0`, a worker flag the stub accepts and ignores. *Exposed by: signal.* A mutation that publishes at call time was not run (see Not done), so whether the window is observable is UNMEASURED.
+- **G5. The idempotency rule is documented, one detail is not.** The scope `(tenant, key)`, the input comparison and the 409 `idempotency_key_input_mismatch` are documented. The definition-mismatch refusal (`idempotency_key_definition_mismatch`) is READ in the worker's start handler and in its tests; the stub copied the string from there. Whether it is a contract string or an implementation detail is not stated. *Exposed by: idempotent re-start.*
+- **G6. A tier that implements a subset is non-conforming for good, and the served form cannot say "not implemented".** The decision is recorded: `unavailable` means "not granted here", never "not implemented" (owner decision O6, quoted in the database tier's file form; `tier-capabilities.md` §6.2). What this spike measured is the consequence. `contract.Serve` accepted the stub's eight-id file form and returned **51** ids as R2 non-conforming (the record is in the run output above, verbatim), and a client reading the served form cannot tell those 51 from ids a tier has not got round to listing. *Exposed by: `run.sh` step 8. No suite scenario requests the capabilities route at all.*
+- **G7. Cross-tenant reads answer 404, not 403.** A read of another tenant's run, and a start by another tenant's definition name, both answer 404; lists are scoped to the caller's tenant, are a bare array, and echo `tenant_id`. The suite asserts the 404s and the list scoping; no document states them as contract. *Exposed by: tenant isolation.*
+- **G8. `result` is the guest's JSON text carried as a JSON string, and `def_version` and `tenant_id` are part of the run read.** The suite decodes `result` a second time. *Exposed by: start-and-read-result.*
+- **G9. The all-zeros default tenant must exist after `--migrate-only`.** `mintKey(defaultTenantUUID)` runs against it before anything else. *Exposed by: start-and-read-result.*
+- **G10. A tier can declare a scenario unmeasured only through a harness edit.** There is no map from capability to scenario (README of the suite defers it to #4946). The spike's gate is a name-keyed table in the suite package. *Exposed by: each of the six unmeasured scenarios.*
+- **G11. Every Go guest imports `cleat_poll_update`, `cleat_complete_update` and `cleat_defer_phase`, whether or not it uses updates or defers.** A tier that honestly does not serve them must still link them (the stub links them as inert), and `cleat capability-check` then judges every Go workflow against it: MEASURED in the run output above, `tier-lacks-capability` for `call.cleat_defer_phase` on all three guests and for `call.cleat_poll_update` and `call.cleat_complete_update` on the timer and signal guests. The contract has no "linked but not claimed" state. *Exposed by: `run.sh` C6.*
+- **G12. The documentation and the database tier disagree about a repeated signal.** The doc says a key reused with a different payload is refused with 409. The database tier, as READ (`engine/store_signals.go`, `engine/signal_idempotency.go`), records `(key_hash, tenant_id)` with `ON CONFLICT DO NOTHING` and compares neither payload, nor name, nor run, so the reuse is answered as a replay, and a key reused for a different run in the same tenant would silently not deliver. The stub follows the doc (its own test `TestSignalRetryUnderKeyIsDeliveredOnce`). **READ, UNMEASURED:** this task runs no database. What would measure it is a two-request probe against a database-tier worker (same key, changed payload, expecting 409), which needs a known-positive, for example the start route's 409 under the same probe shape. *Exposed by: idempotent re-start, plus a read of the section while implementing the signal row.*
+- **G13. An id named `…start-key` anchors a section that specifies four endpoints.** `guarantee.idempotency.start-key`'s `spec:` is the "Duplicate calls: one policy, every endpoint" section, which covers start, signal, dead-letter reprocess and schedule create. Listing the id could mean start only (the name), all four (the anchor), or every endpoint the tier serves (the stub's reading, since it serves two and answers 404 for the other two). The served form cannot say which. *Exposed by: idempotent re-start.*
+- **G14. How a run picks its entry point is not documented for a second implementation.** READ: the database tier takes the request's `entry_point`, then an `__entry_point` field inside `input`, then the single entry the module declares in `cleat.metadata`. The stub reads `wasm.ReadMetadata(...).EntryPoints` at deploy and refuses a module that declares none; MEASURED: all three in-scope guests declare one, so the stub accepted them. *Exposed by: start-and-read-result.*
+
+## B. Assumptions that do not hold for a second store
+
+Ordering, idempotency and journal semantics the scenarios rely on implicitly.
+
+- **A1.** `TestMain` builds the real `cmd/cleat-worker` (CGO, wasmtime) even when another tier is under test, and `buildGuest` builds guests through `cmd/cleat`. A stub run therefore cannot run on a machine that cannot build the engine's worker. *Exposed by: every stub run (`run.sh`).*
+- **A2.** Every dialect has a "scratch database", with owner and serve credentials and row-level-security logins (`prepareScratch`, `pgServeDSN`). The stub needed a branch that turns both into one directory. *Exposed by: every stub scenario, via `scratchDB`.*
+- **A3.** The dialect table is closed and gated on `CLEAT_TEST_*`; a new tier needs a harness edit, not configuration. The hook adds a fourth entry only when `CLEAT_CONTRACT_STUB_WORKER` is set, and no CI job sets it. *Exposed by: every stub scenario.*
+- **A4.** The tenant scenario skips MySQL by name ("single-tenant by design"), so "single tenant" is a property of a dialect and not a declared capability. *Exposed by: tenant isolation (READ).*
+- **A5.** The crash model is `Setpgid` plus SIGKILL of the process group. A tier that is not a single local process has no equivalent. *Exposed by: worker-killed, read from its harness; unmeasured here.*
+- **A6.** `cleat_now` virtual time against wall time: the timer test cannot tell them apart. The stub returns the wall clock at the first call and replays it after, and the scenario passes. *Exposed by: timer (MEASURED: C3).*
+- **A7.** List ordering is unspecified, and the suite does not depend on it: it checks membership with `slices.ContainsFunc`. The stub returns newest first. *Exposed by: tenant isolation (READ).*
+- **A8.** The suite passes the parent environment through to the worker, and `run.sh` relies on that for the trace. *Exposed by: timer and signal (C5).*
+- **A9.** The suite's idempotency scenario cannot tell `(tenant, key)` from `(tenant, name, key)`. MEASURED (mutation M11): keying the stub's index by name leaves the suite green and turns only the stub's own test red. *Exposed by: idempotent re-start.*
+- **A10.** The harness reuses one data directory for every scenario of a dialect, so each new worker inherits the previous test's runs, some mid-flight under a worker that was SIGKILLed. A store with no restart recovery would carry them silently. MEASURED: the final run's trace holds 1 run that was recovered, an attempt numbered 2 or more that replayed no history, so the stub's startup recovery was exercised by the suite. *Exposed by: every stub scenario after the first.*
+- **A11.** No scenario repeats a signal, with or without a key. MEASURED (mutation M12): a stub that ignores `Idempotency-Key` on the signal route passes the signal scenario. *Exposed by: signal.*
+- **A12.** No scenario asserts a non-terminal status except `ready` after the signal wait. MEASURED (mutation M16): a stub that reports a never-claimed run as `pending`, which is not one of the eight documented statuses, passes both the start and the signal scenarios. The start response's own `status` is not asserted either. *Exposed by: start-and-read-result.*
+- **A13.** The timer scenario passes on a store that fires a timer within the poll interval, and has no upper bound, so it cannot tell a timer that fires late. The stub's scan interval is 100 ms. *Exposed by: timer (DERIVED from the assertion `delta >= 2000` and nothing else).*
+
+## C. Deliberately not implemented
+
+Each item is marked **contract concern** (a scenario or a registry id exists and is unmeasured here) or **implementation only**, and names what would exercise it.
+
+- **Contract concerns.** Multi-worker reclaim of a held run (worker-killed). Version pinning across a redeploy (redeploy). Child workflows (child). Service calls through the bench service URL (step error). Cancellation and the cancel route (cancelled). An OpenAPI document (routes documented). Updates (G11). Plugins and schedules (no scenario; they are in the R2 list, G6). History pagination (no scenario). Idempotency on the dead-letter reprocess and schedule-create routes, which the stub does not serve (G13).
+- **Implementation only.** Compaction and a size bound on the journal. Batching `fsync`. Performance. Cross-host access to the journal. An idempotency-key TTL: the database tier expires keys and the stub keeps them for the journal's lifetime. The `--enable-admin-api` gate: the database tier registers `/api/admin/*` only with that flag, while the stub always serves `/api/admin/capabilities` to any authenticated key. None is exercised by any scenario.
+
+## Guards in the spike, and what broke them
+
+Each guard was mutated, run, and restored, with the restore verified by `diff -q` against a saved copy. "Suite" means the unmodified contract suite against the stub.
+
+| # | mutation | went red | for the reason |
+|---|---|---|---|
+| M1 | cross-tenant read returns the run | suite, tenant isolation | `tenant B GET of tenant A run … returned HTTP 200, want 404` |
+| M2 | an idempotent replay creates a new run | suite, idempotent re-start | `second start returned … replay false, want … replay true` |
+| M3 | a fresh `cleat_sleep` does not suspend | suite, timer | `virtual time delta = 0 ms … want at least 2000 ms` |
+| M5 | a done run's result stored as `{}` | suite, start-and-read-result | `result value = "", want "contract-…"` |
+| M6 | drop one scenario from the measured set | `run.sh` | C3 FAIL (`skip`), C4 FAIL (`extra skip outside the six`), C5 FAIL, `RESULT: INCOMPLETE` |
+| M7 | delete the commit's re-read of the live inbox | unit, signal during an attempt | `queue after commit = [] … the signal was lost` |
+| M8 | start does its idempotency lookup in a separate critical section | unit, concurrent starts | `fresh=2 replays=62 distinct ids=2, want 1/63/1`; **10 of 10** runs |
+| M9 | a fired timer leaves its wait in place | unit, timer scan | `timer_fired events=2, enqueued=1, want 1 and 1` |
+| M10 | the replay-suspend branch does not restore the wait | unit, cursor | `waiting=<nil>, want a suspend with timer_at 777` |
+| M11 | the idempotency index is keyed by definition name too | unit goes red; **suite stays green** | finding A9 |
+| M12 | the signal route ignores `Idempotency-Key` | unit goes red; **suite stays green** | finding A11 |
+| M13 | each record of a transaction written as its own line | unit, torn transaction | `file is 1124 bytes, want truncated to 877`: a partial attempt survives a tear |
+| M14 | skip the rollback `Truncate` after a short write | unit, write failures | `file is 202 bytes after rollback, want 153` (the only assertion that moves; the next write would overwrite the residue, so the rollback is defence in depth) |
+| M15 | `--api-addr` accepts any port | unit | `"127.0.0.1:8080" admitted` |
+| M16 | a never-claimed run is reported as `pending` | unit goes red; **suite stays green** | finding A12 |
+
+M13 went red at the first complete line of a torn attempt (the signal record), not at the `run_state` line the design predicted; the reason, a partial attempt surviving a tear, is the one the test exists for. A first M15 did not compile (`declared and not used: port`) and was rewritten to keep the tree compiling before it was counted.

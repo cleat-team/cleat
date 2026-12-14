@@ -148,7 +148,7 @@ func serve(cfg config, s *store) int {
 	defer stop()
 	l := &loop{s: s, h: h, poll: cfg.poll, trace: os.Getenv("STUB_TIER_TRACE")}
 	go l.run(ctx)
-	srv := &http.Server{Handler: (&api{s: s, h: h, caps: caps}).handler()}
+	srv := &http.Server{Handler: (&api{s: s, h: h, caps: caps}).handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	slog.Info("HTTP API listening", "addr", ln.Addr().String(), "data", filepath.Base(cfg.dataDir))
 	exit := make(chan int, 1)
