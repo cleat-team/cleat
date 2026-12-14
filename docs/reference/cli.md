@@ -460,3 +460,48 @@ and the known-tier source — so a report that never looked cannot read like one
 that checked and passed. `--json` prints one object with the declared schema:
 `schema_version`, `verdict`, `exit`, `preconditions`, `required`, `findings`,
 `notices`, and `unmeasured` only when the verdict is `unmeasured`.
+
+---
+
+## cleatctl: storage-tier-only commands
+
+`cleatctl` administers a deployment through its database: its own `--db` (or `CLEAT_DB_URL`)
+names a database role, not a worker URL. Every `cleatctl` command therefore needs the database
+deployment tier, which this page calls the *storage tier* ("tier" as defined in
+[the implementation boundary](../design/implementation-boundary.md), not the support tiers of
+`tiers.yaml`). This section names the commands that are meant to stay there.
+
+Rule (cleat#4936): a command a workflow author needs to ship a workflow **must work** on every
+tier. A command that only administers the deployment's database is storage-tier-only. The commands
+below are storage-tier-only. A command with no dialect note runs on PostgreSQL, MySQL and SQL
+Server. A note names the only dialects it runs on, and on any other dialect `cleatctl` refuses
+before the subcommand runs.
+
+- `cleatctl quota` — get, set or list a tenant's quota rows.
+- `cleatctl set-tenant-trial` — schedule a tenant for suspension when a trial of N days expires.
+- `cleatctl set-policy-bounds` — write, or show with `--show`, the operator's bounds on tenant policy.
+- `cleatctl set-tenant-setting` — write up to four runtime-limit values on one tenant's settings row in one call, or show them with `--show`. (PostgreSQL only)
+- `cleatctl egress-allow` — list, add or remove the hosts a tenant's workflows may fetch.
+- `cleatctl service-grant` — list, grant or revoke the services a tenant may call.
+- `cleatctl oauth-allow` — list, admit or revoke the identities that may sign in to a tenant through an OAuth provider; revoking also revokes the keys that identity minted. (PostgreSQL only)
+- `cleatctl allow-public-exposure` — opt a tenant into deploying `public` workflows. (PostgreSQL and SQL Server only)
+- `cleatctl revoke-public-exposure` — undo `allow-public-exposure`. (PostgreSQL and SQL Server only)
+- `cleatctl operator-key` — create, list or revoke operator keys.
+- `cleatctl set-secret` — write one tenant secret, encrypted, from stdin or a file.
+- `cleatctl retire-secret` — stop a tenant secret resolving.
+- `cleatctl set-deployment-secret` — write one deployment-wide credential, encrypted.
+- `cleatctl retire-deployment-secret` — stop a deployment secret resolving.
+- `cleatctl reseal-secrets` — re-encrypt tenant secrets under the current master key.
+- `cleatctl reseal-deployment-secrets` — re-encrypt deployment secrets under the current master key.
+- `cleatctl reseal-payloads` — re-seal stored payload ciphertexts under the payload key, or move them from an old key with `--from-key-file`. (PostgreSQL only)
+- `cleatctl queue` — list, create, update, disable or enable a tenant's concurrency queues.
+- `cleatctl change-feed` — set the change feed's retention, or reset it (new epoch, empties the feed, keeps the switch).
+- `cleatctl slack` — map, list or unmap Slack workspace-to-tenant mappings.
+- `cleatctl backup` — create, list, update or delete backup configs, request a backup now, or list backup history.
+- `cleatctl revoke-api-key` — revoke an API key by id, hash or stdin, or list keys. A tenant can list its own keys over HTTP with `GET /api/keys` and revoke one by id with `DELETE /api/keys/{key_id}`; HTTP covers only the tenant's own keys, so cross-tenant listing, listing by hash and stdin input stay storage-tier-only. (PostgreSQL only)
+
+`cleatctl library publish` is author-facing, so it is not on this list. It has no HTTP route yet (cleat#5020).
+
+A command not named here is not thereby available on every tier. Some have an HTTP counterpart
+under `/api/definitions`, `/api/versions` or the operator routes under `/api/admin/tenants/`, and
+the rest are not classified by cleat#4936.
