@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""cleat#3806: what compaction does to a long WaitForEvent's re-check history. One arm per invocation.
+
+  run.py --arm L|C|Q --bin DIR --out FILE [--minutes M]     (DIR holds cleat and cleat-worker)
+  run.py --self-test                                          (no Docker; synthetic audit rows)
+
+Arms (see README.md): L = 6 s re-check (a worker built with eventRecheckMaxMs=6000), default compaction, plus a publish probe against a
+matched run that is never compacted; C = the shipped 300 s cap, --compaction-threshold 10; Q = a 12 s-cap build (so the run parks between
+checks), --max-quota-events 60.
+Exit: 0 measured, 1 a finding, 2 UNMEASURED (a precondition did not hold), 3 harness error, 64 usage.
+"""
+import argparse
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("step_throughput", os.path.join(HERE, "..", "step-throughput", "run.py"))
+common = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(common)
+Fail, Refuse, say = common.Fail, common.Refuse, common.say
+TERMINAL = ("done", "failed", "terminated", "cancelled")
+
+
+# ------------------------------------------------------------------ pure analysis (self-tested)
+def cycles_from_audit(rows, wid):
+    """rows: dicts with id, xid, op, workflow_id, step, kind, ec, live. Returns (cycles, finalizes, unclassified) for one run.
+    A cycle is an xid with >= 1 D row and exactly one P row for the run; a D-xid with no P is 'unclassified'."""
+    by_xid = {}
+    for r in rows:
+        if r["workflow_id"] == wid and r["op"] in "DP":
+            by_xid.setdefault(r["xid"], []).append(r)
+    cycles, unclassified = [], []
+    for xid, rs in sorted(by_xid.items(), key=lambda kv: min(r["id"] for r in kv[1])):
+        d = [r for r in rs if r["op"] == "D"]
+        p = [r for r in rs if r["op"] == "P"]
+        if d and len(p) == 1:
+            dk = {}
+            for r in d:
+                dk[r["kind"]] = dk.get(r["kind"], 0) + 1
+            live = p[0]["live"]
+            after = live["by_kind"]
+            before = dict(after)
+            for k, n in dk.items():
+                before[k] = before.get(k, 0) + n
+            cycles.append({"xid": xid, "at": p[0].get("at"), "deleted": len(d), "deleted_by_kind": dk, "before": before, "after": after,
+                           "live_n": live["n"], "live_min_step": live["min_step"], "live_max_step": live["max_step"],
+                           "max_deleted_step": max(r["step"] for r in d), "event_count": p[0]["ec"]})
+        elif d:
+            unclassified.append({"xid": xid, "rows": len(d)})
+    return cycles, unclassified
+
+
+def reconcile(cycles, loglines):
+    """Pair audit cycles with this run's 'compact completed' lines in order and check them. Returns (rows, n_ok)."""
+    out, ok = [], 0
+    for i, c in enumerate(cycles):
+        row = dict(c)
+        line = loglines[i] if i < len(loglines) else None
+        bad = None
+        if line is None:
+            bad = "no log line for this cycle"
+        elif c["deleted"] != line["compacted"]:
+            bad = "deleted != compacted (audit %d, log %d)" % (c["deleted"], line["compacted"])
+        elif c["live_n"] < line["kept"]:
+            bad = "live set smaller than the tail the worker kept (%d < %d)" % (c["live_n"], line["kept"])
+        elif c["live_min_step"] != c["max_deleted_step"] + 1 or c["live_max_step"] - c["live_min_step"] + 1 != c["live_n"]:
+            bad = "gap or overlap at the boundary"
+        if line:
+            row.update(log_events=line["events"], log_compacted=line["compacted"], log_kept=line["kept"], state_size=line.get("state_size"),
+                       intervening=c["live_n"] - line["kept"])
+        if bad:
+            row["unmeasured"] = bad
+        else:
+            ok += 1
+        out.append(row)
+    if len(loglines) > len(cycles):
+        out.append({"unmeasured": "%d log line(s) with no audit cycle" % (len(loglines) - len(cycles))})
+    return out, ok
+
+
+def slope_per_hour(pts):
+    """Least squares of (t_s, event_count) -> events per hour; None below 3 points."""
+    if len(pts) < 3:
+        return None
+    n = len(pts)
+    mt = sum(t for t, _ in pts) / n
+    me = sum(e for _, e in pts) / n
+    den = sum((t - mt) ** 2 for t, _ in pts)
+    return None if den == 0 else 3600 * sum((t - mt) * (e - me) for t, e in pts) / den
+
+
+def parse_log(line):
+    """A worker log line is either JSON or slog text: '2026/12/14 05:59:33 INFO compact completed workflow_id=x events=12 ...'."""
+    try:
+        r = json.loads(line)
+        return r if isinstance(r, dict) else {}
+    except ValueError:
+        pass
+    m = re.match(r"\S+ \S+ (?:INFO|WARN|ERROR|DEBUG) (.*?)((?: [A-Za-z_]+=\S+)*)$", line.strip())
+    if not m:
+        return {}
+    r = {"msg": m.group(1)}
+    for kv in m.group(2).split():
+        k, _, v = kv.partition("=")
+        r[k] = int(v) if v.lstrip("-").isdigit() else v
+    return r
+
+
+# ------------------------------------------------------------------ the run
+class Arm:
+    def __init__(self, a):
+        self.a = a
+        self.pre = {}
+        self.samples = []
+        self.t0 = None
+
+    def log(self, obj):
+        obj = dict(obj, utc=common.utc())
+        with open(self.a.out, "a") as f:
+            print(common.scrub(json.dumps(obj, sort_keys=True, default=str)), file=f)
+
+    def sql(self, q, timeout=30):
+        return self.w.c.sql(q, db=self.w.db, timeout=timeout)
+
+    def req(self, method, path, body=None):
+        return common.http(method, self.w.api + path, self.w.key, body, timeout=20)
+
+    def jsql(self, q):
+        out = self.sql("SELECT coalesce(json_agg(t), '[]') FROM (" + q + ") t")
+        return json.loads(out)
+
+    def deploy(self, name, wasm, extra=None):
+        body = {"name": name, "wasm_bytes_base64": base64.b64encode(wasm).decode()}
+        body.update(extra or {})
+        code, r = self.req("POST", "/api/definitions", body)
+        if code not in (200, 201):
+            raise Fail("deploy %s HTTP %s %s" % (name, code, str(r)[:200]))
+
+    def start_run(self, name, event_type, timeout_ms):
+        code, r = self.req("POST", "/api/workflows/%s/start" % name,
+                           {"entry_point": "WaitLong", "input": {"event_type": event_type, "timeout_ms": timeout_ms}})
+        if code not in (200, 201) or not isinstance(r, dict) or not r.get("id"):
+            raise Fail("start %s HTTP %s %s" % (name, code, str(r)[:200]))
+        return str(uuid.UUID(r["id"]))
+
+    def sample(self, ids):
+        q = ("SELECT l.id, l.status, l.continued_from, l.next_wake_at, i.event_count, p.compaction_step, "
+             "octet_length(p.compaction_state::text) AS state_bytes, "
+             "(SELECT json_object_agg(event_type, c) FROM (SELECT event_type, count(*) c FROM event_history e WHERE e.workflow_id = l.id GROUP BY 1) k) AS rows_by_kind, "
+             "(SELECT count(*) FROM event_awaiters) AS awaiters "
+             "FROM workflow_leases l LEFT JOIN workflow_instances i ON i.id = l.id LEFT JOIN workflow_payloads p ON p.id = l.id")
+        rows = self.jsql(q)
+        s = {"t_s": round(time.time() - self.t0, 1), "load1": os.getloadavg()[0], "runs": rows}
+        self.samples.append(s)
+        self.log({"kind": "sample", **s})
+        return rows
+
+    def loglines(self, msg, wid=None):
+        out = []
+        for line in open(self.w.logpath, errors="replace"):
+            r = parse_log(line)
+            if r.get("msg") == msg and (wid is None or r.get("workflow_id") == wid):
+                out.append(r)
+        return out
+
+    def awaits_timeouts(self, wid):
+        return sorted({int(x["timeout_ms"]) for x in self.jsql(
+            "SELECT DISTINCT timeout_ms FROM wec_audit WHERE op='I' AND kind='await_signals' AND workflow_id='%s'" % wid)})
+
+    def publish(self, wid, et):
+        nonce = uuid.uuid4().hex
+        t = time.time()
+        code, r = self.req("POST", "/api/events/publish", {"id": str(uuid.uuid4()), "event_type": et, "data": {"nonce": nonce}})
+        res = {"http": code, "reply": r, "nonce": nonce}
+        end = time.time() + 60
+        while time.time() < end:
+            rows = self.jsql("SELECT l.status, p.result FROM workflow_leases l LEFT JOIN workflow_payloads p ON p.id = l.id WHERE l.id = '%s'" % wid)
+            if rows and rows[0]["status"] in TERMINAL:
+                res.update(status=rows[0]["status"], nonce_in_result=nonce in str(rows[0]["result"]), publish_to_terminal_s=round(time.time() - t, 2))
+                return res
+            time.sleep(1)
+        res.update(status="not-terminal-in-60s", nonce_in_result=False)
+        return res
+
+    def run(self):
+        a = self.a
+        common.WORKER = os.path.join(a.bin, "cleat-worker")
+        common.CLEAT = os.path.join(a.bin, "cleat")
+        flags = {"L": [], "C": ["--compaction-threshold", "10"], "Q": ["--max-quota-events", "60"]}[a.arm]
+        wasm_dir = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-wasm-" + a.arm)
+        p = subprocess.run([common.CLEAT, "build", "--target", "go", "-o", wasm_dir, "./testdata/wait-event-compaction/guest"],
+                           cwd=common.REPO, capture_output=True, text=True, timeout=300)
+        if p.returncode:
+            raise Fail("cleat build failed: " + (p.stdout + p.stderr)[-400:])
+        wasm = open(os.path.join(wasm_dir, "main.wasm"), "rb").read()
+        self.pre["worker_sha256"] = hashlib.sha256(open(common.WORKER, "rb").read()).hexdigest()
+        c = common.Container("wec" + a.arm)
+        try:
+            c.start()
+            db = "wec_" + uuid.uuid4().hex[:8]
+            logpath = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-%s-worker.log" % a.arm)
+            self.w = common.Worker(c, db, flags, logpath)
+            self.w.prepare()
+            c.sql(open(os.path.join(HERE, "audit.sql")).read(), db=self.w.db)
+            self.w.start()
+            return self.measure()
+        finally:
+            try:
+                if getattr(self, "w", None):
+                    self.w.stop()
+            finally:
+                c.remove()
+
+    def measure(self):
+        a = self.a
+        self.deploy("wec3806", None or self.wasm_for())
+        names = {"L": [("main", "wec3806", "wec3806-L"), ("matched", "wec3806m", "wec3806-L-m")],
+                 "C": [("main", "wec3806", "wec3806-C")], "Q": [("main", "wec3806", "wec3806-Q")]}[a.arm]
+        timeout_ms = {"L": 7200000, "C": 7200000, "Q": 900000}[a.arm]
+        if a.arm == "L":
+            # The deploy request's max_history_length is not applied by this build (workflow_defs kept 0, measured), so set the column.
+            self.deploy("wec3806m", self.wasm_for())
+            self.sql("UPDATE workflow_defs SET max_history_length = 1000000 WHERE name = 'wec3806m'")
+            if self.sql("SELECT max_history_length FROM workflow_defs WHERE name = 'wec3806m'") != "1000000":
+                raise Fail("matched definition's max_history_length was not set")
+        self.t0 = time.time()
+        ids = {}
+        for role, defn, et in names:
+            ids[role] = (self.start_run(defn, et, timeout_ms), et)
+        self.log({"kind": "start", "arm": a.arm, "ids": {k: v[0] for k, v in ids.items()}, "pre": self.pre})
+        say("started %s: %s" % (a.arm, {k: v[0] for k, v in ids.items()}))
+        main_id, main_et = ids["main"]
+        limit = a.minutes * 60
+        findings, in_wait = [], False
+        while time.time() - self.t0 < limit:
+            time.sleep(10)
+            rows = self.sample(ids)
+            byid = {r["id"]: r for r in rows}
+            m = byid.get(main_id, {})
+            if not in_wait and (m.get("rows_by_kind") or {}).get("await_signals"):
+                in_wait = True
+            if not in_wait and time.time() - self.t0 > 120:
+                self.log({"kind": "verdict", "status": "UNMEASURED: the run never entered the wait loop within 2 min"})
+                return 2
+            if a.arm in ("L", "C"):
+                if m.get("status") in TERMINAL:
+                    findings.append("main run left the wait loop: lease %s" % m["status"])
+                    break
+                cyc, _ = cycles_from_audit(self.audit_rows(), main_id)
+                if len(cyc) >= 3 and time.time() - self.t0 > 60:
+                    break
+        return self.report(ids, findings, in_wait)
+
+    def wasm_for(self):
+        if not hasattr(self, "_wasm"):
+            wasm_dir = os.path.join(os.environ.get("TMPDIR", "/tmp"), "wec3806-wasm-" + self.a.arm)
+            self._wasm = open(os.path.join(wasm_dir, "main.wasm"), "rb").read()
+        return self._wasm
+
+    def audit_rows(self):
+        return self.jsql("SELECT id, xid, op, workflow_id, step, kind, timeout_ms, ec, live, at FROM wec_audit ORDER BY id")
+
+    def report(self, ids, findings, in_wait):
+        a = self.a
+        main_id, main_et = ids["main"]
+        audit = self.audit_rows()
+        self.log({"kind": "audit", "rows": audit})
+        status = 0
+        tmo = self.awaits_timeouts(main_id)
+        cycles, uncl = cycles_from_audit(audit, main_id)
+        table, n_ok = reconcile(cycles, self.loglines("compact completed", main_id))
+        pts = [(s["t_s"], r["event_count"]) for s in self.samples for r in s["runs"] if r["id"] == main_id and r["event_count"] is not None]
+        rate = slope_per_hour(pts[len(pts) // 3:] if a.arm == "C" else pts[len(pts) // 4:])
+        self.log({"kind": "cycles", "cycles": table, "unclassified": uncl, "await_signals_timeouts": tmo, "slope_events_per_h": rate})
+        say("[arm=%s in_wait=%s await_timeouts=%s worker_sha256=%s cycles=%d/%d reconciled]" % (a.arm, in_wait, tmo, self.pre["worker_sha256"][:12], n_ok, len(cycles)))
+        for r in table:
+            say("  cycle " + json.dumps({k: v for k, v in r.items() if k not in ("xid", "at")}, sort_keys=True))
+        say("  unclassified deletes: %s; slope=%s events/h (n=%d)" % (uncl, None if rate is None else round(rate, 1), len(pts)))
+        if a.arm == "L" and (not tmo or max(tmo) > 6000):
+            say("UNMEASURED: wrong build (await_signals timeouts %s, expected <= 6000)" % tmo)
+            return 2
+        if a.arm == "C" and 12000 not in tmo:
+            say("UNMEASURED: wrong build (await_signals timeouts %s, expected 12000 in the set)" % tmo)
+            return 2
+        if a.arm == "Q":
+            return self.report_q(ids, audit)
+        if a.arm == "L" and not findings:
+            status = max(status, self.probe(ids, audit))
+        for f in findings:
+            say("FINDING: " + f)
+        if findings:
+            return 1
+        if n_ok < 3:
+            say("UNMEASURED: %d of 3 reconciled cycles" % n_ok)
+            return 2
+        return status
+
+    def probe(self, ids, audit):
+        (mid, met), (xid_, xet) = ids["matched"], ids["main"]
+        matched_compacted = len([r for r in audit if r["workflow_id"] == mid and r["op"] == "P"])
+        res_m = self.publish(mid, met)
+        res_main = self.publish(xid_, xet)
+        self.log({"kind": "probe", "matched": res_m, "main": res_main, "matched_compaction_rows": matched_compacted})
+        ok_m = res_m["status"] == "done" and res_m["nonce_in_result"]
+        ok_main = res_main["status"] == "done" and res_main["nonce_in_result"]
+        say("probe: matched(uncompacted, P rows=%d) done+nonce=%s; main(compacted) done+nonce=%s" % (matched_compacted, ok_m, ok_main))
+        if matched_compacted:
+            say("UNMEASURED: matched run was compacted")
+            return 2
+        if not ok_m:
+            say("FINDING: observed failure, cause unresolved: the publish path failed on the uncompacted run: %s" % json.dumps(res_m, default=str)[:300])
+            return 1
+        if not ok_main:
+            say("FINDING (n=1): the compacted run failed where its matched uncompacted run passed: %s" % json.dumps(res_main, default=str)[:300])
+            return 1
+        return 0
+
+    def report_q(self, ids, audit):
+        last = self.samples[-1]["runs"]
+        chain = [r for r in last]
+        max_ec = max([r["event_count"] or 0 for r in chain] + [0])
+        succ = [r for r in chain if r["continued_from"]]
+        say("Q: runs=%d successors=%d max event_count seen in last sample=%d" % (len(chain), len(succ), max_ec))
+        for r in chain:
+            say("  run " + json.dumps({k: r[k] for k in ("status", "continued_from", "event_count", "rows_by_kind")}, default=str))
+        max_ec_audit = max([r["ec"] or 0 for r in audit if r["op"] == "P"] + [0])
+        quota = self.loglines("auto-ContinueAsNew triggered")
+        say("Q: auto-ContinueAsNew log lines=%d: %s" % (len(quota), [(q.get("event_count"), q.get("max")) for q in quota][:5]))
+        if not quota and not succ:
+            say("UNMEASURED: the run never reached the cap (no auto-ContinueAsNew line, no successor)")
+            return 2
+        if quota and not succ:
+            say("FINDING: reached the cap without continuing")
+            return 1
+        head = [r for r in chain if r["id"] not in {x["continued_from"] for x in succ}]
+        say("Q: chain head(s) at end: %s" % [(h["status"], h["event_count"]) for h in head])
+        if any(h["status"] in ("ready", "running") for h in head):
+            say("FINDING: the window restarts: the chain head was still waiting after the 15 min deadline plus margin")
+            return 1
+        return 0
+
+
+def self_test():
+    def row(i, xid, op, wid="w", step=None, kind=None, ec=None, live=None):
+        return {"id": i, "xid": xid, "op": op, "workflow_id": wid, "step": step, "kind": kind, "ec": ec, "live": live}
+
+    def cyc(x, base, lo_del, hi_del, kept, drop=None):
+        rows = [row(base + k, x, "D", step=s, kind="await_signals" if s % 2 else "plugin_call") for k, s in enumerate(range(lo_del, hi_del + 1)) if s != drop]
+        live = {"by_kind": {"plugin_call": kept // 2, "await_signals": kept - kept // 2}, "n": kept, "min_step": hi_del + 1, "max_step": hi_del + kept}
+        return rows + [row(base + 500, x, "P", ec=hi_del + kept, live=live)]
+
+    log = lambda comp, kept: {"events": comp + kept, "compacted": comp, "kept": kept, "state_size": 99}
+    fails = []
+
+    def case(name, ok, text=""):
+        say("self-test case %s: %s %s" % (name, "ok" if ok else "FAIL", text))
+        if not ok:
+            fails.append(name)
+
+    pl = parse_log("2026/12/14 05:59:33 INFO compact completed workflow_id=0cfd events=12 compacted=7 kept=5 state_size=886")
+    case("g slog text line parses", pl.get("msg") == "compact completed" and pl["compacted"] == 7 and pl["workflow_id"] == "0cfd", str(pl))
+    case("h JSON line parses", parse_log('{"msg":"x","kept":3}') == {"msg": "x", "kept": 3})
+    rows = cyc(10, 1000, 1, 50, 50) + cyc(11, 2000, 51, 100, 50) + cyc(12, 3000, 101, 150, 52)
+    c, u = cycles_from_audit(rows, "w")
+    t, n = reconcile(c, [log(50, 50), log(50, 50), log(50, 50)])
+    case("a good cycles reconcile, intervening 0,0,2", n == 3 and [x["intervening"] for x in t] == [0, 0, 2], str([x["intervening"] for x in t]))
+    case("a before = after + deleted by kind", t[0]["before"] == {"plugin_call": 50, "await_signals": 50}, str(t[0]["before"]))
+    rows = cyc(10, 1000, 1, 50, 50) + cyc(11, 2000, 51, 100, 50, drop=51) + cyc(12, 3000, 101, 150, 50)
+    c, u = cycles_from_audit(rows, "w")
+    t, n = reconcile(c, [log(50, 50)] * 3)
+    case("b one missing D row is UNMEASURED, 2/3", n == 2 and "deleted != compacted" in t[1].get("unmeasured", ""), str(t[1].get("unmeasured")))
+    rows = cyc(10, 1000, 1, 50, 50) + [row(5000, 77, "D", step=1, kind="call")]
+    c, u = cycles_from_audit(rows, "w")
+    case("c a D-xid with no P is unclassified, not a cycle", len(c) == 1 and u == [{"xid": 77, "rows": 1}], str(u))
+    t, n = reconcile(c, [log(50, 50), log(3, 3)])
+    case("d a log line with no audit cycle is UNMEASURED", n == 1 and "no audit cycle" in t[-1].get("unmeasured", ""))
+    case("e slope of 24 events/h", abs(slope_per_hour([(0, 0), (1800, 12), (3600, 24)]) - 24) < 1e-6)
+    case("f slope below 3 points is None", slope_per_hour([(0, 0), (1, 1)]) is None)
+    print("self-test:", "FAILED " + ",".join(fails) if fails else "all cases passed")
+    return 1 if fails else 0
+
+
+def main():
+    class P(argparse.ArgumentParser):
+        def error(self, m):
+            print("usage error: " + m, file=sys.stderr)
+            sys.exit(64)
+    ap = P()
+    ap.add_argument("--arm", choices="LCQ")
+    ap.add_argument("--bin")
+    ap.add_argument("--out")
+    ap.add_argument("--minutes", type=int)
+    ap.add_argument("--self-test", action="store_true")
+    a = ap.parse_args()
+    if a.self_test:
+        return self_test()
+    if not (a.arm and a.bin and a.out):
+        ap.error("--arm, --bin and --out are required")
+    a.minutes = a.minutes or {"L": 40, "C": 50, "Q": 22}[a.arm]
+    arm = Arm(a)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        rc = arm.run()
+    except Refuse as e:
+        say("UNMEASURED: %s" % e)
+        return 2
+    except (Fail, OSError, subprocess.TimeoutExpired, ValueError) as e:
+        say("harness error: %s" % common.scrub(str(e)))
+        return 3
+    say("exit=%d" % rc)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
