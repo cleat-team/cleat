@@ -56,7 +56,7 @@ and compilation.
 completes, opens nothing, and reads child versions from `cleat.lock` if there is one. When it resolves child
 versions through a target, it first prints one line naming where it reads them: `from the database named by
 CLEAT_DATABASE_URL` (the connection string is never printed) or `from the worker at <url>`. A build with no child
-workflow to resolve opens nothing and validates no target setting.
+workflow to resolve opens nothing and validates no URL, key or DSN.
 
 Over a worker the build resolves each child from `GET /api/workflows/{name}/tags` (the channel) and
 `GET /api/versions/{name}` (the latest non-deprecated version), then writes `cleat.lock` as it does from the
@@ -358,8 +358,8 @@ already exist. The worker blanks the definition name of an internal workflow in 
 
 ### add
 
-    cleat schedule add <name> --cron <expr> --def <wf-name> \
-        [--entry-point <name>] [--input <json>]
+    cleat schedule add --cron <expr> --def <wf-name> \
+        [--entry-point <name>] [--input <json>] <name>
 
 | Flag | Required | Description |
 |------|----------|-------------|

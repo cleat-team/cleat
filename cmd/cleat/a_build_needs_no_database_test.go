@@ -201,7 +201,7 @@ func TestAnInternalChildOverAWorkerKeepsItsLockPinOrRefuses(t *testing.T) {
 	t.Setenv("CLEAT_API_KEY", "k")
 	f := newFakeWorker(t, map[string]fakeReply{
 		"GET /api/workflows/pinned-child/tags": {404, `{"error":"no workflow"}`},
-		"GET /api/versions/pinned-child":       {200, `[{"version":4}]`},
+		"GET /api/versions/pinned-child":       {200, `[{"version":4,"exposure":"internal"}]`},
 		"GET /api/workflows/a/tags":            {200, `{"stable":5}`},
 	})
 	// (f) no pin: refused, naming the issue and remedies that work; nothing written.
@@ -238,6 +238,26 @@ func TestAnInternalChildOverAWorkerKeepsItsLockPinOrRefuses(t *testing.T) {
 	res, _, _, err = resolveE(t, workerTarget(f, "CLEAT_API"), []string{"pinned-child"}, "latest")
 	if err != nil || res["pinned-child"] != 4 || strings.Contains(strings.Join(f.Hits, " "), "/tags") {
 		t.Fatalf("res %v err %v hits %v", res, err, f.Hits)
+	}
+}
+
+// A 404 on the tags route is the worker's refusal only when an internal version
+// exists; a proxy's 404 beside public versions must not keep the old pin.
+func TestATags404WithNoInternalVersionDoesNotKeepAPin(t *testing.T) {
+	buildEnv(t)
+	t.Setenv("CLEAT_API_KEY", "k")
+	f := newFakeWorker(t, map[string]fakeReply{
+		"GET /api/workflows/pinned-child/tags": {404, `{"error":"no route"}`},
+		"GET /api/versions/pinned-child":       {200, `[{"version":4,"exposure":"public"},{"version":3}]`},
+	})
+	writeLock(t, map[string]int{"pinned-child": 2})
+	before, _ := os.ReadFile("cleat.lock")
+	_, _, _, err := resolveE(t, workerTarget(f, "CLEAT_API"), []string{"pinned-child"}, "stable")
+	if err == nil || !strings.Contains(err.Error(), "pinned-child") {
+		t.Fatalf("want an error, the pin must not be kept: %v", err)
+	}
+	if after, _ := os.ReadFile("cleat.lock"); !bytes.Equal(before, after) {
+		t.Error("the lock changed")
 	}
 }
 

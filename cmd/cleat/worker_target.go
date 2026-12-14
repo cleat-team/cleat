@@ -200,14 +200,6 @@ func refuseUnhonouredWorkerFlag(command string, explicit map[string]bool) error 
 
 const noTargetMessage = "no target: set --worker-url (or CLEAT_API) for a worker, or --db (or CLEAT_DATABASE_URL) for the database"
 
-// refuseOnWorkerTarget returns the refusal for a command with no worker route.
-func refuseOnWorkerTarget(t cliTarget, command string, issue int) error {
-	if t.Kind != targetWorker {
-		return nil
-	}
-	return fmt.Errorf("cleat %s is not available against a worker target yet (#%d). Use --db or CLEAT_DATABASE_URL against the database", command, issue)
-}
-
 // refuseTenantOnWorker: the worker scopes a request to the API key's tenant, so
 // an explicit --tenant has nothing to select. An ambient CLEAT_TENANT_ID is
 // reported as ignored.
@@ -263,7 +255,7 @@ func newWorkerClient(rawURL string, getenv func(string) string, readFile func(st
 	if p := getenv("CLEAT_API_KEY_FILE"); p != "" {
 		b, err := readFile(p)
 		if err != nil {
-			return nil, errors.New("could not read the file named by CLEAT_API_KEY_FILE")
+			return nil, fmt.Errorf("could not read the file named by CLEAT_API_KEY_FILE: %w", err)
 		}
 		key = strings.TrimSpace(string(b))
 	} else {

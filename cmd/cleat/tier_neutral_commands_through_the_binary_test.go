@@ -192,3 +192,48 @@ func Parent(h cleat.HostCalls, input string) (string, error) {
 		t.Errorf("cleat.lock = %s", lock)
 	}
 }
+
+// `cleat run` builds on a local engine and resolves children from the database
+// only: an ambient CLEAT_API must not send it to the worker. The run itself may
+// block once built, so it is given a short life and killed; what is asserted is
+// what the build did before that.
+func TestCleatRunDoesNotResolveChildrenOverAnAmbientWorker(t *testing.T) {
+	if cleatBinary == "" {
+		t.Fatal("UNMEASURED: cleatBinary is unset, so nothing was run")
+	}
+	dir := buildFixture(t)
+	src := `package main
+
+import "github.com/cleat-team/cleat/cleat"
+
+const childName = "pinned-child"
+
+// @cleatEntry(name="parent")
+func Parent(h cleat.HostCalls, input string) (string, error) {
+	return h.ChildWorkflow(childName, input)
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeWorker(t, map[string]fakeReply{"GET /api/workflows/pinned-child/tags": {200, `{"stable":4}`}})
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cleatBinary, "run", ".")
+	cmd.Dir = dir
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "CLEAT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, "CLEAT_API="+f.URL, "CLEAT_API_KEY=k")
+	var so, se bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &so, &se
+	_ = cmd.Run() // exit status and a kill are both fine: only the build's reads matter
+	if f.hits() != 0 || strings.Contains(so.String()+se.String(), "from the worker at") {
+		t.Errorf("cleat run consulted the ambient worker (hits %d)\n%s%s", f.hits(), so.String(), se.String())
+	}
+	if !strings.Contains(so.String()+se.String(), "Building") && !strings.Contains(so.String()+se.String(), "child") {
+		t.Logf("UNMEASURED if the build ran at all: output was\n%s%s", so.String(), se.String())
+	}
+}

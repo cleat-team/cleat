@@ -72,7 +72,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  cleat versions <workflow-name>\n")
 		fmt.Fprintf(os.Stderr, "  cleat rollback <workflow-name> <version>\n")
 		fmt.Fprintf(os.Stderr, "  cleat dev [--input <json>] [--entry-point <name>] [--concurrency-key <key>] [--watch] <package>\n")
-		fmt.Fprintf(os.Stderr, "  cleat schedule add <name> --cron <expr> --def <wf-name> [--entry-point <name>] [--input <json>] [--timezone <iana-zone>]\n")
+		fmt.Fprintf(os.Stderr, "  cleat schedule add --cron <expr> --def <wf-name> [--entry-point <name>] [--input <json>] [--timezone <iana-zone>] <name>\n")
 		fmt.Fprintf(os.Stderr, "  cleat schedule list\n")
 		fmt.Fprintf(os.Stderr, "  cleat schedule delete <name>\n")
 		fmt.Fprintf(os.Stderr, "  cleat schedule enable <name>\n")
@@ -2569,7 +2569,7 @@ func runSchedule(args []string) {
 	switch subCmd {
 	case "add":
 		if len(remainder) < 1 {
-			fmt.Fprintf(os.Stderr, "Usage: cleat schedule add <name> --cron <expr> --def <wf-name> [--entry-point <name>] [--input <json>]\n")
+			fmt.Fprintf(os.Stderr, "Usage: cleat schedule add --cron <expr> --def <wf-name> [--entry-point <name>] [--input <json>] <name>\n")
 			os.Exit(1)
 		}
 		fs := flag.NewFlagSet("schedule add", flag.ExitOnError)
@@ -2589,7 +2589,7 @@ func runSchedule(args []string) {
 
 		fsArgs := fs.Args()
 		if len(fsArgs) < 1 || *cronExpr == "" || *defName == "" {
-			fmt.Fprintf(os.Stderr, "Usage: cleat schedule add <name> --cron <expr> --def <wf-name> [--entry-point <name>] [--input <json>] [--timezone <iana-zone>]\n")
+			fmt.Fprintf(os.Stderr, "Usage: cleat schedule add --cron <expr> --def <wf-name> [--entry-point <name>] [--input <json>] [--timezone <iana-zone>] <name>\n")
 			os.Exit(1)
 		}
 		name := fsArgs[0]
@@ -2641,8 +2641,15 @@ func runSchedule(args []string) {
 			fmt.Fprintf(os.Stderr, "Error creating schedule: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Created schedule %q: %s every %s (%s) (next at %s)\n",
-			name, *defName, *cronExpr, loc, nextRun.In(loc).Format(time.RFC3339))
+		if _, onWorker := backend.(*workerScheduleBackend); onWorker {
+			// The worker computes and stores its own next run from its own clock
+			// and the create reply carries only a status, so a time computed
+			// here could name a firing the worker never scheduled.
+			fmt.Printf("Created schedule %q: %s every %s (%s)\n", name, *defName, *cronExpr, loc)
+		} else {
+			fmt.Printf("Created schedule %q: %s every %s (%s) (next at %s)\n",
+				name, *defName, *cronExpr, loc, nextRun.In(loc).Format(time.RFC3339))
+		}
 
 	case "list":
 		schedules, err := openBackend().List(ctx)

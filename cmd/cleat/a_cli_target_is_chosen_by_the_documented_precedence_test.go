@@ -160,7 +160,7 @@ func TestAMisplacedGlobalFlagIsNotAWorkflowName(t *testing.T) {
 	}
 }
 
-func TestPluginAndRollbackAreRefusedOnAWorkerWithTheirIssue(t *testing.T) {
+func TestPluginIsRefusedOnAWorkerWithItsIssue(t *testing.T) {
 	w := cliTarget{Kind: targetWorker}
 	for _, sub := range []string{"install", "list", "update", "uninstall"} {
 		err := pluginWorkerRefusal(w, sub)

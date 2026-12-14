@@ -232,9 +232,11 @@ func TestAFrozenBuildWithNothingToResolveReadsTheLockNotTheDatabase(t *testing.T
 	}
 	t.Chdir(dir)
 
-	saved := dbConnStr
+	clearCleatEnv(t)
+	// clearCleatEnv's cleanup restores all of these.
 	dbConnStr = "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
-	defer func() { dbConnStr = saved }()
+	explicitGlobalFlags = map[string]bool{"db": true}
+	buildTarget = nil
 
 	got := resolveBuildChildVersions(map[string]bool{}, "frozen", true)
 	if got["from-an-imported-package"] != 4 {

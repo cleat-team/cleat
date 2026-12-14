@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -121,7 +120,6 @@ func resolveChildrenFromDatabase(ctx context.Context, t cliTarget, children map[
 	if tenantID == "" {
 		tenantID = engine.DefaultTenantUUID
 	}
-	var db *sql.DB
 	db, err := openBuildDB(connStr)
 	if err != nil {
 		return nil, wrap(err)
@@ -198,20 +196,31 @@ type unresolvable struct {
 }
 
 func latestOverWorker(ctx context.Context, c *workerClient, name string) (int, error) {
+	best, _, err := latestAndInternalOverWorker(ctx, c, name)
+	return best, err
+}
+
+// latestAndInternalOverWorker also reports whether ANY listed version is
+// internal: the worker answers the name-scoped tags route 404 exactly then
+// (cmd/cleat-worker/server.go, the exposure check over every version).
+func latestAndInternalOverWorker(ctx context.Context, c *workerClient, name string) (best int, anyInternal bool, err error) {
 	var vs []struct {
 		Version    int     `json:"version"`
 		DisabledAt *string `json:"disabled_at"`
+		Exposure   string  `json:"exposure"`
 	}
 	if err := c.do(ctx, "GET", []string{"api", "versions", name}, nil, &vs); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	best := 0
 	for _, v := range vs {
+		if v.Exposure == "internal" {
+			anyInternal = true
+		}
 		if v.DisabledAt == nil && v.Version > best {
 			best = v.Version
 		}
 	}
-	return best, nil
+	return best, anyInternal, nil
 }
 
 func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, children map[string]bool, channel string) (map[string]int, []unresolvable, error) {
@@ -264,12 +273,18 @@ func resolveChildVersionsOverWorker(ctx context.Context, c *workerClient, childr
 			}
 			resolved[name] = v
 		case errors.As(err, &he) && he.Status == 404:
-			v, lerr := latestOverWorker(ctx, c, name)
+			v, internal, lerr := latestAndInternalOverWorker(ctx, c, name)
 			if lerr != nil {
 				return nil, nil, fmt.Errorf("resolve child %q: %w", name, lerr)
 			}
 			if v == 0 {
 				return nil, nil, noVersions(name)
+			}
+			if !internal {
+				// A 404 with no internal version listed is not the worker's
+				// exposure refusal (a proxy, say): the lock's pin says nothing
+				// about this target's channel, so do not keep it.
+				return nil, nil, fmt.Errorf("resolve child %q: %w", name, err)
 			}
 			cannot = append(cannot, unresolvable{Name: name, Internal: true,
 				Reason: fmt.Sprintf("the worker does not serve its channel tags: a definition with an internal version is not readable by name (cleat#1986, #%d)", issueInternalChildTags)})
