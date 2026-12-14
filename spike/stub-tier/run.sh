@@ -18,7 +18,19 @@ unset CLEAT_TEST_POSTGRES CLEAT_TEST_MYSQL CLEAT_TEST_MSSQL CLEAT_TEST_DB
 cd "$(git rev-parse --show-toplevel)" || exit 2
 out=$(mktemp -d "${TMPDIR:-/tmp}/stub-tier-XXXXXX") || exit 2
 stubpid=""
-trap '[ -n "$stubpid" ] && kill "$stubpid" 2>/dev/null; rm -rf "$out"' EXIT
+# main runs in a pipeline subshell, so a variable it sets is invisible here; the
+# worker's pid goes through a file, and the trap stops it and waits for it to exit
+# before the scratch directory it writes to is deleted.
+cleanup() {
+  if [ -s "$out/stub.pid" ]; then
+    local p; p=$(cat "$out/stub.pid")
+    kill "$p" 2>/dev/null
+    for _ in $(seq 1 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    kill -9 "$p" 2>/dev/null
+  fi
+  rm -rf "$out"
+}
+trap cleanup EXIT
 
 main() {
   echo "[CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=unset CLEAT_TEST_*=unset tree=$(git rev-parse --short HEAD)]"
@@ -124,6 +136,7 @@ PYEOF
   printf 'Authorization: Bearer %s\n' "$(cat "$out/key")" >"$out/auth.hdr"; chmod 600 "$out/auth.hdr"
   "$out/stub-worker" --driver=stub --db="$dd" --api-addr=127.0.0.1:0 2>"$out/stub.log" &
   stubpid=$!
+  echo "$stubpid" >"$out/stub.pid"
   local addr=""
   for _ in $(seq 1 100); do
     addr=$(python3 -I -c '
@@ -181,7 +194,7 @@ PYEOF
     if [ "$crc" = 2 ]; then echo "UNMEASURED: capability-check could not measure $g"; echo 2 >"$out/rc"; return; fi
   done
   case " $failed " in *" C6 "*) ;; *) echo "PASS C6 [route answered 200; no capability-check exited 2; exit 1 is a finding about the stub, recorded in the findings document]" ;; esac
-  kill "$stubpid" 2>/dev/null; stubpid=""
+  kill "$stubpid" 2>/dev/null; stubpid=""; rm -f "$out/stub.pid"
   if [ -n "$failed" ]; then echo "RESULT: INCOMPLETE - $failed" >"$out/result"; echo 1 >"$out/rc"; else echo "RESULT: COMPLETE" >"$out/result"; echo 0 >"$out/rc"; fi
 }
 

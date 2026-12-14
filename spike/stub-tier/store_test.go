@@ -254,7 +254,32 @@ func TestLargeIntegerInputsAreDistinct(t *testing.T) {
 	if _, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{"n":1}}`), "K2"); !errors.Is(err, errIdemInput) {
 		t.Fatalf("trailing bracket: %v, want %v", err, errIdemInput)
 	}
+	// Fractions: 0.5 and 0.25 are different inputs; 0.5 and 5e-1 are one.
+	if _, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{"price":0.5,"order":"A"}`), "F"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{"price":0.25,"order":"B"}`), "F"); !errors.Is(err, errIdemInput) {
+		t.Fatalf("0.5 then 0.25: %v, want %v", err, errIdemInput)
+	}
+	if res, err := s.startRun(defaultTenantID, "d", "", json.RawMessage(`{"price":5e-1,"order":"A"}`), "F"); err != nil || !res.Replay {
+		t.Fatalf("0.5 then 5e-1: %+v %v, want a replay", res, err)
+	}
 	s2, _, id := suspendedOnSignal(t)
+	if _, err := s2.signal(defaultTenantID, id, "go", `{"n":0.5}`, "FS"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.signal(defaultTenantID, id, "go", `{"n":0.25}`, "FS"); !errors.Is(err, errIdemInput) {
+		t.Fatalf("signal 0.5 then 0.25: %v, want %v", err, errIdemInput)
+	}
+	if rep, err := s2.signal(defaultTenantID, id, "go", `{"n":5e-1}`, "FS"); err != nil || !rep {
+		t.Fatalf("signal 0.5 then 5e-1: %v %v, want a replay", rep, err)
+	}
+	if _, err := s2.signal(defaultTenantID, id, "go", `p`, "RJ"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.signal(defaultTenantID, id, "go", `{"Raw":"p"}`, "RJ"); !errors.Is(err, errIdemInput) {
+		t.Fatalf("raw p then {\"Raw\":\"p\"}: %v, want %v", err, errIdemInput)
+	}
 	if _, err := s2.signal(defaultTenantID, id, "go", `p`, "R"); err != nil {
 		t.Fatal(err)
 	}

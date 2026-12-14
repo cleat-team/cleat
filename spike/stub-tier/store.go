@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -366,14 +367,60 @@ var (
 
 // canonicalDigest hashes decoded-then-re-encoded JSON, so key order and
 // whitespace do not count as a changed input.
-func canonicalDigest(parts ...any) string {
+func canonicalDigest(parts ...any) (string, error) {
 	h := sha256.New()
 	for _, p := range parts {
-		b, _ := json.Marshal(p)
-		h.Write(b)
+		// The raw-or-JSON discriminator is a byte outside any JSON value, so
+		// raw text p and the JSON object {"Raw":"p"} cannot share a digest.
+		if rt, ok := p.(rawText); ok {
+			h.Write([]byte{'R'})
+			h.Write([]byte(rt.Raw))
+		} else {
+			b, err := json.Marshal(p)
+			if err != nil {
+				return "", fmt.Errorf("stub: cannot canonicalise input: %w", err)
+			}
+			h.Write([]byte{'J'})
+			h.Write(b)
+		}
 		h.Write([]byte{0})
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// canonicalNumber spells an exact rational, which always comes from a decimal
+// literal and so has a denominator 2^a*5^b, as a valid JSON number.
+func canonicalNumber(r *big.Rat) string {
+	den := new(big.Int).Set(r.Denom())
+	a, b := 0, 0
+	two, five, zero := big.NewInt(2), big.NewInt(5), new(big.Int)
+	m := new(big.Int)
+	for {
+		q, rem := new(big.Int).QuoRem(den, two, m)
+		if rem.Cmp(zero) != 0 {
+			break
+		}
+		den, a = q, a+1
+	}
+	for {
+		q, rem := new(big.Int).QuoRem(den, five, m)
+		if rem.Cmp(zero) != 0 {
+			break
+		}
+		den, b = q, b+1
+	}
+	n := a
+	if b > n {
+		n = b
+	}
+	s := r.FloatString(n)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	}
+	if s == "-0" {
+		s = "0"
+	}
+	return s
 }
 
 // rawText marks a payload that is not JSON, so the bytes p and the JSON text
@@ -403,7 +450,7 @@ func normNumbers(v any) any {
 	switch x := v.(type) {
 	case json.Number:
 		if r, ok := new(big.Rat).SetString(string(x)); ok {
-			return json.Number(r.RatString())
+			return json.Number(canonicalNumber(r))
 		}
 		return x
 	case map[string]any:
@@ -447,7 +494,10 @@ func (s *store) startRun(tenant, name, entry string, input json.RawMessage, idem
 				return nil, fmt.Errorf("%w: %v", errAmbiguous, def.Entries)
 			}
 		}
-		digest := canonicalDigest(decodeJSON(input), chosen)
+		digest, derr := canonicalDigest(decodeJSON(input), chosen)
+		if derr != nil {
+			return nil, derr
+		}
 		if idemKey != "" {
 			if prev, ok := s.startIdm[tenant+"\x00"+idemKey]; ok {
 				if prev.DefName != name {
@@ -482,7 +532,10 @@ func (s *store) signal(tenant, runID, name, payload, idemKey string) (replay boo
 		if run == nil || run.Tenant != tenant {
 			return nil, errRunNotFound
 		}
-		digest := canonicalDigest(runID, name, decodeJSON([]byte(payload)))
+		digest, derr := canonicalDigest(runID, name, decodeJSON([]byte(payload)))
+		if derr != nil {
+			return nil, derr
+		}
 		if idemKey != "" {
 			if prev, ok := s.sigIdm[tenant+"\x00"+idemKey]; ok {
 				if prev.Digest != digest {
