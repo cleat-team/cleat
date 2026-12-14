@@ -62,6 +62,8 @@ func main() {
 	flag.StringVar(&buildTenantID, "tenant", "", "tenant UUID for build-time child-version resolution and for `deploy` (default: zero UUID for single-tenant)")
 	flag.StringVar(&dbCredProviderName, "db-credential-provider", "env", "DB credential provider: env, vault, or aws-secrets-manager")
 	flag.StringVar(&dbCredPath, "db-credential-path", "", "Path/name for credential provider (vault path or AWS secret name)")
+	flag.StringVar(&workerURLFlag, "worker-url", "", "base URL of a cleat-worker's HTTP API (or set CLEAT_API); build, versions and schedule use it. Must come BEFORE the subcommand")
+	flag.StringVar(&workerAPIAddrFlag, "api-addr", "", "alias of --worker-url, in this position only (`cleat run --api-addr` is run's own listen address)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: cleat <build|vet|deploy|versions|rollback|dev|schedule|run|dag|plugin|lock|init|setup-wasmtime|capability-check|conformance-report|version> [flags] <args>\n")
 		fmt.Fprintf(os.Stderr, "  cleat build [-o <dir>] [--target <target>] <package>\n")
@@ -84,13 +86,26 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  cleat version\n")
 		fmt.Fprintf(os.Stderr, "Common flags:\n")
 		fmt.Fprintf(os.Stderr, "  --db <connstr>  PostgreSQL connection string\n")
+		fmt.Fprintf(os.Stderr, "  --worker-url <url> a worker's HTTP API (alias --api-addr, or CLEAT_API) for build,\n")
+		fmt.Fprintf(os.Stderr, "                  versions and schedule; must come BEFORE the subcommand\n")
 		fmt.Fprintf(os.Stderr, "  --tenant <uuid> tenant for deploy and build-time resolution;\n")
 		fmt.Fprintf(os.Stderr, "                  must come BEFORE the subcommand\n")
 		fmt.Fprintf(os.Stderr, "Example: cleat build -o ./out ./testdata/basic/\n")
 	}
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) { explicitGlobalFlags[f.Name] = true })
 
 	args := flag.Args()
+	if explicitGlobalFlags["worker-url"] && explicitGlobalFlags["api-addr"] {
+		fmt.Fprintf(os.Stderr, "Error: --worker-url and --api-addr are the same setting; pass one\n")
+		os.Exit(1)
+	}
+	if len(args) >= 1 {
+		if err := refuseUnhonouredWorkerFlag(args[0], explicitGlobalFlags); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	// init doesn't require a second argument (pattern)
 	if len(args) >= 1 && args[0] == "init" {
 		runInit(flag.Args()[1:])
@@ -158,7 +173,7 @@ func main() {
 		fs.StringVar(&target, "target", "go", "compilation target: go (standard Go, default), rust, java, python, ts or csharp (tier 2: see tiers.yaml for what is claimed). csharp builds a project directory or .csproj in a pinned linux docker container (amd64, or arm64 natively on an arm64 host)")
 		fs.StringVar(&entry, "entry", "", "entry point in 'file.py:func_name' format (for Python target) or 'file.ts:entry_name[,entry_name]' (for the ts target)")
 		fs.StringVar(&runtime, "runtime", "", "WASM runtime: wasmtime, wazero (default: the component, as for wasmtime)")
-		fs.StringVar(&buildChannel, "channel", "", "child version resolution channel: stable, latest, canary, or custom tag name")
+		fs.StringVar(&buildChannel, "channel", "", "child version resolution channel: stable, latest, canary, or custom tag name (default stable when a target, --db or --worker-url, is set, else latest)")
 		fs.BoolVar(&allowUnmeasuredComponentizePy, "allow-unmeasured-componentize-py", false, "python target only: build even when the installed componentize-py is not 0.25.1, the version the Python SDK was measured on (a build with another version is refused, because a standard-library module can be missing only when the workflow runs); CLEAT_ALLOW_UNMEASURED_COMPONENTIZE_PY=1 does the same")
 		fs.BoolVar(&jsonOut, "json", false, "output diagnostics as JSON")
 		fs.BoolVar(&diffOut, "diff", false, "output unified diff of each file before and after transformation")
@@ -176,10 +191,18 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
-		// Default channel: when --db is provided, default to "stable".
-		// When no --db, default to "latest" (current behavior, backwards compatible).
+		// Selected once, and even a childless build fails on an explicit contradiction
+		// (an empty --worker-url, --db with --worker-url).
+		bt, btErr := selectTarget(globalTargetInputs(), os.Stderr)
+		if btErr != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", btErr)
+			os.Exit(1)
+		}
+		buildTarget = &bt
+		// Default channel: when a target (--db or --worker-url) is set, default to "stable".
+		// With no target, default to "latest" (current behavior, backwards compatible).
 		if buildChannel == "" {
-			if dbConnStr != "" || os.Getenv("CLEAT_DATABASE_URL") != "" {
+			if bt.Kind != targetNone {
 				buildChannel = "stable"
 			} else {
 				buildChannel = "latest"
@@ -246,6 +269,9 @@ func main() {
 	case "deploy":
 		runDeploy(flag.Args()[1:])
 	case "versions":
+		if err := refuseMisplacedFlagName(args[1]); err != nil {
+			exitErr(err)
+		}
 		runVersions(args[1])
 	case "rollback":
 		// `rollback --clear <name>` removes the pin and returns the workflow
@@ -2254,6 +2280,22 @@ func getDBConnStr() string {
 // cleat_app AND cannot leak under a connection RLS does not apply to --
 // matching both existing siblings instead of neither.
 func runVersions(name string) {
+	switch t := selectCommandTarget(); t.Kind {
+	case targetWorker:
+		c, err := workerClientFor(t, os.Stderr)
+		if err != nil {
+			exitErr(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := versionsOverWorker(ctx, c, name, os.Stdout); err != nil {
+			exitErr(err)
+		}
+		return
+	case targetNone:
+		fmt.Fprintf(os.Stderr, "Error: %s\n", noTargetMessage)
+		os.Exit(1)
+	}
 	connStr := getDBConnStr()
 	if connStr == "" {
 		fmt.Fprintf(os.Stderr, "Error: --db flag or CLEAT_DATABASE_URL is required\n")
@@ -2344,6 +2386,7 @@ func runVersions(name string) {
 // class of surprise this command was fixed for. `deploy` warns when a pin
 // exists instead.
 func runRollback(name string, version int) {
+	refuseRollbackOnWorker("cleat rollback")
 	db := openRollbackDB()
 	defer db.Close()
 
@@ -2425,6 +2468,7 @@ func runRollback(name string, version int) {
 
 // runRollbackClear removes the pin, returning the workflow to latest-wins.
 func runRollbackClear(name string) {
+	refuseRollbackOnWorker("cleat rollback --clear")
 	db := openRollbackDB()
 	defer db.Close()
 
@@ -2504,27 +2548,23 @@ func runSchedule(args []string) {
 
 	subCmd := args[0]
 	remainder := args[1:]
-
-	connStr := getDBConnStr()
-	if connStr == "" {
-		fmt.Fprintf(os.Stderr, "Error: --db flag or CLEAT_DATABASE_URL is required\n")
-		os.Exit(1)
-	}
-
-	db, err := openPostgresDB(connStr)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error connecting to database: %v\nCheck that CLEAT_DATABASE_URL is correct and the database is running.\n", err)
-		os.Exit(1)
-	}
-	defer db.Close()
-
-	if err := db.Ping(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error pinging database: %v\nCheck that CLEAT_DATABASE_URL is correct and the database is running.\n", err)
-		os.Exit(1)
-	}
-
-	store := engine.NewPostgresStore(db)
 	ctx := context.Background()
+
+	// The target is selected after subcommand and flag parsing, so a usage error
+	// needs none. backend is set by the first branch that needs it.
+	var backend scheduleBackend
+	openBackend := func() scheduleBackend {
+		if backend != nil {
+			return backend
+		}
+		backend = openScheduleBackend()
+		return backend
+	}
+	defer func() {
+		if c, ok := backend.(io.Closer); ok {
+			c.Close()
+		}
+	}()
 
 	switch subCmd {
 	case "add":
@@ -2576,6 +2616,11 @@ func runSchedule(args []string) {
 			os.Exit(1)
 		}
 
+		if !json.Valid([]byte(*inputJSON)) {
+			fmt.Fprintf(os.Stderr, "Error: --input is not valid JSON\n")
+			os.Exit(1)
+		}
+
 		loc, _ := engine.LoadScheduleLocation(*timezone)
 		nextRun := engine.NextCronTimeIn(*cronExpr, time.Now(), loc)
 		sch := engine.Schedule{
@@ -2592,7 +2637,7 @@ func runSchedule(args []string) {
 			OverlapPolicy: *overlap,
 		}
 
-		if err := store.CreateSchedule(ctx, sch); err != nil {
+		if err := openBackend().Create(ctx, sch); err != nil {
 			fmt.Fprintf(os.Stderr, "Error creating schedule: %v\n", err)
 			os.Exit(1)
 		}
@@ -2600,7 +2645,7 @@ func runSchedule(args []string) {
 			name, *defName, *cronExpr, loc, nextRun.In(loc).Format(time.RFC3339))
 
 	case "list":
-		schedules, err := store.ListSchedules(ctx)
+		schedules, err := openBackend().List(ctx)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error listing schedules: %v\n", err)
 			os.Exit(1)
@@ -2609,25 +2654,13 @@ func runSchedule(args []string) {
 			fmt.Println("No schedules found.")
 			return
 		}
-		// NEXT RUN is rendered in the schedule's own zone, and TIMEZONE is
-		// shown next to it. A next-run time printed in UTC beside a cron
-		// expression written for America/New_York is the operator-facing
-		// version of the bug the timezone column fixes: both are correct and
-		// they do not look like they agree.
-		fmt.Printf("%-20s %-20s %-20s %-7s %-20s %s\n", "NAME", "DEFINITION", "CRON", "ENABLED", "TIMEZONE", "NEXT RUN")
-		for _, sch := range schedules {
-			// The ENABLED column stays yes/no: this is operator-facing text,
-			// not the API surface cleat#1702 changed. The instant a schedule
-			// was retired is in disabled_at, which `GET /api/schedules`
-			// returns; a fixed-width table column is not the place for it.
-			enabled := "no"
-			if !sch.Disabled() {
-				enabled = "yes"
+		printScheduleTable(os.Stdout, schedules)
+		if _, onWorker := backend.(*workerScheduleBackend); onWorker {
+			for _, sch := range schedules {
+				if strings.Contains(sch.Name, "/") {
+					fmt.Fprintf(os.Stderr, "note: schedule %q cannot be enabled, disabled or deleted through the worker: its name contains '/' (#%d); use --db\n", sch.Name, issueSlashNames)
+				}
 			}
-			loc, _ := engine.LoadScheduleLocation(sch.Timezone)
-			fmt.Printf("%-20s %-20s %-20s %-7s %-20s %s\n",
-				sch.Name, sch.DefName, sch.CronExpression, enabled, loc,
-				sch.NextRunAt.In(loc).Format(time.RFC3339))
 		}
 
 	case "delete":
@@ -2635,7 +2668,7 @@ func runSchedule(args []string) {
 			fmt.Fprintf(os.Stderr, "Usage: cleat schedule delete <name>\n")
 			os.Exit(1)
 		}
-		if err := store.DeleteSchedule(ctx, remainder[0]); err != nil {
+		if err := openBackend().Delete(ctx, remainder[0]); err != nil {
 			fmt.Fprintf(os.Stderr, "Error deleting schedule: %v\n", err)
 			os.Exit(1)
 		}
@@ -2646,7 +2679,7 @@ func runSchedule(args []string) {
 			fmt.Fprintf(os.Stderr, "Usage: cleat schedule enable <name>\n")
 			os.Exit(1)
 		}
-		if err := store.SetScheduleEnabled(ctx, remainder[0], true); err != nil {
+		if err := openBackend().SetEnabled(ctx, remainder[0], true); err != nil {
 			fmt.Fprintf(os.Stderr, "Error enabling schedule: %v\n", err)
 			os.Exit(1)
 		}
@@ -2657,7 +2690,7 @@ func runSchedule(args []string) {
 			fmt.Fprintf(os.Stderr, "Usage: cleat schedule disable <name>\n")
 			os.Exit(1)
 		}
-		if err := store.SetScheduleEnabled(ctx, remainder[0], false); err != nil {
+		if err := openBackend().SetEnabled(ctx, remainder[0], false); err != nil {
 			fmt.Fprintf(os.Stderr, "Error disabling schedule: %v\n", err)
 			os.Exit(1)
 		}
@@ -2692,108 +2725,6 @@ func formatSize(n int64) string {
 	default:
 		return fmt.Sprintf("%d B", n)
 	}
-}
-
-// resolveBuildChildVersions resolves child workflow versions for a build.
-// Priority: 1) --db flag / CLEAT_DATABASE_URL (creates a tenant-scoped store,
-// resolves via store methods, writes lock file), 2) existing cleat.lock file,
-// 3) warn and return nil (dynamic runtime resolution).
-//
-// When a DB connection is available, resolution goes through the store's
-// tenant-aware methods (ResolveLatestVersion, ResolveVersionByTag) rather than
-// raw SQL. This ensures proper tenant isolation — the --tenant flag (or
-// CLEAT_TENANT_ID env var) scopes all queries to the correct tenant.
-func resolveBuildChildVersions(children map[string]bool, channel string, jsonOut bool) map[string]int {
-	connStr := dbConnStr
-	if connStr == "" {
-		connStr = os.Getenv("CLEAT_DATABASE_URL")
-	}
-	tenantID := buildTenantID
-	if tenantID == "" {
-		tenantID = os.Getenv("CLEAT_TENANT_ID")
-	}
-	if tenantID == "" {
-		tenantID = engine.DefaultTenantUUID
-	}
-
-	// With nothing to resolve (a frozen build whose own package starts no
-	// child) the database branch would write an EMPTY lock over the one the
-	// imported packages' children are pinned by. Fall through to read it.
-	if connStr != "" && len(children) > 0 {
-		db, err := openPostgresDB(connStr)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: cannot connect to database: %v\n", err)
-			os.Exit(1)
-		}
-		defer db.Close()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		// Use the tenant-scoped store so all queries are isolated.
-		store := engine.NewPostgresStore(db).WithTenant(tenantID)
-
-		resolved, err := resolveChildVersionsFromStore(ctx, store, children, channel)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: resolving child workflow versions: %v\n", err)
-			os.Exit(1)
-		}
-
-		// Write lock file for reproducible builds without DB access.
-		//
-		// MERGED INTO THE LOCK THAT IS THERE, NOT WRITTEN FROM THE SCAN ALONE
-		// (cleat#3508). The scan reads only this workflow's own package, so a
-		// child started from an imported package is in the lock only because
-		// someone added it by hand. Writing the lock from the scan dropped that
-		// entry whenever the own package had a nameable child, and dropped it
-		// from the build's pins as well, which under --channel frozen is the
-		// child silently resolving to MAX(version) at run time.
-		var existing *wasm.LockFile
-		if lf, err := wasm.ReadLockFile("."); err == nil && (lf.Version == wasm.LockFileVersion || lf.Version == 1) {
-			existing = lf
-		}
-		entries, kept := mergeLockEntries(existing, resolved)
-		if len(kept) > 0 {
-			logBuildProgress("  Kept %d %s entr%s the scan did not find: %s\n",
-				len(kept), wasm.LockFileName, map[bool]string{true: "y", false: "ies"}[len(kept) == 1], strings.Join(kept, ", "))
-			for _, name := range kept {
-				resolved[name] = entries[name].Version
-			}
-		}
-		lf := &wasm.LockFile{
-			Version: wasm.LockFileVersion,
-			Policy:  channel,
-			Entries: entries,
-		}
-		if err := wasm.WriteLockFile(".", lf); err != nil {
-			logBuildProgress("  Warning: could not write %s: %v\n", wasm.LockFileName, err)
-		} else if !jsonOut {
-			fmt.Printf("  Wrote %s (%d child workflow version(s))\n", wasm.LockFileName, len(entries))
-		}
-		return resolved
-	}
-
-	// No DB connection: try existing lock file (v1 or v2).
-	if lf, err := wasm.ReadLockFile("."); err == nil && (lf.Version == wasm.LockFileVersion || lf.Version == 1) {
-		result := make(map[string]int, len(lf.Entries))
-		for name, entry := range lf.Entries {
-			result[name] = entry.Version
-		}
-		if !jsonOut {
-			fmt.Printf("  Read %s (%d child workflow version(s))\n", wasm.LockFileName, len(result))
-		}
-		return result
-	}
-
-	if len(children) == 0 {
-		// Only a frozen build gets here with nothing found. Say what the scan
-		// cannot see rather than imply it found children it could not pin.
-		logBuildProgress("  Warning: --channel frozen found no child workflow in this package and there is no %s. "+
-			"A child started from an imported package is not visible to the build and will NOT be pinned.\n", wasm.LockFileName)
-		return nil
-	}
-	logBuildProgress("  Warning: no %s and no --db flag. Child workflow versions will be resolved dynamically at runtime.\n", wasm.LockFileName)
-	return nil
 }
 
 // mergeLockEntries returns the lock entries to write: every resolved child, at
