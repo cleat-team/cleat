@@ -8,8 +8,8 @@ func Run(h cleat.HostCalls, input string) (string, error) {
 		return "", err
 	}
 	h.SetQueryState("phase", "sleeping")
-	// Leave margin inside the worker's default 10-second resident wait window.
-	h.DurableSleepMs(8000)
+	// Pinned at 10s. The held case raises A's --resident-window-floor so this is held.
+	h.DurableSleepMs(10000)
 	if _, err := h.DurableCall("recorder", "B", `{"step":"B"}`); err != nil {
 		return "", err
 	}
