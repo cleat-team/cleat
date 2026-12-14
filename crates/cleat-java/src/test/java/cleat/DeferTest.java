@@ -78,6 +78,24 @@ class DeferTest {
             + "as complete.");
     }
 
+    /**
+     * R1 (ABI.md 2.10c): the GUEST drain stops at the first body that suspends,
+     * so an older body does not run in that segment. The table was taken, so a
+     * second drain has nothing left; the wake replays the registrations.
+     */
+    @Test
+    void theGuestDrainStopsAtASuspendingBody() {
+        boolean[] olderRan = {false};
+        Defer.register(() -> olderRan[0] = true);
+        Defer.register(() -> { throw new SuspendSignal(); });
+
+        assertThrows(SuspendSignal.class, Defer::runDeferred);
+        assertFalse(olderRan[0],
+            "the guest drain continued past a suspending body, so an older body ran "
+            + "while a newer one was still mid-wait (ABI.md 2.10c, R1)");
+        assertEquals(0, Defer.runDeferred(), "the table was not taken");
+    }
+
     /** ...and the host's drain must NOT let it out: a workflow reached that way
      * is already dead and has no segment left to suspend, so an escaping signal
      * would turn the host's cleanup call into a trap. */
