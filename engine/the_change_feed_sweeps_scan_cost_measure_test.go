@@ -129,9 +129,14 @@ type sweepPlanFacts struct {
 	// bitmap heap with recheck. On those it is the visible rows the scan nodes examined. Two limits: a tuple rejected as
 	// invisible (dead, or not yet visible) appears in no EXPLAIN counter, so it is not counted; and "Subquery Scan",
 	// "CTE Scan" and "Function Scan" match the name rule but read no heap, so a plan containing one is outside the
-	// definition. A parallel node's per-loop rows are rounded averages, so the value is exact to +-loops.
+	// definition: explainAnalyze refuses such a plan (OutsideDefinition) rather than report a number. A parallel node
+	// reports three per-loop averages, each rounded on its own, so the count is APPROXIMATE for it: off by at most
+	// 1.5 x loops per scan node (0.5 x loops from each of rows, removed-by-filter and removed-by-recheck).
 	ScanRows int64
-	RootNode string
+	// OutsideDefinition names the first node whose name matches the scan rule but reads no heap ("Subquery Scan",
+	// "CTE Scan", "Function Scan"); empty when there is none.
+	OutsideDefinition string
+	RootNode          string
 }
 
 func parseSweepPlan(text string) sweepPlanFacts {
@@ -164,6 +169,11 @@ func parseSweepPlan(text string) sweepPlanFacts {
 			if inScan {
 				n, _ := strconv.ParseInt(m[1], 10, 64)
 				f.ScanRows += n * loops
+				for _, bad := range []string{"Subquery Scan", "CTE Scan", "Function Scan"} {
+					if strings.Contains(name, bad) && f.OutsideDefinition == "" {
+						f.OutsideDefinition = name
+					}
+				}
 			}
 			if !rootSeen {
 				rootSeen = true
@@ -256,7 +266,11 @@ func explainAnalyze(t *testing.T, ctx context.Context, conn *sql.Conn, stmt stri
 	if err := rows.Err(); err != nil {
 		t.Fatalf("reading the plan: %v", err)
 	}
-	return parseSweepPlan(b.String())
+	f := parseSweepPlan(b.String())
+	if f.OutsideDefinition != "" {
+		t.Fatalf("UNMEASURED: the plan contains %q, which reads no heap and is outside scan_rows' definition:\n%s", f.OutsideDefinition, f.Text)
+	}
+	return f
 }
 
 // explainEstimate returns the top node's estimated rows and the whole plan as JSON. Used by the binding control: if the
@@ -1337,7 +1351,26 @@ SELECT count(*) FILTER (WHERE prev IS NOT NULL AND changed_at < prev) FROM o`).S
 	return sweepRealShape{low: low, high: high, highEvery: highEvery, rowsPerRun: mode}, sweepXIDBase
 }
 
-// TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects: cleat#5018. See the plan in the PR body.
+// TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects: cleat#5018. Forces a lossy bitmap heap scan on a
+// 300,000-row table (work_mem = 64kB), then a control with room for an exact bitmap (64MB), and checks scan_rows.
+//
+// With matched = rows with k < 200 (what the index matches), selected = rows that also pass id % 2 = 0 (what the query
+// returns), total = table rows, lossy = the plan's "Heap Blocks: lossy=" count:
+//
+//	A1  scan_rows - removed_by_recheck == matched: every row the index matched is counted exactly once, and the
+//	    recheck rejects are the only addition.
+//	A2  scan_rows > matched: the recheck rejects are counted at all (the parser before cleat#5018 returned matched + filter).
+//	A3  removed_by_recheck is inside bounds computed from SQL, independent of the parser. A lossy page is read whole,
+//	    so it contributes at most max_pp rows: upper bound lossy*max_pp. Each lossy page holds at least min_pp rows,
+//	    and the rows that are not rejected by recheck are at most matched, so rejects >= lossy*min_pp - matched. The
+//	    bound used is (lossy-1)*min_pp - matched, which gives one page of slack: min_pp is taken over every page except
+//	    the last, which is partly filled and could hold fewer rows than any other. A red A3 on another image or block
+//	    size means the bound's inputs (min_pp, max_pp, lossy) or the parser disagree; the logged row has all of them.
+//	A4  scan_rows <= total: a scan cannot examine more rows than the table has.
+//	A5  the plan's root rows == selected: the query itself returned the right rows.
+//	A6  (only with CLEAT_FEED_MEASURE_LOSSY_EXACT=1, on the digest-pinned image) exact equality with the number read
+//	    from a captured plan.
+//	C1-C4  the control: exact bitmap (no "lossy="), removed_by_recheck == 0, scan_rows == matched, root rows == selected.
 func TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects(t *testing.T) {
 	if !postgresConfiguredForTest() {
 		t.Skip("no PostgreSQL DSN configured (this file's Environment block): the lossy-bitmap fixture needs a server it may create a scratch database on")

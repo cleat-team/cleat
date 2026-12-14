@@ -333,7 +333,9 @@ tables so a background autovacuum cannot move pages mid-table. READ (`printSeedR
 shapes the harness's self-test covers: seq, parallel seq, index-only, exact bitmap heap, lossy bitmap heap, and parallel
 bitmap heap with recheck. On those it is the visible rows the scan nodes examined. It has two limits. A tuple rejected as
 invisible (dead, or not yet visible) appears in no EXPLAIN counter, so it is not counted. `Subquery Scan`, `CTE Scan` and
-`Function Scan` match the name rule but read no heap, so a plan containing one is outside the definition. A lossy bitmap
+`Function Scan` match the name rule but read no heap, so a plan containing one is outside the definition (the
+harness refuses such a plan). A parallel node reports its per-loop rows, filter removals and recheck removals as three
+independently rounded averages, so for it the count is approximate, off by at most 1.5 × loops per scan node. A lossy bitmap
 heap scan reads every row on a lossy page and rejects some of them by recheck, and until #5018 those rejects were
 missing from the count. MEASURED 2026-12-14 (postgres 16.14, the pinned image, 300,000 rows, `work_mem = '64kB'`,
 `TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects`): `Heap Blocks: exact=600 lossy=3104`,
@@ -344,7 +346,7 @@ no `Rows Removed by Index Recheck` line (`Parallel Seq Scan`, `Parallel Index On
 section 3.1 `Bitmap Heap Scan` rows predate the `scan_rows` field, and this page does not record whether they were
 lossy (no `Heap Blocks` line is on it), so no claim is made either way.
 
-**A run prices every bar it crosses, not only the furthest.** When a case beyond the bar size crosses more than one bar,
+**A run prices every bar it crosses, not only the furthest.** When a case beyond the bar size crosses a bar (one or several, a single crossing included),
 the run derives a crossing size for **each** bar it crosses, from that run's own figures. It labels each one DERIVED, and
 states the actual crossing as UNMEASURED unless a case was run at it. Worked example, #4863's `first_5m` (figures from
 PR #5015's body, MEASURED 2026-12-13):
@@ -353,14 +355,17 @@ PR #5015's body, MEASURED 2026-12-13):
 |---|---|---|---|---|
 | (a) stmt 2 median, 250 ms | 42.4 ms | 554.0 ms (485.8..650.1) | yes, 2.2× | DERIVED about 2.6M rows: 1M + 4M × (250 − 42.4) / (554.0 − 42.4) |
 | (c) stmt 2 hit + read, 50,000 | 25,086 | 125,086 | yes, 2.5× | DERIVED about 2.0M rows: 1M + 4M × (50,000 − 25,086) / (125,086 − 25,086) |
-| (b) transaction, 5 s | not in this table | not given for this run | UNMEASURED | none |
+| (b) transaction, 5 s | 203.2 ms (164.6..245.9) | not given for this run | not crossed at 1M; 5M value not given | UNMEASURED |
 
 PR #5015 priced (c) only. (a) was crossed too, at 2.2×, and was not priced, which is the defect this rule closes. Priced,
-(a) is crossed at a larger table than (c), so (c) is still the first bar reached. With (a) unpriced, that ordering could
-not be stated. The straight line is a chord and the caveat is directional: time grew 13× (42.4 to 554.0 ms) over 5× the
+the interpolated (a) crossing is at a larger table than the interpolated (c) crossing. That orders the two ESTIMATES;
+it is not an observed order of the actual crossings, and with (a) unpriced even that could not be stated. The two
+endpoints are different case shapes (`steady_1m`, a steady 7-day feed; `first_5m`, a 30-day first sweep), so the line
+is not between like cases, as #5015's was not. The straight line is a chord and the caveat is directional: time grew 13× (42.4 to 554.0 ms) over 5× the
 rows, so growth is not linear, and this page's section 3.2 records the same superlinear growth for #4740's run. If the
-curve between the two points is convex, the chord lies above it and reaches 250 ms at a smaller table than the curve
-does, so about 2.6M is probably an **underestimate** of (a)'s crossing size. The buffer counts grew 5× over 5× the rows,
+curve is convex throughout the interval between the two points (the endpoint ratios alone cannot establish that), the
+chord lies above it and reaches 250 ms at a smaller table than the curve
+does, so about 2.6M would then be an **underestimate** of (a)'s crossing size. The buffer counts grew 5× over 5× the rows,
 so (c)'s chord has no such known bias. Both actual crossing sizes are **UNMEASURED**: no case runs between 1M and 5M.
 (b) is not stated for that run, because #5015's body gives no `first_5m` transaction time; section 3.2's 3,748.6 ms is
 #4740's own run, and this paragraph does not mix runs. Pricing a crossing off the bar case decides nothing: the bars are
@@ -373,7 +378,8 @@ first-sweep DELETE and transaction rows, which report a single execution (READ: 
 is read from the **last** repetition, not a median: `EXPLAIN` returns one plan per execution, and the counter is
 near-deterministic, but it is not the same repetition the median time comes from — so §1d's pasted first-repetition
 plan shows a slightly different hit/read split (7,413 / 17,673) from the table's (7,797 / 17,289) with the same total.
-`deleted` is the rows the DELETE removed; `removed_by_filter` is the plan's `Rows Removed by Filter` (loops-corrected).
+`deleted` is the rows the DELETE removed; `removed_by_filter` is the plan's `Rows Removed by Filter` (loops-corrected); `removed_by_recheck` is its
+`Rows Removed by Index Recheck` (loops-corrected, cleat#5018), which `scan_rows` includes.
 Machine load average at the bar case: 3.67, 3.14, 2.85 over 1, 5 and 15 minutes — **a shared machine, so times are not
 comparable across runs**.
 
@@ -505,7 +511,7 @@ scan the build performs does. No migration ships, so these are recorded for whoe
 4. **Skip registration.** `TestTheChangeFeedSweepsScanCost` fails rather than skipping when the DSN is unset. The
    lossy-bitmap fixture (cleat#5018) skips without one, with one skip site that fires before any connection. That site
    is a line in `scripts/skip-baseline.txt` and has no skip-ledger fragment, because no CI job builds the
-   `pgfeedmeasure` tag (coordinator decision, cleat#5018).
+   `pgfeedmeasure` tag (cleat#5018).
 5. **The large first sweeps (`first_1m`, `first_5m`) run one repetition** (§2), and their medians are the single run;
    `first_100k` runs five.
 6. **Both candidate indexes are always measured at the bar case** — there is no env gate; the decision needs them, and
@@ -542,12 +548,26 @@ shape), and `real` is Stage 1's id.
 ```sh
 # the lossy-bitmap fixture (cleat#5018): its own container, because it creates and drops a per-run scratch database
 # (cleat_scanrows_lossy_<pid>_<suffix>) on the server it is given, and compares exactly only on the pinned image.
-CIDFILE=$(mktemp -u); trap 'docker rm -f -v "$(cat "$CIDFILE")"; rm -f "$CIDFILE"' EXIT
-docker run -d --rm --cidfile "$CIDFILE" -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=cleat -p 127.0.0.1::5432 \
-  mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
-CID=$(cat "$CIDFILE")
-until docker exec "$CID" pg_isready -q -U postgres -h 127.0.0.1; do sleep 1; done
-PORT=$(docker port "$CID" 5432/tcp | head -1 | sed 's/.*://')
+# A unique name is chosen BEFORE the container exists, so cleanup can find it even if `docker run` was interrupted after
+# creating it and before anything was recorded. The record (NAME) is kept until removal is verified.
+NAME=cleat-5018-lossy-$$-$RANDOM
+cleanup() {
+  docker rm -f -v "$NAME" >/dev/null 2>&1
+  if docker ps -a --filter "name=^${NAME}$" --format '{{.Names}}' | grep -q .; then
+    echo "CONTAINER NOT REMOVED: $NAME  (remove it by hand: docker rm -f -v $NAME)" >&2
+  fi
+}
+trap cleanup EXIT
+docker run -d --rm --name "$NAME" -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=cleat -p 127.0.0.1::5432 \
+  mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b || exit 1
+# bounded readiness wait: 60 tries, then fail (the trap removes the container)
+ready=0
+for _ in $(seq 60); do
+  docker exec "$NAME" pg_isready -q -U postgres -h 127.0.0.1 && { ready=1; break; }
+  sleep 1
+done
+[ "$ready" = 1 ] || { echo "postgres not ready after 60 s" >&2; exit 1; }
+PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')
 CLEAT_TEST_POSTGRES="postgres://postgres:postgres@127.0.0.1:$PORT/cleat?sslmode=disable" \
 CLEAT_FEED_MEASURE_LOSSY_EXACT=1 \
   go test ./engine/ -tags pgfeedmeasure \
