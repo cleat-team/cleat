@@ -39,7 +39,8 @@ case "${1:-}" in
     echo '"$sha"' > /b/SHA') || { cid=""; git -C "$root" worktree remove --force "$src"; exit 2; }
   echo "container $cid" >>"$created"
   rc=$(docker wait "$cid"); docker logs "$cid" 2>&1 | tail -8; git -C "$root" worktree remove --force "$src"
-  [ "$rc" = 0 ] && ls -l "$RCP_DIR/bin" || { echo "UNMEASURED: build failed ($rc)" >&2; exit 2; }
+  [ "$rc" = 0 ] || { echo "UNMEASURED: build failed ($rc)" >&2; exit 2; }
+  ls -l "$RCP_DIR/bin"
   exit 0 ;;
 esac
 guest=${1:?usage}; n=${2:?N}
