@@ -1,0 +1,4 @@
+---
+section: fixed
+---
+- **A killed TypeScript workflow runs its defers when its work stayed inside native built-ins (cleat#4182).** The guest's QuickJS polled the host's stop request only once per ~10,000 bytecode operations, so a loop of `"x".repeat(1_000_000)`, `JSON.parse`, `sort`, `join`, `split` or a long string comparison reached no poll in 400M fuel, ended on the hard trap, and lost its defers. QuickJS now counts native work and polls on that count, and four long operations poll from inside. Nothing a workflow can observe changes. The one remaining limit is a single native operation that is longer than the kill reserve by itself, which no SDK can interrupt; it is recorded in `packages/cleat-ts/DIVERGENCES.md` (D1). Workflow modules built after this change differ from earlier ones because the guest runtime does.

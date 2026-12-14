@@ -80,6 +80,7 @@
 #include "cleat_native_poll.h"
 #ifdef CLEAT_NATIVE_POLL
 uint32_t cleat_native_ticks;
+int *cleat_sort_abort;
 #endif
 
 #ifndef __GNUC__
@@ -4326,6 +4327,8 @@ static int string_buffer_concat_value_free(StringBuffer *s, JSValue v)
     return res;
 }
 
+static inline __exception int js_poll_native(JSContext *ctx);
+
 static int string_buffer_fill(StringBuffer *s, int c, int count)
 {
     /* XXX: optimize */
@@ -4336,6 +4339,9 @@ static int string_buffer_fill(StringBuffer *s, int c, int count)
     while (count-- > 0) {
         if (string_buffer_putc16(s, c))
             return -1;
+        /* cleat#4182: "x".repeat(1_000_000) is one operation of tens of millions of fuel. */
+        if (js_poll_native(s->ctx))
+            return string_buffer_set_error(s);
     }
     return 0;
 }
@@ -43817,6 +43823,7 @@ static int js_array_cmp_generic(const void *a, const void *b, void *opaque) {
     if (psc->exception)
         return 0;
 
+    CLEAT_CHARGE(64);
     if (js_poll_native(ctx)) {
         psc->exception = 1;
         return 0;
@@ -43916,7 +43923,16 @@ static JSValue js_array_sort(JSContext *ctx, JSValueConst this_val,
         array[pos].pos = i;
         pos++;
     }
+#ifdef CLEAT_NATIVE_POLL
+    {
+        int *cleat_prev_abort = cleat_sort_abort;
+        cleat_sort_abort = &asc.exception;
+        rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
+        cleat_sort_abort = cleat_prev_abort;
+    }
+#else
     rqsort(array, pos, sizeof(*array), js_array_cmp_generic, &asc);
+#endif
     if (asc.exception)
         goto exception;
 
@@ -50368,6 +50384,7 @@ static int js_json_to_str(JSContext *ctx, JSONStringifyContext *jsc,
         goto exception;
     }
 
+    CLEAT_CHARGE(64);
     if (js_poll_native(ctx))
         goto exception;
 

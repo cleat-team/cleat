@@ -571,6 +571,9 @@ static inline uint8_t to_upper_ascii(uint8_t c) {
     return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
 }
 
+#ifdef CLEAT_NATIVE_POLL
+extern int *cleat_sort_abort;
+#endif
 static inline void rqsort(void *base, size_t nmemb, size_t size,
             int (*cmp)(const void *, const void *, void *),
             void *arg);
@@ -1436,6 +1439,12 @@ static inline void rqsort(void *base, size_t nmemb, size_t size, cmp_f cmp, void
     sp++;
 
     while (sp > stack) {
+#ifdef CLEAT_NATIVE_POLL
+        /* cleat#4182: the comparison raised an exception (an interrupt, or a throwing comparator): the rest of the sort
+           is wasted work, and after an interrupt it comes out of the fuel reserved for the unwind. */
+        if (cleat_sort_abort && *cleat_sort_abort)
+            return;
+#endif
         sp--;
         ptr = sp->base;
         nmemb = sp->count;

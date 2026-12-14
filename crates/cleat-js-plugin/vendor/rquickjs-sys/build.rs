@@ -148,6 +148,8 @@ fn main() {
     // cleat#4182: count native work (vendor/rquickjs-sys/CLEAT-PATCH.md). CLEAT_SHIMS_OFF=nativepoll is the control build
     // with the counting compiled out, which is plain QuickJS.
     println!("cargo:rerun-if-env-changed=CLEAT_SHIMS_OFF");
+    // The sources are copied to OUT_DIR and compiled from there, so cargo cannot see an edit to quickjs/ unless told to.
+    println!("cargo:rerun-if-changed=quickjs");
     let shims_off = env::var("CLEAT_SHIMS_OFF").unwrap_or_default();
     if !shims_off.split(',').any(|n| n == "nativepoll") {
         defines.push(("CLEAT_NATIVE_POLL".into(), None));

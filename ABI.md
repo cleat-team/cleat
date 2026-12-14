@@ -662,11 +662,13 @@ already stored for a tenant are not rewritten. A direct SQL write, the engine op
 deadlines and the epoch tick are not checked.
 
 **It is best-effort, and the host does not promise it will be asked.** The margin is sized from the
-longest gap measured between two consecutive polls, but a single operation that burns more budget
-than the margin — a very large `JSON.parse`, or a loop dominated by native string allocation — can
-still reach the hard trap first. Some runtimes never reach a polling point at all in such a loop
-(measured for one in `packages/cleat-ts/DIVERGENCES.md`). An SDK that relies on deferred cleanup
-should poll often enough that its own loops stay well inside the margin.
+longest gap measured between two consecutive polls, but a single native operation that burns more
+budget than the margin by itself can still reach the hard trap first, in every SDK. The TypeScript
+guest used to have a second way to lose its defers, a loop whose work never returned to the
+bytecode loop; since cleat#4182 its QuickJS counts native work and polls on that count, so the
+limit there is the same single operation and nothing else (`packages/cleat-ts/DIVERGENCES.md` D1
+has the measurements). An SDK that relies on deferred cleanup should poll often enough that its
+own loops stay well inside the margin.
 
 **It is answered `0` for the whole of a deferred drain**, so a drain can never be interrupted by
 its own stop bit.

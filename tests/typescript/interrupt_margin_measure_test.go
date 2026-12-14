@@ -34,6 +34,7 @@ package typescript
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,4 +110,65 @@ func firstLine(err error) string {
 		}
 	}
 	return s
+}
+
+// TestMeasureInterruptGapPerShape is the cleat#4182 before/after table: every endless shape the kill test covers, on both
+// arms, with the largest gap between two polls over the WHOLE run (setup included, so a figure is an upper bound on the
+// loop's own gap) and whether the defer ran. Run it once on the shipped plugin and once on the control build:
+//
+//	go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
+//	CLEAT_SHIMS_OFF=nativepoll REBUILD_PLUGIN=1 go test -tags measure ./tests/typescript/ -run TestMeasureInterruptGapPerShape -count=1 -v
+//
+// (rebuild the plugin with REBUILD_PLUGIN=1 afterwards: the control overwrites the shared one). polls=0 means the handler was
+// never called: the gap is censored at the whole run, not zero.
+func TestMeasureInterruptGapPerShape(t *testing.T) {
+	root := needToolchain(t)
+	src := "tests/typescript/testdata/workflows/defer_kill_shapes.ts"
+	var env []string
+	if v := os.Getenv("CLEAT_SHIMS_OFF"); v != "" {
+		env = append(env, "CLEAT_SHIMS_OFF="+v)
+	}
+	res := build(t, root, src, strings.Join(interruptShapes, ","), env...)
+	if res.exit != 0 {
+		t.Fatalf("building %s failed (exit %d):\n%s", src, res.exit, res.output)
+	}
+	wasmBytes, err := os.ReadFile(res.module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shape := range interruptShapes {
+		for _, arm := range []struct {
+			name string
+			opts []engine.WasmtimeOption
+		}{
+			{"fuel", []engine.WasmtimeOption{engine.WithWasmtimeInstructionLimit(400_000_000)}},
+			{"epoch", []engine.WasmtimeOption{engine.WithWasmtimeExecutionTimeout(800 * time.Millisecond)}},
+		} {
+			ctx := context.Background()
+			rt, err := engine.NewRuntime(ctx, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wt, err := engine.NewWasmtimeBackend(ctx, arm.opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caller := &recordingCaller{}
+			e := engine.NewEngine(rt, caller, engine.WithWorkflowID("wf-gap-"+shape), engine.WithDefName(shape), engine.WithDefVersion(1),
+				engine.WithBackends(engine.WasmtimeLanguages, wt))
+			engine.MeasureInterrupt()
+			start := time.Now()
+			_, _, _, _, _, _ = e.Execute(ctx, wasmBytes, shape, []byte(`{}`))
+			elapsed := time.Since(start)
+			polls, gapFuel, gapTime, _, _ := engine.InterruptStats()
+			ran := false
+			for _, op := range caller.snapshot() {
+				if op == "inventory/cleanup" {
+					ran = true
+				}
+			}
+			t.Logf("%-24s %-5s polls=%-6d maxGapFuel=%-10d maxGapTime=%-10s defersRan=%v elapsed=%s", shape, arm.name, polls, gapFuel, gapTime, ran, elapsed.Round(time.Millisecond))
+			_ = rt.Close(ctx)
+		}
+	}
 }

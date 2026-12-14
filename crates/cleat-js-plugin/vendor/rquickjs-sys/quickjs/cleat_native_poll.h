@@ -11,10 +11,13 @@
 #ifdef CLEAT_NATIVE_POLL
 extern uint32_t cleat_native_ticks;
 #ifndef CLEAT_NATIVE_TICK_LIMIT
-#define CLEAT_NATIVE_TICK_LIMIT (1u << 17)
+#define CLEAT_NATIVE_TICK_LIMIT (1u << 12)
 #endif
 #define CLEAT_BYTE_SHIFT 6
 #define CLEAT_TICK() ((void)(cleat_native_ticks++))
+/* A step with no loop of its own (one sort comparison, one JSON.stringify value) is charged a fixed amount: it costs far
+   more fuel than one loop iteration does. */
+#define CLEAT_CHARGE(n) ((void)(cleat_native_ticks += (n)))
 #define CLEAT_OR_NATIVE_DUE || unlikely(cleat_native_ticks >= CLEAT_NATIVE_TICK_LIMIT)
 static inline void cleat_charge_bytes(size_t n) { cleat_native_ticks += (uint32_t)(n >> CLEAT_BYTE_SHIFT); }
 static inline void *cleat_memcpy(void *d, const void *s, size_t n) { cleat_charge_bytes(n); return (memcpy)(d, s, n); }
@@ -31,6 +34,7 @@ static inline void *cleat_memchr(const void *s, int c, size_t n) { cleat_charge_
 #define while(...) while ((CLEAT_TICK(), (__VA_ARGS__)))
 #else
 #define CLEAT_TICK() ((void)0)
+#define CLEAT_CHARGE(n) ((void)0)
 #define CLEAT_OR_NATIVE_DUE
 #endif
 #endif

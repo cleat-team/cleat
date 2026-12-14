@@ -95,10 +95,11 @@ const DefaultWasmtimeDeferBudget = 5 * time.Second
 //
 // IT IS NOT A CEILING, and the margin is a best-effort reserve rather than a guarantee. QuickJS
 // polls its interrupt handler once per ~10,000 BYTECODE operations, while fuel is spent by whatever
-// that operation does, so an operation that spends a lot of wasm fuel in one go widens the gap
-// without bound: a loop of `"x".repeat(10_000)` did not reach a single poll inside a 400M budget
-// (measured 2026-11-17). A guest dominated by that shape still ends on the hard fuel trap, and its
-// defers then do not run. That residue is recorded in packages/cleat-ts/DIVERGENCES.md.
+// that operation does, so an operation that spends a lot of wasm fuel in one go widens the gap. A
+// loop of `"x".repeat(1_000_000)` reached no poll inside a 400M budget (measured 2026-11-17); since
+// cleat#4182 the plugin's QuickJS also polls on native work, so a LOOP of such operations is bounded.
+// One operation longer than the reserve by itself still reaches the hard fuel trap, and its defers
+// then do not run. That residue is recorded in packages/cleat-ts/DIVERGENCES.md.
 //
 // It applies only when fuel is metered at all: with --wasm-instruction-limit 0 (the default) there
 // is no budget to approach and no soft stop to offer.
