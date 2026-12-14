@@ -10,10 +10,10 @@
 # (x86_64 and aarch64), macOS (x86_64 and arm64) and Windows (x86_64).
 # Changing the version: re-measure the README's stdlib tables and the vet PY015 table first, then
 #   curl -s https://pypi.org/pypi/componentize-py/<version>/json   # and list EVERY file's sha256 in `urls`
-componentize-py==0.25.1 \
-    --hash=sha256:65fbc4a94df1de8acf7da50a1f5ed1711230188844e53e6332d99029be4e0afa \
-    --hash=sha256:a556991534cc496207a9d2ca733c4b0f17ed38ef56a8d6b5f1847fdf1225dd1b \
-    --hash=sha256:7b6a87c520358166843af0daa86d2312d7af4cbcbbf1e598951085cf7f2991ca \
-    --hash=sha256:8623cd8cab8453cb0cd8bf03f3c7103420d06f2f3d360186a280a70a1ca5e89f \
-    --hash=sha256:c7fd552fb0849858b0c1e8981543ed5dff4b0cc1597a8ea0bc26a495786dc0c6 \
-    --hash=sha256:e4087e916b06171303f803c8ffdd5f177e2422e87d9bed6ffe55cc41b2248aa8
+componentize-py==0.26.0 \
+    --hash=sha256:17e7cf34a3b8f0e557879f29b972f46e2d8a2106c44ff2f8ddb6a11798612c2a \
+    --hash=sha256:2716383b602e7300a12f778707d84a2802e48c002f9e6350c12dfb48a7713523 \
+    --hash=sha256:6465b9155d879dde3e90411e7350d0c0c7b83175aa16a143056463c45b619b7b \
+    --hash=sha256:ae70fd72d28987d8da3c9063c7efdc443d48d9c657271d0dfda3f8bd2adb97f1 \
+    --hash=sha256:d08c9d84d67288527e424f37e5c2df3a4e2c85d1efbc334b12cf2e794deebfb2 \
+    --hash=sha256:d9d886c6c54328bf0d75ac9bcaa0f03fd99e14e709f30e56ccec61192524df50
