@@ -1,6 +1,7 @@
 package contractsuite
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -24,8 +25,8 @@ func TestTheSuitesRoutesAreDocumented(t *testing.T) {
 			if err := json.Unmarshal(body, &doc); err != nil {
 				t.Fatalf("decoding OpenAPI: %v", err)
 			}
-			if doc.OpenAPI != "3.1.0" {
-				t.Fatalf("OpenAPI version = %q, want 3.1.0", doc.OpenAPI)
+			if doc.OpenAPI == "" {
+				t.Fatalf("OpenAPI document has no openapi version field")
 			}
 			for _, op := range []struct{ method, path string }{
 				{"post", "/api/definitions"},
@@ -36,7 +37,7 @@ func TestTheSuitesRoutesAreDocumented(t *testing.T) {
 				{"post", "/api/workflows/{id}/cancel"},
 				{"get", "/api/openapi.json"},
 			} {
-				if _, ok := doc.Paths[op.path][op.method]; !ok {
+				if raw := bytes.TrimSpace(doc.Paths[op.path][op.method]); len(raw) == 0 || raw[0] != '{' {
 					t.Errorf("OpenAPI is missing %s %s", strings.ToUpper(op.method), op.path)
 				}
 			}

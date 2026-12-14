@@ -15,12 +15,12 @@ func Wait(h cleat.HostCalls, input string) (string, error) {
 			// Holding here keeps the run open after it saw the request, so the stored
 			// request is observable on a run that has not settled (cleat#4883 scenario 10).
 			h.SetQueryState("phase", "cancel_observed")
-			r := h.AwaitSignals([]string{"release"}, 2*time.Minute)
+			r := h.AwaitSignals([]string{"release"}, 20*time.Second)
 			if r.Err != nil {
 				return "", r.Err
 			}
 			if r.TimedOut {
-				return "", errors.New("contractcancel: no release signal within 2m")
+				return "", errors.New("contractcancel: no release signal within 20s")
 			}
 			return `{"cancelled":true}`, nil
 		}
