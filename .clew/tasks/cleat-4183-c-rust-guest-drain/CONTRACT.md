@@ -6,86 +6,153 @@ Base: `develop` with `cleat-4183-a-rule-go-harness` merged. The PR targets `deve
 
 ## What Rust does today, READ from the code (measure it)
 
-`crates/cleat-sdk/src/defer.rs` `run_deferred` runs every body, ignoring each body's `Err`, on both drains. The guest drain (`#[cleat_entry]`, `crates/cleat-macro/src/entry.rs`) therefore continues past a suspending body. The engine lets those calls through (`guestDrainIsExempt`: the drain began before the suspension), so arm G1 is predicted to record `older` too, and arm G2 to run it again: R1 ✗. The host drain (`__cleat_run_deferred`) continues: R2 ✓. That holds unless the Rust host-call wrappers short-circuit once the suspended flag is set, in which case arm H fails as well. Measure; do not assume.
+`crates/cleat-sdk/src/defer.rs` `run_deferred` runs every body, ignoring each body's `Err`, on both drains.
+
+- **Guest drain** (`#[cleat_entry]`, `crates/cleat-macro/src/entry.rs`): it continues past a suspending body. The engine lets those calls through (`guestDrainIsExempt`, because the drain began before the suspension). So arm G1 is predicted to record `older` as well. R1 ✗.
+- **Host drain** (`__cleat_run_deferred`): it continues. R2 ✓. This holds unless the Rust host-call wrappers short-circuit once the suspended flag is set (`crates/cleat-sdk/src/lib.rs` ~l.174 suggests a latch). In that case arm H fails as well. Measure; do not assume.
+
+**What arm G2 does against the unchanged SDK is NOT predicted.** A sleep records no event, so the cleat#4537 duplicate (an await's pending row) does not carry over: the wake may re-run `older`, refuse, or report a replay mismatch. **This child's baseline G1/G2 run is the parent's only measurement of what continuing a guest drain past a sleep does on the wake.** Record it in full: err, suspension, result and ops for both arms, plus the history G1 returned. `cleat-4183-g-record-measured-conformance` writes that record into ABI.md §2.10c's R1 reason. If you cannot produce it, the PR says UNMEASURED and the completion gate is not met.
 
 ## Deliver
 
-1. **`crates/cleat-sdk/src/defer.rs`**: one internal drain, `fn drain(stop_at_suspend: bool) -> i64`. The public `run_deferred()` keeps its signature and becomes the GUEST drain: it **stops after the first body when `crate::is_suspended()` is true**. It checks the flag, not only the `Err`, so a body that discards the error is caught too. `__cleat_run_deferred` calls `drain(false)`. If arm H shows later calls refused, clear the suspended flag before each body in the host drain only, as `cleat-js-plugin`'s `cleat_run_drain` does, and keep the final `clear_suspended()`. Rewrite the doc comments that state "the remaining bodies still run after a suspending one": they become ABI.md §2.10c's two cases. Add unit tests in the module for both drains (a suspending body stops the guest drain, and does not stop the host drain), and keep `a_failing_body_does_not_stop_the_others`.
-2. Check every other caller of `run_deferred` (`git grep -n run_deferred -- '*.rs'`); `cleat-js-plugin` does not drain through it, as read from the code.
-3. **Fixture:** add `defer_suspends_in_drain` to `examples/rust-workflow` (the guest `buildRustWasm` builds), using `?` on each call.
-4. **Test:** `TestRustDeferSuspensionRule` in `engine/rust_defer_suspension_rule_e2e_test.go` (cgo), through `runDeferSuspensionArms`/`assertDeferSuspensionRule`. The `TestRust` prefix is what `e2e-cross-language.yml` selects; confirm it with `-list` against that job's `-run`.
+1. **`crates/cleat-sdk/src/defer.rs`**: one internal drain, `fn drain(stop_at_suspend: bool) -> i64`.
+   - The public `run_deferred()` keeps its signature and becomes the GUEST drain. It **stops after the first body whose result is `Err(CallError::Suspended)`**. That is the trigger as ABI.md §2.10c defines it: the signal reaching the drain loop. A body that discards its own `Err` is O2, outside the rule, so do **not** also stop on `crate::is_suspended()` after such a body.
+   - `__cleat_run_deferred` calls `drain(false)`.
+   - If arm H shows the later calls refused, clear the suspended flag **at the start of each body** in the host drain only, never per call, and keep the final `clear_suspended()`.
+   - Rewrite the doc comments that state "The remaining bodies still run after a suspending one". They become ABI.md §2.10c's two cases, with the justification in the past tense.
+   - Add unit tests in the module for both drains: a body returning `Err(Suspended)` stops the guest drain and does not stop the host drain. Keep `a_failing_body_does_not_stop_the_others`.
+2. Check every other caller of `run_deferred` (`git grep -n run_deferred -- '*.rs'`). As read from the code, `cleat-js-plugin` does not drain through it.
+3. **Fixture:** add `defer_suspends_in_drain` to `examples/rust-workflow` (the guest `buildRustWasm` builds). Use `?` on each call, and return `{"result":"done"}` the Rust SDK's way.
+4. **Test:** `TestRustDeferSuspensionRule` in `engine/rust_defer_suspension_rule_e2e_test.go` (cgo), through `runDeferSuspensionArms`/`assertDeferSuspensionRule`. The `TestRust` prefix is what `e2e-cross-language.yml`'s `E2E_SELECTOR` selects. Confirm it with `-list` against that selector, and meet the completion gate in that job.
 5. `changelog.d/4183-rust-guest-drain-stops.md`. Also check `crates/cleat-sdk/README.md` for a defer sentence that now contradicts the rule.
 
 ## Files
 
-- `crates/cleat-sdk/src/defer.rs` (and `crates/cleat-macro/src/entry.rs` only if the wrapper must change)
+- `crates/cleat-sdk/src/defer.rs` (and `crates/cleat-macro/src/entry.rs`, and the host-call latch in `crates/cleat-sdk/src/lib.rs`, only if the measurement requires a change there)
 - `crates/cleat-sdk/README.md` (only a contradicted sentence)
 - `examples/rust-workflow/` (the fixture entry)
 - `engine/rust_defer_suspension_rule_e2e_test.go` (new)
-- `changelog.d/4183-rust-guest-drain-stops.md`, a skip-ledger fragment if needed
-- **Not:** `ABI.md`, `crates/cleat-js-plugin/`, `engine/defer_suspension_rule_test.go` (read it, do not edit it; a needed change to it is a finding for the PR body), the engine
+- `changelog.d/4183-rust-guest-drain-stops.md`, plus a skip-ledger fragment if needed
+- a CI workflow file, only under the completion gate's terms
+- **Not:** `ABI.md`, `crates/cleat-js-plugin/`, the engine, or `engine/defer_suspension_rule_test.go`. Read that last file but do not edit it; a needed change to it is a finding for the PR body.
 
 ## Coupling
 
 - cleat-4183-a-rule-go-harness: MEDIUM (calls its helper; the edge).
-- cleat-4183-b-typescript-host-drain: LOOSE (see B's contract; the plugin does not drain through `run_deferred`).
+- cleat-4183-b-typescript-host-drain: LOOSE (see B's contract: the plugin does not drain through `run_deferred`).
 - cleat-4183-d, -e, -f: LOOSE (separate files).
-- cleat-4183-g-record-measured-conformance: MEDIUM.
+- cleat-4183-g-record-measured-conformance: MEDIUM (G writes this child's G2 baseline into ABI.md).
 
 ## The rule (decided by the parent; do not re-decide it)
 
 **One rule for every SDK. It depends on WHO runs the drain, because only one of the two drains is ever resumed.**
 
-- **R1 — a drain the GUEST runs** (its own entry wrapper, after the workflow body returned or threw, in an ordinary segment) **stops at the first body that suspends.** No later body runs in that segment, none of their calls reaches the host, and the segment returns the suspension. On resume the replay re-registers the table, the suspending body continues past its wait, and the later bodies run after it: in LIFO order, once each.
-- **R2 — a drain the HOST runs** (`__cleat_run_deferred` on a core module, WIT `run-deferred` on a component: a defer segment, or after a kill) **continues past a body that suspends.** Every later body runs, and its calls reach the host. The suspending body's own work after its wait is not done in any SDK, because nothing resumes a host drain: `cmd/cleat-worker/setup.go` `finishDeferPhase` finalizes the segment whatever it returns.
+### The trigger: what "a body suspends" means
 
-Why, read from the code at `6bb0c9b5` (the reasons are written into ABI.md by `cleat-4183-a-rule-go-harness`):
-- **R1, stop:** continuing records the later bodies' calls after a pending wait, and the next resume runs them again. `engine/a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go` MEASURED that (cleat#4537: ops `[B A]` again on the wake, and the chain broken). Continuing also runs an older body's cleanup while a newer one is still mid-wait, which breaks LIFO.
-- **R2, continue:** stopping consumes cleanup that nothing will run, because the table has already been taken (IMPROVEMENT-PLAN 3.81). The host drain runs under the bounded defer budget (`runGuestDefersAfterSuspend`/`AfterKill`, `DefaultWasmtimeDeferBudget`), so continuing spends more of a budget that is already bounded, not an unbounded one.
-- Python (`run_deferred(propagate_suspend=…)`) and C# (`DeferTable.Drain(propagateSuspend)`) already implement exactly this split, read from the code.
+A defer body **suspends**, for this rule, when one of its calls is answered with a suspension **and the SDK's suspension signal ends the body**. The signal can propagate out of the body: Go's `SuspendSentinel` panic, Java's `SuspendSignal`, Python's `SuspendSentinel`, C#'s suspension exception, a Rust body returning `Err(CallError::Suspended)`, or (in a host drain, after `cleat-4183-b-typescript-host-drain`) TypeScript's `SuspendSignal` rejection. Or the body can never resume: TypeScript's never-settling promise in a guest drain. **The trigger is the signal reaching the drain loop, not the host recording a suspension.** The two can differ, and where they do, the case is outside the rule:
+
+- **O1. A wait that the engine answers with a value inside a drain.** On a component guest (Python, C#), an await on a pending child inside a defer segment, or inside the guest's own drain, is answered with an empty value rather than a stop. That is `engine/component_callbacks.go` `stopAtPendingChildAwait` (cleat#3429), read from the code at `6bb0c9b5`. No signal reaches the drain.
+  - In a **guest** drain, the later bodies then run, and the engine lets their calls through (`guestDrainIsExempt`, because the drain began before the suspension). They are recorded behind the pending await. `engine/a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go` measured them running again on the wake (cleat#4537: ops `[B A]`, the chain broken).
+  - In a **host** drain, the awaiting body itself runs on past its wait.
+  - This is a **known departure from the rule's purpose**, tracked by cleat#4537 and produced by the engine, not by an SDK's drain loop. It is pinned by no fixture here. No conformance cell marks it ✓, and this task does not change it, because the engine is out of scope.
+- **O2. A body that handles its own suspension** (catches the signal, or discards Rust's `Err`). What that body does next is its SDK's existing **in-body** behaviour, and this task leaves it unchanged:
+  - an SDK that latches a suspended state refuses the body's later calls (TypeScript's `guarded()`, and any SDK whose measurement shows a latch);
+  - an SDK that does not latch lets them through.
+
+  **The rule decides only what the drain does BETWEEN bodies.** The R2 residue below is stated for a body that the signal unwinds.
+
+**The engine enforces neither R1 nor R2.** In a host drain `inDeferDrain` exempts every body's calls. In a guest drain that began before the suspension, `guestDrainIsExempt` does. Conformance is each SDK's own, and the fixture is what holds it.
+
+### R1 and R2
+
+- **R1 — a drain the GUEST runs stops at the first body that suspends.** This is the SDK's own entry wrapper, running after the workflow body returned or threw, in an ordinary segment.
+  - No later body runs in that segment, none of their calls reaches the host, and the segment returns the suspension.
+  - On resume, the replay re-registers the table and the suspending body continues past its wait. The later bodies run after it, in LIFO order, once each.
+- **R2 — a drain the HOST runs continues past a body that suspends.** This is `__cleat_run_deferred` on a core module, or WIT `run-deferred` on a component: a defer segment, or after a kill.
+  - Before each later body, the SDK clears any suspended state the earlier body left, so the later body's calls reach the host. The clear is **per body, never per call**, so O2's in-body behaviour is unchanged.
+  - **The R2 residue:** the suspending body's own work after its wait is not done. The signal unwound the body, and nothing resumes a host drain: `cmd/cleat-worker/setup.go` `finishDeferPhase` finalizes the segment whatever it returns.
+
+### Why (read from the code at `6bb0c9b5`)
+
+- **R1, stop.** Continuing does two things:
+  - it records the later bodies' calls behind a wait the suspending body has not finished;
+  - it runs an older body's cleanup while a newer body is still mid-wait. That breaks LIFO, because a defer releases what the one registered before it acquired.
+
+  What the wake does with those calls depends on the wait. For an await on a child, which records a pending row, cleat#4537's test measured the calls running again. That test is evidence for the **mechanism**, through O1; it is not a measurement of this fixture. **A sleep records no event**: `DurableSleep` is served by the clock on replay. So #4537 does not predict the sleep case. **The sleep case is measured by arms G1 and G2 against the Rust SDK before its change.** `cleat-4183-c-rust-guest-drain` records that measurement, and `cleat-4183-g-record-measured-conformance` writes it into ABI.md. Until then, ABI.md says UNMEASURED for it.
+- **R2, continue.** Stopping consumes cleanup that nothing will run, because the table has already been taken (IMPROVEMENT-PLAN 3.81). The drain runs under the bounded defer budget (`runGuestDefersAfterSuspend` and `AfterKill`, `DefaultWasmtimeDeferBudget`). So continuing spends more of a budget that is already bounded, not an unbounded one.
+- **Python and C# already implement this split, read from the code:** `run_deferred(propagate_suspend=…)` in Python and `DeferTable.Drain(propagateSuspend)` in C#.
 
 ## The fixture (identical in every SDK)
 
-Entry point `defer_suspends_in_drain` (spelled in the SDK's own convention; the test names the spelling), input `{}`:
+Entry point `defer_suspends_in_drain`, spelled in the SDK's own convention (the test names the spelling). Input `{}`.
 
-1. register defer **OLDER**: call service `cleanup`, operation `older`, payload `{}`;
-2. register defer **NEWER**: call `cleanup`/`newer_before`, then a durable **sleep of 60000 ms**, then call `cleanup`/`newer_after`;
-3. the body calls `work`/`body`, then returns the string `"done"`.
+1. Register defer **OLDER**: call service `cleanup`, operation `older`, payload `{}`.
+2. Register defer **NEWER**: call `cleanup`/`newer_before`, then a durable **sleep of 60000 ms**, then call `cleanup`/`newer_after`.
+3. The body calls `work`/`body`, then returns the **JSON object `{"result":"done"}`**, in the SDK's idiomatic way. That is either a value the SDK encodes, or a string containing that JSON where the SDK's entry returns text (ABI.md's result contract: "a string containing a JSON-encoded object").
 
-Each call is checked the SDK's idiomatic way (`?` in Rust, an exception elsewhere), so a suspension unwinds the body that saw it.
+Each call is checked in the SDK's idiomatic way (`?` in Rust, `await` in TypeScript, an exception elsewhere), so a suspension unwinds the body that saw it. **No fixture body catches anything.** O2 is not exercised.
 
-**Three arms.** Each uses a fresh recording `ServiceCaller`. "ops" means the operation names that reached it, in order.
+**Three arms.** Each uses a fresh recording `ServiceCaller`. "ops" means the operation names that reached it, in order. "Reason" is the returned `SuspendResult.Reason`. "result" is the entry's result **decoded as JSON and compared as an object, never as bytes**.
 
 | arm | how | expect |
 |---|---|---|
-| **H** host drain | `WithDeferPhase()`, empty history | no error; suspended; ops == `[newer_before, older]` (`body` refused, `newer_after` never reached) |
-| **G1** guest drain, first segment | ordinary `Execute`, empty history | suspended (the sleep); ops == `[body, newer_before]` |
-| **G2** guest drain, wake | `Replay` with G1's returned history, and a clock past the sleep (`WithClock(now+1h)`, or shift the recorded timestamps as `TestPythonDeferRegisteredBeforeASleepDoesNotRunAtTheSuspension` does) | not suspended, result `done`; ops == `[newer_after, older]` |
+| **H** host drain | `WithDeferPhase()`, empty history | `err == nil`; suspended, with Reason `cleat_sleep(60000ms)`; ops == `[newer_before, older]` |
+| **G1** guest drain, first segment | ordinary `Execute`, empty history | `err == nil`; suspended, with Reason `cleat_sleep(60000ms)`; ops == `[body, newer_before]` |
+| **G2** guest drain, wake | `Replay` with G1's returned history, and a clock past the sleep (`WithClock` one hour on, or shifted recorded timestamps as `TestPythonDeferRegisteredBeforeASleepDoesNotRunAtTheSuspension` does) | `err == nil`; not suspended; decoded result == `{"result":"done"}`; ops == `[newer_after, older]` |
 
-Also assert that G1.ops followed by G2.ops is exactly `[body, newer_before, newer_after, older]`, so each call happens once across the two segments.
+Also assert that G1's ops followed by G2's ops are exactly `[body, newer_before, newer_after, older]`, so each call happens once across the two segments.
 
-**Preconditions are reported, never passed.** If G1 does not suspend, the sleep completed and nothing was measured. That is `t.Fatalf("PRECONDITION FAILED (UNMEASURED): …")`, not a pass. Likewise if H's body call was not refused.
+**Why the Reason is asserted.** In arm H the body's own call `work/body` is refused first (the defer phase's `stopBeforeNewWork`), so the execution is already suspended before the drain starts. "Suspended" alone therefore cannot show that NEWER reached its sleep. `DurableSleep` replaces the earlier suspension: `suspendFor` assigns `SuspendError{Reason: "cleat_sleep(60000ms)"}` (`engine/park.go`, `engine/durablecalls.go`, read at `6bb0c9b5`). So the sleep's Reason is the discriminator. If the engine reports it in another field, assert on the field that names the sleep, show the observed value, and say which field in the PR body.
+
+**Observe all three arms, then assert.** The harness runs all three arms and logs each one's full observation before asserting anything. Preconditions go in brackets, for example `[arm=H defer_phase=yes history=0] err=<nil> suspended=true reason=… result=… ops=[…]`. Each departure is then reported with `t.Errorf`, naming the SDK, the arm and the rule (R1 or R2). One red run therefore shows all three arms.
+
+**Preconditions are reported, never passed.** Each of these is `t.Fatalf("PRECONDITION FAILED (UNMEASURED): …")`, not a pass:
+- G1 did not suspend (the sleep completed, so nothing was measured);
+- H's ops contain `body` (the body's call was not refused).
+
+A build failure is not a measurement either.
+
+**The want-lists have one definition.** They are the package-level vars `deferSuspensionWantH`, `deferSuspensionWantG1`, `deferSuspensionWantG2` and `deferSuspensionWantResult`, in `engine/defer_suspension_rule_test.go`. A package that cannot import them (`tests/typescript`, `tests/csharp`) copies them verbatim, with a comment `// keep in sync: engine/defer_suspension_rule_test.go deferSuspensionWant*`. `cleat-4183-g-record-measured-conformance` diffs the copies against the original by content.
 
 Every test that holds the rule has `DeferSuspensionRule` in its name, so `go test -list 'DeferSuspensionRule' <pkg>` finds it.
 
-## Measure before you change
+## Measure before you change: a completion gate, not advice
 
-Run the new test against the **unchanged** SDK first, and keep the output. That red or green run is this SDK's "today", the evidence the parent's acceptance asks for. Put it in the PR body, per arm, as **MEASURED** with the date and the command. If "today" disagrees with the prediction below, the measurement wins: change what the rule needs and say so under Deviations. If the measured behaviour cannot be made to satisfy the rule without an engine change, stop. Report it as a finding rather than changing the engine.
+1. **The first commit is the fixture and the test only, with the SDK unchanged.** Run it locally. If the toolchain is not available locally, **push that commit to the PR before the behaviour change** and let CI run it. CI's log for that commit is then the baseline: the run id, the job name, and each arm's logged observation line. **A local skip is not a baseline, and a behaviour change is not pushed until a baseline exists.** In the PR body, give the baseline per arm as **MEASURED**, with the date and the command or the run id.
+2. **If the baseline disagrees with the prediction, the measurement wins.** Change what the rule needs, and say so under Deviations. If the SDK cannot satisfy the rule without an engine change, stop and report it as a finding. Do not change the engine.
+3. **Completion gate.** The child is not done until, on the PR's final head, its `…DeferSuspensionRule` test is **RUN and PASS, not SKIP, in a named CI job**. Quote the `=== RUN` and `--- PASS` lines from that job's log, and show that `go test -list` with that job's `-run` pattern lists the test.
+   - If no job selects the test, or a job skips it, the owning child closes the gap in its own PR: a selector, a toolchain step, or a skip-ledger fragment for a job where the skip is environmental while another job runs the test. The workflow file then joins its Files list for that purpose only, and it rebases if a sibling touched the same file.
+   - Otherwise it stops and reports BLOCKED. **A child never merges with an unselected or skipped guard recorded as a "finding".**
 
 ## Rules every child follows (CLAUDE.md, "Rules every PR follows")
 
-- **Mutate every new guard** (rule 6). Per arm: the mutation, the test that went red for the reason stated (not a compile error), the restore verified by content (`diff -q`), then the unmutated run green. A mutation that no arm turns red is reported as a finding.
-- **A skip-ledger fragment** (`scripts/skip-ledger.d/`, read its README) for any new test that can skip in a CI job, such as a toolchain that is absent. Confirm with `go test -list` that the CI job's `-run` pattern selects the new test. A test that runs in no job is not a guard.
-- **Changelog:** a `changelog.d/4183-<slug>.md` fragment when the SDK's behaviour changes; otherwise `no-changelog: <reason>` in the PR body.
-- **PR body:** `Refs #4183` on its own line, plus a line `Closes nothing.`; it does not close the issue (check `closingIssuesReferences` after opening). Sections: the rule (a link to ABI.md §2.10c), MEASURED today per arm, the change, the fixture results per arm after the change, mutations, Deviations (or "none"), Not done. Public wording only (rule 4).
-- **Build** with CGO on and `make wasmtime-archive` in the worktree (rule 8). Read fail **and** package-fail counts from `go test -json`, not `ok`. Read skip NAMES.
-- **Safety (parent CONTRACT):** the machine is shared. Never `go clean -cache`/`-modcache` or prune. Never touch the dogfood box, `clew-runner`, or any `ws1-*`/`ws-cleat-*`/`wt*` container. Never read or print a credential. These tests need no database; if one ever does, use ephemeral ports and `docker rm -f -v` on every exit path.
-- **Commits** are signed off by hand (this clone has no hooks), and the trailers are contiguous and last. The PR is READY, not a draft, and is merged by the agent once `mergeStateStatus` is `CLEAN` on two consecutive samples.
+- **Mutate every new guard** (rule 6). Per arm, give:
+  - the mutation;
+  - the test that went red, for the reason stated (not a compile error);
+  - the restore, verified by content (`diff -q`);
+  - the unmutated run, green.
+
+  A mutation that no arm turns red is reported as a finding.
+- **A skip-ledger fragment** (`scripts/skip-ledger.d/`; read its README) for any new test that can skip in a CI job.
+- **Changelog:** a `changelog.d/4183-<slug>.md` fragment when the SDK's behaviour changes. Otherwise, `no-changelog: <reason>` in the PR body.
+- **PR body:**
+  - `Refs #4183` on its own line, plus a line `Closes nothing.` The PR does not close the issue; check `closingIssuesReferences` after opening.
+  - Sections: the rule (a link to ABI.md §2.10c), MEASURED today per arm, the change, the fixture results per arm after the change, the CI job and run that ran the test, mutations, Deviations (or "none"), Not done.
+  - Public wording only (rule 4).
+- **Build** with CGO on, and run `make wasmtime-archive` in the worktree (rule 8). Read the fail **and** package-fail counts from `go test -json`, not `ok`. Read the skip NAMES.
+- **Safety (parent CONTRACT):** the machine is shared.
+  - Never run `go clean -cache`/`-modcache`, and never prune.
+  - Never touch the dogfood box, `clew-runner`, or any `ws1-*`/`ws-cleat-*`/`wt*` container.
+  - Never read or print a credential.
+  - These tests need no database. If one ever does, use ephemeral ports, and `docker rm -f -v` on every exit path.
+- **Commits** are signed off by hand (this clone has no hooks), and the trailers are contiguous and last.
+- **The PR is READY, not a draft.** The agent merges it once `mergeStateStatus` is `CLEAN` on two consecutive samples.
 - **Time:** 180 minutes.
 
 ## Out of scope for every child
 
 - D1 / #4182 (defers lost when the guest never polls).
 - Any other DIVERGENCES row, and `tiers.yaml`.
-- The engine. In particular the `guestDrainIsExempt` exemption (cleat#3429) and its pinned test stay as they are: they serve a guest whose wait returns a value rather than stopping (Python component `await_child`).
-- Completing a sleeping body's post-wait work in a host drain. That is the residue of R2 in every SDK, stated in ABI.md and in each PR's Not done.
+- The engine, including `guestDrainIsExempt` (cleat#3429), `stopAtPendingChildAwait`, and their pinned tests (`TestPythonGuestsOwnDeferDrainSurvivesAPendingChildAwait` and the cleat#4537 test). O1 stays as it is, and is named rather than changed.
+- Completing a sleeping body's post-wait work in a host drain (the R2 residue, in every SDK).
+- Defining or pinning O2 (a body that handles its own suspension).
