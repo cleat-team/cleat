@@ -138,6 +138,7 @@ func callerMemBuf(caller *wasmtime.Caller) ([]byte, *wasmtime.Memory, error) {
 	return buf, mem, nil
 }
 
+// ctxWithMem carries the buffer only. The size for residency is set by the five core-module wait wrappers, because component dispatchers call this function with scratch buffers (cleat#4426).
 func ctxWithMem(ctx context.Context, buf []byte) context.Context {
 	return contextWithRawMemBuf(ctx, buf)
 }

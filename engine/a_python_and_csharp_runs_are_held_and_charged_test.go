@@ -62,6 +62,7 @@ func TestGoPythonAndCSharpAreHeldAndEveryOtherLanguageIsRefused(t *testing.T) {
 // The numbers are the larger measured figure per language (WS-cleat1's and design section 9a's), rounded up; a change to them is a change to a measurement and has to say so here.
 func TestTheChargesAreTheMeasuredFiguresRoundedUp(t *testing.T) {
 	const mib = 1 << 20
+	// "go": 24 is also the fallback charge when no size was read at the wait (a component that declares Go): cleat#4426.
 	for lang, want := range map[string]uint64{"go": 24, "python": 11, "csharp": 59} {
 		if got := defaultResidentInstanceBytes[lang] / mib; got != want {
 			t.Errorf("%s per instance = %d MiB, want %d (Go: the larger measured figure, 19.6 MiB rounded up; Python 9.48 + 1 and C# 57.44 + 1, each rounded up: the figure after the stage-0 probe's churn, 4 MiB chunks, once cleat#4387 and cleat#4386 are in the component)", lang, got, want)

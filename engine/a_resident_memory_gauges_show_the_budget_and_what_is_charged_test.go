@@ -26,6 +26,7 @@ func TestTheResidentMemoryGaugesShowTheBudgetAndWhatIsChargedAndReturnToZero(t *
 
 	held := park(run, context.Background(), timerReq(residentT+5000))
 	awaitArmed(t, clock)
+	// the table's figure: this request carries no measured size, so it is not a core module's measured charge (cleat#4426)
 	want := int(defaultResidentInstanceBytes["go"])
 	if got := residentCounter(t, m, "cleat_resident_memory_charged_bytes"); got != want {
 		t.Errorf("one held Go run is charged %d bytes on the gauge, want %d (the table's figure)", got, want)
