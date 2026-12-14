@@ -471,11 +471,11 @@ deployment tier, which this page calls the *storage tier* ("tier" as defined in
 [the implementation boundary](../design/implementation-boundary.md), not the support tiers of
 `tiers.yaml`). This section names the commands that are meant to stay there.
 
-Rule (cleat#4936): a command a workflow author needs to ship a workflow works on every tier. A
-command that only administers the deployment's database is storage-tier-only. The commands below
-are storage-tier-only. A command with no dialect note runs on PostgreSQL, MySQL and SQL Server. A
-note names the only dialects it runs on, and on any other dialect `cleatctl` refuses before the
-subcommand runs.
+Rule (cleat#4936): a command a workflow author needs to ship a workflow **must work** on every
+tier. A command that only administers the deployment's database is storage-tier-only. The commands
+below are storage-tier-only. A command with no dialect note runs on PostgreSQL, MySQL and SQL
+Server. A note names the only dialects it runs on, and on any other dialect `cleatctl` refuses
+before the subcommand runs.
 
 - `cleatctl quota` — get, set or list a tenant's quota rows.
 - `cleatctl set-tenant-trial` — schedule a tenant for suspension when a trial of N days expires.
@@ -498,7 +498,7 @@ subcommand runs.
 - `cleatctl change-feed` — set the change feed's retention, or reset it (new epoch, empties the feed, keeps the switch).
 - `cleatctl slack` — map, list or unmap Slack workspace-to-tenant mappings.
 - `cleatctl backup` — create, list, update or delete backup configs, request a backup now, or list backup history.
-- `cleatctl revoke-api-key` — revoke an API key by id, hash or stdin, or list keys; a tenant can revoke its own key over HTTP with `DELETE /api/keys/{key_id}`, which covers only the revoke part. (PostgreSQL only)
+- `cleatctl revoke-api-key` — revoke an API key by id, hash or stdin, or list keys. A tenant can list its own keys over HTTP with `GET /api/keys` and revoke one by id with `DELETE /api/keys/{key_id}`; HTTP covers only the tenant's own keys, so cross-tenant listing, listing by hash and stdin input stay storage-tier-only. (PostgreSQL only)
 
 `cleatctl library publish` is author-facing, so it is not on this list. It has no HTTP route yet (cleat#5020).
 
