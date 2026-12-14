@@ -12,7 +12,7 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 
 **What a replay is here.** The guest is re-run from its start on every attempt, in a fresh wasmtime instance, and every journaled host call (`cleat_now`, `cleat_sleep`, `cleat_await_signals`) is answered from the recorded event at the same position. Nothing is kept resident between attempts. That is measured, not assumed: the run's trace (step C5 below) shows the timer run as attempt 1 `suspended` and attempt 2 `done` with 3 recorded events replayed, and the signal run likewise with 1.
 
-**The command.** `spike/stub-tier/run.sh`, from the repository root, on commit `7f83670f` (code tree; this document is the only later difference). It needs CGO and `make wasmtime-archive`, binds `127.0.0.1:0` only, starts no container and touches no database (every `CLEAT_TEST_*` variable is unset by the runner). Exit 0 is complete, 1 a finding, 2 unmeasured.
+**The command.** `spike/stub-tier/run.sh`, from the repository root, on commit `c0b33266` (code tree; this document is the only later difference). It needs CGO and `make wasmtime-archive`, binds `127.0.0.1:0` only, starts no container and touches no database (every `CLEAT_TEST_*` variable is unset by the runner). Exit 0 is complete, 1 a finding, 2 unmeasured.
 
 **Fate.** The spike tree, the suite hook (`tests/contractsuite/stub_tier_test.go` and its three call sites) and the `spike` word in `scripts/check-ci-package-coverage.sh` are deleted by a follow-up change; the source stays reachable through the pull request that added it. This document stays.
 
@@ -21,7 +21,7 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
 `spike/stub-tier/run.sh`, 2026-12-14, `RESULT: COMPLETE`. The only transformation is that an ephemeral API key, if one were printed, is replaced by `<ephemeral-key>`; the runner exits 2 if the key survives in what it printed.
 
 ```
-[CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=unset CLEAT_TEST_*=unset tree=7f83670f]
+[CLEAT_API_KEY=unset CLEAT_API_KEY_FILE=unset CLEAT_TEST_*=unset tree=c0b33266]
 === suite output (verbatim, go test -v; ephemeral keys replaced by <ephemeral-key>) ===
 === RUN   TestACancelledRunReportsCancelled
 === RUN   TestACancelledRunReportsCancelled/stub
@@ -35,14 +35,14 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
     --- SKIP: TestAChildWorkflowCompletes/stub (0.00s)
 === RUN   TestADurableTimerFires
 === RUN   TestADurableTimerFires/stub
---- PASS: TestADurableTimerFires (5.34s)
-    --- PASS: TestADurableTimerFires/stub (5.34s)
+--- PASS: TestADurableTimerFires (4.87s)
+    --- PASS: TestADurableTimerFires/stub (4.87s)
 === RUN   TestAReadOfAnotherTenantsRunIsRefused
 === RUN   TestAReadOfAnotherTenantsRunIsRefused/stub
-    a_a_read_of_another_tenants_run_is_refused_test.go:30: GET /api/workflows/91d5faaf-20c6-4d08-9543-f809bf55d8a2 returned 404: {"detail":"not_found"}
-    a_a_read_of_another_tenants_run_is_refused_test.go:33: POST /api/workflows/tenant-a-4e9591fb41391c60014e0e1a/start returned 404: {"detail":"definition_not_found"}
---- PASS: TestAReadOfAnotherTenantsRunIsRefused (2.32s)
-    --- PASS: TestAReadOfAnotherTenantsRunIsRefused/stub (2.32s)
+    a_a_read_of_another_tenants_run_is_refused_test.go:30: GET /api/workflows/5373340f-1ca8-4efa-a6bc-84eee542ddf5 returned 404: {"detail":"not_found"}
+    a_a_read_of_another_tenants_run_is_refused_test.go:33: POST /api/workflows/tenant-a-1d29314ebde3c056a2435b6a/start returned 404: {"detail":"definition_not_found"}
+--- PASS: TestAReadOfAnotherTenantsRunIsRefused (1.48s)
+    --- PASS: TestAReadOfAnotherTenantsRunIsRefused/stub (1.48s)
 === RUN   TestARedeployOfANewVersionWhileARunIsInFlight
 === RUN   TestARedeployOfANewVersionWhileARunIsInFlight/stub
     a_a_redeploy_of_a_new_version_while_a_run_is_in_flight_test.go:13: stub: UNMEASURED on the stub tier: needs an in-flight run pinned to its version across a redeploy; the stub does not implement version pinning
@@ -50,9 +50,9 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
     --- SKIP: TestARedeployOfANewVersionWhileARunIsInFlight/stub (0.00s)
 === RUN   TestASignalWakesASuspendedWorkflow
 === RUN   TestASignalWakesASuspendedWorkflow/stub
-    a_a_signal_wakes_a_suspended_workflow_test.go:33: GET /api/workflows/0a93b9fd-b2bd-42df-982b-50a789497892/query?key=phase returned 404: {"detail":"query_key_not_found"}
---- PASS: TestASignalWakesASuspendedWorkflow (2.55s)
-    --- PASS: TestASignalWakesASuspendedWorkflow/stub (2.55s)
+    a_a_signal_wakes_a_suspended_workflow_test.go:33: GET /api/workflows/7c16481f-808b-44c3-a7ce-c6279f627771/query?key=phase returned 404: {"detail":"query_key_not_found"}
+--- PASS: TestASignalWakesASuspendedWorkflow (1.42s)
+    --- PASS: TestASignalWakesASuspendedWorkflow/stub (1.42s)
 === RUN   TestAStepErrorSurfacesInTheRunsResult
 === RUN   TestAStepErrorSurfacesInTheRunsResult/stub
     a_a_step_error_surfaces_in_the_runs_result_test.go:16: stub: UNMEASURED on the stub tier: needs service calls through the bench service URL; the stub makes no outbound calls
@@ -65,22 +65,22 @@ A second worker, `spike/stub-tier/`, that serves the HTTP contract the suite in 
     --- SKIP: TestAWorkerKilledMidRunCompletesExactlyOnceElsewhere/stub (0.00s)
 === RUN   TestAnIdempotentRestartReturnsTheSameRun
 === RUN   TestAnIdempotentRestartReturnsTheSameRun/stub
-    a_an_idempotent_restart_returns_the_same_run_test.go:23: POST /api/workflows/contractbasic-6abe965cb0357919baf1aa39/start returned 409: {"detail":"idempotency_key_input_mismatch"}
---- PASS: TestAnIdempotentRestartReturnsTheSameRun (0.93s)
-    --- PASS: TestAnIdempotentRestartReturnsTheSameRun/stub (0.93s)
+    a_an_idempotent_restart_returns_the_same_run_test.go:23: POST /api/workflows/contractbasic-8a0e68e43e38970ec3da392b/start returned 409: {"detail":"idempotency_key_input_mismatch"}
+--- PASS: TestAnIdempotentRestartReturnsTheSameRun (0.57s)
+    --- PASS: TestAnIdempotentRestartReturnsTheSameRun/stub (0.57s)
 === RUN   TestStartWorkflowAndReadItsResult
 === RUN   TestStartWorkflowAndReadItsResult/stub
---- PASS: TestStartWorkflowAndReadItsResult (1.43s)
-    --- PASS: TestStartWorkflowAndReadItsResult/stub (1.43s)
+--- PASS: TestStartWorkflowAndReadItsResult (1.26s)
+    --- PASS: TestStartWorkflowAndReadItsResult/stub (1.26s)
 === RUN   TestTheSuitesRoutesAreDocumented
 === RUN   TestTheSuitesRoutesAreDocumented/stub
     a_the_suites_routes_are_documented_test.go:15: stub: UNMEASURED on the stub tier: needs an OpenAPI document; serving one would claim routes the stub does not serve
 --- PASS: TestTheSuitesRoutesAreDocumented (0.00s)
     --- SKIP: TestTheSuitesRoutesAreDocumented/stub (0.00s)
 === RUN   TestNoEngineImport
---- PASS: TestNoEngineImport (0.34s)
+--- PASS: TestNoEngineImport (0.19s)
 PASS
-ok  	github.com/cleat-team/cleat/tests/contractsuite	20.538s
+ok  	github.com/cleat-team/cleat/tests/contractsuite	16.967s
 === end suite output ===
 PASS C1 [suite_rc=0]
 PASS C2 [test-level fail=0 package-level fail=0 build-failed=0 timeout=no]
@@ -111,12 +111,12 @@ PASS C5 [each of the timer and signal runs: >=2 attempts, first suspended, last 
 {"schema_version":1,"deployment_tier":"stub","implementation":"cleat-stub-tier-spike","registry_version":1,"capabilities":["call.cleat_poll_work","call.cleat_complete","call.cleat_now","call.cleat_sleep","call.cleat_log","call.cleat_await_signals","call.set_query_state","guarantee.idempotency.start-key"],"disabled":[],"unavailable":[],"limits":{"max-body-size":67108864,"max-priority-magnitude":0,"wasm-memory-max-mb":0,"wasm-instance-timeout":"30s","max-queued":0}}
 PASS served-form check [tier=stub served=8 file-form ids=8 R4(ii) union equal=True]
 === R2 non-conforming record (verbatim) ===
-{"time":"2026-12-14T01:12:18.697459-05:00","level":"WARN","msg":"capabilities: non-conforming (R2)","missing":["call.cleat_call","call.cleat_call_retry","call.cleat_call_heartbeat","call.cleat_random","call.cleat_version","call.cleat_min_version","call.cleat_defer","call.cleat_defer_phase","call.cleat_interrupt_requested","call.cleat_poll_cancellation","call.cleat_poll_signal","call.cleat_signal_workflow","call.cleat_continue_as_new","call.cleat_continue_as_new_versioned","call.cleat_child_workflow","call.cleat_child_workflow_with_options","call.cleat_await_child","call.cleat_await_all_children","call.cleat_run_detached","call.cleat_start_detached","call.cleat_register_update_handler","call.cleat_poll_update","call.cleat_complete_update","call.cleat_create_promise","call.cleat_await_promise","call.cleat_resolve_promise","call.cleat_reject_promise","call.cleat_set_scope","call.cleat_get_scope","call.cleat_uuid","call.cleat_acquire_lock","call.cleat_release_lock","call.cleat_side_effect","call.cleat_side_effect_recorded","call.cleat_workflow_id","call.cleat_run_id","call.cleat_send","call.cleat_schedule_invoke","call.cleat_fetch","call.cleat_json_parse","call.cleat_json_stringify","call.plugin_call","call.plugin_call_streaming","call.cleat_await_any_child","call.cleat_poll_child","call.cleat_schedule_cron","call.cleat_delete_cron","call.cleat_list_crons","call.cleat_wait_for_event","call.cleat_wait_for_event_resumable","guarantee.change-feed.cursor-expiry"],"count":51}
+{"time":"2026-12-14T01:14:30.212308-05:00","level":"WARN","msg":"capabilities: non-conforming (R2)","missing":["call.cleat_call","call.cleat_call_retry","call.cleat_call_heartbeat","call.cleat_random","call.cleat_version","call.cleat_min_version","call.cleat_defer","call.cleat_defer_phase","call.cleat_interrupt_requested","call.cleat_poll_cancellation","call.cleat_poll_signal","call.cleat_signal_workflow","call.cleat_continue_as_new","call.cleat_continue_as_new_versioned","call.cleat_child_workflow","call.cleat_child_workflow_with_options","call.cleat_await_child","call.cleat_await_all_children","call.cleat_run_detached","call.cleat_start_detached","call.cleat_register_update_handler","call.cleat_poll_update","call.cleat_complete_update","call.cleat_create_promise","call.cleat_await_promise","call.cleat_resolve_promise","call.cleat_reject_promise","call.cleat_set_scope","call.cleat_get_scope","call.cleat_uuid","call.cleat_acquire_lock","call.cleat_release_lock","call.cleat_side_effect","call.cleat_side_effect_recorded","call.cleat_workflow_id","call.cleat_run_id","call.cleat_send","call.cleat_schedule_invoke","call.cleat_fetch","call.cleat_json_parse","call.cleat_json_stringify","call.plugin_call","call.plugin_call_streaming","call.cleat_await_any_child","call.cleat_poll_child","call.cleat_schedule_cron","call.cleat_delete_cron","call.cleat_list_crons","call.cleat_wait_for_event","call.cleat_wait_for_event_resumable","guarantee.change-feed.cursor-expiry"],"count":51}
 PASS C6a [a wrong key in CLEAT_API_KEY_FILE beats the right key in CLEAT_API_KEY: 401s 0 -> 1]
 === capability-check contractbasic [CLEAT_API_KEY_FILE=unset key=ephemeral] ===
   artefact        form=core  abi_version=1  sha256=802280d442e28c8d0310845830372de22ff093481c115e0bccb540347aabaee9  imports=3 env, 0 support, 17 wasi
   registry        registry_version=1  abi_version=1  (embedded)
-  target          source=worker http://127.0.0.1:50348  registry_version=1
+  target          source=worker http://127.0.0.1:51227  registry_version=1
   known tiers     source=embedded (1 file)
 required (3), one per line:
   required  call.cleat_complete  kind=call  spec=ABI.md#259-cleat_complete-internal--go-wasip1-dispatch-protocol  role=plumbing
@@ -149,7 +149,7 @@ exit status: 1
 === capability-check contracttimer [CLEAT_API_KEY_FILE=unset key=ephemeral] ===
   artefact        form=core  abi_version=1  sha256=4ad290ef4371bbbfa61b7834359db877f3b8c054ea54ee3fbf14e2945708f0d9  imports=8 env, 0 support, 17 wasi
   registry        registry_version=1  abi_version=1  (embedded)
-  target          source=worker http://127.0.0.1:50348  registry_version=1
+  target          source=worker http://127.0.0.1:51227  registry_version=1
   known tiers     source=embedded (1 file)
 required (8), one per line:
   required  call.cleat_complete  kind=call  spec=ABI.md#259-cleat_complete-internal--go-wasip1-dispatch-protocol  role=plumbing
@@ -191,7 +191,7 @@ exit status: 1
 === capability-check contractsignal [CLEAT_API_KEY_FILE=unset key=ephemeral] ===
   artefact        form=core  abi_version=1  sha256=7ca649ec87b45b87819b1b7b134a0c913422ba8f90440e15f88b8af27bd62e43  imports=8 env, 0 support, 17 wasi
   registry        registry_version=1  abi_version=1  (embedded)
-  target          source=worker http://127.0.0.1:50348  registry_version=1
+  target          source=worker http://127.0.0.1:51227  registry_version=1
   known tiers     source=embedded (1 file)
 required (8), one per line:
   required  call.cleat_await_signals  kind=call  spec=ABI.md#213-cleat_await_signals  role=workflow-facing
