@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/cleat-team/cleat/engine"
@@ -39,22 +40,58 @@ func s3Artifact(t *testing.T, name string, version int, digest, createdAt string
 	return m
 }
 
-// s3DSN returns a DSN for this test's database as the given user.
+// s3DSN returns a DSN for this test's database as the given user. It handles both DSN forms
+// the test harness accepts (URL and keyword, engine/testutil/packagedb.go:179): url.Parse
+// reads a keyword DSN as a relative path, so the keyword form is rewritten field by field
+// and a parse error reports no part of the DSN.
 func s3DSN(t *testing.T, db *sql.DB, user *url.Userinfo) string {
 	t.Helper()
 	var dbName string
 	if err := db.QueryRow(`SELECT current_database()`).Scan(&dbName); err != nil {
 		t.Fatalf("current_database: %v", err)
 	}
-	u, err := url.Parse(testutil.PostgresTestDSN())
-	if err != nil {
-		t.Fatalf("parse DSN: %v", err)
+	base := testutil.PostgresTestDSN()
+	if strings.HasPrefix(base, "postgres://") || strings.HasPrefix(base, "postgresql://") {
+		u, err := url.Parse(base)
+		if err != nil {
+			t.Fatalf("parse URL-form DSN: %v", err)
+		}
+		u.Path = "/" + dbName
+		if user != nil {
+			u.User = user
+		}
+		return u.String()
 	}
-	u.Path = "/" + dbName
+	replacements := map[string]string{"dbname": dbName}
 	if user != nil {
-		u.User = user
+		pw, _ := user.Password()
+		replacements["user"] = user.Username()
+		replacements["password"] = pw
 	}
-	return u.String()
+	fields := strings.Fields(base)
+	seen := map[string]bool{}
+	for i, f := range fields {
+		k, _, ok := strings.Cut(f, "=")
+		if !ok {
+			continue
+		}
+		if v, want := replacements[k]; want {
+			fields[i] = k + "=" + quoteDSNValue(v)
+			seen[k] = true
+		}
+	}
+	for _, k := range []string{"dbname", "user", "password"} {
+		if v, want := replacements[k]; want && !seen[k] {
+			fields = append(fields, k+"="+quoteDSNValue(v))
+		}
+	}
+	return strings.Join(fields, " ")
+}
+
+// quoteDSNValue quotes a keyword-DSN (libpq conninfo) value: single quotes with backslash
+// escapes for a backslash or a single quote.
+func quoteDSNValue(v string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'"
 }
 
 func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
@@ -107,7 +144,7 @@ func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
 	})
 
 	t.Run("another tenant's row does not count", func(t *testing.T) {
-		// Known-positive for the tenant scoping of the CTE and the conflict target. The superuser
+		// Known-positive for the tenant scoping of the existence read and the conflict target. The superuser
 		// DSN is not filtered by RLS, so only the statement's own predicates scope the read.
 		const wf = "s3-other-tenant-wf"
 		const other = "11111111-2222-4333-8444-555555555555"
@@ -145,26 +182,32 @@ func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
 			t.Fatal(err)
 		}
 		password := hex.EncodeToString(pw[:])
-		exec := func(q string) {
+		// Report setup failures by operation, never the statement: the CREATE ROLE carries
+		// the generated password. Cleanup failures are reported too, without the statement.
+		exec := func(op, q string) {
 			t.Helper()
 			if _, err := db.Exec(q); err != nil {
-				t.Fatalf("setup %q: %v", q, err)
+				t.Fatalf("setup %s: %v", op, err)
 			}
 		}
-		exec(`CREATE ROLE ` + role + ` LOGIN PASSWORD '` + password + `' NOSUPERUSER NOCREATEDB NOCREATEROLE`)
+		exec("create role", `CREATE ROLE `+role+` LOGIN PASSWORD '`+password+`' NOSUPERUSER NOCREATEDB NOCREATEROLE`)
 		t.Cleanup(func() {
-			_, _ = db.Exec(`DROP OWNED BY ` + role)
-			_, _ = db.Exec(`DROP ROLE IF EXISTS ` + role)
+			if _, err := db.Exec(`DROP OWNED BY ` + role); err != nil {
+				t.Errorf("cleanup: drop owned by %s: %v", role, err)
+			}
+			if _, err := db.Exec(`DROP ROLE IF EXISTS ` + role); err != nil {
+				t.Errorf("cleanup: drop role %s: %v", role, err)
+			}
 		})
-		exec(`GRANT USAGE ON SCHEMA public TO ` + role)
-		exec(`GRANT USAGE ON SCHEMA cleat TO ` + role)
-		exec(`GRANT EXECUTE ON FUNCTION cleat.assert_tenant_set() TO ` + role)
-		exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ` + role)
-		exec(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ` + role)
-		exec(`REVOKE ALL ON workflow_defs FROM ` + role)
-		exec(`GRANT SELECT (tenant_id, name, version, wasm_bytes, library, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, entry_point_schemas) ON workflow_defs TO ` + role)
-		exec(`GRANT INSERT (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas) ON workflow_defs TO ` + role)
-		exec(`GRANT UPDATE (wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, entry_point_schemas) ON workflow_defs TO ` + role)
+		exec("grant usage public", `GRANT USAGE ON SCHEMA public TO `+role)
+		exec("grant usage cleat", `GRANT USAGE ON SCHEMA cleat TO `+role)
+		exec("grant function", `GRANT EXECUTE ON FUNCTION cleat.assert_tenant_set() TO `+role)
+		exec("grant tables", `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO `+role)
+		exec("grant sequences", `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO `+role)
+		exec("revoke all", `REVOKE ALL ON workflow_defs FROM `+role)
+		exec("grant select columns", `GRANT SELECT (tenant_id, name, version, wasm_bytes, library, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, entry_point_schemas) ON workflow_defs TO `+role)
+		exec("grant insert columns", `GRANT INSERT (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas) ON workflow_defs TO `+role)
+		exec("grant update columns", `GRANT UPDATE (wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, entry_point_schemas) ON workflow_defs TO `+role)
 
 		dsn := s3DSN(t, db, url.UserPassword(role, password))
 		const wf = "s3-column-grant-wf"
@@ -233,6 +276,62 @@ func TestThePostgresDeployTargetReportsCreatedThenUpdated(t *testing.T) {
 		}
 		if got := storedBytes(t, wf, tenant); !bytes.Equal(got, a) {
 			t.Fatal("a refused redeploy changed the stored bytes")
+		}
+	})
+
+	t.Run("a trigger that suppresses the write is not an error", func(t *testing.T) {
+		// cleat#4878 S3 review: a BEFORE trigger returning NULL suppresses the row, so a
+		// RETURNING query reads zero rows. The base Exec path committed and exited 0; the
+		// deploy must still succeed, and its created/updated label comes from the read before
+		// the write.
+		const fn = "s3_suppress_writes"
+		const trig = "s3_suppress_writes_trigger"
+		exec := func(op, q string) {
+			t.Helper()
+			if _, err := db.Exec(q); err != nil {
+				t.Fatalf("%s: %v", op, err)
+			}
+		}
+		// Seed the row the update case deploys over before the trigger exists, or the seed
+		// itself would be suppressed.
+		const wfUpdate = "s3-suppressed-update-wf"
+		seed := s3Artifact(t, wfUpdate, 1, "seed", "2026-12-14T00:00:00Z")
+		if _, err := db.Exec(`INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, tenant_id)
+			VALUES ($1, 1, $2, 1, '{}'::jsonb, 1, '{}', 'default', $3)`, wfUpdate, seed, s3Tenant); err != nil {
+			t.Fatalf("UNMEASURED: seeding the row to update: %v", err)
+		}
+		exec("create trigger function", `CREATE OR REPLACE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$`)
+		t.Cleanup(func() {
+			if _, err := db.Exec(`DROP TRIGGER IF EXISTS ` + trig + ` ON workflow_defs`); err != nil {
+				t.Errorf("cleanup: drop trigger: %v", err)
+			}
+			if _, err := db.Exec(`DROP FUNCTION IF EXISTS ` + fn + `()`); err != nil {
+				t.Errorf("cleanup: drop trigger function: %v", err)
+			}
+		})
+		exec("create trigger", `CREATE TRIGGER `+trig+` BEFORE INSERT OR UPDATE ON workflow_defs FOR EACH ROW EXECUTE FUNCTION `+fn+`()`)
+
+		dsn := s3DSN(t, db, nil)
+		const wfInsert = "s3-suppressed-insert-wf"
+		a := s3Artifact(t, wfInsert, 1, "d", "2026-12-14T00:00:00Z")
+		res, err := deploy(t, dsn, wfInsert, s3Tenant, a)
+		if err != nil || res.Outcome != deployCreated || res.Version != 1 {
+			t.Fatalf("suppressed insert: %+v, %v; want created v1 and no error", res, err)
+		}
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM workflow_defs WHERE name = $1`, wfInsert).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("suppressed insert left %d rows, %v; want 0", n, err)
+		}
+
+		// An update the trigger suppresses: the row exists before the write, so the label is
+		// updated and the stored bytes stay the seeded ones.
+		next := s3Artifact(t, wfUpdate, 1, "next", "2026-12-14T01:00:00Z")
+		res, err = deploy(t, dsn, wfUpdate, s3Tenant, next)
+		if err != nil || res.Outcome != deployUpdated || res.Version != 1 {
+			t.Fatalf("suppressed update: %+v, %v; want updated v1 and no error", res, err)
+		}
+		if got := storedBytes(t, wfUpdate, s3Tenant); !bytes.Equal(got, seed) {
+			t.Fatal("a suppressed update changed the stored bytes")
 		}
 	})
 }

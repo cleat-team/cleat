@@ -437,19 +437,21 @@ func TestTheDeployUpsertReadsNoColumnTodaysDeployDoesNot(t *testing.T) {
 			t.Errorf("the upsert names system column %s", sys)
 		}
 	}
-	withBody := regexp.MustCompile(`(?s)WITH prior AS \((.*?)\)\s*INSERT`).FindStringSubmatch(q)
-	if withBody == nil {
-		t.Fatal("no WITH prior AS (...) before the INSERT")
+	if strings.Contains(q, "RETURNING") {
+		t.Error("the upsert uses RETURNING; a BEFORE trigger that suppresses the write returns zero rows, so the created/updated label comes from postgresDeployExistedQuery instead")
 	}
+	// The existence read, before the write, names only the three columns the replacement
+	// check has already read.
 	allowed := map[string]bool{"tenant_id": true, "name": true, "version": true}
-	for _, col := range regexp.MustCompile(`\b(tenant_id|name|version|wasm_bytes|abi_version|plugin_deps|min_version|entry_points|task_queue|max_history_length|entry_point_schemas|library)\b`).FindAllString(withBody[1], -1) {
+	for _, col := range regexp.MustCompile(`\b(tenant_id|name|version|wasm_bytes|abi_version|plugin_deps|min_version|entry_points|task_queue|max_history_length|entry_point_schemas|library)\b`).FindAllString(postgresDeployExistedQuery, -1) {
 		if !allowed[col] {
-			t.Errorf("the CTE reads column %s, which today's deploy does not read before the write", col)
+			t.Errorf("the existence read names column %s, which today's deploy does not read before the write", col)
 		}
 	}
-	tail := q[strings.Index(q, "RETURNING"):]
-	if strings.Contains(tail, "workflow_defs") || regexp.MustCompile(`\b(tenant_id|name|version|wasm_bytes|library)\b`).MatchString(tail) {
-		t.Errorf("RETURNING names a workflow_defs column: %s", tail)
+	for _, sys := range []string{"xmax", "xmin", "ctid", "cmin", "cmax", "tableoid"} {
+		if regexp.MustCompile(`(?i)\b` + sys + `\b`).MatchString(postgresDeployExistedQuery) {
+			t.Errorf("the existence read names system column %s", sys)
+		}
 	}
 	// develop's INSERT ... SET, byte for byte (whitespace-normalised).
 	const develop = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas)
@@ -464,8 +466,7 @@ func TestTheDeployUpsertReadsNoColumnTodaysDeployDoesNot(t *testing.T) {
 		   max_history_length = EXCLUDED.max_history_length,
 		   entry_point_schemas = EXCLUDED.entry_point_schemas`
 	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	i, j := strings.Index(q, "INSERT"), strings.Index(q, "RETURNING")
-	if norm(q[i:j]) != norm(develop) {
-		t.Errorf("the INSERT ... SET body differs from develop's:\n%s\nwant\n%s", norm(q[i:j]), norm(develop))
+	if norm(q) != norm(develop) {
+		t.Errorf("the upsert differs from develop's INSERT ... SET:\n%s\nwant\n%s", norm(q), norm(develop))
 	}
 }

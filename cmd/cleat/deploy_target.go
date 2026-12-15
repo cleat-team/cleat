@@ -335,17 +335,13 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 // ---------------------------------------------------------------------------
 
 // postgresDeployUpsert is the write. The INSERT ... SET body, its conflict target and its eleven
-// arguments are the ones `cleat deploy` always used. Two things are added and nothing else: a
-// read-only CTE `prior` that names only tenant_id, name and version (columns the replacement
-// check has already read in the same transaction), and a RETURNING tail that names no column.
-// `prior` and the statement share one snapshot, so it sees the row as it was before this write:
-// present means updated, absent means created. No system column is read (a role granted
-// column-level privileges need not be able to read one).
-const postgresDeployUpsert = `WITH prior AS (
-			   SELECT 1 FROM workflow_defs
-			   WHERE tenant_id = $10 AND name = $1 AND version = $2
-			 )
-			 INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas)
+// arguments are the ones `cleat deploy` always used. It is executed with ExecContext, not read
+// back with RETURNING: a BEFORE trigger may suppress the write by returning NULL, so a
+// successful Exec with zero affected rows is still a successful deploy (the base `cleat deploy`
+// committed and printed success for it). Whether the row existed before this write is read in
+// the same transaction first (see Deploy), using only tenant_id, name and version -- columns the
+// replacement check has already read.
+const postgresDeployUpsert = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas)
 			 VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)
 			 ON CONFLICT (tenant_id, name, version) DO UPDATE SET
 			   wasm_bytes = EXCLUDED.wasm_bytes,
@@ -355,8 +351,12 @@ const postgresDeployUpsert = `WITH prior AS (
 			   entry_points = EXCLUDED.entry_points,
 			   task_queue = EXCLUDED.task_queue,
 			   max_history_length = EXCLUDED.max_history_length,
-			   entry_point_schemas = EXCLUDED.entry_point_schemas
-			 RETURNING EXISTS (SELECT 1 FROM prior)`
+			   entry_point_schemas = EXCLUDED.entry_point_schemas`
+
+// postgresDeployExistedQuery reads whether the row exists before the write, deciding the
+// created/updated label. It names only tenant_id, name and version: columns the replacement
+// check has already read in this transaction and a column-grant role may read.
+const postgresDeployExistedQuery = `SELECT EXISTS(SELECT 1 FROM workflow_defs WHERE tenant_id = $1 AND name = $2 AND version = $3)`
 
 type postgresTarget struct {
 	ConnStr string
@@ -478,12 +478,20 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 		return deployResult{}, &deployError{Class: classifyReplacementError(cerr), Stage: stageReplacementCheck, Cause: cerr}
 	}
 
+	// Whether the row exists before the write decides created vs updated. One plain read in
+	// this transaction, not RETURNING: a BEFORE trigger that suppresses the write returns no
+	// row from a RETURNING query, which is not an error. The read names only tenant_id, name
+	// and version, columns the replacement check has already read.
 	var existed bool
-	err = tx.QueryRowContext(ctx, postgresDeployUpsert,
+	err = tx.QueryRowContext(ctx, postgresDeployExistedQuery, req.Tenant, req.Name, version).Scan(&existed)
+	if err != nil {
+		_ = tx.Rollback()
+		return deployResult{}, &deployError{Class: errTargetServerFault, Stage: stageInsert, Cause: err}
+	}
+	if _, err := tx.ExecContext(ctx, postgresDeployUpsert,
 		req.Name, version, req.WASMBytes, abiVersion, pluginDepsJSON, minVersion, []string{}, req.TaskQueue, req.MaxHistory,
 		req.Tenant, entryPointSchemasJSON,
-	).Scan(&existed)
-	if err != nil {
+	); err != nil {
 		_ = tx.Rollback()
 		return deployResult{}, &deployError{Class: errTargetServerFault, Stage: stageInsert, Cause: err}
 	}
