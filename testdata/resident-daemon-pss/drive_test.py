@@ -4,6 +4,11 @@
 # `judge.disposition` (what `--decide` prints). Run: python3 -I drive_test.py
 import json, os, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import atexit, shutil
+_dirs = []; _mk = tempfile.mkdtemp
+def _mkdtemp(*a, **k): d = _mk(*a, **k); _dirs.append(d); return d
+tempfile.mkdtemp = _mkdtemp   # every scratch directory this test makes is removed at exit
+atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in _dirs])
 import drive, judge
 REAL_ES = drive.EventStream
 import contextlib, io, re, signal, threading

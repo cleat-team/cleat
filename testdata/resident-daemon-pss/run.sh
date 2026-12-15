@@ -18,6 +18,7 @@ SESSION=${CLEW_SESSION:-x}; INV="$$-$(date +%s)"
 GO_IMAGE_REF=golang:1.27.4-bookworm; PG_IMAGE_REF=postgres:16
 al() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 die() { echo "$*" >&2; exit 2; }
+# shellcheck source=gate.sh source-path=SCRIPTDIR
 . "$here/gate.sh" || exit 2
 [ -n "${RDPSS_DIR:-}" ] || die "RDPSS_DIR REQUIRED"
 mkdir -p "$RDPSS_DIR" && RDPSS_DIR=$(cd "$RDPSS_DIR" && pwd -P) || die "RDPSS_DIR: cannot resolve"  # relative, trailing /, symlinks
@@ -101,6 +102,7 @@ for k in 1 2; do
   git -C "$root" archive "$sha" | tar -x -C "$S" || die "git archive $sha failed (fetch it first)"
   [ "$(git hash-object "$S/testdata/residentheld/workflow.go")" = "$UPSTREAM_BLOB" ] || die "upstream workflow.go blob differs"
   ledger_sh "container $C $INV" || die "LEDGER WRITE FAILED"
+  # shellcheck disable=SC2034   # gate_name is read by gate.sh's gated/gate_done
   gate_name=$C; gated clients perl -e 'alarm shift; exec @ARGV' 60 docker run -d --name "$C" --platform linux/arm64 --label cleat.task=resident-daemon-pss --label "cleat.session=$SESSION" --label "cleat.run=$INV" \
     --memory=4g --memory-swap=4g -v "$S":/src -v "$T":/b -v "$fx":/fx:ro -w /src "$GO_ID" bash -c '
     set -e
