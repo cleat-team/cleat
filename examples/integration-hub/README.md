@@ -169,12 +169,12 @@ export CLEAT_DB_URL='sqlserver://sa:CleatTest123!@localhost:1433?database=cleat'
 
 ### The deploy step is the one command that differs by dialect
 
-**The `cleat` CLI talks to PostgreSQL only.** That is a deliberate limit and not
-a gap in the engine: `cleat deploy` refuses a MySQL or SQL Server DSN with an
-error that says so, and names the alternative.
+**`cleat deploy` reaches all three dialects, but the rest of the `cleat` CLI talks
+to PostgreSQL only.** `cleat versions`, `rollback`, `schedule`, `lock` and `plugin`
+refuse a MySQL or SQL Server DSN with an error that says so.
 
 ```bash
-# MySQL or SQL Server: the CLI is PostgreSQL-only, so deploy with this instead.
+# MySQL or SQL Server: this arm deploys with the standalone command instead.
 export CLEAT_DIALECT=mysql          # or: mssql
 go build -o /tmp/out/deploy-workflow ./cmd/deploy-workflow
 /tmp/out/deploy-workflow --driver "$CLEAT_DIALECT" --db "$CLEAT_DB_URL" \
@@ -183,7 +183,7 @@ go build -o /tmp/out/deploy-workflow ./cmd/deploy-workflow
 
 `deploy-workflow` is the only multi-dialect deploy path cleat has, and it deploys
 and nothing else. The scenario asserts this both ways: it runs the right command
-per arm **and asserts that `cleat deploy` is refused, with the dialect named, on
+per arm **and asserts that `cleat versions` is refused, with the dialect named, on
 the two where it does not work.**
 
 ### This example is where the dialect difference actually bites

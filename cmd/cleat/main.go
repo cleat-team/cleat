@@ -48,7 +48,7 @@ var dbCredPath string
 var buildTenantID string
 
 func main() {
-	flag.StringVar(&dbConnStr, "db", "", "PostgreSQL connection string (or set CLEAT_DATABASE_URL)")
+	flag.StringVar(&dbConnStr, "db", "", "database connection string: PostgreSQL, or for `deploy` also MySQL or SQL Server (or set CLEAT_DATABASE_URL)")
 	// Global, not per-subcommand, so it must precede the subcommand:
 	// `cleat --tenant X deploy foo.wasm`, never `cleat deploy --tenant X`.
 	// flag.Parse() stops at the first non-flag argument and each subcommand
@@ -1158,7 +1158,7 @@ func runDeploy(args []string) {
 	// but not defined: -db", because this FlagSet never declared it. Declare
 	// it here and let getDBConnStr's own fallback (global --db, then a
 	// credential provider that checks CLEAT_DATABASE_URL) supply the rest.
-	dbFlag := fs.String("db", "", "PostgreSQL connection string (or set CLEAT_DATABASE_URL)")
+	dbFlag := fs.String("db", "", "database connection string: PostgreSQL, MySQL (user:password@tcp(host:3306)/db) or SQL Server (sqlserver://user:password@host:1433?database=db) (or set CLEAT_DATABASE_URL)")
 	nameFlag := fs.String("name", "", "workflow name (derived from filename if not set)")
 	taskQueueFlag := fs.String("task-queue", "default", "task queue for this workflow (e.g. default, gpu, high-memory)")
 	// 0 keeps the column default, which means "use the global threshold". Set
@@ -1202,6 +1202,26 @@ func runDeploy(args []string) {
 		os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
 	}
 
+	connStr := *dbFlag
+	if connStr == "" {
+		connStr = getDBConnStr()
+	}
+	// cleat#4878 S5 (design §5): everything about a database deploy that can be refused without
+	// reading the artefact or connecting is refused here, dry runs included. That is the
+	// connection string's form and dialect, the tenant rules of the dialect, and an empty queue.
+	taskQueueSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "task-queue" {
+			taskQueueSet = true
+		}
+	})
+	if sel.Kind != targetWorker {
+		early := deployRequest{Tenant: resolveDeployTenant(buildTenantID, os.Getenv("CLEAT_TENANT_ID")), TenantFlag: buildTenantID}
+		if derr := validateDirectSelection(connStr, early, *taskQueueFlag, taskQueueSet); derr != nil {
+			os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, derr))
+		}
+	}
+
 	wasmBytes, err := os.ReadFile(wasmPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error reading WASM file %s: %v\n", wasmPath, err)
@@ -1226,11 +1246,6 @@ func runDeploy(args []string) {
 
 	name := resolveDeployName(*nameFlag, meta, wasmPath)
 
-	connStr := *dbFlag
-	if connStr == "" {
-		connStr = getDBConnStr()
-	}
-
 	if err := checkDeployDestination(sel, connStr, *dryRunFlag); err != nil {
 		os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
 	}
@@ -1240,8 +1255,12 @@ func runDeploy(args []string) {
 		if metaErr == nil && meta.WorkflowVersion > 0 {
 			version = meta.WorkflowVersion
 		}
-		fmt.Printf("Would deploy workflow %q (version %d) from %s (%d bytes) to queue %q\n",
-			name, version, wasmPath, len(wasmBytes), *taskQueueFlag)
+		dryDialect := dbDialect(0)
+		if s := strings.TrimSpace(connStr); s != "" {
+			dryDialect = classifyDSN(s).Dialect
+		}
+		fmt.Printf("Would deploy workflow %q (version %d) from %s (%d bytes) to queue %q%s\n",
+			name, version, wasmPath, len(wasmBytes), *taskQueueFlag, dialectSuffix(dryDialect))
 		if metaErr == nil {
 			fmt.Printf("  Metadata: %s v%d (ABI: %d, min ver: %d)\n",
 				meta.WorkflowName, meta.WorkflowVersion,
@@ -2636,7 +2655,7 @@ func resolveChildVersionsFromStore(ctx context.Context, store engine.WorkflowSto
 // runLock implements the "cleat lock" subcommand.
 func runLock(args []string) {
 	fs := flag.NewFlagSet("lock", flag.ExitOnError)
-	lockDB := fs.String("db", "", "PostgreSQL connection string (or set CLEAT_DATABASE_URL)")
+	lockDB := fs.String("db", "", "database connection string: PostgreSQL, or for `deploy` also MySQL or SQL Server (or set CLEAT_DATABASE_URL)")
 	lockUpdate := fs.Bool("update", false, "re-resolve every child named in cleat.lock from the database, replacing a version chosen by hand and printing each version it moves (with a <package>, only the children it finds; other entries are kept)")
 	lockChannel := fs.String("channel", "stable", "channel for version resolution: stable, latest, canary, or custom tag")
 	lockTenant := fs.String("tenant", "", "tenant UUID for scoped resolution (default: zero UUID)")

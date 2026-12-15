@@ -119,10 +119,10 @@ cleat deploy --db "$CLEAT_DB_URL" --name order-lifecycle /tmp/out/order-lifecycl
 
 ### The deploy step is the one command that differs by dialect
 
-**The `cleat` CLI talks to PostgreSQL only.** That is a deliberate limit and not a
-gap in the engine: `cleat deploy` refuses a MySQL or SQL Server DSN with an error
-that says so, and names the alternative. The engine and the worker both support
-all three — it is the CLI that does not.
+**`cleat deploy` reaches all three dialects, but the rest of the `cleat` CLI talks
+to PostgreSQL only.** `cleat versions`, `rollback`, `schedule`, `lock` and `plugin`
+refuse a MySQL or SQL Server DSN with an error that says so. The engine and the
+worker both support all three.
 
 So on MySQL and SQL Server the deploy is a **different command**, not the same
 command with a different DSN:
@@ -147,9 +147,8 @@ which database it is talking to beyond the DSN.
 
 The scenario script asserts this both ways rather than routing around it: it runs
 `cleat deploy` on PostgreSQL and `deploy-workflow` on the other two, **and it
-asserts that `cleat deploy` is refused, with the dialect named, on the two where
-it does not work.** That refusal is the reason the commands differ, so it is
-checked rather than described.
+asserts that `cleat versions` is refused, with the dialect named, on the two where
+it does not work.**
 
 ### Which dialects this runs on
 

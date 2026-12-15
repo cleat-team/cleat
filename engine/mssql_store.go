@@ -308,7 +308,7 @@ func (s *MSSQLStore) beginTxWithContext(ctx context.Context) (*sql.Tx, error) {
 	}
 	if err := s.setSessionContext(tx); err != nil {
 		tx.Rollback()
-		return nil, fmt.Errorf("set session context: %w", err)
+		return nil, &DeployStageError{Stage: DeployStageTenantContext, Err: fmt.Errorf("set session context: %w", err)}
 	}
 	return tx, nil
 }

@@ -334,6 +334,14 @@ type WorkflowDef struct {
 	// serialises this type whole) belong to the wire slice, S2, which gives it
 	// its task_queue tag.
 	TaskQueue string `json:"-"`
+	// CarryForwardOnConflict, when set, makes DeployWorkflowDef's conflict arm keep the matched
+	// row's exposure, disabled_at, gc_eligible and input_validation_disabled as they are at write
+	// time; on insert the payload values are written as usual. The zero value keeps the store
+	// policy every existing writer relies on (the conflict arm assigns the payload). Set by
+	// `cleat deploy`'s direct store targets (cleat#4878 S5), whose payload carries no opinion
+	// about those four columns. Evaluated inside the upsert statement, never as a read followed by
+	// a write-back. Not part of the wire form.
+	CarryForwardOnConflict bool `json:"-"`
 }
 
 // EntryPointSchema is one entry point's build-time-computed JSON Schema

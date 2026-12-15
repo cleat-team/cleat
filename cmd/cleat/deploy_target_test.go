@@ -378,9 +378,14 @@ func TestADeployRequestCarriesEachFlagInItsField(t *testing.T) {
 func TestTheDeployDispatchUsesTheSelectedTarget(t *testing.T) {
 	var w bytes.Buffer
 	for _, sel := range []cliTarget{{Kind: targetDatabase, Source: "--db"}, {Kind: targetNone}} {
-		tgt, err := newDeployTarget(sel, "X", &w)
-		pg, ok := tgt.(*postgresTarget)
-		if err != nil || !ok || pg.ConnStr != "X" || pg.Stderr != &w {
+		const dsn = "postgres://u:p@h/d"
+		tgt, err := newDeployTarget(sel, dsn, &w)
+		sc, ok := tgt.(*scrubbingTarget)
+		var pg *postgresTarget
+		if ok {
+			pg, ok = sc.inner.(*postgresTarget)
+		}
+		if err != nil || !ok || pg.ConnStr != dsn || pg.Stderr != &w {
 			t.Errorf("kind %v: got %#v, %v", sel.Kind, tgt, err)
 		}
 	}
@@ -453,7 +458,8 @@ func TestTheDeployUpsertReadsNoColumnTodaysDeployDoesNot(t *testing.T) {
 			t.Errorf("the existence read names system column %s", sys)
 		}
 	}
-	// develop's INSERT ... SET, byte for byte (whitespace-normalised).
+	// develop's INSERT ... SET (whitespace-normalised), except task_queue on conflict, which
+	// keeps the row's queue unless --task-queue was passed (cleat#4878 S5, design §5).
 	const develop = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas)
 		 VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)
 		 ON CONFLICT (tenant_id, name, version) DO UPDATE SET
@@ -462,7 +468,7 @@ func TestTheDeployUpsertReadsNoColumnTodaysDeployDoesNot(t *testing.T) {
 		   plugin_deps = EXCLUDED.plugin_deps,
 		   min_version = EXCLUDED.min_version,
 		   entry_points = EXCLUDED.entry_points,
-		   task_queue = EXCLUDED.task_queue,
+		   task_queue = COALESCE($12::text, workflow_defs.task_queue),
 		   max_history_length = EXCLUDED.max_history_length,
 		   entry_point_schemas = EXCLUDED.entry_point_schemas`
 	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
