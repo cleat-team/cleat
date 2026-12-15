@@ -38,6 +38,26 @@ public static class GroupDefer
     }
 
     /// <summary>
+    /// The defer-suspension rule's fixture (ABI.md section 2.10c, cleat#4183), identical in every SDK. OLDER calls cleanup/older; NEWER calls
+    /// cleanup/newer_before, sleeps 60 s, then calls cleanup/newer_after; the body calls work/body and returns {"result":"done"}. Nothing
+    /// catches: a suspension unwinds the body that saw it. tests/csharp/defer_suspension_rule_test.go runs it as a host drain (H), a guest
+    /// drain (G1) and the wake (G2).
+    /// </summary>
+    [CleatEntry("defer_suspends_in_drain")]
+    public static JsonNode DeferSuspendsInDrain(HostCalls h, JsonElement input)
+    {
+        h.Defer("older", () => { h.Call("cleanup", "older", "{}"); });
+        h.Defer("newer", () =>
+        {
+            h.Call("cleanup", "newer_before", "{}");
+            h.Sleep(TimeSpan.FromMilliseconds(60000));
+            h.Call("cleanup", "newer_after", "{}");
+        });
+        h.Call("work", "body", "{}");
+        return new JsonObject { ["result"] = "done" };
+    }
+
+    /// <summary>
     /// A defer, a call, then continue-as-new. That ENDS the run, so the cleanup belongs to it and must run exactly once (cleat#4197). The SDK
     /// turns the continuation into a suspension that does not drain by itself, so the host's drain is the only thing that runs it.
     /// </summary>
