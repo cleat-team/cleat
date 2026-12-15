@@ -6,8 +6,26 @@
 // swallow a suspension and a `finally` after an `await` of it never runs: the awaiting async function is simply never
 // resumed. The plugin returns the suspend sentinel when the entry's microtasks have drained and its flag is set.
 //
+// THE HOST-DRAIN EXCEPTION (ABI.md 2.10c R2, cleat#4183). In a drain the HOST runs (a defer segment, or after a kill), a
+// suspension that reaches `settle()` is a REJECTION (a SuspendSignal) instead. Nothing resumes a host drain, so a body
+// parked at its wait would only consume the older bodies' cleanup unrun; ending it lets `drainDefers` move on to them. It
+// applies only to suspensions routed through `settle()` (a sleep, a call, a promise wait): `groups/updates.ts` and
+// `groups/continuation.ts` still hand out their own never-settling promises, and those still stall a host drain. The
+// guest's own drain (R1) is unchanged: it stops at the suspending body.
+//
+// So in a workflow body and the guest's own drain a `finally` after an `await` of a suspension still never runs. In a
+// HOST drain a `finally` (or `catch`) around a suspending await in a defer body now runs, with the suspended flag still up
+// for the rest of that body (O2, unchanged). Service calls from it are refused: a direct call (`ctx.call`, `callRaw`, and any
+// other call that goes straight to `settle()`) rejects again, and `log` and `setQueryState` do nothing. Read-only calls
+// (`now`, `uuid`, `workflowId`, `runId`, `version` and the scope and JSON helpers) still answer. A WAIT (`sleep`,
+// `waitForSignal`, a child's or a promise's await, `awaitAll`/`awaitAny`, `waitForEvent`, `dispatchUpdates`) polls for updates
+// first, the poll is refused, and `dispatchThen` returns its own never-settling promise, so the body parks and the host drain
+// stalls there. Do not wait in a `finally` or `catch` of a defer body.
+//
 // Build-time switch for the red control: `SUSPEND_MODE === "throw"` makes a suspended call THROW instead, the
-// "throw Suspend" design the plan rejects. It exists only so a test can show a `finally` running under it.
+// "throw Suspend" design the plan rejects. It exists only so a test can show a `finally` running under it. Inside a host
+// drain the default build now behaves the same way; outside one it is unchanged (its guest drain enters the older bodies,
+// whose calls guarded() refuses).
 
 import { type UpdatesCtx, dispatchThen, makeUpdates } from "./groups/updates";
 import { type SignalsCtx, makeSignals } from "./groups/signals";
@@ -61,6 +79,8 @@ declare function __cleat_reject_promise(id: string, error: string): string;
 declare function __cleat_defer(description: string): string;
 declare function __cleat_defer_phase(on: boolean): void;
 declare function __cleat_drain_done(n: number): void;
+declare function __cleat_host_draining(): boolean;
+declare function __cleat_defer_body_begin(): void;
 
 // The drain that runs before a result is reported. Skipped while the segment is suspended: a suspended workflow has not
 // exited, and its cleanup must not run (the plugin answers the host with the suspend sentinel instead).
@@ -86,7 +106,11 @@ function settle<T>(raw: string): Promise<T> {
   const r = JSON.parse(raw) as Envelope;
   if (r.suspended) {
     if (typeof SUSPEND_MODE !== "undefined" && SUSPEND_MODE === "throw") return Promise.reject(new SuspendSignal("suspended"));
-    return new Promise<T>(() => {}); // never settles
+    // ABI.md 2.10c R2: in a HOST drain nothing will resume this body, so end it and let drainDefers move on to the older
+    // bodies. Read from the plugin's flag, which spans the whole cleat_run_drain call including the microtasks the drain runs
+    // in; a module variable cleared when the call returns synchronously would already be false by the time this runs.
+    if (__cleat_host_draining()) return Promise.reject(new SuspendSignal("suspended"));
+    return new Promise<T>(() => {}); // never settles: a workflow body, or the guest's own drain (R1)
   }
   if (r.err !== undefined) return Promise.reject(new CleatError(r.err));
   return Promise.resolve(r.ok as T);
@@ -274,6 +298,11 @@ const ctx: Ctx = {
 // phase bracket. Drained in REVERSE order (Go's and Rust's defer order), each body awaited, and one failing body does not
 // stop the rest — the same rules as cleat-sdk's run_deferred, which also DRAINS FIRST and runs after, so a body that
 // suspends cannot leave the registry half run.
+//
+// ABI.md 2.10c: the GUEST's drain (R1, `finish`) stops at the first body that suspends, because that body's promise never
+// settles. The HOST's drain (R2, `registerDrain`) continues: the suspending body rejects, the catch below isolates it, and
+// `__cleat_defer_body_begin` clears the suspended flag before the NEXT body, so its calls reach the host. That clear is per
+// BODY, never per call, and the plugin makes it a no-op outside a host drain, so R1 is untouched.
 const defers: Array<{ id: string; fn: () => unknown | Promise<unknown> }> = [];
 
 async function drainDefers(): Promise<number> {
@@ -284,6 +313,9 @@ async function drainDefers(): Promise<number> {
     for (let i = taken.length - 1; i >= 0; i--) {
       ran++;
       try {
+        // R2: one suspended-flag clear per BODY (never per call), so a body that handles its own suspension is still refused
+        // within that body (O2). A no-op outside a host drain, so the guest's own drain (R1) is unchanged.
+        __cleat_defer_body_begin();
         await taken[i].fn();
       } catch {
         // Isolated on purpose (cleat-sdk's run_deferred does the same): the remaining bodies still run.
@@ -301,6 +333,7 @@ async function drainDefers(): Promise<number> {
 // this module's scope, and Javy evaluates the bundle afresh on every call, so only the context's globals survive from the
 // entry point's call to the host's. Registered by `entry` below -- the evaluation that ran the workflow is the one whose
 // `defers` the bodies were pushed to. It reports how many bodies ran, and never a result: the outcome was already decided.
+// This drain continues past a body whose suspension reached `settle()` (R2); see `drainDefers`.
 function registerDrain(): void {
   (globalThis as { __cleat_drain?: () => void }).__cleat_drain = () => {
     drainDefers().then(__cleat_drain_done, () => __cleat_drain_done(0));

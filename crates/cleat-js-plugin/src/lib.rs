@@ -9,7 +9,9 @@
 //! SUSPENSION (plan section 4.4). The host-call bindings are `cleat-sdk`'s `HostCalls`, unchanged: they decode the
 //! suspend sentinel and the defer-phase stop bit and set the SDK's suspended flag. Each binding here returns
 //! `{"suspended":true}` when that flag is set, and the TypeScript layer turns that into a promise that never settles.
-//! Nothing is thrown, so a user's `try`/`catch` cannot swallow a suspension and no `finally` runs. After the entry's
+//! Nothing is thrown, so a user's `try`/`catch` cannot swallow a suspension and no `finally` runs. (In a HOST drain the
+//! TypeScript layer rejects a suspension that reaches `settle()` instead, so the older defer bodies run; see `index.ts`
+//! and ABI.md 2.10c.) After the entry's
 //! microtasks drain, `cleat_take_result` returns SUSPEND_SENTINEL if the flag is set. Once the flag is set, further
 //! bindings short-circuit without calling the host, so a segment records nothing past the call that suspended it.
 //!
@@ -18,7 +20,7 @@
 //! republished under that name by `cleat-js-link`. Before it existed the host found no such export and silently ran
 //! nothing: a defer segment suspended correctly and recorded no defer calls at all.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 mod groups;
 
@@ -81,6 +83,11 @@ pub extern "C" fn cleat_set_io(args_ptr: u32, args_len: u32, out_ptr: u32, out_m
     // A WASM instance can serve more than one call, and a flag left set by the previous segment would suspend this one
     // before it did anything (cleat-sdk's own #[cleat_entry] clears it for the same reason).
     cleat_sdk::clear_suspended();
+    // The same for HOST_DRAINING: a host drain that trapped (a fuel or budget stop does not unwind, so `HostDrainGuard` never
+    // ran) would otherwise make a later entry's suspensions reject and let `__cleat_defer_body_begin` clear a guest drain's
+    // flag (R1). The engine does not reach that today: `Execute` creates a store per call and nothing pools an instance (see
+    // tests/typescript/typescript_defer_kill_test.go). This guards an embedder that reuses an instance after a trap.
+    HOST_DRAINING.with(|f| f.set(false));
     IO.with(|io| {
         *io.borrow_mut() = Io {
             args_ptr,
@@ -116,6 +123,22 @@ pub extern "C" fn cleat_take_result() -> i64 {
 }
 
 thread_local! {
+    /// Set for the whole of `cleat_run_drain`, including the microtasks `invoke` runs before it returns: the drain's bodies
+    /// run as promise jobs inside that call. Read by `__cleat_host_draining` and `__cleat_defer_body_begin`.
+    static HOST_DRAINING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Clears `HOST_DRAINING` on every exit from `cleat_run_drain` that unwinds, as cleat-sdk's phase guard does for the defer
+/// phase. A trap does not unwind, which is why `cleat_set_io` clears it too.
+struct HostDrainGuard;
+
+impl Drop for HostDrainGuard {
+    fn drop(&mut self) {
+        HOST_DRAINING.with(|f| f.set(false));
+    }
+}
+
+thread_local! {
     /// How many defer bodies the JavaScript drain ran, reported by `__cleat_drain_done` and read back by `cleat_run_drain`.
     static DRAINED: RefCell<i64> = const { RefCell::new(0) };
 }
@@ -138,12 +161,19 @@ const DRAIN_SRC: &[u8] =
 /// `cleat-sdk`'s own `__cleat_run_deferred` gives: the workflow is already decided, so there is no segment left to
 /// suspend, and a flag left set would make the next call on this instance look suspended.
 ///
-/// A body that suspends sets the flag again, and `guarded` then refuses the later bodies' calls, so a suspended segment
-/// records nothing past the call that suspended it. That differs from Rust, whose bodies keep calling the host.
+/// This follows ABI.md 2.10c R2, for a suspension that reaches `settle()` (`index.ts`): `HOST_DRAINING` is held for the whole
+/// call, each body begins with the flag cleared (`__cleat_defer_body_begin`, per BODY and never per call), and a suspending
+/// body is abandoned at its wait (the R2 residue: nothing resumes a host drain). A body that suspends through
+/// `groups/updates.ts`' or `groups/continuation.ts`' own never-settling promises still stalls the drain, and so does a body
+/// that catches its suspension and then waits, because the wait's update poll is refused (cleat#4183, not done here).
+/// Before cleat#4183 a suspending body stalled the drain and the older bodies did not run.
 #[unsafe(export_name = "cleat_run_drain")]
 pub extern "C" fn cleat_run_drain() -> i64 {
     cleat_sdk::clear_suspended();
     DRAINED.with(|d| *d.borrow_mut() = 0);
+    HOST_DRAINING.with(|f| f.set(true));
+    // A named binding: it must live until `invoke` returns, which runs the drain's microtasks. `let _ = ...` would drop it now.
+    let _draining = HostDrainGuard;
     let drained =
         javy_plugin_api::compile_src(DRAIN_SRC).and_then(|bc| javy_plugin_api::invoke(&bc, None));
     match drained {
@@ -161,7 +191,14 @@ fn json_string(message: &str) -> String {
 }
 
 /// A binding's JSON envelope: `{"suspended":true}`, `{"err":"..."}`, or `{"ok":<value>}`. Short-circuits (the host is
-/// not called) once this segment has suspended.
+/// not called) while the suspended flag is up, so a segment records nothing past the call that suspended it.
+///
+/// Within a body that has handled its own suspension it still refuses every effectful binding (O2, ABI.md 2.10c),
+/// `__cleat_poll_update` included. What that does in JavaScript depends on the call: a direct call's `settle()` rejects
+/// again, but a wait's `dispatchThen` turns the refused poll into its own never-settling promise (`groups/updates.ts`), which
+/// parks the body. The unguarded reads (`now`, `uuid`, `workflow_id`, `run_id`, `version`, `get_scope`, `json_stringify`)
+/// are not routed through here and still answer. Between the bodies of a HOST drain the flag is cleared by
+/// `__cleat_defer_body_begin` (R2); nothing else clears it.
 pub(crate) fn guarded(f: impl FnOnce() -> Value) -> String {
     if cleat_sdk::is_suspended() {
         return SUSPENDED.to_string();
@@ -219,6 +256,18 @@ fn modify_runtime(runtime: Runtime) -> Runtime {
         )
         .unwrap();
         g.set("__cleat_suspended", Func::from(|| -> bool { cleat_sdk::is_suspended() })).unwrap();
+        g.set("__cleat_host_draining", Func::from(|| -> bool { HOST_DRAINING.with(|f| f.get()) })).unwrap();
+        // ABI.md 2.10c R2: the per-BODY clear a host drain makes before each defer body. A no-op outside a host drain, so neither
+        // the guest's own drain (R1) nor a workflow body can use it to clear a suspension.
+        g.set(
+            "__cleat_defer_body_begin",
+            Func::from(|| {
+                if HOST_DRAINING.with(|f| f.get()) {
+                    cleat_sdk::clear_suspended();
+                }
+            }),
+        )
+        .unwrap();
 
         // ---- host calls (the subset bound so far; cleat#3827 binds the rest) ------------------------------------------------
         g.set(
