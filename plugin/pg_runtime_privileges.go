@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-
-	"github.com/lib/pq"
 )
 
 // RuntimePrivilegeFinding is one forbidden privilege, with what is needed to
@@ -32,7 +30,7 @@ func (f RuntimePrivilegeFinding) Remedy() string {
 	if f.Direct {
 		if f.Kind == "database" {
 			parts = append(parts, fmt.Sprintf("revoke it as the database owner %s: REVOKE CREATE ON DATABASE %s FROM %s (--migrate-only revokes it only when its owner is, or can act as, %s)",
-				f.ObjectOwner, pq.QuoteIdentifier(f.Object), pq.QuoteIdentifier(f.Role), f.ObjectOwner))
+				f.ObjectOwner, quotePGIdent(f.Object), quotePGIdent(f.Role), f.ObjectOwner))
 		} else {
 			parts = append(parts, "revoked by --migrate-only with --plugin-migrate-db")
 		}
@@ -173,4 +171,14 @@ func CheckRuntimePrivileges(ctx context.Context, q rowsQuerier, schema, app stri
 		e.Findings = append(e.Findings, *merged[k])
 	}
 	return e
+}
+
+// quotePGIdent quotes a PostgreSQL identifier the way lib/pq's
+// QuoteIdentifier does. It is local because this package is linked into WASM
+// guests, and lib/pq imports os/user, which does not build for wasip1.
+func quotePGIdent(name string) string {
+	if i := strings.IndexByte(name, 0); i >= 0 {
+		name = name[:i]
+	}
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
