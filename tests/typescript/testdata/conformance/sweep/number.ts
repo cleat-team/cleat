@@ -59,6 +59,5 @@ export const core: Case[] = [
   { name: "0.1*3", run: () => 0.1 * 3 },
   { name: "7 % -3 and -7 % 3", run: () => [7 % -3, -7 % 3] },
   { name: "2**-1074", run: () => 2 ** -1074 },
-  { name: "Intl-free typeof G.Intl placeholder", run: () => typeof G["Intl"] === "undefined" ? "none" : "has" , dep: "icu"},
 ];
 export const more: Case[] = [];

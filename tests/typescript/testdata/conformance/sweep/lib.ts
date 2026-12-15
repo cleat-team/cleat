@@ -24,6 +24,10 @@ const regexpSourceGet = getOwnPropertyDescriptor(RegExp.prototype, "source")!.ge
 const regexpFlagsGet = getOwnPropertyDescriptor(RegExp.prototype, "flags")!.get!;
 const apply = Reflect.apply;
 const u8 = Uint8Array;
+// %TypedArray%.prototype[Symbol.toStringTag] is an ACCESSOR on the shared prototype, not an own data property of each concrete
+// prototype: reading it as data gives every typed array the same label. The getter returns undefined for a non-typed-array.
+const typedArrayTagGet = getOwnPropertyDescriptor(getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)?.get;
+const DV = DataView;
 const hexDigits = "0123456789abcdef";
 
 function dataProp(o: object, k: PropertyKey): unknown {
@@ -79,7 +83,11 @@ export function show(v: unknown, seen: unknown[] = []): string {
   if (o instanceof RegExp) return "/" + apply(regexpSourceGet, o, []) + "/" + apply(regexpFlagsGet, o, []) + "@" + show(dataProp(o, "lastIndex"));
   if (o instanceof Error) return "Error:" + kind(o);
   if (o instanceof ArrayBuffer) return "ArrayBuffer:" + hex(new u8(o));
-  if (ArrayBuffer.isView(o)) return toStr(dataProp(getPrototypeOf(o), Symbol.toStringTag) ?? "view") + ":" + hex(new u8(o.buffer, o.byteOffset, o.byteLength));
+  if (ArrayBuffer.isView(o)) {
+    // The tag names the view type, so equal bytes under different types (Int8Array vs Uint8Array vs DataView) do not agree.
+    const tag = o instanceof DV ? "DataView" : typedArrayTagGet ? apply(typedArrayTagGet, o, []) : kind(o);
+    return toStr(tag) + ":" + hex(new u8(o.buffer, o.byteOffset, o.byteLength));
+  }
   if (o instanceof Map) { let s = "Map{"; let f = true; o.forEach((val: unknown, key: unknown) => { s += (f ? "" : ",") + show(key, next) + "=>" + show(val, next); f = false; }); return s + "}"; }
   if (o instanceof Set) { let s = "Set{"; let f = true; o.forEach((val: unknown) => { s += (f ? "" : ",") + show(val, next); f = false; }); return s + "}"; }
   const keys = ownKeys(o);
@@ -109,6 +117,8 @@ export function runCases(area: string, cases: Case[]): string[] {
   const oracle = (globalThis as any).__cleat_sweep_oracle === true;
   const out: string[] = [];
   for (const c of cases) {
+    // The Go side splits "<label> => <outcome>" at the first " => ", so a label may not contain one.
+    if (c.name.indexOf(" => ") >= 0) throw new Error("case name contains ' => ': " + c.name);
     const label = area + "/" + c.name + (c.needs ? " [needs " + c.needs + "]" : "") + (c.dep ? " {" + c.dep + "}" : "");
     let outcome: string;
     if (oracle && c.needs && !resolvePath(c.needs)) {

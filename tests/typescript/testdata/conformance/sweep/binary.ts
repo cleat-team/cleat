@@ -1,5 +1,6 @@
 import type { Case } from "./lib";
 export const core: Case[] = [
+  { name: "equal bytes under different view types", run: () => [Int8Array.of(1, 2), Uint8Array.of(1, 2), new DataView(Uint8Array.of(1, 2).buffer)] },
   { name: "Uint8Array.of(256,-1,1.5)", run: () => Uint8Array.of(256, -1, 1.5) },
   { name: "Uint8ClampedArray.of(1.5,2.5,-1,300)", run: () => Uint8ClampedArray.of(1.5, 2.5, -1, 300, 0.5) },
   { name: "Int8Array from NaN/Infinity", run: () => Int8Array.of(NaN, Infinity, 128, -129) },
