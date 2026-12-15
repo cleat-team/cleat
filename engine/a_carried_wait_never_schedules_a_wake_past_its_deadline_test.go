@@ -1,0 +1,163 @@
+package engine
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// cleat#5050. A carried wait never schedules a wake past its deadline D, on the live path or on replay, and the rollover-only rule leaves an update-only
+// carry (cleat#4511) exactly as it was.
+
+func awaitRows(s *execSession) []EventRecord {
+	var out []EventRecord
+	for _, r := range s.history {
+		if r.EventType == EventTypeAwaitSignals {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// T3: the await a carried wait records ends at D, whatever the clock did between the claim and the await.
+func TestACarriedWaitNeverSchedulesAWakePastItsDeadline(t *testing.T) {
+	const D = int64(1_900_000_000_000)
+	slice := eventRecheckDelayMs(0)
+
+	t.Run("a slice that would cross D is cut to D", func(t *testing.T) {
+		var clock atomic.Int64
+		clock.Store(D - slice + 20) // the claim leaves slice-20 ms to D, less than a full slice
+		s := seededWaitSession(t, &eventClaimCounter{onCall: func(int) { clock.Add(3) }}, &clock, []EventRecord{waitTestSeed(t, waitTestEntry(D))})
+		waitOnce(s, 900_000)
+		aw := awaitRows(s)
+		if len(aw) != 1 || aw[0].TimestampMs+aw[0].TimeoutMs != D {
+			t.Fatalf("await rows = %+v, want one whose stamp + timeout is exactly D=%d", aw, D)
+		}
+		if s.suspendErr == nil {
+			t.Fatal("the wait neither suspended nor timed out")
+		}
+	})
+
+	t.Run("already past D between the claim and the await: expired, no park, timeout in this execution", func(t *testing.T) {
+		var clock atomic.Int64
+		clock.Store(D - 10)
+		s := seededWaitSession(t, &eventClaimCounter{onCall: func(n int) {
+			if n == 1 {
+				clock.Store(D + 5)
+			}
+		}}, &clock, []EventRecord{waitTestSeed(t, waitTestEntry(D))})
+		msg, failed := waitOnce(s, 900_000)
+		if !failed || !strings.Contains(msg, "deadline carried") {
+			t.Fatalf("msg=%q failed=%v: want the carried timeout", msg, failed)
+		}
+		if s.suspendErr != nil {
+			t.Fatalf("the expired await parked or suspended: %v", s.suspendErr)
+		}
+		aw := awaitRows(s)
+		if len(aw) != 1 || aw[0].TimeoutMs != 1 || aw[0].TimestampMs != D+5 {
+			t.Fatalf("await rows = %+v, want one stamped D+5 with timeout 1", aw)
+		}
+	})
+
+	t.Run("the same crossing with NO carry parks, as today", func(t *testing.T) {
+		var clock atomic.Int64
+		clock.Store(D - 10)
+		s := seededWaitSession(t, &eventClaimCounter{onCall: func(n int) {
+			if n == 1 {
+				clock.Store(D + 5)
+			}
+		}}, &clock, nil)
+		waitOnce(s, 900_000)
+		if s.suspendErr == nil {
+			t.Fatal("an uncarried wait did not suspend on its own window")
+		}
+	})
+
+	t.Run("clock skew: the await is measured from the stamp that will persist, not the lagging real clock", func(t *testing.T) {
+		var clock atomic.Int64
+		clock.Store(D - slice - 400) // this worker's clock is behind the durable clock
+		s := seededWaitSession(t, &eventClaimCounter{}, &clock, nil)
+		s.nowMs = D - slice + 100
+		buf := make([]byte, 64)
+		ctx := contextWithRawMemBuf(context.Background(), buf)
+		// A full-slice await handed the bound directly (the loop would already have cut it): the floor is what ends it at D.
+		s.durableAwaitSignals(ctx, nil, waitTestSignals, slice, 0, 32, 32, 32, true, D)
+		aw := awaitRows(s)
+		if len(aw) != 1 || aw[0].TimestampMs != D-slice+100 || aw[0].TimeoutMs != slice-100 || aw[0].TimestampMs+aw[0].TimeoutMs != D {
+			t.Fatalf("await rows = %+v, want stamp %d (floored to the durable clock), timeout %d, ending at D", aw, D-slice+100, slice-100)
+		}
+	})
+}
+
+// T3-control: an update-only carry (cleat#4511), with no rollover bound, does exactly what it did before this change.
+func TestAnUpdateOnlyCarryKeepsTodaysAwait(t *testing.T) {
+	const T0 = int64(1_800_000_000_000)
+	var clock atomic.Int64
+	clock.Store(T0 + 5)
+	s := seededWaitSession(t, &eventClaimCounter{}, &clock, nil)
+	s.waitCarry = &waitCarry{kind: EventTypeAwaitSignals, key: waitTestSignals, deadlineMs: T0}
+	buf := make([]byte, 64)
+	ctx := contextWithRawMemBuf(context.Background(), buf)
+	s.DurableAwaitSignals(ctx, nil, waitTestSignals, 10_000, 0, 32, 32, 32)
+	aw := awaitRows(s)
+	if len(aw) != 1 || aw[0].TimeoutMs != 1 || aw[0].TimestampMs != T0+5 {
+		t.Fatalf("await rows = %+v, want today's: timeout 1, stamped %d", aw, T0+5)
+	}
+	if s.suspendErr == nil {
+		t.Fatal("an update-only carry already past its deadline returned expired; today it parks (the rollover-only rule)")
+	}
+}
+
+func TestRolloverBoundAppliesOnlyToABoundCarryForTheSameNames(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		carry *waitCarry
+		names string
+		want  bool
+	}{
+		{"bound, same names", &waitCarry{kind: EventTypeAwaitSignals, key: `["A"]`, rolloverBound: true}, `["A"]`, true},
+		{"bound, other names", &waitCarry{kind: EventTypeAwaitSignals, key: `["A"]`, rolloverBound: true}, `["B"]`, false},
+		{"update-only", &waitCarry{kind: EventTypeAwaitSignals, key: `["A"]`}, `["A"]`, false},
+		{"none", nil, `["A"]`, false},
+	} {
+		if got := rolloverBoundApplies(tc.carry, tc.names); got != tc.want {
+			t.Errorf("%s: rolloverBoundApplies = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// T5: a carried wait keeps its rollover provenance across a yield to an update handler and the resume.
+func TestACarriedWaitKeepsItsBoundAcrossAnUpdate(t *testing.T) {
+	const D = int64(1_900_000_000_000)
+	var clock atomic.Int64
+	clock.Store(D - 100_000)
+	s := seededWaitSession(t, &eventClaimCounter{}, &clock, []EventRecord{waitTestSeed(t, waitTestEntry(D))})
+	w := s.beginWaitForEvent("webhook-ingest", "await_webhook", "{}", waitTestSignals, 900_000, 0)
+	if !w.bounded || w.stampMs != D {
+		t.Fatalf("first call: bounded=%v stamp=%d", w.bounded, w.stampMs)
+	}
+	startStep, pathLen := w.startStep, w.PathLen
+	s.endWaitForEvent(w, packDurableCallResult(0, callErrorUpdatePending, 0)) // yields to the update handler
+	if len(s.waitsInFlight) != 1 || !s.waitsInFlight[0].yielded {
+		t.Fatalf("a yielded wait left the in-flight list: %+v", s.waitsInFlight)
+	}
+	// The handler runs a later wait at a later frontier; the resumed call must keep the path it registered with.
+	s.stepCount += 2
+	r := s.beginWaitForEvent("webhook-ingest", "await_webhook", "{}", waitTestSignals, 900_000, w.DeadlineMs)
+	if r != w || !r.bounded || r.stampMs != D || r.startStep != startStep || r.PathLen != pathLen {
+		t.Fatalf("resumed call = %+v, want the same entry with bound %d, startStep %d, path_len %d", r, D, startStep, pathLen)
+	}
+	// A later slice after an update carry was consumed (the plain bound carry) still ends at D.
+	c := boundWaitCarry(nil, waitTestSignals, D)
+	if !c.rolloverBound || c.deadlineMs != D {
+		t.Fatalf("boundWaitCarry(nil) = %+v", c)
+	}
+	// An update carry that ends within the bound is kept, and still bound.
+	c = boundWaitCarry(&waitCarry{kind: EventTypeAwaitSignals, key: waitTestSignals, deadlineMs: D - 5}, waitTestSignals, D)
+	if !c.rolloverBound || c.deadlineMs != D-5 {
+		t.Fatalf("an update carry inside the bound = %+v", c)
+	}
+	_ = time.Now
+}
