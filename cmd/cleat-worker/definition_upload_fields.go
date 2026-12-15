@@ -165,7 +165,7 @@ func storableJSONText(b []byte) error {
 
 // hex4 reads four hex digits. It returns an error, never a zero rune, for anything else.
 func hex4(h []byte) (rune, error) {
-	v, err := strconv.ParseUint(string(h), 16, 32)
+	v, err := strconv.ParseUint(string(h), 16, 16)
 	if err != nil || len(h) != 4 {
 		return 0, fmt.Errorf(`has a malformed \u escape %q`, h)
 	}
