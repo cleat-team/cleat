@@ -75,7 +75,7 @@ var pqParamNames = func() map[string]bool {
 // grammars name different ones is the dangerous kind.
 var (
 	pqDestinationKeys  = map[string]bool{"host": true, "hostaddr": true, "port": true, "service": true}
-	adoDestinationKeys = map[string]bool{"server": true, "data source": true, "address": true, "addr": true, "network address": true, "port": true}
+	adoDestinationKeys = map[string]bool{"server": true, "data source": true, "address": true, "addr": true, "network address": true, "port": true, "failoverpartner": true, "failover partner": true, "failoverport": true, "pipe": true, "protocol": true}
 	// The catalog a connection writes to. The SQL Server parser keeps the LAST assignment, so one
 	// in the MySQL password or database zone beats a catalog written in the head. A catalog that
 	// appears only after the head is what the genuine ADO control looks like, and is not refused.

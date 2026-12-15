@@ -73,6 +73,17 @@ func TestDSNDispatchThroughBothEntryPoints(t *testing.T) {
 		{"catalog in the password, head server only", "server=h;uid=u;pwd=SqlPass;app=probe:x;database=other;tag=x@tcp(m)/d", "refused", stageSelect},
 		{"catalog after the slash, head server only", "server=h;uid=u;pwd=p@tcp(m)/d;database=other", "mssql", 0},
 		{"mixed zone, no head key", "u:p;server=h@tcp(m)/d", "mysql", 0},
+		// Round 3: SQL Server failover settings are destinations too. msdsn substitutes the
+		// failover host, port, protocol or pipe and retries when the primary connection fails; in
+		// the MySQL password or database zone they are drawn from MySQL data.
+		{"mixed zone, failover partner in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;failoverpartner=evil@tcp(m)/d", "refused", stageSelect},
+		{"mixed zone, failover partner spelled with a space", "server=h;uid=u;pwd=SqlPass;app=probe:x;failover partner=evil@tcp(m)/d", "refused", stageSelect},
+		{"mixed zone, failover port in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;failoverport=1433@tcp(m)/d", "refused", stageSelect},
+		{"mixed zone, protocol in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;protocol=np@tcp(m)/d", "refused", stageSelect},
+		{"mixed zone, pipe in the password", "server=h;uid=u;pwd=SqlPass;app=probe:x;pipe=\\\\.\\pipe\\sql\\query@tcp(m)/d", "refused", stageSelect},
+		{"mixed zone, failover partner after the slash", "server=h;uid=u;pwd=p@tcp(m)/d;failoverpartner=evil", "refused", stageSelect},
+		{"mixed zone, failover port after the slash", "u:p@tcp(m)/d;failoverport=1433", "refused", stageSelect},
+		{"ADO control with a failover partner", "Server=127.0.0.1,1;Failover Partner=127.0.0.2,1;Failover Port=1433;User Id=u;Password=p;Database=d", "mssql", 0},
 		// Removing only the destination settings from the mixed strings does not make them
 		// ambiguous, and the refusal text never tells anyone to do that: it names a spelling that
 		// cannot be read two ways. These rows pin where such edits land.
