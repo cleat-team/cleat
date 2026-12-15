@@ -42,7 +42,10 @@ func TestAnUploadBeyondAColumnLimitIsRefusedOnEveryDialect(t *testing.T) {
 		{"r6", "result", `{"properties":{"` + strings.Repeat("a", 65536) + `":{}}}`, "object key"},
 		{"r7", "result", nestedNot(99), "deep"},
 		{"r8", "result", `{"maximum":1797693134862315500000e287}`, "range of a double"},
-		{"r9", "result", `{"maximum":0.` + zeros(30000) + `1` + zeros(169999) + `e200000}`, "digits before the decimal point"},
+		{"r9", "result", `{"maximum":0.` + zeros(30000) + `1` + zeros(169999) + `e200000}`, "plus its fraction digits"},
+		// MySQL reads 100000 zeros + 17 significant digits = 100017 fraction digits here, so
+		// its exponent limit is 100325; the 100101 written fraction digits would admit 100409.
+		{"r10", "result", `{"maximum":0.` + zeros(100000) + `1` + zeros(100) + `e100400}`, "plus its fraction digits"},
 	}
 	controls := []row{
 		{"c1", "result", `{"maximum":1e308}`, ""},
@@ -51,11 +54,19 @@ func TestAnUploadBeyondAColumnLimitIsRefusedOnEveryDialect(t *testing.T) {
 		{"c4", "result", `{"` + strings.Repeat("a", 65535) + `":1}`, ""},
 		{"c5", "result", nestedNot(98), ""},
 		{"c6", "result", `{"maximum":0.` + zeros(30000) + `1` + zeros(100) + `e30100}`, ""},
+		{"c7", "result", `{"maximum":0.` + zeros(100000) + `1` + zeros(100) + `e100300}`, ""},
 	}
+	// Controls whose spelling Go's own decoder misreads (ParseFloat stops at a 5-digit
+	// exponent, so 0.<zeros>1e30100 decodes to the wrong number): the value read back is
+	// compared with the one the spelling means instead.
+	meant := map[string]float64{"c6": 1e99, "c7": 1e299}
 	// The store's own refusal text, by dialect and row.
 	storeError := map[testutil.Dialect]map[string]string{
 		testutil.DialectPostgres: {"r1": "value overflows numeric format", "r2": "value overflows numeric format", "r9": "value overflows numeric format"},
 		testutil.DialectMySQL: {
+			// MySQL reads only the fraction digits it holds in its significand (r9: 30017, so
+			// the exponent limit is 30325, below the written 200000), not the written count.
+			"r9": "Number too big to be stored in double", "r10": "Number too big to be stored in double",
 			"r1": "Number too big to be stored in double", "r3": "Number too big to be stored in double",
 			"r4": "Number too big to be stored in double", "r5": "Number too big to be stored in double",
 			"r8": "Number too big to be stored in double",
@@ -176,6 +187,9 @@ func TestAnUploadBeyondAColumnLimitIsRefusedOnEveryDialect(t *testing.T) {
 						t.Fatalf("GetWorkflowDef: %v, %v", got, err)
 					}
 					sent, back := decodeNumbers(t, r.raw), decodeNumbers(t, string(got.EntryPointSchemas["Run"].Result))
+					if m, ok := meant[r.label]; ok {
+						sent = map[string]any{"maximum": m}
+					}
 					if !jsonNear(sent, back) {
 						t.Errorf("read back a different document: sent %.200s, got %.200s", r.raw, got.EntryPointSchemas["Run"].Result)
 					}

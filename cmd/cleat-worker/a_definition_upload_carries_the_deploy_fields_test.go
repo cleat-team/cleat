@@ -549,10 +549,10 @@ func TestNumberTokenArms(t *testing.T) {
 		tok    numberToken
 		reason string
 	}{
-		{"e_gigabyte", numberToken{text: "0", intDigits: 1, frac: 1073741516, exp: 1073741824}, "above 1073741823"},
-		{"e_gigabyte_ok", numberToken{text: "0", intDigits: 1, frac: 1073741515, exp: 1073741823}, ""},
-		{"b_edge", numberToken{text: "0", intDigits: 1, frac: 10, exp: 319}, "plus its fraction digits"},
-		{"b_edge_ok", numberToken{text: "0", intDigits: 1, frac: 10, exp: 318}, ""},
+		{"e_gigabyte", numberToken{text: "0", intDigits: 1, frac: 1073741516, consumed: 1073741516, exp: 1073741824}, "above 1073741823"},
+		{"e_gigabyte_ok", numberToken{text: "0", intDigits: 1, frac: 1073741515, consumed: 1073741515, exp: 1073741823}, ""},
+		{"b_edge", numberToken{text: "0", intDigits: 1, frac: 10, consumed: 10, exp: 319}, "plus its fraction digits"},
+		{"b_edge_ok", numberToken{text: "0", intDigits: 1, frac: 10, consumed: 10, exp: 318}, ""},
 		{"f_edge", numberToken{text: "1e-300", intDigits: 309}, "before the decimal point"},
 		{"f_edge_ok", numberToken{text: "1e-300", intDigits: 308}, ""},
 	} {

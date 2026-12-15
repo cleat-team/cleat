@@ -26,14 +26,13 @@ const maxTaskQueueUnits = 255
 // dialects' JSON columns, measured 2026-12-14 against MySQL 8.4, PostgreSQL 16/17 and
 // SQL Server 2022 (cleat#4878 S2).
 const (
-	maxStoredSchemaBytes      = 16 << 20   // (h) policy: keeps PostgreSQL's 268435455-byte jsonb limits out of reach
-	maxStoredJSONDepth        = 100        // (a) MySQL 3157; SQL Server's is 128
-	mysqlMaxKeyBytes          = 65535      // (g) MySQL 3151, decoded UTF-8 bytes, any depth
-	pgMaxNumericExponent      = 1073741823 // (e) PostgreSQL refuses a larger exponent even on zero
-	mysqlMaxDecimalExponent   = 308        // (b) MySQL refuses E > 308+F even on zero (0e309)
-	pgMaxNumericScale         = 16383      // (c) PostgreSQL numeric keeps at most this many fraction digits
-	pgMaxNumericIntegerDigits = 131072     // (i) PostgreSQL numeric keeps at most this many digits before the point
-	mysqlMaxIntegerDigits     = 308        // (f) MySQL reads the integer digits into a double before the exponent
+	maxStoredSchemaBytes    = 16 << 20   // (h) policy: keeps PostgreSQL's 268435455-byte jsonb limits out of reach
+	maxStoredJSONDepth      = 100        // (a) MySQL 3157; SQL Server's is 128
+	mysqlMaxKeyBytes        = 65535      // (g) MySQL 3151, decoded UTF-8 bytes, any depth
+	pgMaxNumericExponent    = 1073741823 // (e) PostgreSQL refuses a larger exponent even on zero
+	mysqlMaxDecimalExponent = 308        // (b) MySQL refuses E > 308+F even on zero (0e309)
+	pgMaxNumericScale       = 16383      // (c) PostgreSQL numeric keeps at most this many fraction digits
+	mysqlMaxIntegerDigits   = 308        // (f) MySQL reads the integer digits into a double before the exponent
 )
 
 // mysqlDoubleSafeBound is (d)'s bound. MySQL computes a number's double by rounding at
@@ -232,6 +231,7 @@ type numberToken struct {
 	text      string // as sent, sign included
 	intDigits int64  // I: digits before the '.', or before the exponent if there is no '.'
 	frac      int64  // F: digits after the '.', trailing zeros included
+	consumed  int64  // C <= F: the fraction digits MySQL's number parser reads into its significand
 	exp       int64  // E: the written exponent, 0 if none
 	lead      int64  // decimal exponent of the first nonzero digit, written exponent included
 	nonzero   bool   // some mantissa digit is not '0'
@@ -253,6 +253,7 @@ func parseNumberToken(n string) (numberToken, error) {
 	} else {
 		t.intDigits = int64(len(mant))
 	}
+	t.consumed = mysqlConsumedFraction(mant, strings.HasPrefix(n, "-"))
 	if k := strings.IndexAny(mant, "123456789"); k >= 0 {
 		pos := int64(k) // index among the digits, so skip the '.' when the digit is after it
 		if int64(k) > t.intDigits {
@@ -270,21 +271,112 @@ func (t numberToken) storable() error {
 	switch {
 	case t.exp > pgMaxNumericExponent: // (e)
 		return fmt.Errorf("has the number %s, whose exponent is above %d", n, pgMaxNumericExponent)
-	case t.exp > mysqlMaxDecimalExponent+t.frac: // (b)
+	case t.exp > mysqlMaxDecimalExponent+t.consumed: // (b): C, not F, which is the whole point of C
 		return fmt.Errorf("has the number %s, whose exponent is above %d plus its fraction digits", n, mysqlMaxDecimalExponent)
 	case t.exp < t.frac-pgMaxNumericScale: // (c): max(0, F-E) > 16383, written so it cannot overflow
 		return fmt.Errorf("has the number %s, with more than %d digits after the decimal point", n, pgMaxNumericScale)
 	case t.intDigits > mysqlMaxIntegerDigits: // (f)
 		return fmt.Errorf("has the number %s, with more than %d digits before the decimal point", n, mysqlMaxIntegerDigits)
 	}
-	if t.nonzero && t.lead+1 > pgMaxNumericIntegerDigits { // (i): exact; ParseFloat truncates a long exponent
-		return fmt.Errorf("has the number %s, with more than %d digits before the decimal point", n, pgMaxNumericIntegerDigits)
-	}
-	v, err := strconv.ParseFloat(t.text, 64) // (d)
+	v, err := t.float() // (d)
 	if err != nil || (math.Abs(v) >= mysqlDoubleSafeBound && !isCanonicalMaxFloat(t.text)) {
 		return fmt.Errorf("has the number %s, at or beyond the edge of the range of a double", n)
 	}
 	return nil
+}
+
+// float converts the token to a double. strconv.ParseFloat stops reading an exponent
+// at 5 digits and so misplaces a long mantissa written with a long exponent (it
+// underflows 0.<100000 zeros>1e100400, whose value is 1e399, to zero); so a token whose
+// exact leading exponent is known is rebuilt as d.ddd e<lead>, where the exponent is
+// short, and a lead beyond any double is an overflow without asking.
+func (t numberToken) float() (float64, error) {
+	if !t.nonzero {
+		return strconv.ParseFloat(t.text, 64)
+	}
+	if t.lead > 400 {
+		return math.Inf(1), strconv.ErrRange
+	}
+	if t.lead < -400 {
+		return 0, nil // below the smallest double; an underflow to zero is accepted
+	}
+	mant := strings.TrimPrefix(t.text, "-")
+	if i := strings.IndexAny(mant, "eE"); i >= 0 {
+		mant = mant[:i]
+	}
+	digits := strings.TrimLeft(strings.Replace(mant, ".", "", 1), "0")
+	norm := digits + "e" + strconv.FormatInt(t.lead, 10)
+	if len(digits) > 1 {
+		norm = digits[:1] + "." + digits[1:] + "e" + strconv.FormatInt(t.lead, 10)
+	}
+	if strings.HasPrefix(t.text, "-") {
+		norm = "-" + norm
+	}
+	return strconv.ParseFloat(norm, 64)
+}
+
+// mysqlConsumedFraction replays how MySQL 8.4's bundled rapidjson reader
+// (extra/rapidjson/include/rapidjson/reader.h, ParseNumber) counts fraction digits:
+// the exponent limit is 308 + the digits it consumed into the significand, and it
+// stops consuming once 17 significant digits are held, so a long fraction does not
+// raise the limit. mant is the mantissa without sign or exponent; the sign moves the
+// 32- and 64-bit integer thresholds, as in the reader.
+func mysqlConsumedFraction(mant string, minus bool) int64 {
+	intPart, frac, hasFrac := strings.Cut(mant, ".")
+	if !hasFrac || frac == "" {
+		return 0
+	}
+	var i, i64 uint64
+	var sig int
+	lim32, lim32Digit := uint64(429496729), byte('5') // 2^32-1 positive, 2^31 negative
+	lim64, lim64Digit := uint64(0x1999999999999999), byte('5')
+	if minus {
+		lim32, lim32Digit = 214748364, '8'
+		lim64, lim64Digit = 0x0CCCCCCCCCCCCCCC, '8'
+	}
+	use64, useDouble, dPositive := false, false, false
+	if intPart != "0" && intPart != "" {
+		i = uint64(intPart[0] - '0')
+		dPositive = true
+		rest := intPart[1:]
+		for len(rest) > 0 && !use64 { // 32-bit phase
+			if i >= lim32 && (i != lim32 || rest[0] > lim32Digit) {
+				i64, use64 = i, true
+				break
+			}
+			i, rest, sig = i*10+uint64(rest[0]-'0'), rest[1:], sig+1
+		}
+		for use64 && len(rest) > 0 { // 64-bit phase
+			if i64 >= lim64 && (i64 != lim64 || rest[0] > lim64Digit) {
+				useDouble = true
+				break
+			}
+			i64, rest, sig = i64*10+uint64(rest[0]-'0'), rest[1:], sig+1
+		}
+	}
+	var consumed int64
+	if !useDouble {
+		if !use64 {
+			i64 = i
+		}
+		for len(frac) > 0 && i64 <= 0x1FFFFFFFFFFFFF {
+			i64 = i64*10 + uint64(frac[0]-'0')
+			frac, consumed = frac[1:], consumed+1
+			if i64 != 0 {
+				sig++
+			}
+		}
+		dPositive = i64 > 0
+	}
+	for len(frac) > 0 && sig < 17 {
+		consumed++
+		dPositive = dPositive || frac[0] != '0'
+		if dPositive {
+			sig++
+		}
+		frac = frac[1:]
+	}
+	return consumed
 }
 
 func isCanonicalMaxFloat(s string) bool {
