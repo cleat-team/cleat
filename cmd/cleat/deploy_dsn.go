@@ -354,8 +354,8 @@ func (sc *dsnScan) adoKeys(keys map[string]bool) (head, verb, data bool) {
 	return
 }
 
-// pqKeys lists the lib/pq pairs whose key is accepted by accept, by zone. dest limits to the
-// destination keys.
+// pqKeys lists the lib/pq pairs whose key is a lib/pq parameter, by zone. dest limits it to the
+// destination keys (host, hostaddr, port, service).
 func (sc *dsnScan) pqKeys(dest bool) (head, verb, data bool) {
 	for _, kv := range sc.pairs {
 		if !pqParamNames[kv.Key] || (dest && !pqDestinationKeys[kv.Key]) {
