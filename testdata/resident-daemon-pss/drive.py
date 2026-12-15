@@ -203,8 +203,12 @@ def run(argv, timeout=30, stdin=None, gate=None, before_release=None, after_exit
         p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout, env=env); return p.returncode, p.stdout, p.stderr
     if stdin is not None: raise ValueError("a gated call takes no stdin")
     with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:  # files: p.wait() re-entrant
-        p = gated_popen(argv, gate, "clients", before_release, (lambda: after_exit(None, "")) if after_exit else None, defer=True, stdout=fo, stderr=fe)
-        end = time.monotonic() + timeout; intr = None; done = {}
+        end = time.monotonic() + timeout  # the budget starts BEFORE registration, identity reads, the ledger fsync and the release, not after them
+        def br():
+            if before_release: before_release()
+            if time.monotonic() >= end: raise subprocess.TimeoutExpired(argv, timeout)  # the last moment before `go`: a client is never released after its deadline
+        p = gated_popen(argv, gate, "clients", br, (lambda: after_exit(None, "")) if after_exit else None, defer=True, stdout=fo, stderr=fe)
+        intr = None; done = {}
         while not done:
             try:
                 if DEFER["on"]:
@@ -274,6 +278,7 @@ def ledger_add(rdir, inv, line):
     """Append + fsync. A NEW file is published whole with LEDGER_FORMAT as its first line (tmp, fsync, os.link fails if it exists), so a file holding an
     entry of this harness starts with the marker; one without it is ec913b40's, where "no `inflight`" proves nothing."""
     path = os.path.join(rdir, "ledger", inv)
+    owner_if_locked()  # a writer the lock no longer names writes nothing (LockLost, rc 5)
     if not os.path.exists(path):
         tmp = os.path.join(os.path.dirname(path), ".%s.tmp.%d" % (inv, os.getpid()))
         with open(tmp, "w") as f: f.write(LEDGER_FORMAT + "\n" + line + "\n"); f.flush(); os.fsync(f.fileno())
@@ -319,7 +324,7 @@ def cleanup(rdir, only_inv=None, entries=None):
             if k == "inflight": infl[rest.split(" ")[0]] = l
             elif k == "settled": settled.add(rest.split(" ")[0])
         pend = {n for n in infl if n not in settled}
-        keep = []; dropped = set(); kept_names = set(); seen_container = set()
+        keep = []; dropped = set(); kept_names = set(); seen_container = set(); removed_dirs = []
         for line in lines:
             kind, _, rest = line.partition(" ")
             if kind in ("inflight", "settled"): continue
@@ -347,8 +352,13 @@ def cleanup(rdir, only_inv=None, entries=None):
                     subprocess.run(["rm", "-rf", rest])
                 if os.path.exists(rest):
                     print("cleanup: %s still present" % rest, file=sys.stderr); keep.append(line); failed = True
+                else: removed_dirs.append(line)  # dropped below unless a container of this ledger is still kept (see after the loop)
             else:
                 keep.append(line); failed = True
+        if seen_container & kept_names:
+            # A kept container may still reach the daemon after this inspect, and `docker run -v` creates a missing bind source: the directory records stay
+            # (removed again by every cleanup) until the container's absence is terminal, so a recreated directory is never left untracked.
+            keep += removed_dirs
         for n in sorted(infl.keys() | settled):  # their inflight/settled lines follow the container line's fate
             if n in dropped: continue
             if n in kept_names or n in pend:
@@ -1099,6 +1109,7 @@ def cmd_rows(rdir, inv):
     here = os.path.dirname(os.path.abspath(__file__))
     signal.signal(signal.SIGTERM, on_term); signal.signal(signal.SIGINT, on_term)
     size = lambda: os.path.getsize(os.path.join(rdir, "attempts.jsonl")) if os.path.exists(os.path.join(rdir, "attempts.jsonl")) else 0
+    seq = 0  # scheduler-local: an attempt id never repeats, however fast two attempts follow (a whole-second clock reuses a key; judge.py counts attempts by it)
     for g, n, rep in SCHEDULE:
         cell = "%s-%d-%s" % (g, n, rep)
         while True:
@@ -1110,7 +1121,7 @@ def cmd_rows(rdir, inv):
             if blocked: print("STOP %s: %s" % (cell, blocked)); return 3
             n0 = size()
             print("DISPATCH %s after %s" % (cell, d), flush=True)
-            ninv = "%s-%d" % (inv, int(time.time()))
+            seq += 1; ninv = "%s-%d" % (inv, seq)
             try:
                 assert_owner()
                 p = gated_popen(["python3", "-I", os.path.join(here, "drive.py"), "row", g, str(n), rep, ninv], "dispatch", "kids")

@@ -156,6 +156,8 @@ markers) and recorded the full `cleat_resident_*` and `cleat_memory_*` metric li
 
 ## Re-run (from the repository checkout)
 
+**UNMEASURED: no real `docker` has run under the gate** (see "Not measured"). The commands below are the intended path; the first real use should be the dry run, which is never scored.
+
 ```
 export RDPSS_DIR=<a scratch directory> RDPSS_DISK_LOW_FLAG=<a path; if it exists the harness stops> CLEW_SESSION=<tag> RDPSS_SHA=<40-hex>
 testdata/resident-daemon-pss/run.sh --build        # git archive of RDPSS_SHA, a container build; no pull (both images must be local)
@@ -293,9 +295,13 @@ not a real `docker create` under a gate, a TERM or a killed CLI); `fsync` durabi
 
 ## Rule-6 mutations (`mutate.sh`)
 
-`bash testdata/resident-daemon-pss/mutate.sh` (MEASURED 2026-12-15 on this branch's head): **99 mutants, 99 RED, 0 survived, 0 not applied, 0 broke**; the unmutated run afterwards printed
-`judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`, `interrupt_test: all passed`. (`MUT_ONLY=<regex>` runs the mutants whose name matches; 48 are the earlier rounds'
-`sed` mutants, 38 the round 8-12 `M` set below, 13 the optional `O` set.) The red line must name the designated case (a parse error or a crash is `BROKE`, not `RED`: **O25 was BROKE
+`bash testdata/resident-daemon-pss/mutate.sh`. **How the 99 was produced (MEASURED 2026-12-15): one full run of the script as it then stood, plus a separate `MUT_ONLY` run of the 13 later `O`
+mutants; `mutate.sh` as committed has never been run to completion in a single invocation, and the full run predates the later mutants and the test edits made with them.** Per run: all red, 0 survived,
+0 not applied, 0 broke; the unmutated run afterwards printed `judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`, `interrupt_test: all passed`. After review round 1, five more
+mutants (O29-O33, one per fix of that round) were run with `MUT_ONLY='^O(29|30|31|32|33)'` only (see the table at the end of this section). (`MUT_ONLY=<regex>` runs the mutants whose name matches, `sed` and `lit` alike; 48 are the earlier rounds'
+`sed` mutants, 38 the round 8-12 `M` set below, 18 the optional `O` set.) A mutated copy that does not parse (`bash -n`, `compile()`) is `BROKE` before any test runs, for `lit` and `sed` mutants alike
+(until round 1 only the `sed` ones were screened, so a `lit` mutant that did not parse could score `RED` whenever the designated case name appeared: which of the 51 `lit` mutants that happened to, if any, is UNMEASURED).
+The red line must name the designated case (a parse error or a crash is `BROKE`, not `RED`: **O25 was BROKE
 once** (its first form removed the guard and crashed on `int("abc")`), and was rewritten to return `dead` instead, which went red on `liveness: a malformed record and a truncated start are unknown`).
 
 **Round 8-12 mutants (`M`), each red for the stated reason** (a case or unit that exists only for that guard; `lit` replaces one literal, and a literal that occurs other than once is `NOT APPLIED`):
@@ -333,6 +339,11 @@ Earlier (review round 2) mutants, kept:
 | a scheduled rep accepts a mode flag | `FAIL row args: a control or a dry run under a scheduled rep` |
 | fit: a dry run is selected for scoring | `FAIL 13` in `fit.py --self-test` |
 | run.sh: the lock reads only the shell's pid | `FAIL kill: --force-cleanup refuses while they live` (KILL of the shell) |
+| O29 scheduler attempt id from a whole-second clock | `FAIL scheduler: two fast failures in one clock second`: two attempts shared a key, a third was dispatched |
+| O30 build directory records dropped beside an unresolved container | `FAIL cleanup: unresolved build container`: the removed directory's record was dropped |
+| O31 the ledger writer does not re-prove ownership | `FAIL ledger_add: under a lock that does not name this writer` |
+| O32 the shell's ledger writer released before it is recorded | `FAIL ledger-writer (a)`: the writer was not in `lock/kids` |
+| O33 a client released after its deadline | `FAIL run(): a gated create whose registration eats the budget` |
 
 **no mutation run** (named, since none was run): `blind-first-dispatch`, `progress-check-off`, `cutoff-optional`, `exec-refusal-off`, `blocked-unverified`, `exit-abort-any` (the six the
 contract revision of round 8 accepted as not run; they live in row/scheduler code neither the scripted docker nor a real row exercises). Not mutated either: **M6** (retired: `lstart`'s

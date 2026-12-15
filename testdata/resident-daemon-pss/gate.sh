@@ -72,7 +72,18 @@ descendants_live() { # $@ = lock files; rc 1 only when every entry is confirmed 
   done
   return 1
 }
-ledger_sh() { python3 -I "$gate_here/drive.py" ledger-add "$RDPSS_DIR" "$INV" "$1" 4>&-; }  # append + fsync; the shell's only ledger writer
+ledger_sh() { # the shell's only ledger writer: gated like any creator (its own FIFO, fds 6/7), RECORDED in lock/kids before `go`, so a launcher killed while it is
+  # live leaves a live recorded process for recovery to see, and drive.py's ledger_add re-proves ownership before it writes (a replaced lock: LockLost, nothing written)
+  local g w id rc; gate_n=$((gate_n + 1)); g="$RDPSS_DIR/lock/gate.$INV.w$gate_n"
+  if ! { mkfifo "$g" && exec 6<>"$g" 7<"$g"; }; then rm -f "$g"; echo "LAUNCH REFUSED: no gate for the ledger writer" >&2; return 2; fi
+  rm -f "$g"
+  /bin/sh -c "$GATE_SH" rdpss-gate python3 -I "$gate_here/drive.py" ledger-add "$RDPSS_DIR" "$INV" "$1" <&7 4>&- 5<&- 6>&- 7<&- & w=$!
+  exec 7<&-
+  test_hold "shell-ledger" "$w"
+  if id=$(proc_id "$w" 4>&- 6>&-) && printf '%s\n' "$id" >>"$RDPSS_DIR/lock/kids" && lock_is_ours; then printf 'go\n' >&6
+  else echo "LAUNCH REFUSED: ledger writer $w could not be recorded in the lock" >&2; fi
+  exec 6>&-; wait "$w"; rc=$?; return $rc
+}
 lock_init() { proc_id $$ >"$RDPSS_DIR/lock/pid" && : >"$RDPSS_DIR/lock/kids" && : >"$RDPSS_DIR/lock/clients" && : >"$RDPSS_DIR/lock/observers" && printf '%s\n' "$INV" >"$RDPSS_DIR/lock/token" \
   && printf '%s\n' "$LOCK_FORMAT" >"$RDPSS_DIR/lock/format"; }  # last: a marked lock is complete
 lock_take() {
@@ -86,7 +97,7 @@ lock_is_ours() { [ "$(cat "$RDPSS_DIR/lock/token" 2>/dev/null 4>&-)" = "$INV" ];
 lock_release() { local id; id=$(proc_id $$) && [ "$(cat "$RDPSS_DIR/lock/pid" 2>/dev/null)" = "$id" ] && rm -rf "${RDPSS_DIR:?}/lock"; }
 test_hold() { # test-only: inert unless RDPSS_TEST_HOLD is "<point>:<existing dir>"
   local v=${RDPSS_TEST_HOLD:-} d k=0; [ "${v%%:*}" = "$1" ] || return 0; d=${v#*:}; [ -d "$d" ] || return 0
-  echo "$child" >"$d/$1.reached"; while [ ! -e "$d/$1.release" ] && [ $k -lt 600 ]; do sleep 0.1 4>&-; k=$((k + 1)); done  # `4>&-` on the sleep only: on a function call bash would SAVE fd 4 and keep the writer open
+  echo "${2:-$child}" >"$d/$1.reached"; while [ ! -e "$d/$1.release" ] && [ $k -lt 600 ]; do sleep 0.1 4>&-; k=$((k + 1)); done  # `4>&-` on the sleep only: on a function call bash would SAVE fd 4 and keep the writer open
 }
 
 # gated KIND CMD...: KIND kids (Python) | clients (docker CLI). FIFO opened both ends and unlinked before the fork; the child inherits fd 5.

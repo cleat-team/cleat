@@ -5,7 +5,7 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); rc=0
 sh_files=("$here/run.sh" "$here/gate.sh" "$here/selftest.sh" "$here/mutate.sh" "$here/interrupt_test.sh")
 bash -n "${sh_files[@]}" || rc=1
-if command -v shellcheck >/dev/null; then shellcheck -x "${sh_files[@]}" || rc=1; else echo "shellcheck not installed: NOT RUN"; fi
+if command -v shellcheck >/dev/null; then shellcheck -x "${sh_files[@]}" || rc=1; else echo "UNMEASURED: shellcheck not installed (the shell lint did not run)"; rc=2; fi
 
 # lstart-pin: every `-o lstart=` read in this directory's scripts carries TZ=UTC (a pinned identity), or says why not. A predicate, not a count.
 lstart_pin() { # $1 = a directory; prints offenders; rc 1 offender, 2 UNMEASURED (nothing to judge, or the known-positive was not reported)
@@ -36,7 +36,9 @@ for b in bad: print("lstart-pin: unpinned lstart read: " + b)
 print("lstart-pin: %d file(s), %d unpinned" % (len(files), len(bad))); sys.exit(1 if bad else 0)
 PY
 }
-lstart_pin "$here"; r=$?; [ "$r" = 0 ] || { rc=$r; }
+lstart_pin "$here"; r=$?; [ "$r" = 0 ] || { [ "$rc" = 1 ] || rc=$r; }
+# a failure (rc 1) outranks UNMEASURED (rc 2): a finding is named, a check that could not run is not
+
 python3 -I "$here/check_rows.py" >/dev/null || rc=1
 python3 -I "$here/judge_test.py" || rc=1
 python3 -I "$here/drive_test.py" || rc=1

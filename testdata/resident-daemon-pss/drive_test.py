@@ -10,7 +10,7 @@ def _mkdtemp(*a, **k): d = _mk(*a, **k); _dirs.append(d); return d
 tempfile.mkdtemp = _mkdtemp   # every scratch directory this test makes is removed at exit
 atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in _dirs])
 import drive, judge
-REAL_ES = drive.EventStream
+REAL_ES = drive.EventStream; REAL_RUN = drive.run
 import contextlib, io, re, signal, threading
 
 fails = []
@@ -258,6 +258,22 @@ ob = subprocess.Popen(["sleep", "30"]); open(td + "/lock/observers", "w").write(
 rc, o, e = cap(drive.cleanup, td); ob.kill(); ob.wait()
 chk("cleanup: observer live: a live observer does not block row-local cleanup", rc == 0 and not os.path.exists(td + "/ledger/i"))
 # unresolved
+# ledger_add re-proves ownership: a writer under a REPLACED lock commits nothing
+td, f = setup(); ledger_before = ledger_text(td, "i") if os.path.exists(td + "/ledger/i") else None
+os.environ["RDPSS_LOCK_DIR"] = td + "/lock"; os.environ["RDPSS_LOCK_TOKEN"] = "someone-else"
+try: drive.ledger_add(td, "i", "dir /x"); raised = False
+except drive.LockLost: raised = True
+finally: os.environ.pop("RDPSS_LOCK_DIR"); os.environ.pop("RDPSS_LOCK_TOKEN")
+chk("ledger_add: under a lock that does not name this writer: LockLost and nothing written", raised and not os.path.exists(td + "/ledger/i"))
+# build bind directories: an unresolved build container keeps its sibling directory records (a delayed `docker run -v` may recreate the directory); resolved, they go
+td, f = setup(); sd = td + "/src.1-2.a1"; os.mkdir(sd); ledger(td, "i", "dir " + sd, "container X i", "inflight X i 100")
+rc, o, e = cap(drive.cleanup, td)
+chk("cleanup: unresolved build container: rc 3, the removed directory's record is KEPT", rc == 3 and not os.path.exists(sd) and "dir " + sd in ledger_text(td, "i"))
+os.mkdir(sd)  # the delayed create recreated it
+rc, o, e = cap(drive.cleanup, td)
+chk("cleanup: second cleanup (delayed create recreated the directory): removed again, record still kept", rc == 3 and not os.path.exists(sd) and "dir " + sd in ledger_text(td, "i"))
+f.containers["X"] = "i"; os.mkdir(sd); rc, o, e = cap(drive.cleanup, td)
+chk("cleanup: the container appears and is removed: rc 0, directory gone, ledger gone", rc == 0 and not os.path.exists(sd) and not os.path.exists(td + "/ledger/i"))
 td, f = setup(); ledger(td, "i", "container X i", "inflight X i 100"); b = ledger_text(td, "i")
 rc, o, e = cap(drive.cleanup, td)
 chk("cleanup: unresolved (a): rc 3, UNRESOLVED, never by hand, a new RDPSS_DIR, byte-identical", rc == 3 and "UNRESOLVED X" in e and "never delete it by hand" in e and "a new RDPSS_DIR" in e and ledger_text(td, "i") == b)
@@ -281,7 +297,7 @@ t1 = ledger_text(td, "n1").splitlines(); chk("cleanup: legacy ledger (e): ledger
 td, f = setup(); open(td + "/ledger/m", "w").write(drive.LEDGER_FORMAT + "\n"); chk("cleanup: a marker-only file is not pending and is deleted by cleanup", drive.ledger_pending(td, "") == [] and cap(drive.cleanup, td)[0] == 0 and not os.path.exists(td + "/ledger/m"))
 td, f = setup()
 os.environ["RDPSS_TEST_CRASH"] = "first_entry"
-r = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "drive.py"), "ledger-add", td, "crash", "container Z crash"], capture_output=True, env={**os.environ})
+r = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "drive.py"), "ledger-add", td, "crash", "container Z crash"], capture_output=True, env={k: v for k, v in os.environ.items() if not k.startswith("RDPSS_LOCK")})
 del os.environ["RDPSS_TEST_CRASH"]
 chk("cleanup: legacy ledger (e): a crash at first_entry leaves no <inv> file (rc 97)", r.returncode == 97 and not os.path.exists(td + "/ledger/crash"))
 # dot files
@@ -441,6 +457,21 @@ rec = last_attempt(td)
 chk("blocked gate: observer live: intermediate cleanup 0 with the reader live, one blocked_mem, rc 4, preflight_expired not cleanup_failed", inters[:1] == [0] and rc == 4 and rec["state"] == "preflight_expired")
 drive.EventStream = FakeStream
 
+# gated run(): registration that consumes the whole budget raises TimeoutExpired BEFORE release; the client is never released after its deadline
+def slow_gate(argv, point, kind, before_release=None, on_unreleased=None, **kw):
+    time.sleep(0.3)
+    try: before_release()
+    except BaseException:
+        if on_unreleased: on_unreleased()
+        raise
+    released.append(1); return None
+released = []; unreleased_ = []; saved_gp = drive.gated_popen; drive.gated_popen = slow_gate; hit = []
+try: REAL_RUN(["docker", "create"], 0.1, gate="create", before_release=lambda: hit.append("inflight"), after_exit=lambda rc, err: unreleased_.append(rc))
+except subprocess.TimeoutExpired: hit.append("timeout")
+except BaseException as e: hit.append("other:%r" % e)
+finally: drive.gated_popen = saved_gp
+chk("run(): a gated create whose registration eats the budget: TimeoutExpired before release, never released, settled as never-run", hit == ["inflight", "timeout"] and not released and unreleased_ == [None])
+
 # ---- end marker (FakeClock): the wait shares the row deadline
 class FakeClock:
     def __init__(self, t0=100.0, oversleep=0.0, stream=None, schedule=()):
@@ -506,6 +537,27 @@ chk("capture-absent: (e) the file holds /tmp/rdpss-capture and none of the temp 
 calls = []; drive.run = cap_runner(calls, daemon_answers_nosock=True); out2 = os.path.dirname(out) + "/fx2.json"; rc = cap(drive.capture_absent, out2)[0]
 chk("capture-absent: (b) a daemon that answers the dead-socket target check: rc 2, no create attempted, no file", rc == 2 and not any("create" in a for a, e in calls) and not os.path.exists(out2))
 os.environ.clear(); os.environ.update(saved_env)
+
+# ---- scheduler: two fast failures inside ONE wall-clock second are two attempts (judge.py keys an attempt by (inv, iter)); exactly two dispatches, never a third
+def sched_case():
+    td = tempfile.mkdtemp(prefix="rdpss-sch."); json.dump(CAMP, open(td + "/campaign.json", "w")); dispatched = []
+    class FP:
+        def wait(self, *a): return 1
+    def fake_popen(argv, point, kind, *a, **k):
+        dispatched.append(argv[-1]); drive.append_record(td, dict(cell="%s-%s-%s" % tuple(argv[4:7]), inv=argv[-1], iter=0, state="classified", **{"class": "unusable"}, reasons=["x"], abort=None, row=None))
+        p = FP(); drive.LIVE.append(p); return p
+    saved = (drive.gated_popen, drive.may_dispatch, drive.assert_owner, drive.SCHEDULE, time.time, os.environ.get("RDPSS_START_CUTOFF_EPOCH"))
+    drive.gated_popen = fake_popen; drive.may_dispatch = lambda r, i: None; drive.assert_owner = lambda: None; drive.SCHEDULE = [("idle", 4, "a")]
+    time.time = lambda: 1000.0; os.environ["RDPSS_START_CUTOFF_EPOCH"] = "2000"
+    try:
+        with contextlib.redirect_stdout(io.StringIO()): rc = drive.cmd_rows(td, "L-1")
+    finally:
+        drive.gated_popen, drive.may_dispatch, drive.assert_owner, drive.SCHEDULE, time.time = saved[:5]
+        if saved[5] is None: os.environ.pop("RDPSS_START_CUTOFF_EPOCH", None)
+        else: os.environ["RDPSS_START_CUTOFF_EPOCH"] = saved[5]
+    return rc, dispatched
+rc_, disp_ = sched_case()
+chk("scheduler: two fast failures in one clock second: exactly two dispatches with distinct attempt ids, then stop (rc 3)", rc_ == 3 and len(disp_) == 2 and len(set(disp_)) == 2)
 
 print("drive_test:", "FAIL " + ", ".join(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

@@ -6,6 +6,8 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); work=$(mktemp -d "${TMPDIR:-/tmp}/rdpss-mut.XXXXXX") || exit 2; trap 'rm -rf "$work"' EXIT
 rc=0
+# parses <file>: a mutant that does not parse is BROKE before any test runs, so a syntax error can never score RED by printing the designated case name
+parses() { case $1 in *.sh) bash -n "$1" 2>/dev/null ;; *.py) python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$1" 2>/dev/null ;; *) true ;; esac; }
 # mutant <name> <file> <sed -E expression> <test: judge_test|drive_test|fit|interrupt> <grep for the red line> [RDPSS_CASES for `interrupt`]
 mutant() {
   local name=$1 file=$2 expr=$3 test=$4 want=$5 cases=${6:-} out
@@ -13,6 +15,7 @@ mutant() {
   rm -rf "${work:?}/c"; mkdir "$work/c"; cp "$here"/* "$work/c/"
   sed -E "$expr" "$here/$file" >"$work/c/$file"
   if cmp -s "$here/$file" "$work/c/$file"; then echo "NOT APPLIED  $name"; rc=1; return; fi
+  parses "$work/c/$file" || { echo "BROKE        $name  (the mutated $file does not parse)"; rc=1; return; }
   case $test in judge_test) out=$(python3 -I "$work/c/judge_test.py" 2>&1) ;; drive_test) out=$(python3 -I "$work/c/drive_test.py" 2>&1) ;; fit) out=$(python3 -I "$work/c/fit.py" --self-test 2>&1) ;; interrupt) out=$(RDPSS_CASES="$cases" bash "$work/c/interrupt_test.sh" 2>&1) ;; esac
   if grep -Eq 'Traceback|SyntaxError' <<<"$out" && ! grep -Eq "$want" <<<"$out"; then echo "BROKE        $name"; rc=1
   elif grep -Eq "$want" <<<"$out"; then echo "RED          $name  ($(grep -Em1 "$want" <<<"$out" | cut -c1-110))"
@@ -87,6 +90,7 @@ for old, new in zip(args[0::2], args[1::2]):
 open(p, "w").write(s)
 PY
   then echo "NOT APPLIED  $name"; rc=1; return; fi
+  parses "$work/c/$file" || { echo "BROKE        $name  (the mutated $file does not parse)"; rc=1; return; }
   [ "$cases" = - ] && cases=""
   case $test in drive_test) out=$(python3 -I "$work/c/drive_test.py" 2>&1) ;; interrupt) out=$(RDPSS_CASES="$cases" bash "$work/c/interrupt_test.sh" 2>&1) ;; esac
   if grep -Eq "$want" <<<"$out"; then echo "RED          $name  ($(grep -Em1 "$want" <<<"$out" | cut -c1-110))"
@@ -156,6 +160,11 @@ lit "O25 malformed record read as dead (Python)" drive.py drive_test "FAIL liven
 lit "O26 malformed ps text accepted (Python)" drive.py drive_test "FAIL identity:" - 'if not ENTRY.fullmatch(e): raise LockLost(' 'if False: raise LockLost('
 lit "O27 read_records in text mode" drive.py interrupt "FAIL pid-parity" pid-parity '    with open(path, "rb") as f: return f.read().decode("utf-8", "replace").rstrip("\n").split("\n")' '    with open(path, newline="") as f: return f.read().rstrip("\n").split("\n")'
 lit "O28 verdict ignores an unreadable token" drive.py interrupt "FAIL pid-parity \(c\)" pid-parity '    if gated:  # as the shell'"'"'s lock_read, which refuses an unreadable token' '    if False:  # as the shell'"'"'s lock_read'
+lit "O29 scheduler attempt id from a whole-second clock" drive.py drive_test "FAIL scheduler: two fast failures" - 'seq += 1; ninv = "%s-%d" % (inv, seq)' 'seq += 1; ninv = "%s-%d" % (inv, int(time.time()))'
+lit "O30 build directory records dropped beside an unresolved container" drive.py drive_test "FAIL cleanup: unresolved build container" - '        if seen_container & kept_names:' '        if False:'
+lit "O31 ledger writer does not re-prove ownership" drive.py drive_test "FAIL ledger_add: under a lock" - '    owner_if_locked()  # a writer the lock no longer names writes nothing (LockLost, rc 5)' '    pass'
+lit "O32 ledger writer not recorded before go" gate.sh interrupt "FAIL ledger-writer \(a\)" ledger-writer 'printf '"'"'%s\n'"'"' "$id" >>"$RDPSS_DIR/lock/kids" && lock_is_ours; then printf '"'"'go\n'"'"' >&6' 'lock_is_ours; then printf '"'"'go\n'"'"' >&6'
+lit "O33 client released after its deadline" drive.py drive_test "FAIL run\(\): a gated create" - '            if time.monotonic() >= end: raise subprocess.TimeoutExpired(argv, timeout)  # the last moment' '            if False: raise subprocess.TimeoutExpired(argv, timeout)  # the last moment'
 echo "--- unmutated, after the mutants"
 python3 -I "$here/judge_test.py" | tail -1; python3 -I "$here/drive_test.py" | tail -1; python3 -I "$here/fit.py" --self-test | tail -1; bash "$here/interrupt_test.sh" | tail -1
 cd "$here" && git diff --quiet -- . && echo "restore: working tree identical to the index" || echo "restore: working tree differs from the index (uncommitted edits, or a mutant leaked)"

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2030,SC2031   # the ledger-writer case runs gate.sh in a subshell on purpose (its own RDPSS_DIR and INV); other cases read the harness's own
+
 # cleat#4426: the interrupt and recovery cases, with NO real Docker. A shim `docker` on PATH keeps "containers" as files; its `exec` hangs, so a scheduled row is live
 # when a signal arrives. Every case asserts text, status and (where it matters) a hold point, after a reset. RDPSS_CASES=<names> selects; a named case that did not
 # run is UNMEASURED (exit 2). Teardown signals only what this script made (tspawn records <pgid>|<leader start>; reap kills those groups, never a pattern).
@@ -139,6 +141,24 @@ if want launch-sched; then reset
   fake_empty && chk "launch-sched: no fake container" ok || chk "launch-sched: no fake container" bad
   t "launch-sched: no started attempt" bash -c "! grep -qs '\"state\":\"started\"' '$RDPSS_DIR/attempts.jsonl'"
   fc; [ "$fcrc" = 0 ] && chk "launch-sched: --force-cleanup rc 0" ok || chk "launch-sched: --force-cleanup rc 0 (rc=$fcrc)" bad
+fi
+
+# ---------------------------------------------------------------- 2b ledger-writer
+# The shell's ledger writer (run.sh's build path, which --rows never reaches) is gated and RECORDED in lock/kids before `go`, and drive.py re-proves ownership before it
+# writes. Driven directly from gate.sh: (a) the writer is a recorded process and its entry lands; (b) a lock replaced while the writer is held: rc 5, nothing written.
+if want ledger-writer; then
+  lw="$work/lw"; rm -rf "$lw" "$work/lh"; mkdir -p "$lw/ledger" "$work/lh"
+  wr() { # $1 = hold dir or empty; runs gate.sh's ledger_sh under a fresh lock; prints rc
+    ( export RDPSS_DIR="$lw" INV=lw-1 MODE=; die() { echo "$*" >&2; exit 9; }; export -f die 2>/dev/null; . "$here/gate.sh"; lock_take || exit 9
+      export RDPSS_LOCK_DIR="$lw/lock" RDPSS_LOCK_TOKEN=lw-1; [ -z "$1" ] || export RDPSS_TEST_HOLD="shell-ledger:$1"; ledger_sh "dir /lw-x"; echo "rc=$?" ) 2>&1
+  }
+  out=$(wr ""); has_rc0=$(printf '%s' "$out" | grep -c '^rc=0$')
+  [ "$has_rc0" = 1 ] && grep -q '^dir /lw-x$' "$lw/ledger/lw-1" && [ "$(grep -c . "$lw/lock/kids")" = 1 ] && chk "ledger-writer (a): entry written, the writer was recorded in lock/kids" ok || chk "ledger-writer (a): entry written, the writer recorded ($out)" bad
+  rm -rf "$lw"; mkdir -p "$lw/ledger"; (wr "$work/lh" >"$work/lw.out") & wp=$!
+  if waitf 30 exists "$work/lh/shell-ledger.reached"; then
+    printf 'someone-else\n' >"$lw/lock/token"; : >"$work/lh/shell-ledger.release"; wait "$wp"
+    grep -q 'LOCK LOST\|could not be recorded' "$work/lw.out" && [ ! -e "$lw/ledger/lw-1" ] && chk "ledger-writer (b): lock replaced while the writer is held: nothing written" ok || chk "ledger-writer (b): nothing written ($(cat "$work/lw.out"))" bad
+  else chk "ledger-writer (b): hold reached" bad; kill "$wp" 2>/dev/null; fi
 fi
 
 # ---------------------------------------------------------------- 3 create-hang
