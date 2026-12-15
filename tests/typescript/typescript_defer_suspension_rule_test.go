@@ -235,7 +235,7 @@ func assertTSDeferSuspensionRule(t *testing.T, sdk string, h, g1, g2 tsDeferArm)
 	if !slices.Equal(h.Ops, deferSuspensionWantH) {
 		msg := ""
 		if isPrefix(h.Ops, deferSuspensionWantH) {
-			msg = ": a host drain stopped at the suspending body and the later bodies were consumed unrun"
+			msg = fmt.Sprintf(": missing operations %v (drain trace %s; the trace records whether a body was entered, not inferred from the missing operations)", deferSuspensionWantH[len(h.Ops):], h.Drain)
 		}
 		fail(h, "R2", "ops = %v, want %v%s", h.Ops, deferSuspensionWantH, msg)
 	}
@@ -285,7 +285,7 @@ func TestTypeScriptDeferSuspensionRule(t *testing.T) {
 // unchanged by it. In throw mode a suspended call REJECTS, so the guest drain's catch moves on and enters the older
 // bodies, whose calls guarded() refuses because nothing outside a host drain clears the flag. That is an R1 departure
 // in a build no user ships, left as it is. In a host drain throw mode and the default build behave the same.
-// Arm H here is also the known-positive for the drain trace: OLDER is entered by construction, so defers_run must be 2.
+// Arm H here is also the known-positive for the drain trace: OLDER is entered by construction, and the passing run logs defers_run=2.
 func TestTypeScriptThrowModeDeferBodySuspensionIsRefusedAfterIt(t *testing.T) {
 	wasmBytes := buildDeferSuspensionFixture(t, "SUSPEND_MODE=throw")
 	h, g1, _ := runTSDeferSuspensionArms(t, wasmBytes, "throw", "throw", "H,G1")
