@@ -104,20 +104,20 @@ chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2' wa
 yn() { [ "$1" -ge 1 ] 2>/dev/null && echo yes || echo no; }
 setup() { rm -rf "$W/st" "$W/out"; mkdir "$W/st" "$W/out"; : >"$W/st/log"; echo keep >"$W/out/unrelated.bak"; }
 run() { # mode, extra args...  -> prints exit status; elapsed seconds in $W/elapsed
-  local mode=$1; shift; setup; local t0=$(date +%s)
+  local mode=$1; shift; setup; local t0; t0=$(date +%s)
   FAKE_MODE=$mode FAKE_STATE="$W/st" FAKE_OUT="$W/out" FAKE_VICTIM="$W/victim" ULOAD_DISK_MARKER="$W/no-such-marker" PATH="$W/bin:$PATH" TMPDIR="$W" \
     bash "$RS" pg "$W/out" "$@" >"$W/stdout" 2>"$W/stderr"; local r=$?
   echo $(( $(date +%s) - t0 )) >"$W/elapsed"; echo $r
 }
 run_sig() { # mode trigger-file : TERM the script once the fake has reached the trigger
-  local mode=$1 trig=$2; setup; local t0=$(date +%s)
+  local mode=$1 trig=$2; setup; local t0; t0=$(date +%s)
   FAKE_MODE=$mode FAKE_STATE="$W/st" FAKE_OUT="$W/out" ULOAD_DISK_MARKER="$W/no-such-marker" PATH="$W/bin:$PATH" TMPDIR="$W" \
     bash "$RS" pg "$W/out" >"$W/stdout" 2>"$W/stderr" & local pid=$!
   for _ in $(seq 100); do [ -e "$W/st/$trig" ] && break; sleep 0.1; done
   kill -TERM $pid 2>/dev/null; wait $pid; local r=$?
   echo $(( $(date +%s) - t0 )) >"$W/elapsed"; echo $r
 }
-dead() { local f=$1; [ -s "$f" ] || { echo none; return; }; local p alive=0; for p in $(cat "$f"); do kill -0 "$p" 2>/dev/null && alive=1; done; [ $alive -eq 0 ] && echo dead || echo alive; }
+dead() { local f=$1; [ -s "$f" ] || { echo none; return; }; local p alive=0; while read -r p; do kill -0 "$p" 2>/dev/null && alive=1; done < "$f"; [ $alive -eq 0 ] && echo dead || echo alive; }
 nlog() { grep -cE "$1" "$W/st/log"; }
 elapsed_le() { [ "$(cat "$W/elapsed")" -le "$1" ] && echo ok || echo "slow($(cat "$W/elapsed"))"; }
 
@@ -133,7 +133,7 @@ chk "create uses an anonymous labelled volume mount (no named volume)" "$(grep '
 chk "no named volume was created" "$(nlog '^volume create')" 0
 chk "start came after both volume checks" "$(awk '/^volume inspect/{v=NR} /^start /{s=NR} END{print (v>0 && s>v)?"yes":"no"}' "$W/st/log")" yes
 chk "the verified container was removed with -v" "$(nlog "^rm -f -v $CIDV")" 1
-chk "no private temp dir left" "$(ls -d "$W"/uload.* 2>/dev/null | wc -l | tr -d ' ')" 0
+chk "no private temp dir left" "$(find "$W" -maxdepth 1 -name 'uload.*' | wc -l | tr -d ' ')" 0
 # --- refusals before any heavy work
 chk "disk marker present: exit 1" "$(touch "$W/marker"; setup; FAKE_STATE="$W/st" ULOAD_DISK_MARKER="$W/marker" PATH="$W/bin:$PATH" TMPDIR="$W" FAKE_MODE=normal bash "$RS" pg "$W/out" >/dev/null 2>&1; echo $?)" 1
 chk "disk marker present: no docker or go call" "$(cat "$W/st/log" "$W/st/golog" 2>/dev/null | wc -l | tr -d ' ')" 0
@@ -172,9 +172,16 @@ chk "a failed inventory: nothing is removed by id" "$(nlog '^rm ')" 0
 chk "a failed volume ownership read that prints the expected label: exit 3" "$(ULOAD_CLEANUP_LIMIT=30 run lateinspectfail)" 3
 chk "a failed ownership read: no volume is removed by name" "$(nlog '^volume rm')" 0
 chk "run_bounded returns the status of a child that exited before the first wait (widened window, 7)" "$(
+  # shellcheck disable=SC2016 # the sed expression is literal text, matched against source
   src=$(sed -n '/^run_bounded() {/,/^}/p' "$SRC" | sed 's/^  \[ "\$intr" = 1 \] && \[ "\$GOT_SIG" -eq 1 \]/  sleep 0.3; &/')
   [ "$(printf '%s\n' "$src" | grep -c 'sleep 0.3')" = 1 ] || { echo no-widen; exit 0; }
-  CUR_P=; INTR=0; GOT_SIG=0; eval "$src"; run_bounded 5 sh -c 'exit 7'; echo $?)" 7
+  # shellcheck disable=SC2034 # read by the evaluated run_bounded
+  CUR_P=
+  # shellcheck disable=SC2034
+  INTR=0
+  # shellcheck disable=SC2034
+  GOT_SIG=0
+  eval "$src"; run_bounded 5 sh -c 'exit 7'; echo $?)" 7
 chk "a removal that fails: exit 3" "$(ULOAD_CLEANUP_LIMIT=30 run rmfail)" 3
 chk "a removal that fails: says the container may remain" "$(grep -c 'container may remain' "$W/stderr")" 1
 # --- signals

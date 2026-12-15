@@ -85,6 +85,7 @@ rc=0; AMBIG=0; STARTED=0; CUR_P=; INTR=0; GOT_SIG=0
 CID=; VNAME=; VOLOK=0; IMGID=
 
 # A signal only sets a flag, except while the compile or the test runs (INTR=1), when it also stops them.
+# shellcheck disable=SC2329 # invoked by trap or by name from the main flow below
 on_sig() { GOT_SIG=1; [ "$INTR" = 1 ] && [ -n "$CUR_P" ] && kill -TERM "$CUR_P" 2>/dev/null; return 0; }
 trap on_sig INT TERM
 check_sig() { [ "$GOT_SIG" -eq 1 ] && { echo "interrupted" >&2; rc=1; exit 1; }; return 0; }
@@ -100,7 +101,7 @@ run_bounded() {
   CUR_P=$p; INTR=$intr
   # A TERM that lands between forking a sleep and recording its pid sets `stop`; the check right after the
   # assignment then kills that sleep, so none can outlive the call and hold a capture pipe open.
-  ( local sp= stop=0; trap 'stop=1; [ -n "$sp" ] && kill "$sp" 2>/dev/null' TERM
+  ( local sp='' stop=0; trap 'stop=1; [ -n "$sp" ] && kill "$sp" 2>/dev/null' TERM
     sleep "$secs" & sp=$!; [ $stop -eq 1 ] && kill "$sp" 2>/dev/null; wait "$sp"; [ $stop -eq 1 ] && exit 0; kill -TERM "$p" 2>/dev/null
     sleep 2 & sp=$!; [ $stop -eq 1 ] && kill "$sp" 2>/dev/null; wait "$sp"; [ $stop -eq 1 ] && exit 0; kill -KILL "$p" 2>/dev/null ) & local w=$!
   [ "$intr" = 1 ] && [ "$GOT_SIG" -eq 1 ] && kill -TERM "$p" 2>/dev/null
@@ -120,24 +121,28 @@ need() { NEED=$(left "$1"); [ "$NEED" -ge 1 ] || { echo "UNMEASURED: the shared 
 
 # ---- cleanup ----
 RMRES=$(( DLIM < 10 ? DLIM : 10 )) # the removal allowance every cleanup read leaves untouched
+# shellcheck disable=SC2329 # invoked by trap or by name from the main flow below
 cap() { local l=$(( END - $(date +%s) - 2 - RMRES )); [ "$l" -gt "$DLIM" ] && l=$DLIM; echo "$l"; }
+# shellcheck disable=SC2329 # invoked by trap or by name from the main flow below
 rm_one() { # rm_one ID: -v only for the verified container
   local id=$1 l flag=""
-  [ "$id" = "$CID" ] && [ $VOLOK -eq 1 ] && flag="-v"
+  [ "$id" = "$CID" ] && [ "$VOLOK" -eq 1 ] && flag="-v"
   l=$(left "$DLIM"); [ "$l" -ge 1 ] || return 1
+  # shellcheck disable=SC2086 # $flag is empty or the single word -v, and must vanish when empty
   run_bounded "$l" docker rm -f $flag "$id" >/dev/null 2>&1
 }
+# shellcheck disable=SC2329 # invoked by trap or by name from the main flow below
 cleanup() {
-  [ $STARTED -eq 1 ] || { rm -rf "$TMP"; return; } # nothing was created: a precondition failure needs no inventory
+  [ "$STARTED" -eq 1 ] || { rm -rf "$TMP"; return; } # nothing was created: a precondition failure needs no inventory
   INTR=0
   local CE=$(( $(date +%s) + CLIM + DIAG )); [ "$CE" -gt "$CEND" ] && CE=$CEND
   END=$(( CE - DIAG ))
-  local empty=0 ids id l s unresolved=0 reads=0
+  local empty=0 ids id l s unresolved=0
   while [ $(( END - $(date +%s) )) -gt 1 ]; do
-    l=$(cap); reads=1
+    l=$(cap)
     if [ "$l" -ge 1 ] && ids=$(run_bounded "$l" docker ps -aq --no-trunc --filter "label=$LABEL" 2>/dev/null); then
       if [ -z "$ids" ]; then
-        empty=$((empty + 1)); [ $empty -ge 2 ] && break
+        empty=$((empty + 1)); [ "$empty" -ge 2 ] && break
       else
         empty=0
         for id in $ids; do
@@ -153,8 +158,8 @@ cleanup() {
     s=$(( END - $(date +%s) - 1 )); [ "$s" -gt 2 ] && s=2
     [ "$s" -ge 1 ] && sleep "$s"
   done
-  [ $empty -lt 2 ] && unresolved=1
-  if [ $VOLOK -eq 1 ]; then
+  [ "$empty" -lt 2 ] && unresolved=1
+  if [ "$VOLOK" -eq 1 ]; then
     # the verified anonymous volume: gone with the container's -v; anything left is removed only while it
     # still carries this run's label
     local vols lab
@@ -175,10 +180,10 @@ cleanup() {
     fi
   elif [ -n "$VNAME" ]; then
     unresolved=1; echo "UNRESOLVED: volume $VNAME was not verified as this run's and is left in place; its container was removed without -v" >&2
-  elif [ $AMBIG -eq 1 ] || [ -n "$CID" ]; then
+  elif [ "$AMBIG" -eq 1 ] || [ -n "$CID" ]; then
     unresolved=1; echo "UNRESOLVED: an anonymous volume of a container of this run may remain (not verified, never removed with -v)" >&2
   fi
-  if [ $unresolved -eq 1 ] || [ $AMBIG -eq 1 ]; then
+  if [ "$unresolved" -eq 1 ] || [ "$AMBIG" -eq 1 ]; then
     local names=""
     END=$CE # the reserved diagnostic window, even when the main deadline is spent
     l=$(left 5); [ "$l" -ge 1 ] && names=$(run_bounded "$l" docker ps -a --filter "label=$LABEL" --format '{{.Names}}' 2>&1 | tr '\n' ',')
@@ -268,7 +273,7 @@ check_sig
 # volume's own label, and that no other container uses that volume. Any failure leaves VOLOK=0: the container
 # is then removed WITHOUT -v and the volume is named in the handoff.
 verify_attachment() {
-  local l idl mounts mt mn md owner lab users
+  local l idl mounts mt mn md lab users
   l=$(left 15); [ "$l" -ge 1 ] || return 1
   idl=$(run_bounded "$l" docker inspect -f '{{.Id}} {{index .Config.Labels "cleat4712ul"}}' "$CID" 2>/dev/null) || return 1
   [ "$idl" = "$CID $RUN" ] || return 1
@@ -305,6 +310,7 @@ esac
 [ $ready -eq 1 ] || { echo "the database was not ready within the deadline" >&2; rc=1; exit 1; }
 
 # ---- the test: exactly one database DSN, the one for this run's container ----
+# shellcheck disable=SC2329 # invoked by trap or by name from the main flow below
 run_test() {
   cd "$ROOT/cmd/cleat-worker" || exit 126
   exec env -u CLEAT_TEST_DB -u CLEAT_TEST_POSTGRES -u CLEAT_TEST_MYSQL -u CLEAT_TEST_MSSQL ${ENV_SETTINGS[@]+"${ENV_SETTINGS[@]}"} \
