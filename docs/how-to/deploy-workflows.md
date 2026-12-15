@@ -203,7 +203,19 @@ curl -X POST http://localhost:8080/api/definitions \
   }"
 ```
 
-There is no `namespace` or `task_queue` field: neither is a concept this endpoint knows about. The version is the one the binary is stamped with (`cleat build --version N`, default `1`); leave `version` out and that stamp is used. A `version` that disagrees with the stamp is refused with a `400` naming both numbers, and so is a binary stamped `0`, because a worker only runs a binary under the version it is stamped with: a row numbered anything else is a version that never runs. A binary that carries no version stamp at all is given the next free number. The response is a `201` with the version:
+There is no `namespace` field. The request also takes these optional fields:
+
+- `task_queue`: at most 255 UTF-16 code units, no NUL. Omitted or empty means `default` on a new definition, and keeps the current queue on a redeploy. A non-empty value sets it.
+- `max_history_length`: 0 (no limit) to 2147483647.
+- `entry_point_schemas`: the `<wasm>.schema.json` sidecar, keyed by entry point.
+  - Each `params` must be a JSON Schema object or null.
+  - The text must be valid UTF-8, with no `\u0000` and no unpaired surrogate escape.
+  - It must stay within what every supported database stores, so it is refused with a `400` rather than failing in the database: at most 16 MiB in all; at most 100 nested arrays and objects, counting the two levels around each schema; object keys of at most 65,535 bytes; and in each number, at most 308 digits before the decimal point as written, at most 16,383 digits after the decimal point once the exponent is applied, an exponent no larger than 308 plus the fraction digits MySQL reads (the zeros after the point and the first 17 significant digits; the rest do not count), and a magnitude below 1.797693134862e308 (the canonical largest double, `1.7976931348623157e+308`, is the one exception).
+  - The schemas do not set the definition's exposure.
+
+A redeploy that leaves out `max_history_length` or `entry_point_schemas` writes no limit and no schemas. The ABI and minimum compatible version come from the binary's stamp, or 1 when it has none or a value outside 1-2147483647.
+
+The version is the one the binary is stamped with (`cleat build --version N`, default `1`); leave `version` out and that stamp is used. A `version` that disagrees with the stamp is refused with a `400` naming both numbers, and so is a binary stamped `0`, because a worker only runs a binary under the version it is stamped with: a row numbered anything else is a version that never runs. A binary that carries no version stamp at all is given the next free number. The response is a `201` with the version:
 
 ```json
 {
