@@ -71,6 +71,26 @@ func TestACarriedWaitDeadlineIsTheSuccessorsOwnHistory(t *testing.T) {
 				t.Fatalf("predecessor history = %+v err=%v, want the continue_as_new to keep WaitDeadlinesOwed", pred, err)
 			}
 
+			// Step 5 (the child-start-first row, T8): the guest's first writers in a seeded successor land at step 1, beside the seed at step 0. The child
+			// start is the writer that bypasses recordEvent (children.go), and the write-ahead intent is the other; both write at the session's stepCount,
+			// which is 1 once the seed is consumed. Driven here as the store sees them: a child start at step 1 and an event at step 2, over the seed.
+			if err := store.DeployWorkflowDef(ctx, &WorkflowDef{Name: "carry-child", Version: 1, WASMBytes: []byte{0x00, 0x61, 0x73, 0x6d}, ABIVersion: 1, MinVersion: 1}); err != nil {
+				t.Fatalf("DeployWorkflowDef(child): %v", err)
+			}
+			childEvent := EventRecord{Step: 1, EventType: EventTypeChildWorkflow, ChildName: "carry-child", ChildInput: `{}`, ParentWorkflowID: next, ParentClosePolicy: "ABANDON", TimestampMs: time.Now().UnixMilli()}
+			if _, err := store.StartChildWorkflowAtomic(ctx, "", next, "carry-child", `{}`, 1, "ABANDON", childEvent, 0); err != nil {
+				t.Fatalf("a child start at step 1 over the seed: %v", err)
+			}
+			if err := store.AppendEventHistory(ctx, next, EventRecord{Step: 2, EventType: EventTypeCall, Service: "svc", Op: "op", Request: `{}`, Response: `{}`, TimestampMs: time.Now().UnixMilli()}); err != nil {
+				t.Fatalf("an event at step 2 over the seed: %v", err)
+			}
+			if h, err := store.LoadEventHistory(ctx, next); err != nil || len(h) != 3 || h[0].EventType != EventTypeAdminAction || h[1].EventType != EventTypeChildWorkflow {
+				t.Fatalf("the successor's history after the guest's first writers = %+v err=%v, want [seed, child_workflow, call]", h, err)
+			}
+			if err := store.VerifyWorkflowEvents(ctx, next); err != nil {
+				t.Fatalf("the chain across the seed and the guest's first writers does not verify: %v", err)
+			}
+
 			// Step 3: the crash window. The continuation was persisted by an earlier attempt, so it is in the history the worker loaded and
 			// not in the segment's new events; the record reaches the seed builder through the context, with no read.
 			truncateAll(t, store) // the next claim must be a fresh predecessor, not the ready successor above

@@ -161,3 +161,89 @@ func TestACarriedWaitKeepsItsBoundAcrossAnUpdate(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+// T4 row n: an upgrade replay. An older build ignored the seed, so its claim carries no stamp and its await after D carries a full slice. Replayed by this
+// build, the recorded claim decides ("took nothing"): the claim and the await are consumed with no divergence, the run parks on the recorded await, and the
+// guest's next call is never reached. A build that took the seed at a recorded claim would time the wait out right after the claim and leave the recorded
+// await for the guest's next call to meet.
+func TestAnOlderBuildsRecordedClaimAfterTheDeadlineStillReplays(t *testing.T) {
+	const D = int64(1_900_000_000_000)
+	slice := eventRecheckDelayMs(0)
+	var clock atomic.Int64
+	clock.Store(D + 2)
+	seed := waitTestSeed(t, waitTestEntry(D))
+	claim := pluginClaimRecord(1, `{"found":false}`)
+	claim.TimestampMs = D + 1
+	await := EventRecord{Step: 2, EventType: EventTypeAwaitSignals, SignalNames: waitTestSignals, TimeoutMs: slice, TimestampMs: D + 1}
+	counter := &eventClaimCounter{}
+	s := seededWaitSession(t, counter, &clock, []EventRecord{seed, claim, await})
+	s.nowMs = D + 1
+	waitOnce(s, 900_000)
+	if counter.calls != 0 {
+		t.Fatalf("the replay ran the claim function %d times", counter.calls)
+	}
+	if s.suspendErr == nil {
+		t.Fatal("the replay did not park on the recorded await: it timed the wait out at the recorded claim")
+	}
+	if len(s.rolloverWaits) != 1 {
+		t.Fatalf("the entry was consumed by a claim that recorded none: %d left", len(s.rolloverWaits))
+	}
+}
+
+// T6: an entry this execution did not take is forwarded to the next continuation, and a wait in flight is owed alongside it.
+func TestAnUntakenEntryIsForwardedToTheNextContinuation(t *testing.T) {
+	const D = int64(1_900_000_000_000)
+	var clock atomic.Int64
+	clock.Store(D - 100_000)
+	untaken := waitTestEntry(D)
+	untaken.InputSHA256 = inputDigest(`{"other":true}`) // a wait this guest never makes
+	s := seededWaitSession(t, &eventClaimCounter{}, &clock, []EventRecord{waitTestSeed(t, untaken)})
+	b := s.waitDeadlinesToOwe()
+	got, ok := parseWaitDeadlineCarry(b)
+	if !ok || len(got) != 1 || got[0].InputSHA256 != untaken.InputSHA256 || got[0].DeadlineMs != D {
+		t.Fatalf("owed = %q, want the untaken entry forwarded unchanged", b)
+	}
+	// With a wait in flight as well, both are owed, the in-flight one with its own path.
+	s.beginWaitForEvent("webhook-ingest", "await_webhook", "{}", waitTestSignals, 900_000, 0)
+	got, ok = parseWaitDeadlineCarry(s.waitDeadlinesToOwe())
+	if !ok || len(got) != 2 {
+		t.Fatalf("owed = %+v, want the untaken entry and the wait in flight", got)
+	}
+}
+
+// T13: the seed row costs the guest no event budget, in memory and at the flush quota.
+func TestTheSeedRowCostsTheGuestNoEventBudget(t *testing.T) {
+	e := NewEngine(nil, &mockCaller{}, WithMaxQuotaEvents(1))
+	unseeded := &execSession{engine: e, eventCount: 1}
+	if !unseeded.atEventCap() {
+		t.Fatal("an unseeded run at count 1 with cap 1 is not at the cap")
+	}
+	seeded := &execSession{engine: e, eventCount: 1, seedRows: 1}
+	if seeded.atEventCap() {
+		t.Fatal("a seeded run whose only row is the seed is at the cap: it would continue as new forever, even past the deadline")
+	}
+	seeded.eventCount = 2
+	if !seeded.atEventCap() {
+		t.Fatal("a seeded run with one guest event and cap 1 is not at the cap")
+	}
+}
+
+// T13 (b): the flush quota, the check a WaitForEvent's claim reaches, does not count the seed row either.
+func TestTheFlushQuotaDoesNotCountTheSeedRow(t *testing.T) {
+	run := func(exempt int64) (inserts int64, err error) {
+		var n atomic.Int64
+		db := newMockDBForPostgres(t, []mockRowsResult{{match: "event_count", data: [][]driverValue{{int64(1)}}}},
+			[]mockExecResult{{match: "INSERT INTO event_history", affected: 1, sideEffect: func(_ *[]mockRowsResult, _ *[]mockExecResult) { n.Add(1) }}})
+		defer db.Close()
+		e := NewEngine(nil, &mockCaller{}, WithDB(db), WithWorkflowID("wf-13"), WithMaxQuotaEvents(1), WithWorkflowStore(&stubWorkflowStore{}))
+		e.quotaExemptRows.Store(exempt)
+		err = e.flushEvent(context.Background(), "wf-13", EventRecord{Step: 1, EventType: EventTypePluginCall, PluginName: "p", PluginFunc: "f"}, "")
+		return n.Load(), err
+	}
+	if _, err := run(0); err == nil || !strings.Contains(err.Error(), "event quota") {
+		t.Fatalf("an unseeded run at the quota was not refused: %v", err)
+	}
+	if n, err := run(1); err != nil || n != 1 {
+		t.Fatalf("a seeded run's first guest write was refused (inserts=%d err=%v): its continuation would meet the same refusal at the deadline", n, err)
+	}
+}
