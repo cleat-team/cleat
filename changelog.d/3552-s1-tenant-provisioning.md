@@ -1,0 +1,1 @@
+Add `cleatctl provision-tenant` and `cleatctl confirm-tenant` to provision tenants over the worker HTTP API without a database connection. Provision saves the one-time secret to a new private file before printing the confirmation command.

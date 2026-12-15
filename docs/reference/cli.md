@@ -528,9 +528,9 @@ that checked and passed. `--json` prints one object with the declared schema:
 
 ## cleatctl: storage-tier-only commands
 
-`cleatctl` administers a deployment through its database: its own `--db` (or `CLEAT_DB_URL`)
-names a database role, not a worker URL. Every `cleatctl` command therefore needs the database
-deployment tier, which this page calls the *storage tier* ("tier" as defined in
+Database-backed `cleatctl` commands use `--db` (or `CLEAT_DB_URL`) to select the
+database connection. These commands require the database deployment tier,
+which this page calls the *storage tier* ("tier" as defined in
 [the implementation boundary](../design/implementation-boundary.md), not the support tiers of
 `tiers.yaml`). This section names the commands that are meant to stay there.
 
@@ -568,3 +568,63 @@ before the subcommand runs.
 A command not named here is not thereby available on every tier. Some have an HTTP counterpart
 under `/api/definitions`, `/api/versions` or the operator routes under `/api/admin/tenants/`, and
 the rest are not classified by cleat#4936.
+
+## cleatctl tenant provisioning over HTTP
+
+```text
+cleatctl provision-tenant --tenant-id <uuid> --key-out <path> (--org-id <uuid> | --org-name <name>) [flags]
+cleatctl confirm-tenant --tenant-id <uuid> --key-file <path> [--worker-url <url>]
+```
+
+Both commands use the worker HTTP API and require an operator credential with
+access to the tenant. Set `CLEAT_API_KEY_FILE` to a readable credential file
+or set `CLEAT_API_KEY`. When the file variable is set, cleatctl uses that file
+and reports an error if it cannot read a valid credential from it.
+
+| Flag | Command | Meaning |
+|---|---|---|
+| `--worker-url` | Both | Worker base URL, defaulting to `CLEAT_URL`. Use absolute HTTP or HTTPS. A path prefix is allowed. Userinfo, queries, fragments and redirects are refused. |
+| `--tenant-id` | Both | Required non-nil UUID. Reuse it on each provision retry. For confirm, it must match the saved file. |
+| `--key-out` | Provision | Required path to a new file for the one-time secret. |
+| `--org-id` or `--org-name` | Provision | Give exactly one. Use an existing organization's non-nil UUID or a name to find or create. |
+| `--name` | Provision | Optional unique tenant name. The worker uses the tenant ID when omitted. |
+| `--display-name` | Provision | Optional display name. |
+| `--key-description` | Provision | Optional description stored with the key. |
+| `--key-file` | Confirm | Required path to the complete, regular key file saved by provision. |
+
+Use an operator-controlled output directory on a filesystem that supports
+directory sync. Provision reserves a new file with mode `0600` before contacting
+the worker. It writes the tenant ID, key ID and secret, syncs the file and its
+parent directory, closes the file and prints the confirmation command. Existing
+paths are kept intact. If a path holds a complete file, confirm that key or move
+the file before provisioning again. If a crashed run left an incomplete file,
+remove it before retrying.
+
+When the worker already has a live confirmed key for the tenant, a replay
+reports that nothing was written. After a lost reply or unsaved key, rerun
+provision with the original tenant ID and organization. For a tenant with no
+confirmed key, the replay revokes any previous provisional key and issues a
+replacement. Provisional keys lapse after 15 minutes. If confirm reports
+`409 no_provisional_key`, the key was replaced or lapsed. Provision again with
+a free output path.
+
+Confirm preserves the key file. After confirmation, move the secret into its
+intended storage and delete the file. The commands keep the secret out of
+their arguments and output.
+
+| Exit | Case | Output |
+|---|---|---|
+| 0 | Help for either command | Usage on stderr |
+| 0 | Provision saved the key | Tenant ID, key ID, outcome and confirm command on stdout |
+| 0 | Provision replay with a confirmed key | Nothing-written message on stdout |
+| 0 | Confirm succeeded or was already confirmed | Status on stdout |
+| 1 | Provision received 4xx or 501, or reservation setup failed | Diagnostic on stderr |
+| 1 | Confirm received an HTTP failure or no usable reply | Diagnostic on stderr |
+| 2 | Invalid arguments, URL or credential, occupied output path, or invalid confirm file | Diagnostic on stderr |
+| 3 | Provision received a key but could not save it | Do-not-confirm and retry guidance on stderr |
+| 4 | Provision received no usable reply, including a redirect or a 5xx other than 501 | May-have-issued and retry guidance on stderr |
+
+When no key arrives, provision clears its reservation only if it still refers
+to the same empty file. On a save failure it may also clear its own partial file.
+If cleanup cannot safely remove a path, stderr names the retained path and the
+command keeps its original exit code.
