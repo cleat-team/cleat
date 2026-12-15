@@ -27,8 +27,8 @@ Reading: at both counts and for both guests the summed charge is **above** the i
 difference between the two guests is 16.75 MiB charged against 16.3 MiB of Pss, so the charge tracks live data one for one. The surplus is linear memory the guest
 grew and never touched (counted by `memory.size`, not by Pss), so the 1 MiB allowance is not what is covering the store and session here: the untouched pages are.
 
-NOT measured, and not claimed: x86-64; a worker daemon (this is the engine in a test process, so the worker's own baseline, threads of the HTTP server and database
-pool are in no row); a signal or promise wait on a real guest (those two are pinned by the sandwich test, not by Pss); runs after a guest has churned large objects;
+NOT measured by this PR, and not claimed by it: x86-64; a worker daemon (this PR's rows are the engine in a test process, so the worker's own baseline, threads of the HTTP server and
+database pool are in no row; the owner-requested worker-daemon rows are the follow-up PR #5058, merged as `6c55fb3be302df9b85327a1a13259f37bcf80ab9`); a signal or promise wait on a real guest (those two are pinned by the sandwich test, not by Pss); runs after a guest has churned large objects;
 N above 16. The runs are not released before the process exits, so release is not measured.
 
 ## Acceptance decision for the tracking bound (T2), and what the rows do and do not prove
@@ -41,12 +41,21 @@ Split of the live16 gap, from the slopes above: charge 21.50 = size 20.50 + allo
 touched, and the allowance is the other 1.00. The 4 MiB bound was 1 MiB plus *up to 3 MiB* of untouched memory; the measured untouched share is 3.02. So the overrun is 0.02 MiB
 of a quantity counted by `memory.size` and not by Pss, not extra allowance and not a defect in the read.
 
-Recommendation, NOT an acceptance (this file records no owner decision, and merging the PR does not supply one): **accept.** The charge errs high, which is the safe direction; the allowance is not lowered to meet the bound
+Recommendation, not an acceptance by itself: **accept.** (The owner accepted this 4.02 MiB engine-process T2 deviation on 2026-12-14; see "Owner decisions" below.) The charge errs high, which is the safe direction; the allowance is not lowered to meet the bound
 (lowering it is the flattering direction, and the plan forbids it); the bound's 3 MiB was an estimate from a 2.3 MiB probe, and the real figure is 3.02. If the owner declines, the
 alternative is to leave the table's flat figure in place, which is charged 24 MiB against 17.5 MiB of Pss, a gap of 6.5 MiB, larger than this one.
 
-**The engine-process proxy.** Every row is the Pss of a test process running the engine, not of `cleat-worker`. The worker's own baseline, HTTP and database threads are in no row.
-That is the part of the plan's worker-Pss proof that is **UNMEASURED**. The charge is a per-run quantity, and the per-run slope removes fixed cost, so the rows are evidence
-about the per-run term; whether a worker adds a per-run term of its own (a goroutine and an OS thread per held run is already in the engine process) was not measured. No
-worker-daemon row is provided by this PR. Two things are needed from the owner, and neither is recorded here: acceptance of the engine process as the proxy for the per-run
-claim, together with the 0.02 MiB T2 deviation above, or a request for a bounded worker-daemon row at stated hold counts.
+**The engine-process proxy.** Every row above is the Pss of a test process running the engine, not of `cleat-worker`. The worker's own baseline, HTTP and database threads are in no row.
+That is the part of the plan's worker-Pss proof this PR did not measure. The owner declined the engine-process proxy as the final proof and requested the real worker-daemon
+measurement; that follow-up is PR #5058 (`docs/benchmarks/resident-daemon-pss/README.md`, merged as `6c55fb3be302df9b85327a1a13259f37bcf80ab9`). Its third campaign (2026-12-15, commit
+`2c7a92e2`) measured the daemon: T1 (no under-charge) PASSED for both guests (idle charge 4.750 vs daemon Pss 2.201 MiB/run; live16 21.500 vs 17.672); T2 live16 charge minus
+Pss in the daemon is 4.22 MiB (0.22 MiB over the 4 MiB bound; idle PASS at 3.02 MiB). A prior discarded campaign read 3.88 MiB for live16 and 3.42 for idle, and one campaign's
+pairings differ by up to 0.78 MiB (live16) and 0.92 MiB (idle), so read T2 as at the bound, on either side of it. The daemon's per-run charge matched the engine-process rows
+exactly (idle 4.75, live16 21.50 MiB).
+
+## Owner decisions (recorded)
+
+- **2026-12-14 — T2 engine-process deviation:** the live16 engine-process slope of 4.02 MiB per run against the 4 MiB tracking bound is accepted. The engine-process proxy is
+  NOT accepted as the final worker-Pss proof; the owner requested bounded worker-daemon rows at stated hold counts. Recorded on PR #5025 and issue #4426.
+- **2026-12-15 — worker-daemon measurement and T2 deviation:** the worker-daemon rows in PR #5058 meet the requested proof (T1 PASS for both guests); the owner accepts the
+  worker-daemon live16 T2 gap of 4.22 MiB against the 4 MiB bound. The charge errs high (the safe direction), and the allowance is not lowered to meet the bound.
