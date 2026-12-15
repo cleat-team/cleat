@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/rand"
@@ -3276,7 +3277,12 @@ type Worker struct {
 	// runtime recheck can never disagree with boot about what "current" means.
 	// Nil in a Worker built without the full main() setup (most unit tests),
 	// which schemaCheckLoop treats as "nothing to check" rather than a panic.
-	schemaMigrator      *migration.Runner
+	schemaMigrator *migration.Runner
+	// pluginSchemaDB is the pool the readiness recheck reads the plugin schema
+	// through; nil means w.db. pluginDatabase is true when that is a separate
+	// plugin database (cleat#4879), whose errors are built from SQLSTATE alone.
+	pluginSchemaDB      *sql.DB
+	pluginDatabase      bool
 	schemaCheckInterval time.Duration
 	// schemaBehind is read by healthReport() on every /readyz request without
 	// touching the database -- set only by schemaCheckLoop, matching dbReach's
@@ -8530,7 +8536,7 @@ func (w *Worker) runSchemaCheck() {
 	ctx, cancel := context.WithTimeout(w.ctx, schemaCheckDeadline)
 	defer cancel()
 
-	err := verifySchema(ctx, w.schemaMigrator, w.db, plugin.Dialect(w.dbDialect), w.plugList, w.schemaName,
+	err := verifySchema(ctx, w.schemaMigrator, cmp.Or(w.pluginSchemaDB, w.db), w.pluginDatabase, plugin.Dialect(w.dbDialect), w.plugList, w.schemaName,
 		func(msg string, args ...any) {
 			w.logger.WarnContext(context.Background(), msg, append([]any{"worker_id", w.id}, args...)...)
 		})

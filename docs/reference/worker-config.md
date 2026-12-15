@@ -915,9 +915,53 @@ an override is supplied. Use writable primary endpoints on the same live
 cluster. A physical clone can retain the system identifier, and a streaming
 standby can pass the identity check and then reject writes.
 
-Plugin migrations and schema verification still target the engine database.
-The worker refuses this flag with `--migrate-only`, `--migrate-on-start`, or
-`--uninstall-plugin`. The feature remains unreleasable until cleat#4879 S3–S6.
+With `--plugin-db` set, plugin migrations and plugin schema verification
+target the plugin database, and nothing plugin-related runs against the engine
+database. Engine tables still migrate on the engine database, and
+`--migrate-db`, when set, must name the engine database: the worker checks that
+on every boot. Without `--plugin-db`, plugin migrations stay in the engine
+database as before.
+
+**Initialising a plugin database is a deploy step.** Run `--migrate-only` with
+`--plugin-db` and `--plugin-migrate-db` first. A `--migrate-on-start` boot
+against a plugin database with no plugin migration history refuses, and applies
+later migrations only. Initialising creates schema only: it copies no data from
+tables the engine database's plugin registry names, and the first
+`--migrate-only` warns when that registry names any. `--uninstall-plugin` is
+still refused with `--plugin-db`.
+
+**Runtime prerequisites.** The `--plugin-db` login is `cleat_app` itself: not a
+superuser, without BYPASSRLS, owning nothing in the plugin database, and not
+inheriting `cleat_sweep` (it must be able to `SET ROLE cleat_sweep`). The URL
+must not set `search_path`; the worker pins it to `--schema`. `--schema` must be
+a lowercase unquoted name that is not a reserved SQL keyword, and not `admin`,
+`cleat`, `information_schema` or `pg_*`. The runtime role may hold no write
+privilege on the plugin history or registry, and no `CREATE` on the database or
+on the `cleat`, `admin` or configured schema, however it reaches the role
+(directly, through `PUBLIC`, an inherited role, or a role it can `SET ROLE` to).
+Every boot that serves checks this, so a database whose grants were widened
+after initialisation refuses to start. With `--migrate-db` set alongside
+`--plugin-db`, its login needs `EXECUTE` on `pg_catalog.pg_control_system()` in
+the engine database on every boot, and in a sharded deployment every shard's
+login needs the same, because each shard is probed.
+
+**PostgreSQL 16 or later.** The plugin database's cluster must be PostgreSQL 16
+or later whatever `--schema` is, because the role checks use its role-membership
+semantics. An older cluster is refused: the worker reports "a separate plugin
+database needs PostgreSQL 16 or later", and the bootstrap reports the same
+requirement as a `version` precondition failure.
+
+**Owner prerequisites.** The `--plugin-migrate-db` login must be a role other
+than `cleat_app` that can `SET ROLE cleat_sweep`. With `--schema public` (the
+default) it must own the plugin database, because
+`public` belongs to `pg_database_owner`. With a custom `--schema`, owning that
+schema and every object in it is enough, though a direct `CREATE` on the
+database granted to `cleat_app` can then only be revoked by the database owner.
+With `--migrate-on-start`, every boot runs the plugin bootstrap even when
+nothing is pending, so `--plugin-migrate-db` is required on every such boot.
+
+The feature is not releasable yet (cleat#4879): tenant drop and the operator
+tools do not cover the plugin database.
 
 ---
 
@@ -930,9 +974,9 @@ The worker refuses this flag with `--migrate-only`, `--migrate-on-start`, or
 Requires `--plugin-db`. Supply a PostgreSQL URL with a database name and
 credentials for an owner distinct from the runtime role, which lacks DDL
 rights. The worker probes the override with those credentials to verify it
-names the same plugin database. An empty value defaults to the runtime
-connection and needs no additional probe. S2 checks the override only at
-startup.
+names the same plugin database. Initialisation and every later plugin
+migration, including each `--migrate-on-start` boot, need this owner: without
+the flag such a boot refuses, because the owner would be `cleat_app`.
 
 Both flags are set explicitly on the command line with no environment
 fallback. Command-line credentials can appear in process listings.
@@ -2599,10 +2643,10 @@ The sections above carry the full description of each flag that has one.
 | `--otel-disabled` | bool | `false` | Disable OpenTelemetry trace export |
 | `--otel-endpoint` | string | `""` | OTLP HTTP endpoint for trace export (e.g., localhost:4318) |
 | `--plugin-config` | string | `""` | path to plugin config JSON file |
-| `--plugin-db` | string | `""` | Plugin runtime database as a postgres:// or postgresql:// URL with a database name. Must be distinct on the same cluster as --db or the admin shard, and requires --max-plugin-connections &gt; 0. Empty uses the engine/admin database. Startup checks require EXECUTE on pg_catalog.pg_control_system() in each target database. Credentials can appear in process listings. No environment fallback. Unreleasable until cleat#4879 S3–S6. |
+| `--plugin-db` | string | `""` | Plugin runtime database as a postgres:// or postgresql:// URL with a database name. Must be distinct on the same cluster as --db or the admin shard, and requires --max-plugin-connections &gt; 0. Empty uses the engine/admin database. Startup checks require EXECUTE on pg_catalog.pg_control_system() in each target database. Credentials can appear in process listings. No environment fallback. Not releasable yet (cleat#4879). --migrate-only initialises it. The login must be cleat_app itself; --schema must be a lowercase name. |
 | `--plugin-egress-allow-private` | string | `""` | Hosts a PLUGIN may reach even though they resolve into private address space, comma-separated. Empty (the default) means none, and the floor refuses every private address as before. This exists for a plugin endpoint the operator runs on purpose -- a self-hosted model server is the motivating case, since plugins/llm's ollama provider defaults to http://localhost:11434 and was otherwise unreachable with no way to permit it. It applies to PLUGIN egress only. A workflow's own fetches and the embedded runner are unaffected: a guest is code cleat did not write, and nothing it supplies should reach a private address whatever is configured here. It CANNOT reach link-local (169.254.0.0/16, fe80::/10), the unspecified, multicast or reserved ranges. Naming a host in one of those is accepted at startup and still refused at call time, saying which range and why -- the cloud metadata endpoint is what this whole policy exists to refuse. Entry forms: an exact host as it appears in the endpoint URL. Matching is on the HOST, so "localhost" and "127.0.0.1" are different entries. cleat#1627 |
 | `--plugin-max-body-size` | int64 | `1048576` | Maximum request body size in bytes for plugin HTTP routes, unless a route declares a larger ceiling of its own (e.g. blobstore's PUT, sized by max_blob_size). Separate from --max-body-size, which bounds only the core API. cleat#2232 (default 1 MiB) |
-| `--plugin-migrate-db` | string | `""` | Migration owner's postgres:// or postgresql:// URL with the same database name as --plugin-db. Use an owner distinct from the runtime role, which lacks DDL rights. Empty defaults to the runtime connection; requires --plugin-db when set. Startup probes the override using its own credentials. Credentials can appear in process listings. No environment fallback. |
+| `--plugin-migrate-db` | string | `""` | Migration owner's postgres:// or postgresql:// URL with the same database name as --plugin-db. Use an owner distinct from the runtime role, which lacks DDL rights. Empty defaults to the runtime connection; requires --plugin-db when set. Startup probes the override using its own credentials. Initialisation and every later plugin migration, including each --migrate-on-start boot, need an owner distinct from cleat_app that can SET ROLE cleat_sweep; without this flag such a boot refuses. Credentials can appear in process listings. No environment fallback. |
 | `--poll` | duration | `500ms` | Poll interval when no work. Also how often a run held through a store-driven wait (a signal or a promise; --resident-max-runs) checks the store, which is what bounds how long a signal, or a promise settlement, can wait on a held run |
 | `--pprof-addr` | string | `""` | Go pprof HTTP listen address (e.g., :6060) |
 | `--query-state-search-window` | int | `5000` | With --encrypt-sensitive-payloads, GET /api/workflows?state.&lt;key&gt;=&lt;value&gt; cannot be answered by the database (query_state is ciphertext), so the worker decrypts and matches the tenant's most recent N runs. This is N. The response says how many runs it examined and whether older ones were not, so a search that finds nothing is never mistaken for 'no such run'. 0 turns it off (the request is refused, naming this flag). Ignored without --encrypt-sensitive-payloads, where the database answers exactly. cleat#3775 |
