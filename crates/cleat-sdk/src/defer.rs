@@ -18,12 +18,13 @@
 //! only one of them is ever resumed:
 //!
 //!   * the drain the GUEST runs (`run_deferred`, from `#[cleat_entry]`) STOPS at
-//!     the first body that suspends. In an ordinary segment that segment is
-//!     resumed, and the replay re-registers the table, so the suspending body
-//!     finishes on the wake and the older bodies run after it, in LIFO order,
-//!     once each. In a DEFER segment (the workflow was terminated) nothing
-//!     resumes it, and the older bodies are dropped with the stopped drain (read
-//!     from the code, not measured; a parent-level gap in the rule, cleat#4183);
+//!     the first body that suspends: the bodies after it do not run and make no
+//!     host calls in that drain. They are put back in the table. In an ordinary
+//!     segment that segment is resumed, and the replay re-registers the table,
+//!     so the suspending body finishes on the wake and the older bodies run
+//!     after it, in LIFO order, once each. In a DEFER segment (the workflow was
+//!     terminated) nothing resumes it; the host drain that follows on the same
+//!     instance runs the left-over bodies once (measured 2026-12-14, cleat#4183);
 //!   * the drain the HOST runs (`__cleat_run_deferred`) CONTINUES past a
 //!     suspending body. Nothing resumes it, so stopping would consume cleanup
 //!     that nobody will run.
@@ -125,12 +126,13 @@ pub fn defer_phase_refusal(what: &str) -> String {
 ///
 /// **A body that returns `Err(CallError::Suspended)` stops the drain.** The
 /// bodies after it do not run, and none of their calls reaches the host in
-/// this segment. They are left in the table. In an ordinary segment the segment
+/// that drain. They are left in the table. In an ordinary segment the segment
 /// is resumed and the replay re-registers the table, so the suspending body
 /// continues past its wait on the wake and the older bodies run after it. In a
-/// defer segment (a terminated workflow) nothing resumes it, and the host drain
-/// that follows on the same instance runs the left-over bodies once. Continuing used to record the older bodies' calls
-/// behind a wait the suspending body had not finished, and ran an older
+/// defer segment (a terminated workflow) nothing resumes the guest drain, but
+/// the host drain that follows on the same instance runs the left-over bodies
+/// once. Continuing used to record the older bodies' calls behind a wait the
+/// suspending body had not finished, and ran an older
 /// cleanup while a newer one was mid-wait, which breaks LIFO. On the Rust
 /// fixture's wake the suspending body's post-sleep call then never reached the
 /// host (measured 2026-12-14, cleat#4183). `crate::mark_suspended` has already
