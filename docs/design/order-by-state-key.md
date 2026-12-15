@@ -170,22 +170,47 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
   `engine/store_types.go`), `StateSortValue{Absent bool; Bytes []byte; IDRank int64}` (`IDRank` only in S4). The merge compares
   with `stateSortLess(a, b *WorkflowInstance, asc bool) bool`: absent last, `bytes.Compare`, then id. A state-ordered row
   without the field is an error, not a guess.
-- **Sharded id eligibility (the merge's order is the SQL order only inside the shape).** `workflowListOrderLess` compares ids as
-  bytes while a shard compares them under its column collation; they agree only for ids admitted by `shardedRunIDShape`, and
-  its own comment excludes rows written beneath the sharded layer (`Shards()`/`ShardStore`) or before the guard
-  (`engine/sharded_store.go:1159-1169`). A tied sort value across shards with such an id could make the merge take a later
-  shard head and strand an earlier stable run behind the next cursor, so the exactly-once guarantee would be false on that
-  store. **Decision:** a sharded `order_by=state.*` listing is served only when every shard has a **validated CHECK constraint
-  on `workflow_instances.id` expressing `shardedRunIDShape`** (PG `CHECK (id ~ …) NOT VALID` then `VALIDATE CONSTRAINT`; MySQL 8.0.16+
-  and SQL Server `CHECK`, validated by `WITH CHECK`), read from the catalog by the resolver. The constraint covers writes beneath
-  the sharded layer and legacy rows alike, because validation scans every existing row and fails naming the first offender.
-  A shard without it gets a 422 naming the constraint and the operator step; the single-store and `created_at` routes are
-  unaffected. The migration is operator-run (the validation scan is UNMEASURED and holds a lock on PG only briefly under NOT
-  VALID then SHARE UPDATE EXCLUSIVE). **Rejected:** a binary collation in SQL (above) and a Go-side collation emulation (a
-  fourth ordering to keep equal). Tests (S3): (a) a shard seeded beneath the layer with ids `"B…"` and `"a…"` tied on the sort
-  value, **no constraint** → 422, never a page; (b) with the constraint, a cross-shard cursor traversal over tied sort values
-  returns every stable run exactly once; (c) adding an out-of-shape id after the constraint is refused by the database; KP:
-  skip the eligibility check → case (a) loses a run at the seam.
+- **Sharded eligibility (the merge's order is the SQL order only inside the id shape; and an id is not unique across shards).**
+  Two facts about the sharded layer, each of which would make the exactly-once guarantee false, and each with its own fix.
+  1. *Id order.* `workflowListOrderLess` compares ids as bytes while a shard compares them under its column collation; they agree
+     only for ids admitted by `shardedRunIDShape`, and its own comment excludes rows written beneath the sharded layer
+     (`Shards()`/`ShardStore`) or before the guard (`engine/sharded_store.go:1159-1169`). **Decision:** a sharded
+     `order_by=state.*` listing is served only when every shard has an **enforced, validated CHECK on `workflow_instances.id`
+     whose definition is the canonical shape**. Scope: the supported sharded worker opens only PostgreSQL shards
+     (`cmd/cleat-worker/sharded_factory.go:60-63`), so the operator DDL is **PostgreSQL only**: constraint name
+     `workflow_instances_id_shape_v1`, `CHECK (id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.c[0-9]+\.[0-9a-f]{12})?$') NOT VALID`,
+     then `VALIDATE CONSTRAINT`. PG's `~` is a case-sensitive match whatever the column collation. **Matching must be case- and
+     collation-sensitive** (uppercase and accent-folding matches are exactly what the shape exists to keep out): a case-insensitive
+     operator (`~*`) would validate green over `"B…"` ids. If MySQL or SQL Server shards are ever supported, the prerequisite is a
+     binary match stated in that design (MySQL `REGEXP_LIKE(id, pat, 'c')` under a binary collation, since the id column is
+     `utf8mb4_0900_ai_ci`, `mysql/001_schema.sql:330-331`; SQL Server a `COLLATE Latin1_General_100_BIN2` pattern, since `LIKE
+     '[0-9a-f]…'` follows the database collation), together with the sharded marker read, which errors on those stores today (§5.6);
+     neither dialect's CHECK alone would enable listing, so no MySQL or SQL Server DDL is given here.
+     **The resolver compares the definition, not only the name.** It reads `pg_constraint` for the name: `convalidated` and
+     `conenforced`-equivalent state true, and `pg_get_constraintdef(oid)` equal to the canonical text recorded in a Go constant
+     (S3 pins the constant per supported PG major version against the real database; a mismatch is "constraint present but not
+     the expected definition", the same 422). A validated constraint of that name with a weaker body, or `NOT VALID`, is refused.
+     A shard without it gets a 422 naming the constraint and the operator step. The constraint covers writes beneath the layer and
+     legacy rows alike (validation scans every row and fails naming the first offender). Operator step cost: `ADD CONSTRAINT …
+     NOT VALID` takes a brief ACCESS EXCLUSIVE lock; `VALIDATE` takes SHARE UPDATE EXCLUSIVE and scans the table (UNMEASURED);
+     on MySQL (`ADD CHECK` is a copy-algorithm rebuild) and SQL Server (schema-modification lock plus scan) the same step would
+     be a table-size operation, which is a further reason to leave them out.
+  2. *The same id on two shards.* Primary keys are per shard, and per-shard store access bypasses `StartNewRun`'s routing
+     (`sharded_store.go:360,929-943`), so one canonical UUID can exist on two shards with an equal sort value. A cursor of
+     `(sv, id)` would then strand the second row behind the strict bound. **Decision: the global order is a total order on
+     `(sort value, id, shard name)`**, not a placement invariant (placement cannot be enforced by a per-shard CHECK, which does
+     not know the hash). Cursor v2 gains `sh` (the shard name of the last row, omitted on a single store; a `sh` naming no
+     current shard is `errCursorMalformed`). Per-shard keyset bound: shard *j* takes rows strictly after `(sv, id)`, **plus** rows
+     equal to `(sv, id)` when `j`'s name sorts after `sh` in the sort's direction (the bound is inclusive for such shards, strict
+     for the rest). The merge compares `stateSortLess`, then `id`, then shard name by `bytes.Compare`. Within one shard `(sv, id)`
+     stays unique, so the per-shard refill dedupe by id is unchanged; across shards two rows with one id are two distinct rows
+     and both are returned, the second on the same or the next page. Tests (S3): (a) a shard seeded beneath the layer with ids
+     `"B…"` and `"a…"` tied on the sort value, **no constraint** → 422, never a page; (b) a shard with a **same-named weaker
+     constraint** (`~*`, or `NOT VALID`) → 422, and an **uppercase-hex id** (`"B…"`, `"A…"`) is refused by the real constraint;
+     (c) with the constraint, a cross-shard traversal over tied sort values returns every stable run exactly once; (d) **two
+     shards holding the same valid id, equal sort values, limit 1**: both rows returned exactly once across the traversal; KP:
+     the cursor without `sh` → the second row never returned; (e) adding an out-of-shape id after the constraint is refused by
+     the database. KP for (a): skip the eligibility check → a run lost at the seam.
 - **Page fullness.** A page has `limit` rows unless the listing is exhausted. Proof: at most k absent rows can duplicate the k
   present rows, so asking the absent arm for `limit` rows leaves at least `limit−k` after dedupe unless it returned fewer than
   `limit`, that is, unless it was exhausted. So "cursor iff full" and "short chunk ⇒ done" stay correct.
@@ -198,15 +223,17 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
   the assembler dedupes by id and refills, so a run that moved from present to absent between the statements is kept once, in
   its present position, and the page is still full. `created_at` has none of this because it is immutable. `X-Total-Count`
   keeps counting the filters only. Rejected: a snapshot cursor (it needs a held transaction or a materialised listing).
-- **Published-state budget.** The arms select **ids and sort values only, never state**. State is hydrated afterwards for the
-  final page's runs alone, in page order, under the existing `MaxStateBytes` bound (§1.5). So the bound applies to the rows the
+- **Published-state budget.** The arms select **ids and sort values only, never state**, and on a sharded store each shard returns only
+  such lightweight candidates: the merge selects the global page first, and state is hydrated afterwards for the **winners
+  alone**, per shard, in page order, under one cumulative `MaxStateBytes` bound across shards (§1.5). So the bound applies to the rows the
   caller would receive, never to candidates the refill discarded, and a page that fits is not refused because a duplicate or a
   discarded candidate carried large state. A page that exceeds the bound is refused with `ListedStateTooLargeError` **before the
   cursor header is set**, so a refused page has no next cursor (§5.8).
   **The final-page read must return every selected id, or the page is not returned.** A run selected by an arm can be deleted
   (retention) before the final-page read. Dropping it would give a successful **short** page, and under the full-page cursor
   rule (`server.go:918-920`) no cursor, stranding stable runs later in the traversal. Rule: if the read returns fewer rows than
-  were selected, the store **reselects the whole page** (arms, refill, final read), at most 3 attempts; a run deleted between
+  were selected, the store **reselects the whole page** (arms, refill, final read), at most 3 attempts (an exhausted budget returns the typed error
+  `ErrListReselectExhausted`, which the handler path at `server.go:918-920` maps to 503 with `Retry-After: 1`); a run deleted between
   the statements is then simply absent from the new selection and the page is full again. If an attempt still loses a row, the
   listing fails with a retryable 503 (`Retry-After: 1`) and sets no cursor. A short page is returned only when the arms
   reported exhaustion. The same rule holds per shard and on the S4 window. Tests (S3, S4): delete one selected run between
@@ -290,6 +317,7 @@ side index in order, and how much it reads under a filter is UNMEASURED.*
 | this worker seals, single store, window on | window (S4); 422 naming encryption before S4 | n/a | n/a |
 | this worker seals, window off | 422 naming `--query-state-search-window` | n/a | n/a |
 | sharded and sealing | 422 naming encryption | n/a | n/a |
+| sharded, unsealed, a shard without the validated id-shape constraint (§2) | 422 naming it | n/a (sharded workers are PG only) | n/a |
 | database marked, keyless worker | 422 naming `--encrypt-sensitive-payloads` | n/a | n/a |
 | marker read errors | 503 | n/a (no marker) | n/a |
 
@@ -325,6 +353,8 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
 - Ties at the cut are ours: deterministic, the same on every dialect, broken by run id. PG run ids over 1,024 bytes sort absent.
 - At most 8 keys per version, each at most 64 bytes. Trailing NULs are stripped after the cut.
 - On SQL Server a duplicate key in a document is absent; PG and MySQL keep the last duplicate on write (DERIVED).
+- **Sharded stores (PG only today):** served only when every shard carries the validated `workflow_instances_id_shape_v1` CHECK, else a
+  422; the global order is `(sort value, id, shard name)`, so one id on two shards is two rows (§2).
 - **Unindexed behaviour, per dialect:** none exists; an undeclared key is a 400 on PG, MySQL and SQL Server alike.
 
 **Mechanisms** (every safeguard the design depends on; the acceptance families are in §6):
@@ -381,7 +411,9 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   DISTINCT FROM NEW.sortable_state_keys)` raising 55000; MySQL `BEFORE UPDATE` with `SIGNAL SQLSTATE '45000'`; SQL Server
   `AFTER UPDATE` with `IF UPDATE(sortable_state_keys)` comparing `inserted` to `deleted` and `THROW`). The trigger is not
   `SECURITY DEFINER` and has no owner bypass: a declaration is set by the INSERT that creates the version and is never
-  rewritten. Removal of a definition row that has runs is refused by the existing run→definition reference (S1 confirms for each
+  rewritten. **Correcting a wrongly declared set on a version with no runs:** deploy a new version; the only in-place escape
+  is for the table owner to drop and re-create the trigger inside one maintenance transaction, which is outside the supported
+  surface and is stated as such in the reference docs. Removal of a definition row that has runs is refused by the existing run→definition reference (S1 confirms for each
   dialect; UNMEASURED), so "delete and re-insert with another set" cannot occur under a live run. Tests (S1a/b/c, each dialect):
   a direct `UPDATE workflow_defs SET sortable_state_keys = …` as the **existing tenant role** (add, change, remove, NULL to
   `[]`-equivalent no-op) is refused and the stored set and every side row are unchanged; KP: drop the trigger → the add case
@@ -725,6 +757,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   | false | false (incl. "not implemented") | any | unsealed (two arms) | `offset>0` → 400 naming the cursor; v2 decoded and bound to the key |
   | false | true | PG/sharded | 422 `ErrStateOrderUnavailableUnderEncryption`, naming `--encrypt-sensitive-payloads` (as `setup.go:2539`) | none |
   | — | read error | PG/sharded | **503** | none |
+  | false | false | sharded, a shard lacking the validated id-shape constraint (§2) | 422 `ErrStateOrderShardNotEligible`, naming the constraint and the operator step | none |
   | true | either | single PG, window on (S4) | window | `cursor` → 400 naming offset |
   | true | either | single PG, window off | 422 naming `--query-state-search-window` | none |
   | true | either | sharded | 422 naming encryption | none |
@@ -734,10 +767,10 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   !localSeals`. The state-*filter* route keeps today's behaviour.
 - **Handler order (and so which error wins):** (1) parameter checks that need no state: key syntax, `redact`, `cursor` empty or
   combined with `offset`, malformed `offset` — **the cursor's content is not judged here**; (2) exclusions (fail-closed 503);
-  (3) resolver (400); (4) sealed decision: the 422s and the marker 503; (5) the route's pagination check: unsealed decodes the
+  (3) resolver (400); (4) sealed decision: the 422s and the marker 503, then **the sharded-eligibility 422** (catalog read per shard; it needs no cursor and precedes cursor decoding, so any cursor gets it; a sealed route's 422 or the marker 503 wins over it, because an unservable route needs no operator DDL); (5) the route's pagination check: unsealed decodes the
   cursor (structure, hash, key binding, §2), window answers a cursor with its 400 without decoding it; (6) count and arms;
   (7) after-arms marker read; (8) the final-page read (state hydration under `MaxStateBytes`), with reselection when a selected run vanished; (9) the cursor header, then the
-  response. So a malformed cursor against a sealed route gets 422, never `errCursorMalformed`: the route cannot serve any
+  response. So a malformed cursor against a sealed route, or an ineligible shard, gets 422, never `errCursorMalformed`: the route cannot serve any
   cursor, and the answer must not depend on the token.
 - **Tests:** S3's row in §6. Mixed-worker (PG only): keyless worker lists 200; mark from a second handle; the same worker with
   and without the old cursor answers 422 (KP: marker check removed → 200). Unsealed `offset=1` → 400 with no rows and no header;
@@ -779,17 +812,20 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   workflow_state_sort s WHERE s.run_id = <id> AND s.state_key = ?) [AND <id> <op> ?] ORDER BY <id> <dir> LIMIT limit`. The id
   bound only when the incoming cursor has `a=true`. **Limit `limit`, not `limit−k`.**
 - **Assembly:** k present rows, then absent rows skipping ids already on the page, until `limit` or exhausted.
-  **Sharded:** each shard assembles; the merge asks each shard for `clampWorkflowListLimit(limit)` rows, not `shardListChunk`
-  (DESIGN CHOICE; the chunk comment's reasoning is restated in the S3 PR); a second chunk would need an offset, which is refused.
+  **Sharded:** each shard assembles **ids and sort bytes only**; the merge asks each shard for `clampWorkflowListLimit(limit)`
+  rows, not `shardListChunk` (DESIGN CHOICE; the chunk comment's reasoning is restated in the S3 PR); a second chunk would need an
+  offset, which is refused. The global page is chosen from these candidates, then hydrated (below), so a losing shard's
+  oversized candidate never reaches the budget.
 - **Hydration and the byte budget (the arms never read state).** Both arms select ids and sort bytes only; neither carries
   `MaxStateBytes`, so a candidate that the refill discards, or a duplicate, cannot make a page fail. When the request sets
   `include=state`, the store then reads state **for the final page's ids only** (one bounded statement per store or shard), in
-  page order, and applies `MaxStateBytes` to that set, exactly as today's scanner does to a page (§1.5). A page over the bound
+  page order, and applies `MaxStateBytes` to that set, exactly as today's scanner does to a page (§1.5); on a sharded store the sum runs over the winners of
+  all shards in page order, not per shard. A page over the bound
   returns `*ListedStateTooLargeError` from `ListWorkflows`, so the handler answers before it sets `X-Next-Cursor`: **a refused
   page has no next cursor**. On the window (S4) the same rule applies to the sorted, paged ids. Tests (S3 and S4): (a) a selected
   page whose state exceeds the bound is refused with the same error as today's listing and carries no cursor header; (b) a page
   that fits whose discarded refill candidates carry oversized state is returned (KP: the bound applied inside the arms → refused);
-  (c) on the cursor path the refusal has no `X-Next-Cursor` (KP: header set before hydration → a cursor on a refused page).
+  (c) on the cursor path the refusal has no `X-Next-Cursor` (KP: header set before hydration → a cursor on a refused page); (d) **sharded, limit 1: a losing shard's candidate carries state over the bound while the winning row fits** → the page is returned (KP: each shard hydrates its own page under the bound → refused).
 - **Cost, named (UNMEASURED):** ordered walks past non-matching entries; a planner abandoning index order; the absent arm's
   per-candidate probe; sparse tails repeating the walk. No planner hints (DESIGN CHOICE).
 - **S3 measures on the issue's 250k load** (its re-derive scripts adapted): present-arm first and middle pages beside A and B/F;
@@ -898,11 +934,11 @@ is kept to match the issue; "S1" alone means S1a-S1c together, each for its own 
 
 | # | slice | depends on | size | deliverable / acceptance |
 |---|---|---|---|---|
-| S1a | **Shared declaration plumbing + PostgreSQL.** Deploy field, reply echo, `CreateDefRequest` OpenAPI field; validation; immutability; store migration gate; `cleatctl --sortable-state-key` and its skip rule; writers-table re-census (§5.1) and the multi-line `def_version` scan (§1.10); MySQL and SQL Server stores refuse a stated set. PG migration: column, `workflow_state_sort`, RLS and policy, the definer projection trigger pair (with the `'{}'` guard), the marker-table trigger with `lock_timeout`, the REVOKEs and SELECT grants (§5.4). READ COMMITTED pinned on every census transaction, with the dynamic and static pin tests; the declaring-deploy isolation refusal and startup WARN; 40P01 retry on census writers; PG cleanup and lifecycle lists; reference docs including `docs/reference/worker-config.md:862-868`; fragments | none | **XL** (it holds the shared plumbing, the PG migration with its privilege and seal work, the pin retrofit and eleven of the fifteen families; if the schedule needs it, the pin retrofit and its two tests move to their own slice S1a-2, depending on S1a, which changes no other dependency) | families 1, 2, 3, 5 (PG), 6 (PG), 7, 8, 9, 10 (PG), 12, 13 (PG), 15 (PG); MySQL and SQL Server refuse a stated set with 400 (KP: the refusal removed → MySQL errors on the missing column, not 400) |
-| S1b | **MySQL.** Migration: column, side table, `AFTER INSERT`/`AFTER UPDATE` triggers with the `OLD`-based reconcile and `FOR SHARE` probes; the store's gate and column-naming upsert replacing the refusal; retry wrapping; MySQL cleanup lists; fragments | S1a | M | families 1-3, 5, 6, 10, 11, 12 (MySQL immutability and atomicity), 13, 14, 15, on MySQL |
-| S1c | **SQL Server.** Migration: column with `ISJSON` check, side table with `nvarchar(64)` keys, `DENY INSERT, UPDATE` to `cleat_app_role`, the set-based trigger (count before type, `DATALENGTH`, the UTF-8 cut as measured); the gate and upsert; `mssqlWorkflowChildTables` and cleanup lists; retry wrapping; fragments | S1a | M | families 1-6, 7 (SQL Server line), 10, 11, 12, 13, 15, on SQL Server |
-| S3 | Listing: parse, the 400s, routing, resolver, two arms with refill, `ListSortValue`, cursor v2 with its decode rules, key binding and route-first precedence, the final-page hydration under `MaxStateBytes`, the sharded comparator and per-shard limit, the marker rule, `find-a-run.md`, `design-an-application-on-cleat.md`, the Python SDK docstring; fragments | S1a, S1b, S1c | L | the §5.8 measurements incl. the sparse multi-page traversal; guarantee tests; refill race (KP: `limit−k`); one test per cursor decode rule (KP: today's v1-only decoder), the key-binding case (a valid-hash v2 token with another `k` → `errCursorMalformed`) and the malformed-token-on-sealed-route case (422); the three byte-budget cases; hidden-only 400; redact 400 with no header; PG mixed-worker 422 (KP: marker check removed → 200); marker read error → 503 (KP: error read as false → 200); MySQL and SQL Server listings with a store that does not implement the interface → 200, a fake that implements it and errors → 503; single-store id parity |
-| S4 | Sealed PG single store: order-only window, candidates with `id_rank`, `openQueryStateRaw` + `extractStateSortValue`, sort before offset, order-keeping hydration under the budget; fragments | S3 | M | the §5.9 test list incl. id parity on a non-C database with a 1,025-byte id |
+| S1a | **Shared declaration plumbing + PostgreSQL.** Deploy field, reply echo, `CreateDefRequest` OpenAPI field; validation; immutability including the `workflow_defs` declaration trigger (PG; §5.1); store migration gate; `cleatctl --sortable-state-key` and its skip rule; writers-table re-census (§5.1) and the multi-line `def_version` scan (§1.10); MySQL and SQL Server stores refuse a stated set. PG migration: column, `workflow_state_sort`, RLS and policy, the definer projection trigger pair (with the `'{}'` guard), the marker-table trigger with `lock_timeout`, the REVOKEs and SELECT grants (§5.4). READ COMMITTED pinned on every census transaction, with the dynamic and static pin tests; the declaring-deploy isolation refusal and startup WARN; 40P01 retry on census writers; PG cleanup and lifecycle lists; reference docs including `docs/reference/worker-config.md:862-868`; fragments | none | **XL** (it holds the shared plumbing, the PG migration with its privilege and seal work, the pin retrofit and eleven of the fifteen families; if the schedule needs it, the pin retrofit and its two tests move to their own slice S1a-2, depending on S1a, which changes no other dependency) | families 1, 2, 3, 5 (PG), 6 (PG), 7, 8, 9, 10 (PG), 12, 13 (PG), 15 (PG); MySQL and SQL Server refuse a stated set with 400 (KP: the refusal removed → MySQL errors on the missing column, not 400) |
+| S1b | **MySQL.** Migration: column, side table, `AFTER INSERT`/`AFTER UPDATE` triggers with the `OLD`-based reconcile and `FOR SHARE` probes; the store's gate and column-naming upsert replacing the refusal; the `workflow_defs` `BEFORE UPDATE` declaration trigger (§5.1); retry wrapping; MySQL cleanup lists; fragments | S1a | M | families 1-3, 5, 6, 10, 11, 12 (MySQL immutability and atomicity), 13, 14, 15, on MySQL |
+| S1c | **SQL Server.** Migration: column with `ISJSON` check, side table with `nvarchar(64)` keys, `DENY INSERT, UPDATE` to `cleat_app_role`, the set-based trigger (count before type, `DATALENGTH`, the UTF-8 cut as measured); the gate and upsert; the `workflow_defs` `AFTER UPDATE` declaration trigger (§5.1); `mssqlWorkflowChildTables` and cleanup lists; retry wrapping; fragments | S1a | M | families 1-6, 7 (SQL Server line), 10, 11, 12, 13, 15, on SQL Server |
+| S3 | Listing: parse, the 400s, routing, resolver, two arms with refill, `ListSortValue`, cursor v2 with its decode rules, key binding and route-first precedence, the final-page hydration under `MaxStateBytes`, the sharded comparator and per-shard limit, the marker rule, **the sharded eligibility check (per-shard catalog read, definition comparison, the 422 `ErrStateOrderShardNotEligible`, the operator DDL and its docs; §2) and the `(sort value, id, shard name)` order with cursor `sh` (§2)**, **the reselection rule with `ErrListReselectExhausted` mapped to 503 with `Retry-After: 1` (§2)**, global selection before hydration on a sharded store (§5.8), `find-a-run.md`, `design-an-application-on-cleat.md`, the Python SDK docstring; fragments | S1a, S1b, S1c | L | the §5.8 measurements incl. the sparse multi-page traversal; guarantee tests; refill race (KP: `limit−k`); one test per cursor decode rule (KP: today's v1-only decoder), the key-binding case (a valid-hash v2 token with another `k` → `errCursorMalformed`) and the malformed-token-on-sealed-route case (422); the byte-budget cases (a)-(d) of §5.8; the §2 sharded tests (a)-(e) incl. the uppercase-hex id, the weaker same-named constraint and two shards holding one id; the two reselection tests (delete between selection and read; repeated → 503, KP: drop the lost row silently); the 422 precedence cases (ineligible shard vs sealed 422, marker 503, malformed cursor); hidden-only 400; redact 400 with no header; PG mixed-worker 422 (KP: marker check removed → 200); marker read error → 503 (KP: error read as false → 200); MySQL and SQL Server listings with a store that does not implement the interface → 200, a fake that implements it and errors → 503; single-store id parity |
+| S4 | Sealed PG single store: order-only window, candidates with `id_rank`, `openQueryStateRaw` + `extractStateSortValue`, sort before offset, order-keeping hydration under the budget **and the reselection rule of §2 (the same two tests on the window)**; fragments | S3 | M | the §5.9 test list incl. id parity on a non-C database with a 1,025-byte id; the reselection tests |
 
 Critical path: S1a → S1b ∥ S1c → S3 → S4. S1b and S1c touch disjoint migration directories and store files; both add one line to
 the shared cleanup-list file, a trivial merge.
@@ -949,7 +985,7 @@ the shared cleanup-list file, a trivial merge.
    the table stays empty (KP: isolation check removed → a plaintext row); (d) **a database with `default_transaction_isolation =
    'repeatable read'`** (set after a declaring version is deployed at RC, then reconnect): (i) **every census writer** is driven
    once and writes its side row, because RC is pinned: `PublishQueryState`, `CompleteWorkflow` (result path and the
-   `finalize_workflow_status` procedure), the failure path (`writeErrorPayload`), and the defer-phase failure writer (KP: each
+   `finalize_workflow_status` procedure), the failure path (`writeErrorPayload`), the defer-phase failure writer, **and the finalizer reached through `finalizeWorkflowSegmentInner` (via `FinalizeWorkflowSegment`, `store_lifecycle.go:2517`) as its own case, since it is the most-called writer** (KP: each
    writer's `BeginTx` unpinned in turn → that case fails with 55000); (ii) the static `TestEveryQueryStateWriterTransactionIsPinned`
    is green and goes red on an unpinned census file or an unknown writer file; (iii) a **bare** `UPDATE workflow_payloads SET
    query_state = …` as a tenant role outside an explicit transaction → 55000 with the message asserted and the payload row
@@ -963,7 +999,7 @@ the shared cleanup-list file, a trivial merge.
 10. **Two-session current-read tests** (reconcile and declaration) on every dialect, as in §5.3. KP: the plain-read variant. A KP
     that stays green is reported as a finding.
 11. **Concurrent same-key publishes** on MySQL and SQL Server, six rounds: no 1213/1205/1222 reaches a caller. KP: retry removed.
-12. **Declaration:** atomicity with failure injection on one store and on a shard; immutability cases; concurrent first deploys;
+12. **Declaration:** atomicity with failure injection on one store and on a shard; immutability cases, **including a direct `UPDATE workflow_defs SET sortable_state_keys` as the existing tenant role (add, change, remove) refused with the set and side rows unchanged; KP: drop the trigger → the add case leaves runs sorting absent under an accepted key**; concurrent first deploys;
     the migration gate; the HTTP reply echo; the `cleatctl` skip (KP: today's skip creates no v2); the writers that cannot
     declare keep or store NULL (§5.1).
 13. **Lifecycle:** run delete and SQL Server retention leave no row.
