@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015   # `A && B || C` below is the intended if/else (the middle command cannot fail)
 # cleat#4426: the resident charge against the real cleat-worker DAEMON's Pss, for held Go runs. Linux (arm64 container), bounded.
 #   run.sh --build                    build cleat-worker and the guest wasm from $RDPSS_SHA into $RDPSS_DIR/bin
 #   run.sh --row <idle|live16> <N> <rep> [--dry-run|--control-unpatched]   one fresh row (rep a-d scheduled; x control; y dry run)

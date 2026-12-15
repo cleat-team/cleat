@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2016,SC2094   # GATE_SH is a script for a child shell; `cat` of a lock file is not written in that pipeline
 # cleat#4426: the launch gate, the recovery lock and process identity. Sourced by run.sh (needs RDPSS_DIR, INV, MODE, die). README, "Recovery lock".
 # Rules: nothing that may create or dispatch starts before its parent records it and re-checks the lock; "gone" means CONFIRMED gone; a TERM never
 # abandons a released creator. Lock directory, six files: pid (the shell's pid|lstart), kids (scheduler, row, py_sh workers), clients (docker CLIs that
@@ -15,6 +16,7 @@ lstart() { # TZ and locale PINNED: the same process reads the same text under an
 }
 # One record format, drive.py's ENTRY: digits|UTC, C-locale lstart, whole. A truncated record fails it, so it never reads as "a different start time".
 LSG='[[:upper:]][[:lower:]][[:lower:]] [[:upper:]][[:lower:]][[:lower:]] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] [0-9][0-9][0-9][0-9]'
+# shellcheck disable=SC2254   # $LSG is a glob pattern ON PURPOSE
 entry_ok() { case ${1%%|*} in ''|*[!0-9]*) return 1 ;; esac; case ${1#*|} in $LSG) return 0 ;; esac; return 1; }
 proc_id() { local s; s=$(lstart "$1") && entry_ok "$1|$s" || return 1; printf '%s|%s\n' "$1" "$s"; }  # writes only what entry_ok reads
 proc_state() { # pid|lstart -> live|dead|unknown; dead ONLY on confirmed absence or a start time READ, WELL-FORMED and different, of a WELL-FORMED record
@@ -38,7 +40,7 @@ lock_live() { # prints why held; rc 1 ONLY when the lock is marked, lock/pid is 
     lock_read || { echo "an unreadable lock file in $RDPSS_DIR/lock"; return 0; }
     lock_marked || { echo "lock/format is not $LOCK_FORMAT: start times of unknown time zone prove nothing (README, Recovery lock)"; return 0; }
     P=$lk_pid K=$lk_kids C=$lk_clients O=$lk_observers T=$lk_token
-    entry_ok "$P" || { echo "lock/pid holds no single well-formed launcher record ('$(printf '%s' "$P" | head -1 | cut -c1-40)'): its exit cannot be confirmed (README, Recovery lock)"; return 0; }
+    entry_ok "$P" || { echo "lock/pid holds no single well-formed launcher record ('$(printf '%s' "$P" | head -1 | LC_ALL=C cut -c1-40)'): its exit cannot be confirmed (README, Recovery lock)"; return 0; }
     unk=""
     for f in pid kids clients observers; do
       case $f in pid) e=$P ;; kids) e=$K ;; clients) e=$C ;; observers) e=$O ;; esac
