@@ -26,13 +26,14 @@ const maxTaskQueueUnits = 255
 // dialects' JSON columns, measured 2026-12-14 against MySQL 8.4, PostgreSQL 16/17 and
 // SQL Server 2022 (cleat#4878 S2).
 const (
-	maxStoredSchemaBytes    = 16 << 20   // (h) policy: keeps PostgreSQL's 268435455-byte jsonb limits out of reach
-	maxStoredJSONDepth      = 100        // (a) MySQL 3157; SQL Server's is 128
-	mysqlMaxKeyBytes        = 65535      // (g) MySQL 3151, decoded UTF-8 bytes, any depth
-	pgMaxNumericExponent    = 1073741823 // (e) PostgreSQL refuses a larger exponent even on zero
-	mysqlMaxDecimalExponent = 308        // (b) MySQL refuses E > 308+F even on zero (0e309)
-	pgMaxNumericScale       = 16383      // (c) PostgreSQL numeric keeps at most this many fraction digits
-	mysqlMaxIntegerDigits   = 308        // (f) MySQL reads the integer digits into a double before the exponent
+	maxStoredSchemaBytes      = 16 << 20   // (h) policy: keeps PostgreSQL's 268435455-byte jsonb limits out of reach
+	maxStoredJSONDepth        = 100        // (a) MySQL 3157; SQL Server's is 128
+	mysqlMaxKeyBytes          = 65535      // (g) MySQL 3151, decoded UTF-8 bytes, any depth
+	pgMaxNumericExponent      = 1073741823 // (e) PostgreSQL refuses a larger exponent even on zero
+	mysqlMaxDecimalExponent   = 308        // (b) MySQL refuses E > 308+F even on zero (0e309)
+	pgMaxNumericScale         = 16383      // (c) PostgreSQL numeric keeps at most this many fraction digits
+	pgMaxNumericIntegerDigits = 131072     // (i) PostgreSQL numeric keeps at most this many digits before the point
+	mysqlMaxIntegerDigits     = 308        // (f) MySQL reads the integer digits into a double before the exponent
 )
 
 // mysqlDoubleSafeBound is (d)'s bound. MySQL computes a number's double by rounding at
@@ -232,6 +233,8 @@ type numberToken struct {
 	intDigits int64  // I: digits before the '.', or before the exponent if there is no '.'
 	frac      int64  // F: digits after the '.', trailing zeros included
 	exp       int64  // E: the written exponent, 0 if none
+	lead      int64  // decimal exponent of the first nonzero digit, written exponent included
+	nonzero   bool   // some mantissa digit is not '0'
 }
 
 // parseNumberToken splits a token that is valid JSON number grammar (Token() returned it).
@@ -250,6 +253,13 @@ func parseNumberToken(n string) (numberToken, error) {
 	} else {
 		t.intDigits = int64(len(mant))
 	}
+	if k := strings.IndexAny(mant, "123456789"); k >= 0 {
+		pos := int64(k) // index among the digits, so skip the '.' when the digit is after it
+		if int64(k) > t.intDigits {
+			pos--
+		}
+		t.nonzero, t.lead = true, t.intDigits-1-pos+t.exp
+	}
 	return t, nil
 }
 
@@ -266,6 +276,9 @@ func (t numberToken) storable() error {
 		return fmt.Errorf("has the number %s, with more than %d digits after the decimal point", n, pgMaxNumericScale)
 	case t.intDigits > mysqlMaxIntegerDigits: // (f)
 		return fmt.Errorf("has the number %s, with more than %d digits before the decimal point", n, mysqlMaxIntegerDigits)
+	}
+	if t.nonzero && t.lead+1 > pgMaxNumericIntegerDigits { // (i): exact; ParseFloat truncates a long exponent
+		return fmt.Errorf("has the number %s, with more than %d digits before the decimal point", n, pgMaxNumericIntegerDigits)
 	}
 	v, err := strconv.ParseFloat(t.text, 64) // (d)
 	if err != nil || (math.Abs(v) >= mysqlDoubleSafeBound && !isCanonicalMaxFloat(t.text)) {

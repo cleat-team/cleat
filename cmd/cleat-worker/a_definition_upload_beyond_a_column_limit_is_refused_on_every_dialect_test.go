@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
@@ -41,6 +42,7 @@ func TestAnUploadBeyondAColumnLimitIsRefusedOnEveryDialect(t *testing.T) {
 		{"r6", "result", `{"properties":{"` + strings.Repeat("a", 65536) + `":{}}}`, "object key"},
 		{"r7", "result", nestedNot(99), "deep"},
 		{"r8", "result", `{"maximum":1797693134862315500000e287}`, "range of a double"},
+		{"r9", "result", `{"maximum":0.` + zeros(30000) + `1` + zeros(169999) + `e200000}`, "digits before the decimal point"},
 	}
 	controls := []row{
 		{"c1", "result", `{"maximum":1e308}`, ""},
@@ -48,10 +50,11 @@ func TestAnUploadBeyondAColumnLimitIsRefusedOnEveryDialect(t *testing.T) {
 		{"c3", "result", `{"maximum":1` + zeros(307) + `e-300}`, ""},
 		{"c4", "result", `{"` + strings.Repeat("a", 65535) + `":1}`, ""},
 		{"c5", "result", nestedNot(98), ""},
+		{"c6", "result", `{"maximum":0.` + zeros(30000) + `1` + zeros(100) + `e30100}`, ""},
 	}
 	// The store's own refusal text, by dialect and row.
 	storeError := map[testutil.Dialect]map[string]string{
-		testutil.DialectPostgres: {"r1": "value overflows numeric format", "r2": "value overflows numeric format"},
+		testutil.DialectPostgres: {"r1": "value overflows numeric format", "r2": "value overflows numeric format", "r9": "value overflows numeric format"},
 		testutil.DialectMySQL: {
 			"r1": "Number too big to be stored in double", "r3": "Number too big to be stored in double",
 			"r4": "Number too big to be stored in double", "r5": "Number too big to be stored in double",
@@ -63,10 +66,27 @@ func TestAnUploadBeyondAColumnLimitIsRefusedOnEveryDialect(t *testing.T) {
 		testutil.DialectPostgres: {"r7": true},
 	}
 
-	for _, be := range testutil.NewPluginTestBackends(t) {
-		be := be
-		t.Run(be.Name, func(t *testing.T) {
-			defer be.Cleanup()
+	// Each dialect opens its own database inside its own subtest, so a dialect whose
+	// DSN is set runs without PostgreSQL being reachable (NewPluginTestBackends opens
+	// PostgreSQL first and would skip the whole test).
+	dialects := []struct {
+		name    string
+		dialect testutil.Dialect
+		env     string
+		open    func(*testing.T) *sql.DB
+	}{
+		{"postgres", testutil.DialectPostgres, "", func(t *testing.T) *sql.DB { return testutil.TestDB(t, testutil.DialectPostgres) }},
+		{"mysql", testutil.DialectMySQL, "CLEAT_TEST_MYSQL", testutil.MySQLTestDB},
+		{"mssql", testutil.DialectMSSQL, "CLEAT_TEST_MSSQL", testutil.MSSQLTestDB},
+	}
+	for _, d := range dialects {
+		d := d
+		t.Run(d.name, func(t *testing.T) {
+			if d.env != "" && os.Getenv(d.env) == "" {
+				t.Skipf("%s not set", d.env)
+			}
+			be := testutil.PluginTestBackend{Name: d.name, Dialect: d.dialect, DB: d.open(t)}
+			defer be.DB.Close()
 			ctx := context.Background()
 			testutil.SetupFullSchema(t, be.DB, be.Dialect)
 
