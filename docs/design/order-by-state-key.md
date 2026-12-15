@@ -261,9 +261,11 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
   the statements is then simply absent from the new selection and the page is full again. If an attempt still loses a row, the
   listing fails with a retryable 503 (`Retry-After: 1`) and sets no cursor. A short page is returned only when the arms
   reported exhaustion. **Each selection attempt whose rows could be returned — the first, and every reselection — is followed by
-  its own after-arms encryption-marker read before anything is returned** (§5.6): if a reselection happens the marker read is
-  repeated on that attempt's final arms read, and a marker that flipped (or a marker read error) discards the rows and answers
-  422 (or 503) with no cursor. The same rule holds per shard and on the S4 window. Tests (S3, S4): delete one selected run
+  its own after-arms encryption-marker read before anything is returned** (§5.6), **when that attempt read the unsealed
+  projection**: if a reselection happens the marker read is repeated on that attempt's final arms read, and a marker that flipped
+  (or a marker read error) discards the rows and answers 422 (or 503) with no cursor. The same rule holds per shard. **The S4
+  window is exempt**: a worker that seals has set the marker itself (`setup.go:2529-2530`), so a true marker is the expected
+  state there and is never a reason to discard a page; only a marker read error is (503). Tests (S3, S4): delete one selected run
   between selection and the final read, with a stable run beyond the page boundary: the page is full, the cursor present, and
   the traversal returns the stable run exactly once; with the deletion repeated on every attempt, a 503 and no cursor; KP: drop
   the lost row silently → a short page, no cursor, the stable run never returned. **Deletion plus sealing interleaving:** delete
@@ -778,8 +780,11 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   A store not implementing it is `marked = false` (every MySQL and SQL Server store; they cannot hold a sealed row, §1 item 13). A
   sharded store errors if any shard lacks it: 503. The **same rule applies to the after-arms read, once per selection attempt
   whose rows could be returned** (the first selection and every reselection of §2): an error discards the rows and answers 503;
-  a marker that reads true discards the rows and answers 422. Neither read falls back to the unsealed route.
-- **Before and after the arms:** the TRUNCATE and the marker commit together, so an arm that saw an emptied table is followed by
+  a marker that reads true discards the rows and answers 422, **but only for a selection made from the unsealed projection
+  (`localSeals` false), including every reselection of it**. A selection made on the sealed window (S4, `localSeals` true) is
+  never rejected for a true marker, because a sealing worker has set it before serving; there only a read error (503) discards
+  the page. Neither read falls back to the unsealed route.
+- **Before and after the arms (unsealed projection only):** the TRUNCATE and the marker commit together, so an arm that saw an emptied table is followed by
   a marker read that sees the marker; a read that saw the table before saw consistent pre-seal data and is refused anyway if the
   marker is now set. The after-arms read is performed after the **final** selection attempt's arms (and its hydration), not
   once before hydration/reselection: a reselection re-reads the arms and is followed by its own marker read before any rows
@@ -805,13 +810,15 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   cursor (structure, hash, key binding, `sh` membership, §2), window answers a cursor with its 400 without decoding it; (6) count
   and arms; (7) the final-page read (state hydration under `MaxStateBytes`), with reselection when a selected run vanished (up to
   the 3 attempts of §2); (8) **after-arms marker read on the final selection attempt** (after its last arms read, including a
-  reselection): true discards the rows and answers 422 with no cursor, an error discards them and answers 503; (9) the cursor
+  reselection): on the unsealed projection, true discards the rows and answers 422 with no cursor; on the S4 window true is
+  expected and ignored; on either route an error discards the rows and answers 503; (9) the cursor
   header, then the response. So a malformed cursor against a sealed route, or an ineligible shard, gets 422, never
   `errCursorMalformed`: the route cannot serve any cursor, and the answer must not depend on the token.
 - **Tests:** S3's row in §6. Mixed-worker (PG only): keyless worker lists 200; mark from a second handle; the same worker with
   and without the old cursor answers 422 (KP: marker check removed → 200). Unsealed `offset=1` → 400 with no rows and no header;
   `offset=0` → 200. Marked + keyless + window on → 422 with no offset, `offset=1`, and an old cursor (KP: routing through
-  `searchSealedQueryState` → 200). A malformed token against a sealed route → 422 (KP: decode before routing → 400).
+  `searchSealedQueryState` → 200). **A marked worker that seals locally (S4) serves a window page with 200**, including when
+  hydration forces a reselection (KP: the after-arms 422 applied to the window → every window page is a 422). A malformed token against a sealed route → 422 (KP: decode before routing → 400).
 
 ### 5.7 Lock conflicts
 
@@ -979,7 +986,7 @@ is kept to match the issue; "S1" alone means S1a-S1c together, each for its own 
 | S1b | **MySQL.** Migration: column, side table, `AFTER INSERT`/`AFTER UPDATE` triggers with the `OLD`-based reconcile and `FOR SHARE` probes; the store's gate and column-naming upsert replacing the refusal; the `workflow_defs` `BEFORE UPDATE` declaration trigger (§5.1); retry wrapping; MySQL cleanup lists; fragments | S1a | M | families 1-3, 5, 6, 10, 11, 12 (MySQL immutability and atomicity), 13, 14, 15, on MySQL |
 | S1c | **SQL Server.** Migration: column with `ISJSON` check, side table with `nvarchar(64)` keys, `DENY INSERT, UPDATE` to `cleat_app_role`, the set-based trigger (count before type, `DATALENGTH`, the UTF-8 cut as measured); the gate and upsert; the `workflow_defs` `AFTER UPDATE` declaration trigger (§5.1); `mssqlWorkflowChildTables` and cleanup lists; retry wrapping; fragments | S1a | M | families 1-6, 7 (SQL Server line), 10, 11, 12, 13, 15, on SQL Server |
 | S3 | Listing: parse, the 400s, routing, resolver, two arms with refill, `ListSortValue`, cursor v2 with its decode rules, key binding and route-first precedence, the final-page hydration under `MaxStateBytes`, the sharded comparator and per-shard limit, the marker rule, **the sharded eligibility check (per-shard catalog read for the byte-equivalent collation and the definition comparison, the 422 `ErrStateOrderShardNotEligible`, the operator DDL and its docs; §2) and the `(sort value, id, shard name)` order with cursor `sh` (§2)**, **the reselection rule with `ErrListReselectExhausted` mapped to 503 with `Retry-After: 1` (§2)**, global selection before hydration on a sharded store (§5.8), `find-a-run.md`, `design-an-application-on-cleat.md`, the Python SDK docstring; fragments | S1a, S1b, S1c | L | the §5.8 measurements incl. the sparse multi-page traversal; guarantee tests incl. the sharded `(shard, id)` carve-out; refill race (KP: `limit−k`); one test per cursor decode rule incl. `sh` missing on sharded, `sh` present on single store and unknown `sh` (KP: today's v1-only decoder), the key-binding case (a valid-hash v2 token with another `k` → `errCursorMalformed`) and the malformed-token-on-sealed-route case (422); the byte-budget cases (a)-(d) of §5.8; the §2 sharded tests (a)-(f) incl. the uppercase-hex id, the weaker same-named constraint, two shards holding one id in both directions and the numeric-collation refusal; the two reselection tests (delete between selection and read; repeated → 503, KP: drop the lost row silently) and the deletion-plus-sealing interleaving (422, no rows, no cursor; KP: marker read only before reselection → page returned); the 422 precedence cases (ineligible shard vs sealed 422, marker 503, malformed cursor); hidden-only 400; redact 400 with no header; PG mixed-worker 422 (KP: marker check removed → 200); marker read error → 503 (KP: error read as false → 200); MySQL and SQL Server listings with a store that does not implement the interface → 200, a fake that implements it and errors → 503; single-store id parity |
-| S4 | Sealed PG single store: order-only window, candidates with `id_rank`, `openQueryStateRaw` + `extractStateSortValue`, sort before offset, order-keeping hydration under the budget **and the reselection rule of §2 (the same two tests on the window, plus the deletion-plus-sealing interleaving)**; fragments | S3 | M | the §5.9 test list incl. id parity on a non-C database with a 1,025-byte id; the reselection tests and the deletion-plus-sealing 422 |
+| S4 | Sealed PG single store: order-only window, candidates with `id_rank`, `openQueryStateRaw` + `extractStateSortValue`, sort before offset, order-keeping hydration under the budget **and the reselection rule of §2 (the same two tests on the window, run on a marked, locally sealing worker, which must return 200)**; fragments | S3 | M | the §5.9 test list incl. id parity on a non-C database with a 1,025-byte id; the reselection tests; a marked, locally sealing worker returns 200 for a window page, also after a hydration reselection (KP: the true-marker 422 applied to the window → 422) |
 
 Critical path: S1a → S1b ∥ S1c → S3 → S4. S1b and S1c touch disjoint migration directories and store files; both add one line to
 the shared cleanup-list file, a trivial merge.
