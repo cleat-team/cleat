@@ -293,10 +293,32 @@ not a real `docker create` under a gate, a TERM or a killed CLI); `fsync` durabi
 
 ## Rule-6 mutations (`mutate.sh`)
 
-`bash testdata/resident-daemon-pss/mutate.sh` (MEASURED 2026-12-15, after the final edit): **49 mutants, 49 RED, 0 survived, 0 not applied, 0 broke**; the unmutated run
-afterwards printed `judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`, `interrupt_test: all passed`. Each is a `sed` on a copy; the red
-line must name the designated case (a parse error is `BROKE`, not `RED`). Of the 49, 38 are the earlier rounds' (see `mutate.sh`). The eleven added in review round 2,
-each red for the reason stated, not a compile error:
+`bash testdata/resident-daemon-pss/mutate.sh` (MEASURED 2026-12-15 on this branch's head): **99 mutants, 99 RED, 0 survived, 0 not applied, 0 broke**; the unmutated run afterwards printed
+`judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`, `interrupt_test: all passed`. (`MUT_ONLY=<regex>` runs the mutants whose name matches; 48 are the earlier rounds'
+`sed` mutants, 38 the round 8-12 `M` set below, 13 the optional `O` set.) The red line must name the designated case (a parse error or a crash is `BROKE`, not `RED`: **O25 was BROKE
+once** (its first form removed the guard and crashed on `int("abc")`), and was rewritten to return `dead` instead, which went red on `liveness: a malformed record and a truncated start are unknown`).
+
+**Round 8-12 mutants (`M`), each red for the stated reason** (a case or unit that exists only for that guard; `lit` replaces one literal, and a literal that occurs other than once is `NOT APPLIED`):
+
+| mutant | red line (why) |
+|---|---|
+| M1 no launch gate for `kids` / M2 dispatch ungated | `launch-shell`, `launch-sched`: the child ran before it was recorded |
+| M3 release before record | `gated: recorded before release`: the command wrote before its pid was in the lock |
+| M4 create ungated / M14 no `inflight` / M16 no `inflight` before `go` (shell) | `create-hang`, `late-create`, `gate-inflight`: a hung or late create was not visible to recovery |
+| M5 lock read once / M12 incomplete snapshot / M11, M13 `unknown` read as dead / M22 `ps` status ignored / M35 malformed fresh identity | `kids-reread`, `lock-file-missing`, `ps-fails-live`, `liveness:`: the lock was judged free on a read that could not prove it |
+| M7 TERM abandons the client / M26 TERM not deferred / O20 settle not deferred | `gated: TERM waits for the client`, `TERM after release`, `TERM during settle` |
+| M8, M9 marker wait fixed at 20 s / late lines counted / O13 sleep not injected | `end marker: late, capped`, `late, oversleep`, `on time` |
+| M10 `fwd` keeps the gate writer | `term-gate-clients: the driver exits within 5 s` |
+| M15 unresolved create dropped / M31 pre-gate ledger read as gated / M25 absence by substring / O16 / O18 | `cleanup: unresolved`, `legacy ledger`, `transport error`, `not sent settles`, `lock lost before commit` |
+| M17 handler ignores `LIVE` / M18 shell launcher guard off / M19 scheduler guard off / M23 observer not recorded / M24 reconciliation ungated / M21 row cleanup counts observers | `term-after-go`, `kill-sched-after-go`, `rows: descendant guard`, `observer-left`, `recon-orphan`, `cleanup: observer live` |
+| M20 ledger rewritten in place | `ledger-crash mid_write: byte-identical` |
+| M27, M29 launcher not findable / directory not canonical / O22 name not enforced | `launch-shell` (and `(b)`) |
+| M28 no drift probe / M30 fault probes unpinned / O21, O23 | `absent-probe:`, `capture-absent: (a)`, `(b)` |
+| M32 unreadable pid removable / M33, M34 pid or truncated record / O27, O28 | `legacy-paused (a)`, `pid-parity` (16 fixtures on both paths; the non-UTF-8 row must not crash; an unreadable token is refused) |
+| **M36, M37 identity unpinned (shell / Python) / M38, M39 marker ignored** | `identity-agrees`: the round-12 TZ finding. M36/M37 go red on (a) (this host's ambient zone is not UTC) and on (c) `R = R'`; M38/M39 on `z3` |
+| O14, O15, O25, O26 | `eperm-recycled`, `liveness:`, `identity:` |
+
+Earlier (review round 2) mutants, kept:
 
 | mutant (one guard broken in a copy) | the test that went red, and why |
 |---|---|
@@ -312,12 +334,16 @@ each red for the reason stated, not a compile error:
 | fit: a dry run is selected for scoring | `FAIL 13` in `fit.py --self-test` |
 | run.sh: the lock reads only the shell's pid | `FAIL kill: --force-cleanup refuses while they live` (KILL of the shell) |
 
-**Not mutated** (named, since no mutation was run for them): the end-marker emission and wait inside `Row.execute` (no whole-row fake covers it; the real rows did, and
-the judge clause for it is mutated above), `blind-first-dispatch` beyond the ledger/pending guards, `progress-check-off` and `cutoff-optional` (the scheduler's
-no-progress and cutoff stops in `cmd_rows`), `exec-refusal-off`, `blocked-unverified` (the memory-gate cleanup check) and `exit-abort-any`: these live in
-row/scheduler code that neither the scripted docker nor a real row exercised. `build_retryable` is likewise unmutated.
+**no mutation run** (named, since none was run): `blind-first-dispatch`, `progress-check-off`, `cutoff-optional`, `exec-refusal-off`, `blocked-unverified`, `exit-abort-any` (the six the
+contract revision of round 8 accepted as not run; they live in row/scheduler code neither the scripted docker nor a real row exercises). Not mutated either: **M6** (retired: `lstart`'s
+empty check is gone, `entry_ok` refuses `pid|`; M35 covers it), **O17, O19, O24** (their cases, `identity-agrees (b)`, `legacy-paused (c)`, were not written: time), the end-marker
+emission inside `Row.execute`, and `build_retryable`.
 
 ## Guards that ran
 
-- `bash -n` and `shellcheck` on `run.sh`, `selftest.sh`, `mutate.sh`, `interrupt_test.sh`: clean. `selftest.sh` (rc 0): `judge_test.py`, `drive_test.py` and `fit.py --self-test` pass.
-- `scripts/check-doc-consistency.sh`: OK. No Go file is added (the `.txt` is not compiled), so no skip-ledger fragment applies; no production file changed.
+- `bash testdata/resident-daemon-pss/selftest.sh` (rc 0): `bash -n` and `shellcheck` on `run.sh`, `gate.sh`, `selftest.sh`, `mutate.sh`, `interrupt_test.sh` (clean); `lstart-pin` (every `-o lstart=` read is pinned
+  to `TZ=UTC` or marked `# unpinned on purpose`; it enumerates with `git ls-files -co` so a new file is read, requires `gate.sh`, `drive.py` and `interrupt_test.sh` in the set, and its
+  known-positive is a temp file it must report); `check_rows.py`; `judge_test.py`; `drive_test.py`; `fit.py --self-test`; `interrupt_test.sh` (28 cases).
+- `bash testdata/resident-daemon-pss/mutate.sh`: above.
+- `bash scripts/check-doc-consistency.sh`: OK. No Go file is added (the `.txt` is not compiled), so no skip-ledger fragment applies; no production file changed.
+- `grep -cE 'no owner revision records|requires docker to say "No such"|The lock covers the scheduler' docs/benchmarks/resident-daemon-pss/README.md` -> **0** (3 on `ec913b40`'s README, MEASURED).

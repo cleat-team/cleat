@@ -9,6 +9,7 @@ rc=0
 # mutant <name> <file> <sed -E expression> <test: judge_test|drive_test|fit|interrupt> <grep for the red line> [RDPSS_CASES for `interrupt`]
 mutant() {
   local name=$1 file=$2 expr=$3 test=$4 want=$5 cases=${6:-} out
+  [ -z "${MUT_ONLY:-}" ] || [[ $name =~ $MUT_ONLY ]] || return 0   # MUT_ONLY=<regex>: run only the mutants whose name matches
   rm -rf "${work:?}/c"; mkdir "$work/c"; cp "$here"/* "$work/c/"
   sed -E "$expr" "$here/$file" >"$work/c/$file"
   if cmp -s "$here/$file" "$work/c/$file"; then echo "NOT APPLIED  $name"; rc=1; return; fi
@@ -151,7 +152,7 @@ lit "O20 settle step not deferred" drive.py drive_test "FAIL gated: TERM during 
 lit "O21 capture-absent: no target check" drive.py drive_test "FAIL capture-absent: \(b\)" - 'if not (o["rc"] != 0 and NOT_SENT_RE.search(o["stderr"])): return refuse(' 'if False: return refuse('
 lit "O22 launcher name not enforced" run.sh interrupt "FAIL launch-shell \(b\)" launch-shell '*) die "LAUNCHER NAME NOT SET' '*) : "LAUNCHER NAME NOT SET'
 lit "O23 capture-absent: host path kept" drive.py drive_test "FAIL capture-absent" - 'txt = json.dumps(fx, indent=1).replace(T, "/tmp/rdpss-capture")' 'txt = json.dumps(fx, indent=1)'
-lit "O25 malformed record not unknown (Python)" drive.py drive_test "FAIL liveness:" - 'if not ENTRY.fullmatch(entry): return "unknown"' 'if False: return "unknown"'
+lit "O25 malformed record read as dead (Python)" drive.py drive_test "FAIL liveness:" - 'if not ENTRY.fullmatch(entry): return "unknown"' 'if not ENTRY.fullmatch(entry): return "dead"'
 lit "O26 malformed ps text accepted (Python)" drive.py drive_test "FAIL identity:" - 'if not ENTRY.fullmatch(e): raise LockLost(' 'if False: raise LockLost('
 lit "O27 read_records in text mode" drive.py interrupt "FAIL pid-parity" pid-parity '    with open(path, "rb") as f: return f.read().decode("utf-8", "replace").rstrip("\n").split("\n")' '    with open(path, newline="") as f: return f.read().rstrip("\n").split("\n")'
 lit "O28 verdict ignores an unreadable token" drive.py interrupt "FAIL pid-parity \(c\)" pid-parity '    if gated:  # as the shell'"'"'s lock_read, which refuses an unreadable token' '    if False:  # as the shell'"'"'s lock_read'
