@@ -267,7 +267,7 @@ be scored: `validate_row_args`.)
 - **The fake-Docker suite: partly delivered.** What shipped is `drive_test.py` (a scripted `docker`: one call's timeout translation, preflight expiry through
   `cmd_row`, a health-phase worker exit with the log read timing out, with an unrelated log, and with a log naming a refused flag, each through cleanup, the
   attempt record and `--decide`; an exec timeout with the worker running; and the gated harness's ownership, identity, liveness, ledger, absence, gate and end-marker units) and
-  `interrupt_test.sh` (a shim `docker`; 28 cases: TERM, a container that cannot be removed, KILL of the shell, KILL of the shell or scheduler at the launch boundary, a hung and a
+  `interrupt_test.sh` (a shim `docker`; 29 cases: TERM, a container that cannot be removed, KILL of the shell, KILL of the shell or scheduler at the launch boundary, a hung and a
   delayed create, TERM while a create is released, a stopped launcher read through a `ps` that fails or answers wrongly, a time zone that differs between writer and reader, a
   killed reconciliation worker, a left-over events reader, a paused legacy launcher, shell/Python parity on 16 lock fixtures). **Not covered by either**: the warm-up and held phases, the blocked-memory-gate loop beyond its cleanup, the start-envelope validation against a fake
   worker (the envelope is checked against the real worker by the real rows), and the end-marker wait inside a whole row.
@@ -295,10 +295,10 @@ not a real `docker create` under a gate, a TERM or a killed CLI); `fsync` durabi
 
 ## Rule-6 mutations (`mutate.sh`)
 
-`bash testdata/resident-daemon-pss/mutate.sh`. **How the 99 was produced (MEASURED 2026-12-15): one full run of the script as it then stood, plus a separate `MUT_ONLY` run of the 13 later `O`
+`bash testdata/resident-daemon-pss/mutate.sh`. **How the original 99 was produced (MEASURED 2026-12-15): one full run of the script as it then stood, plus a separate `MUT_ONLY` run of the 13 later `O`
 mutants; `mutate.sh` as committed has never been run to completion in a single invocation, and the full run predates the later mutants and the test edits made with them.** Per run: all red, 0 survived,
 0 not applied, 0 broke; the unmutated run afterwards printed `judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`, `interrupt_test: all passed`. After review round 1, five more
-mutants (O29-O33, one per fix of that round) were run with `MUT_ONLY='^O(29|30|31|32|33)'` only (see the table at the end of this section). (`MUT_ONLY=<regex>` runs the mutants whose name matches, `sed` and `lit` alike; 48 are the earlier rounds'
+mutants (O29-O33, one per fix of that round) and, after review round 2, two more (O34, O35) were run with `MUT_ONLY='^O(29|30|31|32|33|34|35)'` only; the head now carries 106 mutants (48 `sed`, 38 `M`, 20 `O`) (see the table at the end of this section). (`MUT_ONLY=<regex>` runs the mutants whose name matches, `sed` and `lit` alike; 48 are the earlier rounds'
 `sed` mutants, 38 the round 8-12 `M` set below, 18 the optional `O` set.) A mutated copy that does not parse (`bash -n`, `compile()`) is `BROKE` before any test runs, for `lit` and `sed` mutants alike
 (until round 1 only the `sed` ones were screened, so a `lit` mutant that did not parse could score `RED` whenever the designated case name appeared: which of the 51 `lit` mutants that happened to, if any, is UNMEASURED).
 The red line must name the designated case (a parse error or a crash is `BROKE`, not `RED`: **O25 was BROKE
@@ -342,8 +342,10 @@ Earlier (review round 2) mutants, kept:
 | O29 scheduler attempt id from a whole-second clock | `FAIL scheduler: two fast failures in one clock second`: two attempts shared a key, a third was dispatched |
 | O30 build directory records dropped beside an unresolved container | `FAIL cleanup: unresolved build container`: the removed directory's record was dropped |
 | O31 the ledger writer does not re-prove ownership | `FAIL ledger_add: under a lock that does not name this writer` |
-| O32 the shell's ledger writer released before it is recorded | `FAIL ledger-writer (a)`: the writer was not in `lock/kids` |
+| O32 the shell's ledger writer released before it is recorded | `FAIL ledger-writer (a)`: the writer was not in `lock/kids` (also refused by `assert_owner`, so (a) fails on the missing entry as well: the red is not for the recording alone) |
 | O33 a client released after its deadline | `FAIL run(): a gated create whose registration eats the budget` |
+| O34 directory records checked before the containers | `FAIL cleanup: a delayed create lands before the container's first inspect`: the bind source the late create recreated was left behind |
+| O35 the gate ignores the caller's absolute deadline | `FAIL run(): the caller's absolute deadline already passed`: the create was released |
 
 **no mutation run** (named, since none was run): `blind-first-dispatch`, `progress-check-off`, `cutoff-optional`, `exec-refusal-off`, `blocked-unverified`, `exit-abort-any` (the six the
 contract revision of round 8 accepted as not run; they live in row/scheduler code neither the scripted docker nor a real row exercises). Not mutated either: **M6** (retired: `lstart`'s
@@ -354,7 +356,7 @@ emission inside `Row.execute`, and `build_retryable`.
 
 - `bash testdata/resident-daemon-pss/selftest.sh` (rc 0): `bash -n` and `shellcheck` on `run.sh`, `gate.sh`, `selftest.sh`, `mutate.sh`, `interrupt_test.sh` (clean); `lstart-pin` (every `-o lstart=` read is pinned
   to `TZ=UTC` or marked `# unpinned on purpose`; it enumerates with `git ls-files -co` so a new file is read, requires `gate.sh`, `drive.py` and `interrupt_test.sh` in the set, and its
-  known-positive is a temp file it must report); `check_rows.py`; `judge_test.py`; `drive_test.py`; `fit.py --self-test`; `interrupt_test.sh` (28 cases).
+  known-positive is a temp file it must report); `check_rows.py`; `judge_test.py`; `drive_test.py`; `fit.py --self-test`; `interrupt_test.sh` (29 cases).
 - `bash testdata/resident-daemon-pss/mutate.sh`: above.
 - `bash scripts/check-doc-consistency.sh`: OK. No Go file is added (the `.txt` is not compiled), so no skip-ledger fragment applies; no production file changed.
 - `grep -cE 'no owner revision records|requires docker to say "No such"|The lock covers the scheduler' docs/benchmarks/resident-daemon-pss/README.md` -> **0** (3 on `ec913b40`'s README, MEASURED).

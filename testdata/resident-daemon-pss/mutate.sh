@@ -165,7 +165,12 @@ lit "O30 build directory records dropped beside an unresolved container" drive.p
 lit "O31 ledger writer does not re-prove ownership" drive.py drive_test "FAIL ledger_add: under a lock" - '    owner_if_locked()  # a writer the lock no longer names writes nothing (LockLost, rc 5)' '    pass'
 lit "O32 ledger writer not recorded before go" gate.sh interrupt "FAIL ledger-writer \(a\)" ledger-writer 'printf '"'"'%s\n'"'"' "$id" >>"$RDPSS_DIR/lock/kids" && lock_is_ours; then printf '"'"'go\n'"'"' >&6' 'lock_is_ours; then printf '"'"'go\n'"'"' >&6'
 lit "O33 client released after its deadline" drive.py drive_test "FAIL run\(\): a gated create" - '            if time.monotonic() >= end: raise subprocess.TimeoutExpired(argv, timeout)  # the last moment' '            if False: raise subprocess.TimeoutExpired(argv, timeout)  # the last moment'
+lit "O34 directory records checked before the containers" drive.py drive_test "FAIL cleanup: a delayed create lands before" - 'for line in sorted(lines, key=lambda l: l.partition(" ")[0] != "container"):' 'for line in lines:'
+lit "O35 gate ignores the caller's absolute deadline" drive.py drive_test "FAIL run\(\): the caller's absolute deadline" - 'if deadline is not None: end = min(end, deadline)' 'if False: end = min(end, deadline)'
 echo "--- unmutated, after the mutants"
-python3 -I "$here/judge_test.py" | tail -1; python3 -I "$here/drive_test.py" | tail -1; python3 -I "$here/fit.py" --self-test | tail -1; bash "$here/interrupt_test.sh" | tail -1
+for b in 'python3 -I "$here/judge_test.py"' 'python3 -I "$here/drive_test.py"' 'python3 -I "$here/fit.py" --self-test' 'bash "$here/interrupt_test.sh"'; do
+  bo=$(eval "$b"); brc=$?; printf '%s\n' "$bo" | tail -1
+  [ "$brc" -eq 0 ] || { echo "BASELINE RED (rc=$brc): $b"; rc=1; }
+done
 cd "$here" && git diff --quiet -- . && echo "restore: working tree identical to the index" || echo "restore: working tree differs from the index (uncommitted edits, or a mutant leaked)"
 exit $rc

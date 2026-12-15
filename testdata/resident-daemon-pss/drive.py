@@ -198,12 +198,14 @@ def settles(rc, err):
     return rc == 0 or "Error response from daemon" in err or (rc != 0 and bool(NOT_SENT_RE.search(err)))
 
 
-def run(argv, timeout=30, stdin=None, gate=None, before_release=None, after_exit=None, env=None):
+def run(argv, timeout=30, stdin=None, gate=None, before_release=None, after_exit=None, env=None, deadline=None):
     if gate is None:
         p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout, env=env); return p.returncode, p.stdout, p.stderr
     if stdin is not None: raise ValueError("a gated call takes no stdin")
     with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:  # files: p.wait() re-entrant
-        end = time.monotonic() + timeout  # the budget starts BEFORE registration, identity reads, the ledger fsync and the release, not after them
+        end = time.monotonic() + timeout
+        if deadline is not None: end = min(end, deadline)  # the caller's absolute deadline, not a duration sampled before a possible pause
+        # the budget starts BEFORE registration, identity reads, the ledger fsync and the release, not after them
         def br():
             if before_release: before_release()
             if time.monotonic() >= end: raise subprocess.TimeoutExpired(argv, timeout)  # the last moment before `go`: a client is never released after its deadline
@@ -325,7 +327,7 @@ def cleanup(rdir, only_inv=None, entries=None):
             elif k == "settled": settled.add(rest.split(" ")[0])
         pend = {n for n in infl if n not in settled}
         keep = []; dropped = set(); kept_names = set(); seen_container = set(); removed_dirs = []
-        for line in lines:
+        for line in sorted(lines, key=lambda l: l.partition(" ")[0] != "container"):  # containers FIRST: a delayed create that lands before the container's inspect recreates its bind sources, and the directory checks below must come after it
             kind, _, rest = line.partition(" ")
             if kind in ("inflight", "settled"): continue
             if entries and line not in entries:
@@ -693,6 +695,8 @@ class Row:
             if creates:
                 kw["before_release"] = lambda: ledger_add(self.rdir, self.inv, "inflight %s %s %d" % (gate_name, self.inv, int(time.time())))
                 kw["after_exit"] = self.settle(gate_name)
+        d = self.deadline if self.deadline is not None else self.pre_deadline
+        if gate_name and self.deadline_active and d is not None: kw["deadline"] = d
         try:
             return run(["docker"] + argv, t, stdin, **kw)
         except LockLost as e:

@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016,SC2094   # GATE_SH is a script for a child shell; `cat` of a lock file is not written in that pipeline
 # cleat#4426: the launch gate, the recovery lock and process identity. Sourced by run.sh (needs RDPSS_DIR, INV, MODE, die). README, "Recovery lock".
 # Rules: nothing that may create or dispatch starts before its parent records it and re-checks the lock; "gone" means CONFIRMED gone; a TERM never
-# abandons a released creator. Lock directory, six files: pid (the shell's pid|lstart), kids (scheduler, row, py_sh workers), clients (docker CLIs that
+# abandons a released creator. Lock directory, six files: pid (the shell's pid|lstart), kids (scheduler, row, py_sh workers, the ledger writer), clients (docker CLIs that
 # may create), observers (the `docker events` reader), token ($INV), format ($LOCK_FORMAT, written last: every record was read with TZ=UTC LC_ALL=C).
 GATE_SH='IFS= read -r g || exit 5; [ "$g" = go ] || exit 5; exec "$@" </dev/null'
 gate_n=0; child=""; child_kind=""; gate_name=""; gate_ef=/dev/null; released=0

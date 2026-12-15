@@ -4,7 +4,7 @@
 # cleat#4426: the interrupt and recovery cases, with NO real Docker. A shim `docker` on PATH keeps "containers" as files; its `exec` hangs, so a scheduled row is live
 # when a signal arrives. Every case asserts text, status and (where it matters) a hold point, after a reset. RDPSS_CASES=<names> selects; a named case that did not
 # run is UNMEASURED (exit 2). Teardown signals only what this script made (tspawn records <pgid>|<leader start>; reap kills those groups, never a pattern).
-# shellcheck disable=SC2015,SC2155,SC2329,SC2016   # `A && chk ok || chk bad`: chk never fails; `local x=$(...)` return values are not used
+# shellcheck disable=SC2015,SC2155,SC2329,SC2016,SC1091   # `A && chk ok || chk bad`: chk never fails; `local x=$(...)` return values are not used
 set -uo pipefail
 set -m
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); work=$(mktemp -d "${TMPDIR:-/tmp}/rdpss-int.XXXXXX") || exit 2

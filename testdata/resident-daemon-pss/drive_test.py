@@ -52,7 +52,7 @@ class Fake:
     def __init__(self, script=None):
         self.script = script; self.containers = {}; self.calls = []; self.kws = []; self.started_at = "2026-12-15T05:00:00.000000000Z"
 
-    def __call__(self, argv, timeout=30, stdin=None, gate=None, before_release=None, after_exit=None, env=None):
+    def __call__(self, argv, timeout=30, stdin=None, gate=None, before_release=None, after_exit=None, env=None, deadline=None):
         """Like drive.run: a gated call runs before_release first and after_exit last, as run() does."""
         self.calls.append(list(argv)); self.kws.append(dict(gate=gate, before_release=before_release, after_exit=after_exit, env=env))
         if before_release: before_release()
@@ -259,7 +259,7 @@ rc, o, e = cap(drive.cleanup, td); ob.kill(); ob.wait()
 chk("cleanup: observer live: a live observer does not block row-local cleanup", rc == 0 and not os.path.exists(td + "/ledger/i"))
 # unresolved
 # ledger_add re-proves ownership: a writer under a REPLACED lock commits nothing
-td, f = setup(); ledger_before = ledger_text(td, "i") if os.path.exists(td + "/ledger/i") else None
+td, f = setup()
 os.environ["RDPSS_LOCK_DIR"] = td + "/lock"; os.environ["RDPSS_LOCK_TOKEN"] = "someone-else"
 try: drive.ledger_add(td, "i", "dir /x"); raised = False
 except drive.LockLost: raised = True
@@ -274,6 +274,16 @@ rc, o, e = cap(drive.cleanup, td)
 chk("cleanup: second cleanup (delayed create recreated the directory): removed again, record still kept", rc == 3 and not os.path.exists(sd) and "dir " + sd in ledger_text(td, "i"))
 f.containers["X"] = "i"; os.mkdir(sd); rc, o, e = cap(drive.cleanup, td)
 chk("cleanup: the container appears and is removed: rc 0, directory gone, ledger gone", rc == 0 and not os.path.exists(sd) and not os.path.exists(td + "/ledger/i"))
+# a delayed create lands BETWEEN the directory records and the container's first inspect (the ledger lists the directory first): it recreates the bind source and the container
+sd2 = None
+landed = []
+def land(a, f, t):
+    if a[0] == "inspect" and not landed:
+        landed.append(1); os.makedirs(sd2, exist_ok=True); f.containers["X"] = "i"
+td, f = setup(land); sd2 = td + "/src.1-3.a1"; os.mkdir(sd2); ledger(td, "i", "dir " + sd2, "container X i", "inflight X i 100")
+rc, o, e = cap(drive.cleanup, td)
+chk("cleanup: a delayed create lands before the container's first inspect: container removed, bind source removed AFTER it, rc 0, ledger gone",
+    rc == 0 and "X" not in f.containers and not os.path.exists(sd2) and not os.path.exists(td + "/ledger/i"))
 td, f = setup(); ledger(td, "i", "container X i", "inflight X i 100"); b = ledger_text(td, "i")
 rc, o, e = cap(drive.cleanup, td)
 chk("cleanup: unresolved (a): rc 3, UNRESOLVED, never by hand, a new RDPSS_DIR, byte-identical", rc == 3 and "UNRESOLVED X" in e and "never delete it by hand" in e and "a new RDPSS_DIR" in e and ledger_text(td, "i") == b)
@@ -471,6 +481,14 @@ except subprocess.TimeoutExpired: hit.append("timeout")
 except BaseException as e: hit.append("other:%r" % e)
 finally: drive.gated_popen = saved_gp
 chk("run(): a gated create whose registration eats the budget: TimeoutExpired before release, never released, settled as never-run", hit == ["inflight", "timeout"] and not released and unreleased_ == [None])
+
+# an absolute deadline already past when run() is entered (the row paused between computing its budget and calling run()): never released
+released = []; unreleased_ = []; drive.gated_popen = slow_gate; hit = []
+try: REAL_RUN(["docker", "create"], 60, gate="create", before_release=lambda: hit.append("inflight"), after_exit=lambda rc, err: unreleased_.append(rc), deadline=time.monotonic() - 1)
+except subprocess.TimeoutExpired: hit.append("timeout")
+except BaseException as e: hit.append("other:%r" % e)
+finally: drive.gated_popen = saved_gp
+chk("run(): the caller's absolute deadline already passed (a pause after the budget was computed): TimeoutExpired before release, never released", hit == ["inflight", "timeout"] and not released and unreleased_ == [None])
 
 # ---- end marker (FakeClock): the wait shares the row deadline
 class FakeClock:
