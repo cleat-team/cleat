@@ -886,6 +886,7 @@ func (s *MySQLStore) startNewRun(ctx context.Context, runID, defName string, def
 // current one in a single database transaction. If the transaction fails
 // neither operation takes effect. Returns the new run ID on success.
 func (s *MySQLStore) ContinueAsNew(ctx context.Context, currentRunID, workerID string, generation int64, defName string, defVersion int, newInput json.RawMessage, newEvents []EventRecord, result string, queryState map[string]string, priority int) (string, error) {
+	seed := continueAsNewSeed(ctx, s.log(), currentRunID, newEvents) // cleat#5050: reads nothing, cannot fail
 	// Coerce, as FinalizeWorkflowSegment does. The result column is jsonb on
 	// PostgreSQL and JSON on MySQL, and the raw string is not guaranteed to be
 	// either -- a workflow that continues as new never returned a value, so the
@@ -968,6 +969,14 @@ func (s *MySQLStore) ContinueAsNew(ctx context.Context, currentRunID, workerID s
 		WHERE n.id = ? AND n.tenant_id = ? AND o.cancellation_requested
 	`, currentRunID, s.tenantID, newRunID, s.tenantID); err != nil {
 		return "", fmt.Errorf("continue as new: carry the cancellation request: %w", err)
+	}
+
+	// cleat#5050: the successor's seed row, written in the transaction that creates it. newRunID was inserted by THIS transaction, so no event
+	// precedes step 0 and the chain starts at "" with no read (withRunCreatedInThisTx). It reads nothing, so it adds no new terminal failure.
+	if len(seed) > 0 {
+		if err := s.appendEventsInTx(withRunCreatedInThisTx(ctx, newRunID), tx, newRunID, seed); err != nil {
+			return "", fmt.Errorf("continue as new: write the successor's carried wait deadlines: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

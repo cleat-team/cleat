@@ -143,7 +143,7 @@ Each is recorded, with the test that holds it, in [`packages/cleat-ts/DIVERGENCE
 - **A cancelled one runs its cleanup too, on a different path.** Cancelling a *suspended* workflow that registered a defer makes the worker run the cleanup, asserted
   through the worker's own outbound calls (`TestTypeScriptDeferSegmentRunsOnARealWorker`). The two paths differ, and which one
   your workflow takes depends on how it stops.
-- A defer body that itself suspends stops the later bodies' calls (D2); no fixture covers it yet.
+- **A defer body that suspends (a sleep, say) ends the workflow's own drain for that segment, and the wake finishes it and then the older bodies.** In a host-run drain, the older bodies run at once, but the suspending body's work after its wait does not, and a `finally` around that wait now runs, with its service calls refused (ABI.md §2.10c; D2). Do not wait (sleep, await a signal, a child or a promise) in such a `finally` or `catch`: that wait never completes, and it stalls a host-run drain. This holds for the ordinary call path only: a body suspending through an update dispatch or `continueAsNew` still stalls a host drain.
 - **No timers, no `crypto`** (rows 4-5): `ReferenceError`, loud. **`TextEncoder`/`TextDecoder` are UTF-8 only** (rows 3, 7, 8): a `TextDecoder` for another encoding throws `RangeError`, and `TextDecoderStream`/`TextEncoderStream` are undefined.
 - **Local time is UTC** (row 6).
 - **Silent divergences from Node are the dangerous kind, and the list is not closed.** Row 1 (`Date` setters given a non-finite

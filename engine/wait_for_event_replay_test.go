@@ -34,6 +34,8 @@ type eventClaimCounter struct {
 	calls    int
 	outputs  []string
 	returned string
+	// onCall runs inside each claim (cleat#5050 tests move the clock between a claim and the await that follows it).
+	onCall func(n int)
 }
 
 // call is the plugin function. It answers from `outputs` in order, so a test can
@@ -41,6 +43,9 @@ type eventClaimCounter struct {
 func (c *eventClaimCounter) call(ctx context.Context, input string) (string, error) {
 	c.calls++
 	c.returned = input
+	if c.onCall != nil {
+		c.onCall(c.calls)
+	}
 	if len(c.outputs) == 0 {
 		return `{"found":false}`, nil
 	}

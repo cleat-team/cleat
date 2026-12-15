@@ -302,6 +302,9 @@ func (s *MySQLStore) appendEventsInTxOpts(ctx context.Context, tx *sql.Tx, workf
 // for workflowID before step, or "" when there is none. See
 // PostgresStore.previousStoredChecksum for the reasoning.
 func (s *MySQLStore) previousStoredChecksum(ctx context.Context, tx *sql.Tx, workflowID string, step int) (string, error) {
+	if runCreatedInThisTx(ctx, workflowID) { // cleat#5050: the successor this transaction just inserted has no event before step 0
+		return "", nil
+	}
 	var checksum sql.NullString
 	err := tx.QueryRowContext(ctx, `
 		SELECT checksum FROM event_history
