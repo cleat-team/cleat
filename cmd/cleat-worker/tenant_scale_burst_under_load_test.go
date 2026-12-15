@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math/rand"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -29,7 +31,8 @@ import (
 // Per N, after the cold passes and a refresh pass, one series of fixed-length windows, each with the load
 // generator running throughout:
 //
-//	C B S M C B S M ... C     C = nothing else runs (control), S = the harness spins one core and touches no
+//	C B S M C B S M ... C     (the order of the four within a round is shuffled, seeded, and recorded in a
+//	                          round_order row)  C = nothing else runs (control), S = the harness spins one core and touches no
 //	                          database, B = one worker ticks back to back,
 //	                          M = two workers tick back to back at once (their tick intervals are recorded,
 //	                          and an M window only counts when they overlapped), then a known-positive window
@@ -188,11 +191,13 @@ func ulVerdict(arm string, kpOK bool, ctrl, treat []time.Duration, pooledC, pool
 	case mn(treat) > mx(ctrl) && r.Diff > r.Spread:
 		r.Verdict = "harm_shown" // every treatment window's p99 above every control window's, and the pooled gap above the spread
 	case r.Diff > r.Spread || mx(treat) > mx(ctrl):
+		// weak by construction: with 4 windows a side, one treatment window above every baseline window
+		// happens by chance about half the time under no effect, so most possible_harm rows carry no information
 		r.Verdict = "possible_harm"
 	default:
 		r.Verdict = "none_shown"
 	}
-	r.Attribution = "database_or_shared_host_upper_bound"
+	r.Attribution = "database_or_shared_host_or_same_process_client_upper_bound"
 	if hostShared {
 		r.Attribution = "host_cpu_shared"
 	}
@@ -237,6 +242,9 @@ func TestULoadVerdictGates(t *testing.T) {
 	}{
 		{"qualifying harm", "B", true, true, false, harm, 31 * time.Millisecond, "harm_shown", true},
 		{"same harm, failed known-positive", "B", false, true, false, harm, 31 * time.Millisecond, "UNMEASURED", false},
+		{"M arm, same harm, failed known-positive", "M", false, true, false, harm, 31 * time.Millisecond, "UNMEASURED", false},
+		{"B arm, possible harm, failed known-positive", "B", false, true, false, ms(10, 11, 40, 11), 14 * time.Millisecond, "UNMEASURED", false},
+		{"M arm, possible harm, failed known-positive", "M", false, true, false, ms(10, 11, 40, 11), 14 * time.Millisecond, "UNMEASURED", false},
 		{"harm, host cpu shared never supports a shape", "B", true, true, true, harm, 31 * time.Millisecond, "harm_shown", false},
 		{"M arm without interleaving does not qualify", "M", true, false, false, harm, 31 * time.Millisecond, "UNMEASURED", false},
 		{"inside the spread", "B", true, true, false, ms(10, 12, 11, 11), 11 * time.Millisecond, "none_shown", false},
@@ -510,10 +518,13 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 			shared int // windows with host load1 above 0.8*ncpu
 			n      int
 			errs   int
+			cold   int // windows excluded because the pools were not warm
 			overl  []float64
 		}
 		stats := map[string]*kindStats{"control": {}, "S": {}, "B": {}, "M": {}, "KP": {}}
 		seq := 0
+		orderRng := rand.New(rand.NewSource(int64(n) + 4712))
+		var kpErrs int64 // errors from the known-positive stress workload itself, not from the load generator
 		timeStop := false
 		busy := func(l float64) bool { return l >= 0 && l > 0.8*float64(runtime.NumCPU()) }
 		burstFor := func(w *Worker, tick func() error, d time.Duration, ivs *[]ulInterval, ticks *int) {
@@ -558,6 +569,7 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 				}
 			case "KP":
 				work = func() {
+					atomic.StoreInt64(&kpErrs, 0)
 					stop := make(chan struct{})
 					var hw sync.WaitGroup
 					for i := 0; i < 12; i++ {
@@ -571,7 +583,11 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 								default:
 								}
 								var x int64
-								if err := heavyPool.QueryRow(db.heavy).Scan(&x); err != nil {
+								qc, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+								err := heavyPool.QueryRowContext(qc, db.heavy).Scan(&x)
+								cancel()
+								if err != nil {
+									atomic.AddInt64(&kpErrs, 1)
 									t.Logf("known-positive query error: %v", err)
 									return
 								}
@@ -583,9 +599,12 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 					hw.Wait()
 				}
 			}
+			var ms0, ms1 runtime.MemStats
+			runtime.ReadMemStats(&ms0)
 			cpu0, l0, ws := ulCPU(), db.logins(), time.Now()
 			lats, errs, offered := gen.run(int64(seq)*101, work)
 			el := time.Since(ws)
+			runtime.ReadMemStats(&ms1)
 			cpu := ulCPU() - cpu0
 			load1 := ulLoad1()
 			lg := int64(-1)
@@ -596,27 +615,37 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 			if kind == "M" {
 				ov = (ulOverlap(ivs1, ivs2) + ulOverlap(ivs2, ivs1)) / 2
 			}
+			warm := lg < int64(n)/100
 			s := stats[kind]
-			s.win = append(s.win, pct(lats, 0.99))
-			s.pooled = append(s.pooled, lats...)
-			s.n += len(lats)
-			s.errs += errs
-			if busy(load1) {
-				s.shared++
-			}
-			if ov >= 0 {
-				s.overl = append(s.overl, ov)
+			if warm || kind == "KP" {
+				s.win = append(s.win, pct(lats, 0.99))
+				s.pooled = append(s.pooled, lats...)
+				s.n += len(lats)
+				s.errs += errs
+				if busy(load1) {
+					s.shared++
+				}
+				if ov >= 0 {
+					s.overl = append(s.overl, ov)
+				}
+			} else {
+				s.cold++ // a window with pool logins in it is recorded in its row and left out of every statistic
 			}
 			row("window", db.dialect, nl, "seq="+strconv.Itoa(seq), "kind="+kind, "window_ms="+fmt.Sprint(el.Milliseconds()),
 				"offered="+strconv.Itoa(offered), "load_n="+strconv.Itoa(len(lats)), "load_err="+strconv.Itoa(errs),
 				"load_p50_us="+fmt.Sprint(pct(lats, 0.5).Microseconds()), "load_p99_us="+fmt.Sprint(pct(lats, 0.99).Microseconds()), "load_max_us="+fmt.Sprint(pct(lats, 1).Microseconds()),
 				"ticks_w1="+strconv.Itoa(tk1), "ticks_w2="+strconv.Itoa(tk2), fmt.Sprintf("overlap=%.2f", ov),
 				fmt.Sprintf("parent_cpu_ms=%d", cpu.Milliseconds()), fmt.Sprintf("parent_cpu_cores=%.2f", float64(cpu)/float64(el)),
-				fmt.Sprintf("host_load1=%.2f", load1), "logins_in_window="+fmt.Sprint(lg), "pools_warm="+fmt.Sprint(lg < int64(n)/100))
+				fmt.Sprintf("host_load1=%.2f", load1), "logins_in_window="+fmt.Sprint(lg), "pools_warm="+fmt.Sprint(warm),
+				"gc_count="+fmt.Sprint(ms1.NumGC-ms0.NumGC), "gc_pause_us="+fmt.Sprint((ms1.PauseTotalNs-ms0.PauseTotalNs)/1000),
+				"goroutines="+strconv.Itoa(runtime.NumGoroutine()))
 			time.Sleep(3 * time.Second)
 		}
 		for r := 0; r < rounds && !timeStop; r++ {
-			for _, kind := range []string{"control", "B", "S", "M"} {
+			order := []string{"control", "B", "S", "M"}
+			orderRng.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+			row("round_order", db.dialect, nl, "round="+strconv.Itoa(r), "order="+strings.Join(order, ","))
+			for _, kind := range order {
 				if time.Since(started) > time.Duration(maxMin)*time.Minute {
 					timeStop = true
 					row("time_stop", db.dialect, nl, "after_round="+strconv.Itoa(r), "elapsed_min="+fmt.Sprintf("%.1f", time.Since(started).Minutes()))
@@ -638,10 +667,10 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 			}
 			return m
 		}
-		kpOK := len(stats["KP"].win) == 1 && stats["KP"].win[0] > maxD(stats["control"].win) && stats["KP"].errs == 0
+		kpOK := len(stats["KP"].win) == 1 && stats["KP"].win[0] > maxD(stats["control"].win) && stats["KP"].errs == 0 && atomic.LoadInt64(&kpErrs) == 0
 		c := stats["control"]
 		row("instrument_gate", db.dialect, nl, "kp_p99_us="+fmt.Sprint(stats["KP"].win[0].Microseconds()), "control_max_window_p99_us="+fmt.Sprint(maxD(c.win).Microseconds()),
-			"kp_err="+strconv.Itoa(stats["KP"].errs), "kp_ok="+fmt.Sprint(kpOK))
+			"kp_err="+strconv.Itoa(stats["KP"].errs), "kp_stress_query_err="+fmt.Sprint(atomic.LoadInt64(&kpErrs)), "kp_ok="+fmt.Sprint(kpOK))
 		for _, arm := range []string{"B", "M"} {
 			s := stats[arm]
 			if len(s.win) == 0 {
@@ -651,14 +680,25 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 			sort.Float64s(s.overl)
 			interleaved := arm != "M" || (len(s.overl) > 0 && s.overl[0] >= ulMinOverlap)
 			tp99 := pct(sortedDur(s.pooled), 0.99)
-			// Two baselines: the idle control, and the busy-for-no-database-reason control S. A verdict
-			// that supports a shape needs harm against BOTH (the weaker of the two is the one reported).
+			// Two baselines: the idle control, and the busy-for-no-database-reason control S. Each gets its
+			// own row with its own verdict; shape_support is true on a row only if BOTH baselines gave
+			// harm_shown (and the host was not shared), so the two rows of an arm always agree on it.
+			both := true
+			var vs []ulV
 			for _, base := range []string{"control", "S"} {
 				c := stats[base]
 				cp99 := pct(sortedDur(c.pooled), 0.99)
 				v := ulVerdict(arm, kpOK, c.win, s.win, cp99, tp99, s.shared*2 > len(s.win), interleaved)
+				vs = append(vs, v)
+				both = both && v.ShapeSupport
+			}
+			for bi, base := range []string{"control", "S"} {
+				c := stats[base]
+				cp99 := pct(sortedDur(c.pooled), 0.99)
+				v := vs[bi]
+				v.ShapeSupport = both
 				row("verdict", db.dialect, nl, "arm="+arm, "baseline="+base, "verdict="+v.Verdict, "attribution="+v.Attribution, "shape_support="+fmt.Sprint(v.ShapeSupport),
-					"baseline_windows="+strconv.Itoa(len(c.win)), "treat_windows="+strconv.Itoa(len(s.win)), "baseline_n="+strconv.Itoa(c.n), "treat_n="+strconv.Itoa(s.n),
+					"baseline_windows="+strconv.Itoa(len(c.win)), "treat_windows="+strconv.Itoa(len(s.win)), "baseline_cold_windows_excluded="+strconv.Itoa(c.cold), "treat_cold_windows_excluded="+strconv.Itoa(s.cold), "baseline_n="+strconv.Itoa(c.n), "treat_n="+strconv.Itoa(s.n),
 					"p99_us_baseline="+fmt.Sprint(cp99.Microseconds()), "p99_us_treat="+fmt.Sprint(tp99.Microseconds()), "p99_us_diff="+fmt.Sprint(v.Diff.Microseconds()),
 					"baseline_spread_us="+fmt.Sprint(v.Spread.Microseconds()), fmt.Sprintf("host_busy_windows=%d_of_%d", s.shared, len(s.win)),
 					fmt.Sprintf("min_overlap=%.2f", firstOr(s.overl, -1)))

@@ -7,32 +7,43 @@ changes nothing in production and decides nothing: **no bound is implemented and
 
 ## Verdict
 
-- **Harm is shown in one of the four dialect-by-N cells: SQL Server at N = 10,000, both arms, against a
-  busy-host baseline.** One worker's burst raised the load generator's pooled p99 from 4,182 us to 5,187 us
+- **Exploratory, not a result to decide on: the rules flag harm in one of four dialect-by-N cells (SQL Server
+  at N = 10,000, both arms) against the busy-control baseline S only.** It is one gated run; at 4 windows
+  against 4, `harm_shown` is a rank statement with a one-sided chance probability of 1/70 per row, across 16 verdict rows. The gate
+  at that cell passed by 4 ms against an idle window that was itself 100 ms, so a clean gate is not shown.
+  **Same-process confound, unmeasured:** the load generator, the burst and the second worker run in ONE Go
+  process, so allocation, GC and scheduler contention that only B and M cause inside the process that
+  timestamps the load are not separated from database time (S spins a core without allocating, so it does not
+  control for them). Whether GC explains the gap is **UNMEASURED**; the current harness records per-window GC
+  count and pause (`gc_count`, `gc_pause_us`), the committed rows do not have them. The p50 floors are nearly
+  the same on native PostgreSQL and emulated SQL Server (S 841-843 us against 844-879 us), which reads as
+  client-side wake-up latency being a large part of every figure. On SQL Server the M arm is two goroutines
+  sharing one factory and its pools (`second_worker=shared_pools_and_factory`): **it is not two workers**, and
+  `overlap=1.00` holds there by construction. One worker's burst raised the load generator's pooled p99 from 4,182 us to 5,187 us
   (+1,005 us; the baseline's per-window p99 range is 529 us, and every burst window's p99, 4,747 to 5,361 us,
   is above every baseline window's, 4,012 to 4,541 us). Two workers bursting at once raised it to 6,070 us
-  (+1,888 us, windows 5,450 to 11,326 us). An earlier run of the same cell, whose instrument gate failed (so
+  (+1,888 us, windows 5,450 to 11,326 us; the median of the four per-window p99s is 5,664 us, +1,482 us,
+  because one window, seq 16, is the `pools_warm=false` window with 527 logins and the other three are within
+  about 1 ms of B). An earlier run of the same cell, whose instrument gate failed (so
   its own verdict is UNMEASURED), shows the same direction and size (pooled +944 us over a 461 us spread; see the history below).
 - **Not shown in the other three cells** (PostgreSQL N = 1,000 and 10,000; SQL Server N = 1,000), for the burst
   of one worker or of two. Against the busy-host baseline the pooled p99 differences are -437 to +62 us; the
   rule's `possible_harm` rows there are a single window above every baseline window with the pooled p99 at, or
   within 62 us of, the baseline.
 - **The size is small in absolute terms and the setting is narrow:** +1.0 ms and +1.9 ms on a ~4 ms p99, at
-  320 queries/s offered, on one shared laptop host with the database in a container on the same machine. It is an
+  320 queries/s offered, on one shared host with the database in a container on the same machine. It is an
   **upper bound on a shared single host** (the database, the harness and the load generator compete for the
   same CPUs), and `database` attribution does not exclude host competition. The load is modest and was not
   raised to saturation; no database CPU figure is claimed.
-- **Recommendation.** On this evidence there is no case for a default bound on PostgreSQL, and none on SQL
-  Server below N = 10,000. The one place harm appears is SQL Server at N = 10,000, and the two N values
-  measured there cannot choose between a minimum gap between chunks (default 0, opt-in) and a period
-  proportional to N: the cross-N comparison is valid (same offered rate and window lengths) but has two points
-  and one replicate. If the owner wants a bound for SQL Server at large N, the shape this evidence is *consistent
-  with* is the opt-in minimum gap (default 0), because the harm shown is a tail effect during the burst itself,
-  and the multi-worker arm adds to it; it does not support a period proportional to N. What would still be
-  needed to decide: the same cells with the database on a separate host (so host CPU is not shared), several
-  replicates of SQL Server N = 10,000 (one gated run and one gate-failed run exist), N between 1,000 and
-  10,000 to see whether the effect grows with N or switches on at a size, and a load that brings the database
-  near its own limit.
+- **Recommendation.** No case for a default bound on PostgreSQL, and none on SQL Server below N = 10,000. At SQL
+  Server N = 10,000 this evidence **supports no shape**: the idle control cannot discriminate there (its windows
+  are 8.5 to 100.9 ms), so the flagged difference rests on S alone, and the current harness reports shape
+  support only when harm is shown against BOTH baselines (the committed rows are not re-derived under that
+  rule; against the idle control they are `none_shown`, so it would read false). The harm shown, if real, is a tail effect during the burst; a minimum gap between
+  chunks (opt-in, default 0) is the shape a replication would test first, and a period proportional to N is not
+  supported. What would be needed to decide: a load generator in its own process, the same cells with the
+  database on a separate host, several replicates of SQL Server N = 10,000 under the current harness, N
+  between 1,000 and 10,000, and a load near the database's limit.
 
 ## What was measured
 
@@ -40,7 +51,7 @@ Per dialect and N, on one worker store with N registered tenants (the #5042 rigs
 `mssqlHBRigWith(t, rigTenant, false)`), after a cold pass for each worker and a refresh pass, one series of
 fixed 10 s windows with a **load generator running throughout every window**:
 
-    C B S M   C B S M   C B S M   C B S M   C   then K
+    four rounds of C B S M (the order within a round shuffled, seeded and recorded), then C, then K
 
 | window | what runs besides the load |
 |---|---|
@@ -58,24 +69,29 @@ fixed 10 s windows with a **load generator running throughout every window**:
 - **Statistic.** The p99 of the load generator's latencies per window and pooled per kind, with the **baseline
   spread** being the range of the per-window p99 of the baseline windows. Rule (`ulVerdict`): `harm_shown` iff
   every treatment window's p99 is above every baseline window's *and* the pooled p99 gap exceeds the spread;
-  `possible_harm` iff the gap exceeds the spread or one treatment window is above every baseline window;
+  `possible_harm` iff the gap exceeds the spread or one treatment window is above every baseline window (weak by
+  construction: with 4 windows a side, one window above all baseline windows is about a coin flip under no
+  effect, so most `possible_harm` rows carry no information);
   otherwise `none_shown`. Fewer than three windows of either kind, a failed known-positive, or an M arm whose
   two workers' tick intervals did not overlap (a worker's tick time overlapped by the other's, at least 50%) make
   the row `UNMEASURED`. High host load in most treatment windows makes the attribution `host_cpu_shared`, which
   never supports a shape.
 - **Sample sizes.** 4 treatment windows and 4 (S) or 5 (C) baseline windows per cell, 10 s each, about 3,200
-  queries per window and 12,800 to 16,000 per kind (the counts are in the rows). Every row says `window_ms`,
+  queries per window and 12,800 to 16,000 per kind (the counts are in the rows). The current harness leaves a window with pool logins in it (`pools_warm=false`) out of every statistic and counts it in the verdict rows; the committed rows predate that and include them. Every row says `window_ms`,
   `offered`, `load_n` and `load_err` (no load query failed in any window).
 - **Instrument gate.** The known-positive's p99 must exceed every control window's p99 (and not error), else
   both arms are `UNMEASURED`. It passed in every cell; at SQL Server N = 10,000 in the re-run it passed by
-  4 ms over a control window that was itself 100 ms (see Limits).
+  4 ms over a control window that was itself 100 ms (see Limits). The gate compares the known-positive
+  with the largest control window, so a slower control makes it harder to pass, not easier; the current harness
+  also fails it on any error from the stress queries themselves (`kp_stress_query_err`), not only the load
+  generator's.
 - **Environment.** Apple M4 (10 CPUs), Docker 29.8.2 on OrbStack with 12 GiB visible. PostgreSQL 17 in a
   container limited to 4 CPUs and 4 GiB (`max_connections=300`); SQL Server 2022 under amd64 emulation, limited
   to 6 CPUs and 10 GiB with `MSSQL_MEMORY_LIMIT_MB=9000` (an earlier 4,000 MB / 6 GiB / 4 CPU container failed
   during the N = 10,000 cold pass with a dropped connection, so the larger limits were used for every SQL Server
   row reported here; one more start under the larger limits failed the same way while another container's
   teardown was still running on the host, and the re-run alone passed, so a host-level cause is likely and
-  unproven). A staging stack of three other containers was running on the same Docker VM and the
+  unproven). Other containers were running on the same Docker VM and the
   macOS host load average was 2 to 3.5 throughout (`host_load1` is on every window row); that is a standing
   source of noise and the reason every figure is an upper bound on a shared host.
 
@@ -156,7 +172,7 @@ Reading them:
 - **SQL Server N = 10,000:** B and M exceed S in every window (re-run), and exceed the idle control in none
   (idle-control windows at this N were 8.5 to 100.9 ms, so the idle control cannot discriminate).
 - **Two workers (M):** at the overlap the harness recorded (every M window: 1.00, the fraction of a worker's tick
-  time during which the other was also ticking), M's pooled p99 was below B's on PostgreSQL (0.17 to 0.29 ms), 0.27 ms above it at
+  time during which the other was also ticking), M's pooled p99 was below B's on PostgreSQL (0.22 to 0.29 ms), 0.27 ms above it at
   SQL Server N = 1,000, and 0.9 ms above it at SQL Server N = 10,000. The second worker shares the first's pools and factory on SQL
   Server (`second_worker=shared_pools_and_factory`; the rig creates one database per call), and has its own
   pool and factory on PostgreSQL; both are on one host and one process, which is not two worker processes.
@@ -168,7 +184,7 @@ Reading them:
 ## Limits and what was not established
 
 - **Shared single host, upper bound.** Database, harness and load generator share one machine, and so do a
-  staging stack and whatever else the host ran (`host_load1` 1.8 to 4.2 across the reported windows). `host_busy_windows` was 0 of 4 in
+  other containers and whatever else the host ran (`host_load1` 1.8 to 4.2 across the reported windows). `host_busy_windows` was 0 of 4 in
   every cell, but a macOS load average does not see the Docker VM; **UNMEASURED** is whether host CPU
   competition explains the SQL Server N = 10,000 gap. S (one spinning core) is a partial answer: the burst
   uses less harness CPU than S and still reads worse.
@@ -205,10 +221,22 @@ helpers and edits none of them) and `docs/design/idle-pass-burst-under-load.sh`,
 database container with a run-owned labelled volume, runs the test, redacts the password from its outputs and
 removes everything it made. Rows are in `idle-pass-burst-under-load.rows.txt`.
 
+    test ! -e /Users/Shared/localssd/rcownie/DISK-LOW && df -h .   # disk first: the wasmtime preparation and build are heavy
     make wasmtime-archive      # once per checkout
     docs/design/idle-pass-burst-under-load.sh pg <outdir> ULOAD_N=1000,10000 ULOAD_ROUNDS=4 ULOAD_WINDOW=10
     ULOAD_MS_MEM_MB=9000 ULOAD_MS_DOCKER_MEM=10g ULOAD_MS_CPUS=6 \
       docs/design/idle-pass-burst-under-load.sh ms <outdir> ULOAD_N=1000,10000 ULOAD_ROUNDS=4 ULOAD_WINDOW=10
+
+The run that produced the SQL Server N = 10,000 headline rows (`sqlserver (47779)`):
+
+    ULOAD_MS_MEM_MB=9000 ULOAD_MS_DOCKER_MEM=10g ULOAD_MS_CPUS=6 \
+      docs/design/idle-pass-burst-under-load.sh ms <outdir> ULOAD_N=10000 ULOAD_ROUNDS=4 ULOAD_WINDOW=10
+
+The script accepts only `ULOAD_<NAME>=value` settings (anything else, including a database DSN, is refused),
+and refuses a source tree that is not clean unless `ULOAD_ALLOW_DIRTY=1` (rows then say `dirty=1`) or one whose
+tracked sources carry assume-unchanged/skip-worktree flags. Its first output row is `provenance` (commit, dirty
+flag, and a hash of the path-scoped source status before and after the run). Script behaviour with a fake
+`docker`/`go`: `bash docs/design/idle-pass-burst-under-load-selftest.sh`.
 
 Settings (`ULOAD_*`): `N`, `K` (tenants per tick), `ROUNDS`, `WINDOW` (s), `WORKERS` and `QPS_EACH` (the load),
 `MAX_MINUTES` (time stop between windows). Wall time: PostgreSQL N = 1,000 and 10,000 about 10 minutes; SQL
@@ -217,22 +245,33 @@ Statistics tests that need no database: `go test -tags tenantscale ./cmd/cleat-w
 
 ## Deviations
 
-- **Run order and gates are simpler than the plan's.** The plan specified a source-snapshot check with a
-  git-scan self-test, a fake-docker suite with mutations, a disposable-checkout protocol for test-only edits and
-  time gates (G0a/G0b). None of that was built; the harness was built and run from the live checkout, and the
-  script's create and cleanup paths were exercised by the real runs only (including two runs that failed
-  mid-test and cleaned up). Not tested with fakes: an ambiguous daemon error followed by a delayed create, a
-  truncated-name inventory matching a foreign object, a pre-existing same-name volume (the script refuses and
-  never mounts or removes it; this was read, not run), and the cleanup deadline arithmetic. `docker run` and
-  `docker volume create` are plain synchronous calls, not bounded subprocesses. Cleanup removes only 64-hex ids
-  from a successful label inventory, removes the volume only if its own label names this run, and ends with two
-  empty inventories or exit 3.
+- **Provenance of the committed rows is UNMEASURED.** They were produced from the live checkout by an earlier
+  revision of the harness (commit 112c56ca and the uncommitted edits between runs), with no commit or dirty flag
+  in the rows. The harness and script in this PR changed after them (shuffled round order, warm-window
+  exclusion, both-baseline shape support, stress-query errors in the instrument gate, GC columns, provenance
+  row, bounded docker calls) and were **not re-run against a database**; the rows are kept as the earlier
+  harness's output, and the verdicts above are that output, not the current code's. What was run: `go vet` and
+  the statistics tests for the current harness, and the fake-docker self-test for the script.
+- **Script protocol, as built.** Cleanup is under one absolute deadline with bounded docker calls (TERM, then
+  KILL), clamped sleeps, container removal only by 64-hex ids from a successful label inventory, volume removal
+  only from a successful label inventory of a volume this run created, and exit 3 with the label printed when
+  anything is unverified. Every failed or timed-out `docker run` / `volume create` is treated as ambiguous (exit 3,
+  even with empty inventories); **no pre-create refusal is enumerated as settled**, which is conservative. Exercised
+  by the self-test: the normal run, an unrelated `.bak` left alone, credential redaction, a refused DSN or
+  `ULOAD_OUT` override, a pre-existing same-name volume (no create, run or removal), an ambiguous `docker run`
+  failure with empty inventories, dirty and assume-unchanged trees. **Not exercised (UNMEASURED):** a delayed
+  create after a client timeout, stalled inventory/removal during cleanup, a truncated-name inventory, and a
+  matching-label pre-existing volume. The plan's source-snapshot protocol, git-scan known-positive and
+  G0a/G0b time gates were not built.
 - **Mutation evidence is for the statistics only.** Four mutants of `ulVerdict` and `ulOverlap` (instrument
   gate removed, interleave gate removed, host-shared allowed to support a shape, overlap forced to 0) each went
   red in `TestULoadVerdictGates` or `TestULoadOverlapZeroAndFull` for the stated reason, and the restored file
   passed (compared by content). The load generator, the windows and the rig code have no mutation test.
 - **A control that the plan did not have** (S, the busy control) was added after the first PostgreSQL run
   showed the idle control reading slower than the burst.
+- **Pairing.** Windows are not paired in the reviewed sense: each round runs C, B, S and M once, in a shuffled
+  order, and kinds are pooled across rounds. The committed rows used a fixed order, so kind effects are
+  confounded with carryover and connection age there.
 - **The interleaving requirement** for M is measured as tick-interval overlap, which on one process with two
   workers is 1.00 by construction when both tick back to back; the zero-overlap case is a unit test, not a
   measured outcome.
