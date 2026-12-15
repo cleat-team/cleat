@@ -43,7 +43,7 @@ func TestADeployTargetIsSelectedByTheDocumentedRules(t *testing.T) {
 		{"explicit vault provider", "", false, targetInputs{ProviderName: "vault", Explicit: map[string]bool{"db-credential-provider": true}}, targetDatabase, "--db-credential-provider vault", ""},
 		{"explicit env provider alone", "", false, targetInputs{ProviderName: "env", Explicit: map[string]bool{"db-credential-provider": true}}, targetNone, "", ""},
 		{"nothing", "", false, targetInputs{}, targetNone, "", ""},
-		{"CLEAT_API alone selects nothing in S3", "", false, targetInputs{Getenv: env(map[string]string{"CLEAT_API": "http://w"})}, targetNone, "", ""},
+		{"CLEAT_API alone", "", false, targetInputs{Getenv: env(map[string]string{"CLEAT_API": "http://w"})}, targetWorker, "CLEAT_API", ""},
 		{"CLEAT_API with CLEAT_DATABASE_URL", "", false, targetInputs{Getenv: env(map[string]string{"CLEAT_API": "http://w", "CLEAT_DATABASE_URL": "E"})}, targetDatabase, "CLEAT_DATABASE_URL", ""},
 		{"--db with CLEAT_API", "X", true, targetInputs{Getenv: env(map[string]string{"CLEAT_API": "http://w"})}, targetDatabase, "--db", "X"},
 	}
@@ -56,8 +56,13 @@ func TestADeployTargetIsSelectedByTheDocumentedRules(t *testing.T) {
 			for k, v := range c.global.Explicit {
 				before[k] = v
 			}
-			in := deployTargetInputs(c.local, c.localSet, c.global)
-			got, err := selectDeployTarget(in)
+			in := deployTargetInputs(c.local, c.localSet, "", false, c.global)
+			var stderr bytes.Buffer
+			got, err := selectDeployTarget(in, &stderr)
+			wantNote := c.name == "CLEAT_API with CLEAT_DATABASE_URL"
+			if strings.Contains(stderr.String(), "CLEAT_API is ignored") != wantNote || (!wantNote && stderr.Len() != 0) {
+				t.Errorf("unexpected selection stderr %q", &stderr)
+			}
 			if err != nil {
 				t.Fatalf("selectDeployTarget: %v", err)
 			}
@@ -85,30 +90,23 @@ func TestADeployTargetRefusalNamesTheOption(t *testing.T) {
 	cases := []struct {
 		name string
 		in   targetInputs
-		opt  string
+		want string
 	}{
-		{"--worker-url", targetInputs{WorkerFlag: "http://w", WorkerFlagName: "--worker-url", Explicit: map[string]bool{"worker-url": true}}, "--worker-url"},
-		{"--api-addr", targetInputs{WorkerFlag: "http://w", WorkerFlagName: "--api-addr", Explicit: map[string]bool{"api-addr": true}}, "--api-addr"},
-		// In S3 every explicit worker flag gets the #4878 refusal. S4 changes the empty-value and
-		// conflict cases to selectTarget's own messages.
-		{"empty --worker-url", targetInputs{WorkerFlag: "", WorkerFlagName: "--worker-url", Explicit: map[string]bool{"worker-url": true}}, "--worker-url"},
-		{"--db with --worker-url", targetInputs{DBFlag: "X", WorkerFlag: "http://w", WorkerFlagName: "--worker-url", Explicit: map[string]bool{"worker-url": true, "db": true}}, "--worker-url"},
+		{"empty --worker-url", targetInputs{WorkerFlag: "", WorkerFlagName: "--worker-url", Explicit: map[string]bool{"worker-url": true}}, "empty value"},
+		{"--db with --worker-url", targetInputs{DBFlag: "X", WorkerFlag: "http://w", WorkerFlagName: "--worker-url", Explicit: map[string]bool{"worker-url": true, "db": true}}, "both name a target"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.in.Getenv = env(nil)
-			_, err := selectDeployTarget(c.in)
+			var stdout, stderr bytes.Buffer
+			_, err := selectDeployTarget(c.in, &stderr)
 			if !errors.Is(err, errTargetUnsupportedFlag) {
 				t.Fatalf("err = %v, want class errTargetUnsupportedFlag", err)
 			}
-			var stdout, stderr bytes.Buffer
 			code := renderDeploy(&stdout, &stderr, deployRequest{}, deployResult{}, err)
-			want := "Error: " + refuseUnhonouredWorkerFlag("deploy", c.in.Explicit).Error() + "\n"
-			if code != 1 || stderr.String() != want || stdout.Len() != 0 {
-				t.Errorf("code=%d stdout=%q stderr=%q, want 1, empty, %q", code, stdout.String(), stderr.String(), want)
-			}
-			if !strings.Contains(want, fmt.Sprintf("#%d", issueDeployOverWorker)) || !strings.Contains(want, c.opt) {
-				t.Errorf("the refusal %q must name %s and #%d", want, c.opt, issueDeployOverWorker)
+			if code != 1 || !strings.Contains(stderr.String(), c.want) ||
+				!strings.Contains(stderr.String(), c.in.WorkerFlagName) || stdout.Len() != 0 {
+				t.Errorf("code=%d stdout=%q stderr=%q, want refusal naming %q", code, stdout.String(), stderr.String(), c.in.WorkerFlagName)
 			}
 		})
 	}
@@ -130,7 +128,7 @@ func TestADeployWithNoDestinationIsRefused(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := checkDeployDestination(cliTarget{Kind: c.kind}, c.connStr, c.dryRun)
+			err := checkDeployDestination(c.connStr, c.dryRun)
 			if c.refused != (err != nil) {
 				t.Fatalf("err = %v, want refused=%v", err, c.refused)
 			}
@@ -297,6 +295,8 @@ func deployTestFlagSet() *flag.FlagSet {
 	fs.Int("max-history-length", 0, "")
 	fs.Bool("dry-run", false, "")
 	fs.Bool("allow-missing-plugins", false, "")
+	fs.Bool("allow-missing-capabilities", false, "")
+	fs.String("worker-url", "", "")
 	fs.Bool("force", false, "")
 	return fs
 }
@@ -379,7 +379,7 @@ func TestTheDeployDispatchUsesTheSelectedTarget(t *testing.T) {
 	var w bytes.Buffer
 	for _, sel := range []cliTarget{{Kind: targetDatabase, Source: "--db"}, {Kind: targetNone}} {
 		const dsn = "postgres://u:p@h/d"
-		tgt, err := newDeployTarget(sel, dsn, &w)
+		tgt, err := newDirectDeployTarget(dsn, &w)
 		sc, ok := tgt.(*scrubbingTarget)
 		var pg *postgresTarget
 		if ok {
@@ -388,10 +388,6 @@ func TestTheDeployDispatchUsesTheSelectedTarget(t *testing.T) {
 		if err != nil || !ok || pg.ConnStr != dsn || pg.Stderr != &w {
 			t.Errorf("kind %v: got %#v, %v", sel.Kind, tgt, err)
 		}
-	}
-	_, err := newDeployTarget(cliTarget{Kind: targetWorker, Source: "--worker-url"}, "", &w)
-	if !errors.Is(err, errTargetUnsupportedFlag) || !strings.Contains(err.Error(), fmt.Sprintf("#%d", issueDeployOverWorker)) {
-		t.Errorf("a worker selection must be refused naming #%d: %v", issueDeployOverWorker, err)
 	}
 }
 

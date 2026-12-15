@@ -74,7 +74,7 @@ func (d liveDeploy) run(t *testing.T) (deployResult, error) {
 	if b == nil {
 		b = s3Artifact(t, d.name, d.version, "d", time.Now().UTC().Format(time.RFC3339))
 	}
-	tgt, err := newDeployTarget(cliTarget{Kind: targetDatabase, Source: "--db"}, d.dsn, nil)
+	tgt, err := newDirectDeployTarget(d.dsn, nil)
 	if err != nil {
 		return deployResult{}, err
 	}

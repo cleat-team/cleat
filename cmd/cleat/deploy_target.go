@@ -1,15 +1,6 @@
 package main
 
-// The deploy target interface (cleat#4878, slice S3 of docs/design/deploy-targets.md §5).
-//
-// `cleat deploy` used to be one function that opened PostgreSQL, wrote the row and printed
-// the result. This file separates the three things that function did: choosing a target
-// (selectDeployTarget), doing the deploy (deployTarget.Deploy), and rendering the outcome
-// (renderDeploy). The PostgreSQL path is the only target in S3 and its messages and exit
-// codes are the ones runDeploy had.
-//
-// Seams for the slices that follow are marked "S4 seam:" (the worker/HTTP target) and
-// "S5 seam:" (MySQL and SQL Server direct) where they sit.
+// Deploy separates target selection, deployment and rendering.
 
 import (
 	"context"
@@ -36,24 +27,22 @@ type deployTarget interface {
 	Deploy(ctx context.Context, req deployRequest) (deployResult, error)
 }
 
-// deployRequest carries resolved inputs. The *Set fields record whether a flag was on the
-// command line. Nothing in S3 reads them except tests: S4 refuses an explicit --tenant on the
-// worker target and omits task_queue unless TaskQueueSet; S1/S5 write the queue only when
-// TaskQueueSet.
+// deployRequest carries resolved inputs and records explicit queue and tenant flags.
 type deployRequest struct {
 	Name string
 	// WASMPath: the sidecar is WASMPath+".schema.json"; each target reads it with
 	// readDeploySchemas at its own point (PostgreSQL: after the ping, as before).
-	WASMPath            string
-	WASMBytes           []byte
-	Meta                *wasm.Metadata // nil when ReadMetadata failed
-	TaskQueue           string         // resolved value; the parser default "default" when not passed
-	TaskQueueSet        bool
-	MaxHistory          int
-	Tenant              string // resolveDeployTenant(global --tenant, CLEAT_TENANT_ID)
-	TenantSet           bool   // the global --tenant was passed
-	Force               bool
-	AllowMissingPlugins bool
+	WASMPath                 string
+	WASMBytes                []byte
+	Meta                     *wasm.Metadata // nil when ReadMetadata failed
+	TaskQueue                string         // resolved value; the parser default "default" when not passed
+	TaskQueueSet             bool
+	MaxHistory               int
+	Tenant                   string // resolveDeployTenant(global --tenant, CLEAT_TENANT_ID)
+	TenantSet                bool   // the global --tenant was passed
+	Force                    bool
+	AllowMissingPlugins      bool
+	AllowMissingCapabilities bool
 	// TenantFlag is the raw global --tenant value, before the environment and the default fill
 	// in: MySQL's single-tenant rule is decided by what the operator typed.
 	TenantFlag string
@@ -92,11 +81,11 @@ type deployResult struct {
 	QueueRead    bool
 	QueueUnknown bool
 	// NoOp is set only with deployUnchanged from a direct target.
-	NoOp *engine.WorkflowDefUnchangedError
+	NoOp   *engine.WorkflowDefUnchangedError
+	Worker *deployWorkerReceipt
 }
 
-// Error classes (design §6). Read by nothing in S3 except tests: they are the keys S4's HTTP
-// status mapping uses, not handled behaviour today.
+// Error classes (design §6).
 var (
 	errTargetUnsupportedFlag = errors.New("unsupported target option")
 	errTargetUnreachable     = errors.New("target unreachable")
@@ -104,6 +93,8 @@ var (
 	errTargetConflict        = errors.New("target conflict")
 	errDeployRefused         = errors.New("deploy refused")
 	errTargetServerFault     = errors.New("target fault")
+	errTargetTooLarge        = errors.New("request too large")
+	errTargetRateLimited     = errors.New("target rate limited")
 )
 
 type deployStage int
@@ -122,6 +113,8 @@ const (
 	stageCommit
 	stageOpenStore
 	stageQueueRead
+	stageWorkerSchema
+	stageWorkerUpload
 )
 
 // prefix is the literal text today's `cleat deploy` printed for the stage.
@@ -145,6 +138,10 @@ func (s deployStage) prefix() string {
 		return "Error committing deploy transaction"
 	case stageOpenStore:
 		return "Error opening the workflow store"
+	case stageWorkerSchema:
+		return "Error checking worker deploy compatibility"
+	case stageWorkerUpload:
+		return "Error uploading workflow definition"
 	case stageQueueRead:
 		return "Error reading the deployed task queue"
 	}
@@ -244,7 +241,7 @@ func classifyReplacementError(err error) error {
 //     value, because today an empty local --db falls through to the global --db.
 //   - Explicit is a copy of global.Explicit, with "db" set when localDBExplicit. The global map
 //     is never mutated.
-func deployTargetInputs(localDB string, localDBExplicit bool, global targetInputs) targetInputs {
+func deployTargetInputs(localDB string, localDBExplicit bool, localWorker string, localWorkerExplicit bool, global targetInputs) targetInputs {
 	in := global
 	in.Explicit = make(map[string]bool, len(global.Explicit)+1)
 	for k, v := range global.Explicit {
@@ -256,30 +253,21 @@ func deployTargetInputs(localDB string, localDBExplicit bool, global targetInput
 	if localDBExplicit {
 		in.Explicit["db"] = true
 	}
+	if localWorkerExplicit {
+		in.WorkerFlag, in.WorkerFlagName = localWorker, "--worker-url"
+	}
 	return in
 }
 
-// selectDeployTarget is pure: it reads no credential and contacts nothing. In S3 it returns
-// targetNone or targetDatabase only.
-func selectDeployTarget(in targetInputs) (cliTarget, error) {
-	// S4 seam: delete this rule and main()'s dispatch refusal; selectTarget's empty-value and
-	// conflict rules then apply.
-	if in.WorkerFlagName != "" {
-		return cliTarget{}, &deployError{
-			Class: errTargetUnsupportedFlag, Stage: stageSelect,
-			Cause: refuseUnhonouredWorkerFlag("deploy", in.Explicit),
-		}
+// selectDeployTarget reads no credential and contacts nothing.
+func selectDeployTarget(in targetInputs, stderr io.Writer) (cliTarget, error) {
+	// Keep the historical diagnostics for an explicit database selection.
+	if in.dbExplicit() {
+		stderr = io.Discard
 	}
-	// Notes are discarded on purpose: "note: CLEAT_API is ignored: --db was passed" would be a
-	// new stderr line on today's --db path. S4 seam: pass stderr.
-	t, err := selectTarget(in, io.Discard)
+	t, err := selectTarget(in, stderr)
 	if err != nil {
 		return cliTarget{}, &deployError{Class: errTargetUnsupportedFlag, Stage: stageSelect, Cause: err}
-	}
-	// An ambient CLEAT_API alone does not select in S3: today's fall-through to the
-	// no-database refusal is kept. S4 seam: return the worker selection.
-	if t.Kind == targetWorker && t.Source == "CLEAT_API" {
-		return cliTarget{Kind: targetNone}, nil
 	}
 	return t, nil
 }
@@ -287,28 +275,15 @@ func selectDeployTarget(in targetInputs) (cliTarget, error) {
 // errNoDeployDatabase is today's literal text; rendered as "Error: %v".
 var errNoDeployDatabase = errors.New("no database configured. Set CLEAT_DATABASE_URL or --db to deploy, or pass --dry-run to preview without one.")
 
-// checkDeployDestination refuses iff !dryRun && connStr == "", for targetNone and
-// targetDatabase alike: exactly today's condition. The kind is not consulted for the database
-// decision, so neither direction of "none <=> empty connStr" can make it disagree with the
-// resolver. S4 seam: a worker kind needs no connStr (add the case with the HTTP target).
-func checkDeployDestination(t cliTarget, connStr string, dryRun bool) error {
-	_ = t
+func checkDeployDestination(connStr string, dryRun bool) error {
 	if connStr == "" && !dryRun {
 		return errNoDeployDatabase
 	}
 	return nil
 }
 
-// newDeployTarget is the dispatch boundary: runDeploy calls Deploy only through the interface
-// it returns.
-func newDeployTarget(t cliTarget, connStr string, stderr io.Writer) (deployTarget, error) {
-	if t.Kind == targetWorker {
-		// S4 seam: return the HTTP target.
-		return nil, &deployError{
-			Class: errTargetUnsupportedFlag, Stage: stageSelect,
-			Cause: fmt.Errorf("deploying over a worker is #%d", issueDeployOverWorker),
-		}
-	}
+// newDirectDeployTarget chooses the direct deployment implementation by dialect.
+func newDirectDeployTarget(connStr string, stderr io.Writer) (deployTarget, error) {
 	// The dialect decides the target. A string refused for ambiguity or an unsupported scheme, or
 	// one that cannot be parsed, is refused here with the class and stage resolveDirectTarget
 	// gives it; runDeploy has already refused it before reading the artefact, so this is the
@@ -394,6 +369,9 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 	if req.AllowMissingPlugins, err = boolean("allow-missing-plugins"); err != nil {
 		return deployRequest{}, err
 	}
+	if req.AllowMissingCapabilities, err = boolean("allow-missing-capabilities"); err != nil {
+		return deployRequest{}, err
+	}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "task-queue" {
 			req.TaskQueueSet = true
@@ -477,7 +455,7 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 	db, err := open(t.ConnStr)
 	if err != nil {
 		// A string for another dialect, or one that reads as more than one, is refused here for
-		// a target constructed directly; newDeployTarget never builds a PostgreSQL target for one.
+		// a target constructed directly; newDirectDeployTarget never builds a PostgreSQL target for one.
 		class := errTargetUnreachable
 		if _, nonPG := detectNonPostgresDialect(t.ConnStr); nonPG || classifyDSN(strings.TrimSpace(t.ConnStr)).Refused != "" {
 			class = errTargetUnsupportedFlag
@@ -666,6 +644,10 @@ func renderDeploy(stdout, stderr io.Writer, req deployRequest, res deployResult,
 		}
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 1
+	}
+	if res.Worker != nil {
+		res.Worker.render(stdout, stderr, req, res)
+		return 0
 	}
 	if res.Outcome == deployUnchanged {
 		reportDeployCheckError(stdout, stderr, res.NoOp)

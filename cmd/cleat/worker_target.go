@@ -2,8 +2,7 @@ package main
 
 // Target selection for the author-facing commands (cleat#4937): a worker's HTTP
 // API or the database. This is the smallest helper those commands need and
-// follows docs/design/deploy-targets.md; it is to be reconciled with the
-// deploy slice of cleat#4878, which had not landed when this was written.
+// follows docs/design/deploy-targets.md.
 
 import (
 	"bytes"
@@ -28,7 +27,6 @@ const (
 	issueInternalChildTags = 5030
 	issueVersionsStale     = 5031
 	issueSlashNames        = 5032
-	issueDeployOverWorker  = 4878
 )
 
 var (
@@ -179,13 +177,11 @@ func refuseUnhonouredWorkerFlag(command string, explicit map[string]bool) error 
 		return nil
 	}
 	switch command {
-	case "build", "versions", "schedule", "rollback", "plugin":
+	case "build", "versions", "schedule", "rollback", "plugin", "deploy":
 		return nil
 	}
-	msg := fmt.Sprintf("%s does not apply to \"cleat %s\": only build, versions, schedule, rollback and plugin take a worker target", name, command)
+	msg := fmt.Sprintf("%s does not apply to \"cleat %s\": only build, versions, schedule, rollback, plugin and deploy take a worker target", name, command)
 	switch command {
-	case "deploy":
-		msg += fmt.Sprintf("; deploying over a worker is #%d", issueDeployOverWorker)
 	case "lock":
 		msg += fmt.Sprintf("; lock over a worker is #%d, use --db or CLEAT_DATABASE_URL", issueLockOverWorker)
 	case "run":
