@@ -16,21 +16,44 @@ CAMP = {"built_sha": "s", "worker_sha256": "w", "wasm_sha256": "p", "wasm_unpatc
 
 
 class FakeStream:
-    def __init__(self): self.lines = []
+    def __init__(self, clock=None, sleep=None): self.lines = []
     def start(self, since_s): pass
     def alive(self): return True
     def saw(self, t): return False
-    def await_token(self, t, s): return False
+    def await_token(self, t, until): return False
+    def lines_until(self, until): return []
     def stop(self): return True
+
+
+def own_lock(td, token="t-1"):
+    """A lock directory in `td` that records THIS process, and the environment that names it (every case calls this)."""
+    L = td + "/lock"; os.makedirs(L, exist_ok=True)
+    open(L + "/token", "w").write(token + "\n"); open(L + "/kids", "w").write(drive.proc_id(os.getpid()) + "\n")
+    for f in ("clients", "observers", "pid"): open(L + "/" + f, "w").write("")
+    os.environ.update(RDPSS_LOCK_DIR=L, RDPSS_LOCK_TOKEN=token)
+    return L
+
+
+def ledger(td, inv, *lines, legacy=False):
+    """A ledger file; `format gated-1` first unless `legacy` (an ec913b40 ledger)."""
+    os.makedirs(td + "/ledger", exist_ok=True)
+    open(td + "/ledger/" + inv, "w").write("\n".join(([] if legacy else [drive.LEDGER_FORMAT]) + list(lines)) + "\n")
 
 
 class Fake:
     """A scripted docker. `script(argv, fake)` may return (rc, out, err) or None for the default behaviour, or raise TimeoutExpired."""
     def __init__(self, script=None):
-        self.script = script; self.containers = {}; self.calls = []; self.started_at = "2026-12-15T05:00:00.000000000Z"
+        self.script = script; self.containers = {}; self.calls = []; self.kws = []; self.started_at = "2026-12-15T05:00:00.000000000Z"
 
-    def __call__(self, argv, timeout=30, stdin=None):
-        self.calls.append(list(argv))
+    def __call__(self, argv, timeout=30, stdin=None, gate=None, before_release=None, after_exit=None, env=None):
+        """Like drive.run: a gated call runs before_release first and after_exit last, as run() does."""
+        self.calls.append(list(argv)); self.kws.append(dict(gate=gate, before_release=before_release, after_exit=after_exit, env=env))
+        if before_release: before_release()
+        r = self._do(argv, timeout, stdin)
+        if after_exit: after_exit(r[0], r[2])
+        return r
+
+    def _do(self, argv, timeout, stdin):
         a = argv[1:]
         if self.script:
             r = self.script(a, self, timeout)
@@ -44,7 +67,7 @@ class Fake:
         if a[0] == "rm": [self.containers.pop(x, None) for x in a]; return 0, "", ""
         if a[0] == "inspect":
             n = a[-1]
-            if n not in self.containers: return 1, "", "Error: No such object: " + n
+            if n not in self.containers: return 1, "", "Error response from daemon: No such container: " + n + "\n"
             if "cleat.run" in " ".join(a): return 0, self.containers[n] + "\n", ""
             if "CgroupnsMode" in " ".join(a): return 0, "private\n", ""
             return 0, "true|0|false|0|%s\n" % self.started_at, ""
@@ -60,7 +83,7 @@ class Fake:
 def setup(script=None, wait_s="600"):
     td = tempfile.mkdtemp(prefix="rdpss-dt.")
     os.makedirs(td + "/ledger"); json.dump(CAMP, open(td + "/campaign.json", "w"))
-    f = Fake(script)
+    f = Fake(script); own_lock(td)
     drive.run = f; drive.EventStream = FakeStream
     os.environ.update(RDPSS_START_CUTOFF_EPOCH=str(int(time.time()) + 3600), RDPSS_WAIT_S=wait_s, RDPSS_SESSION="t", RDPSS_ROW_S="4", RDPSS_DISK_LOW_FLAG=td + "/none")
     return td, f
@@ -72,7 +95,7 @@ def last_attempt(td):
 
 # ---- one docker call: what a TimeoutExpired becomes
 r = drive.Row("/nonexistent", CAMP, "idle", 4, "a", "1-1", [], "t")
-def raising(argv, timeout=30, stdin=None): raise subprocess.TimeoutExpired(argv, timeout)
+def raising(argv, timeout=30, stdin=None, **kw): raise subprocess.TimeoutExpired(argv, timeout)
 drive.run = raising
 r.pre_deadline = time.monotonic() + 5
 try: r.docker(["stats", "--no-stream"], 60); got = None

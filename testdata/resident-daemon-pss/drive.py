@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # cleat#4426: drives one row (a real cleat-worker daemon + its database in two containers) and the ledger cleanup. See run.sh and the README.
-import json, os, re, signal, subprocess, sys, threading, time
+import json, os, re, signal, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from judge import usable, classify, disposition, load_records, mem_ok, stored_input_ok, pending_attempts
 
@@ -12,39 +12,336 @@ ROW_LIMIT_MIB = L_MIB + PG_MIB
 PREFLIGHT_MEM_MIB = ROW_LIMIT_MIB + SOFT_MIB
 
 
-def run(argv, timeout=30, stdin=None):
-    p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
-    return p.returncode, p.stdout, p.stderr
+# ---------------------------------------------------------------- the recovery lock: identity, ownership, the launch gate (README, Recovery lock)
+class LockLost(Exception): pass
+
+GATE_SH = 'IFS= read -r g || exit 5; [ "$g" = go ] || exit 5; exec "$@" </dev/null'
+ENTRY = re.compile(r"[0-9]+\|[A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}")  # gate.sh's entry_ok, whole
+LEGACY = re.compile(r"[0-9]+\|.+")  # ec913b40's records (ambient locale and TZ): only the pid is read
+LOCK_FILES = ("pid", "kids", "clients", "observers", "token", "format")
+LOCK_FORMAT = "rdpss-lock-utc-1"  # gate.sh's, one value (unit `gate: one LOCK_FORMAT`)
+KEEP_HINT = ". Leave this lock; use a new RDPSS_DIR (README, Recovery lock, step 4)"
+
+
+def _ps(pid):  # TZ and locale pinned as the shell's `lstart` (both change the text, MEASURED)
+    return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+
+
+def proc_id(pid, ps=None):
+    """`pid|start time`; a failed, timed-out, empty or malformed `ps` is LockLost."""
+    try: p = (ps or _ps)(pid)
+    except (OSError, subprocess.TimeoutExpired) as e: raise LockLost("no identity for process %d: %s" % (pid, e))
+    if p.returncode != 0 or not p.stdout.strip(): raise LockLost("no identity for process %d (ps rc=%s)" % (pid, p.returncode))
+    e = "%d|%s" % (pid, p.stdout.strip())
+    if not ENTRY.fullmatch(e): raise LockLost("unexpected ps lstart %r for process %d" % (p.stdout.strip(), pid))  # written only as read
+    return e
+
+
+def proc_state(entry, kill=None, ps=None):
+    """dead ONLY on ProcessLookupError or a well-formed start time READ and different, of a well-formed record."""
+    if not ENTRY.fullmatch(entry): return "unknown"  # a truncated record is never "a different start time"
+    pid = int(entry.partition("|")[0])
+    try: (kill or os.kill)(pid, 0)
+    except ProcessLookupError: return "dead"
+    except PermissionError: pass  # EPERM (e.g. a recycled root pid): the start time decides
+    except (OSError, OverflowError): return "unknown"
+    try: now = proc_id(pid, ps)
+    except LockLost: return "unknown"
+    return "live" if now == entry else "dead"
+
+
+def read_records(path):
+    """As the shell's `$(cat)` + here-string: bytes, trailing newlines dropped, split on \\n only; OSError propagates.
+    Binary + errors="replace": a non-UTF-8 byte becomes U+FFFD, which ENTRY never matches, so it is a KEEP line, not a traceback."""
+    with open(path, "rb") as f: return f.read().decode("utf-8", "replace").rstrip("\n").split("\n")
+
+
+def assert_owner():
+    """The lock exists, carries the launcher's token, and records THIS process; else LockLost."""
+    d, tok = os.environ.get("RDPSS_LOCK_DIR"), os.environ.get("RDPSS_LOCK_TOKEN")
+    if not d or not tok: raise LockLost("no lock in the environment")
+    try: t = "\n".join(read_records(os.path.join(d, "token"))).strip(); kids = read_records(os.path.join(d, "kids"))
+    except OSError as e: raise LockLost("lock unreadable: %s" % e)
+    if t != tok: raise LockLost("the lock was replaced (token %s, ours %s)" % (t, tok))
+    if proc_id(os.getpid()) not in kids: raise LockLost("this process is not recorded in the lock")
+
+
+def owner_if_locked():
+    """A ledger commit under a lock re-proves ownership; a bare `drive.py cleanup` has none."""
+    if os.environ.get("RDPSS_LOCK_DIR"): assert_owner()
+
+
+def lock_add(kind, pid):
+    assert_owner(); line = proc_id(pid) + "\n"
+    try:
+        with open(os.path.join(os.environ["RDPSS_LOCK_DIR"], kind), "a") as f: f.write(line); f.flush(); os.fsync(f.fileno())
+    except OSError as e: raise LockLost("cannot record %d in lock/%s: %s" % (pid, kind, e))
+
+
+def recorded_live(files, skip=(), kill=None, ps=None):
+    """Entries not confirmed dead, minus `skip`; no lock env: none; an unreadable file is NOT none."""
+    d = os.environ.get("RDPSS_LOCK_DIR")
+    if not d: return []
+    out = []
+    for f in files:
+        try: lines = read_records(os.path.join(d, f))
+        except OSError as e: out.append("<lock/%s unreadable: %s>" % (f, e)); continue
+        out += [l for l in lines if l.strip() and l not in skip and (not ENTRY.fullmatch(l) or proc_state(l, kill, ps) != "dead")]  # U+FFFD never matches ENTRY: held
+    return out
+
+
+def lock_marked(L):
+    try: return read_records(os.path.join(L, "format")) == [LOCK_FORMAT]
+    except OSError: return False
+
+
+def lock_verdict(rdir, kill=None, ps=None):
+    """README step 3, read-only. Gated (six files, MARKED): gate.sh's rule. Anything else, an unmarked five-file lock included: gone ONLY on ProcessLookupError."""
+    L = os.path.join(rdir, "lock")
+    if not os.path.isdir(L): return 0, "NO LOCK in %s (no lock exists: nothing to remove)" % rdir
+    gated = all(os.path.isfile(os.path.join(L, f)) for f in LOCK_FILES) and lock_marked(L); kind = "gated" if gated else "legacy or unidentified"
+    ok = ENTRY if gated else LEGACY
+    def gone(e):
+        if gated: return proc_state(e, kill, ps) == "dead"
+        try: (kill or os.kill)(int(e.partition("|")[0]), 0)
+        except ProcessLookupError: return True
+        except (ValueError, OSError, OverflowError): pass
+        return False  # live, stopped, EPERM or unreadable
+    if gated:  # as the shell's lock_read, which refuses an unreadable token
+        try: read_records(os.path.join(L, "token"))
+        except OSError: return 1, "KEEP: gated lock, lock/token unreadable%s" % KEEP_HINT
+    try: rec = read_records(os.path.join(L, "pid"))
+    except OSError: rec = []
+    pid = "\n".join(rec)  # two records are not one
+    if not ok.fullmatch(pid): return 1, "KEEP: %s lock, lock/pid unreadable (%r): its launcher's exit cannot be confirmed%s" % (kind, pid[:40], KEEP_HINT)
+    if not gone(pid): return 1, "KEEP: %s lock, launcher %s not confirmed gone%s" % (kind, pid.split("|")[0], KEEP_HINT)
+    for f in LOCK_FILES[1:4]:
+        p = os.path.join(L, f)
+        if gated or os.path.exists(p):
+            try: bad = [l for l in read_records(p) if l and not (ok.fullmatch(l) and gone(l))]
+            except OSError as e: bad = ["<unreadable: %s>" % e]
+            if bad: return 1, "KEEP: %r in lock/%s not confirmed gone%s" % (bad[0][:60], f, KEEP_HINT)
+    return 0, "REMOVABLE: %s lock; launcher %s and every entry confirmed gone" % (kind, pid.split("|")[0])
+
+
+LIVE = []  # every gated child from Popen to reap; handlers act on LIVE, never a caller's local
+
+
+def stop_live(bound):
+    for q in list(LIVE):
+        while True:
+            try:
+                if q.poll() is None: q.terminate(); q.wait(bound)
+                break
+            except subprocess.TimeoutExpired: q.kill(); q.wait(5); break
+            except KeyboardInterrupt: continue
+        if q.poll() is not None: LIVE.remove(q)
+    return list(LIVE)
+
+
+def release(p): p.stdin.write(b"go\n"); p.stdin.flush()
+
+
+DEFER = {"on": False, "hit": False}  # while on, a TERM is recorded; run() raises it in its wait loop
+
+
+def on_term(signum, frame):  # SIGTERM, SIGINT
+    if DEFER["on"]: DEFER["hit"] = True; os.write(2, b"TERM deferred: a released docker client is waited for\n"); return  # not print(): reentrant
+    raise KeyboardInterrupt()
+
+
+def test_hold(point, pid=None):
+    """Test-only: inert unless RDPSS_TEST_HOLD is "<point>:<existing dir>". Writes "<os.getpid()> <pid>" to <dir>/<point>.reached; waits <= 60 s for <dir>/<point>.release."""
+    v = os.environ.get("RDPSS_TEST_HOLD", "")
+    if v.partition(":")[0] != point: return
+    d = v.partition(":")[2]
+    if not os.path.isdir(d): return
+    with open(os.path.join(d, point + ".reached"), "w") as f: f.write("%d %s\n" % (os.getpid(), pid))
+    end = time.monotonic() + 60
+    while not os.path.exists(os.path.join(d, point + ".release")) and time.monotonic() < end: time.sleep(0.1)
+
+
+def test_crash(point):  # test-only: os._exit(97) iff RDPSS_TEST_CRASH == point
+    if os.environ.get("RDPSS_TEST_CRASH") == point: os._exit(97)
+
+
+def gated_popen(argv, point, kind, before_release=None, on_unreleased=None, defer=False, **kw):
+    """Gate, record, re-check ownership, before_release, release. Failure before release: kill the wrapper, on_unreleased, re-raise; after,
+    the child is recorded and never killed here. defer=True (run()'s clients): DEFER on from just before release until run()'s wait loop."""
+    p = subprocess.Popen(["/bin/sh", "-c", GATE_SH, "rdpss-gate"] + argv, stdin=subprocess.PIPE, **kw); LIVE.append(p); released = False
+    try:
+        test_hold(point, p.pid)
+        lock_add(kind, p.pid); assert_owner()
+        if before_release: before_release()
+        DEFER.update(on=defer, hit=False)
+        released = True; release(p)  # flag first: the safe side
+        test_hold(point + "-released", p.pid)  # test-only
+        p.stdin.close(); p.stdin = None
+    except BaseException:
+        hit = DEFER["hit"]; DEFER.update(on=False, hit=False)
+        if not released:
+            try: p.stdin.close()
+            except OSError: pass
+            p.kill(); p.wait(); LIVE.remove(p)
+            if on_unreleased: on_unreleased()
+        if hit: raise KeyboardInterrupt()  # p stays in LIVE: cleanup refuses
+        raise  # released: in LIVE for the caller's handler
+    return p
+
+
+NOT_SENT_RE = re.compile(r"^failed to connect to the docker API at unix://\S+; check if the path is correct and if the daemon is running: "
+                         r"dial unix \S+: connect: no such file or directory$", re.M)
+
+
+def settles(rc, err):
+    """rc 0; the daemon's own reply; or the ONE dial failure that cannot follow a sent request: the socket path does not exist (MEASURED, create and run -d)."""
+    return rc == 0 or "Error response from daemon" in err or (rc != 0 and bool(NOT_SENT_RE.search(err)))
+
+
+def run(argv, timeout=30, stdin=None, gate=None, before_release=None, after_exit=None, env=None):
+    if gate is None:
+        p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout, env=env); return p.returncode, p.stdout, p.stderr
+    if stdin is not None: raise ValueError("a gated call takes no stdin")
+    with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:  # files: p.wait() re-entrant
+        p = gated_popen(argv, gate, "clients", before_release, (lambda: after_exit(None, "")) if after_exit else None, defer=True, stdout=fo, stderr=fe)
+        end = time.monotonic() + timeout; intr = None; done = {}
+        while not done:
+            try:
+                if DEFER["on"]:
+                    DEFER["on"] = False
+                    if DEFER["hit"]: DEFER["hit"] = False; raise KeyboardInterrupt()
+                p.wait(max(0.0, end - time.monotonic()))
+                reaped(p, fo, fe, after_exit, done)  # inside this try
+            except subprocess.TimeoutExpired:
+                p.kill(); p.wait(); LIVE.remove(p)  # unconfirmed: no after_exit
+                if intr: raise intr
+                raise
+            except KeyboardInterrupt as e: intr = e  # wait for the client
+        if DEFER["hit"]: DEFER["hit"] = False; intr = intr or KeyboardInterrupt()
+        if intr: raise intr
+        return done["res"]
+
+
+def reaped(p, fo, fe, after_exit, done):
+    """Once per client: read its output, settle it (after_exit), take it out of LIVE. From entry a TERM is recorded, not raised (DEFER), so the
+    three steps are never split; run() raises it after. A TERM before entry is caught by run()'s try and re-enters here; `done` stops a repeat."""
+    DEFER["on"] = True
+    try:
+        if done: return
+        fo.seek(0); fe.seek(0); out, err = fo.read().decode(errors="replace"), fe.read().decode(errors="replace")
+        if after_exit: after_exit(p.returncode, err)
+        LIVE.remove(p); done["res"] = (p.returncode, out, err)
+    finally: DEFER["on"] = False
 
 
 # ---------------------------------------------------------------- ledger cleanup
-def cleanup(rdir, only_inv=None, entries=None):
-    """Remove what ledgers recorded; drop an entry only when docker says 'No such' (containers) or the path is gone. 0 when nothing selected remains."""
+LEDGER_FORMAT = "format gated-1"
+INSPECT_OWNER = lambda n: ["docker", "inspect", "--type", "container", "-f", '{{index .Config.Labels "cleat.run"}}', n]  # site 1
+INSPECT_PLAIN = lambda n: ["docker", "inspect", "--type", "container", n]  # site 2
+
+
+def absent(rc, err, name):
+    """True ONLY for the daemon's own not-found reply naming this container, judged on rc and stderr (MEASURED for BOTH argvs above, CLI and daemon
+    29.8.2; site 2 also prints `[]` on stdout, unused). A dial failure, `Cannot connect`, the client-made 'no such object', any other text, or rc 0 is NOT absence."""
+    return rc == 1 and ("Error response from daemon: No such container: " + name) in [l.strip() for l in err.splitlines()]
+
+
+def fsync_dir(d):
+    fd = os.open(d, os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+
+
+def write_ledger(path, keep):
+    """Atomic: the file holds either every old line or exactly `keep`, whatever kills this process and when."""
+    d = os.path.dirname(path); tmp = None
+    if keep:
+        tmp = os.path.join(d, ".%s.tmp.%d" % (os.path.basename(path), os.getpid()))
+        with open(tmp, "w") as f:
+            test_crash("mid_write"); f.write("\n".join(keep) + "\n"); f.flush(); os.fsync(f.fileno())
+    test_hold("recon-pre-replace", os.getpid())  # case 20
+    try: owner_if_locked()  # LockLost commits nothing
+    except LockLost:
+        if tmp: os.remove(tmp)
+        raise
+    test_crash("pre_replace")
+    if tmp: os.replace(tmp, path)
+    else: os.remove(path)
+    fsync_dir(d)
+
+
+def ledger_add(rdir, inv, line):
+    """Append + fsync. A NEW file is published whole with LEDGER_FORMAT as its first line (tmp, fsync, os.link fails if it exists), so a file holding an
+    entry of this harness starts with the marker; one without it is ec913b40's, where "no `inflight`" proves nothing."""
+    path = os.path.join(rdir, "ledger", inv)
+    if not os.path.exists(path):
+        tmp = os.path.join(os.path.dirname(path), ".%s.tmp.%d" % (inv, os.getpid()))
+        with open(tmp, "w") as f: f.write(LEDGER_FORMAT + "\n" + line + "\n"); f.flush(); os.fsync(f.fileno())
+        test_crash("first_entry")
+        try: os.link(tmp, path); fsync_dir(os.path.dirname(path)); return
+        except FileExistsError: pass
+        finally: os.remove(tmp)
+    with open(path, "a") as f: f.write(line + "\n"); f.flush(); os.fsync(f.fileno())
+
+
+def ledger_lines(path):
+    """(gated, meaningful lines without the marker). A torn append parses as nothing the cleanup knows: kept, failed."""
+    lines = [l for l in open(path, errors="replace").read().splitlines() if l.strip()]
+    gated = lines[:1] == [LEDGER_FORMAT]
+    return gated, (lines[1:] if gated else lines)
+
+
+def ledger_names(rdir):
     ldir = os.path.join(rdir, "ledger")
-    failed = False
-    for name in sorted(os.listdir(ldir)) if os.path.isdir(ldir) else []:
+    return sorted(n for n in (os.listdir(ldir) if os.path.isdir(ldir) else []) if not n.startswith("."))
+
+
+def cleanup(rdir, only_inv=None, entries=None):
+    """Remove what ledgers recorded. 0 clean; 1 any failure (a transport error is never absence); 3 if only unresolved creates remain (released, never confirmed).
+    A container is dropped only on the daemon's own not-found reply or after remove + that reply."""
+    ldir = os.path.join(rdir, "ledger")
+    live = recorded_live(("clients",))  # `observers` does not block row-local cleanup (a blocked-gate iteration proceeds)
+    if live:
+        print("LIVE CLIENT %s: a docker client that may create is not confirmed gone; nothing removed" % ", ".join(live), file=sys.stderr); return 1
+    failed = unresolved = False
+    for name in os.listdir(ldir) if os.path.isdir(ldir) else []:
+        if name.startswith(".") and ".tmp." in name:
+            try: os.remove(os.path.join(ldir, name))
+            except OSError: pass
+    for name in ledger_names(rdir):
         if only_inv and name != only_inv and not name.startswith(only_inv + "-"):
             continue
         path = os.path.join(ldir, name)
-        keep = []
-        for line in open(path).read().splitlines():
-            if not line.strip():
-                continue
-            if entries and line not in entries:
-                keep.append(line); continue
+        gated, lines = ledger_lines(path)
+        infl = {}; settled = set()
+        for l in lines:
+            k, _, rest = l.partition(" ")
+            if k == "inflight": infl[rest.split(" ")[0]] = l
+            elif k == "settled": settled.add(rest.split(" ")[0])
+        pend = {n for n in infl if n not in settled}
+        keep = []; dropped = set(); kept_names = set(); seen_container = set()
+        for line in lines:
             kind, _, rest = line.partition(" ")
+            if kind in ("inflight", "settled"): continue
+            if entries and line not in entries:
+                keep.append(line); kept_names.add(rest.partition(" ")[0]); continue
             if kind == "container":
-                cname, _, inv = rest.partition(" ")
-                rc, out, err = run(["docker", "inspect", "-f", '{{index .Config.Labels "cleat.run"}}', cname], 20)
-                if rc != 0 and "no such" in (out + err).lower():
-                    continue
+                cname, _, inv = rest.partition(" "); seen_container.add(cname)
+                rc, out, err = run(INSPECT_OWNER(cname), 20)
+                if absent(rc, err, cname):
+                    if gated and cname not in pend: dropped.add(cname); continue
+                    why = ("a create released at %s was never confirmed" % (infl[cname].split(" ")[-1] if cname in infl else "?")) if gated else \
+                          ("ledger %s predates the gated harness (no format line): whether its create was sent is unknown" % name)
+                    print("cleanup: UNRESOLVED %s: %s; its container may still appear. Kept; never delete it by hand. --cleanup removes it if it appears; to run rows meanwhile, "
+                          "use a new RDPSS_DIR (README, Recovery lock, step 4)" % (cname, why), file=sys.stderr)
+                    keep.append(line); kept_names.add(cname); unresolved = True; continue
                 if rc != 0 or out.strip() != inv:
-                    print("cleanup: cannot confirm ownership of %s (%s)" % (cname, (out + err).strip()), file=sys.stderr); keep.append(line); failed = True; continue
+                    print("cleanup: cannot confirm ownership of %s (%s)" % (cname, (out + err).strip()), file=sys.stderr); keep.append(line); kept_names.add(cname); failed = True; continue
                 run(["docker", "rm", "-f", "-v", cname], 60)
-                rc, out, err = run(["docker", "inspect", cname], 20)
-                if rc != 0 and "no such" in (out + err).lower():
-                    continue
-                print("cleanup: %s still present" % cname, file=sys.stderr); keep.append(line); failed = True
+                rc, out, err = run(INSPECT_PLAIN(cname), 20)
+                if absent(rc, err, cname):
+                    dropped.add(cname); continue  # resolved by presence: one request makes at most one container of that name, now gone
+                print("cleanup: absence of %s not confirmed (%s)" % (cname, (out + err).strip()[:200]), file=sys.stderr); keep.append(line); kept_names.add(cname); failed = True
             elif kind == "dir":
                 if re.search(r"/(src|bin\.tmp|fx|probe)\.[0-9]+-[0-9]+(-[0-9]+)?(\.a[0-9])?$", rest) and os.path.dirname(rest) == rdir.rstrip("/"):
                     subprocess.run(["rm", "-rf", rest])
@@ -52,11 +349,18 @@ def cleanup(rdir, only_inv=None, entries=None):
                     print("cleanup: %s still present" % rest, file=sys.stderr); keep.append(line); failed = True
             else:
                 keep.append(line); failed = True
-        if keep:
-            open(path, "w").write("\n".join(keep) + "\n")
-        else:
-            os.remove(path)
-    return 1 if failed else 0
+        for n in sorted(infl.keys() | settled):  # their inflight/settled lines follow the container line's fate
+            if n in dropped: continue
+            if n in kept_names or n in pend:
+                if n in kept_names or n not in seen_container:
+                    keep += [l for l in lines if l.partition(" ")[0] in ("inflight", "settled") and l.split(" ")[1] == n]
+                    if n not in kept_names: print("cleanup: UNRESOLVED %s: an inflight record with no container line; kept" % n, file=sys.stderr); unresolved = True
+        try:
+            if keep: write_ledger(path, ([LEDGER_FORMAT] if gated else []) + keep)
+            else: write_ledger(path, [])
+        except LockLost as e:
+            print("LOCK LOST: %s; the ledger was not rewritten" % e, file=sys.stderr); return 1
+    return 1 if failed else (3 if unresolved else 0)
 
 
 def campaign(rdir, sha, go_id, go_rd, pg_id, pg_rd, extra):
@@ -245,39 +549,43 @@ def events_classify(lines, own_names, alive, since_ns=None, end_token=None):
 
 class EventStream:
     """`docker events` for container lifecycle, read on a thread for the whole row. Started with `--since` a daemon-clock time read BEFORE the first preflight
-    sample, so the daemon replays anything between that time and the subscription (the asynchronous start cannot lose an event). Stopped only after the end
-    marker has been read."""
-    def __init__(self):
-        self.lines = []; self.proc = None; self.t = None
+    sample, so the daemon replays anything between that time and the subscription (the asynchronous start cannot lose an event). Stopped by `finish()`: teardown
+    is cleanup, never part of the end-marker wait. The reader is recorded in the lock's `observers` file (it creates nothing)."""
+    def __init__(self, clock=time.monotonic, sleep=time.sleep):
+        self.lines = []; self.at = []; self.proc = None; self.t = None; self.clock = clock; self.sleep = sleep
 
     def start(self, since_s):
         self.proc = subprocess.Popen(["docker", "events", "--since", str(int(since_s)), "--filter", "type=container", "--format", "{{json .}}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try: lock_add("observers", self.proc.pid)
+        except LockLost: self.stop(); raise
         self.t = threading.Thread(target=self._read, daemon=True); self.t.start()
 
     def _read(self):
-        for l in self.proc.stdout: self.lines.append(l)
+        for l in self.proc.stdout: self.at.append(self.clock()); self.lines.append(l)  # stamp first
 
     def alive(self): return self.proc is not None and self.proc.poll() is None
+
+    def lines_until(self, until): return [l for l, t in zip(list(self.lines), list(self.at)) if t <= until]
 
     def saw(self, token):
         return any(token in l for l in list(self.lines))
 
-    def await_token(self, token, secs):
-        end = time.monotonic() + secs
-        while time.monotonic() < end:
-            if self.saw(token): return True
-            if not self.alive(): return self.saw(token)
-            time.sleep(0.2)
-        return self.saw(token)
+    def await_token(self, token, until):
+        """True iff a line containing token ARRIVED by `until` (absolute monotonic). Each sleep is capped at the time left; a later line is never counted."""
+        while self.clock() < until:
+            if any(token in l for l in self.lines_until(until)): return True
+            if not self.alive(): break
+            self.sleep(min(0.2, max(0.0, until - self.clock())))
+        return any(token in l for l in self.lines_until(until))
 
     def stop(self):
         alive = self.alive()
         if self.proc is not None:
             if alive:
                 self.proc.terminate()
-                try: self.proc.wait(10)
-                except subprocess.TimeoutExpired: self.proc.kill(); self.proc.wait()
-            if self.t: self.t.join(5)
+                try: self.proc.wait(3)
+                except subprocess.TimeoutExpired: self.proc.kill(); self.proc.wait(3)
+            if self.t: self.t.join(2)
         return alive
 
 
@@ -328,10 +636,6 @@ def append_record(rdir, rec):
     finally: os.close(fd)
 
 
-def ledger_add(rdir, inv, line):
-    with open(os.path.join(rdir, "ledger", inv), "a") as f: f.write(line + "\n"); f.flush(); os.fsync(f.fileno())
-
-
 WORKER_ARGS = ["/b/cleat-worker", "--driver=postgres", "--db=postgres://postgres@127.0.0.1:5432/cleat?sslmode=disable", "--migrate-on-start", "--api-addr=127.0.0.1:8080",
                "--require-auth=false", "--resident-memory-budget-mb=1024", "--resident-window-floor=5m", "--resident-window-cap=5m"]
 
@@ -345,7 +649,8 @@ class Row:
         self.o = dict(guest=guest, n=n, mb=self.mb, rep=rep, dry_run=self.dry, control=self.control, absent=[], abort=None, evidence_unavailable=[], phases=[], phases_done=0)
         self.w_name = "rdpss-%s-%s-w" % (session, inv); self.pg_name = "rdpss-%s-%s-pg" % (session, inv)
         self.w_id = self.pg_id = None; self.window_ns = None; self.worker_exited = False; self.healthy_seen = False; self.stream = None
-        self.pre_deadline = None; self.deadline = None; self.deadline_active = True; self.events = EventStream()
+        self.pre_deadline = None; self.deadline = None; self.deadline_active = True; self.clock = time.monotonic; self.sleep = time.sleep
+        self.events = EventStream(clock=self.clock, sleep=self.sleep)
 
     def _expired(self):
         return Abort("row_deadline", "retry", "the row deadline passed") if self.deadline is not None else Abort("preflight_expired", "none", "deadline")
@@ -362,12 +667,26 @@ class Row:
     def phase(self, name):
         self.o["phases"].append(name); self.o["phases_done"] = len(self.o["phases"])
 
-    def docker(self, argv, timeout=30, stdin=None):
+    def settle(self, name):
+        """after_exit of a released create: `settled` only when the client never ran (rc None) or `settles(rc, err)`; else the entry stays unresolved."""
+        def f(rc, err):
+            if rc is None or settles(rc, err): ledger_add(self.rdir, self.inv, "settled %s %s" % (name, self.inv))
+        return f
+
+    def docker(self, argv, timeout=30, stdin=None, gate_name=None, creates=False):
         """Every docker call of a row. A call that timed out because the deadline clipped it IS the deadline passing (preflight_expired or row_deadline); an ordinary
         timeout is `exec_timeout`, retryable. Neither reaches `finish` as a bare TimeoutExpired (which would be a permanent `harness_exception`)."""
         t = self.bound(timeout)
+        kw = {}
+        if gate_name:
+            kw["gate"] = "create"
+            if creates:
+                kw["before_release"] = lambda: ledger_add(self.rdir, self.inv, "inflight %s %s %d" % (gate_name, self.inv, int(time.time())))
+                kw["after_exit"] = self.settle(gate_name)
         try:
-            return run(["docker"] + argv, t, stdin)
+            return run(["docker"] + argv, t, stdin, **kw)
+        except LockLost as e:
+            raise Abort("lock_lost", "retry", str(e))
         except subprocess.TimeoutExpired:
             if t < timeout: raise self._expired()
             raise Abort("exec_timeout", "retry", "docker %s timed out after %ss" % (" ".join(argv[:2]), int(t)))
@@ -444,12 +763,14 @@ class Row:
         return a
 
     def create(self, kind, name, argv):
+        try: assert_owner()
+        except LockLost as e: raise Abort("lock_lost", "retry", str(e))
         ledger_add(self.rdir, self.inv, "container %s %s" % (name, self.inv))                       # BEFORE the create
         rc, out, err = self.docker(["create", "--name", name, "--platform", "linux/arm64", "--label", "cleat.task=resident-daemon-pss", "--label", "cleat.session=" + self.session,
-                                    "--label", "cleat.run=" + self.inv, "--cgroupns=private"] + argv, 60)
+                                    "--label", "cleat.run=" + self.inv, "--cgroupns=private"] + argv, 60, gate_name=name, creates=True)
         if rc != 0: raise Abort("setup_failed", "retry", "create %s: %s" % (kind, err.strip()[:200]))
         cid = out.strip()
-        rc, out, err = self.docker(["start", name], 60)
+        rc, out, err = self.docker(["start", name], 60, gate_name=name)
         if rc != 0: raise Abort("setup_failed", "retry", "start %s: %s" % (kind, err.strip()[:200]))
         return cid
 
@@ -627,9 +948,8 @@ class Row:
         # a live process alone proves nothing about what it has delivered
         token = "rdpss-end-" + self.inv
         self.pexec(["echo", token])
-        self.events.await_token("exec_create: echo " + token, 20)
-        alive = self.events.stop()
-        o["alone_events"] = events_classify(self.events.lines, {self.w_name, self.pg_name}, alive, self.window_ns, "echo " + token)
+        until, alive = self.await_end_marker(token)
+        o["alone_events"] = events_classify(self.events.lines_until(until), {self.w_name, self.pg_name}, alive, self.window_ns, "echo " + token)
         self.phase("marker")
         # 11. final
         if not self.worker_exited:
@@ -640,6 +960,13 @@ class Row:
         if st: o.update(final_running=st["Running"], final_restart_count=st["RestartCount"], final_started_at=st["StartedAt"], oom_killed_w=st["OOMKilled"])
         rc, out, _ = self.docker(["inspect", "-f", "{{.State.OOMKilled}}", self.pg_name], 15); o["oom_killed_pg"] = out.strip() == "true"
         self.phase("final")
+
+    def await_end_marker(self, token):
+        """The marker wait shares the row deadline (20 s cap). Stream teardown is NOT here: it is cleanup, in finish()."""
+        until = min(self.deadline, self.clock() + 20.0)
+        seen = self.events.await_token("exec_create: echo " + token, until)
+        if not seen and self.clock() >= self.deadline: raise self._expired()  # row_deadline, retry
+        return until, self.events.alive()
 
     def start_one(self, mb):
         code, text = self.http("start", "POST", "/api/workflows/residentheld-rdpss/start", start_body(mb))
@@ -673,6 +1000,7 @@ class Row:
         o["utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         o.update({k: self.c[k] for k in ("built_sha", "worker_sha256", "wasm_sha256", "wasm_unpatched_sha256", "go_image_id", "go_image_repodigest", "pg_image_id", "L_MIB", "SOFT_MIB", "ROW_LIMIT_MIB", "toolchain")})
         o["WORKER_ARGS_hash"] = None
+        o["harness_commit"] = harness_commit()
         reasons = usable(o, self.c)
         cls = classify(o, reasons)
         if not o.get("worker_logs_tail") and cls != "usable" and self.w_id:
@@ -681,14 +1009,23 @@ class Row:
         return reasons, cls
 
 
+def harness_commit():
+    """Provenance only (read by no judge clause): HEAD, `-dirty` if the harness directory has changes, `unknown` on failure."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        h = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip()
+        st = subprocess.run(["git", "-C", here, "status", "--porcelain", "--", here], capture_output=True, text=True, timeout=10).stdout.strip()
+        return (h + ("-dirty" if st else "")) if h else "unknown"
+    except Exception: return "unknown"
+
+
 def run_cleanup(rdir, inv):
     return cleanup(rdir, inv)
 
 
 def ledger_pending(rdir, own_inv):
     """Ledger files other than `own_inv`'s that still name something: a container or directory an earlier invocation may have left alive."""
-    ldir = os.path.join(rdir, "ledger")
-    return sorted(n for n in (os.listdir(ldir) if os.path.isdir(ldir) else []) if n != own_inv and open(os.path.join(ldir, n)).read().strip())
+    return sorted(n for n in ledger_names(rdir) if n != own_inv and ledger_lines(os.path.join(rdir, "ledger", n))[1])
 
 
 def may_dispatch(rdir, inv):
@@ -713,13 +1050,11 @@ def resolve(rdir):
     return 0
 
 
-def on_term(signum, frame):
-    raise KeyboardInterrupt()
-
-
 def cmd_row(rdir, guest, n, rep, inv, flags):
     why = validate_row_args(guest, n, rep, flags)
     if why: print("REFUSED:", why, file=sys.stderr); return 64
+    try: assert_owner()
+    except LockLost as e: print("LOCK LOST: %s" % e, file=sys.stderr); return 5
     n = int(n)
     camp = json.load(open(os.path.join(rdir, "campaign.json")))
     camp["WORKER_ARGS"] = WORKER_ARGS
@@ -729,7 +1064,7 @@ def cmd_row(rdir, guest, n, rep, inv, flags):
     if d.startswith("stop"): print("NOT DISPATCHED %s: %s" % (cell, d)); return 3
     blocked = may_dispatch(rdir, inv)
     if blocked: print("NOT DISPATCHED %s: %s" % (cell, blocked)); return 5
-    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGTERM, on_term); signal.signal(signal.SIGINT, on_term)
     r = Row(rdir, camp, guest, n, rep, inv, flags, session)
     exc = None
     try: r.execute()
@@ -745,10 +1080,24 @@ def cmd_row(rdir, guest, n, rep, inv, flags):
     return 0 if cls == "usable" else 1
 
 
+def interrupted(rdir, inv):
+    """A TERM reached the scheduler: stop what it launched (LIVE, never a caller's local), refuse cleanup while any recorded descendant that can dispatch or
+    create is live or indeterminate, else clean up and say so."""
+    left = stop_live(int(os.environ.get("RDPSS_TERM_WAIT_S", "240")))
+    try: me = proc_id(os.getpid())
+    except LockLost as e: me = None; left = left or ["<%s>" % e]
+    bad = left + recorded_live(("kids", "clients"), skip=(me,) if me else ())
+    if bad:
+        print("LIVE DESCENDANT %s: no cleanup; the lock is kept" % ", ".join(str(b) for b in bad), file=sys.stderr); return 2
+    crc = cleanup(rdir, inv)
+    print("INTERRUPTED: cleanup %s" % ("verified" if crc == 0 else "FAILED"))
+    return 143 if crc == 0 else 2
+
+
 def cmd_rows(rdir, inv):
     camp = json.load(open(os.path.join(rdir, "campaign.json"))); camp["WORKER_ARGS"] = WORKER_ARGS
     here = os.path.dirname(os.path.abspath(__file__))
-    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGTERM, on_term); signal.signal(signal.SIGINT, on_term)
     size = lambda: os.path.getsize(os.path.join(rdir, "attempts.jsonl")) if os.path.exists(os.path.join(rdir, "attempts.jsonl")) else 0
     for g, n, rep in SCHEDULE:
         cell = "%s-%d-%s" % (g, n, rep)
@@ -762,44 +1111,125 @@ def cmd_rows(rdir, inv):
             n0 = size()
             print("DISPATCH %s after %s" % (cell, d), flush=True)
             ninv = "%s-%d" % (inv, int(time.time()))
-            p = subprocess.Popen(["python3", "-I", os.path.join(here, "drive.py"), "row", g, str(n), rep, ninv])
             try:
-                rc = p.wait()
-            except KeyboardInterrupt:                    # the shell forwarded TERM: let the row clean up after itself, then make sure
-                p.terminate()
-                try: p.wait(240)
-                except subprocess.TimeoutExpired: p.kill(); p.wait()
-                crc = cleanup(rdir, inv)
-                print("INTERRUPTED in %s: cleanup %s" % (cell, "verified" if crc == 0 else "FAILED")); return 143 if crc == 0 else 2
+                assert_owner()
+                p = gated_popen(["python3", "-I", os.path.join(here, "drive.py"), "row", g, str(n), rep, ninv], "dispatch", "kids")
+                rc = p.wait(); LIVE.remove(p)
+            except LockLost as e:
+                print("LOCK LOST: %s" % e, file=sys.stderr); return 5
+            except KeyboardInterrupt:                    # the shell forwarded TERM: LIVE holds the row from fork on, whatever the local handle was
+                rc = interrupted(rdir, inv)
+                print("INTERRUPTED in %s" % cell); return rc
             if rc == 4: print("PREFLIGHT EXPIRED in %s: no more rows are scheduled" % cell); return 3
             if size() == n0: print("NO PROGRESS %s: child rc=%s" % (cell, rc)); return 3
             if rc in (2, 5, 64): print("CHILD rc=%s in %s: stop" % (rc, cell)); return 3
     return 0
 
 
-def proc_id(pid):
-    """`pid|start time`: a recycled pid does not match it. run.sh's lock reads the same form."""
-    rc, out, _ = run(["ps", "-o", "lstart=", "-p", str(pid)], 10)
-    return "%d|%s" % (pid, out.strip())
+class DaemonDown(Exception): pass
+class AbsentDrift(Exception): pass
 
 
-def register_self():
-    """Record this process in the lock's `kids` file, so a killed shell cannot make a live scheduler or row look stale."""
-    k = os.environ.get("RDPSS_LOCK_KIDS")
-    if k and os.path.isdir(os.path.dirname(k)):
-        with open(k, "a") as f: f.write(proc_id(os.getpid()) + "\n")
+def absent_probe():
+    """Before any dispatch, ledger write or create: the daemon's not-found reply for a fresh name must still be the text `absent()` accepts, for both argvs."""
+    n = "rdpss-absent-%d-%d" % (os.getpid(), int(time.time()))
+    for argv in (INSPECT_OWNER(n), INSPECT_PLAIN(n)):
+        rc, out, err = run(argv, 20)
+        if absent(rc, err, n): continue
+        if rc != 0 and (NOT_SENT_RE.search(err) or "Cannot connect" in err): raise DaemonDown("DOCKER NOT ANSWERING: %s: %s" % (" ".join(argv), err.strip()))
+        raise AbsentDrift("ABSENCE TEXT DRIFT: %s replied rc=%s %s" % (" ".join(argv), rc, err.strip()))
+
+
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inspect-absent.json")
+
+
+def absent_reply(site, name, fixture=None):
+    """The captured daemon/CLI reply of `site` for `name`: (rc, stdout, stderr)."""
+    fx = json.load(open(fixture or FIXTURE)); r = fx["sites"][site]
+    return r["rc"], r["stdout"].replace(fx["name"], name), r["stderr"].replace(fx["name"], name)
+
+
+def capture_absent(out):
+    """Measure, read-only, what the daemon and the CLI say for a missing container, and write it (no host path) as the fixture. Creates nothing: the one
+    `create` is aimed at a socket that does not exist."""
+    import socket
+    n = "rdpss-absent-%d-%d" % (os.getpid(), int(time.time())); T = tempfile.mkdtemp(prefix="rdpss-cap.", dir="/tmp"); cfg = tempfile.mkdtemp(prefix="rdpss-capcfg.")
+    sites = {}
+    def refuse(why): print("CAPTURE REFUSED: %s" % why, file=sys.stderr); return 2
+    def call(site, argv, env=None):
+        rc, o, e = run(argv, 30, env=env)
+        sites[site] = dict(argv=argv, env_docker_keys=sorted(k for k in (env or {}) if k.startswith("DOCKER_")), rc=rc, stdout=o, stderr=e)
+    def checks(sites, n):
+        a = sites
+        if not (a["owner"]["rc"] == 1 and absent(a["owner"]["rc"], a["owner"]["stderr"], n)): return "owner %s %s" % (a["owner"]["rc"], a["owner"]["stderr"])
+        if not (a["plain"]["rc"] == 1 and absent(a["plain"]["rc"], a["plain"]["stderr"], n)): return "plain %s %s" % (a["plain"]["rc"], a["plain"]["stderr"])
+        for k in ("owner_nosock", "create_nosock"):
+            if not (a[k]["rc"] != 0 and NOT_SENT_RE.search(a[k]["stderr"])): return "%s %s %s" % (k, a[k]["rc"], a[k]["stderr"])
+        if not (a["owner_nolistener"]["rc"] != 0 and re.match(r"^Cannot connect to the Docker daemon at unix://", a["owner_nolistener"]["stderr"])):
+            return "owner_nolistener %s %s" % (a["owner_nolistener"]["rc"], a["owner_nolistener"]["stderr"])
+        return None
+    ls = None
+    try:
+        call("owner", INSPECT_OWNER(n)); call("plain", INSPECT_PLAIN(n))
+        FE = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}; FE["DOCKER_CONFIG"] = cfg
+        dead = "unix://" + T + "/absent.sock"
+        call("owner_nosock", ["docker", "-H", dead] + INSPECT_OWNER(n)[1:], FE)
+        o = sites["owner_nosock"]
+        if not (o["rc"] != 0 and NOT_SENT_RE.search(o["stderr"])): return refuse("owner_nosock %s %s (the target check: no create was attempted)" % (o["rc"], o["stderr"]))
+        call("create_nosock", ["docker", "-H", dead, "create", "--pull", "never", "--label", "cleat.task=resident-daemon-pss", "--label", "cleat.run=capture-%d" % os.getpid(), "--name", n, "rdpss-no-such-image:absent"], FE)
+        sk = socket.socket(socket.AF_UNIX); sk.bind(T + "/nolisten.sock")  # bound, never listen()ed
+        try: call("owner_nolistener", ["docker", "-H", "unix://" + T + "/nolisten.sock"] + INSPECT_OWNER(n)[1:], FE)
+        finally: sk.close()
+        bad = checks(sites, n)
+        if bad: return refuse(bad)
+        rc, o2, e2 = run(INSPECT_PLAIN(n), 20)
+        if not absent(rc, e2, n):
+            ls = run(["docker", "ps", "-a", "--filter", "label=cleat.task=resident-daemon-pss", "--format", "{{.Names}}"], 20)[1]
+            return refuse("final inspect not absent: %s %s; labelled listing: %s" % (rc, e2, ls.split()))
+        ver = run(["docker", "version", "--format", "{{.Client.Version}} / {{.Server.Version}}"], 20)[1].strip()
+        fx = dict(utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), docker_version=ver, name=n, sites=sites)
+        txt = json.dumps(fx, indent=1).replace(T, "/tmp/rdpss-capture")  # no host path in a committed file
+        fx = json.loads(txt)
+        bad = checks(fx["sites"], n)
+        if bad: return refuse("after normalisation: " + bad)
+        rest = txt.replace("/tmp/rdpss-capture", "")
+        for p in {T, tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir()), os.path.expanduser("~"), os.path.realpath(T)} - {"/tmp", "/", ""}:
+            if p in rest: return refuse("host path %s" % p)
+        with open(out, "w") as f: f.write(txt + "\n")
+        print("captured %s: %s" % (out, ", ".join("%s rc=%s" % (k, v["rc"]) for k, v in sites.items())))
+        return 0
+    finally:
+        subprocess.run(["rm", "-rf", T, cfg])
+
+
+def main(argv):
+    cmd = argv[1]
+    if cmd in ("row", "rows"):
+        try: assert_owner(); absent_probe()
+        except (DaemonDown, AbsentDrift) as e: print(e, file=sys.stderr); return 2
+    if cmd == "cleanup":
+        return cleanup(argv[2], argv[3] if len(argv) > 3 else None, argv[4:] or None)
+    if cmd == "campaign":
+        campaign(*argv[2:9]); return 0
+    if cmd == "resolve":
+        return resolve(argv[2])
+    if cmd == "row":
+        return cmd_row(os.environ["RDPSS_DIR"], argv[2], argv[3], argv[4], argv[5], argv[6:])
+    if cmd == "rows":
+        return cmd_rows(os.environ["RDPSS_DIR"], argv[2])
+    if cmd == "ledger-add":
+        ledger_add(argv[2], argv[3], argv[4]); return 0
+    if cmd == "settles":
+        return 0 if settles(int(argv[2]), open(argv[3], errors="replace").read()) else 1
+    if cmd == "lock-verdict":
+        rc, msg = lock_verdict(argv[2]); print(msg); return rc
+    if cmd == "capture-absent":
+        return capture_absent(argv[2])
+    if cmd == "absent-reply":
+        rc, o, e = absent_reply(argv[2], argv[3]); sys.stdout.write(o); sys.stderr.write(e); return rc
+    print("usage: drive.py row|rows|cleanup|campaign|resolve|ledger-add|settles|lock-verdict|capture-absent|absent-reply", file=sys.stderr); return 64
 
 
 if __name__ == "__main__":
-    cmd = sys.argv[1]
-    if cmd in ("row", "rows"): register_self()
-    if cmd == "cleanup":
-        sys.exit(cleanup(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None, sys.argv[4:] or None))
-    if cmd == "campaign":
-        campaign(*sys.argv[2:9]); sys.exit(0)
-    if cmd == "resolve":
-        sys.exit(resolve(sys.argv[2]))
-    if cmd == "row":
-        sys.exit(cmd_row(os.environ["RDPSS_DIR"], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:]))
-    if cmd == "rows":
-        sys.exit(cmd_rows(os.environ["RDPSS_DIR"], sys.argv[2]))
+    try: sys.exit(main(sys.argv))
+    except LockLost as e: print("LOCK LOST: %s" % e, file=sys.stderr); sys.exit(5)
