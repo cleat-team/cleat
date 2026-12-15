@@ -359,6 +359,67 @@ public class MoneyTransfer {
     }
 
     /**
+     * Marker carried by a refused defer registration. The Go test treats it as
+     * PRECONDITION FAILED (UNMEASURED), never as a departure from the rule.
+     */
+    static final String DEFER_SUSPENSION_SETUP = "defer-suspension-rule setup:";
+
+    private static void mustCall(HostCalls h, String service, String op) {
+        CleatResult<String> r = h.cleatCall(service, op, "{}");
+        if (r.isErr()) {
+            throw new RuntimeException(service + "/" + op + ": " + r.getError());
+        }
+    }
+
+    private static void mustDefer(HostCalls h, String which, Runnable body) {
+        CleatResult<String> r = h.deferFunc(body);
+        if (r.isErr()) {
+            throw new RuntimeException(DEFER_SUSPENSION_SETUP + " deferFunc(" + which + ") refused: " + r.getError());
+        }
+    }
+
+    /**
+     * The defer-suspension rule's fixture (ABI.md 2.10c, cleat#4183): OLDER
+     * calls cleanup/older; NEWER calls cleanup/newer_before, sleeps 60000 ms,
+     * then calls cleanup/newer_after. Every call is checked. A refused call
+     * already throws SuspendSignal from inside cleatCall. cleatSleepMs is the
+     * one call with nothing to check: it throws SuspendSignal when the host
+     * suspends and otherwise returns false, so its effect is read from the
+     * suspension's Reason and from G1's ops lacking newer_after.
+     */
+    private static void registerDeferSuspensionDefers(HostCalls h) {
+        mustDefer(h, "OLDER", () -> mustCall(h, "cleanup", "older"));
+        mustDefer(h, "NEWER", () -> {
+            mustCall(h, "cleanup", "newer_before");
+            h.cleatSleepMs(60000);
+            mustCall(h, "cleanup", "newer_after");
+        });
+    }
+
+    @CleatEntry(name = "defer_suspends_in_drain")
+    public static Map<String, Object> deferSuspendsInDrain(HostCalls h, String input) {
+        registerDeferSuspensionDefers(h);
+        mustCall(h, "work", "body");
+        return resultObject("result", "done");
+    }
+
+    /** The same fixture, but the body throws a TerminalError after its call. Nothing catches it. */
+    @CleatEntry(name = "defer_suspends_in_drain_after_terminal_error")
+    public static Map<String, Object> deferSuspendsInDrainAfterTerminalError(HostCalls h, String input) {
+        registerDeferSuspensionDefers(h);
+        mustCall(h, "work", "body");
+        throw new cleat.TerminalError("defer-suspension-rule: terminal");
+    }
+
+    /** The same fixture, but the body throws a RuntimeException after its call. Nothing catches it. */
+    @CleatEntry(name = "defer_suspends_in_drain_after_exception")
+    public static Map<String, Object> deferSuspendsInDrainAfterException(HostCalls h, String input) {
+        registerDeferSuspensionDefers(h);
+        mustCall(h, "work", "body");
+        throw new RuntimeException("defer-suspension-rule: exception");
+    }
+
+    /**
      * Register an update handler and dispatch once.
      *
      * <p>The guest of {@code TestJavaUpdateHandlerRoundTrip} (cleat#4533). No other Java entry
