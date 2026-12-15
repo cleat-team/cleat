@@ -235,7 +235,7 @@ func assertTSDeferSuspensionRule(t *testing.T, sdk string, h, g1, g2 tsDeferArm)
 	if !slices.Equal(h.Ops, deferSuspensionWantH) {
 		msg := ""
 		if isPrefix(h.Ops, deferSuspensionWantH) {
-			msg = fmt.Sprintf(": missing operations %v (drain trace %s; the trace records whether a body was entered, not inferred from the missing operations)", deferSuspensionWantH[len(h.Ops):], h.Drain)
+			msg = fmt.Sprintf(": missing operations %v (raw drain trace: %s)", deferSuspensionWantH[len(h.Ops):], h.Drain)
 		}
 		fail(h, "R2", "ops = %v, want %v%s", h.Ops, deferSuspensionWantH, msg)
 	}
