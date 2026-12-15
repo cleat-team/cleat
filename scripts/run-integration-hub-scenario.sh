@@ -392,20 +392,21 @@ run_documented "$DEPLOY_LABEL" "$DEPLOY_RUN"
 # accepts a MySQL DSN, this goes red and says the README is stale.
 if [[ "$DIALECT" != "postgres" ]]; then
   refuse_log="/tmp/ih-cli-refuse-$DIALECT.log"
-  if "$CLEAT_BIN" deploy --db "$CLEAT_DB_URL" --name integration-hub "$WASM" \
+  # `cleat deploy` itself reaches MySQL and SQL Server directly (cleat#4878 S5),
+  # so the probe is a command that still does not: `cleat versions`.
+  if "$CLEAT_BIN" --db "$CLEAT_DB_URL" versions integration-hub \
        >"$refuse_log" 2>&1; then
-    echo "    FAIL    cleat deploy ACCEPTED a $DIALECT DSN. This arm deploys with" >&2
-    echo "            deploy-workflow because the README says the CLI is PostgreSQL-only." >&2
-    echo "            One of the two is now wrong, and this arm's premise is the CLI one." >&2
+    echo "    FAIL    cleat versions ACCEPTED a $DIALECT DSN. The README says the CLI's" >&2
+    echo "            non-deploy commands are PostgreSQL-only; one of the two is now wrong." >&2
     failures=$((failures + 1))
   elif grep -q 'only supports PostgreSQL' "$refuse_log"; then
-    echo "    ok      cleat deploy refuses a $DIALECT DSN, naming PostgreSQL as the reason"
+    echo "    ok      cleat versions refuses a $DIALECT DSN, naming PostgreSQL as the reason"
   else
     # A non-zero exit for some OTHER reason is not the documented behaviour and
     # must not read as a pass: MEASURED on the sibling scenario, `cleat deploy`
     # exits 1 for the dialect refusal AND exits 1 for a PostgreSQL DSN against a
     # closed port, so the status cannot separate them.
-    echo "    FAIL    cleat deploy failed on $DIALECT, but not for the documented reason:" >&2
+    echo "    FAIL    cleat versions failed on $DIALECT, but not for the documented reason:" >&2
     sed 's/^/            /' "$refuse_log" >&2
     failures=$((failures + 1))
   fi
