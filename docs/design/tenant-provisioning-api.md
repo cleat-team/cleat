@@ -2,11 +2,8 @@
 
 **Status:** design, not implemented. **Refs:** cleat#3552. **Date:** 2026-12-15. **Tree:** `1f85b189` (`develop`).
 
-**Legend.** READ: read from the tree at that commit, cited `file:line`. MEASURED (cleat#4712): a figure from the
-idle-pass
-measurement note, with its run named. DERIVED: arithmetic on those figures, shown. UNMEASURED: argued, not run. Nothing
-here
-was run, and no container was started.
+**Legend.** READ: read from the tree at that commit, cited `file:line`. MEASURED (cleat#4712): a figure from the idle-pass measurement note, with its run named. DERIVED: arithmetic on
+those figures, shown. UNMEASURED: argued, not run. Nothing here was run, and no container was started.
 
 The 2026-10-28 map in the issue is stale. Most of what it asks to design is built: the create and confirm routes,
 suspend,
@@ -202,7 +199,7 @@ permanent key, so `EnsureAndConfirm` returns `ErrTenantKeyLost` carrying the key
   (`admin-api.md:281-336`): admin-scoped only, refused while the tenant holds any live key (`:296-297`), mints
   a 15-minute provisional key, and the published recipe is "use the recovery key to `POST /api/keys` for a
   permanent key, then `DELETE` … the recovery key" (`:318-319`). backendkit gets that recipe as
-  `AdoptRecoveryKey` (Q3, ): it stores the recovery key in the record first and then runs `RotateKey` from
+  `AdoptRecoveryKey` (Q3): it stores the recovery key in the record first and then runs `RotateKey` from
   it, so a permanent key minted with a lost reply, or before a crash, is revoked by the next attempt's cleanup.
   The route refuses while the tenant holds **any** live key, confirmed or provisional
   (`auth/tenant_recovery_key.go:106-113`),
@@ -227,9 +224,8 @@ permanent key, so `EnsureAndConfirm` returns `ErrTenantKeyLost` carrying the key
 - **The creator's replay.** A replay by the creator issues a key whenever the tenant holds no live confirmed
   key (`tenant_provision.go:421-437`; "live" is not disabled and not expired, `:147`/`:166`), and audits it on
   the tenant's chain with `key_issued` (`api_admin_provision.go:189-193`). `EnsureAndConfirm` handles a replay
-  that returns a key by replacing the record (Q3 step 1). **This document stops there.** **Whether operators may rely on
-  a replay as a recovery path is D-B**; until it is decided no
-  operator procedure is built on it.
+  that returns a key by replacing the record (Q3 step 1). **Whether operators may rely on a replay as a recovery path is D-B**;
+  until it is decided no operator procedure is built on it.
 
 **Blast radius of a provision key, stated as an access model.** It can create tenants, and suspend and
 drop the tenants its principal created (D54, `api_admin_drop.go:35-39`). It cannot reach a tenant's data
@@ -354,7 +350,7 @@ a long-confirmed `Current` can be past the page on a tenant with churn. This doc
    the recovery key included (`tenant_provision.go:428-429`). This document gives only the rule and the first reason.
    If `rec.Retiring` is set, try to finish it (rotation step 6). `200`/`404` → cleared, go on.
    **A definitive credential failure (`401` on `Current`, after the reload rule) does not end the call: go to
-   step 1.** The rule is: "step 1 then decides from the server's answer". Any other failure → return
+   step 1.** Step 1 then decides from the server's answer. Any other failure → return
    it, retryable.
 1. `EnsureTenant`. If it returns key K, the server has no live permanent key (`tenant_provision.go:428`), so
    everything in `rec` is dead: `CompareAndSwap(rec.Version → {Current: K, Confirmed: false}; Pending, Retiring,
@@ -423,9 +419,8 @@ not name.**
    when `RetiringRecovery` is set, the same CAS appends `Retiring` to `Consumed` and clears the flag (the
    record's rule; this is one of the three writes it covers). Here it records the adoption's completion durably,
    in the one write that ends it.
-   `401` → apply the reload rule; definitive → `ErrTenantKeyLost` from `RotateKey` (and `EnsureAndConfirm`'s
-   step 0 does not stop there: "step 1 then decides from the server's answer", the rule and nothing more, with no
-   mention of what step 1 returns in this state). `409 last_key` cannot happen while `Current` is live, because the
+   `401` → apply the reload rule; definitive → `ErrTenantKeyLost` from `RotateKey`; `EnsureAndConfirm`'s step 0 does not stop there, it goes on to
+   step 1. `409 last_key` cannot happen while `Current` is live, because the
    guard counts every other live key (`liveOthers`, `tenant_keys.go:161`); if it does, stop and report it — it
    means `Current` is not live. **Step 6 may run without holding the intent** (an `EnsureAndConfirm` finishing
    a leftover at its step 0). That is safe: its clearing CAS expects the version it loaded, so if anyone has
@@ -779,7 +774,7 @@ suspend.**
    the drain was checked with resolved to an incarnation the id no longer names, so the tenant the app knew is gone, and
    the preview is of another. **Only when `I == Ik`, bind
    it, before anything is sent off it, on every path (the already-suspended one too): `Checkpoint(DrainID, I, nil,
-   nil)`**, the one call that binds (an attempt whose first current reply comes later binds there, before its first
+   nil, nil)`**, the one call that binds (an attempt whose first current reply comes later binds there, before its first
    send); `ErrTenantReplaced` → `droppedResult`,
    `ErrDrainAbandoned` → stop. So a drain that goes on past a current preview always holds a bound record, and the drop
    entry point (step 5) only compares. Every later `Checkpoint`
@@ -886,7 +881,7 @@ suspend.**
      (`migrations/postgres/001_schema.sql:3003`) and would need no definer; with `--plugin-db`
      (`cmd/cleat-worker/config.go:679`) it is whatever role that DSN names, which no migration grants on
      `admin.tenants`. The first kind loses nothing by the definer; the second grants that role `EXECUTE` on one
-     argument-free function instead of `UPDATE` on the tenants table (this document's admin section says so). SQL
+     argument-free function instead of `UPDATE` on the tenants table (the `docs/operations/admin-api.md` change in S5c-2b says so). SQL
      Server: a procedure under ownership chaining, `EXECUTE` granted to the application user. Then the existing
      existence read (`engine/db.go:1076-1084`; plugin `routes.go:244-250`) → `404`; then the existing write
      (`SetScheduleEnabled`'s `UPDATE`, `engine/db.go:1086-1091`, SQL Server `engine/mssql_schedules.go:180-185`; plugin,
@@ -899,25 +894,32 @@ suspend.**
      plugin role) assumes that role is the worker's own and is not handed to a tenant-controlled SQL path. The guarantee
      is stated for requests through the handler, and the test (o8) checks which row the function locks under the
      selected context, not who may select it.
-     **Where the authoritative row is in another database (`501`, no fallback).** A function cannot lock a row in
-     another database, so two shipped topologies cannot take this lock from the pool the write uses. (1) `--plugin-db`
-     must name a different database from `--db` on the same cluster (`cmd/cleat-worker/config.go:679`;
-     `cmd/cleat-worker/plugin_db.go:15-47` checks only that it is a PostgreSQL URL with a database name), and plugin
-     migrations still target the engine database (`cmd/cleat-worker/main.go:1601-1610`), so the plugin pool's database
-     holds neither `admin.tenants` nor the function. (2) With `--shards-file` each shard that is a separate database
-     carries its own `admin.tenants`, and nothing in the sharded store knows which shard holds a given tenant's row
-     (`engine/sharded_store.go:136-141`). The worker wires `auth.TenantStore` on the one `db` it opens
-     (`cmd/cleat-worker/main.go:1822`), but a core schedule write goes to the tenant's shard. In both, the guarded
-     schedule route answers **`501 {"detail":"incarnation_lock_unavailable","guarded":true}`**, nothing written, and
-     never falls back to an unguarded write. It is decided from the lock call itself: the function is absent in that
-     database (PostgreSQL `42883`, SQL Server error 2812), or the call reports that this database holds no
-     `admin.tenants` table; a missing *row* in a database that does hold the table stays `409 incarnation_moved` (a
-     dropped tenant). The helper reads the `501` as an unsupported topology (`ErrDrainUnsupported{LockUnavailable}`,
-     step 0's refusal rule), never as a drop: otherwise every guarded write there would answer `409 incarnation_moved`
-     and the drain would end in `ErrIncarnationConflict`, an operator request for a fault no drop caused.
-     **UNMEASURED:** how a distinct plugin database behaves against this function (the feature is marked unreleasable in
-     its own flag text, `config.go:679`), and which database a sharded deployment's lock call reaches; S5e's case (o9)
-     pins the fail-closed reply with a fake, not those deployments.
+     **Where the authoritative row may be in another database (`501`, no fallback).** A function cannot lock a row in
+     another database, and a database that has the function and its own `admin.tenants` table can lock a row that is
+     not the authoritative one, so neither the function's presence nor the table's can prove the lock is the right one.
+     Two shipped topologies are in this position. (1) `--plugin-db` must name a different database from `--db` on the
+     same cluster (`cmd/cleat-worker/config.go:679`; `cmd/cleat-worker/plugin_db.go:15-47` checks only that it is a
+     PostgreSQL URL with a database name), and plugin migrations still target the engine database
+     (`cmd/cleat-worker/main.go:1601-1610`). (2) With `--shards-file` each shard that is a separate database can carry its
+     own `admin.tenants`, nothing in the sharded store knows which shard holds a given tenant's row
+     (`engine/sharded_store.go:136-141`), and a core schedule operation can fan out to every shard
+     (`engine/sharded_store.go:1400-1405`). The worker wires `auth.TenantStore` on the one `db` it opens
+     (`cmd/cleat-worker/main.go:1822`).
+     **The rule is proof of co-location, taken from the wiring and not from the lock call.** At startup the worker
+     decides, once, whether the pool a guarded schedule write uses is the same `*sql.DB` handle (the same database) that
+     `auth.TenantStore` uses: the plugin route only when no `--plugin-db` is set, the core route only when the store is
+     not sharded. Only then are the guarded schedule routes served. Otherwise each answers **`501
+     {"detail":"incarnation_lock_unavailable","guarded":true}`** before any lock call, any read and any write, on the
+     first request, so no shard of a fan-out is written before the others are checked. It never falls back to an
+     unguarded write. A function that is absent (PostgreSQL `42883`, SQL Server error 2812) or an absent
+     `admin.tenants` table is the same `501`, as a second guard for a wiring mistake; a missing *row* in a co-located
+     database stays `409 incarnation_moved` (a dropped tenant). The helper reads the `501` as an unsupported topology
+     (`ErrDrainUnsupported{LockUnavailable}`, step 0's refusal rule), never as a drop: otherwise every guarded write
+     there would answer `409 incarnation_moved` and the drain would end in `ErrIncarnationConflict`, an operator request
+     for a fault no drop caused.
+     **UNMEASURED:** how a real distinct plugin database or a real separate shard behaves against this function (the
+     feature is marked unreleasable in its own flag text, `config.go:679`); S5e's case (o9) pins the fail-closed reply
+     with fakes, not those deployments.
      Core: an optional `GuardedScheduleStore` interface (PostgreSQL, SQL Server; MySQL `501`, D41) and one more op in
      `schedulesSubtreeRoute` (`routes_core.go:283-311`), whose default arm is today's unguarded `404`
      (`server.go:3200-3205`). Plugin: a `HandleFunc` beside `/trigger` (`plugins/scheduler/routes.go:25`). Replies:
@@ -928,12 +930,16 @@ suspend.**
      phase A's first cancel waits until every listed schedule has had a guarded `200` or `404`. So schedule tail misses
      alone end the drain through the stall rule, as `ErrDrainUnsupported` (cause (1)). **A disable whose reply is lost
      is settled from the record, not from the listing.** The `Checkpoint` add before each send makes the reference
-     **pending until a guarded `200` or `404` for it is seen**. A disable can commit and its reply be lost; the next
-     round's enabled-only listing then no longer shows that schedule, but the pending reference stays in the record, and
-     every round re-sends the disable for every pending reference, listed or not (setting `enabled` to `false` again is
-     idempotent), so it settles on a guarded `200` or `404`. The listing only adds references. Phase A starts when no
-     pending reference remains. A drain that reaches phase A with a reference whose disable committed keeps that
-     reference in the restoration list, so back-out restores it (S5 (o10) *lost disable reply*).
+     **pending: in `Saved` and not in `Settled`.** A disable can commit and its reply be lost; the next round's
+     enabled-only listing then no longer shows that schedule, but the reference stays pending in the record, and every
+     round re-sends the disable for every pending reference, listed or not (setting `enabled` to `false` again is
+     idempotent). On a guarded `200` or `404` the helper calls `Checkpoint(DrainID, I, nil, [ref], nil)`, which marks it
+     `Settled` under the drain's row lock. A helper that restarts reads the record, finds the references in `Saved` and
+     not in `Settled`, and re-sends exactly those; it neither advances on a reference it cannot tell from a settled
+     one, nor re-sends a settled one forever. Overlapping attempts only ever move a reference from pending to settled,
+     so a late acknowledgment repeats a write and a lost one costs one more idempotent disable. The listing only adds
+     references. Phase A starts when `Saved \ Settled` is empty. A drain that reaches phase A with a reference whose
+     disable committed keeps that reference in `Saved`, so back-out restores it (S5 (o10) *lost disable reply*).
    - **The restoration list is durable, scoped to one drain, grows only by atomic union, and is fenced
      by the drain's state.** A drain is retried, and retries can overlap: a transient error after disabling 3 of 5
      schedules ends one call, the retry's listing shows only the 2 still enabled, and two workers can run attempts
@@ -945,25 +951,30 @@ suspend.**
          DrainID string // app-chosen; ONE per drain of ONE tenant; every retry, and the re-run after a resume, reuses it
          // Checkpoint is the app's write to its drain record, ATOMIC per DrainID: under the lock on the drain's row,
          // refusals first (below: ErrInvalidDrainOptions, ErrDrainUnbound, ErrTenantReplaced), then the bind,
-         // if the state is "draining": if inc > 0, bind it (below); saved = saved ∪ add; if auth != nil,
+         // if the state is "draining": if inc > 0, bind it (below); saved = saved ∪ add; settled = settled ∪ (settle ∩ saved); if auth != nil,
          // record it (below); return the record. Otherwise return ErrDrainAbandoned and change nothing. For example:
          //   SELECT state FROM drains WHERE drain_id = ? FOR UPDATE
-         //   INSERT INTO drain_schedules (drain_id, kind, id) VALUES … ON CONFLICT DO NOTHING
+         //   INSERT INTO drain_schedules (drain_id, kind, id, settled) VALUES (…, false) ON CONFLICT DO NOTHING
+         //   UPDATE drain_schedules SET settled = true WHERE drain_id = ? AND kind = ? AND id = ?
+         // settle is the durable acknowledgment: the helper passes a reference in it only after a guarded 200 or 404 for that
+         // reference's disable. It is monotonic (false → true, never back) and only for a reference already in saved, so
+         // overlapping attempts cannot undo each other and a stale acknowledgment is the same write again; after the
+         // flip to "restoring" it is refused like every other write, and back-out restores all of saved either way.
          // The helper calls it immediately BEFORE each schedule disable (add = that one ref), before each
          // suspend-drained and each drop-drained (auth = what is about to be sent), so an abandoned drain sends
-         // none of the three. A call with inc == 0, add == nil and auth == nil is a read of the record.
+         // none of the three. A call with inc == 0, add == nil, settle == nil and auth == nil is a read of the record.
          // Binding, first: Incarnation == 0 → set it to inc; equal → nothing; different → ErrTenantReplaced,
          // nothing changed. inc comes from the drop-plan reply the call is based on, so nothing is sent on another's.
-         // inc < 0, or inc == 0 with add or auth non-nil → ErrInvalidDrainOptions, nothing changed: 0 is only the read form,
+         // inc < 0, or inc == 0 with add, settle or auth non-nil → ErrInvalidDrainOptions, nothing changed: 0 is only the read form,
          // and the helper never makes such a call (a legacy drop-plan reply carries no incarnation; below).
-         // add or auth non-nil on a record whose Incarnation is still 0 → ErrDrainUnbound, nothing changed: only step 0's
-         // bind-only call (inc > 0, add and auth nil) binds, so no disable, suspend or drop is ever authorized by a bind.
+         // add, settle or auth non-nil on a record whose Incarnation is still 0 → ErrDrainUnbound, nothing changed: only step 0's
+         // bind-only call (inc > 0, add, settle and auth nil) binds, so no disable, suspend or drop is ever authorized by a bind.
          // Recording an authorization, in the same transaction: SuspendAuthorized = true; only when
          // auth.Fence == nil, AuthorizedWait = max(AuthorizedWait, auth.Wait) (a fenced one is settled by step 4's
          // bump); Fenced |= auth.Fence != nil; Unfenced |= auth.Fence == nil; for a drop, LastDrop = auth. Back-out
          // reads these at its flip, so no option of any attempt, or of the back-out, can choose a wait or a mode the
          // record does not support.
-         Checkpoint     func(ctx context.Context, drainID string, inc int64, add []ScheduleRef, auth *Authorization) (DrainRecord, error)
+         Checkpoint     func(ctx context.Context, drainID string, inc int64, add, settle []ScheduleRef, auth *Authorization) (DrainRecord, error)
          StallAfter     time.Duration
          AttemptTimeout time.Duration // bounds one call; default 30 min; back-out waits this long for a running attempt
          SuspendDeadline time.Duration // not_after = N + this on every drained request; default 2 min
@@ -975,16 +986,17 @@ suspend.**
          // carries a fence is always sent with it. The zero value (fenced) never authorizes without a fence.
          ClockOnly bool
      }
-     type Authorization struct { //
+     type Authorization struct {
          Route    string        // "suspend-drained" | "drop-drained"
          NotAfter time.Time     // N + SuspendDeadline, N from the drop-plan reply the authorization is based on
          Fence    *int64        // nil: sent without a fence
          Incarnation int64      // from the same reply; always sent, fenced or not
          Wait     time.Duration // SuspendDeadline + 2*ClockStepBackBound
      }
-     type DrainRecord struct { //
+     type DrainRecord struct {
          State                                 string // "draining" | "restoring" | "restored" | "dropped"
-         Saved                                 []ScheduleRef
+         Saved                                 []ScheduleRef // the restoration set; never shrinks
+         Settled                               []ScheduleRef // the subset of Saved whose disable got a guarded 200 or 404; Saved \ Settled is pending
          SuspendAuthorized, Fenced, Unfenced   bool
          Incarnation                           int64         // bound by the first Checkpoint that carried one
          AuthorizedWait                        time.Duration // max Wait over UNFENCED authorizations
@@ -1005,7 +1017,7 @@ suspend.**
      // Both build the tenant client from the record's Current (step −1's check first), and the provision-scoped
      // client from base. An empty DrainID or a nil Checkpoint is refused before any request (ErrInvalidDrainOptions).
      func (p *Provisioner) DrainTenant(ctx context.Context, tenantID string, ks KeyStore, base *Client, opt DrainOptions) error
-     // Step 5: drop-plan (suspended, 0 unsettled, now N, fence F), Checkpoint(DrainID, I, nil, &auth), then
+     // Step 5: drop-plan (suspended, 0 unsettled, now N, fence F), Checkpoint(DrainID, I, nil, nil, &auth), then
      // POST drop-drained {not_after, fence, incarnation}. Never the plain DELETE. Provision-scoped (base) only. On a
      // lost reply it resends the same body; on a drop-plan 404 or another incarnation: droppedResult (step 5).
      // An unbound record → ErrDrainUnbound before any request; the incarnation sent is the record's, which the read must equal.
@@ -1043,16 +1055,16 @@ suspend.**
      func (p *Provisioner) BackOutDrain(ctx context.Context, tenantID string, ks KeyStore, base *Client, opt BackOutOptions) (BackOutResult, error)
      ```
      The helper reads the saved set from `Checkpoint`'s return and keeps no snapshot. Each attempt lists the enabled
-     schedules, then for each one calls `Checkpoint(DrainID, I, [ref], nil)` and disables it only after that returns
+     schedules, then for each one calls `Checkpoint(DrainID, I, [ref], nil, nil)` and disables it only after that returns
      `nil`.
      So every schedule any attempt disables is in the saved set **before** its disable is sent, whatever other
      attempts are doing, and no write ever removes an entry.
      **Why a union, and why under the drain's state.** A replace-with-snapshot write lets a delayed attempt shrink the
-     set after a faster one disabled more (the review's interleaving). A union cannot shrink it, so the order in
+     set after a faster one disabled more. A union cannot shrink it, so the order in
      which overlapping attempts' writes land does not matter. The state check, under the same lock, is what
      serializes drain against back-out (below). Once the back-out has flipped the state, no attempt gets another
      `Checkpoint`, so none sends another disable, suspend or `DELETE`.
-     `RestoreSchedules` re-enables every entry with the guarded route and `{"enabled": true, "incarnation": inc}` (;
+     `RestoreSchedules` re-enables every entry with the guarded route and `{"enabled": true, "incarnation": inc}` (
      never `POST …/enable`, `routes_core.go:288-299`,
      or `PUT`). It is idempotent on an enabled schedule, and an entry that answers the guarded `404` goes in `Missing`
      with a `nil` error.
@@ -1113,11 +1125,11 @@ suspend.**
    `StallAfter`; a poll that reads 0 goes on to step 4.
 3. **Phase B — the fenced suspend, then re-check; no cancel after the suspend.** On the poll that reads 0, keep
    that reply's `now` as `N` and, when the reply carries one, its `fence` as `F`. By default a
-   reply without `fence` (a worker without S5d; : or a legacy one) authorizes nothing: no `Checkpoint`, no suspend, poll
+   reply without `fence` (a worker without S5d, or a legacy one) authorizes nothing: no `Checkpoint`, no suspend, poll
    again; the stall rule
    then returns `ErrDrainUnsupported` when the last round's `drop-plan` replies all lacked `fence` or its drained-route
    sends all came back without `guarded` (never `ErrDrainBlocked`), so it fails closed. Only `ClockOnly` authorizes
-   off such a reply, without a fence. Then `Checkpoint(DrainID, I, nil, &Authorization{"suspend-drained", N +
+   off such a reply, without a fence. Then `Checkpoint(DrainID, I, nil, nil, &Authorization{"suspend-drained", N +
    SuspendDeadline, F or nil, I, SuspendDeadline + 2B})` (an abandoned drain stops here with `ErrDrainAbandoned`; the
    record gains `SuspendAuthorized`, `Fenced` or `Unfenced`, and, if unfenced, `AuthorizedWait`).
    Then **`POST …/suspend-drained`** with exactly that `{"not_after", "fence", "incarnation"}` (`fence` absent iff
@@ -1185,13 +1197,13 @@ suspend.**
 4. **Export the audit trail first** (`cleatctl audit export`, a DSN verb, `cmd/cleatctl/main.go:212`): the drop deletes
    it
    (`admin-api.md:429-431`). The app cannot do this over HTTP today; operator step or accepted loss (D-E).
-5. **`DropTenantDrained`:** read the record (`Checkpoint(DrainID, 0, nil, nil)`; `Incarnation` 0 →
+5. **`DropTenantDrained`:** read the record (`Checkpoint(DrainID, 0, nil, nil, nil)`; `Incarnation` 0 →
    `ErrDrainUnbound`, nothing sent: this separate entry point requires step 0's binding and never binds what it reads),
    then `GET …/drop-plan`
    (keep `now` as `N`, `fence` as `F`, `incarnation` as `I`; `F` required unless `ClockOnly`; `404`, or a current `I` ≠
    the
    record's `Incarnation` → **`droppedResult`**, below, nothing else sent; a legacy reply →
-   `ErrDrainUnsupported`, nothing sent), then `Checkpoint(DrainID, I, nil, &auth)` with
+   `ErrDrainUnsupported`, nothing sent), then `Checkpoint(DrainID, I, nil, nil, &auth)` with
    `Route: "drop-drained"` (a drain flipped to `restoring` stops here; the record also keeps it as `LastDrop`), then
    **`POST /api/admin/tenants/{id}/drop-drained`** with `X-Confirm` and that `{"not_after", "fence", "incarnation"}`.
    **The helper never sends the plain `DELETE`**, which no later event can fence. The route (S5c, fence S5d; strict
@@ -1325,8 +1337,8 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
      skip (`:7350-7351`). Workers may differ, so the operator uses the **largest** `<timeout>` and `<held>` of any
      worker that serves the tenant. A row the operator calls stale is then stale to every reaper. The error runs only
      one way: a row the operator calls fresh may already be stale to some reaper, and that costs a pass, never a
-     wrong action. **The SQL predicate is the only test of stale.** Reading a `heartbeat_at` unchanged across
-     two passes override it; that is withdrawn, because it could call a row stale that the database's own clock and
+     wrong action. **The SQL predicate is the only test of stale.** A `heartbeat_at` that is unchanged across
+     two passes does not override it, because that could call a row stale that the database's own clock and
      window call fresh, and send an unneeded `resume`. Unchanged observations feed only the `not-reclaimed`
      diagnosis below.
    - **Fresh** → executing. Skip it **this pass** and re-read it next pass. It settles on its own; a run already
@@ -1382,7 +1394,7 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
      and its `maxTolerableStall` term, `setup.go:6356-6359`), and the operator should not substitute a judgement of
      their own. `resume` hands the decision back to the mechanism that owns it.
 3. **Phase `live`, `pending_terminal_status` set** → skip. It is in or owes its defer phase on a live tenant,
-   so a worker claims it or the sweep expires it (`defer_phase.go:52-64`). Review A's NIT.
+   so a worker claims it or the sweep expires it (`defer_phase.go:52-64`).
 4. **Phase `live`, anything else** (no claim, nothing pending — an internal run the tenant cannot cancel,
    `server.go:2021-2026`, or a visible one the app's cancels never reached) → **one** force-fail with the read
    generation. Its defers then run or expire as any run's do, because the tenant is still enumerated.
@@ -1538,8 +1550,7 @@ reply `api_admin.go:389`). **Its replies, told apart (`api_admin.go:469-487`):**
   the step-0 preview is where the customer sees it.
   **The residual, stated (UNMEASURED): a disable request still on the wire after step 6**, which means one held past
   `AttemptTimeout` and past two restore passes. **It can land only on the bound incarnation** (the route's compare),
-  never on a replacement, which closes R1's in-flight
-  NIT. A suspend or a `drop-drained` cannot commit after step 4 (above). The schedule routes carry no deadline, so no
+  never on a replacement. A suspend or a `drop-drained` cannot commit after step 4 (above). The schedule routes carry no deadline, so no
   client-side check closes
   the disable case, for the same reason the rotation section gives for a lease recheck (the pause can fall after the
   check). If it happens, the schedule is in the saved list (`Checkpoint` ran before the send), so it is visible, and
@@ -1636,8 +1647,8 @@ per-visit share for the case clew meets — one org bursting while hundreds idle
 tick: after the visit loop, give remaining
 capacity to tenants that returned their full share this tick (one extra bounded round). Worker-local, unweighted, adds
 statements only when work exists. Slice S7, with
-its own before/after measurement. On SQL Server also note the session-per-tenant and login-cohort cost from cleat#4712
-§3.4. All of this is UNMEASURED beyond the cited rows.
+its own before/after measurement. On SQL Server also note the session-per-tenant and login-cohort cost from cleat#4712,
+recommendation 4. All of this is UNMEASURED beyond the cited rows.
 
 ## 8. Routes, auth and named errors
 Each route lists its replies from its own handler:
@@ -2033,17 +2044,23 @@ provision (own tenant), POST only", which needs their entries in `provisionMayRe
   B → the row, for A → the lock error. Called with no tenant context → an error, and session 2 gets both rows. The
   assertion is about which row the function locks under the selected context for requests through the handler; it makes
   no claim about a role that can set the context itself (the trust assumption above).
-  **(o9) the lock cannot be taken here:** the guarded plugin route with its pool on a database where the function is
-  absent (the fake store returns `42883`; SQL Server 2812 on that dialect), and the core route behind a sharded store
-  whose lock call reports no `admin.tenants` table → `501 incarnation_lock_unavailable` with `guarded`, zero rows
-  written, even though the authenticated and requested incarnations agree; with the function present and **no row**, the
-  same request answers `409 incarnation_moved`, so the two are told apart. The helper against the `501` ends
-  `ErrDrainUnsupported{LockUnavailable: 1}`, with no `drop-plan` read, no `Checkpoint` with `add` or `auth`, no suspend.
-  Mutations: map the absent function to `409 incarnation_moved` → the helper ends `ErrIncarnationConflict` (red); fall
-  back to the unguarded write on `42883` → the row count written is non-zero (red). Whether a real distinct plugin
-  database or shard behaves as the fake does is UNMEASURED.
+  **(o9) the lock is not proven co-located with the authoritative row:** (i) the guarded plugin route with its pool on
+  a different database from `auth.TenantStore`'s (`--plugin-db` set), and (ii) the core route behind a sharded store
+  with two shards. In both, **the other database has the function and its own `admin.tenants` with a row for the
+  tenant whose incarnation matches the request's**, so the lock call would succeed; and (iii) the same with the
+  function absent (the fake returns `42883`; SQL Server 2812 on that dialect). Each answers `501
+  incarnation_lock_unavailable` with `guarded`, before any lock call, and the fakes record **zero** writes on every
+  shard, the first included, even though the authenticated and requested incarnations agree. A co-located database
+  with the function present and **no row** answers `409 incarnation_moved`, so the two are told apart. The helper
+  against the `501` makes its first `Checkpoint` add (the reference is saved before the request that discovers the
+  `501`), then ends `ErrDrainUnsupported{LockUnavailable: 1}` with **zero further adds, zero settles, zero `Checkpoint`
+  with `auth`**, no suspend and no schedule write; the saved reference is restored by back-out as any other.
+  Mutations: decide co-location from the function's presence alone → (i) and (ii) red, the separate database's lock
+  succeeds and a row is written; map the absent function to `409 incarnation_moved` → the helper ends
+  `ErrIncarnationConflict` (red); fall back to the unguarded write on `42883` → the row count written is non-zero
+  (red). Whether a real distinct plugin database or shard behaves as the fakes do is UNMEASURED.
   Mutations (each names the leg that turns red and why): **both comparisons removed, the body compared with the locked
-  row only (the earlier design as a single change)** → (o6) *current named by an earlier key* red: body `I2` equals the
+  row only (both removed at once)** → (o6) *current named by an earlier key* red: body `I2` equals the
   locked `I2`, so the write lands and `I2`'s schedule is enabled; **only the early `Ia`/body compare removed** → that
   leg still answers `409` (the locked compare refuses), so only its no-transaction assertion goes red; **only the `Il`
   compare removed** → (o6) *held after authentication* red (`Ia` and the body agree on `I1`, so only the locked row
@@ -2122,7 +2139,7 @@ provision (own tenant), POST only", which needs their entries in `provisionMayRe
   answers `incarnation_moved` where `fence_moved` is asserted (equal fences fall through to step 6, which still keeps
   the new T intact), and the *held* leg's direct assertion that the new T's fence differs from the one it carries goes
   red
-  (); drop the incarnation compare → (i)
+  drop the incarnation compare → (i)
   *restart* red, the new T dropped; check `fence` presence before the deadline → (h)'s expired leg red,
   `fence_required`; skip the tombstone's fence compare → (j) red
   on the other-fence leg, `200`. A test that can skip per dialect carries a skip-ledger fragment (CLAUDE.md rule 1).
@@ -2158,7 +2175,7 @@ provision (own tenant), POST only", which needs their entries in `provisionMayRe
   **(c)** an ambiguous cancel reply (the fake applies the cancel and drops the reply): the resend gets `409
   defer_phase_in_progress`, the run settles, the drain proceeds;
   **(d)** after the suspend, `drop-plan` counts a tenant-**visible** `terminating` run that never settles —
-  `ErrDrainBlocked{Phase: "suspended", Unsettled: 1, Visible: 1, Incarnation: I}` () after `StallAfter`, **no cancel
+  `ErrDrainBlocked{Phase: "suspended", Unsettled: 1, Visible: 1, Incarnation: I}` after `StallAfter`, **no cancel
   sent after the
   suspend**, no `DELETE`;
   **(e)** phase A with one internal run that owes defers (`drop-plan` 1, listing 0): `ErrDrainBlocked{Phase:
@@ -2206,12 +2223,12 @@ provision (own tenant), POST only", which needs their entries in `provisionMayRe
   tenant is live, the drain record is still `draining` with the same saved set, and **no force-fail was sent**. The
   fake then starts an eligible worker; the lease is reaped, and the re-run reaches step 4.
   Known-positive: the same test with the operator step "skip a row with `assigned_to` set" in place of the resume
-  never reaches step 4 within the fake clock's bound. That is the run-2 rule, shown to hang;
+  never reaches step 4 within the fake clock's bound. That rule hangs;
   **(n4) reuse before the operator acts:** after the error, the fake drops T and recreates and suspends the id (`I2`);
   the operator's `resume-drained` with the error's `I1`
   → `409 incarnation_moved`, `I2`'s flag unchanged. Known-positive: an operator who looks the incarnation up by id
   (`drop-plan`) and passes it → `I2` resumed, red. Mutation:
-  leave `Incarnation` 0 on the already-suspended path → (h) red;
+  leave `Incarnation` 0 on the already-suspended path → (h) and (n4) both red (the mutation belongs to the two cases together);
   **(o) the restoration list across retries, overlaps and back-out:** five schedules (three core, two
   plugin), and an in-memory drain record that implements `Checkpoint` atomically. A subcase passes only if, at its
   end, all five are enabled at the fake after back-out, or the saved set is all five when the drain proceeds.
@@ -2242,7 +2259,7 @@ provision (own tenant), POST only", which needs their entries in `provisionMayRe
   every fake-clock tick), and no tick shows `restored` beside `suspended: true`. (o6) and (o7) run with
   the attempt `ClockOnly` against a fake without the fence (record `Unfenced`) and with it fenced (record `Fenced`); in
   the second "after step 3's wait" reads "after step 4's `200`", and variant a, released with the fake's clock held
-  inside its `not_after`, answers `fence_moved` (the order's step 5 decides; );
+  inside its `not_after`, answers `fence_moved` (the order's step 5 decides);
   **(o7) an ambiguous `drop-drained`:** the step-5 `Checkpoint` succeeds before the flip, and the fake holds
   the request on a gate, tenant suspended, 0 unsettled. Variant a (`Unfenced`): the gate opens during step 3's wait; the
   drop commits and **the next step-3 poll reads `404`**: `droppedResult` resends `LastDrop` once, gets `200
@@ -2401,7 +2418,11 @@ provision (own tenant), POST only", which needs their entries in `provisionMayRe
   unguarded reply alone → red. ***Lost disable reply*:** the fake commits the disable of one core schedule and drops the
   reply; the next listing shows it disabled (absent from the enabled list), yet the pending reference is re-sent and
   settles on a guarded `200`, phase A starts only then, and a back-out after phase A restores that schedule (it is in
-  the restoration list). Mutation: send only what the latest enabled listing shows → the reference is never settled and
+  the restoration list). **Restart variant:** the fake commits the disable and drops the reply, then the helper is
+  discarded and a fresh one is built from the record alone: it re-sends that one reference, calls `Checkpoint` with
+  `settle`, starts phase A, and `Saved` still holds the entry, so back-out restores it. Mutations: never send `settle`
+  → the fresh helper re-sends forever and the leg stalls (red); read `Saved` as settled on restart → phase A starts
+  with the disable unconfirmed (red). Mutation: send only what the latest enabled listing shows → the reference is never settled and
   the leg stalls (red); drop the `Checkpoint` add for a reference that the listing no longer shows → back-out leaves the
   schedule disabled (red). Known-positive: a helper sending today's `/enable` through the same hold → red, `I2`'s
   schedule
@@ -2428,7 +2449,7 @@ provision (own tenant), POST only", which needs their entries in `provisionMayRe
   cancels, schedule writes, suspends and `drop-drained`; a fresh `DropTenantDrained` then → `ErrDrainUnbound`, `I2`
   present and suspended. Variant: the probe reply has no
   header → `ErrDrainUnsupported{LegacyPlans > 0}`, nothing bound or sent. Known-positive: a step 0 that binds the first
-  current preview) → (d) red, `I2` bound and then dropped by
+  current preview → (d) red, `I2` bound and then dropped by
   the fresh helper. Mutation: bind without comparing to `Ik` → (d) red. Known-positive for (a)-(c): a step 5
   (an unbound record binds the read's incarnation) → (c) red, `I2` dropped under the old `DrainID`. Mutations: skip step
   0's bind → (a) red (`ErrDrainUnbound` where a drop is
@@ -2511,7 +2532,7 @@ provision (own tenant), POST only", which needs their entries in `provisionMayRe
 - **S6** admin quota `GET`/`PUT` with ETag preconditions, plus backendkit methods (M; D-C for provision
   reach). If D-C is yes, the same slice adds both methods to `provisionMayReach`'s switch and a scope-matrix
   row per method; done when the matrix shows provision scope reaching a created tenant's quota and refused
-  (`404`, the suspend handler's shape) on another principal's.
+  (`404 not found`, the shape `cmd/cleat-worker/api_admin_suspend.go:59-71` gives a tenant it cannot find; success there is `200` with `{tenant_id, suspended}`) on another principal's.
 - **S7** work-conserving share in `claimRotating`, with a before/after measurement of one bursting tenant
   among N idle (M; —; the under-load measurement `cleat-4712-burst-under-load` runs independently).
 - **S8** only if D-B is "add a rule": replay mints only for a tenant that has never had a confirmed key (a
