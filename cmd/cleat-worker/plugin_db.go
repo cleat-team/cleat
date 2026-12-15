@@ -9,10 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cleat-team/cleat/plugin"
 	"github.com/lib/pq"
 )
 
-func validatePluginDatabase(driver, shardsFile, runtimeURL, migrateURL string, maxConns int, migrateOnly, migrateOnStart, uninstallPlugin bool) error {
+func validatePluginDatabase(driver, shardsFile, runtimeURL, migrateURL, schema string, maxConns int, uninstallPlugin bool) error {
 	if runtimeURL == "" && migrateURL == "" {
 		return nil
 	}
@@ -32,10 +33,40 @@ func validatePluginDatabase(driver, shardsFile, runtimeURL, migrateURL string, m
 	if maxConns <= 0 {
 		return errors.New("--plugin-db requires --max-plugin-connections > 0")
 	}
-	if migrateOnly || migrateOnStart || uninstallPlugin {
-		return errors.New("--plugin-db cannot be used with --migrate-only, --migrate-on-start, or --uninstall-plugin: these modes apply plugin DDL to the engine database until cleat#4879 S3 routes it to the plugin database")
+	if err := plugin.ValidPluginDatabaseSchema(schema); err != nil {
+		return errors.New("--plugin-db: --schema must be a lowercase unquoted PostgreSQL name that is not a reserved keyword, and not admin, cleat, information_schema or pg_*")
+	}
+	for _, u := range []struct{ flag, url string }{{"--plugin-db", runtimeURL}, {"--plugin-migrate-db", migrateURL}} {
+		if u.url != "" && urlSetsSearchPath(u.url) {
+			return fmt.Errorf("%s: the URL must not set search_path; the worker pins it to --schema", u.flag)
+		}
+	}
+	if uninstallPlugin {
+		return errors.New("--plugin-db cannot be used with --uninstall-plugin: plugin down-migrations are not yet routed to the plugin database (cleat#4879)")
 	}
 	return nil
+}
+
+// urlSetsSearchPath reports whether a URL carries a search_path query key, or an
+// options value that sets one, in any case.
+func urlSetsSearchPath(dsn string) bool {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return false
+	}
+	for k, vs := range u.Query() {
+		if strings.EqualFold(k, "search_path") {
+			return true
+		}
+		if strings.EqualFold(k, "options") {
+			for _, v := range vs {
+				if strings.Contains(strings.ToLower(v), "search_path") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isPluginDatabaseURL(dsn string) bool {
@@ -46,12 +77,32 @@ func isPluginDatabaseURL(dsn string) bool {
 	return err == nil && strings.Trim(u.Path, "/") != ""
 }
 
-// pluginDatabaseDSN applies the worker schema to a validated PostgreSQL URL.
+// pluginDatabaseDSN pins search_path to schema on a validated PostgreSQL URL.
+// It always appends it, including for public: dsnWithSchema skips public and a
+// DSN that already names a search_path, and either skip would let a role- or
+// URL-level setting decide where plugin tables land. The URL is validated to
+// carry none. An empty DSN stays empty: main.go stores the result as
+// configuredPluginDSN, the one-database sentinel.
 func pluginDatabaseDSN(dsn, schema string) string {
 	if dsn == "" {
 		return ""
 	}
-	return dsnWithSchema(dsn, schema, "postgres")
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	return dsn + sep + "search_path=" + schema
+}
+
+// openPluginMigrateDB opens the --plugin-migrate-db pool. The error is fixed
+// text: a driver error can carry the DSN.
+func openPluginMigrateDB(migrateURL, schema string) (*sql.DB, error) {
+	db, err := sql.Open("postgres", pluginDatabaseDSN(migrateURL, schema))
+	if err != nil {
+		return nil, errors.New("--plugin-migrate-db: could not open the configured database pool")
+	}
+	db.SetMaxOpenConns(2)
+	return db, nil
 }
 
 type databaseIdentity struct {
@@ -103,7 +154,7 @@ func comparePluginDatabaseIdentity(engine, runtime databaseIdentity, migrate *da
 	return nil
 }
 
-func checkPluginDatabaseIdentity(ctx context.Context, engine, runtime *sql.DB, engineFlag, migrateURL, schema string) (databaseIdentity, error) {
+func checkPluginDatabaseIdentity(ctx context.Context, engine, runtime, migrate *sql.DB, engineFlag string) (databaseIdentity, error) {
 	if runtime == nil {
 		return databaseIdentity{}, errors.New("--plugin-db: plugin database pool is unavailable")
 	}
@@ -116,14 +167,8 @@ func checkPluginDatabaseIdentity(ctx context.Context, engine, runtime *sql.DB, e
 		return databaseIdentity{}, err
 	}
 	var migrateID *databaseIdentity
-	if migrateURL != "" {
-		db, err := sql.Open("postgres", pluginDatabaseDSN(migrateURL, schema))
-		if err != nil {
-			return databaseIdentity{}, errors.New("--plugin-migrate-db: could not open the configured database pool")
-		}
-		defer db.Close()
-		db.SetMaxOpenConns(1)
-		id, err := probeDatabaseIdentity(ctx, db, "--plugin-migrate-db")
+	if migrate != nil {
+		id, err := probeDatabaseIdentity(ctx, migrate, "--plugin-migrate-db")
 		if err != nil {
 			return databaseIdentity{}, err
 		}

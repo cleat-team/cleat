@@ -52,7 +52,10 @@ func TestPluginDatabaseWorkerBoot(t *testing.T) {
 	engineName := pluginBootDatabaseName(t, engineDB)
 	runtimeName := pluginBootDatabaseName(t, runtimeDB)
 
-	for _, dsn := range []string{engineDSN, runtimeDSN} {
+	// The shard that is NOT the plugin database. S2 used the plugin database as
+	// shard s1; S3 refuses that (checkPluginDatabaseNotAShard).
+	shardDSN, shardDB := deployScratchNamed(t, pg, "cleat_4879_shard_")
+	for _, dsn := range []string{engineDSN, shardDSN} {
 		code, _ := runBootSubprocess(t, []string{"--db=" + dsn, "--migrate-only"}, "")
 		if code != 0 {
 			t.Fatalf("scratch database setup exited %d", code)
@@ -60,8 +63,25 @@ func TestPluginDatabaseWorkerBoot(t *testing.T) {
 	}
 	appEngineDSN := pgAppRoleDSN(t, engineDB, engineDSN)
 	appRuntimeDSN := replaceDBName(t, appEngineDSN, runtimeName)
+	appShardDSN := replaceDBName(t, appEngineDSN, pluginBootDatabaseName(t, shardDB))
 	setPluginProbeGrant(t, engineDB, true)
+	setPluginProbeGrant(t, shardDB, true)
 	setPluginProbeGrant(t, runtimeDB, true)
+	// The plugin database is initialised the S3 way: its own bootstrap, run as the
+	// scratch owner (a superuser here), with the engine database untouched. It is
+	// NOT engine-migrated, which is what S2's fixture did, and which left cleat_app
+	// with DML on the plugin history and registry that a serving boot now refuses.
+	enginePluginRows := countPluginHistory(t, engineDB, "public")
+	initArgs := []string{"--db=" + engineDSN, "--plugin-db=" + appRuntimeDSN, "--plugin-migrate-db=" + runtimeDSN, "--migrate-only"}
+	if code, out := runBootSubprocess(t, initArgs, ""); code != 0 {
+		t.Fatalf("plugin database initialisation exited %d: %s", code, tailLines(out, 12))
+	}
+	if got := countPluginHistory(t, runtimeDB, "public"); got == 0 {
+		t.Fatalf("the plugin database has no plugin history after --migrate-only")
+	}
+	if got := countPluginHistory(t, engineDB, "public"); got != enginePluginRows {
+		t.Fatalf("--migrate-only with --plugin-db changed the engine database's plugin history: %d -> %d", enginePluginRows, got)
+	}
 
 	engineArgs := []string{"--db=" + appEngineDSN, "--api-addr=127.0.0.1:0"}
 	pluginArgs := []string{"--plugin-db=" + appRuntimeDSN, "--plugin-migrate-db=" + runtimeDSN}
@@ -72,7 +92,7 @@ func TestPluginDatabaseWorkerBoot(t *testing.T) {
 		{"same database", "--plugin-db names the same database", []string{"--plugin-db=" + engineDSN}},
 		{"wrong migration database", "--plugin-migrate-db must name the same PostgreSQL database", []string{"--plugin-db=" + runtimeDSN, "--plugin-migrate-db=" + engineDSN}},
 		{"unreachable plugin database", "--plugin-db: could not connect to or probe", []string{"--plugin-db=postgres://user:synthetic-sentinel@localhost/plugins?host=" + url.QueryEscape(t.TempDir())}},
-		{"DDL mode", "these modes apply plugin DDL to the engine database until cleat#4879 S3", []string{"--plugin-db=" + runtimeDSN, "--migrate-only"}},
+		{"uninstall", "plugin down-migrations are not yet routed to the plugin database", []string{"--plugin-db=" + runtimeDSN, "--uninstall-plugin=zz"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirePluginDatabaseRefusal(t, append(engineArgs, tc.args...), tc.want)
@@ -85,7 +105,7 @@ func TestPluginDatabaseWorkerBoot(t *testing.T) {
 	t.Run("unsharded default", func(t *testing.T) {
 		requireBootPluginDatabase(t, engineArgs, engineName)
 	})
-	shardArgs := append(engineArgs, "--shards-file="+writePluginTestShards(t, appEngineDSN, appRuntimeDSN))
+	shardArgs := append(engineArgs, "--shards-file="+writePluginTestShards(t, appEngineDSN, appShardDSN))
 	t.Run("sharded routing", func(t *testing.T) {
 		requireBootPluginDatabase(t, append(shardArgs, pluginArgs...), runtimeName)
 	})
@@ -102,7 +122,7 @@ func TestPluginDatabaseWorkerBoot(t *testing.T) {
 		{"missing plugin grant", "--plugin-db", runtimeDB, appArgs},
 		{"missing engine grant", "--db", engineDB, appArgs},
 		{"missing admin shard grant", "the admin shard of --shards-file", engineDB,
-			append(appArgs, "--shards-file="+writePluginTestShards(t, appEngineDSN, appRuntimeDSN))},
+			append(appArgs, "--shards-file="+writePluginTestShards(t, appEngineDSN, appShardDSN))},
 		{"missing migration grant", "--plugin-migrate-db", runtimeDB,
 			append(engineArgs, "--plugin-db="+runtimeDSN, "--plugin-migrate-db="+appRuntimeDSN)},
 	} {
@@ -206,4 +226,21 @@ func requireBootPluginDatabase(t *testing.T, args []string, want string) {
 			}
 		}
 	}
+}
+
+func countPluginHistory(t *testing.T, db *sql.DB, schema string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM " + schema + ".plugin_migrations").Scan(&n); err != nil {
+		t.Fatalf("read %s.plugin_migrations: %v", schema, err)
+	}
+	return n
+}
+
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
