@@ -290,11 +290,15 @@ func checkPostgresPluginDatabasePreconditions(ctx context.Context, q rowsQuerier
 			return fail("roles", "the runtime role "+role+" is a superuser or has BYPASSRLS", "the runtime role must have neither; row-level security would not apply to it")
 		}
 	}
-	// C2 runtime membership: three predicates.
-	var member, usage, set bool
+	// C2 runtime membership: four predicates. The ADMIN OPTION predicate refuses
+	// a runtime role that could widen its own membership to INHERIT or SET.
+	var member, usage, set, canGrant bool
 	if err := q.QueryRowContext(ctx, `SELECT pg_catalog.pg_has_role($1::name, $2::name, 'MEMBER'),
-		pg_catalog.pg_has_role($1::name, $2::name, 'USAGE'), pg_catalog.pg_has_role($1::name, $2::name, 'SET')`,
-		r.App, r.Sweep).Scan(&member, &usage, &set); err != nil {
+		pg_catalog.pg_has_role($1::name, $2::name, 'USAGE'), pg_catalog.pg_has_role($1::name, $2::name, 'SET'),
+		EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles s ON s.oid = m.roleid
+		         WHERE s.rolname = $2::name AND m.admin_option
+		           AND pg_catalog.pg_has_role($1::name, m.member, 'MEMBER'))`,
+		r.App, r.Sweep).Scan(&member, &usage, &set, &canGrant); err != nil {
 		return err
 	}
 	switch {
@@ -308,6 +312,9 @@ func checkPostgresPluginDatabasePreconditions(ctx context.Context, q rowsQuerier
 	case usage:
 		return fail("runtime-membership", r.App+" has "+r.Sweep+"'s privileges without SET ROLE",
 			"re-grant WITH INHERIT FALSE, so the cross-tenant sweep policy does not apply to ordinary runtime queries")
+	case canGrant:
+		return fail("runtime-membership", r.App+" holds ADMIN OPTION on "+r.Sweep+" and can grant itself its privileges",
+			"re-grant "+r.Sweep+" TO "+r.App+" WITH INHERIT FALSE, SET TRUE, ADMIN FALSE")
 	case !set:
 		return fail("runtime-membership", r.App+" cannot SET ROLE "+r.Sweep,
 			"GRANT "+r.Sweep+" TO "+r.App+" WITH SET TRUE")

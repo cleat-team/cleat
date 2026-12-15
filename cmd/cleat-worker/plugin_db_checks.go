@@ -120,17 +120,21 @@ func checkPluginRuntimeRole(ctx context.Context, runtime *sql.DB, schema string,
 		return fail("the plugin database's cluster is PostgreSQL server_version_num %d; a separate plugin database needs PostgreSQL 16 or later", verNum)
 	}
 	var sessionUser, currentUser, searchPath string
-	var super, bypass, ownsDB, inheritsSweep, sweepExists, canSetSweep bool
+	var super, bypass, ownsDB, inheritsSweep, sweepExists, canSetSweep, canGrantSweep bool
 	err = conn.QueryRowContext(ctx, `
 SELECT session_user::text, current_user::text, r.rolsuper, r.rolbypassrls,
        pg_has_role(current_user, d.datdba, 'USAGE'),
        coalesce((SELECT pg_has_role(current_user, s.oid, 'USAGE') FROM pg_roles s WHERE s.rolname = $1::name), false),
        EXISTS (SELECT 1 FROM pg_roles s WHERE s.rolname = $1::name),
        coalesce((SELECT pg_has_role(current_user, s.oid, 'SET') FROM pg_roles s WHERE s.rolname = $1::name), false),
+       coalesce((SELECT EXISTS (
+           SELECT 1 FROM pg_auth_members m
+            WHERE m.roleid = s.oid AND m.admin_option
+              AND pg_has_role(current_user, m.member, 'MEMBER')) FROM pg_roles s WHERE s.rolname = $1::name), false),
        current_setting('search_path')
   FROM pg_roles r, pg_database d
  WHERE r.rolname = current_user AND d.datname = current_database()`, r.Sweep).
-		Scan(&sessionUser, &currentUser, &super, &bypass, &ownsDB, &inheritsSweep, &sweepExists, &canSetSweep, &searchPath)
+		Scan(&sessionUser, &currentUser, &super, &bypass, &ownsDB, &inheritsSweep, &sweepExists, &canSetSweep, &canGrantSweep, &searchPath)
 	if err != nil {
 		return pluginDatabaseStageError(target, "runtime role check", err)
 	}
@@ -156,9 +160,13 @@ WITH objs(label, owner) AS (
   SELECT n.nspname::text || '.' || p.proname::text || '()', p.proowner FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname IN ('cleat'::name, 'admin'::name, $1::name))
 SELECT label FROM objs WHERE EXISTS (
-  -- every role the login can act as: itself, and each role it can SET ROLE to
+  -- every role the login can act as or widen its own options in: itself, and
+  -- each role it is a member of, directly or indirectly. All memberships count,
+  -- not just SET-able ones: a member with ADMIN OPTION on a role can grant
+  -- itself SET or INHERIT on it, and a role reached through such a membership
+  -- is reachable too.
   SELECT 1 FROM pg_roles x
-   WHERE (x.rolname = current_user OR pg_has_role(current_user, x.oid, 'SET'))
+   WHERE (x.rolname = current_user OR pg_has_role(current_user, x.oid, 'MEMBER'))
      AND (pg_has_role(x.oid, owner, 'USAGE') OR pg_has_role(x.oid, owner, 'SET')
           -- ADMIN OPTION alone lets x grant itself the owner with SET or INHERIT
           OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = x.oid AND m.roleid = owner AND m.admin_option))) ORDER BY 1 LIMIT 10`, schema)
@@ -186,6 +194,9 @@ SELECT label FROM objs WHERE EXISTS (
 	// migrating run for a caller with no worker in front of it.
 	if inheritsSweep {
 		return fail("the runtime role %s has %s's privileges without SET ROLE; re-grant WITH INHERIT FALSE", r.App, r.Sweep)
+	}
+	if canGrantSweep {
+		return fail("the runtime role %s holds ADMIN OPTION on %s, so it can grant itself %s's privileges without SET ROLE; re-grant WITH INHERIT FALSE, SET TRUE, ADMIN FALSE", r.App, r.Sweep, r.Sweep)
 	}
 	if searchPath != schema && searchPath != schema+", pg_temp" {
 		return fail("the runtime connection's search_path is %s, not --schema %s; remove search_path from the role, database or URL settings", searchPath, schema)

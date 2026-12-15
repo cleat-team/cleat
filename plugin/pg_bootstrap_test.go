@@ -520,6 +520,10 @@ func TestPluginDatabasePreconditions(t *testing.T) {
 			f.exec("REVOKE " + f.roles.Sweep + " FROM " + f.roles.App)
 			f.exec("GRANT " + f.roles.Sweep + " TO " + f.roles.App + " WITH INHERIT FALSE, SET FALSE")
 		}, check: "runtime-membership", text: "WITH SET TRUE"},
+		{name: "ADMIN OPTION on sweep", setup: func(f *pluginDBFixture) {
+			f.exec("REVOKE " + f.roles.Sweep + " FROM " + f.roles.App)
+			f.exec("GRANT " + f.roles.Sweep + " TO " + f.roles.App + " WITH INHERIT FALSE, SET TRUE, ADMIN TRUE")
+		}, check: "runtime-membership", text: "ADMIN OPTION"},
 		{name: "owner is app", setup: func(f *pluginDBFixture) { f.exec("GRANT " + f.roles.App + " TO " + f.owner) }, as: func(f *pluginDBFixture) string { return f.roles.App }, check: "owner", text: "distinct owner"},
 		{name: "owner cannot SET sweep", setup: func(f *pluginDBFixture) { f.exec("REVOKE " + f.roles.Sweep + " FROM " + f.owner) },
 			check: "owner-sweep", text: "eventtriggers"},

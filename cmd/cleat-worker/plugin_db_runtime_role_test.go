@@ -93,6 +93,12 @@ func TestCheckPluginRuntimeRole(t *testing.T) {
 		// ADMIN OPTION alone on an owner role: the login could grant itself the membership.
 		{"ADMIN OPTION on a table owner", member + "; CREATE ROLE p4879_admown NOLOGIN; CREATE TABLE public.p4879_admowned (a int); ALTER TABLE public.p4879_admowned OWNER TO p4879_admown; GRANT p4879_admown TO " + app + " WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
 			"DROP TABLE public.p4879_admowned; DROP ROLE p4879_admown; " + unmember, false, roles, "public", "owns public.p4879_admowned", false},
+		// ADMIN OPTION on an intermediate role that reaches an owner: the login cannot SET it yet, but being a member with ADMIN OPTION lets it grant itself SET and act through it.
+		{"ADMIN OPTION on an intermediate role", member + "; CREATE ROLE p4879_admmid NOLOGIN; CREATE ROLE p4879_admown2 NOLOGIN; CREATE TABLE public.p4879_admowned2 (a int); ALTER TABLE public.p4879_admowned2 OWNER TO p4879_admown2; GRANT p4879_admown2 TO p4879_admmid WITH INHERIT TRUE, SET FALSE; GRANT p4879_admmid TO " + app + " WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
+			"DROP TABLE public.p4879_admowned2; DROP ROLE p4879_admmid; DROP ROLE p4879_admown2; " + unmember, false, roles, "public", "owns public.p4879_admowned2", false},
+		// ADMIN OPTION on the sweep role: an INHERIT FALSE grant plus ADMIN lets the login grant itself INHERIT and activate the sweep policy.
+		{"ADMIN OPTION on the sweep role", member + "; REVOKE " + sweep + " FROM " + app + "; GRANT " + sweep + " TO " + app + " WITH INHERIT FALSE, SET TRUE, ADMIN TRUE",
+			unmember, false, roles, "public", "ADMIN OPTION on " + sweep, false},
 		{"search_path not pinned", member, unmember, false, roles, "public", `search_path is "$user", public`, true},
 		// A role-level setting loses to the URL's pin, which is why the worker always appends it.
 		{"role search_path loses to the pin", member + "; ALTER ROLE " + app + " SET search_path = elsewhere", unmember + "; ALTER ROLE " + app + " RESET search_path", false, roles, "public", "", false},
