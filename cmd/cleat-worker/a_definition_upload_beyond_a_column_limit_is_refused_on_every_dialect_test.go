@@ -186,7 +186,13 @@ func TestAnUploadBeyondAColumnLimitIsRefusedOnEveryDialect(t *testing.T) {
 					if err != nil || got == nil {
 						t.Fatalf("GetWorkflowDef: %v, %v", got, err)
 					}
-					sent, back := decodeNumbers(t, r.raw), decodeNumbers(t, string(got.EntryPointSchemas["Run"].Result))
+					readBack := string(got.EntryPointSchemas["Run"].Result)
+					if readBack == r.raw {
+						// Stored verbatim (SQL Server keeps the text): identical bytes are
+						// the strongest round trip, and Go's decoder never has to read them.
+						return
+					}
+					sent, back := decodeNumbers(t, r.raw), decodeNumbers(t, readBack)
 					if m, ok := meant[r.label]; ok {
 						sent = map[string]any{"maximum": m}
 					}
