@@ -23,7 +23,9 @@
     "__cleat_fail",
     "__cleat_suspended",
     "__cleat_shims_off",
-    "__cleat_drain_done"
+    "__cleat_drain_done",
+    "__cleat_host_draining",
+    "__cleat_defer_body_begin"
   ],
   "bound": {
     "__cleat_call": "cleat_call",
