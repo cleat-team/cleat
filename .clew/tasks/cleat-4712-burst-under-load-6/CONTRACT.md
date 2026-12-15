@@ -1,0 +1,69 @@
+# Contract: cleat#4712 (measurement, loaded) — burst harm under load and with several workers
+
+The base is current `develop`. The PR targets `develop`. Sixth run after the redrafts `cleat-4712-burst-under-load`, `-2`, `-3`, `-4` and `-5`.
+
+## Contract revision (coordinator, 2026-12-15, round 4)
+
+Made after the plan_review impasse on run 5d3075ed (reviewer 1 PASS with SHOULD_FIX x3; reviewer 2 BLOCKER x2 + SHOULD_FIX x3):
+
+- **Create settlement.** Only explicitly understood pre-create failures are settled refusals (name the exact daemon error/exit cases in the plan and test each). A generic `Error response from daemon`, server or proxy error is ambiguous, not proof the create made nothing or settled: exit 3 (readiness stop, no PR merge) is preserved even when both inventories are empty. Add a test: a daemon error followed by a delayed create, alongside the existing conflict case.
+- **Run-owned fresh volume.** Every row creates its database volume with the run/row label before the container. Before attaching the volume, verify it is fresh and run-owned (its label matches this run/row and it was created by this run). A same-name pre-existing volume or mismatched labels is refused without mounting or removing it. Exercise a pre-existing same-name volume through the full entry point and assert the script neither mounts nor removes it; verify no data of another run can be altered.
+- **Cleanup deadline arithmetic.** Clamp every cleanup-loop sleep to `min(2, END − now − 1)`; state the clock resolution (`date +%s` truncation) and set the elapsed tolerance from it (e.g. `+ 2 s`) or use a sub-second clock helper for `allow`. Add a `stall` self-test case where the sleep is the last thing before `END`, not only a stalled `ps`.
+- **Reachable `stall` case.** Preconditions run under the cleanup/global `END` limit (the working choice), not `SETUP_LIMIT`. The fake reaches cleanup with about 27 s remaining after a successful setup, pre-seeds one labelled object so there is something to remove and report, and the test asserts the second inventory starts with a smaller allowance and exit 3 prints the unresolved handoff naming that object (`unresolved … containers=<that name>`).
+- **G0 sacrifice checkpoints.** Pre-register what leaves G0 before the first line is written: e.g. at T0+50 drop script mutations beyond S1–S3 and the `-race` run; at T0+60 drop the PG smoke and run the MS smoke first; list the fake-docker scenarios beyond the six mapped to a mandatory mutation or a contract finding as the first to cut. Alternatively state a G0 estimate with derivation, or declare G0 unprotected with a "no cell run" readiness stop on overrun.
+- **Instrument gate before verdicts.** A failed known-positive control makes both real arms `UNMEASURED` before any verdict row (B and M): no `harm_shown`, no shape support. Test failed KP with otherwise qualifying harm and possible-harm inputs.
+- **Merge criterion.** At least one real (non-smoke) measurement cell with both arms and paired controls must be measured before a PR merges; smoke rows do not count. If the time stop drops every real cell, leave the work partial/unmerged and record the time stop (readiness stop), never merge a harness-only results push.
+
+## Contract revision (coordinator, 2026-12-15, round 6)
+
+Made after the plan_review impasse on run e60d475c (reviewer 1 PASS with SHOULD_FIX x2 + 4 NITs; reviewer 2 BLOCKER + SHOULD_FIX + NIT):
+
+- **G0 real-Docker probe by the harness rules or omitted.** The G0 probe either runs through the harness's existing create settlement, volume ownership and cleanup paths (bounded creates with kill grace under the shared deadline, removals only from validated successful label inventories) or is omitted and the first real smoke verifies the Docker output formats. An ambiguous create keeps the readiness stop even if inventories are empty; no ad-hoc `create` ID removal or single 0/0 clean count.
+- **Pinned clean source for the binary.** Build from a pinned clean source snapshot, or check HEAD and the source inputs (including untracked build inputs) on both sides of compilation with generated prerequisites explicitly accounted for. `dirty` is path-scoped over the inputs that build the binary and script, with untracked files included (the note and rows file are outside it). Self-tests: editing the tracked note leaves `dirty=0`; an untracked `cmd/cleat-worker/x_test.go` makes `dirty=1`.
+- **Charged and gated fix step.** The diagnose/fix step's time covers the edit, `go vet`, and Stats and Mechanics green again; §5.3 charges diagnosis plus a stated fix allowance and tests the unsmoked-cell start rule with both. A fix not green by then is the "no cell run" readiness stop, never an unsmoked run on untested code.
+
+## Contract revision (coordinator, 2026-12-15, round 5)
+
+Made after the plan_review impasse on run bc5c8e17 (reviewer 1 PASS with 8 NITs; reviewer 2 BLOCKER + SHOULD_FIX x2):
+
+- **Cleanup targets only validated full IDs.** Partial or timed-out inventory output is kept only for the unresolved diagnostic and is never a removal target. Remove containers only by complete, validated full IDs returned by a successful run-label inventory; remove volumes only after a successful inventory and an ownership check. Add a fake that returns a truncated name matching a foreign object and verify no removal targets it.
+- **Known-positive loop consumes rows.** The KP SQL loop scans the aggregate on every iteration (`QueryRowContext(...).Scan(...)`) so the connection is released and the intended workload repeats; unexpected SQL errors are surfaced in the KP diagnostics.
+- **Observed interleaving for the M arm.** A multi-worker cell records the actual worker tick/pass intervals; observed interleaving is required before an M verdict counts toward shape support or merge eligibility. A zero-overlap case is covered by a test and does not qualify.
+
+## Scope decision (task owner, 2026-12-15, round 3): simplify the harness so it fits the 240-minute limit
+
+The round-2 plan grew to 1,737 lines (148 KB) — from 834 lines — mostly in a create-settlement / pending-ledger / reaper / multi-OUTDIR protocol. That machinery is cut; the measurement itself (arms, paired windows, statistics, p99 against the control spread) stays. Reuse the merged #5042 harness (`cmd/cleat-worker/tenant_scale_burst_test.go`) and its helpers rather than re-specifying them; the plan should be about a third smaller.
+
+**Cut from scope — not in the plan:** the reaper process, the pending/settled ledger across runs, `check_earlier`, and any continuation into a new OUTDIR after an unresolved create. Instead: one harness process; every `docker create`/`docker volume create` is a bounded subprocess (`timeout`, never killed) whose PIDs the cleanup waits for before its first inventory; cleanup is a bounded loop keyed on the run's container label (list by label, `docker rm -f -v`, verify two consecutive empty inventories after every create subprocess has exited), all under one absolute deadline passed down to reconciliation and recomputed before every call (including its kill grace); diagnostic read-back is budgeted ahead of the cleanup reserve. If removal cannot be verified by the deadline, the run exits non-zero, prints the unresolved label/names, and is a readiness stop (no PR merge); the next run uses its own OUTDIR and label and a leftover is found by its label. Remove `check_earlier` and the empty-ledger trap entirely: a failed precondition before the first create leaves nothing that blocks a retry in the same OUTDIR.
+
+**Statistical scope:** describe each N cell separately; cross-N harm growth may select a bound shape only when the offered QPS and window lengths are comparable, otherwise leave N-dependent bound shapes unsupported. Record a host-wide CPU reading per window (e.g. `parent_cpu_ms` against the window length plus a host reading such as `sysctl vm.loadavg` or `top -l 1 -n 0`, whichever resolves a window), make a high host CPU in a majority of T windows a `client_contended` input or an attribution `host_cpu_shared` that never supports a shape, and word every shape as "on a shared single host, upper bound"; `database` attribution does not exclude host CPU competition.
+
+**MSSQL rig:** use `mssqlHBRigWith(t, rigTenant, false)` as the merged measurement does (`tenant_scale_burst_test.go:178-182`); never drop an existing database on a name collision.
+
+## Files
+
+- New: `cmd/cleat-worker/tenant_scale_burst_under_load_test.go` (or a new harness file named for this measurement), `docs/design/idle-pass-burst-under-load.md` (new) and its rows file if kept, a skip-ledger fragment if the new test can skip in CI.
+- **Not**: `docs/design/idle-pass-burst-and-idle-cost-measured.md` and `cmd/cleat-worker/tenant_scale_burst_test.go` (PR #5042 merged them; read them as the starting point but do not edit them here — this measurement is new files only), production dispatch or idle-pass behaviour, `--idle-pass-period` defaults, the scheduler.
+
+## Behaviour
+
+- Nothing in production changes; the harness creates and removes its own ephemeral DB containers (loopback ephemeral ports, `docker rm -f -v` on every exit path, names from `$$` + `date +%s`, never `$RANDOM`) and leaves none behind.
+- Statistics: report p99 and the control spread, not only maxima; state the sample size and window for every row. A finding is measured harm outside the control spread, or an explicit statement that none was shown.
+- State the database load bounds (qps/memory) and keep them modest; never print a credential.
+- At least one real cell with both arms and paired controls must be measured before merge (round 4); the instrument gate applies before any verdict.
+
+## Safety
+
+- **This machine is shared.** Never run `go clean -cache`/`-modcache` or any prune; never delete files this task didn't create; check `/Users/Shared/localssd/rcownie/DISK-LOW` absent before heavy work.
+- Never touch the dogfood box, `clew-runner`, or any `ws1-*`/`ws-cleat-*`/`wt*` container; never read, print or copy a credential. Never mount or remove a volume this run did not create.
+
+## Review phases
+
+**Review phases read and think; they run nothing and check out nothing.** A reviewer checks the statistics against the rows, the control design, the settlement/volume/deadline rules and the instrument/merge gates, and that no production code changed.
+
+## Other
+
+- **`Refs #4712`** on its own line. READY, not a draft.
+- The body carries: rows/statistics/control; harness and rerun command; verdict; Deviations (or "none"); Not done.
+- **Time:** 240-minute limit. **Public wording** per CLAUDE.md rule 4. **Commits** end with the trailers, contiguous and last. **Merge is by the agent.**
+- Changelog: `no-changelog: measurement`.
