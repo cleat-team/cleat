@@ -1,0 +1,21 @@
+//go:build cgo && linux
+
+package engine
+
+// cleat#4426 measurement aid, copied to engine/zz_resident_daemon_pss_test.go by run.sh --build and never compiled by CI (this file ends in .txt).
+// It writes the residentheld fixture, built exactly as the real-wasmtime test builds it, to $RDPSS_WASM_OUT.
+
+import (
+	"os"
+	"testing"
+)
+
+func TestWriteResidentHeldProbeWasm(t *testing.T) {
+	out := os.Getenv("RDPSS_WASM_OUT")
+	if out == "" {
+		t.Skip("RDPSS_WASM_OUT is not set")
+	}
+	if err := os.WriteFile(out, buildFixtureWasmWithMemoryProbe(t, "residentheld"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
