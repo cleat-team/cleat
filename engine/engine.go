@@ -25,6 +25,9 @@ var DebugTiming = os.Getenv("CLEAT_DEBUG_TIMING") == "1"
 // Engine provides cleat execution semantics (Execute/Replay) on top of a
 // Runtime using a checkpoint/replay model.
 type Engine struct {
+	// quotaExemptRows: rows the engine wrote into this run's history that are not guest events: the seed (cleat#5050). Set at executor start, read on the flush path.
+	quotaExemptRows atomic.Int64
+
 	rt                  *Runtime
 	caller              ServiceCaller
 	fetcher             Fetcher
@@ -1142,6 +1145,11 @@ func WithWorkflowStartTime(ms int64) EngineOption {
 func (e *Engine) seedNowMs(replayHistory []EventRecord) int64 {
 	if e.workflowStartMs > 0 {
 		return e.workflowStartMs
+	}
+	// cleat#5050: a carry seed is written by the store when the run is created, with the PREDECESSOR's clock. It is not this run's first event, so the
+	// clock is anchored as it would be without it. Only a recognized seed is skipped: an operator's audit row at step 0 anchors the clock exactly as before.
+	if len(replayHistory) > 0 && isCarrySeed(replayHistory[0].EventType, replayHistory[0].Request) {
+		replayHistory = replayHistory[1:]
 	}
 	if len(replayHistory) > 0 && replayHistory[0].TimestampMs > 0 {
 		return replayHistory[0].TimestampMs

@@ -297,6 +297,7 @@ func (e *Engine) executeWithBackend(
 		originalInput: string(input),
 		eventCount:    e.initialEventCount,
 	}
+	session.bindCarriedWaits(replayHistory) // cleat#5050: this run's seed, if any; pure, no store
 	// A deferred tail on the NAMED results, not a branch at one kill site: every terminal error return of this function goes
 	// through it. It runs after every other deferred function registered below it (LIFO), and before the caller sees err.
 	defer session.flushUnflushedEvents(&err)
@@ -638,6 +639,7 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 		stepCallback:     e.stepCallback,
 		chainAnchor:      e.chainAnchor(),
 	}
+	session.bindCarriedWaits(replayHistory) // cleat#5050
 
 	execCtx, stepCancel := context.WithCancel(ctx)
 	session.stepCancel = stepCancel

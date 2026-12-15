@@ -278,6 +278,9 @@ type CompactedEvent struct {
 	// compacted history, which nothing else would notice: the record still reads as a settlement.
 	FirstRead    bool   `json:"fr,omitempty"`
 	PromiseError string `json:"prom_err,omitempty"`
+	// WaitDeadlineMs mirrors EventRecord.WaitDeadlineMs on a plugin_call (cleat#5050): the carried deadline a WaitForEvent's claim took. A compaction
+	// that dropped it would replay the claim as one that took nothing.
+	WaitDeadlineMs int64 `json:"wdl,omitempty"`
 	// UpdateInterruptsWait mirrors EventRecord.UpdateInterruptsWait on an update_received (cleat#4511). A compaction that dropped it would turn the pair it
 	// marks back into the ambiguous one on the first replay of a compacted history, and the update would be handed to no poll.
 	UpdateInterruptsWait bool `json:"uiw,omitempty"`
@@ -725,6 +728,7 @@ func extractCompactionStateFrom(prev *CompactionState, events []EventRecord) (*C
 			ce.PluginInput = ev.PluginInput
 			ce.PluginOutput = ev.PluginOutput
 			ce.PluginError = ev.PluginError
+			ce.WaitDeadlineMs = ev.WaitDeadlineMs
 		case EventTypeCreatePromise:
 			ce.PromiseName = ev.PromiseName
 			ce.PromiseID = ev.PromiseID
@@ -959,6 +963,7 @@ func buildFullHistoryFromCompaction(tail []EventRecord, cs *CompactionState) []E
 			rec.PluginInput = ce.PluginInput
 			rec.PluginOutput = ce.PluginOutput
 			rec.PluginError = ce.PluginError
+			rec.WaitDeadlineMs = ce.WaitDeadlineMs
 		case EventCodeCreatePromise:
 			rec.PromiseName = ce.PromiseName
 			rec.PromiseID = ce.PromiseID

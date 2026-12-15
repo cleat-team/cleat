@@ -517,7 +517,15 @@ func init() { registerStepSpec(&pluginCallStep) }
 func (s *execSession) PluginCall(ctx context.Context, m api.Module,
 	pluginName, functionName, inputJSON string,
 	responsePtr, responseMaxLen uint32) int64 {
-	args := stepArgs{s1: pluginName, s2: functionName, s3: inputJSON, outPtr: responsePtr, outMaxLen: responseMaxLen}
+	return s.pluginCallForWait(ctx, m, pluginName, functionName, inputJSON, responsePtr, responseMaxLen, 0)
+}
+
+// pluginCallForWait is PluginCall for a WaitForEvent's claim (cleat#5050): the same pluginCallStep and the same request, with the carried deadline the call
+// took (0 = none) written onto the plugin_call record as WaitDeadlineMs (stepArgs.i1, which pluginCallStep does not read). Identity and Role do not read it.
+func (s *execSession) pluginCallForWait(ctx context.Context, m api.Module,
+	pluginName, functionName, inputJSON string,
+	responsePtr, responseMaxLen uint32, stampMs int64) int64 {
+	args := stepArgs{s1: pluginName, s2: functionName, s3: inputJSON, outPtr: responsePtr, outMaxLen: responseMaxLen, i1: stampMs}
 	if s.isReplay {
 		// Only a replay can report a divergence, and a divergence names the live input by its size and a hash (redactedBody, cleat#4321), taken over the input with the
 		// function's secret-only fields redacted (see redactedLiveInput), so that it compares with the recorded input, which was recorded redacted the same way.
@@ -649,6 +657,9 @@ func (s *execSession) freshPluginCall(c *stepCtx) int64 {
 		PluginError:       inv.errStr,
 		Idempotent:        inv.policy.Idempotent,
 		SameValueOnReplay: inv.policy.SameValueOnReplay,
+	}
+	if c.args.i1 > 0 { // cleat#5050: the carried deadline a WaitForEvent's claim took
+		rec.WaitDeadlineMs = c.args.i1
 	}
 	c.Record(rec)
 

@@ -48,6 +48,8 @@ var eventDataFields = map[string]func(*EventRecord) *string{
 	"Message":          func(r *EventRecord) *string { return &r.Message },
 	"LogKV":            func(r *EventRecord) *string { return &r.LogKV },
 	"Caller":           func(r *EventRecord) *string { return &r.Caller },
+	// WaitDeadlinesOwed names a wait's plugin, function and signals and hashes its claim input (cleat#5050); nothing reads the egressed copy.
+	"WaitDeadlinesOwed": func(r *EventRecord) *string { return &r.WaitDeadlinesOwed },
 }
 
 // RedactEventRecordForEgress returns a copy of rec with every data-bearing

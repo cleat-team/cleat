@@ -639,7 +639,7 @@ func (e *Engine) flushEventUngated(ctx context.Context, workflowID string, rec E
 		if err := tx.QueryRowContext(ctx, `SELECT event_count FROM workflow_instances WHERE id = $1`, workflowID).Scan(&currentCount); err != nil {
 			return fmt.Errorf("flush event (quota): %w", err)
 		}
-		if currentCount >= e.maxQuotaEvents {
+		if currentCount-int(e.quotaExemptRows.Load()) >= e.maxQuotaEvents { // cleat#5050: the seed row is the engine's, not the guest's
 			return fmt.Errorf("flush event: %w (max %d)", ErrEventQuotaExceeded, e.maxQuotaEvents)
 		}
 		res, err := tx.ExecContext(ctx, insertEventSQL, workflowID, rec.Step, rec.EventType,
