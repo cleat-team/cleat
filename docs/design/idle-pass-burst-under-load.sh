@@ -2,11 +2,11 @@
 # cleat#4712, the burst under load: starts ONE database container for one dialect, runs
 # TestTenantScaleBurstUnderLoad{Postgres,SQLServer} against it, and removes everything it made.
 #
-#   test ! -e /Users/Shared/localssd/rcownie/DISK-LOW && make wasmtime-archive      # once per checkout
+#   test ! -e "$ULOAD_DISK_MARKER" && make wasmtime-archive      # once per checkout
 #   docs/design/idle-pass-burst-under-load.sh pg|ms <outdir> [ULOAD_<NAME>=value ...]
 #
 # Needs a Docker daemon and a prepared wasmtime library. The shared host's low-disk marker
-# ($ULOAD_DISK_MARKER, default /Users/Shared/localssd/rcownie/DISK-LOW) is checked FIRST, always: if it exists
+# ($ULOAD_DISK_MARKER, which defaults to that host's marker path) is checked FIRST, always: if it exists
 # the script exits 1 before any build or Docker call. Only ULOAD_<NAME>=value settings are accepted; anything
 # else is refused, so a caller cannot point the measurement at another server. ULOAD_ALLOW_DIRTY=1 lets a run
 # proceed on a dirty source tree or a script that differs from the committed one; the rows then say dirty=1.
@@ -33,11 +33,12 @@
 #
 # Provenance fails closed. The test binary is compiled ONCE (`go test -c`) and then run, so what is measured is
 # what was fingerprinted. The fingerprint is HEAD, the porcelain status, a hash of the content of every
-# build input (`git diff HEAD` plus the bytes of every untracked file, outside docs/), the identity of the
+# build input (`git diff HEAD` plus the bytes of every untracked file, outside docs/), the content hash of every file in the
 # generated .wasmtime directory, and the blob hash of this script against HEAD's. It is read before the compile,
 # after it and after the run, and every read's exit status is checked: a read that fails is UNMEASURED (exit 2),
 # never an empty fingerprint. The index-flag refusal (assume-unchanged / skip-worktree) runs before and after.
-# Residual: an edit made and reverted entirely inside the compile window is not seen.
+# Residual: an edit made and reverted entirely inside the compile window is not seen, and the wrapper signals
+# one pid, so a TERM during the compile may leave compiler children running for a short time.
 #
 # Exit 0 measured and clean; 1 the measurement failed; 2 a precondition could not be established (usage,
 # provenance); 3 cleanup could not be verified or a create was ambiguous (a readiness stop: the run label is
@@ -103,7 +104,11 @@ run_bounded() {
     sleep "$secs" & sp=$!; [ $stop -eq 1 ] && kill "$sp" 2>/dev/null; wait "$sp"; [ $stop -eq 1 ] && exit 0; kill -TERM "$p" 2>/dev/null
     sleep 2 & sp=$!; [ $stop -eq 1 ] && kill "$sp" 2>/dev/null; wait "$sp"; [ $stop -eq 1 ] && exit 0; kill -KILL "$p" 2>/dev/null ) & local w=$!
   [ "$intr" = 1 ] && [ "$GOT_SIG" -eq 1 ] && kill -TERM "$p" 2>/dev/null
-  while kill -0 "$p" 2>/dev/null; do wait "$p"; r=$?; done
+  # Always collect the status once: bash reaps a child that has already exited, so a `kill -0` guard before the
+  # first wait would skip it and report 0 for a fast failure. Wait again only when the wait itself was
+  # interrupted by a trapped signal (status > 128 with the child still alive).
+  wait "$p"; r=$?
+  while [ "$r" -gt 128 ] && kill -0 "$p" 2>/dev/null; do wait "$p"; r=$?; done
   CUR_P=; INTR=0
   kill -TERM "$w" 2>/dev/null; wait "$w" 2>/dev/null
   return $r
@@ -141,9 +146,9 @@ cleanup() {
         done
       fi
     else
+      # the inventory failed or had no budget: nothing is removed, because no validated id came from a
+      # successful label inventory; the run ends unresolved and the label is handed off
       empty=0
-      # the read failed or had no budget: the one container this run created is known by its full id
-      [ -n "$CID" ] && rm_one "$CID"
     fi
     s=$(( END - $(date +%s) - 1 )); [ "$s" -gt 2 ] && s=2
     [ "$s" -ge 1 ] && sleep "$s"
@@ -157,8 +162,10 @@ cleanup() {
     if [ "$l" -ge 1 ] && vols=$(run_bounded "$l" docker volume ls -q --filter "label=$LABEL" 2>/dev/null); then
       if printf '%s\n' "$vols" | grep -qx "$VNAME"; then
         l=$(left "$DLIM")
-        lab=$(run_bounded "$(( l > 0 ? l : 1 ))" docker volume inspect -f '{{index .Labels "cleat4712ul"}}' "$VNAME" 2>/dev/null)
-        if [ "$lab" = "$RUN" ]; then l=$(left "$DLIM"); [ "$l" -ge 1 ] && run_bounded "$l" docker volume rm -f "$VNAME" >/dev/null 2>&1; fi
+        # the ownership read must succeed within the remaining allowance before anything is removed by name
+        if [ "$l" -ge 1 ] && lab=$(run_bounded "$l" docker volume inspect -f '{{index .Labels "cleat4712ul"}}' "$VNAME" 2>/dev/null) && [ "$lab" = "$RUN" ]; then
+          l=$(left "$DLIM"); [ "$l" -ge 1 ] && run_bounded "$l" docker volume rm -f "$VNAME" >/dev/null 2>&1
+        fi
         l=$(left "$DLIM")
         if [ "$l" -ge 1 ] && vols=$(run_bounded "$l" docker volume ls -q --filter "label=$LABEL" 2>/dev/null) && ! printf '%s\n' "$vols" | grep -qx "$VNAME"; then :
         else unresolved=1; echo "UNRESOLVED: volume $VNAME" >&2; fi
@@ -201,8 +208,8 @@ fp() { # one line: head, status hash, build-input content hash, generated-input 
   while IFS= read -r -d '' f; do shasum -- "$f" >>"$TMP/fp.hashes" || return 1; done <"$TMP/fp.untr"
   ct=$(cat "$TMP/fp.diff" "$TMP/fp.hashes" | shasum | cut -c1-12) || return 1
   if [ -d .wasmtime ]; then
-    find .wasmtime -type f -print0 >"$TMP/fp.wt" || return 1
-    wt=$(xargs -0 stat -f '%N %z %m' <"$TMP/fp.wt" | shasum | cut -c1-12) || return 1
+    find .wasmtime -type f -print0 | sort -z >"$TMP/fp.wt" || return 1
+    wt=$(xargs -0 shasum <"$TMP/fp.wt" | shasum | cut -c1-12) || return 1
   else wt=none; fi
   sb=$(git hash-object "$SELF_REL") || return 1
   echo "head=$h status=$(printf '%s' "$st" | shasum | cut -c1-12) content=$ct generated=$wt script=${sb:0:12} dirty_paths=$(printf '%s' "$st" | grep -c .)"
@@ -300,7 +307,7 @@ esac
 # ---- the test: exactly one database DSN, the one for this run's container ----
 run_test() {
   cd "$ROOT/cmd/cleat-worker" || exit 126
-  exec env -u CLEAT_TEST_POSTGRES -u CLEAT_TEST_MYSQL -u CLEAT_TEST_MSSQL ${ENV_SETTINGS[@]+"${ENV_SETTINGS[@]}"} \
+  exec env -u CLEAT_TEST_DB -u CLEAT_TEST_POSTGRES -u CLEAT_TEST_MYSQL -u CLEAT_TEST_MSSQL ${ENV_SETTINGS[@]+"${ENV_SETTINGS[@]}"} \
     "$DSN_ENV" ULOAD_OUT="$TMP/rows.txt" ULOAD_RUN="${dialect}-$RUN" \
     "$TMP/t.test" -test.run "^$TESTRUN\$" -test.count=1 -test.v -test.timeout 150m
 }

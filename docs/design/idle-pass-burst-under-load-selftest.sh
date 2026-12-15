@@ -47,7 +47,8 @@ case "$1" in
     esac; exit 0 ;;
   volume)
     case "$2" in
-      inspect) [ "$mode" = volinspectfail ] && exit 1; [ "$mode" = foreignvol ] && { echo someone-else; exit 0; }; run_of; exit 0 ;;
+      inspect) if [ "$mode" = lateinspectfail ]; then n=$(cat "$S/vicalls" 2>/dev/null || echo 0); echo $((n+1)) >"$S/vicalls"; [ "$n" -ge 1 ] && { run_of; exit 1; }; fi
+               [ "$mode" = volinspectfail ] && exit 1; [ "$mode" = foreignvol ] && { echo someone-else; exit 0; }; run_of; exit 0 ;;
       ls) volpresent && echo "$VOLV"; exit 0 ;;
       rm) touch "$S/volrm" "$S/volgone"; exit 0 ;;
     esac ;;
@@ -56,7 +57,8 @@ case "$1" in
       *"filter volume="*) present && echo "$CIDV"; [ "$mode" = sharedvol ] && echo "$GHOST"; exit 0 ;;
       *"--format"*) [ "$mode" = stallps ] && { echo $$ >>"$S/sleeppids"; exec sleep 30; }
                     present && echo fake-container; [ -e "$S/ghost_t" ] && [ ! -e "$S/ghostgone" ] && echo ghost-container; exit 0 ;;
-      *"filter label="*) [ "$mode" = stallps ] && { echo $$ >>"$S/sleeppids"; exec sleep 30; }
+      *"filter label="*) [ "$mode" = psfail ] && exit 1
+                    [ "$mode" = stallps ] && { echo $$ >>"$S/sleeppids"; exec sleep 30; }
                     present && echo "$CIDV"
                     if [ -e "$S/ghost_t" ] && [ ! -e "$S/ghostgone" ] && [ "$(date +%s)" -ge $(( $(cat "$S/ghost_t") + ${FAKE_GHOST_DELAY:-2} )) ]; then echo "$GHOST"; fi
                     exit 0 ;;
@@ -66,7 +68,7 @@ case "$1" in
   exec) exit 0 ;;
   logs) echo "now ready for client connections"; exit 0 ;;
   rm) id=${@: -1}
-      if [ "$id" = "$CIDV" ]; then [ "$mode" = rmfail ] && exit 1; touch "$S/removed"; case " $A " in *" -v "*) touch "$S/volgone" ;; esac; fi
+      if [ "$id" = "$CIDV" ]; then [ "$mode" = rmfail ] && exit 1; touch "$S/removed"; case " $A " in *" -v "*) [[ "$mode" = lateinspectfail ]] || touch "$S/volgone" ;; esac; fi
       [ "$id" = "$GHOST" ] && touch "$S/ghostgone"; exit 0 ;;
 esac
 exit 0
@@ -162,8 +164,18 @@ chk "stalled inventory: no stalled child survives" "$(dead "$W/st/sleeppids")" d
 chk "stalled create: exit 3 within its limit" "$(ULOAD_CREATE_LIMIT=2 ULOAD_CLEANUP_LIMIT=8 run stallcreate)" 3
 chk "stalled create: elapsed bounded" "$(elapsed_le 30)" ok
 chk "stalled create: the create client is dead at handoff" "$(dead "$W/st/create_pid")" dead
-chk "cleanup with no read budget still removes the container by its id" "$(ULOAD_DOCKER_LIMIT=10 ULOAD_CLEANUP_LIMIT=12 run normal >/dev/null; yn "$(nlog "^rm -f -v $CIDV")")" yes
-chk "a removal that fails: exit 3" "$(ULOAD_CLEANUP_LIMIT=6 run rmfail)" 3
+chk "cleanup with no read budget removes nothing by the create id and hands off (exit 3)" "$(ULOAD_DOCKER_LIMIT=10 ULOAD_CLEANUP_LIMIT=12 run normal)" 3
+chk "no read budget: no removal by the create response's id" "$(nlog '^rm ')" 0
+chk "no read budget: the label is handed off" "$(yn "$(grep -c 'UNRESOLVED: label cleat4712ul=' "$W/stderr")")" yes
+chk "an inventory that exits 1 at once with empty output is not an empty inventory (exit 3)" "$(ULOAD_CLEANUP_LIMIT=30 run psfail)" 3
+chk "a failed inventory: nothing is removed by id" "$(nlog '^rm ')" 0
+chk "a failed volume ownership read that prints the expected label: exit 3" "$(ULOAD_CLEANUP_LIMIT=30 run lateinspectfail)" 3
+chk "a failed ownership read: no volume is removed by name" "$(nlog '^volume rm')" 0
+chk "run_bounded returns the status of a child that exited before the first wait (widened window, 7)" "$(
+  src=$(sed -n '/^run_bounded() {/,/^}/p' "$SRC" | sed 's/^  \[ "\$intr" = 1 \] && \[ "\$GOT_SIG" -eq 1 \]/  sleep 0.3; &/')
+  [ "$(printf '%s\n' "$src" | grep -c 'sleep 0.3')" = 1 ] || { echo no-widen; exit 0; }
+  CUR_P=; INTR=0; GOT_SIG=0; eval "$src"; run_bounded 5 sh -c 'exit 7'; echo $?)" 7
+chk "a removal that fails: exit 3" "$(ULOAD_CLEANUP_LIMIT=30 run rmfail)" 3
 chk "a removal that fails: says the container may remain" "$(grep -c 'container may remain' "$W/stderr")" 1
 # --- signals
 chk "TERM during a create: exit 3 (the unverified attachment is handed off)" "$(run_sig slowcreate create_started)" 3

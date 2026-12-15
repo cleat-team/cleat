@@ -66,17 +66,25 @@ pool of its own. Neither is two worker processes.
 generator) answers the load slower than the windows that have something running: PostgreSQL N=1,000 control p50 1.19 to
 1.25 ms against B 0.37 to 0.40 ms and M 0.27 to 0.35 ms (round 0: control p99 5,198 µs against B 2,116 and M 1,665), SQL
 Server control p50 0.96 to 1.06 ms against B 0.33 to 0.36 ms. An idle host wakes slowly. So a burst arm reads better than
-the idle control by an amount that is not the burst's doing. That bias favours "no harm" against the idle control, which
-is why S is the fairer baseline, and it bears on how to read the PostgreSQL N=10,000 rows: the +184 ms against the idle
+the idle control by an amount that is not the burst's doing. That bias favours "no harm" against the idle control. S is
+not neutral either: S p50 is 0.84 ms (PostgreSQL N=1,000) and 0.86 ms (SQL Server) against B 0.37 to 0.40 and 0.33 to
+0.36 ms, and the burst's p99 already reads below S (-201 µs and -31 µs), so neither baseline holds database warmth
+constant, and the rows do not show S to be the fairer one. It bears on how to read the PostgreSQL N=10,000 rows: the +184 ms against the idle
 control there compares windows that differ for reasons other than the burst.
 
 **What the instrument could and could not have shown.** `harm_shown` needs every burst window's p99 above every baseline
-window's and the pooled gap above the baseline spread, with 6 windows a side. The spread is the smallest effect it can
-show: at N=1,000 that is about 0.1 to 0.3 ms against S (109 µs PostgreSQL, 285 µs SQL Server) and 0.7 to 1.2 ms against
-the idle control, so a burst that added more than that to every window's p99 would have been shown, and one that added
-less could not be excluded. At PostgreSQL N=10,000 in this run the spread is 35 ms against S and 420 ms against the idle
+window's and the pooled gap above the baseline spread, with 6 windows a side. The spread is a decision threshold, not a
+guarantee: the smallest effect that could have been shown is **at least the spread, and larger by the warming offset**
+above (the burst arms read lower for reasons other than the burst, and an effect has to overcome that offset as well as
+clear the spread in the pooled percentile and pass the attribution gates). The spread at N=1,000 is about 0.1 to 0.3 ms
+against S (109 µs PostgreSQL, 285 µs SQL Server) and 0.7 to 1.2 ms against the idle control, so an effect well above
+those could have been shown, and one below them plus the offset could not be excluded. At PostgreSQL N=10,000 in this run the spread is 35 ms against S and 420 ms against the idle
 control, so a 1 to 10 ms effect there could not have been shown at all. The known-positive (a p99 of 0.2 to 4.4 s) shows
 only that a gross effect is detected. Windows are 10 s and the sample is 5 to 6 per side.
+
+Coverage limit of the runner: it signals one pid, so a TERM during the `go test -c` compile may leave compiler children
+running for a short time. Cleanup of the container and volume is unaffected. The generated `.wasmtime` files are
+fingerprinted by content hash; an edit made and reverted entirely inside the compile window is not seen.
 
 ## Limits (all upper bounds on a shared single host)
 
@@ -100,12 +108,12 @@ process; genuinely separate worker processes; a database on a separate host.
 
 ## Rerun
 
-    test ! -e /Users/Shared/localssd/rcownie/DISK-LOW && make wasmtime-archive     # once per checkout
+    test ! -e "$ULOAD_DISK_MARKER" && make wasmtime-archive     # once per checkout
     docs/design/idle-pass-burst-under-load.sh pg <outdir> ULOAD_N=1000,10000 ULOAD_ROUNDS=6
     docs/design/idle-pass-burst-under-load.sh ms <outdir> ULOAD_N=1000 ULOAD_ROUNDS=6 ULOAD_MS_MEM_MB=9000 ULOAD_MS_DOCKER_MEM=10g ULOAD_MS_CPUS=6
 
 The script refuses to start, before any build or Docker call, while the shared host's low-disk marker
-(`$ULOAD_DISK_MARKER`, default `/Users/Shared/localssd/rcownie/DISK-LOW`) exists. Unit tests:
+(`$ULOAD_DISK_MARKER`, which defaults to the shared host's low-disk marker path) exists. Unit tests:
 `go test -tags tenantscale -run '^TestULoad' ./cmd/cleat-worker/`. No CI job passes the `tenantscale` tag (the whole
 measurement suite sits behind it), so neither the harness nor its unit tests are compiled or run by CI; run them with
 that command. Runner self-test, with no daemon: `bash docs/design/idle-pass-burst-under-load-selftest.sh`.
@@ -141,3 +149,5 @@ carried 1,334 logins and was dropped with its baseline, leaving 5 pairs).
   report).
 * Replicates of any cell; more than 6 rounds; windows longer than 10 s.
 * A load generator or workers in separate processes, and a database on a separate host.
+
+The self-test and mutation transcript for this revision is `idle-pass-burst-under-load.selftest-transcript.txt` (91 PASS; each of two mutants of the changed code fails the case written for it).

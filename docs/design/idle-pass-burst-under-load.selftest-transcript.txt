@@ -1,0 +1,101 @@
+# self-test of idle-pass-burst-under-load.sh, round 3 fix, 2026-12-15T20:35:15Z
+PASS normal exits 0
+PASS unrelated .bak survives
+PASS credential redacted in published rows+log
+PASS provenance row: dirty=0, final=ok, the image id
+PASS the test saw exactly one DSN variable
+PASS create used the image ID, not the tag
+PASS create did not name the mutable tag
+PASS create uses an anonymous labelled volume mount (no named volume)
+PASS no named volume was created
+PASS start came after both volume checks
+PASS the verified container was removed with -v
+PASS no private temp dir left
+PASS disk marker present: exit 1
+PASS disk marker present: no docker or go call
+PASS override of the DSN refused (exit 2)
+PASS override: docker never called
+PASS ULOAD_OUT override refused (exit 2)
+PASS foreignvol: exit 3 (unresolved handoff)
+PASS foreignvol: the container is never started
+PASS foreignvol: the container is removed WITHOUT -v
+PASS foreignvol: -v is never issued
+PASS foreignvol: no volume is removed
+PASS foreignvol: the volume is named in the handoff
+PASS sharedvol: exit 3 (unresolved handoff)
+PASS sharedvol: the container is never started
+PASS sharedvol: the container is removed WITHOUT -v
+PASS sharedvol: -v is never issued
+PASS sharedvol: no volume is removed
+PASS sharedvol: the volume is named in the handoff
+PASS volinspectfail: exit 3 (unresolved handoff)
+PASS volinspectfail: the container is never started
+PASS volinspectfail: the container is removed WITHOUT -v
+PASS volinspectfail: -v is never issued
+PASS volinspectfail: no volume is removed
+PASS volinspectfail: the volume is named in the handoff
+PASS twomounts: exit 3 (unresolved handoff)
+PASS twomounts: the container is never started
+PASS twomounts: the container is removed WITHOUT -v
+PASS twomounts: -v is never issued
+PASS twomounts: no volume is removed
+PASS docker create failure exits 3 with empty inventories
+PASS ambiguous create: nothing removed with -v
+PASS a create that fails then appears: exit 3
+PASS the delayed container is named
+PASS a container visible at the first inventory is removed without -v
+PASS a tag retargeted after inspection does not change the create argument
+PASS stalled inventory: exit 3
+PASS stalled inventory: elapsed within the cleanup limit plus reserve
+PASS stalled inventory: the label is printed
+PASS stalled inventory: no stalled child survives
+PASS stalled create: exit 3 within its limit
+PASS stalled create: elapsed bounded
+PASS stalled create: the create client is dead at handoff
+PASS cleanup with no read budget removes nothing by the create id and hands off (exit 3)
+PASS no read budget: no removal by the create response's id
+PASS no read budget: the label is handed off
+PASS an inventory that exits 1 at once with empty output is not an empty inventory (exit 3)
+PASS a failed inventory: nothing is removed by id
+PASS a failed volume ownership read that prints the expected label: exit 3
+PASS a failed ownership read: no volume is removed by name
+PASS run_bounded returns the status of a child that exited before the first wait (widened window, 7)
+PASS a removal that fails: exit 3
+PASS a removal that fails: says the container may remain
+PASS TERM during a create: exit 3 (the unverified attachment is handed off)
+PASS TERM during a create: the create client had finished and is dead
+PASS TERM during a create: the container is removed without -v
+PASS TERM during a create: nothing was started
+PASS TERM during the test: exit 1
+PASS TERM during the test: the test process is dead
+PASS TERM during the test: prompt (elapsed)
+PASS TERM during the test: the verified container is removed with -v
+PASS build failure: exit 1, no docker call
+PASS source edited during the compile: exit 1, no docker call
+PASS source edited during the run: exit 1
+PASS source edited during the run: said so
+PASS failed final git read: exit 2 (UNMEASURED), not clean
+PASS failed final git read: said UNMEASURED
+PASS failed final git read: the provenance row says final=UNMEASURED
+PASS an unreadable script blob after the run (every other read fine): exit 2
+PASS an unreadable script blob: the provenance row says final=UNMEASURED
+PASS dirty tree refused (exit 2)
+PASS dirty tree allowed with ULOAD_ALLOW_DIRTY=1 (exit 0)
+PASS dirty recorded
+PASS an edit to an already-dirty file during the run (same status, different bytes): exit 1
+PASS a script that differs from the committed one is refused (exit 2)
+PASS the script differing is recorded as dirty when allowed
+PASS assume-unchanged source refused (exit 2)
+PASS assume-unchanged: the file was not touched
+PASS a symlink planted at the destination: exit 1
+PASS the symlink's target was not written through
+PASS nothing is announced as published after a refusal
+exit=0
+
+# mutant m1: run_bounded with the old kill -0-guarded wait loop (expected: red)
+FAIL run_bounded returns the status of a child that exited before the first wait (widened window, 7): got '0' want '7'
+exit=1
+# mutant m2: volume ownership read unchecked, 1-second floor restored (expected: red)
+FAIL a failed volume ownership read that prints the expected label: exit 3: got '0' want '3'
+FAIL a failed ownership read: no volume is removed by name: got '1' want '0'
+exit=1
