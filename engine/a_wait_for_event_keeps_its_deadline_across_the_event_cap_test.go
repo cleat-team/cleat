@@ -278,3 +278,48 @@ func TestTheCarryFieldsAreInTheChecksumOnlyWhenSet(t *testing.T) {
 		t.Fatal("a continuation's owed list is not in its checksum")
 	}
 }
+
+// E1(a): the whole chain in one process. P reaches its event cap inside a WaitForEvent and continues as new; S is seeded from what P ACTUALLY wrote (not a
+// hand-built entry) and replays the same guest. Before this change S's window restarted, so it was still waiting at P's original deadline and past it.
+func TestAWaitSpanningTheEventCapTimesOutAtItsOriginalDeadline(t *testing.T) {
+	var attempts atomic.Int64
+	db := newMockDBForPostgres(t, []mockRowsResult{{match: "event_count", data: [][]driverValue{{int64(100)}}}},
+		[]mockExecResult{{match: "INSERT INTO event_history", affected: 1, sideEffect: func(_ *[]mockRowsResult, _ *[]mockExecResult) { attempts.Add(1) }}})
+	defer db.Close()
+	pr := NewPluginRegistry()
+	if err := pr.Register("webhook-ingest", "await_webhook", (&eventClaimCounter{}).call); err != nil {
+		t.Fatal(err)
+	}
+	const timeout = int64(900_000)
+	n0 := time.Now().UnixMilli()
+	p := &execSession{
+		engine: NewEngine(nil, &mockCaller{}, WithDB(db), WithWorkflowID("wf-e1"), WithMaxQuotaEvents(50), WithWorkflowStore(&stubWorkflowStore{}),
+			WithFlushRetryWindow(time.Second), WithPluginRegistry(pr)),
+		workflowID: "wf-e1", nowMs: n0, originalInput: `{}`,
+		deferrals: map[string]string{}, queryState: map[string]string{},
+	}
+	waitOnce(p, timeout)
+	if p.suspendErr == nil {
+		t.Fatal("P did not continue as new")
+	}
+	D := n0 + timeout
+	seed := continueAsNewSeed(context.Background(), nil, "wf-e1", p.history)
+	if len(seed) != 1 {
+		t.Fatalf("P wrote no seed for its successor: %+v", p.history)
+	}
+
+	// S starts a little later than P began (its own window would end at start + 900 s, after D) and reaches the same wait.
+	for _, tc := range []struct {
+		name      string
+		at        int64
+		wantTimed bool
+	}{{"before D", D - 1, false}, {"at D", D, true}, {"after D", D + 1_000, true}} {
+		var clock atomic.Int64
+		clock.Store(tc.at)
+		s := seededWaitSession(t, &eventClaimCounter{}, &clock, seed)
+		msg, failed := waitOnce(s, timeout)
+		if failed != tc.wantTimed {
+			t.Errorf("%s: timed out = %v (%q), want %v", tc.name, failed, msg, tc.wantTimed)
+		}
+	}
+}

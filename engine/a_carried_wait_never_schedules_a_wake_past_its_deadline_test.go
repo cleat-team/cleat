@@ -247,3 +247,31 @@ func TestTheFlushQuotaDoesNotCountTheSeedRow(t *testing.T) {
 		t.Fatalf("a seeded run's first guest write was refused (inserts=%d err=%v): its continuation would meet the same refusal at the deadline", n, err)
 	}
 }
+
+// T5 (d): a wait that yields to an update handler keeps the path it registered with. The handler advances the frontier past the wait's start; at the cap the
+// wait owes the count captured at its first registration, paired with the digest of the SAME prefix, never the count at the cap.
+func TestAYieldedWaitOwesThePathItRegisteredWith(t *testing.T) {
+	const D = int64(1_900_000_000_000)
+	var clock atomic.Int64
+	clock.Store(D - 100_000)
+	s := seededWaitSession(t, &eventClaimCounter{}, &clock, nil)
+	first := EventRecord{Step: 0, EventType: EventTypeCall, Service: "svc", Op: "a", Request: `{}`, Response: `{}`}
+	s.history = append(s.history, first)
+	s.stepCount = 1
+	w := s.beginWaitForEvent("webhook-ingest", "await_webhook", "{}", waitTestSignals, 900_000, 0)
+	if w.startStep != 1 || w.PathLen != 1 {
+		t.Fatalf("registered at startStep %d with path_len %d, want 1 and 1", w.startStep, w.PathLen)
+	}
+	s.endWaitForEvent(w, packDurableCallResult(0, callErrorUpdatePending, 0))
+	// The handler runs: it records two calls, so the frontier is now 3 and a count taken here would be 3.
+	s.history = append(s.history, EventRecord{Step: 1, EventType: EventTypeCall, Service: "svc", Op: "h1"}, EventRecord{Step: 2, EventType: EventTypeCall, Service: "svc", Op: "h2"})
+	s.stepCount = 3
+	got, ok := parseWaitDeadlineCarry(s.waitDeadlinesToOwe())
+	if !ok || len(got) != 1 {
+		t.Fatalf("owed = %+v", got)
+	}
+	if got[0].PathLen != 1 || got[0].PathSHA256 != waitPathDigest(s.history[:1]) {
+		t.Fatalf("owed path_len %d digest %s, want 1 and the digest of the first record alone (%s); a count of %d would be the frontier at the cap",
+			got[0].PathLen, got[0].PathSHA256[:8], waitPathDigest(s.history[:1])[:8], s.visibleAtFrontier())
+	}
+}
