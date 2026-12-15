@@ -705,7 +705,7 @@ A defer body can make a call that the host answers with a suspension: a durable 
 
 **Why (read from the code at `6bb0c9b5`).**
 
-- **R1, stop.** Continuing records the later bodies' calls behind a wait the suspending body has not finished, and runs an older body's cleanup while a newer one is still mid-wait. That breaks LIFO: a defer releases what the one registered before it acquired. What the wake does with those calls depends on the wait. For an await on a child, which records a pending row, the cleat#4537 test (`engine/a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go`, a **Python** component) measured the calls running again on the wake. That is evidence for the **mechanism**, not a measurement of this fixture. **A sleep records no event** (`DurableSleep` is served by the clock on replay), so that test does not predict the sleep case. **For the sleep case, the wake is UNMEASURED here until the Rust measurement lands** (`cleat-4183-c-rust-guest-drain`, recorded by `cleat-4183-g-record-measured-conformance`).
+- **R1, stop.** Continuing records the later bodies' calls behind a wait the suspending body has not finished, and runs an older body's cleanup while a newer one is still mid-wait. That breaks LIFO: a defer releases what the one registered before it acquired. What the wake does with those calls depends on the wait. For an await on a child, which records a pending row, the cleat#4537 test (`engine/a_pending_child_row_with_a_guest_drain_behind_it_on_a_real_run_test.go`, a **Python** component) measured the calls running again on the wake. That is evidence for the **mechanism**, not a measurement of this fixture. **A sleep records no event** (`DurableSleep` is served by the clock on replay), so that test does not predict the sleep case. **The sleep case was MEASURED in Rust before [#5046](https://github.com/cleat-team/cleat/pull/5046).** During G1, `older` reached the host while NEWER was suspended on the sleep. On the wake (G2), the segment returned `{"result":"done"}` with no calls reaching the host. `newer_after` was lost and `older` did not reach the host again. [Unchanged-SDK run at `d082e736`, 2026-12-14](https://github.com/cleat-team/cleat/pull/5046#issuecomment-7745388629).
 - **R2, continue.** Stopping consumed cleanup that nothing would run, because the table had already been taken (IMPROVEMENT-PLAN 3.81). The drain runs under the bounded defer budget (`runGuestDefersAfterSuspend` and `AfterKill`, `DefaultWasmtimeDeferBudget`), so continuing spends more of a budget that is already bounded, not an unbounded one.
 - Python (`run_deferred(propagate_suspend=…)`) and C# (`DeferTable.Drain(propagateSuspend)`) already had this split.
 
@@ -721,29 +721,28 @@ A defer body can make a call that the host answers with a suspension: a durable 
 **The holding tests.** Each SDK's conformance is held by a test whose name contains `DeferSuspensionRule`; `go test -list DeferSuspensionRule ./engine/ ./tests/typescript/ ./tests/csharp/` lists them. The fixture registers OLDER, then NEWER (`newer_before`, a durable sleep of 60000 ms, `newer_after`), calls `work/body`, and returns `{"result":"done"}`. Arm H is a host drain (a defer segment, empty history), arm G1 a guest drain in the first segment, arm G2 the wake. The want-lists are the `deferSuspensionWant*` variables in `engine/defer_suspension_rule_test.go`.
 
 <!-- defer-suspension-conformance:begin -->
-**When the rule was written (READ from the code at `6bb0c9b5`), for a suspension by a durable sleep, the only suspension the fixture exercises:**
+**MEASURED, for a suspension by a durable sleep, the only suspension the fixture exercises.**
 
-| SDK | guest drain, after the workflow body returned (R1: stop) | host drain (R2: continue) |
+The guest column gives the first segment (G1), then the wake (G2). The host column gives the defer segment (H).
+
+| SDK and unchanged-SDK measurement | Guest drain after the workflow body returned (R1) | Host drain (R2) |
 |---|---|---|
-| Go | stopped ✓ | stopped; later bodies lost ✗ |
-| Java | stopped ✓ (`runDeferred()`) | stopped; later bodies lost ✗ (`runDeferredForHost()`) |
-| TypeScript | stopped ✓ (never-settling promise) | stopped ✗ (`await` of a never-settling promise; `guarded()` refuses) |
-| Rust | continued ✗ (`run_deferred` ignores each `Err`) | continued ✓ |
-| Python | stopped ✓ | continued ✓ |
-| C# | stopped ✓ | continued ✓ |
+| Go, 2026-12-14 ([#5037](https://github.com/cleat-team/cleat/pull/5037)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Stopped after `[newer_before]` and lost `older`. [#5037](https://github.com/cleat-team/cleat/pull/5037) changed it to continue. |
+| Java, 2026-12-14 ([baseline for #5045](https://github.com/cleat-team/cleat/pull/5045#issuecomment-7745388169)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Stopped after `[newer_before]` and lost `older`. [#5045](https://github.com/cleat-team/cleat/pull/5045) changed it to continue. |
+| TypeScript, 2026-12-14 ([#5057](https://github.com/cleat-team/cleat/pull/5057)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Stalled at the wait after `[newer_before]`. [#5057](https://github.com/cleat-team/cleat/pull/5057) changed it to continue for suspensions routed through `settle()`. |
+| Rust, 2026-12-14 ([baseline for #5046](https://github.com/cleat-team/cleat/pull/5046#issuecomment-7745388629)) | Continued with `[body newer_before older]`. On the wake it finished with the done result and no calls reaching the host. [#5046](https://github.com/cleat-team/cleat/pull/5046) changed it to stop. | Continued with `[newer_before older]`. Already conformed. |
+| Python, 2026-12-14 ([#5048](https://github.com/cleat-team/cleat/pull/5048)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Continued with `[newer_before older]`. Already conformed. |
+| C#, 2026-12-14 ([#5047](https://github.com/cleat-team/cleat/pull/5047)) | Stopped with `[body newer_before]` and finished on the wake with `[newer_after older]`. Already conformed. | Continued with `[newer_before older]`. Already conformed. |
 
-Go's two cells were also MEASURED before the change, by `TestGoDeferSuspensionRule` on 2026-12-14: arm H ops `[newer_before]` (`older` lost), arm G1 ops `[body, newer_before]`, arm G2 ops `[newer_after, older]`. Go's host drain was changed to continue in the same change that added this section (cleat#4183).
+**Guest drain after the workflow body THREW (R1 applies).**
 
-**Guest drain after the workflow body THREW (R1 applies; the shared fixture does not exercise it).** READ at `6bb0c9b5`, not measured:
+- Java, **MEASURED** on both the terminal-error and exception entries. Before and after [#5045](https://github.com/cleat-team/cleat/pull/5045), the engine reported G1 as suspended with nil error, reason `cleat_sleep(60000ms)` and ops `[body newer_before]`. On the wake, the remaining defers ran with ops `[newer_after older]` and the segment returned the error thrown by the replayed body. The generated wrapper changed from returning the body's error code to returning the suspension marker, as pinned by `CleatEntryProcessorTest`. [Unchanged-SDK baseline at `60b5d513`](https://github.com/cleat-team/cleat/pull/5045#issuecomment-7745388169), [after-change E2E run 49613314039](https://github.com/cleat-team/cleat/actions/runs/49613314039/job/152788299605).
+- Python, **MEASURED** in [#5048](https://github.com/cleat-team/cleat/pull/5048). G1 stopped after `[body newer_before]` with nil error and reason `cleat_sleep(60000ms)`. On the wake, G2 ran `[newer_after older]` and returned the replayed body's error. [Unchanged-SDK run 49565999737](https://github.com/cleat-team/cleat/actions/runs/49565999737/job/152619496326), [develop run 49613314039](https://github.com/cleat-team/cleat/actions/runs/49613314039/job/152788299626).
+- Go, **READ**. The guest wrapper re-panics the sentinel and the drain stops with a suspension. C#, **READ**. The error handler calls `Drain(propagateSuspend: true)` and returns `Outcome.Suspended()`.
+- Rust, **READ**. Both entry paths call the same guest drain. It continued before [#5046](https://github.com/cleat-team/cleat/pull/5046) and stopped at the suspending body after that change.
+- TypeScript, **READ**. In the shipped build, the failure path waits on the same guest drain as the success path. The suspending body awaits a never-settling promise and the plugin reports suspension. [#5057](https://github.com/cleat-team/cleat/pull/5057).
 
-- Go: `writeRunDeferred` re-panics the sentinel, so the drain stops and the segment suspends.
-- Python: `entry.py`'s error path calls `run_deferred()` and returns SUSPENDED.
-- C#: `EntryHost.cs` calls `Drain(propagateSuspend: true)` and returns `Outcome.Suspended()`.
-- Rust: `#[cleat_entry]` calls the same `run_deferred()` on the success and the error path, which runs every body (`let _ = f();`), so the drain continues past the suspending body (✗, as on the success path). The wrapper then reads `is_suspended()` and returns the suspension.
-- TypeScript: the failure path awaits the same `drainDefers()` as the success path, through `finish()`. A suspending body awaits a never-settling promise, so the drain stops there (✓) and the plugin reports the suspension.
-- Java: the generated `TerminalError` and `Exception` handlers (`CleatEntryProcessor.java`) drain through `runDeferredForHost()`, which wraps `runDeferred()`. The signal is rethrown at the suspending body, so no later body runs in that segment (R1 ✓ as to the drain), and then the wrapper swallows it and **returns the body's error code**. That is a departure in the wrapper's return, owned by `cleat-4183-d-java-host-drain`. **The engine reports the segment as suspended** (`err == nil`, the sleep's Reason), because a recorded suspension wins over the error that accompanies it (`engine/executor.go`), so the segment's outcome matched R1.
-
-**O1 (a departure, not pinned).** Python and C# components, an await on a pending child inside a drain: outside the rule (O1). The later bodies' calls were recorded behind the pending await and ran again on the wake: MEASURED on a Python component (cleat#4537). For C#: READ from the code (the shared `stopAtPendingChildAwait`); the wake outcome is UNMEASURED.
+**O1 (a departure outside the rule, unpinned by this fixture).** In a Python or C# component, the engine answers an await on a pending child inside a drain with an empty value. The drain continues and records calls behind the pending await. The calls ran again on the wake, **MEASURED** for Python (cleat#4537). C# inclusion is **READ** from the shared `stopAtPendingChildAwait` callback. Its wake outcome is **UNMEASURED**.
 <!-- defer-suspension-conformance:end -->
 
 #### 2.11 `cleat_poll_cancellation`
