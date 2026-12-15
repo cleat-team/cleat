@@ -84,6 +84,9 @@ func TestCheckPluginRuntimeRole(t *testing.T) {
 		{"BYPASSRLS", member + "; ALTER ROLE " + app + " BYPASSRLS", unmember + "; ALTER ROLE " + app + " NOBYPASSRLS", false, roles, "public", "has BYPASSRLS", false},
 		{"owns the database", member + "; ALTER DATABASE " + name + " OWNER TO " + app, "ALTER DATABASE " + name + " OWNER TO postgres; " + unmember, false, roles, "public", "owns the plugin database", false},
 		{"owns a schema object", member + "; CREATE SCHEMA p4879w AUTHORIZATION " + app, "DROP SCHEMA p4879w; " + unmember, false, roles, "p4879w", "owns schema p4879w", false},
+		// Ownership reached only by SET ROLE (INHERIT FALSE, SET TRUE) is still ownership: the runtime login could assume it and rewrite the table's policies.
+		{"SET-only member of a table owner", member + "; CREATE ROLE p4879_setown NOLOGIN; CREATE TABLE public.p4879_setowned (a int); ALTER TABLE public.p4879_setowned OWNER TO p4879_setown; GRANT p4879_setown TO " + app + " WITH INHERIT FALSE, SET TRUE",
+			"DROP TABLE public.p4879_setowned; DROP ROLE p4879_setown; " + unmember, false, roles, "public", "owns public.p4879_setowned", false},
 		{"search_path not pinned", member, unmember, false, roles, "public", `search_path is "$user", public`, true},
 		// A role-level setting loses to the URL's pin, which is why the worker always appends it.
 		{"role search_path loses to the pin", member + "; ALTER ROLE " + app + " SET search_path = elsewhere", unmember + "; ALTER ROLE " + app + " RESET search_path", false, roles, "public", "", false},

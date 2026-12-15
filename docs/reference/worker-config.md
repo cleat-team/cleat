@@ -947,7 +947,7 @@ login needs the same, because each shard is probed.
 
 **Owner prerequisites.** The `--plugin-migrate-db` login must be a role other
 than `cleat_app` that can `SET ROLE cleat_sweep`. With `--schema public` (the
-default) it must own the plugin database (PostgreSQL 15 or later), because
+default) it must own the plugin database (PostgreSQL 16 or later), because
 `public` belongs to `pg_database_owner`. With a custom `--schema`, owning that
 schema and every object in it is enough, though a direct `CREATE` on the
 database granted to `cleat_app` can then only be revoked by the database owner.

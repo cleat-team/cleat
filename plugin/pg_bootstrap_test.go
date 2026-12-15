@@ -524,7 +524,7 @@ func TestPluginDatabasePreconditions(t *testing.T) {
 		{name: "owner cannot SET sweep", setup: func(f *pluginDBFixture) { f.exec("REVOKE " + f.roles.Sweep + " FROM " + f.owner) },
 			check: "owner-sweep", text: "eventtriggers"},
 		{name: "owner lacks CREATE", setup: func(f *pluginDBFixture) { f.exec("ALTER DATABASE " + f.dbName + " OWNER TO postgres") },
-			check: "owner-create", text: "PostgreSQL 15 or later"},
+			check: "owner-create", text: "PostgreSQL 16 or later"},
 		{name: "foreign-owned object", setup: func(f *pluginDBFixture) {
 			f.exec("GRANT CREATE ON SCHEMA public TO " + f.other)
 			f.exec("SET ROLE " + f.other + "; CREATE TABLE public.t4879foreign (id int); RESET ROLE")

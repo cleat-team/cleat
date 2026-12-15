@@ -112,6 +112,13 @@ func checkPluginRuntimeRole(ctx context.Context, runtime *sql.DB, schema string,
 		return pluginDatabaseStageError(target, "runtime role check", err)
 	}
 	defer conn.Close()
+	var verNum int
+	if err := conn.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&verNum); err != nil {
+		return pluginDatabaseStageError(target, "runtime role check", err)
+	}
+	if verNum < 160000 {
+		return fail("the plugin database's cluster is PostgreSQL server_version_num %d; a separate plugin database needs PostgreSQL 16 or later", verNum)
+	}
 	var sessionUser, currentUser, searchPath string
 	var super, bypass, ownsDB, inheritsSweep, sweepExists, canSetSweep bool
 	err = conn.QueryRowContext(ctx, `
@@ -148,7 +155,7 @@ WITH objs(label, owner) AS (
   UNION ALL
   SELECT n.nspname::text || '.' || p.proname::text || '()', p.proowner FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname IN ('cleat'::name, 'admin'::name, $1::name))
-SELECT label FROM objs WHERE pg_has_role(current_user, owner, 'USAGE') ORDER BY 1 LIMIT 10`, schema)
+SELECT label FROM objs WHERE pg_has_role(current_user, owner, 'USAGE') OR pg_has_role(current_user, owner, 'SET') ORDER BY 1 LIMIT 10`, schema)
 	if err != nil {
 		return pluginDatabaseStageError(target, "runtime role check", err)
 	}

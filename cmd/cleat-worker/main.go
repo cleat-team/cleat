@@ -1645,7 +1645,6 @@ func main() {
 				logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", mErr)
 				os.Exit(1)
 			}
-			defer pluginMigrateDB.Close()
 		}
 		refusePluginDatabase := func(err error) {
 			logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
@@ -1657,6 +1656,12 @@ func main() {
 		}
 		if err := checkPluginDatabaseNotAShard(ctx, id, shardMigrationTargets); err != nil {
 			refusePluginDatabase(err)
+		}
+		if pluginMigrateDB != nil && !*migrateOnly && !*migrateOnStart {
+			// A serving boot's last use of the privileged pool was the identity
+			// probe; an idle session would sit outside the connection budget.
+			pluginMigrateDB.Close()
+			pluginMigrateDB = nil
 		}
 		if *migrateOnly || *migrateOnStart {
 			if err := checkPluginRuntimeRole(ctx, pluginDB, *schemaName, productionRuntimeRoles, true); err != nil {
@@ -2154,6 +2159,10 @@ func main() {
 				logger.ErrorContext(context.Background(), "plugin database migrations failed",
 					"worker_id", workerID, "error", describePluginMigrationFailure(err, pluginMigrateLabel))
 				os.Exit(1)
+			}
+			if pluginMigrateDB != nil {
+				// Its last use; the privileged pool must not outlive the migration.
+				pluginMigrateDB.Close()
 			}
 		} else if err := plugin.RunMigrations(ctx, migrateDB, plugin.Dialect(factory.Dialect()), nil, plugList,
 			// WithSchema, or plugin tables land in public while the runtime pool --

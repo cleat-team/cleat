@@ -266,6 +266,16 @@ func checkPostgresPluginDatabasePreconditions(ctx context.Context, q rowsQuerier
 	fail := func(check, detail, remedy string) error {
 		return &PreconditionError{Check: check, Detail: detail, Remedy: remedy}
 	}
+	// C0 version: the membership checks below use pg_has_role(..., 'SET') and the
+	// PostgreSQL 16 role-membership semantics.
+	var verNum int
+	if err := q.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&verNum); err != nil {
+		return err
+	}
+	if verNum < 160000 {
+		return fail("version", fmt.Sprintf("the plugin database's cluster is PostgreSQL server_version_num %d", verNum),
+			"a separate plugin database needs PostgreSQL 16 or later")
+	}
 	// C1 roles.
 	for _, role := range []string{r.App, r.Sweep} {
 		var super, bypass bool
@@ -329,9 +339,9 @@ func checkPostgresPluginDatabasePreconditions(ctx context.Context, q rowsQuerier
 		            FROM pg_catalog.pg_namespace n WHERE n.nspname = $1::name), false)`, schema).Scan(&dbCreate, &anyMissing, &schemaPresent, &schemaOK); err != nil {
 		return err
 	}
-	remedy := "the plugin migration owner must own the plugin database, or own schema " + schema + " and every object in it (PostgreSQL 15 or later)"
+	remedy := "the plugin migration owner must own the plugin database, or own schema " + schema + " and every object in it (PostgreSQL 16 or later)"
 	if schema == "public" {
-		remedy = "with --schema public the plugin migration owner must own the plugin database (PostgreSQL 15 or later)"
+		remedy = "with --schema public the plugin migration owner must own the plugin database (PostgreSQL 16 or later)"
 	}
 	if anyMissing && !dbCreate {
 		return fail("owner-create", owner+" lacks CREATE on the plugin database and a managed schema does not exist yet", remedy)
