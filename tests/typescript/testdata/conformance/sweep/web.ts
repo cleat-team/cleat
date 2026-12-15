@@ -1,0 +1,33 @@
+import type { Case } from "./lib";
+const G: any = globalThis;
+export const core: Case[] = [
+  { name: "URL.canParse no base", run: () => [G.URL.canParse("http://a/"), G.URL.canParse("/x"), G.URL.canParse("")] },
+  { name: "URL.canParse with base", run: () => [G.URL.canParse("/x", "http://a/"), G.URL.canParse("/x", "nope")] },
+  { name: "URL.parse null", run: () => [G.URL.parse("nope"), G.URL.parse("/x", "http://a/b").href] },
+  { name: "URL toJSON", run: () => new G.URL("http://a/b?c#d").toJSON() },
+  { name: "URLSearchParams size", run: () => { const p = new G.URLSearchParams("a=1&a=2&b=3"); return p.size; } },
+  { name: "URLSearchParams has two-arg", run: () => { const p = new G.URLSearchParams("a=1&a=2"); return [p.has("a", "2"), p.has("a", "3"), p.has("b", undefined)]; } },
+  { name: "URLSearchParams delete two-arg", run: () => { const p = new G.URLSearchParams("a=1&a=2&b=3"); p.delete("a", "1"); return p.toString(); } },
+  { name: "URLSearchParams sort stability", run: () => { const p = new G.URLSearchParams("b=1&a=2&b=0&a=1&é=1&a=0"); p.sort(); return p.toString(); } },
+  { name: "URLSearchParams sort surrogates", run: () => { const p = new G.URLSearchParams(); p.append("😀", "1"); p.append("￿", "2"); p.sort(); return p.toString(); } },
+  { name: "URLSearchParams encode", run: () => new G.URLSearchParams({ "a b": "c+d&e", "é": "~*'()" }).toString() },
+  { name: "URL searchParams live", run: () => { const u = new G.URL("http://a/?x=1"); u.searchParams.append("y", "2"); return u.href; } },
+  { name: "atob padding", run: () => [G.atob("YQ=="), G.atob("YQ"), G.atob(" Y Q = = ")] },
+  { name: "atob invalid throws", run: () => G.atob("Y") },
+  { name: "atob bad char throws", run: () => G.atob("Y@==") },
+  { name: "btoa non-latin1 throws", run: () => G.btoa("é€") },
+  { name: "btoa latin1", run: () => G.btoa("ÿ\u0000a") },
+  { name: "structuredClone Date/Map", run: () => G.structuredClone({ d: new Date(5), m: new Map([[1, new Set([2])]]) }) },
+  { name: "structuredClone cycle", run: () => { const o: any = {}; o.o = o; const c = G.structuredClone(o); return c.o === c; } },
+  { name: "structuredClone function throws", run: () => G.structuredClone(() => 1) },
+  { name: "structuredClone Error", run: () => { const c = G.structuredClone(new RangeError("x")); return [c instanceof RangeError, c.message]; } },
+  { name: "encodeURIComponent", run: () => encodeURIComponent("a b&é😀~!*'()") },
+  { name: "encodeURI lone surrogate throws", run: () => encodeURI("\ud800") },
+  { name: "decodeURIComponent bad throws", run: () => decodeURIComponent("%E0%A4%A") },
+  { name: "escape / unescape", run: () => [escape("é a+/"), unescape("%u0041%e9")] },
+  { name: "queueMicrotask typeof", run: () => typeof G.queueMicrotask },
+  { name: "AbortController abort reason", run: () => { const c = new G.AbortController(); c.abort(); return [c.signal.aborted, c.signal.reason && c.signal.reason.name]; } },
+  { name: "Event / EventTarget", run: () => { const t = new G.EventTarget(); let n = 0; t.addEventListener("x", () => n++, { once: true }); t.dispatchEvent(new G.Event("x")); t.dispatchEvent(new G.Event("x")); return n; } },
+  { name: "TextEncoder encodeInto", run: () => { const u = new Uint8Array(3); const r = new TextEncoder().encodeInto("é€", u); return [r, u]; } },
+];
+export const more: Case[] = [];
