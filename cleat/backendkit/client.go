@@ -778,13 +778,13 @@ func (c *Client) PluginRoute(ctx context.Context, method, path string, body, out
 			"client's base URL, and a relative path would be resolved against the wrong "+
 			"base", path, "/")
 	}
-	return c.doJSON(ctx, "plugin route", method, path, body, out)
+	return c.doJSON(ctx, "plugin route", method, path, nil, body, out)
 }
 
 // doJSON sends one JSON request and decodes a 2xx JSON reply into out (or drains it when out is nil). what
 // names the call in an error, so a failed tenant create does not read as a failed plugin route; the error
 // underneath is unchanged, so errors.As still finds the *UpstreamStatusError.
-func (c *Client) doJSON(ctx context.Context, what, method, path string, body, out any) error {
+func (c *Client) doJSON(ctx context.Context, what, method, path string, headers http.Header, body, out any) error {
 	var reqBody io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -797,6 +797,11 @@ func (c *Client) doJSON(ctx context.Context, what, method, path string, body, ou
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reqBody)
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
+	}
+	for name, values := range headers {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
