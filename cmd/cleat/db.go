@@ -47,17 +47,6 @@ func (d dbDialect) engineDialect() engine.Dialect {
 	return engine.DialectPostgres
 }
 
-// humanName is the dialect as an operator writes it.
-func (d dbDialect) humanName() string {
-	switch d {
-	case dialectMySQL:
-		return "MySQL"
-	case dialectMSSQL:
-		return "SQL Server"
-	}
-	return "PostgreSQL"
-}
-
 // dialectOpenHook, when set, is told every dialect openDialectDB opens. Tests set it to assert
 // which database a string reached, and that a refused string reached none. Nil in production.
 var dialectOpenHook func(d dbDialect)
