@@ -544,13 +544,16 @@ def sched_case():
     class FP:
         def wait(self, *a): return 1
     def fake_popen(argv, point, kind, *a, **k):
+        if len(dispatched) >= 5: raise RuntimeError("runaway scheduler")  # a runaway scheduler fails the case instead of hanging it
         dispatched.append(argv[-1]); drive.append_record(td, dict(cell="%s-%s-%s" % tuple(argv[4:7]), inv=argv[-1], iter=0, state="classified", **{"class": "unusable"}, reasons=["x"], abort=None, row=None))
         p = FP(); drive.LIVE.append(p); return p
     saved = (drive.gated_popen, drive.may_dispatch, drive.assert_owner, drive.SCHEDULE, time.time, os.environ.get("RDPSS_START_CUTOFF_EPOCH"))
     drive.gated_popen = fake_popen; drive.may_dispatch = lambda r, i: None; drive.assert_owner = lambda: None; drive.SCHEDULE = [("idle", 4, "a")]
     time.time = lambda: 1000.0; os.environ["RDPSS_START_CUTOFF_EPOCH"] = "2000"
     try:
-        with contextlib.redirect_stdout(io.StringIO()): rc = drive.cmd_rows(td, "L-1")
+        with contextlib.redirect_stdout(io.StringIO()):
+            try: rc = drive.cmd_rows(td, "L-1")
+            except BaseException: rc = -1
     finally:
         drive.gated_popen, drive.may_dispatch, drive.assert_owner, drive.SCHEDULE, time.time = saved[:5]
         if saved[5] is None: os.environ.pop("RDPSS_START_CUTOFF_EPOCH", None)
