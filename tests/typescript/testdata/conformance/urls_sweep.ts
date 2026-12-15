@@ -63,17 +63,23 @@ const ranges = (accepted: boolean[], samples: number[]): string => {
   return out.join(",");
 };
 
-export function urlsSweep(): void {
+const sweepAcceptance = (encoded: boolean): void => {
   const samples: number[] = [];
   for (let cp = 0; cp <= 0xffff; cp++) samples.push(cp);
   for (let cp = 0x10000; cp < 0x110000; cp += 61) samples.push(cp);
-  const raw: boolean[] = [], xn: boolean[] = [];
+  const accepted: boolean[] = [];
   for (const cp of samples) {
-    if (cp >= 0xd800 && cp <= 0xdfff) { raw.push(false); xn.push(false); continue; }
-    const ch = String.fromCodePoint(cp);
-    raw.push(acc("http://a" + ch + "b.example/"));
-    xn.push(acc("http://xn--" + puny("a" + ch + "b") + ".example/"));
+    if (cp >= 0xd800 && cp <= 0xdfff) { accepted.push(false); continue; }
+    const label = "a" + String.fromCodePoint(cp) + "b";
+    accepted.push(acc("http://" + (encoded ? "xn--" + puny(label) : label) + ".example/"));
   }
+  __cleat_result(JSON.stringify([ranges(accepted, samples), samples.length.toString()]));
+};
+
+export function urlsSweepRaw(): void { sweepAcceptance(false); }
+export function urlsSweepPunycode(): void { sweepAcceptance(true); }
+
+export function urlsSweepValues(): void {
   // An accept/refuse sweep cannot see a host BOTH sides accept and encode differently, so a sample compares the host VALUE,
   // between letters and at the start of the label (where UTS46 has its own rules). cleat-review's value sweep found the
   // soft-hyphen and leading-combining-mark cases this way (cleat#3898).
@@ -89,5 +95,5 @@ export function urlsSweep(): void {
     try { initial = new URL("http://" + ch + "x.example/").host; } catch { initial = "!"; }
     values.push(cp.toString(16) + ":" + inner + ":" + initial);
   }
-  __cleat_result(JSON.stringify([ranges(raw, samples), ranges(xn, samples), samples.length.toString(), JSON.stringify(values)]));
+  __cleat_result(JSON.stringify(values));
 }

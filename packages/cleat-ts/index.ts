@@ -318,7 +318,9 @@ async function drainDefers(): Promise<number> {
         __cleat_defer_body_begin();
         await taken[i].fn();
       } catch {
-        // Isolated on purpose (cleat-sdk's run_deferred does the same): the remaining bodies still run.
+        // Ordinary failures are isolated here and in both Rust drains.
+        // On the host settle() path, this catch lets the drain continue after a suspension,
+        // as Rust's __cleat_run_deferred does.
       }
     }
   } finally {

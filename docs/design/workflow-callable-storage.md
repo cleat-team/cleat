@@ -72,7 +72,7 @@ Every open question in this document is a row here, each with a recommendation a
 
 | # | Fact | Label, where |
 |---|---|---|
-| 15 | A plugin function is reached through the existing `plugin_call` import, with the plugin and function names passed as strings. **A new plugin function needs no new import and no `ABI.md` change.** | READ, `ABI.md:1693` (section 2.49, `plugin_call`), `engine/imports.go:566-588` |
+| 15 | A plugin function is reached through the existing `plugin_call` import, with the plugin and function names passed as strings. **A new plugin function needs no new import and no `ABI.md` change.** | READ, `ABI.md:1760` (section 2.49, `plugin_call`), `engine/imports.go:566-588` |
 | 16 | No per-function step spec exists: one step kind covers every plugin call. | READ, `engine/plugins.go:481-504` (`pluginCallStep`, its `Identity` and `Reinvoke`) |
 | 17 | A replayed `plugin_call` re-runs its function only when the registry says it is BOTH `Idempotent` and `SameValueOnReplay`; otherwise the recorded answer is served. The registry decides, not the record. | READ, `plugin/plugin.go:755-` (`FuncOptions`), `engine/plugins.go:552-554` (`mayReinvokePluginCall`) |
 | 18 | **Plugin calls carry no write-ahead intent.** The function runs, and then the event is recorded; a crash between the two re-runs the function on resume. That is a re-execution, not an `ErrAmbiguous`, unlike the `cleat_call` path. | READ, `plugin/host_helpers.go:14-19`, `plugins/auditlog/host_functions.go:113-122`; `ABI.md:395` ("At-Least-Once Semantics", which describes `cleat_call`) and `docs/durable-calls.md` sections 1 and 2; `grep -n 'Pending\|intent' engine/plugins.go` finds nothing |

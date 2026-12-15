@@ -301,31 +301,16 @@ func TestTypeScriptURLHostCodePointSweep(t *testing.T) {
 	root := needToolchain(t)
 	needNodeAtLeast(t, 24)
 	src := "tests/typescript/testdata/conformance/urls_sweep.ts"
-	guest := guestResult(t, root, src, "urls_sweep")
-	node := nodeOracle(t, root, src, "urlsSweep")
-	if len(guest) != 4 || len(node) != 4 {
-		t.Fatalf("expected four elements (raw, xn--, count, values), got %d and %d", len(guest), len(node))
-	}
+	// Run each part in its own guest invocation to fit the production execution budget on slower CI runners.
 	samples := sweepSamples()
-	if guest[2] != node[2] {
-		t.Fatalf("the two runs swept different sets: guest %s code points, Node %s", guest[2], node[2])
-	}
-	if guest[2] != strconv.Itoa(len(samples)) {
-		t.Fatalf("the fixture swept %s code points and this test expects %d", guest[2], len(samples))
-	}
 	// A sanity bound, not an expectation. The loud count is a function of the Node version: the guest refuses a Punycode
 	// label Node accepts, and Node 26.4.0 accepts far fewer of them than Node 24. Measured 2026-11-17: 23 code points on
 	// 26.4.0 and 28,179 on 24.22.3 (the version CI pins, which accepts malformed `xn--` payloads). A census here would
 	// encode one runner's Node, so the bound only catches the degenerate case where the guest refuses nearly everything;
 	// the blocking assertion is silent == 0 below.
 	const loudCeiling = 40000
-	var gv, nv []string
-	if err := json.Unmarshal([]byte(guest[3]), &gv); err != nil {
-		t.Fatalf("guest value sample is not a JSON array: %v", err)
-	}
-	if err := json.Unmarshal([]byte(node[3]), &nv); err != nil {
-		t.Fatalf("Node value sample is not a JSON array: %v", err)
-	}
+	gv := guestResult(t, root, src, "urls_sweep_values")
+	nv := nodeOracle(t, root, src, "urlsSweepValues")
 	if len(gv) != len(nv) || len(gv) == 0 {
 		t.Fatalf("the value sample has %d guest entries and %d Node entries", len(gv), len(nv))
 	}
@@ -355,8 +340,20 @@ func TestTypeScriptURLHostCodePointSweep(t *testing.T) {
 		t.Errorf("host values differ where both sides accept (%d shown): %v", len(valSilent), valSilent)
 	}
 	t.Logf("value sample: %d code points, %d silent value differences, %d loud refusals", len(nv), len(valSilent), len(valLoud))
-	for i, form := range []string{"raw", "xn--"} {
-		gr, nr := parseRanges(t, guest[i]), parseRanges(t, node[i])
+	for _, sweep := range []struct{ form, guestEntry, nodeEntry string }{
+		{"raw", "urls_sweep_raw", "urlsSweepRaw"},
+		{"xn--", "urls_sweep_punycode", "urlsSweepPunycode"},
+	} {
+		form := sweep.form
+		guest := guestResult(t, root, src, sweep.guestEntry)
+		node := nodeOracle(t, root, src, sweep.nodeEntry)
+		if len(guest) != 2 || len(node) != 2 {
+			t.Fatalf("%s: expected ranges and sample count, got %d guest and %d Node elements", form, len(guest), len(node))
+		}
+		if guest[1] != node[1] || guest[1] != strconv.Itoa(len(samples)) {
+			t.Fatalf("%s: swept %s guest and %s Node code points, want %d each", form, guest[1], node[1], len(samples))
+		}
+		gr, nr := parseRanges(t, guest[0]), parseRanges(t, node[0])
 		var silent, loud []int
 		for _, cp := range samples {
 			if cp >= 0xd800 && cp <= 0xdfff {

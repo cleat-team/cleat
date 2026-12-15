@@ -112,10 +112,10 @@ pub fn defer_phase_refusal(what: &str) -> String {
 /// the drain the GUEST runs: `#[cleat_entry]` calls it after the workflow body
 /// returned `Ok` or `Err` (ABI.md section 2.10c, rule R1).
 ///
-/// The table is drained BEFORE the first body runs, which makes this
-/// idempotent: a second call runs nothing. That matters because the host cannot
-/// always tell whether the guest already ran its own defers, and cleanup that
-/// runs twice releases a lock twice or refunds a charge twice.
+/// The table is taken before the first body runs. After a complete drain,
+/// a second call on the same instance finds an empty table. If the guest
+/// drain suspends, only the unstarted bodies are put back for a subsequent
+/// host drain on that instance.
 ///
 /// LIFO is not cosmetic. A defer releases what the defer before it acquired, so
 /// running them in registration order unwinds the workflow inside-out.
@@ -202,12 +202,11 @@ fn drain(stop_at_suspend: bool) -> i64 {
     ran
 }
 
-/// Lets the HOST drain the defer table, for workflows that never reach the
-/// `#[cleat_entry]` wrapper that normally does it (ABI.md section 2.10c, rule
-/// R2).
+/// Lets the HOST drain the defer table (ABI.md section 2.10c, rule R2).
 ///
-/// Safe to call on a guest that has already run its defers: the table is
-/// drained, so a second call runs nothing and returns 0.
+/// On an instance whose guest drain stopped at a suspension, this export
+/// runs the unstarted bodies left in the table. After a complete drain on
+/// that instance, another call finds an empty table and returns 0.
 ///
 /// **This drain continues past a body that suspends.** Nothing resumes a host
 /// drain, and the table has already been taken, so stopping would consume the
