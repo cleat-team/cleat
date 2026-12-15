@@ -144,7 +144,7 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
 - **Ties** break on run id in the sort's direction, **under the database's own order of `workflow_instances.id`**, the order
   `workflowListOrder` uses for `created_at` ties. It is not byte order: SQL compares ids under the column's collation. One
   order everywhere: both SQL arms and their keyset bounds; the side table's `run_id`, which has the id column's type and
-  collation; the shard merge's byte compare (safe by `shardedRunIDShape`, §1.6); the window's database-computed `id_rank`.
+  collation; the shard merge's byte compare (safe only for ids inside `shardedRunIDShape`, §1.6, **which S3 verifies and does not assume**: see "Sharded id eligibility"); the window's database-computed `id_rank`.
   Within one store the order is total (the id is the PK). **Rejected: bytes in SQL** (a binary `COLLATE` on the id): no
   dialect could use the PK for it, so every absent-arm page becomes a sort (DERIVED), and MySQL needs a foreign key's string
   columns to share collation (DERIVED).
@@ -170,6 +170,22 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
   `engine/store_types.go`), `StateSortValue{Absent bool; Bytes []byte; IDRank int64}` (`IDRank` only in S4). The merge compares
   with `stateSortLess(a, b *WorkflowInstance, asc bool) bool`: absent last, `bytes.Compare`, then id. A state-ordered row
   without the field is an error, not a guess.
+- **Sharded id eligibility (the merge's order is the SQL order only inside the shape).** `workflowListOrderLess` compares ids as
+  bytes while a shard compares them under its column collation; they agree only for ids admitted by `shardedRunIDShape`, and
+  its own comment excludes rows written beneath the sharded layer (`Shards()`/`ShardStore`) or before the guard
+  (`engine/sharded_store.go:1159-1169`). A tied sort value across shards with such an id could make the merge take a later
+  shard head and strand an earlier stable run behind the next cursor, so the exactly-once guarantee would be false on that
+  store. **Decision:** a sharded `order_by=state.*` listing is served only when every shard has a **validated CHECK constraint
+  on `workflow_instances.id` expressing `shardedRunIDShape`** (PG `CHECK (id ~ …) NOT VALID` then `VALIDATE CONSTRAINT`; MySQL 8.0.16+
+  and SQL Server `CHECK`, validated by `WITH CHECK`), read from the catalog by the resolver. The constraint covers writes beneath
+  the sharded layer and legacy rows alike, because validation scans every existing row and fails naming the first offender.
+  A shard without it gets a 422 naming the constraint and the operator step; the single-store and `created_at` routes are
+  unaffected. The migration is operator-run (the validation scan is UNMEASURED and holds a lock on PG only briefly under NOT
+  VALID then SHARE UPDATE EXCLUSIVE). **Rejected:** a binary collation in SQL (above) and a Go-side collation emulation (a
+  fourth ordering to keep equal). Tests (S3): (a) a shard seeded beneath the layer with ids `"B…"` and `"a…"` tied on the sort
+  value, **no constraint** → 422, never a page; (b) with the constraint, a cross-shard cursor traversal over tied sort values
+  returns every stable run exactly once; (c) adding an out-of-shape id after the constraint is refused by the database; KP:
+  skip the eligibility check → case (a) loses a run at the seam.
 - **Page fullness.** A page has `limit` rows unless the listing is exhausted. Proof: at most k absent rows can duplicate the k
   present rows, so asking the absent arm for `limit` rows leaves at least `limit−k` after dedupe unless it returned fewer than
   `limit`, that is, unless it was exhausted. So "cursor iff full" and "short chunk ⇒ done" stay correct.
@@ -187,6 +203,16 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
   caller would receive, never to candidates the refill discarded, and a page that fits is not refused because a duplicate or a
   discarded candidate carried large state. A page that exceeds the bound is refused with `ListedStateTooLargeError` **before the
   cursor header is set**, so a refused page has no next cursor (§5.8).
+  **The final-page read must return every selected id, or the page is not returned.** A run selected by an arm can be deleted
+  (retention) before the final-page read. Dropping it would give a successful **short** page, and under the full-page cursor
+  rule (`server.go:918-920`) no cursor, stranding stable runs later in the traversal. Rule: if the read returns fewer rows than
+  were selected, the store **reselects the whole page** (arms, refill, final read), at most 3 attempts; a run deleted between
+  the statements is then simply absent from the new selection and the page is full again. If an attempt still loses a row, the
+  listing fails with a retryable 503 (`Retry-After: 1`) and sets no cursor. A short page is returned only when the arms
+  reported exhaustion. The same rule holds per shard and on the S4 window. Tests (S3, S4): delete one selected run between
+  selection and the final read, with a stable run beyond the page boundary: the page is full, the cursor present, and the
+  traversal returns the stable run exactly once; with the deletion repeated on every attempt, a 503 and no cursor; KP: drop
+  the lost row silently → a short page, no cursor, the stable run never returned.
 
 ## 3. Options for an indexable sort, priced
 
@@ -349,7 +375,18 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   replacement stating a different set is refused before any byte is replaced. **Where:** (1) before
   `CheckWorkflowDefReplacement*` can answer "unchanged", read the stored set under a row lock (`FOR UPDATE` /
   `UPDLOCK, HOLDLOCK`); (2) the upsert writes the column on insert only; (3) read back and compare again (two concurrent first
-  deploys). Sharded: the comparison joins the `lockDefFanOut` pre-pass; a mid-fan-out failure leaves shard 1 with definition
+  deploys). **Database boundary (required, because the tenant role has table-wide UPDATE on `workflow_defs`,
+  `migrations/postgres/024_…sql:34`, and the deploy path is not the only writer):** a per-dialect trigger on `workflow_defs`
+  refuses any UPDATE that changes `sortable_state_keys` null-safely (PG `BEFORE UPDATE … WHEN (OLD.sortable_state_keys IS
+  DISTINCT FROM NEW.sortable_state_keys)` raising 55000; MySQL `BEFORE UPDATE` with `SIGNAL SQLSTATE '45000'`; SQL Server
+  `AFTER UPDATE` with `IF UPDATE(sortable_state_keys)` comparing `inserted` to `deleted` and `THROW`). The trigger is not
+  `SECURITY DEFINER` and has no owner bypass: a declaration is set by the INSERT that creates the version and is never
+  rewritten. Removal of a definition row that has runs is refused by the existing run→definition reference (S1 confirms for each
+  dialect; UNMEASURED), so "delete and re-insert with another set" cannot occur under a live run. Tests (S1a/b/c, each dialect):
+  a direct `UPDATE workflow_defs SET sortable_state_keys = …` as the **existing tenant role** (add, change, remove, NULL to
+  `[]`-equivalent no-op) is refused and the stored set and every side row are unchanged; KP: drop the trigger → the add case
+  leaves existing runs sorting absent under an accepted key. This is what lets §5.3 skip backfill and reconcile on run writes
+  only. Sharded: the comparison joins the `lockDefFanOut` pre-pass; a mid-fan-out failure leaves shard 1 with definition
   and keys and shard 2 with neither, refusing starts, and a same-set retry completes it.
 - **Writers table:**
 
@@ -421,7 +458,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
 
 - **Invariant:** *a run's side rows are exactly the present string values, cut to 512 bytes with trailing `0x00` stripped, of
   the keys its current `(def_name, def_version)` declares.* It holds at insert; every UPDATE that changes `query_state` or a
-  definition field re-establishes it in full; declarations never change; deletion cascades; the marking truncates and the guard
+  definition field re-establishes it in full; declarations never change (enforced by the trigger above, not only by the deploy path); deletion cascades; the marking truncates and the guard
   keeps the table empty. A definition change (direct SQL, import or restore; §1.10) always reconciles in full, including to an
   empty set; the "declares nothing → return" exit is taken only when the definition did not change.
 - **Gate order (no version gate):** (1) definition changed? `OLD.def_name`/`def_version` vs `NEW`, null-safe → full reconcile.
@@ -616,24 +653,28 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   current_setting('transaction_isolation') || ')'`. 55000 names a state, not a bug (DESIGN CHOICE). A delete-only reconcile is
   not refused (a delete never exposes plaintext). It lives in the trigger, so it covers older writers.
 - **The writer census, what is done with each writer, and who holds the pin.** READ: every PG Go writer of `query_state` runs on
-  a `*sql.Tx` that begins in `beginTxWithRLS` (`engine/db.go:367-368`): `PublishQueryState` (`store_publish_query_state.go:28`),
+  a `*sql.Tx` that begins in `beginTxWithRLS` (`engine/db.go:367-368`) **except one**: `finalizeWorkflowSegmentInner`
+  (`store_lifecycle.go:917`) opens `s.db.BeginTx(ctx, nil)` directly and calls `s.setRLSOnTx(tx)` itself (`:923`), so it is
+  unpinned by the helper and is named here explicitly. The writers are `PublishQueryState` (`store_publish_query_state.go:28`),
   `writeResultPayload` (`store_lifecycle.go:2036`, called from the transactions at `:864`, `:1066`), `writeErrorPayload`
-  (`:1136`, `:1511`), the `finalize_workflow_status` call (a procedure, which runs at its caller's level) and
-  `store_defer_phase_failure.go:39`. The existing guard `TestEveryQueryStateWriterBumpsTheVersion`
+  (`:1136`, `:1511`), the `finalize_workflow_status` call (a procedure, which runs at its caller's level; its caller is
+  the direct-`BeginTx` finalizer above) and `store_defer_phase_failure.go:39`. The existing guard `TestEveryQueryStateWriterBumpsTheVersion`
   (`engine/every_query_state_writer_bumps_the_version_test.go`) scans SQL literals for an assignment of `query_state` and
   **never looks at how the surrounding transaction is opened**, so it is a list of writers and not a check of the pin.
   - A writer in a transaction: S1a opens it through an RC variant of `beginTxWithRLS` (`BeginTx` with
-    `sql.LevelReadCommitted`), not a change to every caller. A procedure is pinned by pinning its caller.
+    `sql.LevelReadCommitted`), not a change to every caller. **The finalizer at `store_lifecycle.go:917` is retrofitted by
+    replacing its `s.db.BeginTx(ctx, nil)` + `setRLSOnTx` pair with the RC variant**, so it is pinned like the rest. A procedure is pinned by pinning its caller.
   - A bare statement (none seen; UNMEASURED until S1a's census): wrapped in a one-statement RC transaction.
   - A writer cleat cannot pin (an operator's `psql`, a pre-S1 worker, a role whose `ALTER ROLE … SET
     default_transaction_isolation` differs from what the checks below read): **refused by the trigger** with 55000 and the
     message above, its transaction rolls back, the payload row is unchanged.
   - **Two tests hold the pin (family 9(d)).** *Dynamic:* with the database default set to `repeatable read`, **every** census
     writer is driven once and writes its side row: `PublishQueryState`, `CompleteWorkflow` (through `writeResultPayload` and
-    the procedure), the failure path (`writeErrorPayload`) and the defer-phase failure writer; KP: each writer's `BeginTx`
+    the procedure), the finalizer reached through `finalizeWorkflowSegmentInner` (`:917`, its own case, with a `queryState` argument), the failure
+    path (`writeErrorPayload`) and the defer-phase failure writer; KP: each writer's `BeginTx`
     unpinned in turn makes that writer's case fail with 55000. *Static:* a sibling of the census test,
     `TestEveryQueryStateWriterTransactionIsPinned`, takes the same set of files and fails if any writer's transaction is opened
-    by the unpinned `beginTxWithRLS` / `BeginTx(ctx, nil)` rather than the pinned variant, and fails on a writer file it does
+    by the unpinned `beginTxWithRLS`, or by a direct `s.db.BeginTx(ctx, nil)` (the `:917` shape), rather than the pinned variant, and fails on a writer file it does
     not know, so a sixth writer cannot be added without the pin (KP: an unpinned call in a census file; a new file with an
     `UPDATE … query_state`). The dynamic test proves the behaviour of the five; the static test is what notices a sixth.
   - On a default-RC server none of this changes anything.
@@ -695,7 +736,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   combined with `offset`, malformed `offset` — **the cursor's content is not judged here**; (2) exclusions (fail-closed 503);
   (3) resolver (400); (4) sealed decision: the 422s and the marker 503; (5) the route's pagination check: unsealed decodes the
   cursor (structure, hash, key binding, §2), window answers a cursor with its 400 without decoding it; (6) count and arms;
-  (7) after-arms marker read; (8) state hydration for the final page under `MaxStateBytes`; (9) the cursor header, then the
+  (7) after-arms marker read; (8) the final-page read (state hydration under `MaxStateBytes`), with reselection when a selected run vanished; (9) the cursor header, then the
   response. So a malformed cursor against a sealed route gets 422, never `errCursorMalformed`: the route cannot serve any
   cursor, and the answer must not depend on the token.
 - **Tests:** S3's row in §6. Mixed-worker (PG only): keyless worker lists 200; mark from a second handle; the same worker with
