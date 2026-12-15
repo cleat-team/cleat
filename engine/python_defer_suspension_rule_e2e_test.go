@@ -46,8 +46,8 @@ func TestPythonDeferSuspensionRule(t *testing.T) {
 // a nested run_deferred(), and a body that raised must not let it continue past a body that suspends. It lives beside the cross-SDK
 // fixture and is not part of it: the fixture's body returns in every SDK.
 //
-// It asserts the calls (ops), G1's suspension reason and the wake's error. G1's OUTCOME is logged and not asserted: the engine
-// decides it (engine/executor.go lets a recorded suspension win over the error that accompanied it), so it cannot show what the
+// It asserts the calls (ops), G1's suspension reason and the wake's error. G1's error is logged and not asserted (the suspension and its reason are required): the engine
+// decides the outcome (engine/executor.go lets a recorded suspension win over the error that accompanied it), so it cannot show what the
 // wrapper itself returned. Arm H is logged and not asserted: in a defer phase the body's work/body call is refused before the raise,
 // so H takes the path TestPythonDeferSuspensionRule already asserts.
 func TestPythonDeferSuspensionRuleErrorPath(t *testing.T) {
@@ -64,7 +64,7 @@ func TestPythonDeferSuspensionRuleErrorPath(t *testing.T) {
 	wasmBytes := compilePythonDeferSuspensionFixture(t, h, "defer_suspends_in_drain_then_raises_workflow.py", "defer_suspends_in_drain_then_raises")
 	_, g1, g2 := runDeferSuspensionArms(t, wasmBytes, WasmtimeLanguages, "run", []byte(`{}`))
 
-	t.Logf("outcome (G1 is engine-masked, so observed only): G1 suspended=%t reason=%q err=%v | G2 suspended=%t err=%v result=%s",
+	t.Logf("outcome (G1's error is logged only; its suspension and reason are asserted below): G1 suspended=%t reason=%q err=%v | G2 suspended=%t err=%v result=%s",
 		g1.Suspended != nil, g1.reason(), g1.Err, g2.Suspended != nil, g2.Err, g2.RawResult)
 
 	if len(g1.Ops) < 2 || g1.Ops[0] != "body" || g1.Ops[1] != "newer_before" {

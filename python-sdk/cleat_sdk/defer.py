@@ -136,9 +136,8 @@ def run_deferred(*, propagate_suspend: bool = True) -> int:
       ``run-deferred`` export. There is no result left to lose, and the
       remaining bodies have already been taken off the table -- propagating
       would consume them without running them, which is the destroyed cleanup
-      IMPROVEMENT-PLAN 3.81 measured and 3.106 found again in another SDK. So the drain
-      carries on, and the caller passes
-      ``propagate_suspend=False``.
+      IMPROVEMENT-PLAN 3.81 measured and 3.106 found again in another SDK. So
+      the drain carries on, and the caller passes ``propagate_suspend=False``.
 
     The rule is cross-SDK (ABI.md section 2.10c), held for this SDK by
     ``TestPythonDeferSuspensionRule`` and ``TestPythonDeferSuspensionRuleErrorPath``
