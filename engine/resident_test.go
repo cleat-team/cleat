@@ -187,6 +187,7 @@ func TestAWaitDueInsideTheWindowIsHeldAndEndsAtItsDeadline(t *testing.T) {
 }
 
 func TestAWaitThatIsNotHeldSaysWhyAndSuspendsAsItAlwaysDid(t *testing.T) {
+	// the figure a Go request with no measured size is charged (cleat#4426: a core module's wait carries its size; these requests do not)
 	const memory = 24 << 20
 	rows := []struct {
 		name   string

@@ -104,6 +104,27 @@ type parkRequest struct {
 	// must not consume, record an event or touch guest memory, because the claim that follows does all three. Like Recheck, an error means "could not tell" and
 	// ends the hold as a refusal rather than reading as "no update".
 	RecheckUpdate func(ctx context.Context) (found bool, err error)
+
+	// MemoryBytes is the guest's linear-memory size in bytes when this wait's host call was entered (cleat#4426), or 0 when it was not read. It is set only by the five
+	// core-module wait wrappers on wasmtime (contextWithGuestMemoryBytes), never by a component dispatcher or by wazero, so a non-zero value also says "this run is a core
+	// module", decided by its bytes and not by its declared language. parkOrSuspend fills it from the host call's context; call sites do not set it. Wasm memory never
+	// shrinks, so it is the high-water mark up to this park. A held guest is blocked inside the host call and cannot grow while held; each later park builds a new request
+	// and reads the size again. Only the memory exported as "memory" is read, and a core module with a second memory reads as 0 here, so it is charged the language table's figure instead.
+	MemoryBytes uint64
+}
+
+type guestMemoryBytesKey struct{}
+
+// contextWithGuestMemoryBytes records the guest's linear-memory size for parkOrSuspend. Call it ONLY from a core-module wait wrapper
+// (TestOnlyTheCoreModuleWaitsCarryTheGuestMemorySize): a component dispatcher's buffer is scratch, and its size must never be charged as the guest's memory.
+func contextWithGuestMemoryBytes(ctx context.Context, n uint64) context.Context {
+	return context.WithValue(ctx, guestMemoryBytesKey{}, n)
+}
+
+// guestMemoryBytesFrom returns the size recorded by contextWithGuestMemoryBytes, or 0 when none was.
+func guestMemoryBytesFrom(ctx context.Context) uint64 {
+	n, _ := ctx.Value(guestMemoryBytesKey{}).(uint64)
+	return n
 }
 
 func (r parkRequest) validate() error {
@@ -156,6 +177,10 @@ func (s *execSession) parkOrSuspend(ctx context.Context, req parkRequest) parkOu
 		return s.suspendFor(req)
 	}
 	if s.canPark() {
+		// cleat#4426: the size comes from the HOST-CALL ctx, not waitCtx below, which is s.execCtx and does not carry it. req is a by-value copy, so nothing reaches suspendFor.
+		if req.MemoryBytes == 0 {
+			req.MemoryBytes = guestMemoryBytesFrom(ctx)
+		}
 		// The EXECUTION's context when the session has one, not the host call's: the latter is context.Background() on every wasmtime path, so waiting
 		// on it would hold a run through its own ceiling, a cancel and a terminate (execSession.execCtx).
 		waitCtx := ctx

@@ -9,6 +9,9 @@ import (
 	"github.com/cleat-team/cleat/monitoring/prometheus"
 )
 
+// Until cleat#4426 every Go run was charged the table's 24 MiB, fixed at claim time. Since then a core module is charged the linear memory read at its wait plus
+// residentStoreAllowance, and a component still gets the table.
+//
 // Residency: a wait that cannot be answered yet may PARK, holding the run on its worker until the wait is due, instead of suspending it and replaying
 // it on a later claim (cleat#4162; the design and the measurements behind every default here are docs/design/resident-suspended-runs.md). The choice
 // is parkOrSuspend's (park.go); this file is the wake source it asks.
@@ -21,11 +24,17 @@ import (
 //   - the memory of a held instance is measured for MINIMAL guests, not for real workflows: Go in design section 9a, Python and C# in WS-cleat1's component-held-
 //     instances measurement (2026-11-20, cleat-internal/measurements/component-held-instances-2026-11-20/README.md, arm64 only). Go, Python and C# are admitted. Each
 //     figure below is the measured one ROUNDED UP to a whole MiB, and the more expensive of the measured guests where there were two. What a guest ALLOCATES before it
-//     blocks is not in any figure and adds on top roughly one for one (measured: a guest that touched 64 MiB cost 64 MiB more, in both Python and C#), so a table
+//     blocks is not in any TABLE figure (which charges components; a core module's charge is read at its wait and includes it, cleat#4426) and adds on top roughly one for one (measured: a guest that touched 64 MiB cost 64 MiB more, in both Python and C#), so a table
 //     entry is a floor for a guest that does real work, never a ceiling.
 //   - the replay cost model (a fixed start-up of 0.44 to 0.67 s per claim) is measured; the cost PER EVENT is not, so it defaults to zero and the
 //     multiplier has no effect until it is. With the defaults the window is the floor.
 //   - the 10x multiplier, the 10 s floor and the 5 min cap are a starting point, not measurements. Tuning them on real workflows is cleat#4187.
+
+// residentStoreAllowance is what a held core module is charged on top of its measured linear memory: the wasmtime store, the engine session and the blocked host
+// call's native thread (cleat#4426). It is the 1 MiB the table's Python and C# lines carry. Measured 2026-12-14 on linux/arm64 for held Go runs (docs/benchmarks/resident-measured-charge/README.md): the summed
+// charge was 3.6 MiB (idle) to 4.0 MiB (16 MiB held) per run ABOVE the increase in Pss, because memory.size counts pages the guest never touched, so the allowance was not what covered the
+// store and session there. That is one platform and an engine test process, not a worker daemon, and x86-64 is unmeasured.
+const residentStoreAllowance = 1 << 20
 
 // defaultResidentInstanceBytes is what admitting one held instance of a language is charged against the resident-memory budget. A language absent
 // from this table is REFUSED: there is no figure for it, and "unknown, so probably small" is the wrong way to fail. Java, Rust and JavaScript have no figure.
@@ -45,7 +54,7 @@ var defaultResidentInstanceBytes = map[string]uint64{
 	// about 32 MiB for a workflow that allocates nothing large and only about 8 for one that churns large objects: the GC's large-object heap grows with them. The same churn on a
 	// build with the DEFAULT segments reads 65.3 MiB (the old table's 65.7, reproduced) at a 256 MiB per-store limit and 49.2 at 64 (the old 49.5), so the old basis is understood
 	// now. THE SAME CAVEAT: a component built before cleat#4386 costs about 8 MiB more after churn and about 32 more with none.
-	// What is NOT in any of these figures is LIVE data: wasm memory never shrinks and 1 MiB held costs about 1 MiB (measured), so a guest that once held 100 MiB keeps it, which is a
+	// What is NOT in any of these TABLE figures (which charge components; a core module's charge is read at its wait and includes it, cleat#4426) is LIVE data: wasm memory never shrinks and 1 MiB held costs about 1 MiB (measured), so a guest that once held 100 MiB keeps it, which is a
 	// property of the workflow and which no per-language figure can know. Smaller garbage does not grow an instance: 256 MiB dropped as 16 KiB or 1 MiB blocks, at once, left C# at 16.8 and
 	// Python at 1.3 to 2.4. So every figure is for a guest that churns LARGE objects and never a ceiling for one that holds a lot.
 	"csharp": 59 << 20,
@@ -104,7 +113,7 @@ type ResidencyConfig struct {
 	// thread (design 4.6: about one per instance) and the thread cost at larger counts was not measured.
 	MaxRuns int
 	// MemoryBudgetBytes bounds the sum of the per-instance charges of the runs held. Zero means MaxRuns times the dearest admitted language, which is the bound MaxRuns
-	// already implies. That is the bound the TABLE's figures imply and nothing more: the table is the cost of the RUNTIME, not of what a guest allocates before it blocks
+	// already implies. That is the bound the TABLE's figures imply and nothing more (a Go core module is charged what it measured, up to the per-store limit plus 1 MiB, which can exceed the dearest table figure, so one run's charge is not bounded by it): the table is the cost of the RUNTIME, not of what a guest allocates before it blocks
 	// (measured: that adds on top roughly one for one), so the default can still be exceeded by the real memory of real guests, which is what --memory-soft-limit is for;
 	// it is NOT a promise that nothing is refused on memory, and it must not be read as one.
 	MemoryBudgetBytes uint64
@@ -456,6 +465,11 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 	cost, ok := s.cfg.InstanceBytes[r.info.Language]
 	if !ok {
 		return refuse(residentRefusedLanguage)
+	}
+	// A core module is charged what it measured at this wait (parkRequest.MemoryBytes) and not its language's table figure; only a core-module wait sets the size, so a
+	// component, whatever language it declares, keeps the table (cleat#4426).
+	if req.MemoryBytes > 0 {
+		cost = req.MemoryBytes + residentStoreAllowance
 	}
 	// The clock decides, and a wait already due has nothing to park for.
 	remaining := time.UnixMilli(req.DeadlineMs).Sub(s.cfg.clock.Now())

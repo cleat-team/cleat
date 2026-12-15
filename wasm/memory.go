@@ -175,3 +175,112 @@ func readImportedMemoryMin(wasmBytes []byte) (uint32, error) {
 	}
 	return 0, nil
 }
+
+// CountMemories returns how many linear memories a core module has: those it imports plus those its memory section defines (cleat#4426). The residency charge reads
+// only the memory exported as "memory", so a module with more than one must not be charged from that one alone. An error means the module could not be read, and a caller
+// charging by memory size must treat it as "more than one".
+//
+// Not modelled: the custom-page-sizes limits flag (0x08) and GC-typed global imports. A module using either most likely ends in an error here, which the caller treats
+// as "more than one" and so charges the table figure; that is the intended failure direction, and neither feature is produced by the toolchains cleat builds with.
+func CountMemories(wasmBytes []byte) (int, error) {
+	if len(wasmBytes) < 8 || !hasWasmHeader(wasmBytes) {
+		return 0, fmt.Errorf("not a valid WASM binary")
+	}
+	total := 0
+	offset := 8
+	for offset < len(wasmBytes) {
+		sectionID := wasmBytes[offset]
+		offset++
+		size, n := decodeULEB128(wasmBytes[offset:])
+		if n <= 0 {
+			return 0, fmt.Errorf("corrupt WASM: bad section size")
+		}
+		offset += n
+		if int(size) > len(wasmBytes)-offset {
+			return 0, fmt.Errorf("corrupt WASM: section size overflows binary")
+		}
+		end := offset + int(size)
+		sec := wasmBytes[offset:end]
+		offset = end
+		switch sectionID {
+		case 5: // memory section: a count, then that many memories
+			count, nn := decodeULEB128(sec)
+			if nn <= 0 {
+				return 0, fmt.Errorf("corrupt WASM memory section: bad count")
+			}
+			total += int(count)
+		case 2: // import section
+			count, nn := decodeULEB128(sec)
+			if nn <= 0 {
+				return 0, fmt.Errorf("corrupt WASM import section: bad count")
+			}
+			p := nn
+			skipLEB := func() bool {
+				_, k := decodeULEB128(sec[min(p, len(sec)):])
+				if k <= 0 {
+					return false
+				}
+				p += k
+				return true
+			}
+			skipName := func() bool {
+				l, k := decodeULEB128(sec[min(p, len(sec)):])
+				if k <= 0 || p+k+int(l) > len(sec) {
+					return false
+				}
+				p += k + int(l)
+				return true
+			}
+			for i := uint32(0); i < count; i++ {
+				// module name, then field name: two different strings in sequence.
+				modOK := skipName()
+				fieldOK := modOK && skipName()
+				if !fieldOK || p >= len(sec) {
+					return 0, fmt.Errorf("corrupt WASM import %d", i)
+				}
+				kind := sec[p]
+				p++
+				ok := true
+				switch kind {
+				case 0: // func: type index
+					ok = skipLEB()
+				case 1: // table: reftype, limits
+					p++
+					if p > len(sec) {
+						ok = false
+						break
+					}
+					flags := sec[min(p, len(sec)-1)]
+					p++
+					ok = skipLEB()
+					if ok && flags&1 != 0 {
+						ok = skipLEB()
+					}
+				case 2: // memory: limits
+					total++
+					if p >= len(sec) {
+						ok = false
+						break
+					}
+					flags := sec[p]
+					p++
+					ok = skipLEB()
+					if ok && flags&1 != 0 {
+						ok = skipLEB()
+					}
+				case 3: // global: valtype, mutability
+					p += 2
+				case 4: // tag: attribute, type index
+					p++
+					ok = skipLEB()
+				default:
+					ok = false
+				}
+				if !ok || p > len(sec) {
+					return 0, fmt.Errorf("corrupt or unsupported WASM import %d (kind %d)", i, kind)
+				}
+			}
+		}
+	}
+	return total, nil
+}

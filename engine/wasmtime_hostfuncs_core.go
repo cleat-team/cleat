@@ -13,8 +13,13 @@ func (b *wasmtimeBackend) registerCleatSleep(linker *wasmtime.Linker) error {
 		return nil
 	}
 
-	return b.hostFunc(linker, "env", "cleat_sleep", func(durationMs int64) int64 {
-		return b.handler.DurableSleep(context.Background(), nil, durationMs)
+	return b.hostFunc(linker, "env", "cleat_sleep", func(caller *wasmtime.Caller, durationMs int64) int64 {
+		// cleat#4426: a sleep writes nothing, so it needed no memory before; a failed read leaves the size 0, which charges the table figure (the safe direction).
+		ctx := context.Background()
+		if buf, _, err := callerMemBuf(caller); err == nil {
+			ctx = contextWithGuestMemoryBytes(ctx, b.chargeableMemoryBytes(buf))
+		}
+		return b.handler.DurableSleep(ctx, nil, durationMs)
 	})
 }
 

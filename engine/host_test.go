@@ -1150,6 +1150,13 @@ func buildTestWasm(t *testing.T) string {
 // returns the path of the resulting module.
 func buildFixtureWasm(t *testing.T, fixture string) string {
 	t.Helper()
+	_, wasmPath := buildFixtureDir(t, fixture)
+	return wasmPath
+}
+
+// buildFixtureDir is buildFixtureWasm that also returns the build directory (the -o dir, where `cleat build` tidies and compiles), so a test can take a second build step.
+func buildFixtureDir(t *testing.T, fixture string) (dir, wasmPath string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping WASM compilation in short mode")
 	}
@@ -1183,11 +1190,11 @@ func buildFixtureWasm(t *testing.T, fixture string) string {
 	}
 	for _, e := range entries {
 		if filepath.Ext(e.Name()) == ".wasm" {
-			return filepath.Join(tmpDir, e.Name())
+			return tmpDir, filepath.Join(tmpDir, e.Name())
 		}
 	}
 	t.Fatalf("no .wasm file found in %s", tmpDir)
-	return ""
+	return "", ""
 }
 
 func TestTruncateWithHash(t *testing.T) {

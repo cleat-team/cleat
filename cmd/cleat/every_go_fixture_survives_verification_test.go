@@ -26,6 +26,8 @@ import (
 var goFixtureExpectations = map[string]string{
 	// "" means analysis must report no threading errors.
 	"allhostcalls": "",
+	// cleat#4426: the held-core-module residency fixture. Must verify cleanly.
+	"residentheld": "",
 	"autothread":   "",
 	// cleat#3383: CreatePromise -> AwaitPromise -> DurableCall on timeout, one
 	// entry point taking one struct. Must verify cleanly.

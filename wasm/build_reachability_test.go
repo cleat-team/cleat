@@ -89,6 +89,7 @@ var wasmAPIAllowedInLongRunning = map[string]string{
 	"NeededEnvImports":          "inspects a module's import section in memory",
 	"ReadMetadata":              "parses a custom section out of a []byte",
 	"ReadMemoryInitialPages":    "reads the memory section out of a []byte",
+	"CountMemories":             "counts the import and memory sections of a []byte; no filesystem access (cleat#4426)",
 	"Metadata":                  "the metadata struct type",
 	"HasWasiImports":            "inspects a module's import section in memory",
 	"WitToEnvImport":            "string mapping, no I/O",

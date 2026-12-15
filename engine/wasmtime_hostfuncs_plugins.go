@@ -137,7 +137,8 @@ func (b *wasmtimeBackend) registerCleatAwaitPromise(linker *wasmtime.Linker) err
 		if !ok {
 			return errBadParamInt64
 		}
-		return h.AwaitPromise(ctxWithMem(context.Background(), buf), nil, promiseID, timeoutMs, uint32(resultPtr), uint32(resultMaxLen))
+		callCtx := ctxWithMem(contextWithGuestMemoryBytes(context.Background(), b.chargeableMemoryBytes(buf)), buf)
+		return h.AwaitPromise(callCtx, nil, promiseID, timeoutMs, uint32(resultPtr), uint32(resultMaxLen))
 	})
 }
 

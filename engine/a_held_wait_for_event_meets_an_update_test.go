@@ -398,6 +398,10 @@ func TestAHeldWaitForEventIsWokenInPlaceByItsEvent(t *testing.T) {
 	wasm, rt, wt := uwfeSetup(t)
 	r := startHeldUwfe(t, wasm, rt, wt, true)
 	r.waitHeld(t)
+	// cleat#4426: the size travels from cleat_wait_for_event too (a slice of it is an await_signals), so this real Go guest is charged its measured memory and not the table's figure.
+	if c := chargedBytes(r.set); c <= residentStoreAllowance || c >= defaultResidentInstanceBytes["go"] {
+		t.Fatalf("a held real Go guest is charged %d bytes, want more than the allowance (%d) and less than the table's %d (cleat#4426)", c, residentStoreAllowance, defaultResidentInstanceBytes["go"])
+	}
 	if n := r.counter(t, "cleat_resident_refusals_total", `kind="signals"`); n != 0 {
 		t.Fatalf("PRECONDITION FAILED: the hold's admission was refused (%d refusal(s)) while Len()==1", n)
 	}

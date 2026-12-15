@@ -66,8 +66,8 @@ func deriveResidencyBudget(cfg *engine.ResidencyConfig) {
 	mem, err := probeAvailableMemory(residencyProbeRoot, residencyPhysical)
 	if err != nil {
 		cfg.MemoryBudgetBytes = engine.DearestResidentInstanceBytes() * fallbackResidentRuns
-		slog.Warn("residency memory budget: the worker's memory could not be read, so the budget is the fixed bound of "+fmt.Sprint(fallbackResidentRuns)+
-			" runs of the dearest language, not a share of memory; set --resident-memory-budget-mb to choose one",
+		slog.Warn("residency memory budget: the worker's memory could not be read, so the budget is the fixed figure of "+fmt.Sprint(fallbackResidentRuns)+
+			" runs at the dearest language's table charge (a Go core module that holds a lot can be charged more), not a share of memory; set --resident-memory-budget-mb to choose one",
 			"bytes", cfg.MemoryBudgetBytes, "mib", cfg.MemoryBudgetBytes>>20, "error", err)
 		return
 	}
