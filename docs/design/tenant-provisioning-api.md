@@ -19,7 +19,7 @@ reopened; options that would conflict with it are named and left to the owner (s
 | Q1 provisioning | `POST /api/admin/tenants` and `…/confirm` (`cmd/cleat-worker/routes_core.go:156-173`, `api_admin_provision.go:54-221`); idempotency by `tenant_id` (`auth/tenant_provision.go:394-445`); backendkit `EnsureTenant`/`ConfirmKey` (`cleat/backendkit/provisioner.go:167-182`) | `cleatctl` verbs; the tenant role under `--tenant-isolation=role` |
 | Q2 credentials | per-tenant keys minted at create, returned once (`tenant_provision.go:421-437`); tenant key routes (`cmd/cleat-worker/api_keys.go`); admin `recovery-key` (`api_admin_recovery_key.go`); provision scope with the creator rule (`auth/operator_scope.go:170-181`) | rotation, a stored key record, lost-key adoption in backendkit |
 | Q3 backendkit | `ForTenant`, `TenantClients` with an app resolver (`cleat/backendkit/tenants.go:25`, `:58`) | key store, `EnsureAndConfirm`, `RotateKey`, `AdoptRecoveryKey` |
-| Q4 setup | webhooks (`cmd/cleat-worker/webhooks.go:15-24`), library install (`cleat/backendkit/library.go:134-146`), quotas by CLI (`cmd/cleatctl/quota.go:260-295`) | a quota HTTP route |
+| Q4 setup | webhooks (`cleat/backendkit/webhooks.go:14-15`), library install (`cleat/backendkit/library.go:134-146`), quotas by CLI (`cmd/cleatctl/quota.go:260-295`) | a quota HTTP route |
 | Q5 deletion | suspend, drop-plan, drop with `X-Confirm`, tombstone (`api_admin_suspend.go:30-60`, `api_admin_drop_plan.go:31-96`, `api_admin_drop.go:54-122`) | guarded cancel, drained suspend/drop/resume, key-bound incarnation, the drain helper |
 | Q6 fairness | the rotating claim (`cmd/cleat-worker/rotating_claim.go`) | a work-conserving share |
 
@@ -617,10 +617,10 @@ drop-plan or drop methods. Slices S3, S4, S5.
 (`admin-api.md:94-95`), but setup belongs after confirm so the handshake stays inside its 15
 minutes and setup retries do not mix with handshake retries. Each step is idempotent:
 - **Webhook (#3538):** the app generates the signing secret and stores it (encrypted, keyed by tenant and webhook name)
-  **before** creating, because the worker never returns it (`webhooks.go:15-24`) and requires
-  one (`routes.go:236-243`). Then `WebhookByName`: found → compare URL/events and `PUT /webhooks/{id}` if they differ;
+  **before** creating, because the worker never returns it (`cleat/backendkit/webhooks.go:14-15`) and requires
+  one (`plugins/notifications/routes.go:236-243`). Then `WebhookByName`: found → compare URL/events and `PUT /webhooks/{id}` if they differ;
   `ErrWebhookNotFound` → `POST /webhooks` with the name and the stored secret; a `409` (a racing
-  create, `routes.go:289`) → `WebhookByName` again. If the app lost the secret record, `PUT` a new secret.
+  create, `plugins/notifications/routes.go:289`) → `WebhookByName` again. If the app lost the secret record, `PUT` a new secret.
 - **Library (#3540):** `InstallLibrary` with the same bundle is idempotent (`library.go:134-146`).
 - **Quotas: the gap.** Recommend `GET` and `PUT /api/admin/tenants/{tenant}/quotas/{resource}`. `GET` returns
   `limit_count`, `window_seconds`, `enforce` and an `ETag` from `updated_at`, or `404`. `PUT`
@@ -1139,8 +1139,8 @@ suspend.**
        A can establish that no such worker exists:** its `admin.workers` row is on its shard 0 only (`main.go:1205`,
        `:2141`); `admin.workers` has no version or capability column (`migrations/postgres/001_schema.sql:236-246`);
        a released binary refuses only a migration it ships itself and starts on a schema ahead of it
-       (`cmd/cleat-worker/config.go:611-615`); and no worker version floor exists (UNMEASURED: the implementer greps
-       for one and records the command and its empty result).
+       (`cmd/cleat-worker/config.go:611-615`); and no worker version floor was found (measured 2026-12-15: `grep -rniE 'version.?floor|min.?worker.?version|MinWorkerVersion' --include='*.go' --include='*.sql' .`,
+       excluding `_test` files, → no hits; a floor under another name is UNMEASURED).
 
      **Where a second backend or a cross-database worker can exist at all.** Only on PostgreSQL.
      `validatePluginDatabase` refuses `--plugin-db` unless the driver is `postgres` or a shards file is given, and it
@@ -1153,8 +1153,10 @@ suspend.**
      dialect (`cmd/cleat-worker/sharded_factory.go:92-97`), which is PostgreSQL. Everything below therefore keys on the
      store's effective dialect, `factory.Dialect()`, which `getPluginDB` already receives (`main.go:1855`), and never
      on the flag. A schedule in database A is fired only by a worker whose engine database is A, from A's own tables.
-     `--plugin-db` is in no release (its flag text ends "Unreleasable until cleat#4879 S3–S6", `config.go:679`;
-     `git show v0.7.1:cmd/cleat-worker/config.go | grep -c '"plugin-db"'` → `0`, 2026-12-15). Sharding is released
+     `--plugin-db` is in no tagged release (its flag text ends "Unreleasable until cleat#4879 S3–S6", `config.go:679`;
+     `for t in $(git tag); do git show $t:cmd/cleat-worker/config.go | grep -c '"plugin-db"'; done | sort -u` → `0`
+     over all 23 tags, 2026-12-15, which says the flag is absent from `config.go` at each tag and nothing about a
+     binary built from an untagged commit). Sharding is released
      (`v0.7.1` has `--shards-file`, and opens its shards with the `postgres` driver: `git show
      v0.7.1:cmd/cleat-worker/main.go | grep -n 'sql.Open("postgres", dsn)'` → line 1105), which is what makes the
      fourth way above a present-day hazard. MySQL serves no guarded route (D41).
@@ -1257,14 +1259,15 @@ suspend.**
      reaches the listing loop.** Any disable that step 1 had already sent was guarded, and back-out restores it. **An app
      on an unsharded PostgreSQL worker should not call `DropTenantDrained`, and uses the plain two-step drop below.** If
      it calls the helper anyway, the tenant's listed schedules are disabled until back-out restores them, and the drain
-     ends as above. A stock worker links the plugin (`cmd/cleat-worker/main.go:100`), and `cleat-worker --list-plugins`
+     ends as above. A worker built from the current `main.go` links the scheduler plugin (`cmd/cleat-worker/main.go:100`, a blank import; earlier releases are UNMEASURED), and `cleat-worker --list-plugins`
      (`cmd/cleat-worker/config.go:721`) shows a build's plugins.
 
      **What those deployments use instead (D-H), and where it is reachable.** An **unsharded** PostgreSQL or SQL
      Server worker serves the plain two-step drop (`auth/tenant_drop.go:20-38`):
-     1. Suspend the tenant (`POST /api/admin/tenants/{id}/suspend`, `cmd/cleat-worker/api_admin_suspend.go:30-60`).
-     2. Let the tenant's remaining runs settle, then `DELETE /api/admin/tenants/{id}` with `X-Confirm`
-        (`cmd/cleat-worker/api_admin_drop.go:54-122`).
+     1. Stop the app's own starts and cancels, and let the tenant's runs settle while it can still claim them
+        (`GET …/drop-plan` shows `unsettled_runs`).
+     2. Suspend the tenant (`POST /api/admin/tenants/{id}/suspend`, `cmd/cleat-worker/api_admin_suspend.go:30-60`).
+     3. `DELETE /api/admin/tenants/{id}` with `X-Confirm` (`cmd/cleat-worker/api_admin_drop.go:54-122`).
 
      Its guarantee, as `auth/tenant_drop.go:20-38` states it (READ) and for the one database that worker's store is:
      the drop runs in one transaction under the tenant-row lock, is refused unless the tenant is suspended and has no
@@ -1274,7 +1277,7 @@ suspend.**
      **Suspension is not a free first step, and the order matters.** A suspended tenant cannot have unclaimed work
      claimed, and a plain `/cancel` can leave a run awaiting the execution of its defers; the drop refuses while any
      run is unsettled (`auth/tenant_drop.go:33-36`), so cancelling again after the suspension may never reach the
-     precondition. The procedure is therefore: **before suspending, stop the app's own starts and cancels, and let the
+     precondition. The order is therefore settle, suspend, delete: **before suspending, stop the app's own starts and cancels, and let the
      runs that can finish, and the defers of the runs that are cancelled, settle while the tenant can still claim them
      (`GET …/drop-plan` shows `unsettled_runs`); then suspend; then `DELETE`.** If a post-suspend `drop-plan` still
      reports an unsettled run, that run cannot be claimed: **resume the tenant (`POST …/resume`, which the admin key
@@ -1300,9 +1303,20 @@ suspend.**
      (`cmd/cleatctl/droptenant.go:285-300`), run once per shard, with nothing suspending every shard first, nothing
      making the drops atomic and nothing stating what a failure part-way leaves (UNMEASURED as a procedure, and not
      prescribed). The guarded drain is unavailable there too: the guarded routes answer `501` behind a sharded store
-     (above), and *unmarked core listing* (S5) is the leg for a reply without the header. Whether the drop reaches
-     rows in a separate plugin database: the implementer reads the highest migration that defines `admin.drop_tenant`
-     and `internal/tenantdrop/plan.go:60-72`, and writes only what is read.
+     (above), and *unmarked core listing* (S5) is the leg for a reply without the header. **What the plain drop
+     deletes, and the boundary of the recommendation (READ, not run).** `admin.drop_tenant` is called inside the engine
+     transaction (`auth/tenant_drop.go:243`). The PostgreSQL routine's highest definition is
+     `migrations/postgres/024_a_retention_sweep_leaves_a_cutoff_record.sql:76-219` (re-derive: the last file
+     `grep -l 'admin.drop_tenant' migrations/postgres/*` lists that defines it with `CREATE OR REPLACE FUNCTION`), and it deletes
+     from the core tables and from the tables listed in the **local** `admin.plugin_tables` registry
+     (`:167-199`). With `--plugin-db` set, plugin access goes to the distinct database
+     (`cmd/cleat-worker/main.go:1853-1855`, `server.go:3796-3801`), so a plugin's tenant rows, **including enabled
+     schedules**, live there and the engine's `DELETE` neither reaches nor reports them: the drop can succeed, record
+     its tombstone, and leave them. **So the plain two-step drop is recommended only where the plugin database is the
+     engine database (no `--plugin-db`).** On a deployment with `--plugin-db` (unreleased today, above) this design
+     has no completed tenant deletion: the plugin database's rows need a separate cleanup whose completion criterion
+     (per-table zero rows for the tenant, read from that database) is not designed here and is filed with D-I's
+     issue. End-to-end behaviour is UNMEASURED.
 
    - **A worker without the scheduler plugin.** `GET /schedules` is a plugin route mounted at the mux root
      (`cmd/cleat-worker/app.go:102-103`). Without the plugin, no route claims it, and a request carrying a cleat
@@ -1876,8 +1890,11 @@ who answers the request with it (or
 it never settles step 4. **`cleatctl
 drop-tenant` (DSN) stays as the operator break-glass; no HTTP drop verb in cleatctl.** It writes no tombstone itself
 (the Go route does, `tenant_drop.go:24`); the
-implementer reads the highest migration defining `admin.drop_tenant` before stating whether it checks
-suspended/unsettled, and states only what was read. backendkit
+routine itself does not check either (READ: `cmd/cleatctl/droptenant.go:260-300` goes from the row-count preview and
+confirmation straight to `admin.drop_tenant`; the current routines, `migrations/postgres/024_a_retention_sweep_leaves_a_cutoff_record.sql:76-219`
+and `migrations/mssql/026_the_change_feed_tables_exist_and_are_off.sql:267-374`, contain no suspension or unsettled-run
+test). **An operator using it must suspend the tenant and confirm zero unsettled runs first, by hand; none of the HTTP
+route's preconditions or its tombstone apply** (the Go route writes the tombstone, so a DSN drop leaves none). backendkit
 gets `SuspendTenant`, `DropPlan`, `DropTenant`, `RestoreSchedules`, `SuspendTenantDrained` (the fenced suspend; the
 helper's only suspend), `DropTenantDrained` (step 5; the helper's only drop), `BackOutDrain` (back-out steps 1, 3-8),
 and the drain helper `DrainTenant`, which runs steps −1 to 3 and
@@ -2023,7 +2040,7 @@ One table. A recommendation starts with its verb. Paragraphs below it carry only
 | **D-E** | Is the audit trail exported before an app-initiated drop (an operator step), or accepted as lost? | Export it. That makes app-initiated drops an operator-assisted flow until an HTTP export exists. | Accept the loss. | none |
 | **D-F** | May a provision key resume a tenant it suspended itself? | Refuse for now. Resume is admin-only on purpose (`operator_scope.go:147-150`), and a self-only resume needs the tree to record **who** suspended; it records only the flag (`auth/tenant_store.go:507-516`; a boolean column, `migrations/postgres/001_schema.sql:231`), a schema change for a back-out an operator can already perform. The consequence, stated in Q5: the suspend's `Checkpoint` is the app's point of no return, because back-out then needs an admin `resume-drained` (step 4). | Add a suspender column and a self-only resume. | S5c |
 | **D-G** | Ship S5d (`drain_fence` from a global sequence, one migration per dialect) with the drained routes, or rely on a stated `ClockStepBackBound`? | Ship S5d, and the helper authorizes only with a fence by default: a back-out whose record is fenced needs no clock wait and no clock assumption, and the default fails closed (`ErrDrainUnsupported`) until the fleet answers with `fence`. | Drop S5d and make `ClockOnly: true` the only way to drain (every record `Unfenced`, every back-out waits), leaving a stated residue: a clock step beyond the bound after back-out can let a delayed suspend or `drop-drained` commit after `restored`. | S5d |
-| **D-H** | The drain's admission needs listings that show every schedule able to start a run in the engine database (Q5 step 1). That can be established only where the store's effective dialect is SQL Server, where no worker of any version is sharded or has a separate plugin database. Offer the guarded drain only there, with the scheduler plugin linked, and send every unsharded PostgreSQL deployment and every plugin-less build to the plain two-step drop? | Accept. An unsharded PostgreSQL worker, and a plugin-less build on an unsharded store, drop with suspend, settle, then `DELETE` with `X-Confirm` (`api_admin_drop.go:54-122`), in the order Q5 step 1 gives (settle first, while the tenant can still claim work). Its guarantee is `auth/tenant_drop.go:20-38`'s, for that worker's one database: refused unless the tenant is suspended and settled, atomic with the tombstone. It has no schedule pass, no fence and no guarded back-out. A sharded worker answers `501` on every one of those routes (`api_admin_provision.go:94-104`, `:307-317`), so it has no tenant drop at all, guarded or plain (D-J). **Today this takes the guarded drain away from every unsharded PostgreSQL deployment, released or not, and from plugin-less builds and header-stripping proxies. It adds no startup check, migration or privilege requirement on any topology.** UNMEASURED: how many of clew-service's deployments are PostgreSQL depends on how it deploys cleat, which the tree does not show. | Per-backend admission: a listing from every schedule database and a guarded write that locks the tenant row from another database. The co-location paragraph in Q5 step 1 explains why that cannot be done today; it is a separate issue. PostgreSQL support itself is D-I. | S5's admission rule, S5e's header |
+| **D-H** | The drain's admission needs listings that show every schedule able to start a run in the engine database (Q5 step 1). That can be established only where the store's effective dialect is SQL Server, where no worker of any version is sharded or has a separate plugin database. Offer the guarded drain only there, with the scheduler plugin linked, and send every unsharded PostgreSQL deployment and every plugin-less build to the plain two-step drop? | Accept. An unsharded PostgreSQL worker, and a plugin-less build on an unsharded store, drop with settle, suspend, then `DELETE` with `X-Confirm` (`api_admin_drop.go:54-122`), in the order Q5 step 1 gives (settle first, while the tenant can still claim work). Its guarantee is `auth/tenant_drop.go:20-38`'s, for that worker's one database: refused unless the tenant is suspended and settled, atomic with the tombstone. It has no schedule pass, no fence and no guarded back-out. It deletes only the engine database, so it completes a deletion only where there is no separate plugin database (Q5, "what the plain drop deletes"). A sharded worker answers `501` on every one of those routes (`api_admin_provision.go:94-104`, `:307-317`), so it has no tenant drop at all, guarded or plain (D-J). **Today this takes the guarded drain away from every unsharded PostgreSQL deployment, released or not, and from plugin-less builds and header-stripping proxies. It adds no startup check, migration or privilege requirement on any topology.** UNMEASURED: how many of clew-service's deployments are PostgreSQL depends on how it deploys cleat, which the tree does not show. | Per-backend admission: a listing from every schedule database and a guarded write that locks the tenant row from another database. The co-location paragraph in Q5 step 1 explains why that cannot be done today; it is a separate issue. PostgreSQL support itself is D-I. | S5's admission rule, S5e's header |
 | **D-I** | A released sharded worker that lists a database among its shards can fire, from another shard, a schedule that database's listing cannot see, and leaves on that database nothing a newer worker reads before it fires: its `admin.workers` row is on its shard 0 (`main.go:1205`, `:2141`), there is no version column (`001_schema.sql:236-246`), and it starts on a newer schema (`config.go:611-615`). Withhold the marker on PostgreSQL until an *enforced* exclusion exists, or accept an operator's per-database seal as the exclusion? | Withhold. File one issue that designs both (1) an enforced exclusion of every binary that does not apply the rule and (2) coverage of every non-co-located schedule backend (`--plugin-db` once cleat#4879 releases it, and new sharded workers). Its starting facts, all UNMEASURED as a design: `ShardedStore.GetDueSchedules` returns at the first shard's error (`engine/sharded_store.go:1414-1417`), so a refusal of the released due-schedule read on a database stops a released sharded worker that includes that database from firing from **any** shard, and the refusal must be opted into per database and be statement-level so that it holds on an empty table; an insert-only record shaped like the pool capability record (`engine/capability_record.go:3-22`) is the candidate for (2); and any key built on `probeDatabaseIdentity` needs `EXECUTE` on `pg_catalog.pg_control_system()` for the runtime role (`plugin_db.go:84-87`), which a managed service may refuse (`docs/explanation/change-feed-database-tier.md:56`), so that issue states what a `42501` does on each path. | The seal: an operator's one-time statement, refused while a pre-header worker row is visible on that database. It cannot see a released sharded worker whose row is on another database, so a sealed listing would carry the header while such a worker fires from B, and a rollback after the seal is just as invisible. It is named so that the cost of choosing it is on the record, and is not recommended. | Nothing in this document's slices; only the guarded drain on PostgreSQL |
 | **D-J** | Every tenant admin route answers `501` on a sharded worker, whatever `--driver` says (create, confirm, suspend, resume, drop-plan, `DELETE`, tombstone, recovery-key; `api_admin_provision.go:94-104`, `:307-317`; `main.go:2899`), and `tiers.yaml:1216-1219` records that a sharded worker cannot rotate and serves its own tenant only. Is creating, suspending and dropping tenants on a sharded store in D44's scope? | Leave it out of this design. A topology-wide tenant drop on a sharded store is unsupported, and two look-alike procedures are declined: a `DELETE` sent to an unsharded worker on one shard's database (its transaction, lock and unsettled-run refusal hold for that database only), and `cleatctl drop-tenant` run once per shard (one connection each time, `cmd/cleatctl/droptenant.go:285-300`, no suspend of every shard first, no atomicity, no stated partial-failure outcome). File a separate issue if clew-service will run a sharded store; it starts from the rotating-claim gap, because a tenant created there would never run anything (`api_admin_provision.go:301-306`). | That issue designs a cross-shard suspend-then-drop: every shard suspended before any drop, a per-shard order, and what a failure part-way leaves. | Nothing in this document's slices; only tenant lifecycle on a sharded store |
 
