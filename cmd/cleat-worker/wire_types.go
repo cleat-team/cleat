@@ -112,6 +112,8 @@ type EventRecordWire struct {
 	PromiseResult        string `json:"promise_result,omitempty"`
 	PromiseError         string `json:"promise_error,omitempty"`
 	FirstRead            bool   `json:"first_read,omitempty"`
+	WaitDeadlinesOwed    string `json:"wait_deadlines_owed,omitempty"`
+	WaitDeadlineMs       int64  `json:"wait_deadline_ms,omitempty"`
 	ChildName            string `json:"child_name,omitempty"`
 	ChildInput           string `json:"child_input,omitempty"`
 	RunID                string `json:"run_id,omitempty"`

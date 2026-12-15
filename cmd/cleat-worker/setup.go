@@ -5267,7 +5267,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 			return
 		}
 		w.logger.InfoContext(context.Background(), "continue_as_new: starting new run", "worker_id", w.id, "workflow_id", wf.ID, "tenant_id", wf.TenantID, "next_version", nextVersion)
-		newRunID, err := execStore.ContinueAsNew(w.ctx, wf.ID, w.id, wf.Generation, wf.DefName, nextVersion, json.RawMessage(suspended.NewInput), newEvents, result, queryState, wf.Priority)
+		newRunID, err := execStore.ContinueAsNew(engine.WithContinuationRecordFrom(w.ctx, history), wf.ID, w.id, wf.Generation, wf.DefName, nextVersion, json.RawMessage(suspended.NewInput), newEvents, result, queryState, wf.Priority)
 		if errors.Is(err, engine.ErrFenceLost) {
 			// Normal and expected under reaping: another worker now owns
 			// this workflow (this one was reaped as stale and reclaimed).

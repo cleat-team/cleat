@@ -190,7 +190,8 @@ func callRequestIdentity(verb string, a stepArgs, rec *EventRecord) string {
 
 // atEventCap reports whether this session has recorded as many durable events as --max-quota-events allows.
 func (s *execSession) atEventCap() bool {
-	return s.engine.maxEventsPerWorkflow > 0 && s.eventCount >= s.engine.maxEventsPerWorkflow
+	// The seed row (cleat#5050) is the engine's, not the guest's, so it costs the guest no event budget.
+	return s.engine.maxEventsPerWorkflow > 0 && s.eventCount-s.seedRows >= s.engine.maxEventsPerWorkflow
 }
 
 // triggerEventCapContinueAsNew starts the continue-as-new that the event cap asks for. freshCall and the no-wait awaits share it, so
@@ -201,7 +202,7 @@ func (s *execSession) triggerEventCapContinueAsNew(ctx context.Context, m api.Mo
 	if s.engine.Metrics != nil {
 		s.engine.Metrics.RecordContinueAsNew(ctx, "event_cap")
 	}
-	s.engine.log().InfoContext(ctx, "auto-ContinueAsNew triggered", "workflow_id", s.workflowID, "tenant_id", s.tenantID, "event_count", s.eventCount, "max", s.engine.maxEventsPerWorkflow)
+	s.engine.log().InfoContext(ctx, "auto-ContinueAsNew triggered", "workflow_id", s.workflowID, "tenant_id", s.tenantID, "event_count", s.eventCount, "seed_rows", s.seedRows, "max", s.engine.maxEventsPerWorkflow)
 	s.ContinueAsNew(ctx, m, s.originalInput)
 }
 
@@ -283,7 +284,7 @@ func (s *execSession) freshCall(c *stepCtx) int64 {
 	// Check event cap: if the number of events has reached the limit, auto-trigger
 	// ContinueAsNew to start a fresh run with reset event_count. Events are
 	// tracked locally in the session (no DB query per call).
-	if s.engine.maxEventsPerWorkflow > 0 && s.eventCount >= s.engine.maxEventsPerWorkflow && !s.autoContinueAsNewTriggered {
+	if s.atEventCap() && !s.autoContinueAsNewTriggered {
 		c.ContinueAsNewAtEventCap()
 		// Refuse the call rather than closing the module.
 		//

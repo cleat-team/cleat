@@ -650,6 +650,9 @@ func (s *execSession) freshPluginCall(c *stepCtx) int64 {
 		Idempotent:        inv.policy.Idempotent,
 		SameValueOnReplay: inv.policy.SameValueOnReplay,
 	}
+	if s.claimStampMs > 0 { // cleat#5050: the carried deadline the WaitForEvent claim in progress took (set by waitForEventLoop around its PluginCall)
+		rec.WaitDeadlineMs = s.claimStampMs
+	}
 	c.Record(rec)
 
 	// Flush immediately so plugin results survive worker crashes.

@@ -86,6 +86,8 @@ func eventRecordWireFrom(rec engine.EventRecord) EventRecordWire {
 		PromiseResult:        rec.PromiseResult,
 		PromiseError:         rec.PromiseError,
 		FirstRead:            rec.FirstRead,
+		WaitDeadlinesOwed:    rec.WaitDeadlinesOwed,
+		WaitDeadlineMs:       rec.WaitDeadlineMs,
 		ChildName:            rec.ChildName,
 		ChildInput:           rec.ChildInput,
 		RunID:                rec.RunID,

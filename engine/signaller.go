@@ -13,7 +13,7 @@ import (
 // replay consumes; awaitSignalsStep says what the call is. It used to carry all of that in one 350-line function whose comments were the record of
 // nine bugs (cleat#933, #947, #975, #1331, #3378, #4105, #4144, #4153, #4157); each is kept next to the rule it produced, below.
 func (s *execSession) DurableAwaitSignals(ctx context.Context, m api.Module, signalNames string, timeoutMs int64, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32) int64 {
-	return s.durableAwaitSignals(ctx, m, signalNames, timeoutMs, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen, false)
+	return s.durableAwaitSignals(ctx, m, signalNames, timeoutMs, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen, false, 0)
 }
 
 // durableAwaitSignals is DurableAwaitSignals with the await's resumable marker set, so a HELD await of a resumable WaitForEvent's slice is also woken by a pending update
@@ -23,8 +23,12 @@ func (s *execSession) DurableAwaitSignals(ctx context.Context, m api.Module, sig
 // two host stop sites to the stop-site scans (stop_correspondence_guard_test.go hostStopSitesIn), and the second is not a host call any guest can reach. The construction of
 // the stepArgs — the wait carry (cleat#4511) and both buffer pairs — lives in awaitSignalsArgs, below, so a delegate cannot drift from it.
 func (s *execSession) durableAwaitSignals(ctx context.Context, m api.Module, signalNames string, timeoutMs int64,
-	sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32, resumable bool) int64 {
-	return s.step(ctx, m, &awaitSignalsStep, awaitSignalsArgs(signalNames, timeoutMs, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen, resumable, s.takeWaitCarry()))
+	sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen uint32, resumable bool, boundMs int64) int64 {
+	carry := s.takeWaitCarry()
+	if boundMs > 0 { // cleat#5050: a slice of a rollover-bound WaitForEvent
+		carry = boundWaitCarry(carry, signalNames, boundMs)
+	}
+	return s.step(ctx, m, &awaitSignalsStep, awaitSignalsArgs(signalNames, timeoutMs, sigNamePtr, sigNameMaxLen, payloadPtr, payloadMaxLen, resumable, carry))
 }
 
 // resumableMarker is stepArgs.i2 for awaitSignalsStep when its await is a slice of a resumable WaitForEvent (cleat#4750): the wait is then update-aware, and a hold of it also
@@ -171,6 +175,9 @@ var awaitSignalsStep = stepSpec{
 			if rec.TimestampMs > 0 && rec.TimeoutMs > 0 && s.engine.realNowMs() >= deadline {
 				return packAwaitSignalsResult(0, 0, true, 0)
 			}
+			if rolloverBoundApplies(c.args.carry, names) && c.args.carry.deadlineMs <= rec.TimestampMs {
+				return packAwaitSignalsResult(0, 0, true, 0) // cleat#5050: a bound wait resumed at the frontier past D expires; no park
+			}
 			req := parkRequest{
 				Kind: wakeSignal, Key: names, DeadlineMs: deadline,
 				Reason:        fmt.Sprintf("await_signals(%s, %dms) [replayed]", rec.SignalNames, rec.TimeoutMs),
@@ -211,11 +218,25 @@ var awaitSignalsStep = stepSpec{
 		// Record the await, then wait: it is written BEFORE the call blocks or suspends, once, and never per iteration of a park.
 		//
 		// The first wait after an update that interrupted a wait of these names keeps THAT wait's deadline (cleat#4511, waitCarry): the guest called once.
-		recTimeoutMs, recStampMs, carriedUntil, carried := c.carriedWait(EventTypeAwaitSignals, func(k string) bool { return sameSignalNames(parseSignalNames(k), parseSignalNames(names)) }, timeoutMs)
+		var recTimeoutMs, recStampMs int64
+		var carriedUntil time.Time
+		var carried, expired bool
+		if rolloverBoundApplies(c.args.carry, names) {
+			// cleat#5050: a slice of a rollover-bound wait. Floored to the durable clock, and expired with no park at or past D.
+			recTimeoutMs, recStampMs, carriedUntil, expired = c.carriedWaitBounded(timeoutMs)
+			carried = true
+		} else {
+			recTimeoutMs, recStampMs, carriedUntil, carried = c.carriedWait(EventTypeAwaitSignals, func(k string) bool { return sameSignalNames(parseSignalNames(k), parseSignalNames(names)) }, timeoutMs)
+		}
 		if !carried {
 			recTimeoutMs, recStampMs = timeoutMs, 0
 		}
 		c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeAwaitSignals, SignalNames: names, TimeoutMs: recTimeoutMs, TimestampMs: recStampMs})
+		if expired {
+			// The carried deadline is at or before the stamp this row persists (cleat#5050): the wait is over. No park and no wake past it. The row is the row
+			// an expired carry has always recorded (TimeoutMs 1), and a replay already reads [await, next claim] as expired.
+			return packAwaitSignalsResult(0, 0, true, 0)
+		}
 		// AFTER the record, as it always was: recording moves the session's clock to the event's timestamp, and a deadline measured from the clock BEFORE it is
 		// earlier by however long it had been since the last event (a held wait then looks too close to hold, a real-guest test said so).
 		until := time.UnixMilli(s.nowMs).Add(guestMsDuration(timeoutMs))

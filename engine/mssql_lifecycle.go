@@ -1347,6 +1347,7 @@ func (s *MSSQLStore) ContinueAsNew(ctx context.Context, currentRunID, workerID s
 }
 
 func (s *MSSQLStore) continueAsNewOnce(ctx context.Context, currentRunID, workerID string, generation int64, defName string, defVersion int, newInput json.RawMessage, newEvents []EventRecord, resultJSON string, queryState map[string]string, priority int) (string, error) {
+	seed := continueAsNewSeed(ctx, s.log(), currentRunID, newEvents) // cleat#5050: reads nothing, cannot fail
 	tx, err := s.beginTxWithContext(ctx)
 	if err != nil {
 		return "", fmt.Errorf("continue as new: begin: %w", err)
@@ -1419,6 +1420,14 @@ func (s *MSSQLStore) continueAsNewOnce(ctx context.Context, currentRunID, worker
 		WHERE n.id = @p2 AND n.tenant_id = @p3 AND o.cancellation_requested = 1
 	`, currentRunID, newRunID, s.tenantID); err != nil {
 		return "", fmt.Errorf("continue as new: carry the cancellation request: %w", err)
+	}
+
+	// cleat#5050: the successor's seed row, written in the transaction that creates it. newRunID was inserted by THIS transaction, so no event
+	// precedes step 0 and the chain starts at "" with no read (withRunCreatedInThisTx). It reads nothing, so it adds no new terminal failure.
+	if len(seed) > 0 {
+		if err := s.appendEventsInTx(withRunCreatedInThisTx(ctx, newRunID), tx, newRunID, seed); err != nil {
+			return "", fmt.Errorf("continue as new: write the successor's carried wait deadlines: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

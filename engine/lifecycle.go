@@ -54,7 +54,11 @@ var continueAsNewStep = stepSpec{
 	},
 	Fresh: func(c *stepCtx) int64 {
 		s, input := c.s, c.args.s1
-		c.Record(EventRecord{Step: s.stepCount, EventType: EventTypeContinueAsNew, NewInput: input})
+		rec := EventRecord{Step: s.stepCount, EventType: EventTypeContinueAsNew, NewInput: input}
+		if s.autoContinueAsNewTriggered { // only the event cap's continuation owes (triggerEventCapContinueAsNew)
+			rec.WaitDeadlinesOwed = s.waitDeadlinesToOwe()
+		}
+		c.Record(rec)
 		s.suspendErr = &SuspendError{Reason: "continue_as_new", NewInput: input}
 		return 0
 	},
