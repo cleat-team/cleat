@@ -4,9 +4,12 @@ Follow-up to PR #5025, which measured Pss only in an engine test process (`testd
 **`cleat-worker` daemon itself** (PID 1 of its own container), while its resident set holds real Go runs that the worker claimed and executed through
 its own API and database. Nothing here changes production code, a charge or an allowance.
 
-**Status of the data (review round 1).** The first eight rows were taken under a harness whose run-alone check was three snapshots, with no
-evidence between them. That did not meet the contract, so **they were discarded and all eight rows were re-run on 2026-12-15 under the fixed harness**
-(commit `ae4a4744`), whose run-alone check also covers the whole of each row with a `docker events` stream. Every number below is from that re-run.
+**Status of the data (review rounds 1 and 2).** Two earlier campaigns were discarded and are not carried. The first ran under a run-alone check of three snapshots.
+The second ran under an event stream that was attached asynchronously, was judged over the whole of its lifetime (including a wait before the passing sample),
+and was stopped without proof that it had delivered the events up to the last snapshot. **Every number below is from a third campaign, taken on 2026-12-15 at
+commit `2c7a92e2`**: the stream is started with `--since` (the daemon replays what happened before the subscription), only events from the passing
+pre-row sample on are judged, and a row is usable only after its own end marker was read back (see "Run-alone rule"). **That campaign's verdict differs from the
+second one's on live16 T2** (below): it is reported as measured, not reconciled.
 
 Labels: **MEASURED** = a command run on 2026-12-15 (re-derive with the command given); **DERIVED** = arithmetic on those; **READ** = from code at the
 built SHA; **UNMEASURED** = not run. Every number below is MEASURED or DERIVED unless marked otherwise.
@@ -15,22 +18,24 @@ built SHA; **UNMEASURED** = not run. Every number below is MEASURED or DERIVED u
 
 | | idle (mb=0) | live16 (mb=16) |
 |---|---|---|
-| T1 no under-charge: `min s_charge >= max s_pss` | **PASS** (4.750 vs 1.874 MiB/run) | **PASS** (21.500 vs 18.188 MiB/run) |
-| T2 `mean s_charge - mean s_pss <= 4 MiB` | **PASS, gap 3.42 MiB** (4.750 - 1.331) | **PASS, gap 3.88 MiB** (21.500 - 17.624) |
+| T1 no under-charge: `min s_charge >= max s_pss` | **PASS** (4.750 vs 2.201 MiB/run) | **PASS** (21.500 vs 17.672 MiB/run) |
+| T2 `mean s_charge - mean s_pss <= 4 MiB` | **PASS, gap 3.02 MiB** (4.750 - 1.732) | **FAIL, gap 4.22 MiB** (21.500 - 17.283), 0.22 MiB over |
 
-DERIVED from `fit.py` over the eight selected rows (command below). Both guests pass T1 and T2 against the **daemon's** Pss. The engine-process
-live16 gap was 4.02 MiB (accepted by the task owner, recorded on #4426); in the daemon it is 3.88 MiB. **The live16 T2 margin is 0.12 MiB and the idle
-margin 0.58 MiB; both are smaller than the spread between the four slope pairings** (see "Noise"), so read T2 as "at the edge for live16", not as a
-comfortable pass. The absolute-basis gap for idle (Pss read in absolute terms rather than held minus baseline; reported, not gated) is 4.96 MiB.
+DERIVED from `fit.py` over the eight selected rows (command below; it exits 1 because of the live16 T2). T1 holds for both guests against the **daemon's** Pss.
+**live16 T2 is a FINDING: the charge exceeds the daemon's Pss slope by 4.22 MiB, above the 4 MiB bound.** The engine-process live16 gap was 4.02 MiB (accepted by the task
+owner, recorded on #4426); in the daemon it is 4.22 MiB here. **The second campaign (not carried) read 3.88 MiB for live16 and 3.42 for idle**, so the live16 verdict
+moved from PASS to FAIL between two campaigns of the same configuration, and idle moved by 0.40 MiB. Read T2 as "at the bound, on either side of it", not as a pass or a
+fail with margin: the slope pairings of one campaign already differ by 0.78 MiB for live16 (16.89 to 17.67) and 0.92 for idle (see "Noise"). The absolute-basis gap
+(Pss read in absolute terms, not held minus baseline; reported, not gated) is 2.80 MiB for idle and 3.46 for live16.
 
 ## Slopes (MiB per held run, `s = (x16 - x4) / 12`, over the four pairings a-c, a-d, b-c, b-d)
 
 | guest | quantity | a-c | a-d | b-c | b-d | mean |
 |---|---|---|---|---|---|---|
-| idle | delta Pss (held - baseline) | 1.300 | 1.874 | 0.788 | 1.362 | 1.331 |
+| idle | delta Pss (held - baseline) | 1.282 | 1.263 | 2.201 | 2.181 | 1.732 |
 | idle | charge (`cleat_resident_memory_charged_bytes`) | 4.750 | 4.750 | 4.750 | 4.750 | 4.750 |
 | idle | measured size (charge - 1 MiB per run, DERIVED) | 3.750 | 3.750 | 3.750 | 3.750 | 3.750 |
-| live16 | delta Pss | 17.059 | 17.690 | 17.557 | 18.188 | 17.624 |
+| live16 | delta Pss | 16.894 | 16.972 | 17.594 | 17.672 | 17.283 |
 | live16 | charge | 21.500 | 21.500 | 21.500 | 21.500 | 21.500 |
 | live16 | measured size (DERIVED) | 20.500 | 20.500 | 20.500 | 20.500 | 20.500 |
 
@@ -38,37 +43,42 @@ The charge matches the engine-process rows exactly (idle 4.75, live16 21.50 MiB 
 daemon. (`judge.py` ties the per-run charge to those figures within 3 MiB to catch the 24 MiB table fallback; a daemon charge that really differed by
 more than 3 MiB would therefore show as a readiness **stop** with no T1/T2 numbers, not as a finding. It did not happen: the charge is identical.)
 
-## Rows (all eight usable at the first attempt)
+## Rows (all eight usable at the first attempt; no row waited, none was retried)
 
 | row | Pss base to held (MiB) | charge (MiB) | working set base to held (MiB) |
 |---|---|---|---|
-| idle N=4 a | 212.3 to 237.6 | 19.0 | 185 to 207 |
-| idle N=4 b | 205.7 to 237.2 | 19.0 | 185 to 210 |
-| idle N=16 c | 197.1 to 238.0 | 76.0 | 185 to 221 |
-| idle N=16 d | 184.0 to 231.8 | 76.0 | 174 to 216 |
-| live16 N=4 a | 185.2 to 283.4 | 86.0 | 175 to 268 |
-| live16 N=4 b | 200.0 to 292.1 | 86.0 | 187 to 275 |
-| live16 N=16 c | 201.9 to 504.8 | 344.0 | 206 to 507 |
-| live16 N=16 d | 190.4 to 500.9 | 344.0 | 178 to 482 |
+| idle N=4 a | 205.5 to 233.1 | 19.0 | 189 to 210 |
+| idle N=4 b | 185.8 to 202.3 | 19.0 | 170 to 182 |
+| idle N=16 c | 193.3 to 236.3 | 76.0 | 180 to 219 |
+| idle N=16 d | 203.3 to 246.0 | 76.0 | 186 to 225 |
+| live16 N=4 a | 189.8 to 287.2 | 86.0 | 178 to 271 |
+| live16 N=4 b | 197.4 to 286.4 | 86.0 | 184 to 269 |
+| live16 N=16 c | 205.1 to 505.2 | 344.0 | 180 to 477 |
+| live16 N=16 d | 200.3 to 501.4 | 344.0 | 186 to 484 |
 
 Per row, every recorded field (both smaps readings with `Swap`/`SwapPss` raw, all `/metrics` readings, the `memory.events` of both containers, the
-neighbour snapshots and the event-stream summary, stored guest input per run, hashes) is in `raw.jsonl` (one line per classified attempt, eight scheduled rows and the control, with `usable`,
-`class`, `reasons`, `selected`; `class` is the one the **current** `judge.py` gives the recorded row, which is what `fit.py` re-judges). The control
-row (`live16-4-x`, unusable) is the ninth line. Re-derive: `python3 -I testdata/resident-daemon-pss/fit.py "$RDPSS_DIR" --export raw.jsonl`.
+neighbour snapshots and the event-stream summary, stored guest input per run, hashes) is in `raw.jsonl` (one line per classified attempt: the dry run
+`idle-4-y`, the eight scheduled rows and the control `live16-4-x`, ten lines, with `usable`, `class`, `reasons`, `selected`; `class` is the one the **current**
+`judge.py` gives the recorded row, which is what `fit.py` re-judges). Neighbour image names other than databases are collapsed to `other` in the export.
+Re-derive: `python3 -I testdata/resident-daemon-pss/fit.py "$RDPSS_DIR" --export raw.jsonl`.
+
+**Dry run** (`--row idle 4 y --dry-run`, run first, usable, in no schedule and never scored): it exercised the new stream path on a real daemon (820 event lines, both
+markers) and recorded the full `cleat_resident_*` and `cleat_memory_*` metric lines (`metric_lines`, 61 lines) that only a dry run keeps.
 
 ## Baselines (reported, not gated)
 
-- **The worker's fixed baseline Pss (absolute intercept) is about 238 MiB (idle fits) to 216 MiB (live16 fits).** This is above the 16 MiB
-  finding threshold in the contract and is reported as a finding for the owner. The budget is a sum of per-run charges, so it is not gated; the
-  charge does not claim to cover it.
+- **The worker's fixed baseline Pss (absolute intercept) is about 210 MiB (idle fits) to 215 MiB (live16 fits).** This is above the 16 MiB finding threshold in the contract
+  and is reported as a finding for the owner. The budget is a sum of per-run charges, so it is not gated; the charge does not claim to cover it. The intercept is an
+  extrapolation of the absolute readings to N=0 and inherits their row-to-row noise (the baseline reading alone moves by up to 20 MiB between rows of one
+  configuration, below); the usable comparison figures are the baseline reading itself (mean 197.6 MiB over the eight rows, 185.8 to 205.5) and the delta-Pss intercepts
+  (15.2 MiB idle, 24.0 live16).
 - **Comparison with the engine-process baseline (DERIVED).** #5025's `docs/benchmarks/resident-measured-charge/raw.jsonl` at `5858c803` carries
   `pss_base_kb` per row: eight rows, 194.7 to 210.0 MiB, mean 204.7 MiB (anon part 158 to 174 MiB, mean 168 MiB). The daemon's baseline reading here is
-  184.0 to 212.3 MiB, mean 197.1 MiB (eight rows). **The daemon's fixed baseline is about the same as the engine test process's** (the means differ by
-  7.6 MiB, less than the 20 to 28 MiB spread between rows of one configuration in either set). Not recomputed: an engine-process intercept by the
+  185.8 to 205.5 MiB, mean 197.6 MiB (eight rows). **The daemon's fixed baseline is about the same as the engine test process's** (the means differ by
+  7.1 MiB, less than the spread between rows of one configuration in either set). Not recomputed: an engine-process intercept by the
   same fit, and the daemon's anon part (it was not recorded).
-
-- Mean Pss at the baseline reading (after the warm-up run) was 199.8 MiB (idle rows) and 194.4 MiB (live16 rows). ΔPss intercepts 23.1 and 24.7 MiB.
-- Cgroup working set at the baseline: mean 182.0 / 186.6 MiB (`B_w`); the plan assumed 600 MiB, so the row bound `L` has more headroom than planned.
+- Mean Pss at the baseline reading (after the warm-up run) was 197.0 MiB (idle rows) and 198.1 MiB (live16 rows).
+- Cgroup working set at the baseline: mean 181.3 / 182.1 MiB (`B_w`); the plan assumed 600 MiB, so the row bound `L` has more headroom than planned.
 - The `cleat_memory_*` gauges are **last dispatch-tick** values (the monitor caches for 2 s and the gauges are written at the top of each dispatch
   tick; an idle worker sleeps k x `--poll` for the first five empty passes, then `--idle-pass-period`, **default 30 s**, when it claims across tenants: READ at the built SHA, `setup.go` `idleSleep`, `config.go`), so they corroborate
   (`under_soft_limit`: pressure 0 at three readings; `monitor_total`) and never detect a crossing by themselves.
@@ -98,7 +108,7 @@ row (`live16-4-x`, unusable) is the ninth line. Re-derive: `python3 -I testdata/
   and must be 0. The reader's own Pss is in neither reading's delta (it is a separate process; its shared pages are the only thing it could add and they
   cancel in the delta). **Working set** read directly: `memory.current - inactive_file` (`memory.stat`) at both readings.
 - **Charge**: `cleat_resident_memory_charged_bytes` from the worker's `/metrics`, read twice (`m3` before the Pss, `m4` after) and required equal.
-- **A usable row** (all checked by `judge.py`, 18 named clauses, each with a known-positive case in `judge_test.py`): held count == N at both readings
+- **A usable row** (all checked by `judge.py`, 19 named clauses (`len(judge.CLAUSES)`), each with a known-positive case in `judge_test.py`): held count == N at both readings
   and 0 at baseline; charge equal at both readings and non-zero; the charge is the measured one (not the 24 MiB table figure) and within 3 MiB of the
   engine rows' per-run figure; budget 1 GiB; `cleat_memory_total_bytes == L`; no refusals or evictions; pressure 0; Pss, working set present; swap 0;
   no cgroup `max`/`oom`/`oom_kill` for either container at baseline, held and the end; the worker did not restart; the exact command line, binary and
@@ -107,26 +117,45 @@ row (`live16-4-x`, unusable) is the ninth line. Re-derive: `python3 -I testdata/
   slope). **Derivation, as planned**: the peak is live16 N=16, assumed `B_w + 16 x 48 MiB` (48 MiB per run is twice the Go table figure; the engine live16 Pss
   slope is about 17.5), with `B_w` **assumed 600 MiB** before any measurement: 600 + 768 = 1368 MiB; times a safety factor 1.25 = 1710 MiB, which must be at
   most `0.80 x L`, so `L >= 2138 MiB`; `L = 2304 MiB` (`0.80 x L` = 1843.2, 1.35 x the assumed peak). The database is bounded separately at 512 MiB,
-  so a row's limit is 2816 MiB. **Observed**: the largest held working set was about **507 MiB** (live16 N=16; `fit.py` prints 506.9),
-  a factor of 3.6 below the 1844 MiB soft limit, and no row saw pressure above 0. The assumed baseline was high; the measured worker baseline working
-  set is about 182 to 187 MiB.
+  so a row's limit is 2816 MiB. **Observed**: the largest held working set was about **484 MiB** (live16 N=16; `fit.py` prints 483.7),
+  a factor of 3.8 below the 1844 MiB soft limit, and no row saw pressure above 0. The assumed baseline was high; the measured worker baseline working
+  set is about 181 to 182 MiB.
 - **Run-alone rule** (the task owner's decision of 2026-12-14): a row is usable when no *transient* database container (started under 24 h before
   the check) other than this run's own was running at the pre-row, baseline and post-held samples, the neighbours' summed CPU was under 100%, and the
-  VM's `MemAvailable` was at least the row's limit (2816 MiB, the sum of the two containers' limits). **Fail-closed, and over the whole window**: every
-  `docker ps`, `inspect`, `stats` and `info` read has its status checked and a failed read makes the sample incomplete (never an empty, clean one), and a
-  `docker events` stream (container lifecycle) runs from before the first preflight sample to the end of the row. The row is usable only if that stream was
-  alive at the end, delivered this row's own pg `create` event (the marker: it proves the stream was attached before the first container the row made), and
-  carried no `create`/`start`/`die`/`destroy` of a database or unclassifiable image other than the row's own (`alone_interval`, `judge.py`). **Six standing
-  neighbour containers were present at every sample** (four `postgres:17`, one other service and one worker image; ages 1 to 7 days): left untouched; only
-  counts, age buckets and image repositories are recorded. Across the eight selected rows (MEASURED, `raw.jsonl`): neighbours' summed CPU 0.4% to 23.5%
-  (`alone_pre`/`alone_base`/`alone_post`), `MemAvailable` at the held reading 6.10 to 6.37 GiB, **no neighbour lifecycle event in any row's window**
-  (`neighbour_events` is `{}` in all eight), and every row's stream alive with its marker. No row waited.
+  VM's `MemAvailable` was at least the row's limit (2816 MiB, the sum of the two containers' limits). **Fail-closed, and bracketed at both ends**: every
+  `docker ps`, `inspect`, `stats` and `info` read has its status checked and a failed read makes the sample incomplete (never an empty, clean one). A
+  `docker events` stream (container lifecycle) covers the gaps between the snapshots:
+  - **Start**: the stream is started with `--since` a daemon-clock time read before the first preflight sample, so the daemon replays anything between that
+    time and the subscription (a transient database that started and stopped in the attach delay cannot be lost). The row's window opens at the **passing**
+    pre-row sample (its own `docker info` time, read with the daemon's UTC offset applied); events before it belong to a window that was waited out, are counted
+    (`events_before_window`) and not judged. On a row that waits, the neighbour that caused the wait therefore does not make the row unusable.
+  - **End**: after the post-held snapshot the row runs `echo rdpss-end-<inv>` in its own pg container and waits (20 s) for that `exec_create` event to come back
+    through the stream; only then is the stream stopped. The stream is ordered, so the end marker read back means every earlier event, up to the snapshot,
+    reached the reader; a live process alone proves nothing about that.
+  - The row is usable only if the stream was alive at the end, delivered this row's own pg `create` (start marker) and the end marker, and carried no
+    `create`/`start`/`die`/`destroy` of a database or unclassifiable image other than the row's own in the window (`alone_interval`, `judge.py`).
+
+  **Six standing neighbour containers were present at every sample** (four `postgres:17`, two other images, collapsed to `other` in `raw.jsonl`; ages 1 to 7
+  days): left untouched; only counts, age buckets and image repositories are recorded. Across the eight selected rows (MEASURED, `raw.jsonl`): neighbours'
+  summed CPU 0.3% to 8.8% (`alone_pre`/`alone_base`/`alone_post`), `MemAvailable` at the held reading 6.07 to 6.36 GiB, **no neighbour lifecycle event in any
+  row's window** (`neighbour_events` is `{}` in all eight), and every row's stream alive with both markers. No row waited. Seven of the eight rows show
+  `events_before_window` 4: the previous row's own die/destroy events, replayed from just before this row's start; the first row shows 0.
+  **Not exercised on a real row: the wait path** (no row waited). It is covered by `judge_test.py` ("a database that came and went BEFORE the passing sample does not
+  block") and not by a run with a real neighbour.
 - **Deadlines** (one monotonic deadline per phase, carried into every docker call): the preflight wait ends at the earlier of `RDPSS_WAIT_S` and the start
   cutoff and is never reset; the row has `RDPSS_ROW_S` (480 s) once the memory gate passes; the scheduler stops after a preflight expiry instead of
-  redispatching. Not measured on a real row: no row hit either deadline (see "Not measured").
+  redispatching. **A docker call that times out is translated at the driver boundary** (`Row.docker`): a call the deadline clipped is `preflight_expired` (not
+  counted as a try) or `row_deadline` (retry); any other timeout is `exec_timeout` (retry). It never reaches `finish` as a bare `TimeoutExpired`, which would be a
+  permanent `harness_exception`. Exercised by `drive_test.py` through `cmd_row`, cleanup and `--decide`; no real row hit a deadline.
 - **Ledger and cleanup**: every container and directory was written to `ledger/<invocation>` before it was created; each container carried
   `cleat.task`, `cleat.session`, `cleat.run` labels; cleanup removes an entry only when its `cleat.run` label equals the recorded invocation, then
-  requires docker to say "No such". Every row's cleanup read `verified`.
+  requires docker to say "No such". Every row's cleanup read `verified`; no `rdpss-` container remained afterwards.
+- **The lock covers the scheduler and the row, not only the shell.** `lock/pid` is the shell and `lock/kids` the scheduler and the active row (each registers
+  itself as `pid|start time`, so a recycled pid does not read as live). `--cleanup` and `--force-cleanup` refuse while any recorded process is alive, so a
+  `kill -9` of the shell cannot let a forced cleanup remove the resources of a row that is still running or resolve its attempt under a scheduler that can dispatch
+  again; once every recorded process is gone the lock is stale and `--force-cleanup` recovers. `interrupt_test.sh` kills the shell with KILL and checks both.
+- **Frozen provenance**: the 2026-12-15 rows ran from commit `2c7a92e2` of this branch, with the working tree clean at the time (`git status --short` empty, checked
+  immediately before the dry run); `fit.py`'s export changes (collapsing neighbour repositories) came after the rows and do not touch what a row runs.
 
 ## Re-run (from the repository checkout)
 
@@ -134,83 +163,90 @@ row (`live16-4-x`, unusable) is the ninth line. Re-derive: `python3 -I testdata/
 export RDPSS_DIR=<a scratch directory> RDPSS_DISK_LOW_FLAG=<a path; if it exists the harness stops> CLEW_SESSION=<tag> RDPSS_SHA=<40-hex>
 testdata/resident-daemon-pss/run.sh --build        # git archive of RDPSS_SHA, a container build; no pull (both images must be local)
 export RDPSS_START_CUTOFF_EPOCH=$(( $(date +%s) + 3600 ))   # no row starts after this
+testdata/resident-daemon-pss/run.sh --row idle 4 y --dry-run              # the dry run (rep y; never scored)
 testdata/resident-daemon-pss/run.sh --rows                  # the eight scheduled rows, one retry each
 testdata/resident-daemon-pss/run.sh --row live16 4 x --control-unpatched   # the control
 python3 -I testdata/resident-daemon-pss/fit.py "$RDPSS_DIR" --export raw.jsonl
-testdata/resident-daemon-pss/run.sh --cleanup              # removes only what the ledgers recorded; the recovery after ANY kill of --row/--rows (a TERM is forwarded and cleaned, a KILL is not)
-testdata/resident-daemon-pss/selftest.sh                   # no Docker: bash -n, shellcheck, judge_test.py, fit.py --self-test, interrupt_test.sh (shim docker)
+testdata/resident-daemon-pss/run.sh --cleanup              # removes only what the ledgers recorded; the recovery after ANY kill of --row/--rows (a TERM is forwarded and cleaned; after a KILL of the shell it refuses until the surviving scheduler and row are stopped)
+testdata/resident-daemon-pss/selftest.sh                   # no Docker: bash -n, shellcheck, judge_test.py, drive_test.py (scripted docker), fit.py --self-test, interrupt_test.sh (shim docker)
 testdata/resident-daemon-pss/mutate.sh                     # rule-6 mutants on a copy
 ```
 
 ## Noise, and what the margin means
 
-Baseline Pss moves by up to about 28 MiB between rows with the same configuration (idle N=4: 212.3 and 205.7 MiB; idle N=16: 197.1 and 184.0 MiB; live16 N=16:
-201.9 and 190.4 MiB; all eight rows 184.0 to 212.3), while the whole idle signal at N=4 is 25 to 32 MiB. The idle ΔPss slope ranges from 0.79 to 1.87 MiB/run
-across the four pairings (spread 1.09), larger than idle T2's **0.58 MiB** margin; live16 slopes range 17.06 to 18.19 (spread 1.13), larger than its **0.12 MiB** margin.
-Both T2 verdicts are therefore inside the measurement's noise. T1 holds with a wide margin for both guests (idle 2.9 MiB, live16 3.3 MiB between the charge and
-the largest slope). Two reps per cell cannot separate "at the bound" from "just under"; more reps at each N would be needed to say more, and were not run.
+Baseline Pss moves by up to about 20 MiB between rows with the same configuration (idle N=4: 205.5 and 185.8 MiB; idle N=16: 193.3 and 203.3 MiB; live16 N=4: 189.8
+and 197.4 MiB; live16 N=16: 205.1 and 200.3 MiB; all eight rows 185.8 to 205.5), while the whole idle signal at N=4 is 17 to 28 MiB. The idle ΔPss slope ranges from 1.26 to
+2.20 MiB/run across the four pairings (spread 0.94), larger than idle T2's **0.98 MiB** margin; live16 slopes range 16.89 to 17.67 (spread 0.78), larger than its
+**-0.22 MiB** margin (a fail). Both T2 verdicts are therefore inside the measurement's noise, and the live16 one has already changed sign between two campaigns
+(3.88 earlier, 4.22 here). T1 holds with a wide margin for both guests (idle 2.5 MiB, live16 3.8 MiB between the charge and the largest slope). Two reps per cell
+cannot separate "at the bound" from "just over or under"; more reps at each N would be needed to say more, and were not run.
 
 ## Control
 
-`--row live16 4 x --control-unpatched` deploys the unpatched wasm. It was **unusable, as expected** (re-run 2026-12-15 under the fixed harness):
-`abort=held_timeout`, reasons `phases_complete, guest_effective, charge_measured`, class `retry`, cleanup `verified`. The unpatched guest reads `mb` and
-`ms` as 0 from the jsonb-rendered input, so it never sleeps and never reaches the held count of 4. This is what shows the staged `field()` change is what
-makes the guest hold. Its record is the `live16-4-x` line of `raw.jsonl`.
+`--row live16 4 x --control-unpatched` deploys the unpatched wasm. It was **unusable, as expected**: `abort=held_timeout`, reasons `phases_complete,
+guest_effective, charge_measured`, class `retry`, cleanup `verified`. The unpatched guest reads `mb` and `ms` as 0 from the jsonb-rendered input, so it never
+sleeps and never reaches the held count of 4. This is what shows the staged `field()` change is what makes the guest hold. Its record is the `live16-4-x` line of
+`raw.jsonl`. (Rep `x` is accepted only with `--control-unpatched` and rep `y` only with `--dry-run`, so neither can share a scheduled cell's attempt history or
+be scored: `validate_row_args`.)
 
 ## Deviations from the contract and the task's plan (stated, not smoothed over)
 
-- **Reduced harness.** The reviewed plan specified about 1,700 lines of code and a fake-Docker end-to-end suite (`fake_docker.py`, cases for worker exit, locks,
-  `rows-term`, `build-success`). What shipped is `run.sh`, `drive.py`, `judge.py`, `fit.py`, `judge_test.py`, `interrupt_test.sh` (a shim `docker`: a live
-  scheduled row sent TERM, with a removable and with an unremovable container), `selftest.sh` and `mutate.sh`. The row phases and the worker-exit,
-  blocked-memory-gate, cleanup-failure and `--rows` progress/cutoff paths are therefore exercised only by the real rows (where none of them fired) and, for
-  interrupt and cleanup failure, by the shim test; the pure parts have known-positive cases. **Not run: the contract's `--probe` mode and the fake-Docker
-  suite.**
-- **Event stream by `docker events` read on a thread**, with the row's own pg `create` as the marker, rather than the planned `WINCH` marker (not measured).
-  The stream is attached shortly after the process starts and before the first preflight sample; the sliver between process start and attach is covered by
-  the pre-row sample only.
-- **No frozen per-mode copies.** Harness files ran from the committed checkout (`ae4a4744`), not from frozen copies.
-- A first set of eight rows, taken under a snapshot-only run-alone check, was **discarded** after review and re-run in full; its dry-run and judge history
-  is not carried.
+**Four items the contract's Scope decision says to keep are not delivered in full, and no owner revision records their omission.** They are stated in the PR body too.
+
+- **`--probe` (the throwaway mechanism probe): not delivered.** No probe mode exists. The mechanisms it was to check cheaply (the `--since` replay, the exec marker, the
+  `lstart` pid identity) were instead checked by hand on this host and by the real dry run, which is not the same evidence.
+- **The dry-run row: delivered, once.** `idle-4-y` ran first, was usable, and is the first line of `raw.jsonl`. It is a single row of one configuration, not a sweep
+  of every mode; the history of the earlier campaigns' dry runs is not carried.
+- **Frozen per-mode copies: not delivered.** Harness files ran from the committed checkout (`2c7a92e2`, clean tree), not from frozen copies of only the files a mode reads.
+- **The fake-Docker suite: partly delivered.** What shipped is `drive_test.py` (a scripted `docker`: one call's timeout translation, preflight expiry through
+  `cmd_row`, a health-phase worker exit with the log read timing out, with an unrelated log, and with a log naming a refused flag, each through cleanup, the
+  attempt record and `--decide`; an exec timeout with the worker running) and `interrupt_test.sh` (a shim `docker`: TERM, a container that cannot be removed,
+  and KILL of the shell). **Not covered by either**: the warm-up and held phases, the blocked-memory-gate loop, the start-envelope validation against a fake
+  worker (the envelope is checked against the real worker by the real rows), and the end-marker wait inside a whole row.
+- **Reduced harness.** The reviewed plan specified about 1,700 lines of code; what shipped is `run.sh`, `drive.py`, `judge.py`, `fit.py`, `judge_test.py`,
+  `drive_test.py`, `interrupt_test.sh`, `selftest.sh` and `mutate.sh`. The row phases beyond the ones above are exercised only by the real rows.
+- **Event stream by `docker events` read on a thread**, with `--since` replay, the row's own pg `create` as the start marker and an `exec` in the row's own pg as
+  the end marker, rather than the planned `WINCH` marker (not measured).
+- A first and a second set of eight rows were **discarded** after review and re-run in full; their dry-run and judge history is not carried.
 - No upstream `fit.py` existed at the built SHA, so `fit.py` is new; `--require-auth=false` on a loopback API (the harness's own client is `curl` inside
   the container); constant `L` rather than the per-N formula; the staged one-hunk guest change above; extra read-only `docker` calls for the run-alone
   samples.
+- `docker info` prints the daemon's local time with an offset; the earlier harness read it as UTC, which skews neighbour ages by the offset (conservatively:
+  younger). Fixed (`docker_time_ns`); no recorded verdict depended on it, since every neighbour is days old.
 
 ## Not measured
 
 x86-64; non-Go guests; mixed languages; live traffic; signals and promises; other worker sizes or counts (only N = 4 and 16); a real row hitting the row or
-preflight deadline; a real worker exit or boot refusal (the classification has unit cases, no real row ever exited); `kill -9` of the scheduler (only
-TERM is handled; `--cleanup` is the recovery and was exercised by `interrupt_test.sh` and on a clean ledger).
+preflight deadline; a row that waits for a neighbour; a real worker exit or boot refusal (the classification has scripted-docker cases, no real row exited); the
+`--probe` mode (not built).
 
 ## Rule-6 mutations (`mutate.sh`)
 
-`bash testdata/resident-daemon-pss/mutate.sh` (MEASURED 2026-12-15): **38 mutants, 38 RED, 0 survived, 0 not applied, 0 broke**; the unmutated run afterwards
-printed `judge_test: all passed`, `self-test: all passed`, `interrupt_test: all passed`. Each is a `sed` on a copy; the red line must name the designated case
-(a parse error is `BROKE`, not `RED`). Two of the first 26 had survived and were fixed (`guest_effective off`, `fit: rep not distinct`).
-
-The 26 mutants of the first round (every judge clause listed in `mutate.sh`'s `clause` lines, the run-alone classifier, the start envelope, four `fit.py`
-guards, disposition re-judging) are unchanged. The twelve added in review round 1:
+`bash testdata/resident-daemon-pss/mutate.sh` (MEASURED 2026-12-15, after the final edit): **49 mutants, 49 RED, 0 survived, 0 not applied, 0 broke**; the unmutated run
+afterwards printed `judge_test: all passed`, `drive_test: all passed`, `self-test: all passed`, `interrupt_test: all passed`. Each is a `sed` on a copy; the red
+line must name the designated case (a parse error is `BROKE`, not `RED`). Of the 49, 38 are the earlier rounds' (see `mutate.sh`). The eleven added in review round 2,
+each red for the reason stated, not a compile error:
 
 | mutant (one guard broken in a copy) | the test that went red, and why |
 |---|---|
-| judge: stability mask off | `FAIL restart_masks_charge`: a restart no longer hides the charge-derived clauses |
-| judge: dependency mask off | `FAIL abort_masks_held_inputs`: an abort no longer explains missing inputs |
-| clause alone_interval off | `FAIL alone_interval_blocked`: a blocked event window passes |
-| judge: a pending attempt no longer stops the cell | `FAIL disposition: a started attempt with no outcome` |
-| drive: row guard off | `FAIL row args: N=160 is refused` |
-| drive: a failed docker read counts as an empty sample | `FAIL alone: a failed docker read` |
-| drive: a neighbour database event does not block | `FAIL events: a database that started and died between snapshots` |
-| drive: boot refusal needs no evidence | `FAIL boot_refusal: exit 1 with an unrelated log` |
-| drive: dispatch ignores other invocations' ledger entries | `FAIL may_dispatch: a ledger entry` |
-| drive: dispatch ignores unresolved attempts | `FAIL may_dispatch: an unresolved started attempt` |
-| run.sh: the lock is released although cleanup failed | `FAIL stuck: the lock is KEPT` (the shim test) |
-| drive: a child's ledger is not cleaned with its parent | `FAIL stuck: exit 2 (got 143)` (the shim test) |
+| a deadline-clipped docker timeout is not the deadline | `FAIL docker: a call clipped by the preflight deadline ... is preflight_expired`: it came out as something else |
+| an ordinary docker timeout is not translated | `FAIL docker: an ordinary timeout ... is a retryable exec_timeout`: a bare `TimeoutExpired` escaped (the permanent `harness_exception` path) |
+| a failed log read replaces the recorded worker exit | `FAIL health-phase worker exit, exit with the log read timing out`: the exit was lost to the log's exception |
+| a worker exit is never upgraded to a boot refusal | `FAIL health-phase worker exit, exit with a log that names a refused flag`: stayed a retry |
+| events before the passing sample count | `FAIL events: a database that came and went BEFORE the passing sample`: a waited-out neighbour blocked the row |
+| the end marker is not required (`interval_ok`) | `FAIL alone_interval_no_end_marker`: a stream with no end marker passed |
+| the end marker is never matched | `FAIL events: both markers`: a present end marker was not seen |
+| a daemon-local offset is ignored | `FAIL docker_time`: the offset was dropped |
+| a scheduled rep accepts a mode flag | `FAIL row args: a control or a dry run under a scheduled rep` |
+| fit: a dry run is selected for scoring | `FAIL 13` in `fit.py --self-test` |
+| run.sh: the lock reads only the shell's pid | `FAIL kill: --force-cleanup refuses while they live` (KILL of the shell) |
 
-`resolved-not-rejudged` is the same guard as "disposition trusts the recorded class" in the first round. **Not mutated** (named, since no mutation was run
-for them): `blind-first-dispatch` beyond the ledger/pending guards above, `progress-check-off` and `cutoff-optional` (the scheduler's no-progress and
-cutoff stops in `cmd_rows`), `exec-refusal-off`, `blocked-unverified` (the memory-gate cleanup check) and `exit-abort-any`: these live in the row/scheduler
-code that only a real row or a fake-Docker suite exercises, and neither was run for them. `build_retryable` and the timeout paths are likewise unmutated.
+**Not mutated** (named, since no mutation was run for them): the end-marker emission and wait inside `Row.execute` (no whole-row fake covers it; the real rows did, and
+the judge clause for it is mutated above), `blind-first-dispatch` beyond the ledger/pending guards, `progress-check-off` and `cutoff-optional` (the scheduler's
+no-progress and cutoff stops in `cmd_rows`), `exec-refusal-off`, `blocked-unverified` (the memory-gate cleanup check) and `exit-abort-any`: these live in
+row/scheduler code that neither the scripted docker nor a real row exercised. `build_retryable` is likewise unmutated.
 
 ## Guards that ran
 
-- `bash -n` and `shellcheck` on `run.sh`, `selftest.sh`, `mutate.sh`, `interrupt_test.sh`: clean. `selftest.sh`: `judge_test.py` and `fit.py --self-test` pass.
+- `bash -n` and `shellcheck` on `run.sh`, `selftest.sh`, `mutate.sh`, `interrupt_test.sh`: clean. `selftest.sh` (rc 0): `judge_test.py`, `drive_test.py` and `fit.py --self-test` pass.
 - `scripts/check-doc-consistency.sh`: OK. No Go file is added (the `.txt` is not compiled), so no skip-ledger fragment applies; no production file changed.

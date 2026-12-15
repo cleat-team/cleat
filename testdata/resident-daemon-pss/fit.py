@@ -115,14 +115,25 @@ def main(argv):
         print(e); return 2
 
 
+def judge_db(name):
+    from drive import DB_RE
+    return bool(DB_RE.search(name))
+
+
 def export(path, allrows, sel):
     chosen = {id(v) for v in sel.values()}
     with open(path, "w") as f:
         for r, cls, reasons in allrows:
             o = dict(r["row"]); o.pop("worker_logs_tail", None)
+            for k in ("alone_pre", "alone_base", "alone_post"):          # a neighbour's image name is another party's: only database repositories keep their name
+                if isinstance(o.get(k), dict) and isinstance(o[k].get("repositories"), dict):
+                    reps = {}
+                    for name, n in o[k]["repositories"].items():
+                        key = name if judge_db(name) else "other"; reps[key] = reps.get(key, 0) + n
+                    o[k] = dict(o[k], repositories=reps)
             rec = dict(cell=r["cell"], usable=cls == "usable", **{"class": cls}, reasons=reasons, selected=any(r["row"] is v for v in sel.values()), abort=(r["row"].get("abort") or {}).get("kind"), row=o)
             line = json.dumps(rec, sort_keys=True)
-            if re.search(r"rdpss-|/Users/|/home/|CLEW", line): raise SystemExit("export would carry a host or session string: " + re.search(r".{30}(rdpss-|/Users/|/home/|CLEW).{30}", line).group(0))
+            if re.search(r"rdpss-|/Users/|/home/|clew", line, re.I): raise SystemExit("export would carry a host or session string: " + re.search(r".{0,30}(rdpss-|/Users/|/home/|clew).{0,30}", line, re.I).group(0))
             f.write(line + "\n")
 
 
