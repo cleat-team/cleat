@@ -1607,11 +1607,17 @@ sources, drain while live, then suspend.**
           the table holds a row this export does not, for example a chained row above the head row (facts above), and the
           drop would delete it while every head agrees. That is a **stop**, unless the owner accepts that schema's loss for
           this drop (D-E). Equal heads are not evidence that the export holds every row; equal heads, equal counts **and**
-          a kept file that verifies are: split each kept file per chain and run the reference verifier on
+          a kept file that verifies are evidence that the export holds every row **of the authenticated chain**, and no
+          more (the next sentence and D-E give the residual): split each kept file per chain and run the reference verifier on
           each with `--require-full`, as *Dispose of it* below says (without `--expect-unchained 0`: a pre-drop chain
           may hold unchained rows, and the next sentence decides them). Without it, an export taken while a substitute with the
           same heads and counts held the name, and restored before 3d, agrees with the table on every number and holds
           other rows; S5k's locked heads then bind nothing to the file. A file that does not verify is a stop.
+          **What this does not establish.** A stored row edited in place keeps its stored hash and the head, so valid
+          copies can supply both exports while the original, with the edited contents, returns before the checked
+          drop; the drop then commits and erases contents that no retained file holds (D-E; S5k's "What S5k does not
+          do"). Where the stored contents themselves must survive, **do not drop**: keep the database, or a verified
+          backup that contains them.
           **Unchained rows are a stop unless their loss is accepted.** A row with no `seq` is covered by no
           hash, so neither the verifier nor any head binds it: an export binds it by count alone, and a substitute with
           the same chained rows and the same number of other unchained rows, read by both exports and restored before 3d,
@@ -1765,10 +1771,21 @@ sources, drain while live, then suspend.**
             A verified file's every event hashes from its own fields, so two equal hashes for one
             id mean the deleted row's hashed fields are the file's, field for field (a SHA-256 collision aside). Exit 1
             names the first deleted row or file event that fails; exit 2 says it could not read an input. Either →
-            **`ROLLBACK`**, `disposal_content`, `phase: rows`. This one check also refuses what the re-count was for: a
+            **`ROLLBACK`**, `disposal_content`, `phase: rows`. **The commit gate.** `\!` and `:!!` run the comparer
+            but neither stops a script when it fails (psql's `\!` does not abort the script, and sqlcmd cannot
+            branch on `:!!`), so a script that runs from the comparer to the `COMMIT` reaches the `COMMIT` after a
+            failed comparer, and the rows are deleted that no kept file holds. **Use one of these three gates, and do
+            not use a script that has none** (all three UNMEASURED): (a) an interactive session in which the operator
+            reads the comparer's exit status and types `ROLLBACK` unless it is 0; (b) with psql 15 or later, psql's
+            `SHELL_EXIT_CODE` tested with `\if` before the `COMMIT`, with `ROLLBACK` in the other branch (and in the
+            branch where the variable is unset); (c) with sqlcmd, `:out STDOUT` first, which closes the deleted-rows
+            file so the comparer reads the finished file, then the comparer, which writes `COMMIT;` on exit 0 and
+            `ROLLBACK;` otherwise into a file the session reads with `:r`, a file the procedure deletes before each
+            run so that no earlier decision can be read again. Missing output, an unreadable file or any identity
+            check that did not complete is a `ROLLBACK`. This one check also refuses what the re-count was for: a
             row with no `seq`, a row in any stream other than the two files' (the `DELETE` is by tenant, so it reaches
             every stream), and a count other than the file's `events`.
-          - `DELETE FROM <schema>.audit_chain_heads WHERE tenant_id = '<id>'`. Then commit.
+          - `DELETE FROM <schema>.audit_chain_heads WHERE tenant_id = '<id>'`. Then commit, only through the gate above.
           - *The identity check on PostgreSQL*: run 5a (vi)'s lock query once after the reservation lock, and again after
             each of these statements. Each statement must add exactly (the recorded oid for the name it uses, its mode):
             `RowShareLock` for the head lock, `RowExclusiveLock` for each `DELETE`, the
@@ -3026,6 +3043,9 @@ Each route lists its replies from its own handler:
   (`api_admin_drop_plan.go:31-96`).
 - drop: 403/501 (MySQL or a sharded worker, `api_admin_drop.go:59-62`), 400 id / default / `X-Confirm`, 404, 409 `not_suspended`/`unsettled_runs`(+count), 200 `already_dropped`
   (`api_admin_drop.go:54-122`).
+- proposed (S5t): the tombstone route's `409 audit_rows_remain` (a row of the id remains in a registered audit schema) and
+  `409 audit_moved` with `phase: "release_inventory"` (the inventory changed under the lock) or
+  `"comparison_identity"`; `drop-checked`'s audit refusals `409 audit_unchained`, `409 audit_moved` (S5k).
 - the tenant key routes the helpers call: mint `409 key_limit` at 25 live keys (`api_keys.go:218-224`); revoke `409
   last_key` without `force` (`api_keys.go:258-276`), `404` for a key id that
   is not the tenant's; list capped at 200 rows (`tenant_keys.go:32-33`). Scope: tenant key only.
@@ -4171,8 +4191,7 @@ wait.
     `(schema, table, oid)`: the registry query without `LIMIT 1` (`:366-370`) and `to_regclass`. On SQL Server,
     which keeps no registry, the tables of those two names with a `tenant_id` column, joined to `sys.schemas`, as
     `(schema, table, object_id)`: the universe `admin.drop_tenant`'s cursor deletes from (`026_…:325-337`).
-  - (1a) **Each comparison read is bound to (1)'s relation, empty reads included** (revision 19 removes
-    the repeat). Every statement in (2) and (3) names a relation by `<schema>.<table>`, and the name is resolved when
+  - (1a) **Each comparison read is bound to (1)'s relation, empty reads included** (the repeat is not issued). Every statement in (2) and (3) names a relation by `<schema>.<table>`, and the name is resolved when
     the statement runs. On PostgreSQL a schema rename rebinds every name in the schema and locks no table in it, so a
     name (1) recorded can reach another relation by (3) and be restored before the routine runs. A count read from
     staging would then be compared, and the original deleted. A head statement that reached another relation would
@@ -4191,8 +4210,8 @@ wait.
     that adds nothing reached a relation the transaction already holds in that mode, which is another schema's. One
     that adds another oid reached a relation (1) did not record. Either rolls back with nothing deleted: `409`,
     `reason: audit_moved`, `phase: "comparison_identity"`, naming the name, the expected oid and what was added (or
-    "nothing added"). Revision 18 issued the head statements once per stream and let the `domain` repeat add nothing.
-    That bound the repeat only to some relation already held, so a rename in the gap between a schema's two streams
+    "nothing added"). Issuing the head statements once per stream and letting the `domain` repeat add nothing
+    would bind the repeat only to some relation already held, so a rename in the gap between a schema's two streams
     left its real `domain` head unlocked while the drop answered `matched`. Splitting the count per stream would
     reopen the same hole, which is why (3) is one statement per table. (7a) binds deletion to the same oids, so the
     relation compared is the relation deleted from, by identity on both sides. (k1)-(k6) running green under this rule
@@ -4237,8 +4256,8 @@ wait.
     and holds nothing past its statement. The pin reads at most one row through the `(tenant_id, [timestamp] DESC)`
     index (`plugins/auditlog/migrations.go:76`). So it holds one key-range lock, with its table intent lock, to
     `COMMIT`, and never enough locks to escalate, and that keeps the object's name in place for the count and the
-    cursor. Revision 18 put `HOLDLOCK` on the count itself. No index carrying `stream` was usable for that count
-    (`:76-80` lack it; `:308` is filtered on `seq IS NOT NULL`, which the count's predicate does not imply), so it
+    cursor. `HOLDLOCK` is not put on the count itself, because no index carrying `stream` is usable for that count
+    (`:76-80` lack it; `:308` is filtered on `seq IS NOT NULL`, which the count's predicate does not imply), so the count
     could scan the clustered key (`:62`) or escalate, and hold every tenant's appends to `COMMIT`. **What the pin
     costs other tenants** (argued, UNMEASURED until (k14) runs). The pin's one key-range
     lock covers the gap from the key before T's first key up to and including that first key. When T has a row there,
@@ -4723,10 +4742,10 @@ wait.
   rules refused it (`unchained`, `own_hash`, `set`); (vi) the heads `DELETE`. On PostgreSQL (iii) applies after
   each statement. Any error rolls the whole disposal back (`disposal_reservation`, `disposal_identity`,
   `disposal_content` with its phase in the doc's procedure). Each leg below asserts the error **and** its phase,
-  arm or rule, because the checks overlap and a refusal by the wrong one would leave the right one untested. **The published text's own gate** (round-3 review). `runDisposal` is Go and
+  arm or rule, because the checks overlap and a refusal by the wrong one would leave the right one untested. **The published text's own gate.** `runDisposal` is Go and
   reads the comparer's exit status directly, so its legs do not exercise the published text, which runs the comparer
   from the operator's SQL session. A failed comparer must not reach the next `COMMIT`, and psql's `\!` does not stop
-  a script and sqlcmd cannot branch on `:!!`. The published text therefore states one of three gates, each
+  a script and sqlcmd cannot branch on `:!!`. The published text therefore states one of three gates (step 4, *The commit gate*), each
   **UNMEASURED**, and says that **a script run without the gate must not be used**: (a) an interactive session in
   which the operator reads the comparer's exit status and types `ROLLBACK` unless it is 0; (b) with psql 15 or
   later, `SHELL_EXIT_CODE` tested with `\if` before the `COMMIT`, and `ROLLBACK` otherwise; (c) with sqlcmd, `:out
@@ -4749,15 +4768,13 @@ wait.
   disposal's verify phase refuses an unchained row or a failed file unless the owner accepts that schema's loss,
   acceptance there means the operator keeps the chain (does not dispose of that schema), not that these rules are
   bypassed. Post-drop chains are chained, so the case does not arise from the reservation's own rows.
-  Revision 20 said the disposal needed no binding.
-  Revision 21 bound its statements to `rec` and compared counts, but `rec` is read outside the export sessions: a
-  swap made after `rec`'s first read and reversed before its second leaves `rec` equal while both exports read the
-  substitute, and the bound recount, finding the original's counts equal, deleted events no export held ((t3)(b)).
-  And its tombstone lock took any tombstone of the id, so a disposal delayed across a release, a reuse and a second
-  drop accepted the new incarnation's tombstone and same-count chain ((t5)). Revision 22 bound the exported rows to
-  the locked head, but not the deleted rows to the files, so an original row edited in place and hidden by the
-  same swap was deleted with contents no file holds ((t3)(d)); and its reservation read named a column a pre-S5k
-  database lacks ((t5)(e)). Each check now closes one hole: `rec` keeps the statements on one relation per name
+  A disposal with no binding to the relation it reads would delete rows no export held. Binding its statements to `rec`
+  alone is not enough, because `rec` is read outside the export sessions: a swap made after `rec`'s first read and
+  reversed before its second leaves `rec` equal while both exports read the substitute ((t3)(b)). A tombstone lock that
+  took any tombstone of the id would let a disposal delayed across a release, a reuse and a second drop accept the new
+  incarnation's tombstone and same-count chain ((t5)). Binding the exported rows to the locked head leaves an original
+  row edited in place and hidden by the same swap deleted with contents no file holds ((t3)(d)), and a reservation
+  read that names a column a pre-S5k database lacks fails there ((t5)(e)). Each check now closes one hole: `rec` keeps the statements on one relation per name
   ((t3)(a)); the verified files and the locked heads bind the exported rows to that relation's chain, because a
   row's hash covers its id, `seq` and every recorded field (`plugins/auditlog/chain.go:103-137`) ((t3)(b), (c));
   the bound `DELETE` binds the deleted rows to the files ((t3)(d)); `res` keeps the disposal on the drop it was
@@ -4814,7 +4831,7 @@ wait.
   `rec`'s second read and before `runDisposal`. Assert `errDisposalIdentity` naming `s1.audit_chain_heads` on
   PostgreSQL and `s1.audit_events` on SQL Server, with `rec`'s id and the substitute's; rolled back; `E1`, `E2`,
   `F1` and `F2` present; the tombstone present.
-  (b) **Swapped and restored around the exports, a valid chain** (the reviewer's case). The swap is made after
+  (b) **Swapped and restored around the exports, a valid chain** (a valid chain built beside the original). The swap is made after
   `rec`'s first read; while it stands, (t1)'s append path writes `F1` and `F2` for T, which build a valid chain with
   its own head in the staging pair; both exports run and agree; the restore is made before `rec`'s second read,
   which equals the first. The files verify. Assert `errDisposalContent{Phase: "heads"}` at (iv): `s1`'s locked head is `E2`'s, not
@@ -4824,8 +4841,7 @@ wait.
   then an `UPDATE`). The exports agree and carry `s1`'s head, and the counts match, so every check of the earlier form
   passes. Assert `errDisposalContent{Phase: "verify"}`, the verifier reporting a break at `E2`, before any
   transaction: nothing locked; `E1`, `E2`, the forged pair and the tombstone present.
-  (d) **Swapped and restored around the exports, the original edited in place** (the review's
-  inverse of (c)). The staging pair holds an exact copy of `s1`'s rows and head rows for T (the owner's `INSERT …
+  (d) **Swapped and restored around the exports, the original edited in place** (the inverse of (c)). The staging pair holds an exact copy of `s1`'s rows and head rows for T (the owner's `INSERT …
   SELECT`). Then the owner's `UPDATE` changes `E2`'s `path` in `s1`, leaving its `row_hash` and T's head as they
   were. The swap is made after `rec`'s first read; both exports read the copy, agree and verify; the restore is made
   before `rec`'s second read, which equals the first. The reservation, `rec` and the locked heads (the copy's are
@@ -4981,5 +4997,5 @@ issue, not designed here).
   present-day cites (`path:line` and statements of what the code does today) are UNMEASURED: a cite can point at the
   wrong line after any later change to the file, and a line marked READ is a reading, not a run. Re-derive one before
   relying on it. One wording is unchecked: the first release holding the audit-export verifier flags is given as
-  v0.3.0 in D-E, and `git tag --contains c4304a51` lists a `cleat/backendkit` tag first.
+  v0.3.0 in D-E, and `git tag --contains c4304a51 --sort=creatordate` lists `v0.3.0` first (tag creation order, not release publication order). The S5d entry's "same files as S5c's incarnation" sentence is also unchecked.
 - **Gates not run.** The per-plant checks of the plan (F1c', F1r', the cut and cite agents) were not run on this text.
