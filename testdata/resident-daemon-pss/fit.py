@@ -84,7 +84,9 @@ def load(rdir):
     for r in last.values():
         if r["state"] != "classified" or r.get("row") is None: continue
         reasons = judge.usable(r["row"], camp); cls = judge.classify(r["row"], reasons)
-        if cls != r["class"]: lines.append("REJUDGED %s: recorded=%s now=%s" % (r["cell"], r["class"], cls))
+        if cls != r["class"]:
+            # a scheduled rep (a-d) whose class moved under this judge.py is UNMEASURED; a dry run or control (x, y, z) is in no schedule and is only reported
+            lines.append(("REJUDGED " if r["cell"][-1] in "abcd" else "NOTE rejudged (not scheduled) ") + "%s: recorded=%s now=%s" % (r["cell"], r["class"], cls))
         allrows.append((r, cls, reasons))
         if cls == "usable":
             o = r["row"]
@@ -98,8 +100,9 @@ def main(argv):
     rdir = argv[0]
     try:
         camp, rows, allrows, lines = load(rdir)
+        if lines: print("\n".join(lines))
         if any(l.startswith("REJUDGED") for l in lines):
-            print("\n".join(lines)); unmeasured("a recorded row's class changed under this judge.py")
+            unmeasured("a recorded row's class changed under this judge.py")
         sel, unused = select([r for r in rows if not r.get("dry_run") or r["rep"] in "abcd"])
         for g in GUESTS:
             for n, reps in sorted(SCHED.items()): print("selected %s n=%d: %s" % (g, n, " ".join(reps)))
