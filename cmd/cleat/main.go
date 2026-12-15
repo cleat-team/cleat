@@ -48,7 +48,7 @@ var dbCredPath string
 var buildTenantID string
 
 func main() {
-	flag.StringVar(&dbConnStr, "db", "", "PostgreSQL connection string (or set CLEAT_DATABASE_URL)")
+	flag.StringVar(&dbConnStr, "db", "", "database connection string: PostgreSQL, or for `deploy` also MySQL or SQL Server (or set CLEAT_DATABASE_URL)")
 	// Global, not per-subcommand, so it must precede the subcommand:
 	// `cleat --tenant X deploy foo.wasm`, never `cleat deploy --tenant X`.
 	// flag.Parse() stops at the first non-flag argument and each subcommand
@@ -2655,7 +2655,7 @@ func resolveChildVersionsFromStore(ctx context.Context, store engine.WorkflowSto
 // runLock implements the "cleat lock" subcommand.
 func runLock(args []string) {
 	fs := flag.NewFlagSet("lock", flag.ExitOnError)
-	lockDB := fs.String("db", "", "PostgreSQL connection string (or set CLEAT_DATABASE_URL)")
+	lockDB := fs.String("db", "", "database connection string: PostgreSQL, or for `deploy` also MySQL or SQL Server (or set CLEAT_DATABASE_URL)")
 	lockUpdate := fs.Bool("update", false, "re-resolve every child named in cleat.lock from the database, replacing a version chosen by hand and printing each version it moves (with a <package>, only the children it finds; other entries are kept)")
 	lockChannel := fs.String("channel", "stable", "channel for version resolution: stable, latest, canary, or custom tag")
 	lockTenant := fs.String("tenant", "", "tenant UUID for scoped resolution (default: zero UUID)")

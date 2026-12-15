@@ -32,7 +32,7 @@ const (
 	errMSSQLParseText = fixedCause("the SQL Server connection string could not be parsed; write it as sqlserver://user:password@host:1433?database=name, or as an ADO string starting with server=")
 	errMySQLNoDB      = fixedCause("the MySQL connection string names no database; write it as user:password@tcp(host:3306)/database")
 	errMSSQLNoDB      = fixedCause("the SQL Server connection string names no database; add ?database=name to the URL, or database=name to the ADO string")
-	errMySQLNormalise = fixedCause("the MySQL connection string could not be rewritten safely (its user, password, address or database changes when it is re-read); percent-encode special characters in the user name, password and database name")
+	errMySQLNormalise = fixedCause("the MySQL connection string could not be rewritten safely (its user, password, address or database changes when it is re-read); percent-encode special characters in the database name only (the MySQL driver does not decode the user name or password, so a credential with such characters must be changed, not escaped)")
 	errMySQLNoUser    = fixedCause("the MySQL connection string has a password but no user name; add the user name before the colon")
 	errChangePassword = fixedCause(`the SQL Server connection string sets "change password"; cleat deploy does not change a login's password, so it does not connect with that key set; remove it and run again`)
 	errEmptyQueue     = fixedCause("--task-queue was given an empty queue name; omit --task-queue to keep the definition's queue (a new definition gets \"default\"), or name a queue")
@@ -188,7 +188,7 @@ func (t *scrubbingTarget) Deploy(ctx context.Context, req deployRequest) (deploy
 	var de *deployError
 	if errors.As(err, &de) {
 		c := *de
-		c.Cause = t.red.cause(de.Cause)
+		c.Cause = t.red.causeAt(de.Stage, de.Cause)
 		return res, &c
 	}
 	return res, t.red.cause(err)
@@ -367,8 +367,18 @@ func (t *storeTarget) Deploy(ctx context.Context, req deployRequest) (deployResu
 			return deployResult{}, &deployError{Class: errTargetConflict, Stage: stageReplacementCheck, Cause: err}
 		}
 		stage := stageInsert
-		if strings.Contains(err.Error(), ": commit: ") {
-			stage = stageCommit
+		var se *engine.DeployStageError
+		if errors.As(err, &se) {
+			switch se.Stage {
+			case engine.DeployStageBegin:
+				stage = stageBegin
+			case engine.DeployStageTenantContext:
+				stage = stageTenantContext
+			case engine.DeployStageReplacementCheck:
+				stage = stageReplacementCheck
+			case engine.DeployStageCommit:
+				stage = stageCommit
+			}
 		}
 		return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stage, Cause: err}
 	}

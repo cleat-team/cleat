@@ -146,7 +146,12 @@ func TestTheStoreTargetPassesTheOptionsToTheStore(t *testing.T) {
 		}{
 			{"the version read fails", &fakeStore{listErrAt: 1}, stageMaxVersion, errTargetServerFault},
 			{"an open-runs refusal", &fakeStore{deployErr: &engine.WorkflowDefInUseError{}}, stageReplacementCheck, errTargetConflict},
-			{"a commit failure", &fakeStore{deployErr: fmt.Errorf("deploy workflow def: commit: %w", errors.New("x"))}, stageCommit, errTargetServerFault},
+			{"a commit failure", &fakeStore{deployErr: &engine.DeployStageError{Stage: engine.DeployStageCommit, Err: errors.New("x")}}, stageCommit, errTargetServerFault},
+			{"a failed begin", &fakeStore{deployErr: &engine.DeployStageError{Stage: engine.DeployStageBegin, Err: errors.New("x")}}, stageBegin, errTargetServerFault},
+			{"a failed tenant context", &fakeStore{deployErr: &engine.DeployStageError{Stage: engine.DeployStageTenantContext, Err: errors.New("x")}}, stageTenantContext, errTargetServerFault},
+			{"a failed replacement query", &fakeStore{deployErr: &engine.DeployStageError{Stage: engine.DeployStageReplacementCheck, Err: errors.New("x")}}, stageReplacementCheck, errTargetServerFault},
+			{"an open-runs refusal wrapped with its stage", &fakeStore{deployErr: &engine.DeployStageError{Stage: engine.DeployStageReplacementCheck, Err: &engine.WorkflowDefInUseError{}}}, stageReplacementCheck, errTargetConflict},
+			{"message text that merely says commit", &fakeStore{deployErr: errors.New("deploy workflow def: commit: not a stage")}, stageInsert, errTargetServerFault},
 			{"a login refusal while writing", &fakeStore{deployErr: fmt.Errorf("deploy workflow def: %w", mssql.Error{Number: 229})}, stageInsert, errTargetAuthRefused},
 			{"any other write failure", &fakeStore{deployErr: errors.New("boom")}, stageInsert, errTargetServerFault},
 		}

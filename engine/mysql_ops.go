@@ -1013,13 +1013,13 @@ func (s *MySQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 	// EXISTING row is still locked, which is what serialises two replacements.
 	tx, err := s.beginTxReadCommitted(ctx)
 	if err != nil {
-		return fmt.Errorf("DeployWorkflowDef: begin: %w", err)
+		return atDeployStage(DeployStageBegin, fmt.Errorf("DeployWorkflowDef: begin: %w", err))
 	}
 	defer tx.Rollback()
 
 	// cleat#3497: see engine/workflow_def_replacement.go.
 	if err := s.checkWorkflowDefReplacement(ctx, tx, def); err != nil {
-		return err
+		return atDeployStage(DeployStageReplacementCheck, err)
 	}
 
 	// No ownership check: under (tenant_id, name, version) another tenant's
@@ -1045,11 +1045,11 @@ func (s *MySQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 		// gc_eligible, input_validation_disabled, exposure), then the queue.
 		def.CarryForwardOnConflict, def.CarryForwardOnConflict, def.CarryForwardOnConflict, def.CarryForwardOnConflict, queueUpdate)
 	if err != nil {
-		return fmt.Errorf("DeployWorkflowDef: %w", err)
+		return atDeployStage(DeployStageInsert, fmt.Errorf("DeployWorkflowDef: %w", err))
 	}
 	// Wrapped so the CLI can name the stage; callers compare with errors.Is/As, never identity.
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("DeployWorkflowDef: commit: %w", err)
+		return atDeployStage(DeployStageCommit, fmt.Errorf("DeployWorkflowDef: commit: %w", err))
 	}
 	return nil
 }

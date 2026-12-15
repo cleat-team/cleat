@@ -54,7 +54,8 @@ const (
 	errAmbiguousDSN = "this connection string can be read as more than one database, so cleat will not guess which one you meant. " +
 		"Write it so only one reading exists: a postgres:// URL for PostgreSQL; a sqlserver:// URL for SQL Server; " +
 		"for MySQL the native form user:password@tcp(host:3306)/database?params with no ';' and no white space anywhere in it " +
-		"and no '=' before the '?' (percent-encode those characters in the user name and password)"
+		"and no '=' before the '?' (the MySQL driver does not decode percent-escapes in the user name or password, so " +
+		"escaping them would change the credential; use a MySQL user and password without those characters)"
 )
 
 // pqParamNames is lib/pq's own parameter set: the `postgres:` struct tags of pq.Config, read by
@@ -75,7 +76,11 @@ var pqParamNames = func() map[string]bool {
 var (
 	pqDestinationKeys  = map[string]bool{"host": true, "hostaddr": true, "port": true, "service": true}
 	adoDestinationKeys = map[string]bool{"server": true, "data source": true, "address": true, "addr": true, "network address": true, "port": true}
-	adoServerKeys      = map[string]bool{"server": true, "data source": true, "address": true, "addr": true, "network address": true}
+	// The catalog a connection writes to. The SQL Server parser keeps the LAST assignment, so one
+	// in the MySQL password or database zone beats a catalog written in the head. A catalog that
+	// appears only after the head is what the genuine ADO control looks like, and is not refused.
+	adoCatalogKeys = map[string]bool{"database": true, "initial catalog": true}
+	adoServerKeys  = map[string]bool{"server": true, "data source": true, "address": true, "addr": true, "network address": true}
 )
 
 // kvSpan is one key/value pair read out of a keyword-style string, with byte offsets into it.
@@ -411,6 +416,7 @@ func classifyDSN(s string) dsnClass {
 	sc := scanDSN(s)
 	adoHead, _, _ := sc.adoKeys(adoServerKeys)
 	_, adoDestVerb, adoDestData := sc.adoKeys(adoDestinationKeys)
+	catHead, catVerb, catData := sc.adoKeys(adoCatalogKeys)
 	pqHead, _, pqData := sc.pqKeys(false)
 	_, pqDestVerb, pqDestData := sc.pqKeys(true)
 
@@ -426,6 +432,10 @@ func classifyDSN(s string) dsnClass {
 		// MySQL password: the head driver would use the later one (msdsn keeps the last server;
 		// lib/pq the last host).
 		case adoHead && adoDestVerb, pqHead && pqDestVerb:
+			return refuse
+		// The head names the catalog and a later one sits in the MySQL password or database
+		// zone: msdsn keeps the last.
+		case adoHead && catHead && (catVerb || catData):
 			return refuse
 		// Keys of both keyword grammars in the head.
 		case adoHead && pqHead:

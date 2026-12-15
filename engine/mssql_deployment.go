@@ -471,13 +471,13 @@ func (s *MSSQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 	// unset column is also an unfenced row. IMPROVEMENT-PLAN 3.12.
 	tx, err := s.beginTxWithContext(ctx)
 	if err != nil {
-		return fmt.Errorf("deploy workflow def: begin: %w", err)
+		return atDeployStage(DeployStageBegin, fmt.Errorf("deploy workflow def: begin: %w", err))
 	}
 	defer tx.Rollback()
 
 	// cleat#3497: see engine/workflow_def_replacement.go.
 	if err := s.checkWorkflowDefReplacement(ctx, tx, def); err != nil {
-		return err
+		return atDeployStage(DeployStageReplacementCheck, err)
 	}
 
 	// No ownership check: under (tenant_id, name, version) another tenant's
@@ -514,10 +514,10 @@ func (s *MSSQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 		     VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14);
 	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, string(pluginDepsJSON), def.DisabledAt, s.tenantID, def.MaxHistoryLength, def.GCEligible, entryPointSchemasParam, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate, def.CarryForwardOnConflict)
 	if err != nil {
-		return fmt.Errorf("deploy workflow def: %w", err)
+		return atDeployStage(DeployStageInsert, fmt.Errorf("deploy workflow def: %w", err))
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("deploy workflow def: commit: %w", err)
+		return atDeployStage(DeployStageCommit, fmt.Errorf("deploy workflow def: commit: %w", err))
 	}
 	return nil
 }

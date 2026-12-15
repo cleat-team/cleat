@@ -24,6 +24,8 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+
+	"github.com/cleat-team/cleat/engine"
 )
 
 // fixedCause is text the CLI wrote itself. It holds no byte of the string or the environment, so
@@ -162,7 +164,24 @@ func urlUserinfoPassword(s string) []string {
 
 // cause returns the cause to print for c: c itself when it holds no credential, otherwise fixed
 // text. A nil cause stays nil.
-func (r *credRedactor) cause(c error) error {
+func (r *credRedactor) cause(c error) error { return r.causeAt(0, c) }
+
+// authoredCause reports whether c was written by the CLI or the engine rather than by a database
+// driver: a typed refusal, or anything at a stage that runs before a connection exists or that
+// only reads the artefact. Such text never echoes the connection string, so the blanket
+// withholding reasons (no password to match, a password too short to match) do not apply to it.
+// It still goes through the text match, which needs a password to match against.
+func authoredCause(stage deployStage, c error) bool {
+	if stage == stageSelect || stage == stageSchemas {
+		return true
+	}
+	var inUse *engine.WorkflowDefInUseError
+	return errors.As(c, &inUse) || errors.Is(c, engine.ErrWorkflowDefInUse) || errors.Is(c, engine.ErrUnmetPluginDeps)
+}
+
+// causeAt is cause for an error that arose at stage (0 when unknown, which is treated as a
+// driver's).
+func (r *credRedactor) causeAt(stage deployStage, c error) error {
 	if c == nil || r == nil {
 		return c
 	}
@@ -170,16 +189,23 @@ func (r *credRedactor) cause(c error) error {
 	if errors.As(c, &f) {
 		return c
 	}
-	if r.reason != "" {
+	authored := authoredCause(stage, c)
+	if r.reason != "" && !authored {
 		return fixedCause(r.reason)
 	}
 	text := c.Error()
-	for _, sp := range r.spellings {
+	// Under a blanket reason the spellings are empty or too short to tell a credential from
+	// ordinary words, so an authored cause is checked against the whole string only.
+	spellings := r.spellings
+	if r.reason != "" {
+		spellings = nil
+	}
+	for _, sp := range spellings {
 		if strings.Contains(text, sp) {
 			return fixedCause(withheldMatchText)
 		}
 	}
-	for _, sp := range r.spellings {
+	for _, sp := range spellings {
 		if cutOffPrefixAt(text, sp) {
 			return fixedCause(withheldMatchText)
 		}

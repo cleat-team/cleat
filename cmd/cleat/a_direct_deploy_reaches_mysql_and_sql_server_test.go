@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"github.com/cleat-team/cleat/engine/testutil"
 	"github.com/cleat-team/cleat/wasm"
 	"github.com/go-sql-driver/mysql"
+	"github.com/microsoft/go-mssqldb/msdsn"
 )
 
 // cleat#4878 S5: `cleat deploy` reaches MySQL and SQL Server through the store path, against real
@@ -112,7 +114,9 @@ func TestADirectDeployReachesMySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal("open")
 	}
-	defer root.Close()
+	// Cleanups run last-registered first: the row deletion below runs before the factory closes,
+	// which runs before the root pool closes. A deferred Close would run before every cleanup.
+	t.Cleanup(func() { root.Close() })
 
 	// Prepare the default tenant's database the way a worker does, so the precheck passes. The
 	// tenant database name is server-global; every row this test writes carries a generated name
@@ -125,10 +129,14 @@ func TestADirectDeployReachesMySQL(t *testing.T) {
 		t.Fatalf("UNMEASURED: preparing the tenant database: %v", err)
 	}
 	testutil.SetupMySQLFullSchema(t, tenantDB)
-	defer factory.Close()
+	t.Cleanup(func() { factory.Close() })
 
 	name := "s5my-" + randHex(t, 4)
-	t.Cleanup(func() { _, _ = tenantDB.Exec(`DELETE FROM workflow_defs WHERE name = ?`, name) })
+	t.Cleanup(func() {
+		if _, err := tenantDB.Exec(`DELETE FROM workflow_defs WHERE name = ?`, name); err != nil {
+			t.Errorf("the test's rows named %q were left on the shared server: %v", name, err)
+		}
+	})
 	pw := cfg.Passwd
 
 	// (a) first deploy: created, version from the metadata, the schema default queue read back.
@@ -224,17 +232,23 @@ func TestADirectDeployReachesSQLServer(t *testing.T) {
 	pw, _ := u.User.Password()
 	ctx := context.Background()
 
-	// The ADO form below is converted from the URL, which holds only for a URL that carries a
-	// database and nothing the conversion drops. This is the assertion against the DSN actually
-	// selected (not a hard-coded URL): it fails, and names only the unexpected parameters.
-	if keys := unexpectedMSSQLQueryKeys(u); len(keys) > 0 {
-		t.Fatalf("UNMEASURED: the selected SQL Server DSN has parameters the ADO conversion drops: %s", strings.Join(keys, ", "))
-	}
 	database := u.Query().Get("database")
 	if database == "" {
 		t.Fatal("UNMEASURED: the selected SQL Server DSN names no database")
 	}
-	ado := "Server=" + u.Hostname() + "," + u.Port() + ";User Id=" + u.User.Username() + ";Password=" + pw + ";Database=" + database
+	// The ADO form carries every setting of the URL, each value quoted, and is then read back with
+	// the driver's own parser and compared with the URL's reading: a setting the conversion drops
+	// or alters fails here instead of silently testing a different connection.
+	ado, err := adoFromSQLServerURL(u)
+	if err != nil {
+		t.Fatalf("UNMEASURED: %v", err)
+	}
+	if c := classifyDSN(ado); c.Dialect != dialectMSSQL {
+		t.Fatalf("UNMEASURED: the ADO form of the selected DSN is not classified as SQL Server (%+v)", c)
+	}
+	if err := sameMSSQLSettings(dsn, ado); err != nil {
+		t.Fatalf("UNMEASURED: %v", err)
+	}
 
 	plain := testutil.MSSQLTestDB(t)
 	testutil.SetupMSSQLFullSchema(t, plain)
@@ -275,20 +289,32 @@ func TestADirectDeployReachesSQLServer(t *testing.T) {
 		}
 	}
 
-	// Tenant scoping: the same name and version under a second tenant is a separate row, and the
-	// version chosen for an unstamped binary is read from the tenant's own rows.
+	// Tenant scoping. The default tenant holds v1 and v5 of the name; a second tenant holds v1.
+	// The same name and version under the second tenant is a separate row, and an unstamped
+	// binary takes the next version from ITS OWN tenant's rows: 2 in the second tenant (the
+	// default tenant's v5 is invisible there) and 6 in the default one.
 	other := "3c711305-dcbc-4bd7-af7f-3c8081376e9a"
-	if _, err := (liveDeploy{dsn: dsn, name: name, version: 1, tenant: other}).run(t); err != nil {
-		// Some servers hold a tenants table the second tenant must exist in.
-		t.Logf("deploy under a second tenant: %v", err)
-	} else {
-		if _, err := (liveDeploy{dsn: dsn, name: name, version: 1}).run(t); err != nil {
-			t.Fatalf("default tenant deploy beside another tenant's row: %v", err)
+	for _, d := range []liveDeploy{
+		{dsn: dsn, name: name, version: 1},
+		{dsn: dsn, name: name, version: 5},
+		{dsn: dsn, name: name, version: 1, tenant: other},
+	} {
+		if _, err := d.run(t); err != nil {
+			t.Fatalf("deploy of v%d under tenant %q: %v", d.version, d.tenant, err)
 		}
-		var n int
-		if err := admin.QueryRow(`SELECT COUNT(*) FROM workflow_defs WHERE name = @p1`, name).Scan(&n); err != nil || n != 2 {
-			t.Errorf("rows for the name under two tenants = %d, %v; want 2", n, err)
-		}
+	}
+	var n int
+	if err := admin.QueryRow(`SELECT COUNT(*) FROM workflow_defs WHERE name = @p1`, name).Scan(&n); err != nil || n != 3 {
+		t.Errorf("rows for the name under two tenants = %d, %v; want 3 (v1 and v5, and the other tenant's v1)", n, err)
+	}
+	unstamped := func(label string) []byte {
+		return s3Artifact(t, name, 0, label, time.Now().UTC().Format(time.RFC3339Nano))
+	}
+	if res, err := (liveDeploy{dsn: dsn, name: name, tenant: other, bytes: unstamped("u1")}).run(t); err != nil || res.Version != 2 || res.Outcome != deployCreated {
+		t.Errorf("unstamped deploy under the second tenant: %+v, %v; want created v2 (its own highest is 1)", res, err)
+	}
+	if res, err := (liveDeploy{dsn: dsn, name: name, bytes: unstamped("u2")}).run(t); err != nil || res.Version != 6 || res.Outcome != deployCreated {
+		t.Errorf("unstamped deploy under the default tenant: %+v, %v; want created v6 (its own highest is 5)", res, err)
 	}
 
 	// Plugin admission reads SQL Server's registry table (admin.registered_plugins).
@@ -313,26 +339,83 @@ func TestADirectDeployReachesSQLServer(t *testing.T) {
 	_ = ctx
 }
 
-// unexpectedMSSQLQueryKeys names (never the values) the query parameters of a sqlserver:// URL
-// other than `database`, which the URL-to-ADO conversion above would drop.
-func unexpectedMSSQLQueryKeys(u *url.URL) []string {
-	var keys []string
-	for k := range u.Query() {
-		if strings.ToLower(k) != "database" {
-			keys = append(keys, k)
-		}
+// adoQuote writes v as an ADO value the SQL Server driver reads back unchanged: always
+// double-quoted, with a double quote inside doubled.
+func adoQuote(v string) string { return `"` + strings.ReplaceAll(v, `"`, `""`) + `"` }
+
+// adoFromSQLServerURL spells every setting of a sqlserver:// URL as an ADO string.
+func adoFromSQLServerURL(u *url.URL) (string, error) {
+	pw, hasPW := u.User.Password()
+	if u.User == nil || !hasPW || u.Hostname() == "" {
+		return "", fmt.Errorf("the selected SQL Server DSN has no user, password or host")
+	}
+	server := u.Hostname()
+	if u.Port() != "" {
+		server += "," + u.Port()
+	}
+	parts := []string{"Server=" + adoQuote(server), "User Id=" + adoQuote(u.User.Username()), "Password=" + adoQuote(pw)}
+	q := u.Query()
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return keys
+	for _, k := range keys {
+		for _, v := range q[k] {
+			parts = append(parts, k+"="+adoQuote(v))
+		}
+	}
+	return strings.Join(parts, ";"), nil
 }
 
-func TestTheADOConversionCheckNamesOnlyParameterNames(t *testing.T) {
-	u, _ := url.Parse("sqlserver://sa:secretvalue@h:1433?database=d&encrypt=true&TrustServerCertificate=secretvalue2")
-	got := strings.Join(unexpectedMSSQLQueryKeys(u), ",")
-	if got != "TrustServerCertificate,encrypt" {
-		t.Errorf("unexpected keys = %q", got)
+// sameMSSQLSettings reports (naming settings, never values) whether two connection strings give
+// the driver the same user, password, host, port, database and encryption.
+func sameMSSQLSettings(a, b string) error {
+	ca, err := msdsn.Parse(a)
+	if err != nil {
+		return fmt.Errorf("the URL form does not parse")
 	}
-	if strings.Contains(got, "secretvalue") {
-		t.Error("a parameter value was reported")
+	cb, err := msdsn.Parse(b)
+	if err != nil {
+		return fmt.Errorf("the ADO form does not parse")
+	}
+	var diff []string
+	for _, f := range []struct {
+		name string
+		same bool
+	}{
+		{"user", ca.User == cb.User}, {"password", ca.Password == cb.Password}, {"host", ca.Host == cb.Host},
+		{"port", ca.Port == cb.Port}, {"database", ca.Database == cb.Database}, {"encrypt", ca.Encryption == cb.Encryption},
+		{"trust server certificate", (ca.TLSConfig == nil) == (cb.TLSConfig == nil) &&
+			(ca.TLSConfig == nil || ca.TLSConfig.InsecureSkipVerify == cb.TLSConfig.InsecureSkipVerify)},
+	} {
+		if !f.same {
+			diff = append(diff, f.name)
+		}
+	}
+	if len(diff) > 0 {
+		return fmt.Errorf("the ADO form differs from the URL in: %s", strings.Join(diff, ", "))
+	}
+	return nil
+}
+
+// A URL whose user name and password hold characters that ADO treats specially converts to an ADO
+// string that gives the driver the same credentials.
+func TestTheADOConversionKeepsCredentialsWithSpecialCharacters(t *testing.T) {
+	u := &url.URL{Scheme: "sqlserver", User: url.UserPassword(`us;er"x`, `p;w"d'=x y`), Host: "h:1433",
+		RawQuery: url.Values{"database": {"d"}, "encrypt": {"disable"}, "TrustServerCertificate": {"true"}}.Encode()}
+	ado, err := adoFromSQLServerURL(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sameMSSQLSettings(u.String(), ado); err != nil {
+		t.Errorf("%v", err)
+	}
+	if c := classifyDSN(ado); c.Dialect != dialectMSSQL {
+		t.Errorf("classified as %+v, want SQL Server", c)
+	}
+	// Negative control: a conversion that drops a setting is reported.
+	if err := sameMSSQLSettings(u.String(), strings.Replace(ado, `;encrypt="disable"`, "", 1)); err == nil {
+		t.Error("a dropped encrypt setting was not reported")
 	}
 }

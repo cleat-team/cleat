@@ -285,3 +285,55 @@ func TestADirectDeployIsValidatedBeforeTheArtefactIsRead(t *testing.T) {
 		}
 	}
 }
+
+// A PostgreSQL string with no password withholds a DRIVER's message (a password file may be
+// behind it), but a refusal the engine or the CLI wrote holds no credential and keeps its text
+// and its identity, so the --force advice and the missing plugin names still reach the operator.
+// Driven through newDeployTarget, so the redactor is the one the dispatch builds.
+func TestAPasswordlessPostgreSQLStringWithholdsDriverTextOnlyNotEngineRefusals(t *testing.T) {
+	run := func(de *deployError) (error, *deployError) {
+		tgt, err := newDeployTarget(cliTarget{Kind: targetDatabase, Source: "--db"}, "postgres://u@h/d", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, ok := tgt.(*scrubbingTarget)
+		if !ok {
+			t.Fatalf("dispatch returned %T", tgt)
+		}
+		st.inner = fakeTarget(func(context.Context, deployRequest) (deployResult, error) { return deployResult{}, de })
+		_, err = st.Deploy(context.Background(), deployRequest{})
+		got, _ := asDeployError(err)
+		return err, got
+	}
+
+	// The replacement-check refusal: identity, text and advice survive.
+	inUse := &engine.WorkflowDefInUseError{}
+	err, _ := run(&deployError{Class: errTargetConflict, Stage: stageReplacementCheck, Cause: inUse})
+	if !errors.Is(err, engine.ErrWorkflowDefInUse) {
+		t.Errorf("the in-use refusal lost its identity: %v", err)
+	}
+	var out, errw bytes.Buffer
+	reportDeployCheckError(&out, &errw, err)
+	if !strings.Contains(errw.String(), engine.WorkflowDefInUseCLIAdvice) || strings.Contains(errw.String(), "withheld") {
+		t.Errorf("the --force advice or the refusal text was lost:\n%s", errw.String())
+	}
+
+	// The plugin gate keeps the names of the missing plugins.
+	unmet := fmt.Errorf("%w: missing plugin acme-notify", engine.ErrUnmetPluginDeps)
+	err, _ = run(&deployError{Class: errDeployRefused, Stage: stagePluginGate, Cause: unmet})
+	if !strings.Contains(err.Error(), "acme-notify") {
+		t.Errorf("the missing plugin's name was withheld: %v", err)
+	}
+
+	// An artefact that cannot be encoded keeps its message.
+	err, _ = run(&deployError{Class: errDeployRefused, Stage: stageSchemas, Cause: errors.New("bad schema for entry point run")})
+	if !strings.Contains(err.Error(), "bad schema for entry point run") {
+		t.Errorf("a schema error was withheld: %v", err)
+	}
+
+	// Known-positive: a driver's text at a connection stage is still withheld.
+	err, _ = run(&deployError{Class: errTargetUnreachable, Stage: stageConnect, Cause: errors.New(`pq: relation "workflow_defs" does not exist`)})
+	if strings.Contains(err.Error(), "workflow_defs") || !strings.Contains(err.Error(), "withheld") {
+		t.Errorf("a driver message was not withheld: %v", err)
+	}
+}

@@ -66,6 +66,10 @@ func TestDSNDispatchThroughBothEntryPoints(t *testing.T) {
 		// Round 7: an ADO destination in the MySQL verbatim region after a head server key.
 		{"mixed zone, reviewer's string", reviewerMixed, "refused", stageSelect},
 		{"mixed zone, lib/pq twin", "host=first user=u app=probe:Pw host=h y=@tcp(m)/d", "refused", stageSelect},
+		// Round 8: the catalog is a destination too; msdsn takes the LAST database / initial catalog.
+		{"mixed zone, catalog in the password", "server=h;database=d;uid=u;pwd=SqlPass;app=probe:x;database=other@tcp(m)/d", "refused", stageSelect},
+		{"mixed zone, initial catalog in the password", "server=h;initial catalog=d;uid=u;pwd=SqlPass;app=probe:x;initial catalog=other@tcp(m)/d", "refused", stageSelect},
+		{"catalog in the database name after a head server", "server=h;uid=u;pwd=p;database=a;x=y@tcp(m)/d;database=other", "refused", stageSelect},
 		{"mixed zone, no head key", "u:p;server=h@tcp(m)/d", "mysql", 0},
 		// Removing only the destination settings from the mixed strings does not make them
 		// ambiguous, and the refusal text never tells anyone to do that: it names a spelling that
@@ -224,5 +228,20 @@ func TestTheAdviceForEachDialectReachesThatDialect(t *testing.T) {
 	}
 	if violated == 0 {
 		t.Fatal("known-positive: strings that break the advice were all read as MySQL, so the property above cannot fail")
+	}
+}
+
+// The refusal text must not send an operator to percent-encoding for a native MySQL credential:
+// the driver takes the user name and password verbatim, so an escaped one is a different one.
+func TestTheMySQLDriverDoesNotDecodeACredential(t *testing.T) {
+	cfg, err := mysql.ParseDSN("us%3Ber:pa%3Bss@tcp(h)/d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.User != "us%3Ber" || cfg.Passwd != "pa%3Bss" {
+		t.Fatalf("driver decoded the credential: user=%q passwd=%q", cfg.User, cfg.Passwd)
+	}
+	if strings.Contains(errAmbiguousDSN, "percent-encode those") {
+		t.Errorf("the ambiguity text advises escaping a credential: %s", errAmbiguousDSN)
 	}
 }
