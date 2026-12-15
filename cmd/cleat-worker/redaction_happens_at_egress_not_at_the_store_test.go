@@ -351,7 +351,10 @@ func TestNoHandlerSerialisesJSONAroundTheResponseWriter(t *testing.T) {
 		"workflow_list_cursor.go: b, _ := json.Marshal(listCursor{":                                                 {1, "nextListCursor: the X-Next-Cursor header value, a position (a run's created_at and id) and a hash of the listing's parameters, base64-encoded; not a response body, and carries no event record or published value"},
 		"changes_route.go: b, _ := json.Marshal(changeFeedCursor{":                                                  {1, "encodeChangeFeedCursor: the `next` cursor value (an xid, a sequence, the feed's epoch and a hash of the tenant and definition), base64-encoded and returned inside the response body that writeJSON serialises; it carries no event record or published value"},
 		"changes_route.go: if doc, err := json.Marshal(changeFeedAuditDoc{DefName: defName, Limit: limit, After: afterKind, Wait: int(wait.Milliseconds())}); err == nil {": {1, "handleChangeFeed: the audit row's metadata document ({def_name, limit, after, wait}), stored on the caller's chain and hash-covered; not an HTTP response, and never the cursor or any state"},
-		"stream_sse.go: body, err := json.Marshal(payload)": {1, "sseWriter.event, the SSE sink; content is redacted in emit before it reaches here"},
+		"stream_sse.go: body, err := json.Marshal(payload)":                                                          {1, "sseWriter.event, the SSE sink; content is redacted in emit before it reaches here"},
+		"definition_upload_fields.go: raw, err := json.Marshal(schemas)":                                             {1, "validateUploadSchemas: the JSON text a store binds for entry_point_schemas, scanned for what a database column refuses; read, never written to a response"},
+		"definition_upload_fields.go: k, _ := json.Marshal(name)":                                                    {1, "validateUploadSchemas: an entry name as it is stored, scanned to name the entry in a refusal; never written to a response"},
+		"definition_upload_fields.go: v, _ := json.Marshal(map[string]engine.EntryPointSchema{name: schemas[name]})": {1, "validateUploadSchemas: one entry as it is stored, scanned to name it in a refusal; never written to a response"},
 	}
 	needles := []string{"json.NewEncoder(", "json.Marshal(", "json.MarshalIndent("}
 	files, err := filepath.Glob("*.go")

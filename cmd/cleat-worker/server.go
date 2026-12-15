@@ -63,11 +63,27 @@ type fetchRequest struct {
 }
 
 type createDefRequest struct {
-	Name        string            `json:"name" cleat:"required"`
-	Version     int               `json:"version,omitempty"`
-	WASMBase64  string            `json:"wasm_bytes_base64" cleat:"required"`
+	Name       string `json:"name" cleat:"required"`
+	Version    int    `json:"version,omitempty"`
+	WASMBase64 string `json:"wasm_bytes_base64" cleat:"required"`
+	// EntryPoints is accepted and ignored: no handler has ever read it (design
+	// deploy-targets.md §3), and #4935 left it in the declared surface, so an older
+	// client that sends it still sends a valid request.
 	EntryPoints []string          `json:"entry_points,omitempty"`
 	PluginDeps  map[string]string `json:"plugin_deps,omitempty"`
+	// TaskQueue is the queue new runs of this definition are claimed from. Empty or
+	// omitted is the store's "unspecified" input (engine workflowDefTaskQueueParams):
+	// a new row gets "default", and a redeploy keeps the row's current queue.
+	// At most 255 UTF-16 code units, no NUL (validateUploadFields).
+	TaskQueue string `json:"task_queue,omitempty"`
+	// MaxHistoryLength is the per-run event cap, 0 for none, at most 2147483647.
+	// Omitted writes 0, which is what every upload wrote before this field existed.
+	MaxHistoryLength int `json:"max_history_length,omitempty"`
+	// EntryPointSchemas is the build's schema sidecar (<wasm>.schema.json), keyed by
+	// entry point. Omitted stores none, as before. Each params must be readable by
+	// the start-time validator, and the stored text must be within every dialect's
+	// JSON column limits (validateUploadSchemas). It does not decide exposure.
+	EntryPointSchemas map[string]engine.EntryPointSchema `json:"entry_point_schemas,omitempty"`
 	// AllowMissingPlugins is the explicit override of the plugin-dependency check
 	// (cleat#3600, owner D52): without it a definition naming a plugin that no worker
 	// has ever registered is refused with 422. With it the deploy proceeds and the
@@ -3576,6 +3592,14 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Before anything is written, and before the plugin gate and the capability
+	// admission (which can write an override row): a value the store cannot hold is
+	// the caller's, so it is a 400 here rather than a 5xx from the store.
+	if err := validateUploadFields(&req); err != nil {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
 	wasmBytes, err := base64.StdEncoding.DecodeString(req.WASMBase64)
 	if err != nil {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid base64: " + err.Error()})
@@ -3685,13 +3709,25 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// ABI and minimum compatible version come from the binary's stamp, each field on
+	// its own, and are 1 when the metadata is unreadable or the value is outside
+	// [1, MaxInt32] (metadataInt). Never refused: an upload accepted before is still
+	// accepted.
+	var stampABI, stampMin int // meta is nil when metaErr != nil
+	if metaErr == nil {
+		stampABI, stampMin = meta.ABIVersion, meta.MinCompatibleVersion
+	}
 	def := &engine.WorkflowDef{
-		Name:       req.Name,
-		Version:    version,
-		WASMBytes:  wasmBytes,
-		ABIVersion: 1,
-		PluginDeps: req.PluginDeps,
-		Exposure:   exposure,
+		Name:              req.Name,
+		Version:           version,
+		WASMBytes:         wasmBytes,
+		ABIVersion:        metadataInt(metaErr == nil, stampABI),
+		MinVersion:        metadataInt(metaErr == nil, stampMin),
+		PluginDeps:        req.PluginDeps,
+		Exposure:          exposure,
+		TaskQueue:         req.TaskQueue,
+		MaxHistoryLength:  req.MaxHistoryLength,
+		EntryPointSchemas: req.EntryPointSchemas,
 	}
 
 	if err := st.DeployWorkflowDef(ctx, def); err != nil {

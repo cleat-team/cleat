@@ -287,7 +287,7 @@ func TestTheHealthProbesDescribeTheUnhealthyBodyToo(t *testing.T) {
 func TestTheCoreRequestMirrorsRequireExactlyWhatTheEndpointEnforces(t *testing.T) {
 	want := map[string][]string{
 		// server.go's create-definition handler 400s an absent name and
-		// wasm_bytes_base64 (":3603", ":3607").
+		// wasm_bytes_base64 (handleCreateDefinition's two required checks).
 		"CreateDefRequest": {"name", "wasm_bytes_base64"},
 		// server.go's schedule-create handler: "name, cron, and def_name are required".
 		"ScheduleCreateRequest": {"cron", "def_name", "name"},
@@ -435,7 +435,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		// field -- which the required-list table cannot see -- reds here. The
 		// concrete handler test that pins each one's meaning is named in the PR
 		// body's per-extraction table.
-		"CreateDefRequest":         {"allow_missing_capabilities", "allow_missing_plugins", "entry_points", "name", "plugin_deps", "version", "wasm_bytes_base64"},
+		"CreateDefRequest":         {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "name", "plugin_deps", "task_queue", "version", "wasm_bytes_base64"},
 		"ScheduleCreateRequest":    {"catch_up_limit", "cron", "def_name", "entry_point", "input", "misfire_policy", "name", "overlap_policy", "timezone"},
 		"RetentionSweepRequest":    {"dry_run", "older_than"},
 		"ConfirmTenantRequest":     {"key_id"},
@@ -546,6 +546,17 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		{"DropTenantReplyWire", "audit_chain", map[string]any{"anyOf": []any{
 			refSchema("AuditChainWire"), map[string]any{"type": "null"},
 		}}},
+		// The create-definition request's optional properties (cleat#4878 S2), pinned as
+		// literals. entry_point_schemas has no inner "required": the handler accepts an
+		// entry with no params or result.
+		{"CreateDefRequest", "task_queue", map[string]any{"type": "string"}},
+		{"CreateDefRequest", "max_history_length", map[string]any{"type": "integer"}},
+		{"CreateDefRequest", "entry_point_schemas", map[string]any{
+			"type": []any{"object", "null"},
+			"additionalProperties": map[string]any{"type": "object", "properties": map[string]any{
+				"params": map[string]any{}, "result": map[string]any{}, "exposure": map[string]any{"type": "string"},
+			}},
+		}},
 	}
 	for _, c := range nested {
 		props := componentSchema(c.component)["properties"].(map[string]any)
