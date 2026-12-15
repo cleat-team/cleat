@@ -278,6 +278,8 @@ engine	TestPythonCronEndToEnd	1
 engine	TestPythonDeferRegisteredBeforeASleepDoesNotRunAtTheSuspension	2
 engine	TestPythonDeferRegisteredBeforeContinueAsNewRunsExactlyOnce	2
 engine	TestPythonDeferSegmentRunsOnlyTheDefers	1
+engine	TestPythonDeferSuspensionRule	2
+engine	TestPythonDeferSuspensionRuleErrorPath	2
 engine	TestPythonGuestAwaitPromiseFreshSuspendStopsTheGuestAtTheWait	1
 engine	TestPythonGuestAwaitPromiseHostErrorIsACallFailureNotAValue	1
 engine	TestPythonGuestAwaitPromiseRejectedIsARejectionWithItsReason	1
@@ -519,3 +521,4 @@ tests/soak	TestSoakWorkflowMix	1
 tests/typescript	TestTypeScriptBuiltinErrorStacksMatchTheUnpatchedQuickJS	1
 tests/typescript	needDatabase	1
 tests/typescript	needToolchain	1
+tests/typescript	sweepNPMInstall	1
