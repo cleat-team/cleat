@@ -178,7 +178,8 @@ type apiServer struct {
 	// provisioner serves POST /api/admin/tenants and its confirm. Nil on a worker that cannot
 	// provision (MySQL, which is single-tenant, and a sharded worker), where both routes answer 501.
 	// cleat#3552.
-	provisioner tenantProvisioner
+	provisioner     tenantProvisioner
+	tenantIsolation tenantIsolationMode
 
 	// tenantCreationGuard refuses a tenant creation on a connection that is not subject to row-level
 	// security, with 409. Nil on every dialect but PostgreSQL. cleat#3772, owner decision D82.

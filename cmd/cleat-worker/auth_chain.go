@@ -30,10 +30,11 @@ type authChain struct {
 //
 // Outermost to innermost:
 //
-//	OperatorMiddleware        resolves cleat_op_ keys; an admitted request is served by inner
+//	OperatorMiddleware        resolves cleat_op_ keys; hands admitted operators directly to inner
+//	                           (routeRoleProvisionRefusal in composeRequestChain)
 //	  MiddlewareWithMux       resolves tenant keys; 401s anything it cannot
 //	    HostBindingMiddleware (only under RequireHostMatch) a tenant's key against its domain
-//	      inner
+//	      inner                role create refusal or plugin middleware and mux
 //
 // HOST BINDING IS WRAPPED FIRST so that after the tenant layer wraps it the order is auth OUTSIDE,
 // host binding INSIDE. Installed the other way round, the check would run before any credential had
@@ -66,8 +67,8 @@ func composeAuthChain(inner http.Handler, mux *http.ServeMux, c authChain) http.
 //
 // chain is nil when authentication is off (--require-auth=false); then the header is the only
 // identity there is, which is why /api/keys answers 403 in that mode.
-func composeRequestChain(inner http.Handler, mux *http.ServeMux, chain *authChain, tenantResolver string) http.Handler {
-	handler := inner
+func composeRequestChain(inner http.Handler, mux *http.ServeMux, chain *authChain, tenantResolver string, api *apiServer) http.Handler {
+	handler := routeRoleProvisionRefusal(api, mux, inner)
 	if chain != nil {
 		handler = composeAuthChain(handler, mux, *chain)
 	}

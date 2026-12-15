@@ -69,6 +69,30 @@ func registerRoutes(mux *http.ServeMux, api *apiServer) *http.ServeMux {
 	return mux
 }
 
+// routeRoleProvisionRefusal serves the admitted role-mode create refusal before plugin
+// middleware can record an access event. composeAuthChain hands admitted operators here
+// directly after setting the operator and subject. Scope denials are handled in auth,
+// and requests without an operator continue through the ordinary plugin chain.
+// Remove this bypass in S2b so successful role-mode creates go through the plugins,
+// including audit logging with the tenant target reported by the create handler.
+func routeRoleProvisionRefusal(api *apiServer, mux *http.ServeMux, next http.Handler) http.Handler {
+	if api == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if api.refusesRoleTenantCreate() && *enableAdminAPI &&
+			r.Method == http.MethodPost && r.URL.Path == adminTenantsRoute.pattern {
+			if _, ok := auth.OperatorFromContext(r.Context()); ok {
+				if _, pattern := mux.Handler(r); pattern == adminTenantsRoute.pattern {
+					mux.ServeHTTP(w, r)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // adminAPIOnly gates a route that is not part of the ordinary tenant API on --enable-admin-api, which is
 // off by default. While it is off the route does not exist: the answer is the 404 an unregistered /api/
 // path gets, so a caller cannot tell a gated route from a missing one.

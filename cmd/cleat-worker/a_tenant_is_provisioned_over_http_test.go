@@ -10,19 +10,23 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/cleat-team/cleat/auth"
+	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/engine/testutil"
+	"github.com/cleat-team/cleat/plugin"
 )
 
 type fakeProvisioner struct {
@@ -365,6 +369,109 @@ func TestStoreErrorsBecomeTheDocumentedStatuses(t *testing.T) {
 	}
 }
 
+func TestRoleModeTenantCreateRefusesBeforePluginMiddleware(t *testing.T) {
+	const path = "/api/admin/tenants"
+	var pluginCalls, guardCalls int
+	sentinel := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			pluginCalls++
+			next.ServeHTTP(w, r)
+		})
+	}
+	f, fp := buildProvisionHTTP(t, func(*notedTarget) func(http.Handler) http.Handler { return sentinel })
+	f.api.tenantIsolation = isolationRole
+	f.api.tenantCreationGuard = func(context.Context) (*engine.RLSMultiTenantRefusal, error) {
+		guardCalls++
+		return nil, nil
+	}
+	fp.result = okResult(auth.ProvisionCreated, true)
+	const body = `{"org_name":"role-mode"}`
+	assertRoute := func(t *testing.T, fixture chainFixture, method, path, key, body string, status, calls int) *httptest.ResponseRecorder {
+		t.Helper()
+		pluginCalls = 0
+		w := doBody(fixture, method, path, key, body)
+		if w.Code != status || pluginCalls != calls {
+			t.Errorf("%s %s = %d %s, plugin calls %d; want status %d and %d plugin calls",
+				method, path, w.Code, w.Body.String(), pluginCalls, status, calls)
+		}
+		return w
+	}
+	t.Run("before body validation and writes", func(t *testing.T) {
+		for _, body := range []string{body, "invalid JSON"} {
+			w := assertRoute(t, f.chainFixture, http.MethodPost, path, f.provisionKey, body, 501, 0)
+			assertRoleProvisionRefusal(t, w, false)
+		}
+	})
+	t.Run("without a provisioner", func(t *testing.T) {
+		f.api.provisioner = nil
+		t.Cleanup(func() { f.api.provisioner = fp })
+		w := assertRoute(t, f.chainFixture, http.MethodPost, path, f.provisionKey, body, 501, 0)
+		assertRoleProvisionRefusal(t, w, true)
+	})
+	for _, tc := range []struct {
+		name, method, path, key string
+		status, pluginCalls     int
+	}{
+		{"tenant key", http.MethodPost, path, f.tenantAKey, 403, 1},
+		{"wrong method", http.MethodGet, path, f.adminKey, 405, 1},
+		{"sibling route", http.MethodPost, path + "/invalid/confirm", f.adminKey, 400, 1},
+		{"clean path redirect", http.MethodPost, "/api/admin//tenants", f.adminKey, http.StatusTemporaryRedirect, 1},
+		{"missing credential", http.MethodPost, path, "", 401, 0},
+		{"scope denial", http.MethodGet, path, f.provisionKey, 403, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertRoute(t, f.chainFixture, tc.method, tc.path, tc.key, body, tc.status, tc.pluginCalls)
+		})
+	}
+	t.Run("admin API disabled", func(t *testing.T) {
+		*enableAdminAPI = false
+		t.Cleanup(func() { *enableAdminAPI = true })
+		assertRoute(t, f.chainFixture, http.MethodPost, path, f.provisionKey, body, 404, 1)
+	})
+	t.Run("different mux registration", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/admin/{resource}", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+		fixture := f.chainFixture
+		fixture.handler = composeRequestChain(sentinel(mux), mux, &authChain{Tenants: f.keys, Operators: f.keys}, "single-tenant", f.api)
+		assertRoute(t, fixture, http.MethodPost, path, f.adminKey, body, 204, 1)
+	})
+	t.Run("authentication disabled", func(t *testing.T) {
+		f.api.requireAuth = false
+		t.Cleanup(func() { f.api.requireAuth = true })
+		mux := http.NewServeMux()
+		registerRoutes(mux, f.api)
+		fixture := f.chainFixture
+		fixture.handler = composeRequestChain(sentinel(mux), mux, nil, "single-tenant", f.api)
+		assertRoute(t, fixture, http.MethodPost, path, f.provisionKey, body, 403, 1)
+	})
+	if fp.provisionCalls != 0 || guardCalls != 0 {
+		t.Errorf("refusals reached the provisioner %d times and the creation guard %d times", fp.provisionCalls, guardCalls)
+	}
+	for _, mode := range []tenantIsolationMode{"", isolationRLS} {
+		f.api.tenantIsolation = mode
+		calls := fp.provisionCalls
+		assertRoute(t, f.chainFixture, http.MethodPost, path, f.provisionKey, body, 201, 1)
+		if fp.provisionCalls != calls+1 {
+			t.Errorf("mode %q made %d provisioning calls; want 1", mode, fp.provisionCalls-calls)
+		}
+	}
+}
+
+func assertRoleProvisionRefusal(t *testing.T, w *httptest.ResponseRecorder, noProvisioner bool) {
+	t.Helper()
+	want := "tenant creation cannot provision the required database role under --tenant-isolation=role"
+	if noProvisioner {
+		want += ". tenant provisioning is not available on this worker: it needs PostgreSQL or SQL Server and a worker that is not sharded"
+	}
+	var body map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil ||
+		w.Code != http.StatusNotImplemented || body["error"] != want || body["reason"] != "role_provisioning_unsupported" {
+		t.Errorf("role-mode create = %d %s; want 501 with role_provisioning_unsupported and %q", w.Code, w.Body.String(), want)
+	}
+}
+
 // A worker that cannot provision says so, instead of failing inside a statement.
 func TestAWorkerThatCannotProvisionAnswers501(t *testing.T) {
 	f, _ := buildProvisionHTTP(t, nil)
@@ -455,10 +562,20 @@ func TestProvisioningOverHTTPAgainstRealDatabases(t *testing.T) {
 	for _, dialect := range []string{auth.DialectPostgres, auth.DialectMSSQL} {
 		dialect := dialect
 		t.Run(dialect, func(t *testing.T) {
-			db := testutil.TestDB(t, testutil.Dialect(dialect))
+			var db *sql.DB
+			if dialect == auth.DialectPostgres {
+				db = testutil.ScratchDatabase(t, testutil.DialectPostgres, "role_create")
+			} else {
+				db = testutil.TestDB(t, testutil.Dialect(dialect))
+			}
 			ts, err := auth.NewTenantStoreForDialect(db, dialect)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if dialect == auth.DialectPostgres {
+				t.Run("role_refusal_audit", func(t *testing.T) {
+					checkRoleCreateAudit(t, db, ts)
+				})
 			}
 			f, _ := buildProvisionHTTP(t, nil)
 			f.api.provisioner = ts
@@ -513,4 +630,121 @@ func TestProvisioningOverHTTPAgainstRealDatabases(t *testing.T) {
 	}
 }
 
-var _ = time.Second
+// The positive control proves that this fixture can commit access events through the real plugin.
+func checkRoleCreateAudit(t *testing.T, db *sql.DB, store *auth.TenantStore) {
+	t.Helper()
+	ctx := context.Background()
+	loaded, err := plugin.Discover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var auditPlugins []*plugin.LoadedPlugin
+	for _, lp := range loaded {
+		if lp.Plugin.Info().Name == "audit-log" {
+			auditPlugins = append(auditPlugins, lp)
+		}
+	}
+	if len(auditPlugins) != 1 {
+		t.Fatalf("found %d audit-log plugins; want 1", len(auditPlugins))
+	}
+	p, ok := auditPlugins[0].Plugin.(interface {
+		plugin.Plugin
+		plugin.HasMiddleware
+		plugin.HasBackground
+	})
+	if !ok {
+		t.Fatal("audit-log must provide middleware and background processing")
+	}
+	if err := plugin.RunMigrations(ctx, db, plugin.DialectPostgres, nil, auditPlugins); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Init(ctx, &plugin.Environment{
+		DB:      getPluginDB(db, nil, plugin.DialectPostgres),
+		Dialect: plugin.DialectPostgres,
+		Logger:  slog.Default(),
+		EventsLost: func(name, reason string, n int64) {
+			t.Errorf("%s lost %d events (%s)", name, n, reason)
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- p.Run(runCtx) }()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("running audit-log: %v", err)
+		}
+	})
+	t.Cleanup(stop)
+	f, _ := buildProvisionHTTP(t, func(*notedTarget) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler { return wrapPluginMiddleware(next, auditPlugins) }
+	})
+	f.api.provisioner = store
+	roleKey := auth.GenerateOperatorKey()
+	roleOperator := auth.Operator{KeyID: uuid.NewString(), Scopes: auth.ScopeProvision}
+	f.keys.operators[sha256.Sum256([]byte(roleKey))] = roleOperator
+	controlOperator := f.keys.operators[sha256.Sum256([]byte(f.provisionKey))]
+
+	const path = "/api/admin/tenants"
+	roleID, controlID := uuid.NewString(), uuid.NewString()
+	roleOrg, controlOrg := "role-refusal-"+roleID, "rls-control-"+controlID
+	body := func(id, org string) string {
+		return `{"tenant_id":"` + id + `","org_name":"` + org + `"}`
+	}
+	f.api.tenantIsolation = isolationRole
+	assertRoleProvisionRefusal(t, doBody(f.chainFixture, http.MethodPost, path, roleKey, body(roleID, roleOrg)), false)
+
+	f.api.tenantIsolation = isolationRLS
+	w := doBody(f.chainFixture, http.MethodPost, path, f.provisionKey, body(controlID, controlOrg))
+	var out provisionTenantResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusCreated ||
+		out.Key == nil || out.Key.Secret == "" {
+		t.Fatalf("RLS create = %d %s; want 201 and a provisional key", w.Code, w.Body.String())
+	}
+
+	queryCtx, cancelQueries := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelQueries()
+	count := func(query string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(queryCtx, query, args...).Scan(&n); err != nil {
+			t.Fatalf("query %s: %v", query, err)
+		}
+		return n
+	}
+	const tenants = `SELECT count(*) FROM admin.tenants WHERE tenant_id = $1`
+	const keys = `SELECT count(*) FROM admin.tenant_api_keys WHERE tenant_id = $1`
+	const orgs = `SELECT count(*) FROM admin.orgs WHERE name = $1`
+	const access = `SELECT count(*) FROM audit_events WHERE method = 'POST' AND path = $1 AND user_id = $2`
+	if count(tenants, controlID) != 1 ||
+		count(keys+" AND key_id = $2 AND provisional", controlID, out.Key.KeyID) != 1 || count(orgs, controlOrg) != 1 {
+		t.Fatal("RLS create did not commit its tenant, key and org")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for count(access+" AND tenant_id = $3 AND status_code = 201 AND stream = 'access'", path, controlOperator.String(), controlID) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("RLS create did not commit an access event on the created tenant's chain")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	stop() // Drain before looking for writes from the role-mode request.
+	for _, check := range []struct {
+		name, query string
+		args        []any
+	}{
+		{"tenant", tenants, []any{roleID}},
+		{"key", keys, []any{roleID}},
+		{"org", orgs, []any{roleOrg}},
+		{"audit on requested tenant", `SELECT count(*) FROM audit_events WHERE tenant_id = $1`, []any{roleID}},
+		// An accidental access event can land on the default chain.
+		{"audit across all chains", access, []any{path, roleOperator.String()}},
+	} {
+		if n := count(check.query, check.args...); n != 0 {
+			t.Errorf("role-mode create wrote %d matching %s rows; want zero", n, check.name)
+		}
+	}
+}
