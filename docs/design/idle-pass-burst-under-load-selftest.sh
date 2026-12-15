@@ -3,8 +3,10 @@
 # Cases: normal run (unrelated .bak survives, credential redacted, provenance row), rejected override,
 # pre-existing same-name volume (never mounted or removed), ambiguous `docker run` failure (exit 3 even
 # though every inventory is empty), dirty tree refused / allowed, assume-unchanged refused.
-# Prints PASS/FAIL per case and exits non-zero on any FAIL. It does not cover stalled cleanup (UNMEASURED).
+# Also: failed inspect after create (volume rm issued), stalled inventory (exit 3, label printed), docker run failure with a later-appearing container (exit 3, named). Prints PASS/FAIL per case and exits non-zero on any FAIL.
 set -uo pipefail
+# fixture git writes must never reach the caller's checkout or index: drop every routing variable
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
 SCRIPT=$(cd "$(dirname "$0")" && pwd)/idle-pass-burst-under-load.sh
 W=$(mktemp -d "${TMPDIR:-/tmp}/ulst.XXXXXX"); trap 'rm -rf "$W"' EXIT
 mkdir "$W/bin" "$W/repo"
@@ -12,15 +14,20 @@ cat >"$W/bin/docker" <<'D'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG"
 case "$1 $2" in
-  "volume ls") case " $* " in *"name="*) [ "${FAKE_MODE:-}" = preexisting ] && echo "$VOLNAME_HINT"; exit 0 ;; *) exit 0 ;; esac ;;
+  "volume ls") case " $* " in *"name="*) [ "${FAKE_MODE:-}" = preexisting ] && echo "$VOLNAME_HINT"; exit 0 ;; *"label="*) [ "${FAKE_MODE:-}" = inspectfail ] && grep -o 'volume create --label [^ ]* [^ ]*' "$FAKE_LOG" | head -1 | awk '{print $5}'; exit 0 ;; *) exit 0 ;; esac ;;
   "volume create") exit 0 ;;
-  "volume inspect") grep -o 'volume create --label cleat4712ul=[^ ]*' "$FAKE_LOG" | head -1 | sed 's/.*=//'; exit 0 ;;
+  "volume rm") exit 0 ;;
+  "volume inspect") [ "${FAKE_MODE:-}" = inspectfail ] && exit 1; grep -o 'volume create --label cleat4712ul=[^ ]*' "$FAKE_LOG" | head -1 | sed 's/.*=//'; exit 0 ;;
 esac
 case "$1" in
-  run) [ "${FAKE_MODE:-}" = runfail ] && { echo "Error response from daemon: boom" >&2; exit 125; }; exit 0 ;;
+  run) [ "${FAKE_MODE:-}" = delayedcreate ] && { echo "Error response from daemon: timeout" >&2; exit 125; }
+       [ "${FAKE_MODE:-}" = runfail ] && { echo "Error response from daemon: boom" >&2; exit 125; }; exit 0 ;;
   port) echo "127.0.0.1:55555"; exit 0 ;;
   exec) exit 0 ;;
-  ps) exit 0 ;;
+  ps) case "${FAKE_MODE:-}" in
+        stallps) sleep 30; exit 0 ;;
+        delayedcreate) case " $* " in *" --format "*) echo ghost-container; exit 0 ;; *) exit 0 ;; esac ;;
+      esac; exit 0 ;;
   rm) exit 0 ;;
 esac
 exit 0
@@ -31,6 +38,8 @@ echo "row env=$CLEAT_TEST_POSTGRES" >"$ULOAD_OUT"; echo "log env=$CLEAT_TEST_POS
 G
 chmod +x "$W/bin/docker" "$W/bin/go"
 cd "$W/repo" && git init -q . && git config user.email t@t && git config user.name t && mkdir cmd docs && echo a >cmd/a.go && git add . && git commit -qm init
+# the fixture repo is the only one git can see from here; a caller's GIT_INDEX_FILE must not redirect it
+chk0=$(GIT_INDEX_FILE=/nonexistent/idx git -C "$W/repo" rev-parse --show-toplevel 2>&1 | head -1); : "$chk0"
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2' want '$3'"; fail=1; fi; }
 run() { # mode, extra args...
@@ -50,6 +59,12 @@ sed -i.bak 's|\[ "${FAKE_MODE:-}" = preexisting \] \&\& echo "$VOLNAME_HINT"|[ "
 chk "pre-existing volume refused (exit 1)" "$(run preexisting)" 1
 chk "pre-existing volume: no create, run or rm" "$(grep -cE '^(volume create|run|volume rm|rm) ' "$W/log")" 0
 chk "ambiguous docker run exits 3 with empty inventories" "$(run runfail)" 3
+chk "failed volume inspect after a successful create: volume rm issued" "$(run inspectfail >/dev/null; grep -c '^volume rm ' "$W/log" | awk '{print ($1>=1)?"yes":"no"}')" yes
+chk "stalled inventory: exit 3 and the unresolved label named" "$(ULOAD_DOCKER_LIMIT=1 ULOAD_CLEANUP_LIMIT=6 run stallps)" 3
+chk "stalled inventory: label printed" "$(grep -c 'UNRESOLVED: label cleat4712ul=' "$W/stderr" | awk '{print ($1>=1)?"yes":"no"}')" yes
+chk "docker run failure then a delayed container: exit 3" "$(ULOAD_DOCKER_LIMIT=2 ULOAD_CLEANUP_LIMIT=8 run delayedcreate)" 3
+chk "delayed container is named" "$(grep -c 'ghost-container' "$W/stderr" | awk '{print ($1>=1)?"yes":"no"}')" yes
+chk "no orphan sleep outlives the stalled run" "$(pgrep -f 'sleep 30' | wc -l | tr -d ' ')" 0
 echo x >>cmd/a.go
 chk "dirty tree refused (exit 2)" "$(run normal)" 2
 chk "dirty tree allowed with ULOAD_ALLOW_DIRTY=1 (exit 0)" "$(run normal ULOAD_ALLOW_DIRTY=1)" 0

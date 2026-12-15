@@ -1,6 +1,9 @@
 # The idle-pass burst under load and with two workers, measured (cleat#4712)
 
-Measured 2026-12-15. Follows `idle-pass-burst-and-idle-cost-measured.md` §3, which found the no-sleep pass
+Measured 2026-12-15. **UNMEASURED under the shipped harness: every number below comes from an earlier
+revision of the harness plus uncommitted edits, which the shipped code and script cannot reproduce (see
+Deviations); no run of the shipped harness exists, and no qualifying cell (both arms, paired controls,
+provenance-verified) has been produced. Read the rows as exploratory history.** Follows `idle-pass-burst-and-idle-cost-measured.md` §3, which found the no-sleep pass
 burst's p99 impact within control spread on a warm **idle** database, and named what would change that: a
 measurement on a database under load or with several workers at N >= 1,000. This is that measurement. It
 changes nothing in production and decides nothing: **no bound is implemented and no default is changed.**
@@ -51,7 +54,8 @@ Per dialect and N, on one worker store with N registered tenants (the #5042 rigs
 `mssqlHBRigWith(t, rigTenant, false)`), after a cold pass for each worker and a refresh pass, one series of
 fixed 10 s windows with a **load generator running throughout every window**:
 
-    four rounds of C B S M (the order within a round shuffled, seeded and recorded), then C, then K
+    four rounds of C B S M (the order within a round shuffled, seeded and recorded in the shipped harness; the
+    committed rows were measured in a fixed order), then C, then K
 
 | window | what runs besides the load |
 |---|---|
@@ -198,8 +202,8 @@ Reading them:
   M-arm numbers at that cell include them.
 - **Harness history, because the first runs were wrong.** The first revision let `database/sql` keep 2 idle
   load connections, so the load pool reconnected all window long (80 to 94 logins per idle 10 s window on SQL
-  Server), which inflated the idle controls; and it had no S window. Both are fixed in the committed harness
-  and every row reported here is from it. The earlier PostgreSQL rows (no S window) agreed in direction (control
+  Server), which inflated the idle controls; and it had no S window. Both are fixed in the earlier revision that produced the rows; the shipped harness changed again afterwards and
+  has not been run, so **no row reported here is reproducible by the shipped code** (see Deviations). The earlier PostgreSQL rows (no S window) agreed in direction (control
   p99 4.3 to 5.5 ms, B 2.0 to 2.3 ms); they are not kept.
 - **Not measured:** a database on another host, worker processes on separate machines, MySQL (single tenant by
   decision), a load near the database's saturation, a pass that finds work, and the database's own CPU.
@@ -211,8 +215,8 @@ First attempt (`sqlserver (34559)`, N = 10,000): the known-positive's p99 (52.5 
 window (57.8 ms, itself noisy), so **both arms were `UNMEASURED`** by the gate, as designed. Its burst windows were
 4,335 to 5,437 us against S windows of 3,719 to 4,180 us (pooled +944 us over a spread of 461 us); that is a
 description, not a verdict. The re-run on a fresh container (`sqlserver (47779)`) passed the gate (104.8 ms
-against a 100.9 ms idle window) and gave the verdicts above. The gate passed there only because one idle control
-window was itself very slow; a clean gate at this N is not yet shown.
+against a 100.9 ms idle window) and gave the verdicts above. The gate passed there by only 4 ms over the slowest
+idle control window (a slower control makes the gate harder to pass, not easier), so a clear margin at this N is not shown.
 
 ## Harness and re-derivation
 
@@ -221,8 +225,9 @@ helpers and edits none of them) and `docs/design/idle-pass-burst-under-load.sh`,
 database container with a run-owned labelled volume, runs the test, redacts the password from its outputs and
 removes everything it made. Rows are in `idle-pass-burst-under-load.rows.txt`.
 
-    test ! -e /Users/Shared/localssd/rcownie/DISK-LOW && df -h .   # disk first: the wasmtime preparation and build are heavy
-    make wasmtime-archive      # once per checkout
+    # disk first: the wasmtime preparation and build are heavy. The script itself refuses to start when the
+    # marker file named by $ULOAD_DISK_MARKER (set it to your host's low-disk marker) exists.
+    df -h . && make wasmtime-archive      # once per checkout
     docs/design/idle-pass-burst-under-load.sh pg <outdir> ULOAD_N=1000,10000 ULOAD_ROUNDS=4 ULOAD_WINDOW=10
     ULOAD_MS_MEM_MB=9000 ULOAD_MS_DOCKER_MEM=10g ULOAD_MS_CPUS=6 \
       docs/design/idle-pass-burst-under-load.sh ms <outdir> ULOAD_N=1000,10000 ULOAD_ROUNDS=4 ULOAD_WINDOW=10
@@ -259,16 +264,31 @@ Statistics tests that need no database: `go test -tags tenantscale ./cmd/cleat-w
   even with empty inventories); **no pre-create refusal is enumerated as settled**, which is conservative. Exercised
   by the self-test: the normal run, an unrelated `.bak` left alone, credential redaction, a refused DSN or
   `ULOAD_OUT` override, a pre-existing same-name volume (no create, run or removal), an ambiguous `docker run`
-  failure with empty inventories, dirty and assume-unchanged trees. **Not exercised (UNMEASURED):** a delayed
-  create after a client timeout, stalled inventory/removal during cleanup, a truncated-name inventory, and a
-  matching-label pre-existing volume. The plan's source-snapshot protocol, git-scan known-positive and
+  failure with empty inventories, a failed `volume inspect` after a successful create (a `volume rm` is issued;
+  removing the `OWNED=1` line turned that case red), a stalled inventory under shortened limits
+  (`ULOAD_DOCKER_LIMIT`, `ULOAD_CLEANUP_LIMIT`; exit 3 and the label printed), and a failed `docker run` followed by
+  a container that appears later (exit 3, named), dirty and assume-unchanged trees. **Not exercised
+  (UNMEASURED):** the TERM-then-KILL grace against a real stuck client, a truncated-name inventory, a
+  matching-label pre-existing volume, and the real Docker output formats of the shipped script. **The shipped
+  script and harness have had no end-to-end run against a real daemon or database** (the wasmtime library was not
+  prepared in this checkout); only the fake-docker self-test and the statistics tests ran. The plan's source-snapshot protocol, git-scan known-positive and
   G0a/G0b time gates were not built.
-- **Mutation evidence is for the statistics only.** Four mutants of `ulVerdict` and `ulOverlap` (instrument
+- **Mutation evidence is for the statistics, plus two script mutants.** Four mutants of `ulVerdict` and `ulOverlap` (instrument
   gate removed, interleave gate removed, host-shared allowed to support a shape, overlap forced to 0) each went
   red in `TestULoadVerdictGates` or `TestULoadOverlapZeroAndFull` for the stated reason, and the restored file
   passed (compared by content). The load generator, the windows and the rig code have no mutation test.
 - **A control that the plan did not have** (S, the busy control) was added after the first PostgreSQL run
   showed the idle control reading slower than the burst.
+- **No qualifying cell.** The contract asks for a real cell with both arms, paired treatment/control windows, a
+  passing instrument gate and auditable per-worker tick intervals, from a provenance-verified run of the shipped
+  harness. None exists. The shipped analysis pools each kind independently (a cold-window exclusion or a time stop
+  can leave unmatched arms), and M publishes aggregate overlap and tick counts, not the per-worker intervals. Both
+  are **UNMEASURED/unbuilt**; the committed rows stay exploratory history.
+- **Script limits not closed.** Provenance fingerprints `git status` labels and paths, not file bytes, and is read
+  before and after the run only; the script does not build from a pinned snapshot. `host_cpu_shared` was
+  unreachable in the committed runs (a one-minute load average of 2 to 3.5 on 10 CPUs never exceeds the 0.8 x CPUs
+  threshold, and it does not see the Docker VM). A `kill` of the script alone is deferred until the foreground
+  `go test` ends.
 - **Pairing.** Windows are not paired in the reviewed sense: each round runs C, B, S and M once, in a shuffled
   order, and kinds are pooled across rounds. The committed rows used a fixed order, so kind effects are
   confounded with carryover and connection age there.
