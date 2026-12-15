@@ -1,0 +1,58 @@
+cleat#4426: the resident charge against the real cleat-worker daemon's Pss for held Go runs (round 9)
+
+## Why this task exists
+
+#4426's contract asks that "the sum of charges tracks the worker's Pss for held Go runs at a stated count". PR #5025 implemented the measured charge and measured Pss only in an engine test process (`testdata/residentcharge-pss/`): **worker-daemon Pss is UNMEASURED**. Its implementation review blocked on that and on the plan's T2 bound (the live16 charge-minus-Pss slope is 4.02 MiB per run against 4 MiB). On 2026-12-14 the owner accepted the 4.02 MiB deviation and declined the engine-process proxy as the final proof: measure the real `cleat-worker` daemon. PR #5025 is held at its fix_review impasse until these rows exist.
+
+## What changed from the previous run (plan-review round 3 findings on -pss-8)
+
+The previous run (`cleat-4426-worker-daemon-pss-8`; artifacts under `task_state/cleat-4426-worker-daemon-pss-8/artifacts/` and at `refs/clew/tasks/cleat-4426-worker-daemon-pss-8`: `plan.md` 60 KB, `review-plan-round1..3-*.md`, replies; tree at `1f85b189`) reached a plan_review impasse at round 3: reviewer 1 PASS with 1 SHOULD_FIX + 5 NITs; reviewer 2 BLOCKER x4 + SHOULD_FIX. Read the CONTRACT's new **Contract revision (round 9)** first. The plan starts from the -pss-8 plan (which already meets the round-8 revision: start-from-ec913b40 rows retained, recovery lock launch gap closed, end-marker wait bounded, disclosed omissions/mutations carried per round 8; and earlier rounds) and must fix these findings, not repeat them (keep the plan within 74–80 KB):
+
+1. **TERM after row release can let cleanup proceed while the row runs (BLOCKER).** Reviewer finding, verbatim: "[BLOCKER] artifacts/plan.md:257–273,286,384–387 — A TERM after the scheduler releases the row but before gated_popen returns can leave a running row while the scheduler's local p is still None. Its interrupt handler then skips termination and proceeds to cleanup. Both that cleanup and the shell's EXIT cleanup check clients only, so they can run before the surviving row records a Docker client and can release the lock while the row is still active. Keep the child handle from the fork through release and signal handling, and make launcher cleanup refuse while any recorded descendant that can dispatch or create is still live or indeterminate. Add a TERM case immediately after go, before the scheduler receives the handle." Per the Contract revision.
+2. **In-place ledger rewrite can lose a delayed create's record (BLOCKER).** Reviewer finding, verbatim: "[BLOCKER] artifacts/plan.md:388–399 — The plan specifies which ledger lines to keep but leaves the inherited in-place rewrite in drive.py:55–58. Recovery can inspect an unresolved name, correctly get No such, and then be killed after truncating the ledger but before writing back the retained lines. The delayed create can subsequently complete with no usable recovery record. Replace the ledger atomically and test interruption during reconciliation before the replacement is committed. Also reconcile the shell pseudocode at plan.md:161–171 with the promised fsync-before-go ordering, since those appends use printf alone." Per the Contract revision.
+3. **All-client cleanup guard breaks the blocked-memory-gate path (BLOCKER).** Reviewer finding, verbatim: "[BLOCKER] artifacts/plan.md:290,384–406 — The new all-client cleanup guard rejects the normal blocked-memory-gate path. At ec913b40 drive.py:532 and :543, the live events reader spans preflight and the intermediate PostgreSQL cleanup. That cleanup would now return LIVE CLIENT and turn a blocked iteration into cleanup_failed, violating the contract's terminal-state and retry rules. Distinguish the read-only observer from resource-changing clients for row-local cleanup while keeping the observer recorded for external recovery. Verify that the intermediate cleanup succeeds with the reader live and preserves the blocked disposition." Per the Contract revision.
+4. **Failed shell identity lookup with nonempty output reads as success (BLOCKER).** Reviewer finding, verbatim: "[BLOCKER] artifacts/plan.md:93–101 — The shell can still read a failed identity lookup as success. Both assignments ignore the exit status of the ps pipeline and only inspect its text. If ps emits a partial or otherwise nonempty result before failing, proc_id can accept it and proc_state can compare it as a different identity, letting recovery run under a live client. Check pipeline status as well as output and extend the existing lookup failure case to cover nonempty output with a failing exit status." Per the Contract revision.
+5. **Marker-wait fake clock not wired (SHOULD_FIX).** Reviewer finding, verbatim: "[SHOULD_FIX] artifacts/plan.md:424–449 — The controlled-clock fixture schedules arrivals through FakeClock.sleep, but Row.await_end_marker invokes EventStream.await_token without passing it. The default time.sleep leaves the fake clock fixed, so the on-time, late, and cap cases can hang as specified. Inject the sleeper alongside the clock and give the cases an independent test timeout." Per the Contract revision.
+6. **Fail-closed lock states need a recoverable exit (SHOULD_FIX, reviewer 1).** Reviewer finding summary: EPERM from `kill -0` is read as unknown, so a recorded pid recycled by a root-owned process holds the lock forever; `ps -o lstart=` is readable for other users' processes, so fall through to the start-time comparison (differs = dead, equal = live, unreadable = unknown) and test/README it. `LOCKED:` tells the operator to kill a pid for states with no killable pid (partial lock, unreadable entry); document the manual `rm -rf $RDPSS_DIR/lock` procedure after confirming nothing runs, in the README Recovery lock section. A create that was provably never sent (Docker daemon down, no `Error response from daemon`) stays `inflight` forever; count connection refusal as confirmed-not-sent in `gate_done`/`settle` with a drive_test case, or document the exact ledger hand edit and `docker events --since` check. Per the Contract revision.
+7. **NITs to take or decline in writing:** say in §2.1/README that `on_exit` keeps the lock only for `--row`/`--rows` (recovery runs have no invocation ledger, so it releases; case 14's final `--cleanup` passes because of that); anchor M1's sed on the `else ` prefix and name the assertion that goes red; raise case 14's fake delay from 6 s to 10 s; add a minute-120 rule for a partly run must-be-RED set (what is reported if not all M1–M16 ran); note the interrupt between `release(p)` and `return p` in `gated_popen` is fail-closed.
+
+## What to measure
+
+Build `cleat-worker` from PR #5025's head `5858c8031c38` (`feature/cleat-4426-residency-measured-charge`, fetch that ref and record the exact SHA built and the worker binary sha256 in every row) and measure the **cleat-worker daemon process's Pss** while its resident set holds real Go runs:
+
+- **Guests:** the two `residentheld` guests the engine-process rows used — `idle` (mb=0, holds nothing) and `live16` (allocates and touches 16 MiB), running `HoldThenSleep` for 120 s. Build the fixture as `testdata/residentcharge-pss/run.sh` builds it (`buildFixtureWasmWithMemoryProbe`, copying the metadata).
+- **Counts:** N = 4 and N = 16 held runs, two usable rows (reps) at each N for each guest: 8 usable rows.
+- **Conditions:** one fresh container per row, linux/arm64 OrbStack `golang:1.27.4-bookworm` (or the same pinned image as the engine-process rows; record the digest), `--memory` == `--memory-swap` at a stated bound, no swap (Swap and SwapPss 0 at both readings), no cgroup `max` or `oom` events. Residency budget 1 GiB; residency window floor/cap long enough that the 120 s wait parks in the set; read `cmd/cleat-worker/config.go`. Row bound `L` derived from the worker's soft limit (0.80 × L ≥ expected peak × stated safety factor); the cgroup working set read directly in the held phase is the margin figure.
+- **Drive the runs through the real worker:** deploy the fixture definition and start N workflows so the real `cleat-worker` claims, executes and holds them (the worker's own DB/API path as its tests do; never fake the resident set).
+- **Pss source:** `/proc/<cleat-worker pid>/smaps_rollup` of the **cleat-worker daemon process**, read inside its container (`docker exec`): baseline after a warm-up run and a 700 ms settle, held reading 700 ms after all N are held. Verify the held count and the charge from the worker's own `/metrics` (`cleat_resident_runs == N`, summed `cleat_resident_memory_charged_bytes`) before and after the reading. Port the smaps reader from `testdata/residentcharge-pss/measure_test.go.txt`.
+- **Charge:** from `cleat_resident_memory_charged_bytes`; cross-check against the engine-process rows (idle 4.75 MiB, live16 21.50 MiB per run).
+
+## Analysis and acceptance
+
+- Per-run slope between N = 4 and N = 16 for Pss, charge and measured size, using the same four-pairing fit as `testdata/residentcharge-pss/fit.py` (copy or adapt it beside the new harness, with its known-positive self-tests).
+- **T1 (no under-charge):** for each guest, `min s_charge >= max s_worker_pss` over the four pairings.
+- **T2 (the charge tracks the worker's Pss):** for each guest, `mean s_charge - mean s_worker_pss <= 4 MiB`. Report the verdicts and numbers; if a guest exceeds 4 MiB, state it as a finding for the owner (the engine-process live16 gap was 4.02 MiB). Do not change any charge, allowance or production code to make a bound pass.
+- Report the worker's fixed baseline Pss (the intercept) separately: it is not gated (the budget is a sum of per-run charges), but state it and compare it with the engine-process baseline.
+- **Readiness stop:** if a required row cannot be made usable (swap, cgroup limit hit, wrong held count, read error, not alone) or T1 fails, clean up, push the branch without a PR, write STATUS blocked with the numbers, and stop. Never open a READY PR with a required row missing.
+
+## Deliverables
+
+**New files only**, under paths no open PR owns (PR #5025 owns `docs/benchmarks/resident-measured-charge/*` and `testdata/residentcharge-pss/*`; editing those serial-holds this task):
+- `testdata/resident-daemon-pss/run.sh` — the bounded harness, with the safe ledger cleanup of `testdata/residentcharge-pss/run.sh` (record each container/worktree before creating it, remove only what this run recorded, verify absent, `--cleanup`, label containers before creation, no `$RANDOM`: use `$$` + `date +%s`);
+- helpers beside it (e.g. `fit.py`, the guest builder test `.txt`), self-tested where it has arithmetic;
+- `docs/benchmarks/resident-daemon-pss/README.md` and `raw.jsonl`.
+
+The README states what was measured and how, the rows, slopes, T1/T2 verdicts, the worker's fixed baseline, what is NOT measured (x86-64, mixed languages, live traffic, signals/promises, other worker sizes), and the exact re-run commands. Labels: MEASURED, DERIVED, READ, UNMEASURED. Run the repo's applicable guards (e.g. `scripts/check-doc-consistency.sh`) and say which ran.
+
+## Not for this task
+
+- Any production code change (`engine/`, `cmd/`), any change to #5025's rows/docs/harness, the eviction policy (#4425).
+- Accepting the engine-process proxy or the 4.02 MiB deviation (owner decisions, recorded on #4426 / PR #5025).
+- x86-64, non-Go guests, or a sweep of other counts.
+
+## Acceptance
+
+- `Refs #4426`. `no-changelog: measurement only`.
+- The body carries: the slope table and T1/T2 verdicts; the harness file and its re-run command; Deviations (or "none"); Not done; cleanup verification.
+
+CONTRACT.md is binding and wins where this file and it disagree.
