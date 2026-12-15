@@ -25,7 +25,9 @@ import (
 
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/wasm"
+	"github.com/go-sql-driver/mysql"
 	"github.com/lib/pq"
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 // deployTarget does one deploy. Implementations return a *deployError for a failure they
@@ -52,6 +54,9 @@ type deployRequest struct {
 	TenantSet           bool   // the global --tenant was passed
 	Force               bool
 	AllowMissingPlugins bool
+	// TenantFlag is the raw global --tenant value, before the environment and the default fill
+	// in: MySQL's single-tenant rule is decided by what the operator typed.
+	TenantFlag string
 }
 
 type deployOutcome int
@@ -77,6 +82,15 @@ func (o deployOutcome) String() string {
 type deployResult struct {
 	Version int
 	Outcome deployOutcome
+	// Dialect is the database a MySQL or SQL Server deploy wrote to; the success line names it.
+	// Zero for PostgreSQL, whose text is unchanged.
+	Dialect dbDialect
+	// TaskQueue is the queue the write path established, meaningful only when QueueRead. The
+	// success line names a queue it did not establish never: QueueUnknown drops the clause, and
+	// without QueueRead it falls back to the request's value (written by this deploy).
+	TaskQueue    string
+	QueueRead    bool
+	QueueUnknown bool
 	// NoOp is set only with deployUnchanged from a direct target.
 	NoOp *engine.WorkflowDefUnchangedError
 }
@@ -106,6 +120,8 @@ const (
 	stageReplacementCheck
 	stageInsert
 	stageCommit
+	stageOpenStore
+	stageQueueRead
 )
 
 // prefix is the literal text today's `cleat deploy` printed for the stage.
@@ -127,6 +143,10 @@ func (s deployStage) prefix() string {
 		return "Error inserting workflow definition"
 	case stageCommit:
 		return "Error committing deploy transaction"
+	case stageOpenStore:
+		return "Error opening the workflow store"
+	case stageQueueRead:
+		return "Error reading the deployed task queue"
 	}
 	// select, plugin gate and the replacement check's own refusals
 	return "Error"
@@ -153,11 +173,55 @@ func (e *deployError) Error() string {
 func (e *deployError) Unwrap() []error { return []error{e.Class, e.Cause} }
 
 func classifyPingError(err error) error {
-	var pqe *pq.Error
-	if errors.As(err, &pqe) && pqe.Code.Class() == "28" {
+	if isAuthRefusal(err) {
 		return errTargetAuthRefused
 	}
 	return errTargetUnreachable
+}
+
+// classifyDBError is the one classifier both direct paths use: a credential or permission refusal
+// is errTargetAuthRefused, anything else is fallback. Only the class changes, never the text.
+func classifyDBError(err error, fallback error) error {
+	if isAuthRefusal(err) {
+		return errTargetAuthRefused
+	}
+	return fallback
+}
+
+// isAuthRefusal recognises the credential and permission refusals of the three drivers by their
+// error numbers: PostgreSQL class 28 and 42501, MySQL 1044/1045/1130/1142/1143/1227/1370, SQL
+// Server 18452/18456/18470/18487/18488 and 916/229/230/262, and 4060 (the login's database is not
+// reachable, which the server also returns for a database that does not exist; the diagnostic
+// names the database).
+func isAuthRefusal(err error) bool {
+	var pqe *pq.Error
+	if errors.As(err, &pqe) {
+		return pqe.Code.Class() == "28" || pqe.Code == "42501"
+	}
+	var mye *mysql.MySQLError
+	if errors.As(err, &mye) {
+		switch mye.Number {
+		case 1044, 1045, 1130, 1142, 1143, 1227, 1370:
+			return true
+		}
+		return false
+	}
+	var mse mssql.Error
+	if errors.As(err, &mse) {
+		switch mse.Number {
+		case 18452, 18456, 18470, 18487, 18488, 916, 229, 230, 262, 4060:
+			return true
+		}
+		return false
+	}
+	var msp *mssql.Error
+	if errors.As(err, &msp) && msp != nil {
+		switch msp.Number {
+		case 18452, 18456, 18470, 18487, 18488, 916, 229, 230, 262, 4060:
+			return true
+		}
+	}
+	return false
 }
 
 func classifyReplacementError(err error) error {
@@ -245,8 +309,26 @@ func newDeployTarget(t cliTarget, connStr string, stderr io.Writer) (deployTarge
 			Cause: fmt.Errorf("deploying over a worker is #%d", issueDeployOverWorker),
 		}
 	}
-	// Today any non-empty connStr deploys to PostgreSQL. S5 seam: pick the opener by dialect.
-	return &postgresTarget{ConnStr: connStr, Stderr: stderr}, nil
+	// The dialect decides the target. A string refused for ambiguity or an unsupported scheme, or
+	// one that cannot be parsed, is refused here with the class and stage resolveDirectTarget
+	// gives it; runDeploy has already refused it before reading the artefact, so this is the
+	// seam for callers that build a target directly.
+	dt, derr := resolveDirectTarget(connStr)
+	if derr != nil {
+		if connStr == "" {
+			// No destination: today's PostgreSQL target reports it as a connect failure.
+			return &postgresTarget{ConnStr: connStr, Stderr: stderr}, nil
+		}
+		return nil, derr
+	}
+	var inner deployTarget
+	switch dt.Dialect {
+	case dialectPostgres:
+		inner = &postgresTarget{ConnStr: dt.ConnStr, Stderr: stderr}
+	default:
+		inner = &storeTarget{ConnStr: dt.ConnStr, Stderr: stderr}
+	}
+	return &scrubbingTarget{inner: inner, red: dt.red}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +408,7 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 	// name and version OVERWROTE the first one's binary (the conflict target is
 	// (tenant_id, name, version)).
 	req.Tenant = resolveDeployTenant(tenantFlag, getenv("CLEAT_TENANT_ID"))
+	req.TenantFlag = tenantFlag
 	req.TenantSet = globalExplicit["tenant"]
 	return req, nil
 }
@@ -334,8 +417,11 @@ func buildDeployRequest(fs *flag.FlagSet, name, wasmPath string, wasmBytes []byt
 // The PostgreSQL target
 // ---------------------------------------------------------------------------
 
-// postgresDeployUpsert is the write. The INSERT ... SET body, its conflict target and its eleven
-// arguments are the ones `cleat deploy` always used. It is executed with ExecContext, not read
+// postgresDeployUpsert is the write. The INSERT ... SET body and its conflict target are the ones
+// `cleat deploy` always used, with one change (cleat#4878 S5): a redeploy keeps the row's queue
+// unless --task-queue was passed. $8 is the queue written on INSERT (the flag's value, which is
+// "default" when it was not passed); $12 is the queue written on conflict, NULL when the flag was
+// not passed, so the existing value stays. It is the rule S1 gave the three stores. It is executed with ExecContext, not read
 // back with RETURNING: a BEFORE trigger may suppress the write by returning NULL, so a
 // successful Exec with zero affected rows is still a successful deploy (the base `cleat deploy`
 // committed and printed success for it). Whether the row existed before this write is read in
@@ -349,7 +435,7 @@ const postgresDeployUpsert = `INSERT INTO workflow_defs (name, version, wasm_byt
 			   plugin_deps = EXCLUDED.plugin_deps,
 			   min_version = EXCLUDED.min_version,
 			   entry_points = EXCLUDED.entry_points,
-			   task_queue = EXCLUDED.task_queue,
+			   task_queue = COALESCE($12::text, workflow_defs.task_queue),
 			   max_history_length = EXCLUDED.max_history_length,
 			   entry_point_schemas = EXCLUDED.entry_point_schemas`
 
@@ -361,8 +447,12 @@ const postgresDeployExistedQuery = `SELECT EXISTS(SELECT 1 FROM workflow_defs WH
 type postgresTarget struct {
 	ConnStr string
 	Stderr  io.Writer                     // warnings printed during Deploy; nil means io.Discard
-	open    func(string) (*sql.DB, error) // nil means openPostgresDB. S5 seam: the dialect opener
+	open    func(string) (*sql.DB, error) // nil means openPostgresDB
+	getenv  func(string) string           // nil means os.Getenv
 }
+
+// errPQDebugSet is fixed text (see fixedCause): it holds no byte of the string or environment.
+var errPQDebugSet = fixedCause("PQGO_DEBUG is set; the PostgreSQL driver's trace prints the connection settings, password included, to stderr, so no connection is made while it is set; unset PQGO_DEBUG and run again")
 
 func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployResult, error) {
 	stderr := t.Stderr
@@ -373,12 +463,23 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 	if open == nil {
 		open = openPostgresDB
 	}
+	getenv := t.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	// lib/pq prints every connection setting, the password included, to stderr when PQGO_DEBUG
+	// is "1", before it dials, and reads the variable once at init. Every PostgreSQL connection
+	// `cleat deploy` makes goes through here, so refusing here covers all of them.
+	if getenv("PQGO_DEBUG") != "" {
+		return deployResult{}, &deployError{Class: errTargetUnsupportedFlag, Stage: stageConnect, Cause: errPQDebugSet}
+	}
 
 	db, err := open(t.ConnStr)
 	if err != nil {
-		// S5 seam: a non-PostgreSQL DSN is refused here today; S5 selects its dialect instead.
+		// A string for another dialect, or one that reads as more than one, is refused here for
+		// a target constructed directly; newDeployTarget never builds a PostgreSQL target for one.
 		class := errTargetUnreachable
-		if _, nonPG := detectNonPostgresDialect(t.ConnStr); nonPG {
+		if _, nonPG := detectNonPostgresDialect(t.ConnStr); nonPG || classifyDSN(strings.TrimSpace(t.ConnStr)).Refused != "" {
 			class = errTargetUnsupportedFlag
 		}
 		return deployResult{}, &deployError{Class: class, Stage: stageConnect, Cause: err, Advice: deployDBAdvice}
@@ -418,18 +519,7 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 			pluginDepVersion = meta.WorkflowVersion
 		}
 	}
-	pluginReg := &engine.PluginNameRegistry{DB: db, Dialect: engine.DialectPostgres}
-	if perr := engine.EnforcePluginDeps(ctx, pluginReg, declaredDeps, declaredDeps, engine.EnforceOptions{
-		AllowMissing: req.AllowMissingPlugins,
-		Log:          slog.Default(),
-		Recorder:     pluginReg,
-		Override:     engine.PluginDepOverride{TenantID: req.Tenant, Definition: req.Name, Version: pluginDepVersion, Via: "cleat-deploy", Actor: engine.CommandLineActor()},
-	}); perr != nil {
-		de := &deployError{Class: errTargetServerFault, Stage: stagePluginGate, Cause: perr}
-		if errors.Is(perr, engine.ErrUnmetPluginDeps) {
-			de.Class = errDeployRefused
-			de.Advice = engine.UnmetPluginDepsCLIAdvice
-		}
+	if de := enforcePluginAdmission(ctx, db, dialectPostgres, req, meta, declaredDeps, pluginDepVersion); de != nil {
 		return deployResult{}, de
 	}
 	// cleat#4526: the gate above checked only the names the build could read. Say what it could not check.
@@ -447,23 +537,24 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 	// statement (mirrors engine/db.go's beginTxWithRLS).
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return deployResult{}, &deployError{Class: errTargetServerFault, Stage: stageBegin, Cause: err}
+		return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stageBegin, Cause: err}
 	}
 	if _, err := tx.ExecContext(ctx, "SELECT set_config('cleat.tenant_id', $1, true)", req.Tenant); err != nil {
 		_ = tx.Rollback()
-		return deployResult{}, &deployError{Class: errTargetServerFault, Stage: stageTenantContext, Cause: err}
+		return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stageTenantContext, Cause: err}
 	}
 
 	// Use the version embedded in WASM metadata if available; otherwise auto-increment.
-	// Not tenant-predicated, as before. S5 seam: scope the read to the tenant.
+	// Scoped to the tenant (cleat#4878 S5): before, this saw every tenant's versions on a
+	// connection that bypasses row-level security (a superuser, or BYPASSRLS).
 	version := 1
 	if meta != nil && meta.WorkflowVersion > 0 {
 		version = meta.WorkflowVersion
 	} else {
-		err = tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) + 1 FROM workflow_defs WHERE name = $1", req.Name).Scan(&version)
+		err = tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) + 1 FROM workflow_defs WHERE tenant_id = $1 AND name = $2", req.Tenant, req.Name).Scan(&version)
 		if err != nil {
 			_ = tx.Rollback()
-			return deployResult{}, &deployError{Class: errTargetServerFault, Stage: stageMaxVersion, Cause: err}
+			return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stageMaxVersion, Cause: err}
 		}
 	}
 
@@ -486,24 +577,45 @@ func (t *postgresTarget) Deploy(ctx context.Context, req deployRequest) (deployR
 	err = tx.QueryRowContext(ctx, postgresDeployExistedQuery, req.Tenant, req.Name, version).Scan(&existed)
 	if err != nil {
 		_ = tx.Rollback()
-		return deployResult{}, &deployError{Class: errTargetServerFault, Stage: stageInsert, Cause: err}
+		return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stageInsert, Cause: err}
 	}
 	if _, err := tx.ExecContext(ctx, postgresDeployUpsert,
 		req.Name, version, req.WASMBytes, abiVersion, pluginDepsJSON, minVersion, []string{}, req.TaskQueue, req.MaxHistory,
 		req.Tenant, entryPointSchemasJSON,
+		sql.NullString{String: req.TaskQueue, Valid: req.TaskQueueSet},
 	); err != nil {
 		_ = tx.Rollback()
-		return deployResult{}, &deployError{Class: errTargetServerFault, Stage: stageInsert, Cause: err}
+		return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stageInsert, Cause: err}
+	}
+	res := deployResult{Version: version}
+	// Without --task-queue the row keeps its queue, so say which one it is. Read in this
+	// transaction after the write, before the commit: the upsert holds the row's lock until
+	// then, so the value read is the one this commit makes durable. With --task-queue both arms
+	// of the upsert wrote that value and nothing needs reading.
+	if !req.TaskQueueSet {
+		var q string
+		switch qerr := tx.QueryRowContext(ctx,
+			`SELECT task_queue FROM workflow_defs WHERE tenant_id = $1 AND name = $2 AND version = $3`,
+			req.Tenant, req.Name, version).Scan(&q); {
+		case qerr == nil:
+			res.TaskQueue, res.QueueRead = q, true
+		case errors.Is(qerr, sql.ErrNoRows):
+			// A BEFORE trigger suppressed the write: there is no row to report a queue for.
+			res.QueueUnknown = true
+		default:
+			_ = tx.Rollback()
+			return deployResult{}, &deployError{Class: classifyDBError(qerr, errTargetServerFault), Stage: stageQueueRead, Cause: qerr}
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return deployResult{}, &deployError{Class: errTargetServerFault, Stage: stageCommit, Cause: err}
+		return deployResult{}, &deployError{Class: classifyDBError(err, errTargetServerFault), Stage: stageCommit, Cause: err}
 	}
 
-	outcome := deployCreated
+	res.Outcome = deployCreated
 	if existed {
-		outcome = deployUpdated
+		res.Outcome = deployUpdated
 	}
-	return deployResult{Version: version, Outcome: outcome}, nil
+	return res, nil
 }
 
 // readDeploySchemas keeps the normalisation `cleat deploy` always had. cleat#3150: `cleat build`
@@ -559,7 +671,7 @@ func renderDeploy(stdout, stderr io.Writer, req deployRequest, res deployResult,
 		reportDeployCheckError(stdout, stderr, res.NoOp)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Deployed workflow %q version %d (%d bytes) to queue %q\n", req.Name, res.Version, len(req.WASMBytes), req.TaskQueue)
+	fmt.Fprintf(stdout, "Deployed workflow %q version %d (%d bytes)%s%s\n", req.Name, res.Version, len(req.WASMBytes), queueClause(req, res), dialectSuffix(res.Dialect))
 	if meta := req.Meta; meta != nil {
 		fmt.Fprintf(stdout, "  Metadata: %s v%d (ABI: %d, min ver: %d, plugins: %s)\n",
 			meta.WorkflowName, meta.WorkflowVersion,
@@ -569,4 +681,49 @@ func renderDeploy(stdout, stderr io.Writer, req deployRequest, res deployResult,
 		}
 	}
 	return 0
+}
+
+// queueClause names the queue only when this deploy established it: the value it wrote
+// (--task-queue, or the default on a first insert) or a value read back in the write path. A deploy
+// that could not establish one prints no clause rather than a guess. An empty queue that WAS read
+// prints as "" and never as "default": presence is QueueRead, not the string.
+func queueClause(req deployRequest, res deployResult) string {
+	switch {
+	case res.QueueUnknown:
+		return ""
+	case res.QueueRead:
+		return fmt.Sprintf(" to queue %q", res.TaskQueue)
+	}
+	return fmt.Sprintf(" to queue %q", req.TaskQueue)
+}
+
+// dialectSuffix is ` (mysql)` / ` (mssql)` for those dialects and nothing for PostgreSQL, whose
+// success text is unchanged.
+func dialectSuffix(d dbDialect) string {
+	if d == dialectMySQL || d == dialectMSSQL {
+		return " (" + d.String() + ")"
+	}
+	return ""
+}
+
+// enforcePluginAdmission is the plugin-dependency gate all three direct targets run before they
+// write (cleat#3600). The registry is read in the detected dialect: MySQL's table is
+// registered_plugins, PostgreSQL's and SQL Server's admin.registered_plugins. It returns nil to
+// proceed.
+func enforcePluginAdmission(ctx context.Context, db *sql.DB, d dbDialect, req deployRequest, meta *wasm.Metadata, declaredDeps map[string]string, version int) *deployError {
+	pluginReg := &engine.PluginNameRegistry{DB: db, Dialect: d.engineDialect()}
+	if perr := engine.EnforcePluginDeps(ctx, pluginReg, declaredDeps, declaredDeps, engine.EnforceOptions{
+		AllowMissing: req.AllowMissingPlugins,
+		Log:          slog.Default(),
+		Recorder:     pluginReg,
+		Override:     engine.PluginDepOverride{TenantID: req.Tenant, Definition: req.Name, Version: version, Via: "cleat-deploy", Actor: engine.CommandLineActor()},
+	}); perr != nil {
+		de := &deployError{Class: classifyDBError(perr, errTargetServerFault), Stage: stagePluginGate, Cause: perr}
+		if errors.Is(perr, engine.ErrUnmetPluginDeps) {
+			de.Class = errDeployRefused
+			de.Advice = engine.UnmetPluginDepsCLIAdvice
+		}
+		return de
+	}
+	return nil
 }

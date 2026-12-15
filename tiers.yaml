@@ -424,14 +424,18 @@ tier1:
   # sqlserver:// DSN). README.md claimed dialect parity at the CLI level that
   # was never true.
   #
-  # Decision: narrow the claim rather than build a multi-dialect CLI. Fixed by
-  # routing every sql.Open in cmd/cleat through one helper (openPostgresDB,
-  # cmd/cleat/db.go) that refuses a non-Postgres DSN with an actionable error
-  # naming the dialect and cmd/deploy-workflow as the alternative, guarded by
-  # cmd/cleat/db_open_guard_test.go so a new call site can't reintroduce a
-  # bypass. cmd/deploy-workflow (--driver postgres|mysql|mssql) remains the
-  # only multi-dialect entry point, and covers `deploy` only.
-  cli_dialects: [postgres]
+  # Decision (2026-08-09): narrow the claim rather than build a multi-dialect CLI. The fix
+  # routed every sql.Open in cmd/cleat through one helper, guarded by
+  # cmd/cleat/db_open_guard_test.go so a new call site can't reintroduce a bypass, and
+  # cmd/deploy-workflow (--driver postgres|mysql|mssql) was the only multi-dialect entry point.
+  #
+  # Superseded in part by cleat#4878 S5: `cleat deploy --db` now deploys to MySQL and SQL Server
+  # directly, through the engine's store path, so cli_dialects below names the dialects
+  # `cleat deploy` accepts. The CLAIM IS NARROW and it is `deploy` only: versions, rollback,
+  # schedule, lock and plugin install/list/update/uninstall still refuse a non-PostgreSQL
+  # string (openPostgresDB, cmd/cleat/db.go). The guard is stricter than before: every sql.Open
+  # in cmd/cleat sits in openDialectDB, which names the dialect it opens.
+  cli_dialects: [postgres, mysql, mssql]
 
   # The versions those dialect names mean. Added 2026-08-08, because until then this
   # file named the dialects and no version, while README.md, docs/operations/upgrading.md
