@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +31,28 @@ type loadFailsOnce struct {
 	engine.WorkflowStore
 	armed atomic.Bool
 	fired atomic.Int64
+	// What each ContinueAsNew call was handed: whether the context carried the already-loaded continuation record, and whether the new events held one.
+	mu    sync.Mutex
+	calls []continueCall
+}
+
+type continueCall struct {
+	ctxHasRecord      bool
+	newEventsHaveCont bool
+}
+
+func (s *loadFailsOnce) ContinueAsNew(ctx context.Context, currentRunID, workerID string, generation int64, defName string, defVersion int, newInput json.RawMessage, newEvents []engine.EventRecord, result string, queryState map[string]string, priority int) (string, error) {
+	_, has := engine.ContinuationRecordFrom(ctx)
+	c := continueCall{ctxHasRecord: has}
+	for _, e := range newEvents {
+		if e.EventType == engine.EventTypeContinueAsNew {
+			c.newEventsHaveCont = true
+		}
+	}
+	s.mu.Lock()
+	s.calls = append(s.calls, c)
+	s.mu.Unlock()
+	return s.WorkflowStore.ContinueAsNew(ctx, currentRunID, workerID, generation, defName, defVersion, newInput, newEvents, result, queryState, priority)
 }
 
 func (s *loadFailsOnce) LoadEventHistory(ctx context.Context, id string) ([]engine.EventRecord, error) {
@@ -148,6 +171,13 @@ func TestACrashWindowContinuationSeedsExactlyOneSuccessorAfterAOneShotReadFailur
 		}
 		if len(hist) != 1 || hist[0].EventType != engine.EventTypeAdminAction || hist[0].Request != string(owed) {
 			t.Fatalf("the successor's history = %+v, want its first row to be the seed carrying the owed list byte-for-byte", hist)
+		}
+		// Which source the builder used: the recovery call was handed the already-loaded record through the context, and the segment's new events held no
+		// continuation (it was persisted by the earlier attempt), so a second read was the only other way to find it.
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		if len(store.calls) != 1 || !store.calls[0].ctxHasRecord || store.calls[0].newEventsHaveCont {
+			t.Fatalf("ContinueAsNew calls = %+v, want exactly one with the loaded record in its context and no continuation in newEvents", store.calls)
 		}
 	})
 
