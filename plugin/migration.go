@@ -176,6 +176,19 @@ func pluginMigrationSession(ctx context.Context, db *sql.DB, dialect Dialect, sc
 	if dialect != DialectPostgres {
 		return pluginLockedSession(ctx, db, dialect)
 	}
+	conn, release, err := pinPostgresMigrationConn(ctx, db, schema, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, release, nil
+}
+
+// pinPostgresMigrationConn is the PostgreSQL half of pluginMigrationSession.
+// createSchema is true for the one-database path, which creates a non-public
+// schema here; the separate-plugin-database path (cleat#4879 S3) creates it in
+// its bootstrap transaction, after the preconditions, so a refused run changes
+// nothing.
+func pinPostgresMigrationConn(ctx context.Context, db *sql.DB, schema string, createSchema bool) (*sql.Conn, func(), error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("plugin: acquire migration lock: connection: %w", err)
@@ -184,7 +197,7 @@ func pluginMigrationSession(ctx context.Context, db *sql.DB, dialect Dialect, sc
 		conn.Close()
 		return nil, nil, fmt.Errorf("plugin: acquire migration lock: %w", err)
 	}
-	if schema != "public" {
+	if createSchema && schema != "public" {
 		// Core migrations create it (migration.Runner.session), and they run
 		// first at boot -- but plugin migrations are also run directly by
 		// tests and by plugins/plugintest, so not depending on that ordering
@@ -266,9 +279,17 @@ func (s PluginSchemaState) Behind() bool { return len(s.Pending) > 0 }
 
 // PluginSchemaBehindError is what a worker start reports when Behind; the message is
 // the remediation, for the same reason as migration.SchemaBehindError.
-type PluginSchemaBehindError struct{ State PluginSchemaState }
+type PluginSchemaBehindError struct {
+	State PluginSchemaState
+	// PluginDatabase is set when the plugin schema lives in a separate plugin
+	// database (cleat#4879), so the remediation names the flags that reach it.
+	PluginDatabase bool
+}
 
 func (e *PluginSchemaBehindError) Error() string {
+	if e.PluginDatabase {
+		return e.pluginDatabaseText()
+	}
 	shown := strings.Join(e.State.Pending, ", ")
 	if len(e.State.Pending) > 4 {
 		shown = strings.Join(e.State.Pending[:4], ", ") + fmt.Sprintf(", ... (%d in all)", len(e.State.Pending))
@@ -278,6 +299,36 @@ func (e *PluginSchemaBehindError) Error() string {
 		"    cleat-worker --migrate-only --db <dsn> [--migrate-db <owner dsn>]\n\n" +
 		"and then start the workers. (--migrate-on-start restores the old behaviour for a single-node install.)"
 }
+
+func (e *PluginSchemaBehindError) pluginDatabaseText() string {
+	shown := strings.Join(e.State.Pending, ", ")
+	if len(e.State.Pending) > 4 {
+		shown = strings.Join(e.State.Pending[:4], ", ") + fmt.Sprintf(", ... (%d in all)", len(e.State.Pending))
+	}
+	return "the plugin database's schema is behind this worker: plugin migration(s) not applied: " + shown + ".\n" +
+		"A worker does not migrate the plugin database on start. Run the migrations as a deploy step:\n\n" +
+		"    cleat-worker --migrate-only --db <dsn> [--migrate-db <owner dsn>] --plugin-db <runtime dsn> --plugin-migrate-db <plugin owner dsn> --max-plugin-connections <n>\n\n" +
+		"and then start the workers. The plugin migration owner must be a role other than cleat_app."
+}
+
+// MigrationStepError is a plugin migration failure that names the step. Error()
+// renders the text the fmt.Errorf calls it replaced produced; the typed fields
+// let a caller that must not print driver text (cleat#4879) name the step alone.
+type MigrationStepError struct {
+	Plugin  string
+	Version int
+	Step    string // "" for the migration's own SQL
+	Err     error
+}
+
+func (e *MigrationStepError) Error() string {
+	if e.Step == "" {
+		return fmt.Sprintf("plugin %s migration v%d: %v", e.Plugin, e.Version, e.Err)
+	}
+	return fmt.Sprintf("plugin %s migration v%d %s: %v", e.Plugin, e.Version, e.Step, e.Err)
+}
+
+func (e *MigrationStepError) Unwrap() error { return e.Err }
 
 // VerifyMigrations reports whether every migration the healthy plugins ship is
 // recorded as applied, WITHOUT changing anything: no table is created, no lock taken,
@@ -442,6 +493,9 @@ type MigrationOption func(*migrationOptions)
 
 type migrationOptions struct {
 	schema string
+	// pluginDatabase: cleat#4879 S3, a separate plugin database (pg_bootstrap.go).
+	pluginDatabase bool
+	roles          *bootstrapRoles
 }
 
 // WithSchema directs plugin migrations at a PostgreSQL schema other than
@@ -491,39 +545,73 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 	if cfg.schema == "" {
 		cfg.schema = "public"
 	}
-	if !plainIdentifier.MatchString(cfg.schema) {
+	if !cfg.pluginDatabase && !plainIdentifier.MatchString(cfg.schema) {
 		return fmt.Errorf(
 			"plugin: schema %q is not a plain identifier; --schema takes an "+
 				"unquoted PostgreSQL schema name", cfg.schema)
 	}
 
-	// Serialise against other processes doing the same thing. Every worker
-	// runs plugin migrations at boot, and docker-compose.cluster.yml starts
-	// four workers at once, so without this they race on the CREATE TABLE IF
-	// NOT EXISTS below and on each plugin's own DDL:
-	//
-	//	plugin: create migrations table: pq: type "plugin_migrations"
-	//	already exists (42710)
-	//
-	// which is fatal to worker startup. Same defect, same shape, and the same
-	// fix as migration.Runner -- see migrationsLockKey there. The key differs
-	// so that core and plugin migrations do not block each other needlessly.
-	session, release, err := pluginMigrationSession(ctx, db, dialect, cfg.schema)
-	if err != nil {
-		return err
-	}
-	defer release()
+	var session migrationSession
+	var release func()
+	var err error
+	if cfg.pluginDatabase {
+		// A separate plugin database (cleat#4879 S3): bootstrap it, then run the
+		// plugin loop below on the same pinned session.
+		roles := defaultBootstrapRoles
+		if cfg.roles != nil {
+			roles = *cfg.roles
+		}
+		if dialect != DialectPostgres {
+			return fmt.Errorf("plugin: a separate plugin database is PostgreSQL only")
+		}
+		if len(coreMigrations) > 0 {
+			return fmt.Errorf("plugin: a separate plugin database takes no core migrations")
+		}
+		if err := ValidPluginDatabaseSchema(cfg.schema); err != nil {
+			return err
+		}
+		if !bootstrapRoleRE.MatchString(roles.App) || !bootstrapRoleRE.MatchString(roles.Sweep) {
+			return fmt.Errorf("plugin: bootstrap role names must be lowercase unquoted PostgreSQL names")
+		}
+		// An installation with no migrating plugins needs no plugin history, and
+		// nothing is created for it (design §4).
+		if !AnyMigrating(plugins) {
+			return nil
+		}
+		session, release, err = runPostgresPluginDatabaseSetup(ctx, db, cfg.schema, roles)
+		if err != nil {
+			return err
+		}
+		defer release()
+	} else {
+		// Serialise against other processes doing the same thing. Every worker
+		// runs plugin migrations at boot, and docker-compose.cluster.yml starts
+		// four workers at once, so without this they race on the CREATE TABLE IF
+		// NOT EXISTS below and on each plugin's own DDL:
+		//
+		//	plugin: create migrations table: pq: type "plugin_migrations"
+		//	already exists (42710)
+		//
+		// which is fatal to worker startup. Same defect, same shape, and the same
+		// fix as migration.Runner -- see migrationsLockKey there. The key differs
+		// so that core and plugin migrations do not block each other needlessly.
+		session, release, err = pluginMigrationSession(ctx, db, dialect, cfg.schema)
+		if err != nil {
+			return err
+		}
+		defer release()
 
-	// Ensure the plugin_migrations tracking table exists.
-	ddl := createPluginMigrationsTableSQL(dialect)
-	if err := execSQLStatements(ctx, session.ExecContext, ddl); err != nil {
-		return fmt.Errorf("plugin: create migrations table: %w", err)
-	}
+		// Ensure the plugin_migrations tracking table exists.
+		ddl := createPluginMigrationsTableSQL(dialect)
+		if err := execSQLStatements(ctx, session.ExecContext, ddl); err != nil {
+			return fmt.Errorf("plugin: create migrations table: %w", err)
+		}
 
-	// Run core migrations first (caller handles tracking).
-	for _, m := range coreMigrations {
-		if err := execSQLStatements(ctx, session.ExecContext, m.Up); err != nil {
-			return fmt.Errorf("core migration v%d: %w", m.Version, err)
+		// Run core migrations first (caller handles tracking).
+		for _, m := range coreMigrations {
+			if err := execSQLStatements(ctx, session.ExecContext, m.Up); err != nil {
+				return fmt.Errorf("core migration v%d: %w", m.Version, err)
+			}
 		}
 	}
 
@@ -550,7 +638,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 				checkPluginMigrationSQL(dialect),
 				name, m.Version).Scan(&exists)
 			if err != nil {
-				return fmt.Errorf("plugin %s migration v%d check: %w", name, m.Version, err)
+				return &MigrationStepError{Plugin: name, Version: m.Version, Step: "check", Err: err}
 			}
 			if exists {
 				continue
@@ -560,7 +648,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 			// pinnedtx.Begin: see its package comment (cleat#2215).
 			tx, err := pinnedtx.Begin(ctx, session, nil)
 			if err != nil {
-				return fmt.Errorf("plugin %s migration v%d begin: %w", name, m.Version, err)
+				return &MigrationStepError{Plugin: name, Version: m.Version, Step: "begin", Err: err}
 			}
 			// A safety net, not the mechanism: every path below rolls back or commits explicitly, and
 			// Rollback after Commit is a no-op (sql.ErrTxDone). It is here because pinnedtx.Begin starts
@@ -641,7 +729,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 					log.Printf("[plugin] %s v%d: no MySQL migration — skipping", name, m.Version)
 					if _, err := tx.ExecContext(ctx, insertPluginMigrationSQL(dialect), name, m.Version); err != nil {
 						_ = tx.Rollback()
-						return fmt.Errorf("plugin %s migration v%d record skip: %w", name, m.Version, err)
+						return &MigrationStepError{Plugin: name, Version: m.Version, Step: "record skip", Err: err}
 					}
 					_ = tx.Commit()
 					continue
@@ -653,7 +741,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 					log.Printf("[plugin] %s v%d: no MSSQL migration — skipping", name, m.Version)
 					if _, err := tx.ExecContext(ctx, insertPluginMigrationSQL(dialect), name, m.Version); err != nil {
 						_ = tx.Rollback()
-						return fmt.Errorf("plugin %s migration v%d record skip: %w", name, m.Version, err)
+						return &MigrationStepError{Plugin: name, Version: m.Version, Step: "record skip", Err: err}
 					}
 					_ = tx.Commit()
 					continue
@@ -663,7 +751,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 			// Run the selected migration SQL.
 			if err := execSQLStatements(ctx, tx.ExecContext, sql); err != nil {
 				_ = tx.Rollback()
-				return fmt.Errorf("plugin %s migration v%d: %w", name, m.Version, err)
+				return &MigrationStepError{Plugin: name, Version: m.Version, Step: "", Err: err}
 			}
 
 			// Tenant isolation for the tables this migration declared. In
@@ -671,7 +759,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 			// briefly visible without its policy.
 			if err := applyTenantScoping(ctx, tx.ExecContext, dialect, m.TenantScoped); err != nil {
 				_ = tx.Rollback()
-				return fmt.Errorf("plugin %s migration v%d tenant scoping: %w", name, m.Version, err)
+				return &MigrationStepError{Plugin: name, Version: m.Version, Step: "tenant scoping", Err: err}
 			}
 
 			// And the grants for tables a sweep touches but which carry no
@@ -679,7 +767,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 			// observe a state where its table exists and it cannot reach it.
 			if err := grantSweepTables(ctx, tx.ExecContext, dialect, m.SweepTables); err != nil {
 				_ = tx.Rollback()
-				return fmt.Errorf("plugin %s migration v%d sweep grants: %w", name, m.Version, err)
+				return &MigrationStepError{Plugin: name, Version: m.Version, Step: "sweep grants", Err: err}
 			}
 
 			// And record them, in the same transaction and for the same
@@ -699,14 +787,14 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 			// worth deriving from.
 			if err := registerTenantScopedTables(ctx, tx.ExecContext, dialect, cfg.schema, name, m.TenantScoped); err != nil {
 				_ = tx.Rollback()
-				return fmt.Errorf("plugin %s migration v%d register tables: %w", name, m.Version, err)
+				return &MigrationStepError{Plugin: name, Version: m.Version, Step: "register tables", Err: err}
 			}
 
 			if _, err := tx.ExecContext(ctx,
 				insertPluginMigrationSQL(dialect),
 				name, m.Version); err != nil {
 				_ = tx.Rollback()
-				return fmt.Errorf("plugin %s migration v%d record: %w", name, m.Version, err)
+				return &MigrationStepError{Plugin: name, Version: m.Version, Step: "record", Err: err}
 			}
 
 			// Restore the pin before the next migration. A bare SET inside a
@@ -719,13 +807,12 @@ func RunMigrations(ctx context.Context, db *sql.DB, dialect Dialect, coreMigrati
 				if _, err := tx.ExecContext(ctx,
 					"SET search_path = "+cfg.schema+", pg_temp"); err != nil {
 					_ = tx.Rollback()
-					return fmt.Errorf("plugin %s migration v%d restore search_path: %w",
-						name, m.Version, err)
+					return &MigrationStepError{Plugin: name, Version: m.Version, Step: "restore search_path", Err: err}
 				}
 			}
 
 			if err := tx.Commit(); err != nil {
-				return fmt.Errorf("plugin %s migration v%d commit: %w", name, m.Version, err)
+				return &MigrationStepError{Plugin: name, Version: m.Version, Step: "commit", Err: err}
 			}
 		}
 	}
