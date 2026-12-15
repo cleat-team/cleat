@@ -321,6 +321,19 @@ type WorkflowDef struct {
 	// the bytes the definition holds, so this is a hot-fix a person chose, never
 	// something a default can reach. cleat#3497. Not part of the wire form.
 	ReplaceUnderOpenRuns bool `json:"-"`
+	// TaskQueue is the queue this version's runs are routed to (cleat#4878 S1).
+	// Empty means "the caller did not say": a first deploy writes "default", the
+	// column default on all three dialects, and a redeploy of an existing
+	// (tenant, name, version) keeps the queue already stored, so a caller that
+	// predates this field cannot reset a custom queue. A non-empty value is
+	// written on insert and on redeploy alike, "default" included, and is stored
+	// verbatim (no trimming).
+	//
+	// Tagged json:"-" in S1: it was added before the wire carried it, and
+	// cmd/cleat-worker's WorkflowDefWire mirror (and the versions listing that
+	// serialises this type whole) belong to the wire slice, S2, which gives it
+	// its task_queue tag.
+	TaskQueue string `json:"-"`
 }
 
 // EntryPointSchema is one entry point's build-time-computed JSON Schema
