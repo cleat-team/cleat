@@ -1,0 +1,12 @@
+--- a/testdata/residentheld/workflow.go
++++ b/testdata/residentheld/workflow.go
+@@ -44,6 +44,9 @@
+ 			continue
+ 		}
+ 		j := i + len(pat)
++		for j < len(input) && input[j] == ' ' {
++			j++
++		}
+ 		k := j
+ 		for k < len(input) && input[k] >= '0' && input[k] <= '9' {
+ 			k++
