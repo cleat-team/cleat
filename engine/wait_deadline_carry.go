@@ -108,6 +108,14 @@ var pathFieldsByType = map[EventType][]string{
 	EventTypeStateMutation:        {"StateKey", "StateValue", "StateDelta", "StateOp", "StateKeys"},
 	EventTypeRunDetached:          {"DetachedName", "DetachedInput", "Err"},
 	EventTypeDurableLog:           {"Message", "LogLevel"},
+	EventTypeFetch:                {"FetchMethod", "FetchURL", "FetchHeaders", "FetchBody", "FetchResponse", "Err"},
+	EventTypeSideEffect:           {"SideEffectResult"},
+	EventTypeAcquireLock:          {"LockKey", "LockTTLMs", "LockAcquired"},
+	EventTypeReleaseLock:          {"LockKey"},
+	EventTypeScopeAcquired:        {"ScopeKey"},
+	EventTypeScheduleCron:         {"CronWorkflowName", "CronExpr", "CronTimezone", "CronInput", "CronScheduleID", "CronResult", "Err"},
+	EventTypeDeleteCron:           {"CronWorkflowName", "CronExpr", "CronTimezone", "CronInput", "CronScheduleID", "CronResult", "Err"},
+	EventTypeListCrons:            {"CronWorkflowName", "CronExpr", "CronTimezone", "CronInput", "CronScheduleID", "CronResult", "Err"},
 }
 
 // pathRecordOf is the time-free projection of one record: its type plus the fields pathFieldsByType names for it, as a canonical JSON object.
