@@ -10,19 +10,7 @@ import (
 	"testing"
 )
 
-// This is the guard for the defect openDialectDB (db.go) exists to prevent. Ten call sites across
-// main.go and plugin_cmd.go each called sql.Open("postgres", connStr) directly, so a DSN for any
-// other dialect reached lib/pq unfiltered and failed with whatever lib/pq made of a string it was
-// never built to parse (db.go's openPostgresDB comment has the messages). Since cleat#4878 S5 the
-// package also opens MySQL and SQL Server, so the rule is stricter: EVERY sql.Open (and sql.OpenDB)
-// in cmd/cleat sits inside openDialectDB in db.go, which names the dialect it opens.
-//
-// SCOPE: the walk is recursive over everything under cmd/cleat/, including cmd/cleat/templates/**,
-// and nothing is excluded. A .go file under a nested directory is in scope; a _test.go file is not,
-// because a test may open a database to inspect it. The checking function takes the sources as a
-// map so the in-memory known-positives below run through the same code as the tree walk.
-//
-// It needs no database and runs in every job.
+// guardAllowedFile and guardAllowedFunc name the one place a sql.Open may appear.
 const (
 	guardAllowedFile = "db.go"
 	guardAllowedFunc = "openDialectDB"
@@ -97,6 +85,19 @@ func guardSources(t *testing.T, root string) map[string]string {
 	return files
 }
 
+// This is the guard for the defect openDialectDB (db.go) exists to prevent. Ten call sites across
+// main.go and plugin_cmd.go each called sql.Open("postgres", connStr) directly, so a DSN for any
+// other dialect reached lib/pq unfiltered and failed with whatever lib/pq made of a string it was
+// never built to parse (db.go's openPostgresDB comment has the messages). Since cleat#4878 S5 the
+// package also opens MySQL and SQL Server, so the rule is stricter: EVERY sql.Open (and sql.OpenDB)
+// in cmd/cleat sits inside openDialectDB in db.go, which names the dialect it opens.
+//
+// SCOPE: the walk is recursive over everything under cmd/cleat/, including cmd/cleat/templates/**,
+// and nothing is excluded. A .go file under a nested directory is in scope; a _test.go file is not,
+// because a test may open a database to inspect it. The checking function takes the sources as a
+// map so the in-memory known-positives below run through the same code as the tree walk.
+//
+// It needs no database and runs in every job.
 func TestNoDirectSQLOpenOutsideHelper(t *testing.T) {
 	files := guardSources(t, ".")
 	if _, ok := files[guardAllowedFile]; !ok {
