@@ -145,7 +145,7 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
   `workflowListOrder` uses for `created_at` ties. It is not byte order: SQL compares ids under the column's collation. One
   order everywhere: both SQL arms and their keyset bounds; the side table's `run_id`, which has the id column's type and
   collation; the shard merge's byte compare (safe only when the id column's collation is byte-equivalent and ids are inside
-  `shardedRunIDShape`, §1.6, **which S3 verifies and does not assume**: see "Sharded id eligibility"); the window's database-computed `id_rank`.
+  `shardedRunIDShape`, §1 item 6, **which S3 verifies and does not assume**: see "Sharded id eligibility"); the window's database-computed `id_rank`.
   Within one store the order is total (the id is the PK). **Rejected: bytes in SQL** (a binary `COLLATE` on the id): no
   dialect could use the PK for it, so every absent-arm page becomes a sort (DERIVED), and MySQL needs a foreign key's string
   columns to share collation (DERIVED).
@@ -153,7 +153,7 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
   two-arm, possibly sharded assembly needs the present-arm count and still skips under change); `offset=0` equals none.
   Sealed window (S4): offset only; a `cursor` is a 400. A request no route can serve gets that route's 422.
 - **Redaction.** `order_by=state.*` with `redact=true` is a 400, checked before any read, because the cursor carries the value
-  and `X-Next-Cursor` is set before redaction (§1.2). It applies to the window too. An opaque token is a follow-up: resolving
+  and `X-Next-Cursor` is set before redaction (§1 item 2). It applies to the window too. An opaque token is a follow-up: resolving
   it needs the last row, which may be deleted, and on a sharded store its shard.
 - **Cursor v2:** `{v:2, k, a, sv, id, sh, h}`; `sv` is the standard base64 of the stored sort bytes, omitted when `a` (absent);
   `sh` is the shard name of the last row, required on a sharded store and omitted (absent) on a single store (§2).
@@ -249,7 +249,7 @@ Two correctness findings (READ-ISSUE): (1) SQL Server `JSON_VALUE` returns NULL 
   listing).
 - **Published-state budget.** The arms select **ids and sort values only, never state**, and on a sharded store each shard returns only
   such lightweight candidates: the merge selects the global page first, and state is hydrated afterwards for the **winners
-  alone**, per shard, in page order, under one cumulative `MaxStateBytes` bound across shards (§1.5). So the bound applies to the rows the
+  alone**, per shard, in page order, under one cumulative `MaxStateBytes` bound across shards (§1 item 5). So the bound applies to the rows the
   caller would receive, never to candidates the refill discarded, and a page that fits is not refused because a duplicate or a
   discarded candidate carried large state. A page that exceeds the bound is refused with `ListedStateTooLargeError` **before the
   cursor header is set**, so a refused page has no next cursor (§5.8).
@@ -314,7 +314,7 @@ Priced against the issue's rows (§1). Every indexed figure is **DERIVED, UNMEAS
   DDL: a builder change silently drops the plan back to rows B/F and nothing fails.
 - *Length:* PG fine with `COLLATE "C"`; MySQL and SQL Server inherit option 1's limits.
 - *Unindexed key:* behaviour depends on whether an operator added an index: a different API per index (the issue's objection).
-- *Sealed:* useless. *Verdict:* **reject as the product path.** Not an interim: `order_by=state.*` is a 400 today (§1.1).
+- *Sealed:* useless. *Verdict:* **reject as the product path.** Not an interim: `order_by=state.*` is a 400 today (§1 item 1).
 
 **Option 3. Declared keys + side table (recommended).**
 
@@ -323,7 +323,7 @@ Priced against the issue's rows (§1). Every indexed figure is **DERIVED, UNMEAS
 - *Write path:* PG: an `AFTER UPDATE OF query_state, def_name, def_version … WHEN (…)` trigger on `workflow_payloads`, so a
   status change or heartbeat (which does not write `workflow_payloads`) never fires it. MySQL and SQL Server: a trigger on
   `workflow_instances` that fires on **every UPDATE of a run row** and returns after the definition and document compares, both
-  of which today's change-feed triggers already pay on the same rows (§1.9). A publish on a declaring version pays up to 8
+  of which today's change-feed triggers already pay on the same rows (§1 item 9). A publish on a declaring version pays up to 8
   extractions and upserts; unchanged values write nothing. UNMEASURED; S1 measures.
 - *Backfill:* none: declarations are fixed at a version's first deploy, before any of its runs exist (§5.1).
 - *Typing:* strings in v1 (§5.12); a non-string value is absent, never an error.
@@ -461,7 +461,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   | `cleat deploy` | its own `postgresDeployUpsert` (`deploy_target.go:344-355`), PG only | no | NULL on insert, set kept on conflict (also on a cleat#3497 replacement) | the flag is unknown; adding it is a follow-up after cleat#4878 S4/S5 |
   | library install (PG, SQL Server; MySQL refuses) | `INSERT … SELECT` / `MERGE` from `library.members` | no | NULL; the refresh branch does not name the column | no input to drop; a library-installed version is never sortable |
 
-  The S1a PR re-runs the census (§1.12) and lists any writer not in this table.
+  The S1a PR re-runs the census (§1 item 12) and lists any writer not in this table.
 - **Migration gate.** With a set stated (including `[]`), `DeployWorkflowDef` reads in its transaction whether the S1 migration
   is recorded in the tracking table (`migration/runner.go:86-122`); if not, `ErrSortableStateKeysUnsupported` (400 / named CLI
   error), nothing written. With none stated, neither the column nor the tracking table is named. Needed because `cleatctl`
@@ -469,7 +469,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
 - **`cleatctl` skip rule.** Skip only when no set is stated or the stated set equals the latest version's stored set (NULL as
   empty). Otherwise deploy `MAX+1` with the same binary, printing
   `Deployed <name> v<N+1> (the same binary as v<N>; sortable state keys: <keys>)`. Runs on v<N> stay there and sort absent; new
-  runs start on the latest version. Existing runs **do not move** to v<N+1> (§1.10). `deploy-workflow`'s skip is unchanged.
+  runs start on the latest version. Existing runs **do not move** to v<N+1> (§1 item 10). `deploy-workflow`'s skip is unchanged.
 - **Rollout steps:**
   0. A version and its declarations commit together on every store and shard (one row, one statement); no run of a version
      exists before that row commits (FK).
@@ -522,16 +522,16 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
 - **Invariant:** *a run's side rows are exactly the present string values, cut to 512 bytes with trailing `0x00` stripped, of
   the keys its current `(def_name, def_version)` declares.* It holds at insert; every UPDATE that changes `query_state` or a
   definition field re-establishes it in full; declarations never change (enforced by the trigger above, not only by the deploy path); deletion cascades; the marking truncates and the guard
-  keeps the table empty. A definition change (direct SQL, import or restore; §1.10) always reconciles in full, including to an
+  keeps the table empty. A definition change (direct SQL, import or restore; §1 item 10) always reconciles in full, including to an
   empty set; the "declares nothing → return" exit is taken only when the definition did not change.
 - **Gate order (no version gate):** (1) definition changed? `OLD.def_name`/`def_version` vs `NEW`, null-safe → full reconcile.
   (2) Document unchanged? PG `OLD.query_state IS NOT DISTINCT FROM NEW.query_state` (jsonb, semantic); MySQL
   `OLD.query_state <=> NEW.query_state` (as `018_…:264`); SQL Server 031's null-safe BIN2 compare (`031_…:93-96`) → return.
   (3) Declaration probe (a current read): NULL → return. `query_state_version` is never read: the database does not enforce that
-  a writer bumps it, and a tenant-role SQL write does not (§1.15).
+  a writer bumps it, and a tenant-role SQL write does not (§1 item 15).
 - **Per dialect:**
   - **PG: two triggers on `workflow_payloads`:** `AFTER INSERT … FOR EACH ROW WHEN (NEW.query_state IS NOT NULL AND
-    NEW.query_state <> '{}'::jsonb)` (the column defaults to `'{}'`, §1.8, so without the second predicate every run creation
+    NEW.query_state <> '{}'::jsonb)` (the column defaults to `'{}'`, §1 item 8, so without the second predicate every run creation
     would call the definer function for an empty document), and `AFTER UPDATE OF query_state, def_name, def_version … FOR EACH
     ROW WHEN (OLD.query_state IS DISTINCT FROM NEW.query_state OR OLD.def_name IS DISTINCT FROM NEW.def_name OR OLD.def_version
     IS DISTINCT FROM NEW.def_version)`. Gate 3 runs in the body. Both call one function (§5.4). Family 15 measures run
@@ -613,7 +613,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
 - **The projection trigger function** `<schema>.state_sort_project()`: `LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET
   search_path = pg_catalog`, created in the pool schema, owned by the migration role that owns `workflow_state_sort`,
   `workflow_defs` and `payload_encryption_ever_enabled`, naming every table through `format('%I.<table>', TG_TABLE_SCHEMA)`
-  (016's naming, §1.15). EXECUTE is revoked from `PUBLIC` and `cleat_app`; a trigger function cannot be called directly anyway
+  (016's naming, §1 item 15). EXECUTE is revoked from `PUBLIC` and `cleat_app`; a trigger function cannot be called directly anyway
   (DERIVED), so the revoke states the ACL rather than closing a path.
   - **Where ownership comes from:** `tenant_id := NEW.tenant_id` and `run_id := NEW.id`, from the `workflow_payloads` row being
     written. That row passed `tenant_isolation_payloads` (`001_schema.sql:2718`), whose `USING` clause, with no `WITH CHECK`,
@@ -625,7 +625,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   - **RLS still applies to the owner's writes** under `FORCE ROW LEVEL SECURITY` unless the owner is a superuser: the policy
     `tenant_id = cleat.assert_tenant_set()` then needs the writer's tenant setting, which equals `NEW.tenant_id`. A writer that
     fires the trigger with no tenant set gets `cleat.tenant_id is not set`; the only `BYPASSRLS` role is `cleat_dispatcher`
-    (§1.16), and family 8 publishes as every role S1a's census finds writing `workflow_payloads`.
+    (§1 item 16), and family 8 publishes as every role S1a's census finds writing `workflow_payloads`.
 - **Why REVOKEs and not only GRANTs.** The pool schema's default privileges give `cleat_app` SELECT, INSERT, DELETE, UPDATE on
   every table and ALL on every function the migration role creates (`001_schema.sql:3112-3117`; the `admin` schema's at
   `:3104-3106`). A SELECT grant alone would leave INSERT, UPDATE and DELETE in place and the trigger could be bypassed. So the
@@ -775,7 +775,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
           marked = m
       }
 
-  A store not implementing it is `marked = false` (every MySQL and SQL Server store; they cannot hold a sealed row, §1.13). A
+  A store not implementing it is `marked = false` (every MySQL and SQL Server store; they cannot hold a sealed row, §1 item 13). A
   sharded store errors if any shard lacks it: 503. The **same rule applies to the after-arms read, once per selection attempt
   whose rows could be returned** (the first selection and every reselection of §2): an error discards the rows and answers 503;
   a marker that reads true discards the rows and answers 422. Neither read falls back to the unsealed route.
@@ -834,7 +834,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
 ### 5.8 Resolver, query shape and the state budget
 
 - **Resolver.** `Store.ResolveStateOrder(ctx, filter WorkflowFilter, key string) error`, reading `filter.DefName` and
-  `filter.ExcludeDefNames` (taken after the handler sets them, §1.3), returning `ErrStateKeyNotDeclared` (400) or nil. `SELECT 1
+  `filter.ExcludeDefNames` (taken after the handler sets them, §1 item 3), returning `ErrStateKeyNotDeclared` (400) or nil. `SELECT 1
   FROM workflow_defs WHERE tenant_id=? [AND name=?] [AND name NOT IN (…)] AND <contains> LIMIT 1`: PG `? =
   ANY(sortable_state_keys)`; MySQL `? MEMBER OF (sortable_state_keys)` under `ascii_bin` (S1b checks case-exactness, else
   `JSON_TABLE`); SQL Server `EXISTS (SELECT 1 FROM OPENJSON(sortable_state_keys) WHERE value COLLATE Latin1_General_100_BIN2 =
@@ -860,7 +860,7 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
 - **Hydration and the byte budget (the arms never read state).** Both arms select ids and sort bytes only; neither carries
   `MaxStateBytes`, so a candidate that the refill discards, or a duplicate, cannot make a page fail. When the request sets
   `include=state`, the store then reads state **for the final page's ids only** (one bounded statement per store or shard), in
-  page order, and applies `MaxStateBytes` to that set, exactly as today's scanner does to a page (§1.5); on a sharded store the sum runs over the winners of
+  page order, and applies `MaxStateBytes` to that set, exactly as today's scanner does to a page (§1 item 5); on a sharded store the sum runs over the winners of
   all shards in page order, not per shard. A page over the bound
   returns `*ListedStateTooLargeError` from `ListWorkflows`, so the handler answers before it sets `X-Next-Cursor`: **a refused
   page has no next cursor**. On the window (S4) the same rule applies to the sorted, paged ids. Tests (S3 and S4): (a) a selected
@@ -930,7 +930,7 @@ rule dropped).
 | non-string JSON value under a declared key | absent | `jsonb_typeof` first | `JSON_TYPE` first | count, then `[type] = 1` |
 | JSON `null` | absent | same | same | `[type] = 0` |
 | SQL NULL document | `P_new = ∅`, reconciled | `q IS NULL` → ∅ (not `jsonb_typeof`, which yields NULL) | `q IS NULL` → ∅; delete `P_old` by PK | `q IS NULL` → ∅ |
-| JSON scalar or string document (incl. sealed) | `P_new = ∅`, reconciled | `<> 'object'` | `<> 'OBJECT'`, `P_old` from `OLD` | refused by `ck_workflow_instances_query_state` before the trigger (§1.8) |
+| JSON scalar or string document (incl. sealed) | `P_new = ∅`, reconciled | `<> 'object'` | `<> 'OBJECT'`, `P_old` from `OLD` | refused by `ck_workflow_instances_query_state` before the trigger (§1 item 8) |
 | JSON array document | `P_new = ∅`, reconciled | same | same | `ISJSON(q, OBJECT) = 0` |
 | marker set (PG) | nothing written; rows deleted | lock, then marker read | n/a | n/a |
 | RR/SERIALIZABLE writer, non-empty `P_new` (PG) | raises 55000 | isolation check | n/a | n/a |
@@ -940,7 +940,7 @@ rule dropped).
 | multi-row statement | each run projected | per row | per row | set-based over `inserted`/`deleted` |
 | PG run id > 1,024 bytes | no row; absent | `octet_length(id) > 1024` | n/a | n/a |
 | key containing `.` or `-` | the exact key | `->` text key | quoted path | `[key]` compare |
-| definition changed to a version declaring a subset / nothing (direct SQL, §1.10) | exactly the new projection | gate 1 | gate 1 | gate 1 |
+| definition changed to a version declaring a subset / nothing (direct SQL, §1 item 10) | exactly the new projection | gate 1 | gate 1 | gate 1 |
 | property `"rank "` alone | absent | exact | exact | `DATALENGTH` |
 | `"rank "` beside `"rank"` | `rank`'s value, one row | exact | exact | `DATALENGTH`, one match |
 | `{"rank":"a","rank":null}` | PG/MySQL last wins → absent; SQL Server absent | `jsonb` keeps last | `JSON` keeps last | `COUNT(*) = 1` fails |
@@ -953,7 +953,7 @@ rule dropped).
 
 ### 5.12 Numbers and rejected options
 
-- **Numbers (not in v1):** every supported publisher writes strings (§1.7), so a `number` type would parse strings with one
+- **Numbers (not in v1):** every supported publisher writes strings (§1 item 7), so a `number` type would parse strings with one
   grammar in three trigger languages plus Go (JSON-number syntax only; no `+`, leading zeros, `NaN`, `Infinity`, hex, `1_000`; a
   range rule; `-0` and subnormals) and need a per-tenant type registry (a deploy 409, a sharded conflict). Ship strings; document
   zero-padding and fixed-width ISO-8601; a follow-up names the grammar as prerequisite; additive later.
@@ -975,7 +975,7 @@ is kept to match the issue; "S1" alone means S1a-S1c together, each for its own 
 
 | # | slice | depends on | size | deliverable / acceptance |
 |---|---|---|---|---|
-| S1a | **Shared declaration plumbing + PostgreSQL.** Deploy field, reply echo, `CreateDefRequest` OpenAPI field; validation; immutability including the `workflow_defs` declaration trigger (PG; §5.1); store migration gate; `cleatctl --sortable-state-key` and its skip rule; writers-table re-census (§5.1) and the multi-line `def_version` scan (§1.10); MySQL and SQL Server stores refuse a stated set. PG migration: column, `workflow_state_sort`, RLS and policy, the definer projection trigger pair (with the `'{}'` guard), the marker-table trigger with `lock_timeout`, the REVOKEs and SELECT grants (§5.4). READ COMMITTED pinned on every census transaction, with the dynamic and static pin tests; the declaring-deploy isolation refusal and startup WARN; 40P01 retry on census writers; PG cleanup and lifecycle lists; reference docs including `docs/reference/worker-config.md:862-868`; fragments | none | **XL** (it holds the shared plumbing, the PG migration with its privilege and seal work, the pin retrofit and eleven of the fifteen families; if the schedule needs it, the pin retrofit and its two tests move to their own slice S1a-2, depending on S1a, which changes no other dependency) | families 1, 2, 3, 5 (PG), 6 (PG), 7, 8, 9, 10 (PG), 12, 13 (PG), 15 (PG); MySQL and SQL Server refuse a stated set with 400 (KP: the refusal removed → MySQL errors on the missing column, not 400) |
+| S1a | **Shared declaration plumbing + PostgreSQL.** Deploy field, reply echo, `CreateDefRequest` OpenAPI field; validation; immutability including the `workflow_defs` declaration trigger (PG; §5.1); store migration gate; `cleatctl --sortable-state-key` and its skip rule; writers-table re-census (§5.1) and the multi-line `def_version` scan (§1 item 10); MySQL and SQL Server stores refuse a stated set. PG migration: column, `workflow_state_sort`, RLS and policy, the definer projection trigger pair (with the `'{}'` guard), the marker-table trigger with `lock_timeout`, the REVOKEs and SELECT grants (§5.4). READ COMMITTED pinned on every census transaction, with the dynamic and static pin tests; the declaring-deploy isolation refusal and startup WARN; 40P01 retry on census writers; PG cleanup and lifecycle lists; reference docs including `docs/reference/worker-config.md:862-868`; fragments | none | **XL** (it holds the shared plumbing, the PG migration with its privilege and seal work, the pin retrofit and eleven of the fifteen families; if the schedule needs it, the pin retrofit and its two tests move to their own slice S1a-2, depending on S1a, which changes no other dependency) | families 1, 2, 3, 5 (PG), 6 (PG), 7, 8, 9, 10 (PG), 12, 13 (PG), 15 (PG); MySQL and SQL Server refuse a stated set with 400 (KP: the refusal removed → MySQL errors on the missing column, not 400) |
 | S1b | **MySQL.** Migration: column, side table, `AFTER INSERT`/`AFTER UPDATE` triggers with the `OLD`-based reconcile and `FOR SHARE` probes; the store's gate and column-naming upsert replacing the refusal; the `workflow_defs` `BEFORE UPDATE` declaration trigger (§5.1); retry wrapping; MySQL cleanup lists; fragments | S1a | M | families 1-3, 5, 6, 10, 11, 12 (MySQL immutability and atomicity), 13, 14, 15, on MySQL |
 | S1c | **SQL Server.** Migration: column with `ISJSON` check, side table with `nvarchar(64)` keys, `DENY INSERT, UPDATE` to `cleat_app_role`, the set-based trigger (count before type, `DATALENGTH`, the UTF-8 cut as measured); the gate and upsert; the `workflow_defs` `AFTER UPDATE` declaration trigger (§5.1); `mssqlWorkflowChildTables` and cleanup lists; retry wrapping; fragments | S1a | M | families 1-6, 7 (SQL Server line), 10, 11, 12, 13, 15, on SQL Server |
 | S3 | Listing: parse, the 400s, routing, resolver, two arms with refill, `ListSortValue`, cursor v2 with its decode rules, key binding and route-first precedence, the final-page hydration under `MaxStateBytes`, the sharded comparator and per-shard limit, the marker rule, **the sharded eligibility check (per-shard catalog read for the byte-equivalent collation and the definition comparison, the 422 `ErrStateOrderShardNotEligible`, the operator DDL and its docs; §2) and the `(sort value, id, shard name)` order with cursor `sh` (§2)**, **the reselection rule with `ErrListReselectExhausted` mapped to 503 with `Retry-After: 1` (§2)**, global selection before hydration on a sharded store (§5.8), `find-a-run.md`, `design-an-application-on-cleat.md`, the Python SDK docstring; fragments | S1a, S1b, S1c | L | the §5.8 measurements incl. the sparse multi-page traversal; guarantee tests incl. the sharded `(shard, id)` carve-out; refill race (KP: `limit−k`); one test per cursor decode rule incl. `sh` missing on sharded, `sh` present on single store and unknown `sh` (KP: today's v1-only decoder), the key-binding case (a valid-hash v2 token with another `k` → `errCursorMalformed`) and the malformed-token-on-sealed-route case (422); the byte-budget cases (a)-(d) of §5.8; the §2 sharded tests (a)-(f) incl. the uppercase-hex id, the weaker same-named constraint, two shards holding one id in both directions and the numeric-collation refusal; the two reselection tests (delete between selection and read; repeated → 503, KP: drop the lost row silently) and the deletion-plus-sealing interleaving (422, no rows, no cursor; KP: marker read only before reselection → page returned); the 422 precedence cases (ineligible shard vs sealed 422, marker 503, malformed cursor); hidden-only 400; redact 400 with no header; PG mixed-worker 422 (KP: marker check removed → 200); marker read error → 503 (KP: error read as false → 200); MySQL and SQL Server listings with a store that does not implement the interface → 200, a fake that implements it and errors → 503; single-store id parity |
@@ -989,7 +989,7 @@ the shared cleanup-list file, a trivial merge.
 1. **First publish through the real host call** on a freshly declared version, never republished: side rows exist. KP: migration
    without the trigger → no side row.
 2. **Transitions:** (a) present → absent → present → absent; (b) a definition change to a version declaring a subset, and (c) to
-   one declaring nothing, **both written as direct SQL** (§1.10: no engine writer moves a run); (d) an unchanged publish writes 0
+   one declaring nothing, **both written as direct SQL** (§1 item 10: no engine writer moves a run); (d) an unchanged publish writes 0
    rows; (e) a direct SQL write of `query_state` that leaves `query_state_version` unchanged (the pattern at
    `the_change_feed_rows_are_tenant_isolated_test.go:113`) updates the side row. KP for (b)/(c): a body that skips reconcile on a
    definition change keeps the stale row. KP for (e): a reinstated "version unchanged → return" gate keeps the stale row.
@@ -1018,7 +1018,7 @@ the shared cleanup-list file, a trivial merge.
    migrate) and a **new** one (`newTenantWithRole`) → side row written; the existing role's `SELECT` on
    `payload_encryption_ever_enabled` → 42501; its `SELECT` on `workflow_state_sort` succeeds under RLS. KP: the trigger function
    as `SECURITY INVOKER` → the publish fails 42501 naming `workflow_state_sort`; the `DO` loop removed → the existing role's
-   SELECT fails 42501. Also publish as every role the census (§1.16) finds writing `workflow_payloads`.
+   SELECT fails 42501. Also publish as every role the census (§1 item 16) finds writing `workflow_payloads`.
 9. **Sealing (PG):** (a) the pre-S1 marker statement, copied verbatim as a test constant, run as `cleat_app` with no tenant set,
    empties seeded rows of two tenants with no republish, and a second marking takes no lock (KP: no marker-table trigger); (b) RC
    race: a publish blocked across the marking writes nothing (KP: the marker read folded into the `LOCK` statement or moved before
@@ -1061,7 +1061,7 @@ If time runs short, a slice's acceptance compresses to this list: one line per f
   and its `COLLATE` placement, the `OPENJSON` long value, and what a lone surrogate converts to; SQL Server zero-padding of
   `varbinary` comparisons and `RTRIM(…, CHAR(0))` on 2022; whether PG admits a run id over 1,024 bytes; whether any PG writer of
   `query_state` is a bare statement (S1a's census; none seen at `b19cc225`); whether a multi-line `SET` assigns `def_name` or
-  `def_version` (§1.10); `TRUNCATE` bypassing RLS; whether firing a trigger checks EXECUTE on its function; SQL Server ownership
+  `def_version` (§1 item 10); `TRUNCATE` bypassing RLS; whether firing a trigger checks EXECUTE on its function; SQL Server ownership
   chaining past the DENY; which session PG picks as the 40P01 victim against the marking; data-only restore with the side table;
   mysqldump trigger order; where each dialect records `schema_migrations` relative to the migration's statements; the MySQL
   trigger features and their minimum versions (vendor docs suggest 8.0.4, 8.0.1, 8.0.17, DERIVED); the current-read claims per
