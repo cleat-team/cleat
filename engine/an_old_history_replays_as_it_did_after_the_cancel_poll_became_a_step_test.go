@@ -125,7 +125,10 @@ func TestEveryEventTypeThatExistedBeforeKeepsItsChecksum(t *testing.T) {
 		for i := 0; i < rt.NumField(); i++ {
 			// Caller did not exist on 1ac9a90e, so the record measured there never set it; it was added by cleat#4514, whose own goldens are in
 			// engine/event_caller_checksum_test.go. Never re-measure the two goldens above with the new code.
-			if !rt.Field(i).IsExported() || rt.Field(i).Name == "Step" || rt.Field(i).Name == "EventType" || rt.Field(i).Name == "Caller" {
+			if !rt.Field(i).IsExported() || rt.Field(i).Name == "Step" || rt.Field(i).Name == "EventType" || rt.Field(i).Name == "Caller" ||
+				// cleat#5050: WaitDeadlinesOwed and WaitDeadlineMs did not exist on 1ac9a90e; each is in the payload only when set, so leaving them unset is what shows
+				// that no event written before them changed its bytes. Their own checksums are pinned in TestTheCarryFieldsAreInTheChecksumOnlyWhenSet.
+				rt.Field(i).Name == "WaitDeadlinesOwed" || rt.Field(i).Name == "WaitDeadlineMs" {
 				continue
 			}
 			setProbeValue(v.Field(i))

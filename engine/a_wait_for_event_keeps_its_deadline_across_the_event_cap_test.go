@@ -261,3 +261,20 @@ func TestTheEventCapOwesTheInFlightWaitsDeadlineAndLeavesTheInputAlone(t *testin
 		t.Fatalf("a session with no wait in flight owes %q", got)
 	}
 }
+
+// The two payload-only fields change no existing event's bytes (the goldens in TestEveryEventTypeThatExistedBeforeKeepsItsChecksum leave them unset), and
+// each, once set, is covered by the checksum so an edited one breaks the chain.
+func TestTheCarryFieldsAreInTheChecksumOnlyWhenSet(t *testing.T) {
+	base := EventRecord{Step: 3, EventType: EventTypePluginCall, PluginName: "p", PluginFunc: "f", PluginInput: "{}", PluginOutput: `{"found":false}`}
+	stamped := base
+	stamped.WaitDeadlineMs = 1_900_000_000_000
+	if computeEventChecksum(base, "") == computeEventChecksum(stamped, "") {
+		t.Fatal("a claim's carried deadline is not in its checksum: an edited stamp would verify")
+	}
+	cont := EventRecord{Step: 4, EventType: EventTypeContinueAsNew, NewInput: "{}"}
+	owing := cont
+	owing.WaitDeadlinesOwed = `{"v":1}`
+	if computeEventChecksum(cont, "") == computeEventChecksum(owing, "") {
+		t.Fatal("a continuation's owed list is not in its checksum")
+	}
+}

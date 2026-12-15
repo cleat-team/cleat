@@ -753,6 +753,8 @@ type execSession struct {
 	seedRows        int
 	visCursor       int
 	visCount        int
+	// claimStampMs is the carried deadline the WaitForEvent claim in progress took; freshPluginCall writes it onto that claim's record (cleat#5050).
+	claimStampMs int64
 
 	// cancelObserved is set once this execution has answered a cancel poll TRUE: fresh, when it recorded the cancellation_observed, or in replay, when it
 	// consumed one. Later polls answer from it and record nothing (cleat#4691). cancelPollAt is the stepCount at which cancelPollOrdinal was last reset, and

@@ -192,7 +192,9 @@ func (s *execSession) waitForEventLoop(ctx context.Context, m api.Module,
 		// than either arm is what keeps the re-invocation policy in the one
 		// place that asks it. The output lands in the caller's own buffer, so
 		// the last successful attempt is already where the caller will read it.
-		res := s.pluginCallForWait(ctx, m, pluginName, functionName, inputJSON, outPtr, outMaxLen, claimStampMs)
+		s.claimStampMs = claimStampMs // read by freshPluginCall for THIS claim only (cleat#5050)
+		res := s.PluginCall(ctx, m, pluginName, functionName, inputJSON, outPtr, outMaxLen)
+		s.claimStampMs = 0
 		if res == callSuspendSentinel {
 			return res
 		}
