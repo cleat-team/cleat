@@ -25,7 +25,7 @@ def good(guest="live16", n=16):
              pss_base_kb=100000, pss_held_kb=200000, smaps_missing_base=[], smaps_missing_held=[], ws_base_bytes=700 * MiB, ws_held_bytes=900 * MiB, ws_missing_base=[], ws_missing_held=[],
              swap_kb_base=0, swap_pss_kb_base=0, swap_kb_held=0, swap_pss_kb_held=0,
              cg_w_base=OKCG, cg_w_held=OKCG, cg_w_final=OKCG, cg_pg_base=OKCG, cg_pg_final=OKCG, oom_killed_w=False, oom_killed_pg=False,
-             alone_events=dict(complete=True, stream_alive=True, marker_seen=True, blocked=False), alone_pre=dict(ALONE, own_excluded=0), alone_base=ALONE, alone_post=ALONE, meminfo_base=dict(MemAvailable_kb=2816 * 1024), meminfo_held=dict(MemAvailable_kb=2816 * 1024))
+             alone_events=dict(complete=True, stream_alive=True, marker_seen=True, end_marker_seen=True, blocked=False), alone_pre=dict(ALONE, own_excluded=0), alone_base=ALONE, alone_post=ALONE, meminfo_base=dict(MemAvailable_kb=2816 * 1024), meminfo_held=dict(MemAvailable_kb=2816 * 1024))
     return o
 
 
@@ -56,9 +56,10 @@ case("alone_pre_with_own_excluded", brk(alone_pre=ALONE), ["alone"], "retry")
 case("alone_base_blocked", brk(alone_base=dict(complete=True, blocked=True, own_excluded=2)), ["alone"], "retry")
 case("alone_own_not_excluded", brk(alone_post=dict(complete=True, blocked=False, own_excluded=0)), ["alone"], "retry")
 case("alone_mem_boundary_low", brk(meminfo_held=dict(MemAvailable_kb=2816 * 1024 - 1)), ["alone"], "retry")
-case("alone_interval_blocked", brk(alone_events=dict(complete=True, stream_alive=True, marker_seen=True, blocked=True)), ["alone_interval"], "retry")
-case("alone_interval_stream_died", brk(alone_events=dict(complete=True, stream_alive=False, marker_seen=True, blocked=False)), ["alone_interval"], "retry")
-case("alone_interval_no_marker", brk(alone_events=dict(complete=True, stream_alive=True, marker_seen=False, blocked=False)), ["alone_interval"], "retry")
+case("alone_interval_blocked", brk(alone_events=dict(complete=True, stream_alive=True, marker_seen=True, end_marker_seen=True, blocked=True)), ["alone_interval"], "retry")
+case("alone_interval_stream_died", brk(alone_events=dict(complete=True, stream_alive=False, marker_seen=True, end_marker_seen=True, blocked=False)), ["alone_interval"], "retry")
+case("alone_interval_no_marker", brk(alone_events=dict(complete=True, stream_alive=True, marker_seen=False, end_marker_seen=True, blocked=False)), ["alone_interval"], "retry")
+case("alone_interval_no_end_marker", brk(alone_events=dict(complete=True, stream_alive=True, marker_seen=True, end_marker_seen=False, blocked=False)), ["alone_interval"], "retry")
 case("alone_interval_absent_legacy_row", brk(alone_events=None), ["alone_interval"], "retry")
 case("pss_missing_held", brk(pss_held_kb=None), ["pss_present"], "retry")
 case("ws_missing_base", brk(ws_base_bytes=None, ws_missing_base=["inactive_file"]), ["ws_present"], "retry")
@@ -134,6 +135,26 @@ chk("events: a database that started and died between snapshots blocks", e["bloc
 chk("events: no pg create marker is not complete evidence", "no_marker" in drive.events_classify([ev("start", "x", "myapp")], OWN, True)["reasons"])
 chk("events: a dead stream is recorded", not drive.events_classify(base, OWN, False)["stream_alive"])
 chk("events: an unparseable line makes the evidence incomplete", not drive.events_classify(base + ["not json"], OWN, True)["complete"])
+# the window: [the passing pre-row sample, the end marker]
+def evt(action, name, image, t): return json.dumps({"Type": "container", "Action": action, "timeNano": t, "Actor": {"ID": name, "Attributes": {"name": name, "image": image}}})
+TOK = "rdpss-end-9"; END = evt("exec_create: echo " + TOK, "rdpss-x-1-pg", "sha256:abc", 900)
+wb = [evt("create", "rdpss-x-1-pg", "sha256:abc", 500), evt("create", "rdpss-x-1-w", "sha256:def", 600)]
+e = drive.events_classify(wb + [END], OWN, True, 400, "echo " + TOK)
+chk("events: both markers inside the window are clean evidence", e["marker_seen"] and e["end_marker_seen"] and not e["blocked"] and e["complete"])
+e = drive.events_classify(wb, OWN, True, 400, "echo " + TOK)
+chk("events: a live stream with no end marker is not evidence of delivery", not e["end_marker_seen"] and "no_end_marker" in e["reasons"])
+e = drive.events_classify(wb + [evt("exec_create: echo other", "rdpss-x-1-pg", "sha256:abc", 900)], OWN, True, 400, "echo " + TOK)
+chk("events: another exec is not the end marker", not e["end_marker_seen"])
+e = drive.events_classify(wb + [evt("start", "tmp-db", "postgres:16", 450), END], OWN, True, 400, "echo " + TOK)
+chk("events: a transient database that started inside the window blocks", e["blocked"])
+e = drive.events_classify(wb + [evt("start", "tmp-db", "postgres:16", 300), evt("die", "tmp-db", "postgres:16", 350), END], OWN, True, 400, "echo " + TOK)
+chk("events: a database that came and went BEFORE the passing sample (a waited-out window) does not block", not e["blocked"] and e["events_before_window"] == 2 and e["marker_seen"])
+e = drive.events_classify(wb + [evt("start", "tmp-db", "postgres:16", 700), END], OWN, True, 400, None)
+chk("events: no end token means no end marker", not e["end_marker_seen"])
+e = drive.events_classify(wb + [json.dumps({"Action": "start", "Actor": {"Attributes": {"name": "n", "image": "postgres:16"}}}), END], OWN, True, 400, "echo " + TOK)
+chk("events: an event with no timeNano in a windowed run is incomplete evidence", not e["complete"])
+chk("docker_time: an offset is applied (daemon local time) and nanoseconds kept", drive.docker_time_ns("2026-12-15T01:42:38.128293889-05:00") == drive.docker_time_ns("2026-12-15T06:42:38.128293889Z") == 1797316958128293889 and drive.docker_time("2026-12-15T06:42:38Z") == 1797316958)
+chk("docker_time: the zero time and garbage are None", drive.docker_time("0001-01-01T00:00:00Z") is None and drive.docker_time("x") is None)
 chk("events: an exec_start action is not a lifecycle event", not drive.events_classify(base + [ev("exec_start: sh", "tmp-db", "postgres:16")], OWN, True)["blocked"])
 
 # boot refusal: permanent only when evidenced
@@ -145,9 +166,13 @@ o = brk(abort=dict(kind="worker_exited", phase="start")); chk("classify: worker_
 
 # the public --row arguments
 V = drive.validate_row_args
-chk("row args: supported combinations pass", all(V(g, n, r, f) is None for g, n, r, f in [("idle", 4, "a", []), ("live16", "16", "d", []), ("live16", 16, "z", ["--dry-run"]), ("live16", 4, "x", ["--control-unpatched"])]))
-chk("row args: N=160 is refused before anything is created", V("live16", "160", "a", []) is not None)
-chk("row args: N=0, N=8, a non-integer, an unknown guest, rep and flag are refused", all(V(*a) is not None for a in [("idle", 0, "a", []), ("idle", 8, "a", []), ("idle", "x", "a", []), ("big", 4, "a", []), ("idle", 4, "q", []), ("idle", 4, "a", ["--force"])]))
+chk("row args: supported combinations pass", all(V(g, n, r, f) is None for g, n, r, f in [("idle", 4, "a", []), ("live16", "16", "d", []), ("live16", 4, "y", ["--dry-run"]), ("idle", 16, "y", ["--dry-run"]), ("live16", 4, "x", ["--control-unpatched"])]))
+chk("row args: a control or a dry run under a scheduled rep, both modes, or a scheduled rep with a flag is refused",
+    all(V(*a) is not None for a in [("idle", 4, "a", ["--control-unpatched"]), ("idle", 4, "c", ["--dry-run"]), ("idle", 4, "x", ["--dry-run"]), ("idle", 4, "y", ["--control-unpatched"]),
+                                     ("idle", 4, "x", ["--dry-run", "--control-unpatched"]), ("idle", 4, "x", []), ("idle", 4, "y", []), ("idle", 4, "z", ["--dry-run"]),
+                                     ("idle", 4, "c", []), ("live16", 16, "a", [])]))
+chk("row args: N=160 is refused before anything is created", V("live16", "160", "y", ["--dry-run"]) is not None and V("live16", "160", "a", []) is not None)
+chk("row args: N=0, N=8, a non-integer, an unknown guest, rep and flag are refused", all(V(*a) is not None for a in [("idle", 0, "y", ["--dry-run"]), ("idle", 8, "y", ["--dry-run"]), ("idle", "x", "y", ["--dry-run"]), ("big", 4, "y", ["--dry-run"]), ("idle", 4, "q", []), ("idle", 4, "y", ["--dry-run", "--force"])]))
 
 # dispatch: a pending attempt or a failed cleanup blocks, and the failed attempt still counts as a try
 def st(state, inv, cell="c", **kw): return dict(state=state, cell=cell, inv=inv, iter=0, **kw)

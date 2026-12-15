@@ -5,6 +5,7 @@
 #   run.sh --rows                     the eight scheduled rows, each retried once if unusable
 #   run.sh --cleanup                  remove what earlier invocations recorded in $RDPSS_DIR/ledger/* (and nothing else), then resolve interrupted attempts;
 #                                     the recovery after ANY kill of --row/--rows. --force-cleanup does the same over a stale lock
+#                                     (stale = the shell AND the scheduler AND the active row are all gone; while any is alive both refuse)
 # Safety: every container and directory is written to the ledger BEFORE it is created, containers carry labels cleat.task/cleat.session/cleat.run,
 # and cleanup removes an entry only when its cleat.run label equals the recorded invocation, then verifies "No such". Nothing is removed by prefix or filter.
 # Required environment (no defaults, so no host path is committed): RDPSS_DIR (a scratch directory), RDPSS_DISK_LOW_FLAG (a path; if it exists, stop),
@@ -20,16 +21,31 @@ die() { echo "$*" >&2; exit 2; }
 [ -n "${RDPSS_DISK_LOW_FLAG:-}" ] || die "DISK_LOW_FLAG REQUIRED (RDPSS_DISK_LOW_FLAG)"
 mkdir -p "$RDPSS_DIR/ledger" "$RDPSS_DIR/logs"
 disk_ok() { [ ! -e "$RDPSS_DISK_LOW_FLAG" ] || die "DISK LOW: $RDPSS_DISK_LOW_FLAG"; }
-export RDPSS_DIR RDPSS_DISK_LOW_FLAG RDPSS_SESSION="$SESSION"
+export RDPSS_DIR RDPSS_DISK_LOW_FLAG RDPSS_SESSION="$SESSION" RDPSS_LOCK_KIDS="$RDPSS_DIR/lock/kids"
 
-lock_take() {
-  if mkdir "$RDPSS_DIR/lock" 2>/dev/null; then echo $$ >"$RDPSS_DIR/lock/pid"; return 0; fi
-  p=$(cat "$RDPSS_DIR/lock/pid" 2>/dev/null)
-  if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then die "LOCKED: live pid $p"; fi
-  [ "$MODE" = --force-cleanup ] || die "STALE LOCK (pid $p): run --force-cleanup"
-  rm -rf "${RDPSS_DIR:?}/lock"; mkdir "$RDPSS_DIR/lock" && echo $$ >"$RDPSS_DIR/lock/pid"
+# The lock names every process that may still act on this campaign: `pid` is the shell, `kids` the scheduler and the active row (each registers itself in
+# drive.py, and the shell registers the child it launched). Each entry is `pid|start time`, so a recycled pid does not read as live. A killed shell therefore
+# leaves a lock that stays LIVE while its scheduler or row does, and --cleanup / --force-cleanup refuse until they have stopped.
+proc_id() { echo "$1|$(ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//')"; }
+proc_live() { # $1 = pid|start time
+  local p=${1%%|*} s=${1#*|}
+  [ -n "$p" ] && [ -n "$s" ] && [ "$(ps -o lstart= -p "$p" 2>/dev/null | sed 's/^ *//')" = "$s" ]
 }
-lock_release() { [ "$(cat "$RDPSS_DIR/lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "${RDPSS_DIR:?}/lock"; }
+lock_live() { # prints the first recorded process that is still alive
+  local f l
+  for f in "$RDPSS_DIR/lock/pid" "$RDPSS_DIR/lock/kids"; do
+    [ -f "$f" ] || continue
+    while IFS= read -r l; do if [ -n "$l" ] && proc_live "$l"; then echo "${l%%|*}"; return 0; fi; done <"$f"
+  done
+  return 1
+}
+lock_take() {
+  if mkdir "$RDPSS_DIR/lock" 2>/dev/null; then proc_id $$ >"$RDPSS_DIR/lock/pid"; : >"$RDPSS_DIR/lock/kids"; return 0; fi
+  if live=$(lock_live); then die "LOCKED: process $live (the shell, the scheduler or a row recorded in $RDPSS_DIR/lock) is still alive: stop it first"; fi
+  [ "$MODE" = --force-cleanup ] || die "STALE LOCK (no recorded process is alive): run --force-cleanup"
+  rm -rf "${RDPSS_DIR:?}/lock"; mkdir "$RDPSS_DIR/lock" && proc_id $$ >"$RDPSS_DIR/lock/pid" && : >"$RDPSS_DIR/lock/kids"
+}
+lock_release() { [ "$(cat "$RDPSS_DIR/lock/pid" 2>/dev/null)" = "$(proc_id $$)" ] && rm -rf "${RDPSS_DIR:?}/lock"; }
 
 # cleanup_all: every ledger file, through drive.py (one implementation of the label-checked remove-and-verify-absent).
 cleanup_all() { python3 -I "$here/drive.py" cleanup "$RDPSS_DIR"; }
@@ -45,7 +61,7 @@ on_exit() {
 child=""
 # a TERM/INT is forwarded to the python child, which cleans up its own row; the EXIT trap then verifies by ledger
 fwd() { if [ -n "$child" ] && kill -TERM "$child" 2>/dev/null; then wait "$child" 2>/dev/null; fi; exit "$1"; }
-run_child() { python3 -I "$@" & child=$!; wait "$child"; rc=$?; child=""; return $rc; }
+run_child() { python3 -I "$@" & child=$!; proc_id "$child" >>"$RDPSS_DIR/lock/kids"; wait "$child"; rc=$?; child=""; return $rc; }
 
 case "$MODE" in
 --cleanup|--force-cleanup)

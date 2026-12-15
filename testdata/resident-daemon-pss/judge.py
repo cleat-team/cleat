@@ -22,10 +22,6 @@ def mem_ok(mi, limit_mib):                              # the ONLY memory compar
     return isinstance(v, int) and not isinstance(v, bool) and v >= limit_mib * 1024
 
 
-def preflight_mem_ok(mi, c):
-    return mem_ok(mi, c["PREFLIGHT_MEM_MIB"])
-
-
 def stored_input_ok(inst, mb):
     i = (inst or {}).get("input")
     if isinstance(i, str):
@@ -56,8 +52,9 @@ def alone_ok(a, own):
 
 
 def interval_ok(e):
-    # the event stream covered the row's whole window: alive at the end, delivered this row's own pg `create` (the marker), no neighbour database event
-    return isinstance(e, dict) and bool(e.get("complete")) and bool(e.get("stream_alive")) and bool(e.get("marker_seen")) and not e.get("blocked")
+    # the event stream covered the row's whole window: alive at the end, delivered this row's own pg `create` (start marker) and the `exec` the row ran after its
+    # last snapshot (end marker), no neighbour database event
+    return isinstance(e, dict) and bool(e.get("complete")) and bool(e.get("stream_alive")) and bool(e.get("marker_seen")) and bool(e.get("end_marker_seen")) and not e.get("blocked")
 
 
 def _z(o, *keys):

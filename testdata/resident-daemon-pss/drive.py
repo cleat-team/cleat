@@ -148,11 +148,20 @@ def proc_stat_start(text):
 DB_RE = re.compile(r"postgres|mysql|mariadb|mssql|sqlserver|redis|mongo|cockroach|clickhouse|cassandra|etcd|elasticsearch", re.I)
 
 
-def docker_time(s):
-    if s.startswith("0001-01-01"): return None
-    m = re.match(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)", s)
+def docker_time_ns(s):
+    """A docker RFC3339 time as UTC nanoseconds. `docker info` prints the daemon's LOCAL time with an offset (`...-05:00`), `inspect` prints `...Z`: the offset is applied."""
     import calendar
-    return calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0)) if m else None
+    m = re.match(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$", (s or "").strip())
+    if not m or s.startswith("0001-01-01"): return None
+    sec = calendar.timegm(tuple(int(x) for x in m.groups()[:6]) + (0, 0, 0))
+    tz = m.group(8) or "Z"
+    off = 0 if tz == "Z" else (1 if tz[0] == "+" else -1) * (int(tz[1:3]) * 3600 + int(tz[4:6]) * 60)
+    return (sec - off) * 10**9 + int((m.group(7) or "0").ljust(9, "0")[:9])
+
+
+def docker_time(s):
+    ns = docker_time_ns(s)
+    return None if ns is None else ns // 10**9
 
 
 def alone_classify(ps_ids, inspects, stats, now_s, own_ids, reads_ok=True):
@@ -197,20 +206,27 @@ def decode_result(v):
 LIFECYCLE = ("create", "start", "die", "destroy")
 
 
-def events_classify(lines, own_names, alive, now_s=None):
-    """Pure. `lines`: the raw `docker events --format '{{json .}}'` lines of one row's whole window, `own_names`: this row's container names, `alive`: the stream
-    process was still running when it was stopped. The marker is this row's own pg `create` event: it proves the stream was attached before the first
-    container the row made and delivered what it was meant to. A neighbour lifecycle event (create/start/die/destroy) of a database image, or of an image
-    that cannot be classified, anywhere in the window blocks the row; other neighbours' events are counted and left to the CPU sample. An unparseable line
-    makes the evidence incomplete."""
-    bad = 0; marker = False; own_seen = {}; nb = {}; blocked = False; reasons = []
+def events_classify(lines, own_names, alive, since_ns=None, end_token=None):
+    """Pure. `lines`: the raw `docker events --format '{{json .}}'` lines read until the end marker, `own_names`: this row's container names, `alive`: the stream
+    process was still running when it was stopped, `since_ns`: the daemon-clock time of the passing pre-row sample (events before it belong to a window that
+    was waited out and are not this row's), `end_token`: the command text of the `exec` the row ran in its own pg AFTER its last snapshot. The marker pair is
+    this row's own pg `create` (the stream delivered what it was meant to) and that `exec_create` (every event up to the last snapshot had reached the reader:
+    the stream is ordered). A lifecycle event (create/start/die/destroy) of a database or unclassifiable image other than the row's own, inside
+    [since_ns, end marker], blocks the row; other neighbours' events are counted and left to the CPU sample. An unparseable line, or an event with no
+    timeNano while `since_ns` is given, makes the evidence incomplete."""
+    bad = 0; marker = False; end = False; own_seen = {}; nb = {}; before = 0; blocked = False; reasons = []
     for l in lines:
         if not l.strip(): continue
         try:
             e = json.loads(l); act = e["Action"]; at = e["Actor"]["Attributes"]; name = at.get("name", "")
         except Exception:
             bad += 1; continue
+        if end_token and name in own_names and act == "exec_create: " + end_token: end = True
         if act not in LIFECYCLE: continue
+        if since_ns is not None:
+            t = e.get("timeNano")
+            if not isinstance(t, int) or isinstance(t, bool): bad += 1; continue
+            if t < since_ns: before += 1; continue
         if name in own_names:
             own_seen[act] = own_seen.get(act, 0) + 1
             if act == "create" and name.endswith("-pg"): marker = True
@@ -222,22 +238,37 @@ def events_classify(lines, own_names, alive, now_s=None):
     if bad: reasons.append("unparseable")
     if not alive: reasons.append("stream_died")
     if not marker: reasons.append("no_marker")
-    return dict(complete=not bad, stream_alive=bool(alive), marker_seen=marker, blocked=blocked, reasons=sorted(set(reasons)), own_events=own_seen, neighbour_events=nb, lines=len(lines))
+    if not end: reasons.append("no_end_marker")
+    return dict(complete=not bad, stream_alive=bool(alive), marker_seen=marker, end_marker_seen=end, blocked=blocked, reasons=sorted(set(reasons)), own_events=own_seen,
+                neighbour_events=nb, events_before_window=before, since_ns=since_ns, lines=len(lines))
 
 
 class EventStream:
-    """`docker events` for container lifecycle, read on a thread for the whole row. Started before the first preflight sample; stopped after the last read."""
+    """`docker events` for container lifecycle, read on a thread for the whole row. Started with `--since` a daemon-clock time read BEFORE the first preflight
+    sample, so the daemon replays anything between that time and the subscription (the asynchronous start cannot lose an event). Stopped only after the end
+    marker has been read."""
     def __init__(self):
         self.lines = []; self.proc = None; self.t = None
 
-    def start(self):
-        self.proc = subprocess.Popen(["docker", "events", "--filter", "type=container", "--format", "{{json .}}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    def start(self, since_s):
+        self.proc = subprocess.Popen(["docker", "events", "--since", str(int(since_s)), "--filter", "type=container", "--format", "{{json .}}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.t = threading.Thread(target=self._read, daemon=True); self.t.start()
 
     def _read(self):
         for l in self.proc.stdout: self.lines.append(l)
 
     def alive(self): return self.proc is not None and self.proc.poll() is None
+
+    def saw(self, token):
+        return any(token in l for l in list(self.lines))
+
+    def await_token(self, token, secs):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            if self.saw(token): return True
+            if not self.alive(): return self.saw(token)
+            time.sleep(0.2)
+        return self.saw(token)
 
     def stop(self):
         alive = self.alive()
@@ -260,16 +291,27 @@ def boot_refusal(state, logs):
 
 
 SUPPORTED = {("idle", 4), ("idle", 16), ("live16", 4), ("live16", 16)}
+SCHEDULE = [("live16", 16, "c"), ("idle", 4, "a"), ("idle", 16, "c"), ("live16", 4, "a"), ("idle", 4, "b"), ("idle", 16, "d"), ("live16", 4, "b"), ("live16", 16, "d")]
 
 
 def validate_row_args(guest, n, rep, flags):
-    """Pure. Reject before anything is created or recorded: an unsupported guest/count (the shared VM bounds a row to 16 held runs), an unknown rep or flag."""
+    """Pure. Reject before anything is created or recorded: an unsupported guest/count (the shared VM bounds a row to 16 held runs), an unknown flag, and any
+    mode/rep/count combination that is not one of three: a scheduled cell (a-d, a (guest, N, rep) of SCHEDULE, no flag), the control (rep x,
+    --control-unpatched) or the dry run (rep y, --dry-run), the last two at any supported guest and N. A control or dry run under a scheduled rep would share that cell's disposition history."""
     try: n = int(n)
     except (TypeError, ValueError): return "N is not an integer: %r" % (n,)
     if (guest, n) not in SUPPORTED: return "unsupported guest/N %s/%s (supported: idle|live16 x 4|16)" % (guest, n)
-    if rep not in ("a", "b", "c", "d", "x", "y", "z"): return "unsupported rep %r" % (rep,)
     unknown = [f for f in flags if f not in ("--dry-run", "--control-unpatched")]
     if unknown: return "unknown flag %s" % unknown
+    if "--dry-run" in flags and "--control-unpatched" in flags: return "--dry-run and --control-unpatched are exclusive"
+    if rep in ("a", "b", "c", "d"):
+        if flags: return "rep %s is a scheduled cell and takes no mode flag (control is rep x, dry run is rep y)" % rep
+        if (guest, n, rep) not in SCHEDULE: return "%s-%d-%s is not a scheduled cell" % (guest, n, rep)
+    elif rep == "x":
+        if list(flags) != ["--control-unpatched"]: return "rep x is the control and needs exactly --control-unpatched"
+    elif rep == "y":
+        if list(flags) != ["--dry-run"]: return "rep y is the dry run and needs exactly --dry-run"
+    else: return "unsupported rep %r" % (rep,)
     return None
 
 
@@ -302,17 +344,18 @@ class Row:
         self.t0 = time.monotonic()
         self.o = dict(guest=guest, n=n, mb=self.mb, rep=rep, dry_run=self.dry, control=self.control, absent=[], abort=None, evidence_unavailable=[], phases=[], phases_done=0)
         self.w_name = "rdpss-%s-%s-w" % (session, inv); self.pg_name = "rdpss-%s-%s-pg" % (session, inv)
-        self.w_id = self.pg_id = None; self.worker_exited = False; self.healthy_seen = False; self.stream = None
+        self.w_id = self.pg_id = None; self.window_ns = None; self.worker_exited = False; self.healthy_seen = False; self.stream = None
         self.pre_deadline = None; self.deadline = None; self.deadline_active = True; self.events = EventStream()
+
+    def _expired(self):
+        return Abort("row_deadline", "retry", "the row deadline passed") if self.deadline is not None else Abort("preflight_expired", "none", "deadline")
 
     def bound(self, timeout):
         """One monotonic deadline for every docker call: the preflight deadline until the memory gate passes, the row deadline after. Raises when it has passed."""
         d = self.deadline if self.deadline is not None else self.pre_deadline
         if d is None or not self.deadline_active: return timeout
         rem = d - time.monotonic()
-        if rem <= 0:
-            if self.deadline is None: raise Abort("preflight_expired", "none", "deadline")
-            raise Abort("row_deadline", "retry", "the row deadline passed")
+        if rem <= 0: raise self._expired()
         return min(timeout, rem)
 
     # ---- docker plumbing; the only raw `docker exec` is here
@@ -320,8 +363,14 @@ class Row:
         self.o["phases"].append(name); self.o["phases_done"] = len(self.o["phases"])
 
     def docker(self, argv, timeout=30, stdin=None):
-        rc, out, err = run(["docker"] + argv, self.bound(timeout), stdin)
-        return rc, out, err
+        """Every docker call of a row. A call that timed out because the deadline clipped it IS the deadline passing (preflight_expired or row_deadline); an ordinary
+        timeout is `exec_timeout`, retryable. Neither reaches `finish` as a bare TimeoutExpired (which would be a permanent `harness_exception`)."""
+        t = self.bound(timeout)
+        try:
+            return run(["docker"] + argv, t, stdin)
+        except subprocess.TimeoutExpired:
+            if t < timeout: raise self._expired()
+            raise Abort("exec_timeout", "retry", "docker %s timed out after %ss" % (" ".join(argv[:2]), int(t)))
 
     def wexec(self, evidence, args, timeout=30, stdin=None):
         if self.worker_exited:
@@ -331,20 +380,24 @@ class Row:
             rc, out, err = self.docker(argv, timeout, stdin)
             if rc == 0: return out
             exc = Abort("exec_failed", "retry", "%s rc=%s %s" % (evidence, rc, err.strip()[:200]))
-        except subprocess.TimeoutExpired:
+        except Abort as e:
+            if e.kind != "exec_timeout": raise                # a passed deadline is not a worker failure
             exc = Abort("exec_timeout", "retry", evidence)
         try: st = self.worker_state()
         except Exception: st = None                      # evidence collection must not replace the original failure `exc`
         if st and (not st["Running"] or st["RestartCount"] > 0 or st["StartedAt"] != self.o.get("started_at_create")):
+            # record the exit FIRST, as the retryable runtime exit; optional evidence (the log) may then only upgrade it, never replace or lose it
             self.worker_exited = True
             self.o["evidence_unavailable"].append(evidence)
-            kind = "worker_exited"
-            logs = self.docker(["logs", "--tail", "30", self.w_name], 20)
-            self.o["worker_logs_tail"] = (logs[1] + logs[2])[-1500:]
-            if not self.healthy_seen and boot_refusal(st, self.o["worker_logs_tail"]):
-                self.set_abort("boot_refused", "stop", "w refused its configuration (exit %s)" % st.get("ExitCode"))
-            else:
-                self.set_abort(kind, "retry", "w not running (exit %s oom %s)" % (st.get("ExitCode"), st.get("OOMKilled")))
+            self.set_abort("worker_exited", "retry", "w not running (exit %s oom %s)" % (st.get("ExitCode"), st.get("OOMKilled")))
+            try:
+                logs = self.docker(["logs", "--tail", "30", self.w_name], 20)
+                self.o["worker_logs_tail"] = (logs[1] + logs[2])[-1500:]
+            except Exception:
+                self.o["worker_logs_tail"] = None; self.o["evidence_unavailable"].append("worker_logs")
+            ab = self.o["abort"]
+            if ab["kind"] == "worker_exited" and not self.healthy_seen and boot_refusal(st, self.o["worker_logs_tail"]):
+                ab.update(kind="boot_refused", msg=("w refused its configuration (exit %s)" % st.get("ExitCode"))[:300], **{"class": "stop"})
             return None
         raise exc
 
@@ -360,8 +413,10 @@ class Row:
     def worker_state(self):
         rc, out, err = self.docker(["inspect", "-f", "{{.State.Running}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.RestartCount}}|{{.State.StartedAt}}", self.w_name], 15)
         if rc != 0: return None
-        a = out.strip().split("|")
-        return dict(Running=a[0] == "true", ExitCode=int(a[1]), OOMKilled=a[2] == "true", RestartCount=int(a[3]), StartedAt=a[4])
+        try:
+            a = out.strip().split("|")
+            return dict(Running=a[0] == "true", ExitCode=int(a[1]), OOMKilled=a[2] == "true", RestartCount=int(a[3]), StartedAt=a[4])
+        except (IndexError, ValueError): return None
 
     def own_ids(self): return {self.w_id, self.pg_id} - {None}
 
@@ -369,8 +424,8 @@ class Row:
     def alone_sample(self):
         own = self.own_ids()
         reads_ok = True
-        rc, out, _ = self.docker(["system", "info", "--format", "{{.SystemTime}}"], 20); now = docker_time(out.strip()); reads_ok &= rc == 0 and now is not None
-        now = now or int(time.time())
+        rc, out, _ = self.docker(["system", "info", "--format", "{{.SystemTime}}"], 20); t_ns = docker_time_ns(out.strip()); reads_ok &= rc == 0 and t_ns is not None
+        now = t_ns // 10**9 if t_ns is not None else int(time.time())
         rc, out, _ = self.docker(["ps", "--no-trunc", "-q"], 20); ids = out.split(); reads_ok &= rc == 0
         ins = {}
         for i in ids:
@@ -385,7 +440,8 @@ class Row:
                 i, p = l.split("\t", 1)
                 try: st[i] = float(p.strip().rstrip("%"))
                 except ValueError: pass
-        return alone_classify(ids, ins, st, now, own, reads_ok)
+        a = alone_classify(ids, ins, st, now, own, reads_ok); a["t_ns"] = t_ns
+        return a
 
     def create(self, kind, name, argv):
         ledger_add(self.rdir, self.inv, "container %s %s" % (name, self.inv))                       # BEFORE the create
@@ -470,11 +526,14 @@ class Row:
         o["alone_pre"] = None
         cutoff = float(os.environ["RDPSS_START_CUTOFF_EPOCH"]) - time.time()
         self.pre_deadline = self.t0 + max(0.0, min(int(os.environ.get("RDPSS_WAIT_S", "600")), cutoff))
-        try: self.events.start()
+        rc, out, _ = self.docker(["system", "info", "--format", "{{.SystemTime}}"], 20); t0 = docker_time_ns(out.strip())
+        if rc != 0 or t0 is None: raise Abort("setup_failed", "retry", "docker time unreadable before the event stream")
+        o["events_since_s"] = t0 // 10**9 - 1                # the replay start: before the first preflight sample, so the attach delay loses nothing
+        try: self.events.start(o["events_since_s"])
         except OSError as e: raise Abort("setup_failed", "retry", "docker events: %s" % e)
         # preflight with pg created (its meminfo is the VM's): wait until MemAvailable clears the gate
         while True:
-            self.o["alone_pre"] = self.preflight()
+            self.o["alone_pre"] = self.preflight(); self.window_ns = self.o["alone_pre"]["t_ns"]     # the row's window opens at the PASSING sample, not at the stream start
             self.pg_id = self.create("pg", self.pg_name, ["--network", "none", "--memory=%dm" % PG_MIB, "--memory-swap=%dm" % PG_MIB, "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=cleat", self.c["pg_image_id"],
                                                           "postgres", "-c", "listen_addresses=127.0.0.1", "-c", "max_connections=200"])
             if not self.poll(lambda: self.docker(["exec", self.pg_name, "pg_isready", "-h", "127.0.0.1"], 10)[0] == 0, 60, 1): raise Abort("pg_not_ready", "retry")
@@ -503,8 +562,10 @@ class Row:
         self.healthy_seen = True
         cmd = self.wexec("cmdline", ["cat", "/proc/1/cmdline"]) or ""
         o["cmdline"] = cmd.split("\0")[:-1] if cmd.endswith("\0") else cmd.split("\0")
-        o["worker_sha256_row"] = (self.wexec("exe_sha", ["sha256sum", "/proc/1/exe"]) or " ").split()[0]
+        sha = (self.wexec("exe_sha", ["sha256sum", "/proc/1/exe"]) or "").split()
+        o["worker_sha256_row"] = sha[0] if sha else None
         o["uname_m"] = (self.wexec("uname", ["uname", "-m"]) or "").strip()
+        if self.worker_exited: return                    # the worker went between the health poll and these reads: the abort is recorded, nothing here is evidence
         self.phase("create_w")
         self.phase("health")
         # 3. deploy
@@ -562,8 +623,13 @@ class Row:
         self.phase("held")
         # 9. alone_post
         o["alone_post"] = self.alone_sample(); self.phase("alone_post")
+        # the end marker: an exec in this row's own pg, AFTER the last snapshot. Its event reaching the reader means every earlier event did (the stream is ordered);
+        # a live process alone proves nothing about what it has delivered
+        token = "rdpss-end-" + self.inv
+        self.pexec(["echo", token])
+        self.events.await_token("exec_create: echo " + token, 20)
         alive = self.events.stop()
-        o["alone_events"] = events_classify(self.events.lines, {self.w_name, self.pg_name}, alive)
+        o["alone_events"] = events_classify(self.events.lines, {self.w_name, self.pg_name}, alive, self.window_ns, "echo " + token)
         self.phase("marker")
         # 11. final
         if not self.worker_exited:
@@ -601,13 +667,17 @@ class Row:
             elif isinstance(exc, KeyboardInterrupt): kind, cls = "interrupted", "retry"
             else: kind, cls = "harness_exception", "stop"
             self.set_abort(kind, cls, str(exc))
-        self.deadline_active = False; self.events.stop()   # evidence collection below is not bound by the row deadline
+        self.deadline_active = False
+        try: self.events.stop()                            # evidence collection below is not bound by the row deadline, and may not raise
+        except Exception: pass
         o["utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         o.update({k: self.c[k] for k in ("built_sha", "worker_sha256", "wasm_sha256", "wasm_unpatched_sha256", "go_image_id", "go_image_repodigest", "pg_image_id", "L_MIB", "SOFT_MIB", "ROW_LIMIT_MIB", "toolchain")})
         o["WORKER_ARGS_hash"] = None
         reasons = usable(o, self.c)
         cls = classify(o, reasons)
-        o["worker_logs_tail"] = o.get("worker_logs_tail") or (self.docker(["logs", "--tail", "15", self.w_name], 20)[1][-800:] if (cls != "usable" and self.w_id) else None)
+        if not o.get("worker_logs_tail") and cls != "usable" and self.w_id:
+            try: o["worker_logs_tail"] = self.docker(["logs", "--tail", "15", self.w_name], 20)[1][-800:]
+            except Exception: o["worker_logs_tail"] = None
         return reasons, cls
 
 
@@ -675,9 +745,6 @@ def cmd_row(rdir, guest, n, rep, inv, flags):
     return 0 if cls == "usable" else 1
 
 
-SCHEDULE = [("live16", 16, "c"), ("idle", 4, "a"), ("idle", 16, "c"), ("live16", 4, "a"), ("idle", 4, "b"), ("idle", 16, "d"), ("live16", 4, "b"), ("live16", 16, "d")]
-
-
 def cmd_rows(rdir, inv):
     camp = json.load(open(os.path.join(rdir, "campaign.json"))); camp["WORKER_ARGS"] = WORKER_ARGS
     here = os.path.dirname(os.path.abspath(__file__))
@@ -710,8 +777,22 @@ def cmd_rows(rdir, inv):
     return 0
 
 
+def proc_id(pid):
+    """`pid|start time`: a recycled pid does not match it. run.sh's lock reads the same form."""
+    rc, out, _ = run(["ps", "-o", "lstart=", "-p", str(pid)], 10)
+    return "%d|%s" % (pid, out.strip())
+
+
+def register_self():
+    """Record this process in the lock's `kids` file, so a killed shell cannot make a live scheduler or row look stale."""
+    k = os.environ.get("RDPSS_LOCK_KIDS")
+    if k and os.path.isdir(os.path.dirname(k)):
+        with open(k, "a") as f: f.write(proc_id(os.getpid()) + "\n")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
+    if cmd in ("row", "rows"): register_self()
     if cmd == "cleanup":
         sys.exit(cleanup(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None, sys.argv[4:] or None))
     if cmd == "campaign":

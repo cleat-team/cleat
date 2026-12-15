@@ -9,7 +9,6 @@ GUESTS = ("idle", "live16")
 SCHED = {4: ("a", "b"), 16: ("c", "d")}
 T2_MIB = 4.0
 BASELINE_FINDING_MIB = 16.0
-ENGINE_BASE_NOTE = "engine-process baseline: see #5025's rows"
 
 
 def unmeasured(msg):
@@ -26,7 +25,7 @@ def select(rows):
     for g in GUESTS:
         for n, reps in sorted(SCHED.items()):
             for rep in reps:
-                cand = [r for r in rows if r["guest"] == g and r["n"] == n and r["rep"] == rep and not r.get("control")]
+                cand = [r for r in rows if r["guest"] == g and r["n"] == n and r["rep"] == rep and not r.get("control") and not r.get("dry_run")]
                 if not cand: unmeasured("no usable %s n=%d rep %s" % (g, n, rep))
                 sel[(g, n, rep)] = cand[0]; unused.extend(cand[1:])
     return sel, unused
@@ -103,7 +102,7 @@ def main(argv):
         if lines: print("\n".join(lines))
         if any(l.startswith("REJUDGED") for l in lines):
             unmeasured("a recorded row's class changed under this judge.py")
-        sel, unused = select([r for r in rows if not r.get("dry_run") or r["rep"] in "abcd"])
+        sel, unused = select([r for r in rows if not r.get("dry_run")])
         for g in GUESTS:
             for n, reps in sorted(SCHED.items()): print("selected %s n=%d: %s" % (g, n, " ".join(reps)))
         out, rc = analyse(sel, camp["SOFT_MIB"])
@@ -180,6 +179,9 @@ def selftest():
     for r in rows:
         if r["guest"] == "idle" and r["n"] == 4 and r["rep"] == "a": r["pss_held_kb"] = None
     t, rc = run(rows); check("12 a None Pss is UNMEASURED, no TypeError", rc == 2)
+    rows = mk(); flip = dict(synth("idle", 4, "a", 5.0, 100.0, 5.0, 4.75), dry_run=True); rows.insert(0, flip)     # a dry run entered under a scheduled rep is never scored
+    sel, _ = select(rows)
+    check("13 a dry-run row under a scheduled rep is not selected", not sel[("idle", 4, "a")].get("dry_run") and run(rows)[1] == 0)
     t, rc = run(mk(live=(18.0, 21.5)))
     check("slope divisor: a /11 mutation would change 3.50", "gap 3.50 MiB" in t)
     print("self-test:", "FAIL " + ",".join(fails) if fails else "all passed")
