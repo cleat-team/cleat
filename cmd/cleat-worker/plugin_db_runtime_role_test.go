@@ -87,6 +87,12 @@ func TestCheckPluginRuntimeRole(t *testing.T) {
 		// Ownership reached only by SET ROLE (INHERIT FALSE, SET TRUE) is still ownership: the runtime login could assume it and rewrite the table's policies.
 		{"SET-only member of a table owner", member + "; CREATE ROLE p4879_setown NOLOGIN; CREATE TABLE public.p4879_setowned (a int); ALTER TABLE public.p4879_setowned OWNER TO p4879_setown; GRANT p4879_setown TO " + app + " WITH INHERIT FALSE, SET TRUE",
 			"DROP TABLE public.p4879_setowned; DROP ROLE p4879_setown; " + unmember, false, roles, "public", "owns public.p4879_setowned", false},
+		// A role the login can SET to that INHERITs the owner without being able to SET it: both direct predicates are false for the login itself.
+		{"mixed chain to a table owner", member + "; CREATE ROLE p4879_mid NOLOGIN; CREATE ROLE p4879_chown NOLOGIN; CREATE TABLE public.p4879_chowned (a int); ALTER TABLE public.p4879_chowned OWNER TO p4879_chown; GRANT p4879_chown TO p4879_mid WITH INHERIT TRUE, SET FALSE; GRANT p4879_mid TO " + app + " WITH INHERIT FALSE, SET TRUE",
+			"DROP TABLE public.p4879_chowned; DROP ROLE p4879_mid; DROP ROLE p4879_chown; " + unmember, false, roles, "public", "owns public.p4879_chowned", false},
+		// ADMIN OPTION alone on an owner role: the login could grant itself the membership.
+		{"ADMIN OPTION on a table owner", member + "; CREATE ROLE p4879_admown NOLOGIN; CREATE TABLE public.p4879_admowned (a int); ALTER TABLE public.p4879_admowned OWNER TO p4879_admown; GRANT p4879_admown TO " + app + " WITH ADMIN TRUE, INHERIT FALSE, SET FALSE",
+			"DROP TABLE public.p4879_admowned; DROP ROLE p4879_admown; " + unmember, false, roles, "public", "owns public.p4879_admowned", false},
 		{"search_path not pinned", member, unmember, false, roles, "public", `search_path is "$user", public`, true},
 		// A role-level setting loses to the URL's pin, which is why the worker always appends it.
 		{"role search_path loses to the pin", member + "; ALTER ROLE " + app + " SET search_path = elsewhere", unmember + "; ALTER ROLE " + app + " RESET search_path", false, roles, "public", "", false},

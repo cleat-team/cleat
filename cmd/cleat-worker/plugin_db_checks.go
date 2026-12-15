@@ -155,7 +155,13 @@ WITH objs(label, owner) AS (
   UNION ALL
   SELECT n.nspname::text || '.' || p.proname::text || '()', p.proowner FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname IN ('cleat'::name, 'admin'::name, $1::name))
-SELECT label FROM objs WHERE pg_has_role(current_user, owner, 'USAGE') OR pg_has_role(current_user, owner, 'SET') ORDER BY 1 LIMIT 10`, schema)
+SELECT label FROM objs WHERE EXISTS (
+  -- every role the login can act as: itself, and each role it can SET ROLE to
+  SELECT 1 FROM pg_roles x
+   WHERE (x.rolname = current_user OR pg_has_role(current_user, x.oid, 'SET'))
+     AND (pg_has_role(x.oid, owner, 'USAGE') OR pg_has_role(x.oid, owner, 'SET')
+          -- ADMIN OPTION alone lets x grant itself the owner with SET or INHERIT
+          OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = x.oid AND m.roleid = owner AND m.admin_option))) ORDER BY 1 LIMIT 10`, schema)
 	if err != nil {
 		return pluginDatabaseStageError(target, "runtime role check", err)
 	}

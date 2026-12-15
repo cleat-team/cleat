@@ -945,9 +945,15 @@ after initialisation refuses to start. With `--migrate-db` set alongside
 the engine database on every boot, and in a sharded deployment every shard's
 login needs the same, because each shard is probed.
 
+**PostgreSQL 16 or later.** The plugin database's cluster must be PostgreSQL 16
+or later whatever `--schema` is, because the role checks use its role-membership
+semantics. An older cluster is refused: the worker reports "a separate plugin
+database needs PostgreSQL 16 or later", and the bootstrap reports the same
+requirement as a `version` precondition failure.
+
 **Owner prerequisites.** The `--plugin-migrate-db` login must be a role other
 than `cleat_app` that can `SET ROLE cleat_sweep`. With `--schema public` (the
-default) it must own the plugin database (PostgreSQL 16 or later), because
+default) it must own the plugin database, because
 `public` belongs to `pg_database_owner`. With a custom `--schema`, owning that
 schema and every object in it is enough, though a direct `CREATE` on the
 database granted to `cleat_app` can then only be revoked by the database owner.
