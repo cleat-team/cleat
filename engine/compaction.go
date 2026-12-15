@@ -116,6 +116,9 @@ const (
 // window, so that case costs one window, not a lost compaction.
 // Wrap ONLY a refusal decided from the data. A load, store, context or marshal
 // failure is transient and must never carry this.
+//
+// A third case (cleat#5050): a pass DEFERRED because it would front-truncate a run whose history still starts with a carried wait-deadline seed that has
+// an undecided entry. It writes nothing, and ends on its own once the run's recorded history passes the carried wait.
 var ErrCompactionRefused = errors.New("compaction refused")
 
 var eventTypeToCode = map[EventType]int{
@@ -505,6 +508,19 @@ func CompactWorkflowHistory(ctx context.Context, store WorkflowStore, workflowID
 	if err != nil {
 		// Not compacting is always safe; compacting wrongly is not.
 		return err
+	}
+
+	// cleat#5050. This pass would front-truncate, and the run's history still starts with a carried wait-deadline seed that has an undecided entry.
+	// Truncating now would drop the seed before the wait it is for has made its first claim, and a truncated state cannot be replayed to reach that
+	// claim (validateReplayStepDensity). The deferral ends on its own: once the run's recorded history holds more than path_len visible records, the
+	// claim that decides the entry exists, and the next pass truncates exactly as for any run. The check sits before anything is written, so a deferred
+	// pass writes nothing.
+	if truncatedCompactedEvents(cs) > truncatedCompactedEvents(prev) {
+		if pathLen, visible, undecided := undecidedCarry(prev, events); undecided {
+			return fmt.Errorf("compact: workflow %s: truncation deferred: its history starts with a carried wait-deadline seed (cleat#5050) "+
+				"whose wait has not made its first claim yet (%d visible records recorded, the wait is at %d); this is expected and ends "+
+				"when the run passes that point: %w", workflowID, visible, pathLen, ErrCompactionRefused)
+		}
 	}
 
 	// json.Marshal cannot fail for CompactionState's current field types (ints,
@@ -1083,4 +1099,48 @@ func buildFullHistoryFromCompaction(tail []EventRecord, cs *CompactionState) []E
 	full = append(full, tail...)
 
 	return full
+}
+
+// undecidedCarry reports whether this run's carry seed still has an entry no recorded claim has decided (cleat#5050). The seed is prev.Events[0] when the
+// run was compacted before and that state was never truncated, or events[0] when it was not compacted before. visible counts the run's recorded visible
+// records: prev's non-admin_action events, plus every loaded row that is not an operator audit row. An entry is decided once visible > its path_len,
+// because only the claim at visible index path_len can take it. Pure.
+func undecidedCarry(prev *CompactionState, events []EventRecord) (maxPathLen, visible int, undecided bool) {
+	var request string
+	var found bool
+	if prev != nil {
+		if prev.Summary != nil && prev.Summary.TruncatedCount > 0 {
+			return 0, 0, false // an older build's truncation dropped any seed: nothing left to protect
+		}
+		if len(prev.Events) > 0 && prev.Events[0].Type == eventTypeToCode[EventTypeAdminAction] && isCarrySeed(EventTypeAdminAction, prev.Events[0].Request) {
+			request, found = prev.Events[0].Request, true
+		}
+	} else if len(events) > 0 && isCarrySeed(events[0].EventType, events[0].Request) {
+		request, found = events[0].Request, true
+	}
+	if !found {
+		return 0, 0, false
+	}
+	waits, ok := parseWaitDeadlineCarry(request)
+	if !ok {
+		return 0, 0, false
+	}
+	for _, w := range waits {
+		if w.PathLen > maxPathLen {
+			maxPathLen = w.PathLen
+		}
+	}
+	if prev != nil {
+		for _, ce := range prev.Events {
+			if ce.Type != eventTypeToCode[EventTypeAdminAction] {
+				visible++
+			}
+		}
+	}
+	for i := range events {
+		if !isOperatorAuditRow(&events[i]) {
+			visible++
+		}
+	}
+	return maxPathLen, visible, visible <= maxPathLen
 }

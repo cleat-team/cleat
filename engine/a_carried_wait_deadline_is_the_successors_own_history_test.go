@@ -1,0 +1,170 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+)
+
+// cleat#5050, on every dialect. The carried deadline is written into the SUCCESSOR's own history by the store's ContinueAsNew, in the transaction that
+// creates it, so a successor that starts long after its predecessor's history is gone still has it, and compaction does not truncate it away before the
+// wait it is for has made its first claim.
+
+func carryTestOwed(deadline int64, pathLen int) string {
+	e := waitTestEntry(deadline)
+	e.PathLen = pathLen
+	b, _ := json.Marshal(waitDeadlineCarry{V: 1, Waits: []carriedWait{e}})
+	return string(b)
+}
+
+func claimedPredecessor(t *testing.T, store WorkflowStore, name string) *WorkflowInstance {
+	t.Helper()
+	deployAndStart(t, store, name)
+	wf, err := store.ClaimWorkflow(context.Background(), "worker-1")
+	if err != nil || wf == nil {
+		t.Fatalf("ClaimWorkflow: wf=%v err=%v", wf, err)
+	}
+	return wf
+}
+
+func TestACarriedWaitDeadlineIsTheSuccessorsOwnHistory(t *testing.T) {
+	const D = int64(1_900_000_000_000)
+	for _, backend := range registeredBackends {
+		backend := backend
+		t.Run(backend.Name(), func(t *testing.T) {
+			store, teardown := backend.Setup(t)
+			defer teardown()
+			truncateAll(t, store)
+			ctx := context.Background()
+
+			// Steps 1-2: the event cap's continuation hands its owed list to the successor's step 0.
+			wf := claimedPredecessor(t, store, "carry-seed")
+			owed := carryTestOwed(D, 0)
+			newEvents := []EventRecord{
+				{Step: 0, EventType: EventTypePluginCall, PluginName: "webhook-ingest", PluginFunc: "await_webhook", PluginInput: "{}", PluginOutput: `{"found":false}`, WaitDeadlineMs: 0},
+				{Step: 1, EventType: EventTypeContinueAsNew, NewInput: `{}`, WaitDeadlinesOwed: owed},
+			}
+			next, err := store.ContinueAsNew(ctx, wf.ID, "worker-1", wf.Generation, "carry-seed", 1, json.RawMessage(`{}`), newEvents, "", nil, 0)
+			if err != nil {
+				t.Fatalf("ContinueAsNew: %v", err)
+			}
+			hist, err := store.LoadEventHistory(ctx, next)
+			if err != nil {
+				t.Fatalf("LoadEventHistory(successor): %v", err)
+			}
+			if len(hist) != 1 || hist[0].Step != 0 || hist[0].EventType != EventTypeAdminAction {
+				t.Fatalf("the successor's history = %+v, want exactly the seed row at step 0", hist)
+			}
+			waits := carriedWaitsFrom(hist)
+			if len(waits) != 1 || waits[0].DeadlineMs != D || waits[0].Function != "await_webhook" {
+				t.Fatalf("the seed read back from the store = %+v, want the owed entry with deadline %d", waits, D)
+			}
+			if err := store.VerifyWorkflowEvents(ctx, next); err != nil {
+				t.Fatalf("the successor's chain does not verify: %v", err)
+			}
+			// The predecessor's own continue_as_new record carries the owed list through the payload round trip.
+			pred, err := store.LoadEventHistory(ctx, wf.ID)
+			if err != nil || len(pred) != 2 || pred[1].WaitDeadlinesOwed != owed {
+				t.Fatalf("predecessor history = %+v err=%v, want the continue_as_new to keep WaitDeadlinesOwed", pred, err)
+			}
+
+			// Step 3: the crash window. The continuation was persisted by an earlier attempt, so it is in the history the worker loaded and
+			// not in the segment's new events; the record reaches the seed builder through the context, with no read.
+			truncateAll(t, store) // the next claim must be a fresh predecessor, not the ready successor above
+			wf = claimedPredecessor(t, store, "carry-crash")
+			cont := EventRecord{Step: 0, EventType: EventTypeContinueAsNew, NewInput: `{}`, WaitDeadlinesOwed: owed}
+			if err := store.AppendEventHistory(ctx, wf.ID, cont); err != nil {
+				t.Fatalf("AppendEventHistory(continuation): %v", err)
+			}
+			loaded, err := store.LoadEventHistory(ctx, wf.ID)
+			if err != nil || len(loaded) != 1 {
+				t.Fatalf("loaded %d rows err=%v", len(loaded), err)
+			}
+			next2, err := store.ContinueAsNew(WithContinuationRecordFrom(ctx, loaded), wf.ID, "worker-1", wf.Generation, "carry-crash", 1, json.RawMessage(`{}`), nil, "", nil, 0)
+			if err != nil {
+				t.Fatalf("ContinueAsNew (crash window): %v", err)
+			}
+			if h, _ := store.LoadEventHistory(ctx, next2); carriedWaitsFrom(h) == nil {
+				t.Fatalf("the crash-window successor has no seed: %+v", h)
+			}
+
+			// Step 4: an explicit continuation owes nothing, and its successor starts with an EMPTY history.
+			truncateAll(t, store)
+			wf = claimedPredecessor(t, store, "carry-explicit")
+			explicit := []EventRecord{{Step: 0, EventType: EventTypeContinueAsNew, NewInput: `{}`}}
+			next3, err := store.ContinueAsNew(ctx, wf.ID, "worker-1", wf.Generation, "carry-explicit", 1, json.RawMessage(`{}`), explicit, "", nil, 0)
+			if err != nil {
+				t.Fatalf("ContinueAsNew (explicit): %v", err)
+			}
+			if h, _ := store.LoadEventHistory(ctx, next3); len(h) != 0 {
+				t.Fatalf("an explicit continuation's successor has %d rows before it ran: %+v", len(h), h)
+			}
+
+		})
+	}
+}
+
+// Step 7 and T12c: a seeded state is not front-truncated while an entry is undecided, a deferred pass writes nothing, and the deferral ends once the
+// recorded history passes the carried wait.
+func TestACompactionDefersTruncatingASeedUntilItsWaitHasClaimed(t *testing.T) {
+	const D = int64(1_900_000_000_000)
+	for _, backend := range registeredBackends {
+		backend := backend
+		t.Run(backend.Name(), func(t *testing.T) {
+			store, teardown := backend.Setup(t)
+			defer teardown()
+			truncateAll(t, store)
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+			defer cancel()
+
+			wf := claimedPredecessor(t, store, "carry-defer")
+			const threshold = 10
+			n := DefaultMaxCompactedEvents + 20
+			pathLen := n + 50 // the wait's claim is not recorded yet
+			next, err := store.ContinueAsNew(ctx, wf.ID, "worker-1", wf.Generation, "carry-defer", 1, json.RawMessage(`{}`),
+				[]EventRecord{{Step: 0, EventType: EventTypeContinueAsNew, NewInput: `{}`, WaitDeadlinesOwed: carryTestOwed(D, pathLen)}}, "", nil, 0)
+			if err != nil {
+				t.Fatalf("ContinueAsNew: %v", err)
+			}
+			rows := chainEventMix(n + 200)
+			for i := range rows {
+				rows[i].Step++ // step 0 is the seed
+			}
+			appendRange := func(from, to int) {
+				t.Helper()
+				for i := from; i < to; i += 500 {
+					end := min(i+500, to)
+					if err := store.AppendEventHistoryBatch(ctx, next, rows[i:end]); err != nil {
+						t.Fatalf("append rows %d..%d: %v", i, end-1, err)
+					}
+				}
+			}
+			appendRange(0, n)
+
+			before, _ := store.LoadEventHistory(ctx, next)
+			err = CompactWorkflowHistory(ctx, store, next, threshold, nil)
+			if !errors.Is(err, ErrCompactionRefused) {
+				t.Fatalf("a pass that would truncate an undecided seed returned %v, want ErrCompactionRefused (a deferral)", err)
+			}
+			after, _ := store.LoadEventHistory(ctx, next)
+			cs, _ := store.LoadCompactionState(ctx, next)
+			if cs != nil || len(after) != len(before) || after[0].EventType != EventTypeAdminAction {
+				t.Fatalf("a deferred pass wrote something: state=%v rows %d -> %d, first row %v", cs != nil, len(before), len(after), after[0].EventType)
+			}
+
+			// Past the wait's claim: the entry is decided, and the same pass truncates as it does for any run.
+			appendRange(n, n+200)
+			if err := CompactWorkflowHistory(ctx, store, next, threshold, nil); err != nil {
+				t.Fatalf("a pass over a decided seed: %v", err)
+			}
+			cs, err = store.LoadCompactionState(ctx, next)
+			if err != nil || cs == nil || truncatedCompactedEvents(cs) == 0 {
+				t.Fatalf("the deferral did not lift: state=%v err=%v (want a truncating compaction)", cs, err)
+			}
+			_ = fmt.Sprint
+		})
+	}
+}
