@@ -901,8 +901,8 @@ func TestPostgresStore_ListWorkflowDefs_All(t *testing.T) {
 		{
 			match: "SELECT name, version, abi_version",
 			data: [][]driver.Value{
-				{"wf-a", int64(2), int64(1), int64(0), []byte(`{}`), createdAt, nil, false, nil, false, "auth", "default"},
-				{"wf-a", int64(1), int64(1), int64(0), []byte(`{"p":"1.0"}`), createdAt, createdAt, true, nil, false, "auth"},
+				{"wf-a", int64(2), int64(1), int64(0), []byte(`{}`), createdAt, nil, false, nil, false, "auth", "gpu"},
+				{"wf-a", int64(1), int64(1), int64(0), []byte(`{"p":"1.0"}`), createdAt, createdAt, true, nil, false, "auth", "high-memory"},
 			},
 		},
 	}, nil)
@@ -921,6 +921,9 @@ func TestPostgresStore_ListWorkflowDefs_All(t *testing.T) {
 	}
 	if !defs[1].Disabled() {
 		t.Error("expected second def to be deprecated")
+	}
+	if defs[0].TaskQueue != "gpu" || defs[1].TaskQueue != "high-memory" {
+		t.Errorf("task queues = %q, %q; want gpu, high-memory", defs[0].TaskQueue, defs[1].TaskQueue)
 	}
 }
 
