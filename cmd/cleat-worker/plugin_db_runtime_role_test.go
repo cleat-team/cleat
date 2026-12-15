@@ -82,7 +82,7 @@ func TestCheckPluginRuntimeRole(t *testing.T) {
 		{"sweep role absent, serving", member, unmember, false, runtimeRoles{app, sweep + "_nope"}, "public", "does not exist on the plugin database's cluster", false},
 		{"sweep role absent, migrating", member, unmember, true, runtimeRoles{app, sweep + "_nope"}, "public", "", false},
 		{"BYPASSRLS", member + "; ALTER ROLE " + app + " BYPASSRLS", unmember + "; ALTER ROLE " + app + " NOBYPASSRLS", false, roles, "public", "has BYPASSRLS", false},
-		{"owns the database", member + "; ALTER DATABASE " + name + " OWNER TO " + app, "ALTER DATABASE " + name + " OWNER TO postgres; " + unmember, false, roles, "public", "owns the plugin database", false},
+		{"owns the database", member + "; ALTER DATABASE " + name + " OWNER TO " + app, "ALTER DATABASE " + name + " OWNER TO CURRENT_USER; " + unmember, false, roles, "public", "owns the plugin database", false},
 		{"owns a schema object", member + "; CREATE SCHEMA p4879w AUTHORIZATION " + app, "DROP SCHEMA p4879w; " + unmember, false, roles, "p4879w", "owns schema p4879w", false},
 		// Ownership reached only by SET ROLE (INHERIT FALSE, SET TRUE) is still ownership: the runtime login could assume it and rewrite the table's policies.
 		{"SET-only member of a table owner", member + "; CREATE ROLE p4879_setown NOLOGIN; CREATE TABLE public.p4879_setowned (a int); ALTER TABLE public.p4879_setowned OWNER TO p4879_setown; GRANT p4879_setown TO " + app + " WITH INHERIT FALSE, SET TRUE",

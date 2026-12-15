@@ -38,6 +38,7 @@ type pluginDBFixture struct {
 	other  string
 	mid    string
 	setonl string
+	dbown  string // NOLOGIN role without CREATE on the database, for "owner lacks CREATE"
 	pass   string
 	owndb  *sql.DB // logged in as owner
 }
@@ -98,6 +99,7 @@ func newPluginDBFixture(t *testing.T) *pluginDBFixture {
 	f.other = "cleat4879s3_other_" + tag
 	f.mid = "cleat4879s3_mid_" + tag
 	f.setonl = "cleat4879s3_setonly_" + tag
+	f.dbown = "cleat4879s3_dbown_" + tag
 
 	adminDSN, _ := pluginTestPostgresDSN(t)
 	roleAdmin, err := sql.Open("postgres", adminDSN)
@@ -108,7 +110,7 @@ func newPluginDBFixture(t *testing.T) *pluginDBFixture {
 	if err := roleAdmin.Ping(); err != nil {
 		t.Fatalf("configured postgres unreachable: %v", err)
 	}
-	all := []string{f.roles.App, f.roles.Sweep, f.owner, f.other, f.mid, f.setonl}
+	all := []string{f.roles.App, f.roles.Sweep, f.owner, f.other, f.mid, f.setonl, f.dbown}
 	// Registered BEFORE the database, so it runs AFTER the database is dropped.
 	t.Cleanup(func() {
 		for _, r := range all {
@@ -124,6 +126,9 @@ func newPluginDBFixture(t *testing.T) *pluginDBFixture {
 	}
 	if _, err := roleAdmin.Exec("CREATE ROLE " + f.roles.Sweep + " NOLOGIN"); err != nil {
 		t.Fatalf("create sweep role: %v", err)
+	}
+	if _, err := roleAdmin.Exec("CREATE ROLE " + f.dbown + " NOLOGIN"); err != nil {
+		t.Fatalf("create database-owner role: %v", err)
 	}
 	for _, q := range []string{
 		"ALTER ROLE " + f.roles.App + " NOINHERIT",
@@ -264,7 +269,7 @@ func TestPluginDatabaseBootstrapIsAtomic(t *testing.T) {
 	}
 
 	// 5. A rerun by a schema owner without database CREATE (settles the B0 guard's premise).
-	f.exec("ALTER DATABASE " + f.dbName + " OWNER TO " + "postgres")
+	f.exec("ALTER DATABASE " + f.dbName + " OWNER TO " + f.dbown)
 	if f.scalarBool(`SELECT has_database_privilege($1, current_database(), 'CREATE')`, f.owner) {
 		t.Fatalf("precondition: the owner still has database CREATE")
 	}
@@ -347,7 +352,7 @@ func TestPluginDatabaseBootstrapReconcilesDirectRuntimeGrants(t *testing.T) {
 		g := newPluginDBFixture(t)
 		const schema = "p4879r"
 		g.runOK(schema)
-		g.exec("ALTER DATABASE " + g.dbName + " OWNER TO postgres")
+		g.exec("ALTER DATABASE " + g.dbName + " OWNER TO " + g.dbown)
 		g.exec("GRANT CREATE ON DATABASE " + g.dbName + " TO " + g.roles.App)
 		g.exec("GRANT CREATE ON SCHEMA " + schema + " TO " + g.roles.App)
 		if g.scalarBool(`SELECT has_database_privilege($1, current_database(), 'CREATE')`, g.owner) {
@@ -368,11 +373,11 @@ func TestPluginDatabaseBootstrapReconcilesDirectRuntimeGrants(t *testing.T) {
 		if !errors.As(err, &be) || be.Step != "runtime-privileges" || !errors.As(err, &rpe) {
 			t.Fatalf("want runtime-privileges refusal, got %v", err)
 		}
-		if len(rpe.Findings) != 1 || rpe.Findings[0].Kind != "database" || !rpe.Findings[0].Direct || rpe.Findings[0].ObjectOwner != "postgres" {
+		if len(rpe.Findings) != 1 || rpe.Findings[0].Kind != "database" || !rpe.Findings[0].Direct || rpe.Findings[0].ObjectOwner != g.dbown {
 			t.Fatalf("findings: %+v", rpe.Findings)
 		}
 		msg := rpe.Error()
-		if !strings.Contains(msg, "the database owner postgres") || strings.Contains(msg, "revoked by --migrate-only") {
+		if !strings.Contains(msg, "the database owner "+g.dbown) || strings.Contains(msg, "revoked by --migrate-only") {
 			t.Errorf("remedy text: %s", msg)
 		}
 		if !g.scalarBool(`SELECT has_schema_privilege($1, $2, 'CREATE')`, g.roles.App, schema) {
@@ -527,7 +532,7 @@ func TestPluginDatabasePreconditions(t *testing.T) {
 		{name: "owner is app", setup: func(f *pluginDBFixture) { f.exec("GRANT " + f.roles.App + " TO " + f.owner) }, as: func(f *pluginDBFixture) string { return f.roles.App }, check: "owner", text: "distinct owner"},
 		{name: "owner cannot SET sweep", setup: func(f *pluginDBFixture) { f.exec("REVOKE " + f.roles.Sweep + " FROM " + f.owner) },
 			check: "owner-sweep", text: "eventtriggers"},
-		{name: "owner lacks CREATE", setup: func(f *pluginDBFixture) { f.exec("ALTER DATABASE " + f.dbName + " OWNER TO postgres") },
+		{name: "owner lacks CREATE", setup: func(f *pluginDBFixture) { f.exec("ALTER DATABASE " + f.dbName + " OWNER TO " + f.dbown) },
 			check: "owner-create", text: "PostgreSQL 16 or later"},
 		{name: "foreign-owned object", setup: func(f *pluginDBFixture) {
 			f.exec("GRANT CREATE ON SCHEMA public TO " + f.other)
