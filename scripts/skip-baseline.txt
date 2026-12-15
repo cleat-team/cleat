@@ -310,6 +310,8 @@ engine	TestReapStaleInstancesPinsAFractionalReclaimTimeoutOnMSSQL	2
 engine	TestReapStaleInstancesPinsAFractionalReclaimTimeoutOnMySQL	2
 engine	TestRustAllHostCallsCompiles	2
 engine	TestRustDeferSegmentRunsOnlyTheDefers	1
+engine	TestRustDeferSuspensionRule	1
+engine	TestRustDeferSuspensionRuleTermination	1
 engine	TestRustWorkflowCancelOrder	1
 engine	TestRustWorkflowCompensation	1
 engine	TestRustWorkflowDefersRun	1

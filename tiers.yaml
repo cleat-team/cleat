@@ -179,6 +179,9 @@ tier1:
     - "^TestRustAWaitForEventInterruptedTwiceStillEndsAtItsOriginalDeadline$"
     - "^TestRustAWaitForEventHostFailureReadsAsItDidBefore$"
     - "^TestRustAWaitWhoseUpdatesAreDispatchedElsewhereKeepsTheOldBehaviour$"
+    # tier 2 -- rust. cleat#4183: a Rust guest's own defer drain stops at a suspending body (ABI.md 2.10c). Builds examples/rust-workflow like the entries
+    # above, and would skip in the tier-1 gate (no cargo there), where a skip is a failure. The guard requires an entry for any test that reaches buildRustWasm.
+    - "^TestRustDeferSuspensionRule(Termination)?$"
     # tier 2 -- rust. The other side of 3.88's threshold: a policy too long to hold a
     # worker for must suspend rather than reach the host loop. Same toolchain dependency
     # as the entry above -- both build examples/rust-workflow.
