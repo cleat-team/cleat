@@ -1,0 +1,41 @@
+cleat#3552: design the tenant provisioning API — create tenants on demand and act for many tenants (round 12)
+
+**Scope, first line: one design note, `docs/design/tenant-provisioning-api.md`. No code.**
+
+## Why this task exists
+
+Owner decision D44 (2026-10-28): each clew org becomes its own cleat tenant. clew-service must create tenants on demand and act on behalf of many tenants. cleat supports neither well today: a tenant is created only by `cleat-worker --create-tenant --org` on PostgreSQL; there is no API route or `cleatctl` command; tenant API keys (`cleat_sk_`) each resolve to one tenant; operator keys are the only cross-tenant credential; `backendkit.Client` holds one API key and one tenant. The 2026-09-15 decision stands: a grouping grants visibility, never access.
+
+The previous run (`cleat-3552-tenant-api-design-11`; artifacts under `task_state/cleat-3552-tenant-api-design-11/artifacts/` and at `refs/clew/tasks/cleat-3552-tenant-api-design-11`: `plan.md` 108 KB, `review-plan-round1..3-*.md`, replies; tree at `6e34bcc9`) reached a plan_review impasse at round 3: reviewer 1 PASS with 1 SHOULD_FIX + 4 NITs; reviewer 2 BLOCKER x2 + SHOULD_FIX. Read the CONTRACT's new **Contract revision (round 11)** first. The plan starts from revision 11 and must fix these findings, not repeat them:
+
+1. **Audit export covers only one schema while the drop deletes all registered audit schemas (BLOCKER).** Reviewer finding, verbatim: "[BLOCKER] artifacts/plan.md:688–699 and :714–729 bind the PostgreSQL audit export to the first registered schema containing `audit_chain_heads`. The drop uses that first schema for its tombstone (READ auth/tenant_drop.go:365–379), but deletes tenant rows from every existing registered tenant-scoped table (READ migrations/postgres/001_schema.sql:2158–2186). The registry permits the same table name across schemas (:864–867). An older audit install can retain this tenant's events in a second registered schema. Both exports and the tombstone can agree while the drop silently deletes that second trail. Before DELETE, enumerate the registered `audit_events` and `audit_chain_heads` relations that the drop will delete. Require evidence that one exported pair covers the tenant, export each pair holding data, or stop under D-E. Apply the same inventory to the no-audit shortcut. Include a second-schema fixture whose first pair matches the tombstone." Per the Contract revision.
+2. **Silent audit-loss window between head sample and DELETE (BLOCKER).** Reviewer finding, verbatim: "[BLOCKER] artifacts/plan.md:700–725 and :353–359 leave a silent audit-loss window after the drop samples a chain head. The two exports can agree, then DELETE can read that same head, then an already queued append can commit before DELETE removes the audit rows. READ auth/tenant_drop.go:218–245 and :377–379 shows that the drop's head read takes no chain lock. The writer locks and updates the chain independently (READ plugins/auditlog/chain_store.go:296–315 and :400–415). The tombstone still matches the export, so the post-drop comparison misses the lost row. Require verified writer quiescence through DELETE for D-E's preservation path, or require explicit acceptance of possible audit loss when it cannot be established. Describe matching heads as coverage through the sampled head, and add a case with an append between the head read and deletion. End-to-end behavior is UNMEASURED." Per the Contract revision.
+3. **Step 3a fails on non-public `--schema` (SHOULD_FIX, reviewer 1).** Reviewer finding summary: `cleatctl audit export` reads `audit_chain_heads` unqualified through its plain `--db` DSN; on `--schema` other than `public`, the `to_regclass` equality is NULL, the check never holds, and every drop stops at 3a (only escape "owner accepts loss"). Tell the operator to put `search_path=<the worker's schema>` in the export `--db` DSN and run 3a over that same DSN; add to step 3a and the break-glass paragraph, plus a presence check for `search_path`; for SQL Server say `OBJECT_ID` resolves through the login's default schema and give the analogous guidance.
+4. **READY gate literal `S5r` mismatch (SHOULD_FIX, reviewer 2).** Finding: `plan.md:1029` requires literal `S5r` in three places but the prescribed D-H and `UnguardedListings` wording at :340–342 and :860–865 uses only "registry"/clause references. Add `S5r` at those two sites or check their required rollout/permanent-marking wording directly.
+5. **NITs to take or decline in writing:** step 6 schedule tight — if a cut is needed, cut plants for checks already read by hand ((e), 6c) before any gate; keep the Deviations sentence on the (c8) self-check removal exactly as drafted; note the audit_export.go line-range cites will be settled by cite agents; D-H wording should not imply a scoped provisioner key is refused (api_admin_drop.go:36-40 allows it per D54).
+
+The round-4 and earlier resolutions remain binding: stable tenant incarnation binding and ID-reuse prevention while an unfenced authorization can execute; one dropped-result path for 404 during the wait and on resume with (o7)/clock-only (o9); explicit route check order lock → clock/deadline (expired) → fence present → fence equal → unsettled with expired-and-fenceless (o6g)/S5d(h); bounded step 4 with named error leaving `restoring`; whole-span redaction and earlier findings; guarded cancel route, adoption sequence with `AdoptRecoveryKey` retry fence, force-fail, recovery key, schedule routes with durable restoration list across retries, reservation release, lost-key tenant deletion outcome, stale `assigned_to` bounded reclaim path, held-back replay scenario; back-out backward-clock bound/wait or server-side fence with S5(o6)/(o7); start-after-count cancel/suspend tenant-row lock serialization; `suspend-drained` in the provision allow-list with positive gate test + mutation; Phase A `409 tenant_suspended` reply behavior.
+
+## For this task
+
+Design, with the existing tree read and cited by `file:line` (the 2026-10-28 map in the issue is a starting point, not a fact — re-check it), the six questions the issue asks:
+
+1. **Provisioning API.** An operator-only route (and a `cleatctl` command, plus a backendkit helper) that creates a tenant on PostgreSQL and SQL Server (multi-tenancy is not supported on MySQL, D41), with its roles and RLS context, idempotently. Name what moves out of the worker's existing `--create-tenant` path and what the request and response carry.
+2. **Credentials so one app can act for N tenants.** Price options (a) mint a tenant API key at creation, returned once, stored encrypted per customer (the coordinator's lean), (b) operator act-as tenant X, (c) a scoped app credential limited to the tenants it created. State plainly where (b) and (c) conflict with the 2026-09-15 decision and name the one decision the owner must make; design key rotation and revocation for the default option.
+3. **backendkit.** A per-tenant client constructor or pool so an app picks its client per customer; the API's shape.
+4. **Per-tenant setup an app needs after creation:** a webhook (#3538), a library install (#3540), quotas. Decide whether creation accepts a template or the app makes follow-up calls, with the reason.
+5. **Deletion.** `drop_tenant` through the API, operator-only: what happens to in-flight runs, and whether it is confirmation-gated and two-step.
+6. **Fairness at scale.** The rotating claim polls at most 16 tenants per tick, unweighted. State whether that is acceptable for N in the hundreds, or what has to change; a measurement may come later and is not part of this task.
+
+Also: the routes' auth and named error modes (a tenant name already taken, a non-operator caller, an unsupported dialect); the slices with dependencies and rough sizes; the owner decisions collected in one table.
+
+Label what you read as READ, what you argue as UNMEASURED. Do not implement and run no containers.
+
+## Acceptance
+
+- Every "today" statement cites `file:line` in the current tree.
+- Each of the six questions has a recommendation, not a menu.
+- The slice table has no slice that is "and then finish".
+- Docs only: `no-changelog: docs only`. `Refs #3552`.
+
+CONTRACT.md is binding and wins where this file and it disagree.
