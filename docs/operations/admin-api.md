@@ -66,6 +66,11 @@ Both need an **operator credential** (a tenant key is refused with `403`, becaus
 `/api/admin/*` when this flag is on and must not create tenants), and both answer `501` on a worker that cannot
 provision: MySQL, which is single-tenant, or a sharded worker.
 
+With `--tenant-isolation=role`, an authorized `POST /api/admin/tenants` also
+returns `501` with reason `role_provisioning_unsupported` because the worker
+cannot provision the required database role. The refusal creates no tenant,
+key, or access audit record.
+
 A service that only creates tenants should hold a **provision-scoped** operator key, not an admin one:
 
 ```bash
