@@ -100,7 +100,8 @@ func compareSweep(t *testing.T, area string, guest, node []string) {
 	type diff struct{ Label, Guest, Node string }
 	var diffs []diff
 	seen := map[string]bool{}
-	agree, tolerated, unavailable := 0, 0, 0
+	agree, tolerated := 0, 0
+	var unavailable []diff
 	for i := range node {
 		gl, go_, gok := splitSweepLine(guest[i])
 		nl, no, nok := splitSweepLine(node[i])
@@ -114,13 +115,16 @@ func compareSweep(t *testing.T, area string, guest, node []string) {
 			t.Fatalf("%s: duplicate label %q", area, gl)
 		}
 		seen[gl] = true
-		if no == "n/a" && go_ != "n/a" {
-			// A case marked `needs` that this Node lacks: nothing to compare against, so it is neither agreement nor a difference.
-			unavailable++
-			continue
-		}
-		if strings.HasPrefix(go_, "render-error:") || strings.HasPrefix(no, "render-error:") || go_ == "n/a" {
+		// Harness failures first: a guest renderer failure must not hide behind a Node-side n/a.
+		if strings.HasPrefix(go_, "render-error:") || strings.HasPrefix(no, "render-error:") || (go_ == "n/a" && no != "n/a") {
 			t.Fatalf("%s: harness failure at %q: guest %s, node %s", area, gl, go_, no)
+		}
+		if no == "n/a" {
+			// A case marked `needs` that this Node lacks: nothing to compare against, so it is neither agreement nor a difference.
+			// Its label and guest outcome are kept (logged and written to the report), not dropped.
+			unavailable = append(unavailable, diff{gl, go_, no})
+			t.Logf("%s: not compared on this Node: %q, guest %s", area, gl, go_)
+			continue
 		}
 		if go_ == no {
 			agree++
@@ -133,11 +137,13 @@ func compareSweep(t *testing.T, area string, guest, node []string) {
 		diffs = append(diffs, diff{gl, go_, no})
 	}
 	nv, _ := nodeVersion(t)
-	t.Logf("%s: %d cases, %d agree, %d tolerated, %d not available on this Node, %d differ, on Node %s", area, len(node), agree, tolerated, unavailable, len(diffs), nv)
+	t.Logf("%s: %d cases, %d agree, %d tolerated, %d not available on this Node, %d differ, on Node %s", area, len(node), agree, tolerated, len(unavailable), len(diffs), nv)
 	if dir := os.Getenv("CLEAT_SWEEP_REPORT"); dir != "" {
 		_ = os.MkdirAll(dir, 0o755)
 		b, _ := json.MarshalIndent(diffs, "", " ")
 		_ = os.WriteFile(filepath.Join(dir, area+".json"), b, 0o644)
+		ub, _ := json.MarshalIndent(unavailable, "", " ")
+		_ = os.WriteFile(filepath.Join(dir, area+".unavailable.json"), ub, 0o644)
 	}
 	if len(diffs) > 0 {
 		sort.Slice(diffs, func(i, j int) bool { return diffs[i].Label < diffs[j].Label })
