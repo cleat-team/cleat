@@ -442,7 +442,11 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
   `migrations/postgres/024_…sql:34`, and the deploy path is not the only writer):** a per-dialect trigger on `workflow_defs`
   refuses any UPDATE that changes `sortable_state_keys` null-safely (PG `BEFORE UPDATE … WHEN (OLD.sortable_state_keys IS
   DISTINCT FROM NEW.sortable_state_keys)` raising 55000; MySQL `BEFORE UPDATE` with `SIGNAL SQLSTATE '45000'`; SQL Server
-  `AFTER UPDATE` with `IF UPDATE(sortable_state_keys)` comparing `inserted` to `deleted` and `THROW`). The trigger is not
+  `AFTER UPDATE` with `IF UPDATE(sortable_state_keys)` comparing `inserted` to `deleted` and `THROW`). **SQL Server's comparison
+  is binary, not the database's (possibly case-insensitive) collation:** compare `inserted.sortable_state_keys` and
+  `deleted.sortable_state_keys` under `COLLATE Latin1_General_100_BIN2` with `DATALENGTH` equality (or compare
+  `CAST(... AS varbinary(max))`), so a case-only direct change such as `["rank"]` → `["Rank"]` is refused instead of slipping
+  past a case-insensitive comparison while the case-exact projection still holds `rank`. The trigger is not
   `SECURITY DEFINER` and has no owner bypass: a declaration is set by the INSERT that creates the version and is never
   rewritten. **Correcting a wrongly declared set on a version with no runs:** deploy a new version; the only in-place escape
   is for the table owner to drop and re-create the trigger inside one maintenance transaction, which is outside the supported
@@ -500,7 +504,8 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
 - **Atomicity and immutability tests** (family 12): a hook failing after the upsert and before commit leaves no readable
   definition (KP: an autocommitted upsert); sharded failure injection; the immutability matrix (NULL+`["rank"]` → 409,
   `["rank"]`+`[]` → 409, reordered → 200, omitted → 200 kept, same digest + different set → 409, replacement + different set →
-  409 with old bytes); concurrent first deploys (one 200, one 409); today's upsert text as a constant inserts NULL and keeps a
+  409 with old bytes, and a **case-only direct change `["rank"]` → `["Rank"]`** refused under SQL Server's binary comparison);
+  concurrent first deploys (one 200, one 409); today's upsert text as a constant inserts NULL and keeps a
   set; `cleat deploy` and library refresh keep the set. `cleatctl`: B as v1, then B with `--sortable-state-key rank` → v2, same
   digest, `["rank"]`; again → skipped; again with no flag → skipped (KP: today's skip prints "skipped", creates no v2).
 
@@ -542,10 +547,16 @@ Option 3, strings, slices S1a/S1b/S1c, S3, S4. Per-dialect limits:
     evaluates the gates in order.
   - **SQL Server: one `AFTER INSERT, UPDATE` trigger on `dbo.workflow_instances`, branched as 031 branches.** 031's zero-row
     exit; if `deleted` is non-empty and none of `UPDATE(query_state)`, `UPDATE(def_name)`, `UPDATE(def_version)` is true,
-    return. The work set is `inserted i LEFT JOIN deleted d ON d.id = i.id` (`d` NULL on insert), keeping rows where `d.id IS
-    NULL` or gate 1 holds or gate 2 does not return. Join `workflow_defs`, `CROSS APPLY OPENJSON(wd.sortable_state_keys) WITH
-    (state_key nvarchar(64) '$')`. Apply per (run, key) against the side table with **LEFT** semantics: insert where no row and
-    a value; update where both and different; delete where a row and the key is not in the new projection.
+    return. The affected-run work set is `inserted i LEFT JOIN deleted d ON d.id = i.id` (`d` NULL on insert), keeping rows
+    where `d.id IS NULL` or gate 1 holds or gate 2 does not return; **it is derived from the affected runs**, so it survives a
+    changed or empty declaration. Join `workflow_defs`, `CROSS APPLY OPENJSON(wd.sortable_state_keys) WITH (state_key
+    nvarchar(64) '$')` to build `P_new` for each affected run (empty when the new declaration is NULL/empty or declares no
+    matching keys). Apply per (run, key) with **LEFT** semantics: insert where no row and a value; update where both and
+    different; **delete stale rows by an anti-join from the affected run's existing `workflow_state_sort` rows against
+    `P_new`** (`DELETE s … WHERE s.run_id IN (affected runs) AND NOT EXISTS (SELECT 1 FROM P_new p WHERE p.run_id = s.run_id
+    AND p.state_key = s.state_key)`), not by iterating only the new declaration's `OPENJSON` rows: a dropped key, or a move
+    to a version declaring nothing, has no row in the new declaration yet must still delete its old side row (when `P_new` is
+    empty the anti-join deletes every side row of each affected run).
 - **Body, all dialects:**
   1. `K` = the declared set. If the document is SQL NULL or not a JSON object (PG `q IS NULL OR jsonb_typeof(q) <> 'object'`, the
      `IS NULL` required because `jsonb_typeof(NULL) <> 'object'` is NULL; MySQL `q IS NULL OR JSON_TYPE(q) <> 'OBJECT'`; SQL
@@ -1047,7 +1058,7 @@ the shared cleanup-list file, a trivial merge.
 10. **Two-session current-read tests** (reconcile and declaration) on every dialect, as in §5.3. KP: the plain-read variant. A KP
     that stays green is reported as a finding.
 11. **Concurrent same-key publishes** on MySQL and SQL Server, six rounds: no 1213/1205/1222 reaches a caller. KP: retry removed.
-12. **Declaration:** atomicity with failure injection on one store and on a shard; immutability cases, **including a direct `UPDATE workflow_defs SET sortable_state_keys` as the existing tenant role (add, change, remove) refused with the set and side rows unchanged; KP: drop the trigger → the add case leaves runs sorting absent under an accepted key**; concurrent first deploys;
+12. **Declaration:** atomicity with failure injection on one store and on a shard; immutability cases, **including a direct `UPDATE workflow_defs SET sortable_state_keys` as the existing tenant role (add, change, remove, and a case-only `["rank"]` → `["Rank"]` change on SQL Server's binary comparison) refused with the set and side rows unchanged; KP: drop the trigger → the add case leaves runs sorting absent under an accepted key**, and a SQL Server move to a version declaring nothing deletes the affected runs' old side rows; concurrent first deploys;
     the migration gate; the HTTP reply echo; the `cleatctl` skip (KP: today's skip creates no v2); the writers that cannot
     declare keep or store NULL (§5.1).
 13. **Lifecycle:** run delete and SQL Server retention leave no row.
