@@ -125,7 +125,7 @@ func needNodeAtLeast(t *testing.T, major int) {
 	t.Helper()
 	v, got := nodeVersion(t)
 	if got < major {
-		t.Fatalf("the URL corpus needs Node %d or newer as its oracle (older URL parsers disagree with the current specification); this is Node %s", major, v)
+		t.Fatalf("this corpus needs Node %d or newer as its oracle (older versions disagree with the current specification); this is Node %s", major, v)
 	}
 }
 

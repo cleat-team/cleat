@@ -518,3 +518,4 @@ tests/soak	TestSoakWorkflowMix	1
 tests/typescript	TestTypeScriptBuiltinErrorStacksMatchTheUnpatchedQuickJS	1
 tests/typescript	needDatabase	1
 tests/typescript	needToolchain	1
+tests/typescript	sweepNPMInstall	1
