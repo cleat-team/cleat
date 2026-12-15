@@ -1771,21 +1771,27 @@ sources, drain while live, then suspend.**
             A verified file's every event hashes from its own fields, so two equal hashes for one
             id mean the deleted row's hashed fields are the file's, field for field (a SHA-256 collision aside). Exit 1
             names the first deleted row or file event that fails; exit 2 says it could not read an input. Either →
-            **`ROLLBACK`**, `disposal_content`, `phase: rows`. **The commit gate.** `\!` and `:!!` run the comparer
-            but neither stops a script when it fails (psql's `\!` does not abort the script, and sqlcmd cannot
-            branch on `:!!`), so a script that runs from the comparer to the `COMMIT` reaches the `COMMIT` after a
-            failed comparer, and the rows are deleted that no kept file holds. **Use one of these three gates, and do
-            not use a script that has none** (all three UNMEASURED): (a) an interactive session in which the operator
-            reads the comparer's exit status and types `ROLLBACK` unless it is 0; (b) with psql 15 or later, psql's
-            `SHELL_EXIT_CODE` tested with `\if` before the `COMMIT`, with `ROLLBACK` in the other branch (and in the
-            branch where the variable is unset); (c) with sqlcmd, `:out STDOUT` first, which closes the deleted-rows
-            file so the comparer reads the finished file, then the comparer, which writes `COMMIT;` on exit 0 and
-            `ROLLBACK;` otherwise into a file the session reads with `:r`, a file the procedure deletes before each
-            run so that no earlier decision can be read again. Missing output, an unreadable file or any identity
-            check that did not complete is a `ROLLBACK`. This one check also refuses what the re-count was for: a
-            row with no `seq`, a row in any stream other than the two files' (the `DELETE` is by tenant, so it reaches
-            every stream), and a count other than the file's `events`.
-          - `DELETE FROM <schema>.audit_chain_heads WHERE tenant_id = '<id>'`. Then commit, only through the gate above.
+            **`ROLLBACK`**, `disposal_content`, `phase: rows`.
+            **The commit gate.** `\!` and `:!!` run the comparer but neither stops a script when it fails (psql's `\!`
+            does not abort the script, and sqlcmd cannot branch on `:!!`), and the comparer is only one of the checks:
+            the PostgreSQL lock-diffs, the SQL Server `OBJECT_ID` comparisons and the head-row comparison are queries
+            whose results a script does not read. A script gate that tested the comparer alone would commit a disposal
+            whose relation identity check had refused, so **no script may issue the `COMMIT`**. The procedure runs in an
+            interactive session, and the `COMMIT` is typed by the operator at one checkpoint, **after** the heads `DELETE`
+            and after the last identity check below (the lock-diff after the heads `DELETE` on PostgreSQL; the two
+            `OBJECT_ID` reads on SQL Server, repeated once more after the heads `DELETE`). The operator types `COMMIT`
+            only if **every** one of these holds: the reservation record matched; every identity check returned exactly
+            what it must, including the last one; every stream's head row equalled its file; both `DELETE`s completed
+            without error (on SQL Server the session runs with `sqlcmd -b` and `SET XACT_ABORT ON`, so an error ends
+            the batch rather than letting the session run on); and the comparer exited 0. Anything else, a check
+            that did not complete or one that completed and refused, is `ROLLBACK`. The statements may be
+            loaded into the open session from a file (`\i`, `:r`) so long as the file holds no `COMMIT`; a client run
+            with a script as its whole input ends the session, and an open transaction ends with it, rolled back
+            (UNMEASURED per client). Closing the deleted-rows file before the comparer reads it, on
+            sqlcmd, is `:out STDOUT`. This one check also refuses what the re-count was for: a row with no `seq`, a row
+            in any stream other than the two files' (the `DELETE` is by tenant, so it reaches every stream), and a
+            count other than the file's `events`.
+          - `DELETE FROM <schema>.audit_chain_heads WHERE tenant_id = '<id>'`. Then the identity check below, then the operator's `COMMIT` at the checkpoint above, and at no other point.
           - *The identity check on PostgreSQL*: run 5a (vi)'s lock query once after the reservation lock, and again after
             each of these statements. Each statement must add exactly (the recorded oid for the name it uses, its mode):
             `RowShareLock` for the head lock, `RowExclusiveLock` for each `DELETE`, the
@@ -4743,14 +4749,12 @@ wait.
   each statement. Any error rolls the whole disposal back (`disposal_reservation`, `disposal_identity`,
   `disposal_content` with its phase in the doc's procedure). Each leg below asserts the error **and** its phase,
   arm or rule, because the checks overlap and a refusal by the wrong one would leave the right one untested. **The published text's own gate.** `runDisposal` is Go and
-  reads the comparer's exit status directly, so its legs do not exercise the published text, which runs the comparer
-  from the operator's SQL session. A failed comparer must not reach the next `COMMIT`, and psql's `\!` does not stop
-  a script and sqlcmd cannot branch on `:!!`. The published text therefore states one of three gates (step 4, *The commit gate*), each
-  **UNMEASURED**, and says that **a script run without the gate must not be used**: (a) an interactive session in
-  which the operator reads the comparer's exit status and types `ROLLBACK` unless it is 0; (b) with psql 15 or
-  later, `SHELL_EXIT_CODE` tested with `\if` before the `COMMIT`, and `ROLLBACK` otherwise; (c) with sqlcmd, `:out
-  STDOUT` first, which closes the deleted-rows file so the comparer reads the finished file, then the comparer,
-  which writes `COMMIT;` on exit 0 and `ROLLBACK;` otherwise into a file the session reads with `:r`. A refusal
+  reads every check's result directly, so its legs do not exercise the published text, which runs the checks
+  from the operator's SQL session. psql's `\!` does not stop a script and sqlcmd cannot branch on `:!!`, and a
+  gate on the comparer alone would commit past a refused identity check. The published text therefore has no
+  script commit: the operator types `COMMIT` at one checkpoint after the heads `DELETE` and the last identity
+  check, only when every check affirmed and both `DELETE`s completed, and `ROLLBACK` otherwise (step 4, *The commit
+  gate*; UNMEASURED). A refusal
   by any identity check also ends in `ROLLBACK`. So the
   first relation an identity check names is `s1.audit_chain_heads` on PostgreSQL (the head lock is the first bound
   statement) and `s1.audit_events` on SQL Server (the first `OBJECT_ID` compared).
@@ -4989,13 +4993,12 @@ sharded store, including a topology-wide drop: unsupported, every tenant admin r
 issue, not designed here).
 
 **Deviations from the agreed shape, recorded here so the document does not read as fully verified.**
-- **Size.** Section 10 (the cases) was not cut to the contract's 600-650 lines; it is about 1,900 lines after the S5k
-  and S5t entries. Every normative guard, named case, leg and mutation in it is kept; a cut was not made without a
+- **Size.** Section 10 (the cases) was not cut to the agreed 600-650 lines; measured 2026-12-15 it is about 1,830 lines (`awk` over the section's range). The deliverable is incomplete against that requirement. Every normative guard, named case, leg and mutation in it is kept; a cut was not made without a
   way to prove that none was lost.
-- **Citation audit.** The note was assembled from a reviewed plan by region; the file and line cites of the sections
-  amended in the last fifteen rounds were bounds-checked against the tree and the key ones read. The remaining
+- **Citation audit (incomplete).** The note was assembled from a reviewed plan by region; the file and line cites of the sections
+  amended in the last fifteen rounds were bounds-checked against the tree and the key ones read. A mechanical pass on 2026-12-15 over all 304 `path:line` cites found every file in the tree and no line past its end; that shows a cite is in range, not that it points at the claimed line. The remaining
   present-day cites (`path:line` and statements of what the code does today) are UNMEASURED: a cite can point at the
   wrong line after any later change to the file, and a line marked READ is a reading, not a run. Re-derive one before
   relying on it. One wording is unchecked: the first release holding the audit-export verifier flags is given as
   v0.3.0 in D-E, and `git tag --contains c4304a51 --sort=creatordate` lists `v0.3.0` first (tag creation order, not release publication order). The S5d entry's "same files as S5c's incarnation" sentence is also unchecked.
-- **Gates not run.** The per-plant checks of the plan (F1c', F1r', the cut and cite agents) were not run on this text.
+- **Gates not run.** The verification passes that were planned for this note (a cut of the case section with a proof that nothing was lost, and a semantic audit of every present-day citation) were not run on this text.
