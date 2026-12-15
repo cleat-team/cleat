@@ -1033,18 +1033,25 @@ func (s *MySQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 			abi_version = VALUES(abi_version),
 			min_version = VALUES(min_version),
 			plugin_deps = VALUES(plugin_deps),
-			disabled_at = VALUES(disabled_at),
-			gc_eligible = VALUES(gc_eligible),
+			disabled_at = IF(?, disabled_at, VALUES(disabled_at)),
+			gc_eligible = IF(?, gc_eligible, VALUES(gc_eligible)),
 			max_history_length = VALUES(max_history_length),
 			entry_point_schemas = VALUES(entry_point_schemas),
-			input_validation_disabled = VALUES(input_validation_disabled),
-			exposure = VALUES(exposure),
+			input_validation_disabled = IF(?, input_validation_disabled, VALUES(input_validation_disabled)),
+			exposure = IF(?, exposure, VALUES(exposure)),
 			task_queue = COALESCE(?, task_queue)
-	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, s.tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate)
+	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, s.tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert,
+		// ? binds by appearance: the four carry flags are in SET-list order (disabled_at,
+		// gc_eligible, input_validation_disabled, exposure), then the queue.
+		def.CarryForwardOnConflict, def.CarryForwardOnConflict, def.CarryForwardOnConflict, def.CarryForwardOnConflict, queueUpdate)
 	if err != nil {
 		return fmt.Errorf("DeployWorkflowDef: %w", err)
 	}
-	return tx.Commit()
+	// Wrapped so the CLI can name the stage; callers compare with errors.Is/As, never identity.
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("DeployWorkflowDef: commit: %w", err)
+	}
+	return nil
 }
 
 // ListWorkflowDefs returns all versions of a workflow, ordered by version DESC.

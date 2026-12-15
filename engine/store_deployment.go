@@ -324,14 +324,14 @@ func (s *PostgresStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef)
 			abi_version = EXCLUDED.abi_version,
 			min_version = EXCLUDED.min_version,
 			plugin_deps = EXCLUDED.plugin_deps,
-			disabled_at = EXCLUDED.disabled_at,
-			gc_eligible = EXCLUDED.gc_eligible,
+			disabled_at = CASE WHEN $16::boolean THEN workflow_defs.disabled_at ELSE EXCLUDED.disabled_at END,
+			gc_eligible = CASE WHEN $16::boolean THEN workflow_defs.gc_eligible ELSE EXCLUDED.gc_eligible END,
 			max_history_length = EXCLUDED.max_history_length,
 			entry_point_schemas = EXCLUDED.entry_point_schemas,
-			input_validation_disabled = EXCLUDED.input_validation_disabled,
-			exposure = EXCLUDED.exposure,
+			input_validation_disabled = CASE WHEN $16::boolean THEN workflow_defs.input_validation_disabled ELSE EXCLUDED.input_validation_disabled END,
+			exposure = CASE WHEN $16::boolean THEN workflow_defs.exposure ELSE EXCLUDED.exposure END,
 			task_queue = COALESCE($15::text, workflow_defs.task_queue)
-	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate)
+	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate, def.CarryForwardOnConflict)
 	if err != nil {
 		return fmt.Errorf("deploy workflow def: %w", err)
 	}
