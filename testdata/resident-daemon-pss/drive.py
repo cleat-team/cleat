@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # cleat#4426: drives one row (a real cleat-worker daemon + its database in two containers) and the ledger cleanup. See run.sh and the README.
-import json, os, re, subprocess, sys, time
+import json, os, re, signal, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from judge import usable, classify, disposition, load_records, mem_ok, stored_input_ok
+from judge import usable, classify, disposition, load_records, mem_ok, stored_input_ok, pending_attempts
 
 L_MIB = 2304
 SOFT_FRACTION = 0.80
@@ -23,7 +23,7 @@ def cleanup(rdir, only_inv=None, entries=None):
     ldir = os.path.join(rdir, "ledger")
     failed = False
     for name in sorted(os.listdir(ldir)) if os.path.isdir(ldir) else []:
-        if only_inv and name != only_inv:
+        if only_inv and name != only_inv and not name.startswith(only_inv + "-"):
             continue
         path = os.path.join(ldir, name)
         keep = []
@@ -46,7 +46,7 @@ def cleanup(rdir, only_inv=None, entries=None):
                     continue
                 print("cleanup: %s still present" % cname, file=sys.stderr); keep.append(line); failed = True
             elif kind == "dir":
-                if re.search(r"/(src|bin\.tmp|fx|probe)\.[0-9]+-[0-9]+(\.a[0-9])?$", rest) and os.path.dirname(rest) == rdir.rstrip("/"):
+                if re.search(r"/(src|bin\.tmp|fx|probe)\.[0-9]+-[0-9]+(-[0-9]+)?(\.a[0-9])?$", rest) and os.path.dirname(rest) == rdir.rstrip("/"):
                     subprocess.run(["rm", "-rf", rest])
                 if os.path.exists(rest):
                     print("cleanup: %s still present" % rest, file=sys.stderr); keep.append(line); failed = True
@@ -155,12 +155,13 @@ def docker_time(s):
     return calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0)) if m else None
 
 
-def alone_classify(ps_ids, inspects, stats, now_s, own_ids):
+def alone_classify(ps_ids, inspects, stats, now_s, own_ids, reads_ok=True):
     """Pure. ps_ids: full IDs running; inspects: id -> (started_at, image); stats: id -> cpu%. Own containers (full IDs) are excluded; other sessions' long-lived
     DB containers (>24h) are allowed; a transient DB (<24h), an unclassifiable image or summed CPU >= 100% blocks. Recorded as counts, age buckets, repositories."""
     nb = [i for i in ps_ids if i not in own_ids]
     excl = len([i for i in ps_ids if i in own_ids])
     blocked, reasons, buckets, repos, dbs = False, [], {}, {}, 0
+    if not reads_ok: blocked = True; reasons.append("incomplete")      # a failed `ps`, `info` or `stats` call: nothing was seen, which is not 'nothing there'
     for i in nb:
         if i not in inspects: blocked = True; reasons.append("incomplete"); continue
         started, image = inspects[i]
@@ -193,6 +194,85 @@ def decode_result(v):
         return None, str(e)
 
 
+LIFECYCLE = ("create", "start", "die", "destroy")
+
+
+def events_classify(lines, own_names, alive, now_s=None):
+    """Pure. `lines`: the raw `docker events --format '{{json .}}'` lines of one row's whole window, `own_names`: this row's container names, `alive`: the stream
+    process was still running when it was stopped. The marker is this row's own pg `create` event: it proves the stream was attached before the first
+    container the row made and delivered what it was meant to. A neighbour lifecycle event (create/start/die/destroy) of a database image, or of an image
+    that cannot be classified, anywhere in the window blocks the row; other neighbours' events are counted and left to the CPU sample. An unparseable line
+    makes the evidence incomplete."""
+    bad = 0; marker = False; own_seen = {}; nb = {}; blocked = False; reasons = []
+    for l in lines:
+        if not l.strip(): continue
+        try:
+            e = json.loads(l); act = e["Action"]; at = e["Actor"]["Attributes"]; name = at.get("name", "")
+        except Exception:
+            bad += 1; continue
+        if act not in LIFECYCLE: continue
+        if name in own_names:
+            own_seen[act] = own_seen.get(act, 0) + 1
+            if act == "create" and name.endswith("-pg"): marker = True
+            continue
+        nb[act] = nb.get(act, 0) + 1
+        image = at.get("image", "")
+        if DB_RE.search(image) or re.fullmatch(r"(sha256:)?[0-9a-f]{12,64}", image) or not image:
+            blocked = True; reasons.append("neighbour_db_event")
+    if bad: reasons.append("unparseable")
+    if not alive: reasons.append("stream_died")
+    if not marker: reasons.append("no_marker")
+    return dict(complete=not bad, stream_alive=bool(alive), marker_seen=marker, blocked=blocked, reasons=sorted(set(reasons)), own_events=own_seen, neighbour_events=nb, lines=len(lines))
+
+
+class EventStream:
+    """`docker events` for container lifecycle, read on a thread for the whole row. Started before the first preflight sample; stopped after the last read."""
+    def __init__(self):
+        self.lines = []; self.proc = None; self.t = None
+
+    def start(self):
+        self.proc = subprocess.Popen(["docker", "events", "--filter", "type=container", "--format", "{{json .}}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.t = threading.Thread(target=self._read, daemon=True); self.t.start()
+
+    def _read(self):
+        for l in self.proc.stdout: self.lines.append(l)
+
+    def alive(self): return self.proc is not None and self.proc.poll() is None
+
+    def stop(self):
+        alive = self.alive()
+        if self.proc is not None:
+            if alive:
+                self.proc.terminate()
+                try: self.proc.wait(10)
+                except subprocess.TimeoutExpired: self.proc.kill(); self.proc.wait()
+            if self.t: self.t.join(5)
+        return alive
+
+
+REFUSAL_RE = re.compile(r"flag provided but not defined|unknown flag|invalid value|wasmtime is the only WASM backend|unknown driver|unsupported driver", re.I)
+
+
+def boot_refusal(state, logs):
+    """Pure. A worker that exited before it ever answered /healthz, exit code 1 or 2, not OOM-killed, whose own log names a refusal of its configuration: permanent
+    (re-running the same command cannot help). Any other early exit stays a retryable `worker_exited`."""
+    return bool(state) and not state.get("OOMKilled") and state.get("ExitCode") in (1, 2) and bool(REFUSAL_RE.search(logs or ""))
+
+
+SUPPORTED = {("idle", 4), ("idle", 16), ("live16", 4), ("live16", 16)}
+
+
+def validate_row_args(guest, n, rep, flags):
+    """Pure. Reject before anything is created or recorded: an unsupported guest/count (the shared VM bounds a row to 16 held runs), an unknown rep or flag."""
+    try: n = int(n)
+    except (TypeError, ValueError): return "N is not an integer: %r" % (n,)
+    if (guest, n) not in SUPPORTED: return "unsupported guest/N %s/%s (supported: idle|live16 x 4|16)" % (guest, n)
+    if rep not in ("a", "b", "c", "d", "x", "y", "z"): return "unsupported rep %r" % (rep,)
+    unknown = [f for f in flags if f not in ("--dry-run", "--control-unpatched")]
+    if unknown: return "unknown flag %s" % unknown
+    return None
+
+
 # ---------------------------------------------------------------- the row
 class Abort(Exception):
     def __init__(self, kind, cls, msg=""):
@@ -223,13 +303,24 @@ class Row:
         self.o = dict(guest=guest, n=n, mb=self.mb, rep=rep, dry_run=self.dry, control=self.control, absent=[], abort=None, evidence_unavailable=[], phases=[], phases_done=0)
         self.w_name = "rdpss-%s-%s-w" % (session, inv); self.pg_name = "rdpss-%s-%s-pg" % (session, inv)
         self.w_id = self.pg_id = None; self.worker_exited = False; self.healthy_seen = False; self.stream = None
+        self.pre_deadline = None; self.deadline = None; self.deadline_active = True; self.events = EventStream()
+
+    def bound(self, timeout):
+        """One monotonic deadline for every docker call: the preflight deadline until the memory gate passes, the row deadline after. Raises when it has passed."""
+        d = self.deadline if self.deadline is not None else self.pre_deadline
+        if d is None or not self.deadline_active: return timeout
+        rem = d - time.monotonic()
+        if rem <= 0:
+            if self.deadline is None: raise Abort("preflight_expired", "none", "deadline")
+            raise Abort("row_deadline", "retry", "the row deadline passed")
+        return min(timeout, rem)
 
     # ---- docker plumbing; the only raw `docker exec` is here
     def phase(self, name):
         self.o["phases"].append(name); self.o["phases_done"] = len(self.o["phases"])
 
     def docker(self, argv, timeout=30, stdin=None):
-        rc, out, err = run(["docker"] + argv, timeout, stdin)
+        rc, out, err = run(["docker"] + argv, self.bound(timeout), stdin)
         return rc, out, err
 
     def wexec(self, evidence, args, timeout=30, stdin=None):
@@ -242,13 +333,18 @@ class Row:
             exc = Abort("exec_failed", "retry", "%s rc=%s %s" % (evidence, rc, err.strip()[:200]))
         except subprocess.TimeoutExpired:
             exc = Abort("exec_timeout", "retry", evidence)
-        st = self.worker_state()
+        try: st = self.worker_state()
+        except Exception: st = None                      # evidence collection must not replace the original failure `exc`
         if st and (not st["Running"] or st["RestartCount"] > 0 or st["StartedAt"] != self.o.get("started_at_create")):
             self.worker_exited = True
             self.o["evidence_unavailable"].append(evidence)
             kind = "worker_exited"
-            self.set_abort(kind, "retry", "w not running (exit %s oom %s)" % (st.get("ExitCode"), st.get("OOMKilled")))
-            self.o["worker_logs_tail"] = self.docker(["logs", "--tail", "30", self.w_name], 20)[1:][0][-1500:] if True else ""
+            logs = self.docker(["logs", "--tail", "30", self.w_name], 20)
+            self.o["worker_logs_tail"] = (logs[1] + logs[2])[-1500:]
+            if not self.healthy_seen and boot_refusal(st, self.o["worker_logs_tail"]):
+                self.set_abort("boot_refused", "stop", "w refused its configuration (exit %s)" % st.get("ExitCode"))
+            else:
+                self.set_abort(kind, "retry", "w not running (exit %s oom %s)" % (st.get("ExitCode"), st.get("OOMKilled")))
             return None
         raise exc
 
@@ -272,21 +368,24 @@ class Row:
     # ---- run-alone
     def alone_sample(self):
         own = self.own_ids()
-        rc, out, _ = self.docker(["system", "info", "--format", "{{.SystemTime}}"], 20); now = docker_time(out.strip()) or int(time.time())
-        rc, out, _ = self.docker(["ps", "--no-trunc", "-q"], 20); ids = out.split()
+        reads_ok = True
+        rc, out, _ = self.docker(["system", "info", "--format", "{{.SystemTime}}"], 20); now = docker_time(out.strip()); reads_ok &= rc == 0 and now is not None
+        now = now or int(time.time())
+        rc, out, _ = self.docker(["ps", "--no-trunc", "-q"], 20); ids = out.split(); reads_ok &= rc == 0
         ins = {}
         for i in ids:
             if i in own: continue
             rc, o2, _ = self.docker(["inspect", "-f", "{{.State.StartedAt}}\t{{.Config.Image}}", i], 15)
             if rc == 0 and "\t" in o2: s, im = o2.strip().split("\t", 1); ins[i] = (s, im)
         rc, out, _ = self.docker(["stats", "--no-stream", "--no-trunc", "--format", "{{.ID}}\t{{.CPUPerc}}"], 60)
+        reads_ok &= rc == 0
         st = {}
         for l in out.splitlines():
             if "\t" in l:
                 i, p = l.split("\t", 1)
                 try: st[i] = float(p.strip().rstrip("%"))
                 except ValueError: pass
-        return alone_classify(ids, ins, st, now, own)
+        return alone_classify(ids, ins, st, now, own, reads_ok)
 
     def create(self, kind, name, argv):
         ledger_add(self.rdir, self.inv, "container %s %s" % (name, self.inv))                       # BEFORE the create
@@ -342,18 +441,27 @@ class Row:
             v = fn()
             if v: return v
             if self.worker_exited or time.monotonic() > end: return None
+            self.bound(0)                                # raises once the row's deadline has passed
             time.sleep(step)
 
     # ---- phases
-    def preflight(self, wait_s, cutoff_s):
-        end = time.monotonic() + min(wait_s, cutoff_s); waited = 0
+    def preflight(self):
+        """Waits for a usable window until `pre_deadline` (one deadline for the whole gate, never reset) and never past the start cutoff."""
         while True:
-            if time.monotonic() > end: raise Abort("preflight_expired", "none", "no usable window")
+            self.check_start()
             if os.path.exists(os.environ.get("RDPSS_DISK_LOW_FLAG", "/nonexistent")): raise Abort("preflight_expired", "none", "disk_low")
             a = self.alone_sample()
+            self.check_start()                       # a slow sample that returns after the deadline or the cutoff proves nothing about a window that has closed
             if a["blocked"] or not a["complete"]:
-                self.o["alone_waited_s"] = self.o.get("alone_waited_s", 0) + 30; self.o.setdefault("alone_wait_reasons", []).append(a["reasons"]); time.sleep(30); continue
+                self.o["alone_waited_s"] = self.o.get("alone_waited_s", 0) + 30; self.o.setdefault("alone_wait_reasons", []).append(a["reasons"]); self.nap(30); continue
             return a
+
+    def check_start(self):
+        if time.monotonic() >= self.pre_deadline: raise Abort("preflight_expired", "none", "no usable window")
+        if time.time() >= float(os.environ["RDPSS_START_CUTOFF_EPOCH"]): raise Abort("preflight_expired", "none", "start cutoff passed")
+
+    def nap(self, secs):
+        time.sleep(max(0.0, min(secs, self.pre_deadline - time.monotonic())))
 
     def execute(self):
         o, c = self.o, self.c
@@ -361,18 +469,22 @@ class Row:
         append_record(self.rdir, dict(state="started", cell="%s-%d-%s" % (self.guest, self.n, self.rep), inv=self.inv, iter=0, utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
         o["alone_pre"] = None
         cutoff = float(os.environ["RDPSS_START_CUTOFF_EPOCH"]) - time.time()
+        self.pre_deadline = self.t0 + max(0.0, min(int(os.environ.get("RDPSS_WAIT_S", "600")), cutoff))
+        try: self.events.start()
+        except OSError as e: raise Abort("setup_failed", "retry", "docker events: %s" % e)
         # preflight with pg created (its meminfo is the VM's): wait until MemAvailable clears the gate
         while True:
-            self.o["alone_pre"] = self.preflight(int(os.environ.get("RDPSS_WAIT_S", "600")), cutoff)
+            self.o["alone_pre"] = self.preflight()
             self.pg_id = self.create("pg", self.pg_name, ["--network", "none", "--memory=%dm" % PG_MIB, "--memory-swap=%dm" % PG_MIB, "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=cleat", self.c["pg_image_id"],
                                                           "postgres", "-c", "listen_addresses=127.0.0.1", "-c", "max_connections=200"])
             if not self.poll(lambda: self.docker(["exec", self.pg_name, "pg_isready", "-h", "127.0.0.1"], 10)[0] == 0, 60, 1): raise Abort("pg_not_ready", "retry")
             mi = meminfo(self.pexec(["cat", "/proc/meminfo"]))
             if mem_ok(mi, c["PREFLIGHT_MEM_MIB"]): break
             o.setdefault("blocked_mem", []).append(mi.get("MemAvailable_kb"))
-            run_cleanup(self.rdir, self.inv); self.pg_id = None
-            if time.monotonic() - self.t0 > min(int(os.environ.get("RDPSS_WAIT_S", "600")), cutoff): raise Abort("preflight_expired", "none", "mem gate")
-            time.sleep(30)
+            if run_cleanup(self.rdir, self.inv) != 0: raise Abort("cleanup_failed", "stop", "pg of a blocked memory gate could not be removed")   # never record a terminal expiry over live resources
+            self.pg_id = None
+            self.check_start()
+            self.nap(30)
         self.deadline = time.monotonic() + int(os.environ.get("RDPSS_ROW_S", "480"))
         # 1. create_w
         self.w_id = self.create("w", self.w_name, ["--network", "container:" + self.pg_id, "--memory=%dm" % L_MIB, "--memory-swap=%dm" % L_MIB, "-v", self.rdir + "/bin:/b:ro", "--entrypoint", WORKER_ARGS[0], self.c["go_image_id"]] + WORKER_ARGS[1:])
@@ -382,7 +494,9 @@ class Row:
         # the worker may still be booting: poll /healthz
         def healthy():
             try: return self.worker_exited or self.wexec("health", ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:8080/healthz"], 10) == "200"
-            except Abort: return False                       # w still Running and not answering yet: booting
+            except Abort as e:                               # w still Running and not answering yet: booting; a passed deadline is not that
+                if e.kind in ("row_deadline", "preflight_expired"): raise
+                return False
         if not self.poll(healthy, 90, 0.5) and not self.worker_exited:
             raise Abort("health_timeout", "retry")
         if self.worker_exited: return
@@ -448,7 +562,9 @@ class Row:
         self.phase("held")
         # 9. alone_post
         o["alone_post"] = self.alone_sample(); self.phase("alone_post")
-        self.phase("marker")   # no event stream in this harness (a Deviation): the post check above is the only neighbour re-check
+        alive = self.events.stop()
+        o["alone_events"] = events_classify(self.events.lines, {self.w_name, self.pg_name}, alive)
+        self.phase("marker")
         # 11. final
         if not self.worker_exited:
             ev = self.wexec("memevents_w_final", ["cat", "/sys/fs/cgroup/memory.events"])
@@ -481,12 +597,15 @@ class Row:
     def finish(self, exc):
         o = self.o
         if exc is not None:
-            kind = exc.kind if isinstance(exc, Abort) else "harness_exception"
-            self.set_abort(kind, exc.cls if isinstance(exc, Abort) else "stop", str(exc))
+            if isinstance(exc, Abort): kind, cls = exc.kind, exc.cls
+            elif isinstance(exc, KeyboardInterrupt): kind, cls = "interrupted", "retry"
+            else: kind, cls = "harness_exception", "stop"
+            self.set_abort(kind, cls, str(exc))
+        self.deadline_active = False; self.events.stop()   # evidence collection below is not bound by the row deadline
         o["utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         o.update({k: self.c[k] for k in ("built_sha", "worker_sha256", "wasm_sha256", "wasm_unpatched_sha256", "go_image_id", "go_image_repodigest", "pg_image_id", "L_MIB", "SOFT_MIB", "ROW_LIMIT_MIB", "toolchain")})
         o["WORKER_ARGS_hash"] = None
-        reasons = usable(o, self.c) if (o["abort"] is None or True) else []
+        reasons = usable(o, self.c)
         cls = classify(o, reasons)
         o["worker_logs_tail"] = o.get("worker_logs_tail") or (self.docker(["logs", "--tail", "15", self.w_name], 20)[1][-800:] if (cls != "usable" and self.w_id) else None)
         return reasons, cls
@@ -496,7 +615,41 @@ def run_cleanup(rdir, inv):
     return cleanup(rdir, inv)
 
 
+def ledger_pending(rdir, own_inv):
+    """Ledger files other than `own_inv`'s that still name something: a container or directory an earlier invocation may have left alive."""
+    ldir = os.path.join(rdir, "ledger")
+    return sorted(n for n in (os.listdir(ldir) if os.path.isdir(ldir) else []) if n != own_inv and open(os.path.join(ldir, n)).read().strip())
+
+
+def may_dispatch(rdir, inv):
+    """None when a row may start; else why not. Pending cleanup and unresolved attempts block EVERY cell, not only their own."""
+    lp = ledger_pending(rdir, inv)
+    if lp: return "ledger entries remain (%s): run --cleanup" % ",".join(lp)
+    pa = pending_attempts(load_records(rdir))
+    if pa: return "unresolved attempt(s) %s: run --cleanup" % ",".join("%s/%s" % k for k in pa)
+    return None
+
+
+def resolve(rdir):
+    """After a verified-clean ledger: give every attempt left `started` or `cleanup_failed` an outcome that is never usable and still counts as a try."""
+    if ledger_pending(rdir, ""): print("resolve: ledger not clean", file=sys.stderr); return 2
+    recs = load_records(rdir); last = {}
+    for r in recs: last[(r["inv"], r["iter"])] = r
+    for (inv, it), r in sorted(last.items()):
+        if r["state"] not in ("started", "cleanup_failed"): continue
+        cls = "stop" if r.get("class") == "stop" else "retry"
+        append_record(rdir, dict(cell=r["cell"], inv=inv, iter=it, state="classified", **{"class": cls}, reasons=list(r.get("reasons") or []) + ["resolved_after_" + r["state"]], abort=r.get("abort"), row=None))
+        print("resolved %s %s -> %s" % (inv, r["cell"], cls))
+    return 0
+
+
+def on_term(signum, frame):
+    raise KeyboardInterrupt()
+
+
 def cmd_row(rdir, guest, n, rep, inv, flags):
+    why = validate_row_args(guest, n, rep, flags)
+    if why: print("REFUSED:", why, file=sys.stderr); return 64
     n = int(n)
     camp = json.load(open(os.path.join(rdir, "campaign.json")))
     camp["WORKER_ARGS"] = WORKER_ARGS
@@ -504,15 +657,17 @@ def cmd_row(rdir, guest, n, rep, inv, flags):
     d, rj = disposition(load_records(rdir), camp, cell)
     if d == "done": print("ALREADY DONE", cell); return 0
     if d.startswith("stop"): print("NOT DISPATCHED %s: %s" % (cell, d)); return 3
-    r = Row(rdir, camp, guest, int(n), rep, inv, flags, session)
+    blocked = may_dispatch(rdir, inv)
+    if blocked: print("NOT DISPATCHED %s: %s" % (cell, blocked)); return 5
+    signal.signal(signal.SIGTERM, on_term)
+    r = Row(rdir, camp, guest, n, rep, inv, flags, session)
     exc = None
     try: r.execute()
     except BaseException as e: exc = e
-    reasons, cls = r.finish(exc if not isinstance(exc, KeyboardInterrupt) else exc)
-    r.stop_ok = True
+    reasons, cls = r.finish(exc)
     crc = run_cleanup(rdir, inv)
     rec = dict(cell=cell, inv=inv, iter=0)
-    if r.o["abort"] and r.o["abort"]["kind"] == "preflight_expired":
+    if r.o["abort"] and r.o["abort"]["kind"] == "preflight_expired" and crc == 0:
         append_record(rdir, dict(rec, state="preflight_expired", reason=r.o["abort"]["msg"])); print("PREFLIGHT EXPIRED", r.o["abort"]["msg"]); return 4
     append_record(rdir, dict(rec, state="classified" if crc == 0 else "cleanup_failed", **{"class": cls}, reasons=reasons, abort=r.o["abort"], row=r.o))
     print("ROW %s class=%s reasons=%s abort=%s cleanup=%s" % (cell, cls, reasons, (r.o["abort"] or {}).get("kind"), "verified" if crc == 0 else "FAILED"))
@@ -526,6 +681,8 @@ SCHEDULE = [("live16", 16, "c"), ("idle", 4, "a"), ("idle", 16, "c"), ("live16",
 def cmd_rows(rdir, inv):
     camp = json.load(open(os.path.join(rdir, "campaign.json"))); camp["WORKER_ARGS"] = WORKER_ARGS
     here = os.path.dirname(os.path.abspath(__file__))
+    signal.signal(signal.SIGTERM, on_term)
+    size = lambda: os.path.getsize(os.path.join(rdir, "attempts.jsonl")) if os.path.exists(os.path.join(rdir, "attempts.jsonl")) else 0
     for g, n, rep in SCHEDULE:
         cell = "%s-%d-%s" % (g, n, rep)
         while True:
@@ -533,13 +690,23 @@ def cmd_rows(rdir, inv):
             if d == "done": print("SKIP %s: done" % cell); break
             if d.startswith("stop"): print("STOP %s: %s" % (cell, d)); return 3
             if time.time() >= float(os.environ["RDPSS_START_CUTOFF_EPOCH"]): print("CUTOFF: %s not started" % cell); return 3
-            n0 = os.path.getsize(os.path.join(rdir, "attempts.jsonl")) if os.path.exists(os.path.join(rdir, "attempts.jsonl")) else 0
+            blocked = may_dispatch(rdir, inv)
+            if blocked: print("STOP %s: %s" % (cell, blocked)); return 3
+            n0 = size()
             print("DISPATCH %s after %s" % (cell, d), flush=True)
             ninv = "%s-%d" % (inv, int(time.time()))
-            rc = subprocess.run(["python3", "-I", os.path.join(here, "drive.py"), "row", g, str(n), rep, ninv]).returncode
-            n1 = os.path.getsize(os.path.join(rdir, "attempts.jsonl")) if os.path.exists(os.path.join(rdir, "attempts.jsonl")) else 0
-            if n1 == n0: print("NO PROGRESS %s: child rc=%s" % (cell, rc)); return 3
-            if rc == 2: print("CLEANUP FAILED in %s: stop" % cell); return 3
+            p = subprocess.Popen(["python3", "-I", os.path.join(here, "drive.py"), "row", g, str(n), rep, ninv])
+            try:
+                rc = p.wait()
+            except KeyboardInterrupt:                    # the shell forwarded TERM: let the row clean up after itself, then make sure
+                p.terminate()
+                try: p.wait(240)
+                except subprocess.TimeoutExpired: p.kill(); p.wait()
+                crc = cleanup(rdir, inv)
+                print("INTERRUPTED in %s: cleanup %s" % (cell, "verified" if crc == 0 else "FAILED")); return 143 if crc == 0 else 2
+            if rc == 4: print("PREFLIGHT EXPIRED in %s: no more rows are scheduled" % cell); return 3
+            if size() == n0: print("NO PROGRESS %s: child rc=%s" % (cell, rc)); return 3
+            if rc in (2, 5, 64): print("CHILD rc=%s in %s: stop" % (rc, cell)); return 3
     return 0
 
 
@@ -549,6 +716,8 @@ if __name__ == "__main__":
         sys.exit(cleanup(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None, sys.argv[4:] or None))
     if cmd == "campaign":
         campaign(*sys.argv[2:9]); sys.exit(0)
+    if cmd == "resolve":
+        sys.exit(resolve(sys.argv[2]))
     if cmd == "row":
         sys.exit(cmd_row(os.environ["RDPSS_DIR"], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:]))
     if cmd == "rows":

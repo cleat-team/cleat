@@ -3,7 +3,8 @@
 #   run.sh --build                    build cleat-worker and the guest wasm from $RDPSS_SHA into $RDPSS_DIR/bin
 #   run.sh --row <idle|live16> <N> <rep> [--dry-run|--control-unpatched]   one fresh row (rep a-d scheduled; x control; y dry run)
 #   run.sh --rows                     the eight scheduled rows, each retried once if unusable
-#   run.sh --cleanup                  remove what earlier invocations recorded in $RDPSS_DIR/ledger/* (and nothing else)
+#   run.sh --cleanup                  remove what earlier invocations recorded in $RDPSS_DIR/ledger/* (and nothing else), then resolve interrupted attempts;
+#                                     the recovery after ANY kill of --row/--rows. --force-cleanup does the same over a stale lock
 # Safety: every container and directory is written to the ledger BEFORE it is created, containers carry labels cleat.task/cleat.session/cleat.run,
 # and cleanup removes an entry only when its cleat.run label equals the recorded invocation, then verifies "No such". Nothing is removed by prefix or filter.
 # Required environment (no defaults, so no host path is committed): RDPSS_DIR (a scratch directory), RDPSS_DISK_LOW_FLAG (a path; if it exists, stop),
@@ -33,18 +34,25 @@ lock_release() { [ "$(cat "$RDPSS_DIR/lock/pid" 2>/dev/null)" = "$$" ] && rm -rf
 # cleanup_all: every ledger file, through drive.py (one implementation of the label-checked remove-and-verify-absent).
 cleanup_all() { python3 -I "$here/drive.py" cleanup "$RDPSS_DIR"; }
 
+# on_exit cleans this invocation's ledger AND the scheduled children's (<INV>-<epoch>, matched by prefix in drive.py). If that cannot be verified the lock is
+# KEPT, so the next invocation sees a stale lock (run --force-cleanup) rather than dispatching beside a live worker or database.
 on_exit() {
   rc=$1; trap - EXIT
-  if [ -f "$RDPSS_DIR/ledger/$INV" ]; then
-    python3 -I "$here/drive.py" cleanup "$RDPSS_DIR" "$INV" || { echo "CLEANUP FAILED: ledger/$INV kept; run --cleanup" >&2; rc=2; }
-  fi
-  lock_release; exit "$rc"
+  if python3 -I "$here/drive.py" cleanup "$RDPSS_DIR" "$INV"; then lock_release
+  else echo "CLEANUP FAILED: ledger entries kept and the lock retained; run --force-cleanup" >&2; rc=2; fi
+  exit "$rc"
 }
+child=""
+# a TERM/INT is forwarded to the python child, which cleans up its own row; the EXIT trap then verifies by ledger
+fwd() { if [ -n "$child" ] && kill -TERM "$child" 2>/dev/null; then wait "$child" 2>/dev/null; fi; exit "$1"; }
+run_child() { python3 -I "$@" & child=$!; wait "$child"; rc=$?; child=""; return $rc; }
 
 case "$MODE" in
 --cleanup|--force-cleanup)
   lock_take; trap 'on_exit $?' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
-  cleanup_all; rc=$?; [ "$rc" = 0 ] && echo "cleanup: nothing recorded remains"; exit "$rc" ;;
+  cleanup_all; rc=$?
+  if [ "$rc" = 0 ]; then python3 -I "$here/drive.py" resolve "$RDPSS_DIR"; rc=$?; fi   # an interrupted or cleanup-failed attempt gets an outcome, and still counts as a try
+  [ "$rc" = 0 ] && echo "cleanup: nothing recorded remains"; exit "$rc" ;;
 --build|--row|--rows) ;;
 *) die "usage: run.sh --build | --row <guest> <N> <rep> | --rows | --cleanup" ;;
 esac
@@ -53,14 +61,14 @@ case "$MODE" in --row|--rows)
   c=${RDPSS_START_CUTOFF_EPOCH:-}; case "$c" in ''|*[!0-9]*) die "CUTOFF REQUIRED" ;; esac
   [ "$c" -gt "$(date +%s)" ] || die "CUTOFF PASSED" ;;
 esac
-lock_take; trap 'on_exit $?' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+lock_take; trap 'on_exit $?' EXIT; trap 'fwd 130' INT; trap 'fwd 143' TERM
 
 if [ "$MODE" = --row ]; then
   g=${1:?guest}; n=${2:?N}; r=${3:?rep}; shift 3
-  python3 -I "$here/drive.py" row "$g" "$n" "$r" "$INV" "$@"; exit $?
+  run_child "$here/drive.py" row "$g" "$n" "$r" "$INV" "$@"; exit $?
 fi
 if [ "$MODE" = --rows ]; then
-  python3 -I "$here/drive.py" rows "$INV"; exit $?
+  run_child "$here/drive.py" rows "$INV"; exit $?
 fi
 
 # ---- --build ----
@@ -70,7 +78,7 @@ free_k=$(df -Pk "$RDPSS_DIR" | awk 'NR==2{print $4}'); [ "$free_k" -ge $((20 * 1
 GO_ID=$(al 20 docker image inspect --format '{{.Id}}' "$GO_IMAGE_REF") || die "image $GO_IMAGE_REF absent (no pull)"
 PG_ID=$(al 20 docker image inspect --format '{{.Id}}' "$PG_IMAGE_REF") || die "image $PG_IMAGE_REF absent (no pull)"
 GO_RD=$(al 20 docker image inspect --format '{{index .RepoDigests 0}}' "$GO_IMAGE_REF"); PG_RD=$(al 20 docker image inspect --format '{{index .RepoDigests 0}}' "$PG_IMAGE_REF")
-fx="$RDPSS_DIR/fx.$INV"; mkdir -p "$fx"; echo "dir $fx" >>"$RDPSS_DIR/ledger/$INV"
+fx="$RDPSS_DIR/fx.$INV"; echo "dir $fx" >>"$RDPSS_DIR/ledger/$INV"; mkdir -p "$fx"
 cp "$here/staging.diff" "$here/fixture_test.go.txt" "$fx/"
 UPSTREAM_BLOB=39de00b4878f0578319c06bb3fb9054b69f6eeec
 build_retryable() { # $1 log: retry only a network-shaped failure in a network step

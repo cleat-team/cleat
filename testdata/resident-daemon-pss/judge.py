@@ -55,6 +55,11 @@ def alone_ok(a, own):
     return isinstance(a, dict) and bool(a.get("complete")) and not a.get("blocked") and a.get("own_excluded") == own
 
 
+def interval_ok(e):
+    # the event stream covered the row's whole window: alive at the end, delivered this row's own pg `create` (the marker), no neighbour database event
+    return isinstance(e, dict) and bool(e.get("complete")) and bool(e.get("stream_alive")) and bool(e.get("marker_seen")) and not e.get("blocked")
+
+
 def _z(o, *keys):
     return all(o.get(k) == 0 for k in keys)
 
@@ -78,6 +83,7 @@ CLAUSES = [
     ("swap", ("swap_kb_base", "swap_pss_kb_base", "swap_kb_held", "swap_pss_kb_held"), lambda o, c: _z(o, "swap_kb_base", "swap_pss_kb_base", "swap_kb_held", "swap_pss_kb_held")),
     ("cgroup_max", ("cg_w_base", "cg_w_held", "cg_w_final", "cg_pg_base", "cg_pg_final", "oom_killed_w", "oom_killed_pg"), lambda o, c: all(isinstance(o[k], dict) and o[k].get("max") == 0 and o[k].get("oom") == 0 and o[k].get("oom_kill") == 0 for k in ("cg_w_base", "cg_w_held", "cg_w_final", "cg_pg_base", "cg_pg_final")) and o["oom_killed_w"] is False and o["oom_killed_pg"] is False),
     ("alone", ("alone_pre", "alone_base", "alone_post", "meminfo_base", "meminfo_held"), lambda o, c: alone_ok(o["alone_pre"], 0) and alone_ok(o["alone_base"], 2) and alone_ok(o["alone_post"], 2) and mem_ok(o["meminfo_base"], c["ROW_LIMIT_MIB"]) and mem_ok(o["meminfo_held"], c["ROW_LIMIT_MIB"])),
+    ("alone_interval", (), lambda o, c: o.get("abort") is not None or interval_ok(o.get("alone_events"))),
     ("metrics_present", (), lambda o, c: not o.get("absent")),
 ]
 # which clauses read a metrics-fed field (masked when that field is absent)
@@ -130,14 +136,26 @@ def load_records(rdir):
     return [json.loads(l) for l in open(p) if l.strip()] if os.path.exists(p) else []
 
 
+def pending_attempts(records):
+    """(inv, iter) of every attempt whose LAST record is `started`, or `cleanup_failed`: it may still own containers, and it has no outcome yet."""
+    last = {}
+    for r in records:
+        last[(r["inv"], r["iter"])] = r
+    return sorted(k for k, r in last.items() if r["state"] in ("started", "cleanup_failed"))
+
+
 def disposition(records, campaign, cell):
-    """One cell's next step: done | run | retry | stop: <why>. Every classified row is re-judged under THIS judge.py."""
+    """One cell's next step: done | run | retry | stop: <why>. Every classified row is re-judged under THIS judge.py. A `cleanup_failed` attempt consumes
+    its retry (class stop stays stop, anything else is `retry`, never usable) and an attempt still `started` is `stop: pending` until resolved."""
     mine = [r for r in records if r.get("cell") == cell]
     last = {}
     for r in mine:
         last[(r["inv"], r["iter"])] = r
-    classified, rejudged = [], []
+    classified, rejudged, pend = [], [], []
     for r in last.values():
+        if r["state"] == "started": pend.append(r); continue
+        if r["state"] == "cleanup_failed":
+            pend.append(r); classified.append((r, "stop" if r.get("class") == "stop" else "retry")); continue
         if r["state"] != "classified": continue
         cls = r["class"]
         if r.get("row") is not None:
@@ -145,7 +163,8 @@ def disposition(records, campaign, cell):
             now = classify(r["row"], reasons)
             if now != cls: rejudged.append((cls, now)); cls = now
         classified.append((r, cls))
-    if any(c == "usable" for _, c in classified): return "done", rejudged
+    if any(c == "usable" for _, c in classified) and not pend: return "done", rejudged
+    if pend: return "stop: pending attempt %s (run --cleanup)" % pend[-1]["inv"], rejudged
     stops = [r for r, c in classified if c == "stop"]
     if stops: return "stop: " + ",".join(stops[-1].get("reasons") or [stops[-1].get("abort", {}).get("kind", "?")]), rejudged
     if len(classified) >= 2: return "stop: unusable twice", rejudged

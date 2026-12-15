@@ -5,13 +5,13 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); work=$(mktemp -d "${TMPDIR:-/tmp}/rdpss-mut.XXXXXX") || exit 2; trap 'rm -rf "$work"' EXIT
 rc=0
-# mutant <name> <file> <sed -E expression> <test: judge_test|fit> <grep for the red line>
+# mutant <name> <file> <sed -E expression> <test: judge_test|fit|interrupt> <grep for the red line>
 mutant() {
   local name=$1 file=$2 expr=$3 test=$4 want=$5 out
-  rm -rf "${work:?}/c"; mkdir "$work/c"; cp "$here"/*.py "$work/c/"
+  rm -rf "${work:?}/c"; mkdir "$work/c"; cp "$here"/* "$work/c/"
   sed -E "$expr" "$here/$file" >"$work/c/$file"
   if cmp -s "$here/$file" "$work/c/$file"; then echo "NOT APPLIED  $name"; rc=1; return; fi
-  case $test in judge_test) out=$(python3 -I "$work/c/judge_test.py" 2>&1) ;; fit) out=$(python3 -I "$work/c/fit.py" --self-test 2>&1) ;; esac
+  case $test in judge_test) out=$(python3 -I "$work/c/judge_test.py" 2>&1) ;; fit) out=$(python3 -I "$work/c/fit.py" --self-test 2>&1) ;; interrupt) out=$(bash "$work/c/interrupt_test.sh" 2>&1) ;; esac
   if grep -Eq 'Traceback|SyntaxError' <<<"$out" && ! grep -Eq "$want" <<<"$out"; then echo "BROKE        $name"; rc=1
   elif grep -Eq "$want" <<<"$out"; then echo "RED          $name  ($(grep -Em1 "$want" <<<"$out" | cut -c1-110))"
   else echo "SURVIVED     $name"; rc=1; fi
@@ -45,6 +45,19 @@ mutant "fit: slope divisor 12 -> 11" fit.py 's/\/ 12\.0/\/ 11.0/g' fit "FAIL 1"
 mutant "fit: rep not distinct (first row of any rep)" fit.py 's/ and r\["rep"\] == rep//' fit "FAIL 5"
 mutant "fit: swap field unchecked" fit.py 's/if r.get\(k\) != 0: unmeasured/if False: unmeasured/' fit "FAIL 8"
 mutant "judge: disposition trusts the recorded class" judge.py 's/; cls = now$/; pass/' judge_test "FAIL disposition: a recorded usable"
+# the review-round-1 additions
+mutant "judge: stability mask off (a restart no longer masks the charge clauses)" judge.py 's/if unstable and name in CHARGE_DERIVED:/if False and name in CHARGE_DERIVED:/' judge_test "FAIL restart_masks_charge"
+mutant "judge: dependency mask off (an abort no longer masks missing inputs)" judge.py 's/if aborted and any\(d not in o or o.get\(d\) is None for d in deps\):/if False and any(d not in o or o.get(d) is None for d in deps):/' judge_test "FAIL abort_masks_held_inputs"
+clause alone_interval alone_interval_blocked
+mutant "judge: a pending attempt no longer stops the cell" judge.py 's/    if pend: return "stop: pending/    if False: return "stop: pending/' judge_test "FAIL disposition: a started attempt"
+mutant "drive: row guard off (any N accepted)" drive.py 's/if \(guest, n\) not in SUPPORTED:/if False:/' judge_test "FAIL row args: N=160"
+mutant "drive: a failed docker read counts as an empty sample" drive.py 's/if not reads_ok: blocked = True/if False: blocked = True/' judge_test "FAIL alone: a failed docker read"
+mutant "drive: a neighbour database event does not block" drive.py 's/blocked = True; reasons.append\("neighbour_db_event"\)/pass/' judge_test "FAIL events: a database that started"
+mutant "drive: boot refusal needs no evidence" drive.py 's/ and bool\(REFUSAL_RE.search\(logs or ""\)\)//' judge_test "FAIL boot_refusal: exit 1 with an unrelated log"
+mutant "drive: dispatch ignores other invocations' ledger entries" drive.py 's/    if lp: return "ledger entries remain/    if False: return "ledger entries remain/' judge_test "FAIL may_dispatch: a ledger entry"
+mutant "drive: dispatch ignores unresolved attempts" drive.py 's/    if pa: return "unresolved attempt/    if False: return "unresolved attempt/' judge_test "FAIL may_dispatch: an unresolved"
+mutant "run.sh: the lock is released although cleanup failed" run.sh 's/rc=2; fi$/lock_release; rc=2; fi/' interrupt "FAIL stuck: the lock is KEPT"
+mutant "drive: a scheduled child's ledger is not cleaned with its parent" drive.py 's/ and not name.startswith\(only_inv \+ "-"\):/:/' interrupt "FAIL (term|stuck)"
 echo "--- unmutated, after the mutants"
-python3 -I "$here/judge_test.py" | tail -1; python3 -I "$here/fit.py" --self-test | tail -1
+python3 -I "$here/judge_test.py" | tail -1; python3 -I "$here/fit.py" --self-test | tail -1; bash "$here/interrupt_test.sh" | tail -1
 exit $rc

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # cleat#4426: known-positive cases for judge.py and drive.py's pure parsers. `python3 -I judge_test.py`; exit 1 on any FAIL.
 # Each case breaks ONE input of a row that passes everything and asserts the exact failing clause list and class.
-import copy, os, sys
+import copy, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import judge, drive
 
@@ -25,7 +25,7 @@ def good(guest="live16", n=16):
              pss_base_kb=100000, pss_held_kb=200000, smaps_missing_base=[], smaps_missing_held=[], ws_base_bytes=700 * MiB, ws_held_bytes=900 * MiB, ws_missing_base=[], ws_missing_held=[],
              swap_kb_base=0, swap_pss_kb_base=0, swap_kb_held=0, swap_pss_kb_held=0,
              cg_w_base=OKCG, cg_w_held=OKCG, cg_w_final=OKCG, cg_pg_base=OKCG, cg_pg_final=OKCG, oom_killed_w=False, oom_killed_pg=False,
-             alone_pre=dict(ALONE, own_excluded=0), alone_base=ALONE, alone_post=ALONE, meminfo_base=dict(MemAvailable_kb=2816 * 1024), meminfo_held=dict(MemAvailable_kb=2816 * 1024))
+             alone_events=dict(complete=True, stream_alive=True, marker_seen=True, blocked=False), alone_pre=dict(ALONE, own_excluded=0), alone_base=ALONE, alone_post=ALONE, meminfo_base=dict(MemAvailable_kb=2816 * 1024), meminfo_held=dict(MemAvailable_kb=2816 * 1024))
     return o
 
 
@@ -56,6 +56,10 @@ case("alone_pre_with_own_excluded", brk(alone_pre=ALONE), ["alone"], "retry")
 case("alone_base_blocked", brk(alone_base=dict(complete=True, blocked=True, own_excluded=2)), ["alone"], "retry")
 case("alone_own_not_excluded", brk(alone_post=dict(complete=True, blocked=False, own_excluded=0)), ["alone"], "retry")
 case("alone_mem_boundary_low", brk(meminfo_held=dict(MemAvailable_kb=2816 * 1024 - 1)), ["alone"], "retry")
+case("alone_interval_blocked", brk(alone_events=dict(complete=True, stream_alive=True, marker_seen=True, blocked=True)), ["alone_interval"], "retry")
+case("alone_interval_stream_died", brk(alone_events=dict(complete=True, stream_alive=False, marker_seen=True, blocked=False)), ["alone_interval"], "retry")
+case("alone_interval_no_marker", brk(alone_events=dict(complete=True, stream_alive=True, marker_seen=False, blocked=False)), ["alone_interval"], "retry")
+case("alone_interval_absent_legacy_row", brk(alone_events=None), ["alone_interval"], "retry")
 case("pss_missing_held", brk(pss_held_kb=None), ["pss_present"], "retry")
 case("ws_missing_base", brk(ws_base_bytes=None, ws_missing_base=["inactive_file"]), ["ws_present"], "retry")
 case("pressure_m4", brk(pressure_m4=0.1), ["under_soft_limit"], "retry")
@@ -114,5 +118,50 @@ d, _ = judge.disposition([rec("c", "1", "retry", bad), rec("c", "2", "retry", ba
 d, _ = judge.disposition([rec("c", "1", "retry", bad), rec("c", "2", "usable", good())], C, "c"); chk("disposition: a usable later row -> done", d == "done")
 d, rj = judge.disposition([rec("c", "1", "usable", brk(runs_m4=15))], C, "c"); chk("disposition: a recorded usable row that fails now is re-judged, not done", d == "retry" and rj)
 d, _ = judge.disposition([], C, "c"); chk("disposition: nothing -> run", d == "run")
+
+# the run-alone evidence over the whole window: a failed docker read is not 'nothing there'; a transient neighbour DB between snapshots is seen by the events
+a = drive.alone_classify([], {}, {}, now, set(), reads_ok=False)
+chk("alone: a failed docker read is incomplete and blocks, not an empty clean sample", a["blocked"] and not a["complete"])
+a = drive.alone_classify(["o1", "o2"], ins, {"o1": 1.0, "o2": 1.0}, drive.docker_time("2026-12-15T05:00:00Z"), own, reads_ok=True)
+chk("alone: the same sample with reads ok is clean", not a["blocked"] and a["complete"])
+def ev(action, name, image): return json.dumps({"Type": "container", "Action": action, "Actor": {"ID": name, "Attributes": {"name": name, "image": image}}})
+OWN = {"rdpss-x-1-w", "rdpss-x-1-pg"}
+base = [ev("create", "rdpss-x-1-pg", "sha256:abc"), ev("start", "rdpss-x-1-pg", "sha256:abc"), ev("create", "rdpss-x-1-w", "sha256:def")]
+e = drive.events_classify(base + [ev("start", "other", "myapp:1")], OWN, True)
+chk("events: own events with the pg create marker and a non-database neighbour are clean", not e["blocked"] and e["marker_seen"] and e["complete"] and e["stream_alive"])
+e = drive.events_classify(base + [ev("start", "tmp-db", "postgres:16"), ev("die", "tmp-db", "postgres:16")], OWN, True)
+chk("events: a database that started and died between snapshots blocks", e["blocked"] and "neighbour_db_event" in e["reasons"])
+chk("events: no pg create marker is not complete evidence", "no_marker" in drive.events_classify([ev("start", "x", "myapp")], OWN, True)["reasons"])
+chk("events: a dead stream is recorded", not drive.events_classify(base, OWN, False)["stream_alive"])
+chk("events: an unparseable line makes the evidence incomplete", not drive.events_classify(base + ["not json"], OWN, True)["complete"])
+chk("events: an exec_start action is not a lifecycle event", not drive.events_classify(base + [ev("exec_start: sh", "tmp-db", "postgres:16")], OWN, True)["blocked"])
+
+# boot refusal: permanent only when evidenced
+chk("boot_refusal: exit 2 and a flag-refusal log is permanent", drive.boot_refusal(dict(ExitCode=2, OOMKilled=False), "flag provided but not defined: -x"))
+chk("boot_refusal: exit 1 with an unrelated log is retryable", not drive.boot_refusal(dict(ExitCode=1, OOMKilled=False), "connection refused"))
+chk("boot_refusal: an OOM kill is never a refusal", not drive.boot_refusal(dict(ExitCode=2, OOMKilled=True), "invalid value"))
+o = brk(abort=dict(kind="boot_refused", phase="start")); chk("classify: boot_refused is a stop", judge.classify(o, judge.usable(o, C)) == "stop")
+o = brk(abort=dict(kind="worker_exited", phase="start")); chk("classify: worker_exited is a retry", judge.classify(o, judge.usable(o, C)) == "retry")
+
+# the public --row arguments
+V = drive.validate_row_args
+chk("row args: supported combinations pass", all(V(g, n, r, f) is None for g, n, r, f in [("idle", 4, "a", []), ("live16", "16", "d", []), ("live16", 16, "z", ["--dry-run"]), ("live16", 4, "x", ["--control-unpatched"])]))
+chk("row args: N=160 is refused before anything is created", V("live16", "160", "a", []) is not None)
+chk("row args: N=0, N=8, a non-integer, an unknown guest, rep and flag are refused", all(V(*a) is not None for a in [("idle", 0, "a", []), ("idle", 8, "a", []), ("idle", "x", "a", []), ("big", 4, "a", []), ("idle", 4, "q", []), ("idle", 4, "a", ["--force"])]))
+
+# dispatch: a pending attempt or a failed cleanup blocks, and the failed attempt still counts as a try
+def st(state, inv, cell="c", **kw): return dict(state=state, cell=cell, inv=inv, iter=0, **kw)
+d, _ = judge.disposition([st("started", "1")], C, "c"); chk("disposition: a started attempt with no outcome is a stop, not a free run", d.startswith("stop: pending"))
+d, _ = judge.disposition([st("cleanup_failed", "1", **{"class": "retry"}, row=good())], C, "c"); chk("disposition: a cleanup_failed attempt blocks even over a usable-looking row", d.startswith("stop: pending"))
+chk("pending_attempts: started and cleanup_failed are listed, classified is not", judge.pending_attempts([st("started", "1"), st("cleanup_failed", "2"), st("classified", "3"), st("started", "4"), st("classified", "4")]) == [("1", 0), ("2", 0)])
+d, _ = judge.disposition([rec("c", "1", "retry", bad), st("classified", "2", **{"class": "retry"}, reasons=["resolved_after_started"], row=None)], C, "c"); chk("disposition: a resolved attempt consumes the retry", d == "stop: unusable twice")
+import tempfile
+with tempfile.TemporaryDirectory() as td:
+    os.makedirs(td + "/ledger"); open(td + "/ledger/9-1", "w").write("container x 9-1\n")
+    chk("may_dispatch: a ledger entry of another invocation blocks", drive.may_dispatch(td, "other") is not None and drive.may_dispatch(td, "9-1") is None)
+    open(td + "/ledger/9-1", "w").write("")
+    drive.append_record(td, st("started", "5")); chk("may_dispatch: an unresolved started attempt blocks every cell", drive.may_dispatch(td, "z") is not None)
+    chk("resolve: refuses nothing here and gives the attempt a non-usable outcome", drive.resolve(td) == 0 and drive.may_dispatch(td, "z") is None)
+    chk("resolve: the outcome counts as a try", judge.disposition(judge.load_records(td), C, "c")[0] == "retry")
 print("judge_test:", "FAIL " + ", ".join(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)
