@@ -125,15 +125,41 @@ type ulLoad struct {
 	qpsEach       int
 	rows          int
 	writePermille int
+	// do issues one query; nil means the pool and the two statements above. A test replaces it.
+	do func(ctx context.Context, write bool, id int) error
 }
 
-// run starts the generator, calls work (which must itself take the window's length), stops the generator, and
-// returns every successful query's latency (from its scheduled start), the failed count and the offered count.
-func (g *ulLoad) run(seed int64, work func()) (lats []time.Duration, errs, offered int) {
+// ulDrain is how long after the arrival horizon an in-flight query may run before its context is cancelled.
+var ulDrain = 5 * time.Second
+
+// run starts the generator, calls work (which must itself take the window's length), and returns every
+// successful query's latency (from its scheduled start), the failed count and the offered count.
+//
+// The arrival horizon is fixed: each worker owns the slots t0+offset+i*gap that fall before t0+window. A slot
+// is OFFERED whether or not it was issued. A slot still pending when the worker stops (the worker was held up
+// by a slow query, or the window ended) is counted as offered AND failed, so a sustained stall shows as a
+// failure and censors the percentile (ulCens counts a failure as the slowest), and cannot disappear from it.
+// An in-flight query is cancelled ulDrain after the horizon, and counts as failed; the window is therefore
+// held open by at most window+ulDrain, never by the outer test timeout.
+func (g *ulLoad) run(seed int64, window time.Duration, work func()) (lats []time.Duration, errs, offered int) {
+	do := g.do
+	if do == nil {
+		do = func(ctx context.Context, write bool, id int) error {
+			if write {
+				_, err := g.pool.ExecContext(ctx, g.upd, id)
+				return err
+			}
+			var v int64
+			return g.pool.QueryRowContext(ctx, g.sel, id).Scan(&v)
+		}
+	}
 	var mu sync.Mutex
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	t0 := time.Now()
+	horizon := t0.Add(window)
+	ctx, cancel := context.WithDeadline(context.Background(), horizon.Add(ulDrain))
+	defer cancel()
 	gap := time.Second / time.Duration(g.qpsEach)
 	for i := 0; i < g.workers; i++ {
 		wg.Add(1)
@@ -143,30 +169,20 @@ func (g *ulLoad) run(seed int64, work func()) (lats []time.Duration, errs, offer
 			next := t0.Add(time.Duration(i) * gap / time.Duration(g.workers))
 			var local []time.Duration
 			e, off := 0, 0
-			for {
+			stopped := false
+			for next.Before(horizon) && !stopped {
 				if d := time.Until(next); d > 0 {
 					select {
 					case <-stop:
-						goto done
+						stopped = true
+						continue
 					case <-time.After(d):
-					}
-				} else {
-					select {
-					case <-stop:
-						goto done
-					default:
 					}
 				}
 				intended := next
 				next = next.Add(gap)
 				id := rng.Intn(g.rows) + 1
-				var err error
-				if rng.Intn(1000) < g.writePermille {
-					_, err = g.pool.Exec(g.upd, id)
-				} else {
-					var v int64
-					err = g.pool.QueryRow(g.sel, id).Scan(&v)
-				}
+				err := do(ctx, rng.Intn(1000) < g.writePermille, id)
 				off++
 				if err != nil {
 					e++
@@ -174,7 +190,11 @@ func (g *ulLoad) run(seed int64, work func()) (lats []time.Duration, errs, offer
 					local = append(local, time.Since(intended))
 				}
 			}
-		done:
+			// slots before the horizon that were never issued: offered, and failed
+			for ; next.Before(horizon); next = next.Add(gap) {
+				off++
+				e++
+			}
 			mu.Lock()
 			lats = append(lats, local...)
 			errs += e
@@ -340,7 +360,7 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 				t.Fatal(err)
 			}
 		}
-		gen.run(7, func() { time.Sleep(3 * time.Second) }) // warm the load pool's connections; discarded
+		gen.run(7, 3*time.Second, func() { time.Sleep(3 * time.Second) }) // warm the load pool's connections; discarded
 		row("setup", db.dialect, nl, "k="+strconv.Itoa(k), "window_s="+fmt.Sprint(window.Seconds()), "rounds="+strconv.Itoa(rounds),
 			fmt.Sprintf("offered_qps=%d", lworkers*qpsEach), "load_mix=80pct_read_by_pk_20pct_update_by_pk_ul_load_10000_rows", "load_workers="+strconv.Itoa(lworkers),
 			"second_worker="+pools2, "refresh_logins="+fmt.Sprint(refreshLogins), "ncpu="+strconv.Itoa(runtime.NumCPU()))
@@ -373,9 +393,9 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 			case "control":
 				work = func(time.Time) { time.Sleep(window) }
 			case "S":
-				// A control that keeps one core of the harness process busy and touches no database: the
-				// run-1 windows showed an idle host answering the load slower than a busy one (see the
-				// note), so a burst is also compared with a window that is busy for no database reason.
+				// A control that keeps one core of the harness process busy and touches no database: an idle
+				// host answered the load slower than a busy one on SQL Server (see the note), so a burst is
+				// also compared with a window that is busy for no database reason.
 				work = func(time.Time) {
 					for end := time.Now().Add(window); time.Now().Before(end); {
 					}
@@ -425,7 +445,7 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 			var ms0, ms1 runtime.MemStats
 			runtime.ReadMemStats(&ms0)
 			cpu0, l0, ws := ulCPU(), db.logins(), time.Now()
-			lats, errs, offered := gen.run(int64(seq)*101, func() { work(ws) })
+			lats, errs, offered := gen.run(int64(seq)*101, window, func() { work(ws) })
 			el := time.Since(ws)
 			runtime.ReadMemStats(&ms1)
 			cpu := ulCPU() - cpu0
@@ -438,10 +458,19 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 			if kind == "M" {
 				ov = (ulOverlap(ivs1, ivs2) + ulOverlap(ivs2, ivs1)) / 2
 			}
+			pe := func(v []ulInterval) int {
+				c := 0
+				for _, x := range v {
+					if x.PassEnd {
+						c++
+					}
+				}
+				return c
+			}
 			warm := lg < int64(n)/100
 			cens := ulCens(lats, errs)
 			wins = append(wins, ulWin{Round: round, Kind: kind, Warm: warm, Logins: lg, P99: pct(cens, 0.99), Lats: lats, Errs: errs,
-				HostBusy: loadKnown && load1 > 0.8*float64(ncpu), LoadKnown: loadKnown, Overlap: ov})
+				HostBusy: loadKnown && load1 > 0.8*float64(ncpu), LoadKnown: loadKnown, Overlap: ov, PassEnds1: pe(ivs1), PassEnds2: pe(ivs2)})
 			loadS := "unknown"
 			if loadKnown {
 				loadS = fmt.Sprintf("%.2f", load1)
@@ -451,7 +480,7 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 				"offered="+strconv.Itoa(offered), "load_n="+strconv.Itoa(len(lats)), "load_err="+strconv.Itoa(errs),
 				"load_p50_us="+fmt.Sprint(pct(lats, 0.5).Microseconds()), "load_p99_us="+fmt.Sprint(pct(lats, 0.99).Microseconds()),
 				"load_p99_cens_us="+ulUs(pct(cens, 0.99)), "load_max_us="+fmt.Sprint(pct(lats, 1).Microseconds()),
-				"ticks_w1="+strconv.Itoa(tk1), "ticks_w2="+strconv.Itoa(tk2), fmt.Sprintf("overlap=%.4f", ov),
+				"ticks_w1="+strconv.Itoa(tk1), "ticks_w2="+strconv.Itoa(tk2), "pass_ends_w1="+strconv.Itoa(pe(ivs1)), "pass_ends_w2="+strconv.Itoa(pe(ivs2)), fmt.Sprintf("overlap=%.4f", ov),
 				fmt.Sprintf("parent_cpu_ms=%d", cpu.Milliseconds()), fmt.Sprintf("parent_cpu_cores=%.2f", float64(cpu)/float64(el)),
 				"host_load1="+loadS, "logins_in_window="+fmt.Sprint(lg), "pools_warm="+fmt.Sprint(warm),
 				"gc_count="+fmt.Sprint(ms1.NumGC-ms0.NumGC), "gc_pause_us="+fmt.Sprint((ms1.PauseTotalNs-ms0.PauseTotalNs)/1000),
@@ -520,7 +549,9 @@ func runUnderLoad(t *testing.T, rig *hbRig, db ulDB) {
 					"baseline_err="+strconv.Itoa(r.p.BaseErrs), "treat_err="+strconv.Itoa(r.p.TreatErrs), "treat_err_windows="+strconv.Itoa(r.p.TreatErrWindows),
 					"empty_windows="+strconv.Itoa(r.p.Empty), "host_load_unknown_windows="+strconv.Itoa(r.p.TreatUnknownLoad+r.p.BaseUnknownLoad),
 					"treat_busy_windows="+strconv.Itoa(r.p.TreatBusy), "base_busy_windows="+strconv.Itoa(r.p.BaseBusy),
-					fmt.Sprintf("min_overlap=%.4f", r.p.MinOverlap), "m_eligible="+fmt.Sprint(arm != "M" || (len(r.p.Rounds) > 0 && r.p.MinOverlap >= ulMinOverlap)))
+					fmt.Sprintf("min_overlap=%.4f", r.p.MinOverlap), "m_eligible="+fmt.Sprint(arm != "M" || (len(r.p.Rounds) > 0 && r.p.MinOverlap >= ulMinOverlap)),
+					"m_eligible_rule=every_kept_M_window_tick_overlap>="+fmt.Sprint(ulMinOverlap)+"_over_the_published_ticks_rows",
+					"m_pairs_pass_end_both="+strconv.Itoa(r.p.MPassBoth), "second_worker="+pools2)
 				for _, d := range r.p.Dropped {
 					row("dropped", db.dialect, nl, "round="+strconv.Itoa(d.Round), "arm="+arm, "base="+r.base, "side="+d.Side, "kind="+d.Kind, "reason="+d.Reason,
 						"p99_us="+ulUs(d.P99), "logins="+fmt.Sprint(d.Logins))

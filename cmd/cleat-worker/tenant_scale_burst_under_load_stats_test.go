@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -185,6 +186,10 @@ type ulWin struct {
 	HostBusy  bool // LoadKnown && host_load1 > 0.8*ncpu
 	LoadKnown bool // false is published as host_load1=unknown
 	Overlap   float64
+	// PassEnds1/2 count the ticks that completed a pass, per worker. An M window's tick overlap (Overlap) is
+	// computed over ticks; a tick completing a pass in BOTH workers is a stronger interleaving and is
+	// published separately (m_pairs_pass_end_both) rather than folded into eligibility.
+	PassEnds1, PassEnds2 int
 }
 
 type ulDropped struct {
@@ -206,6 +211,7 @@ type ulPaired struct {
 	BaseN, TreatN                        int // successful queries in kept windows
 	Empty                                int
 	MinOverlap                           float64
+	MPassBoth                            int // kept M windows in which both workers recorded a pass-ending tick
 }
 
 // ulPair keeps round r only when both the base window and the arm window of round r exist and (unless
@@ -270,6 +276,9 @@ func ulPair(wins []ulWin, base, arm string, rounds int, includeCold bool) ulPair
 			if len(w.Lats)+w.Errs == 0 {
 				p.Empty++
 			}
+		}
+		if arm == "M" && a.PassEnds1 > 0 && a.PassEnds2 > 0 {
+			p.MPassBoth++
 		}
 		if arm == "M" && a.Overlap >= 0 && (p.MinOverlap < 0 || a.Overlap < p.MinOverlap) {
 			p.MinOverlap = a.Overlap
@@ -697,5 +706,91 @@ func TestULoadIntervalsRoundTrip(t *testing.T) {
 	}
 	if v := ulDecide("M", "control", true, ulPair(w, "control", "M", 4, false)); v.Attribution != "workers_not_interleaved" {
 		t.Fatalf("zero overlap: %+v", v)
+	}
+}
+
+// ulSlots is the number of arrival slots a generator owns inside the window: worker i's slots are
+// i*gap/workers + k*gap, and only those before the window's end count.
+func ulSlots(workers, qpsEach int, window time.Duration) int {
+	gap := time.Second / time.Duration(qpsEach)
+	n := 0
+	for i := 0; i < workers; i++ {
+		for off := time.Duration(i) * gap / time.Duration(workers); off < window; off += gap {
+			n++
+		}
+	}
+	return n
+}
+
+// A saturated window: every query stalls until its context is cancelled. Every scheduled slot is still
+// offered, every one is a failure, the percentile is censored, and the window ends at the horizon plus the
+// drain, not at the outer test timeout.
+func TestULoadSaturatedWindowAccountsEverySlot(t *testing.T) {
+	old := ulDrain
+	ulDrain = 150 * time.Millisecond
+	defer func() { ulDrain = old }()
+	g := &ulLoad{workers: 3, qpsEach: 50, rows: 10, do: func(ctx context.Context, _ bool, _ int) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	window := 400 * time.Millisecond
+	t0 := time.Now()
+	lats, errs, offered := g.run(1, window, func() { time.Sleep(window) })
+	if el := time.Since(t0); el > window+ulDrain+500*time.Millisecond {
+		t.Fatalf("the window was held open for %v, want about %v", el, window+ulDrain)
+	}
+	want := ulSlots(3, 50, window)
+	if offered != want {
+		t.Fatalf("offered %d, want every scheduled slot (%d)", offered, want)
+	}
+	if errs != offered || len(lats) != 0 {
+		t.Fatalf("errs=%d lats=%d offered=%d: every slot of a stalled window must be a failure", errs, len(lats), offered)
+	}
+	cens := ulCens(lats, errs)
+	if len(cens) != offered || pct(cens, 0.99) <= 0 {
+		t.Fatalf("the censored sample has %d of %d slots, p99 %v", len(cens), offered, pct(cens, 0.99))
+	}
+}
+
+// A healthy window offers exactly its scheduled slots and fails none.
+func TestULoadHealthyWindowOffersEverySlot(t *testing.T) {
+	g := &ulLoad{workers: 2, qpsEach: 50, rows: 10, do: func(context.Context, bool, int) error { return nil }}
+	window := 400 * time.Millisecond
+	lats, errs, offered := g.run(1, window, func() { time.Sleep(window) })
+	if want := ulSlots(2, 50, window); offered != want || errs != 0 || len(lats) != want {
+		t.Fatalf("offered=%d errs=%d lats=%d, want %d offered and none failed", offered, errs, len(lats), want)
+	}
+}
+
+func TestULoadMPassBothCountsOnlyWindowsWithBothPassEnds(t *testing.T) {
+	ws := ulSet("M", 3*time.Millisecond)
+	for i := range ws {
+		if ws[i].Kind == "M" {
+			ws[i].Overlap = 1
+			if ws[i].Round == 0 {
+				ws[i].PassEnds1, ws[i].PassEnds2 = 1, 1
+			}
+			if ws[i].Round == 1 {
+				ws[i].PassEnds1 = 2
+			}
+		}
+	}
+	p := ulPair(ws, "control", "M", 4, false)
+	if len(p.Rounds) == 0 || p.MPassBoth != 1 {
+		t.Fatalf("rounds=%v MPassBoth=%d, want exactly the one window with a pass end in both workers", p.Rounds, p.MPassBoth)
+	}
+}
+
+// A window whose work ends before the arrival horizon: the slots still pending when the workers stop are
+// offered and failed, not dropped from the percentile.
+func TestULoadPendingSlotsAtStopAreOfferedAndFailed(t *testing.T) {
+	g := &ulLoad{workers: 2, qpsEach: 50, rows: 10, do: func(context.Context, bool, int) error { return nil }}
+	window := 600 * time.Millisecond
+	lats, errs, offered := g.run(1, window, func() { time.Sleep(150 * time.Millisecond) })
+	if want := ulSlots(2, 50, window); offered != want {
+		t.Fatalf("offered %d, want every scheduled slot (%d), including those pending at the stop", offered, want)
+	}
+	if errs == 0 || len(lats)+errs != offered {
+		t.Fatalf("errs=%d lats=%d offered=%d: the pending slots must be failures, and nothing may vanish", errs, len(lats), offered)
 	}
 }
