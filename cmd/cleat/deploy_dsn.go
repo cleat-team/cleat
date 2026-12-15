@@ -435,7 +435,9 @@ func classifyDSN(s string) dsnClass {
 			return refuse
 		// The head names the catalog and a later one sits in the MySQL password or database
 		// zone: msdsn keeps the last.
-		case adoHead && catHead && (catVerb || catData):
+		// A catalog in the MySQL password (the verbatim zone) is refused even when the head
+		// names none: msdsn would still take it, and MySQL reads it as part of the password.
+		case adoHead && (catVerb || catHead && catData):
 			return refuse
 		// Keys of both keyword grammars in the head.
 		case adoHead && pqHead:

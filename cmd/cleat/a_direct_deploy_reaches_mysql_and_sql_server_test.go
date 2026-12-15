@@ -129,6 +129,9 @@ func TestADirectDeployReachesMySQL(t *testing.T) {
 		t.Fatalf("UNMEASURED: preparing the tenant database: %v", err)
 	}
 	testutil.SetupMySQLFullSchema(t, tenantDB)
+	// Plugin admission reads the registry in the database the DSN names, not the tenant's, so a
+	// fresh service needs the shipped schema there too (idempotent where it already holds it).
+	testutil.SetupMySQLFullSchema(t, root)
 	t.Cleanup(func() { factory.Close() })
 
 	name := "s5my-" + randHex(t, 4)
@@ -235,6 +238,18 @@ func TestADirectDeployReachesSQLServer(t *testing.T) {
 	database := u.Query().Get("database")
 	if database == "" {
 		t.Fatal("UNMEASURED: the selected SQL Server DSN names no database")
+	}
+	// The Tier 1 DSN carries no TLS parameters: this reports only the unexpected names, never values.
+	var tlsNames []string
+	for k := range u.Query() {
+		switch strings.ToLower(k) {
+		case "encrypt", "trustservercertificate", "certificate", "hostnameincertificate", "tlsmin":
+			tlsNames = append(tlsNames, k)
+		}
+	}
+	if len(tlsNames) > 0 {
+		sort.Strings(tlsNames)
+		t.Fatalf("UNMEASURED: the selected SQL Server DSN carries TLS parameters: %s", strings.Join(tlsNames, ", "))
 	}
 	// The ADO form carries every setting of the URL, each value quoted, and is then read back with
 	// the driver's own parser and compared with the URL's reading: a setting the conversion drops

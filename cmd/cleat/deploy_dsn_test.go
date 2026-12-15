@@ -70,6 +70,8 @@ func TestDSNDispatchThroughBothEntryPoints(t *testing.T) {
 		{"mixed zone, catalog in the password", "server=h;database=d;uid=u;pwd=SqlPass;app=probe:x;database=other@tcp(m)/d", "refused", stageSelect},
 		{"mixed zone, initial catalog in the password", "server=h;initial catalog=d;uid=u;pwd=SqlPass;app=probe:x;initial catalog=other@tcp(m)/d", "refused", stageSelect},
 		{"catalog in the database name after a head server", "server=h;uid=u;pwd=p;database=a;x=y@tcp(m)/d;database=other", "refused", stageSelect},
+		{"catalog in the password, head server only", "server=h;uid=u;pwd=SqlPass;app=probe:x;database=other;tag=x@tcp(m)/d", "refused", stageSelect},
+		{"catalog after the slash, head server only", "server=h;uid=u;pwd=p@tcp(m)/d;database=other", "mssql", 0},
 		{"mixed zone, no head key", "u:p;server=h@tcp(m)/d", "mysql", 0},
 		// Removing only the destination settings from the mixed strings does not make them
 		// ambiguous, and the refusal text never tells anyone to do that: it names a spelling that
