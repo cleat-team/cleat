@@ -466,8 +466,41 @@ chk("end marker: late, capped: row_deadline/retry and the clock never passes the
 r_ = marker_case("late, oversleep", [(100.55, LINE)], 0.15)
 chk("end marker: late, oversleep: control: the marker IS in the stream at return; the wait still aborts and lines_until excludes it",
     r_ and any("tok" in l for l in r_["s"].lines) and r_["abort"] == ("row_deadline", "retry") and not any("tok" in l for l in r_["s"].lines_until(100.5)))
+r_ = marker_case("deadline passed", [], 0.0, start=101.5)
+chk("end marker: deadline passed: row_deadline/retry and sleep is never called", r_ and r_["abort"] == ("row_deadline", "retry") and r_["fc"].sleeps == [])
 r_ = marker_case("sleep capped", [], 0.0)
 chk("end marker: sleep capped: every sleep <= 0.2 and the clock <= the deadline", r_ and r_["fc"].sleeps and all(x <= 0.2 + 1e-9 for x in r_["fc"].sleeps) and r_["fc"].t <= 100.5 + 1e-9)
+
+
+# ---- capture-absent: the fault probes are aimed at sockets that cannot reach a real daemon, and the written fixture carries no host path
+def cap_runner(calls, daemon_answers_nosock=False):
+    def r(argv, timeout=30, stdin=None, env=None, **kw):
+        calls.append((list(argv), env)); a = argv
+        if a[:2] == ["docker", "version"]: return 0, "29.8.2 / 29.8.2\n", ""
+        if a[:2] == ["docker", "ps"]: return 0, "", ""
+        if "-H" in a:
+            sock = a[a.index("-H") + 1]
+            if "create" in a: n = a[a.index("--name") + 1]; site = "create_nosock"
+            else: n = a[-1]; site = "owner_nolistener" if "nolisten" in sock else "owner_nosock"
+            if daemon_answers_nosock and site == "owner_nosock": return drive.absent_reply("owner", n)
+            rc, o, e = drive.absent_reply(site, n); return rc, o, e.replace("/tmp/rdpss-capture", sock.rsplit("/", 1)[0][len("unix://"):])
+        site = "owner" if "-f" in a else "plain"; return drive.absent_reply(site, a[-1])
+    return r
+saved_env = dict(os.environ); os.environ.update(DOCKER_CONTEXT="live", DOCKER_HOST="unix:///live")
+calls = []; drive.run = cap_runner(calls); out = tempfile.mkdtemp(prefix="rdpss-ca.") + "/fx.json"
+rc = cap(drive.capture_absent, out)[0]
+faults = [(a, e) for a, e in calls if "-H" in a]; reads = [(a, e) for a, e in calls if "-H" not in a and a[1] == "inspect"]
+chk("capture-absent: (a) the file is written (rc 0)", rc == 0 and os.path.exists(out))
+chk("capture-absent: (a) the real-daemon calls are exactly INSPECT_OWNER/INSPECT_PLAIN (twice for plain)", [a[:-1] for a, e in reads][:2] == [drive.INSPECT_OWNER("x")[:-1], drive.INSPECT_PLAIN("x")[:-1]])
+chk("capture-absent: (a) each fault call has `-H unix://` at argv 1-2 and only DOCKER_CONFIG among DOCKER_* (a context or host cannot redirect it)",
+    len(faults) == 3 and all(a[1] == "-H" and a[2].startswith("unix://") and sorted(k for k in e if k.startswith("DOCKER_")) == ["DOCKER_CONFIG"] for a, e in faults))
+cr = [a for a, e in faults if "create" in a][0]
+chk("capture-absent: (a) the create carries both labels, --pull never and a missing image", cr.count("--label") == 2 and "--pull" in cr and cr[cr.index("--pull") + 1] == "never" and cr[-1] == "rdpss-no-such-image:absent")
+txt = open(out).read()
+chk("capture-absent: (e) the file holds /tmp/rdpss-capture and none of the temp root, its realpath, or $HOME", "/tmp/rdpss-capture" in txt and tempfile.gettempdir() not in txt.replace("/tmp/rdpss-capture", "") and os.path.expanduser("~") not in txt)
+calls = []; drive.run = cap_runner(calls, daemon_answers_nosock=True); out2 = os.path.dirname(out) + "/fx2.json"; rc = cap(drive.capture_absent, out2)[0]
+chk("capture-absent: (b) a daemon that answers the dead-socket target check: rc 2, no create attempted, no file", rc == 2 and not any("create" in a for a, e in calls) and not os.path.exists(out2))
+os.environ.clear(); os.environ.update(saved_env)
 
 print("drive_test:", "FAIL " + ", ".join(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

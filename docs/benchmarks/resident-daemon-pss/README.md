@@ -149,11 +149,8 @@ markers) and recorded the full `cleat_resident_*` and `cleat_memory_*` metric li
   permanent `harness_exception`. Exercised by `drive_test.py` through `cmd_row`, cleanup and `--decide`; no real row hit a deadline.
 - **Ledger and cleanup**: every container and directory was written to `ledger/<invocation>` before it was created; each container carried
   `cleat.task`, `cleat.session`, `cleat.run` labels; cleanup removes an entry only when its `cleat.run` label equals the recorded invocation, then
-  requires docker to say "No such". Every row's cleanup read `verified`; no `rdpss-` container remained afterwards.
-- **The lock covers the scheduler and the row, not only the shell.** `lock/pid` is the shell and `lock/kids` the scheduler and the active row (each registers
-  itself as `pid|start time`, so a recycled pid does not read as live). `--cleanup` and `--force-cleanup` refuse while any recorded process is alive, so a
-  `kill -9` of the shell cannot let a forced cleanup remove the resources of a row that is still running or resolve its attempt under a scheduler that can dispatch
-  again; once every recorded process is gone the lock is stale and `--force-cleanup` recovers. `interrupt_test.sh` kills the shell with KILL and checks both.
+  requires the daemon's own not-found reply (`absent()`, see "Recovery lock"). Every row's cleanup read `verified`; no `rdpss-` container remained afterwards.
+- **The recovery lock** (what it records, how a stale one is recovered, and what the harness refuses to guess): the next section.
 - **Frozen provenance**: the 2026-12-15 rows ran from commit `2c7a92e2` of this branch, with the working tree clean at the time (`git status --short` empty, checked
   immediately before the dry run); `fit.py`'s export changes (collapsing neighbour repositories) came after the rows and do not touch what a row runs.
 
@@ -167,10 +164,77 @@ testdata/resident-daemon-pss/run.sh --row idle 4 y --dry-run              # the 
 testdata/resident-daemon-pss/run.sh --rows                  # the eight scheduled rows, one retry each
 testdata/resident-daemon-pss/run.sh --row live16 4 x --control-unpatched   # the control
 python3 -I testdata/resident-daemon-pss/fit.py "$RDPSS_DIR" --export raw.jsonl
-testdata/resident-daemon-pss/run.sh --cleanup              # removes only what the ledgers recorded; the recovery after ANY kill of --row/--rows (a TERM is forwarded and cleaned; after a KILL of the shell it refuses until the surviving scheduler and row are stopped)
+testdata/resident-daemon-pss/run.sh --cleanup              # the recovery after any kill: README, Recovery lock (never edit a ledger by hand)
+python3 -I testdata/resident-daemon-pss/check_rows.py      # the rows' scoring files and the eight selected rows are what they were scored with (rc 0; T2 printed, never gated)
 testdata/resident-daemon-pss/selftest.sh                   # no Docker: bash -n, shellcheck, judge_test.py, drive_test.py (scripted docker), fit.py --self-test, interrupt_test.sh (shim docker)
 testdata/resident-daemon-pss/mutate.sh                     # rule-6 mutants on a copy
 ```
+
+## Recovery lock, ledger and absence (rounds 8-12 of the review)
+
+**Why this section exists.** The first harness (`ec913b40`) took the eight rows' outcomes but left gaps in what a kill could leave behind: a child could start before its
+pid was recorded, the ledger was rewritten in place, absence of a container was read from the text "no such", and a recorded start time read in one time zone could be
+compared in another. The code below closes those; **no real row was taken under it** (UNMEASURED, see "Not measured"): the shim cases show ordering and recovery, not a real
+`docker create` under a gate, a TERM or a killed CLI.
+
+- **Lock files** (`$RDPSS_DIR/lock/`): `pid` (the shell, `pid|start time`), `kids` (the scheduler, the row and every `drive.py` worker: processes that may dispatch or rewrite a
+  ledger), `clients` (docker CLIs that may create: `create`, `start`, the build's `run -d`), `observers` (the `docker events` reader), `token` (the invocation), `format`
+  (`rdpss-lock-utc-1`, written last). A row's own cleanup checks `clients` only (the reader is live during the blocked memory gate, which must still clean up); the scheduler's
+  interrupt path checks `kids` and `clients`; the shell's exit and recovery check all four.
+- **A launch gate** (`gate.sh`, `drive.gated_popen`): every such child is started behind a wrapper that reads `go` from a FIFO; the parent records the child's `pid|start time`,
+  re-checks that the lock is still its own, writes `inflight` for a create (fsynced) and only then sends `go`. A parent that dies, or cannot record, never sends it: the wrapper
+  reads EOF and exits 5. **A TERM never abandons a released creator**: the client is waited for (`TERM deferred`) and its outcome settled before the process exits.
+  **Measured while writing the test** (bash 3.2.57): a function call with a redirection (`f 4>&-`) *saves* fd 4 and keeps the FIFO's writer open for the duration, so a
+  `trap` that runs `exec 4>&-` inside that call does not close it; the test-only hold therefore puts `4>&-` on its `sleep`, not on the call.
+- **Launcher name.** `run.sh` re-executes itself as `rdpss-launcher[<canonical RDPSS_DIR>]` (argv[0] lasts for the process's life), so a paused launcher is findable by
+  `pgrep -fl`; `RDPSS_DIR` is canonicalized (`pwd -P`) and limited to `[A-Za-z0-9/._-]` because step 1 below searches with it as a pattern.
+- **Process identity is `pid|start time` read with `TZ=UTC LC_ALL=C`** by the shell (`lstart`), by Python (`_ps`) and by the tests, because `ps -o lstart=` prints the caller's
+  zone. MEASURED 2026-12-15, a stopped `sleep 60`: ambient `TZ=UTC` `Tue Dec 15 11:08:29 2026`, New York `06:08:29`, Tokyo `20:08:29`; pinned, every reader reads `11:08:29`.
+  UTC rather than a TZ-free identity because this host's `ps` has no absolute start field (`etime` drifts); UTC has no DST (DERIVED). **Provenance is marked, not inferred**:
+  `lock/format` holds `rdpss-lock-utc-1`, and **only a marked lock is judged by start time**. An unmarked lock (a pre-pin local build's five files, or `ec913b40`'s): `--force-cleanup`
+  refuses (`lock/format is not ...` or `an unreadable lock file`), and `lock-verdict` treats it as legacy and frees it only on `No such process`, so a *stopped* launcher's lock is
+  kept (case `identity-agrees`, `z3`). **Residual:** an edit that drops the pin but keeps the marker writes marked records in another zone; the case and `selftest.sh`'s `lstart-pin`
+  catch it, run time does not.
+- **Three-state liveness** (`proc_state`): `dead` only on `No such process` or a start time that was READ, is well formed and differs, of a well-formed record; anything else is
+  `unknown` and holds the lock (a failing or timed-out `ps`, a truncated or non-UTF-8 record, `EPERM` with an unreadable start time). The shell and Python share one rule; case
+  `pid-parity` runs both on the same bytes (16 fixtures).
+- **Ledger.** `format gated-1` is the first line of every ledger this harness writes (published whole: tmp, fsync, link); an unmarked ledger is `ec913b40`'s, where "no
+  `inflight`" proves nothing. A create writes `inflight` (fsynced) before `go` and `settled` only when the client never ran, exited 0, or the daemon answered, or the dial failed
+  on a socket path that does not exist (`NOT_SENT_RE`, MEASURED). `Cannot connect ...` is **not** treated as not-sent (UNMEASURED: it may follow a sent request), so a create
+  against a stopped daemon ends `UNRESOLVED` by design. Rewrites are atomic (tmp + fsync + rename + directory fsync) and re-check the lock at commit.
+- **Absence is the daemon's reply, nothing else.** `absent(rc, err, name)` accepts rc 1 and the line `Error response from daemon: No such container: <name>`. **MEASURED**
+  (CLI and daemon 29.8.2, read-only, `drive.py capture-absent` -> `inspect-absent.json`): both production argvs, `docker inspect --type container -f '{{index .Config.Labels "cleat.run"}}' <n>`
+  and `docker inspect --type container <n>`, print exactly that line on stderr and exit 1 (the second also prints `[]` on stdout); without `--type` the client answers
+  `error: no such object` (not accepted); a missing socket prints `failed to connect to the docker API at unix://...: no such file or directory`; a socket with no listener
+  prints `Cannot connect to the Docker daemon at unix://...`. The fixture holds no host path. Every row run first checks both replies for a fresh name (`absent-probe`): drift
+  refuses the run (`ABSENCE TEXT DRIFT`), a daemon that does not answer is `DOCKER NOT ANSWERING`.
+- **`UNRESOLVED` (cleanup rc 3).** A released create whose reply was lost or whose client timed out may still be processed while the process table, `docker events` and `inspect`
+  are all quiet. Such an entry is kept (never dropped by a timer, an event or a hand edit); if the container appears, `--cleanup` checks the `cleat.run` label and removes it. In an
+  unmarked ledger every `container` line is treated this way.
+- **The end marker** is waited for at most until the row deadline (and 20 s); a late marker is a retryable `row_deadline`. Teardown of the events reader is cleanup (`finish()`).
+
+**Recovery after any kill** (`LOCKED:`/`STALE LOCK`/`UNRESOLVED` tell you which). `kill -TERM <shell pid>` to stop a run, never Ctrl-C (SIGINT reaches a released `docker create`).
+A named live process: stop it, then `run.sh --force-cleanup`. **When no killable pid is named** (`an unreadable lock file`, `lock/format is not ...`, `no single well-formed
+launcher record`, `an unreadable entry`, `identity unreadable`, `a lock file that kept changing`):
+
+0. **One operator serializes every recovery and launch per directory.** From the start of any recovery until it exits, no other `run.sh` runs there and no second recovery
+   (`--force-cleanup` frees and re-makes a lock in two steps). A stated residual.
+1. **Quiescence** (necessary, never sufficient; each must exit **1**; 0 means wait and re-read): (a) `D=$(cd "$RDPSS_DIR" && pwd -P)`; `pgrep -fl "^rdpss-launcher\[$D\]"`;
+   (b) `pgrep -fl 'drive\.py|rdpss-gate'`; (c) `pgrep -fl 'docker (create|start|run) .*rdpss-'`; (d) `pgrep -fl 'docker events --since [0-9]+ --filter type=container --format'`
+   (another session's reader matches too: toward waiting). **No search finds a paused legacy (`ec913b40`) launcher** (MEASURED; case `legacy-paused`), which is why step 3 exists.
+2. **Reconcile listing**: `docker ps -a --filter label=cleat.task=resident-daemon-pss --format '{{.Names}} {{.Label "cleat.run"}}'`; each line must match a `container <name> <inv>`
+   ledger line with that `cleat.run`, or is **not ours**: left alone, reported.
+3. **The launcher's exit, positively**: `python3 -I testdata/resident-daemon-pss/drive.py lock-verdict "$RDPSS_DIR"`. **Only** on rc 0 `REMOVABLE:`: `rm -rf "$RDPSS_DIR/lock"`, then
+   `run.sh --cleanup` (rc 0, and step 2 shows none of the reconciled names). `NO LOCK` proves nothing; `KEEP:` means step 4.
+4. **No ledger line is deleted by hand, on any evidence.** On `KEEP`, leave the old directory and its lock alone and use a new `RDPSS_DIR`; `--cleanup` there only after step 3's
+   removal. The rows already exist: this costs nothing.
+
+`RDPSS_TEST_HOLD`, `RDPSS_TEST_CRASH` are test-only (inert unless set to a point and an existing directory). **Residuals:** a manual `rm -rf` of the lock between a create's ownership
+check and the create (the fsynced `container` line covers it); overlapping recoveries (above).
+
+**Rows and scoring.** The eight rows were taken at `2c7a92e2` and scored at `ec913b40`; `judge.py` (`fc03358d9a4b`), `fit.py` (`30d4e1365deb`) and `raw.jsonl` (`4f09dc96b11b`) are
+byte-identical in this harness (`git hash-object`), and the changes here are process control, ledger records no judge clause reads, the absence test and `harness_commit`
+(provenance on new rows, read by no judge). **The rows were not re-run.** `python3 -I testdata/resident-daemon-pss/check_rows.py` re-derives this (rc 0).
 
 ## Noise, and what the margin means
 
@@ -191,7 +255,7 @@ be scored: `validate_row_args`.)
 
 ## Deviations from the contract and the task's plan (stated, not smoothed over)
 
-**Four items the contract's Scope decision says to keep are not delivered in full, and no owner revision records their omission.** They are stated in the PR body too.
+**These items are accepted as disclosed deviations by the contract revision of 2026-12-15 (round 8); they are recorded here, not described as delivered.** They are stated in the PR body too.
 
 - **`--probe` (the throwaway mechanism probe): not delivered.** No probe mode exists. The mechanisms it was to check cheaply (the `--since` replay, the exec marker, the
   `lstart` pid identity) were instead checked by hand on this host and by the real dry run, which is not the same evidence.
@@ -200,9 +264,14 @@ be scored: `validate_row_args`.)
 - **Frozen per-mode copies: not delivered.** Harness files ran from the committed checkout (`2c7a92e2`, clean tree), not from frozen copies of only the files a mode reads.
 - **The fake-Docker suite: partly delivered.** What shipped is `drive_test.py` (a scripted `docker`: one call's timeout translation, preflight expiry through
   `cmd_row`, a health-phase worker exit with the log read timing out, with an unrelated log, and with a log naming a refused flag, each through cleanup, the
-  attempt record and `--decide`; an exec timeout with the worker running) and `interrupt_test.sh` (a shim `docker`: TERM, a container that cannot be removed,
-  and KILL of the shell). **Not covered by either**: the warm-up and held phases, the blocked-memory-gate loop, the start-envelope validation against a fake
+  attempt record and `--decide`; an exec timeout with the worker running; and the gated harness's ownership, identity, liveness, ledger, absence, gate and end-marker units) and
+  `interrupt_test.sh` (a shim `docker`; 28 cases: TERM, a container that cannot be removed, KILL of the shell, KILL of the shell or scheduler at the launch boundary, a hung and a
+  delayed create, TERM while a create is released, a stopped launcher read through a `ps` that fails or answers wrongly, a time zone that differs between writer and reader, a
+  killed reconciliation worker, a left-over events reader, a paused legacy launcher, shell/Python parity on 16 lock fixtures). **Not covered by either**: the warm-up and held phases, the blocked-memory-gate loop beyond its cleanup, the start-envelope validation against a fake
   worker (the envelope is checked against the real worker by the real rows), and the end-marker wait inside a whole row.
+- **`--rows` does not require a usable dry run** first. The dry run (`idle-4-y`) was taken, once, and is in `raw.jsonl`.
+- **Mutations the contract names and that were not run (no mutation run):** `blind-first-dispatch`, `progress-check-off`, `cutoff-optional`, `exec-refusal-off`,
+  `blocked-unverified`, `exit-abort-any`. They live in row/scheduler code neither the scripted docker nor a real row exercises; none is described as delivered.
 - **Reduced harness.** The reviewed plan specified about 1,700 lines of code; what shipped is `run.sh`, `drive.py`, `judge.py`, `fit.py`, `judge_test.py`,
   `drive_test.py`, `interrupt_test.sh`, `selftest.sh` and `mutate.sh`. The row phases beyond the ones above are exercised only by the real rows.
 - **Event stream by `docker events` read on a thread**, with `--since` replay, the row's own pg `create` as the start marker and an `exec` in the row's own pg as
@@ -218,7 +287,9 @@ be scored: `validate_row_args`.)
 
 x86-64; non-Go guests; mixed languages; live traffic; signals and promises; other worker sizes or counts (only N = 4 and 16); a real row hitting the row or
 preflight deadline; a row that waits for a neighbour; a real worker exit or boot refusal (the classification has scripted-docker cases, no real row exited); the
-`--probe` mode (not built).
+`--probe` mode (not built); **a real row under the gated harness** (no row was taken after the gate, lock and ledger changes: the shim cases show ordering and recovery,
+not a real `docker create` under a gate, a TERM or a killed CLI); `fsync` durability of the ledger (the crash cases kill the process, not the machine); the time-zone pin on Linux `ps`
+(not used: the rows ran in a container and this host is macOS).
 
 ## Rule-6 mutations (`mutate.sh`)
 

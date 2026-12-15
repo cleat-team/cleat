@@ -6,13 +6,13 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); work=$(mktemp -d "${TMPDIR:-/tmp}/rdpss-mut.XXXXXX") || exit 2; trap 'rm -rf "$work"' EXIT
 rc=0
-# mutant <name> <file> <sed -E expression> <test: judge_test|drive_test|fit|interrupt> <grep for the red line>
+# mutant <name> <file> <sed -E expression> <test: judge_test|drive_test|fit|interrupt> <grep for the red line> [RDPSS_CASES for `interrupt`]
 mutant() {
-  local name=$1 file=$2 expr=$3 test=$4 want=$5 out
+  local name=$1 file=$2 expr=$3 test=$4 want=$5 cases=${6:-} out
   rm -rf "${work:?}/c"; mkdir "$work/c"; cp "$here"/* "$work/c/"
   sed -E "$expr" "$here/$file" >"$work/c/$file"
   if cmp -s "$here/$file" "$work/c/$file"; then echo "NOT APPLIED  $name"; rc=1; return; fi
-  case $test in judge_test) out=$(python3 -I "$work/c/judge_test.py" 2>&1) ;; drive_test) out=$(python3 -I "$work/c/drive_test.py" 2>&1) ;; fit) out=$(python3 -I "$work/c/fit.py" --self-test 2>&1) ;; interrupt) out=$(bash "$work/c/interrupt_test.sh" 2>&1) ;; esac
+  case $test in judge_test) out=$(python3 -I "$work/c/judge_test.py" 2>&1) ;; drive_test) out=$(python3 -I "$work/c/drive_test.py" 2>&1) ;; fit) out=$(python3 -I "$work/c/fit.py" --self-test 2>&1) ;; interrupt) out=$(RDPSS_CASES="$cases" bash "$work/c/interrupt_test.sh" 2>&1) ;; esac
   if grep -Eq 'Traceback|SyntaxError' <<<"$out" && ! grep -Eq "$want" <<<"$out"; then echo "BROKE        $name"; rc=1
   elif grep -Eq "$want" <<<"$out"; then echo "RED          $name  ($(grep -Em1 "$want" <<<"$out" | cut -c1-110))"
   else echo "SURVIVED     $name"; rc=1; fi
@@ -57,8 +57,8 @@ mutant "drive: a neighbour database event does not block" drive.py 's/blocked = 
 mutant "drive: boot refusal needs no evidence" drive.py 's/ and bool\(REFUSAL_RE.search\(logs or ""\)\)//' judge_test "FAIL boot_refusal: exit 1 with an unrelated log"
 mutant "drive: dispatch ignores other invocations' ledger entries" drive.py 's/    if lp: return "ledger entries remain/    if False: return "ledger entries remain/' judge_test "FAIL may_dispatch: a ledger entry"
 mutant "drive: dispatch ignores unresolved attempts" drive.py 's/    if pa: return "unresolved attempt/    if False: return "unresolved attempt/' judge_test "FAIL may_dispatch: an unresolved"
-mutant "run.sh: the lock is released although cleanup failed" run.sh 's/rc=2; fi$/lock_release; rc=2; fi/' interrupt "FAIL stuck: the lock is KEPT"
-mutant "drive: a scheduled child's ledger is not cleaned with its parent" drive.py 's/ and not name.startswith\(only_inv \+ "-"\):/:/' interrupt "FAIL (term|stuck)"
+mutant "run.sh: the lock is released although cleanup failed" run.sh 's/rc=2; fi$/lock_release; rc=2; fi/' interrupt "FAIL stuck: the lock is KEPT" stuck
+mutant "drive: a scheduled child's ledger is not cleaned with its parent" drive.py 's/ and not name.startswith\(only_inv \+ "-"\):/:/' interrupt "FAIL (term|stuck)" "term stuck"
 # the review-round-2 additions
 mutant "drive: a deadline-clipped docker timeout is not the deadline" drive.py 's/if t < timeout: raise self._expired\(\)/if False: raise self._expired()/' drive_test "FAIL docker: a call clipped by the preflight"
 mutant "drive: a failed log read replaces the recorded worker exit" drive.py 's/self.o\["worker_logs_tail"\] = None; self.o\["evidence_unavailable"\].append\("worker_logs"\)/raise/' drive_test "FAIL health-phase worker exit, exit with the log read timing out"
@@ -70,7 +70,92 @@ mutant "drive: the end marker is never matched" drive.py 's/act == "exec_create:
 mutant "drive: a daemon-local offset is ignored" drive.py 's/\(sec - off\) \* 10\*\*9/sec * 10**9/' judge_test "FAIL docker_time"
 mutant "drive: a scheduled rep accepts a mode flag" drive.py 's/        if flags: return "rep %s is a scheduled cell/        if False: return "rep %s is a scheduled cell/' judge_test "FAIL row args: a control or a dry run under a scheduled rep"
 mutant "fit: a dry run is selected for scoring" fit.py 's/ and not r.get\("dry_run"\)\]$/]/' fit "FAIL 13"
-mutant "run.sh: the lock reads only the shell's pid" run.sh 's#for f in "\$RDPSS_DIR/lock/pid" "\$RDPSS_DIR/lock/kids"; do#for f in "$RDPSS_DIR/lock/pid"; do#' interrupt "FAIL kill: --(force-)?cleanup refuses"
+
+# lit <name> <file> <test> <red-line regex> <RDPSS_CASES|-> <old> <new> [<old> <new>...]: literal replacements (each `old` must occur exactly once), for the gated harness
+lit() {
+  local name=$1 file=$2 test=$3 want=$4 cases=$5 out; shift 5
+  [ -z "${MUT_ONLY:-}" ] || [[ $name =~ $MUT_ONLY ]] || return 0   # MUT_ONLY=<regex>: run only the mutants whose name matches
+  rm -rf "${work:?}/c"; mkdir "$work/c"; cp "$here"/* "$work/c/"
+  if ! python3 -I - "$work/c/$file" "$@" <<'PY'
+import sys
+p, args = sys.argv[1], sys.argv[2:]
+s = open(p).read()
+for old, new in zip(args[0::2], args[1::2]):
+    if s.count(old) != 1: print("NOT APPLIED: %d occurrences of %r" % (s.count(old), old[:70])); sys.exit(1)
+    s = s.replace(old, new)
+open(p, "w").write(s)
+PY
+  then echo "NOT APPLIED  $name"; rc=1; return; fi
+  [ "$cases" = - ] && cases=""
+  case $test in drive_test) out=$(python3 -I "$work/c/drive_test.py" 2>&1) ;; interrupt) out=$(RDPSS_CASES="$cases" bash "$work/c/interrupt_test.sh" 2>&1) ;; esac
+  if grep -Eq "$want" <<<"$out"; then echo "RED          $name  ($(grep -Em1 "$want" <<<"$out" | cut -c1-110))"
+  elif grep -Eq 'Traceback|SyntaxError|syntax error' <<<"$out"; then echo "BROKE        $name"; rc=1
+  else echo "SURVIVED     $name"; rc=1; fi
+}
+# the contract's bound guards and the round 8-12 findings: each one broken in a copy, and the named case must go red
+lit "M1 no launch gate (kids)" gate.sh interrupt "FAIL launch-shell" launch-shell '  else /bin/sh -c "$GATE_SH" rdpss-gate "$@" <&5 4>&- 5<&- & child=$!; fi' '  else "$@" <&5 4>&- 5<&- & child=$!; fi'
+lit "M2 dispatch ungated" drive.py interrupt "FAIL launch-sched" launch-sched '"row", g, str(n), rep, ninv], "dispatch", "kids")' '"row", g, str(n), rep, ninv]) if False else subprocess.Popen(["python3", "-I", os.path.join(here, "drive.py"), "row", g, str(n), rep, ninv])'
+lit "M3 release before record" drive.py drive_test "FAIL gated: recorded before release" - '        test_hold(point, p.pid)
+        lock_add(kind, p.pid); assert_owner()' '        released = True; release(p)
+        test_hold(point, p.pid)
+        lock_add(kind, p.pid); assert_owner()' 'released = True; release(p)  # flag first: the safe side' 'pass  # flag first'
+lit "M4 create ungated" drive.py interrupt "FAIL create-hang" create-hang 'gate_name=name, creates=True)' 'gate_name=None, creates=False)'
+lit "M5 lock read once" gate.sh interrupt "FAIL kids-reread" kids-reread '[ -z "$unk" ] && [ "$P" = "$lk_pid" ]' '[ -z "$unk" ] && return 1 && [ "$P" = "$lk_pid" ]'
+lit "M7 TERM abandons the client" drive.py drive_test "FAIL gated: TERM waits for the client" - 'except KeyboardInterrupt as e: intr = e  # wait for the client' 'except KeyboardInterrupt as e: raise  # wait for the client'
+lit "M8 marker wait fixed at 20 s" drive.py drive_test "FAIL end marker: late, capped" - 'until = min(self.deadline, self.clock() + 20.0)' 'until = self.clock() + 20.0'
+lit "M9 late lines counted" drive.py drive_test "FAIL end marker: late, oversleep" - 'if t <= until]' 'if True]'
+lit "M10 fwd keeps the gate writer" gate.sh interrupt "FAIL term-gate-clients" term-gate-clients '  exec 4>&-  # fwd: close the gate writer first' '  :  # fwd'
+lit "M11 unknown read as dead (shell)" gate.sh interrupt "FAIL ps-fails-live" ps-fails-live 'unknown) unk=${l%%|*} ;;' 'unknown) ;;'
+lit "M12 incomplete snapshot read" gate.sh interrupt "FAIL lock-file-missing" lock-file-missing '&& lk_clients=$(cat "$d/clients" 2>/dev/null)' '&& lk_clients=$(cat "$d/clients" 2>/dev/null; :)'
+lit "M13 unknown read as dead (Python)" drive.py drive_test "FAIL liveness:" - '    except LockLost: return "unknown"
+    return "live" if now == entry else "dead"' '    except LockLost: return "dead"
+    return "live" if now == entry else "dead"'
+lit "M14 no inflight record" drive.py interrupt "FAIL late-create" late-create 'kw["before_release"] = lambda: ledger_add(' 'kw["before_release"] = lambda: None and ledger_add('
+lit "M15 unresolved create dropped" drive.py drive_test "FAIL cleanup: unresolved" - 'if gated and cname not in pend: dropped.add(cname); continue' 'if True: dropped.add(cname); continue'
+lit "M16 no inflight before go (shell)" gate.sh interrupt "FAIL gate-inflight" gate-inflight '{ [ -z "$gate_name" ] || ledger_sh "inflight' '{ [ -z "$gate_name" ] || true "inflight'
+lit "M17 handler ignores LIVE" drive.py interrupt "FAIL term-after-go" term-after-go '    for q in list(LIVE):
+        while True:' '    for q in []:
+        while True:'
+lit "M18 shell launcher guard off" run.sh interrupt "FAIL kill-sched-after-go" kill-sched-after-go 'if d=$(descendants_live kids clients); then' 'if false; then'
+lit "M19 scheduler guard off" drive.py drive_test "FAIL rows: descendant guard" - 'bad = left + recorded_live(' 'bad = left + 0 * recorded_live('
+lit "M20 ledger rewritten in place" drive.py interrupt "FAIL ledger-crash" ledger-crash 'tmp = os.path.join(d, ".%s.tmp.%d" % (os.path.basename(path), os.getpid()))' 'tmp = path'
+lit "M21 row cleanup counts observers" drive.py drive_test "FAIL (cleanup: observer live|blocked gate: observer live)" - 'live = recorded_live(("clients",))  #' 'live = recorded_live(("clients", "observers"))  #'
+lit "M22 ps status ignored" gate.sh interrupt "FAIL ps-fails-live \(d\)" ps-fails-live '2>/dev/null 4>&-) || return 1' '2>/dev/null 4>&-); :'
+lit "M23 observer not recorded" drive.py interrupt "FAIL observer-left" observer-left 'try: lock_add("observers", self.proc.pid)' 'try: pass  # lock_add("observers", self.proc.pid)'
+lit "M24 reconciliation ungated" gate.sh interrupt "FAIL recon-orphan" recon-orphan 'py_sh() { gated kids python3 -I' 'py_sh() { python3 -I'
+lit "M25 absence by substring" drive.py drive_test "FAIL cleanup: transport error" - '    return rc == 1 and ("Error response from daemon: No such container: " + name) in [l.strip() for l in err.splitlines()]' '    return rc != 0 and "no such" in err.lower()'
+lit "M26 TERM not deferred" drive.py drive_test "FAIL gated: TERM after release" - 'if DEFER["on"]: DEFER["hit"] = True; os.write' 'if False: DEFER["hit"] = True; os.write'
+lit "M27 launcher not findable" run.sh interrupt "FAIL launch-shell: the launcher is found" launch-shell 'exec -a "rdpss-launcher[$RDPSS_DIR]"' 'exec -a "rdpss-x[$RDPSS_DIR]"' 'case $c in "rdpss-launcher[$RDPSS_DIR]"*)' 'case $c in "rdpss-x[$RDPSS_DIR]"*)'
+lit "M28 no drift probe" drive.py drive_test "FAIL absent-probe" - '        raise AbsentDrift("ABSENCE TEXT DRIFT' '        return  # AbsentDrift("ABSENCE TEXT DRIFT'
+lit "M29 directory not canonical" run.sh interrupt "FAIL launch-shell: the launcher is found" launch-shell 'RDPSS_DIR=$(cd "$RDPSS_DIR" && pwd -P) || die' 'true || die'
+lit "M31 pre-gate ledger read as gated" drive.py drive_test "FAIL cleanup: legacy ledger" - 'gated = lines[:1] == [LEDGER_FORMAT]' 'gated = True'
+lit "M32 unreadable pid removable" drive.py interrupt "FAIL legacy-paused" legacy-paused 'return 1, "KEEP: %s lock, lock/pid unreadable' 'return 0, "REMOVABLE: %s lock, lock/pid unreadable'
+lit "M33 lock/pid not required" gate.sh interrupt "FAIL pid-parity" pid-parity 'entry_ok "$P" || {' 'true || {'
+lit "M34 truncated record recycled" gate.sh interrupt "FAIL pid-parity" pid-parity 'case ${1#*|} in $LSG) return 0 ;; esac; return 1; }' 'return 0; }'
+lit "M35 malformed fresh identity" gate.sh interrupt "FAIL ps-fails-live \(c\)" ps-fails-live 's=$(lstart "$1") && entry_ok "$1|$s" || return 1;' 's=$(lstart "$1") || return 1;'
+lit "M36 shell identity unpinned" gate.sh interrupt "FAIL identity-agrees" identity-agrees 's=$(TZ=UTC LC_ALL=C ps' 's=$(LC_ALL=C ps'
+lit "M37 Python identity unpinned" drive.py interrupt "FAIL identity-agrees" identity-agrees '"LC_ALL": "C", "TZ": "UTC"}' '"LC_ALL": "C"}'
+lit "M38 shell marker ignored" gate.sh interrupt "FAIL identity-agrees \(c\) z3" identity-agrees 'lock_marked || {' 'true || {'
+lit "M39 Python marker ignored" drive.py interrupt "FAIL identity-agrees \(c\) z3" identity-agrees 'for f in LOCK_FILES) and lock_marked(L)' 'for f in LOCK_FILES[:5])'
+lit "M30 fault probes unpinned (capture-absent)" drive.py drive_test "FAIL capture-absent: \(a\)" - 'FE = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}; FE["DOCKER_CONFIG"] = cfg' 'FE = dict(os.environ); FE["DOCKER_CONFIG"] = cfg'
+# optional mutants (run after the must-be-RED set)
+lit "O13 marker sleep not the injected one" drive.py drive_test "FAIL end marker: on time" - 'self.sleep(min(0.2, max(0.0, until - self.clock())))' 'time.sleep(min(0.2, max(0.0, until - self.clock())))'
+lit "O14 EPERM read as unknown (shell)" gate.sh interrupt "FAIL eperm-recycled" eperm-recycled "*'Operation not permitted'*) ;; *) echo unknown; return ;; esac" "*'Operation not permitted'*) echo unknown; return ;; *) echo unknown; return ;; esac"
+lit "O15 EPERM read as unknown (Python)" drive.py drive_test "FAIL liveness: PermissionError \+ same start is live" - 'except PermissionError: pass  # EPERM (e.g. a recycled root pid): the start time decides' 'except PermissionError: return "unknown"  # EPERM'
+lit "O16 not-sent matches any Cannot connect" drive.py drive_test "FAIL create: not sent settles" - '(rc != 0 and bool(NOT_SENT_RE.search(err)))' '(rc != 0 and "onnect" in err)'
+lit "O18 commit does not re-prove the lock" drive.py drive_test "FAIL cleanup: lock lost before commit" - '    if os.environ.get("RDPSS_LOCK_DIR"): assert_owner()' '    pass'
+lit "O20 settle step not deferred" drive.py drive_test "FAIL gated: TERM during settle" - '    DEFER["on"] = True
+    try:
+        if done: return' '    try:
+        if done: return'
+lit "O21 capture-absent: no target check" drive.py drive_test "FAIL capture-absent: \(b\)" - 'if not (o["rc"] != 0 and NOT_SENT_RE.search(o["stderr"])): return refuse(' 'if False: return refuse('
+lit "O22 launcher name not enforced" run.sh interrupt "FAIL launch-shell \(b\)" launch-shell '*) die "LAUNCHER NAME NOT SET' '*) : "LAUNCHER NAME NOT SET'
+lit "O23 capture-absent: host path kept" drive.py drive_test "FAIL capture-absent" - 'txt = json.dumps(fx, indent=1).replace(T, "/tmp/rdpss-capture")' 'txt = json.dumps(fx, indent=1)'
+lit "O25 malformed record not unknown (Python)" drive.py drive_test "FAIL liveness:" - 'if not ENTRY.fullmatch(entry): return "unknown"' 'if False: return "unknown"'
+lit "O26 malformed ps text accepted (Python)" drive.py drive_test "FAIL identity:" - 'if not ENTRY.fullmatch(e): raise LockLost(' 'if False: raise LockLost('
+lit "O27 read_records in text mode" drive.py interrupt "FAIL pid-parity" pid-parity '    with open(path, "rb") as f: return f.read().decode("utf-8", "replace").rstrip("\n").split("\n")' '    with open(path, newline="") as f: return f.read().rstrip("\n").split("\n")'
+lit "O28 verdict ignores an unreadable token" drive.py interrupt "FAIL pid-parity \(c\)" pid-parity '    if gated:  # as the shell'"'"'s lock_read, which refuses an unreadable token' '    if False:  # as the shell'"'"'s lock_read'
 echo "--- unmutated, after the mutants"
 python3 -I "$here/judge_test.py" | tail -1; python3 -I "$here/drive_test.py" | tail -1; python3 -I "$here/fit.py" --self-test | tail -1; bash "$here/interrupt_test.sh" | tail -1
+cd "$here" && git diff --quiet -- . && echo "restore: working tree identical to the index" || echo "restore: working tree differs from the index (uncommitted edits, or a mutant leaked)"
 exit $rc

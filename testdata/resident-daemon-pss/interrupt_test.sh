@@ -29,7 +29,7 @@ t() { local n=$1; shift; if "$@"; then chk "$n" ok; else chk "$n" bad; fi; }
 has() { grep -qF -- "$2" "$1" 2>/dev/null; }
 hasre() { grep -qE -- "$2" "$1" 2>/dev/null; }
 waitf() { local n=$(($1 * 10)) i=0; shift; while [ $i -lt $n ]; do "$@" && return 0; sleep 0.1; i=$((i + 1)); done; return 1; }
-gone() { ! kill -0 "$1" 2>/dev/null; }
+gone() { kill -0 "$1" 2>/dev/null || return 0; case "$(ps -o state= -p "$1" 2>/dev/null | tr -d ' ')" in Z*|"") return 0 ;; esac; return 1; }  # a zombie awaiting our `wait` is gone
 exists() { [ -e "$1" ]; }
 want() { [ -z "${RDPSS_CASES:-}" ] && return 0; case " $RDPSS_CASES " in *" $1 "*) ran_cases="$ran_cases $1"; return 0 ;; esac; return 1; }
 ran_cases=""
@@ -394,6 +394,7 @@ if want pid-parity; then reset
     local d=$RDPSS_DIR/lock; rm -rf "$d"; mkdir -p "$d"; printf '%b' "$1" >"$d/pid"; printf '%b' "${2:-}" >"$d/kids"; : >"$d/clients"; : >"$d/observers"; echo "$INV" >"$d/token"; echo "$LF" >"$d/format"
     if bash -c '. "$1/gate.sh"; RDPSS_DIR=$2; lock_live >/dev/null' _ "$here" "$RDPSS_DIR"; then shell_held=1; else shell_held=0; fi
     python3 -I "$here/drive.py" lock-verdict "$RDPSS_DIR" >"$work/v.out" 2>&1 && py_held=0 || py_held=1
+    if has "$work/v.out" "Traceback"; then py_held=9; fi   # a crash is not a KEEP (O27)
   }
   agree=0; total=0
   fx() { # name pidbytes kidsbytes expect(held|free)
@@ -412,6 +413,56 @@ if want pid-parity; then reset
     fc; python3 -I "$here/drive.py" lock-verdict "$RDPSS_DIR" >"$work/v.out" 2>&1; vrc=$?
     has "$work/fc.out" "LOCKED: an unreadable lock file" && [ "$vrc" = 1 ] && has "$work/v.out" "KEEP: gated lock, lock/token unreadable" && chk "pid-parity (c): an unreadable token is refused on both paths" ok || chk "pid-parity (c) (rc=$vrc)" bad
   fi; chmod 644 "$RDPSS_DIR/lock/token" 2>/dev/null
+fi
+
+# ---------------------------------------------------------------- tier 2: 5 launch-noid, 6 lock-init, 8 kids-reread, 9 gate-loop, 10 term-gate-clients, 22 term-create-released, 23 legacy-late
+if want launch-noid; then reset
+  for v in a b; do rm -rf "$RDPSS_DIR/lock" "$RDPSS_DIR/ledger" "$PSN"
+    if [ $v = a ]; then PATH="$work/psbin:$PATH" FAKE_PS_FAIL_FROM=2 timeout 60 "$here/run.sh" --rows >"$work/n.out" 2>&1; else PATH="$work/psbin:$PATH" FAKE_PS_FAIL_FROM=2 FAKE_PS_EMPTY0=1 timeout 60 "$here/run.sh" --rows >"$work/n.out" 2>&1; fi
+    has "$work/n.out" "LAUNCH REFUSED" && ! has "$work/n.out" "DISPATCH" && ! has "$work/n.out" "LOCK LOST" && fake_empty && chk "launch-noid ($v): LAUNCH REFUSED, no DISPATCH, no LOCK LOST, no container" ok || chk "launch-noid ($v): ($(head -c 300 "$work/n.out"))" bad
+  done
+fi
+if want lock-init; then reset
+  PATH="$work/psbin:$PATH" FAKE_PS_FAIL_FROM=1 timeout 60 "$here/run.sh" --rows >"$work/n.out" 2>&1; rc=$?
+  [ "$rc" = 2 ] && has "$work/n.out" "LOCK NOT TAKEN" && ! has "$work/n.out" "DISPATCH" && [ ! -e "$RDPSS_DIR/lock" ] && chk "lock-init: rc 2, LOCK NOT TAKEN, no DISPATCH, no lock" ok || chk "lock-init (rc=$rc: $(head -c 300 "$work/n.out"))" bad
+fi
+if want kids-reread; then reset
+  tspawn sleep 60; A=$last; tspawn sleep 60; B=$last; mklock "$A|Thu Jan  1 00:00:00 1970" "" "" ""
+  hl="$B|$(t_lstart "$B")"; PATH="$work/psbin:$PATH" FAKE_PS_HOOK="$A" FAKE_PS_HOOK_LINE="$hl" fc
+  exists "$PSN.hooked" && has "$RDPSS_DIR/lock/kids" "$B|" && chk "kids-reread: control: the hook ran and kids holds B" ok || um "kids-reread: hook did not run"
+  [ "$fcrc" != 0 ] && has "$work/fc.out" "LOCKED: process $B " && chk "kids-reread: a kid added during the read is seen (LOCKED)" ok || chk "kids-reread: LOCKED (rc=$fcrc: $(head -c 200 "$work/fc.out"))" bad
+fi
+if want gate-loop; then reset
+  n_ok=0; for i in 1 2 3; do "$here/run.sh" --row bogus 4 q >"$work/gl.$i" 2>&1; rc=$?; has "$work/gl.$i" "REFUSED:" && [ "$rc" = 64 ] && ! has "$work/gl.$i" "LAUNCH REFUSED" && ! has "$work/gl.$i" "No such file" && n_ok=$((n_ok + 1)); done
+  [ "$n_ok" = 3 ] && chk "gate-loop: 3 of 3 launches REFUSED rc 64, 0 LAUNCH REFUSED, 0 No such file" ok || chk "gate-loop: only $n_ok of 3" bad
+fi
+if want term-gate-clients; then reset; rm -rf "$work/g"
+  tspawn env RDPSS_DIR="$work/g" INV="gt-$$" MODE=--rows RDPSS_TEST_HOLD="shell-clients:$work/h" bash -c 'die(){ echo "$*" >&2; exit 2; }; . "$1"; export RDPSS_DIR INV; mkdir -p "$RDPSS_DIR/ledger" "$RDPSS_DIR/logs"; lock_take || exit 9; trap "fwd 143" TERM; eval "$2"' _ "$here/gate.sh" "gate_name=X; gated clients sh -c 'touch $work/ran'"
+  dr=$last
+  if waitf 10 exists "$work/h/shell-clients.reached"; then
+    wr=$(cat "$work/h/shell-clients.reached"); kill -TERM "$dr"; waitf 5 gone "$dr" && chk "term-gate-clients: the driver exits within 5 s" ok || { chk "term-gate-clients: the driver exits within 5 s" bad; kill -KILL "$dr"; }
+    wait "$dr" 2>/dev/null; rc=$?
+    [ "$rc" = 143 ] && chk "term-gate-clients: rc 143" ok || chk "term-gate-clients: rc 143 (got $rc)" bad
+    gone "$wr" && ! exists "$work/ran" && ! has "$work/g/ledger/gt-$$" "inflight X" && chk "term-gate-clients: wrapper gone, the command never ran, no inflight X" ok || chk "term-gate-clients: wrapper gone / nothing ran" bad
+  else chk "term-gate-clients: the hold was reached" bad; fi
+  rm -rf "$work/g" "$work/ran"
+fi
+if want term-create-released; then reset
+  FAKE_RM_FAIL=1 RDPSS_TEST_HOLD=create-released:"$work/h" tspawn "$here/run.sh" --rows; sh=$last; o=$lastout
+  if waitf 30 exists "$work/h/create-released.reached"; then
+    kill -TERM "$sh"; waitf 30 bash -c "grep -q 'TERM deferred' '$o'" && chk "term-create-released: control: TERM deferred before the release" ok || chk "term-create-released: TERM deferred" bad
+    : >"$work/h/create-released.release"; wait "$sh"; rc=$?
+    L=$(find "$RDPSS_DIR/ledger" -type f 2>/dev/null | head -1)
+    [ -n "$L" ] && hasre "$L" '^settled .*-pg ' && hasre "$L" '^inflight .*-pg ' && hasre "$L" '^container .*-pg ' && chk "term-create-released: settled beside inflight and container" ok || chk "term-create-released: settled (ledger: $(cat "$RDPSS_DIR"/ledger/* 2>/dev/null | head -5 | tr '\n' ';'))" bad
+    has "$work/created.log" "-pg" && ! has "$o" "LIVE CLIENT" && ! hasre "$o" '^cleanup: UNRESOLVED' && [ "$rc" = 2 ] && chk "term-create-released: the released create finished, no LIVE CLIENT/UNRESOLVED, rc 2 (rm refused)" ok || chk "term-create-released: (rc=$rc: $(tail -c 300 "$o"))" bad
+    unset FAKE_RM_FAIL; fc; [ "$fcrc" = 0 ] && fake_empty && chk "term-create-released: recovery rc 0, no container" ok || chk "term-create-released: recovery (rc=$fcrc)" bad
+  else chk "term-create-released: the hold was reached" bad; fi
+fi
+if want legacy-late; then reset
+  ledger_write old0 "container rdpss-itest-Q old0"; cp "$RDPSS_DIR/ledger/old0" "$work/ledger.before"; fc
+  [ "$fcrc" = 3 ] && has "$work/fc.out" "UNRESOLVED rdpss-itest-Q" && has "$work/fc.out" "predates the gated harness" && cmp -s "$work/ledger.before" "$RDPSS_DIR/ledger/old0" && chk "legacy-late: rc 3, UNRESOLVED, predates the gated harness, ledger identical" ok || chk "legacy-late: first (rc=$fcrc: $(head -c 300 "$work/fc.out"))" bad
+  fake_make rdpss-itest-Q old0; "$here/run.sh" --cleanup >"$work/c.out" 2>&1; rc=$?
+  [ "$rc" = 0 ] && fake_empty && [ ! -e "$RDPSS_DIR/ledger/old0" ] && has "$work/c.out" "nothing recorded remains" && chk "legacy-late: once it appears --cleanup removes it" ok || chk "legacy-late: second (rc=$rc)" bad
 fi
 
 # ---------------------------------------------------------------- the older cases: TERM, a removal the shim refuses, and a KILLed shell

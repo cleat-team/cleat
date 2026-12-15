@@ -37,6 +37,7 @@ print("lstart-pin: %d file(s), %d unpinned" % (len(files), len(bad))); sys.exit(
 PY
 }
 lstart_pin "$here"; r=$?; [ "$r" = 0 ] || { rc=$r; }
+python3 -I "$here/check_rows.py" >/dev/null || rc=1
 python3 -I "$here/judge_test.py" || rc=1
 python3 -I "$here/drive_test.py" || rc=1
 python3 -I "$here/fit.py" --self-test || rc=1

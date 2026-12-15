@@ -41,7 +41,7 @@ cleanup_all() { py_sh cleanup "$RDPSS_DIR"; }
 # KEPT, so the next invocation sees a stale lock (run --force-cleanup) rather than dispatching beside a live worker or database.
 on_exit() {
   local d rc=$1; trap - EXIT
-  test_hold on-exit 4>&-  # case 21
+  test_hold on-exit  # case 21
   if d=$(descendants_live kids clients); then
     echo "LIVE DESCENDANT: $d may still dispatch or create; no cleanup ran and the lock is kept. Stop it, then run --force-cleanup" >&2; exit 2; fi
   if py_sh cleanup "$RDPSS_DIR" "$INV"; then

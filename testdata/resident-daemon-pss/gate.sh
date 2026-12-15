@@ -86,7 +86,7 @@ lock_is_ours() { [ "$(cat "$RDPSS_DIR/lock/token" 2>/dev/null 4>&-)" = "$INV" ];
 lock_release() { local id; id=$(proc_id $$) && [ "$(cat "$RDPSS_DIR/lock/pid" 2>/dev/null)" = "$id" ] && rm -rf "${RDPSS_DIR:?}/lock"; }
 test_hold() { # test-only: inert unless RDPSS_TEST_HOLD is "<point>:<existing dir>"
   local v=${RDPSS_TEST_HOLD:-} d k=0; [ "${v%%:*}" = "$1" ] || return 0; d=${v#*:}; [ -d "$d" ] || return 0
-  echo "$child" >"$d/$1.reached"; while [ ! -e "$d/$1.release" ] && [ $k -lt 600 ]; do sleep 0.1; k=$((k + 1)); done
+  echo "$child" >"$d/$1.reached"; while [ ! -e "$d/$1.release" ] && [ $k -lt 600 ]; do sleep 0.1 4>&-; k=$((k + 1)); done  # `4>&-` on the sleep only: on a function call bash would SAVE fd 4 and keep the writer open
 }
 
 # gated KIND CMD...: KIND kids (Python) | clients (docker CLI). FIFO opened both ends and unlinked before the fork; the child inherits fd 5.
@@ -100,7 +100,7 @@ gated() {
     /bin/sh -c "$GATE_SH" rdpss-gate "$@" <&5 4>&- 5<&- 2>"$gate_ef" & child=$!
   else /bin/sh -c "$GATE_SH" rdpss-gate "$@" <&5 4>&- 5<&- & child=$!; fi
   exec 5<&-
-  test_hold "shell-$kind" 4>&-
+  test_hold "shell-$kind"
   if id=$(proc_id "$child" 4>&-) && printf '%s\n' "$id" >>"$RDPSS_DIR/lock/$kind" && lock_is_ours \
      && { [ -z "$gate_name" ] || ledger_sh "inflight $gate_name $INV $ep"; }; then
     released=1; printf 'go\n' >&4  # flag first: a TERM between reads as "maybe sent"
