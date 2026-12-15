@@ -118,28 +118,33 @@ def run_deferred(*, propagate_suspend: bool = True) -> int:
     so running them in registration order unwinds the workflow inside-out.
 
     An exception in one body does not stop the others and does not disturb the
-    workflow's result, which is already decided by the time this runs.
+    workflow's outcome, which is already decided by the time this runs.
 
     ``SuspendSentinel`` is the one that depends on WHO is draining, which is
-    what *propagate_suspend* selects:
+    what *propagate_suspend* selects. The two bullets are the two halves of
+    ABI.md section 2.10c: R1, a drain the guest runs stops at the first body
+    that suspends; R2, a drain the host runs continues past it.
 
     * The **guest** drains at the end of a workflow that finished
-      (``@cleat_entry`` step (e)). A body that suspends there has to win over
-      the result: the host has recorded a suspension, and completing anyway
-      reports a workflow that is still running as done. So it propagates --
-      the default.
+      (``@cleat_entry`` step (e)) or raised (its error handler). A body that
+      suspends there has to win over the result or the error: the host has
+      recorded a suspension, and finishing anyway reports a workflow that is
+      still running as done. So it propagates -- the default. On the error
+      path the error is reported on the wake, when the replayed body raises
+      it again.
     * The **host** drains a workflow that has already suspended, through the
       ``run-deferred`` export. There is no result left to lose, and the
       remaining bodies have already been taken off the table -- propagating
       would consume them without running them, which is the destroyed cleanup
-      IMPROVEMENT-PLAN 3.81 measured and 3.106 found again in the
-      AssemblyScript SDK. So the drain carries on, and the caller passes
-      ``propagate_suspend=False``.
+      IMPROVEMENT-PLAN 3.81 measured and 3.106 found again in another SDK. So
+      the drain carries on, and the caller passes ``propagate_suspend=False``.
 
-    Rust's ``run_deferred`` makes the second choice unconditionally and has no
-    flag, because its host calls return the stop as an ``Err`` a defer body
-    can ignore. Python's arrives as an exception, so it has to be caught
-    somewhere, and this is the only place that knows which drain is running.
+    The rule is cross-SDK (ABI.md section 2.10c), held for this SDK by
+    ``TestPythonDeferSuspensionRule`` and ``TestPythonDeferSuspensionRuleErrorPath``
+    (``engine/``, which run the fixtures under ``examples/``) and the
+    defer-suspension test in ``tests/test_defer.py``. Python's
+    suspension arrives as an exception, so it has to be caught somewhere, and
+    this is the only place that knows which drain is running.
     """
     global _DEFERS, _IN_DEFER_PHASE
     taken = _DEFERS
