@@ -239,6 +239,41 @@ fn defer_order(h: &HostCalls, input: PlaceOrderInput) -> Result<serde_json::Valu
     Ok(serde_json::json!({"deferred": true}))
 }
 
+/// Turns a plain call's `(response, error)` pair into a `Result`, so `?` ends the
+/// body that saw a refusal. A suspension is `CallError::Suspended`, anything else
+/// `Failed`. The suspended flag is sticky for the whole segment, so it may have
+/// been set by an earlier refusal rather than by this call; the fixture has no
+/// failing call, so that cannot change what it measures.
+fn checked(r: (String, Option<String>)) -> Result<String, cleat_sdk::CallError> {
+    match r {
+        (resp, None) => Ok(resp),
+        (_, Some(_)) if cleat_sdk::is_suspended() => Err(cleat_sdk::CallError::Suspended),
+        (_, Some(e)) => Err(cleat_sdk::CallError::Failed(e)),
+    }
+}
+
+/// cleat#4183: the cross-SDK defer-suspension fixture (ABI.md section 2.10c).
+/// OLDER is registered first, NEWER second, so the drain runs NEWER first.
+/// NEWER suspends in its sleep; no body catches anything.
+#[cleat_entry]
+fn defer_suspends_in_drain(
+    h: &HostCalls,
+    _input: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    h.defer_func(|| {
+        checked(HostCalls.call("cleanup", "older", "{}"))?;
+        Ok(())
+    });
+    h.defer_func(|| {
+        checked(HostCalls.call("cleanup", "newer_before", "{}"))?;
+        HostCalls.cleat_sleep_ms(60_000)?;
+        checked(HostCalls.call("cleanup", "newer_after", "{}"))?;
+        Ok(())
+    });
+    checked(h.call("work", "body", "{}"))?;
+    Ok(serde_json::json!({"result": "done"}))
+}
+
 /// Suspension declared with NO host call in the way -- the mask-free probe.
 ///
 /// Before IMPROVEMENT-PLAN 3.87 this raised

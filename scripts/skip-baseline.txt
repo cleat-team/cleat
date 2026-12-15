@@ -117,6 +117,7 @@ cmd/cleat-worker	TestAnotherTenantsLongHistoryIsCompactedUnderRLSOnSQLServer	1
 cmd/cleat-worker	TestAnotherTenantsMemorySamplesAreTrimmedUnderRLSOnSQLServer	1
 cmd/cleat-worker	TestAnotherTenantsOldVersionsAreCollectedUnderRLSOnSQLServer	1
 cmd/cleat-worker	TestAuthMiddlewareRejectsInvalidKey	2
+cmd/cleat-worker	TestCheckPluginRuntimeRole	2
 cmd/cleat-worker	TestDeployOfANameAnotherTenantHoldsSucceedsOverHTTP	1
 cmd/cleat-worker	TestHandlerCallerARealWorkerRecordsTheCallerAndJoinsTheAuditRow	2
 cmd/cleat-worker	TestHeartbeatBatchFencedIsolatedFromASaturatedExecutionPool	2
@@ -126,6 +127,7 @@ cmd/cleat-worker	TestMainRefusesToStartWithoutAKeyOnceEncryptionHasEverBeenEnabl
 cmd/cleat-worker	TestMigrateOnlyMigratesEveryShard	2
 cmd/cleat-worker	TestMigrateOnlySucceedsWithADatabaseScopedLoginOnMySQLAndMSSQL	2
 cmd/cleat-worker	TestMigrationIsADeployStepOnEveryDialect	2
+cmd/cleat-worker	TestPluginDatabaseMigrations	2
 cmd/cleat-worker	TestPluginDatabaseWorkerBoot	2
 cmd/cleat-worker	TestReapOnceRecoveryTailAgainstARealDatabase	2
 cmd/cleat-worker	TestRequireHostMatchBootsAsTheAppRoleAndServesOnEveryDialect	2
@@ -308,6 +310,8 @@ engine	TestReapStaleInstancesPinsAFractionalReclaimTimeoutOnMSSQL	2
 engine	TestReapStaleInstancesPinsAFractionalReclaimTimeoutOnMySQL	2
 engine	TestRustAllHostCallsCompiles	2
 engine	TestRustDeferSegmentRunsOnlyTheDefers	1
+engine	TestRustDeferSuspensionRule	1
+engine	TestRustDeferSuspensionRuleTermination	1
 engine	TestRustWorkflowCancelOrder	1
 engine	TestRustWorkflowCompensation	1
 engine	TestRustWorkflowDefersRun	1
@@ -415,6 +419,7 @@ migration/catalogdiff	mysqlScratchDB	1
 plugin	TestConcurrentPluginMigratorsAreSerialisedOnMySQLAndSQLServer	1
 plugin	TestDownloadWASMInvalidURL	1
 plugin	newPluginScratchDB	1
+plugin	requireConfiguredPluginPostgres	1
 plugins/auditlog	TestAnExportVerifiesOfflineWithTheReferenceImplementation	1
 plugins/auditlog	TestAuditRowsAreScopedToTheirTenantOnMSSQL	1
 plugins/auditlog	TestTheAuditInsertWorksOnMySQLsIDColumn	1

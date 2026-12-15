@@ -638,12 +638,23 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := validatePluginDatabase(*driver, *shardsFile, *pluginDBURL, *pluginMigrateDBURL,
-		*maxPluginConnections, *migrateOnly, *migrateOnStart, *uninstallPlugin != ""); err != nil {
+	if err := validatePluginDatabase(*driver, *shardsFile, *pluginDBURL, *pluginMigrateDBURL, *schemaName,
+		*maxPluginConnections, *uninstallPlugin != ""); err != nil {
 		logger.ErrorContext(context.Background(), "plugin database configuration refused", "worker_id", workerID, "error", err)
 		os.Exit(1)
 	}
 	configuredPluginDSN := pluginDatabaseDSN(*pluginDBURL, *schemaName)
+	// pluginMigrateDB is the --plugin-migrate-db pool (cleat#4879 S3), opened in
+	// the plugin database block; nil when the flag is empty or --plugin-db is unset.
+	var pluginMigrateDB *sql.DB
+	// checkedMigrateDB is the --migrate-db pool when --plugin-db is set, opened
+	// and confirmed to name the engine database before its first use.
+	var checkedMigrateDB *sql.DB
+	// engineFlag names the engine database in every probe's message.
+	engineFlag := "--db"
+	if *shardsFile != "" {
+		engineFlag = "the admin shard of --shards-file"
+	}
 
 	// Handle --uninstall-plugin (standalone mode: reverse migrations and exit).
 	//
@@ -1274,17 +1285,44 @@ func main() {
 			if *migrateDBURL != "" {
 				chainDSN = dsnWithSchema(*migrateDBURL, *schemaName, *driver)
 			}
-			chainDB, cErr := sql.Open(sqlDriver, chainDSN)
-			if cErr != nil {
-				logger.ErrorContext(context.Background(), "failed to connect to database", "worker_id", workerID, "error", cErr)
-				os.Exit(1)
+			var chainDB *sql.DB
+			if configuredPluginDSN != "" && *migrateDBURL != "" {
+				// cleat#4879 S3: with a separate plugin database, --migrate-db
+				// must name the engine database, and that is confirmed BEFORE its
+				// first use -- this foreign-chain read is that first use, and it
+				// prints its error verbatim. The checked pool is the only
+				// --migrate-db pool the boot uses (migrateDB below).
+				ep, epErr := sql.Open(sqlDriver, dbDSN)
+				if epErr != nil {
+					logger.ErrorContext(context.Background(), "refusing to start (plugin database)", "worker_id", workerID, "error", "--db: could not open the database pool")
+					os.Exit(1)
+				}
+				ep.SetMaxOpenConns(1)
+				cdb, cErr := openCheckedEngineMigrateDB(ctx, sqlDriver, chainDSN, ep, engineFlag)
+				ep.Close()
+				if cErr != nil {
+					logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", cErr)
+					os.Exit(1)
+				}
+				checkedMigrateDB = cdb
+				defer checkedMigrateDB.Close()
+				chainDB = cdb
+			} else {
+				var cErr error
+				chainDB, cErr = sql.Open(sqlDriver, chainDSN)
+				if cErr != nil {
+					logger.ErrorContext(context.Background(), "failed to connect to database", "worker_id", workerID, "error", cErr)
+					os.Exit(1)
+				}
 			}
 			err := migration.NewRunner(chainDB, migration.Dialect(*driver), *migrationsDir).
 				WithFS(migrationsOverrideFS()).
 				WithLockTimeout(*migrationLockTimeout).
 				WithSchema(*schemaName).
 				CheckChain(ctx)
-			chainDB.Close()
+			if checkedMigrateDB == nil {
+				chainDB.Close()
+			}
 			if err != nil {
 				logger.ErrorContext(context.Background(), "refusing to start (database): "+err.Error(), "worker_id", workerID)
 				os.Exit(1)
@@ -1599,19 +1637,44 @@ func main() {
 	}
 
 	if configuredPluginDSN != "" {
-		// Each probe reports the flag for the target it actually connects to.
-		engineFlag := "--db"
-		if *shardsFile != "" {
-			engineFlag = "the admin shard of --shards-file"
+		// cleat#4879 S3: every probe reports the flag for the target it connects to.
+		if *pluginMigrateDBURL != "" {
+			var mErr error
+			pluginMigrateDB, mErr = openPluginMigrateDB(*pluginMigrateDBURL, *schemaName)
+			if mErr != nil {
+				logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", mErr)
+				os.Exit(1)
+			}
 		}
-		id, err := checkPluginDatabaseIdentity(ctx, db, pluginDB, engineFlag, *pluginMigrateDBURL, *schemaName)
-		if err != nil {
+		refusePluginDatabase := func(err error) {
 			logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
 			os.Exit(1)
 		}
+		id, err := checkPluginDatabaseIdentity(ctx, db, pluginDB, pluginMigrateDB, engineFlag)
+		if err != nil {
+			refusePluginDatabase(err)
+		}
+		if err := checkPluginDatabaseNotAShard(ctx, id, shardMigrationTargets); err != nil {
+			refusePluginDatabase(err)
+		}
+		if pluginMigrateDB != nil && !*migrateOnly && !*migrateOnStart {
+			// A serving boot's last use of the privileged pool was the identity
+			// probe; an idle session would sit outside the connection budget.
+			pluginMigrateDB.Close()
+			pluginMigrateDB = nil
+		}
+		if *migrateOnly || *migrateOnStart {
+			if err := checkPluginRuntimeRole(ctx, pluginDB, *schemaName, productionRuntimeRoles, true); err != nil {
+				refusePluginDatabase(err)
+			}
+		} else if err := checkPluginRuntimeForServing(ctx, pluginDB, *schemaName, productionRuntimeRoles); err != nil {
+			// A boot that serves must not trust the history and registry
+			// grants: refuse before anything reads them (D9).
+			refusePluginDatabase(err)
+		}
 		logger.InfoContext(ctx, "plugin database configured and identity-verified",
 			"worker_id", workerID, "database", id.databaseName, "max_connections", *maxPluginConnections)
-		logger.WarnContext(ctx, "plugin migrations and schema verification still target the engine database; --plugin-db is unreleasable until cleat#4879 S3–S6", "worker_id", workerID)
+		logger.WarnContext(ctx, "plugin migrations and verification target the plugin database; --plugin-db is not releasable yet (cleat#4879): tenant drop and operator tools do not cover it, and some plugins read engine objects through the plugin pool", "worker_id", workerID)
 	}
 
 	// ---- Plugin loading (always, regardless of --api-addr) ----
@@ -1951,8 +2014,22 @@ func main() {
 	// what makes it subject to row-level security, and such a role cannot
 	// run DDL. Falls back to db so an unsplit deployment behaves as before.
 	migrateDB := db
-	if *migrateDBURL != "" {
-		mdb, mErr := sql.Open(sqlDriverName(*driver), dsnWithSchema(*migrateDBURL, *schemaName, *driver))
+	if checkedMigrateDB != nil {
+		migrateDB = checkedMigrateDB
+	} else if *migrateDBURL != "" {
+		var mdb *sql.DB
+		var mErr error
+		if configuredPluginDSN != "" {
+			// The sharded path: confirm --migrate-db names the engine database
+			// (the admin shard) before its first use (cleat#4879 S3).
+			mdb, mErr = openCheckedEngineMigrateDB(ctx, sqlDriverName(*driver), dsnWithSchema(*migrateDBURL, *schemaName, *driver), db, engineFlag)
+			if mErr != nil {
+				logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", mErr)
+				os.Exit(1)
+			}
+		} else {
+			mdb, mErr = sql.Open(sqlDriverName(*driver), dsnWithSchema(*migrateDBURL, *schemaName, *driver))
+		}
 		if mErr != nil {
 			logger.ErrorContext(context.Background(), "failed to connect to the migration database (--migrate-db)", "worker_id", workerID, "error", mErr)
 			os.Exit(1)
@@ -2048,15 +2125,49 @@ func main() {
 	// migrate-at-every-start is the explicit opt-in `--migrate-on-start`, for a
 	// single node with no deploy step.
 	migrating := *migrateOnly || *migrateOnStart
+	// The plugin half of verification reads the plugin runtime pool when there is
+	// a separate plugin database, and the engine migration pool otherwise. pluginDB
+	// is non-nil in one-database mode too, so it is chosen explicitly.
+	pluginVerifyDB := migrateDB
+	var pluginSchemaDB *sql.DB
+	if configuredPluginDSN != "" {
+		pluginVerifyDB, pluginSchemaDB = pluginDB, pluginDB
+	}
+	pluginMigrateLabel := "--plugin-db"
+	if pluginMigrateDB != nil {
+		pluginMigrateLabel = "--plugin-migrate-db"
+	}
 	if migrating {
+		if configuredPluginDSN != "" {
+			// PREFLIGHT, before the core migrator changes anything, so a refusal
+			// leaves both databases as they were (cleat#4879 S3).
+			if err := pluginDatabasePreflight(ctx, logger, workerID, migrateDB, cmp.Or(pluginMigrateDB, pluginDB), pluginMigrateLabel,
+				plugList, *schemaName, *migrateOnly, *migrateOnStart, engineFlag); err != nil {
+				logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
+				os.Exit(1)
+			}
+		}
 		if err := migrator.Run(ctx); err != nil {
 			logger.ErrorContext(context.Background(), "core database migrations failed — check that the database user has CREATE/ALTER privileges (see --migrate-db)", "worker_id", workerID, "error", err)
 			os.Exit(1)
 		}
-		// WithSchema, or plugin tables land in public while the runtime pool --
-		// opened through dsnWithSchema -- looks in --schema, and every plugin's
-		// first query fails with "relation ... does not exist". cleat#1287.
-		if err := plugin.RunMigrations(ctx, migrateDB, plugin.Dialect(factory.Dialect()), nil, plugList,
+		if configuredPluginDSN != "" {
+			// cleat#4879 S3: plugin migrations target the plugin database, and
+			// nothing plugin-related below runs against the engine database.
+			if err := plugin.RunMigrations(ctx, cmp.Or(pluginMigrateDB, pluginDB), plugin.DialectPostgres, nil, plugList,
+				plugin.WithSchema(*schemaName), plugin.WithPostgresPluginDatabase()); err != nil {
+				logger.ErrorContext(context.Background(), "plugin database migrations failed",
+					"worker_id", workerID, "error", describePluginMigrationFailure(err, pluginMigrateLabel))
+				os.Exit(1)
+			}
+			if pluginMigrateDB != nil {
+				// Its last use; the privileged pool must not outlive the migration.
+				pluginMigrateDB.Close()
+			}
+		} else if err := plugin.RunMigrations(ctx, migrateDB, plugin.Dialect(factory.Dialect()), nil, plugList,
+			// WithSchema, or plugin tables land in public while the runtime pool --
+			// opened through dsnWithSchema -- looks in --schema, and every plugin's
+			// first query fails with "relation ... does not exist". cleat#1287.
 			plugin.WithSchema(*schemaName)); err != nil {
 			logger.ErrorContext(context.Background(), "plugin database migrations failed — check plugin logs for details", "worker_id", workerID, "error", err)
 			os.Exit(1)
@@ -2068,7 +2179,7 @@ func main() {
 			}
 			logger.InfoContext(context.Background(), "shard migrated", "worker_id", workerID, "shard", sh.name)
 		}
-	} else if err := verifySchema(ctx, migrator, migrateDB, plugin.Dialect(factory.Dialect()), plugList,
+	} else if err := verifySchema(ctx, migrator, pluginVerifyDB, configuredPluginDSN != "", plugin.Dialect(factory.Dialect()), plugList,
 		*schemaName, func(msg string, args ...any) {
 			logger.WarnContext(context.Background(), msg, append([]any{"worker_id", workerID}, args...)...)
 		}); err != nil {
@@ -2092,7 +2203,7 @@ func main() {
 				logger.ErrorContext(context.Background(), "tenant plugin migrations failed", "worker_id", workerID, "error", terr)
 				os.Exit(1)
 			}
-		} else if terr = verifySchema(ctx, tenantMigrator, tenantDB, plugin.Dialect(factory.Dialect()), plugList,
+		} else if terr = verifySchema(ctx, tenantMigrator, tenantDB, false, plugin.Dialect(factory.Dialect()), plugList,
 			*schemaName, func(msg string, args ...any) {
 				logger.WarnContext(context.Background(), msg, append([]any{"worker_id", workerID}, args...)...)
 			}); terr != nil {
@@ -2108,6 +2219,19 @@ func main() {
 	if *migrateOnly {
 		logger.InfoContext(context.Background(), "migrations complete", "worker_id", workerID)
 		os.Exit(0)
+	}
+
+	// A --migrate-on-start boot serves after its bootstrap and migrations, so it
+	// runs the serving check here, exactly once, before anything serves or any
+	// plugin Init. It is not in the pre-DDL block above because a migrating boot
+	// must be able to reconcile direct grants first. The bootstrap's own
+	// in-transaction check does not cover it: with no migrating plugin the
+	// bootstrap is skipped entirely.
+	if configuredPluginDSN != "" && *migrateOnStart {
+		if err := checkPluginRuntimeForServing(ctx, pluginDB, *schemaName, productionRuntimeRoles); err != nil {
+			logger.ErrorContext(ctx, "refusing to start (plugin database)", "worker_id", workerID, "error", err)
+			os.Exit(1)
+		}
 	}
 
 	reportChangeFeedOnShards(ctx, logger, workerID, shardMigrationTargets)
@@ -2754,6 +2878,8 @@ func main() {
 		keyExpiryWindow:                  *keyExpiryWindow,
 		retentionInterval:                *retentionInterval,
 		schemaMigrator:                   migrator,
+		pluginSchemaDB:                   pluginSchemaDB,
+		pluginDatabase:                   configuredPluginDSN != "",
 		schemaCheckInterval:              *schemaCheckInterval,
 		versionGCInterval:                *versionGCInterval,
 		versionGCMinVersions:             *versionGCMinVersions,
