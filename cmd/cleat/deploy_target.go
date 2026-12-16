@@ -275,6 +275,8 @@ func selectDeployTarget(in targetInputs, stderr io.Writer) (cliTarget, error) {
 // errNoDeployDatabase is today's literal text; rendered as "Error: %v".
 var errNoDeployDatabase = errors.New("no database configured. Set CLEAT_DATABASE_URL or --db to deploy, or pass --dry-run to preview without one.")
 
+// checkDeployDestination requires a database connection string for a direct
+// deployment and allows dry runs without one.
 func checkDeployDestination(connStr string, dryRun bool) error {
 	if connStr == "" && !dryRun {
 		return errNoDeployDatabase
