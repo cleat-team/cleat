@@ -103,6 +103,12 @@ func (p *Provisioner) rotateKey(ctx context.Context, id string, ks KeyStore, bas
 		if err != nil {
 			return err
 		}
+		// Acquiring the intent must leave a version for publishing Pending.
+		if rec.Pending == nil {
+			if _, err := nextRotationVersion(generation); err != nil {
+				return err
+			}
+		}
 		next := rec
 		next.Rotation = &RotationIntent{ID: intentID, Generation: generation, Expires: now.Add(opt.Lease)}
 		acquired, result, err := r.swap(ctx, rec, next)
@@ -180,7 +186,7 @@ func (r keyRotation) mintAndPublish(ctx context.Context, rec KeyRecord, priorInt
 			// here cannot diagnose loss of the newer record's credential.
 			_, revokeErr := client.RevokeKey(ctx, key.KeyID)
 			if upstreamStatus(revokeErr) == http.StatusUnauthorized {
-				_ = r.checkUnauthorized(ctx, rec, false)
+				return errors.Join(err, r.checkUnauthorized(ctx, rec, false))
 			}
 		}
 		return errors.Join(err, loadErr)

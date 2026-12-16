@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -39,10 +40,17 @@ type rotationWorker struct {
 }
 
 func (w *rotationWorker) add(id, status, description string, provisional bool) fakeRotationKey {
+	if provisional && status == "active" {
+		status = "provisional"
+	}
 	k := fakeRotationKey{KeyInfo: KeyInfo{KeyID: id, Status: status, Description: description, Provisional: provisional}, secret: "test-credential-" + id}
 	w.keys[id] = k
 	w.history = append([]string{id}, w.history...)
 	return k
+}
+
+func (k fakeRotationKey) live() bool {
+	return k.Status == "active" || k.Status == "provisional"
 }
 
 func rotationResponse(status int, payload any) (*http.Response, error) {
@@ -66,7 +74,7 @@ func (w *rotationWorker) serve(replica string, req *http.Request, refusal int) (
 		if req.Header.Get("Authorization") == "Bearer "+k.secret {
 			caller = k.KeyID
 		}
-		if k.Status == "active" {
+		if k.live() {
 			live++
 		}
 	}
@@ -78,7 +86,7 @@ func (w *rotationWorker) serve(replica string, req *http.Request, refusal int) (
 		}
 		return rotationResponse(refusal, map[string]string{"reason": reason})
 	}
-	if w.keys[caller].Status != "active" {
+	if !w.keys[caller].live() {
 		return rotationResponse(http.StatusUnauthorized, nil)
 	}
 	switch req.Method {
@@ -90,7 +98,7 @@ func (w *rotationWorker) serve(replica string, req *http.Request, refusal int) (
 		page := KeyList{Keys: []KeyInfo{}, LiveOnly: !w.legacy && req.URL.Query().Get("live") == "true"}
 		for _, id := range w.history {
 			k := w.keys[id]
-			if page.LiveOnly && k.Status != "active" {
+			if page.LiveOnly && !k.live() {
 				continue
 			}
 			page.Keys = append(page.Keys, k.KeyInfo)
@@ -122,7 +130,7 @@ func (w *rotationWorker) serve(replica string, req *http.Request, refusal int) (
 			return rotationResponse(http.StatusNotFound, nil)
 		}
 		already := k.Status == "revoked"
-		if live == 1 && k.Status == "active" {
+		if live == 1 && k.live() {
 			return rotationResponse(http.StatusConflict, map[string]string{"reason": "last_key"})
 		}
 		k.Status = "revoked"
@@ -172,7 +180,7 @@ func (w *rotationWorker) assertCurrent(rec KeyRecord) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	k := w.keys[storedKeyID(rec.Current)]
-	if k.Status != "active" || k.secret != rec.Current.Secret || (k.Provisional && !rec.Current.Recovery) {
+	if !k.live() || k.secret != rec.Current.Secret || (k.Provisional && !rec.Current.Recovery) {
 		w.t.Errorf("Current %q does not hold a live permanent credential", storedKeyID(rec.Current))
 	}
 }
@@ -386,6 +394,38 @@ func TestRotationRefusesStalePublish(t *testing.T) {
 	f.finished("mint-2")
 }
 
+func TestRotationDisposalUnauthorizedReload(t *testing.T) {
+	f := newRotationFixture(t, false)
+	f.store.before = func(expect uint64, next KeyRecord) (bool, error) {
+		if next.Pending == nil {
+			return true, nil
+		}
+		// Simulate a competing versioned write before the publish CAS.
+		won, err := f.store.memoryKeyStore.CompareAndSwap(f.ctx, "tenant", expect, f.record())
+		if !won || err != nil {
+			t.Fatal("could not advance fixture record")
+		}
+		return false, nil
+	}
+	reloadErr := errors.New("disposal reload failed")
+	err := f.rotate("first", 0, func(req *http.Request, send func(int) (*http.Response, error)) (*http.Response, error) {
+		if req.Method == http.MethodDelete {
+			f.store.load = func(context.Context) error { return reloadErr }
+			return send(http.StatusUnauthorized)
+		}
+		return send(0)
+	})
+	if !errors.Is(err, ErrRotationSuperseded) || !errors.Is(err, reloadErr) || errors.Is(err, ErrTenantKeyLost) {
+		t.Errorf("stale disposal = %v, want supersession with the reload error", err)
+	}
+	f.requireCalls("first", listWithA, mintWithA, "DELETE mint-1 with A")
+	f.store.before, f.store.load = nil, nil
+	if err := f.rotate("retry", time.Second, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.finished("mint-2")
+}
+
 func TestRotationStaleCleaner(t *testing.T) {
 	for _, retired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("already_retired=%t", retired), func(t *testing.T) {
@@ -445,6 +485,8 @@ func TestRotationLiveLeaseAndExactExpiry(t *testing.T) {
 
 func TestRotationCleanupEligibility(t *testing.T) {
 	f := newRotationFixture(t, false)
+	// Legacy listings include marked history rows, so cleanup must filter them.
+	f.legacy = true
 	for _, entry := range []struct{ id, status, marker string }{
 		{"old", "active", "g1:old"},
 		{"missing", "active", "g1:"},
@@ -459,6 +501,7 @@ func TestRotationCleanupEligibility(t *testing.T) {
 		f.add(entry.id, entry.status, rotationDescriptionPrefix+entry.marker, false)
 	}
 	f.add("unmarked", "active", "tenant owned", false)
+	f.add("unprefixed", "active", "1:old", false)
 	a := f.keys["A"]
 	a.Description = rotationDescriptionPrefix + "g1:old"
 	f.keys["A"] = a
@@ -908,13 +951,11 @@ func TestRotationValidationAndVersionExhaustion(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("rotation = %v, want %q", err, want)
 			}
+			f.requireCalls("first")
 			if scenario == "publish_exhausted" {
-				f.requireCalls("first", listWithA, mintWithA)
-				if rec := f.record(); rec.Version != math.MaxUint64 || rec.Pending != nil {
+				if rec := f.record(); rec.Version != math.MaxUint64-1 || rec.Rotation != nil || rec.Pending != nil {
 					t.Error("exhausted publication changed the record")
 				}
-			} else {
-				f.requireCalls("first")
 			}
 		})
 	}
@@ -922,24 +963,26 @@ func TestRotationValidationAndVersionExhaustion(t *testing.T) {
 
 func TestRotationDeadlineAndDefaults(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
-		f := newRotationFixture(t, false)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		if err := f.run(ctx, "first", 0, RotateOptions{}, func(req *http.Request, send func(int) (*http.Response, error)) (*http.Response, error) {
-			if req.Method == http.MethodGet && req.URL.RawQuery == "" {
-				deadline, ok := req.Context().Deadline()
-				if remaining := time.Until(deadline); !ok || remaining > 10*time.Second || remaining < 9*time.Second {
-					t.Errorf("verify default deadline remaining = %s", remaining)
+		synctest.Test(t, func(t *testing.T) {
+			f := newRotationFixture(t, false)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if err := f.run(ctx, "first", 0, RotateOptions{}, func(req *http.Request, send func(int) (*http.Response, error)) (*http.Response, error) {
+				if req.Method == http.MethodGet && req.URL.RawQuery == "" {
+					deadline, ok := req.Context().Deadline()
+					if remaining := time.Until(deadline); !ok || remaining != 10*time.Second {
+						t.Errorf("verify default deadline remaining = %s", remaining)
+					}
+					if lease := f.record().Rotation.Expires.Sub(f.now); lease != 30*time.Second {
+						t.Errorf("default lease = %s", lease)
+					}
 				}
-				if lease := f.record().Rotation.Expires.Sub(f.now); lease != 30*time.Second {
-					t.Errorf("default lease = %s", lease)
-				}
+				return send(0)
+			}); err != nil {
+				t.Fatal(err)
 			}
-			return send(0)
-		}); err != nil {
-			t.Fatal(err)
-		}
-		f.finished("mint-1")
+			f.finished("mint-1")
+		})
 	})
 	t.Run("worker stall", func(t *testing.T) {
 		f := newRotationFixture(t, false)
@@ -1050,6 +1093,12 @@ func TestRotationContradictoryMintDoesNotPublish(t *testing.T) {
 					return resp, err
 				}
 				resp.Body.Close()
+				if id == "mint-1" {
+					k := f.keys[id]
+					k.Provisional = true
+					k.Status = "provisional"
+					f.keys[id] = k
+				}
 				return rotationResponse(201, map[string]any{"key": map[string]any{
 					"key_id": id, "secret": "contradictory-test-value", "status": "active", "provisional": id != "A",
 				}})
@@ -1064,6 +1113,12 @@ func TestRotationContradictoryMintDoesNotPublish(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.finished("mint-2")
+			if id == "mint-1" {
+				f.requireCalls("retry", listWithA, mintWithA, "GET /api/keys with mint-2", "DELETE A with mint-2")
+				if got := f.keys[id].Status; got != "provisional" {
+					t.Errorf("contradictory mint status after retry = %s, want provisional", got)
+				}
+			}
 		})
 	}
 }
