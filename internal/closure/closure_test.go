@@ -450,7 +450,7 @@ func TestComputeErrorsDetectsInterfaceDispatchThroughFieldOrCallResult(t *testin
 	}
 }
 
-func TestComputeErrorsDetectsFuncValueCall(t *testing.T) {
+func TestComputeAllowsValidatedLocalFuncValueCall(t *testing.T) {
 	fset := token.NewFileSet()
 	result, err := analyzer.LoadPackages("github.com/cleat-team/cleat/testdata/errors", fset)
 	if err != nil {
@@ -464,25 +464,11 @@ func TestComputeErrorsDetectsFuncValueCall(t *testing.T) {
 
 	cr := Compute(result, cg)
 
-	badName := "github.com/cleat-team/cleat/testdata/errors.BadWithFuncValue"
-
-	errs := cr.Errors[badName]
-	if len(errs) == 0 {
-		t.Fatalf("expected E009 error for %s, got none", badName)
-	}
-
-	foundE009 := false
-	for _, e := range errs {
-		if e.Code == "E009" {
-			foundE009 = true
-			break
-		}
-	}
-	if !foundE009 {
-		t.Errorf("expected E009 (func value call) error for %s, got codes: ", badName)
-		for _, e := range errs {
-			t.Logf("  %s: %s", e.Code, e.Message)
-		}
+	// The literal body is walked in place. The external callback row in
+	// TestFunctionValues covers the remaining E009 rejection.
+	name := "github.com/cleat-team/cleat/testdata/errors.BadWithFuncValue"
+	if errs := cr.Errors[name]; len(errs) != 0 {
+		t.Errorf("expected %s to pass validation, got %v", name, errs)
 	}
 }
 

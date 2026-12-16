@@ -70,11 +70,11 @@ func TestNondeterminismInsideTheSideEffectFunctionIsAllowedAndOnlyThere(t *testi
 		}
 	}
 
-	// A named function passed to SideEffect is outside the exemption, and the scan's ordinary rule does not look at a PURE function (one that
-	// calls no host method), so nothing is reported for it. Pinned so that the day the scan starts validating pure functions this changes on
-	// purpose: the exemption is then no longer the only thing between a SideEffect function and a refusal.
-	if got := codes("NamedFunction"); len(got) != 0 || len(cr.Errors[pkg+".nowString"]) != 0 {
-		t.Errorf("NamedFunction/nowString now report errors (%v, %v): the scan validates pure functions, so a named SideEffect function is refused and the exemption's scope needs revisiting", got, cr.Errors[pkg+".nowString"])
+	// The reference makes nowString reachable. Named callbacks use the
+	// ordinary validation rules even when passed to SideEffect.
+	named := codes("nowString")
+	if got := codes("NamedFunction"); len(got) != 0 || len(named) != 1 || named[0] != "E003" {
+		t.Errorf("want only E003 in nowString, got NamedFunction=%v nowString=%v", got, named)
 	}
 
 	// The count that says the exemption removed exactly the errors inside the literals and nothing else: one E003 per known-positive

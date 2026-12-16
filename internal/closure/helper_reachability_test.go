@@ -106,7 +106,7 @@ func TestDurableReachableIsStrictlyLargerThanTheDurableClosure(t *testing.T) {
 		cr := Compute(result, cg)
 
 		durable := len(cr.DurableLeaves) + len(cr.DurableClosure)
-		reachable := len(durableReachable(result, cg, cr))
+		reachable := len(reachableForValidation(result, cg, cr, indexFunctionDeclarations(result), make(map[string]bool)))
 		if reachable <= durable {
 			t.Errorf("%s: durableReachable returned %d names, durable closure has %d. "+
 				"The determinism scope is not wider than the closure here, so the "+
@@ -129,7 +129,7 @@ func TestDurableReachableTerminatesOnRecursion(t *testing.T) {
 		DurableLeaves:  map[string]bool{"a": true},
 		DurableClosure: map[string]bool{},
 	}
-	got := durableReachable(result, cg, cr)
+	got := reachableForValidation(result, cg, cr, indexFunctionDeclarations(result), make(map[string]bool))
 	for _, name := range []string{"a", "b", "c"} {
 		if !got[name] {
 			t.Errorf("%q not reached; got %v", name, got)
