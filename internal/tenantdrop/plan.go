@@ -151,9 +151,10 @@ type RowCount struct {
 
 // Plan is what dropping a tenant would remove, and whether it may be dropped now.
 type Plan struct {
-	TenantID  string `json:"tenant_id"`
-	Name      string `json:"name"`
-	Suspended bool   `json:"suspended"`
+	Incarnation *int64 `json:"incarnation,omitempty"`
+	TenantID    string `json:"tenant_id"`
+	Name        string `json:"name"`
+	Suspended   bool   `json:"suspended"`
 
 	// UnsettledRuns is the number of the tenant's runs that have not reached a terminal status. A
 	// drop requires it to be zero, because dropping removes a run that is still executing.

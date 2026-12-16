@@ -76,6 +76,13 @@ func main() {
 	if len(args) > 0 {
 		cmd := args[0]
 		switch cmd {
+		case "audit":
+			if len(args) > 1 && args[1] == "expect" {
+				if code := runAuditExpect(args[2:], os.Stdout, os.Stderr); code != 0 {
+					osExit(code)
+				}
+				return
+			}
 		case "provision-tenant":
 			if code := runProvisionTenant(plugin.WithNewTrace(context.Background()), args[1:], os.Stdout, os.Stderr); code != 0 {
 				osExit(code)
@@ -304,6 +311,8 @@ Commands:
   change-feed reset-epoch [--yes] [--schema=NAME]       new epoch, empties the feed, keeps the switch; every consumer resyncs
   reseal-payloads --encryption-key-file <path> [--dry-run]
                                   bind pre-cleat#1776 payload ciphertexts to their tenant
+  audit expect [--file schema=path ...] [--accept-unchained-loss]
+                                  print an audit expectation from kept exports offline
   audit verify (--tenant <id> | --all-tenants) [--json] [--stream access|domain] [--retention-days N] [--domain-retention-days N]
                                   recompute the audit-log hash chains (both by default); exit 1 on a break, 2 if unmeasured
   reseal-secrets [--dry-run]      re-encrypt tenant secrets under the current master key

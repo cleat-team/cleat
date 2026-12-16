@@ -402,16 +402,29 @@ type AuditChainWire struct {
 	Hash string `json:"hash"`
 }
 
+// DropAuditChainWire describes the compared head and row count for one audit stream.
+type DropAuditChainWire struct {
+	Schema string `json:"schema"`
+	Stream string `json:"stream"`
+	Seq    int64  `json:"seq"`
+	Hash   string `json:"hash"`
+	Events int64  `json:"events"`
+}
+
 // DropTenantReplyWire is the tenant drop tail. Both chain objects are nullable
 // and independent: a tenant can have a head in one stream and not the other.
 type DropTenantReplyWire struct {
-	TenantID         string          `json:"tenant_id"`
-	Dropped          bool            `json:"dropped"`
-	AlreadyDropped   bool            `json:"already_dropped"`
-	DroppedAt        string          `json:"dropped_at"`
-	DroppedBy        string          `json:"dropped_by"`
-	AuditChain       *AuditChainWire `json:"audit_chain"`
-	AuditDomainChain *AuditChainWire `json:"audit_domain_chain"`
+	Incarnation        *int64               `json:"incarnation,omitempty"`
+	AuditChains        []DropAuditChainWire `json:"audit_chains,omitempty"`
+	AuditExpectation   string               `json:"audit_expectation,omitempty"`
+	AuditUnchainedLoss int64                `json:"audit_unchained_loss,omitempty"`
+	TenantID           string               `json:"tenant_id"`
+	Dropped            bool                 `json:"dropped"`
+	AlreadyDropped     bool                 `json:"already_dropped"`
+	DroppedAt          string               `json:"dropped_at"`
+	DroppedBy          string               `json:"dropped_by"`
+	AuditChain         *AuditChainWire      `json:"audit_chain"`
+	AuditDomainChain   *AuditChainWire      `json:"audit_domain_chain"`
 }
 
 // TombstoneWire is everything a tombstone row holds (api_admin_tombstone.go).
