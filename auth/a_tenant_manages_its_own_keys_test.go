@@ -19,13 +19,17 @@ import (
 // third calls of each guarantee, because a first call passes against a store that scopes nothing.
 
 func TestTheKeyStatementsAreScopedToATenantAndNeverSelectTheHash(t *testing.T) {
-	for _, tc := range []struct{ dialect, first string }{{DialectPostgres, "$1"}, {DialectMSSQL, "@p1"}, {DialectMySQL, "?"}} {
+	for _, tc := range []struct{ dialect, first, clock string }{
+		{DialectPostgres, "$1", "now()"},
+		{DialectMSSQL, "@p1", "SYSUTCDATETIME()"},
+		{DialectMySQL, "?", "NOW(6)"},
+	} {
 		st, err := keyStatements(tc.dialect)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.dialect, err)
 		}
 		for name, stmt := range map[string]string{
-			"lockTenant": st.lockTenant, "liveCount": st.liveCount, "insertKey": st.insertKey, "list": st.list,
+			"lockTenant": st.lockTenant, "liveCount": st.liveCount, "insertKey": st.insertKey, "list": st.list, "listLive": st.listLive,
 			"keyRow": st.keyRow, "liveOthers": st.liveOthers, "revoke": st.revoke,
 		} {
 			if !strings.Contains(stmt, tc.first) {
@@ -45,10 +49,65 @@ func TestTheKeyStatementsAreScopedToATenantAndNeverSelectTheHash(t *testing.T) {
 		if strings.Contains(st.list, "key_hash") {
 			t.Errorf("%s list selects the hash: %s", tc.dialect, st.list)
 		}
+		for _, clause := range []string{
+			"WHERE tenant_id = " + tc.first,
+			"disabled_at IS NULL",
+			"(expires_at IS NULL OR expires_at > " + tc.clock + ")",
+			"ORDER BY created_at DESC, key_id",
+		} {
+			if !strings.Contains(st.listLive, clause) {
+				t.Errorf("%s live list lacks %q: %s", tc.dialect, clause, st.listLive)
+			}
+		}
+		for _, token := range []string{"key_hash", " limit ", " top ", " fetch "} {
+			if strings.Contains(strings.ToLower(st.listLive), token) {
+				t.Errorf("%s live list contains %q: %s", tc.dialect, token, st.listLive)
+			}
+		}
+		projection, _, _ := strings.Cut(st.listLive, " FROM ")
+		historyProjection, _, _ := strings.Cut(st.list, " FROM ")
+		historyProjection = strings.Replace(historyProjection, "TOP ("+listLimit+") ", "", 1)
+		if projection != historyProjection {
+			t.Errorf("%s live list projection %q, want %q", tc.dialect, projection, historyProjection)
+		}
 	}
 	if _, err := keyStatements("oracle"); err == nil {
 		t.Error("an unknown dialect was accepted")
 	}
+	t.Run("mysql", func(t *testing.T) {
+		f := newKeysFixture(t, DialectMySQL)
+		tid := f.tenant()
+		now := time.Now().UTC().Truncate(time.Second)
+		past, future := now.Add(-24*time.Hour), now.Add(24*time.Hour)
+		live, _ := f.mint(tid, "live", nil)
+		expired, _ := f.mint(tid, "expired", &future)
+		disabled, _ := f.mint(tid, "disabled", &future)
+		if _, err := f.db.Exec("UPDATE tenant_api_keys SET expires_at = ? WHERE tenant_id = ? AND key_id = ?", past, tid.String(), expired.KeyID.String()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.ts.RevokeKey(context.Background(), tid, disabled.KeyID, true); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := f.ts.ListLiveKeys(context.Background(), tid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, k := range rows {
+			switch k.KeyID {
+			case live.KeyID:
+				found = true
+			case expired.KeyID:
+				t.Errorf("live list returned expired key %s", k.KeyID)
+			case disabled.KeyID:
+				t.Errorf("live list returned disabled key %s", k.KeyID)
+			}
+		}
+		if !found {
+			t.Errorf("live list omitted live key %s", live.KeyID)
+		}
+	})
+
 }
 
 type keysFixture struct {
@@ -421,5 +480,35 @@ func TestATenantCannotHoldMoreThanTheLiveKeyCap(t *testing.T) {
 				_ = secret
 			}
 		})
+	}
+}
+
+func TestListLiveKeysReturnsEveryKeyAboveTheRotationCap(t *testing.T) {
+	ctx := context.Background()
+	f := newKeysFixture(t, DialectPostgres)
+	tid := f.tenant()
+	seed, _ := f.mint(tid, "seed", nil)
+	want := make(map[string]bool)
+	for i := 0; i < MaxLiveTenantKeys+1; i++ {
+		desc := fmt.Sprintf("startup key %d", i)
+		if err := f.ts.CreateAPIKey(ctx, tid, desc, uuid.NewString()); err != nil {
+			t.Fatal(err)
+		}
+		want[desc] = true
+	}
+	keys, err := f.ts.ListLiveKeys(ctx, tid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != MaxLiveTenantKeys+2 {
+		t.Errorf("got %d live keys, want %d", len(keys), MaxLiveTenantKeys+2)
+	}
+	foundSeed := false
+	for _, k := range keys {
+		foundSeed = foundSeed || k.KeyID == seed.KeyID
+		delete(want, k.Description)
+	}
+	if !foundSeed || len(want) != 0 {
+		t.Errorf("seed present: %v, missing keys: %v", foundSeed, want)
 	}
 }

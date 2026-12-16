@@ -28,6 +28,7 @@ import (
 // without a database.
 type tenantKeyManager interface {
 	MintKey(ctx context.Context, tenantID uuid.UUID, description string, expiresAt *time.Time, grant *auth.OnBehalfGrant) (auth.TenantKey, string, error)
+	ListLiveKeys(ctx context.Context, tenantID uuid.UUID) ([]auth.TenantKey, error)
 	ListKeys(ctx context.Context, tenantID uuid.UUID) ([]auth.TenantKey, error)
 	RevokeKey(ctx context.Context, tenantID, keyID uuid.UUID, force bool) (auth.RevokeResult, error)
 }
@@ -123,7 +124,12 @@ func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	keys, err := s.keys.ListKeys(r.Context(), tid)
+	liveOnly := r.URL.Query().Get("live") == "true"
+	list := s.keys.ListKeys
+	if liveOnly {
+		list = s.keys.ListLiveKeys
+	}
+	keys, err := list(r.Context(), tid)
 	if err != nil {
 		slog.Error("api keys: list failed", "tenant_id", tid, "error", err)
 		s.writeError(w, http.StatusInternalServerError, "listing the API keys failed")
@@ -135,7 +141,7 @@ func (s *apiServer) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		out = append(out, keyJSON(k, "", now))
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	s.writeJSON(w, http.StatusOK, KeyListWire{Keys: out})
+	s.writeJSON(w, http.StatusOK, KeyListWire{Keys: out, LiveOnly: liveOnly})
 }
 
 // handleMintKey mints a key. The body may carry an act_on_behalf grant, which lets a request made with the
