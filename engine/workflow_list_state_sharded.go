@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 )
 
+// PostgreSQL 16, 17, and 18 deparse the documented CHECK identically.
 const stateOrderIDConstraint = `CHECK ((id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.c[0-9]+\.[0-9a-f]{12})?$'::text))`
 
 func (s *PostgresStore) checkStateOrderCatalog(ctx context.Context, name string) error {
@@ -28,18 +30,23 @@ func (s *PostgresStore) checkStateOrderCatalog(ctx context.Context, name string)
 				return fmt.Errorf("%w: shard %q column %s.%s uses %s; use ALTER COLUMN with COLLATE \"C\"", ErrStateOrderShardNotEligible, name, column[0], column[1], collation)
 			}
 		}
-		var eligible bool
+		var canonical, validated bool
 		err := db.QueryRowContext(ctx, `
-   SELECT EXISTS(SELECT 1 FROM pg_constraint c
-   WHERE conrelid=to_regclass('workflow_instances') AND conname='workflow_instances_id_shape_v1'
-   AND contype='c' AND convalidated AND conislocal AND conparentid=0 AND coninhcount=0 AND NOT connoinherit
-   AND COALESCE((to_jsonb(c)->>'conenforced')::boolean,true)
-   AND pg_get_constraintdef(oid)=$1)`, stateOrderIDConstraint).Scan(&eligible)
-		if err != nil {
+   SELECT contype='c' AND conislocal AND conparentid=0 AND coninhcount=0 AND NOT connoinherit
+      AND COALESCE((to_jsonb(c)->>'conenforced')::boolean,true)
+      AND pg_get_constraintdef(oid) COLLATE pg_catalog."C"=
+          CASE WHEN convalidated THEN $1 ELSE $1 || ' NOT VALID' END, convalidated
+   FROM pg_constraint c
+   WHERE conrelid=to_regclass('workflow_instances') AND conname='workflow_instances_id_shape_v1'`, stateOrderIDConstraint).Scan(&canonical, &validated)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("%w: shard %q is missing workflow_instances_id_shape_v1; ADD the canonical CHECK NOT VALID, then run VALIDATE CONSTRAINT", ErrStateOrderShardNotEligible, name)
+		case err != nil:
 			return err
-		}
-		if !eligible {
-			return fmt.Errorf("%w: shard %q requires the canonical workflow_instances_id_shape_v1 CHECK; add it and run VALIDATE CONSTRAINT", ErrStateOrderShardNotEligible, name)
+		case !canonical:
+			return fmt.Errorf("%w: shard %q has a noncanonical workflow_instances_id_shape_v1; DROP CONSTRAINT, ADD the canonical CHECK NOT VALID, then run VALIDATE CONSTRAINT", ErrStateOrderShardNotEligible, name)
+		case !validated:
+			return fmt.Errorf("%w: shard %q has an unvalidated workflow_instances_id_shape_v1; run VALIDATE CONSTRAINT", ErrStateOrderShardNotEligible, name)
 		}
 		return nil
 	})

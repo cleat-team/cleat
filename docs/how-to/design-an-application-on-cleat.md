@@ -53,7 +53,6 @@ requires an unsealed deployment. Sharded PostgreSQL deployments also need explic
 collations and a validated ID constraint.
 [Ordering and shard setup](find-a-run.md#order-by-a-published-state-key).
 
-
 **Why.** A list item carries the run's input and, with `include=state`, what it published. Without
 it, showing a published value for each item is one more call per item (see "Cost in calls" below).
 

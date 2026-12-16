@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"database/sql"
-
 	"errors"
 	"fmt"
 	"slices"
@@ -42,18 +41,20 @@ func TestStateOrderSharded(t *testing.T) {
 			t.Fatalf("default collation: %v", err)
 		}
 		if _, err := db.Exec(`ALTER TABLE workflow_instances ALTER COLUMN id TYPE text COLLATE "C";
-   ALTER TABLE workflow_state_sort ALTER COLUMN run_id TYPE text COLLATE "POSIX";
-   ALTER TABLE workflow_instances ADD CONSTRAINT workflow_instances_id_shape_v1 CHECK (id <> '')`); err != nil {
+   ALTER TABLE workflow_state_sort ALTER COLUMN run_id TYPE text COLLATE "POSIX"`); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.checkStateOrderCatalog(ctx, name); !errors.Is(err, ErrStateOrderShardNotEligible) {
+		if _, err := db.Exec(`ALTER TABLE workflow_instances ADD CONSTRAINT workflow_instances_id_shape_v1 CHECK (id <> '')`); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.checkStateOrderCatalog(ctx, name); !errors.Is(err, ErrStateOrderShardNotEligible) || !strings.Contains(err.Error(), "DROP CONSTRAINT") {
 			t.Fatalf("weaker constraint: %v", err)
 		}
 		if _, err := db.Exec(`ALTER TABLE workflow_instances DROP CONSTRAINT workflow_instances_id_shape_v1;
    ALTER TABLE workflow_instances ADD CONSTRAINT workflow_instances_id_shape_v1 ` + stateOrderIDConstraint + ` NOT VALID`); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.checkStateOrderCatalog(ctx, name); !errors.Is(err, ErrStateOrderShardNotEligible) {
+		if err := store.checkStateOrderCatalog(ctx, name); !errors.Is(err, ErrStateOrderShardNotEligible) || !strings.Contains(err.Error(), "has an unvalidated") {
 			t.Fatalf("unvalidated constraint: %v", err)
 		}
 		if _, err := db.Exec(`ALTER TABLE workflow_instances VALIDATE CONSTRAINT workflow_instances_id_shape_v1`); err != nil {
@@ -69,7 +70,7 @@ func TestStateOrderSharded(t *testing.T) {
 	}
 	for _, asc := range []bool{true, false} {
 		t.Run(fmt.Sprint(asc), func(t *testing.T) {
-			f := WorkflowFilter{OrderState: "rank", OrderAsc: asc, Limit: 1}
+			f := WorkflowFilter{OrderState: "rank", OrderAsc: asc, Limit: 1, DefName: def, Status: "ready"}
 			names := []string{"b", "a"}
 			if asc {
 				names = []string{"a", "b"}
@@ -110,6 +111,24 @@ func TestStateOrderSharded(t *testing.T) {
 		t.Fatalf("union listing: %v", ids)
 	}
 	pg := stores[0].(*PostgresStore)
+	if _, err := pg.db.Exec(`ALTER TABLE workflow_instances DROP CONSTRAINT workflow_instances_id_shape_v1`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"B0000000-0000-0000-0000-000000000003", "a0000000-0000-0000-0000-000000000003"} {
+		if _, _, err := pg.StartNewRun(ctx, id, def, 1, []byte("{}"), "", DefaultTenantUUID, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pg.db.Exec(`UPDATE workflow_payloads SET query_state='{"rank":"present"}' WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if page, err := sh.ListWorkflows(ctx, WorkflowFilter{OrderState: "rank", OrderAsc: true, Limit: 1}); !errors.Is(err, ErrStateOrderShardNotEligible) || !strings.Contains(err.Error(), "is missing") || len(page) != 0 {
+		t.Fatalf("missing constraint on populated shard: page=%+v err=%v", page, err)
+	}
+	if _, err := pg.db.Exec(`DELETE FROM workflow_instances WHERE id IN ('B0000000-0000-0000-0000-000000000003', 'a0000000-0000-0000-0000-000000000003');
+		ALTER TABLE workflow_instances ADD CONSTRAINT workflow_instances_id_shape_v1 ` + stateOrderIDConstraint); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pg.db.Exec(`CREATE COLLATION order_numeric (provider=icu, locale='en-u-kn-true');
         ALTER TABLE workflow_instances ALTER COLUMN id TYPE text COLLATE order_numeric;
         ALTER TABLE workflow_state_sort ALTER COLUMN run_id TYPE text COLLATE order_numeric`); err != nil {
@@ -124,8 +143,17 @@ func TestStateOrderSharded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := sh.ListWorkflows(ctx, WorkflowFilter{OrderState: "rank", Limit: 1}); !errors.Is(err, ErrStateOrderShardNotEligible) || !strings.Contains(err.Error(), "order_numeric") {
-		t.Fatalf("numeric collation: %v", err)
+	other := stores[1].(*PostgresStore)
+	step10 := same + ".c10.123456789abc"
+	if _, _, err := other.StartNewRun(ctx, step10, def, 1, []byte("{}"), "", DefaultTenantUUID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.db.Exec(`UPDATE workflow_payloads SET query_state='{"rank":"present"}' WHERE id=$1`, step10); err != nil {
+		t.Fatal(err)
+	}
+	filter := WorkflowFilter{OrderState: "rank", OrderAsc: true, Limit: 1, IDPrefix: same + ".c"}
+	if page, err := sh.ListWorkflows(ctx, filter); !errors.Is(err, ErrStateOrderShardNotEligible) || !strings.Contains(err.Error(), "order_numeric") || len(page) != 0 {
+		t.Fatalf("numeric collation: page=%+v err=%v", page, err)
 	}
 
 	// Single-store keysets use the column's native order, even for an ICU
@@ -173,8 +201,16 @@ func TestStateOrderStatementRaces(t *testing.T) {
 				}
 			}
 			f := WorkflowFilter{OrderState: "rank", OrderAsc: true, Limit: 1, DefName: name}
+			oversized := strings.Repeat("x", 2048)
 			if test == "refill" {
 				f.Limit = 2
+				f.IncludeState = true
+				// Charge the moved run once. Charging its discarded absent
+				// candidate as well would exceed this exact page budget.
+				f.MaxStateBytes = len("oversized") + len(oversized) + len("extra") + len("b")
+				if _, err := db.Exec(`UPDATE workflow_payloads SET query_state='{"extra":"b"}' WHERE id='b'`); err != nil {
+					t.Fatal(err)
+				}
 			}
 			checks := 0
 			f.AfterStateOrderRead = func(ctx context.Context) error {
@@ -191,7 +227,7 @@ func TestStateOrderStatementRaces(t *testing.T) {
 			source.begin = func(ctx context.Context) (*sql.Tx, error) {
 				statements++
 				if test == "refill" && statements == 2 {
-					if _, err := db.Exec(`UPDATE workflow_payloads SET query_state='{}' WHERE id='a'`); err != nil {
+					if _, err := db.Exec(`UPDATE workflow_payloads SET query_state=jsonb_build_object('oversized', $1::text) WHERE id='a'`, oversized); err != nil {
 						return nil, err
 					}
 				}
@@ -211,21 +247,8 @@ func TestStateOrderStatementRaces(t *testing.T) {
 			page, err := listStatePage(ctx, f, []stateListing{source})
 			switch test {
 			case "refill":
-				if err != nil || len(page) != 2 || page[0].ID != "a" || page[1].ID != "b" || page[0].ListSortValue.Absent || checks != 1 {
+				if err != nil || len(page) != 2 || page[0].ID != "a" || page[1].ID != "b" || page[0].ListSortValue.Absent || page[0].State["oversized"] != oversized || page[1].State["extra"] != "b" || checks != 1 {
 					t.Fatalf("refilled page: %+v, checks=%d, %v", page, checks, err)
-				}
-				// Restore the present value and oversize the second absent
-				// candidate. The refill reads two candidates, but only one
-				// can win beside the present row.
-				if _, err := db.Exec(`UPDATE workflow_payloads SET query_state='{"rank":"a"}' WHERE id='a';
-                    UPDATE workflow_payloads SET query_state=jsonb_build_object('oversized', repeat('x',2048)) WHERE id='c'`); err != nil {
-					t.Fatal(err)
-				}
-				f.IncludeState = true
-				f.MaxStateBytes = 10
-				page, err = listStatePage(ctx, f, []stateListing{source})
-				if err != nil || len(page) != 2 || page[0].ID != "a" || page[1].ID != "b" {
-					t.Fatalf("discarded candidate affected the budget: %+v %v", page, err)
 				}
 
 			case "reselect":

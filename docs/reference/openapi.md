@@ -189,5 +189,5 @@ migration (PostgreSQL 031, MySQL 029, or SQL Server 046). MySQL returns HTTP 400
 while migration 029 is pending. See
 [MySQL upgrade and restore guidance](../operations/upgrading.md#mysql-sortable-state-keys).
 The worker also returns HTTP 400 for a non-empty declaration at an elevated PostgreSQL
-default transaction isolation. Workflow listing still rejects
-`order_by=state.<key>`.
+default transaction isolation. Workflow listings can use
+[`order_by=state.<key>`](../how-to/find-a-run.md#order-by-a-published-state-key) with cursor pagination.

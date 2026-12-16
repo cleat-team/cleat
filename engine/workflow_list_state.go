@@ -309,7 +309,7 @@ func stateListPositionError(f WorkflowFilter, sharded bool) error {
 		return ErrListOrderUnsupported
 	}
 	if f.Offset != 0 {
-		return ErrListCursorWithOffset
+		return fmt.Errorf("%w: state order requires cursor pagination; omit offset", ErrListOrderUnsupported)
 	}
 	if a := f.After; a != nil {
 		if a.ID == "" || (a.Shard != "") != sharded || a.StateSortValue == nil || !a.CreatedAt.IsZero() {
