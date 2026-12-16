@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cleat-team/cleat/plugin"
 )
 
 const handshakeTenant = "tenant"
@@ -99,6 +102,98 @@ func recordAfterHandshake(t *testing.T, store KeyStore) KeyRecord {
 		t.Fatal(err)
 	}
 	return rec
+}
+
+func TestHandshakeTenantKeyRequestsCarryCallerTrace(t *testing.T) {
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	traceparent := regexp.MustCompile("^00-" + traceID + "-[0-9a-f]{16}-01$")
+	for _, tc := range []struct {
+		name    string
+		inbound string
+	}{
+		{name: "caller trace", inbound: "00-" + traceID + "-00f067aa0ba902b7-01"},
+		{name: "no caller trace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var store memoryKeyStore
+			mustStoreKeyRecord(t, &store, handshakeTenant, 0, KeyRecord{
+				Current:  &StoredKey{KeyID: "current", Secret: "synthetic-current", Confirmed: true},
+				Retiring: "retiring",
+			})
+			var mu sync.Mutex
+			var requests []string
+			p, base := handshakeClients(t, func(w http.ResponseWriter, r *http.Request) {
+				request := r.Method + " " + r.URL.Path
+				mu.Lock()
+				requests = append(requests, request)
+				mu.Unlock()
+
+				switch request {
+				case "POST " + replayPath:
+					replayReply(w, "")
+				case "DELETE /api/keys/retiring", "GET /api/keys":
+					headers := r.Header.Values("traceparent")
+					if tc.inbound == "" {
+						if len(headers) != 0 {
+							t.Errorf("%s sent traceparent without a caller trace: %q", request, headers)
+						}
+					} else if len(headers) != 1 || !traceparent.MatchString(headers[0]) ||
+						strings.HasSuffix(headers[0], "-0000000000000000-01") {
+						t.Errorf("%s traceparent = %q, want a valid header carrying %s", request, headers, traceID)
+					}
+					w.WriteHeader(http.StatusOK)
+				default:
+					t.Errorf("unexpected request %s", request)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if tc.inbound != "" {
+				ctx = plugin.WithInboundTraceparent(ctx, tc.inbound)
+			}
+			if _, err := p.EnsureAndConfirm(ctx, TenantRequest{TenantID: handshakeTenant, OrgName: "org"}, &store, base); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"DELETE /api/keys/retiring", "POST " + replayPath, "GET /api/keys"}; !reflect.DeepEqual(requests, want) {
+				t.Fatalf("requests = %v, want %v", requests, want)
+			}
+		})
+	}
+}
+
+func TestHandshakeRejectsIncompleteFreshKey(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		keyID  string
+		secret string
+	}{
+		{name: "missing key ID", secret: "synthetic-fresh"},
+		{name: "missing secret", keyID: "fresh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var backing memoryKeyStore
+			store := &handshakeStore{KeyStore: &backing, swap: func(context.Context, string, uint64, KeyRecord) (bool, error) {
+				t.Error("attempted to publish an incomplete key")
+				return false, errors.New("unexpected key store write")
+			}}
+			p, base := handshakeClients(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != replayPath {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				fmt.Fprintf(w, `{"outcome":"created","tenant":{"tenant_id":%q},"key":{"key_id":%q,"secret":%q,"valid_for_seconds":60}}`,
+					handshakeTenant, tc.keyID, tc.secret)
+			})
+			_, err := runHandshake(t, p, base, store)
+			if err == nil || err.Error() != "backendkit: provisioning returned an incomplete key" {
+				t.Fatalf("EnsureAndConfirm error = %v, want incomplete key error", err)
+			}
+		})
+	}
 }
 
 func TestHandshakeRacingReplays(t *testing.T) {

@@ -199,6 +199,9 @@ func reloadAfterUnauthorized(ctx context.Context, ks KeyStore, id string, rec Ke
 		now.Current.KeyID != rec.Current.KeyID || now.Current.Secret != rec.Current.Secret, nil
 }
 
+// tenantKeyRequest forwards any trace supplied by the caller on the probe and
+// retirement requests. The operator POSTs still use the shared doJSON path,
+// where propagation is deferred until it can be applied across that helper's callers.
 func tenantKeyRequest(ctx context.Context, client *Client, method, path string) error {
 	req, err := http.NewRequestWithContext(ctx, method, client.BaseURL+path, nil)
 	if err != nil {
