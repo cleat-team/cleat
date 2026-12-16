@@ -85,6 +85,10 @@ func TestPostgresSortableStateProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertState(id, map[string]string{"A": "", "rank": "one"})
+	t.Cleanup(func() {
+		exec(`DROP TRIGGER IF EXISTS sort_test_reject_projected_write ON workflow_state_sort;
+			DROP FUNCTION IF EXISTS sort_test_reject_projected_write()`)
+	})
 	exec(`
 		CREATE FUNCTION sort_test_reject_projected_write() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
@@ -94,8 +98,6 @@ func TestPostgresSortableStateProjection(t *testing.T) {
 		CREATE TRIGGER sort_test_reject_projected_write BEFORE INSERT OR UPDATE OR DELETE ON workflow_state_sort
 			FOR EACH ROW EXECUTE FUNCTION sort_test_reject_projected_write();
 	`)
-	defer exec(`DROP TRIGGER IF EXISTS sort_test_reject_projected_write ON workflow_state_sort;
-		DROP FUNCTION IF EXISTS sort_test_reject_projected_write()`)
 	if err := store.PublishQueryState(ctx, id, "state-sort-publisher", claim.Generation, map[string]string{"A": "", "rank": "one"}); err != nil {
 		t.Fatalf("unchanged publish tried to write the projection: %v", err)
 	}
