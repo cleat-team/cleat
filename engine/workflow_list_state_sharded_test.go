@@ -252,3 +252,16 @@ func TestStateOrderShardedResolverPropagatesFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestStateOrderShardedRequiresDistinctNames(t *testing.T) {
+	for _, name := range []string{"", "a"} {
+		sh, err := NewShardedStore([]ShardConfig{{Name: name}, {Name: "a"}}, []WorkflowStore{&PostgresStore{}, &PostgresStore{}}, []func() error{func() error { return nil }, func() error { return nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := sh.ActiveStateOrderShardNames(context.Background())
+		if len(names) != 0 || !errors.Is(err, ErrStateOrderShardNotEligible) || !strings.Contains(err.Error(), "nonempty and unique") {
+			t.Fatalf("names=%v error=%v", names, err)
+		}
+	}
+}

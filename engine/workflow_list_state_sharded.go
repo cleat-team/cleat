@@ -68,8 +68,17 @@ func (s *ShardedStore) ResolveStateOrder(ctx context.Context, f WorkflowFilter, 
 }
 
 func (s *ShardedStore) stateOrderSources(ctx context.Context) ([]stateListing, error) {
-	var sources []stateListing
-	for _, sh := range s.Shards() {
+	shards := s.Shards()
+	seen := make(map[string]bool, len(shards))
+	for _, sh := range shards {
+		name := sh.Config.Name
+		if name == "" || seen[name] {
+			return nil, fmt.Errorf("%w: shard names must be nonempty and unique; check shard configuration for %q", ErrStateOrderShardNotEligible, name)
+		}
+		seen[name] = true
+	}
+	sources := make([]stateListing, 0, len(shards))
+	for _, sh := range shards {
 		pg, ok := sh.Store.(*PostgresStore)
 		if !ok {
 			return nil, fmt.Errorf("%w: shard %q requires PostgreSQL", ErrStateOrderShardNotEligible, sh.Config.Name)
