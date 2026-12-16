@@ -1,0 +1,1 @@
+Deliver the shared expectation representation and offline checkpoint reader, cleatctl audit expect, and backendkit's fail-closed checked-drop clients. Exercise client behavior with synthetic HTTP servers before worker integration.

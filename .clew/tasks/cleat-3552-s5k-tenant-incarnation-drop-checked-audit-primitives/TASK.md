@@ -1,0 +1,1 @@
+Build and measure the transaction-local audit primitives for both engines. Deliver reusable PostgreSQL statement binding, writer-equivalent head locking, SQL Server pinning, post-delete checks, and runtime fixture support before the worker exposes the route.
