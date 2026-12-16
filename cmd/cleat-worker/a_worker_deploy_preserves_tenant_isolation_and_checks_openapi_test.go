@@ -39,6 +39,9 @@ type workerS6Row struct {
 }
 
 func TestAWorkerDeployPreservesTenantIsolationAndChecksOpenAPI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the worker binary")
+	}
 	dialect := deployDialect{"postgres", "CLEAT_TEST_POSTGRES", "postgres"}
 	if dialect.admin() == "" {
 		t.Skip("PostgreSQL DSN is not set")

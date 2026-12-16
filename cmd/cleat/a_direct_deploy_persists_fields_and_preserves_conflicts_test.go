@@ -43,6 +43,9 @@ type s6Direct struct {
 }
 
 func TestADirectDeployPersistsFieldsAndPreservesConflictsOnPostgres(t *testing.T) {
+	if testing.Short() || cleatBinary == "" {
+		t.Skip("needs the cleat binary, which TestMain does not build in short mode")
+	}
 	if os.Getenv("CLEAT_TEST_POSTGRES") == "" && os.Getenv("CLEAT_TEST_DB") == "" {
 		t.Skip("PostgreSQL DSN is not set")
 	}
@@ -51,6 +54,9 @@ func TestADirectDeployPersistsFieldsAndPreservesConflictsOnPostgres(t *testing.T
 }
 
 func TestADirectDeployPersistsFieldsAndPreservesConflictsOnSQLServer(t *testing.T) {
+	if testing.Short() || cleatBinary == "" {
+		t.Skip("needs the cleat binary, which TestMain does not build in short mode")
+	}
 	base := os.Getenv("CLEAT_TEST_MSSQL")
 	if base == "" {
 		t.Skip("CLEAT_TEST_MSSQL is not set")
@@ -74,6 +80,9 @@ func TestADirectDeployPersistsFieldsAndPreservesConflictsOnSQLServer(t *testing.
 }
 
 func TestADirectDeployPersistsFieldsAndPreservesConflictsOnMySQL(t *testing.T) {
+	if testing.Short() || cleatBinary == "" {
+		t.Skip("needs the cleat binary, which TestMain does not build in short mode")
+	}
 	base := os.Getenv("CLEAT_TEST_MYSQL")
 	if base == "" {
 		t.Skip("CLEAT_TEST_MYSQL is not set")
