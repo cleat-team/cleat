@@ -1,0 +1,2 @@
+multi-db/mysql	1	^TestADropBesideAFormerShard$	PostgreSQL DSN required for the two-database owner and cleat_app fixture.
+multi-db/mssql	1	^TestADropBesideAFormerShard$	PostgreSQL DSN required for the two-database owner and cleat_app fixture.
