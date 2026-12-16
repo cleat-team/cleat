@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 )
 
@@ -11,11 +12,14 @@ import (
 // JSON encoding includes credentials for persistence. Treat encoded records
 // and JSON-encoded wrappers containing them as credentials.
 type KeyRecord struct {
-	Version  uint64
-	Current  *StoredKey
-	Pending  *StoredKey
-	Retiring string
-	Rotation *RotationIntent
+	Version          uint64
+	Current          *StoredKey
+	Pending          *StoredKey
+	Retiring         string
+	RetiringRecovery bool
+	Rotation         *RotationIntent
+	// Consumed holds the newest eight completed recovery key IDs, oldest first.
+	Consumed []string
 }
 
 // StoredKey holds a credential. Confirmed indicates permanence on the worker.
@@ -40,7 +44,7 @@ type RotationIntent struct {
 // expectation. A matching write ignores next.Version and atomically stores the
 // replacement and expect+1. The version survives row loss and must never wrap.
 // A write error can mean the replacement committed. Stores must detach their
-// state from both supplied and returned snapshots, including pointer fields.
+// state from both supplied and returned snapshots, including pointer and slice fields.
 type KeyStore interface {
 	Load(ctx context.Context, tenantID string) (KeyRecord, error)
 	CompareAndSwap(ctx context.Context, tenantID string, expect uint64, next KeyRecord) (bool, error)
@@ -59,7 +63,8 @@ func (k StoredKey) LogValue() slog.Value {
 
 // LogValue redacts both credentials when the record is logged as an attribute.
 func (r KeyRecord) LogValue() slog.Value {
-	attrs := []slog.Attr{slog.Uint64("version", r.Version), slog.String("retiring", r.Retiring)}
+	attrs := []slog.Attr{slog.Uint64("version", r.Version), slog.String("retiring", r.Retiring),
+		slog.Bool("retiring_recovery", r.RetiringRecovery), slog.Any("consumed", r.Consumed)}
 	if r.Current != nil {
 		attrs = append(attrs, slog.Attr{Key: "current", Value: r.Current.LogValue()})
 	}
@@ -70,4 +75,19 @@ func (r KeyRecord) LogValue() slog.Value {
 		attrs = append(attrs, slog.Any("rotation", r.Rotation))
 	}
 	return slog.GroupValue(attrs...)
+}
+
+// nextKeyRecord carries the recovery history through every replacement.
+func nextKeyRecord(before, next KeyRecord) KeyRecord {
+	next.Consumed = slices.Clone(before.Consumed)
+	if before.RetiringRecovery && before.Retiring != "" && next.Retiring != before.Retiring {
+		next.Consumed = append(next.Consumed, before.Retiring)
+		if len(next.Consumed) > 8 {
+			next.Consumed = slices.Clone(next.Consumed[len(next.Consumed)-8:])
+		}
+	}
+	if next.Retiring == "" {
+		next.RetiringRecovery = false
+	}
+	return next
 }

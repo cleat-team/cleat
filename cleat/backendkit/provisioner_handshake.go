@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -287,6 +288,7 @@ const (
 // publication or a final mark, but a version beyond the publication
 // generation still proves that another write occurred.
 func handshakeSwap(ctx context.Context, ks KeyStore, id string, before, next KeyRecord, write handshakeWrite) (KeyRecord, bool, error) {
+	next = nextKeyRecord(before, next)
 	won, err := ks.CompareAndSwap(ctx, id, before.Version, next)
 	next.Version = before.Version + 1
 	if err == nil {
@@ -302,14 +304,15 @@ func handshakeSwap(ctx context.Context, ks KeyStore, id string, before, next Key
 	empty := KeyRecord{Version: now.Version}
 	if (write == clearRetirement && !sameKeyRecord(now, before)) ||
 		(write == publishKey && now.Version > before.Version && now.Version-before.Version > 1) ||
-		(now.Version > before.Version && now != empty) {
+		(now.Version > before.Version && !sameKeyRecord(now, empty)) {
 		return now, false, nil
 	}
 	return KeyRecord{}, false, err
 }
 
 func sameKeyRecord(a, b KeyRecord) bool {
-	if a.Version != b.Version || a.Retiring != b.Retiring ||
+	if a.Version != b.Version || a.Retiring != b.Retiring || a.RetiringRecovery != b.RetiringRecovery ||
+		!slices.Equal(a.Consumed, b.Consumed) ||
 		!sameStoredKey(a.Current, b.Current) || !sameStoredKey(a.Pending, b.Pending) {
 		return false
 	}

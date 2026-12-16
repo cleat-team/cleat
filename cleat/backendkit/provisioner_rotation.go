@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,23 +58,9 @@ func (p *Provisioner) RotateKey(ctx context.Context, tenantID string, ks KeyStor
 }
 
 func (p *Provisioner) rotateKey(ctx context.Context, id string, ks KeyStore, base *Client, opt RotateOptions, clock func() time.Time) error {
-	if id == "" || ks == nil || base == nil {
-		return errors.New("backendkit: RotateKey requires a tenant ID, key store and base client")
-	}
-	if _, ok := ctx.Deadline(); !ok {
-		return errors.New("backendkit: RotateKey requires a context deadline")
-	}
-	if opt.Lease < 0 || opt.VerifyTimeout < 0 {
-		return errors.New("backendkit: RotateKey requires nonnegative timeouts")
-	}
-	if opt.VerifyTimeout == 0 {
-		opt.VerifyTimeout = 10 * time.Second
-	}
-	if opt.Lease == 0 {
-		if opt.VerifyTimeout > math.MaxInt64/3 {
-			return errors.New("backendkit: default rotation lease overflows")
-		}
-		opt.Lease = 3 * opt.VerifyTimeout
+	opt, err := rotationOptions(ctx, "RotateKey", id, ks, base, opt)
+	if err != nil {
+		return err
 	}
 
 	r := keyRotation{id: id, store: ks, base: base, verifyTimeout: opt.VerifyTimeout}
@@ -83,50 +70,82 @@ func (p *Provisioner) rotateKey(ctx context.Context, id string, ks KeyStore, bas
 		if err != nil {
 			return fmt.Errorf("backendkit: load rotation record: %w", err)
 		}
-		if !usableKey(rec.Current) {
-			return tenantKeyLost(rec)
-		}
-		if !rec.Current.Confirmed && !rec.Current.Recovery {
-			return errors.New("backendkit: RotateKey requires a confirmed Current or a Recovery Current")
-		}
-		if rec.Retiring != "" {
-			return r.retire(ctx, rec)
-		}
-		if rec.Pending != nil && rec.Pending.KeyID == rec.Current.KeyID {
-			return fmt.Errorf("%w: Pending key ID equals Current key ID", ErrRotationFailed)
-		}
-		now := clock()
-		if rec.Rotation != nil && rec.Rotation.Expires.After(now) {
-			return ErrRotationInProgress
-		}
-		generation, err := nextRotationVersion(rec.Version)
-		if err != nil {
+		retry, err := r.rotateSnapshot(ctx, rec, intentID, opt.Lease, clock)
+		if !retry {
 			return err
 		}
-		// Acquiring the intent must leave a version for publishing Pending.
-		if rec.Pending == nil {
-			if _, err := nextRotationVersion(generation); err != nil {
-				return err
-			}
-		}
-		next := rec
-		next.Rotation = &RotationIntent{ID: intentID, Generation: generation, Expires: now.Add(opt.Lease)}
-		acquired, result, err := r.swap(ctx, rec, next)
-		if result == rotationRejected {
-			if err := waitHandshakeRetry(ctx); err != nil {
-				return err
-			}
-			continue
-		}
-		if err != nil {
+		if err := waitHandshakeRetry(ctx); err != nil {
 			return err
 		}
-		if acquired.Pending != nil {
-			return r.verifyAndPromote(ctx, acquired, &rec)
-		}
-		return r.mintAndPublish(ctx, acquired, rec.Rotation)
 	}
 	return ctx.Err()
+}
+
+func rotationOptions(ctx context.Context, operation, id string, ks KeyStore, base *Client, opt RotateOptions) (RotateOptions, error) {
+	if id == "" || ks == nil || base == nil {
+		return opt, errors.New("backendkit: " + operation + " requires a tenant ID, key store and base client")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return opt, errors.New("backendkit: " + operation + " requires a context deadline")
+	}
+	if opt.Lease < 0 || opt.VerifyTimeout < 0 {
+		return opt, errors.New("backendkit: " + operation + " requires nonnegative timeouts")
+	}
+	if opt.VerifyTimeout == 0 {
+		opt.VerifyTimeout = 10 * time.Second
+	}
+	if opt.Lease == 0 {
+		if opt.VerifyTimeout > math.MaxInt64/3 {
+			return opt, errors.New("backendkit: default rotation lease overflows")
+		}
+		opt.Lease = 3 * opt.VerifyTimeout
+	}
+
+	return opt, nil
+}
+
+// rotateSnapshot retries only a rejected intent acquisition. The caller
+// dispatches again using the newly loaded record.
+func (r keyRotation) rotateSnapshot(ctx context.Context, rec KeyRecord, intentID string, lease time.Duration, clock func() time.Time) (bool, error) {
+	if !usableKey(rec.Current) {
+		return false, tenantKeyLost(rec)
+	}
+	if !rec.Current.Confirmed && !rec.Current.Recovery {
+		return false, errors.New("backendkit: RotateKey requires a confirmed Current or a Recovery Current")
+	}
+	if rec.Retiring != "" {
+		return false, r.retire(ctx, rec)
+	}
+	if rec.Pending != nil && rec.Pending.KeyID == rec.Current.KeyID {
+		return false, fmt.Errorf("%w: Pending key ID equals Current key ID", ErrRotationFailed)
+	}
+	now := clock()
+	if rec.Rotation != nil && rec.Rotation.Expires.After(now) {
+		return false, ErrRotationInProgress
+	}
+	generation, err := nextRotationVersion(rec.Version)
+	if err != nil {
+		return false, err
+	}
+	// Acquiring the intent must leave a version for publishing Pending.
+	if rec.Pending == nil {
+		if _, err := nextRotationVersion(generation); err != nil {
+			return false, err
+		}
+	}
+	next := rec
+	next.Rotation = &RotationIntent{ID: intentID, Generation: generation, Expires: now.Add(lease)}
+	acquired, result, err := r.swap(ctx, rec, next)
+	if result == rotationRejected {
+		return true, err
+	}
+	if err != nil {
+		return false, err
+	}
+	if acquired.Pending != nil {
+		return false, r.verifyAndPromote(ctx, acquired, &rec)
+	}
+	return false, r.mintAndPublish(ctx, acquired, rec.Rotation)
 }
 
 type keyRotation struct {
@@ -134,6 +153,7 @@ type keyRotation struct {
 	store         KeyStore
 	base          *Client
 	verifyTimeout time.Duration
+	recoveryID    string
 }
 
 func (r keyRotation) client(key *StoredKey) *Client {
@@ -223,6 +243,14 @@ func (r keyRotation) beforePublishError(ctx context.Context, rec KeyRecord, prio
 		if moved := r.checkUnauthorized(ctx, rec, false); moved != nil {
 			return moved
 		}
+		if r.recoveryID != "" {
+			next := rec
+			next.Rotation = prior
+			if _, _, err := r.swap(ctx, rec, next); err != nil {
+				return err
+			}
+			return ErrRecoveryKeyLapsed
+		}
 		return tenantKeyLost(rec)
 	case errors.Is(err, ErrKeyManagementUnavailable):
 		return r.release(ctx, rec, prior, err)
@@ -261,6 +289,7 @@ func (r keyRotation) verifyAndPromote(ctx context.Context, rec KeyRecord, resume
 	current := *rec.Pending
 	current.Confirmed, current.Recovery = true, false
 	next.Current, next.Pending, next.Retiring = &current, nil, rec.Current.KeyID
+	next.RetiringRecovery = rec.Current.Recovery
 	// rec is the exact published or resumed snapshot verified above.
 	promoted, _, err := r.swap(ctx, rec, next)
 	if err != nil {
@@ -293,9 +322,13 @@ func (r keyRotation) retire(ctx context.Context, rec KeyRecord) error {
 			return errors.Join(err, loadErr)
 		}
 	}
-	if (result == rotationRejected || result == rotationMoved) &&
+	if (result == rotationRejected || result == rotationMoved) && r.recoveryID == "" &&
 		sameStoredKey(latest.Current, next.Current) &&
 		latest.Pending == nil && latest.Retiring == "" && latest.Rotation == nil {
+		return nil
+	}
+	if (result == rotationRejected || result == rotationMoved) &&
+		r.recoveryID != "" && slices.Contains(latest.Consumed, r.recoveryID) {
 		return nil
 	}
 	return err
@@ -353,6 +386,7 @@ func (r keyRotation) swap(ctx context.Context, before, next KeyRecord) (KeyRecor
 	if err != nil {
 		return KeyRecord{}, rotationUnresolved, err
 	}
+	next = nextKeyRecord(before, next)
 	next.Version = version
 	won, err := r.store.CompareAndSwap(ctx, r.id, before.Version, next)
 	if err == nil {
