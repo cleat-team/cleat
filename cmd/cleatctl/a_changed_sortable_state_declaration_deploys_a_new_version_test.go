@@ -20,6 +20,12 @@ func TestCleatctlChangedSortableStateKeysDeployTheSameBinaryAsANewVersion(t *tes
 	assertCleatctlSortableStateRedeploy(t, engine.NewPostgresStore(db), db)
 }
 
+func TestCleatctlMySQLSortableStateKeysRedeploy(t *testing.T) {
+	db := testutil.TestDB(t, testutil.DialectMySQL)
+	testutil.SetupFullSchema(t, db, testutil.DialectMySQL)
+	assertCleatctlSortableStateRedeploy(t, engine.NewMySQLStore(db), db)
+}
+
 func TestCleatctlMSSQLSortableStateKeysRedeploy(t *testing.T) {
 	db := testutil.TestDB(t, testutil.DialectMSSQL)
 	testutil.SetupFullSchema(t, db, testutil.DialectMSSQL)
@@ -48,7 +54,7 @@ func assertCleatctlSortableStateRedeploy(t *testing.T, store engine.WorkflowStor
 	if out := run(flags...); !strings.HasPrefix(out, want) {
 		t.Fatalf("expected %q, got %q", want, out)
 	}
-	for _, args := range [][]string{flags, nil} {
+	for _, args := range [][]string{{"--sortable-state-key", "A", "--sortable-state-key", "rank"}, flags, nil} {
 		if out := run(args...); !strings.Contains(out, "v2 already has the same binary (skipped)") {
 			t.Fatalf("expected a skip, got %q", out)
 		}

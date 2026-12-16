@@ -157,9 +157,8 @@ code they started on, or pass `--force` to replace the bytes on purpose.
 option). `cleatctl deploy workflow` always assigns the next version, so it cannot
 hit this. cleat#3497.
 
-**Declaring sortable state keys.** With PostgreSQL migration 031 or SQL Server
-migration 046 recorded,
-pass one repeatable `--sortable-state-key <key>` per key to
+**Declaring sortable state keys.** Once the active database records its sortable-state
+migration (PostgreSQL 031, MySQL 029, or SQL Server 046), pass one repeatable `--sortable-state-key <key>` per key to
 `cleatctl deploy workflow`. The command compares the latest binary after
 normalizing its version stamp. A matching binary is skipped when the flag is
 omitted or the declared set matches. A different set deploys the binary as the

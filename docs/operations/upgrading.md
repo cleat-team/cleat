@@ -1098,3 +1098,35 @@ is applied once, so there is no such sequence to replay.
 MSSQL security policies require inline table-valued functions for filter
 predicates, which cannot throw errors. The MSSQL RLS policy remains silently
 fail-closed. The application-layer error provides the explicit failure.
+
+## MySQL sortable state keys
+
+Apply migration 029 through the worker's migration runner. It appends a
+nullable declaration column, creates the projection table and installs three
+triggers. Existing workflow versions have empty declarations and require no
+backfill. The append defaults to an instant operation on eligible tables
+on MySQL 8.0.29 and later. On ineligible tables the server can rebuild the
+table. The projection's order index fits the InnoDB limit with 16 KiB pages.
+
+MySQL commits DDL as it runs. If installation stops partway through, correct
+the failure and resume with the same migration account. Keep deployments
+that state keys disabled until the runner records version `29`. Verify the
+column, `workflow_state_sort` table and its run foreign key and order index,
+and `workflow_defs_sortable_state_keys_bu`,
+`workflow_instances_state_sort_ai` and `workflow_instances_state_sort_au`
+in the catalog. Check both the shared database and each affected tenant
+database. Each database has its own migration record. Preserve completed
+records and let the runner write pending records after installation succeeds.
+
+The triggers execute under the migration account's DEFINER. Keep that
+account and its TRIGGER privileges, access to the referenced run and
+definition columns, and INSERT, UPDATE and DELETE access to the projection
+table. Follow the existing MySQL trigger creation prerequisites for servers
+with binary logging enabled. The application connection needs SELECT on
+`schema_migrations` and access to the declaration column through its normal
+definition INSERT and SELECT privileges.
+
+For a full restore, import the definitions, runs and saved projection rows
+before installing the projection triggers. Installing the triggers before
+importing run rows can populate the same projection rows the dump contains.
+Preserve or recreate the trigger DEFINER with its required privileges.

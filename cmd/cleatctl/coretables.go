@@ -116,7 +116,6 @@ var postgresOnlyTables = map[string]bool{
 // SQL Server got migration 026. A MySQL deployment lacking them is healthy, for the reason
 // postgresOnlyTables gives about its own members.
 var notOnMySQLTables = map[string]bool{
-	"workflow_state_sort":     true,
 	"admin.tenant_tombstones": true,
 	"change_feed_meta":        true,
 	"library.bundle_members":  true,

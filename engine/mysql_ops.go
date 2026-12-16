@@ -967,8 +967,9 @@ func (s *MySQLStore) TraceWorkflow(ctx context.Context, workflowID, traceID stri
 
 // DeployWorkflowDef inserts or updates a workflow definition.
 func (s *MySQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) error {
-	if def.SortableStateKeys != nil {
-		return ErrSortableStateKeysUnsupported
+	keys, err := CanonicalSortableStateKeys(def.SortableStateKeys)
+	if err != nil {
+		return err
 	}
 	// json.Marshal of a nil map returns the four bytes "null", not nil, so the
 	// guard this replaced -- `if pluginDepsJSON == nil` -- could never fire and
@@ -1020,17 +1021,39 @@ func (s *MySQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 	}
 	defer tx.Rollback()
 
+	if keys != nil {
+		if err := checkMySQLSortableStateKeysDeploy(ctx, tx); err != nil {
+			return atDeployStage(DeployStageReplacementCheck, err)
+		}
+	}
 	// cleat#3497: see engine/workflow_def_replacement.go.
-	if err := s.checkWorkflowDefReplacement(ctx, tx, def); err != nil {
+	if err := s.checkWorkflowDefReplacement(ctx, tx, def, keys); err != nil {
 		return atDeployStage(DeployStageReplacementCheck, err)
 	}
 
 	// No ownership check: under (tenant_id, name, version) another tenant's
 	// definition of the same name is a different row. IMPROVEMENT-PLAN 3.77.
 	queueInsert, queueUpdate := workflowDefTaskQueueParams(def.TaskQueue)
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure, task_queue)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	args := []any{def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, s.tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert}
+	insert := `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure, task_queue)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if keys != nil {
+		var declaration any
+		if len(keys) > 0 {
+			raw, err := json.Marshal(keys)
+			if err != nil {
+				return atDeployStage(DeployStageInsert, err)
+			}
+			declaration = string(raw)
+		}
+		insert = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure, task_queue, sortable_state_keys)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		args = append(args, declaration)
+	}
+	// Carry flags bind in SET-list order, followed by the queue.
+	args = append(args, def.CarryForwardOnConflict, def.CarryForwardOnConflict,
+		def.CarryForwardOnConflict, def.CarryForwardOnConflict, queueUpdate)
+	_, err = tx.ExecContext(ctx, insert+`
 		ON DUPLICATE KEY UPDATE
 			wasm_bytes = VALUES(wasm_bytes),
 			abi_version = VALUES(abi_version),
@@ -1043,12 +1066,16 @@ func (s *MySQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 			input_validation_disabled = IF(?, input_validation_disabled, VALUES(input_validation_disabled)),
 			exposure = IF(?, exposure, VALUES(exposure)),
 			task_queue = COALESCE(?, task_queue)
-	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, s.tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert,
-		// ? binds by appearance: the four carry flags are in SET-list order (disabled_at,
-		// gc_eligible, input_validation_disabled, exposure), then the queue.
-		def.CarryForwardOnConflict, def.CarryForwardOnConflict, def.CarryForwardOnConflict, def.CarryForwardOnConflict, queueUpdate)
+	`, args...)
 	if err != nil {
 		return atDeployStage(DeployStageInsert, fmt.Errorf("DeployWorkflowDef: %w", err))
+	}
+	// Another first deploy can win after the replacement read missed. Check
+	// the declaration under the upsert's lock before committing any updates.
+	if keys != nil {
+		if err := s.checkStoredSortableStateKeys(ctx, tx, def, keys); err != nil {
+			return atDeployStage(DeployStageReplacementCheck, err)
+		}
 	}
 	// Wrapped so the CLI can name the stage; callers compare with errors.Is/As, never identity.
 	if err := tx.Commit(); err != nil {

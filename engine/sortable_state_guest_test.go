@@ -19,6 +19,17 @@ func TestPostgresSortableStateProjectsARealGuestPublish(t *testing.T) {
 	}
 }
 
+func TestMySQLSortableStateProjectsARealGuestPublish(t *testing.T) {
+	db, store, _ := mysqlChangeFeedDB(t, 0)
+	const name = "state-sort-guest"
+	publishSortableStateGuest(t, store, name, DefaultTenantUUID)
+	var projected []byte
+	err := db.QueryRow(`SELECT sort_bytes FROM workflow_state_sort WHERE run_id = ? AND state_key = 'rank'`, name).Scan(&projected)
+	if err != nil || string(projected) != "one" {
+		t.Fatalf("first guest publish projected %q: %v", projected, err)
+	}
+}
+
 func TestMSSQLSortableStateProjectsARealGuestPublish(t *testing.T) {
 	rig := mssqlFeedProducerRig(t, "4647_guest")
 	const name = "state-sort-guest"

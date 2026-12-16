@@ -295,18 +295,32 @@ func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenant
 
 // checkWorkflowDefReplacement is the rule on MySQL. A run keeps its definition and
 // status on workflow_instances there.
-func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef) error {
+func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef, keys []string) error {
 	var same bool
-	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(wasm_bytes = ?, 0) FROM workflow_defs
-		WHERE tenant_id = ? AND name = ? AND version = ?
-		FOR UPDATE
-	`, def.WASMBytes, s.tenantID, def.Name, def.Version).Scan(&same)
+	var raw []byte
+	query := `SELECT COALESCE(wasm_bytes = ?, 0) FROM workflow_defs
+		WHERE tenant_id = ? AND name = ? AND version = ? FOR UPDATE`
+	dest := []any{&same}
+	if keys != nil {
+		query = `SELECT COALESCE(wasm_bytes = ?, 0), sortable_state_keys FROM workflow_defs
+			WHERE tenant_id = ? AND name = ? AND version = ? FOR UPDATE`
+		dest = append(dest, &raw)
+	}
+	err := tx.QueryRowContext(ctx, query, def.WASMBytes, s.tenantID, def.Name, def.Version).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("DeployWorkflowDef: read existing: %w", err)
+	}
+	if keys != nil {
+		stored, err := decodeMySQLSortableStateKeys(raw)
+		if err != nil {
+			return err
+		}
+		if err := checkSortableStateKeysVersion(def.Name, def.Version, stored, keys); err != nil {
+			return err
+		}
 	}
 	if same || def.ReplaceUnderOpenRuns {
 		return nil

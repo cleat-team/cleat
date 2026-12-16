@@ -44,8 +44,8 @@ func TestCascadeDeleteLeavesMySQLsShippedForeignKeysAlone(t *testing.T) {
 	}
 
 	before := count("before")
-	// PRECONDITION. Five is what migrations/mysql/001_schema.sql declares, and
-	// a run that starts at 0 cannot detect a drop -- it would pass for the
+	// PRECONDITION. Check the count across all shipped migrations. A run
+	// that starts at 0 cannot detect a drop -- it would pass for the
 	// wrong reason, which is how this went unnoticed.
 	if before != len(mysqlCascadeChildTables) {
 		t.Fatalf("PRECONDITION FAILED: %d foreign keys to workflow_instances before the "+
@@ -60,7 +60,7 @@ func TestCascadeDeleteLeavesMySQLsShippedForeignKeysAlone(t *testing.T) {
 	if after := count("after"); after != before {
 		t.Errorf("addCascadeFKs + removeCascadeFKs changed the foreign-key count from %d to "+
 			"%d.\n\nOn MySQL these constraints are SHIPPED, not test fixtures: "+
-			"migrations/mysql/001_schema.sql declares all five with ON DELETE CASCADE. "+
+			"The MySQL migrations declare them with ON DELETE CASCADE. "+
 			"Dropping them leaves the database unable to cascade, so MySQL's retention "+
 			"sweeps silently stop deleting child rows and the test that checks them fails "+
 			"somewhere else entirely (cleat#1364).", before, after)

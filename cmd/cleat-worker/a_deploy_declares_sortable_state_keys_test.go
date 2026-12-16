@@ -69,12 +69,6 @@ func TestDeploySortableStateKeysOnEveryDialect(t *testing.T) {
 			for _, invalid := range []any{nil, "rank", []any{1}, []string{"a", "a"}, []string{"bad/key"}} {
 				post(invalid, true, http.StatusBadRequest, nil)
 			}
-			if dialect == testutil.DialectMySQL {
-				post([]string{}, true, http.StatusBadRequest, nil)
-				post([]string{"rank"}, true, http.StatusBadRequest, nil)
-				post(nil, false, http.StatusCreated, []string{})
-				return
-			}
 			post([]string{"rank", "A"}, true, http.StatusCreated, []string{"A", "rank"})
 			if _, _, err := store.StartNewRun(ctx, uuid.NewString(), name, 1, []byte(`{}`), "", engine.DefaultTenantUUID, 0); err != nil {
 				t.Fatal(err)
