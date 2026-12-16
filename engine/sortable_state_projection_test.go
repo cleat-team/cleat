@@ -605,7 +605,8 @@ func TestPostgresSortableStateConcurrentReconciliation(t *testing.T) {
 func TestPostgresSortableStateDeploymentIsAtomic(t *testing.T) {
 	db := testDB(t)
 	store := NewPostgresStore(db)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	deploy := func(name, key string) error {
 		return store.DeployWorkflowDef(ctx, &WorkflowDef{Name: name, Version: 1, WASMBytes: []byte{0},
 			ABIVersion: 1, MinVersion: 1, SortableStateKeys: []string{key}})
@@ -621,12 +622,23 @@ func TestPostgresSortableStateDeploymentIsAtomic(t *testing.T) {
 		CREATE CONSTRAINT TRIGGER sort_test_refuse_commit AFTER INSERT ON workflow_defs
 			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.name = 'sort-abort')
 			EXECUTE FUNCTION sort_test_refuse_commit();
+		CREATE FUNCTION sort_test_wait_before_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock(4647031);
+			RETURN NEW;
+		END;
+		$$;
+		CREATE TRIGGER sort_test_wait_before_insert BEFORE INSERT ON workflow_defs
+			FOR EACH ROW WHEN (NEW.name = 'sort-first-race')
+			EXECUTE FUNCTION sort_test_wait_before_insert();
 	`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		if _, err := db.Exec(`DROP TRIGGER sort_test_refuse_commit ON workflow_defs;
-			DROP FUNCTION sort_test_refuse_commit()`); err != nil {
+			DROP FUNCTION sort_test_refuse_commit();
+			DROP TRIGGER sort_test_wait_before_insert ON workflow_defs;
+			DROP FUNCTION sort_test_wait_before_insert()`); err != nil {
 			t.Error(err)
 		}
 	})
@@ -635,15 +647,40 @@ func TestPostgresSortableStateDeploymentIsAtomic(t *testing.T) {
 		t.Fatalf("aborted deployment is visible: definition=%+v, err=%v", def, err)
 	}
 
-	start := make(chan struct{})
+	barrier, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer barrier.Rollback()
+	if _, err := barrier.Exec(`SELECT pg_advisory_xact_lock(4647031)`); err != nil {
+		t.Fatal(err)
+	}
 	results := make(chan error, 2)
 	for _, key := range []string{"a", "b"} {
 		go func() {
-			<-start
 			results <- deploy("sort-first-race", key)
 		}()
 	}
-	close(start)
+	// Both have passed the absence check and reached BEFORE INSERT while
+	// neither can commit. Only the post-upsert comparison can see the winner.
+	for {
+		var waiting int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks
+			WHERE locktype = 'advisory' AND classid = 0 AND objid = 4647031 AND NOT granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 2 {
+			break
+		}
+		select {
+		case err := <-results:
+			t.Fatalf("a deploy returned before both reached the insert: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if err := barrier.Commit(); err != nil {
+		t.Fatal(err)
+	}
 	first, second := <-results, <-results
 	if first != nil {
 		first, second = second, first
@@ -732,5 +769,59 @@ func TestPostgresSortableStateDeployRepairsAnIncompleteFanOut(t *testing.T) {
 	checkKeys(rs.store)
 	for _, shard := range rs.store.shards {
 		checkKeys(shard.Store)
+	}
+}
+
+// Keep the pre-031 store statement as shipped. Older workers can still use it
+// during a rolling upgrade, including for a version already declaring keys.
+const legacyPostgresSortableStateUpsert = `
+		INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure, task_queue)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		ON CONFLICT (tenant_id, name, version) DO UPDATE SET
+			wasm_bytes = EXCLUDED.wasm_bytes,
+			abi_version = EXCLUDED.abi_version,
+			min_version = EXCLUDED.min_version,
+			plugin_deps = EXCLUDED.plugin_deps,
+			disabled_at = CASE WHEN $16::boolean THEN workflow_defs.disabled_at ELSE EXCLUDED.disabled_at END,
+			gc_eligible = CASE WHEN $16::boolean THEN workflow_defs.gc_eligible ELSE EXCLUDED.gc_eligible END,
+			max_history_length = EXCLUDED.max_history_length,
+			entry_point_schemas = EXCLUDED.entry_point_schemas,
+			input_validation_disabled = CASE WHEN $16::boolean THEN workflow_defs.input_validation_disabled ELSE EXCLUDED.input_validation_disabled END,
+			exposure = CASE WHEN $16::boolean THEN workflow_defs.exposure ELSE EXCLUDED.exposure END,
+			task_queue = COALESCE($15::text, workflow_defs.task_queue)
+	`
+
+func TestPostgresSortableStateLegacyUpsertKeepsDeclarations(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	store := NewPostgresStore(db)
+	const name = "sort-legacy-upsert"
+	def := &WorkflowDef{Name: name, Version: 1, WASMBytes: []byte{0},
+		ABIVersion: 1, MinVersion: 1, SortableStateKeys: []string{"rank", "A"}}
+	if err := store.DeployWorkflowDef(ctx, def); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.preflightWorkflowDefReplacement(ctx, def); err != nil {
+		t.Fatalf("preflight with the reordered declaration: %v", err)
+	}
+	duplicate := *def
+	duplicate.SortableStateKeys = []string{"rank", "A", "rank"}
+	for _, admission := range []func(context.Context, *WorkflowDef) error{
+		store.DeployWorkflowDef, store.preflightWorkflowDefReplacement,
+	} {
+		if err := admission(ctx, &duplicate); !errors.Is(err, ErrSortableStateKeysInvalid) {
+			t.Fatalf("a duplicate declaration reached replacement: %v", err)
+		}
+	}
+	for _, version := range []int{1, 2} {
+		if _, err := db.Exec(legacyPostgresSortableStateUpsert, name, version, []byte{1}, 1, 1, "{}",
+			nil, false, DefaultTenantUUID, 0, nil, false, "auth", "default", nil, false); err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		err := db.QueryRow(`SELECT sortable_state_keys FROM workflow_defs WHERE name = $1 AND version = $2`, name, version).Scan(pq.Array(&keys))
+		if err != nil || (version == 1 && !slices.Equal(keys, []string{"A", "rank"})) || (version == 2 && keys != nil) {
+			t.Fatalf("legacy upsert version %d left %v, %v", version, keys, err)
+		}
 	}
 }
