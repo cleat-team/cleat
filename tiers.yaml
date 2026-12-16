@@ -1127,10 +1127,12 @@ tier2:
              claims, not a run already executing.
           2. choose up to `--claim-tenants-per-tick` tenants (default 16) in rotation order,
              from a worker-local cursor that resumes where the last tick stopped.
-          3. for each chosen tenant, `storeForTenant(t).ClaimWorkflows` -- the same
-             single-statement claim the one-tenant path runs, through a store scoped to
-             that tenant, so every claim executes under that tenant's OWN RLS context.
-             Each claimed run then executes against that same tenant's store.
+          3. request a bounded first-round share from each chosen tenant and stop once
+             the batch fills. If capacity remains, make one extra round with at most
+             one request per tenant that filled its share. Both rounds use
+             `storeForTenant(t).ClaimWorkflows`, the same single-statement claim the
+             one-tenant path runs, under the tenant's own RLS context. Each claimed run
+             then executes against that same tenant's store.
 
         Nothing is exempt from a policy and nothing has to be granted. That is the point
         of the change and the thing the old text got backwards: the widened view this
