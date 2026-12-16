@@ -33,14 +33,22 @@ func stateOrderHash(q url.Values, tenant string, p listOrderParams) string {
 
 func encodeStateCursor(last engine.WorkflowInstance, p listOrderParams, hash string) string {
 	value := last.ListSortValue
-	c := stateListCursor{V: 2, Key: p.StateKey, Absent: &value.Absent, ID: last.ID, Hash: hash}
+	// A present sort value can encode to an empty string. Use a pointer
+	// so only an absent sort value omits sv.
+	cursor := struct {
+		V      int     `json:"v"`
+		Key    string  `json:"k"`
+		Absent bool    `json:"a"`
+		Value  *string `json:"sv,omitempty"`
+		ID     string  `json:"id"`
+		Shard  string  `json:"sh,omitempty"`
+		Hash   string  `json:"h"`
+	}{V: 2, Key: p.StateKey, Absent: value.Absent, ID: last.ID, Shard: last.ListShard, Hash: hash}
 	if !value.Absent {
-		c.Value, _ = json.Marshal(base64.StdEncoding.EncodeToString(value.Bytes))
+		encoded := base64.StdEncoding.EncodeToString(value.Bytes)
+		cursor.Value = &encoded
 	}
-	if last.ListShard != "" {
-		c.Shard, _ = json.Marshal(last.ListShard)
-	}
-	b, _ := json.Marshal(c)
+	b, _ := json.Marshal(cursor)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
