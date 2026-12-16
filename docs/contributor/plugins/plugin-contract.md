@@ -72,8 +72,8 @@ A bare context carries no tenant, so the statement runs unscoped.
 
 **Note what this layer rests on.** RLS is a *backstop*, not the mechanism —
 READ (`migrations/`): PostgreSQL forces it on 25 of 33 tenant-bearing tables,
-SQL Server filters 19
-and, since cleat#2205, blocks writes on the same 19, and MySQL has none. See
+SQL Server filters 20
+and, since cleat#2205, blocks writes on the same 20, and MySQL has none. See
 `docs/reference/multi-tenancy.md`. C1–C5 are the layer that actually enforces
 the boundary on every dialect.
 
