@@ -178,12 +178,8 @@ type ensureTenantReply struct {
 // one). Once a key is confirmed, a repeat returns the tenant and a nil *FirstKey, so a repeat can never be used
 // to obtain a second working key.
 func (p *Provisioner) EnsureTenant(ctx context.Context, req TenantRequest) (Tenant, *FirstKey, error) {
-	if req.TenantID == "" {
-		return Tenant{}, nil, errors.New("backendkit: TenantRequest.TenantID is required: it is the idempotency key, and without " +
-			"one a retry after a lost response would create a second tenant")
-	}
-	if (req.OrgID == "") == (req.OrgName == "") {
-		return Tenant{}, nil, errors.New("backendkit: give exactly one of TenantRequest.OrgID and TenantRequest.OrgName")
+	if err := validateTenantRequest(req); err != nil {
+		return Tenant{}, nil, err
 	}
 	body := ensureTenantBody{TenantID: req.TenantID, Name: req.Name, DisplayName: req.DisplayName, OrgID: req.OrgID, OrgName: req.OrgName}
 	body.Key.Description = req.KeyDescription
@@ -201,6 +197,17 @@ func (p *Provisioner) EnsureTenant(ctx context.Context, req TenantRequest) (Tena
 		k = &FirstKey{KeyID: reply.Key.KeyID, Secret: reply.Key.Secret, ValidFor: time.Duration(reply.Key.ValidForSeconds) * time.Second}
 	}
 	return t, k, nil
+}
+
+func validateTenantRequest(req TenantRequest) error {
+	if req.TenantID == "" {
+		return errors.New("backendkit: TenantRequest.TenantID is required: it is the idempotency key, and without " +
+			"one a retry after a lost response would create a second tenant")
+	}
+	if (req.OrgID == "") == (req.OrgName == "") {
+		return errors.New("backendkit: give exactly one of TenantRequest.OrgID and TenantRequest.OrgName")
+	}
+	return nil
 }
 
 // ConfirmKey makes the tenant's provisional key permanent. Call it after the key is stored, not before: a
