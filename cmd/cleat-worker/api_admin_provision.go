@@ -123,7 +123,7 @@ func (s *apiServer) provisionActor(w http.ResponseWriter, r *http.Request) (stri
 }
 
 func (s *apiServer) refusesRoleTenantCreate() bool {
-	return s.tenantIsolation == isolationRole
+	return s.tenantIsolation == isolationRole && (s.provisioner == nil || s.roleCreate == nil)
 }
 
 func (s *apiServer) handleProvisionTenant(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +212,17 @@ func (s *apiServer) handleProvisionTenant(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	res, err := s.provisioner.ProvisionTenant(r.Context(), req)
+	create := s.provisioner.ProvisionTenant
+	if s.tenantIsolation == isolationRole {
+		create = s.roleCreate
+	}
+	res, err := create(r.Context(), req)
+	if errors.Is(err, errTenantRoleProvision) {
+		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": "tenant database role provisioning failed", "reason": "role_provisioning_failed",
+		})
+		return
+	}
 	if err != nil {
 		s.writeProvisionError(w, err)
 		return

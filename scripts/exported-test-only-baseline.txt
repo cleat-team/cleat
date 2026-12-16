@@ -1,4 +1,3 @@
-auth/tenant_store.go	func NewTenantStore
 cmd/cleat-worker/memory_controller.go	func MemoryController.WorkflowMemoryEstimate
 cmd/cleat-worker/setup.go	func Worker.DrainComplete
 cmd/cleat/templates/fullstack/main.go	func SubmitOrder
@@ -102,7 +101,6 @@ plugin/migration.go	func RegisterPluginTables
 plugin/query.go	func Rebind
 plugin/recovery.go	func PluginHealthTracker.MarkHealthy
 plugin/registry.go	func LoadAll
-plugin/tenant_role_password.go	func TenantRoleName
 plugins/auditlog/verify.go	func VerifyChain
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.IsExpired
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.Retrieve

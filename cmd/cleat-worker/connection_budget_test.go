@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// The census is the thing cleat#1486 says does not exist: six pools, nothing
-// summing them.
+// cleat#1486 added a census of the worker's pool ceilings.
 //
 // THE DEFAULT WORKER IS THE CASE THAT MATTERS. Its documented cost was
 // `concurrency + 5` for as long as nobody looked at the other five terms, which
@@ -176,5 +175,22 @@ func TestTheConnectionBudgetIsActuallyCheckedAtStartup(t *testing.T) {
 				"startup. A budget helper with no caller is the defect cleat#1470 already "+
 				"had once, in EvictIdle.", want)
 		}
+	}
+}
+
+func TestTenantRoleProvisionCountsTowardConnectionBudget(t *testing.T) {
+	budget := connectionBudget{Core: 10, TenantPerPool: 5}
+	if budget.Fixed() != 10 || strings.Contains(budget.Describe(), "tenant-role-provision") {
+		t.Fatal("budget counts a role provisioning pool without configuration")
+	}
+	budget.TenantRoleProvision = tenantRoleProvisionMaxConns
+	if budget.Fixed() != 12 || !strings.Contains(budget.Describe(), "tenant-role-provision=2") {
+		t.Fatalf("provisioning pool missing from census: %s", budget.Describe())
+	}
+	if checkConnectionBudget(11, budget) == nil || budget.TenantHeadroom(15) != 0 {
+		t.Fatal("budget admission or tenant headroom omitted role provisioning")
+	}
+	if severity, _ := assessConnectionFit(budget.Fixed(), serverConnectionLimit{Max: 11}); severity != "error" {
+		t.Fatal("server fit omitted role provisioning")
 	}
 }

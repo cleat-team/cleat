@@ -34,7 +34,7 @@ type authChain struct {
 //	                           (routeRoleProvisionRefusal in composeRequestChain)
 //	  MiddlewareWithMux       resolves tenant keys; 401s anything it cannot
 //	    HostBindingMiddleware (only under RequireHostMatch) a tenant's key against its domain
-//	      inner                role create refusal or plugin middleware and mux
+//	      inner                unsupported role create refusal or plugin middleware and mux
 //
 // HOST BINDING IS WRAPPED FIRST so that after the tenant layer wraps it the order is auth OUTSIDE,
 // host binding INSIDE. Installed the other way round, the check would run before any credential had
