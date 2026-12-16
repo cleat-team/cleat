@@ -106,12 +106,21 @@ func CheckSortableStateKeysDeploy(ctx context.Context, store WorkflowStore, keys
 }
 
 func checkPostgresSortableStateKeysDeploy(ctx context.Context, tx *sql.Tx, keys []string) error {
+	// Resolve the same workflow_defs table the deploy will write. The first
+	// schema on search_path may exist without containing the workflow tables.
 	var schema string
-	if err := tx.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+	err := tx.QueryRowContext(ctx, `SELECT n.nspname
+		FROM pg_catalog.pg_class AS c
+		JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+		WHERE c.oid = pg_catalog.to_regclass('workflow_defs')`).Scan(&schema)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSortableStateKeysUnsupported
+	}
+	if err != nil {
 		return err
 	}
 	var applied bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.schema_migrations WHERE version = '31')`).Scan(&applied)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.schema_migrations WHERE version = '31')`).Scan(&applied)
 	var pgErr *pq.Error
 	if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
 		return ErrSortableStateKeysUnsupported
