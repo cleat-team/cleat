@@ -22,7 +22,8 @@ func (f rotationTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 type fakeRotationKey struct {
 	KeyInfo
-	secret string
+	secret  string
+	expires time.Time
 }
 
 type rotationCall struct {
@@ -30,13 +31,15 @@ type rotationCall struct {
 }
 
 type rotationWorker struct {
-	t       *testing.T
-	mu      sync.Mutex
-	keys    map[string]fakeRotationKey
-	history []string // newest first
-	calls   []rotationCall
-	legacy  bool
-	mints   int
+	t                   *testing.T
+	mu                  sync.Mutex
+	keys                map[string]fakeRotationKey
+	history             []string // newest first
+	calls               []rotationCall
+	legacy              bool
+	mints               int
+	clock               func() time.Time
+	allowDeadRecoveryID string
 }
 
 func (w *rotationWorker) add(id, status, description string, provisional bool) fakeRotationKey {
@@ -64,6 +67,7 @@ func rotationResponse(status int, payload any) (*http.Response, error) {
 func (w *rotationWorker) serve(replica string, req *http.Request, refusal int) (*http.Response, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.expireRecoveryKeys()
 	if req.URL.Query().Has("force") {
 		w.t.Error("rotation sent force")
 	}
@@ -180,7 +184,8 @@ func (w *rotationWorker) assertCurrent(rec KeyRecord) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	k := w.keys[storedKeyID(rec.Current)]
-	if !k.live() || k.secret != rec.Current.Secret || (k.Provisional && !rec.Current.Recovery) {
+	allowedDead := rec.Current != nil && rec.Current.Recovery && rec.Current.KeyID == w.allowDeadRecoveryID
+	if rec.Current == nil || (!k.live() && !allowedDead) || k.secret != rec.Current.Secret || (k.Provisional && !rec.Current.Recovery) {
 		w.t.Errorf("Current %q does not hold a live permanent credential", storedKeyID(rec.Current))
 	}
 }
@@ -213,14 +218,17 @@ func (f *rotationFixture) rotate(replica string, offset time.Duration, hook rota
 }
 
 func (f *rotationFixture) run(ctx context.Context, replica string, offset time.Duration, opt RotateOptions, hook rotationRequestHook) error {
-	base := &Client{BaseURL: "http://worker.test", HTTPClient: &http.Client{Transport: rotationTransport(func(req *http.Request) (*http.Response, error) {
+	return (&Provisioner{}).rotateKey(ctx, "tenant", f.store, f.client(replica, hook), opt, func() time.Time { return f.now.Add(offset) })
+}
+
+func (f *rotationFixture) client(replica string, hook rotationRequestHook) *Client {
+	return &Client{BaseURL: "http://worker.test", HTTPClient: &http.Client{Transport: rotationTransport(func(req *http.Request) (*http.Response, error) {
 		send := func(refusal int) (*http.Response, error) { return f.serve(replica, req, refusal) }
 		if hook != nil {
 			return hook(req, send)
 		}
 		return send(0)
 	})}}
-	return (&Provisioner{}).rotateKey(ctx, "tenant", f.store, base, opt, func() time.Time { return f.now.Add(offset) })
 }
 
 func (f *rotationFixture) record() KeyRecord {
