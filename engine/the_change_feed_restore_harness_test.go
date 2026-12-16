@@ -17,7 +17,8 @@ import (
 	"time"
 )
 
-// Use the same pinned PostgreSQL 16 image as docker-compose.cluster.yml.
+// Use the same pinned mirror image as Tier 1 so restore tests can reuse its
+// service image and do not depend on Docker Hub pulls in other jobs.
 const restoreImage = "mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b"
 const restoreTenant = "00000000-0000-0000-0000-000000000000"
 

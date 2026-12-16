@@ -410,6 +410,7 @@ Per pool, with the gate each sits behind (cleat#1470):
 | shard | 15 **per shard** | — | only when sharding is configured |
 | migrate | 2 | — | only with `--migrate-db`, and only at boot |
 | tenant | `--tenant-pool-max-conns` **per tenant** | 25 × *T*<sub>active</sub> | **always** on SQL Server and MySQL; on PostgreSQL only with `--tenant-isolation=role` |
+| tenant-role-provision | 2 | — | `--tenant-role-provision-db-file` set, with `--tenant-isolation=role` on a single-database PostgreSQL worker |
 
 *T*<sub>active</sub>, not *T*: every per-tenant pool is built with a five-minute
 `ConnMaxLifetime`, so a tenant that is not executing anything holds no

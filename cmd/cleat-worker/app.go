@@ -73,8 +73,8 @@ func registerRoutes(mux *http.ServeMux, api *apiServer) *http.ServeMux {
 // middleware can record an access event. composeAuthChain hands admitted operators here
 // directly after setting the operator and subject. Scope denials are handled in auth,
 // and requests without an operator continue through the ordinary plugin chain.
-// Remove this bypass in S2b so successful role-mode creates go through the plugins,
-// including audit logging with the tenant target reported by the create handler.
+// Configured role-mode creates go through plugin middleware. The handler
+// reports a tenant audit target once the provisioning transaction commits.
 func routeRoleProvisionRefusal(api *apiServer, mux *http.ServeMux, next http.Handler) http.Handler {
 	if api == nil {
 		return next

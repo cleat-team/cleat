@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +64,7 @@ func (s *memoryKeyStore) loseRow(id string) {
 }
 
 func copyTestRecord(rec KeyRecord) KeyRecord {
+	rec.Consumed = slices.Clone(rec.Consumed)
 	if rec.Current != nil {
 		key := *rec.Current
 		rec.Current = &key
@@ -81,7 +83,7 @@ func copyTestRecord(rec KeyRecord) KeyRecord {
 func TestMemoryKeyStoreFencesAndSnapshots(t *testing.T) {
 	ctx := context.Background()
 	var store memoryKeyStore
-	if rec, err := store.Load(ctx, "tenant"); err != nil || rec != (KeyRecord{}) {
+	if rec, err := store.Load(ctx, "tenant"); err != nil || !sameKeyRecord(rec, KeyRecord{}) {
 		t.Fatalf("initial record = %v, %v", rec, err)
 	}
 	next := KeyRecord{Version: 99, Current: &StoredKey{KeyID: "current"}, Pending: &StoredKey{KeyID: "pending"}, Rotation: &RotationIntent{ID: "intent", Expires: time.Now()}}
@@ -117,7 +119,7 @@ func TestMemoryKeyStoreFencesAndSnapshots(t *testing.T) {
 	for version := uint64(1); version <= 3; version++ {
 		store.loseRow("tenant")
 		read, _ = store.Load(ctx, "tenant")
-		if read != (KeyRecord{Version: version}) {
+		if !sameKeyRecord(read, KeyRecord{Version: version}) {
 			t.Fatalf("missing row = %v", read)
 		}
 		mustStoreKeyRecord(t, &store, "tenant", version, expected)
@@ -125,7 +127,7 @@ func TestMemoryKeyStoreFencesAndSnapshots(t *testing.T) {
 			t.Fatalf("stale CAS = %t, %v", won, err)
 		}
 	}
-	if other, _ := store.Load(ctx, "other"); other != (KeyRecord{}) {
+	if other, _ := store.Load(ctx, "other"); !sameKeyRecord(other, KeyRecord{}) {
 		t.Fatalf("other tenant = %v", other)
 	}
 	store.fences["other"] = math.MaxUint64

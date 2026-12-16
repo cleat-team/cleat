@@ -699,3 +699,22 @@ When no key arrives, provision clears its reservation only if it still refers
 to the same empty file. On a save failure it may also clear its own partial file.
 If cleanup cannot safely remove a path, stderr names the retained path and the
 command keeps its original exit code.
+
+## cleatctl audit expect
+
+Build an `X-Audit-Expect` header value offline from kept, verified full audit
+exports for one tenant.
+
+    cleatctl audit expect --file public=public-audit.jsonl --file archive=archive-audit.jsonl
+
+Repeat `--file schema=path` once per audit schema. Verify each exported stream
+using the [offline audit verifier](audit-log.md) before combining streams.
+When both access and domain were exported for a schema, concatenate their
+complete JSONL exports, including both checkpoints, into that schema's file.
+Use full exports without timestamp ranges or an after-sequence cutoff.
+
+The command prints one unpadded base64url header value on stdout and requires
+no DSN. With no files it emits an empty coverage expectation.
+Pass `--accept-unchained-loss` to record acceptance of losing rows outside the
+hash chains. The command extracts checkpoint values, including the unchained
+row counts. Stream verification remains a separate step.

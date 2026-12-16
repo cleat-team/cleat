@@ -197,6 +197,8 @@ type apiServer struct {
 	// cleat#3552.
 	provisioner     tenantProvisioner
 	tenantIsolation tenantIsolationMode
+	// roleCreate is the dedicated PostgreSQL create/replay capability.
+	roleCreate tenantRoleCreate
 
 	// tenantCreationGuard refuses a tenant creation on a connection that is not subject to row-level
 	// security, with 409. Nil on every dialect but PostgreSQL. cleat#3772, owner decision D82.
@@ -936,7 +938,7 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// cleat#3775 part 2: where query_state is ciphertext the database cannot match it, so the worker does.
-	if filter.HasQueryStateCondition() && s.searchSealedQueryState(w, r, st, filter) {
+	if s.searchSealedQueryState(w, r, st, filter, orderParams.RawCursor) {
 		return
 	}
 

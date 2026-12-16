@@ -50,9 +50,9 @@ func validateQueryStateSearchWindow(n int) error {
 // searchSealedQueryState answers the listing from a window search. It reports whether it handled the
 // request: false means this store is not one that needs it (the column is plaintext, or the store cannot),
 // and the ordinary path, with its SQL filter or its 422, applies.
-func (s *apiServer) searchSealedQueryState(w http.ResponseWriter, r *http.Request, st engine.WorkflowStore, filter engine.WorkflowFilter) bool {
+func (s *apiServer) searchSealedQueryState(w http.ResponseWriter, r *http.Request, st engine.WorkflowStore, filter engine.WorkflowFilter, cursor string) bool {
 	ws, ok := st.(engine.QueryStateWindowSearcher)
-	if !ok || !ws.SealsQueryState() {
+	if !(filter.HasQueryStateCondition() || filter.OrderState != "") || !ok || !ws.SealsQueryState() {
 		return false
 	}
 	if s.queryStateSearchWindow <= 0 {
@@ -63,10 +63,18 @@ func (s *apiServer) searchSealedQueryState(w http.ResponseWriter, r *http.Reques
 		return true
 	}
 
+	if filter.OrderState != "" && cursor != "" {
+		s.writeError(w, http.StatusBadRequest, "sealed state order requires offset pagination; omit cursor")
+		return true
+	}
+
 	res, err := ws.SearchQueryStateWindow(r.Context(), filter, s.queryStateSearchWindow)
 	switch {
 	case errors.Is(err, engine.ErrSearchUnavailableUnderEncryption):
 		s.writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return true
+	case err != nil && filter.OrderState != "":
+		s.writeStateOrderError(w, r, err)
 		return true
 	case err != nil:
 		s.writeListWorkflowsError(w, r, err)

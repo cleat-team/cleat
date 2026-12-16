@@ -33,14 +33,26 @@ func decodeQueryState(raw sql.NullString) (map[string]string, error) {
 // queryStateFromJSON is the decoder proper, split out so it can be tested
 // without a database.
 func queryStateFromJSON(data []byte) (map[string]string, error) {
-	out := map[string]string{}
-	if len(data) == 0 || string(data) == "null" {
-		return out, nil
+	doc, err := queryStateRawFromJSON(data)
+	if err != nil {
+		return nil, err
+	}
+	return renderQueryState(doc), nil
+}
+
+func queryStateRawFromJSON(data []byte) (map[string]json.RawMessage, error) {
+	if len(data) == 0 {
+		return nil, nil
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("list query state: stored document is not a JSON object: %w", err)
 	}
+	return doc, nil
+}
+
+func renderQueryState(doc map[string]json.RawMessage) map[string]string {
+	out := make(map[string]string, len(doc))
 	for k, v := range doc {
 		var str string
 		if err := json.Unmarshal(v, &str); err == nil {
@@ -56,7 +68,7 @@ func queryStateFromJSON(data []byte) (map[string]string, error) {
 		// written rather than refusing the whole listing.
 		out[k] = string(v)
 	}
-	return out, nil
+	return out
 }
 
 // listedStateColumn is what a listing appends to its column list when WorkflowFilter.IncludeState is set

@@ -1,0 +1,4 @@
+# TestRoleTenantRunsAPluginHostCall and TestRoleTenantReplayChecksLockedIdentity
+# use PostgreSQL ScratchDatabase. test-go/commands provides PostgreSQL through
+# CLEAT_TEST_DB, so both run there and use zero skips. The SQL Server-only
+# verification selects the existing /mssql provisioning subtests.

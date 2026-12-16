@@ -58,6 +58,10 @@ var (
 		"Database URL used only for schema migrations, which need DDL rights (default: --db). "+
 			"Set this when --db is an unprivileged role such as cleat_app.")
 
+	tenantRoleProvisionDBFile = flag.String("tenant-role-provision-db-file", "",
+		"Path to a file containing a privileged PostgreSQL URL for role-mode HTTP tenant creation. "+
+			"Requires the admin API and the same database as --db. No fallback.")
+
 	// rlsCheck decides what happens when the runtime connection turns out not
 	// to be subject to row-level security.
 	// "when --require-auth is set" was the old wording here too, and it reads
@@ -484,10 +488,9 @@ var (
 			"stored and any worker can open a tenant pool without reading a credential.")
 	connectionBudgetFlag = flag.Int("connection-budget", 0,
 		"Total database connections this worker may open across ALL its pools "+
-			"(0 = unset, no check). A worker opens six independent pools -- core, plugin, "+
-			"adaptive flusher, per-shard, migration and one per tenant under "+
-			"--tenant-isolation=role -- and sizing from --concurrency alone under-provisions "+
-			"a default worker by a factor of five. When set, the worker logs the breakdown at "+
+			"(0 = unset, no check). The census includes core, plugin, adaptive flusher, shard, "+
+			"migration, heartbeat, tenant role provisioning and per-tenant pools where configured. "+
+			"When set, the worker logs the breakdown at "+
 			"startup and refuses to start if its fixed pools alone exceed it. cleat#1486")
 	clusterConnectionBudgetFlag = flag.Int("cluster-connection-budget", 0,
 		"Total database connections ALL workers together may open (0 = unset, no sharing). "+
@@ -584,12 +587,10 @@ var (
 			"is set. cleat#3377")
 	encryptSensitivePayloads = flag.Bool("encrypt-sensitive-payloads", false, "Enable encryption of sensitive event payload fields")
 	queryStateSearchWindow   = flag.Int("query-state-search-window", defaultQueryStateSearchWindow,
-		"With --encrypt-sensitive-payloads, GET /api/workflows?state.<key>=<value> cannot be answered by the "+
-			"database (query_state is ciphertext), so the worker decrypts and matches the tenant's most recent N "+
-			"runs. This is N. The response says how many runs it examined and whether older ones were not, so a "+
-			"search that finds nothing is never mistaken for 'no such run'. 0 turns it off (the request is "+
-			"refused, naming this flag). Ignored without --encrypt-sensitive-payloads, where the database "+
-			"answers exactly. cleat#3775")
+		"With --encrypt-sensitive-payloads on a single PostgreSQL store, state filters and order_by=state.<key> "+
+			"examine the tenant's most recent N runs under the other filters. State ordering uses that same window "+
+			"in either direction and pages by offset. The response reports how many runs it examined and whether "+
+			"older runs remain. 0 turns it off and the request is refused. Ignored without local sealing.")
 	migrationLockTimeout = flag.Duration("migration-lock-timeout", migration.DefaultLockTimeout,
 		"How long a migration statement waits for a lock before failing. A migration needing ACCESS EXCLUSIVE "+
 			"(ALTER TABLE, CREATE INDEX without CONCURRENTLY, DROP) otherwise waits forever behind any conflicting "+

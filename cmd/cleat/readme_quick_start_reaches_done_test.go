@@ -28,7 +28,7 @@
 // inside a test process rather than a person's shell, and each already established elsewhere in
 // this package for the same reason:
 //
-//   - Postgres: `docker run postgres:16` (startSandboxPostgres, in
+//   - Postgres: a PostgreSQL 16 container (startSandboxPostgres, in
 //     fullstack_template_run_starts_a_workflow_test.go) instead of
 //     `docker compose -f docker-compose.partner.yml up -d postgres`. The compose file names a single,
 //     unmodified `postgres:16` service; it is not itself under test, and avoiding docker-compose as a

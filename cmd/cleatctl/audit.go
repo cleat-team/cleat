@@ -47,6 +47,7 @@ import (
 
 const auditUsage = `Usage: cleatctl audit verify (--tenant <uuid> | --all-tenants) [--json] [--stream access|domain] [--retention-days N] [--domain-retention-days N]
        cleatctl audit export (--tenant <uuid> | --all-tenants) [--stream access|domain] [--from <rfc3339>] [--to <rfc3339>] [--out <file>]
+       cleatctl audit expect [--file schema=path ...] [--accept-unchained-loss]
 
 Recomputes a tenant's audit-log hash chains and reports the first place one does not
 verify. Reads only.
