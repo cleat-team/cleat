@@ -113,6 +113,9 @@ func TestPostgresSortableStateProjection(t *testing.T) {
 	}
 	update(`{"rank":null,"rank":"last"}`)
 	assertState(id, map[string]string{"rank": "last"})
+	prefix := strings.Repeat("a", 1100)
+	update(`{"rank":"` + prefix + `z","A":"` + prefix + `y"}`)
+	assertState(id, map[string]string{"A": prefix[:512], "rank": prefix[:512]})
 	wide := strings.Repeat("界", 5000)
 	update(`{"rank":"` + wide + `","A":""}`)
 	assertState(id, map[string]string{"A": "", "rank": wide[:512]})
@@ -291,6 +294,25 @@ func TestPostgresSortableStateProjectionRoleBoundary(t *testing.T) {
 			}
 		})
 	}
+	for _, change := range []struct {
+		version int
+		keys    any
+	}{
+		{1, pq.Array([]string{"rank"})},
+		{1, pq.Array([]string{})},
+		{2, pq.Array([]string{"Rank"})},
+		{2, nil},
+	} {
+		asRole(t, db, roleA, tenantA, false, func(tx *sql.Tx) {
+			_, err := tx.Exec(`UPDATE workflow_defs SET sortable_state_keys = $2::text[]
+				WHERE name = 'feed-iso-def' AND version = $1`, change.version, change.keys)
+			requireSortableStateSQLState(t, err, "55000")
+		})
+	}
+	asRole(t, db, roleA, tenantA, false, func(tx *sql.Tx) {
+		_, err := tx.Exec(`DELETE FROM workflow_defs WHERE name = 'feed-iso-def' AND version = 2`)
+		requireSortableStateSQLState(t, err, "23503")
+	})
 	asRole(t, db, roleA, tenantA, false, func(tx *sql.Tx) {
 		var total int
 		if err := tx.QueryRow(`SELECT count(*) FROM workflow_state_sort WHERE run_id IN ($1, $2)`, runA, runB).Scan(&total); err != nil || total != 1 {
@@ -650,4 +672,65 @@ func unmarkSortableStateForTest(t *testing.T, db *sql.DB) {
 			}
 		}
 	})
+}
+
+func TestPostgresSortableStateDeployRepairsAnIncompleteFanOut(t *testing.T) {
+	rs := newRealShards(t, "cleat_sort_deploy", "a", "b", "c")
+	ctx := context.Background()
+	const name = "sharded-sort-def"
+	broken := otherThan(rs.shardOf(name), len(rs.names))
+	exec := func(shard int, query string) {
+		t.Helper()
+		if _, err := rs.dbs[shard].Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range rs.names {
+		// The raw-SQL shard fixture applies the DDL without tracking it. Set
+		// up the gate's record here so the fixture can exercise fan-out.
+		exec(i, `CREATE TABLE schema_migrations (version text PRIMARY KEY)`)
+		if i != broken {
+			exec(i, `INSERT INTO schema_migrations VALUES ('31')`)
+		}
+	}
+	def := &WorkflowDef{Name: name, Version: 1, WASMBytes: defBytesA, ABIVersion: 1,
+		MinVersion: 1, SortableStateKeys: []string{"rank", "A"}}
+	if err := rs.store.DeployWorkflowDef(ctx, def); !errors.Is(err, ErrSortableStateKeysUnsupported) {
+		t.Fatalf("preflight on the unrecorded shard: %v", err)
+	}
+	for i := range rs.names {
+		if count := rs.defCount(t, i, name); count != 0 {
+			t.Fatalf("preflight refusal wrote %d definitions on shard %s", count, rs.names[i])
+		}
+	}
+	exec(broken, `INSERT INTO schema_migrations VALUES ('31')`)
+	exec(broken, `ALTER TABLE workflow_defs ADD CONSTRAINT sort_def_fanout_failure
+		CHECK (name <> 'sharded-sort-def') NOT VALID`)
+	err := rs.store.DeployWorkflowDef(ctx, def)
+	var partial *ShardedDefWriteError
+	if !errors.As(err, &partial) || !slices.Equal(partial.Failed, []string{rs.names[broken]}) {
+		t.Fatalf("expected one failed shard, got %v", err)
+	}
+	id := rs.idOnShard(t, broken, "sharded-sort-start")
+	if _, _, err := rs.store.StartNewRun(ctx, id, name, 1, []byte(`{}`), "", DefaultTenantUUID, 0); err == nil {
+		t.Fatal("started a run on the shard missing the declaring definition")
+	}
+	exec(broken, `ALTER TABLE workflow_defs DROP CONSTRAINT sort_def_fanout_failure`)
+	if err := rs.store.DeployWorkflowDef(ctx, def); err != nil {
+		t.Fatalf("same-declaration retry failed: %v", err)
+	}
+	if _, _, err := rs.store.StartNewRun(ctx, id, name, 1, []byte(`{}`), "", DefaultTenantUUID, 0); err != nil {
+		t.Fatalf("start on the repaired shard: %v", err)
+	}
+	checkKeys := func(store WorkflowStore) {
+		t.Helper()
+		keys, err := WorkflowDefSortableStateKeys(ctx, store, name, 1)
+		if err != nil || !slices.Equal(keys, []string{"A", "rank"}) {
+			t.Fatalf("stored set = %v, %v", keys, err)
+		}
+	}
+	checkKeys(rs.store)
+	for _, shard := range rs.store.shards {
+		checkKeys(shard.Store)
+	}
 }
