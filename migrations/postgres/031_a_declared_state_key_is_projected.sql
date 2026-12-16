@@ -1,32 +1,33 @@
-ALTER TABLE workflow_defs ADD COLUMN sortable_state_keys text[] COLLATE "C";
+ALTER TABLE workflow_defs ADD COLUMN IF NOT EXISTS sortable_state_keys text[] COLLATE "C";
 
-CREATE FUNCTION state_sort_declaration_immutable() RETURNS trigger
+CREATE OR REPLACE FUNCTION state_sort_declaration_immutable() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
     RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'cleat: sortable state keys are immutable for a workflow version';
 END;
 $$;
 
-CREATE TRIGGER workflow_def_state_sort_declaration_immutable
+CREATE OR REPLACE TRIGGER workflow_def_state_sort_declaration_immutable
     BEFORE UPDATE ON workflow_defs FOR EACH ROW
     WHEN (OLD.sortable_state_keys IS DISTINCT FROM NEW.sortable_state_keys)
     EXECUTE FUNCTION state_sort_declaration_immutable();
 
 -- The run identifier uses the same database collation as workflow_instances.id.
-CREATE TABLE workflow_state_sort (
+CREATE TABLE IF NOT EXISTS workflow_state_sort (
     tenant_id uuid NOT NULL,
     run_id text NOT NULL REFERENCES workflow_instances(id) ON DELETE CASCADE,
     state_key text COLLATE "C" NOT NULL,
     sort_bytes bytea NOT NULL,
     PRIMARY KEY (run_id, state_key)
 );
-CREATE INDEX ix_workflow_state_sort_order ON workflow_state_sort (tenant_id, state_key, sort_bytes, run_id);
+CREATE INDEX IF NOT EXISTS ix_workflow_state_sort_order ON workflow_state_sort (tenant_id, state_key, sort_bytes, run_id);
 ALTER TABLE workflow_state_sort ENABLE ROW LEVEL SECURITY;
 ALTER TABLE workflow_state_sort FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation_workflow_state_sort ON workflow_state_sort;
 CREATE POLICY tenant_isolation_workflow_state_sort ON workflow_state_sort
     USING (tenant_id = cleat.assert_tenant_set());
 
-CREATE FUNCTION state_sort_project() RETURNS trigger
+CREATE OR REPLACE FUNCTION state_sort_project() RETURNS trigger
     LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
     declaration text[];
@@ -94,19 +95,19 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER workflow_payload_state_sort_insert
+CREATE OR REPLACE TRIGGER workflow_payload_state_sort_insert
     AFTER INSERT ON workflow_payloads FOR EACH ROW
     WHEN (NEW.query_state IS NOT NULL AND NEW.query_state <> '{}'::jsonb)
     EXECUTE FUNCTION state_sort_project();
 
-CREATE TRIGGER workflow_payload_state_sort_update
+CREATE OR REPLACE TRIGGER workflow_payload_state_sort_update
     AFTER UPDATE OF query_state, def_name, def_version ON workflow_payloads FOR EACH ROW
     WHEN (OLD.query_state IS DISTINCT FROM NEW.query_state
        OR OLD.def_name IS DISTINCT FROM NEW.def_name
        OR OLD.def_version IS DISTINCT FROM NEW.def_version)
     EXECUTE FUNCTION state_sort_project();
 
-CREATE FUNCTION state_sort_clear_on_seal() RETURNS trigger
+CREATE OR REPLACE FUNCTION state_sort_clear_on_seal() RETURNS trigger
     LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
     PERFORM set_config('lock_timeout', '10s', true);
@@ -115,7 +116,7 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER payload_encryption_marked_clears_state_sort
+CREATE OR REPLACE TRIGGER payload_encryption_marked_clears_state_sort
     AFTER INSERT ON payload_encryption_ever_enabled FOR EACH ROW
     EXECUTE FUNCTION state_sort_clear_on_seal();
 

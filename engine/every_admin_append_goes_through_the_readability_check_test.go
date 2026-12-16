@@ -87,7 +87,7 @@ var adminAppendSites = map[string]adminAppendSite{
 		reason: "SQL Server encrypts nothing at rest, so there is no readability check",
 	},
 
-	"store_lifecycle.go:PostgresStore.ContinueAsNew": {
+	"store_lifecycle.go:PostgresStore.continueAsNewOnce": {
 		status: adminSiteExempt,
 		reason: "engine continue-as-new write, not an admin verb",
 	},
@@ -141,7 +141,7 @@ var adminAppendSites = map[string]adminAppendSite{
 	// cleat#4079: the worker's own write when a killed component run owes defers. It appends the events that execution held
 	// in memory, the same engine write path as FinalizeDeferPhase and the immediate terminal write, and is fenced on the
 	// worker's claim; it is not an operator verb and appends nothing an operator supplied.
-	"store_defer_phase_failure.go:PostgresStore.MarkFailureForDeferPhase": {
+	"store_defer_phase_failure.go:PostgresStore.markFailureForDeferPhaseOnce": {
 		status: adminSiteExempt,
 		reason: "engine defer-phase failure mark by the owning worker, not an admin verb",
 	},

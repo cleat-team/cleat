@@ -70,14 +70,14 @@ same tenant-bearing table count.**
 
 | | PostgreSQL | SQL Server | MySQL |
 |---|---|---|---|
-| tenant-bearing tables | 32 | 30 | 29 |
-| RLS / filter predicates | **24** (`ENABLE` + `FORCE`) | **19** | **0** |
-| policies | 24 | 19 | — |
+| tenant-bearing tables | 33 | 30 | 29 |
+| RLS / filter predicates | **25** (`ENABLE` + `FORCE`) | **19** | **0** |
+| policies | 25 | 19 | — |
 | **write-blocking predicates** | n/a (`FORCE` covers writes) | **19** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
 | backstop active for an admin connection | no (`FORCE` applies to the owner) | **no** | — |
 
-MEASURED 2026-12-06: `TestTheDocumentedTenantCoverageIsMeasured` and
-`TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited` derive the 24/19
+MEASURED 2026-12-15: `TestTheDocumentedTenantCoverageIsMeasured` and
+`TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited` derive the 25/19
 coverage counts from the shipped migrations. READ (`migrations/`): the tenant-bearing
 totals include `workflow_retention_sweeps` on each dialect. UNMEASURED: fresh live
 SQL Server and MySQL catalog counts at this head; the queries below would measure them.
@@ -108,7 +108,7 @@ predicate form (`migrations/mssql/optional/cross_tenant_claim.sql`, which admits
 `cleat_admin` members; `--claim-across-tenants` does not need it) bypass BLOCK
 exactly as they bypass FILTER, since both share the one predicate function.
 
-**PostgreSQL's 24 of 32, and the tables without RLS.** Both numbers are over one universe:
+**PostgreSQL's 25 of 33, and the tables without RLS.** Both numbers are over one universe:
 logical tables in `public` or `admin` with a `tenant_id` column, which in the catalog is
 `relkind IN ('r','p') AND NOT relispartition` -- the ordinary tables plus the hash-partitioned
 parent `event_history`, whose partitions are storage for it and are not counted. RLS is
@@ -139,11 +139,11 @@ ratio disagrees with the migrations.
 Until cleat#4786 this section also carried a count over `relkind = 'r' AND NOT relispartition`
 alone (30 on 2026-12-04), which leaves out `event_history` while the RLS cell counted it, so the
 two numbers were over different universes and their difference named no set. Over that narrower
-universe the migrations at 2026-12-07 give 31 tables, 23 with RLS: the same set without, because
+universe the migrations at 2026-12-15 give 32 tables, 24 with RLS: the same set without, because
 the one table it drops has RLS. The test above logs both universes.
 
-MEASURED 2026-12-06 on a fresh PostgreSQL 17 database built from the current
-migrations: the following query returned `32|24` (tenant-bearing tables / RLS).
+MEASURED 2026-12-15 on PostgreSQL 16.14 built from the current
+migrations: the following query returned `33|25` (tenant-bearing tables / RLS).
 It includes partitioned parents and excludes partition children, so the count
 is of logical tables rather than storage partitions.
 
@@ -156,7 +156,7 @@ SELECT count(*), count(*) FILTER (WHERE k.relrowsecurity)
    AND k.relkind IN ('r','p') AND NOT k.relispartition;
 ```
 
-The 32 supersedes the 27 recorded on 2026-10-09, which had already drifted: the
+The 33 supersedes the 27 recorded on 2026-10-09, which had already drifted: the
 change-feed tables (cleat#4553) landed after it was last measured — on
 PostgreSQL in that release, and on SQL Server in migration 026 (this one,
 cleat#4553's SQL Server producer slice). The SQL Server and MySQL cells are
