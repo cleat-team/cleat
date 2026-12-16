@@ -409,7 +409,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"SuspendTenantReplyWire":    {"suspended", "tenant_id"},
 		"RecoveryKeyReplyWire":      {"expires_at", "key_id", "next", "provisional", "secret", "tenant_id", "valid_for_seconds"},
 		"AuditChainWire":            {"hash", "seq"},
-		"DropTenantReplyWire":       {"already_dropped", "audit_chain", "audit_domain_chain", "dropped", "dropped_at", "dropped_by", "tenant_id"},
+		"DropTenantReplyWire":       {"already_dropped", "audit_chain", "audit_chains", "audit_domain_chain", "audit_expectation", "audit_unchained_loss", "dropped", "dropped_at", "dropped_by", "incarnation", "tenant_id"},
 		"TombstoneWire":             {"audit_chain", "audit_domain_chain", "created_by", "dropped_at", "dropped_by", "name", "org_id", "tenant_id"},
 		"TombstoneDeleteReplyWire":  {"tenant_id", "tombstone", "tombstone_deleted"},
 		"LibraryInstallsReplyWire":  {"installs"},
@@ -425,7 +425,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		// schema with nothing else redding, so their property names are pinned
 		// too. Requiredness is not listed: it follows the served type.
 		"ServedAdvertisement":   {"capabilities", "deployment_tier", "disabled", "implementation", "limits", "registry_version", "schema_version", "unavailable"},
-		"DropPlan":              {"name", "plugin_tables", "retained", "skipped_plugin_tables", "suspended", "tables", "tenant_id", "total_rows", "uncounted_plugin_tables", "unsettled_internal_runs", "unsettled_runs"},
+		"DropPlan":              {"incarnation", "name", "plugin_tables", "retained", "skipped_plugin_tables", "suspended", "tables", "tenant_id", "total_rows", "uncounted_plugin_tables", "unsettled_internal_runs", "unsettled_runs"},
 		"DropPlanRowCount":      {"rows", "table"},
 		"DropPlanRetainedTable": {"reason", "table"},
 		"RetentionSweepResult":  {"compaction_state_cleared", "completed_workflows_deleted", "dead_lettered_workflows_deleted", "dry_run", "errors", "events_deleted", "skipped", "windows"},

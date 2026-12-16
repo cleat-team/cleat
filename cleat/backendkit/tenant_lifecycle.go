@@ -5,15 +5,20 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 )
 
 // ErrNoAuditDisposition indicates that the caller must choose an audit disposition before dropping a tenant.
 var ErrNoAuditDisposition = errors.New("backendkit: audit disposition required")
 
 // AuditDisposition records the caller's choice about audit loss for a tenant drop.
-// Use AcceptAuditLoss to make that choice explicitly.
+// Use AcceptAuditLoss or ExpectAudit to make that choice explicitly.
 type AuditDisposition struct {
-	acceptLoss bool
+	acceptLoss   bool
+	checked      bool
+	incarnation  int64
+	expectHeader string
+	expectErr    error
 }
 
 // AcceptAuditLoss records the owner's acceptance of possible audit loss for a drop,
@@ -31,6 +36,7 @@ type SuspendTenantReply struct {
 // TenantDropPlan reports the rows a drop would remove, the tables it would retain,
 // and the total and internal counts of unsettled runs.
 type TenantDropPlan struct {
+	Incarnation   *int64 `json:"incarnation,omitempty"`
 	TenantID      string `json:"tenant_id"`
 	Name          string `json:"name"`
 	Suspended     bool   `json:"suspended"`
@@ -64,15 +70,28 @@ type AuditChainHead struct {
 	Hash string `json:"hash"`
 }
 
+// AuditChain describes the compared head and row count for a schema and stream.
+type AuditChain struct {
+	Schema string `json:"schema"`
+	Stream string `json:"stream"`
+	Seq    int64  `json:"seq"`
+	Hash   string `json:"hash"`
+	Events int64  `json:"events"`
+}
+
 // DropTenantReply describes the drop and carries the two independently nullable audit heads.
 type DropTenantReply struct {
-	TenantID         string          `json:"tenant_id"`
-	Dropped          bool            `json:"dropped"`
-	AlreadyDropped   bool            `json:"already_dropped"`
-	DroppedAt        string          `json:"dropped_at"`
-	DroppedBy        string          `json:"dropped_by"`
-	AuditChain       *AuditChainHead `json:"audit_chain"`
-	AuditDomainChain *AuditChainHead `json:"audit_domain_chain"`
+	Incarnation        *int64          `json:"incarnation,omitempty"`
+	AuditChains        []AuditChain    `json:"audit_chains,omitempty"`
+	AuditExpectation   string          `json:"audit_expectation,omitempty"`
+	AuditUnchainedLoss int64           `json:"audit_unchained_loss,omitempty"`
+	TenantID           string          `json:"tenant_id"`
+	Dropped            bool            `json:"dropped"`
+	AlreadyDropped     bool            `json:"already_dropped"`
+	DroppedAt          string          `json:"dropped_at"`
+	DroppedBy          string          `json:"dropped_by"`
+	AuditChain         *AuditChainHead `json:"audit_chain"`
+	AuditDomainChain   *AuditChainHead `json:"audit_domain_chain"`
 }
 
 // SuspendTenant suspends the tenant identified by its canonical UUID.
@@ -108,14 +127,32 @@ func (p *Provisioner) DropPlan(ctx context.Context, id string) (TenantDropPlan, 
 // Calling AcceptAuditLoss records the owner's acceptance of possible audit loss
 // for this drop, including records appended after the sampled head.
 // Workers without S5k ignore the audit-loss header.
+//
+// Use ExpectAudit or AcceptAuditLoss().ForPlan to bind the call to a plan's
+// incarnation. Those dispositions require the worker's checked drop route.
 func (p *Provisioner) DropTenant(ctx context.Context, id string, d AuditDisposition) (DropTenantReply, error) {
-	if !d.acceptLoss {
+	if !d.acceptLoss && !d.checked {
 		return DropTenantReply{}, ErrNoAuditDisposition
 	}
 	path := "/api/admin/tenants/" + url.PathEscape(id)
 	headers := http.Header{}
 	headers.Set("X-Confirm", id)
-	headers.Set("X-Audit-Loss", "accepted")
+	if d.acceptLoss {
+		headers.Set("X-Audit-Loss", "accepted")
+	}
+	if d.checked {
+		if d.incarnation <= 0 {
+			return DropTenantReply{}, ErrCheckedDropUnavailable
+		}
+		if d.expectErr != nil {
+			return DropTenantReply{}, d.expectErr
+		}
+		headers.Set("X-Tenant-Incarnation", strconv.FormatInt(d.incarnation, 10))
+		if !d.acceptLoss {
+			headers.Set("X-Audit-Expect", d.expectHeader)
+		}
+		return p.dropChecked(ctx, path+"/drop-checked", headers)
+	}
 	var reply DropTenantReply
 	if err := p.c.doJSON(ctx, "drop tenant", http.MethodDelete, path, headers, nil, &reply); err != nil {
 		return DropTenantReply{}, err

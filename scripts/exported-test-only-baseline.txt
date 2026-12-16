@@ -89,6 +89,8 @@ engine/wasm_cache.go	func NewWASMCache
 engine/wasm_disk_cache.go	func WasmDiskCache.LookupBytes
 engine/wasmtime_hostfuncs.go	func InterruptStats
 engine/wasmtime_hostfuncs.go	func MeasureInterrupt
+internal/auditexpect/expectation.go	func DecodeHeader
+internal/auditexpect/expectation.go	func EqualCoverage
 internal/telemetry/tracing.go	func InitTracing
 migration/catalogdiff/catalogdiff.go	func AssertNoPluginObjects
 migration/chain_identity.go	func IsForeignChain

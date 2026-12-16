@@ -22,6 +22,7 @@ func TestTenantLifecycleModelsMatchWorkerWire(t *testing.T) {
 		{reflect.TypeFor[SuspendTenantReply](), worker["SuspendTenantReplyWire"]},
 		{reflect.TypeFor[DropTenantReply](), worker["DropTenantReplyWire"]},
 		{reflect.TypeFor[AuditChainHead](), worker["AuditChainWire"]},
+		{reflect.TypeFor[AuditChain](), worker["DropAuditChainWire"]},
 		{reflect.TypeFor[TenantDropPlan](), plan["Plan"]},
 		{reflect.TypeFor[TenantDropRowCount](), plan["RowCount"]},
 		{reflect.TypeFor[TenantDropRetainedTable](), plan["RetainedTable"]},
