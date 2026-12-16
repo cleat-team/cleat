@@ -54,6 +54,7 @@ public.tenant_library_installs	exempt	cleat#3540; which bundle of a library a te
 public.workflow_instances	not-an-entity	the run
 public.workflow_leases	not-an-entity	cleat#3245 Phase 3 step 1; the run's claim/heartbeat/reclaim state, physically split off workflow_instances -- same entity, not a new one
 public.workflow_payloads	not-an-entity	cleat#3245 Phase 3 step 1; the run's input/result/query_state/compaction payload, physically split off workflow_instances -- same entity, not a new one
+public.workflow_state_sort	not-an-entity	cleat#4647 S1a; derived sortable query-state values deleted with their workflow run
 public.event_history	not-an-entity	run events
 public.workflow_promises	not-an-entity	run-scoped
 public.workflow_signals	not-an-entity	run-scoped
