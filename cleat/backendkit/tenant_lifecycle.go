@@ -28,13 +28,16 @@ type SuspendTenantReply struct {
 	Suspended bool   `json:"suspended"`
 }
 
-// TenantDropPlan reports the rows a drop would remove, any unsettled runs,
-// and the tables it would retain.
+// TenantDropPlan reports the rows a drop would remove, the tables it would retain,
+// and the total and internal counts of unsettled runs.
 type TenantDropPlan struct {
-	TenantID              string                    `json:"tenant_id"`
-	Name                  string                    `json:"name"`
-	Suspended             bool                      `json:"suspended"`
-	UnsettledRuns         int64                     `json:"unsettled_runs"`
+	TenantID      string `json:"tenant_id"`
+	Name          string `json:"name"`
+	Suspended     bool   `json:"suspended"`
+	UnsettledRuns int64  `json:"unsettled_runs"`
+	// UnsettledInternalRuns counts unsettled runs whose exact definition version has internal exposure.
+	// Older workers omit this field.
+	UnsettledInternalRuns *int64                    `json:"unsettled_internal_runs,omitempty"`
 	Tables                []TenantDropRowCount      `json:"tables"`
 	TotalRows             int64                     `json:"total_rows"`
 	PluginTables          []TenantDropRowCount      `json:"plugin_tables,omitempty"`
