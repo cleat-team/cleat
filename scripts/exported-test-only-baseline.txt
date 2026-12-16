@@ -90,6 +90,11 @@ engine/wasm_disk_cache.go	func WasmDiskCache.LookupBytes
 engine/wasmtime_hostfuncs.go	func InterruptStats
 engine/wasmtime_hostfuncs.go	func MeasureInterrupt
 internal/telemetry/tracing.go	func InitTracing
+internal/tenantdrop/audit_counts.go	func CountAudit
+internal/tenantdrop/audit_deletion.go	func CheckAuditDeletion
+internal/tenantdrop/audit_heads.go	func LockAuditHeads
+internal/tenantdrop/audit_inventory.go	func InventoryAudit
+internal/tenantdrop/testutil/audit_mssql.go	func StageAuditPairMSSQL
 migration/catalogdiff/catalogdiff.go	func AssertNoPluginObjects
 migration/chain_identity.go	func IsForeignChain
 plugin/capabilities.go	func DefaultLimits
