@@ -160,7 +160,18 @@ done < <(sort -u /tmp/resolved.tsv)
   || fail 1 "Error: the project did not restore runtime.$HOST_RID.microsoft.dotnet.ilcompiler.llvm. Reference it as runtime.\$(NETCoreSdkPortableRuntimeIdentifier).microsoft.dotnet.ilcompiler.llvm so it follows the build platform."
 if [ "${CLEAT_CS_RESTORE_ONLY:-}" = "1" ]; then exit 0; fi
 
-# 4. build. Nothing can be fetched now. A failure here is the PROJECT: it does not compile.
+# 4. The componentize package overrides WASI_SDK_PATH with its evaluated WasiSdkRoot.
+# Check that path before compilation so a mismatched pin fails even if the attempted
+# download would time out before creating a directory for the post-build check.
+if ! sdk_root=$(dotnet msbuild -getProperty:WasiSdkRoot -p:Configuration=Release); then
+  echo "$sdk_root" >&2
+  fail 2 "UNMEASURED: MSBuild could not evaluate the project to determine its WASI SDK path; nothing was built."
+fi
+sdk_root=$(printf "%s" "$sdk_root" | tr -d "\r")
+if [ -n "$sdk_root" ] && [ "$sdk_root" != "$sdk" ]; then
+  fail 2 "UNMEASURED: the build would have downloaded its own wasi-sdk or used an unverified copy at $sdk_root instead of using the verified one at $sdk; nothing was written."
+fi
+
 dotnet build -c Release --no-restore >/tmp/build.log 2>&1
 rc=$?
 # The componentize package downloads its own (x86_64, unverified) wasi-sdk when its path is absent. We put the verified tree there, so
