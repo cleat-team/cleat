@@ -16,6 +16,11 @@ import (
 	"github.com/cleat-team/cleat/engine"
 )
 
+// These parameters control the listing order and page position.
+//
+//	order_by   created_at (the default) or state.<key> for a published sortable state key.
+//	direction  desc (the default) or asc.
+//	cursor     the X-Next-Cursor of the previous page.
 const (
 	paramOrderBy   = "order_by"
 	paramDirection = "direction"
