@@ -16,8 +16,13 @@ Add TestTheDropLocksTheHeadTheWriterLocks in plugins/auditlog. Normalize qualifi
 
 Reuse plugins/auditlog/stream_chain_test.go and the existing runtime/owner fixture under cmd/cleat-worker/a_tenant_is_dropped_on_real_databases_test.go as references for named sessions and dialect setup. Use their existing DB test infrastructure. Run known-positives first and retain each dialect's complete runtime transaction/read/contender/result row. Budget the largest preliminary block, the SQL Server empty-pin rename probe, at one fixture setup plus one 2 s lock timeout plus setup/cleanup overhead (assume 60 s + 2 s + 10 s ≈ 72 s with the engine already running; timings other than the prescribed timeout are unmeasured). At 2 minutes defer optional repeated timing passes; at 4 minutes defer optional diagnostic lock snapshots. Preserve the complete required controls and both dialects. A fixture setup or dry run cannot satisfy the gate. Report observed locks, phases and any contradicted premise to the integration child. Integration runs the full k cases and all cross-layer mutants.
 
+## Dead-exports lint
+
+Cover InventoryAudit, LockAuditHeads, CountAudit, CheckAuditDeletion and RunBound with root tests and stage the temporary entries in scripts/exported-test-only-baseline.txt until worker-integration provides production callers. Run scripts/check-dead-exports.sh --update on the finished diff after git add of all new Go files (the scan uses git ls-files). Inspect both baseline diffs, preserve each sibling's entries and rerun the guard without --update. In the PR body and adding commit message name the symbols and explain that they are staged for worker-integration, which removes the temporary entries.
+
 ## Files
 
+- scripts/deadexports-baseline.txt and scripts/exported-test-only-baseline.txt for this child's staged exports.
 - internal/tenantdrop/audit_*.go and internal/tenantdrop/testutil/
 - plugins/auditlog/ checked-drop drift/writer probe test files only, with temporary chain_store.go mutation restored by content
 - scripts/skip-ledger.d/3552-s5k-audit-primitives*.tsv
@@ -25,5 +30,5 @@ Reuse plugins/auditlog/stream_chain_test.go and the existing runtime/owner fixtu
 
 ## Coupling
 
-- cleat-3552-s5k-tenant-incarnation-drop-checked-expectation-clients: LOOSE. No shared files or runtime types.
+- cleat-3552-s5k-tenant-incarnation-drop-checked-expectation-clients: TIGHT. The only shared files are the two generated dead-exports baselines. Implement and test side by side, then regenerate the finished, staged diff on the updated develop tip if the sibling merged first, preserving both symbol sets. A merge conflict in either baseline is resolved by regenerating against the combined code and rerunning the guard.
 - cleat-3552-s5k-tenant-incarnation-drop-checked-worker-integration: TIGHT. Integration consumes the exported transaction helpers, phase contract and staging fixture.
