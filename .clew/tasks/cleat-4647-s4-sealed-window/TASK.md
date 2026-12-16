@@ -1,0 +1,16 @@
+cleat#4647 S4: sealed PostgreSQL single-store window (order_by=state.<key> over the newest window)
+
+## Why this task exists
+
+Slice S4 of `docs/design/order-by-state-key.md` §5.9 and §6. S1a/S1b/S1c give declarations/projection and S3 gives listing by published state key; the sealed single-store window (order_by=state.<key> with a window row) is still refused. S4 implements the window on PostgreSQL single stores.
+
+## For this task (design §5.9, §6 S4)
+
+Implement the design's S4 row and §5.9 exactly: the window route condition widens to `filter.HasQueryStateCondition() || filter.OrderState != ""` after the pagination check (never for marked && !localSeals; disabled window -> today's 422; sharded -> 422 naming encryption); `SearchQueryStateWindow` accepts no state condition when `OrderState` set and accepts `OrderAsc`, still refuses a cursor and asc for a `created_at` order; candidates are the newest `window` runs by `workflowListOrder(desc)` under non-state filters with `id_rank` (`row_number() OVER (ORDER BY c.id)`), whatever the requested direction; declaration set from `sortable_state_keys ? key`; extraction via `decryptPayloadJSON` -> new `openQueryStateRaw` -> `extractStateSortValue` (512-byte UTF-8 cut, trailing NUL stripped; null/other/missing absent; non-declaring version absent; run id over 1,024 bytes absent); optional state filter `holdsEveryCondition`; sort absent-last by `bytes.Compare` then `id_rank` in direction; page bounds; hydration keeps page order (`id -> position`) and sets `ListSortValue` with `MaxStateBytes` on paged ids only; headers as today (`X-Total-Count` matched incl. absent; no cursor); and the reselection rule of §2 on the window (the same two tests on a marked, locally sealing worker, which must return 200). Done when the §5.9 S4 test list is green: order-only both directions; order+filter; mixed versions; string/10/null/object/missing; >512 bytes and two sharing a 600-byte prefix; `"a\u0000"` vs `"a"` tie; hydration order; §5.8 byte-budget cases; disabled window 422; asc created_at refused; sharded 422; offset 2/2 equals positions 3-4 of 0/4; cursor 400; id parity on a non-C collation database (test fails, not skips, if it cannot create one) with ids `a-1`, `B-1`, `b-2` and a present 1,025-byte id inserted with SQL, window order equals S3 traversal both directions and long id in absent tail (KPs: Go tie by a.ID < b.ID; the id rule dropped); a marked, locally sealing worker returns 200 for a window page, also after a hydration reselection (KP: true-marker 422 applied to window -> 422).
+
+Files: per design §6 S4 — `engine/` window/listing code and tests, `cmd/cleat-worker/` routes/server window condition/tests, `scripts/skip-ledger.d/` fragments, `changelog.d/4647-s4-*.md`, docs the design names. Not: S3 changes beyond what S4 needs, sharded window, MySQL/SQL Server sealed window, S1/S2 migrations, design doc.
+
+## Acceptance
+
+- `Refs #4647` on its own line; READY PR; PostgreSQL per-dialect tests with only that DSN and skips read; skip-ledger fragments; each new assertion red-before; unrun mutations UNMEASURED with reason; PR body with case/KP matrix, Deviations (or none), Not done; changelog fragment; trailers contiguous and last; merge is by the agent.
+- CONTRACT.md is binding.
