@@ -36,14 +36,14 @@ func TestTheChangeFeedTablesAreExpectedOnSQLServerAndNotOnMySQL(t *testing.T) {
 	}
 }
 
-func TestWorkflowStateSortIsExpectedOnSQLServerAndPostgres(t *testing.T) {
-	for _, dialect := range []string{"mssql", "postgres"} {
+// cleat#4647: all three dialects now ship workflow_state_sort (PostgreSQL 031, SQL Server 046,
+// MySQL 029). It must not be absent by design on any of them, or check-db would report a MySQL
+// deployment whose 029 failed part-way as "all N accessible" and the migration guard would skip it.
+func TestWorkflowStateSortIsExpectedOnEveryDialect(t *testing.T) {
+	for _, dialect := range []string{"mssql", "postgres", "mysql"} {
 		if absentByDesign(dialect, "workflow_state_sort") {
 			t.Errorf("check-db would overlook a missing workflow_state_sort table on %s", dialect)
 		}
-	}
-	if !absentByDesign("mysql", "workflow_state_sort") {
-		t.Error("workflow_state_sort is not shipped on MySQL")
 	}
 	if !absentByDesign("mssql", "workflow_leases") {
 		t.Error("workflow_leases is PostgreSQL-only and must be absent by design on SQL Server")

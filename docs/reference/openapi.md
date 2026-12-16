@@ -174,8 +174,11 @@ letters, digits, dots, underscores or hyphens. An omitted field preserves a
 version's existing declaration. An explicit `[]` declares the empty set.
 Changing a version's declaration returns HTTP 409, so deploy a new version
 to correct a declaration. Dropping and re-creating the immutability trigger
-inside one maintenance transaction is an owner-only operation outside the
-supported surface.
+is an owner-only operation outside the supported surface: on PostgreSQL and
+SQL Server it can be done inside one maintenance transaction; on MySQL,
+trigger DDL commits implicitly, so it requires a maintenance window with
+writers stopped (see the MySQL sortable state keys section of
+`docs/operations/upgrading.md`).
 
 Both HTTP 201 and HTTP 200 deploy replies carry the stored set in byte order,
 with `[]` for an empty set. During a rolling upgrade, compare the echoed set
