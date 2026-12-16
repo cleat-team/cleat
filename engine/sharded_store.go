@@ -1095,6 +1095,10 @@ func (s *ShardedStore) ListQueryState(ctx context.Context, workflowID string) (m
 
 // ListWorkflows merges results from all shards.
 func (s *ShardedStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) ([]WorkflowInstance, error) {
+	if filter.OrderState != "" {
+		return s.listByState(ctx, filter)
+	}
+
 	s.mu.RLock()
 	shards := s.shards
 	s.mu.RUnlock()

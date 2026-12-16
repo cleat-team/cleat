@@ -344,7 +344,8 @@ func workflowListOrder(idColumn string, asc bool) string {
 
 // listOrderError is the check every store's ListWorkflows makes about the order and the position it was asked for.
 func listOrderError(filter WorkflowFilter) error {
-	if filter.OrderBy != "" && filter.OrderBy != ListOrderCreatedAt {
+	if filter.OrderState != "" || (filter.OrderBy != "" && filter.OrderBy != ListOrderCreatedAt) ||
+		(filter.After != nil && (filter.After.StateSortValue != nil || filter.After.Shard != "")) {
 		return ErrListOrderUnsupported
 	}
 	if filter.After != nil && filter.Offset > 0 {

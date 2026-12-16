@@ -1,7 +1,7 @@
 package engine
 
 // cleat#4541, part (b). A listing can be ordered oldest first (OrderAsc) and paged by a keyset position (After)
-// instead of an offset. Ordering by a published state key is not offered: cleat#4647 has why.
+// instead of an offset.
 //
 // The things that have to hold, each written so that the obvious wrong implementation fails it:
 //
@@ -225,9 +225,9 @@ func TestAListingOrdersByCreatedAtBothWaysAndPagesByPosition(t *testing.T) {
 			})
 
 			t.Run("an order that is not created_at is refused by name, and so is a position with an offset", func(t *testing.T) {
-				_, err := store.ListWorkflows(ctx, WorkflowFilter{OrderBy: "state.status", Limit: 10})
-				if !errors.Is(err, ErrListOrderUnsupported) {
-					t.Errorf("order_by a state key: err = %v, want ErrListOrderUnsupported", err)
+				_, err := store.ListWorkflows(ctx, WorkflowFilter{OrderState: "status", Limit: 10})
+				if !errors.Is(err, ErrStateKeyNotDeclared) {
+					t.Errorf("order_by an undeclared key: err = %v, want ErrStateKeyNotDeclared", err)
 				}
 				_, err = store.ListWorkflows(ctx, WorkflowFilter{OrderBy: "id", Limit: 10})
 				if !errors.Is(err, ErrListOrderUnsupported) {
