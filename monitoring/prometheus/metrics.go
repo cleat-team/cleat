@@ -76,6 +76,7 @@ type Metrics struct {
 	replayFailures               metric.Int64Counter
 	residentParks                metric.Int64Counter
 	residentRefusals             metric.Int64Counter
+	stateVersionWaiterRefusals   metric.Int64Counter
 	residentEvictions            metric.Int64Counter
 	residentRechecks             metric.Int64Counter
 	replayShortHistories         metric.Int64Counter
@@ -113,6 +114,7 @@ type Metrics struct {
 	httpRequests           metric.Int64Counter
 
 	// --- UpDownCounters (Int64UpDownCounter) ---
+	stateVersionWaitersInFlight    metric.Int64UpDownCounter
 	workflowsActive                metric.Int64UpDownCounter
 	residentRuns                   metric.Int64UpDownCounter
 	residentMemoryBudget           metric.Int64UpDownCounter
@@ -324,6 +326,15 @@ func New(cfg Config) (*Metrics, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cleat_resident_refusals_total: %w", err)
 	}
+
+	m.stateVersionWaiterRefusals, err = meter.Int64Counter(
+		"cleat_state_version_waiter_refusals_total",
+		metric.WithDescription("Total min_state_version waits refused with HTTP 429 state_version_waiters_exceeded on this worker"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_state_version_waiter_refusals_total: %w", err)
+	}
+	m.stateVersionWaiterRefusals.Add(context.Background(), 0, metric.WithAttributes(m.defaultAttrs...))
 
 	m.residentEvictions, err = meter.Int64Counter(
 		"cleat_resident_evictions_total",
@@ -597,6 +608,15 @@ func New(cfg Config) (*Metrics, error) {
 	}
 
 	// --- Initialise UpDownCounters ---
+
+	m.stateVersionWaitersInFlight, err = meter.Int64UpDownCounter(
+		"cleat_state_version_waiters_in_flight",
+		metric.WithDescription("Current min_state_version waits holding a slot on this worker"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_state_version_waiters_in_flight: %w", err)
+	}
+	m.AddStateVersionWaitersInFlight(context.Background(), 0)
 
 	m.residentRuns, err = meter.Int64UpDownCounter(
 		"cleat_resident_runs",
@@ -1206,6 +1226,16 @@ func (m *Metrics) RecordResidentPark(ctx context.Context, kind, outcome string) 
 func (m *Metrics) RecordResidentRefusal(ctx context.Context, kind, reason string) {
 	attrs := m.mergeAttrs(attribute.String("kind", kind), attribute.String("reason", reason))
 	m.residentRefusals.Add(ctx, 1, metric.WithAttributes(attrs...))
+}
+
+// RecordStateVersionWaiterRefusal counts a min_state_version wait refused at the worker's waiter cap.
+func (m *Metrics) RecordStateVersionWaiterRefusal(ctx context.Context) {
+	m.stateVersionWaiterRefusals.Add(ctx, 1, metric.WithAttributes(m.defaultAttrs...))
+}
+
+// AddStateVersionWaitersInFlight tracks slot acquisition and release for min_state_version waits.
+func (m *Metrics) AddStateVersionWaitersInFlight(ctx context.Context, delta int64) {
+	m.stateVersionWaitersInFlight.Add(ctx, delta, metric.WithAttributes(m.defaultAttrs...))
 }
 
 // RecordResidentRecheck counts one store read a held store-driven wait (a signal or a promise) made to see whether what it waits for had arrived. It is the visible cost of holding such a wait.

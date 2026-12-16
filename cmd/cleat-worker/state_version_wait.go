@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/monitoring/prometheus"
 )
 
 // cleat#4552. `min_state_version=<n>` on GET /api/workflows/:id and on GET /api/workflows/:id/query makes the worker wait until the run's published state is at least
@@ -107,8 +108,16 @@ func (s *apiServer) awaitStateVersion(w http.ResponseWriter, r *http.Request, st
 	if s.stateVersionWaiterCap > 0 {
 		limit = int64(s.stateVersionWaiterCap)
 	}
+	var metrics *prometheus.Metrics
+	if s.worker != nil {
+		metrics = s.worker.Metrics
+	}
+	metricsCtx := context.Background()
 	if s.stateVersionWaiters.Add(1) > limit {
 		s.stateVersionWaiters.Add(-1)
+		if metrics != nil {
+			metrics.RecordStateVersionWaiterRefusal(metricsCtx)
+		}
 		w.Header().Set("Retry-After", "1")
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]any{
 			"error":  "this worker is already holding as many min_state_version waits as it allows; ask again shortly",
@@ -116,7 +125,16 @@ func (s *apiServer) awaitStateVersion(w http.ResponseWriter, r *http.Request, st
 		})
 		return 0, false, false
 	}
-	defer s.stateVersionWaiters.Add(-1)
+	if metrics != nil {
+		metrics.AddStateVersionWaitersInFlight(metricsCtx, 1)
+	}
+	defer func() {
+		// Remove this wait's contribution before another request can take its slot.
+		if metrics != nil {
+			metrics.AddStateVersionWaitersInFlight(metricsCtx, -1)
+		}
+		s.stateVersionWaiters.Add(-1)
+	}()
 
 	start := time.Now()
 	deadline := time.NewTimer(wait)
