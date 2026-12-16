@@ -1,0 +1,1 @@
+test-go/commands	1	^TestADirectDeployPersistsFieldsAndPreservesConflictsOnMySQL$	cleat#4878 S6. The command shards provide PostgreSQL only. The PostgreSQL-only selector pass measured this skip. The test passes with its own DSN and is selected by Tier 1 rest shard 6/8.
