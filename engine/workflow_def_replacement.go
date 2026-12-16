@@ -298,17 +298,15 @@ func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenant
 func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef, keys []string) error {
 	var same bool
 	var raw []byte
-	columns := ""
+	query := `SELECT COALESCE(wasm_bytes = ?, 0) FROM workflow_defs
+		WHERE tenant_id = ? AND name = ? AND version = ? FOR UPDATE`
 	dest := []any{&same}
 	if keys != nil {
-		columns = ", sortable_state_keys"
+		query = `SELECT COALESCE(wasm_bytes = ?, 0), sortable_state_keys FROM workflow_defs
+			WHERE tenant_id = ? AND name = ? AND version = ? FOR UPDATE`
 		dest = append(dest, &raw)
 	}
-	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(wasm_bytes = ?, 0)`+columns+` FROM workflow_defs
-		WHERE tenant_id = ? AND name = ? AND version = ?
-		FOR UPDATE
-	`, def.WASMBytes, s.tenantID, def.Name, def.Version).Scan(dest...)
+	err := tx.QueryRowContext(ctx, query, def.WASMBytes, s.tenantID, def.Name, def.Version).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

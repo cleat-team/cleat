@@ -54,8 +54,8 @@ func (s *MySQLStore) checkStoredSortableStateKeys(ctx context.Context, tx *sql.T
 func (s *MySQLStore) workflowDefSortableStateKeys(ctx context.Context, name string, version int) ([]string, error) {
 	var present bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.COLUMNS
-		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'workflow_defs'
-		  AND COLUMN_NAME = 'sortable_state_keys')`).Scan(&present)
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
+		  AND COLUMN_NAME = 'sortable_state_keys')`, "workflow_defs").Scan(&present)
 	if err != nil || !present {
 		return nil, err
 	}
