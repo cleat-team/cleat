@@ -43,6 +43,9 @@ func startRestoreCluster(t *testing.T, suffix string) *restoreCluster {
 		}
 	}
 	name := fmt.Sprintf("cleat-cleat-4553-s3c-restore-test-%d-%d-%s", os.Getpid(), time.Now().UnixNano(), suffix)
+	if session := os.Getenv("CLEW_SESSION"); session != "" {
+		name += "-" + session
+	}
 	t.Cleanup(func() {
 		if out, err := exec.Command("docker", "rm", "-f", "-v", name).CombinedOutput(); err != nil {
 			t.Errorf("remove %s: %v: %s", name, err, out)

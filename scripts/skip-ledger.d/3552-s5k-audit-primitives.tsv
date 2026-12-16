@@ -1,0 +1,1 @@
+test-go/plugins	1	^TestCheckedDropAuditPrimitives/mssql$	The SQL Server audit pin and writer wait require CLEAT_TEST_MSSQL. The PostgreSQL arm runs with CLEAT_TEST_DB or CLEAT_TEST_POSTGRES. Both arms run in multi-db/plugins.
