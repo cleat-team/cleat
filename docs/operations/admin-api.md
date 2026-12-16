@@ -52,6 +52,8 @@ now live in the inventory in `routes.go` and `routes_core.go`.
 | Tenant-named instance actions | **Tenant-scoped.** An operator can act across tenants as described [below](#acting-on-another-tenant). |
 | Tenant creation | **Operator credential only.** A tenant key gets `403`. Creation returns `409` on a worker whose connection is exempt from row-level security. See [the startup check](../explanation/postgresql-schema.md#the-startup-check). |
 | Provisioning confirmation | **Operator credential only.** The caller must be the principal that created the tenant. |
+| Read tenant quota (`GET`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
+| Create or replace tenant quota (`PUT`) | **Admin** for any tenant. **Provision** for a tenant its principal created. Tenant keys get `403`. |
 | Recovery key | **Admin-scoped operator key only.** A provision-scoped key or tenant key gets `403`. The tenant must have no live key. |
 
 The id-only tenant-scoped routes are checked by `callerOwnsTarget` before anything runs, and answer 404 (never
@@ -355,6 +357,54 @@ carries no secret, so it does not hand the creator the key.
 HTTP by a credential that can be stolen, which is why it is admin-scoped, why the tenant must hold no live key, and
 why every use is attributed to the operator and recorded, with a reason, where the tenant can read it. PostgreSQL
 and SQL Server only, like the rest of tenant provisioning.
+
+## Managing tenant quotas
+
+`GET /api/admin/tenants/{tenant}/quotas/{resource}` reads the quota.
+`PUT /api/admin/tenants/{tenant}/quotas/{resource}` creates or replaces the complete quota.
+Use a lowercase hyphenated UUID and a resource matching
+`^[a-z0-9](?:[a-z0-9_-]{0,253}[a-z0-9])?$`, such as `workflow_starts`.
+Use the literal path without percent encoding or a trailing slash.
+
+Both methods return `200` with an opaque strong `ETag`, `Cache-Control: no-store`, and the complete JSON row.
+
+```json
+{"limit_count":1000,"window_seconds":3600,"enforce":true}
+```
+
+PUT requires all three fields. Use a positive signed 64-bit integer for
+`limit_count`, a positive signed 32-bit integer for `window_seconds`, and
+a boolean for `enforce`.
+
+- Send `If-None-Match: *` to create a row.
+- Send `If-Match` with the exact ETag from GET or PUT to replace that revision.
+- After an ambiguous PUT, read the quota and compare it with what you sent. If
+  the row differs, use the newly read precondition to deliberately reapply the
+  change. Each successful PUT advances the tag, including identical replacements.
+
+| Status | Meaning |
+|---|---|
+| `400` | A matched route has an invalid UUID, or the PUT body is malformed or incomplete. |
+| `403` | A tenant key, or a provision key addressing a path outside its scope. |
+| `404` | Tenant unknown or outside the caller's creator scope, quota absent on GET, or unmatched path or method. |
+| `412` | Create found an existing row, or replacement found an absent row or a different revision. |
+| `413` | PUT body exceeds `--max-body-size`. |
+| `428` | PUT needs exactly one supported precondition. Lists, weak tags, duplicate headers, and `If-Match: *` are refused. |
+| `501` | The worker is sharded or its quota capability is unavailable. |
+| `503` | A transient quota store failure. See `Retry-After`. |
+
+The creator comparison uses the same principal as suspend. Missing tenants,
+tenants created offline, and tenants created by another principal all return
+the same `404 {"error":"not found"}` to a provision key. On MySQL the tenant
+registry has no creator field. An admin key can manage the default tenant's
+quota, while provision keys receive the concealed 404.
+
+`cleatctl quota set` accepts resource names outside the HTTP spelling. On a
+case-insensitive collation, such a row can block an HTTP create with `412`.
+Use the canonical spelling for rows that HTTP clients manage. Direct SQL
+writers and older CLI versions must advance `updated_at` on every change for
+ETag preconditions to detect their writes. Keep the quota table co-located with
+tenant data for [complete tenant deletion](#dropping-a-tenant).
 
 ## Suspending and resuming a tenant
 

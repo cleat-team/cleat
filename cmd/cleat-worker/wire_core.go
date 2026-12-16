@@ -757,6 +757,12 @@ func applyConstructedCoreSlots() {
 		}
 	}
 
+	for _, op := range adminTenantsSubtreeRoute.ops {
+		if op.template == adminQuotaTemplate {
+			fillQuotaWireSlots(op)
+		}
+	}
+
 	// The seven tenant lifecycle tails.
 	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/confirm", map[string]any{
 		"2XX": jsonBodyResponse("The provisional key was made permanent.",
@@ -784,4 +790,43 @@ func applyConstructedCoreSlots() {
 		"2XX": jsonBodyResponse("The tenant was dropped, and here is where its audit chains ended.",
 			refSchema("DropTenantReplyWire"), nil),
 	}, nil)
+}
+
+func fillQuotaWireSlots(op *apiOperation) {
+	schema := map[string]any{
+		"type":                 "object",
+		"required":             []string{"limit_count", "window_seconds", "enforce"},
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"limit_count":    map[string]any{"type": "integer", "format": "int64", "minimum": 1, "maximum": int64(1<<63 - 1)},
+			"window_seconds": map[string]any{"type": "integer", "format": "int32", "minimum": 1, "maximum": 1<<31 - 1},
+			"enforce":        map[string]any{"type": "boolean"},
+		},
+	}
+	op.responses = map[string]any{
+		"2XX": jsonBodyResponse("The current quota.", schema, map[string]any{
+			"ETag":          map[string]any{"description": "Opaque strong revision tag.", "schema": map[string]any{"type": "string"}},
+			"Cache-Control": map[string]any{"schema": map[string]any{"type": "string", "const": "no-store"}},
+		}),
+		"400": statusOnlyResponse("Invalid UUID or request body."),
+		"403": statusOnlyResponse("Operator scope or credential refused."),
+		"404": statusOnlyResponse("Tenant or quota not found."),
+		"500": statusOnlyResponse("The quota store failed."),
+		"501": statusOnlyResponse("The quota capability is unavailable."),
+		"503": statusOnlyResponse("The quota store is temporarily unavailable."),
+	}
+	if op.method == "PUT" {
+		op.parameters = []apiParameter{
+			{name: "If-None-Match", in: "header", typ: "string"},
+			{name: "If-Match", in: "header", typ: "string"},
+		}
+		op.requestBody = map[string]any{
+			"required":    true,
+			"description": "Supply If-None-Match: * to create or one strong If-Match tag to replace.",
+			"content":     map[string]any{"application/json": map[string]any{"schema": schema}},
+		}
+		op.responses["412"] = statusOnlyResponse("The quota precondition failed.")
+		op.responses["413"] = statusOnlyResponse("The body exceeds --max-body-size.")
+		op.responses["428"] = statusOnlyResponse("A supported quota precondition is required.")
+	}
 }

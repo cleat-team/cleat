@@ -1,0 +1,1 @@
+test-go/commands	2	^TestATenantQuotaIsConditionallyManaged/(mysql|mssql)$	cleat#3552 S6 quota HTTP and storage integration. The commands job supplies only PostgreSQL.

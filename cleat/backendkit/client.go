@@ -785,18 +785,23 @@ func (c *Client) PluginRoute(ctx context.Context, method, path string, body, out
 // names the call in an error, so a failed tenant create does not read as a failed plugin route; the error
 // underneath is unchanged, so errors.As still finds the *UpstreamStatusError.
 func (c *Client) doJSON(ctx context.Context, what, method, path string, headers http.Header, body, out any) error {
+	_, err := c.doJSONWithHeaders(ctx, what, method, path, headers, body, out)
+	return err
+}
+
+func (c *Client) doJSONWithHeaders(ctx context.Context, what, method, path string, headers http.Header, body, out any) (http.Header, error) {
 	var reqBody io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("marshal request body: %w", err)
+			return nil, fmt.Errorf("marshal request body: %w", err)
 		}
 		reqBody = bytes.NewReader(b)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reqBody)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return nil, fmt.Errorf("create request: %w", err)
 	}
 	for name, values := range headers {
 		for _, value := range values {
@@ -809,7 +814,7 @@ func (c *Client) doJSON(ctx context.Context, what, method, path string, headers 
 
 	resp, err := c.doRequest(req)
 	if err != nil {
-		return fmt.Errorf("%s %s %s: %w", what, method, path, err)
+		return nil, fmt.Errorf("%s %s %s: %w", what, method, path, err)
 	}
 	defer resp.Body.Close()
 
@@ -817,12 +822,12 @@ func (c *Client) doJSON(ctx context.Context, what, method, path string, headers 
 		// Drain, so the connection can be reused rather than torn down by the
 		// client on a body nobody read.
 		_, _ = io.Copy(io.Discard, resp.Body)
-		return nil
+		return resp.Header, nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("decode %s %s response: %w", method, path, err)
+		return nil, fmt.Errorf("decode %s %s response: %w", method, path, err)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 // Health reports whether the worker is ready to serve: GET /readyz answers 200 (its database answered

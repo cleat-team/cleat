@@ -132,12 +132,7 @@ type apiOperation struct {
 	admin         bool
 	dynamicFamily bool // POST /api/workflows/{name}/start: rendered per definition
 
-	// Doc metadata. parameters is a typed struct rather than []map[string]any
-	// so the document's path/query parameters have a typed source.
-	//
-	// requestBody and responses are READ by operationObject, so they carry no
-	// deadcode-baseline grant. parameters and security are still unread and
-	// remain granted in scripts/deadcode-baseline.txt until a child fills them.
+	// Doc metadata. Parameter fields feed the OpenAPI operation object.
 	tags        []string
 	summary     string
 	parameters  []apiParameter
@@ -146,9 +141,9 @@ type apiOperation struct {
 	responses   map[string]any
 }
 
-// apiParameter is one OpenAPI path or query parameter.
+// apiParameter is one OpenAPI path, query or header parameter.
 type apiParameter struct {
-	name, in, typ string // in: "path" | "query"; typ: the OpenAPI scalar type
+	name, in, typ string // in: "path" | "query" | "header"; typ: the OpenAPI scalar type
 	required      bool
 }
 

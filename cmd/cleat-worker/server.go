@@ -196,6 +196,7 @@ type apiServer struct {
 	// provision (MySQL, which is single-tenant, and a sharded worker), where both routes answer 501.
 	// cleat#3552.
 	provisioner     tenantProvisioner
+	adminQuota      adminQuotaStore
 	tenantIsolation tenantIsolationMode
 	// roleCreate is the dedicated PostgreSQL create/replay capability.
 	roleCreate tenantRoleCreate
