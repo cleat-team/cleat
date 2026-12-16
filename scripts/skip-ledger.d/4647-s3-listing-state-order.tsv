@@ -5,5 +5,3 @@ multi-db/mysql	1	^TestStateOrderSharded$	The sharded collation and cursor fixtur
 multi-db/mssql	1	^TestStateOrderSharded$	The sharded collation and cursor fixture requires PostgreSQL.
 multi-db/mysql	4	^TestStateOrderStatementRaces/(refill|reselect|exhausted|seal_during_reselection)$	The statement-boundary fixtures use PostgreSQL.
 multi-db/mssql	4	^TestStateOrderStatementRaces/(refill|reselect|exhausted|seal_during_reselection)$	The statement-boundary fixtures use PostgreSQL.
-multi-db/mysql	1	^TestStateOrderMixedWorkerMarker$	The mixed-worker encryption marker test requires PostgreSQL.
-multi-db/mssql	1	^TestStateOrderMixedWorkerMarker$	The mixed-worker encryption marker test requires PostgreSQL.
