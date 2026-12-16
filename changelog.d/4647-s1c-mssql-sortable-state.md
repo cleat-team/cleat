@@ -1,1 +1,4 @@
-SQL Server migration 046 enables immutable sortable state key declarations and maintains their byte projections as workflow state is published.
+---
+section: added
+---
+- **SQL Server workflow versions can declare immutable sortable state keys (cleat#4647).** Migration 046 maintains their byte projections as workflows publish state.
