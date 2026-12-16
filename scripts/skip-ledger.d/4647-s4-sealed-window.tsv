@@ -1,0 +1,2 @@
+multi-db/mysql	2	^TestOrdered(SealedStateWindow|StateWindowNativeIDParity)$	The sealed window and native ID ordering fixtures require PostgreSQL.
+multi-db/mssql	2	^TestOrdered(SealedStateWindow|StateWindowNativeIDParity)$	The sealed window and native ID ordering fixtures require PostgreSQL.

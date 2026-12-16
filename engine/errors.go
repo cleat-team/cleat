@@ -90,11 +90,9 @@ var ErrListOrderUnsupported = errors.New("order_by must be created_at or a suppo
 // already skipped them.
 var ErrListCursorWithOffset = errors.New("a cursor and an offset cannot be combined: use one to page")
 
-// ErrQueryStateWindowOrder is returned by a sealed deployment's window search for an oldest-first order or a
-// cursor. The window is the N most recent runs, searched in Go and paged by offset over what matched, so "after
-// this position" and "oldest first" have no meaning that would not be about the window and not the tenant's runs.
+// ErrQueryStateWindowOrder is returned for a cursor or an ascending created-at order on the window.
 var ErrQueryStateWindowOrder = errors.New(
-	"a published-state search over sealed payloads answers newest first and pages by offset: direction=asc and cursor are not available with it")
+	"a published-state search over sealed payloads pages by offset and orders by created_at newest first; direction=asc requires order_by=state.<key>")
 
 // ErrQueryStateFilterEmptySet is returned for a state_in or state_not_in set with no value. HTTP cannot produce
 // one (a repeated parameter has at least one), but a Go caller building a set from a list can, and "in the empty
