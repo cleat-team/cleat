@@ -156,6 +156,13 @@ func TestMySQLSortableStateCurrentReads(t *testing.T) {
 	if _, err := db.Exec(`UPDATE workflow_instances SET query_state = '{"rank":"before-clear"}' WHERE id = 'before-snapshot'`); err != nil {
 		t.Fatal(err)
 	}
+	const publishedProjection = `SELECT COUNT(*) FROM workflow_state_sort WHERE run_id = 'before-snapshot' AND state_key = 'rank'`
+	if err := db.QueryRow(publishedProjection).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("committed publish: %d rows, %v", count, err)
+	}
+	if err := tx.QueryRow(publishedProjection).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("repeatable-read snapshot after publish: %d rows, %v", count, err)
+	}
 	start("after-snapshot")
 	if _, err := tx.Exec(`UPDATE workflow_instances SET query_state = '{}' WHERE id = 'before-snapshot'`); err != nil {
 		t.Fatal(err)
@@ -167,11 +174,14 @@ func TestMySQLSortableStateCurrentReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id, value string
-	if err := db.QueryRow(`SELECT COUNT(*) FROM workflow_state_sort`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("expected exactly one row after reconcile: %d, %v", count, err)
+	if err := db.QueryRow(publishedProjection).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("reconcile left %d stale rows for before-snapshot/rank: %v", count, err)
 	}
 	if err := db.QueryRow(`SELECT run_id, sort_bytes FROM workflow_state_sort`).Scan(&id, &value); err != nil || id != "after-snapshot" || value != "current" {
 		t.Fatalf("after-snapshot projection = %q/%q: %v", id, value, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM workflow_state_sort`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected exactly one row after reconcile: %d, %v", count, err)
 	}
 }
 

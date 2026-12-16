@@ -175,7 +175,11 @@ version's existing declaration. An explicit `[]` declares the empty set.
 Changing a version's declaration returns HTTP 409, so deploy a new version
 to correct a declaration. The PostgreSQL owner can drop and re-create the
 immutability trigger in a maintenance transaction outside the supported
-deployment API.
+deployment API. On MySQL an in-place correction requires the schema owner
+(the migration account with `TRIGGER` privilege) to drop and re-create
+the declaration trigger during a maintenance window with writers stopped.
+MySQL commits trigger DDL implicitly, so this cannot be done in one
+transaction. This procedure is outside the supported deployment API.
 
 Both HTTP 201 and HTTP 200 deploy replies carry the stored set in byte order,
 with `[]` for an empty set. During a rolling upgrade, compare the echoed set
