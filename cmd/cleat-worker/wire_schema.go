@@ -322,6 +322,11 @@ func schemaForType(t reflect.Type, mode requiredness, names map[reflect.Type]str
 	if t == timeType {
 		return map[string]any{"type": "string", "format": "date-time"}
 	}
+	if t == reflect.TypeFor[sortableStateKeyList]() {
+		// The request's decoder rejects null. Both deploy replies always send
+		// the stored list, using an empty array for an empty declaration.
+		return sliceOrArraySchema(t.Elem(), mode, names, visiting)
+	}
 	if t == rawMessageType {
 		// Before the slice arm: its underlying kind is []byte, which would
 		// otherwise emit base64.

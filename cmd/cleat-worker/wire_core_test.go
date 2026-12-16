@@ -415,8 +415,8 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"LibraryInstallsReplyWire":  {"installs"},
 		"LibraryBundlesReplyWire":   {"bundles"},
 		"ScheduleCreateReplyWire":   {"idempotent_replay", "status"},
-		"CreateDefinitionReplyWire": {"capability_check", "created", "name", "plugin_deps", "version"},
-		"UnchangedReplyWire":        {"capability_check", "name", "source_digest", "status", "version"},
+		"CreateDefinitionReplyWire": {"capability_check", "created", "name", "plugin_deps", "sortable_state_keys", "version"},
+		"UnchangedReplyWire":        {"capability_check", "name", "source_digest", "status", "sortable_state_keys", "version"},
 		"CapabilityCheckWire":       {"reason", "status"},
 
 		// The components over a type that IS the served wire shape. A tag
@@ -435,7 +435,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		// field -- which the required-list table cannot see -- reds here. The
 		// concrete handler test that pins each one's meaning is named in the PR
 		// body's per-extraction table.
-		"CreateDefRequest":         {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "name", "plugin_deps", "task_queue", "version", "wasm_bytes_base64"},
+		"CreateDefRequest":         {"allow_missing_capabilities", "allow_missing_plugins", "entry_point_schemas", "entry_points", "max_history_length", "name", "plugin_deps", "sortable_state_keys", "task_queue", "version", "wasm_bytes_base64"},
 		"ScheduleCreateRequest":    {"catch_up_limit", "cron", "def_name", "entry_point", "input", "misfire_policy", "name", "overlap_policy", "timezone"},
 		"RetentionSweepRequest":    {"dry_run", "older_than"},
 		"ConfirmTenantRequest":     {"key_id"},
@@ -484,8 +484,8 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"LibraryInstallsReplyWire":  {"installs"},
 		"LibraryBundlesReplyWire":   {"bundles"},
 		"ScheduleCreateReplyWire":   {"idempotent_replay", "status"},
-		"CreateDefinitionReplyWire": {"created", "name", "plugin_deps", "version"},
-		"UnchangedReplyWire":        {"name", "status", "version"},
+		"CreateDefinitionReplyWire": {"created", "name", "plugin_deps", "sortable_state_keys", "version"},
+		"UnchangedReplyWire":        {"name", "status", "sortable_state_keys", "version"},
 		"CapabilityCheckWire":       {"reason", "status"},
 	}
 
@@ -549,6 +549,9 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		// The create-definition request's optional properties (cleat#4878 S2), pinned as
 		// literals. entry_point_schemas has no inner "required": the handler accepts an
 		// entry with no params or result.
+		{"CreateDefRequest", "sortable_state_keys", map[string]any{"type": "array", "items": map[string]any{"type": "string"}}},
+		{"CreateDefinitionReplyWire", "sortable_state_keys", map[string]any{"type": "array", "items": map[string]any{"type": "string"}}},
+		{"UnchangedReplyWire", "sortable_state_keys", map[string]any{"type": "array", "items": map[string]any{"type": "string"}}},
 		{"CreateDefRequest", "task_queue", map[string]any{"type": "string"}},
 		{"CreateDefRequest", "max_history_length", map[string]any{"type": "integer"}},
 		{"CreateDefRequest", "entry_point_schemas", map[string]any{

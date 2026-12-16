@@ -4,7 +4,6 @@ auth/operator_store_test.go	008_operator_api_keys.sql
 auth/tenant_store.go	migration 061
 auth/tenant_store.go	migration 105
 auth/tenant_store.go	migrations/mysql/104
-auth/tenant_store.go	migrations/postgres/031
 auth/tenant_store.go	migrations/postgres/105
 cmd/cleat-worker/a_migration_is_a_deploy_step_test.go	migration 103
 cmd/cleat-worker/a_plugin_start_workflow_is_tenant_scoped_test.go	migration 103

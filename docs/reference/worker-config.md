@@ -862,12 +862,22 @@ starts with `--encrypt-sensitive-payloads` and a key ring configured
 (`payload_encryption_ever_enabled`, defined in the baseline schema), and every worker started
 without one checks that marker before doing anything else.
 
-The marker is insert-only -- nothing in this release clears it. A deployment
-that enabled this flag and later wants to run keyless again has no supported
-path back short of operating on `payload_encryption_ever_enabled` directly,
-and should not do so without first confirming (e.g. via
-`cleatctl reseal-payloads`'s own accounting) that no sealed row remains
-anywhere a keyless worker could read.
+The application role can read and insert the marker. Only the table owner can
+reset it, and resetting it is outside the supported configuration surface.
+Inserting it clears the PostgreSQL sortable-state projection in the same
+transaction. Subsequent publishes keep that projection empty. If the owner
+resets the marker directly, projection resumes for new writes only.
+
+### PostgreSQL transaction isolation for sortable state
+
+The worker checks `default_transaction_isolation` on its own PostgreSQL
+connection at startup. If the setting is `repeatable read` or `serializable`,
+the worker starts and logs one warning about unpinned writes failing with
+SQLSTATE `55000`. Deploys declaring a non-empty `sortable_state_keys` set
+return HTTP 400 when their connection uses one of those defaults. The worker
+runs its query-state writers at READ COMMITTED. The projection trigger checks
+the actual writer transaction, including an older worker, an operator session,
+or another role with its own isolation override.
 
 ---
 

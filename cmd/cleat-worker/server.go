@@ -62,10 +62,26 @@ type fetchRequest struct {
 	Body    string            `json:"body"`
 }
 
+type sortableStateKeyList []string
+
+func (keys *sortableStateKeyList) UnmarshalJSON(data []byte) error {
+	var values []string
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	if values == nil {
+		return fmt.Errorf("%w: expected an array", engine.ErrSortableStateKeysInvalid)
+	}
+	canonical, err := engine.CanonicalSortableStateKeys(values)
+	*keys = canonical
+	return err
+}
+
 type createDefRequest struct {
-	Name       string `json:"name" cleat:"required"`
-	Version    int    `json:"version,omitempty"`
-	WASMBase64 string `json:"wasm_bytes_base64" cleat:"required"`
+	SortableStateKeys sortableStateKeyList `json:"sortable_state_keys,omitempty"`
+	Name              string               `json:"name" cleat:"required"`
+	Version           int                  `json:"version,omitempty"`
+	WASMBase64        string               `json:"wasm_bytes_base64" cleat:"required"`
 	// EntryPoints is accepted and ignored: no handler has ever read it (design
 	// deploy-targets.md §3), and #4935 left it in the declared surface, so an older
 	// client that sends it still sends a valid request.
@@ -3499,6 +3515,16 @@ type deployErrorClassification struct {
 // classification cannot log with the request's name/version/error. LogMsg carries the
 // message text so the handler keeps one log line per outcome.
 func classifyDeployError(err error) (deployErrorClassification, bool) {
+	switch {
+	case errors.Is(err, engine.ErrSortableStateKeysInvalid),
+		errors.Is(err, engine.ErrSortableStateKeysUnsupported),
+		errors.Is(err, engine.ErrSortableStateKeysIsolation):
+		return deployErrorClassification{Status: http.StatusBadRequest,
+			Body: map[string]any{"error": err.Error()}, LogMsg: "sortable state keys refused"}, true
+	case errors.Is(err, engine.ErrSortableStateKeysImmutable):
+		return deployErrorClassification{Status: http.StatusConflict,
+			Body: map[string]any{"error": err.Error()}, LogMsg: "sortable state keys conflict"}, true
+	}
 	var unchanged *engine.WorkflowDefUnchangedError
 	if errors.As(err, &unchanged) {
 		body := map[string]any{
@@ -3729,6 +3755,7 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		TaskQueue:         req.TaskQueue,
 		MaxHistoryLength:  req.MaxHistoryLength,
 		EntryPointSchemas: req.EntryPointSchemas,
+		SortableStateKeys: req.SortableStateKeys,
 	}
 
 	if err := st.DeployWorkflowDef(ctx, def); err != nil {
@@ -3743,6 +3770,12 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		// is exhaustive over them, so none falls into the 500 path below.
 		if c, ok := classifyDeployError(err); ok {
 			if c.Status == http.StatusOK {
+				keys, lookupErr := engine.WorkflowDefSortableStateKeys(ctx, st, def.Name, def.Version)
+				if lookupErr != nil {
+					s.writeStoreErrorDuring(w, r, "reading the deployed sortable state keys", lookupErr)
+					return
+				}
+				c.Body["sortable_state_keys"] = keys
 				slog.Info(c.LogMsg, "name", def.Name, "version", def.Version)
 			} else {
 				slog.Warn(c.LogMsg, "name", def.Name, "version", def.Version, "error", err)
@@ -3763,11 +3796,17 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 	// Invalidate WASM cache
 	s.worker.wasmCache.remove(fmt.Sprintf("%s:%d", def.Name, def.Version))
 
+	keys, err := engine.WorkflowDefSortableStateKeys(ctx, st, def.Name, def.Version)
+	if err != nil {
+		s.writeStoreErrorDuring(w, r, "reading the deployed sortable state keys", err)
+		return
+	}
 	body := map[string]any{
-		"name":        def.Name,
-		"version":     def.Version,
-		"plugin_deps": def.PluginDeps,
-		"created":     true,
+		"sortable_state_keys": keys,
+		"name":                def.Name,
+		"version":             def.Version,
+		"plugin_deps":         def.PluginDeps,
+		"created":             true,
 	}
 	if unmeasured != nil {
 		body["capability_check"] = unmeasured

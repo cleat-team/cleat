@@ -144,6 +144,13 @@ code they started on, or pass `--force` to replace the bytes on purpose.
 option). `cleatctl deploy workflow` always assigns the next version, so it cannot
 hit this. cleat#3497.
 
+**Declaring sortable state keys.** On PostgreSQL with migration 031 recorded,
+pass one repeatable `--sortable-state-key <key>` per key to
+`cleatctl deploy workflow`. The command compares the latest binary after
+normalizing its version stamp. A matching binary is skipped when the flag is
+omitted or the declared set matches. A different set deploys the binary as the
+next version with a matching stamp. Existing runs keep their version.
+
 **Python rebuilds, and the source digest.** A Python build is **not** byte-reproducible:
 componentize-py gives a different SHA-256 for every build of unchanged source
 (READ: the five-build measurement, five distinct digests and sizes, in

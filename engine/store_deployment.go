@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 // LoadWASM returns the compiled WASM bytes for a workflow definition. For a definition installed from a
@@ -249,11 +250,20 @@ func (s *PostgresStore) ListVersions(ctx context.Context, defName string) ([]int
 // DeployWorkflowDef inserts or updates a workflow definition.
 
 func (s *PostgresStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) error {
+	keys, err := CanonicalSortableStateKeys(def.SortableStateKeys)
+	if err != nil {
+		return err
+	}
 	tx, err := s.beginTxWithRLS(ctx)
 	if err != nil {
 		return fmt.Errorf("deploy workflow def: begin: %w", err)
 	}
 	defer tx.Rollback()
+	if keys != nil {
+		if err := checkPostgresSortableStateKeysDeploy(ctx, tx, keys); err != nil {
+			return err
+		}
+	}
 
 	// json.Marshal of a nil map returns the four bytes "null", not nil, so the
 	// guard this replaced -- `if pluginDepsJSON == nil` -- could never fire and
@@ -306,7 +316,7 @@ func (s *PostgresStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef)
 
 	// cleat#3497: this tenant's own redeploy of a version with open runs may not
 	// replace its bytes. See engine/workflow_def_replacement.go for the rule.
-	if err := CheckWorkflowDefReplacementPostgres(ctx, tx, tenantID, def.Name, def.Version, def.WASMBytes, def.ReplaceUnderOpenRuns); err != nil {
+	if err := checkWorkflowDefReplacementPostgres(ctx, tx, tenantID, def.Name, def.Version, def.WASMBytes, def.ReplaceUnderOpenRuns, keys); err != nil {
 		return err
 	}
 
@@ -316,9 +326,21 @@ func (s *PostgresStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef)
 	// redeploy of the same version, which is an ordinary upsert.
 	// IMPROVEMENT-PLAN 3.77.
 	queueInsert, queueUpdate := workflowDefTaskQueueParams(def.TaskQueue)
+	insertColumns := ""
+	insertValues := ""
+	args := []any{def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate, def.CarryForwardOnConflict}
+	if keys != nil {
+		insertColumns = ", sortable_state_keys"
+		insertValues = ", $17"
+		var declaration []string
+		if len(keys) > 0 {
+			declaration = keys
+		}
+		args = append(args, pq.Array(declaration))
+	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure, task_queue)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, gc_eligible, tenant_id, max_history_length, entry_point_schemas, input_validation_disabled, exposure, task_queue`+insertColumns+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14`+insertValues+`)
 		ON CONFLICT (tenant_id, name, version) DO UPDATE SET
 			wasm_bytes = EXCLUDED.wasm_bytes,
 			abi_version = EXCLUDED.abi_version,
@@ -331,9 +353,14 @@ func (s *PostgresStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef)
 			input_validation_disabled = CASE WHEN $16::boolean THEN workflow_defs.input_validation_disabled ELSE EXCLUDED.input_validation_disabled END,
 			exposure = CASE WHEN $16::boolean THEN workflow_defs.exposure ELSE EXCLUDED.exposure END,
 			task_queue = COALESCE($15::text, workflow_defs.task_queue)
-	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, pluginDepsJSON, def.DisabledAt, def.GCEligible, tenantID, def.MaxHistoryLength, entryPointSchemasJSON, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate, def.CarryForwardOnConflict)
+	`, args...)
 	if err != nil {
 		return fmt.Errorf("deploy workflow def: %w", err)
+	}
+	if keys != nil {
+		if err := s.checkStoredSortableStateKeys(ctx, tx, def, keys); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -343,12 +370,21 @@ func (s *PostgresStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef)
 // asks it of every shard before it writes any (sharded_store_defs.go). The transaction is read-only
 // in effect and is rolled back.
 func (s *PostgresStore) preflightWorkflowDefReplacement(ctx context.Context, def *WorkflowDef) error {
+	keys, err := CanonicalSortableStateKeys(def.SortableStateKeys)
+	if err != nil {
+		return err
+	}
 	tx, err := s.beginTxWithRLS(ctx)
 	if err != nil {
 		return fmt.Errorf("preflight workflow def replacement: begin: %w", err)
 	}
 	defer tx.Rollback()
-	return CheckWorkflowDefReplacementPostgres(ctx, tx, s.tenantID, def.Name, def.Version, def.WASMBytes, def.ReplaceUnderOpenRuns)
+	if keys != nil {
+		if err := checkPostgresSortableStateKeysDeploy(ctx, tx, keys); err != nil {
+			return err
+		}
+	}
+	return checkWorkflowDefReplacementPostgres(ctx, tx, s.tenantID, def.Name, def.Version, def.WASMBytes, def.ReplaceUnderOpenRuns, keys)
 }
 
 // beginWorkflowDefPurge runs a purge's DELETE on THIS database and keeps the transaction OPEN, so

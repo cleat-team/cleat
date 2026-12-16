@@ -101,6 +101,7 @@ CREATE TABLE workflow_defs (
     exposure TEXT NOT NULL DEFAULT 'auth' CHECK (exposure IN ('public', 'auth', 'internal')),
     input_validation_disabled BOOLEAN NOT NULL DEFAULT false,
     library TEXT,
+    sortable_state_keys TEXT[] COLLATE "C",
     PRIMARY KEY (tenant_id, name, version),
     CHECK ((library IS NULL) <> (wasm_bytes IS NULL)),
     FOREIGN KEY (library, name, version) REFERENCES library.members (library, name, version) ON DELETE RESTRICT

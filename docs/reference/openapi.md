@@ -164,3 +164,25 @@ used above is pinned by `TestOperationIDsAreUniqueAcrossTheDocument`.
 
 See [worker configuration](worker-config.md) for listener and authentication
 flags and [error codes](error-codes.md) for handler errors.
+
+
+### Sortable state key declarations
+
+`POST /api/definitions` accepts an optional `sortable_state_keys` array of
+at most eight distinct keys. Keys are case-sensitive and contain 1 to 64 ASCII
+letters, digits, dots, underscores or hyphens. An omitted field preserves a
+version's existing declaration. An explicit `[]` declares the empty set.
+Changing a version's declaration returns HTTP 409, so deploy a new version
+to correct a declaration. Dropping and re-creating the immutability trigger
+inside one maintenance transaction is an owner-only operation outside the
+supported surface.
+
+Both HTTP 201 and HTTP 200 deploy replies carry the stored set in byte order,
+with `[]` for an empty set. During a rolling upgrade, compare the echoed set
+with the requested set. An older worker's reply omits the field.
+
+Declaring a set requires a PostgreSQL database with migration 031 recorded.
+MySQL and SQL Server return HTTP 400 when the field is present. The worker
+also returns HTTP 400 for a non-empty declaration at an elevated PostgreSQL
+default transaction isolation. Workflow listing still rejects
+`order_by=state.<key>`.

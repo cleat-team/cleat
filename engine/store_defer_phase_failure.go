@@ -33,10 +33,16 @@ func validDeferPhaseFailureStatus(s string) bool {
 }
 
 func (s *PostgresStore) MarkFailureForDeferPhase(ctx context.Context, runID, workerID string, generation int64, f DeferPhaseFailure, newEvents []EventRecord) error {
+	return withPostgresRollbackGuaranteedRetry(ctx, "mark failure for defer phase", postgresTxRetries, postgresTxRetryDelay, func() error {
+		return s.markFailureForDeferPhaseOnce(ctx, runID, workerID, generation, f, newEvents)
+	})
+}
+
+func (s *PostgresStore) markFailureForDeferPhaseOnce(ctx context.Context, runID, workerID string, generation int64, f DeferPhaseFailure, newEvents []EventRecord) error {
 	if !validDeferPhaseFailureStatus(f.Status) {
 		return fmt.Errorf("mark failure for defer phase: status %q is not an outcome this can record", f.Status)
 	}
-	tx, err := s.beginTxWithRLS(ctx)
+	tx, err := s.beginReadCommittedTxWithRLS(ctx)
 	if err != nil {
 		return fmt.Errorf("mark failure for defer phase: begin: %w", err)
 	}

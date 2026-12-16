@@ -2235,6 +2235,11 @@ func main() {
 	}
 
 	reportChangeFeedOnShards(ctx, logger, workerID, shardMigrationTargets)
+	if len(shardMigrationTargets) > 0 {
+		warnSortableStateIsolation(ctx, logger, shardMigrationTargets)
+	} else if *driver == "postgres" {
+		warnSortableStateIsolation(ctx, logger, []shardMigrationTarget{{db: db}})
+	}
 
 	// cleat#2324: now that the schema is current (migrated or verified
 	// above), ask whether this database has ever had payload encryption

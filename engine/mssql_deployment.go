@@ -428,6 +428,9 @@ func (s *MSSQLStore) GetWorkflowByID(ctx context.Context, id string) (*WorkflowI
 
 // DeployWorkflowDef inserts or updates a workflow definition.
 func (s *MSSQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) error {
+	if def.SortableStateKeys != nil {
+		return ErrSortableStateKeysUnsupported
+	}
 	// json.Marshal of a nil map returns the four bytes "null", not nil, so the
 	// guard this replaced -- `if pluginDepsJSON == nil` -- could never fire and
 	// every workflow that declares no plugin dependencies stored the literal

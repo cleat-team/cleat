@@ -246,11 +246,9 @@ func createAPIKeyStmt(dialect string) (stmt string, needsKeyID bool) {
 // per-tenant stores. Resolving the key is what TELLS you which tenant's store
 // to open, so a lookup that must already know the tenant is circular.
 //
-// migrations/postgres/031 says this outright about the table, explaining why it
-// carries no RLS policy: it is read "specifically to *determine* the tenant
-// from an API key, before any tenant is known ... authenticating is exactly the
-// step that has not yet established a tenant. This table is correctly unscoped
-// by design, not an accidental gap."
+// PostgreSQL defines admin.tenant_api_keys in migrations/postgres/001_schema.sql
+// without an RLS policy. Authentication reads the table before it has identified
+// a tenant and established the tenant context.
 //
 // On PostgreSQL and SQL Server a tenant-scoped pool reaches the table anyway --
 // one database, isolation by RLS or by session context -- so running the lookup
