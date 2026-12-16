@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cleat-team/cleat/plugin"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -296,6 +297,8 @@ func (t *httpDeployTarget) Deploy(ctx context.Context, req deployRequest) (deplo
 		Transport: transport, Timeout: deployWorkerTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	// The schema check and upload belong to the same deployment trace.
+	ctx = plugin.WithNewTrace(ctx)
 	schema, err := t.exchange(ctx, client, stageWorkerSchema, nil)
 	if err != nil {
 		return deployResult{}, err
@@ -326,6 +329,7 @@ func (t *httpDeployTarget) exchange(ctx context.Context, client *http.Client, st
 		return workerDeployResponse{}, unsupportedDeployOption("invalid worker request URL")
 	}
 	req.Header.Set("Authorization", "Bearer "+t.credential.key)
+	plugin.SetTraceparentFromContext(ctx, req)
 	if method == http.MethodPost {
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))

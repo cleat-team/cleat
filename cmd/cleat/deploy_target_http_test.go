@@ -14,8 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,8 +121,13 @@ func TestDeployWorkerThroughTheBinary(t *testing.T) {
 		}
 	}
 	var gets, posts atomic.Int32
+	var traceMu sync.Mutex
+	var traceparents []string
 	schema := deploySchemaFixture(t, deployFullFields, "")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		traceMu.Lock()
+		traceparents = append(traceparents, r.Header.Get("traceparent"))
+		traceMu.Unlock()
 		if r.Header.Get("Authorization") != "Bearer "+deployTestKey {
 			t.Error("request did not use the expected tenant credential")
 		}
@@ -188,6 +195,25 @@ func TestDeployWorkerThroughTheBinary(t *testing.T) {
 	}
 	if gets.Load() != 4 || posts.Load() != 4 {
 		t.Fatalf("requests: GET %d POST %d", gets.Load(), posts.Load())
+	}
+	traceparentPattern := regexp.MustCompile(`^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$`)
+	traceIDs := make(map[string]bool)
+	traceMu.Lock()
+	headers := append([]string(nil), traceparents...)
+	traceMu.Unlock()
+	if len(headers) != 8 {
+		t.Fatalf("received %d request headers, want 8", len(headers))
+	}
+	for i := 0; i < len(headers); i += 2 {
+		schemaTrace := traceparentPattern.FindStringSubmatch(headers[i])
+		uploadTrace := traceparentPattern.FindStringSubmatch(headers[i+1])
+		if schemaTrace == nil || uploadTrace == nil || schemaTrace[1] != uploadTrace[1] || schemaTrace[1] == strings.Repeat("0", 32) {
+			t.Fatal("schema check and upload must share a valid trace ID")
+		}
+		if traceIDs[schemaTrace[1]] {
+			t.Fatal("each deployment must originate a separate trace")
+		}
+		traceIDs[schemaTrace[1]] = true
 	}
 
 	previewArgs := append([]string{"deploy", "--worker-url", base, "--dry-run"}, options...)
