@@ -1,1 +1,1 @@
-Ship the incarnation migrations, the checked worker route and store orchestration, the plain DELETE caller changes, documentation and the complete S5k runtime and mutation matrix together.
+Ship the incarnation migrations, the checked worker route and store orchestration, the plain DELETE caller changes, documentation and the complete S5k runtime and mutation matrix together. Estimated work budget is 240 minutes for route and migrations, runtime fixtures, approximately 70 minutes for matrix and setup, and rerun allowance.

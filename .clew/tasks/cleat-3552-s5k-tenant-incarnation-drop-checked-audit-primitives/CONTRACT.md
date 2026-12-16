@@ -18,11 +18,11 @@ Reuse plugins/auditlog/stream_chain_test.go and the existing runtime/owner fixtu
 
 ## Dead-exports lint
 
-Cover InventoryAudit, LockAuditHeads, CountAudit, CheckAuditDeletion and RunBound with root tests and stage the temporary entries in scripts/exported-test-only-baseline.txt until worker-integration provides production callers. Run scripts/check-dead-exports.sh --update on the finished diff after git add of all new Go files (the scan uses git ls-files). Inspect both baseline diffs, preserve each sibling's entries and rerun the guard without --update. In the PR body and adding commit message name the symbols and explain that they are staged for worker-integration, which removes the temporary entries.
+After git add of all new Go files, run scripts/check-dead-exports.sh and stage the baseline entries it reports for this finished diff using --update. The scan uses git ls-files. Inspect both baseline diffs, preserve valid sibling entries and rerun the guard without --update. Keep the exported SQL Server staging helper in the test-only baseline while its callers are tests. In the PR body and adding commit message identify the entries and explain which await production callers in worker-integration.
 
 ## Files
 
-- scripts/deadexports-baseline.txt and scripts/exported-test-only-baseline.txt for this child's staged exports.
+- scripts/deadexports-baseline.txt and scripts/exported-test-only-baseline.txt for guard-reported entries from this child.
 - internal/tenantdrop/audit_*.go and internal/tenantdrop/testutil/
 - plugins/auditlog/ checked-drop drift/writer probe test files only, with temporary chain_store.go mutation restored by content
 - scripts/skip-ledger.d/3552-s5k-audit-primitives*.tsv
