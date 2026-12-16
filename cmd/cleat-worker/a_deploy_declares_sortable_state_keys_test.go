@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -32,13 +31,7 @@ func TestDeploySortableStateKeysOnEveryDialect(t *testing.T) {
 			case testutil.DialectMySQL:
 				store = engine.NewMySQLStore(db)
 			case testutil.DialectMSSQL:
-				factory := engine.NewMSSQLStoreFactory(os.Getenv("CLEAT_TEST_MSSQL"))
-				opened, closer, err := factory.OpenStore(ctx, engine.DefaultTenantUUID, "default")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = closer.Close() })
-				store = opened
+				store = engine.NewMSSQLStore(db)
 			}
 			name := "sort-keys-" + uuid.NewString()
 			artifact, err := wasm.WriteMetadata(bareWASM, &wasm.Metadata{
@@ -76,7 +69,7 @@ func TestDeploySortableStateKeysOnEveryDialect(t *testing.T) {
 			for _, invalid := range []any{nil, "rank", []any{1}, []string{"a", "a"}, []string{"bad/key"}} {
 				post(invalid, true, http.StatusBadRequest, nil)
 			}
-			if dialect != testutil.DialectPostgres {
+			if dialect == testutil.DialectMySQL {
 				post([]string{}, true, http.StatusBadRequest, nil)
 				post([]string{"rank"}, true, http.StatusBadRequest, nil)
 				post(nil, false, http.StatusCreated, []string{})
@@ -97,6 +90,9 @@ func TestDeploySortableStateKeysOnEveryDialect(t *testing.T) {
 			post(nil, false, http.StatusOK, []string{"A", "rank"})
 			post([]string{}, true, http.StatusConflict, nil)
 
+			if dialect != testutil.DialectPostgres {
+				return
+			}
 			db.SetMaxOpenConns(1)
 			if _, err := db.Exec(`SET default_transaction_isolation = 'repeatable read'`); err != nil {
 				t.Fatal(err)

@@ -428,9 +428,16 @@ func (s *MSSQLStore) GetWorkflowByID(ctx context.Context, id string) (*WorkflowI
 
 // DeployWorkflowDef inserts or updates a workflow definition.
 func (s *MSSQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) error {
-	if def.SortableStateKeys != nil {
-		return ErrSortableStateKeysUnsupported
+	keys, err := CanonicalSortableStateKeys(def.SortableStateKeys)
+	if err != nil {
+		return err
 	}
+	return withRollbackGuaranteedRetry(ctx, "deploy workflow def", mssqlTxRetries, mssqlTxRetryDelay, func() error {
+		return s.deployWorkflowDefOnce(ctx, def, keys)
+	})
+}
+
+func (s *MSSQLStore) deployWorkflowDefOnce(ctx context.Context, def *WorkflowDef, keys []string) error {
 	// json.Marshal of a nil map returns the four bytes "null", not nil, so the
 	// guard this replaced -- `if pluginDepsJSON == nil` -- could never fire and
 	// every workflow that declares no plugin dependencies stored the literal
@@ -478,26 +485,23 @@ func (s *MSSQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 	}
 	defer tx.Rollback()
 
+	if keys != nil {
+		if err := checkMSSQLSortableStateKeysDeploy(ctx, tx); err != nil {
+			return atDeployStage(DeployStageReplacementCheck, err)
+		}
+	}
+
 	// cleat#3497: see engine/workflow_def_replacement.go.
-	if err := s.checkWorkflowDefReplacement(ctx, tx, def); err != nil {
+	if err := s.checkWorkflowDefReplacement(ctx, tx, def, keys); err != nil {
 		return atDeployStage(DeployStageReplacementCheck, err)
 	}
 
 	// No ownership check: under (tenant_id, name, version) another tenant's
 	// definition of the same name is a different row. IMPROVEMENT-PLAN 3.77.
 	//
-	// WITH (HOLDLOCK) on the target (cleat#2904/#2915): there is no separate
-	// locked read before this MERGE -- a prior version of this comment
-	// described one, but the function has never had one in the diff that
-	// introduced it (IMPROVEMENT-PLAN 3.12) -- so the lock has to be on the
-	// MERGE itself. Without it, two concurrent deploys of the same brand-new
-	// (tenant_id, name, version) can both evaluate WHEN NOT MATCHED true under
-	// READ COMMITTED, and one raises a duplicate-key error rather than taking
-	// the UPDATE branch. Reachable in the ordinary case: any two processes
-	// deploying a workflow definition under the same new name/version at once
-	// (a CI/CD pipeline retried or doubled, two operators promoting at once).
+	// HOLDLOCK preserves the MERGE's serializable match and insert semantics.
 	queueInsert, queueUpdate := workflowDefTaskQueueParams(def.TaskQueue)
-	_, err = tx.ExecContext(ctx, `
+	const merge = `
 		MERGE workflow_defs WITH (HOLDLOCK) AS target
 		USING (VALUES (@p1, @p2)) AS source(name, version)
 		ON target.tenant_id = @p8 AND target.name = source.name AND target.version = source.version
@@ -512,12 +516,38 @@ func (s *MSSQLStore) DeployWorkflowDef(ctx context.Context, def *WorkflowDef) er
 			entry_point_schemas = @p11,
 			input_validation_disabled = CASE WHEN @p16 = 1 THEN target.input_validation_disabled ELSE @p12 END,
 			exposure = CASE WHEN @p16 = 1 THEN target.exposure ELSE @p13 END,
-			task_queue = COALESCE(@p15, target.task_queue)
+			task_queue = COALESCE(@p15, target.task_queue)`
+	const insert = `
 		WHEN NOT MATCHED THEN INSERT (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, tenant_id, max_history_length, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue)
-		     VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14);
-	`, def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, string(pluginDepsJSON), def.DisabledAt, s.tenantID, def.MaxHistoryLength, def.GCEligible, entryPointSchemasParam, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate, def.CarryForwardOnConflict)
-	if err != nil {
+		     VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14);`
+	const insertWithDeclaration = `
+		WHEN NOT MATCHED THEN INSERT (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, tenant_id, max_history_length, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, sortable_state_keys)
+		     VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14, @p17);`
+	query := merge + insert
+	args := []any{def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, string(pluginDepsJSON), def.DisabledAt, s.tenantID, def.MaxHistoryLength, def.GCEligible, entryPointSchemasParam, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate, def.CarryForwardOnConflict}
+	if keys != nil {
+		query = merge + insertWithDeclaration
+		var declaration any
+		if len(keys) > 0 {
+			raw, err := json.Marshal(keys)
+			if err != nil {
+				return atDeployStage(DeployStageInsert, fmt.Errorf("deploy workflow def: marshal sortable state keys: %w", err))
+			}
+			declaration = string(raw)
+		}
+		args = append(args, declaration)
+	}
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return atDeployStage(DeployStageInsert, fmt.Errorf("deploy workflow def: %w", err))
+	}
+	if keys != nil {
+		stored, err := s.readSortableStateKeys(ctx, tx, def.Name, def.Version)
+		if err != nil {
+			return atDeployStage(DeployStageInsert, err)
+		}
+		if err := checkSortableStateKeysVersion(def.Name, def.Version, stored, keys); err != nil {
+			return atDeployStage(DeployStageInsert, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return atDeployStage(DeployStageCommit, fmt.Errorf("deploy workflow def: commit: %w", err))

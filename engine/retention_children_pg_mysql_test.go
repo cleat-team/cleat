@@ -45,10 +45,10 @@ import (
 	"github.com/cleat-team/cleat/engine/testutil"
 )
 
-// retentionChildTables is every CORE table with a workflow_id column. It is the
-// same six as mssqlRetentionChildTables; event_awaiters and workflow_blob_refs
-// carry one too but belong to plugins/eventtriggers and plugins/blobstore,
-// which own their own migrations and their own cleanup.
+// retentionChildTables lists the core children keyed by workflow_id.
+// SQL Server explicitly deletes workflow_state_sort by run_id. PostgreSQL
+// cascades its projection, and MySQL has no projection yet. The eventtriggers
+// and blobstore plugins own the cleanup of event_awaiters and workflow_blob_refs.
 var retentionChildTables = []string{
 	"event_history",
 	"idempotency_keys",

@@ -4,12 +4,9 @@ package engine
 // row and left every table it owned behind -- measured at 6 of 6, including the
 // whole of event_history.
 //
-// SQL Server declares no foreign keys to workflow_instances (0, against 5 for
-// each of the other dialects), so nothing cascades and DeleteCompletedWorkflows
-// issued a bare DELETE FROM workflow_instances. Deleting the instance row also
-// removes what made those child rows reachable, so they were not merely retained
-// but unreachable AND permanent, while the falling instance count told the
-// operator retention was working.
+// SQL Server declares cascading run foreign keys for several children and
+// performs explicit deletes in retention. The projection test below removes its
+// FK in a private database so it measures the explicit delete independently.
 //
 // TWO PRECONDITIONS ARE LOAD-BEARING HERE, and both of them caught this test
 // lying during development:
@@ -77,14 +74,18 @@ func TestMSSQLRetentionDeletesTheRowsTheWorkflowOwns(t *testing.T) {
 		"concurrency_keys":         {`INSERT INTO concurrency_keys (key_hash, key_text, workflow_id, expires_at, tenant_id) VALUES (HASHBYTES('SHA2_256',@p1), @p1, @p2, DATEADD(hour,1,SYSUTCDATETIME()), @p3)`, []any{key, id, tid}},
 		"workflow_signals":         {`INSERT INTO workflow_signals (workflow_id, signal_name, payload, tenant_id) VALUES (@p1,'sig','{}',@p2)`, []any{id, tid}},
 		"workflow_promises":        {`INSERT INTO workflow_promises (workflow_id, promise_name, promise_id, tenant_id) VALUES (@p1,'pn',@p3,@p2)`, []any{id, tid, "pid-" + uniq}},
+		"workflow_state_sort":      {`INSERT INTO workflow_state_sort (tenant_id, run_id, state_key, sort_bytes) VALUES (@p2,@p1,N'rank',0x61)`, []any{id, tid}},
 		"workflow_update_requests": {`INSERT INTO workflow_update_requests (workflow_id, request_id, update_name, tenant_id, priority, payload, status) VALUES (@p1,'ureq-'+@p1,'upd',@p2,0,'{}','pending')`, []any{id, tid}},
 	}
 
 	countFor := func(table string) int {
 		t.Helper()
 		var n int
-		if err := admin.QueryRowContext(ctx,
-			fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE workflow_id = @p1", table), id).Scan(&n); err != nil {
+		query := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE workflow_id = @p1", table)
+		if table == "workflow_state_sort" {
+			query = "SELECT COUNT(*) FROM workflow_state_sort WHERE run_id = @p1"
+		}
+		if err := admin.QueryRowContext(ctx, query, id).Scan(&n); err != nil {
 			t.Fatalf("count %s: %v", table, err)
 		}
 		return n
@@ -128,9 +129,32 @@ func TestMSSQLRetentionDeletesTheRowsTheWorkflowOwns(t *testing.T) {
 
 	for _, table := range mssqlWorkflowChildTables {
 		if n := countFor(table); n != 0 {
-			t.Errorf("%s kept %d row(s) for a workflow retention deleted. SQL Server has "+
-				"no FK to workflow_instances, so nothing cascades and this table must be "+
-				"deleted explicitly (cleat#1265)", table, n)
+			t.Errorf("%s kept %d row(s) for a workflow retention deleted", table, n)
 		}
 	}
+}
+
+func TestMSSQLSortableStateRetentionExplicitlyDeletesProjection(t *testing.T) {
+	rig := mssqlFeedProducerRig(t, "4647_retention")
+	store := rig.storeFor(rig.tenantA)
+	app := rig.appConn(rig.tenantA)
+	deployMSSQLState(t, store, 1, []string{"rank"})
+	execMSSQLState(t, app, `INSERT INTO dbo.workflow_instances
+		(id, def_name, def_version, tenant_id, status, completed_at, query_state)
+		VALUES (N'completed', N'sortable', 1, @p1, N'done', DATEADD(day, -2, SYSUTCDATETIME()), N'{"rank":"done"}'),
+		       (N'dlq', N'sortable', 1, @p1, N'dead_lettered', DATEADD(day, -2, SYSUTCDATETIME()), N'{"rank":"dlq"}')`, rig.tenantA)
+	requireMSSQLProjection(t, app, "completed", map[string][]byte{"rank": []byte("done")})
+	requireMSSQLProjection(t, app, "dlq", map[string][]byte{"rank": []byte("dlq")})
+	mssqlFeedExec(t, rig.admin, `ALTER TABLE dbo.workflow_state_sort DROP CONSTRAINT fk_workflow_state_sort_run`)
+
+	cutoff := time.Now().Add(-time.Hour)
+	if n, err := store.DeleteCompletedWorkflows(rig.ctx, cutoff); err != nil || n != 1 {
+		t.Fatalf("completed sweep = %d, %v", n, err)
+	}
+	requireMSSQLProjection(t, app, "completed", nil)
+	requireMSSQLProjection(t, app, "dlq", map[string][]byte{"rank": []byte("dlq")})
+	if n, err := store.DeleteDeadLetteredWorkflows(rig.ctx, cutoff); err != nil || n != 1 {
+		t.Fatalf("dead letter sweep = %d, %v", n, err)
+	}
+	requireMSSQLProjection(t, app, "dlq", nil)
 }

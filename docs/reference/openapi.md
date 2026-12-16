@@ -181,8 +181,8 @@ Both HTTP 201 and HTTP 200 deploy replies carry the stored set in byte order,
 with `[]` for an empty set. During a rolling upgrade, compare the echoed set
 with the requested set. An older worker's reply omits the field.
 
-Declaring a set requires a PostgreSQL database with migration 031 recorded.
-MySQL and SQL Server return HTTP 400 when the field is present. The worker
+Declaring a set requires PostgreSQL migration 031 or SQL Server migration 046
+to be recorded. MySQL returns HTTP 400 when the field is present. The worker
 also returns HTTP 400 for a non-empty declaration at an elevated PostgreSQL
 default transaction isolation. Workflow listing still rejects
 `order_by=state.<key>`.
