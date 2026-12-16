@@ -717,8 +717,10 @@ func (s *PostgresStore) scanStateListRow(ctx context.Context, rows *sql.Rows, fi
 	var wf WorkflowInstance
 	var nextWakeAt, createdAt sql.NullTime
 	var assignedTo, errorCode, errorOp, errorMsg, stateRaw sql.NullString
+	var defName sql.NullString
+	var defVersion sql.NullInt32
 	var stateVersion int64
-	dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &wf.Input,
+	dest := []any{&wf.ID, &defName, &defVersion, &wf.Status, &wf.Input,
 		&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &wf.TraceID, &wf.ReclaimCount,
 		&wf.CancellationRequested, &wf.CompletedBy}
 	if filter.IncludeState {
@@ -727,6 +729,7 @@ func (s *PostgresStore) scanStateListRow(ctx context.Context, rows *sql.Rows, fi
 	if err := rows.Scan(dest...); err != nil {
 		return WorkflowInstance{}, fmt.Errorf("scan workflow: %w", err)
 	}
+	wf.DefName, wf.DefVersion = defName.String, int(defVersion.Int32)
 	if filter.IncludeState {
 		wf.StateVersion = &stateVersion
 		// Opened with the store's own key, so a sealing deployment shows the state its caller could read

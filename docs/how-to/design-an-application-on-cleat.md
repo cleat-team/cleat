@@ -44,13 +44,15 @@ the bound. See
 ### Lists
 
 **Rule.** Read a list from the list endpoint with the state operators, and ask for each run's
-state in the same request with `include=state` or `state_keys`. Page with a cursor.
+state in the same request with `include=state` or `state_keys`.
 `order_by=created_at` is the default. Use `order_by=state.<key>` to order runs by a
 published string declared with `--sortable-state-key` on a visible version. Absent values
-sort last in either direction. Use the previous page's `X-Next-Cursor` with the same order,
-filters, and direction. State ordering refuses positive offsets and `redact=true`, and
-requires an unsealed deployment. Sharded PostgreSQL deployments also need explicit ID
-collations and a validated ID constraint.
+sort last in either direction. On unsealed deployments, use the previous page's
+`X-Next-Cursor` with the same order, filters, and direction. Sharded PostgreSQL
+deployments also need explicit ID collations and a validated ID constraint. A worker
+sealing locally on a single PostgreSQL store orders the newest configured window and
+pages with offsets. Use the window headers to check how much it covered. State
+ordering refuses `redact=true`.
 [Ordering and shard setup](find-a-run.md#order-by-a-published-state-key).
 
 **Why.** A list item carries the run's input and, with `include=state`, what it published. Without

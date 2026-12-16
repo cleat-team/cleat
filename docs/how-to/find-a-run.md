@@ -230,13 +230,13 @@ declaration, including one found only on an internal definition, returns HTTP 40
 
 Values compare by their first 512 UTF-8 bytes, with trailing zero bytes removed after
 truncation. Numeric-looking strings sort lexicographically. Use zero padding for numeric
-order. Missing and non-string values, and runs of versions that did not declare the key,
-sort last in both directions. An empty string is a present value. Run ID breaks ties in the requested direction. Sharded
+order. Missing and non-string values, runs of versions that did not declare the key,
+and runs with IDs over 1,024 bytes sort in the absent tail in both directions. An empty string is a present value. Run ID breaks ties in the requested direction. Sharded
 listings then break ties by shard name in that direction.
 
-Follow `X-Next-Cursor` with the same order, filters, and direction. Positive offsets and
-`redact=true` are refused. Treat the cursor as opaque and handle it as published data,
-since it contains sort bytes. A completed traversal returns each continuously matching
+On unsealed deployments, follow `X-Next-Cursor` with the same order, filters, and direction.
+The cursor route refuses positive offsets. State ordering also refuses `redact=true`.
+Treat the cursor as opaque and handle it as published data, since it contains sort bytes. A completed cursor traversal returns each continuously matching
 run with a stable sort value or stable absence exactly once. On shards the identity is
 `(shard, id)`. Changes to the value, absence, or filter membership can cause a run to repeat
 or be missed. A run created during a traversal may appear. Each SQL statement reads at its
@@ -244,8 +244,16 @@ own time. Counts cover the filters before paging.
 
 The page's state budget applies after selecting the winners, across all shards. A 422
 for the budget carries no next cursor. If selected runs keep disappearing during the final
-read, the worker returns 503 with `Retry-After: 1`. State ordering also returns 422 on a worker
-or database that seals sensitive payloads. The worker remembers a positive encryption marker.
+read, the worker returns 503 with `Retry-After: 1`.
+
+A worker sealing locally on a single PostgreSQL store can order by state over the newest
+`--query-state-search-window` runs matching the non-state filters. It applies any state
+filters and sorts those candidates before applying `offset` and `limit`. Both sort
+directions use the same newest window. Use offsets here and omit the cursor. The response
+includes the usual window headers, and `X-Total-Count` counts readable matches in the
+window, including runs whose sort value is absent. The window returns no next cursor.
+A disabled window, a sharded sealing deployment, or a worker serving a marked database
+without local sealing returns 422. The worker remembers a positive encryption marker.
 Restart it after an operator resets the marker as part of a supported recovery.
 
 In Python, `list_page` takes `order_by`, `direction` and `cursor` and returns `.runs`, `.total` and

@@ -1,0 +1,1 @@
+Workers sealing published state on a single PostgreSQL store can use `order_by=state.<key>` to sort the newest configured query-state window in either direction. These pages use offsets and report the window's coverage in the existing query-state response headers.

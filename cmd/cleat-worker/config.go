@@ -584,12 +584,10 @@ var (
 			"is set. cleat#3377")
 	encryptSensitivePayloads = flag.Bool("encrypt-sensitive-payloads", false, "Enable encryption of sensitive event payload fields")
 	queryStateSearchWindow   = flag.Int("query-state-search-window", defaultQueryStateSearchWindow,
-		"With --encrypt-sensitive-payloads, GET /api/workflows?state.<key>=<value> cannot be answered by the "+
-			"database (query_state is ciphertext), so the worker decrypts and matches the tenant's most recent N "+
-			"runs. This is N. The response says how many runs it examined and whether older ones were not, so a "+
-			"search that finds nothing is never mistaken for 'no such run'. 0 turns it off (the request is "+
-			"refused, naming this flag). Ignored without --encrypt-sensitive-payloads, where the database "+
-			"answers exactly. cleat#3775")
+		"With --encrypt-sensitive-payloads on a single PostgreSQL store, state filters and order_by=state.<key> "+
+			"examine the tenant's most recent N runs under the other filters. State ordering uses that same window "+
+			"in either direction and pages by offset. The response reports how many runs it examined and whether "+
+			"older runs remain. 0 turns it off and the request is refused. Ignored without local sealing.")
 	migrationLockTimeout = flag.Duration("migration-lock-timeout", migration.DefaultLockTimeout,
 		"How long a migration statement waits for a lock before failing. A migration needing ACCESS EXCLUSIVE "+
 			"(ALTER TABLE, CREATE INDEX without CONCURRENTLY, DROP) otherwise waits forever behind any conflicting "+

@@ -157,11 +157,27 @@ func (s *apiServer) listByPublishedState(w http.ResponseWriter, r *http.Request,
 		s.writeStateOrderError(w, r, err)
 		return
 	}
-	f.AfterStateOrderRead = func(ctx context.Context) error { return s.checkStateOrderMarker(ctx, st) }
-	if err := f.AfterStateOrderRead(ctx); err != nil {
+	marked, err := s.stateOrderMarker(ctx, st, false)
+	if err != nil {
 		s.writeStateOrderError(w, r, err)
 		return
 	}
+	ws, supportsWindow := st.(engine.QueryStateWindowSearcher)
+	localSeals := supportsWindow && ws.SealsQueryState()
+	configSeals := s.worker != nil && s.worker.encryption != nil && s.worker.encryptSensitivePayloads
+	if !localSeals && (marked || configSeals) {
+		s.writeStateOrderError(w, r, engine.ErrStateOrderUnavailableUnderEncryption)
+		return
+	}
+	if localSeals {
+		f.AfterStateOrderRead = func(ctx context.Context) error {
+			_, err := s.stateOrderMarker(ctx, st, false)
+			return err
+		}
+		s.searchSealedQueryState(w, r, st, f, p.RawCursor)
+		return
+	}
+	f.AfterStateOrderRead = func(ctx context.Context) error { return s.checkStateOrderMarker(ctx, st) }
 	var shards []string
 	if sh, ok := st.(engine.StateOrderShardEligibility); ok {
 		var err error

@@ -936,7 +936,7 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// cleat#3775 part 2: where query_state is ciphertext the database cannot match it, so the worker does.
-	if filter.HasQueryStateCondition() && s.searchSealedQueryState(w, r, st, filter) {
+	if s.searchSealedQueryState(w, r, st, filter, orderParams.RawCursor) {
 		return
 	}
 

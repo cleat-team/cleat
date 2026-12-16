@@ -278,6 +278,12 @@ func (s stateListing) candidates(ctx context.Context, f WorkflowFilter, inclusiv
 }
 
 func (s stateListing) winners(ctx context.Context, f WorkflowFilter, ids []string, visit func(WorkflowInstance)) error {
+	return s.read(ctx, func(db stateListDB) error {
+		return s.readWinners(ctx, db, f, ids, visit)
+	})
+}
+
+func (s stateListing) readWinners(ctx context.Context, db stateListDB, f WorkflowFilter, ids []string, visit func(WorkflowInstance)) error {
 	cols, from, id, tenant := s.dialect.workflowInstanceColumns()+listedStateColumn(f.IncludeState, ""), "workflow_instances", "id", "tenant_id"
 	if s.dialect == DialectPostgres {
 		cols = postgresWorkflowListJoinColumns() + listedStateColumn(f.IncludeState, "p.")
@@ -287,21 +293,19 @@ func (s stateListing) winners(ctx context.Context, f WorkflowFilter, ids []strin
 	qb.AddCondition(tenant+" = %s", s.tenant)
 	addStateListNames(qb, id, "IN", ids)
 	query, args := qb.SQL()
-	return s.read(ctx, func(db stateListDB) error {
-		rows, err := db.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		wf, err := s.scan(ctx, rows, f)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			wf, err := s.scan(ctx, rows, f)
-			if err != nil {
-				return err
-			}
-			visit(wf)
-		}
-		return rows.Err()
-	})
+		visit(wf)
+	}
+	return rows.Err()
 }
 
 func stateListPositionError(f WorkflowFilter, sharded bool) error {
@@ -369,48 +373,13 @@ func listStatePage(ctx context.Context, f WorkflowFilter, sources []stateListing
 		// Every candidate after a shard's local prefix already has a full
 		// page ahead of it, so only the local prefixes can supply winners.
 		selected = selected[:min(limit, len(selected))]
-		var page []WorkflowInstance
-		if len(selected) > 0 {
-			page = make([]WorkflowInstance, len(selected))
+		page, sizes, err := hydrateStatePage(f, selected, sources, func(i int, ids []string, visit func(WorkflowInstance)) error {
+			return sources[i].winners(ctx, f, ids, visit)
+		})
+		if err != nil {
+			return nil, err
 		}
-		// Hydration is batched by source. Record bytes by page position and
-		// keep scanning for missing winners even after crossing the budget.
-		sizes := make([]int, len(selected))
-		retained, found := 0, 0
-		for i, s := range sources {
-			positions := make(map[string]int)
-			var ids []string
-			for pos, c := range selected {
-				if c.source == i {
-					positions[c.id] = pos
-					ids = append(ids, c.id)
-				}
-			}
-			if len(ids) == 0 {
-				continue
-			}
-			err := s.winners(ctx, f, ids, func(wf WorkflowInstance) {
-				pos, ok := positions[wf.ID]
-				if !ok {
-					return
-				}
-				delete(positions, wf.ID)
-				found++
-				wf.ListSortValue = &selected[pos].value
-				wf.ListShard = s.name
-				sizes[pos] = queryStateBytes(wf.State)
-				if f.MaxStateBytes > 0 && retained+sizes[pos] > f.MaxStateBytes {
-					wf.State = nil
-				} else {
-					retained += sizes[pos]
-				}
-				page[pos] = wf
-			})
-			if err != nil {
-				return nil, fmt.Errorf("hydrate state order winners on %q: %w", s.name, err)
-			}
-		}
-		if found != len(selected) {
+		if sizes == nil {
 			continue
 		}
 		if f.AfterStateOrderRead != nil {
@@ -418,16 +387,71 @@ func listStatePage(ctx context.Context, f WorkflowFilter, sources []stateListing
 				return nil, err
 			}
 		}
-		total := 0
-		for pos, size := range sizes {
-			total += size
-			if f.MaxStateBytes > 0 && total > f.MaxStateBytes {
-				return nil, &ListedStateTooLargeError{Limit: f.MaxStateBytes, Runs: pos + 1}
-			}
+		if err := statePageBudget(f, sizes); err != nil {
+			return nil, err
 		}
 		return page, nil
 	}
 	return nil, ErrListReselectExhausted
+}
+
+func hydrateStatePage(f WorkflowFilter, selected []stateCandidate, sources []stateListing, read func(int, []string, func(WorkflowInstance)) error) ([]WorkflowInstance, []int, error) {
+	var page []WorkflowInstance
+	if len(selected) > 0 {
+		page = make([]WorkflowInstance, len(selected))
+	}
+	// Hydration is batched by source. Record bytes by page position and
+	// keep scanning for missing winners even after crossing the budget.
+	sizes := make([]int, len(selected))
+	retained, found := 0, 0
+	for i, s := range sources {
+		positions := make(map[string]int)
+		var ids []string
+		for pos, c := range selected {
+			if c.source == i {
+				positions[c.id] = pos
+				ids = append(ids, c.id)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		err := read(i, ids, func(wf WorkflowInstance) {
+			pos, ok := positions[wf.ID]
+			if !ok {
+				return
+			}
+			delete(positions, wf.ID)
+			found++
+			wf.ListSortValue = &selected[pos].value
+			wf.ListShard = s.name
+			sizes[pos] = queryStateBytes(wf.State)
+			if f.MaxStateBytes > 0 && retained+sizes[pos] > f.MaxStateBytes {
+				wf.State = nil
+			} else {
+				retained += sizes[pos]
+			}
+			page[pos] = wf
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("hydrate state order winners on %q: %w", s.name, err)
+		}
+	}
+	if found != len(selected) {
+		return nil, nil, nil
+	}
+	return page, sizes, nil
+}
+
+func statePageBudget(f WorkflowFilter, sizes []int) error {
+	total := 0
+	for pos, size := range sizes {
+		total += size
+		if f.MaxStateBytes > 0 && total > f.MaxStateBytes {
+			return &ListedStateTooLargeError{Limit: f.MaxStateBytes, Runs: pos + 1}
+		}
+	}
+	return nil
 }
 
 func directedCompare(order int, asc bool) int {
