@@ -381,7 +381,7 @@ will require, without removing anything (cleat#3552). It is `cleatctl drop-tenan
 service that provisioned the tenant. It answers `200` with counts only, never a row:
 
 ```json
-{"tenant_id": "...", "name": "acme", "suspended": true, "unsettled_runs": 0,
+{"tenant_id": "...", "name": "acme", "suspended": true, "unsettled_runs": 0, "unsettled_internal_runs": 0,
  "tables": [{"table": "workflow_instances", "rows": 12}, ...], "total_rows": 140,
  "plugin_tables": [{"table": "public.my_plugin_rows", "rows": 3}],
  "uncounted_plugin_tables": [], "skipped_plugin_tables": [],
@@ -392,6 +392,8 @@ service that provisioned the tenant. It answers `200` with counts only, never a 
 - `unsettled_runs` is the number of the tenant's runs that have not reached a terminal status (not `done`, `failed`,
   `dead_lettered`, `terminated` or `cancelled`). A drop will require it to be `0` and `suspended` to be `true`. Note that
   suspending a tenant does not make runs that were already started finish; it stops new ones.
+- `unsettled_internal_runs` counts runs in the same unsettled statuses whose exact definition version has internal
+  exposure. Updated workers include this field even when the count is zero. Older workers omit it.
 - `tables` lists every table counted, zeros included, so an empty table and an absent one do not look alike. On
   PostgreSQL the tenant's data is counted in the tenant's own scope and the `admin.*` tables on the admin
   connection; on SQL Server one list, derived from the catalogue, is counted in the tenant's scope.

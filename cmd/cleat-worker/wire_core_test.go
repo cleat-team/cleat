@@ -425,7 +425,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		// schema with nothing else redding, so their property names are pinned
 		// too. Requiredness is not listed: it follows the served type.
 		"ServedAdvertisement":   {"capabilities", "deployment_tier", "disabled", "implementation", "limits", "registry_version", "schema_version", "unavailable"},
-		"DropPlan":              {"name", "plugin_tables", "retained", "skipped_plugin_tables", "suspended", "tables", "tenant_id", "total_rows", "uncounted_plugin_tables", "unsettled_runs"},
+		"DropPlan":              {"name", "plugin_tables", "retained", "skipped_plugin_tables", "suspended", "tables", "tenant_id", "total_rows", "uncounted_plugin_tables", "unsettled_internal_runs", "unsettled_runs"},
 		"DropPlanRowCount":      {"rows", "table"},
 		"DropPlanRetainedTable": {"reason", "table"},
 		"RetentionSweepResult":  {"compaction_state_cleared", "completed_workflows_deleted", "dead_lettered_workflows_deleted", "dry_run", "errors", "events_deleted", "skipped", "windows"},
@@ -450,6 +450,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"ResolveStepRequest":       {"response"},
 	}
 	required := map[string][]string{
+		"DropPlan":                {"name", "retained", "suspended", "tables", "tenant_id", "total_rows", "unsettled_runs"},
 		"HealthWire":              {"ok"},
 		"AdminHealthWire":         {"database", "degraded", "draining", "live", "loops_blocked_on_database", "memory_pressure", "not_ready", "plugins", "ready", "schema", "stale_loops"},
 		"AdminHealthDatabaseWire": {"consecutive_failures", "known", "last_error", "last_probe_ms", "reachable"},

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -18,13 +19,90 @@ import (
 	"github.com/cleat-team/cleat/plugin"
 )
 
-// cleat#3552, B3b-1b. The drop plan counts what dropping a tenant would remove, and the number a drop will
-// gate on, UNSETTLED RUNS, comes from a different table on each dialect (PostgreSQL keeps a run's status on
-// workflow_leases, SQL Server on workflow_instances). So the property worth pinning is not "the plan
-// returns something" but "the plan's unsettled count is NON-ZERO for a tenant that has unsettled runs, on
-// BOTH dialects": a fixture that never creates a row in the table the dialect reads would let an arm pass
-// by counting zero. Each arm therefore starts runs, asserts the count is the number started, then settles
-// them and asserts it falls to zero, so the same query is shown to see both states.
+// The plan reads unsettled status from workflow_leases on PostgreSQL and workflow_instances on
+// SQL Server. Both fixtures keep an unrelated tenant's internal run ready while checking the total
+// and the internal subset, including a run pinned to an older definition version.
+
+const dropPlanOrdinaryDef = "drop-plan-ordinary"
+const dropPlanInternalDef = "drop-plan-internal"
+
+func deployDropPlanDef(t *testing.T, ctx context.Context, factory engine.StoreFactory, tenant uuid.UUID, name string, version int, exposure engine.ExposureClass) {
+	t.Helper()
+	st, c, err := factory.OpenStore(ctx, tenant.String(), "default")
+	if err != nil {
+		t.Fatalf("OpenStore(%s): %v", tenant, err)
+	}
+	defer c.Close()
+	if err := st.DeployWorkflowDef(ctx, &engine.WorkflowDef{
+		Name: name, Version: version, Exposure: exposure, WASMBytes: []byte{0x00, 0x61, 0x73, 0x6d}, ABIVersion: 1, MinVersion: 1,
+	}); err != nil {
+		t.Fatalf("deploy %s v%d for %s: %v", name, version, tenant, err)
+	}
+}
+
+func seedDropPlanRuns(t *testing.T, ctx context.Context, factory engine.StoreFactory, target, other uuid.UUID) (ordinary, internal string) {
+	t.Helper()
+	deployDropPlanDef(t, ctx, factory, target, dropPlanOrdinaryDef, 1, engine.ExposureAuth)
+	deployDropPlanDef(t, ctx, factory, target, dropPlanInternalDef, 1, engine.ExposureInternal)
+	deployDropPlanDef(t, ctx, factory, other, dropPlanOrdinaryDef, 1, engine.ExposureInternal)
+	processStore, c, err := factory.OpenStore(ctx, engine.DefaultTenantUUID, "default")
+	if err != nil {
+		t.Fatalf("OpenStore(default): %v", err)
+	}
+	defer c.Close()
+	start := func(tenant uuid.UUID, name, key string) string {
+		t.Helper()
+		id, err := startPluginWorkflow(ctx, processStore, plugin.StartRequest{
+			DefName: name, Input: json.RawMessage(`{}`), IdempotencyKey: key, TenantID: tenant.String(),
+		})
+		if err != nil || id == "" {
+			t.Fatalf("start %s for %s: id=%q err=%v", name, tenant, id, err)
+		}
+		return id
+	}
+	ordinary = start(target, dropPlanOrdinaryDef, "t1")
+	internal = start(target, dropPlanInternalDef, "t2")
+	start(other, dropPlanOrdinaryDef, "o1")
+	return ordinary, internal
+}
+
+func assertDropPlanUnsettled(t *testing.T, scenario string, plan tenantdrop.Plan, total, internal int64) {
+	t.Helper()
+	if plan.UnsettledRuns != total {
+		t.Errorf("%s: unsettled_runs = %d; want %d", scenario, plan.UnsettledRuns, total)
+	}
+	if plan.UnsettledInternalRuns == nil {
+		t.Errorf("%s: unsettled_internal_runs is missing; want %d", scenario, internal)
+	} else if got := *plan.UnsettledInternalRuns; got != internal {
+		t.Errorf("%s: unsettled_internal_runs = %d; want %d", scenario, got, internal)
+	}
+}
+
+func checkDropPlanRunStates(t *testing.T, ctx context.Context, factory engine.StoreFactory, target uuid.UUID, ordinary, internal string, plan func() tenantdrop.Plan, setStatus func(id, status string)) {
+	t.Helper()
+	setStatus(internal, "done")
+	assertDropPlanUnsettled(t, "ordinary only", plan(), 1, 0)
+	setStatus(internal, "ready")
+	setStatus(ordinary, "done")
+	assertDropPlanUnsettled(t, "internal only", plan(), 1, 1)
+	setStatus(internal, "done")
+	assertDropPlanUnsettled(t, "both settled", plan(), 0, 0)
+
+	deployDropPlanDef(t, ctx, factory, target, dropPlanOrdinaryDef, 2, engine.ExposureInternal)
+	setStatus(ordinary, "ready")
+	assertDropPlanUnsettled(t, "ordinary v1 with internal v2", plan(), 1, 0)
+	setStatus(ordinary, "done")
+}
+
+func requireDropPlanStatusUpdate(t *testing.T, id, status string, res sql.Result, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("set run %s to %s: %v", id, status, err)
+	}
+	if n, err := res.RowsAffected(); n != 1 || err != nil {
+		t.Fatalf("set run %s to %s affected %d rows (%v); want 1", id, status, n, err)
+	}
+}
 
 func rowsOf(counts []tenantdrop.RowCount, table string) (int64, bool) {
 	for _, c := range counts {
@@ -67,38 +145,7 @@ func TestTheDropPlanSeesUnsettledRunsOnPostgres(t *testing.T) {
 	}
 	target, other := mk(), mk()
 
-	processStore, pc, err := factory.OpenStore(ctx, engine.DefaultTenantUUID, "default")
-	if err != nil {
-		t.Fatalf("OpenStore(default): %v", err)
-	}
-	defer pc.Close()
-	deploy := func(tenant uuid.UUID) {
-		st, c, err := factory.OpenStore(ctx, tenant.String(), "default")
-		if err != nil {
-			t.Fatalf("OpenStore(%s): %v", tenant, err)
-		}
-		defer c.Close()
-		if err := st.DeployWorkflowDef(ctx, &engine.WorkflowDef{
-			Name: "drop-plan-def", Version: 1, WASMBytes: []byte{0x00, 0x61, 0x73, 0x6d}, ABIVersion: 1, MinVersion: 1,
-		}); err != nil {
-			t.Fatalf("deploy for %s: %v", tenant, err)
-		}
-	}
-	deploy(target)
-	deploy(other)
-	start := func(tenant uuid.UUID, key string) {
-		t.Helper()
-		if id, err := startPluginWorkflow(ctx, processStore, plugin.StartRequest{
-			DefName: "drop-plan-def", Input: json.RawMessage(`{}`), IdempotencyKey: key, TenantID: tenant.String(),
-		}); err != nil || id == "" {
-			t.Fatalf("start a run for %s: id=%q err=%v", tenant, id, err)
-		}
-	}
-	start(target, "t1")
-	start(target, "t2")
-	// A run in ANOTHER tenant. Counted into the target's plan it would make 3, and that is the failure this
-	// guards: a count that is not confined to the tenant's own scope.
-	start(other, "o1")
+	ordinary, internal := seedDropPlanRuns(t, ctx, factory, target, other)
 
 	// A registered plugin table, with a row for the target and one for the other tenant, plus a registry row
 	// naming a table that does not exist. The suite database is shared, so everything is removed again.
@@ -163,10 +210,7 @@ func TestTheDropPlanSeesUnsettledRunsOnPostgres(t *testing.T) {
 	}
 
 	p := plan()
-	if p.UnsettledRuns != 2 {
-		t.Fatalf("unsettled_runs = %d; want 2 (two runs started for the target, one for another tenant). "+
-			"0 here would mean the count reads a table the fixture never wrote", p.UnsettledRuns)
-	}
+	assertDropPlanUnsettled(t, "mixed", p, 2, 1)
 	if got := mustRows(t, p, "workflow_instances"); got != 2 {
 		t.Errorf("workflow_instances = %d; want 2", got)
 	}
@@ -205,15 +249,11 @@ func TestTheDropPlanSeesUnsettledRunsOnPostgres(t *testing.T) {
 		t.Errorf("total_rows = %d; the listed tables sum to %d", p.TotalRows, total)
 	}
 
-	// KNOWN-POSITIVE for the other direction: settle the target's runs and the SAME query must read zero
-	// while the run rows are all still there.
-	if _, err := db.ExecContext(ctx, `UPDATE workflow_leases SET status = 'done' WHERE tenant_id = $1::uuid`, target.String()); err != nil {
-		t.Fatalf("settle the runs: %v", err)
-	}
+	checkDropPlanRunStates(t, ctx, factory, target, ordinary, internal, plan, func(id, status string) {
+		res, err := db.ExecContext(ctx, `UPDATE workflow_leases SET status = $1 WHERE tenant_id = $2::uuid AND id = $3`, status, target.String(), id)
+		requireDropPlanStatusUpdate(t, id, status, res, err)
+	})
 	p = plan()
-	if p.UnsettledRuns != 0 {
-		t.Errorf("unsettled_runs = %d after settling; want 0", p.UnsettledRuns)
-	}
 	if got := mustRows(t, p, "workflow_instances"); got != 2 {
 		t.Errorf("workflow_instances = %d after settling; want 2 (settling deletes nothing)", got)
 	}
@@ -252,29 +292,56 @@ func TestTheDropPlanSeesUnsettledRunsOnSQLServer(t *testing.T) {
 	if base == "" {
 		t.Skip("CLEAT_TEST_MSSQL not set, skipping database-backed cleat#3552 test")
 	}
-	adminDB, err := sql.Open("sqlserver", base)
+	ctx := context.Background()
+	suffix := "local"
+	if session := os.Getenv("CLEW_SESSION"); session != "" {
+		digest := sha256.Sum256([]byte(session))
+		suffix = fmt.Sprintf("%x", digest[:12])
+	}
+	dbName := "cleat_drop_plan_3552_test_" + suffix
+	master, err := mssqlConnStrForDB(base, "master")
+	if err != nil {
+		t.Fatalf("derive master DSN: %v", err)
+	}
+	adminDB, err := sql.Open("sqlserver", master)
 	if err != nil {
 		t.Fatalf("open admin connection: %v", err)
 	}
-	// A cleanup and not a defer, and registered BEFORE the one that drops the database: cleanups run last in,
-	// first out, and a deferred Close runs when the test function returns, which is before any cleanup, so the
-	// DROP DATABASE below would find a closed connection and its error is not read.
 	t.Cleanup(func() { _ = adminDB.Close() })
-	if err := adminDB.Ping(); err != nil {
-		t.Fatalf("CLEAT_TEST_MSSQL is set but SQL Server is unreachable at %s: %v", redactMSSQLDSN(base), err)
+	adminConn, err := adminDB.Conn(ctx)
+	if err != nil {
+		t.Fatalf("connect to SQL Server at %s: %v", redactMSSQLDSN(base), err)
 	}
-	const dbName = "cleat_drop_plan_3552_test"
-	ctx := context.Background()
-	if _, err := adminDB.ExecContext(ctx,
-		fmt.Sprintf("IF DB_ID('%s') IS NOT NULL BEGIN ALTER DATABASE %s SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE %s; END", dbName, dbName, dbName)); err != nil {
-		t.Fatalf("drop stale test database: %v", err)
+	t.Cleanup(func() { _ = adminConn.Close() })
+
+	// Keep the session lock through teardown so another invocation can safely reclaim a stale slot.
+	var lockResult int
+	if err := adminConn.QueryRowContext(ctx, `
+		DECLARE @result int;
+		EXEC @result = sp_getapplock @Resource = @p1, @LockMode = 'Exclusive',
+			@LockOwner = 'Session', @LockTimeout = 120000;
+		SELECT @result;`, dbName).Scan(&lockResult); err != nil {
+		t.Fatalf("acquire database lock for %s: %v", dbName, err)
 	}
-	if _, err := adminDB.ExecContext(ctx, "CREATE DATABASE "+dbName); err != nil {
-		t.Fatalf("create test database: %v", err)
+	if lockResult != 0 && lockResult != 1 {
+		t.Fatalf("acquire database lock for %s: sp_getapplock returned %d", dbName, lockResult)
 	}
 	t.Cleanup(func() {
-		_, _ = adminDB.ExecContext(context.Background(),
-			fmt.Sprintf("ALTER DATABASE %s SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE %s", dbName, dbName))
+		if _, err := adminConn.ExecContext(ctx, `EXEC sp_releaseapplock @Resource = @p1, @LockOwner = 'Session'`, dbName); err != nil {
+			t.Errorf("release database lock for %s: %v", dbName, err)
+		}
+	})
+	drop := fmt.Sprintf("ALTER DATABASE %s SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE %s", dbName, dbName)
+	if _, err := adminConn.ExecContext(ctx, fmt.Sprintf("IF DB_ID('%s') IS NOT NULL BEGIN %s; END", dbName, drop)); err != nil {
+		t.Fatalf("drop stale test database %s: %v", dbName, err)
+	}
+	if _, err := adminConn.ExecContext(ctx, "CREATE DATABASE "+dbName); err != nil {
+		t.Fatalf("create test database %s: %v", dbName, err)
+	}
+	t.Cleanup(func() {
+		if _, err := adminConn.ExecContext(ctx, drop); err != nil {
+			t.Errorf("drop test database %s: %v", dbName, err)
+		}
 	})
 	connStr, err := mssqlConnStrForDB(base, dbName)
 	if err != nil {
@@ -307,34 +374,8 @@ func TestTheDropPlanSeesUnsettledRunsOnSQLServer(t *testing.T) {
 	target, other := mk(), mk()
 
 	factory := engine.NewMSSQLStoreFactory(connStr)
-	processStore, pc, err := factory.OpenStore(ctx, engine.DefaultTenantUUID, "default")
-	if err != nil {
-		t.Fatalf("OpenStore(default): %v", err)
-	}
-	defer pc.Close()
-	for _, tn := range []uuid.UUID{target, other} {
-		st, c, err := factory.OpenStore(ctx, tn.String(), "default")
-		if err != nil {
-			t.Fatalf("OpenStore(%s): %v", tn, err)
-		}
-		if err := st.DeployWorkflowDef(ctx, &engine.WorkflowDef{
-			Name: "drop-plan-def", Version: 1, WASMBytes: []byte{0x00, 0x61, 0x73, 0x6d}, ABIVersion: 1, MinVersion: 1,
-		}); err != nil {
-			t.Fatalf("deploy for %s: %v", tn, err)
-		}
-		c.Close()
-	}
-	start := func(tenant uuid.UUID, key string) {
-		t.Helper()
-		if id, err := startPluginWorkflow(ctx, processStore, plugin.StartRequest{
-			DefName: "drop-plan-def", Input: json.RawMessage(`{}`), IdempotencyKey: key, TenantID: tenant.String(),
-		}); err != nil || id == "" {
-			t.Fatalf("start a run for %s: id=%q err=%v", tenant, id, err)
-		}
-	}
-	start(target, "t1")
-	start(target, "t2")
-	start(other, "o1")
+	defer factory.Close()
+	ordinary, internal := seedDropPlanRuns(t, ctx, factory, target, other)
 
 	plan := func() tenantdrop.Plan {
 		t.Helper()
@@ -359,10 +400,7 @@ func TestTheDropPlanSeesUnsettledRunsOnSQLServer(t *testing.T) {
 	}
 
 	p := plan()
-	if p.UnsettledRuns != 2 {
-		t.Fatalf("unsettled_runs = %d; want 2 (two runs started for the target, one for another tenant). "+
-			"0 here would mean the count reads a row the fixture never wrote, or reads without the tenant key", p.UnsettledRuns)
-	}
+	assertDropPlanUnsettled(t, "mixed", p, 2, 1)
 	if got := mustRows(t, p, "dbo.workflow_instances"); got != 2 {
 		t.Errorf("dbo.workflow_instances = %d; want 2", got)
 	}
@@ -383,17 +421,11 @@ func TestTheDropPlanSeesUnsettledRunsOnSQLServer(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `EXEC sp_set_session_context @key = N'tenant_id', @value = @p1`, sql.Named("p1", target.String())); err != nil {
 		t.Fatalf("set the session key: %v", err)
 	}
-	res, err := conn.ExecContext(ctx, `UPDATE workflow_instances SET status = 'done' WHERE tenant_id = @p1`, target.String())
-	if err != nil {
-		t.Fatalf("settle the runs: %v", err)
-	}
-	if n, _ := res.RowsAffected(); n != 2 {
-		t.Fatalf("settled %d rows; want 2 -- the fixture could not reach its own rows, so the zero below would mean nothing", n)
-	}
+	checkDropPlanRunStates(t, ctx, factory, target, ordinary, internal, plan, func(id, status string) {
+		res, err := conn.ExecContext(ctx, `UPDATE workflow_instances SET status = @p1 WHERE tenant_id = @p2 AND id = @p3`, status, target.String(), id)
+		requireDropPlanStatusUpdate(t, id, status, res, err)
+	})
 	p = plan()
-	if p.UnsettledRuns != 0 {
-		t.Errorf("unsettled_runs = %d after settling; want 0", p.UnsettledRuns)
-	}
 	if got := mustRows(t, p, "dbo.workflow_instances"); got != 2 {
 		t.Errorf("dbo.workflow_instances = %d after settling; want 2 (settling deletes nothing)", got)
 	}
