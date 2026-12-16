@@ -6,12 +6,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sync/atomic"
 	"testing"
+
+	"github.com/cleat-team/cleat/plugin"
 )
 
 func TestAProvisionerManagesTenantQuotas(t *testing.T) {
 	const path = "/api/admin/tenants/tenant%2Fid/quotas/resource%2Fname"
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	ctx := plugin.WithInboundTraceparent(context.Background(), "00-"+traceID+"-00f067aa0ba902b7-01")
+	outbound := regexp.MustCompile("^00-" + traceID + "-[a-f0-9]{16}-01$")
 	body := TenantQuota{LimitCount: 11, WindowSeconds: 60, Enforce: false}
 	for _, tc := range []struct {
 		name, method, tag, replyTag string
@@ -30,6 +36,9 @@ func TestAProvisionerManagesTenantQuotas(t *testing.T) {
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
+				if got := r.Header.Get("Traceparent"); !outbound.MatchString(got) {
+					t.Errorf("traceparent = %q, want trace ID %q", got, traceID)
+				}
 				if r.Method != tc.method || r.URL.EscapedPath() != path || r.Header.Get("Authorization") != "Bearer cleat_op_quota" {
 					t.Errorf("unexpected request %s %s, auth %q", r.Method, r.URL.EscapedPath(), r.Header.Get("Authorization"))
 				}
@@ -59,9 +68,9 @@ func TestAProvisionerManagesTenantQuotas(t *testing.T) {
 			var tag string
 			var err error
 			if tc.method == "GET" {
-				got, tag, err = p.GetTenantQuota(context.Background(), "tenant/id", "resource/name")
+				got, tag, err = p.GetTenantQuota(ctx, "tenant/id", "resource/name")
 			} else {
-				got, tag, err = p.SetTenantQuota(context.Background(), "tenant/id", "resource/name", body, tc.tag)
+				got, tag, err = p.SetTenantQuota(ctx, "tenant/id", "resource/name", body, tc.tag)
 			}
 			if calls.Load() != 1 {
 				t.Errorf("quota method made %d requests", calls.Load())

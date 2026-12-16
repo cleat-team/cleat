@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cleat-team/cleat/plugin"
 )
 
 // Client communicates with the Cleat worker REST API.
@@ -812,6 +814,7 @@ func (c *Client) doJSONWithHeaders(ctx context.Context, what, method, path strin
 		req.Header.Set("Content-Type", "application/json")
 	}
 
+	plugin.SetTraceparentFromContext(ctx, req)
 	resp, err := c.doRequest(req)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s %s: %w", what, method, path, err)
