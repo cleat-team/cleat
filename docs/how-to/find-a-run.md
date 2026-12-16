@@ -192,7 +192,7 @@ A listing is newest first. Two parameters change that, and a third pages without
 
 | parameter | |
 |---|---|
-| `order_by=created_at` | The only order there is, and what you get without it. Naming it asks for a cursor in the response (below). |
+| `order_by=created_at` | The default order. Naming it asks for a cursor in the response (below). |
 | `direction=asc` or `desc` | `desc` (newest first) is the default; `asc` is oldest first. Runs created at the same instant are ordered by id in the same direction, so the order is total and the second half of a tie is never skipped. Anything else is a `400`. |
 | `cursor=<X-Next-Cursor>` | The page after the one that sent it. |
 
@@ -220,27 +220,68 @@ curl -s  "http://localhost:8080/api/workflows?def_name=order&order_by=created_at
   `direction=asc` and `cursor` are a `422` there, because "oldest first" and "after this run" would
   only be true of the window.
 
-**Ordering by a published state key is not supported yet**, and `order_by=state.<key>` (or any
-value but `created_at`) is a `400` that says so. It is not an oversight: no database has an index
-for a published value, so the sort reads every run the other filters leave, and two of the three are
-slow at that. Measured 2026-11-30 on one laptop, 250,000 runs for one tenant, a page of 50, medians
-of 7 runs: PostgreSQL 46 ms, MySQL 580 ms, SQL Server 340 ms with about 100 bytes of state per run, and
-74 ms, 1.7 s and 1.5 s with 4 KB. The same sort is also wrong for a long value on two of them: MySQL
-orders by only the first 1,024 bytes of a value, and SQL Server reads nothing for a published value over
-4,000 characters, so such a run would sort as having none. The table, the statements that produce it, and the ways an indexed sort could be
-built are in [cleat#4647](https://github.com/cleat-team/cleat/issues/4647).
+### Order by a published state key
 
-If an app needs its own field as the order, order the filtered page it fetched:
+Use `order_by=state.<key>` to order the filtered listing by a published string. Declare
+the key on a workflow version at deploy time with `--sortable-state-key`. Keys are 1–64
+ASCII letters, digits, periods, underscores, or hyphens. At least one
+visible version in the listing's definition scope must declare the key. A missing
+declaration, including one found only on an internal definition, returns HTTP 400.
 
-```python
-page = client.list_page(def_name="intake", state={"queue": "review"}, include_state=True, limit=100)
-runs = sorted(page.runs, key=lambda r: r["state"]["submitted_at"])   # ISO-8601 text sorts as time
-```
+Values compare by their first 512 UTF-8 bytes, with trailing zero bytes removed after
+truncation. Numeric-looking strings sort lexicographically. Use zero padding for numeric
+order. Missing and non-string values, and runs of versions that did not declare the key,
+sort last in both directions. An empty string is a present value. Run ID breaks ties in the requested direction. Sharded
+listings then break ties by shard name in that direction.
 
-That orders one page, not the whole filtered set. To order the whole set, page through it by cursor
-and sort what you collected, or use `created_at` if the run's own creation time is the order you want.
+Follow `X-Next-Cursor` with the same order, filters, and direction. Positive offsets and
+`redact=true` are refused. Treat the cursor as opaque and handle it as published data,
+since it contains sort bytes. A completed traversal returns each continuously matching
+run with a stable sort value or stable absence exactly once. On shards the identity is
+`(shard, id)`. Changes to the value, absence, or filter membership can cause a run to repeat
+or be missed. A run created during a traversal may appear. Each SQL statement reads at its
+own time. Counts cover the filters before paging.
+
+The page's state budget applies after selecting the winners, across all shards. A 422
+for the budget carries no next cursor. If selected runs keep disappearing during the final
+read, the worker returns 503 with `Retry-After: 1`. State ordering also returns 422 on a worker
+or database that seals sensitive payloads. The worker remembers a positive encryption marker.
+Restart it after an operator resets the marker as part of a supported recovery.
+
 In Python, `list_page` takes `order_by`, `direction` and `cursor` and returns `.runs`, `.total` and
 `.next_cursor`; `list` is unchanged.
+
+#### Enable state ordering across PostgreSQL shards
+
+On every active shard, the two ordering columns must explicitly use the built-in `C`
+or `POSIX` collation. The instance table also needs the validated, enforced check below.
+If a prerequisite is missing, the worker reports the shard and returns 422.
+
+Plan a maintenance window and inventory the dependent indexes and foreign keys. Stop writes
+and validate the DDL on a copy with the same schema and dependencies. On the shipped
+schema, PostgreSQL rebuilds collation-dependent indexes and reparses the dependent
+foreign keys during the type changes. Allow for exclusive locks, rebuild time and space.
+For custom dependencies that block these changes, capture their definitions, remove them
+within the maintenance transaction, and recreate and validate them before resuming writes.
+
+```sql
+BEGIN;
+ALTER TABLE workflow_instances ALTER COLUMN id TYPE text COLLATE pg_catalog."C";
+ALTER TABLE workflow_state_sort ALTER COLUMN run_id TYPE text COLLATE pg_catalog."C";
+COMMIT;
+
+ALTER TABLE workflow_instances
+  ADD CONSTRAINT workflow_instances_id_shape_v1
+  CHECK (id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.c[0-9]+\.[0-9a-f]{12})?$')
+  NOT VALID;
+ALTER TABLE workflow_instances VALIDATE CONSTRAINT workflow_instances_id_shape_v1;
+```
+
+Adding the check takes an exclusive lock and constrains new writes. Validation scans the
+existing rows under a SHARE UPDATE EXCLUSIVE lock. If legacy IDs fail validation, identify
+them with the same predicate and arrange supported retention or a migration of the affected
+runs and references before retrying validation. Created-at ties still use the lease column's
+collation. State-order ties use the two explicitly collated columns.
 
 ### A deployment that seals payloads is searched in the worker, over a window
 

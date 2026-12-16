@@ -1,0 +1,1 @@
+Workflow listings can order by a declared published state key with `order_by=state.<key>` and cursor pagination. PostgreSQL shards must meet the documented run ID collation and constraint prerequisites. State ordering on deployments that seal published state returns HTTP 422.

@@ -766,6 +766,9 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	if err := queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if filter.OrderState != "" {
+		return s.stateListing().list(ctx, filter)
+	}
 	if err := listOrderError(filter); err != nil {
 		return nil, err
 	}
@@ -788,25 +791,36 @@ func (s *MySQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	var workflows []WorkflowInstance
 	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
-		var wf WorkflowInstance
-		var stateRaw sql.NullString
-		var stateVersion int64
-		if filter.IncludeState {
-			// scanWorkflowInstance reads the fixed column list; the state column and its version ride behind it.
-			if err := d.scanWorkflowInstanceWith(rows, &wf, &stateRaw, &stateVersion); err != nil {
-				return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
-			}
-			wf.StateVersion = &stateVersion
-			setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
-			if err := budget.charge(&wf); err != nil {
-				return nil, err
-			}
-		} else if err := d.scanWorkflowInstance(rows, &wf); err != nil {
-			return nil, fmt.Errorf("ListWorkflows: scan: %w", err)
+		wf, err := s.scanStateListRow(ctx, rows, filter)
+		if err != nil {
+			return nil, err
 		}
+		if err := budget.charge(&wf); err != nil {
+			return nil, err
+		}
+
 		workflows = append(workflows, wf)
 	}
 	return workflows, rows.Err()
+}
+
+func (s *MySQLStore) scanStateListRow(ctx context.Context, rows *sql.Rows, filter WorkflowFilter) (WorkflowInstance, error) {
+	d := s.dialect
+
+	var wf WorkflowInstance
+	var stateRaw sql.NullString
+	var stateVersion int64
+	if filter.IncludeState {
+		// scanWorkflowInstance reads the fixed column list; the state column and its version ride behind it.
+		if err := d.scanWorkflowInstanceWith(rows, &wf, &stateRaw, &stateVersion); err != nil {
+			return WorkflowInstance{}, fmt.Errorf("ListWorkflows: scan: %w", err)
+		}
+		wf.StateVersion = &stateVersion
+		setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
+	} else if err := d.scanWorkflowInstance(rows, &wf); err != nil {
+		return WorkflowInstance{}, fmt.Errorf("ListWorkflows: scan: %w", err)
+	}
+	return wf, nil
 }
 
 // GetWorkflowByID returns a single workflow instance by ID.

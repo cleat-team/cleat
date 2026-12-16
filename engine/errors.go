@@ -79,15 +79,11 @@ var ErrQueryStateFilterTooManyPairs = fmt.Errorf(
 // conditions are, and by a number a caller choosing among a handful of statuses never reaches.
 const MaxQueryStateFilterValues = 20
 
-// ListOrderCreatedAt is the one order a listing can be asked for beside its default: by the run's own creation
-// time, newest first or oldest first, with the run id as the tiebreak in the same direction (cleat#4541). Ordering
-// by a published state key is deliberately not here: it scans on every database and is wrong for long values on two
-// of them (cleat#4647 has the measurements).
+// ListOrderCreatedAt orders runs by creation time, using ID to break ties.
 const ListOrderCreatedAt = "created_at"
 
-// ErrListOrderUnsupported is returned for a WorkflowFilter.OrderBy other than "" or ListOrderCreatedAt.
-var ErrListOrderUnsupported = errors.New(
-	"order_by supports only created_at: ordering by a published state key is not supported")
+// ErrListOrderUnsupported reports an unsupported order or incompatible position.
+var ErrListOrderUnsupported = errors.New("order_by must be created_at or a supported published state key (state.<key>)")
 
 // ErrListCursorWithOffset is returned for a filter that sets both After and Offset. A keyset position and a row
 // count to skip answer the same question two ways, and honouring both would skip rows after a position that
@@ -118,7 +114,7 @@ var ErrQueryStateFilterTooManyValues = fmt.Errorf(
 type ListedStateTooLargeError struct {
 	// Limit is the byte budget, summed over keys and values.
 	Limit int
-	// Runs is how many runs of the page had been read when the budget was passed, including the one that passed it.
+	// Runs is the number of runs in page order through the one that crosses the budget.
 	Runs int
 }
 

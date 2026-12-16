@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -437,6 +438,10 @@ type WorkflowInstance struct {
 	ErrorCode  string          `json:"error_code,omitempty"`
 	ErrorOp    string          `json:"error_op,omitempty"`
 	AssignedTo string          `json:"assigned_to"`
+
+	// ListSortValue and ListShard carry the cursor position for state-ordered pages.
+	ListSortValue *StateSortValue `json:"-"`
+	ListShard     string          `json:"-"`
 
 	// CompletedBy is the worker that took this run to a terminal status, or
 	// empty if none did. cleat#1118.
@@ -945,26 +950,33 @@ type WorkflowFilter struct {
 	IncludeState bool
 	StateKeys    []string
 	// MaxStateBytes, when positive, bounds the published state (keys and values summed) a listing that sets
-	// IncludeState will read. The store stops scanning at the run that passes it and returns a
-	// *ListedStateTooLargeError, so a page of large state is not materialised before being refused. 0 is no bound.
+	// IncludeState can return. A page over the budget returns a *ListedStateTooLargeError.
+	// State ordering checks the completeness of the selected page before reporting its budget result.
+	// A zero limit leaves the budget unbounded.
 	MaxStateBytes int
 
-	// OrderBy is "" (the default order) or ListOrderCreatedAt; anything else is ErrListOrderUnsupported. OrderAsc
-	// lists oldest first; the default is newest first, as it always was. The run id breaks ties in the same
-	// direction, so the order is total (workflowListOrder says why that matters).
-	OrderBy  string
-	OrderAsc bool
+	// OrderBy is "" (the default order) or ListOrderCreatedAt. OrderState
+	// selects a published state key on stores that support state ordering.
+	// OrderAsc sets the direction for the primary order and tie breaks.
+	OrderBy    string
+	OrderState string
+	OrderAsc   bool
+	// AfterStateOrderRead checks the final state-order attempt before any page
+	// is returned, including a page selected again after a deletion.
+	AfterStateOrderRead func(context.Context) error
 	// After, when set, keeps only the runs strictly after that position in the listing's order: a KEYSET, which
 	// pages without the shift an offset suffers when a run arrives at the front. It cannot be combined with
 	// Offset (ErrListCursorWithOffset). CountWorkflows ignores it, so the total stays the total of the filter.
 	After *WorkflowListPosition
 }
 
-// WorkflowListPosition is a place in the listing's order: the created_at and id of a run. The page after it is
-// the runs that sort after this pair, in whichever direction the listing runs.
+// WorkflowListPosition marks the last run of a page with its ID, timestamp or
+// state sort value, and shard name for state ordering across shards.
 type WorkflowListPosition struct {
-	CreatedAt time.Time
-	ID        string
+	StateSortValue *StateSortValue
+	Shard          string
+	CreatedAt      time.Time
+	ID             string
 }
 
 // queryStateConditionCount is how many conditions the published-state filter carries: one per key in each

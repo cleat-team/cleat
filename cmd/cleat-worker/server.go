@@ -122,9 +122,10 @@ type apiServer struct {
 	// from: it is scoped to the default tenant, so every caller would read and
 	// write that one tenant's data regardless of who they authenticated as.
 	// Handlers must go through storeFor. See the storeFor doc comment.
-	store       engine.WorkflowStore
-	worker      *Worker
-	maxBodySize int64
+	store             engine.WorkflowStore
+	stateOrderMarkers sync.Map
+	worker            *Worker
+	maxBodySize       int64
 	// maxDefinitionBodySize is --max-definition-body-size: the ceiling on POST /api/definitions, which carries a whole workflow component as
 	// base64 inside JSON. 0 means the default, definitionMaxBodySize (cleat#4400).
 	maxDefinitionBodySize int64
@@ -449,15 +450,21 @@ func (s *apiServer) writeWorkflow(w http.ResponseWriter, r *http.Request, wf *en
 
 // writeWorkflows is writeWorkflow for a list.
 func (s *apiServer) writeWorkflows(w http.ResponseWriter, r *http.Request, workflows []engine.WorkflowInstance) {
+	if s.listedStateFits(w, workflows) {
+		s.writeJSON(w, 200, workflowInstanceWiresFrom(workflows, wantsRedaction(r)))
+	}
+}
+
+func (s *apiServer) listedStateFits(w http.ResponseWriter, workflows []engine.WorkflowInstance) bool {
 	// cleat#4541: a listing that carries published state is bounded in bytes, not only in rows, because one
 	// run's state can be megabytes. Refused rather than cut short, so a short page never reads as the end.
 	if n := listedStateBytes(workflows); n > maxListedStateBytes {
 		s.writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf(
 			"this page carries %d bytes of published state, over the %d-byte limit on one response; ask for fewer runs with limit, or fewer keys with state_keys",
 			n, maxListedStateBytes))
-		return
+		return false
 	}
-	s.writeJSON(w, 200, workflowInstanceWiresFrom(workflows, wantsRedaction(r)))
+	return true
 }
 
 // queryValueFor returns a published query value, redacted when the caller asked.
@@ -871,7 +878,7 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// cleat#4541 part b: the order, its direction, and a keyset position. Refused, not ignored, when it cannot be
-	// honoured; created_at is the only order, because a state-key sort scans (cleat#4647).
+	// honoured by the selected store.
 	var tenantKey string
 	if tid, ok := auth.TenantIDFromContext(r.Context()); ok {
 		tenantKey = tid.String()
@@ -882,6 +889,7 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	filter.OrderBy = engine.ListOrderCreatedAt
+	filter.OrderState = orderParams.StateKey
 	filter.OrderAsc = orderParams.Asc
 	filter.After = orderParams.After
 
@@ -921,6 +929,11 @@ func (s *apiServer) handleWorkflowsList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	filter.ExcludeDefNames = internalNames
+
+	if filter.OrderState != "" {
+		s.listByPublishedState(w, r, st, filter, orderParams, tenantKey)
+		return
+	}
 
 	// cleat#3775 part 2: where query_state is ciphertext the database cannot match it, so the worker does.
 	if filter.HasQueryStateCondition() && s.searchSealedQueryState(w, r, st, filter) {

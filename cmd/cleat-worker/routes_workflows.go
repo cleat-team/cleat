@@ -398,10 +398,14 @@ var workflowsListRoute = &apiRoute{
 					"X-Total-Count": headerObject(
 						"The number of runs matching the request, before paging.", "integer", true),
 					"X-Next-Cursor": headerObject(
-						"An opaque cursor for the next page. Sent only when the request asked for an "+
-							"order (order_by=created_at) and the returned page is full; absent otherwise.",
+						"An opaque cursor for the next page. Sent only when the request asked for a "+
+							"cursor order (created_at or state.<key>) and the returned page is full.",
 						"string", false),
 				}),
+			"400": jsonBodyResponse("Invalid listing parameters, an invalid cursor, or an undeclared state order key.", refSchema("Error"), nil),
+			"422": jsonBodyResponse("The requested state order is unavailable under encryption or on an ineligible shard, or the page exceeds the published state budget.", refSchema("Error"), nil),
+			"503": jsonBodyResponse("The listing could not establish eligibility or complete the page.", refSchema("Error"),
+				map[string]any{"Retry-After": headerObject("Seconds to wait before retrying, if supplied.", "integer", false)}),
 		},
 	}},
 }

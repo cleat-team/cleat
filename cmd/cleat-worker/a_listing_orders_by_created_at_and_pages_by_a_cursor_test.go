@@ -1,8 +1,6 @@
 package main
 
-// cleat#4541, part (b). GET /api/workflows takes order_by (created_at only), direction (asc|desc) and cursor, and
-// answers a full page with X-Next-Cursor. Ordering by a published state key is refused by name: it scans on every
-// database and is wrong for long values on two of them (cleat#4647).
+// Created-at listing and cursor compatibility.
 //
 // The mock store returns the same rows whatever it is asked, so what these show is what the handler hands the store,
 // what it refuses before the store is asked, and what cursor it issues and accepts back.
@@ -64,10 +62,9 @@ func TestAnOrderTheListingCannotHonourIsRefusedBeforeTheStoreIsAsked(t *testing.
 	for _, c := range []struct {
 		name, url, mention string
 	}{
-		{"a published state key", "/api/workflows?order_by=state.status", "order_by supports only created_at"},
-		{"a state key says why", "/api/workflows?order_by=state.status", "ordering by a published state key is not supported"},
-		{"a column of the table", "/api/workflows?order_by=id", "order_by supports only created_at"},
-		{"order_by given twice", "/api/workflows?order_by=created_at&order_by=created_at", "order_by supports only created_at"},
+		{"a store without state ordering", "/api/workflows?order_by=state.status", "this store cannot order by published state"},
+		{"a column of the table", "/api/workflows?order_by=id", "order_by must be created_at"},
+		{"order_by given twice", "/api/workflows?order_by=created_at&order_by=created_at", "order_by must be created_at"},
 		{"a direction that is neither", "/api/workflows?direction=sideways", "direction is asc or desc"},
 		{"direction given twice", "/api/workflows?direction=asc&direction=desc", "direction is asc or desc"},
 		{"an empty cursor", "/api/workflows?cursor=", "cursor is empty"},

@@ -45,14 +45,14 @@ the bound. See
 
 **Rule.** Read a list from the list endpoint with the state operators, and ask for each run's
 state in the same request with `include=state` or `state_keys`. Page with a cursor.
-`order_by=created_at` is the only order there is; `direction=desc` is newest first and
-`direction=asc` oldest first; `cursor` takes the `X-Next-Cursor` of the previous page, and a
-cursor belongs to one listing — the same filters, the same direction, the same caller — or it is a
-`400`. Ordering by a published state key is not supported: `order_by=state.<key>`, or any value
-but `created_at`, is a `400` that says so (#4647, open). A deployment that seals payloads is the
-exception to the paging: it answers a state filter over a window of recent runs, newest first,
-paged by `offset`, and `direction=asc` and `cursor` are a `422` there (READ: `find-a-run.md`, the
-sealed-deployment bullet in that section).
+`order_by=created_at` is the default. Use `order_by=state.<key>` to order runs by a
+published string declared with `--sortable-state-key` on a visible version. Absent values
+sort last in either direction. Use the previous page's `X-Next-Cursor` with the same order,
+filters, and direction. State ordering refuses positive offsets and `redact=true`, and
+requires an unsealed deployment. Sharded PostgreSQL deployments also need explicit ID
+collations and a validated ID constraint.
+[Ordering and shard setup](find-a-run.md#order-by-a-published-state-key).
+
 
 **Why.** A list item carries the run's input and, with `include=state`, what it published. Without
 it, showing a published value for each item is one more call per item (see "Cost in calls" below).

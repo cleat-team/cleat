@@ -256,6 +256,9 @@ func (s *MSSQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	if err := queryStateFilterError(filter); err != nil {
 		return nil, err
 	}
+	if filter.OrderState != "" {
+		return s.stateListing().list(ctx, filter)
+	}
 	if err := listOrderError(filter); err != nil {
 		return nil, err
 	}
@@ -300,43 +303,52 @@ func (s *MSSQLStore) ListWorkflows(ctx context.Context, filter WorkflowFilter) (
 	var workflows []WorkflowInstance
 	budget := listedStateBudget{limit: filter.MaxStateBytes}
 	for rows.Next() {
-		var wf WorkflowInstance
-		var nextWakeAt, createdAt sql.NullTime
-		var inputStr string
-		var assignedTo, errorCode, errorOp, errorMsg sql.NullString
-		var traceID, stateRaw sql.NullString
-		var stateVersion int64
-		dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputStr,
-			&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &traceID, &wf.ReclaimCount,
-			&wf.CancellationRequested, &wf.CompletedBy}
-		if filter.IncludeState {
-			dest = append(dest, &stateRaw, &stateVersion)
+		wf, err := s.scanStateListRow(ctx, rows, filter)
+		if err != nil {
+			return nil, err
 		}
-		if err := rows.Scan(dest...); err != nil {
-			return nil, fmt.Errorf("scan workflow: %w", err)
+		if err := budget.charge(&wf); err != nil {
+			return nil, err
 		}
-		if filter.IncludeState {
-			wf.StateVersion = &stateVersion
-			setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
-			if err := budget.charge(&wf); err != nil {
-				return nil, err
-			}
-		}
-		wf.TraceID = traceID.String
-		wf.Input = json.RawMessage(inputStr)
-		if nextWakeAt.Valid {
-			wf.NextWakeAt = nextWakeAt.Time
-		}
-		if createdAt.Valid {
-			wf.CreatedAt = createdAt.Time
-		}
-		wf.AssignedTo = assignedTo.String
-		wf.ErrorCode = errorCode.String
-		wf.ErrorOp = errorOp.String
-		wf.Error = errorMsg.String
+
 		workflows = append(workflows, wf)
 	}
 	return workflows, rows.Err()
+}
+
+func (s *MSSQLStore) scanStateListRow(ctx context.Context, rows *sql.Rows, filter WorkflowFilter) (WorkflowInstance, error) {
+	var wf WorkflowInstance
+	var nextWakeAt, createdAt sql.NullTime
+	var inputStr string
+	var assignedTo, errorCode, errorOp, errorMsg sql.NullString
+	var traceID, stateRaw sql.NullString
+	var stateVersion int64
+	dest := []any{&wf.ID, &wf.DefName, &wf.DefVersion, &wf.Status, &inputStr,
+		&assignedTo, &nextWakeAt, &errorCode, &errorOp, &errorMsg, &createdAt, &wf.Generation, &wf.Priority, &traceID, &wf.ReclaimCount,
+		&wf.CancellationRequested, &wf.CompletedBy}
+	if filter.IncludeState {
+		dest = append(dest, &stateRaw, &stateVersion)
+	}
+	if err := rows.Scan(dest...); err != nil {
+		return WorkflowInstance{}, fmt.Errorf("scan workflow: %w", err)
+	}
+	if filter.IncludeState {
+		wf.StateVersion = &stateVersion
+		setListedState(&wf, stateRaw, openPlainQueryState, filter.StateKeys)
+	}
+	wf.TraceID = traceID.String
+	wf.Input = json.RawMessage(inputStr)
+	if nextWakeAt.Valid {
+		wf.NextWakeAt = nextWakeAt.Time
+	}
+	if createdAt.Valid {
+		wf.CreatedAt = createdAt.Time
+	}
+	wf.AssignedTo = assignedTo.String
+	wf.ErrorCode = errorCode.String
+	wf.ErrorOp = errorOp.String
+	wf.Error = errorMsg.String
+	return wf, nil
 }
 
 // GetWorkflowByID returns a single workflow instance by ID.
