@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/cleat-team/cleat/wasm"
+	"github.com/lib/pq"
 )
 
 // A deploy must not replace the WASM of a version that has open runs (cleat#3497).
@@ -225,6 +226,10 @@ func libraryMemberReadError(op, library, name string, version int, err error) er
 // PostgresStore.DeployWorkflowDef and `cleat deploy` both call it, so the two share
 // one rule instead of each carrying a copy.
 func CheckWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenantID, name string, version int, wasmBytes []byte, force bool) error {
+	return checkWorkflowDefReplacementPostgres(ctx, tx, tenantID, name, version, wasmBytes, force, nil)
+}
+
+func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenantID, name string, version int, wasmBytes []byte, force bool, keys []string) error {
 	// D59 (cleat#3629): before anything is read or locked on the row, so a refusal leaves no trace.
 	if err := lockLibraryNames(ctx, tx, DialectPostgres, false); err != nil {
 		return err
@@ -234,16 +239,28 @@ func CheckWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenant
 	}
 	var same bool
 	var library sql.NullString
+	columns := ""
+	var stored []string
+	dest := []any{&same, &library}
+	if keys != nil {
+		columns = ", sortable_state_keys"
+		dest = append(dest, pq.Array(&stored))
+	}
 	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(wasm_bytes = $4, false), library FROM workflow_defs
+		SELECT COALESCE(wasm_bytes = $4, false), library`+columns+` FROM workflow_defs
 		WHERE tenant_id = $1 AND name = $2 AND version = $3
 		FOR UPDATE
-	`, tenantID, name, version, wasmBytes).Scan(&same, &library)
+	`, tenantID, name, version, wasmBytes).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // the first deploy of this version
 	}
 	if err != nil {
 		return fmt.Errorf("check workflow def replacement: read existing: %w", err)
+	}
+	if keys != nil {
+		if err := checkSortableStateKeysVersion(name, version, stored, keys); err != nil {
+			return err
+		}
 	}
 	if library.Valid {
 		return &WorkflowDefIsLibraryMemberError{Name: name, Version: version, Library: library.String}

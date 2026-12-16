@@ -47,6 +47,7 @@ var mysqlCleanupTables = []string{
 	"workflow_memory_samples",
 	"workflow_memory_stats",
 	"workflow_schedules",
+	"workflow_state_sort",
 	"workflow_instances",
 	"workflow_retention_sweeps",
 	"workflow_defs",

@@ -365,7 +365,15 @@ func (s *PostgresStore) setRLSOnTx(tx *sql.Tx) error {
 // ensuring all subsequent queries in the transaction are scoped to the
 // current tenant. The caller must commit or rollback the returned tx.
 func (s *PostgresStore) beginTxWithRLS(ctx context.Context) (*sql.Tx, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	return s.beginTxWithRLSOptions(ctx, nil)
+}
+
+func (s *PostgresStore) beginReadCommittedTxWithRLS(ctx context.Context) (*sql.Tx, error) {
+	return s.beginTxWithRLSOptions(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
+func (s *PostgresStore) beginTxWithRLSOptions(ctx context.Context, options *sql.TxOptions) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("beginTxWithRLS: begin tx: %w", err)
 	}

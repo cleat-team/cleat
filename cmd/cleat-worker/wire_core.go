@@ -100,6 +100,7 @@ type ScheduleWire struct {
 // WorkflowDefWire describes a deployed version in the OpenAPI document.
 // ReplaceUnderOpenRuns is absent because the storage type tags it `json:"-"`.
 type WorkflowDefWire struct {
+	SortableStateKeys       []string                           `json:"sortable_state_keys,omitempty"`
 	Name                    string                             `json:"name"`
 	Version                 int                                `json:"version"`
 	WASMBytes               []byte                             `json:"wasm_bytes,omitempty"`
@@ -456,21 +457,23 @@ type ScheduleCreateReplyWire struct {
 // hand-declared: the reply site is outside this child's server.go regions, so
 // the handler is not compiled against it.
 type CreateDefinitionReplyWire struct {
-	Name            string                   `json:"name"`
-	Version         int                      `json:"version"`
-	PluginDeps      map[string]string        `json:"plugin_deps"`
-	Created         bool                     `json:"created"`
-	CapabilityCheck *UnmeasuredCapabilitySet `json:"capability_check,omitempty"`
+	SortableStateKeys sortableStateKeyList     `json:"sortable_state_keys"`
+	Name              string                   `json:"name"`
+	Version           int                      `json:"version"`
+	PluginDeps        map[string]string        `json:"plugin_deps"`
+	Created           bool                     `json:"created"`
+	CapabilityCheck   *UnmeasuredCapabilitySet `json:"capability_check,omitempty"`
 }
 
 // UnchangedReplyWire is the 200 body of a redeploy whose source digest matches.
 // Hand-declared for the same reason as CreateDefinitionReplyWire.
 type UnchangedReplyWire struct {
-	Status          string                   `json:"status"`
-	Name            string                   `json:"name"`
-	Version         int                      `json:"version"`
-	SourceDigest    string                   `json:"source_digest,omitempty"`
-	CapabilityCheck *UnmeasuredCapabilitySet `json:"capability_check,omitempty"`
+	SortableStateKeys sortableStateKeyList     `json:"sortable_state_keys"`
+	Status            string                   `json:"status"`
+	Name              string                   `json:"name"`
+	Version           int                      `json:"version"`
+	SourceDigest      string                   `json:"source_digest,omitempty"`
+	CapabilityCheck   *UnmeasuredCapabilitySet `json:"capability_check,omitempty"`
 }
 
 // MetricsText is the Prometheus-format body. A named string type on purpose:

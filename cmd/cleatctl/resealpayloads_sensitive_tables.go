@@ -346,9 +346,10 @@ func resealTable(ctx context.Context, db *sql.DB, enc *engine.PayloadEncryption,
 	}
 
 	type pending struct {
-		pk     []string
-		values map[string]string // the sealed replacement, by column
-		old    map[string]string // what the column held when it was read, by column
+		tenantID string
+		pk       []string
+		values   map[string]string // the sealed replacement, by column
+		old      map[string]string // what the column held when it was read, by column
 	}
 	var work []pending
 
@@ -416,7 +417,7 @@ func resealTable(ctx context.Context, db *sql.DB, enc *engine.PayloadEncryption,
 			}
 		}
 		if len(changed) > 0 {
-			work = append(work, pending{pk, changed, was})
+			work = append(work, pending{tenantID, pk, changed, was})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -467,11 +468,24 @@ func resealTable(ctx context.Context, db *sql.DB, enc *engine.PayloadEncryption,
 			args = append(args, w.old[c])
 		}
 
+		_, writesQueryState := w.values["query_state"]
+		reconcileProjection := spec.name == "workflow_payloads" && writesQueryState
+		if reconcileProjection {
+			args = append(args, w.tenantID)
+			wheres = append(wheres, fmt.Sprintf("tenant_id = $%d", len(args)))
+		}
+
 		//nolint:gosec // G202: same argument as the SELECT above -- identifiers
 		// from the literal spec via quoteIdent, every value bound as a parameter.
 		q := "UPDATE " + quoteIdent(spec.name) + " SET " + strings.Join(sets, ", ") +
 			" WHERE " + strings.Join(wheres, " AND ")
-		res, err := db.ExecContext(ctx, q, args...)
+		var res sql.Result
+		var err error
+		if reconcileProjection {
+			res, err = resealQueryStateRow(ctx, db, w.tenantID, q, args)
+		} else {
+			res, err = db.ExecContext(ctx, q, args...)
+		}
 		if err != nil {
 			return st, fmt.Errorf("%s row %s: write failed: %w", spec.name, strings.Join(w.pk, "/"), err)
 		}
@@ -530,4 +544,22 @@ func resealSensitiveTables(ctx context.Context, db *sql.DB, enc *engine.PayloadE
 type tableResealResult struct {
 	Table string
 	Stats resealStats
+}
+
+// The projection trigger uses the payload row's tenant under FORCE RLS.
+// The cross-tenant reseal scan binds that tenant only for the row being written.
+func resealQueryStateRow(ctx context.Context, db *sql.DB, tenantID, query string, args []any) (sql.Result, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('cleat.tenant_id', $1, true)`, tenantID); err != nil {
+		return nil, err
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return result, tx.Commit()
 }

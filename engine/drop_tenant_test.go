@@ -351,6 +351,11 @@ func dropTenantFixture(t *testing.T, ctx context.Context, adminDB *sql.DB, tenan
 	// dropped before its runs.
 	testutil.SeedRun(t, adminDB, testutil.RunSeed{ID: wfID, TenantID: tenant, DefName: defName})
 	if _, err := adminDB.ExecContext(ctx,
+		`INSERT INTO workflow_state_sort (tenant_id, run_id, state_key, sort_bytes) VALUES ($1, $2, 'rank', decode('61', 'hex'))`,
+		tenant, wfID); err != nil {
+		t.Fatalf("seed workflow_state_sort(%s): %v", tag, err)
+	}
+	if _, err := adminDB.ExecContext(ctx,
 		`INSERT INTO event_history (workflow_id, step, tenant_id) VALUES ($1, 0, $2)`,
 		wfID, tenant); err != nil {
 		t.Fatalf("seed event_history(%s): %v", tag, err)

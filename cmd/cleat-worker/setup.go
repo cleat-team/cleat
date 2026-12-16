@@ -11173,3 +11173,21 @@ func (w *Worker) holdEndedFor(wf *engine.WorkflowInstance) func(ctx context.Cont
 		}
 	}
 }
+
+func warnSortableStateIsolation(ctx context.Context, logger *slog.Logger, targets []shardMigrationTarget) {
+	var elevated []string
+	for _, target := range targets {
+		var isolation string
+		if err := target.db.QueryRowContext(ctx, `SHOW default_transaction_isolation`).Scan(&isolation); err != nil {
+			logger.WarnContext(ctx, "could not read default_transaction_isolation", "shard", target.name, "error", err)
+			continue
+		}
+		if isolation == "repeatable read" || isolation == "serializable" {
+			elevated = append(elevated, cmp.Or(target.name, "worker")+"="+isolation)
+		}
+	}
+	if len(elevated) > 0 {
+		logger.WarnContext(ctx, "elevated default_transaction_isolation: unpinned writes projecting sortable state keys will fail with SQLSTATE 55000",
+			"pools", elevated)
+	}
+}

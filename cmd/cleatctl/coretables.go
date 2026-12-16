@@ -57,6 +57,7 @@ var coreTables = []string{
 	"workflow_memory_samples",
 	"workflow_memory_stats",
 	"workflow_payloads",
+	"workflow_state_sort",
 	"workflow_promises",
 	"workflow_routing",
 	"workflow_schedules",
@@ -103,6 +104,7 @@ var coreTables = []string{
 var postgresOnlyTables = map[string]bool{
 	"payload_encryption_ever_enabled": true,
 	"workflow_leases":                 true,
+	"workflow_state_sort":             true,
 	"workflow_payloads":               true,
 }
 

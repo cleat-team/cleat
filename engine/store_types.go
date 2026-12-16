@@ -233,13 +233,14 @@ func ResolveDeployableExposure(declared, requested ExposureClass, tenantAllowsPu
 }
 
 type WorkflowDef struct {
-	Name       string            `json:"name"`
-	Version    int               `json:"version"`
-	WASMBytes  []byte            `json:"wasm_bytes,omitempty"`
-	ABIVersion int               `json:"abi_version"`
-	MinVersion int               `json:"min_version"`
-	PluginDeps map[string]string `json:"plugin_deps,omitempty"`
-	CreatedAt  time.Time         `json:"created_at"`
+	SortableStateKeys []string          `json:"sortable_state_keys,omitempty"`
+	Name              string            `json:"name"`
+	Version           int               `json:"version"`
+	WASMBytes         []byte            `json:"wasm_bytes,omitempty"`
+	ABIVersion        int               `json:"abi_version"`
+	MinVersion        int               `json:"min_version"`
+	PluginDeps        map[string]string `json:"plugin_deps,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
 
 	// EntryPointSchemas carries the JSON Schema internal/jsonschema computed
 	// at build time for this version's entry points, keyed by entry point

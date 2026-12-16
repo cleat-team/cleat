@@ -177,6 +177,7 @@ var seededByDropTenantFixture = []string{
 	"public.workflow_routing",
 	"public.workflow_schedules",
 	"public.workflow_signals",
+	"public.workflow_state_sort",
 	"public.workflow_tags",
 	"public.workflow_update_requests",
 }
