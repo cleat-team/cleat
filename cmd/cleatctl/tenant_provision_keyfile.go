@@ -20,6 +20,20 @@ type tenantKeyFile struct {
 	Secret   string `json:"secret"`
 }
 
+// encodeTenantKeyFile defines the exact fields persisted to the private
+// reservation. Use the same encoding to check the on-disk size before saving.
+func encodeTenantKeyFile(key tenantKeyFile) ([]byte, error) {
+	data, err := json.Marshal(map[string]string{
+		"tenant_id": key.TenantID,
+		"key_id":    key.KeyID,
+		"secret":    key.Secret,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
 func readTenantKeyFile(path string) (tenantKeyFile, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ELOOP) {
@@ -111,7 +125,14 @@ type tenantKeySaveOps struct {
 
 func tenantKeyOSOps() tenantKeySaveOps {
 	return tenantKeySaveOps{
-		write: func(w io.Writer, key tenantKeyFile) error { return json.NewEncoder(w).Encode(key) },
+		write: func(w io.Writer, key tenantKeyFile) error {
+			data, err := encodeTenantKeyFile(key)
+			if err != nil {
+				return err
+			}
+			_, err = w.Write(data)
+			return err
+		},
 		sync:  (*os.File).Sync,
 		close: (*tenantKeyReservation).close,
 	}

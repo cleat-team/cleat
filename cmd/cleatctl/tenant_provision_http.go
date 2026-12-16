@@ -9,8 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cleat-team/cleat/plugin"
 )
 
 const tenantProvisionRoute = "/api/admin/tenants"
@@ -33,7 +36,7 @@ func newTenantProvisionClient(rawURL string) (*tenantProvisionClient, error) {
 	}
 	key := os.Getenv("CLEAT_API_KEY")
 	if path := os.Getenv("CLEAT_API_KEY_FILE"); path != "" {
-		b, err := os.ReadFile(path)
+		b, err := readTenantOperatorCredential(path)
 		if err != nil {
 			return nil, errors.New("could not read CLEAT_API_KEY_FILE")
 		}
@@ -58,6 +61,21 @@ func newTenantProvisionClient(rawURL string) (*tenantProvisionClient, error) {
 	}, nil
 }
 
+func readTenantOperatorCredential(path string) ([]byte, error) {
+	// Resolve configured symlinks, including mounted secrets, before confining
+	// the read to the resolved directory.
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(target))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile(filepath.Base(target))
+}
+
 func (c *tenantProvisionClient) post(ctx context.Context, route string, payload any) (int, []byte, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -71,6 +89,7 @@ func (c *tenantProvisionClient) post(ctx context.Context, route string, payload 
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	plugin.SetTraceparentFromContext(ctx, req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, errors.New("worker request failed")

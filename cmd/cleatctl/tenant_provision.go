@@ -185,8 +185,8 @@ func decodeTenantProvision(status int, body []byte, tenantID string) (string, *t
 		return "", nil, false
 	}
 	key := &tenantKeyFile{TenantID: tenantID, KeyID: keyID, Secret: issued.Secret}
-	encoded, err := json.Marshal(key)
-	if err != nil || len(encoded)+1 > tenantKeyFileLimit {
+	encoded, err := encodeTenantKeyFile(*key)
+	if err != nil || len(encoded) > tenantKeyFileLimit {
 		return "", nil, false
 	}
 	return reply.Outcome, key, true

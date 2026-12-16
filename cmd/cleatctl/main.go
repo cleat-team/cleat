@@ -45,6 +45,7 @@ import (
 	"os"
 
 	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/plugin"
 )
 
 // osExit is replaced in tests to intercept os.Exit calls.
@@ -76,12 +77,12 @@ func main() {
 		cmd := args[0]
 		switch cmd {
 		case "provision-tenant":
-			if code := runProvisionTenant(context.Background(), args[1:], os.Stdout, os.Stderr); code != 0 {
+			if code := runProvisionTenant(plugin.WithNewTrace(context.Background()), args[1:], os.Stdout, os.Stderr); code != 0 {
 				osExit(code)
 			}
 			return
 		case "confirm-tenant":
-			if code := runConfirmTenant(context.Background(), args[1:], os.Stdout, os.Stderr); code != 0 {
+			if code := runConfirmTenant(plugin.WithNewTrace(context.Background()), args[1:], os.Stdout, os.Stderr); code != 0 {
 				osExit(code)
 			}
 			return

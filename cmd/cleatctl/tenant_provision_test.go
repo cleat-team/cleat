@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -104,10 +105,14 @@ func TestTenantProvisionAndConfirmWithoutDSN(t *testing.T) {
 	authPath := filepath.Join(t.TempDir(), "operator")
 	writeProvisionFixture(t, authPath, []byte(provisionTestAuth+"\n"))
 	var provisions, confirms atomic.Int32
+	traceparent := regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-01$`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer "+provisionTestAuth ||
 			r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Accept") != "application/json" {
 			t.Error("worker received wrong method, credential or content headers")
+		}
+		if !traceparent.MatchString(r.Header.Get("Traceparent")) {
+			t.Error("worker did not receive a valid traceparent")
 		}
 		var got map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
