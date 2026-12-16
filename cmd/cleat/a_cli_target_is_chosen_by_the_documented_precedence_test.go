@@ -106,19 +106,16 @@ func TestSelectDatabaseOnlyTargetIgnoresTheAmbientWorker(t *testing.T) {
 
 func TestAnUnhonouredWorkerFlagIsRefusedByName(t *testing.T) {
 	ex := map[string]bool{"worker-url": true}
-	for _, c := range []string{"build", "versions", "schedule", "rollback", "plugin"} {
+	for _, c := range []string{"build", "versions", "schedule", "rollback", "plugin", "deploy"} {
 		if err := refuseUnhonouredWorkerFlag(c, ex); err != nil {
 			t.Errorf("%s takes a worker target but was refused: %v", c, err)
 		}
 	}
-	for _, c := range []string{"deploy", "lock", "run", "dev", "dag", "vet", "init", "capability-check"} {
+	for _, c := range []string{"lock", "run", "dev", "dag", "vet", "init", "capability-check"} {
 		err := refuseUnhonouredWorkerFlag(c, ex)
 		if err == nil || !strings.Contains(err.Error(), c) {
 			t.Errorf("%s must refuse an explicit --worker-url, got %v", c, err)
 		}
-	}
-	if err := refuseUnhonouredWorkerFlag("deploy", ex); !strings.Contains(err.Error(), fmt.Sprintf("#%d", issueDeployOverWorker)) {
-		t.Errorf("deploy must cite #%d: %v", issueDeployOverWorker, err)
 	}
 	if err := refuseUnhonouredWorkerFlag("lock", ex); !strings.Contains(err.Error(), fmt.Sprintf("#%d", issueLockOverWorker)) {
 		t.Errorf("lock must cite #%d: %v", issueLockOverWorker, err)

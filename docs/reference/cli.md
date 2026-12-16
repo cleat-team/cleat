@@ -10,10 +10,12 @@ Global flags:
 | Flag | Env var | Default | Description |
 |------|---------|---------|-------------|
 | `--db` | `CLEAT_DATABASE_URL` | `""` | PostgreSQL connection string for commands that need a database |
-| `--worker-url` | `CLEAT_API` | `""` | Base URL of a cleat-worker's HTTP API. `build`, `versions` and `schedule` use it as their target |
+| `--worker-url` | `CLEAT_API` | `""` | Base URL of a cleat-worker's HTTP API. `build`, `deploy`, `versions`, `schedule`, `rollback` and `plugin` use it as their target |
 | `--api-addr` | | `""` | An alias of `--worker-url` in this position only. `cleat run --api-addr` is `run`'s own listen address |
 
-Both flags go **before** the subcommand: `cleat --worker-url http://worker:8080 versions place_order`.
+In the global position, both flags go **before** the subcommand, as in
+`cleat --worker-url http://worker:8080 versions place_order`. Deploy also
+accepts `--worker-url` after the subcommand.
 
 **A worker target** needs a tenant API key in `CLEAT_API_KEY_FILE` or `CLEAT_API_KEY`. The worker scopes the request to
 that key's tenant, so an explicit `--tenant` is refused with a worker target and `CLEAT_TENANT_ID` is reported as
@@ -32,9 +34,9 @@ ignored. The base URL may carry a path prefix (a reverse proxy); it may not carr
 4. `CLEAT_API`: the worker.
 5. Otherwise no target.
 
-A command that does not take a worker target (`deploy`, `lock`, `run`, `dev`, `vet`, ...) refuses an explicit
-`--worker-url`/`--api-addr` rather than ignoring it. An ambient `CLEAT_API` is never refused.
-`deploy` over a worker is tracked in #4878 and `lock` in #5029.
+A command that does not take a worker target (`lock`, `run`, `dev`, `vet`, ...) refuses an explicit
+`--worker-url`/`--api-addr` rather than ignoring it. These commands ignore ambient `CLEAT_API`.
+`lock` over a worker is tracked in #5029.
 
 ---
 
@@ -111,26 +113,37 @@ Example:
 
 ## deploy
 
-Upload a compiled WASM workflow to the database.
+Upload a compiled WASM workflow to a worker or directly to a database.
 
     cleat deploy [flags] <wasm-file>
 
 | Flag | Default | Description |
 |------|---------|-------------|
+| `--db <conn>` | `CLEAT_DATABASE_URL` | Direct database target |
+| `--worker-url <base-url>` | `CLEAT_API` | Worker target. Use verified HTTPS or local HTTP on loopback |
 | `--name <name>` | derived from WASM metadata or filename | Workflow name |
 | `--task-queue <queue>` | `default` | Task queue (e.g. `default`, `gpu`, `high-memory`) |
-| `--force` | off | Replace the WASM of a version that has open runs and different bytes (see below) |
+| `--allow-missing-capabilities` | off | Allow missing worker capabilities. The worker logs and records the override |
+| `--force` | off | Direct database only. Replace the WASM of a version that has open runs and different bytes (see below) |
 
 > Corrected 2026-08-09: this table previously also listed a `--namespace`
-> flag. `runDeploy` in `cmd/cleat/main.go` only defines `--name` and
-> `--task-queue` (`fs.String("name", ...)`, `fs.String("task-queue", ...)`) —
-> there is no `--namespace` flag on `deploy`. Namespace/tenant is set at
+> flag. Namespace/tenant is set at
 > workflow *start* time instead, via the `tenant_id` field in the
 > `POST /api/workflows/<name>/start` body — see the `run` section below and
 > `docs/reference/multi-tenancy.md`.
 
-Requires `--db` or `CLEAT_DATABASE_URL`. In dry-run mode (no DB configured),
-prints what would be deployed.
+Set `--worker-url` or `CLEAT_API` for the worker, or `--db` or
+`CLEAT_DATABASE_URL` for the database. An explicit target takes precedence over
+the environment. With both environment variables set, the database takes
+precedence. The worker takes its tenant from the API key, read from
+`CLEAT_API_KEY_FILE` or, when no file is configured, `CLEAT_API_KEY`.
+
+    cleat deploy --worker-url https://worker.example.com ./out/place_order.wasm
+
+The CLI checks the worker's OpenAPI schema for the fields it will upload.
+For worker deploys, omitting `--task-queue` uses the worker default for a new
+version and preserves the queue on redeploy. `--dry-run` previews the
+deployment without connecting or reading a worker credential file.
 
 **Redeploying a version.** The version comes from the artifact's stamp, and
 `cleat build` stamps `1` unless given `--version`. Redeploying a version whose
