@@ -66,10 +66,26 @@ Both need an **operator credential** (a tenant key is refused with `403`, becaus
 `/api/admin/*` when this flag is on and must not create tenants), and both answer `501` on a worker that cannot
 provision: MySQL, which is single-tenant, or a sharded worker.
 
-With `--tenant-isolation=role`, an authorized `POST /api/admin/tenants` also
-returns `501` with reason `role_provisioning_unsupported` because the worker
-cannot provision the required database role. The refusal creates no tenant,
-key, or access audit record.
+On a single-database PostgreSQL worker with `--tenant-isolation=role`, enable role
+creation with `--tenant-role-provision-db-file`. Mount a file readable only by the
+worker (mode `0600`) containing one PostgreSQL URL. Use the same direct, stable
+writable primary database as `--db` and let the worker set the URL's search path
+from `--schema`. The provisioning pool has two connection slots and uses the URL
+from this file for role-mode create and replay. Confirm uses the runtime
+connection. See [worker configuration](../reference/worker-config.md#tenant-role-provisioning)
+for PostgreSQL grants and log settings.
+
+A worker without this configuration, or without support for role-mode create,
+returns `501 role_provisioning_unsupported` before the access audit middleware.
+A configured connection or role operation that fails returns
+`503 role_provisioning_failed`. After correcting a startup configuration failure,
+restart the worker. A failed role operation rolls back the new tenant, role,
+schema, mapping and provisional key together. An org created by name may remain.
+Retry with the same tenant UUID after correcting the failure or after a lost
+response. A matching replay reuses an existing registration without resetting
+the password. It can repair a matching tenant with no role registration if its
+canonical login and schema names are free. Failed replay preserves any existing
+credential.
 
 A service that only creates tenants should hold a **provision-scoped** operator key, not an admin one:
 

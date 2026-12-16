@@ -93,7 +93,16 @@ func TenantRolePassword(secret []byte, tenantID string) (string, error) {
 // a mismatch here produces "role does not exist" at connect time, which reads
 // as a provisioning failure rather than a naming one.
 func TenantRoleName(tenantID string) string {
-	return "cleat_tenant_" + strings.ReplaceAll(
+	return "cleat_tenant_" + tenantRoleIdentifier(tenantID)
+}
+
+// TenantSchemaName returns the schema created by admin.create_tenant_role.
+func TenantSchemaName(tenantID string) string {
+	return "tenant_" + tenantRoleIdentifier(tenantID)
+}
+
+func tenantRoleIdentifier(tenantID string) string {
+	return strings.ReplaceAll(
 		strings.ToLower(strings.TrimSpace(tenantID)), "-", "_")
 }
 

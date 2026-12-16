@@ -39,7 +39,9 @@ that only name a tenant through a header. Core-auth refusals write no row becaus
 they occur before plugin middleware. The `501` refusal with reason
 `role_provisioning_unsupported` for an authorized operator's
 `POST /api/admin/tenants` under `--tenant-isolation=role` also occurs before plugin
-middleware and writes no access audit row. See *Attribution* below.
+middleware and writes no access audit row. Configured role provisioning reaches
+the audit middleware. A committed create is attributed to its tenant, while a
+configured failure has no tenant target. See *Attribution* below.
 
 **A `writes_only` tenant's successful reads are not in the log.** READ (the same
 post-handler decision): skipped requests spend no queue slot and discard metadata

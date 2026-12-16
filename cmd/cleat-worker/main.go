@@ -638,6 +638,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := validateTenantRoleProvisionConfig(*tenantRoleProvisionDBFile, tenantMode, *apiAddr != "" && *enableAdminAPI); err != nil {
+		logger.ErrorContext(context.Background(), "tenant role provisioning configuration refused", "error", err)
+		os.Exit(1)
+	}
+
 	if err := validatePluginDatabase(*driver, *shardsFile, *pluginDBURL, *pluginMigrateDBURL, *schemaName,
 		*maxPluginConnections, *uninstallPlugin != ""); err != nil {
 		logger.ErrorContext(context.Background(), "plugin database configuration refused", "worker_id", workerID, "error", err)
@@ -2704,6 +2709,9 @@ func main() {
 	if *migrateDBURL != "" {
 		budget.Migrate = migratePoolMaxConns
 	}
+	if *tenantRoleProvisionDBFile != "" && *shardsFile == "" {
+		budget.TenantRoleProvision = tenantRoleProvisionMaxConns
+	}
 	// cleat#2195: a sharded deployment now opens one reserved heartbeat pool
 	// PER SHARD, so the term is shardPoolCount * the per-shard ceiling here --
 	// the same shape as budget.Shards two lines up -- rather than the single
@@ -3013,6 +3021,13 @@ func main() {
 	}
 
 	if *apiAddr != "" {
+		provisioner := tenantProvisionerFor(*driver, store, authResolver)
+		var roleCreate tenantRoleCreate
+		if tenantMode == isolationRole && provisioner != nil && *enableAdminAPI {
+			var closeRoleProvision func()
+			roleCreate, closeRoleProvision = configureTenantRoleCreate(ctx, db, *tenantRoleProvisionDBFile, *schemaName, tenantSecret)
+			defer closeRoleProvision()
+		}
 		subjectVerifier := subjectTokenVerifierFrom(plugList)
 		slog.Info("subject-token verifier", "available", subjectVerifier != nil)
 		api := &apiServer{
@@ -3028,7 +3043,8 @@ func main() {
 			requireAuth:            *requireAuth,
 			streamHub:              streamHub,
 			tenantIsolation:        tenantMode,
-			provisioner:            tenantProvisionerFor(*driver, store, authResolver),
+			provisioner:            provisioner,
+			roleCreate:             roleCreate,
 			tenantCreationGuard:    creationGuard,
 			schema:                 *schemaName,
 			readChangeFeedSwitch:   changeFeedSwitchReader(db, *schemaName),

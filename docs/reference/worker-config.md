@@ -993,6 +993,37 @@ fallback. Command-line credentials can appear in process listings.
 
 ---
 
+## Tenant role provisioning
+
+Set `--tenant-role-provision-db-file` with `--tenant-isolation=role`,
+`--api-addr`, and `--enable-admin-api` on a single-database PostgreSQL worker.
+The provisioning pool contributes two slots to the worker's fixed connection
+budget. The runtime connection remains subject to RLS. For refusal and retry
+semantics, see the [admin API runbook](../operations/admin-api.md#creating-a-tenant).
+
+Grant both the runtime and provisioning logins `EXECUTE` on
+`pg_catalog.pg_control_system()` so the worker can match database and cluster
+identity. Use a provisioning login with `CREATEROLE` or superuser privileges.
+Grant the provisioning login the schema usage, table access and policies needed
+to find or create orgs, read tenant tombstones, insert and lock tenants, manage
+provisional keys, and read `admin.tenant_roles`. Grant it `EXECUTE` on
+`admin.create_tenant_role(uuid, text)`. The function's definer must be able to
+create the login and schema, grant access to the engine tables, and write the
+role registration. Reserve the canonical role and schema names for the worker.
+Allocate each tenant UUID to one deployment per PostgreSQL cluster and avoid
+manual role or schema changes during provisioning.
+
+The role function uses dynamic password-bearing DDL. Configure PostgreSQL to
+suppress statement text, bind arguments and failing DDL context on the
+provisioning connection. Use `log_statement=none`,
+`log_min_error_statement=panic`, `log_error_verbosity=terse`,
+`log_parameter_max_length=0`, `log_parameter_max_length_on_error=0`,
+`log_duration=off`, `log_min_duration_statement=-1`, and
+`log_min_duration_sample=-1`. Set `log_min_messages=error` or higher to
+suppress role names in notices and warnings. Disable transaction sampling and
+configure audit extensions and proxies to omit provisioning statements and
+arguments.
+
 ## Compaction
 
 ### --compaction-threshold
@@ -2585,7 +2616,7 @@ The sections above carry the full description of each flag that has one.
 | `--component-precompile-timeout` | duration | `5m0s` | Bound on one --component-precompile child; a child over it is killed and the worker compiles in-process |
 | `--concurrency` | int | `10` | Max workflow executions running at once. A run held on the worker through a wait (--resident-max-runs) does not count; when its wait ends it waits for a free slot before it runs again (cleat#4684) |
 | `--concurrency-key-expiry-window` | duration | `5m0s` | How far ahead cleat_concurrency_keys_expiring_soon looks. A key inside this window is one the sweep owes shortly; a rising count is the leading indicator of a sweep falling behind. |
-| `--connection-budget` | int | `0` | Total database connections this worker may open across ALL its pools (0 = unset, no check). A worker opens six independent pools -- core, plugin, adaptive flusher, per-shard, migration and one per tenant under --tenant-isolation=role -- and sizing from --concurrency alone under-provisions a default worker by a factor of five. When set, the worker logs the breakdown at startup and refuses to start if its fixed pools alone exceed it. cleat#1486 |
+| `--connection-budget` | int | `0` | Total database connections this worker may open across ALL its pools (0 = unset, no check). The census includes core, plugin, adaptive flusher, shard, migration, heartbeat, tenant role provisioning and per-tenant pools where configured. When set, the worker logs the breakdown at startup and refuses to start if its fixed pools alone exceed it. cleat#1486 |
 | `--cors-allowed-origins` | string | `""` | Comma-separated list of exact origins (e.g. https://app.example.com) allowed to make cross-origin requests to this worker's HTTP API. Empty (default) disables CORS entirely -- no preflight handling, no Access-Control-* response headers. Never "*"; origins are matched by exact string equality. See docs/reference/worker-config.md before enabling this on a deployment that is not behind the recommended same-origin proxy (#2344) |
 | `--create-org` | string | `""` | Create an org with the given name, print its UUID, and exit (PostgreSQL and SQL Server; MySQL is single-tenant) |
 | `--create-tenant` | string | `""` | Create a tenant with the given name, print its UUID, and exit (PostgreSQL and SQL Server; MySQL is single-tenant). Requires --org |
@@ -2693,6 +2724,7 @@ The sections above carry the full description of each flag that has one.
 | `--tenant-isolation` | string | `"rls"` | How tenant isolation is enforced for plugin host functions: 'rls' (default) sets cleat.tenant_id per transaction on the shared owner pool; 'role' opens a connection per tenant authenticating as that tenant's PostgreSQL login role. 'role' requires --tenant-role-secret-file and PostgreSQL. |
 | `--tenant-pool-max-conns` | int | `25` | Max open connections per tenant pool. It governs THREE things, and the help text has twice claimed one of them: * PostgreSQL with --tenant-isolation=role: plugin.TenantPools, which authenticates as a PostgreSQL login role (cleat#1307). * SQL Server, always: MSSQLStoreFactory pools per tenant because RLS reads SESSION_CONTEXT, set per CONNECTION, so a shared pool cannot scope a tenant. * MySQL, always: MySQLStoreFactory gives each tenant its own database. An earlier text said MySQL/MSSQL, a later one said `PostgreSQL only` and called the first the opposite of the implementation. Both were half right, which is how the connection census came to report the per-tenant term as zero on the two dialects that always have it. A pool with no traffic drains to nothing: every one is built with a 5-minute ConnMaxLifetime, so this is a ceiling for a tenant EXECUTING work, not a resting cost. |
 | `--tenant-resolver` | string | `"single-tenant"` | Tenant resolution mode: 'single-tenant' (default), 'header:&lt;name&gt;' (header-based), 'api-key' (from API key) |
+| `--tenant-role-provision-db-file` | string | `""` | Path to a file containing a privileged PostgreSQL URL for role-mode HTTP tenant creation. Requires the admin API and the same database as --db. No fallback. |
 | `--tenant-role-secret-file` | string | `""` | Path to a file holding the key that derives tenant role passwords, base64-encoded (at least 32 bytes after decode). Required by --tenant-isolation=role. Each tenant's password is HMAC-SHA256(key, tenant_id), so nothing per-tenant is stored and any worker can open a tenant pool without reading a credential. |
 | `--uninstall-dry-run` | bool | `false` | With --uninstall-plugin, report what would be reversed and exit without executing any Down SQL. |
 | `--uninstall-plugin` | string | `""` | Reverse a plugin's applied migrations by running its Down SQL, newest first, and exit. Refuses rather than partly reversing if an applied version declares no Down, or if another loaded plugin declares one of the same tables. Pair with --uninstall-dry-run first. |
