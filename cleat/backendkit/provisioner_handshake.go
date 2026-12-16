@@ -159,13 +159,12 @@ func (p *Provisioner) EnsureAndConfirm(ctx context.Context, req TenantRequest, k
 }
 
 func finishRetirement(ctx context.Context, ks KeyStore, id string, base *Client, rec KeyRecord) (KeyRecord, bool, error) {
-	client := deriveTenantClient(base, id, rec.Current.Secret)
-	err := tenantKeyRequest(ctx, client, http.MethodDelete, "/api/keys/"+url.PathEscape(rec.Retiring))
+	err := retireTenantKey(ctx, base, id, rec)
 	if upstreamStatus(err) == http.StatusUnauthorized {
 		restart, err := reloadAfterUnauthorized(ctx, ks, id, rec)
 		return rec, restart, err
 	}
-	if err != nil && upstreamStatus(err) != http.StatusNotFound {
+	if err != nil {
 		return KeyRecord{}, false, err
 	}
 	next := rec
@@ -173,6 +172,16 @@ func finishRetirement(ctx context.Context, ks KeyStore, id string, base *Client,
 	next.Rotation = nil
 	stored, won, err := handshakeSwap(ctx, ks, id, rec, next, clearRetirement)
 	return stored, !won, err
+}
+
+// retireTenantKey settles an already removed key as well as a successful DELETE.
+func retireTenantKey(ctx context.Context, base *Client, id string, rec KeyRecord) error {
+	client := deriveTenantClient(base, id, rec.Current.Secret)
+	err := tenantKeyRequest(ctx, client, http.MethodDelete, "/api/keys/"+url.PathEscape(rec.Retiring))
+	if upstreamStatus(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 func probeCurrent(ctx context.Context, ks KeyStore, id string, base *Client, rec KeyRecord) (bool, error) {
