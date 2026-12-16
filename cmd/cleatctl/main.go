@@ -6,7 +6,7 @@
 //
 //	cleatctl [--db <postgres-dsn>] <command> [<args>]
 //
-// --db must name a PostgreSQL role that row-level security does not apply to
+// For database-backed commands, --db must name a PostgreSQL role that row-level security does not apply to
 // (a superuser, or one with BYPASSRLS). It is deliberately not the role
 // cleat-worker takes: the worker refuses to start on a connection that
 // bypasses RLS, and cleatctl needs one. See cleat#1184.
@@ -22,6 +22,8 @@
 //	                                — run garbage collection on deprecated versions
 //	deploy workflow <name> <wasm>    — deploy a new workflow WASM binary
 //	deploy plugin <name> <wasm>      — deploy a plugin WASM binary
+//	provision-tenant [flags]        — provision a tenant and save its provisional key over HTTP
+//	confirm-tenant [flags]          — confirm a saved provisional key over HTTP
 //	drop-tenant <tenant-id>          — permanently delete a tenant and all its data
 //	suspend-tenant <tenant-id>       — stop new work for a tenant, reversibly
 //	resume-tenant <tenant-id>        — undo suspend-tenant
@@ -43,6 +45,7 @@ import (
 	"os"
 
 	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/plugin"
 )
 
 // osExit is replaced in tests to intercept os.Exit calls.
@@ -69,6 +72,22 @@ func main() {
 	driver := flag.String("driver", "",
 		"postgres, mysql or mssql. Inferred from --db when unset")
 	flag.Parse()
+	args := flag.Args()
+	if len(args) > 0 {
+		cmd := args[0]
+		switch cmd {
+		case "provision-tenant":
+			if code := runProvisionTenant(plugin.WithNewTrace(context.Background()), args[1:], os.Stdout, os.Stderr); code != 0 {
+				osExit(code)
+			}
+			return
+		case "confirm-tenant":
+			if code := runConfirmTenant(plugin.WithNewTrace(context.Background()), args[1:], os.Stdout, os.Stderr); code != 0 {
+				osExit(code)
+			}
+			return
+		}
+	}
 
 	if *dsn == "" {
 		*dsn = os.Getenv("CLEAT_DB_URL")
@@ -79,7 +98,6 @@ func main() {
 		osExit(1)
 	}
 
-	args := flag.Args()
 	if len(args) < 1 {
 		printUsage()
 		osExit(1)
@@ -242,6 +260,8 @@ Commands:
   versions gc [--dry-run]         run garbage collection on deprecated versions
       [--min-versions=N] [--max-age=DURATION]
   deploy workflow <name> <wasm>   deploy a new workflow WASM binary
+  provision-tenant [flags]      provision a tenant and save its provisional key over HTTP
+  confirm-tenant [flags]        confirm a saved provisional key over HTTP
   library publish <library> <bundle-version> <member.wasm>...  publish a workflow library bundle (cleat#3597)
   library list [<library>]        list published library bundles
   deploy plugin <name> <wasm>     deploy a plugin WASM binary
