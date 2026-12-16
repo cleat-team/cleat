@@ -2155,8 +2155,8 @@ Both loops use the same two-phase method: read the tenant list from
 `admin.tenants`, then do the per-tenant work through a store scoped to that
 tenant.
 
-**The dispatch claim** polls tenants in turn, each getting a bounded share of
-the batch, running the **same** single-statement `FOR UPDATE SKIP LOCKED` claim
+**The dispatch claim** polls tenants in turn, each getting a bounded first-round
+request, running the **same** single-statement `FOR UPDATE SKIP LOCKED` claim
 the single-tenant path runs, under that tenant's own context. Isolation is the
 row-level-security policy on PostgreSQL, and an explicit `tenant_id` predicate
 in the statement on SQL Server (which the policy backs up).
@@ -2182,10 +2182,10 @@ Azure do not have one — AWS documents the RDS master role as
 
 It is also **fair**. The mechanism it replaced ordered
 `priority ASC, created_at` across every tenant at once, so the tenant holding
-the oldest rows won every slot until its backlog drained. Now a tenant with
-10,000 queued runs takes its share of each batch and no more, and the rotation
-cursor — worker-local, no shared table — resumes past the tenants it served so
-the rest are reached on later ticks.
+the oldest rows won every slot until its backlog drained. Now the worker gives
+each tenant in the rotation window its first-round turn, stopping early if the
+batch fills. If capacity remains, the worker makes at most one extra request to
+each tenant that filled its first-round share.
 
 > **Retired: `--claim-strategy`.** It selected between this and
 > `admin.claim_workflows`, the older single widened query behind a `BYPASSRLS`
@@ -2203,13 +2203,12 @@ the rest are reached on later ticks.
 |------|---------|-------------|
 | int | `16` | The most tenants one dispatch tick will poll when claiming across tenants |
 
-The rotating claim trades one query per tick for one enumeration plus up to *k*
-claims, so *k* needs a ceiling that is not the tenant count: a deployment with
-10,000 tenants must not issue 10,000 queries per second.
+The rotating claim makes one enumeration and up to *k* first-round claims per
+tick. A productive tick can add up to *k* extra claims. An empty tick stays
+within the first-round bound.
 
-Tenants beyond the ceiling are **not skipped** — the cursor resumes past the
-ones served, so they are reached on a later tick. This bounds queries per tick,
-not which tenants get served.
+The worker-local cursor resumes after the last first-round visit, so the
+worker reaches the rest of the tenants on later ticks.
 
 The default sits above the batch sizes a dispatch tick usually asks for, so in
 the common case the limit fills before the ceiling is reached and the ceiling
