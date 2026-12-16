@@ -1,0 +1,1 @@
+test-go/commands	1	^TestScheduleListingsNeverMarkBesideUnverifiedSQLServerPeer$	cleat#3552 S5p: SQL Server requires CLEAT_TEST_MSSQL, which is absent in this job; one skip expected.

@@ -170,9 +170,15 @@ func (p *Plugin) handleList(w http.ResponseWriter, r *http.Request) {
 		)
 		if err != nil {
 			p.logger.Error("scheduler: scan row", "error", err)
-			continue
+			p.writeError(w, http.StatusInternalServerError, "failed to list schedules")
+			return
 		}
 		schedules = append(schedules, s)
+	}
+	if err := rows.Err(); err != nil {
+		p.logger.Error("scheduler: iterate schedules", "error", err)
+		p.writeError(w, http.StatusInternalServerError, "failed to list schedules")
+		return
 	}
 
 	p.writeJSON(w, 200, schedules)
