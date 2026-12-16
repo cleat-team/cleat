@@ -173,16 +173,19 @@ at most eight distinct keys. Keys are case-sensitive and contain 1 to 64 ASCII
 letters, digits, dots, underscores or hyphens. An omitted field preserves a
 version's existing declaration. An explicit `[]` declares the empty set.
 Changing a version's declaration returns HTTP 409, so deploy a new version
-to correct a declaration. Dropping and re-creating the immutability trigger
-inside one maintenance transaction is an owner-only operation outside the
-supported surface.
+to correct a declaration. The PostgreSQL owner can drop and re-create the
+immutability trigger in a maintenance transaction outside the supported
+deployment API.
 
 Both HTTP 201 and HTTP 200 deploy replies carry the stored set in byte order,
 with `[]` for an empty set. During a rolling upgrade, compare the echoed set
 with the requested set. An older worker's reply omits the field.
 
-Declaring a set requires a PostgreSQL database with migration 031 recorded.
-MySQL and SQL Server return HTTP 400 when the field is present. The worker
+Declaring a set requires PostgreSQL migration 031 or MySQL migration 029 to
+be recorded in the active database. MySQL returns HTTP 400 while migration
+029 is pending. SQL Server returns HTTP 400 when the field is present.
+See [MySQL upgrade and restore guidance](../operations/upgrading.md#mysql-sortable-state-keys).
+The worker
 also returns HTTP 400 for a non-empty declaration at an elevated PostgreSQL
 default transaction isolation. Workflow listing still rejects
 `order_by=state.<key>`.

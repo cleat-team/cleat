@@ -110,6 +110,12 @@ func (s *MySQLStore) MarkFailureForDeferPhase(ctx context.Context, runID, worker
 	if !validDeferPhaseFailureStatus(f.Status) {
 		return fmt.Errorf("mark failure for defer phase: status %q is not an outcome this can record", f.Status)
 	}
+	return s.retryingLockConflict("mark failure for defer phase", func() error {
+		return s.markFailureForDeferPhaseOnce(ctx, runID, workerID, generation, f, newEvents)
+	})
+}
+
+func (s *MySQLStore) markFailureForDeferPhaseOnce(ctx context.Context, runID, workerID string, generation int64, f DeferPhaseFailure, newEvents []EventRecord) error {
 	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("mark failure for defer phase: begin: %w", err)

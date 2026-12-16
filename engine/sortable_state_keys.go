@@ -93,6 +93,14 @@ func CheckSortableStateKeysDeploy(ctx context.Context, store WorkflowStore, keys
 	if keys == nil {
 		return nil
 	}
+	if mysql, ok := store.(*MySQLStore); ok {
+		tx, err := mysql.beginTxReadCommitted(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		return checkMySQLSortableStateKeysDeploy(ctx, tx)
+	}
 	pg, ok := store.(*PostgresStore)
 	if !ok {
 		return ErrSortableStateKeysUnsupported

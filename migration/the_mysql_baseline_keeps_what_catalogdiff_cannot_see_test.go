@@ -74,6 +74,8 @@ const mysqlBaselineCollation = "utf8mb4_0900_ai_ci"
 // have said whether that column was binary on purpose or by accident. Now it is
 // written down, and a column arriving here without an entry fails.
 var mysqlBaselineCollationExceptions = map[string]string{
+	// Declared sortable keys are ASCII identifiers and are case-sensitive.
+	"workflow_state_sort.state_key": "ascii_bin",
 	// Opaque external identifier: case-insensitive comparison would let two
 	// distinct Slack workspaces collide on the primary key.
 	"slack_workspace.team_id": "utf8mb4_bin",
@@ -165,6 +167,8 @@ func TestTheMySQLBaselineKeepsWhatCatalogdiffCannotSee(t *testing.T) {
 		want := []string{
 			"change_feed_changed", "change_feed_created", "change_feed_deleted",
 			"tenants_org_id_immutable",
+			"workflow_defs_sortable_state_keys_bu",
+			"workflow_instances_state_sort_ai", "workflow_instances_state_sort_au",
 		}
 		var got []string
 		rows, err := db.QueryContext(ctx, `

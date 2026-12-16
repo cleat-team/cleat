@@ -596,6 +596,21 @@ func (s *MySQLStore) ClaimStickyWorkflows(ctx context.Context, workerID string, 
 
 // CompleteWorkflow marks a workflow as completed with a result.
 func (s *MySQLStore) CompleteWorkflow(ctx context.Context, workflowID, workerID string, generation int64, result string, queryState map[string]string) error {
+	if err := s.retryingLockConflict("complete workflow", func() error {
+		return s.completeWorkflowOnce(ctx, workflowID, workerID, generation, result, queryState)
+	}); err != nil {
+		return err
+	}
+
+	releaseWorkflowResources(s.log(), s, workflowID)
+
+	// Enforce ParentClosePolicy on children.
+	s.enforceParentClosePolicy(context.Background(), workflowID, parentOutcomeMessage(statusDone))
+
+	return nil
+}
+
+func (s *MySQLStore) completeWorkflowOnce(ctx context.Context, workflowID, workerID string, generation int64, result string, queryState map[string]string) error {
 	// Coerce, as FinalizeWorkflowSegment does. The result column is jsonb on
 	// PostgreSQL and JSON on MySQL, and the raw string is not guaranteed to be
 	// either -- a workflow that continues as new never returned a value, so the
@@ -645,17 +660,26 @@ func (s *MySQLStore) CompleteWorkflow(ctx context.Context, workflowID, workerID 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-
-	releaseWorkflowResources(s.log(), s, workflowID)
-
-	// Enforce ParentClosePolicy on children.
-	s.enforceParentClosePolicy(context.Background(), workflowID, parentOutcomeMessage(statusDone))
-
 	return nil
 }
 
 // FailWorkflow marks a workflow as failed.
 func (s *MySQLStore) FailWorkflow(ctx context.Context, workflowID, workerID string, generation int64, errorMsg, errorCode, errorOp string, queryState map[string]string) error {
+	if err := s.retryingLockConflict("fail workflow", func() error {
+		return s.failWorkflowOnce(ctx, workflowID, workerID, generation, errorMsg, errorCode, errorOp, queryState)
+	}); err != nil {
+		return err
+	}
+
+	releaseWorkflowResources(s.log(), s, workflowID)
+
+	// Enforce ParentClosePolicy on children.
+	s.enforceParentClosePolicy(context.Background(), workflowID, parentOutcomeMessage(statusFailed))
+
+	return nil
+}
+
+func (s *MySQLStore) failWorkflowOnce(ctx context.Context, workflowID, workerID string, generation int64, errorMsg, errorCode, errorOp string, queryState map[string]string) error {
 	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return fmt.Errorf("fail workflow: begin: %w", err)
@@ -693,18 +717,15 @@ func (s *MySQLStore) FailWorkflow(ctx context.Context, workflowID, workerID stri
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE idempotency_keys SET error_msg = ? WHERE workflow_id = ? AND tenant_id = ?`,
 		errorMsg, workflowID, s.tenantID); err != nil {
+		if isDeadlockError(err) || isLockWaitTimeout(err) {
+			return err
+		}
 		s.log().WarnContext(ctx, "idempotency update failed", "error", err)
 	}
 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-
-	releaseWorkflowResources(s.log(), s, workflowID)
-
-	// Enforce ParentClosePolicy on children.
-	s.enforceParentClosePolicy(context.Background(), workflowID, parentOutcomeMessage(statusFailed))
-
 	return nil
 }
 
@@ -886,6 +907,23 @@ func (s *MySQLStore) startNewRun(ctx context.Context, runID, defName string, def
 // current one in a single database transaction. If the transaction fails
 // neither operation takes effect. Returns the new run ID on success.
 func (s *MySQLStore) ContinueAsNew(ctx context.Context, currentRunID, workerID string, generation int64, defName string, defVersion int, newInput json.RawMessage, newEvents []EventRecord, result string, queryState map[string]string, priority int) (string, error) {
+	var newRunID string
+	if err := s.retryingLockConflict("continue as new", func() error {
+		var err error
+		newRunID, err = s.continueAsNewOnce(ctx, currentRunID, workerID, generation, defName, defVersion, newInput, newEvents, result, queryState, priority)
+		return err
+	}); err != nil {
+		return "", err
+	}
+
+	releaseWorkflowResources(s.log(), s, currentRunID)
+	s.enforceParentClosePolicy(context.Background(), currentRunID,
+		fmt.Sprintf("parent continued as new (run %s)", newRunID))
+
+	return newRunID, nil
+}
+
+func (s *MySQLStore) continueAsNewOnce(ctx context.Context, currentRunID, workerID string, generation int64, defName string, defVersion int, newInput json.RawMessage, newEvents []EventRecord, result string, queryState map[string]string, priority int) (string, error) {
 	seed := continueAsNewSeed(ctx, s.log(), currentRunID, newEvents) // cleat#5050: reads nothing, cannot fail
 	// Coerce, as FinalizeWorkflowSegment does. The result column is jsonb on
 	// PostgreSQL and JSON on MySQL, and the raw string is not guaranteed to be
@@ -982,11 +1020,6 @@ func (s *MySQLStore) ContinueAsNew(ctx context.Context, currentRunID, workerID s
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
-
-	releaseWorkflowResources(s.log(), s, currentRunID)
-	s.enforceParentClosePolicy(context.Background(), currentRunID,
-		fmt.Sprintf("parent continued as new (run %s)", newRunID))
-
 	return newRunID, nil
 }
 
@@ -1175,6 +1208,21 @@ func (s *MySQLStore) HeartbeatBatchFenced(ctx context.Context, workerID string, 
 // after exhausting all retry attempts. This is a terminal status similar to
 // 'failed' but indicates the workflow was retried without success.
 func (s *MySQLStore) MoveToDeadLetterQueue(ctx context.Context, workflowID, workerID string, generation int64, errMsg, errorCode, errorOp string, queryState map[string]string) error {
+	if err := s.retryingLockConflict("move to dead letter queue", func() error {
+		return s.moveToDeadLetterQueueOnce(ctx, workflowID, workerID, generation, errMsg, errorCode, errorOp, queryState)
+	}); err != nil {
+		return err
+	}
+
+	releaseWorkflowResources(s.log(), s, workflowID)
+
+	// Enforce ParentClosePolicy on children.
+	s.enforceParentClosePolicy(context.Background(), workflowID, parentOutcomeMessage(statusDeadLettered))
+
+	return nil
+}
+
+func (s *MySQLStore) moveToDeadLetterQueueOnce(ctx context.Context, workflowID, workerID string, generation int64, errMsg, errorCode, errorOp string, queryState map[string]string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("move to dead letter queue: begin: %w", err)
@@ -1208,18 +1256,15 @@ func (s *MySQLStore) MoveToDeadLetterQueue(ctx context.Context, workflowID, work
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE idempotency_keys SET error_msg = ? WHERE workflow_id = ? AND tenant_id = ?`,
 		errMsg, workflowID, s.tenantID); err != nil {
+		if isDeadlockError(err) || isLockWaitTimeout(err) {
+			return err
+		}
 		s.log().WarnContext(ctx, "idempotency update failed", "error", err)
 	}
 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-
-	releaseWorkflowResources(s.log(), s, workflowID)
-
-	// Enforce ParentClosePolicy on children.
-	s.enforceParentClosePolicy(context.Background(), workflowID, parentOutcomeMessage(statusDeadLettered))
-
 	return nil
 }
 

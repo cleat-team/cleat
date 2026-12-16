@@ -295,18 +295,34 @@ func checkWorkflowDefReplacementPostgres(ctx context.Context, tx *sql.Tx, tenant
 
 // checkWorkflowDefReplacement is the rule on MySQL. A run keeps its definition and
 // status on workflow_instances there.
-func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef) error {
+func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef, keys []string) error {
 	var same bool
+	var raw []byte
+	columns := ""
+	dest := []any{&same}
+	if keys != nil {
+		columns = ", sortable_state_keys"
+		dest = append(dest, &raw)
+	}
 	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(wasm_bytes = ?, 0) FROM workflow_defs
+		SELECT COALESCE(wasm_bytes = ?, 0)`+columns+` FROM workflow_defs
 		WHERE tenant_id = ? AND name = ? AND version = ?
 		FOR UPDATE
-	`, def.WASMBytes, s.tenantID, def.Name, def.Version).Scan(&same)
+	`, def.WASMBytes, s.tenantID, def.Name, def.Version).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("DeployWorkflowDef: read existing: %w", err)
+	}
+	if keys != nil {
+		stored, err := decodeMySQLSortableStateKeys(raw)
+		if err != nil {
+			return err
+		}
+		if err := checkSortableStateKeysVersion(def.Name, def.Version, stored, keys); err != nil {
+			return err
+		}
 	}
 	if same || def.ReplaceUnderOpenRuns {
 		return nil

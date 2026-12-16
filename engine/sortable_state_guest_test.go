@@ -4,14 +4,24 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 )
 
 func TestPostgresSortableStateProjectsARealGuestPublish(t *testing.T) {
 	db := testDB(t)
 	unmarkSortableStateForTest(t, db)
+	assertSortableStateGuestPublish(t, db, NewPostgresStore(db), `SELECT sort_bytes FROM workflow_state_sort WHERE run_id = $1 AND state_key = 'rank'`)
+}
+
+func TestMySQLSortableStateProjectsARealGuestPublish(t *testing.T) {
+	db, store, _ := mysqlChangeFeedDB(t, 0)
+	assertSortableStateGuestPublish(t, db, store, `SELECT sort_bytes FROM workflow_state_sort WHERE run_id = ? AND state_key = 'rank'`)
+}
+
+func assertSortableStateGuestPublish(t *testing.T, db *sql.DB, store WorkflowStore, projectionQuery string) {
+	t.Helper()
 	ctx := context.Background()
-	store := NewPostgresStore(db)
 	const name = "state-sort-guest"
 	artifact := mustWat2Wasm(t, `(module
 		(import "env" "set_query_state" (func $set (param i32 i32 i32 i32) (result i64)))
@@ -46,7 +56,7 @@ func TestPostgresSortableStateProjectsARealGuestPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	var projected []byte
-	err = db.QueryRow(`SELECT sort_bytes FROM workflow_state_sort WHERE run_id = $1 AND state_key = 'rank'`, name).Scan(&projected)
+	err = db.QueryRow(projectionQuery, name).Scan(&projected)
 	if err != nil || string(projected) != "one" {
 		t.Fatalf("first guest publish projected %q: %v", projected, err)
 	}
