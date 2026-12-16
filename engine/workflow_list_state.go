@@ -157,24 +157,26 @@ func (s stateListing) arm(f WorkflowFilter, present, inclusive bool) *QueryBuild
 		idOp += "="
 	}
 
+	leasePredicates := f.Status != "" || f.ConcurrencyKey != "" || !f.StartedAfter.IsZero() || !f.StartedBefore.IsZero()
+	payloadPredicates := f.DefName != "" || len(f.ExcludeDefNames) > 0 || f.ErrorCode != "" ||
+		f.InputContains != "" || f.ResultContains != "" || f.ErrorContains != "" ||
+		f.Search != "" || f.HasQueryStateCondition()
 	id, from, tenant := "i.id", "workflow_instances i", "i.tenant_id"
+	if present {
+		id, from, tenant = "s.run_id", "workflow_state_sort s", "s.tenant_id"
+	}
 	if d == DialectPostgres {
-		if present {
-			id, from, tenant = "s.run_id", "workflow_state_sort s", "s.tenant_id"
-		}
 		// The split tables are needed only for their run predicates. Leaving
 		// an unused join in the absent arm can make every cursor page scan an
 		// earlier prefix of that table even when the instance ID is bounded.
-		if f.Status != "" || f.ConcurrencyKey != "" || !f.StartedAfter.IsZero() || !f.StartedBefore.IsZero() {
+		if leasePredicates {
 			from += " JOIN workflow_leases l ON " + s.join("l.id", id)
 		}
-		if f.DefName != "" || len(f.ExcludeDefNames) > 0 || f.ErrorCode != "" ||
-			f.InputContains != "" || f.ResultContains != "" || f.ErrorContains != "" ||
-			f.Search != "" || f.HasQueryStateCondition() {
+		if payloadPredicates {
 			from += " JOIN workflow_payloads p ON " + s.join("p.id", id)
 		}
-	} else if present {
-		from = "workflow_state_sort s JOIN " + from + " ON " + s.join(id, "s.run_id")
+	} else if present && (leasePredicates || payloadPredicates) {
+		from += " JOIN workflow_instances i ON i.id = s.run_id"
 	}
 	selectList := id
 	if present {
@@ -183,8 +185,8 @@ func (s stateListing) arm(f WorkflowFilter, present, inclusive bool) *QueryBuild
 	qb := NewQueryBuilder(d, "SELECT "+selectList+" FROM "+from+" WHERE 1=1")
 	qb.AddCondition(tenant+" = %s", s.tenant)
 	if present {
-		if d != DialectPostgres {
-			qb.AddCondition("s.tenant_id = %s", s.tenant)
+		if d != DialectPostgres && (leasePredicates || payloadPredicates) {
+			qb.AddCondition("i.tenant_id = %s", s.tenant)
 		}
 		qb.AddCondition("s.state_key = %s", f.OrderState)
 	} else {

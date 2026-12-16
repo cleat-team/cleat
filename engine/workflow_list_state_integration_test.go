@@ -26,6 +26,10 @@ func TestStateOrderListing(t *testing.T) {
 			absent := publishRunAs(t, store, DefaultTenantUUID, name, "absent", map[string]string{"other": "value"})
 
 			filter := WorkflowFilter{OrderState: key, DefName: name, Limit: 1, IncludeState: true}
+			if ids := listIDsInOrder(t, store, WorkflowFilter{OrderState: key, OrderAsc: true, Limit: 1}); !slices.Equal(ids, []string{empty}) {
+				t.Fatalf("projection-only first page: %v", ids)
+			}
+
 			for _, asc := range []bool{true, false} {
 				f := filter
 				f.OrderAsc = asc
