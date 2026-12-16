@@ -61,13 +61,13 @@ func main() {
 	flag.StringVar(&buildTenantID, "tenant", "", "tenant UUID for build-time child-version resolution and for `deploy` (default: zero UUID for single-tenant)")
 	flag.StringVar(&dbCredProviderName, "db-credential-provider", "env", "DB credential provider: env, vault, or aws-secrets-manager")
 	flag.StringVar(&dbCredPath, "db-credential-path", "", "Path/name for credential provider (vault path or AWS secret name)")
-	flag.StringVar(&workerURLFlag, "worker-url", "", "base URL of a cleat-worker's HTTP API (or set CLEAT_API); build, versions and schedule use it. Must come BEFORE the subcommand")
+	flag.StringVar(&workerURLFlag, "worker-url", "", "base URL of a cleat-worker's HTTP API (or set CLEAT_API); pass before the subcommand for a global target or after deploy for a local target")
 	flag.StringVar(&workerAPIAddrFlag, "api-addr", "", "alias of --worker-url, in this position only (`cleat run --api-addr` is run's own listen address)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: cleat <build|vet|deploy|versions|rollback|dev|schedule|run|dag|plugin|lock|init|setup-wasmtime|capability-check|conformance-report|version> [flags] <args>\n")
 		fmt.Fprintf(os.Stderr, "  cleat build [-o <dir>] [--target <target>] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat vet [--lang go|rust|java|as|python] [--json] [--ci] [--channel <channel>] <package>\n")
-		fmt.Fprintf(os.Stderr, "  cleat deploy [--db <conn>] [--name <name>] [--task-queue <queue>] <wasm-file>\n")
+		fmt.Fprintf(os.Stderr, "  cleat deploy [--db <conn> | --worker-url <url>] [--name <name>] [--task-queue <queue>] <wasm-file>\n")
 		fmt.Fprintf(os.Stderr, "  cleat versions <workflow-name>\n")
 		fmt.Fprintf(os.Stderr, "  cleat rollback <workflow-name> <version>\n")
 		fmt.Fprintf(os.Stderr, "  cleat dev [--input <json>] [--entry-point <name>] [--concurrency-key <key>] [--watch] <package>\n")
@@ -85,8 +85,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "  cleat version\n")
 		fmt.Fprintf(os.Stderr, "Common flags:\n")
 		fmt.Fprintf(os.Stderr, "  --db <connstr>  PostgreSQL connection string\n")
-		fmt.Fprintf(os.Stderr, "  --worker-url <url> a worker's HTTP API (alias --api-addr, or CLEAT_API) for build,\n")
-		fmt.Fprintf(os.Stderr, "                  versions and schedule; must come BEFORE the subcommand\n")
+		fmt.Fprintf(os.Stderr, "  --worker-url <url> a worker's HTTP API (alias --api-addr, or CLEAT_API) for build, deploy,\n")
+		fmt.Fprintf(os.Stderr, "                  versions, schedule, rollback and plugin; pass before the subcommand\n")
 		fmt.Fprintf(os.Stderr, "  --tenant <uuid> tenant for deploy and build-time resolution;\n")
 		fmt.Fprintf(os.Stderr, "                  must come BEFORE the subcommand\n")
 		fmt.Fprintf(os.Stderr, "Example: cleat build -o ./out ./testdata/basic/\n")
@@ -1159,6 +1159,7 @@ func runDeploy(args []string) {
 	// it here and let getDBConnStr's own fallback (global --db, then a
 	// credential provider that checks CLEAT_DATABASE_URL) supply the rest.
 	dbFlag := fs.String("db", "", "database connection string: PostgreSQL, MySQL (user:password@tcp(host:3306)/db) or SQL Server (sqlserver://user:password@host:1433?database=db) (or set CLEAT_DATABASE_URL)")
+	workerFlag := fs.String("worker-url", "", "worker HTTP API base URL (or set CLEAT_API)")
 	nameFlag := fs.String("name", "", "workflow name (derived from filename if not set)")
 	taskQueueFlag := fs.String("task-queue", "default", "task queue for this workflow (e.g. default, gpu, high-memory)")
 	// 0 keeps the column default, which means "use the global threshold". Set
@@ -1173,84 +1174,92 @@ func runDeploy(args []string) {
 	// only the exit code now fails loudly instead of quietly skipping, and
 	// `--dry-run` gives a real, opt-in way to preview without a database --
 	// the same flag name and behavior as `cleat plugin install --dry-run`.
-	dryRunFlag := fs.Bool("dry-run", false, "print what would be deployed without connecting to a database")
+	dryRunFlag := fs.Bool("dry-run", false, "print what would be deployed without contacting the target")
 	// cleat#3497. Without it, redeploying different bytes onto a version that
 	// still has open runs is refused: they replay their history under whatever
 	// bytes the version holds, so replacing them under a live run can diverge it.
 	// cleat#3600 (owner D52): the explicit override of the plugin-dependency check.
 	fs.Bool("allow-missing-plugins", false, "deploy even though a plugin this binary depends on has never been registered by any worker (logged; a run that needs it is released until a worker carrying it registers)")
-	fs.Bool("force", false, "replace the WASM of a version that has open runs and different bytes (a deliberate hot-fix: those runs will replay their history under the new code, and a running worker can keep the previous bytes for up to about 5 seconds after a replacement of the same length)")
+	allowMissingCapabilities := fs.Bool("allow-missing-capabilities", false, "allow deployment when required capabilities are missing from the worker pool (worker only, logged and recorded)")
+	force := fs.Bool("force", false, "replace the WASM of a version that has open runs and different bytes (a deliberate hot-fix: those runs will replay their history under the new code, and a running worker can keep the previous bytes for up to about 5 seconds after a replacement of the same length)")
 	fs.Parse(args)
 
 	remainder := fs.Args()
 	if len(remainder) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: cleat deploy [--db <conn>] [--name <name>] [--task-queue <queue>] [--max-history-length <n>] [--force] [--dry-run] <wasm-file>\n")
+		fmt.Fprintf(os.Stderr, "Usage: cleat deploy [--db <conn> | --worker-url <url>] [--name <name>] [--task-queue <queue>] [--max-history-length <n>] [--force] [--allow-missing-plugins] [--allow-missing-capabilities] [--dry-run] <wasm-file>\n")
 		os.Exit(1)
 	}
 	wasmPath := remainder[0]
 
-	// cleat#4878: select the deploy target (design §5). Today's only refusal here is an explicit
-	// worker flag, which main() refuses before dispatch, so it is unreachable from the binary.
-	localDBSet := false
+	seen := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "db" {
-			localDBSet = true
-		}
+		seen[f.Name] = true
 	})
-	sel, err := selectDeployTarget(deployTargetInputs(*dbFlag, localDBSet, globalTargetInputs()))
+	sel, err := selectDeployTarget(deployTargetInputs(*dbFlag, seen["db"], *workerFlag, seen["worker-url"], globalTargetInputs()), os.Stderr)
 	if err != nil {
 		os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
 	}
 
-	connStr := *dbFlag
-	if connStr == "" {
-		connStr = getDBConnStr()
-	}
-	// cleat#4878 S5 (design §5): everything about a database deploy that can be refused without
-	// reading the artefact or connecting is refused here, dry runs included. That is the
-	// connection string's form and dialect, the tenant rules of the dialect, and an empty queue.
-	taskQueueSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "task-queue" {
-			taskQueueSet = true
+	var worker *httpDeployTarget
+	var connStr string
+	if sel.Kind == targetWorker {
+		worker, err = prepareWorkerDeploy(sel, *dryRunFlag, *force, seen["task-queue"] && *taskQueueFlag == "", explicitGlobalFlags, os.Getenv, os.Stderr)
+		if err != nil {
+			os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
 		}
-	})
-	if sel.Kind != targetWorker {
+	} else {
+		if *allowMissingCapabilities {
+			err := unsupportedDeployOption("--allow-missing-capabilities requires a worker target")
+			os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
+		}
+		connStr = *dbFlag
+		if connStr == "" {
+			connStr = getDBConnStr()
+		}
 		early := deployRequest{Tenant: resolveDeployTenant(buildTenantID, os.Getenv("CLEAT_TENANT_ID")), TenantFlag: buildTenantID}
-		if derr := validateDirectSelection(connStr, early, *taskQueueFlag, taskQueueSet); derr != nil {
+		if derr := validateDirectSelection(connStr, early, *taskQueueFlag, seen["task-queue"]); derr != nil {
 			os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, derr))
 		}
 	}
 
+	safe := func(detail string) string { return detail }
+	if worker != nil {
+		safe = worker.credential.safeDetail
+	}
+
 	wasmBytes, err := os.ReadFile(wasmPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error reading WASM file %s: %v\n", wasmPath, err)
+		fmt.Fprintf(os.Stderr, "Error reading WASM file %s\n", safe(fmt.Sprintf("%s: %v", wasmPath, err)))
 		os.Exit(1)
 	}
 
 	// Extract metadata from the WASM custom section.
 	meta, metaErr := wasm.ReadMetadata(wasmBytes)
 	if metaErr == nil {
-		fmt.Printf("  Workflow: %s v%d (ABI v%d, min compatible: %d)\n",
-			meta.WorkflowName, meta.WorkflowVersion,
-			meta.ABIVersion, meta.MinCompatibleVersion)
-		fmt.Printf("  Plugin deps: %s\n", formatPluginDeps(meta))
+		if worker == nil {
+			fmt.Printf("  Workflow: %s v%d (ABI v%d, min compatible: %d)\n",
+				meta.WorkflowName, meta.WorkflowVersion,
+				meta.ABIVersion, meta.MinCompatibleVersion)
+			fmt.Printf("  Plugin deps: %s\n", formatPluginDeps(meta))
+		}
 		if err := meta.Validate(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: metadata validation failed: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error: metadata validation failed: %s\n", safe(err.Error()))
 			os.Exit(1)
 		}
-	} else {
+	} else if worker == nil {
 		fmt.Printf("  Note: no cleat.metadata section found in WASM binary (%v)\n", metaErr)
 		fmt.Printf("  Continuing with flags-only configuration.\n")
 	}
 
 	name := resolveDeployName(*nameFlag, meta, wasmPath)
 
-	if err := checkDeployDestination(sel, connStr, *dryRunFlag); err != nil {
-		os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
+	if worker == nil {
+		if err := checkDeployDestination(connStr, *dryRunFlag); err != nil {
+			os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
+		}
 	}
 
-	if *dryRunFlag {
+	if *dryRunFlag && worker == nil {
 		version := 1
 		if metaErr == nil && meta.WorkflowVersion > 0 {
 			version = meta.WorkflowVersion
@@ -1277,9 +1286,21 @@ func runDeploy(args []string) {
 	if err != nil {
 		os.Exit(renderDeploy(os.Stdout, os.Stderr, deployRequest{}, deployResult{}, err))
 	}
-	target, err := newDeployTarget(sel, connStr, os.Stderr)
-	if err != nil {
-		os.Exit(renderDeploy(os.Stdout, os.Stderr, req, deployResult{}, err))
+	var target deployTarget
+	if worker != nil {
+		if *dryRunFlag {
+			if err := worker.preview(os.Stdout, sel.Source, req); err != nil {
+				os.Exit(renderDeploy(os.Stdout, os.Stderr, req, deployResult{}, err))
+			}
+			fmt.Println("Dry run: no changes were made.")
+			return
+		}
+		target = worker
+	} else {
+		target, err = newDirectDeployTarget(connStr, os.Stderr)
+		if err != nil {
+			os.Exit(renderDeploy(os.Stdout, os.Stderr, req, deployResult{}, err))
+		}
 	}
 	res, derr := target.Deploy(context.Background(), req)
 	if code := renderDeploy(os.Stdout, os.Stderr, req, res, derr); code != 0 {

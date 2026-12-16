@@ -21,20 +21,25 @@ import (
 const planTenantID = "aaaaaaaa-0000-4000-8000-000000000001"
 
 // planStore is a mock store that is also a TenantRowCounter, so the handler can run past the point where
-// it needs a real database. Every count is 3 and the unsettled count is 5, so a response that mixes the
-// two up, or reports a number nothing counted, shows.
+// it needs a real database. Inventory counts are 3, the total unsettled count is 5, and the internal count
+// is configurable.
 type planStore struct {
 	*mockStore
-	asked int
+	asked    int
+	internal int64
 }
 
 func (p *planStore) CountTenantRows(_ context.Context, tables []tenantdrop.Table) ([]int64, error) {
 	p.asked++
 	out := make([]int64, len(tables))
 	for i, t := range tables {
-		out[i] = 3
-		if t.Label == "unsettled runs" {
+		switch t.Label {
+		case "unsettled runs":
 			out[i] = 5
+		case "unsettled internal runs":
+			out[i] = p.internal
+		default:
+			out[i] = 3
 		}
 	}
 	return out, nil
@@ -62,6 +67,7 @@ func TestADropPlanAnswersAnAdminKeyForAnyTenantAndItsCreatorOnlyForItsOwn(t *tes
 	path := "/api/admin/tenants/" + planTenantID + "/drop-plan"
 
 	f, fp, ps := planFixture(t)
+	ps.internal = 1
 
 	w := doBody(f.chainFixture, http.MethodGet, path, f.adminKey, ``)
 	if w.Code != http.StatusOK {
@@ -74,8 +80,15 @@ func TestADropPlanAnswersAnAdminKeyForAnyTenantAndItsCreatorOnlyForItsOwn(t *tes
 	if plan.TenantID != planTenantID || plan.Name != "acme" || !plan.Suspended {
 		t.Errorf("plan identity = %+v", plan)
 	}
-	if plan.UnsettledRuns != 5 {
-		t.Errorf("unsettled_runs = %d; want 5 (the unsettled statement's count, not a table's 3)", plan.UnsettledRuns)
+	assertDropPlanUnsettled(t, "admin plan", plan, 5, 1)
+	for _, label := range []string{"unsettled runs", "unsettled internal runs"} {
+		if _, listed := rowsOf(plan.Tables, label); listed {
+			t.Errorf("%q is listed in the inventory", label)
+		}
+	}
+	wantTotal := 3*int64(len(tenantdrop.PostgresDataTables())) + 1
+	if plan.TotalRows != wantTotal {
+		t.Errorf("total_rows = %d; want inventory sum %d", plan.TotalRows, wantTotal)
 	}
 	if n, ok := rowsOf(plan.Tables, "admin.tenants"); !ok || n != 1 {
 		t.Errorf("admin.tenants = %d (listed=%v); want the admin-connection count of 1", n, ok)
@@ -91,11 +104,17 @@ func TestADropPlanAnswersAnAdminKeyForAnyTenantAndItsCreatorOnlyForItsOwn(t *tes
 	// "clew-service"), and gets the same plan. This is the case that makes the refusals below mean
 	// something: without it they would pass against a route that refuses every provision key.
 	*fp = fakeProvisioner{planHeader: auth.DropPlanHeader{Name: "acme", Suspended: true, CreatedBy: "clew-service"}}
+	ps.internal = 0
 	psBefore := ps.asked
 	own := doBody(f.chainFixture, http.MethodGet, path, f.provisionKey, ``)
 	if own.Code != http.StatusOK {
 		t.Fatalf("a provision key for the tenant it created = %d %s; want 200", own.Code, own.Body.String())
 	}
+	var ownPlan tenantdrop.Plan
+	if err := json.Unmarshal(own.Body.Bytes(), &ownPlan); err != nil {
+		t.Fatalf("decode creator's plan: %v", err)
+	}
+	assertDropPlanUnsettled(t, "creator plan", ownPlan, 5, 0)
 	if ps.asked != psBefore+1 {
 		t.Errorf("the provision key's plan did not reach the tenant store")
 	}

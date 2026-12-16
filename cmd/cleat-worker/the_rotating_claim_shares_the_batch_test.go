@@ -7,6 +7,7 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,9 +21,10 @@ type queuedTenantStore struct {
 	*mockStore
 	tenantID string
 
-	mu        sync.Mutex
-	remaining int
-	asked     []int // limits this tenant was asked for, in call order
+	mu         sync.Mutex
+	remaining  int
+	asked      []int         // limits this tenant was asked for, in call order
+	claimErrAt map[int]error // one-based call number
 
 	// Schedule fixtures, used by the due-schedule tests in the sibling file.
 	scheduleReads int
@@ -33,6 +35,9 @@ func (s *queuedTenantStore) ClaimWorkflows(_ context.Context, _ string, limit in
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked = append(s.asked, limit)
+	if err := s.claimErrAt[len(s.asked)]; err != nil {
+		return nil, err
+	}
 	n := limit
 	if n > s.remaining {
 		n = s.remaining
@@ -132,31 +137,109 @@ func claimedByTenant(wfs []*engine.WorkflowInstance) map[string]int {
 	return out
 }
 
-// A tenant with a large backlog takes its share of the batch and no more.
-//
-// THIS IS THE DEFECT THE ROTATION EXISTS FOR. The widened query orders
-// `priority ASC, created_at` across every tenant at once, so the tenant holding
-// the oldest rows wins every slot until its backlog drains -- and a backlog of
-// 10,000 drains over a great many ticks. Here tenant "a" holds 1000 rows and
-// the other three hold one each; all four must be served in a single tick.
+func checkClaimRequests(t *testing.T, factory *tenantStoreFactory, wants map[string][]int) {
+	t.Helper()
+	for id, store := range factory.stores {
+		if want := wants[id]; !slices.Equal(store.asked, want) {
+			t.Errorf("tenant %s requests = %v, want %v", id, store.asked, want)
+		}
+	}
+}
+
+// Each tenant gets its first-round visit before the hot tenant uses spare slots.
 func TestTheRotatingClaimDoesNotLetABacklogTakeTheBatch(t *testing.T) {
-	w, _, _ := newRotatingWorker(t, map[string]int{"a": 1000, "b": 1, "c": 1, "d": 1})
+	w, factory, listing := newRotatingWorker(t, map[string]int{"a": 1000, "b": 1, "c": 1, "d": 1})
 
 	wfs, err := w.claimRotating(8)
 	if err != nil {
 		t.Fatalf("claimRotating: %v", err)
 	}
-	got := claimedByTenant(wfs)
-
-	// 8 across 4 tenants is a share of 2. "a" has plenty and must still stop
-	// at 2; the others have one apiece and give it.
-	if got["a"] != 2 {
-		t.Errorf("tenant a claimed %d; want 2 (its share of a batch of 8 across 4 tenants)", got["a"])
+	var order []string
+	for _, wf := range wfs {
+		order = append(order, wf.TenantID)
 	}
-	for _, id := range []string{"b", "c", "d"} {
-		if got[id] != 1 {
-			t.Errorf("tenant %s claimed %d; want 1 -- a backlog in another tenant starved it", id, got[id])
+	if want := []string{"a", "a", "b", "c", "d", "a", "a", "a"}; !slices.Equal(order, want) {
+		t.Errorf("claim order = %v, want %v", order, want)
+	}
+	checkClaimRequests(t, factory, map[string][]int{"a": {2, 3}, "b": {2}, "c": {2}, "d": {2}})
+	if cursor := w.tenantRotation.lastServed; cursor != "d" {
+		t.Errorf("cursor = %q, want d (last first-round visit)", cursor)
+	}
+	if listing.lists != 1 {
+		t.Errorf("tenant listings = %d, want 1", listing.lists)
+	}
+}
+
+func TestTheRotatingClaimMakesOneExtraRound(t *testing.T) {
+	w, factory, _ := newRotatingWorker(t, map[string]int{"a": 100, "b": 4, "c": 0, "d": 0})
+	wfs, err := w.claimRotating(12)
+	if err != nil || len(wfs) != 10 {
+		t.Errorf("claimRotating returned %d workflows and %v, want 10 workflows and nil", len(wfs), err)
+	}
+	checkClaimRequests(t, factory, map[string][]int{"a": {3, 3}, "b": {3, 3}, "c": {3}, "d": {3}})
+}
+
+func TestTheRotatingClaimDividesLiveSpareCapacity(t *testing.T) {
+	t.Run("fewer slots than eligible tenants", func(t *testing.T) {
+		w, factory, _ := newRotatingWorker(t, map[string]int{"a": 10, "b": 10, "c": 10})
+		wfs, err := w.claimRotating(5)
+		if err != nil || len(wfs) != 5 {
+			t.Errorf("claimRotating returned %d workflows and %v, want 5 workflows and nil", len(wfs), err)
 		}
+		checkClaimRequests(t, factory, map[string][]int{"a": {1, 1}, "b": {1, 1}, "c": {1}})
+	})
+	t.Run("three eligible tenants", func(t *testing.T) {
+		w, factory, _ := newRotatingWorker(t, map[string]int{"a": 10, "b": 10, "c": 10, "d": 0, "e": 0})
+		wfs, err := w.claimRotating(12)
+		if err != nil || len(wfs) != 12 {
+			t.Errorf("claimRotating returned %d workflows and %v, want 12 workflows and nil", len(wfs), err)
+		}
+		checkClaimRequests(t, factory, map[string][]int{"a": {2, 2}, "b": {2, 2}, "c": {2, 2}, "d": {2}, "e": {2}})
+	})
+}
+
+func TestTheRotatingClaimSkipsRedistributionWhenIdle(t *testing.T) {
+	w, factory, _ := newRotatingWorker(t, map[string]int{"a": 0, "b": 0, "c": 0})
+	w.claimTenantsPerTick = 2
+	wfs, err := w.claimRotating(8)
+	if err != nil || len(wfs) != 0 {
+		t.Errorf("claimRotating returned %d workflows and %v, want no workflows and nil", len(wfs), err)
+	}
+	checkClaimRequests(t, factory, map[string][]int{"a": {4}, "b": {4}})
+	if !w.tenantRotation.passIncomplete() || w.tenantRotation.visited != 2 {
+		t.Errorf("expected an incomplete empty pass after two visits, got incomplete=%t visits=%d",
+			w.tenantRotation.passIncomplete(), w.tenantRotation.visited)
+	}
+}
+
+func TestTheRotatingClaimStopsAtCapacity(t *testing.T) {
+	w, factory, _ := newRotatingWorker(t, map[string]int{"a": 10, "b": 10, "c": 10, "d": 10})
+	for _, wants := range []map[string][]int{
+		{"a": {1}, "b": {1}},
+		{"a": {1}, "b": {1}, "c": {1}, "d": {1}},
+	} {
+		wfs, err := w.claimRotating(2)
+		if err != nil || len(wfs) != 2 {
+			t.Errorf("claimRotating returned %d workflows and %v, want 2 workflows and nil", len(wfs), err)
+		}
+		checkClaimRequests(t, factory, wants)
+	}
+}
+
+func TestTheRotatingClaimContinuesAfterAnExtraClaimFails(t *testing.T) {
+	w, factory, _ := newRotatingWorker(t, map[string]int{"a": 100, "b": 100, "c": 0, "d": 0})
+	failure := errors.New("second claim on tenant a failed")
+	factory.stores["a"].claimErrAt = map[int]error{2: failure}
+	var logs bytes.Buffer
+	w.logger = slog.New(slog.NewTextHandler(&logs, nil))
+
+	wfs, err := w.claimRotating(12)
+	if got := claimedByTenant(wfs); err != nil || len(wfs) != 12 || got["a"] != 3 || got["b"] != 9 {
+		t.Errorf("claimRotating returned %v by tenant and %v, want a:3 b:9 and nil", got, err)
+	}
+	checkClaimRequests(t, factory, map[string][]int{"a": {3, 3}, "b": {3, 6}, "c": {3}, "d": {3}})
+	if log := logs.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, failure.Error()) {
+		t.Errorf("expected a warning carrying the extra claim error, got %q", log)
 	}
 }
 
@@ -210,18 +293,21 @@ func TestTheRotationResumesWhereItStopped(t *testing.T) {
 // starts by failing on the same one.
 func TestABrokenTenantDoesNotStopTheTick(t *testing.T) {
 	w, factory, _ := newRotatingWorker(t, map[string]int{"a": 5, "b": 5, "c": 5})
-	factory.openErr["b"] = errors.New("tenant b is unreachable")
+	factory.openErr["c"] = errors.New("tenant c is unreachable")
 
 	wfs, err := w.claimRotating(6)
 	if err != nil {
 		t.Fatalf("claimRotating returned an error while other tenants were servable: %v", err)
 	}
 	got := claimedByTenant(wfs)
-	if got["a"] == 0 || got["c"] == 0 {
+	if got["a"] == 0 || got["b"] == 0 {
 		t.Errorf("a broken tenant stopped the tick: claimed %v", got)
 	}
-	if got["b"] != 0 {
-		t.Errorf("tenant b claimed %d despite its store failing to open", got["b"])
+	if got["c"] != 0 {
+		t.Errorf("tenant c claimed %d despite its store failing to open", got["c"])
+	}
+	if cursor := w.tenantRotation.lastServed; cursor != "c" {
+		t.Errorf("cursor = %q, want c (failed final visit)", cursor)
 	}
 }
 

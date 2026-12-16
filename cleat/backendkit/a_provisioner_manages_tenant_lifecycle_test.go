@@ -86,6 +86,30 @@ func TestProvisionerTenantLifecycle(t *testing.T) {
 			t.Fatalf("plan = %+v, %v, want %+v", got, err, want)
 		}
 	})
+	for _, tc := range []struct {
+		name, body string
+		present    bool
+		want       int64
+	}{
+		{"internal-positive", `{"unsettled_internal_runs":1}`, true, 1},
+		{"internal-zero", `{"unsettled_internal_runs":0}`, true, 0},
+		{"legacy-plan", `{"unsettled_runs":2}`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := lifecycleWorker(t, http.MethodGet, "/drop-plan", http.StatusOK, tc.body)
+			plan, err := p.DropPlan(t.Context(), lifecycleTenantID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := plan.UnsettledInternalRuns
+			if (got != nil) != tc.present {
+				t.Fatalf("unsettled_internal_runs present = %v; want %v", got != nil, tc.present)
+			}
+			if got != nil && *got != tc.want {
+				t.Errorf("unsettled_internal_runs = %d; want %d", *got, tc.want)
+			}
+		})
+	}
 	t.Run("plan-unavailable", func(t *testing.T) {
 		const body = `{"error":"cannot plan a drop"}`
 		p, _ := lifecycleWorker(t, http.MethodGet, "/drop-plan", http.StatusNotImplemented, body)

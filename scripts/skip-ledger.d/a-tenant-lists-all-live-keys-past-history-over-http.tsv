@@ -1,0 +1,1 @@
+test-go/commands	1	^TestATenantListsAllLiveKeysPastHistoryOverHTTP/mssql$	SQL Server fixture requires CLEAT_TEST_MSSQL.

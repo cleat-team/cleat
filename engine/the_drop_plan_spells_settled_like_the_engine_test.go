@@ -19,8 +19,10 @@ import (
 func TestTheDropPlanSpellsSettledLikeTheEngine(t *testing.T) {
 	want := "status NOT IN (" + settledStatusList + ")"
 	for name, stmt := range map[string]string{
-		"tenantdrop.UnsettledPostgres": tenantdrop.UnsettledPostgres,
-		"tenantdrop.UnsettledMSSQL":    tenantdrop.UnsettledMSSQL,
+		"tenantdrop.UnsettledPostgres":         tenantdrop.UnsettledPostgres,
+		"tenantdrop.UnsettledMSSQL":            tenantdrop.UnsettledMSSQL,
+		"tenantdrop.UnsettledInternalPostgres": tenantdrop.UnsettledInternalPostgres,
+		"tenantdrop.UnsettledInternalMSSQL":    tenantdrop.UnsettledInternalMSSQL,
 	} {
 		if !strings.Contains(stmt, want) {
 			t.Errorf("%s does not contain %q\n  %s", name, want, stmt)

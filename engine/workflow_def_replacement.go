@@ -351,7 +351,7 @@ func (s *MySQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx
 
 // checkWorkflowDefReplacement is the rule on SQL Server. The existing row is read
 // WITH (UPDLOCK, HOLDLOCK), the same lock the MERGE that follows takes.
-func (s *MSSQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef) error {
+func (s *MSSQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx, def *WorkflowDef, keys []string) error {
 	// D59 (cleat#3629): before anything is read or locked on the row, so a refusal leaves no trace.
 	if err := lockLibraryNames(ctx, tx, DialectMSSQL, false); err != nil {
 		return err
@@ -361,10 +361,17 @@ func (s *MSSQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx
 	}
 	var same int
 	var library sql.NullString
-	err := tx.QueryRowContext(ctx, `
-		SELECT CASE WHEN wasm_bytes = @p4 THEN 1 ELSE 0 END, library FROM workflow_defs WITH (UPDLOCK, HOLDLOCK)
-		WHERE tenant_id = @p1 AND name = @p2 AND version = @p3
-	`, s.tenantID, def.Name, def.Version, def.WASMBytes).Scan(&same, &library)
+	var stored sql.NullString
+	const selectExisting = `SELECT CASE WHEN wasm_bytes = @p4 THEN 1 ELSE 0 END, library`
+	const lockedDefinition = ` FROM workflow_defs WITH (UPDLOCK, HOLDLOCK)
+		WHERE tenant_id = @p1 AND name = @p2 AND version = @p3`
+	query := selectExisting + lockedDefinition
+	dest := []any{&same, &library}
+	if keys != nil {
+		query = selectExisting + ", sortable_state_keys" + lockedDefinition
+		dest = append(dest, &stored)
+	}
+	err := tx.QueryRowContext(ctx, query, s.tenantID, def.Name, def.Version, def.WASMBytes).Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -373,6 +380,15 @@ func (s *MSSQLStore) checkWorkflowDefReplacement(ctx context.Context, tx *sql.Tx
 	}
 	if library.Valid {
 		return &WorkflowDefIsLibraryMemberError{Name: def.Name, Version: def.Version, Library: library.String}
+	}
+	if keys != nil {
+		declared, err := decodeMSSQLSortableStateKeys(stored)
+		if err != nil {
+			return err
+		}
+		if err := checkSortableStateKeysVersion(def.Name, def.Version, declared, keys); err != nil {
+			return err
+		}
 	}
 	if same == 1 || def.ReplaceUnderOpenRuns {
 		return nil

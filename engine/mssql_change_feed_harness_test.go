@@ -21,7 +21,7 @@ import (
 
 // mssqlFeedRequire is the ONE place the feed's SQL Server tests skip, so
 // scripts/check-skips.sh records one baseline line and the skip names stay the individual tests.
-func mssqlFeedRequire(t *testing.T) {
+func mssqlFeedRequire(t testing.TB) {
 	t.Helper()
 	if os.Getenv("CLEAT_TEST_MSSQL") == "" {
 		t.Skip("CLEAT_TEST_MSSQL not set, skipping SQL Server tests")
@@ -48,7 +48,7 @@ func mssqlFeedDSNFor(base, dbName string) (string, error) {
 
 // mssqlFeedScratchDB creates an empty database, dropped on cleanup, and returns a pool on it
 // together with its DSN. It applies NO schema; callers that want the shipped one call mssqlFeedDB.
-func mssqlFeedScratchDB(t *testing.T, suffix string) (*sql.DB, string) {
+func mssqlFeedScratchDB(t testing.TB, suffix string) (*sql.DB, string) {
 	t.Helper()
 	mssqlFeedRequire(t)
 	ctx := context.Background()
@@ -107,7 +107,7 @@ func mssqlFeedDB(t *testing.T, suffix string) (*sql.DB, string) {
 
 // mssqlFeedConn pins a connection and points its security-policy key at one tenant. A *sql.Conn and
 // not the pool: sp_set_session_context is per-connection, and go-mssqldb clears it on recycle.
-func mssqlFeedConn(t *testing.T, db *sql.DB, tenant string) *sql.Conn {
+func mssqlFeedConn(t testing.TB, db *sql.DB, tenant string) *sql.Conn {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)

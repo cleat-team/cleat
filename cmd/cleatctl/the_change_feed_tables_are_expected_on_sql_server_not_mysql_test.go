@@ -35,3 +35,17 @@ func TestTheChangeFeedTablesAreExpectedOnSQLServerAndNotOnMySQL(t *testing.T) {
 			"absentByDesign(\"mssql\", \"workflow_leases\") must be true")
 	}
 }
+
+func TestWorkflowStateSortIsExpectedOnSQLServerAndPostgres(t *testing.T) {
+	for _, dialect := range []string{"mssql", "postgres"} {
+		if absentByDesign(dialect, "workflow_state_sort") {
+			t.Errorf("check-db would overlook a missing workflow_state_sort table on %s", dialect)
+		}
+	}
+	if !absentByDesign("mysql", "workflow_state_sort") {
+		t.Error("workflow_state_sort is not shipped on MySQL")
+	}
+	if !absentByDesign("mssql", "workflow_leases") {
+		t.Error("workflow_leases is PostgreSQL-only and must be absent by design on SQL Server")
+	}
+}

@@ -46,16 +46,27 @@ func PostgresAdminTables() []Table {
 }
 
 // UnsettledPostgres counts a tenant's runs that have not reached a terminal status. PostgreSQL
-// keeps a run's status on workflow_leases (it is mirrored there; workflow_instances has no status
-// column), SQL Server and MySQL on workflow_instances itself, which is why there are two.
-//
-// The settled set is spelled out, not built from a constant: engine's settledStatusList is the
-// canonical spelling, and engine's TestTheDropPlanSpellsSettledLikeTheEngine fails if either of
-// these drifts from it.
+// keeps the status on workflow_leases while SQL Server keeps it on workflow_instances.
+// The internal counts derive from their dialect's total so the settled predicates stay in sync.
+// TestTheDropPlanSpellsSettledLikeTheEngine checks all four queries against the engine's settled set.
 const UnsettledPostgres = `SELECT count(*) FROM workflow_leases WHERE tenant_id = $1 AND status NOT IN ('done', 'failed', 'dead_lettered', 'terminated', 'cancelled')`
 
 // UnsettledMSSQL is UnsettledPostgres for SQL Server.
 const UnsettledMSSQL = `SELECT count(*) FROM workflow_instances WHERE tenant_id = @p1 AND status NOT IN ('done', 'failed', 'dead_lettered', 'terminated', 'cancelled')`
+
+// UnsettledInternalPostgres restricts UnsettledPostgres to runs whose stored definition version is internal.
+const UnsettledInternalPostgres = UnsettledPostgres + ` AND EXISTS (
+	SELECT 1 FROM workflow_payloads AS p
+	JOIN workflow_defs AS d ON d.tenant_id = p.tenant_id AND d.name = p.def_name AND d.version = p.def_version
+	WHERE p.tenant_id = workflow_leases.tenant_id AND p.id = workflow_leases.id AND d.exposure = 'internal'
+)`
+
+// UnsettledInternalMSSQL restricts UnsettledMSSQL to runs whose stored definition version is internal.
+const UnsettledInternalMSSQL = UnsettledMSSQL + ` AND EXISTS (
+	SELECT 1 FROM dbo.workflow_defs AS d
+	WHERE d.tenant_id = workflow_instances.tenant_id AND d.name = workflow_instances.def_name
+		AND d.version = workflow_instances.def_version AND d.exposure = 'internal'
+)`
 
 // PluginTable is a table a plugin registered in admin.plugin_tables as holding per-tenant rows.
 type PluginTable struct {
@@ -147,6 +158,10 @@ type Plan struct {
 	// UnsettledRuns is the number of the tenant's runs that have not reached a terminal status. A
 	// drop requires it to be zero, because dropping removes a run that is still executing.
 	UnsettledRuns int64 `json:"unsettled_runs"`
+
+	// UnsettledInternalRuns counts unsettled runs whose exact definition version has internal exposure.
+	// This subset is read separately from UnsettledRuns and can briefly exceed it during concurrent changes.
+	UnsettledInternalRuns *int64 `json:"unsettled_internal_runs,omitempty"`
 
 	// Tables lists every table counted, zeros included: a table that is absent from the list and a
 	// table that is empty must not look alike.

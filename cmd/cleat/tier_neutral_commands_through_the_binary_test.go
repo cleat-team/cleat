@@ -133,11 +133,11 @@ func TestRollbackAndPluginAreRefusedOverAWorkerBeforeAnyWork(t *testing.T) {
 	}
 }
 
-func TestAWorkerFlagBeforeACommandThatDoesNotTakeOneIsRefused(t *testing.T) {
+func TestAGlobalWorkerFlagSelectsDeployAndIsRefusedByRun(t *testing.T) {
 	f := newFakeWorker(t, nil)
 	dir := t.TempDir()
 	_, se, code := runCleatEnv(t, dir, []string{"CLEAT_DATABASE_URL=" + markerDSN}, "--worker-url", f.URL, "deploy", "f.wasm")
-	if code != 1 || !strings.Contains(se, "#4878") || strings.Contains(se, "pw-MARKER-4937") || f.hits() != 0 {
+	if code != 1 || !strings.Contains(se, "missing or unusable worker API key") || strings.Contains(se, "pw-MARKER-4937") || f.hits() != 0 {
 		t.Errorf("deploy: exit %d %q", code, se)
 	}
 	_, se, code = runCleatEnv(t, dir, nil, "--api-addr", ":8080", "run", ".")

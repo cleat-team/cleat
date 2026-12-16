@@ -289,10 +289,10 @@ func TestADirectDeployIsValidatedBeforeTheArtefactIsRead(t *testing.T) {
 // A PostgreSQL string with no password withholds a DRIVER's message (a password file may be
 // behind it), but a refusal the engine or the CLI wrote holds no credential and keeps its text
 // and its identity, so the --force advice and the missing plugin names still reach the operator.
-// Driven through newDeployTarget, so the redactor is the one the dispatch builds.
+// Driven through newDirectDeployTarget, so the redactor is the one the dispatch builds.
 func TestAPasswordlessPostgreSQLStringWithholdsDriverTextOnlyNotEngineRefusals(t *testing.T) {
 	run := func(de *deployError) (error, *deployError) {
-		tgt, err := newDeployTarget(cliTarget{Kind: targetDatabase, Source: "--db"}, "postgres://u@h/d", nil)
+		tgt, err := newDirectDeployTarget("postgres://u@h/d", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

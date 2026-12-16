@@ -10643,10 +10643,9 @@ func (w *Worker) dueSchedules() ([]engine.Schedule, error) {
 //
 // With claimAcrossTenants set it claims across tenants by rotation
 // (claimRotating): one enumeration of the tenant list per tick, then up to
-// --claim-tenants-per-tick per-tenant claims, each through a store scoped to
-// that tenant. Each claimed workflow then executes against a store scoped to
-// its OWN tenant -- see storeForTenant -- so no claim or execution ever runs in
-// a tenant's context but its own.
+// --claim-tenants-per-tick distinct tenants, each with one first-round claim
+// and at most one extra claim. Each claim and execution uses a store scoped to
+// its own tenant (see storeForTenant).
 //
 // A worker that cannot rotate -- no store factory, or a store that cannot
 // enumerate tenants -- falls back rather than failing (errRotatingClaimUnavailable,

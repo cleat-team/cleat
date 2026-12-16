@@ -207,7 +207,10 @@ var keysRoute = &apiRoute{
 			summary: "List this tenant's API keys",
 			serve:   func(s *apiServer, c *routeCall) { s.handleListKeys(c.w, c.r) },
 			responses: map[string]any{
-				"2XX": jsonBodyResponse("This tenant's API keys. No response in this listing carries a secret.",
+				"2XX": jsonBodyResponse("This tenant's API keys. The exact query parameter live=true selects every enabled, unexpired key and sets live_only to true. "+
+					"Other values or an omitted parameter select the newest 200 keys, including revoked and expired keys. "+
+					"The database clock selects live keys and the worker clock computes status, so a near-expiry key may have an expired status in a live listing. "+
+					"The listing omits secrets.",
 					refSchema("KeyListWire"), noStoreHeader()),
 			},
 		},

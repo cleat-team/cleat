@@ -11,7 +11,7 @@ import (
 )
 
 // cleat#4878 S5: which database a connection string names, through BOTH entry points: `cleat
-// deploy` (newDeployTarget, then Deploy) and the PostgreSQL-only opener the other commands use
+// deploy` (newDirectDeployTarget, then Deploy) and the PostgreSQL-only opener the other commands use
 // (openPostgresDB). The recorder is dialectOpenHook, set inside openDialectDB, so a row says which
 // dialects were OPENED, and a refused string says none. Nothing here needs a database: sql.Open
 // does not dial, and a deploy that is allowed to open then fails at its ping (the address is
@@ -104,7 +104,7 @@ func TestDSNDispatchThroughBothEntryPoints(t *testing.T) {
 			rec := recordOpens(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
-			tgt, nerr := newDeployTarget(cliTarget{Kind: targetDatabase, Source: "--db"}, r.dsn, nil)
+			tgt, nerr := newDirectDeployTarget(r.dsn, nil)
 			var derr error = nerr
 			if nerr == nil {
 				_, derr = tgt.Deploy(ctx, deployRequest{Name: "w", Tenant: "00000000-0000-0000-0000-000000000000"})

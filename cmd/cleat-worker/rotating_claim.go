@@ -18,10 +18,9 @@ var errRotatingClaimUnavailable = errors.New("rotating claim unavailable")
 // poll.
 //
 // The ceiling exists because the rotating claim trades one query per tick for
-// one enumeration plus up to k claims, and k has to be bounded by something
-// other than the tenant count: a deployment with 10,000 tenants must not issue
-// 10,000 queries per second. Unserved tenants are not skipped, they are served
-// on a later tick -- the cursor is what makes that true.
+// one enumeration plus up to k first-round claims and up to k extra claims
+// on a productive tick. The cap keeps that cost independent of the tenant
+// count. The cursor resumes after the last first-round visit.
 //
 // 16 is a starting point rather than a measurement. It is above the batch sizes
 // a dispatch tick usually asks for, so in the common case the limit fills
@@ -143,9 +142,10 @@ func (r *tenantRotation) advance(tenantID string) {
 }
 
 // claimRotating claims up to limit workflows, spread across tenants in rotation
-// order.
+// order. After the first round, tenants that filled their share can use spare
+// capacity in one extra round.
 //
-// This is the two-phase claim:
+// Claims use two steps:
 //
 //  1. enumerate tenants through the ordinary connection (`admin.tenants` has no
 //     RLS -- see engine.TenantLister), and
@@ -153,7 +153,7 @@ func (r *tenantRotation) advance(tenantID string) {
 //     single-tenant path runs, through a store scoped to that tenant, so the
 //     claim executes under that tenant's own RLS context.
 //
-// Phase 2 is `storeForTenant(t).ClaimWorkflows(...)` and nothing more. That is
+// Each attempt uses `storeForTenant(t).ClaimWorkflows(...)`. That is
 // the point of the design rather than a convenience: the per-tenant claim is
 // already the tested, single-statement `FOR UPDATE SKIP LOCKED` query whose
 // locking properties the comments in store_lifecycle.go establish at length,
@@ -207,44 +207,39 @@ func (w *Worker) claimRotating(limit int) ([]*engine.WorkflowInstance, error) {
 		lastSeen string
 		visitedN int
 	)
+	claim := func(tenantID string, want int) int {
+		wfs, err := w.claimRotatingTenant(tenantID, want)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			return 0
+		}
+		claimed = append(claimed, wfs...)
+		return len(wfs)
+	}
+
+	var eligible []string
 	for _, tenantID := range chosen {
-		if len(claimed) >= limit {
+		remaining := limit - len(claimed)
+		if remaining <= 0 {
 			break
 		}
 		visitedN++
-		want := share
-		if remaining := limit - len(claimed); want > remaining {
-			want = remaining
-		}
-
-		st, release, serr := w.storeForTenant(tenantID)
-		if serr != nil {
-			// One tenant whose store will not open must not stop the tick:
-			// the others are still servable, and a worker that claims nothing
-			// because one tenant is misconfigured is a worse outcome than a
-			// worker that claims for the rest and says so.
-			if firstErr == nil {
-				firstErr = fmt.Errorf("rotating claim: tenant %s: %w", tenantID, serr)
-			}
-			lastSeen = tenantID
-			continue
-		}
-		wfs, cerr := st.ClaimWorkflows(w.ctx, w.id, want)
-		// Released as soon as the claim returns, not deferred to the end of
-		// the tick: this loop walks up to claimTenantsPerTick tenants, and a
-		// deferred release would pin every one of their pools until the last
-		// had been tried. The claimed workflows carry no reference to the
-		// store -- executeWorkflow resolves its own, under its own lease.
-		release()
-		if cerr != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("rotating claim: tenant %s: %w", tenantID, cerr)
-			}
-			lastSeen = tenantID
-			continue
-		}
-		claimed = append(claimed, wfs...)
 		lastSeen = tenantID
+		if claim(tenantID, min(share, remaining)) == share {
+			eligible = append(eligible, tenantID)
+		}
+	}
+	// Divide the live remainder among the candidates still to try. Round up
+	// so an earlier candidate can use a slot even when slots are scarce.
+	for i, tenantID := range eligible {
+		remaining := limit - len(claimed)
+		if remaining <= 0 {
+			break
+		}
+		left := len(eligible) - i
+		claim(tenantID, 1+(remaining-1)/left)
 	}
 	w.tenantRotation.advance(lastSeen)
 	w.tenantRotation.recordTick(visitedN, len(tenants), len(claimed) > 0)
@@ -261,6 +256,21 @@ func (w *Worker) claimRotating(limit int) ([]*engine.WorkflowInstance, error) {
 			"worker_id", w.id, "claimed", len(claimed), "error", firstErr)
 	}
 	return claimed, nil
+}
+
+func (w *Worker) claimRotatingTenant(tenantID string, want int) ([]*engine.WorkflowInstance, error) {
+	st, release, err := w.storeForTenant(tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("rotating claim: tenant %s: %w", tenantID, err)
+	}
+	// Release the lease at the end of this attempt so the tick does not pin
+	// every visited tenant's store. Execution obtains its own lease.
+	defer release()
+	wfs, err := st.ClaimWorkflows(w.ctx, w.id, want)
+	if err != nil {
+		return nil, fmt.Errorf("rotating claim: tenant %s: %w", tenantID, err)
+	}
+	return wfs, nil
 }
 
 // listTenantsToServe is the one place a worker learns which tenants it serves

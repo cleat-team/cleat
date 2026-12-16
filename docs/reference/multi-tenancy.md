@@ -70,17 +70,18 @@ same tenant-bearing table count.**
 
 | | PostgreSQL | SQL Server | MySQL |
 |---|---|---|---|
-| tenant-bearing tables | 33 | 30 | 29 |
-| RLS / filter predicates | **25** (`ENABLE` + `FORCE`) | **19** | **0** |
-| policies | 25 | 19 | — |
-| **write-blocking predicates** | n/a (`FORCE` covers writes) | **19** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
+| tenant-bearing tables | 33 | 31 | 29 |
+| RLS / filter predicates | **25** (`ENABLE` + `FORCE`) | **20** | **0** |
+| policies | 25 | 20 | — |
+| **write-blocking predicates** | n/a (`FORCE` covers writes) | **20** (3 each: `AFTER INSERT`, `AFTER UPDATE`, `BEFORE UPDATE`) | 0 |
 | backstop active for an admin connection | no (`FORCE` applies to the owner) | **no** | — |
 
-MEASURED 2026-12-15: `TestTheDocumentedTenantCoverageIsMeasured` and
-`TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited` derive the 25/19
+MEASURED from the migration sources: `TestTheDocumentedTenantCoverageIsMeasured` and
+`TestTheTenantCoverageRatioIsConsistentEverywhereItIsCited` derive the 25/20
 coverage counts from the shipped migrations. READ (`migrations/`): the tenant-bearing
-totals include `workflow_retention_sweeps` on each dialect. UNMEASURED: fresh live
-SQL Server and MySQL catalog counts at this head; the queries below would measure them.
+totals include `workflow_retention_sweeps` on each dialect and
+`workflow_state_sort` on SQL Server (migration 046). UNMEASURED: fresh live
+SQL Server and MySQL catalog counts at this head. The queries below measure them.
 
 Three things that table is meant to make impossible to miss:
 
