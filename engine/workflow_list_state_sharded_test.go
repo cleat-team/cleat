@@ -214,6 +214,20 @@ func TestStateOrderStatementRaces(t *testing.T) {
 				if err != nil || len(page) != 2 || page[0].ID != "a" || page[1].ID != "b" || page[0].ListSortValue.Absent || checks != 1 {
 					t.Fatalf("refilled page: %+v, checks=%d, %v", page, checks, err)
 				}
+				// Restore the present value and oversize the second absent
+				// candidate. The refill reads two candidates, but only one
+				// can win beside the present row.
+				if _, err := db.Exec(`UPDATE workflow_payloads SET query_state='{"rank":"a"}' WHERE id='a';
+                    UPDATE workflow_payloads SET query_state=jsonb_build_object('oversized', repeat('x',2048)) WHERE id='c'`); err != nil {
+					t.Fatal(err)
+				}
+				f.IncludeState = true
+				f.MaxStateBytes = 10
+				page, err = listStatePage(ctx, f, []stateListing{source})
+				if err != nil || len(page) != 2 || page[0].ID != "a" || page[1].ID != "b" {
+					t.Fatalf("discarded candidate affected the budget: %+v %v", page, err)
+				}
+
 			case "reselect":
 				if err != nil || len(page) != 1 || page[0].ID != "b" || checks != 1 {
 					t.Fatalf("reselected page: %+v, checks=%d, %v", page, checks, err)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -93,6 +94,10 @@ func (st *stateOrderTestStore) ActiveStateOrderShardNames(context.Context) ([]st
 
 func TestStateOrderRoutePrecedence(t *testing.T) {
 	outage := errors.New("read failed")
+	order := listOrderParams{StateKey: "rank.v1"}
+	q := url.Values{paramOrderBy: {"state.rank.v1"}}
+	token := encodeStateCursor(engine.WorkflowInstance{ID: "previous", ListSortValue: &engine.StateSortValue{Bytes: []byte("a")}}, order, stateOrderHash(q, "", order))
+
 	for _, tc := range []struct {
 		name, query, calls, mention     string
 		resolver, marker, catalog, list error
@@ -111,7 +116,7 @@ func TestStateOrderRoutePrecedence(t *testing.T) {
 		{name: "positive offset on unsealed route", query: "&offset=1", calls: "rmc", mention: "cursor", status: 400},
 		{name: "decode on unsealed route", query: "&cursor=invalid", calls: "rmc", mention: "X-Next-Cursor", status: 400},
 		{name: "reselection exhausted", calls: "rmcl", list: engine.ErrListReselectExhausted, status: 503},
-		{name: "state budget exhausted", calls: "rmcl", list: &engine.ListedStateTooLargeError{Limit: 5, Runs: 1}, status: 422},
+		{name: "state budget exhausted on a cursor page", query: "&cursor=" + token, calls: "rmcl", list: &engine.ListedStateTooLargeError{Limit: 5, Runs: 1}, status: 422},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := ""
