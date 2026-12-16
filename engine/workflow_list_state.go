@@ -148,29 +148,6 @@ func (s stateListing) join(left, right string) string {
 
 func (s stateListing) arm(f WorkflowFilter, present, inclusive bool) *QueryBuilder {
 	d := s.dialect
-	id := "i.id"
-	from := "workflow_instances i"
-	tenant := "i.tenant_id"
-	if d == DialectPostgres && present {
-		from = "workflow_leases l JOIN workflow_payloads p ON l.id = p.id"
-		id, tenant = "l.id", "p.tenant_id"
-	} else if d == DialectPostgres {
-		from += " JOIN workflow_leases l ON " + s.join("l.id", "i.id") + " JOIN workflow_payloads p ON l.id = p.id"
-	}
-	selectList := id
-	if present {
-		from = "workflow_state_sort s JOIN " + from + " ON " + s.join(id, "s.run_id")
-		selectList = "s.run_id, s.sort_bytes"
-	}
-	qb := NewQueryBuilder(d, "SELECT "+selectList+" FROM "+from+" WHERE 1=1")
-	qb.AddCondition(tenant+" = %s", s.tenant)
-	if present {
-		qb.AddCondition("s.tenant_id = %s", s.tenant)
-		qb.AddCondition("s.state_key = %s", f.OrderState)
-	} else {
-		qb.AddCondition("NOT EXISTS (SELECT 1 FROM workflow_state_sort s WHERE s.tenant_id = "+tenant+" AND s.state_key = %s AND "+s.join("s.run_id", id)+")", f.OrderState)
-	}
-	applyWorkflowFilters(qb, d, f, id)
 	direction, op := "DESC", "<"
 	if f.OrderAsc {
 		direction, op = "ASC", ">"
@@ -179,6 +156,52 @@ func (s stateListing) arm(f WorkflowFilter, present, inclusive bool) *QueryBuild
 	if inclusive {
 		idOp += "="
 	}
+
+	id, from, tenant := "i.id", "workflow_instances i", "i.tenant_id"
+	if d == DialectPostgres {
+		if present {
+			id, from, tenant = "s.run_id", "workflow_state_sort s", "s.tenant_id"
+		}
+		// The split tables are needed only for their run predicates. Leaving
+		// an unused join in the absent arm can make every cursor page scan an
+		// earlier prefix of that table even when the instance ID is bounded.
+		if f.Status != "" || f.ConcurrencyKey != "" || !f.StartedAfter.IsZero() || !f.StartedBefore.IsZero() {
+			from += " JOIN workflow_leases l ON " + s.join("l.id", id)
+		}
+		if f.DefName != "" || len(f.ExcludeDefNames) > 0 || f.ErrorCode != "" ||
+			f.InputContains != "" || f.ResultContains != "" || f.ErrorContains != "" ||
+			f.Search != "" || f.HasQueryStateCondition() {
+			from += " JOIN workflow_payloads p ON " + s.join("p.id", id)
+		}
+	} else if present {
+		from = "workflow_state_sort s JOIN " + from + " ON " + s.join(id, "s.run_id")
+	}
+	selectList := id
+	if present {
+		selectList = "s.run_id, s.sort_bytes"
+	}
+	qb := NewQueryBuilder(d, "SELECT "+selectList+" FROM "+from+" WHERE 1=1")
+	qb.AddCondition(tenant+" = %s", s.tenant)
+	if present {
+		if d != DialectPostgres {
+			qb.AddCondition("s.tenant_id = %s", s.tenant)
+		}
+		qb.AddCondition("s.state_key = %s", f.OrderState)
+	} else {
+		probe := "NOT EXISTS (SELECT 1 FROM workflow_state_sort s WHERE s.tenant_id = " + tenant +
+			" AND s.state_key = %s AND " + s.join("s.run_id", id)
+		// The equality and the instance cursor imply this bound. Spell it out
+		// for PostgreSQL's merge anti-join, which otherwise starts the projection
+		// scan at its beginning on every absent page.
+		if d == DialectPostgres && f.After != nil && f.After.StateSortValue.Absent {
+			probe += " AND s.run_id " + idOp + " " + d.placeholder(qb.NextPos()+1)
+			qb.AddCondition(probe+")", f.OrderState)
+			qb.AddArgs(f.After.ID)
+		} else {
+			qb.AddCondition(probe+")", f.OrderState)
+		}
+	}
+	applyWorkflowFilters(qb, d, f, id)
 	if f.After != nil {
 		if present {
 			value := f.After.StateSortValue.Bytes
