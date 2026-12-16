@@ -427,7 +427,7 @@ CRUD management of cron-triggered workflow schedules.
 All five subcommands take a worker (`--worker-url` or `CLEAT_API`, through `/api/schedules`) or direct PostgreSQL.
 Validation of the cron expression, timezone and policies runs on the CLI first, so its errors read the same on both,
 and `--input` must be valid JSON. Named worker operations refuse `.`, `..` and names containing `/` (#5032).
-The worker API can store such names on create, and the CLI `list` notes existing names it cannot address over HTTP. The worker blanks the definition name of an internal workflow in `list`.
+The worker API can store such names on create, and the CLI `list` notes existing names containing `/` that it cannot address over HTTP. The worker blanks the definition name of an internal workflow in `list`.
 
 ### add
 
