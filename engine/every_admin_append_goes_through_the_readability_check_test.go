@@ -125,7 +125,7 @@ var adminAppendSites = map[string]adminAppendSite{
 		status: adminSiteExempt,
 		reason: "the public append API, not an admin verb",
 	},
-	"mysql_lifecycle.go:MySQLStore.ContinueAsNew": {
+	"mysql_lifecycle.go:MySQLStore.continueAsNewOnce": {
 		status: adminSiteExempt,
 		reason: "engine continue-as-new write, not an admin verb",
 	},
@@ -145,7 +145,7 @@ var adminAppendSites = map[string]adminAppendSite{
 		status: adminSiteExempt,
 		reason: "engine defer-phase failure mark by the owning worker, not an admin verb",
 	},
-	"store_defer_phase_failure.go:MySQLStore.MarkFailureForDeferPhase": {
+	"store_defer_phase_failure.go:MySQLStore.markFailureForDeferPhaseOnce": {
 		status: adminSiteExempt,
 		reason: "engine defer-phase failure mark by the owning worker, not an admin verb",
 	},
