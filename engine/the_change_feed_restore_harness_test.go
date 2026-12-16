@@ -17,7 +17,8 @@ import (
 	"time"
 )
 
-const restoreImage = "postgres:16"
+// Use the same pinned PostgreSQL 16 image as docker-compose.cluster.yml.
+const restoreImage = "mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b"
 const restoreTenant = "00000000-0000-0000-0000-000000000000"
 
 // restoreCluster names only a container started by this test.
@@ -41,6 +42,9 @@ func startRestoreCluster(t *testing.T, suffix string) *restoreCluster {
 		}
 	}
 	name := fmt.Sprintf("cleat-cleat-4553-s3c-restore-test-%d-%d-%s", os.Getpid(), time.Now().UnixNano(), suffix)
+	if session := os.Getenv("CLEW_SESSION"); session != "" {
+		name += "-" + session
+	}
 	t.Cleanup(func() {
 		if out, err := exec.Command("docker", "rm", "-f", "-v", name).CombinedOutput(); err != nil {
 			t.Errorf("remove %s: %v: %s", name, err, out)
