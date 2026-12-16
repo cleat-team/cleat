@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/cleat-team/cleat/internal/auditexpect"
+	"github.com/cleat-team/cleat/plugin"
 )
 
 // ErrCheckedDropUnavailable indicates that the worker lacks the checked drop route.
@@ -70,6 +71,7 @@ func (p *Provisioner) dropChecked(ctx context.Context, path string, headers http
 		return DropTenantReply{}, fmt.Errorf("create checked drop request: %w", err)
 	}
 	req.Header = headers
+	plugin.SetTraceparentFromContext(ctx, req)
 	client := *p.c.HTTPClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
