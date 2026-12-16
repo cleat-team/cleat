@@ -45,7 +45,8 @@ the bound. See
 
 **Rule.** Read a list from the list endpoint with the state operators, and ask for each run's
 state in the same request with `include=state` or `state_keys`.
-`order_by=created_at` is the default. Use `order_by=state.<key>` to order runs by a
+`order_by=created_at` is the default and supports cursors for listings without a sealed
+state filter. Use `order_by=state.<key>` to order runs by a
 published string declared with `--sortable-state-key` on a visible version. Absent values
 sort last in either direction. On unsealed deployments, use the previous page's
 `X-Next-Cursor` with the same order, filters, and direction. Sharded PostgreSQL

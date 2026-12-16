@@ -174,7 +174,9 @@ func (s *apiServer) listByPublishedState(w http.ResponseWriter, r *http.Request,
 			_, err := s.stateOrderMarker(ctx, st, false)
 			return err
 		}
-		s.searchSealedQueryState(w, r, st, f, p.RawCursor)
+		if !s.searchSealedQueryState(w, r, st, f, p.RawCursor) {
+			s.writeStateOrderError(w, r, engine.ErrStateOrderUnavailableUnderEncryption)
+		}
 		return
 	}
 	f.AfterStateOrderRead = func(ctx context.Context) error { return s.checkStateOrderMarker(ctx, st) }

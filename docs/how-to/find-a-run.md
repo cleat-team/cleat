@@ -215,10 +215,10 @@ curl -s  "http://localhost:8080/api/workflows?def_name=order&order_by=created_at
   with another filter or direction, or another tenant's, is a `400` that says so; so is a cursor
   with an `offset`, and so is one the worker did not issue. Treat it as opaque: it is not a format to
   build by hand or to keep across versions.
-- **A deployment that seals payloads** answers a state filter over a window of recent runs, newest
-  first, paged by `offset` ([next section](#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window)).
+- **A state filter on a deployment that seals payloads**, with the default `created_at` order,
+  searches a window of recent runs, newest first, paged by `offset`.
   `direction=asc` and `cursor` are a `422` there, because "oldest first" and "after this run" would
-  only be true of the window.
+  only be true of the window. [State filter window](#a-deployment-that-seals-payloads-is-searched-in-the-worker-over-a-window).
 
 ### Order by a published state key
 

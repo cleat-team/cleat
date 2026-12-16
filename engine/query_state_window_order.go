@@ -1,5 +1,10 @@
 package engine
 
+// Ordered windows group absent values last before applying direction to the
+// value and ID comparisons. PostgreSQL ranks IDs in the database's native
+// collation. The lookahead row can shift ranks but preserves their relative
+// order and is never included among the examined candidates.
+
 import (
 	"bytes"
 	"cmp"
@@ -75,8 +80,6 @@ func (s *PostgresStore) stateWindowDeclarations(ctx context.Context, db stateLis
 func (s *PostgresStore) orderedStateWindowCandidates(ctx context.Context, db stateListDB, f WorkflowFilter, res *QueryStateWindowResult, declared map[stateWindowDefinition]struct{}) ([]stateCandidate, error) {
 	qb := s.stateWindowCandidates(f, "l.id, p.query_state, p.def_name, p.def_version, l.created_at", res.Window)
 	query, args := qb.SQL()
-	// The extra row reports exhaustion. It neither enters the result nor
-	// changes the relative ranks of the candidates that are examined.
 	rows, err := db.QueryContext(ctx, "SELECT c.id, c.query_state, c.def_name, c.def_version, row_number() OVER (ORDER BY c.id) FROM ("+
 		query+") c "+workflowListOrder("c.id", false), args...)
 	if err != nil {
