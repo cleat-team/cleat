@@ -158,7 +158,8 @@ func startWorkerTestPostgres(t *testing.T) (dsn, containerName string) {
 		"-e", "POSTGRES_PASSWORD=cleat",
 		"-e", "POSTGRES_DB=cleat",
 		"-p", "0:5432",
-		"postgres:16",
+		// Use the same pinned PostgreSQL image as the CI database services.
+		"mirror.gcr.io/library/postgres:16.14@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b",
 	)
 	if out, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("docker run postgres: %v\n%s", err, out)
