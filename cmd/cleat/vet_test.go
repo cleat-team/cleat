@@ -272,10 +272,10 @@ func TestVetGo_SingleStringEntryPointWarns(t *testing.T) {
 //
 // The threading check credited a HostCalls field on a RECEIVER (phase 3) but
 // not on a parameter, so `cleat vet` rejected cleat/dagrun's designed shape --
-// TaskContext.H is handed to every user-written task body, and the package doc
-// names examples/dag as a caller that does exactly this. examples/dag failed
-// with four errors telling its author to add a parameter it already
-// effectively had. IMPROVEMENT-PLAN 3.229.
+// TaskContext.H is handed to every user-written task body, so a task body may
+// call it. Before its migration examples/dag passed a task function that did
+// exactly that and failed with four errors telling its author to add a
+// parameter it already effectively had. IMPROVEMENT-PLAN 3.229.
 //
 // Both spellings are in the fixture, by pointer and by value, because
 // structHasHostCallsField unwraps one level of pointer and a regression could

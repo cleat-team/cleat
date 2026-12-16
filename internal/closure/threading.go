@@ -150,8 +150,8 @@ func VerifyThreading(result *analyzer.AnalysisResult, cg *callgraph.Graph, cr *R
 	//
 	//	// TaskContext.H is passed through to every user-written task body ...
 	//	// That means TaskContext cannot be narrowed to a small interface
-	//	// without breaking real callers (see examples/dag, which calls
-	//	// ctx.H.DurableCall).
+	//	// without breaking callers (the package's tests exercise Task.Fn;
+	//	// examples/dag now passes nil task functions).
 	//
 	// Without this phase, `cleat vet` rejected the pattern a first-party cleat
 	// SDK package documents itself as requiring, and examples/dag failed with

@@ -108,7 +108,7 @@ func TestDurableReachableIsStrictlyLargerThanTheDurableClosure(t *testing.T) {
 		durable := len(cr.DurableLeaves) + len(cr.DurableClosure)
 		reachable := len(reachableForValidation(result, cg, cr, indexFunctionDeclarations(result), make(map[string]bool)))
 		if reachable <= durable {
-			t.Errorf("%s: durableReachable returned %d names, durable closure has %d. "+
+			t.Errorf("%s: reachableForValidation returned %d names, durable closure has %d. "+
 				"The determinism scope is not wider than the closure here, so the "+
 				"traversal is checking nothing extra in this package.", pkg, reachable, durable)
 		}

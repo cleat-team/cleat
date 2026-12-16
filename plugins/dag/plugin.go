@@ -18,7 +18,8 @@
 // cleat.HostCalls method, not just the two (ChildWorkflowWithOptions,
 // AwaitAnyChild) this package's own scheduler calls -- so TaskContext
 // cannot be narrowed to a small interface without breaking real callers
-// (examples/dag calls ctx.H.DurableCall directly). The only import-cycle-
+// (a task body is user-written code; examples/dag now passes nil task
+// functions, and the package's tests exercise Task.Fn). The only import-cycle-
 // safe place for a type that legitimately needs the full cleat.HostCalls
 // is the module that already defines it: cleat/. Keeping DAGSpec/TaskSpec
 // here and the runtime in cleat/dagrun means cmd/cleat depends on neither
