@@ -9,34 +9,37 @@ Global flags:
 
 | Flag | Env var | Default | Description |
 |------|---------|---------|-------------|
-| `--db` | `CLEAT_DATABASE_URL` | `""` | PostgreSQL connection string for commands that need a database |
-| `--worker-url` | `CLEAT_API` | `""` | Base URL of a cleat-worker's HTTP API. `build`, `deploy`, `versions`, `schedule`, `rollback` and `plugin` use it as their target |
-| `--api-addr` | | `""` | An alias of `--worker-url` in this position only. `cleat run --api-addr` is `run`'s own listen address |
+| `--db` | `CLEAT_DATABASE_URL` | `""` | Direct database connection. Deploy accepts PostgreSQL, MySQL and SQL Server. Other database-backed commands use PostgreSQL |
+| `--worker-url` | `CLEAT_API` | `""` | Worker API base URL for deploy, build child-version resolution, versions and schedule add/list/delete/enable/disable |
+| `--api-addr` | | `""` | Global alias of `--worker-url`. `cleat run --api-addr` sets the run command's own listen address |
+| `--tenant` | `CLEAT_TENANT_ID` | All-zero UUID | Tenant for direct deploy, database-backed build child-version resolution, direct versions, and rollback including `--clear`. See the MySQL exception under deploy |
+| `--db-credential-provider` | | `env` | Database credential provider. Choices are `env`, `vault` and `aws-secrets-manager` |
+| `--db-credential-path` | | `""` | Vault path or AWS Secrets Manager secret name |
 
-In the global position, both flags go **before** the subcommand, as in
-`cleat --worker-url http://worker:8080 versions place_order`. Deploy also
-accepts `--worker-url` after the subcommand.
+Put global flags before the subcommand, as in
+`cleat --worker-url https://worker.example.com versions place_order`. Deploy also
+accepts local `--db` and `--worker-url` flags before the WASM filename.
+An explicit DSN takes precedence over database credential lookup.
 
-**A worker target** needs a tenant API key in `CLEAT_API_KEY_FILE` or `CLEAT_API_KEY`. The worker scopes the request to
-that key's tenant, so an explicit `--tenant` is refused with a worker target and `CLEAT_TENANT_ID` is reported as
-ignored. The base URL may carry a path prefix (a reverse proxy); it may not carry userinfo, a query or a fragment.
+Worker requests use a tenant API key from `CLEAT_API_KEY_FILE` or, when no file
+is configured, `CLEAT_API_KEY`. The key determines the tenant. Worker commands
+that resolve a tenant through the key reject an explicit global `--tenant` and
+report an ambient `CLEAT_TENANT_ID` as ignored.
 
-**Which target is used**, first match wins:
+Target selection follows this order:
 
-1. `--worker-url` (or `--api-addr`) present: the worker. It is an error to pass it with `--db`, and an empty value
-   (an unset shell variable) is an error, never a fall-through to another target.
-2. `--db` present (even empty) or an explicit `--db-credential-provider` other than `env`: the database. A present
-   `--db` never selects the worker, even when `CLEAT_API` is set. Either one together with `--worker-url` is an error.
-   An explicit `--db-credential-provider env` alone does not count as choosing the database: the ambient rules below
-   still apply. An empty `--db` with no `CLEAT_DATABASE_URL` and no non-env provider selects no target, and never the
-   ambient worker.
-3. `CLEAT_DATABASE_URL`: the database. `CLEAT_API` is then ignored, with one note on stderr.
-4. `CLEAT_API`: the worker.
-5. Otherwise no target.
+1. An explicit worker or database selection takes priority over the environment.
+   Passing both is an error. An explicit non-`env` database credential provider
+   counts as database selection. An explicit empty worker URL is an error.
+   An explicit empty `--db` prevents fallback to the worker, even when no DSN is
+   available through database credentials.
+2. With only ambient targets, `CLEAT_DATABASE_URL` takes priority over `CLEAT_API`.
+   Target-aware commands that select the database this way report the ignored
+   `CLEAT_API` on stderr. Deploy's explicit database selection skips that note.
+3. With neither source configured, there is no target.
 
-A command that does not take a worker target (`lock`, `run`, `dev`, `vet`, ...) refuses an explicit
-`--worker-url`/`--api-addr` rather than ignoring it. These commands ignore ambient `CLEAT_API`.
-`lock` over a worker is tracked in #5029.
+Commands such as `lock`, `run`, `dev` and `vet` refuse an explicit
+`--worker-url` or `--api-addr` and ignore ambient `CLEAT_API`.
 
 ---
 
@@ -55,6 +58,7 @@ and compilation.
 | `--target <name>` | `go` | Compilation target: `go` (standard Go toolchain, fully implemented), `rust`, `java`, or `python` |
 | `--entry <file:func>` | `""` | Entry point in `file.py:func_name` format (Python target only) |
 | `--json` | `false` | Output diagnostics as JSON to stdout (progress goes to stderr) |
+| `--version <n>` | `1` | Version stamped into the WASM artifact |
 | `--channel <name>` | `stable` with a target, else `latest` | Child version resolution channel |
 
 **A build needs no database.** With no target (no `--db`, `CLEAT_DATABASE_URL`, `--worker-url` or `CLEAT_API`) it
@@ -74,7 +78,8 @@ the message lists what works: add the pin to `cleat.lock` by hand, build with `-
 
 With any target set, including an ambient `CLEAT_API`, the default channel is `stable` for every build, a childless
 one included, because the channel is embedded as the workflow's run-time child binding policy.
-`cleat run <package>` resolves children through the database only, as before; it does not consult `CLEAT_API`.
+Database-backed child resolution in `build` and embedded `cleat run <package>` uses
+PostgreSQL. Embedded run reads child versions from PostgreSQL when a database is configured.
 
 Example:
 
@@ -119,43 +124,84 @@ Upload a compiled WASM workflow to a worker or directly to a database.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--db <conn>` | `CLEAT_DATABASE_URL` | Direct database target |
-| `--worker-url <base-url>` | `CLEAT_API` | Worker target. Use verified HTTPS or local HTTP on loopback |
-| `--name <name>` | derived from WASM metadata or filename | Workflow name |
-| `--task-queue <queue>` | `default` | Task queue (e.g. `default`, `gpu`, `high-memory`) |
-| `--allow-missing-capabilities` | off | Allow missing worker capabilities. The worker logs and records the override |
-| `--force` | off | Direct database only. Replace the WASM of a version that has open runs and different bytes (see below) |
+| `--db <conn>` | `CLEAT_DATABASE_URL` | Direct PostgreSQL, MySQL or SQL Server target |
+| `--worker-url <base-url>` | `CLEAT_API` | Worker target. Use verified HTTPS or HTTP on loopback |
+| `--name <name>` | derived | Workflow name. Uses the flag, then WASM metadata, then the filename without its extension |
+| `--task-queue <queue>` | see description | Queue for this version. Omit it to use `default` on insert or preserve the queue on redeploy |
+| `--max-history-length <n>` | `0` | Per-definition history threshold before compaction. Use 0 for the global threshold or a positive integer up to 2147483647. Worker uploads validate this range |
+| `--allow-missing-plugins` | off | Deploy even if a required plugin has never been registered |
+| `--allow-missing-capabilities` | off | Worker only. Admit a definition with missing worker capabilities. The worker logs and records the override |
+| `--force` | off | Direct database only. Permit replacing a version's WASM while it has open runs |
+| `--dry-run` | off | Preview the deploy without connecting to the database or worker |
 
-> Corrected 2026-08-09: this table previously also listed a `--namespace`
-> flag. Namespace/tenant is set at
-> workflow *start* time instead, via the `tenant_id` field in the
-> `POST /api/workflows/<name>/start` body — see the `run` section below and
-> `docs/reference/multi-tenancy.md`.
+Direct deploy examples:
 
-Set `--worker-url` or `CLEAT_API` for the worker, or `--db` or
-`CLEAT_DATABASE_URL` for the database. An explicit target takes precedence over
-the environment. With both environment variables set, the database takes
-precedence. The worker takes its tenant from the API key, read from
-`CLEAT_API_KEY_FILE` or, when no file is configured, `CLEAT_API_KEY`.
+    cleat deploy --db 'postgres://user:password@db.example.com:5432/cleat' ./out/place_order.wasm
+    cleat deploy --db 'user:password@tcp(db.example.com:3306)/cleat' ./out/place_order.wasm
+    cleat deploy --db 'sqlserver://user:password@db.example.com:1433?database=cleat' ./out/place_order.wasm
+
+PostgreSQL and SQL Server use the global `--tenant` value, then `CLEAT_TENANT_ID`,
+then the all-zero UUID. SQL Server requires a canonical UUID. MySQL always
+uses `00000000-0000-0000-0000-000000000000`. Omit `--tenant` or pass that value.
+A different nonempty flag value is refused. A real MySQL deploy reports a
+different ambient tenant as ignored when no tenant flag value is supplied.
+The direct preview validates the tenant selection and omits that note.
+
+For MySQL, the database named in the DSN must exist for the initial connection.
+Deploy writes to the default tenant database,
+`cleat_00000000_0000_0000_0000_000000000000`, where the deploy credentials must
+be able to see and write `workflow_defs`. They also need `CREATE` on the tenant
+database because opening the tenant store issues `CREATE DATABASE IF NOT EXISTS`.
+On a fresh installation, provision the database
+named in the DSN and run
+`cleat-worker --migrate-only --driver mysql --db "$CLEAT_DATABASE_URL"` with a
+MySQL DSN and migration credentials. It creates the default tenant database,
+migrates both databases and exits. A normal worker start can create the tenant
+database and verifies the schemas. Use an explicit migration flag to apply migrations.
+
+Worker deploy example:
 
     cleat deploy --worker-url https://worker.example.com ./out/place_order.wasm
 
-The CLI checks the worker's OpenAPI schema for the fields it will upload.
-For worker deploys, omitting `--task-queue` uses the worker default for a new
-version and preserves the queue on redeploy. `--dry-run` previews the
-deployment without connecting or reading a worker credential file.
+Worker deploy refuses an unusable configured key file. An explicit global
+`--tenant` is refused and an ambient `CLEAT_TENANT_ID` is reported as ignored.
+Deploy accepts a URL path prefix and rejects userinfo, queries, fragments and
+redirects. These transport checks describe the deploy command.
 
-**Redeploying a version.** The version comes from the artifact's stamp, and
-`cleat build` stamps `1` unless given `--version`. Redeploying a version whose
-bytes are identical is a no-op. Redeploying a version with **different** bytes is
-refused while any run of that version is still open, because a run replays its
-recorded history under whatever bytes the version holds, and replacing them under
-a live run can make it diverge. The error names the version and the number of open
-runs. Build with a higher `--version` and deploy that, so the open runs keep the
-code they started on, or pass `--force` to replace the bytes on purpose.
-`deploy-workflow` takes the same `--force`, and the worker's upload API answers `409` for the same refusal (it has no force
-option). `cleatctl deploy workflow` always assigns the next version, so it cannot
-hit this. cleat#3497.
+Real deploys read entry-point schemas from the `<wasm-file>.schema.json`
+sidecar. Worker deploy checks the worker's OpenAPI schema for the payload
+fields it sends to `POST /api/definitions`. The worker checks exposure,
+plugin dependencies and required capabilities. Admission refusals for missing
+plugins or capabilities name the items and suggest the applicable
+`--allow-missing-plugins` or `--allow-missing-capabilities` override.
+
+**Version and result.** A readable positive stamp selects the version.
+`cleat build` stamps 1 by default. Use `cleat build --version N` to target a
+new version. For an unstamped artifact, direct deploy uses one above the
+highest existing version for that tenant and name, starting at 1. The
+worker also allocates a version for an unstamped artifact. Direct success
+reports the workflow, version, byte count and queue when known, with a
+`(mysql)` or `(mssql)` suffix for those dialects. Worker success names the
+destination. On an unchanged response, the worker CLI tells you to build
+with a higher `--version` to deploy new bytes.
+
+**Preview.** A direct preview works without a configured destination and opens
+no database connection. It shows the workflow, version, size and queue, with
+metadata when available. It displays version 1 without a readable positive
+stamp, even if a real deploy would allocate a higher version. A worker
+preview validates locally without HTTP or reading the key file. It shows
+the destination, version or allocation rule, size, plugin dependencies,
+queue, history limit, whether schemas are present, and selected overrides.
+
+**Redeploying a version.** An upsert with identical bytes can still update
+deploy options. Replacement with different bytes is refused while a run of
+that version is open unless the redeploy is treated as unchanged by source
+digest or you explicitly force a direct deploy. Replacing the bytes under
+an open run can make its replay diverge. Build with a higher `--version` to
+let open runs keep their original code. Direct deploy and the standalone
+`deploy-workflow` command also accept `--force`. The worker upload API returns
+`409` for an open-run replacement refusal. `cleatctl deploy workflow` assigns
+the next version, so it avoids this refusal (cleat#3497).
 
 **Declaring sortable state keys.** Once the active database records its sortable-state
 migration (PostgreSQL 031, MySQL 029, or SQL Server 046), pass one repeatable `--sortable-state-key <key>` per key to
@@ -173,11 +219,11 @@ redeploying an unchanged version while a run was open was **always** refused -- 
 workaround was `--force` or a higher `--version`.
 
 `cleat build --target python` now stamps a `source_digest` into `cleat.metadata`, and
-deploy treats a redeploy as a **no-op** when the bytes differ but that digest matches
-what is deployed: the deployed bytes are kept, `cleat deploy` prints what happened and
+deploy treats a redeploy under an open run as a **no-op** when the bytes differ
+but that digest matches what is deployed: the deployed bytes are kept, `cleat deploy` prints what happened and
 exits 0, `deploy-workflow` does the same, and the upload API answers
 `200 {"status":"unchanged"}` where it answered `409`. A **different** digest, or a
-digest missing on either side, is still refused exactly as before -- which is every
+digest missing on either side, still triggers the usual replacement check -- which is every
 non-Python target, and every build from before this change.
 
 The digest covers:
@@ -199,15 +245,15 @@ regular files only, so a package reached through a symlink is not scanned); the 
 source or the WIT beyond their version strings; or a modified SDK checkout whose version
 was not bumped. A change in any of those changes
 the artifact without changing the digest, so it is **not** deployed by a same-digest
-redeploy -- use `--force`. A change to the artifact's **own metadata** is likewise not
+redeploy under an open run. Use a higher `--version` or use `--force` with direct deploy. A change to the artifact's **own metadata** is likewise not
 part of the digest; on identical bytes the ordinary upsert applies it, but on rebuilt
-bytes deploy answers "unchanged", so `--force` is how to apply it. The build-level
+bytes deploy answers "unchanged", so use a higher `--version` or direct deploy with `--force` to apply it. The build-level
 metadata cases are `--exposure`, `--channel` and a changed `plugin_deps` stamp; a
 Python source's own `@cleat_entry(expose=...)` declaration lives in the `.py` file, so
 for Python that one **is** covered by the content hash.
 
 If the build cannot determine the SDK, Python or componentize-py version it stamps
-**no** digest and warns; such a redeploy is refused exactly as before.
+**no** digest and warns. The usual replacement check applies.
 
 The reproducible-build attempt the owner asked for was made and measured on 2026-12-04
 (componentize-py 0.25.1, Python 3.12.15, the `examples/python-hello` fixture). **None of
@@ -341,13 +387,16 @@ List deployed versions of a workflow, latest first.
 
     cleat versions <workflow-name>
 
-Takes a worker (`--worker-url` or `CLEAT_API`, from `GET /api/versions/{name}`) or the database (`--db` or
-`CLEAT_DATABASE_URL`). The output is the same on both. Over a worker a workflow named `stale` (#5031) or one whose
-name contains `/` (#5032) cannot be addressed and is refused with the reason.
+Use direct PostgreSQL or a worker (`GET /api/versions/{name}`). Direct versions
+uses global `--tenant`, then `CLEAT_TENANT_ID`, then the all-zero UUID. Worker versions
+uses the API key's tenant and rejects global `--tenant`. It refuses the literal names
+`.` and `..` and names containing `/` (#5032). The name `stale` is reserved for the
+stale-version report (#5031).
 
-Example:
+Examples:
 
-    cleat versions place_order
+    cleat --tenant <uuid> versions place_order
+    cleat --worker-url https://worker.example.com versions place_order
 
 ---
 
@@ -358,12 +407,14 @@ Pin new workflow instances to a previous version.
     cleat rollback <workflow-name> <version-number>
     cleat rollback --clear <workflow-name>
 
-Requires `--db` or `CLEAT_DATABASE_URL`. A worker target is refused, naming #5027: the worker has no route that pins
-a version atomically.
+Both forms require direct PostgreSQL and use global `--tenant`, then
+`CLEAT_TENANT_ID`, then the all-zero UUID. A worker target is refused, naming
+#5027, which tracks the atomic pin operation over HTTP.
 
 Example:
 
     cleat rollback place_order 3
+    cleat --tenant <uuid> rollback --clear place_order
 
 ---
 
@@ -373,11 +424,10 @@ CRUD management of cron-triggered workflow schedules.
 
     cleat schedule <add|list|delete|enable|disable> [args]
 
-All five subcommands take a worker (`--worker-url` or `CLEAT_API`, through `/api/schedules`) or the database.
+All five subcommands take a worker (`--worker-url` or `CLEAT_API`, through `/api/schedules`) or direct PostgreSQL.
 Validation of the cron expression, timezone and policies runs on the CLI first, so its errors read the same on both,
-and `--input` must be valid JSON. Over a worker a schedule name containing `/` is refused for every subcommand
-(#5032): the worker accepts such a name on create but cannot address it afterwards, and `list` notes any that
-already exist. The worker blanks the definition name of an internal workflow in `list`.
+and `--input` must be valid JSON. Named worker operations refuse `.`, `..` and names containing `/` (#5032).
+The worker API can store such names on create, and the CLI `list` notes existing names containing `/` that it cannot address over HTTP. The worker blanks the definition name of an internal workflow in `list`.
 
 ### add
 
@@ -447,7 +497,7 @@ The worker does not load installed modules. Plugins shipped with cleat are
 | `update` | Update an installed plugin |
 | `uninstall` | Remove a plugin |
 
-`install`, `list` (installed), `update` and `uninstall` manage the plugin catalogue in the database. A worker target
+`install`, `list` (installed), `update` and `uninstall` manage the plugin catalogue in direct PostgreSQL. A worker target
 (`--worker-url` or `CLEAT_API`) is refused before anything is fetched, naming #5028: the worker has no route for the
 catalogue. `validate` and `list --available` read no catalogue and take no target.
 
@@ -462,17 +512,18 @@ Example:
 
 Resolve and pin child workflow versions for reproducible builds.
 
-    cleat lock [--db <conn>] [--update] <package-path>
+    cleat lock [--db <conn>] [--tenant <uuid>] [--update] <package-path>
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--db <conn>` | `CLEAT_DATABASE_URL` | PostgreSQL connection string |
+| `--tenant <uuid>` | `CLEAT_TENANT_ID` or the all-zero UUID | Tenant for child resolution. This is a local flag independent of global `--tenant` |
 | `--update` | `false` | Without a package, re-resolve every child named in the existing lock file. With a package, the same as without `--update`. |
 
 Writes a `cleat.lock` file with pinned child workflow versions.
 
 `lock` is author-facing: an author pins child versions on a laptop and commits `cleat.lock`, so it will take a worker
-target as `build` does (#5029). Until then it needs `--db` or `CLEAT_DATABASE_URL` and refuses an explicit
+target as `build` does (#5029). It currently requires direct PostgreSQL and refuses an explicit
 `--worker-url`. A pin can be written into `cleat.lock` by hand, and `build` over a worker keeps it.
 
 `cleat lock <package>` resolves the children the build can see in that package and
@@ -484,7 +535,7 @@ an entry: delete a stale one from `cleat.lock` by hand. (cleat#3521)
 
 Example:
 
-    cleat lock ./testdata/basic/
+    cleat lock --tenant <uuid> ./testdata/basic/
     cleat lock --update
 
 ---
