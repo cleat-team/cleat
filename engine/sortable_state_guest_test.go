@@ -10,9 +10,25 @@ import (
 func TestPostgresSortableStateProjectsARealGuestPublish(t *testing.T) {
 	db := testDB(t)
 	unmarkSortableStateForTest(t, db)
-	ctx := context.Background()
-	store := NewPostgresStore(db)
 	const name = "state-sort-guest"
+	publishSortableStateGuest(t, NewPostgresStore(db), name, DefaultTenantUUID)
+	var projected []byte
+	err := db.QueryRow(`SELECT sort_bytes FROM workflow_state_sort WHERE run_id = $1 AND state_key = 'rank'`, name).Scan(&projected)
+	if err != nil || string(projected) != "one" {
+		t.Fatalf("first guest publish projected %q: %v", projected, err)
+	}
+}
+
+func TestMSSQLSortableStateProjectsARealGuestPublish(t *testing.T) {
+	rig := mssqlFeedProducerRig(t, "4647_guest")
+	const name = "state-sort-guest"
+	publishSortableStateGuest(t, rig.storeFor(rig.tenantA), name, rig.tenantA)
+	requireMSSQLProjection(t, rig.observe(rig.tenantA), name, map[string][]byte{"rank": []byte("one")})
+}
+
+func publishSortableStateGuest(t *testing.T, store WorkflowStore, name, tenant string) {
+	t.Helper()
+	ctx := context.Background()
 	artifact := mustWat2Wasm(t, `(module
 		(import "env" "set_query_state" (func $set (param i32 i32 i32 i32) (result i64)))
 		(import "env" "cleat_complete" (func $complete (param i32 i32 i32) (result i64)))
@@ -25,7 +41,7 @@ func TestPostgresSortableStateProjectsARealGuestPublish(t *testing.T) {
 		ABIVersion: 1, MinVersion: 1, SortableStateKeys: []string{"rank"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.StartNewRun(ctx, name, name, 1, []byte(`{}`), "", DefaultTenantUUID, 0); err != nil {
+	if _, _, err := store.StartNewRun(ctx, name, name, 1, []byte(`{}`), "", tenant, 0); err != nil {
 		t.Fatal(err)
 	}
 	claim, err := claimSpecific(t, ctx, store, name, "sort-guest")
@@ -44,10 +60,5 @@ func TestPostgresSortableStateProjectsARealGuestPublish(t *testing.T) {
 	}
 	if err := store.FinalizeWorkflowSegment(ctx, name, "sort-guest", claim.Generation, events, "done", result, "", "", state, claim.NextWakeAt); err != nil {
 		t.Fatal(err)
-	}
-	var projected []byte
-	err = db.QueryRow(`SELECT sort_bytes FROM workflow_state_sort WHERE run_id = $1 AND state_key = 'rank'`, name).Scan(&projected)
-	if err != nil || string(projected) != "one" {
-		t.Fatalf("first guest publish projected %q: %v", projected, err)
 	}
 }

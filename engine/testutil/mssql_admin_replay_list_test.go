@@ -52,6 +52,7 @@ func TestMSSQLPlainPredicateReplayFilesMatchesTheRealTree(t *testing.T) {
 		// TestTheChangeFeedMigrationAppliesToSQLServerAndIsRerunnable also exercises from the migration's side.
 		"026_the_change_feed_tables_exist_and_are_off.sql",
 		"029_a_retention_sweep_leaves_a_cutoff_record.sql",
+		"046_workflow_state_sort.sql",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("mssqlPlainPredicateReplayFiles(%s) = %v, want %v", dir, got, want)

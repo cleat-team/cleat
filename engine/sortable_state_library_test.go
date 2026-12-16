@@ -12,12 +12,7 @@ func TestLibraryInstallPreservesSortableStateDeclarations(t *testing.T) {
 		testLibraryInstallSortableState(t, newPostgresLibRig(t), "CAST(? AS text[])", "{rank}")
 	})
 	t.Run("mssql", func(t *testing.T) {
-		rig := newMSSQLLibRig(t)
-		// This fixture column represents a later SQL Server schema. The SQL
-		// that installs a library must preserve the column through a refresh.
-		rig.exec(t, "", `ALTER TABLE dbo.workflow_defs ADD sortable_state_keys nvarchar(600) NULL`)
-		t.Cleanup(func() { rig.exec(t, "", `ALTER TABLE dbo.workflow_defs DROP COLUMN sortable_state_keys`) })
-		testLibraryInstallSortableState(t, rig, "?", `["rank"]`)
+		testLibraryInstallSortableState(t, newMSSQLLibRig(t), "?", `["rank"]`)
 	})
 }
 

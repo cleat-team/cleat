@@ -93,6 +93,14 @@ func CheckSortableStateKeysDeploy(ctx context.Context, store WorkflowStore, keys
 	if keys == nil {
 		return nil
 	}
+	if ms, ok := store.(*MSSQLStore); ok {
+		tx, err := ms.beginTxWithContext(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		return checkMSSQLSortableStateKeysDeploy(ctx, tx)
+	}
 	pg, ok := store.(*PostgresStore)
 	if !ok {
 		return ErrSortableStateKeysUnsupported

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +17,17 @@ import (
 func TestCleatctlChangedSortableStateKeysDeployTheSameBinaryAsANewVersion(t *testing.T) {
 	db := testutil.TestDB(t, testutil.DialectPostgres)
 	testutil.SetupFullSchema(t, db, testutil.DialectPostgres)
-	store := engine.NewPostgresStore(db)
+	assertCleatctlSortableStateRedeploy(t, engine.NewPostgresStore(db), db)
+}
+
+func TestCleatctlMSSQLSortableStateKeysRedeploy(t *testing.T) {
+	db := testutil.TestDB(t, testutil.DialectMSSQL)
+	testutil.SetupFullSchema(t, db, testutil.DialectMSSQL)
+	assertCleatctlSortableStateRedeploy(t, engine.NewMSSQLStore(db), db)
+}
+
+func assertCleatctlSortableStateRedeploy(t *testing.T, store engine.WorkflowStore, db *sql.DB) {
+	t.Helper()
 	ctx := context.Background()
 	name := "sort-keys-" + uuid.NewString()
 	artifact := artifactWithMetadata(t, &wasm.Metadata{
