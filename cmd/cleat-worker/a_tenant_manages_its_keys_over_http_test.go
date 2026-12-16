@@ -8,10 +8,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,16 +26,16 @@ import (
 )
 
 type fakeKeys struct {
-	mintCalls, listCalls, revokeCalls int
-	gotTenant                         uuid.UUID
-	gotDesc                           string
-	gotExpires                        *time.Time
-	gotGrant                          *auth.OnBehalfGrant
-	gotKey                            uuid.UUID
-	gotForce                          bool
-	mintErr, listErr, revokeErr       error
-	listed                            []auth.TenantKey
-	revoked                           auth.RevokeResult
+	mintCalls, listCalls, liveListCalls, revokeCalls int
+	gotTenant                                        uuid.UUID
+	gotDesc                                          string
+	gotExpires                                       *time.Time
+	gotGrant                                         *auth.OnBehalfGrant
+	gotKey                                           uuid.UUID
+	gotForce                                         bool
+	mintErr, listErr, revokeErr                      error
+	listed, liveListed                               []auth.TenantKey
+	revoked                                          auth.RevokeResult
 }
 
 var testKeyID = uuid.MustParse("dddddddd-0000-4000-8000-000000000004")
@@ -47,6 +50,12 @@ func (f *fakeKeys) ListKeys(_ context.Context, tid uuid.UUID) ([]auth.TenantKey,
 	f.gotTenant = tid
 	return f.listed, f.listErr
 }
+func (f *fakeKeys) ListLiveKeys(_ context.Context, tid uuid.UUID) ([]auth.TenantKey, error) {
+	f.liveListCalls++
+	f.gotTenant = tid
+	return f.liveListed, f.listErr
+}
+
 func (f *fakeKeys) RevokeKey(_ context.Context, tid, kid uuid.UUID, force bool) (auth.RevokeResult, error) {
 	f.revokeCalls++
 	f.gotTenant, f.gotKey, f.gotForce = tid, kid, force
@@ -126,6 +135,45 @@ func TestATenantMintsListsAndRevokesItsKeysOverHTTP(t *testing.T) {
 	}
 }
 
+func TestTheLiveKeyListRequiresLiteralTrue(t *testing.T) {
+	const legacy = `{"keys":[{"key_id":"dddddddd-0000-4000-8000-000000000004","description":"ci","created_at":"1970-01-01T00:00:00Z","expires_at":null,"disabled_at":null,"provisional":false,"status":"active","act_on_behalf":null}]}` + "\n"
+	for _, tc := range []struct {
+		query       string
+		live, empty bool
+	}{
+		{query: "?live=true", live: true},
+		{query: "?live=true&tenant_id=" + tenantB, live: true, empty: true},
+		{query: ""},
+		{query: "?live=false"},
+		{query: "?live=TRUE"},
+		{query: "?live=1"},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			f, fk := buildKeysHTTP(t)
+			fk.listed = []auth.TenantKey{{KeyID: testKeyID, Description: "ci", CreatedAt: time.Unix(0, 0).UTC()}}
+			want := legacy
+			wantHistory, wantLive := 1, 0
+			if tc.live {
+				wantHistory, wantLive = 0, 1
+				if tc.empty {
+					want = `{"keys":[],"live_only":true}` + "\n"
+				} else {
+					fk.liveListed = fk.listed
+					want = strings.TrimSuffix(legacy, "}\n") + `,"live_only":true}` + "\n"
+				}
+			}
+			w := doBody(f, http.MethodGet, "/api/keys"+tc.query, f.tenantAKey, "")
+			if w.Code != http.StatusOK || w.Body.String() != want {
+				t.Errorf("status %d, body %q, want 200 and %q", w.Code, w.Body.String(), want)
+			}
+			if fk.listCalls != wantHistory || fk.liveListCalls != wantLive || fk.gotTenant.String() != tenantA {
+				t.Errorf("history calls %d, live calls %d, tenant %s, want %d, %d, %s",
+					fk.listCalls, fk.liveListCalls, fk.gotTenant, wantHistory, wantLive, tenantA)
+			}
+		})
+	}
+}
+
 func TestOnlyATenantKeyReachesTheKeyRoutes(t *testing.T) {
 	f, fk := buildKeysHTTP(t)
 	for _, tc := range []struct {
@@ -134,6 +182,8 @@ func TestOnlyATenantKeyReachesTheKeyRoutes(t *testing.T) {
 	}{
 		{"an admin operator key, mint", http.MethodPost, "/api/keys", f.adminKey, http.StatusForbidden},
 		{"an admin operator key, list", http.MethodGet, "/api/keys", f.adminKey, http.StatusForbidden},
+		{"an admin operator key, list live", http.MethodGet, "/api/keys?live=true", f.adminKey, http.StatusForbidden},
+		{"no credential, list live", http.MethodGet, "/api/keys?live=true", "", http.StatusUnauthorized},
 		{"an admin operator key, revoke", http.MethodDelete, "/api/keys/" + uuid.NewString(), f.adminKey, http.StatusForbidden},
 		{"a provision operator key, mint", http.MethodPost, "/api/keys", f.provisionKey, http.StatusForbidden},
 		{"a forged operator key", http.MethodGet, "/api/keys", f.forgedOpKey, http.StatusUnauthorized},
@@ -144,8 +194,8 @@ func TestOnlyATenantKeyReachesTheKeyRoutes(t *testing.T) {
 			t.Errorf("%s = %d %s, want %d", tc.name, w.Code, strings.TrimSpace(w.Body.String()), tc.want)
 		}
 	}
-	if fk.mintCalls+fk.listCalls+fk.revokeCalls != 0 {
-		t.Errorf("a refused credential reached the store %d times", fk.mintCalls+fk.listCalls+fk.revokeCalls)
+	if fk.mintCalls+fk.listCalls+fk.liveListCalls+fk.revokeCalls != 0 {
+		t.Errorf("a refused credential reached the store %d times", fk.mintCalls+fk.listCalls+fk.liveListCalls+fk.revokeCalls)
 	}
 
 	// Authentication off: the tenant in the context proves nothing, so the routes refuse.
@@ -155,8 +205,10 @@ func TestOnlyATenantKeyReachesTheKeyRoutes(t *testing.T) {
 	}
 	f.api.requireAuth = true
 	f.api.keys = nil
-	if w := doBody(f, http.MethodGet, "/api/keys", f.tenantAKey, ``); w.Code != http.StatusNotImplemented {
-		t.Errorf("with no key manager = %d, want 501", w.Code)
+	for _, path := range []string{"/api/keys", "/api/keys?live=true"} {
+		if w := doBody(f, http.MethodGet, path, f.tenantAKey, ``); w.Code != http.StatusNotImplemented {
+			t.Errorf("%s with no key manager = %d, want 501", path, w.Code)
+		}
 	}
 }
 
@@ -188,8 +240,8 @@ func TestAMalformedKeyRequestNeverReachesTheStore(t *testing.T) {
 			t.Errorf("%s %s = %d, want 405", tc.method, tc.path, w.Code)
 		}
 	}
-	if fk.mintCalls+fk.listCalls+fk.revokeCalls != 0 {
-		t.Errorf("malformed requests reached the store %d times", fk.mintCalls+fk.listCalls+fk.revokeCalls)
+	if fk.mintCalls+fk.listCalls+fk.liveListCalls+fk.revokeCalls != 0 {
+		t.Errorf("malformed requests reached the store %d times", fk.mintCalls+fk.listCalls+fk.liveListCalls+fk.revokeCalls)
 	}
 }
 
@@ -217,9 +269,19 @@ func TestKeyStoreErrorsBecomeTheDocumentedStatuses(t *testing.T) {
 	// An unexplained database error does not leak.
 	fk.mintErr, fk.revokeErr = nil, nil
 	fk.listErr = context.DeadlineExceeded
-	w := doBody(f, http.MethodGet, "/api/keys", f.tenantAKey, ``)
-	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "deadline") {
-		t.Errorf("an unexplained error = %d %s", w.Code, w.Body.String())
+	var logs bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	for _, path := range []string{"/api/keys", "/api/keys?live=true"} {
+		logs.Reset()
+		w := doBody(f, http.MethodGet, path, f.tenantAKey, ``)
+		if w.Code != http.StatusInternalServerError || w.Body.String() != "{\"error\":\"listing the API keys failed\"}\n" {
+			t.Errorf("%s: unexplained error = %d %s", path, w.Code, w.Body.String())
+		}
+		if !strings.Contains(logs.String(), "api keys: list failed") {
+			t.Errorf("%s: missing key listing error log", path)
+		}
 	}
 }
 
@@ -245,46 +307,12 @@ func TestATenantRotatesItsKeyEndToEndAgainstRealDatabases(t *testing.T) {
 	for _, dialect := range []string{auth.DialectPostgres, auth.DialectMSSQL} {
 		dialect := dialect
 		t.Run(dialect, func(t *testing.T) {
-			db := testutil.TestDB(t, testutil.Dialect(dialect))
-			ts, err := auth.NewTenantStoreForDialect(db, dialect)
-			if err != nil {
+			fixture := newKeyHTTPDatabase(t, dialect)
+			tid, res := fixture.provision(t)
+			if _, err := fixture.store.ConfirmProvisionedTenant(context.Background(), tid, res.Key.KeyID, "test"); err != nil {
 				t.Fatal(err)
 			}
-			enableAdminRoutes(t)
-			api, _, _, _ := twoTenantServer(t, true)
-			api.keys = ts
-			mux := http.NewServeMux()
-			registerRoutes(mux, api)
-			handler := composeAuthChain(mux, mux, authChain{Tenants: ts, Operators: &keyTable{}, Domains: noDomains{asked: new(bool)}})
-			call := func(method, path, key, body string) *httptest.ResponseRecorder {
-				req := httptest.NewRequest(method, path, strings.NewReader(body))
-				req.Header.Set("Authorization", "Bearer "+key)
-				w := httptest.NewRecorder()
-				handler.ServeHTTP(w, req)
-				return w
-			}
-
-			// A real tenant with a first key, made by the provisioning handshake.
-			tid := uuid.New()
-			orgName := "b2c-http-" + uuid.NewString()
-			res, err := ts.ProvisionTenant(context.Background(), auth.ProvisionRequest{TenantID: tid, OrgName: orgName, Creator: "test"})
-			if err != nil {
-				t.Fatalf("provisioning the tenant: %v", err)
-			}
-			if _, err := ts.ConfirmProvisionedTenant(context.Background(), tid, res.Key.KeyID, "test"); err != nil {
-				t.Fatal(err)
-			}
-			ph := func(n int) string {
-				if dialect == auth.DialectMSSQL {
-					return "@p" + string(rune('0'+n))
-				}
-				return "$" + string(rune('0'+n))
-			}
-			t.Cleanup(func() {
-				_, _ = db.Exec(`DELETE FROM admin.tenant_api_keys WHERE tenant_id = `+ph(1), tid.String())
-				_, _ = db.Exec(`DELETE FROM admin.tenants WHERE tenant_id = `+ph(1), tid.String())
-				_, _ = db.Exec(`DELETE FROM admin.orgs WHERE name = `+ph(1), orgName)
-			})
+			call := fixture.call
 			old := res.Key.Secret
 			oldID := res.Key.KeyID.String()
 
@@ -325,6 +353,153 @@ func TestATenantRotatesItsKeyEndToEndAgainstRealDatabases(t *testing.T) {
 			}
 			if w := call(http.MethodGet, "/api/keys", fresh, ``); w.Code != http.StatusUnauthorized {
 				t.Errorf("a force-revoked key still authenticates: %d", w.Code)
+			}
+		})
+	}
+}
+
+type keyHTTPDatabase struct {
+	db          *sql.DB
+	store       *auth.TenantStore
+	handler     http.Handler
+	placeholder string
+}
+
+func newKeyHTTPDatabase(t *testing.T, dialect string) keyHTTPDatabase {
+	t.Helper()
+	db := testutil.TestDB(t, testutil.Dialect(dialect))
+	ts, err := auth.NewTenantStoreForDialect(db, dialect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enableAdminRoutes(t)
+	api, _, _, _ := twoTenantServer(t, true)
+	api.keys = ts
+	mux := http.NewServeMux()
+	registerRoutes(mux, api)
+	handler := composeAuthChain(mux, mux, authChain{Tenants: ts, Operators: &keyTable{}, Domains: noDomains{asked: new(bool)}})
+	placeholder := "$"
+	if dialect == auth.DialectMSSQL {
+		placeholder = "@p"
+	}
+	return keyHTTPDatabase{db: db, store: ts, handler: handler, placeholder: placeholder}
+}
+
+func (f keyHTTPDatabase) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	// Fixture queries use numbered placeholders for both drivers.
+	query = strings.ReplaceAll(query, "$", f.placeholder)
+	if _, err := f.db.Exec(query, args...); err != nil {
+		t.Fatalf("key fixture SQL: %v", err)
+	}
+}
+
+func (f keyHTTPDatabase) provision(t *testing.T) (uuid.UUID, auth.ProvisionResult) {
+	t.Helper()
+	tid := uuid.New()
+	orgName := "b2c-http-" + uuid.NewString()
+	res, err := f.store.ProvisionTenant(context.Background(), auth.ProvisionRequest{TenantID: tid, OrgName: orgName, Creator: "test"})
+	if err != nil {
+		t.Fatalf("provisioning the tenant: %v", err)
+	}
+	t.Cleanup(func() {
+		for _, stmt := range []struct{ query, arg string }{
+			{"DELETE FROM admin.tenant_api_keys WHERE tenant_id = ", tid.String()},
+			{"DELETE FROM admin.tenants WHERE tenant_id = ", tid.String()},
+			{"DELETE FROM admin.orgs WHERE name = ", orgName},
+		} {
+			if _, err := f.db.Exec(stmt.query+f.placeholder+"1", stmt.arg); err != nil {
+				t.Errorf("cleaning key fixture: %v", err)
+			}
+		}
+	})
+	return tid, res
+}
+
+func (f keyHTTPDatabase) call(method, path, key, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+key)
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, req)
+	return w
+}
+
+func TestATenantListsAllLiveKeysPastHistoryOverHTTP(t *testing.T) {
+	for _, dialect := range []string{auth.DialectPostgres, auth.DialectMSSQL} {
+		t.Run(dialect, func(t *testing.T) {
+			f := newKeyHTTPDatabase(t, dialect)
+			tid, old := f.provision(t)
+			_, other := f.provision(t)
+			if _, err := f.store.ConfirmProvisionedTenant(context.Background(), tid, old.Key.KeyID, "test"); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			base := now.AddDate(0, -1, 0)
+			past, future := now.Add(-24*time.Hour), now.Add(24*time.Hour)
+			for i, id := range []uuid.UUID{old.Key.KeyID, other.Key.KeyID} {
+				f.exec(t, "UPDATE admin.tenant_api_keys SET created_at = $1 WHERE key_id = $2",
+					base.Add(time.Duration(i)*time.Second), id.String())
+			}
+			seed := func(created time.Time, expires time.Time, disabled *time.Time, provisional bool) string {
+				id := uuid.NewString()
+				hash := sha256.Sum256([]byte(id))
+				f.exec(t, `INSERT INTO admin.tenant_api_keys
+					(key_id, tenant_id, key_hash, description, created_at, expires_at, disabled_at, provisional)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+					id, tid.String(), hash[:], "fixture", created, expires, disabled, provisional)
+				return id
+			}
+			history := make([]string, 201)
+			for i := range history {
+				created := base.Add(time.Duration(i+2) * time.Second)
+				if i%2 == 0 {
+					history[i] = seed(created, past, nil, false)
+				} else {
+					history[i] = seed(created, future, &past, false)
+				}
+			}
+			provisional := seed(base.Add(203*time.Second), future, nil, true)
+			slices.Reverse(history)
+			for _, tc := range []struct {
+				query  string
+				want   []string
+				marker json.RawMessage
+			}{
+				{"", append([]string{provisional}, history[:199]...), nil},
+				{"?live=true", []string{provisional, old.Key.KeyID.String()}, json.RawMessage("true")},
+			} {
+				w := f.call(http.MethodGet, "/api/keys"+tc.query, old.Key.Secret, "")
+				var reply struct {
+					Keys     []tenantKeyJSON
+					LiveOnly json.RawMessage `json:"live_only"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusOK {
+					t.Fatalf("%q: status %d, body %s, decode %v", tc.query, w.Code, w.Body.String(), err)
+				}
+				var ids []string
+				for _, k := range reply.Keys {
+					ids = append(ids, k.KeyID)
+				}
+				if slices.Contains(ids, other.Key.KeyID.String()) {
+					t.Errorf("%q: listing returned the second tenant's key %s", tc.query, other.Key.KeyID)
+				}
+				if !slices.Equal(ids, tc.want) {
+					if tc.query != "" {
+						for _, key := range reply.Keys {
+							if !slices.Contains(tc.want, key.KeyID) {
+								t.Logf("unexpected live result %s with status %s", key.KeyID, key.Status)
+								break
+							}
+						}
+					}
+					t.Errorf("%q: got %d IDs, first %v, want %d IDs, first %v", tc.query, len(ids), ids[:min(len(ids), 3)], len(tc.want), tc.want[:min(len(tc.want), 3)])
+				}
+				if !bytes.Equal(reply.LiveOnly, tc.marker) {
+					t.Errorf("%q: live_only = %q, want %q", tc.query, reply.LiveOnly, tc.marker)
+				}
+				if w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), `"secret"`) || strings.Contains(w.Body.String(), `"key_hash"`) {
+					t.Errorf("%q: listing must be no-store and omit secrets and hashes", tc.query)
+				}
 			}
 		})
 	}

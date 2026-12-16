@@ -1,0 +1,1 @@
+test-go/support	1	^TestTheKeyStatementsAreScopedToATenantAndNeverSelectTheHash/mysql$	MySQL fixture requires CLEAT_TEST_MYSQL.

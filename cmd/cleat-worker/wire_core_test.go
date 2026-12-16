@@ -385,7 +385,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		"AdminHealthWire":         {"database", "degraded", "draining", "live", "loops_blocked_on_database", "memory_pressure", "not_ready", "plugins", "ready", "schema", "stale_loops"},
 		"AdminHealthDatabaseWire": {"consecutive_failures", "known", "last_error", "last_probe_ms", "last_success", "reachable", "unreachable_since"},
 		"AdminHealthSchemaWire":   {"behind", "last_error", "latest_applied", "latest_shipped", "pending"},
-		"KeyListWire":             {"keys"},
+		"KeyListWire":             {"keys", "live_only"},
 		"MintKeyReplyWire":        {"key"},
 		"RevokeKeyReplyWire":      {"already_revoked", "key_id", "revoked"},
 		"TenantKeyWire":           {"act_on_behalf", "created_at", "description", "disabled_at", "expires_at", "key_id", "provisional", "secret", "status"},
@@ -535,6 +535,7 @@ func TestTheCoreComponentsHaveTheWrittenOutShape(t *testing.T) {
 		{"UnchangedReplyWire", "capability_check", map[string]any{"anyOf": []any{
 			refSchema("CapabilityCheckWire"), map[string]any{"type": "null"},
 		}}},
+		{"KeyListWire", "live_only", map[string]any{"type": "boolean"}},
 		{"KeyListWire", "keys", map[string]any{"type": []any{"array", "null"}, "items": refSchema("TenantKeyWire")}},
 		{"MintKeyReplyWire", "key", refSchema("TenantKeyWire")},
 		{"TenantPolicyWire", "bounds", refSchema("TenantPolicyBoundsWire")},
@@ -712,6 +713,17 @@ func TestTheExtractedAndMirroredRepliesServeTheirComponents(t *testing.T) {
 			api.requireAuth = true
 			api.keys = &fakeKeys{listed: []auth.TenantKey{{KeyID: uuid.New(), Description: "ci", CreatedAt: time.Unix(0, 0).UTC()}}}
 			return serve(api, tenantReq(http.MethodGet, "/api/keys", "")), http.StatusOK
+		}},
+		{name: "GET /api/keys?live=true", component: "KeyListWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
+			api := plainAPI(&mockStore{})
+			api.requireAuth = true
+			api.keys = &fakeKeys{liveListed: []auth.TenantKey{{KeyID: uuid.New(), CreatedAt: time.Unix(0, 0).UTC()}}}
+			w := serve(api, tenantReq(http.MethodGet, "/api/keys?live=true", ""))
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || string(body["live_only"]) != "true" {
+				t.Errorf("live key listing did not carry live_only: true: %s (decode error %v)", w.Body.String(), err)
+			}
+			return w, http.StatusOK
 		}},
 		{name: "POST /api/keys", component: "MintKeyReplyWire", run: func(t *testing.T) (*httptest.ResponseRecorder, int) {
 			api := plainAPI(&mockStore{})

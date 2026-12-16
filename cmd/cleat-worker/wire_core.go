@@ -292,9 +292,10 @@ type AdminHealthSchemaWire struct {
 	Pending       []string `json:"pending,omitempty"`
 }
 
-// KeyListWire is {"keys": [...]} (api_keys.go).
+// KeyListWire carries the tenant keys and marks a complete live-only listing.
 type KeyListWire struct {
-	Keys []tenantKeyJSON `json:"keys"`
+	Keys     []tenantKeyJSON `json:"keys"`
+	LiveOnly bool            `json:"live_only,omitempty"`
 }
 
 // MintKeyReplyWire is {"key": {...}} (api_keys.go). tenantKeyJSON is the ITEM
