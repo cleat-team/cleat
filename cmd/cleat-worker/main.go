@@ -3022,6 +3022,7 @@ func main() {
 			taskQueues:             taskQueues,
 			requireAuth:            *requireAuth,
 			streamHub:              streamHub,
+			tenantIsolation:        tenantMode,
 			provisioner:            tenantProvisionerFor(*driver, store, authResolver),
 			tenantCreationGuard:    creationGuard,
 			schema:                 *schemaName,
@@ -3217,7 +3218,7 @@ func main() {
 
 		// Authentication, then the tenant resolver OUTSIDE it. One function, so the order a worker
 		// runs is the order the tests measure (cleat#3577); see composeRequestChain.
-		handler = composeRequestChain(handler, mux, chain, *tenantResolver)
+		handler = composeRequestChain(handler, mux, chain, *tenantResolver, api)
 
 		// Create rate limiters and wrap handler.
 		// A rate-limit of 0 disables IP-based rate limiting.

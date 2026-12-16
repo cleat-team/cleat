@@ -148,7 +148,7 @@ func TestOnBehalfUnderRequireAuthFalseThroughTheRealChainIs403(t *testing.T) {
 			api := obServer(st, st.mockStore, v)
 			mux := http.NewServeMux()
 			registerRoutes(mux, api)
-			h := composeRequestChain(mux, mux, nil, headerMode)
+			h := composeRequestChain(mux, mux, nil, headerMode, api)
 
 			req := r.request("")
 			req.Header.Set(subjectTokenHeader, obToken)

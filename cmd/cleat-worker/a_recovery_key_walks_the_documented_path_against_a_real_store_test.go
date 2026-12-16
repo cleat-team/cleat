@@ -80,7 +80,7 @@ func newLockedOutTenant(t *testing.T, dialect string, adminCreates bool) *recove
 		// keys are configured rather than stored.
 		h: composeRequestChain(mux, mux, &authChain{
 			Tenants: ts, Operators: f.keys, Domains: noDomains{asked: &asked},
-		}, "single-tenant"),
+		}, "single-tenant", f.api),
 	}
 
 	r.creatorKey = r.provisionKey

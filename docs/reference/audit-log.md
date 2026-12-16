@@ -35,8 +35,11 @@ when it is not an operator request, has a tenant and a subject set by an authent
 step (`auth.SubjectFromContext`), uses `GET` or `HEAD`, answers 2xx or 3xx, and resolves
 to `writes_only`. Operators, writes (including read-like `POST`s), refusals and
 unauthenticated requests reaching this middleware are recorded, including requests
-that only name a tenant through a header. Core-auth refusals answered before this
-middleware runs write no row; see *Attribution* below.
+that only name a tenant through a header. Core-auth refusals write no row because
+they occur before plugin middleware. The `501` refusal with reason
+`role_provisioning_unsupported` for an authorized operator's
+`POST /api/admin/tenants` under `--tenant-isolation=role` also occurs before plugin
+middleware and writes no access audit row. See *Attribution* below.
 
 **A `writes_only` tenant's successful reads are not in the log.** READ (the same
 post-handler decision): skipped requests spend no queue slot and discard metadata
