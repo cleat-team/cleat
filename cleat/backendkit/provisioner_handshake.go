@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/cleat-team/cleat/plugin"
 )
 
 var (
@@ -202,6 +204,7 @@ func tenantKeyRequest(ctx context.Context, client *Client, method, path string) 
 	if err != nil {
 		return err
 	}
+	plugin.SetTraceparentFromContext(ctx, req)
 	resp, err := client.doRequest(req)
 	if err != nil {
 		switch upstreamStatus(err) {
