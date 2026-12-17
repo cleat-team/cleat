@@ -1,0 +1,120 @@
+# NOT A REQUIRED CHECK: Engine Stack Move Check
+# Force stack moves across the runtime and engine to catch the pointer fault
+# from cleat#4421. Run nightly because a cold all= build recompiles dependencies.
+name: Engine Stack Move Check
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine-stack-move:
+    name: Engine Stack Move Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Prepare the official wasmtime library
+        run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install componentize-py
+        run: bash scripts/install-componentize-py.sh
+      - name: Install wasm-tools
+        env:
+          WASM_TOOLS_VERSION: "1.255.0"
+          WASM_TOOLS_SHA256: "a62237f4731c45f665f1115cad39acaeec02963cbc848c9473ab033eed837072"
+        run: |
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/wasm-tools.tar.gz"
+          unpacked="${RUNNER_TEMP}/wasm-tools-unpacked"
+          bash scripts/fetch-wasm-tools.sh "$tarball"
+          mkdir -p "$unpacked"
+          tar xzf "$tarball" -C "$unpacked" --strip-components=1
+          sudo mv "$unpacked/wasm-tools" /usr/local/bin/wasm-tools
+          wasm-tools --version
+
+      - name: Run component tests with forced stack moves
+        shell: bash
+        env:
+          CLEAT_REQUIRE_TOOLCHAINS: python
+        run: |
+          set -euo pipefail
+          tests=(
+            TestAComponentGetsTheWorkflowsInsecureEntropyAtEveryWasiMinor
+            TestPythonWorkflowCanCallTheStdlibFunctionsThatImportLate
+            TestPythonWasmEndToEnd
+          )
+          pattern=$(IFS='|'; echo "${tests[*]}")
+          report="$RUNNER_TEMP/engine-stack-move.jsonl"
+          go test -json -count=1 -timeout 5m \
+            -gcflags='all=-d=maymorestack=runtime.mayMoreStackMove' ./engine/ \
+            -run "^(${pattern})$" | tee "$report"
+
+          # Go can exit successfully when a test is skipped or no test matches.
+          python3 - "$report" "${tests[@]}" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as report:
+              events = (json.loads(line) for line in report)
+              passed = {event.get("Test") for event in events if event.get("Action") == "pass"}
+          missing = [test for test in sys.argv[2:] if test not in passed]
+          if missing:
+              sys.exit("Missing top-level test pass: " + ", ".join(missing))
+          PY
+
+  report-failure:
+    name: Report a failed stack-move check
+    needs: engine-stack-move
+    # A job timeout can appear as cancelled in needs.*.result.
+    if: >-
+      ${{ always() && github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' &&
+          (needs.engine-stack-move.result == 'failure' || needs.engine-stack-move.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: engine-stack-move-failure-report
+      cancel-in-progress: false
+    permissions:
+      issues: write
+
+    steps:
+      - name: Open or update the tracking issue
+        uses: actions/github-script@v9
+        env:
+          JOB_RESULT: ${{ needs.engine-stack-move.result }}
+        with:
+          script: |
+            const title = '[engine-stack-move] check is failing';
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
+            const body = [
+              `Engine Stack Move Check concluded **${process.env.JOB_RESULT}**.`,
+              `Run: ${runUrl} (attempt ${process.env.GITHUB_RUN_ATTEMPT})`,
+              `Commit: ${context.sha}`,
+            ].join('\n');
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo, state: 'open', per_page: 100,
+            });
+            const existing = issues.find(issue => issue.title === title && !issue.pull_request);
+            if (existing) {
+              await github.rest.issues.createComment({
+                ...context.repo, issue_number: existing.number, body,
+              });
+            } else {
+              await github.rest.issues.create({
+                ...context.repo, title, body, labels: ['area/ci'],
+              });
+            }
