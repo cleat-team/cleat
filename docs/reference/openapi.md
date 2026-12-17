@@ -185,9 +185,9 @@ Both HTTP 201 and HTTP 200 deploy replies carry the stored set in byte order,
 with `[]` for an empty set. During a rolling upgrade, compare the echoed set
 with the requested set. An older worker's reply omits the field.
 
-Declaring a set requires the active database to record its sortable-state
-migration (PostgreSQL 031, MySQL 029, or SQL Server 046). MySQL returns HTTP 400
-while migration 029 is pending. See
+An explicit `sortable_state_keys` array, including `[]`, requires the active
+database to record its sortable-state migration (PostgreSQL 031, MySQL 029,
+or SQL Server 046). MySQL returns HTTP 400 while migration 029 is pending. See
 [MySQL upgrade and restore guidance](../operations/upgrading.md#mysql-sortable-state-keys).
 The worker also returns HTTP 400 for a non-empty declaration at an elevated PostgreSQL
 default transaction isolation. Workflow listings can use
