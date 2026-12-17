@@ -4558,6 +4558,18 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 		return
 	}
 
+	// The exact definition's request can change on a same-byte redeploy.
+	// Resolve it once per fresh dispatch, independently of the WASM caches.
+	maxMemoryMB := 0
+	if reader, ok := execStore.(engine.WorkflowMemoryLimitReader); ok {
+		requested, err := reader.LoadWorkflowMaxMemoryMB(execCtx, wf.DefName, wf.DefVersion)
+		if err != nil {
+			w.releaseForLimitsUnavailable(wf, err)
+			return
+		}
+		maxMemoryMB = requested
+	}
+
 	// ---- Assign trace ID ----
 	traceID := wf.TraceID
 	if traceID == "" {
@@ -5142,6 +5154,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 			metrics.RecordWorkflowGuestLinearMemory(ctx, workflowName, language, bytes)
 		})
 	}
+	execCtx = engine.WithWorkflowMaxMemoryMB(execCtx, maxMemoryMB)
 	result, resultHistory, suspended, _, queryState, err := eng.Replay(execCtx, wasmBytes, entryPoint, inputJSON, history)
 	engineElapsed := time.Since(engineStart)
 	if len(history) > 0 {

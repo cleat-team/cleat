@@ -42,3 +42,8 @@ type WasmBackend interface {
 	// RAISING its bound, and only the clamp site can permit that.
 	PerExecution(tenantInstanceTimeout time.Duration) WasmBackend
 }
+
+// memoryLimitedBackend optionally accepts the versioned workflow memory request.
+type memoryLimitedBackend interface {
+	PerExecutionWithMemoryLimit(timeout time.Duration, maxMemoryMB int) WasmBackend
+}
