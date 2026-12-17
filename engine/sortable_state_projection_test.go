@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cleat-team/cleat/migrations"
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
 
@@ -359,6 +361,89 @@ func TestPostgresSortableStateProjectionRoleBoundary(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM workflow_state_sort`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("projection after marking: %d, %v", count, err)
 	}
+}
+
+func TestPostgresSortableStateBackfillsExistingTenantRole(t *testing.T) {
+	db := testDB(t)
+	defer db.Close()
+
+	const migrationPath = "postgres/031_a_declared_state_key_is_projected.sql"
+	source, err := migrations.FS.ReadFile(migrationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const opener, closer = "\nDO $$\n", "\n$$;\n"
+	sqlSource := "\n" + string(source) + "\n"
+	if strings.Count(sqlSource, opener) != 1 {
+		t.Fatalf("%s: expected exactly one top-level DO block", migrationPath)
+	}
+	_, afterOpener, _ := strings.Cut(sqlSource, opener)
+	body, _, found := strings.Cut(afterOpener, closer)
+	if !found {
+		t.Fatalf("%s: missing DO block terminator", migrationPath)
+	}
+	block := opener + body + closer
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var schema string
+	if err := tx.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	quotedSchema := pq.QuoteIdentifier(schema)
+	exec("SET LOCAL search_path TO " + quotedSchema)
+	projection := quotedSchema + ".workflow_state_sort"
+	tracking := quotedSchema + ".schema_migrations"
+	checkMigrationRecord := func() {
+		t.Helper()
+		var version string
+		if err := tx.QueryRow("SELECT version FROM " + tracking + " WHERE version = '31'").Scan(&version); err != nil {
+			t.Fatalf("read migration 31 from schema_migrations: %v", err)
+		}
+	}
+	checkMigrationRecord()
+
+	// Model a role already registered when 031 runs, without the grants
+	// supplied by admin.create_tenant_role after 031.
+	tenant := uuid.NewString()
+	role := "sort_backfill_" + tenant
+	quotedRole := pq.QuoteIdentifier(role)
+	exec(`INSERT INTO admin.tenants (tenant_id, name) VALUES ($1, $2)`, tenant, role)
+	exec("CREATE ROLE " + quotedRole + " NOLOGIN")
+	exec(`INSERT INTO admin.tenant_roles (tenant_id, role_name) VALUES ($1, $2)`, tenant, role)
+	exec("GRANT USAGE ON SCHEMA " + quotedSchema + " TO " + quotedRole)
+	exec("GRANT USAGE ON SCHEMA cleat TO " + quotedRole)
+	exec("GRANT EXECUTE ON FUNCTION cleat.assert_tenant_set() TO " + quotedRole)
+	for _, table := range []string{projection, tracking} {
+		var granted bool
+		if err := tx.QueryRow(`SELECT has_table_privilege($1, $2, 'SELECT')`, role, table).Scan(&granted); err != nil {
+			t.Fatalf("check initial SELECT privilege on %s: %v", table, err)
+		}
+		if granted {
+			t.Fatalf("test role already has SELECT on %s before backfill", table)
+		}
+	}
+
+	if _, err := tx.Exec(block); err != nil {
+		t.Fatalf("replay DO block from %s: %v", migrationPath, err)
+	}
+	exec("SET LOCAL ROLE " + quotedRole)
+	exec(`SELECT set_config('cleat.tenant_id', $1, true)`, tenant)
+	var count int
+	if err := tx.QueryRow("SELECT count(*) FROM " + projection).Scan(&count); err != nil {
+		t.Fatalf("read workflow_state_sort as backfilled tenant: %v", err)
+	}
+	checkMigrationRecord()
 }
 
 func TestPostgresSortableStateDeclarationRequiresTheMigrationRecord(t *testing.T) {
