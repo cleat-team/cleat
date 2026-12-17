@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -42,6 +43,12 @@ func withRollbackGuaranteedRetry(ctx context.Context, op string, maxRetries int,
 				return fmt.Errorf("%s: context cancelled during retry: %w", op, ctx.Err())
 			case <-time.After(delay):
 			}
+			reason := "snapshot_conflict"
+			if isMSSQLDeadlock(lastErr) {
+				reason = "deadlock"
+			}
+			slog.WarnContext(ctx, "retrying SQL Server transaction",
+				"operation", op, "retry", attempt, "reason", reason)
 		}
 
 		err := fn()
