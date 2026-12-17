@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cleat-team/cleat/engine/testutil"
+	"github.com/lib/pq"
 )
 
 func TestMain(m *testing.M) {
@@ -49,44 +50,64 @@ func runEngineTests(m *testing.M) int {
 // contend on the same lock. Keep this key distinct from the migration lock.
 func lockEnginePostgresSuite() (func(), error) {
 	const lockID = 0x4274_0001
-	base := testutil.PostgresTestDSN()
-	if !postgresConfiguredForTest() {
-		// Database-free runs can proceed when the default server is absent.
-		probe, err := sql.Open("postgres", base)
-		if err != nil {
-			return nil, fmt.Errorf("open default PostgreSQL test database: %w", err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = probe.PingContext(ctx)
-		cancel()
-		_ = probe.Close()
-		if err != nil {
-			return func() {}, nil
-		}
-	}
-
-	maintenance, err := url.Parse(base)
+	// Use lib/pq's parser so URL options, keyword quoting and connection
+	// parameters are interpreted exactly as for the suite's normal connection.
+	config, err := pq.NewConfig(testutil.PostgresTestDSN())
 	if err != nil {
-		return nil, fmt.Errorf("parse PostgreSQL test DSN for engine suite lock")
+		// Parser errors can embed the original DSN, including its password.
+		return warnEngineSuiteUnlocked("invalid PostgreSQL test DSN")
 	}
-	maintenance.Path = "/postgres"
-	maintenance.RawPath = ""
-	query := maintenance.Query()
-	query.Del("dbname")
-	maintenance.RawQuery = query.Encode()
-	db, err := sql.Open("postgres", maintenance.String())
+	config.Database = "postgres"
+	const connectTimeout = 5 * time.Second
+	if config.ConnectTimeout <= 0 || config.ConnectTimeout > connectTimeout {
+		config.ConnectTimeout = connectTimeout
+	}
+	connector, err := pq.NewConnectorConfig(config)
 	if err != nil {
-		return nil, fmt.Errorf("open PostgreSQL maintenance database for engine suite lock")
+		return warnEngineSuiteUnlocked("could not configure the PostgreSQL maintenance connection")
 	}
-	db.SetMaxOpenConns(1)
+	db := sql.OpenDB(connector)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
-	defer cancel()
-	if _, err := db.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	conn, err := db.Conn(ctx)
+	cancel()
+	if err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("acquire PostgreSQL engine suite lock on %s: %w", maintenance.Host, err)
+		return warnEngineSuiteUnlocked("could not connect to the PostgreSQL maintenance database" + engineSuiteLockErrorDetail(err))
 	}
-	return func() { _ = db.Close() }, nil
+	release := func() {
+		_ = conn.Close()
+		_ = db.Close()
+	}
+
+	// TestMain acquires before m.Run starts Go's test timeout. Bound the
+	// separate wait, allowing for an engine suite of about eleven minutes.
+	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
+		release()
+		// A reachable maintenance database can have another suite holding the
+		// lock. Keep a failed acquisition from starting a competing suite.
+		return nil, fmt.Errorf("acquire PostgreSQL engine suite lock%s", engineSuiteLockErrorDetail(err))
+	}
+	return release, nil
+}
+
+func warnEngineSuiteUnlocked(reason string) (func(), error) {
+	fmt.Fprintf(os.Stderr, "warning: running engine tests without PostgreSQL suite serialization: %s\n", reason)
+	return func() {}, nil
+}
+
+func engineSuiteLockErrorDetail(err error) string {
+	var pgErr *pq.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return ": deadline exceeded"
+	case errors.As(err, &pgErr):
+		return fmt.Sprintf(" (SQLSTATE %s)", pgErr.Code)
+	default:
+		return fmt.Sprintf(" (%T)", err)
+	}
 }
 
 func TestScratchObjectNamesAreDistinctAndFitPostgres(t *testing.T) {
