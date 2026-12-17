@@ -18,7 +18,7 @@ func storedRetention(t *testing.T, db *sql.DB) string {
 }
 
 func TestTheChangeFeedRetentionSetterStoresAndReturnsTheValue(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_feed_retention_store")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestTheChangeFeedRetentionSetterStoresAndReturnsTheValue(t *testing.T) {
 }
 
 func TestTheChangeFeedRetentionSetterRefusesABadCall(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_feed_retention_refuse")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)

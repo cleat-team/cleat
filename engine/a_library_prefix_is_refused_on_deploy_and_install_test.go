@@ -640,7 +640,7 @@ func TestAReinstallAndAnUpgradeAreNotRefusedByTheirOwnRows(t *testing.T) {
 // them, and nothing is written anywhere. A check that ran only inside each shard's own write would
 // let the shards without the library accept the name first.
 func TestADeployUnderALibraryPublishedOnOneShardWritesNothingOnAnyShard(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_prefix", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	ctx := context.Background()
 	lib := fmt.Sprintf("shardpfx_%d", time.Now().UnixNano()%1_000_000_000)
 	name := lib + ".checkout"

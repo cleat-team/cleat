@@ -85,7 +85,7 @@ func TestTheMigrationSetAppliesWhereCleatDispatcherWasNeverCreated(t *testing.T)
 // holds USAGE on schema public by default and 001 never revokes it, so
 // has_schema_privilege answers true whether or not the GRANT ran.
 func TestTheBaselineStillGrantsCleatDispatcherWhereTheRoleExists(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_dispatcher_grants_test")
+	db := bootstrapScratchDB(t)
 
 	var n int
 	if err := db.QueryRow(`

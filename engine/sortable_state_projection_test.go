@@ -714,7 +714,7 @@ func unmarkSortableStateForTest(t *testing.T, db *sql.DB) {
 }
 
 func TestPostgresSortableStateDeployRepairsAnIncompleteFanOut(t *testing.T) {
-	rs := newRealShards(t, "cleat_sort_deploy", "a", "b", "c")
+	rs := newRealShards(t, []string{"a", "b", "c"})
 	ctx := context.Background()
 	const name = "sharded-sort-def"
 	broken := otherThan(rs.shardOf(name), len(rs.names))

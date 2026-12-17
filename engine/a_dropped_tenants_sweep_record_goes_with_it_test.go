@@ -7,7 +7,7 @@ import (
 
 // TestADroppedTenantsSweepRecordGoesWithIt checks the cutoff, feed, and run together.
 func TestADroppedTenantsSweepRecordGoesWithIt(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_sweep_record_drop_test")
+	db := bootstrapScratchDB(t)
 	ctx := context.Background()
 	const (
 		victim    = "d0d0d0d0-0000-4000-8000-000000004553"

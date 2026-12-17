@@ -66,8 +66,7 @@ func SuiteTestDB(t *testing.T, suite string) *sql.DB {
 
 	sweepOnce.Do(func() { sweepStaleSuiteDatabases(t, admin, time.Now()) })
 
-	ensureDatabase(t, admin, dbName, base)
-	handedOut.record(dbName, base)
+	handedOut.ensureDatabase(t, admin, dbName, base)
 
 	dsn, err := swapDatabaseName(base, dbName)
 	if err != nil {
@@ -136,41 +135,19 @@ func openSuiteAdmin(t *testing.T) (admin *sql.DB, base string) {
 // prefix, a 10-digit pid and a sequence number under 10^20.
 var validSuiteName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,27}$`)
 
-// ensureDatabase creates dbName if it is absent.
-//
-// Deliberately not "drop and recreate": the migrations are the expensive part,
-// and a suite that wants a clean slate has the cleanup helpers for that. It is
-// also not an error for the database to already exist. Since cleat#4462 the
-// name is per run, so "already exists" means an earlier call in this process
-// asked for the same suite, or two calls raced to create it.
-func ensureDatabase(t *testing.T, admin *sql.DB, dbName, base string) {
+// ensureDatabase reuses a database only after this process has created it.
+func (h *handedOutSet) ensureDatabase(t *testing.T, admin *sql.DB, dbName, base string) {
 	t.Helper()
-
-	var exists bool
-	if err := admin.QueryRow(
-		`SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, dbName).Scan(&exists); err != nil {
-		t.Fatalf("checking for the %s database: %v", dbName, err)
-	}
-	if exists {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.names[dbName] {
 		return
 	}
-
-	// CREATE DATABASE cannot be parameterised. dbName is built from a name
-	// this function has already constrained to [a-z0-9_], so there is nothing
-	// here to inject.
+	// dbName contains only the validated suite key and the generated run tag.
 	if _, err := admin.Exec(`CREATE DATABASE ` + dbName); err != nil {
-		// A concurrent binary may have won the race; re-check rather than fail.
-		if err2 := admin.QueryRow(
-			`SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, dbName).Scan(&exists); err2 != nil || !exists {
-			t.Fatalf("creating the %s database: %v\n\n"+
-				"This needs a role with CREATEDB. The connection is %s. A suite "+
-				"database is how 2.60d keeps one package's unqualified DELETE "+
-				"out of another package's fixtures; there is deliberately no "+
-				"fallback to the shared database, because falling back silently "+
-				"is the failure this is meant to remove.",
-				dbName, err, redactDSN(base))
-		}
+		t.Fatalf("creating the %s database: %v (the role at %s needs CREATEDB)", dbName, err, redactDSN(base))
 	}
+	h.record(dbName, base)
 }
 
 // swapDatabaseName replaces the database component of a PostgreSQL DSN.
@@ -318,9 +295,8 @@ type handedOutSet struct {
 
 var handedOut handedOutSet
 
+// record registers ownership with h.mu held.
 func (h *handedOutSet) record(name, base string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.names == nil {
 		h.names = map[string]bool{}
 	}

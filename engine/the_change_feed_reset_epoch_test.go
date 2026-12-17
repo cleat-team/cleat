@@ -40,7 +40,7 @@ func seedResetRows(t *testing.T, db *sql.DB) {
 }
 
 func TestResettingTheEpochEmptiesTheFeedAndKeepsTheSwitch(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_feed_reset_epoch")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestAResetEpochLeavesAFreshCursorReadable(t *testing.T) {
 func ptrCursor(c ChangeFeedCursor) *ChangeFeedCursor { return &c }
 
 func TestAResetEpochThatFailsAfterItsFirstStatementLeavesTheOldState(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_feed_reset_atomic")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)
@@ -158,7 +158,7 @@ func TestAResetEpochThatFailsAfterItsFirstStatementLeavesTheOldState(t *testing.
 }
 
 func TestResettingTheEpochWaitsForAnInFlightWriter(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_feed_reset_wait")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)

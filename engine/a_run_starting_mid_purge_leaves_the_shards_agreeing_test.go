@@ -22,7 +22,7 @@ import (
 // start is held behind the purge and fails because the version is gone, or the purge is refused with
 // nothing removed anywhere; never one shard without the version and the other with it.
 func TestARunStartingOnTheNameOwnShardMidPurgeLeavesTheShardsAgreeing(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_start", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()
@@ -83,7 +83,7 @@ func TestARunStartingOnTheNameOwnShardMidPurgeLeavesTheShardsAgreeing(t *testing
 // shard before the purge reaches it, so that shard's DELETE refuses, and every shard that had already
 // run its DELETE is rolled back. Nothing is removed anywhere.
 func TestARunAlreadyStartedMakesThePurgeRefuseEverywhere(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_refuse", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()
@@ -112,7 +112,7 @@ func TestARunAlreadyStartedMakesThePurgeRefuseEverywhere(t *testing.T) {
 // because the version is gone, and the shards agree. A run for ANOTHER version of the name is not
 // held back.
 func TestARunStartingBehindAPurgesOpenDeleteWaitsAndThenFails(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_wait", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()

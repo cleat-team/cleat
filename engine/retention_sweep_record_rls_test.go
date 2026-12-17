@@ -9,7 +9,7 @@ import (
 )
 
 func TestRetentionSweepRecordsAreTenantIsolated(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_sweep_record_rls")
+	db := bootstrapScratchDB(t)
 	const a = "aaaaaaaa-0000-4000-8000-000000003707"
 	const b = "bbbbbbbb-0000-4000-8000-000000003707"
 	insert := `INSERT INTO workflow_retention_sweeps (tenant_id, arm, cutoff, swept_at) VALUES ($1, 'events', now(), now())`
@@ -58,7 +58,7 @@ func TestRetentionSweepRecordsAreTenantIsolated(t *testing.T) {
 }
 
 func TestRetentionCutoffUsesTheDeletionStatementsPrecision(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_sweep_record_precision")
+	db := bootstrapScratchDB(t)
 	store := NewPostgresStore(db)
 	ctx := context.Background()
 	at := time.Date(2026, 12, 6, 12, 0, 0, 123456789, time.UTC)

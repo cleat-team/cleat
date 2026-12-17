@@ -37,9 +37,7 @@ import (
 // suite_does_not_poison_its_database_test.go does for Postgres, and it can only
 // catch a poisoner that runs BEFORE it. Go orders tests within a package by
 // file, and that guard's name sorts ahead of the file that poisoned this one --
-// so it would have run first and reported a healthy database. An ordering-
-// independent version needs a TestMain this package does not have and should
-// not grow for one check. A source scan has no ordering to be wrong about.
+// so it would have run first and reported a healthy database. A source scan has no ordering to be wrong about.
 //
 // The scan reads the AST rather than the file text, deliberately. Every DROP
 // here lives in a string literal, and ast.BasicLit cannot match a comment --

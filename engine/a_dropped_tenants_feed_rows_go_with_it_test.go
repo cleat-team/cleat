@@ -8,7 +8,7 @@ import (
 // TestDroppingATenantDeletesItsChangeFeedRowsAndNoOneElses (cleat#4553). No foreign key reaches the feed's tables, so nothing cascades: admin.drop_tenant has to name them. On a scratch
 // database owned by a superuser, so this tests WHICH rows are deleted, not row-level security (the migration-set test, whose owner is not a superuser, covers that).
 func TestDroppingATenantDeletesItsChangeFeedRowsAndNoOneElses(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_change_feed_drop_test")
+	db := bootstrapScratchDB(t)
 	ctx := context.Background()
 	const (
 		victim    = "d0d0d0d0-0000-4000-8000-000000004553"

@@ -51,6 +51,21 @@ func runChild(t *testing.T, role string) (string, error) {
 
 func TestASecondRunOnOneServerStartsCleanAndCleansUp(t *testing.T) {
 	switch os.Getenv(secondRunRoleEnv) {
+	case "collision":
+		admin, _ := openSuiteAdmin(t)
+		defer admin.Close()
+		name := suiteDatabaseName("testutil_collision")
+		if _, err := admin.Exec(`CREATE DATABASE ` + name); err != nil {
+			t.Fatalf("pre-creating %s: %v", name, err)
+		}
+		fmt.Printf("DB=%s\n", name)
+		t.Cleanup(func() {
+			if err := DropThisRunsSuiteDatabases(); err != nil {
+				t.Errorf("collision cleanup: %v", err)
+			}
+		})
+		SuiteTestDB(t, "testutil_collision")
+		t.Fatal("SuiteTestDB returned a database it did not create")
 	case "first":
 		// Stands for a killed or ordinary earlier run: leaves state, drops nothing.
 		db := SuiteTestDB(t, "testutil_rerun")
@@ -58,6 +73,11 @@ func TestASecondRunOnOneServerStartsCleanAndCleansUp(t *testing.T) {
 		// package rejects hand-written ones, and this marker is no schema.
 		if _, err := db.Exec(`SELECT 'left by the first run'::text AS x INTO run_marker`); err != nil {
 			t.Fatalf("creating run_marker: %v", err)
+		}
+		reused := SuiteTestDB(t, "testutil_rerun")
+		var marker string
+		if err := reused.QueryRow(`SELECT x FROM run_marker`).Scan(&marker); err != nil || marker != "left by the first run" {
+			t.Fatalf("reused suite database marker = %q, err %v", marker, err)
 		}
 		var name string
 		db.QueryRow(`SELECT current_database()`).Scan(&name)
@@ -112,6 +132,16 @@ func TestASecondRunOnOneServerStartsCleanAndCleansUp(t *testing.T) {
 			names = append(names, m[1])
 		}
 		return names
+	}
+
+	collisionOut, err := runChild(t, "collision")
+	collision := dbOf(collisionOut)
+	created = append(created, collision...)
+	if len(collision) != 1 || err == nil || !strings.Contains(collisionOut, "creating the "+collision[0]+" database:") {
+		t.Fatalf("the collision child must fail at CREATE: %v\n%s", err, collisionOut)
+	}
+	if !suiteDatabaseExists(t, admin, collision[0]) {
+		t.Fatalf("the collision child dropped the pre-existing database %s", collision[0])
 	}
 
 	firstOut, err := runChild(t, "first")

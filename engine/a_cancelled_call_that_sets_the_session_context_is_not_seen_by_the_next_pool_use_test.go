@@ -60,34 +60,39 @@ func TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse(t *tes
 
 	t.Run("admin.drop_tenant on the application login", func(t *testing.T) {
 		const victim = "5c2e8f10-3647-4a3b-8c1d-000000003647"
-		const login, pw = "cleat_3647_app", "Cancel3647!pw1"
+		const pw = "Cancel3647!pw1"
+		login := scratchObjectName(t)
 		var dbName string
 		if err := rig.admin.QueryRowContext(ctx, `SELECT DB_NAME()`).Scan(&dbName); err != nil {
 			t.Fatalf("UNMEASURED: reading the database name: %v", err)
 		}
-		for _, q := range []string{
-			`IF SUSER_ID(N'` + login + `') IS NULL CREATE LOGIN [` + login + `] WITH PASSWORD = N'` + pw + `', CHECK_POLICY = OFF`,
-			`IF DATABASE_PRINCIPAL_ID(N'` + login + `') IS NULL CREATE USER [` + login + `] FOR LOGIN [` + login + `]`,
-			`ALTER ROLE [cleat_app_role] ADD MEMBER [` + login + `]`,
-			`IF NOT EXISTS (SELECT 1 FROM admin.tenants WHERE tenant_id = '` + victim + `') INSERT INTO admin.tenants (tenant_id, name) VALUES ('` + victim + `', N'cancel-3647')`,
+		principal := "[" + login + "]"
+		for _, step := range []struct{ create, cleanup string }{
+			{`CREATE LOGIN ` + principal + ` WITH PASSWORD = N'` + pw + `', CHECK_POLICY = OFF`, `DROP LOGIN ` + principal},
+			{`CREATE USER ` + principal + ` FOR LOGIN ` + principal, `DROP USER ` + principal},
+			{`ALTER ROLE [cleat_app_role] ADD MEMBER ` + principal, `ALTER ROLE [cleat_app_role] DROP MEMBER ` + principal},
 		} {
-			if _, err := rig.admin.ExecContext(ctx, q); err != nil {
-				t.Fatalf("UNMEASURED: setup: %v\n%s", err, q)
+			if _, err := rig.admin.ExecContext(ctx, step.create); err != nil {
+				t.Fatalf("UNMEASURED: setup for %s: %v", step.cleanup, err)
 			}
+			t.Cleanup(func() {
+				if _, err := rig.admin.ExecContext(context.Background(), step.cleanup); err != nil {
+					t.Errorf("%s: %v", step.cleanup, err)
+				}
+			})
+		}
+		t.Logf("created scratch login and user %s", login)
+		if _, err := rig.admin.ExecContext(ctx, `INSERT INTO admin.tenants (tenant_id, name) VALUES (@p1, N'cancel-3647')`, victim); err != nil {
+			t.Fatalf("UNMEASURED: insert victim: %v", err)
 		}
 		t.Cleanup(func() {
-			for _, q := range []string{
-				`DELETE FROM admin.tenants WHERE tenant_id = '` + victim + `'`,
-				`IF DATABASE_PRINCIPAL_ID(N'` + login + `') IS NOT NULL ALTER ROLE [cleat_app_role] DROP MEMBER [` + login + `]`,
-				`IF DATABASE_PRINCIPAL_ID(N'` + login + `') IS NOT NULL DROP USER [` + login + `]`,
-				`IF SUSER_ID(N'` + login + `') IS NOT NULL DROP LOGIN [` + login + `]`,
-			} {
-				_, _ = rig.admin.ExecContext(context.Background(), q)
+			if _, err := rig.admin.ExecContext(context.Background(), `DELETE FROM admin.tenants WHERE tenant_id = @p1`, victim); err != nil {
+				t.Errorf("delete victim: %v", err)
 			}
 		})
 		u, err := url.Parse(os.Getenv("CLEAT_TEST_MSSQL"))
 		if err != nil {
-			t.Fatalf("UNMEASURED: parsing the DSN: %v", err)
+			t.Fatal("UNMEASURED: invalid SQL Server DSN")
 		}
 		qv := u.Query()
 		qv.Set("database", dbName)

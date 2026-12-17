@@ -17,7 +17,7 @@ import (
 // test holds that the error says exactly what was written and what was not, says what repairs it, and
 // that the repair works.
 func TestAPurgeWhoseCommitFailsAfterAnotherShardCommittedNamesItAndDeployingAgainRepairsIt(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_commit", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()
@@ -66,7 +66,7 @@ func TestAPurgeWhoseCommitFailsAfterAnotherShardCommittedNamesItAndDeployingAgai
 // A commit that fails on the OTHER shard, which commits first, leaves the name's own shard unattempted
 // and rolled back: nothing is removed anywhere.
 func TestAPurgeWhoseFirstCommitFailsRemovesNothingFromAnyShard(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_firstcommit", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()
@@ -95,7 +95,7 @@ func TestAPurgeWhoseFirstCommitFailsRemovesNothingFromAnyShard(t *testing.T) {
 // The purge gives up at the bound, removes nothing, and the run that was waiting on the other shard's
 // row proceeds then, not after the slow shard recovers.
 func TestASlowShardCannotKeepAnotherShardsDeleteOpenBeyondTheBound(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_bound", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()
@@ -165,7 +165,7 @@ func TestASlowShardCannotKeepAnotherShardsDeleteOpenBeyondTheBound(t *testing.T)
 // a failure on one of the others; for holds that are still open that would remove the definition from
 // a shard whose neighbour kept it, for no reason. Every shard not yet committed is rolled back.
 func TestAPurgeWhoseFirstCommitFailsOnThreeShardsRemovesNothingFromAnyShard(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_three", "a", "b", "c")
+	rs := newRealShards(t, []string{"a", "b", "c"})
 	d := rs.shardOf(raceDefName)
 	ctx := context.Background()
 	if err := rs.deploy(ctx, raceDefName, 1, defBytesA, false); err != nil {
@@ -199,7 +199,7 @@ func TestAPurgeWhoseFirstCommitFailsOnThreeShardsRemovesNothingFromAnyShard(t *t
 // A failure on the SECOND commit on three shards: the first shard committed, the failing one and the
 // ones after it did not, and the error says which is which, including the shard not attempted.
 func TestAPurgeWhoseSecondCommitFailsOnThreeShardsNamesWhatWasWrittenFailedAndNotAttempted(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_three2", "a", "b", "c")
+	rs := newRealShards(t, []string{"a", "b", "c"})
 	d := rs.shardOf(raceDefName)
 	ctx := context.Background()
 	if err := rs.deploy(ctx, raceDefName, 1, defBytesA, false); err != nil {
@@ -236,7 +236,7 @@ func TestAPurgeWhoseSecondCommitFailsOnThreeShardsNamesWhatWasWrittenFailedAndNo
 // has decided to commit, the deadline running out must not split it. The hook stalls just before the
 // name's own shard commits, past the bound, with the other shard already committed.
 func TestTheBoundExpiringBetweenTwoCommitsDoesNotSplitThePurge(t *testing.T) {
-	rs := newRealShards(t, "cleat_3687_bounded", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	d := rs.shardOf(raceDefName)
 	o := otherThan(d, 2)
 	ctx := context.Background()
