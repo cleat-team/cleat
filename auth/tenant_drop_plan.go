@@ -15,8 +15,9 @@ import (
 // B3b-1b): the tenant's identity, the flag a drop requires, and who created it. It is one cheap read, and it
 // is read FIRST, so that a caller with no claim to the tenant is refused before anything else is touched.
 type DropPlanHeader struct {
-	Name      string
-	Suspended bool
+	Name        string
+	Suspended   bool
+	Incarnation int64
 
 	// CreatedBy is the principal that created the tenant, or "" for one made offline. The caller
 	// compares it, as the suspend and confirm routes do.
@@ -32,13 +33,13 @@ func (s *TenantStore) DropPlanHeader(ctx context.Context, tenantID uuid.UUID) (D
 	var q string
 	switch s.dialect {
 	case DialectPostgres:
-		q = `SELECT name, suspended, COALESCE(created_by, '') FROM admin.tenants WHERE tenant_id = $1`
+		q = `SELECT name, suspended, COALESCE(created_by, ''), incarnation FROM admin.tenants WHERE tenant_id = $1`
 	case DialectMSSQL:
-		q = `SELECT name, suspended, ISNULL(created_by, N'') FROM admin.tenants WHERE tenant_id = @p1`
+		q = `SELECT name, suspended, ISNULL(created_by, N''), incarnation FROM admin.tenants WHERE tenant_id = @p1`
 	default:
 		return h, fmt.Errorf("auth: a drop plan is not available on %s", s.dialect)
 	}
-	if err := s.db.QueryRowContext(ctx, q, tenantID.String()).Scan(&h.Name, &h.Suspended, &h.CreatedBy); err != nil {
+	if err := s.db.QueryRowContext(ctx, q, tenantID.String()).Scan(&h.Name, &h.Suspended, &h.CreatedBy, &h.Incarnation); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return h, ErrTenantNotFound
 		}

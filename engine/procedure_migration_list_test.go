@@ -32,10 +32,8 @@ import (
 //
 // Measured, because the honest answer matters more than the tidy one: removing
 // the stripping today changes nothing. No current migration writes a CREATE
-// statement inside a comment, and the pattern is specific enough that
-// migrations/postgres/032 -- which discusses finalize_workflow_status at length
-// in prose -- does not match either way. So the stripping is a precaution, not
-// load-bearing.
+// statement inside a comment. The pattern is specific enough that prose
+// discussing finalize_workflow_status does not match either way.
 //
 // It is here because the precaution is cheap and the failure it prevents is
 // one this repository has made four times: a scanner reading a sentence ABOUT a

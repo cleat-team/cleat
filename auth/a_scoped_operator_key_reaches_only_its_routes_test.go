@@ -25,6 +25,7 @@ func TestAScopedOperatorKeyReachesOnlyTheRoutesItsScopeNames(t *testing.T) {
 	quota := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7/quotas/workflow_starts"
 	resume := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7/resume"
 	bare := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7"
+	checked := bare + "/drop-checked"
 	tombstone := bare + "/tombstone"
 	recovery := bare + "/recovery-key"
 
@@ -50,6 +51,12 @@ func TestAScopedOperatorKeyReachesOnlyTheRoutesItsScopeNames(t *testing.T) {
 		{"provision, suspend", ScopeProvision, http.MethodPost, suspend, 200},
 		// ...and the read-only plan of what the drop would remove (B3b-1b): GET, one tenant, canonical form.
 		{"provision, drop-plan", ScopeProvision, http.MethodGet, dropPlan, 200},
+		{"provision, drop-checked", ScopeProvision, http.MethodPost, checked, 200},
+		{"admin, drop-checked", ScopeAdmin, http.MethodPost, checked, 200},
+		{"provision, drop-checked with GET", ScopeProvision, http.MethodGet, checked, 403},
+		{"provision, drop-checked with DELETE", ScopeProvision, http.MethodDelete, checked, 403},
+		{"provision, drop-checked with a tail", ScopeProvision, http.MethodPost, checked + "/x", 403},
+		{"provision, drop-checked with uppercase ID", ScopeProvision, http.MethodPost, "/api/admin/tenants/8D264F39-9C52-4623-AA1D-258C7BCC34D7/drop-checked", 403},
 		{"provision, quota Get canonical", ScopeProvision, http.MethodGet, quota, 200},
 		{"provision, quota Get upper tenant", ScopeProvision, http.MethodGet, strings.Replace(quota, "8d264f39", "8D264F39", 1), 403},
 		{"provision, quota Get encoded tenant", ScopeProvision, http.MethodGet, strings.Replace(quota, "8d264f39", "%38d264f39", 1), 403},

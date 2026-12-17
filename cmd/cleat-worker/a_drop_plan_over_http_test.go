@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/cleat-team/cleat/auth"
+	"github.com/cleat-team/cleat/cleat/backendkit"
 	"github.com/cleat-team/cleat/engine"
 	"github.com/cleat-team/cleat/internal/tenantdrop"
 )
@@ -219,5 +221,33 @@ func TestADropPlanRefusesAnUnrelatedCallerBeforeItCountsAnything(t *testing.T) {
 	fp.planFactsErr = errors.New("the counts would fail")
 	if w := doBody(f.chainFixture, http.MethodGet, path, f.provisionKey, ``); w.Code != http.StatusInternalServerError || fp.factsCalls != 1 {
 		t.Errorf("the creator with failing counts = %d (counts calls %d); want 500 and 1", w.Code, fp.factsCalls)
+	}
+}
+
+func TestADropPlanCarriesTheTenantIncarnation(t *testing.T) {
+	f, fp, _ := planFixture(t)
+	fp.planHeader.Incarnation = 42
+	path := "/api/admin/tenants/" + planTenantID + "/drop-plan"
+
+	w := doBody(f.chainFixture, http.MethodGet, path, f.adminKey, ``)
+	if w.Code != http.StatusOK {
+		t.Fatalf("admin = %d %s; want 200", w.Code, w.Body.String())
+	}
+	var plan tenantdrop.Plan
+	if err := json.Unmarshal(w.Body.Bytes(), &plan); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if plan.Incarnation == nil || *plan.Incarnation != 42 {
+		t.Fatalf("plan incarnation = %v, want 42 (body %s)", plan.Incarnation, w.Body.String())
+	}
+
+	// The SDK's plan decode is what carries the incarnation into ForPlan; planIncarnation refuses a
+	// missing value before any drop request. Assert the round trip through it.
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	sdk := backendkit.NewProvisioner(backendkit.New(server.URL, backendkit.WithAPIKey(f.adminKey)))
+	got, err := sdk.DropPlan(t.Context(), planTenantID)
+	if err != nil || got.Incarnation == nil || *got.Incarnation != 42 {
+		t.Fatalf("backendkit plan = %+v, %v", got, err)
 	}
 }

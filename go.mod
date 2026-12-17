@@ -17,6 +17,7 @@ toolchain go1.27.5
 require (
 	github.com/bytecodealliance/wasmtime-go/v48 v48.0.0
 	github.com/cespare/xxhash/v2 v2.3.0
+	github.com/cleat-team/cleat/cleat/backendkit v0.7.2-0.20261216221952-9c93126bb434 // checked-drop integration tests
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/golang-jwt/jwt/v5 v5.3.1

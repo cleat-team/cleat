@@ -583,8 +583,8 @@ var instancesSubtreeRoute = &apiRoute{
 	},
 }
 
-// tenantTailOperation builds one of the seven tenant-level operations of the
-// tenant-named admin route: six lifecycle tails matched on the raw tail with
+// tenantTailOperation builds one of the tenant-level operations of the
+// tenant-named admin route: lifecycle tails matched on the raw tail with
 // today's `hasTail && tenant != "" && tail == <literal>` precondition, and the
 // bare-tenant DELETE matched on having no tail at all.
 func tenantTailOperation(method, template, example, tail, handlerName, summary string, serve func(*apiServer, *routeCall)) *apiOperation {
@@ -699,6 +699,10 @@ var adminTenantsSubtreeRoute = &apiRoute{
 			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/drop-plan", "drop-plan",
 			"handleTenantDropPlan", "Preview what dropping a tenant would remove",
 			func(s *apiServer, c *routeCall) { s.handleTenantDropPlan(c.w, c.r, c.args[0]) }),
+		tenantTailOperation(http.MethodPost, "/api/admin/tenants/{tenant}/drop-checked",
+			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/drop-checked", "drop-checked",
+			"handleDropTenant", "Drop a tenant with an incarnation and audit disposition",
+			func(s *apiServer, c *routeCall) { s.handleDropTenant(c.w, c.r, c.args[0], true) }),
 		tenantTailOperation(http.MethodPost, "/api/admin/tenants/{tenant}/suspend",
 			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/suspend", "suspend",
 			"handleSetTenantSuspended", "Suspend a tenant",
@@ -718,7 +722,7 @@ var adminTenantsSubtreeRoute = &apiRoute{
 		tenantTailOperation(http.MethodDelete, "/api/admin/tenants/{tenant}",
 			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa", "",
 			"handleDropTenant", "Drop a tenant",
-			func(s *apiServer, c *routeCall) { s.handleDropTenant(c.w, c.r, c.args[0]) }),
+			func(s *apiServer, c *routeCall) { s.handleDropTenant(c.w, c.r, c.args[0], false) }),
 	}, adminInstanceOperations("/api/admin/tenants/{tenant}/instances", "/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/instances")...),
 }
 

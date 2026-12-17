@@ -488,26 +488,62 @@ of the provisioning API, so it is refused unless every one of these holds, check
 2. The **`X-Confirm` header is the tenant's id, typed back**, exactly as the lower-case canonical string (`400` otherwise).
    It is a header and not a query parameter because query strings are logged. It is checked before anything is read, so
    a malformed request reveals nothing about a tenant.
-3. The tenant exists and the caller has a claim to it: an admin-scoped key has one to any tenant, a provision-scoped key
+3. The request includes **`X-Audit-Loss: accepted`** (`400 audit_disposition_required` otherwise). The plain
+   DELETE binds to the tenant ID and rejects either checked header with `400`.
+4. The tenant exists and the caller has a claim to it: an admin-scoped key has one to any tenant, a provision-scoped key
    only to a tenant its own principal created. A tenant that does not exist, one the caller did not create and one made
    offline all answer the same `404`.
-4. The tenant is **suspended** (`409`, `"reason": "not_suspended"`), so no new work is arriving.
-5. The tenant has **no unsettled run** (`409`, `"reason": "unsettled_runs"`, with `"unsettled_runs": N`). Settle or
+5. The tenant is **suspended** (`409`, `"reason": "not_suspended"`), so no new work is arriving.
+6. The tenant has **no unsettled run** (`409`, `"reason": "unsettled_runs"`, with `"unsettled_runs": N`). Settle or
    cancel them first; `GET …/drop-plan` shows the count. A drop does not stop a run that is executing, because
    removing its rows makes its next heartbeat fail on a fence it no longer has.
 
-Steps 4 and 5 are checked in the same transaction as the drop, under a lock on the tenant's row, so a resume cannot slip
+Steps 5 and 6 are checked in the same transaction as the drop, under a lock on the tenant's row, so a resume cannot slip
 in between the check and the delete.
 
 **A drop deletes the tenant's audit trail** (`audit_events` and `audit_chain_heads`), with the rest of its data. If you
-need that history, run `cleatctl audit export` for the tenant **before** the drop; afterwards there is nothing to export
-(`docs/reference/audit-log.md`).
+need that history, run [`cleatctl audit export`](../reference/audit-log.md) for the tenant **before** the drop.
 
 ```json
 {"tenant_id": "...", "dropped": true, "already_dropped": false, "dropped_at": "2026-10-30T04:00:00.000000Z",
- "dropped_by": "clew-service", "audit_chain": {"seq": 41, "hash": "…"},
+ "dropped_by": "clew-service", "incarnation": 27, "audit_expectation": "none", "audit_chain": {"seq": 41, "hash": "…"},
  "audit_domain_chain": {"seq": 9, "hash": "…"}}
 ```
+
+### Checked drop
+
+Use `POST /api/admin/tenants/{tenant}/drop-checked` with `X-Confirm`, the positive
+`incarnation` returned by `GET …/drop-plan` as `X-Tenant-Incarnation`, and exactly
+one audit disposition:
+
+- **`X-Audit-Expect`** carries the coverage printed by [`cleatctl audit expect`](../reference/cli.md#cleatctl-audit-expect).
+  Export and verify both streams in every schema holding the tenant's audit data
+  before requesting the drop. The worker compares heads and event counts under
+  the writer's locks and verifies the audit relations used by the delete.
+  `409 audit_moved` means the comparison or relation check failed and the
+  transaction rolled back. `409 audit_unchained` requires explicit acceptance
+  of loss for rows outside the hash chain, which hashes cannot authenticate.
+- **`X-Audit-Loss: accepted`** binds the request to the plan's incarnation and
+  accepts loss of the audit trail. The plain DELETE and this checked form log the
+  same acceptance warning after commit. A repeat adds no acceptance warning.
+
+A match reports `audit_expectation: "matched"` and `audit_chains` in schema lock
+order, with access before domain. The match covers the heads and counts in the
+compared relations. A writer that waits out the drop can subsequently append to
+a new chain. The reply reports accepted unchained loss through the scalar
+`audit_unchained_loss` count. For either accepted-loss route the first reply
+reports `audit_expectation: "none"`.
+
+A checked request for an absent or concealed tenant returns
+`404 tenant_not_found`. A visible tenant or tombstone with a different
+incarnation returns `409 incarnation_moved` and identifies the requested
+incarnation. A worker from before S5k returns a reason-less `404` to an admin
+key or a scope-gate `403` to a provision key. In a mixed fleet, check which
+worker the request reached and whether the provision key reaches the new route.
+backendkit sends the checked request once and never falls back to DELETE.
+
+If a restore does not preserve the sequence history, re-baseline saved plans by
+fetching fresh drop plans and re-verifying exports before issuing any drop.
 
 **The tombstone.** The same transaction writes a row to `admin.tenant_tombstones` (`007_a_dropped_tenant_leaves_a_tombstone.sql`, PostgreSQL and SQL
 Server) holding the tenant's name, org, creator, who dropped it, when, and where **each** of its audit chains ended
@@ -535,8 +571,7 @@ holds for it is the egress allowlist, which is cached per tenant: a dropped tena
 (30 seconds by default) runs out, after which the lookup finds nothing and denies. Do not read the reply as "no worker is
 still acting for this tenant" within that window.
 
-Who may call it is the same as `suspend`, except that a provision-scoped key reaches it with `DELETE` and nothing
-else: an admin-scoped key for any tenant, a provision-scoped key only for a tenant its own principal created, a tenant
+Who may call it is the same as `suspend`, and allows both the plain and checked forms: an admin-scoped key for any tenant, a provision-scoped key only for a tenant its own principal created, a tenant
 key never. PostgreSQL and SQL Server only, and not on a sharded worker.
 
 **A provision-scoped key may drop the tenants its own principal created** (owner decision D54, 2026-10-30). This

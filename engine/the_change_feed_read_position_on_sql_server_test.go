@@ -173,6 +173,11 @@ func TestAnIdleSQLServerFeedAnswersItsOwnLatestCursorAndOneAboveIsExpired(t *tes
 		st := newReadFixtureMS(t, rig, "r1")
 		ctx, cancel := context.WithTimeout(context.Background(), 3*mssqlReadDeadlineMS)
 		defer cancel()
+		// Stop writes to the scratch database after setup so @@DBTS stays fixed
+		// while the reads exercise both sides of the same high-water mark.
+		if _, err := rig.admin.ExecContext(ctx, `ALTER DATABASE CURRENT SET READ_ONLY WITH ROLLBACK IMMEDIATE`); err != nil {
+			t.Fatalf("make the idle feed database read-only: %v", err)
+		}
 		// On an idle database MIN_ACTIVE_ROWVERSION()-1 is sometimes BELOW @@DBTS by one or two (observed: latest 2008 or 2009 against hi 2010), and only a cursor AT hi
 		// distinguishes `>` from `>=`. So take `latest` until the feed's own cursor is exactly at hi, and say UNMEASURED if it never is.
 		var latest ChangeFeedCursor
@@ -199,6 +204,9 @@ func TestAnIdleSQLServerFeedAnswersItsOwnLatestCursorAndOneAboveIsExpired(t *tes
 			t.Fatalf("an idle feed returned rows: %v", positions(page))
 		}
 		hi := probe.hi
+		if latest.Pos.XID != hi {
+			t.Fatalf("UNMEASURED: the feed's latest cursor %d was not at @@DBTS %d when read back", latest.Pos.XID, hi)
+		}
 		t.Logf("precondition: hi (@@DBTS) = %d, latest = %d", hi, latest.Pos.XID)
 		above := latest
 		above.Pos.XID = hi + 1

@@ -36,6 +36,7 @@ import (
 
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/engine"
+	"github.com/cleat-team/cleat/internal/auditexpect"
 )
 
 // ---------------------------------------------------------------------------
@@ -136,6 +137,7 @@ func coreOperations() []coreOpRow {
 		coreOpRow{method: http.MethodPost, template: "/api/admin/tenants/{tenant}/recovery-key", schema: ref("RecoveryKeyReplyWire"), noStore: true, request: "RecoveryKeyRequest", requestRequired: true},
 		coreOpRow{method: http.MethodDelete, template: "/api/admin/tenants/{tenant}/tombstone", schema: ref("TombstoneDeleteReplyWire")},
 		coreOpRow{method: http.MethodDelete, template: "/api/admin/tenants/{tenant}", schema: ref("DropTenantReplyWire")},
+		coreOpRow{method: http.MethodPost, template: "/api/admin/tenants/{tenant}/drop-checked", schema: ref("DropTenantReplyWire")},
 	)
 	return rows
 }
@@ -1028,6 +1030,7 @@ func TestTheTenantTailsServeTheirComponents(t *testing.T) {
 		req := httptest.NewRequest(http.MethodDelete, "/api/admin/tenants/"+tenant, nil)
 		req.Header.Set("Authorization", "Bearer "+f.adminKey)
 		req.Header.Set("X-Confirm", tenant)
+		req.Header.Set("X-Audit-Loss", "accepted")
 		w := httptest.NewRecorder()
 		f.handler.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -1039,6 +1042,35 @@ func TestTheTenantTailsServeTheirComponents(t *testing.T) {
 		// fixture sets the access one and leaves the domain one null.
 		if _, ok := served["audit_domain_chain"]; !ok {
 			t.Error("the drop reply omitted audit_domain_chain instead of sending null")
+		}
+	})
+	t.Run("checked drop", func(t *testing.T) {
+		f := buildChain(t, false)
+		inc := int64(7)
+		result := droppedResult()
+		result.Tombstone.Incarnation = &inc
+		result.AuditExpectation, result.AuditUnchainedLoss = "matched", 2
+		result.AuditCoverage = auditexpect.Expectation{Schemas: []auditexpect.Schema{{
+			Schema: "public", Streams: []auditexpect.Stream{{Stream: "access", Seq: 4, Hash: chainHash, Events: 6, Unchained: 2}},
+		}}}
+		f.api.provisioner = &fakeProvisioner{dropRes: result}
+		header, err := auditexpect.EncodeHeader(result.AuditCoverage.AcceptUnchainedLoss())
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := checkedDropRequest(f, http.MethodPost, "/drop-checked", http.Header{
+			"X-Tenant-Incarnation": {"7"}, "X-Audit-Expect": {header},
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("checked drop = %d: %s", w.Code, w.Body.String())
+		}
+		body := decode(t, w.Body.Bytes())
+		checkServedShape(t, "drop-checked", "DropTenantReplyWire", body)
+		chains, ok := body["audit_chains"].([]any)
+		if !ok || len(chains) != 1 || !reflect.DeepEqual(chains[0], map[string]any{
+			"schema": "public", "stream": "access", "seq": float64(4), "hash": chainHash, "events": float64(6),
+		}) || body["audit_unchained_loss"] != float64(2) || body["incarnation"] != float64(7) {
+			t.Fatalf("unexpected checked wire body: %+v", body)
 		}
 	})
 }

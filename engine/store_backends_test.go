@@ -512,11 +512,11 @@ func truncateAll(t *testing.T, store WorkflowStore) {
 // "ON DELETE CASCADE" FK, but migrations/postgres/003_procedures.sql
 // deliberately drops fk_event_history_workflow on PostgreSQL alone ("no
 // longer needed; events are deleted on terminal", by
-// finalize_workflow_status itself), and migrations/postgres/032's comment
-// re-derives the same fact independently, checked against pg_constraint on
-// a live database rather than assumed from the CREATE TABLE text: "NO FK AT
-// ALL". Adding fk_test_cascade_eh back here and asserting it cascades
-// tested a constraint the shipped PostgreSQL schema has not had since 003,
+// finalize_workflow_status itself). The pre-rebaseline drop migration
+// (a08b92bb) independently confirmed the absence of the FK against
+// pg_constraint on a live database. Adding fk_test_cascade_eh back here
+// and asserting it cascades tested a constraint the shipped PostgreSQL
+// schema has not had since 003,
 // and goes out of its way to explain why it does not have it -- not this
 // test's job to reassert.
 //

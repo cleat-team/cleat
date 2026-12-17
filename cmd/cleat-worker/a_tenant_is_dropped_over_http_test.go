@@ -23,6 +23,7 @@ const dropTenantID = "aaaaaaaa-0000-4000-8000-000000000001"
 // doDrop is a DELETE with an X-Confirm header, which doBody cannot send.
 func doDrop(f chainFixture, path, key, confirm string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodDelete, path, nil)
+	req.Header.Set("X-Audit-Loss", "accepted")
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}

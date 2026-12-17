@@ -88,13 +88,7 @@ engine/wasm_cache.go	func NewWASMCache
 engine/wasm_disk_cache.go	func WasmDiskCache.LookupBytes
 engine/wasmtime_hostfuncs.go	func InterruptStats
 engine/wasmtime_hostfuncs.go	func MeasureInterrupt
-internal/auditexpect/expectation.go	func DecodeHeader
-internal/auditexpect/expectation.go	func EqualCoverage
 internal/telemetry/tracing.go	func InitTracing
-internal/tenantdrop/audit_counts.go	func CountAudit
-internal/tenantdrop/audit_deletion.go	func CheckAuditDeletion
-internal/tenantdrop/audit_heads.go	func LockAuditHeads
-internal/tenantdrop/audit_inventory.go	func InventoryAudit
 internal/tenantdrop/testutil/audit_mssql.go	func StageAuditPairMSSQL
 migration/catalogdiff/catalogdiff.go	func AssertNoPluginObjects
 migration/chain_identity.go	func IsForeignChain
@@ -106,6 +100,7 @@ plugin/migration.go	func RegisterPluginTables
 plugin/query.go	func Rebind
 plugin/recovery.go	func PluginHealthTracker.MarkHealthy
 plugin/registry.go	func LoadAll
+plugins/auditlog/s5k_drop_test_bridge.go	func AppendS5KFixtureAccess
 plugins/auditlog/verify.go	func VerifyChain
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.IsExpired
 plugins/blobstore/backend.go	func deploymentSecretsCredentialsProvider.Retrieve

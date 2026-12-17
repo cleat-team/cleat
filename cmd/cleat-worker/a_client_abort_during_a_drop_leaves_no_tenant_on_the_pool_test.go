@@ -239,6 +239,7 @@ func TestAClientAbortDuringADropLeavesNoTenantOnThePool(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/admin/tenants/"+victim.String(), nil).WithContext(cctx)
 			req.Header.Set("Authorization", "Bearer "+f.adminKey)
 			req.Header.Set("X-Confirm", victim.String())
+			req.Header.Set("X-Audit-Loss", "accepted")
 			w := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() { f.handler.ServeHTTP(w, req); close(done) }()
@@ -289,6 +290,7 @@ func TestAClientAbortDuringADropLeavesNoTenantOnThePool(t *testing.T) {
 			req2 := httptest.NewRequest(http.MethodDelete, "/api/admin/tenants/"+victim.String(), nil)
 			req2.Header.Set("Authorization", "Bearer "+f.adminKey)
 			req2.Header.Set("X-Confirm", victim.String())
+			req2.Header.Set("X-Audit-Loss", "accepted")
 			w2 := httptest.NewRecorder()
 			f.handler.ServeHTTP(w2, req2)
 			if w2.Code != http.StatusOK {

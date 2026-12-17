@@ -48,7 +48,8 @@ path segments containing braces (`cmd/cleat-mcp/main.go`).
   The document's parameters describe only the path. Credential headers are
   described by the security schemes.
 - Static responses use the `2XX` range and the shared `default` error. The
-  infrastructure probes also declare a `503` response. Literal start operations
+  infrastructure probes also declare a `503` response. The checked tenant drop
+  declares its `404` and `409` responses. Literal start operations
   declare `201` and `400`. Other concrete status codes and refusal reasons may
   appear in descriptions or handler documentation. A `requestBody` appears
   only when the operation supplies a schema.

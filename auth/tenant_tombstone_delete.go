@@ -25,12 +25,12 @@ func deleteTombstoneStatement(dialect string) (string, error) {
 	switch dialect {
 	case DialectPostgres:
 		return `DELETE FROM admin.tenant_tombstones WHERE dropped_tenant_id = $1
-			RETURNING name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash`, nil
+			RETURNING name, org_id::text, COALESCE(created_by, ''), dropped_by, dropped_at, audit_chain_seq, audit_chain_hash, audit_domain_chain_seq, audit_domain_chain_hash, incarnation`, nil
 	case DialectMSSQL:
 		return `DELETE FROM admin.tenant_tombstones
 			OUTPUT DELETED.name, LOWER(CONVERT(NVARCHAR(36), DELETED.org_id)), ISNULL(DELETED.created_by, N''),
 			       DELETED.dropped_by, DELETED.dropped_at, DELETED.audit_chain_seq, DELETED.audit_chain_hash,
-			       DELETED.audit_domain_chain_seq, DELETED.audit_domain_chain_hash
+			       DELETED.audit_domain_chain_seq, DELETED.audit_domain_chain_hash, DELETED.incarnation
 			WHERE dropped_tenant_id = @p1`, nil
 	default:
 		return "", fmt.Errorf("auth: tombstones exist for PostgreSQL and SQL Server only, not %s", dialect)

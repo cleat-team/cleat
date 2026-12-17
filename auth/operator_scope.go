@@ -170,7 +170,7 @@ func provisionMayReach(method string, u *url.URL) bool {
 	case !hasTail:
 		routeOK = method == http.MethodDelete
 	case method == http.MethodPost:
-		routeOK = tail == "confirm" || tail == "suspend"
+		routeOK = tail == "confirm" || tail == "suspend" || tail == "drop-checked"
 	case method == http.MethodGet || method == http.MethodPut:
 		resource, quota := strings.CutPrefix(tail, "quotas/")
 		routeOK = (quota && ValidQuotaResource(resource)) || (method == http.MethodGet && tail == "drop-plan")

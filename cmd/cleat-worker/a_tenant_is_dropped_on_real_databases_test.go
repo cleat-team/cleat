@@ -195,6 +195,7 @@ func TestATenantIsDroppedOnPostgres(t *testing.T) {
 		},
 	}
 	runDropScenario(t, fx)
+	t.Run("checked drop on a mixed fleet", func(t *testing.T) { checkDropMixedFleet(t, fx) })
 }
 
 func TestATenantIsDroppedOnSQLServer(t *testing.T) {
@@ -343,6 +344,7 @@ func TestATenantIsDroppedOnSQLServer(t *testing.T) {
 		return restore
 	}
 	runDropScenario(t, fx)
+	t.Run("checked drop on a mixed fleet", func(t *testing.T) { checkDropMixedFleet(t, fx) })
 }
 
 func scalarOn(t *testing.T, db *sql.DB, q string, args ...any) int {
