@@ -6,6 +6,7 @@ package auditlog
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,6 @@ import (
 
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/internal/tenantdrop"
-	droptest "github.com/cleat-team/cleat/internal/tenantdrop/testutil"
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/google/uuid"
 )
@@ -675,8 +675,23 @@ func TestCompareDeletedAgainstRealExport(t *testing.T) {
 	if err := tx.QueryRowContext(t.Context(), "SELECT to_regclass('public.audit_events')::oid").Scan(&rel.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Return the deleted row's hash inputs in the comparer's JSON format.
+	const deleteRows = `DELETE FROM public.audit_events AS e WHERE tenant_id = $1
+RETURNING (to_jsonb(e) - 'timestamp') || jsonb_build_object(
+ 'micros', (EXTRACT(EPOCH FROM e.timestamp) * 1000000)::bigint, 'metadata', e.metadata::text)`
 	var deleted bytes.Buffer
-	if err := droptest.DeleteAuditRows(t.Context(), tx, "postgres", rel, tenant.String(), &deleted); err != nil {
+	err = tenantdrop.RunBound(t.Context(), tx, "postgres", rel, "RowExclusiveLock", deleteRows, func(rows *sql.Rows) error {
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				return err
+			}
+			deleted.WriteString(line)
+			deleted.WriteByte('\n')
+		}
+		return rows.Err()
+	}, tenant.String())
+	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(deleted.String()), "\n")

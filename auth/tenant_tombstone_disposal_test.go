@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/cleat-team/cleat/internal/tenantdrop"
-	droptest "github.com/cleat-team/cleat/internal/tenantdrop/testutil"
 	"github.com/google/uuid"
 )
 
@@ -259,7 +258,7 @@ func disposeSchema(t *testing.T, tx *sql.Tx, db *checkedDropDB, tenant string, p
 	if err != nil {
 		return err
 	}
-	err = droptest.DeleteAuditRows(ctx, tx, dialect, pair.events, tenant, deleted)
+	err = deleteAuditRows(ctx, tx, dialect, pair.events, tenant, deleted)
 	if err := errors.Join(disposalIdentity(err), deleted.Close()); err != nil {
 		return err
 	}

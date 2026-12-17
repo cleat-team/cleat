@@ -1,4 +1,4 @@
-package testutil
+package auth_test
 
 import (
 	"context"
@@ -51,8 +51,8 @@ func writeDeletedAuditRows(rows *sql.Rows, dst io.Writer) error {
 	return rows.Err()
 }
 
-// DeleteAuditRows executes Q5's projection on the transaction's session.
-func DeleteAuditRows(ctx context.Context, tx *sql.Tx, dialect string, rel tenantdrop.AuditRelation, tenant string, dst io.Writer) (err error) {
+// deleteAuditRows executes Q5's projection on the transaction's session.
+func deleteAuditRows(ctx context.Context, tx *sql.Tx, dialect string, rel tenantdrop.AuditRelation, tenant string, dst io.Writer) (err error) {
 	create, deleteRows, read, drop := deletedAuditSQL(dialect, rel.Schema)
 	consume := func(rows *sql.Rows) error { return writeDeletedAuditRows(rows, dst) }
 	if dialect == "postgres" {
