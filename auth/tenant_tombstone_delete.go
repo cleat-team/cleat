@@ -49,7 +49,10 @@ func deleteTombstoneStatement(dialect string) (string, error) {
 }
 
 // DeleteTombstone removes a dropped tenant's tombstone, which is what allows its id to be provisioned again
-// (cleat#3552, B3b-2b), and returns what the tombstone held. ErrTombstoneNotFound when there is none.
+// (cleat#3552, B3b-2b), and returns what the tombstone held. It returns ErrTombstoneNotFound if the
+// tombstone is absent. It leaves the tombstone in place and returns *ErrAuditRowsRemain if a registered
+// audit table still holds rows for the id, or *tenantdrop.ErrAuditMoved if a bound statement reaches an
+// unexpected relation (comparison_identity) or the SQL Server inventory changes (release_inventory).
 //
 // IT DISCARDS THE ONLY RECORD OF WHERE THE DROPPED TENANT'S AUDIT CHAINS ENDED. Each chain was deleted with
 // the tenant, so after this nothing says where either stopped, and a copy of one taken earlier can no longer

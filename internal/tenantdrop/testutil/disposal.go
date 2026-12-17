@@ -3,6 +3,7 @@ package testutil
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -51,7 +52,7 @@ func writeDeletedAuditRows(rows *sql.Rows, dst io.Writer) error {
 }
 
 // DeleteAuditRows executes Q5's projection on the transaction's session.
-func DeleteAuditRows(ctx context.Context, tx *sql.Tx, dialect string, rel tenantdrop.AuditRelation, tenant string, dst io.Writer) error {
+func DeleteAuditRows(ctx context.Context, tx *sql.Tx, dialect string, rel tenantdrop.AuditRelation, tenant string, dst io.Writer) (err error) {
 	create, deleteRows, read, drop := deletedAuditSQL(dialect, rel.Schema)
 	consume := func(rows *sql.Rows) error { return writeDeletedAuditRows(rows, dst) }
 	if dialect == "postgres" {
@@ -60,12 +61,12 @@ func DeleteAuditRows(ctx context.Context, tx *sql.Tx, dialect string, rel tenant
 	if _, err := tx.ExecContext(ctx, create); err != nil {
 		return err
 	}
+	defer func() {
+		_, dropErr := tx.ExecContext(ctx, drop)
+		err = errors.Join(err, dropErr)
+	}()
 	if err := tenantdrop.RunBound(ctx, tx, dialect, rel, "", deleteRows, nil, tenant); err != nil {
 		return err
 	}
-	if err := tenantdrop.RunBound(ctx, tx, dialect, rel, "", read, consume); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, drop)
-	return err
+	return tenantdrop.RunBound(ctx, tx, dialect, rel, "", read, consume)
 }

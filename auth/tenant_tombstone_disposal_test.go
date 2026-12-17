@@ -122,13 +122,28 @@ func lockDisposalReservation(t *testing.T, tx *sql.Tx, db *checkedDropDB, res di
 		lock = "SELECT dropped_at FROM admin.tenant_tombstones WITH (UPDLOCK, HOLDLOCK)" + where
 		column = "SELECT CASE WHEN COL_LENGTH(N'admin.tenant_tombstones', N'incarnation') IS NULL THEN 0 ELSE 1 END"
 	}
+	reservation := tenantdrop.AuditRelation{Schema: "admin", Table: "tenant_tombstones"}
+	if db.dialect == "postgres" {
+		const oid = `SELECT 'admin.tenant_tombstones'::regclass::oid::bigint`
+		if err := tx.QueryRowContext(ctx, oid).Scan(&reservation.ID); err != nil {
+			return err
+		}
+	}
 	var droppedAt time.Time
-	err := tx.QueryRowContext(ctx, lock, res.id.String()).Scan(&droppedAt)
+	err := tenantdrop.RunBound(ctx, tx, string(db.dialect), reservation, "RowShareLock", lock, func(rows *sql.Rows) error {
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return sql.ErrNoRows
+		}
+		return rows.Scan(&droppedAt)
+	}, res.id.String())
 	if errors.Is(err, sql.ErrNoRows) {
 		return &errDisposalReservation{Arm: "dropped_at"}
 	}
 	if err != nil {
-		return err
+		return disposalIdentity(err)
 	}
 	if db.dialect == "mssql" {
 		droppedAt = droppedAt.Truncate(time.Microsecond)
@@ -265,7 +280,7 @@ func runDisposal(t *testing.T, db *checkedDropDB, res disposalReservation, rec [
 	t.Helper()
 	py, err := exec.LookPath("python3")
 	if err != nil {
-		t.Skip("python3 unavailable for the disposal's reference verifier")
+		return fmt.Errorf("find python3 for the disposal's reference verifier: %w", err)
 	}
 	rec = slices.Clone(rec)
 	slices.SortFunc(rec, func(a, b disposalPair) int { return strings.Compare(a.events.Schema, b.events.Schema) })

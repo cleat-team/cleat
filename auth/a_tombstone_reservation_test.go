@@ -476,7 +476,6 @@ func renameDisposalPair(ctx context.Context, f *checkedDropDB, schema string, re
 		if _, err := tx.ExecContext(ctx, "SET LOCK_TIMEOUT 5000"); err != nil {
 			return err
 		}
-		defer tx.ExecContext(ctx, "SET LOCK_TIMEOUT -1")
 		for _, table := range []string{"audit_events", "audit_chain_heads"} {
 			from, to := table+"_stage", table+"_original"
 			if restore {

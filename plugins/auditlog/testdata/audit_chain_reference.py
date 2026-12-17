@@ -9,6 +9,12 @@ agreeing is evidence; one implementation agreeing with its own output is not.
 
     python3 audit_chain_reference.py generate > chain_vectors.json
     python3 audit_chain_reference.py verify   < chain_vectors.json
+    python3 audit_chain_reference.py compare-deleted --tenant <id> --deleted <file> \
+        --kept access=<file> --kept domain=<file>
+
+The disposal comparer exits 0 when the deleted rows match the kept exports,
+1 with a row and rule (unchained, own_hash, or set) on mismatch, and 2 when
+an input cannot be read or decoded.
 
 The hash of a row is
 
