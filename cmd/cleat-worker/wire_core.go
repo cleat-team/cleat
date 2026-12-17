@@ -757,7 +757,7 @@ func applyConstructedCoreSlots() {
 		}
 	}
 
-	// The seven tenant lifecycle tails.
+	// Tenant lifecycle operations.
 	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/confirm", map[string]any{
 		"2XX": jsonBodyResponse("The provisional key was made permanent.",
 			refSchema("ConfirmTenantReplyWire"), nil),
@@ -765,6 +765,20 @@ func applyConstructedCoreSlots() {
 	fill(adminTenantsSubtreeRoute, "GET", "/api/admin/tenants/{tenant}/drop-plan", map[string]any{
 		"2XX": jsonBodyResponse("What dropping the tenant would remove, and whether it may be dropped now.",
 			refSchema("DropPlan"), nil),
+	}, nil)
+	checkedDropError := func(description string, reason map[string]any) map[string]any {
+		return jsonBodyResponse(description, map[string]any{
+			"type":       "object",
+			"required":   []string{"error", "reason"},
+			"properties": map[string]any{"error": map[string]any{"type": "string"}, "reason": reason},
+		}, nil)
+	}
+	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/drop-checked", map[string]any{
+		"2XX": jsonBodyResponse("The tenant was dropped, or its matching tombstone was found.", refSchema("DropTenantReplyWire"), nil),
+		"404": checkedDropError("The tenant or tombstone is absent or unavailable to the caller.",
+			map[string]any{"const": "tenant_not_found"}),
+		"409": checkedDropError("The tenant or audit preconditions changed, or unchained loss requires acceptance.",
+			map[string]any{"enum": []string{"incarnation_moved", "audit_moved", "audit_unchained", "not_suspended", "unsettled_runs"}}),
 	}, nil)
 	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/suspend", map[string]any{
 		"2XX": jsonBodyResponse("The tenant is suspended.", refSchema("SuspendTenantReplyWire"), nil),

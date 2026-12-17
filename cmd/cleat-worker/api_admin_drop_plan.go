@@ -107,6 +107,9 @@ func (s *apiServer) handleTenantDropPlan(w http.ResponseWriter, r *http.Request,
 // admin.* and plugin tables, so on SQL Server there is nothing for the admin half to add.
 func buildDropPlan(ctx context.Context, counter engine.TenantRowCounter, store engine.WorkflowStore, tenant string, header auth.DropPlanHeader, facts auth.DropPlanFacts) (tenantdrop.Plan, error) {
 	plan := tenantdrop.Plan{TenantID: tenant, Name: header.Name, Suspended: header.Suspended}
+	if header.Incarnation > 0 {
+		plan.Incarnation = &header.Incarnation
+	}
 
 	var queries []tenantdrop.Table
 	var plugin []tenantdrop.PluginTable

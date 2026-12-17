@@ -50,6 +50,12 @@ type TenantStore struct {
 	// everything that follows. It exists so a test can drop a tenant in exactly that gap; it is nil in
 	// production and nothing outside this package can set it.
 	afterTombstonePrecheck func()
+
+	afterDropHeadLock func(string)
+	beforeDropCount   func()
+	beforeDropDelete  func()
+	afterDropRoutine  func()
+	beforeDropCommit  func()
 }
 
 // NewTenantStore creates a TenantStore for PostgreSQL.

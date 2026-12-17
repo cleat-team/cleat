@@ -172,7 +172,7 @@ func provisionMayReach(method string, u *url.URL) bool {
 	case !hasTail:
 		routeOK = method == http.MethodDelete
 	case method == http.MethodPost:
-		routeOK = tail == "confirm" || tail == "suspend"
+		routeOK = tail == "confirm" || tail == "suspend" || tail == "drop-checked"
 	case method == http.MethodGet:
 		routeOK = tail == "drop-plan"
 	}

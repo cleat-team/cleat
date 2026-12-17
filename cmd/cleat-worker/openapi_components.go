@@ -343,7 +343,7 @@ func pathParameters(template string) []any {
 // nothing. TestTheDocumentCarriesThePinnedDetails checks every key here against
 // the inventory, so a stale row fails rather than evaporates.
 //
-// One row today. GET /api/workflows/changes answers 410 with
+// GET /api/workflows/changes answers 410 with
 // detail "change_feed_cursor_expired" when the caller's cursor is no longer
 // valid (change_feed_wait.go's writeChangeFeedReadError), which is the one
 // refusal on this API a client must handle differently from the rest -- the
@@ -351,6 +351,13 @@ func pathParameters(template string) []any {
 var operationDescriptions = map[[2]string]string{
 	{"GET", "/api/workflows/changes"}: "Read the change feed. A cursor that is no longer valid answers 410 " +
 		"with the shared Error shape and detail \"change_feed_cursor_expired\"; resync with after=latest.",
+	{"POST", "/api/admin/tenants/{tenant}/drop-checked"}: adminRouteDescription +
+		" Send X-Confirm with the canonical tenant ID, X-Tenant-Incarnation from drop-plan, and exactly one of " +
+		"X-Audit-Expect (unpadded base64url coverage, up to 16 KiB) or X-Audit-Loss: accepted. " +
+		"A coverage mismatch includes observed metadata, an identity mismatch includes its phase and relation details, " +
+		"and audit_unchained includes the per-stream unchained counts.",
+	{"DELETE", "/api/admin/tenants/{tenant}"}: adminRouteDescription +
+		" Send X-Confirm with the canonical tenant ID and X-Audit-Loss: accepted. Use drop-checked for X-Tenant-Incarnation or X-Audit-Expect.",
 }
 
 // adminRouteDescription is emitted on every admin operation, because the

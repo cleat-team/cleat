@@ -1161,6 +1161,7 @@ jobs:
           # survives tier1-push-failure-notifier.yml's merge-multiple download.
           # Per-leg now (cleat#3301), matching tier1-engine's own matrix.
           TIER_GATE_LOG: tier-gate-rest-${{ matrix.shard }}.log
+          GOFLAGS: -tags=cleat_s5k_fixture
         run: scripts/tier-gate.sh --shard ${{ matrix.shard }}/8 --engine-buckets 4
 
       # continue-on-error, for the same reason as tier1-engine's identical

@@ -1902,7 +1902,8 @@ sources, drain while live, then suspend.**
        until after the post-drop re-inventory**. A session list is a sample: a supervisor, orchestrator
        or script can restart a worker between two samples, and the worker can append and disconnect before the next
        one, while the break-glass reports no chain end that would show it (`cmd/cleatctl/droptenant.go:308-314`). Until
-       S5k ships, the one verified way is the **held full-stop path**, in this order:
+       S5k, this required the **held full-stop path**. Since S5k, only `drop-checked` with
+       `X-Audit-Expect` provides a preservation path without a full stop. The full-stop path runs in this order:
        1. *Who can write, and who is held*. Take the schemas from 3a's registry query alone (its counts
           and known-positive come in step 6, which repeats all of 3a). The **candidates** are every login that can
           write either audit table by any route. On PostgreSQL:
@@ -2154,9 +2155,8 @@ sources, drain while live, then suspend.**
      - **Otherwise, the owner's explicit acceptance, for this drop, of possible loss of records appended after the
        sampled head** (D-E), recorded with the drop: the tenant id, the inventory, the kept exports' heads and counts,
        and the sentence "records appended after these heads and before the drop's `DELETE` may have been deleted
-       without a trace". Only then is the HTTP `DELETE` sent. Until S5k ships, this is the routine path. It also
-       covers any drop where the hold in the bullet above cannot be established.
-     - **After S5k ships**, the checked drop is a **separate route**, `POST /api/admin/tenants/{id}/drop-checked`
+       without a trace". Since S5k, the HTTP `DELETE` also carries `X-Audit-Loss: accepted`.
+     - **Since S5k**, the checked drop is a **separate route**, `POST /api/admin/tenants/{id}/drop-checked`
       , and it **requires** the **expected coverage** in its `X-Audit-Expect` header (S5k): every schema
        the inventory found holding data, and for each stream its kept export's `{seq, hash}` and its `events`. The value
        is printed by `cleatctl audit expect` from the kept export files. The drop compares it with what it reads **under
@@ -2182,7 +2182,7 @@ sources, drain while live, then suspend.**
        **the relations it compares are the relations it deletes from**: the registry is locked for the drop on
        PostgreSQL, and after the delete the drop re-reads the relation set and rolls back whole if it changed.
        **Only `drop-checked` with `X-Audit-Expect` is a preservation path without a full stop.** The plain `DELETE`
-       after S5k **requires** `X-Audit-Loss: accepted` (`400 audit_disposition_required` without it; `400`, naming
+       since S5k **requires** `X-Audit-Loss: accepted` (`400 audit_disposition_required` without it; `400`, naming
        `drop-checked`, if it carries `X-Audit-Expect` or `X-Tenant-Incarnation`), so the request itself records that
        its sender accepts D-E's loss; the worker logs it at WARN. An append that commits between 3d and that drop's
        locks is deleted, and is detected only afterwards, as a *lost range*. A worker without S5k ignores

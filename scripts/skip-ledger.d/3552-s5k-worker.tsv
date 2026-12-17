@@ -1,0 +1,1 @@
+test-go/support	2	^Test(CheckedDropRuntime|TenantIncarnationUpgrade)/mssql$	Checked-drop runtime and upgrade fixtures require CLEAT_TEST_MSSQL. The PostgreSQL arms run with CLEAT_TEST_DB in this job. Both dialects run in the Tier 1 rest job.
