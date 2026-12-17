@@ -38,7 +38,10 @@ func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte
 		return nil, nil, err
 	}
 	layouts := make(map[string]string)
-	for _, decl := range hostCallWITFunc.FindAllStringSubmatch(hostCallWITComment.ReplaceAllString(string(wit), ""), -1) {
+	witText := hostCallWITComment.ReplaceAllString(string(wit), "")
+	// A world's `export name: func(...)` is a guest entry point, not a host call.
+	witText = hostCallWITExportFunc.ReplaceAllString(witText, "")
+	for _, decl := range hostCallWITFunc.FindAllStringSubmatch(witText, -1) {
 		layouts["wit:"+decl[1]] = strings.Join(strings.Fields(decl[2]), "")
 	}
 	identities := make([]string, 0, len(layouts))
@@ -81,8 +84,9 @@ func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte
 }
 
 var (
-	hostCallWITFunc    = regexp.MustCompile(`([a-z][a-z0-9-]*)\s*:\s*func\s*\([^)]*\)\s*(?:->\s*([^;]+))?;`)
-	hostCallWITComment = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)
+	hostCallWITFunc       = regexp.MustCompile(`([a-z][a-z0-9-]*)\s*:\s*func\s*\([^)]*\)\s*(?:->\s*([^;]+))?;`)
+	hostCallWITExportFunc = regexp.MustCompile(`\bexport\s+[a-z][a-z0-9-]*\s*:\s*func\s*\([^)]*\)\s*(?:->\s*[^;]+)?\s*;`)
+	hostCallWITComment    = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)
 )
 
 type hostCallSource struct {
