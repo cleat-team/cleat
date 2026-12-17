@@ -192,13 +192,13 @@ become current. Slices S4a, S4.
 `tenant_keys.go:346-348`). Operator emergency: `cleatctl revoke-api-key` (DSN, `revokeapikey.go`), which also
 lists a tenant's keys (`--list`, `:102`).
 
-**Lost key — the published admin route is the default path; the creator's replay is D-B's.** "Lost" means
-the app's record is gone, or holds a key the server no longer accepts, while the tenant still has a live
-permanent key, so `EnsureAndConfirm` returns `ErrTenantKeyLost` carrying the key ids the record names (Q3).
-- **Default, under either answer to D-B: the admin `recovery-key` route**, already published
-  (`admin-api.md:281-336`): admin-scoped only, refused while the tenant holds any live key (`:296-297`), mints
-  a 15-minute provisional key, and the published recipe is "use the recovery key to `POST /api/keys` for a
-  permanent key, then `DELETE` … the recovery key" (`:318-319`). backendkit gets that recipe as
+**Lost key recovery.** If the app's record is gone or holds a key the server no longer accepts, and the tenant
+still has a live confirmed key, `EnsureAndConfirm` returns `ErrTenantKeyLost` carrying the key ids the record
+names (Q3). A replay in that state returns the tenant alone. Creator replay can recover a tenant with no
+live confirmed key (D-B).
+- **The admin [`recovery-key` route](../operations/admin-api.md#recovering-a-tenant-that-has-locked-itself-out)**
+  requires admin scope and mints a 15-minute provisional key. The published procedure uses the recovery
+  key to `POST /api/keys` for a permanent key, then deletes the recovery key. backendkit implements that procedure as
   `AdoptRecoveryKey` (Q3): it stores the recovery key in the record first and then runs `RotateKey` from
   it, so a permanent key minted with a lost reply, or before a crash, is revoked by the next attempt's cleanup.
   The route refuses while the tenant holds **any** live key, confirmed or provisional
@@ -210,7 +210,7 @@ permanent key, so `EnsureAndConfirm` returns `ErrTenantKeyLost` carrying the key
   `--create-tenant` (no creator) and for a non-creator (`tenant_exists`, `tenant_provision.go:397-399`).
 - **If the recovery key lapses before the adoption finishes** (15 minutes, `ProvisionalKeyTTL`), the
   tenant may hold a permanent key that no one has, minted with the recovery key and never stored. While that
-  key is live the route refuses a new recovery key (`tenant_has_live_keys`, `admin-api.md:297`).
+  key is live the route refuses a new recovery key (`tenant_has_live_keys`).
   `AdoptRecoveryKey` returns `ErrRecoveryKeyLapsed`. It returns that only when no replacement was
   published: a published `Pending` is resumed without the recovery key (Q3 adoption item 4), and a stale input
   meeting a record that names a live key gets `ErrRotationSuperseded`, which means **do not** reconcile. The
@@ -221,11 +221,12 @@ permanent key, so `EnsureAndConfirm` returns `ErrTenantKeyLost` carrying the key
   recovery key, which means by the adoption that lost it. No one else holds any of them. The operator can
   also tell them apart: each carries the helper's description marker `backendkit-rotation:g<generation>:<intent
   id>` (Q3), which the listing shows.
-- **The creator's replay.** A replay by the creator issues a key whenever the tenant holds no live confirmed
-  key (`tenant_provision.go:421-437`; "live" is not disabled and not expired, `:147`/`:166`), and audits it on
-  the tenant's chain with `key_issued` (`api_admin_provision.go:189-193`). `EnsureAndConfirm` handles a replay
-  that returns a key by replacing the record (Q3 step 1). **Whether operators may rely on a replay as a recovery path is D-B**;
-  until it is decided no operator procedure is built on it.
+- **The creator's replay.** The owner accepted this recovery path on 2026-12-17 (D-B). A matching replay by
+  the creator issues a fresh provisional key whenever the tenant holds no live confirmed key
+  (`auth/tenant_provision.go:434-490`; a live key is neither disabled nor expired, `:147`/`:166`).
+  A successful replay is audited on the tenant's chain, and the worker's `admin: provision tenant` log records
+  `outcome=replayed` and `key_issued=true` when it issues a key (`cmd/cleat-worker/api_admin_provision.go:230-234`).
+  `EnsureAndConfirm` handles a replay that returns a key by replacing the record (Q3 step 1).
 
 **Blast radius of a provision key, stated as an access model.** It can create tenants, and suspend and
 drop the tenants its principal created (D54, `api_admin_drop.go:35-39`). It cannot reach a tenant's data
@@ -233,11 +234,11 @@ routes (`auth/operator_middleware.go:21-28`, `provisionMayReach` body). Because 
 key for a tenant that holds no live confirmed key (READ, above), the provision key is to be held to the same
 standard as the tenant keys of every tenant its principal created. This document's rules for the app: keep the
 provision key in a secret store, not app config; keep a permanent tenant key live at all times (rotation is
-mint-then-revoke, never `force`); alert on any `provision tenant` log or audit row with `outcome=replayed` and
-`key_issued=true` that the app did not cause. D-B is where the condition is narrowed.
+mint-then-revoke, never `force`); alert on any worker `admin: provision tenant` log entry with
+`outcome=replayed` and `key_issued=true` that the app did not cause.
 
-The replay condition is stated once, in this section's access-property paragraph. The published reference
-(`admin-api.md:94-102`) covers a replay before confirmation; D-B decides how far the condition is relied on.
+The [Admin API create reference](../operations/admin-api.md#creating-a-tenant) documents the matching
+request and replay outcomes.
 
 ## 4. Q3 backendkit
 **Today.** `ForTenant`, `TenantClients` with an app `KeyResolver`, no caching (`tenants.go:25`, `:58`);
@@ -3126,6 +3127,10 @@ One table. A recommendation starts with its verb. Paragraphs below it carry only
 | **D-I** | Design an enforced fleet-wide coverage mechanism that lets condition 3 hold, on SQL Server and PostgreSQL alike: something a released or unverified binary cannot bypass, not a claim each worker makes about itself? | File one issue for it. It must meet (r1)-(r5) (Q5 step 1, "The registry of an earlier draft"). It designs (1) an enforced exclusion of every binary that does not apply the rule and (2) coverage of every non-co-located schedule backend (`--plugin-db` once cleat#4879 releases it, and new sharded workers). Its starting facts, all UNMEASURED as a design: `ShardedStore.GetDueSchedules` returns at the first shard's error (`engine/sharded_store.go:1414-1417`), so a refusal of the released due-schedule read on a database stops a released sharded worker that includes that database from firing from **any** shard, and the refusal must be opted into per database and be statement-level so that it holds on an empty table; an insert-only record shaped like the pool capability record (`engine/capability_record.go:3-22`) is the candidate for (2); and any key built on `probeDatabaseIdentity` needs `EXECUTE` on `pg_catalog.pg_control_system()` for the runtime role (`plugin_db.go:135-138`), which a managed service may refuse (`docs/explanation/change-feed-database-tier.md:56`), so that issue states what a `42501` does on each path. | The seal, on either dialect: an operator's one-time per-database statement, refused while a pre-header worker row is visible on that database. It cannot see a released sharded worker whose row is on another database, so a sealed listing would carry the header while such a worker fires from B, and a rollback after the seal is just as invisible. It is named so that the cost of choosing it is on the record, and is not recommended. Not filing it leaves the guarded drain specified and unbuilt, and the plain drop the only deletion. | the guarded drain on every dialect (through D-H) |
 | **D-J** | Every tenant admin route answers `501` on a sharded worker, whatever `--driver` says (create, confirm, suspend, resume, drop-plan, `DELETE`, tombstone, recovery-key; `api_admin_provision.go:94-104`, `:307-317`; `main.go:2899`), and `tiers.yaml:1216-1219` records that a sharded worker cannot rotate and serves its own tenant only. Is creating, suspending and dropping tenants on a sharded store in D44's scope? | Leave it out of this design. A topology-wide tenant drop on a sharded store is unsupported, and two look-alike procedures are declined: a `DELETE` sent to an unsharded worker on one shard's database (its transaction, lock and unsettled-run refusal hold for that database only), and `cleatctl drop-tenant` run once per shard (one connection each time, `cmd/cleatctl/droptenant.go:285-300`, no suspend of every shard first, no atomicity, no stated partial-failure outcome). File a separate issue if clew-service will run a sharded store; it starts from the rotating-claim gap, because a tenant created there would never run anything (`api_admin_provision.go:301-306`). | That issue designs a cross-shard suspend-then-drop: every shard suspended before any drop, a per-shard order, and what a failure part-way leaves. | Nothing in this document's slices; only tenant lifecycle on a sharded store |
 
+**D-B outcome, 2026-12-17.** The [owner accepted creator replay as a recovery path](https://github.com/cleat-team/cleat/issues/3552#issuecomment-7806580754).
+A matching creator replay issues a fresh provisional key when the tenant holds no live confirmed key.
+The existing rule stands, so S8 is cancelled.
+
 **D-G, reasoning.** D-G does not decide the incarnation: it ships in S5c under either answer, so a reused id is safe
 from every drain either way. Because the drained routes decode strictly from their first release, adopting S5d later
 needs no flag day. Under the recommended answer an unfenced request never executes (`fence_required` on every S5c
@@ -3156,8 +3161,8 @@ wait.
 | S5 | the drain and back-out helpers only: rule 1 (every add increments `Gen`), rule 2 (admission only on authoritative, empty listings), D-H, D-I and D-J. Release note: the guarded drain is available on no deployment until D-I; unsharded deployments that meet the co-location precondition use the plain two-step drop through S5a, after the operator's audit export (D-E). The precondition: no worker that serves or has served the engine database ran with `--plugin-db` or with a shards file listing it beside another database, or every such other database holds no row of the tenant; established from evidence covering past workers and every shards file ever deployed, as well as current ones (configuration history, or a read of each such database); where that history is missing, it is not established, and the `DELETE` is an engine-only delete; a sharded worker serves no tenant drop (`501`), and that does not cover a `DELETE` served by an unsharded worker on a database that is or was a shard | S5c, S5e (soft: S5d, S5b), **D-I (gated; not started until D-I's mechanism exists)** | M | the S5 cases, the schedule legs and the (o9) back-out legs are green against the fake worker |
 | S6 | admin quota routes and backendkit methods | D-C | M | the scope matrix shows provision scope reaching a created tenant's quota |
 | S7 | work-conserving share in `claimRotating` | none | M | a before/after measurement of one bursting tenant among N idle |
-| S8 | replay mints only for a tenant with no confirmed key | D-B "add a rule" | S | the recovery section says lost keys go through `recovery-key` |
-| S9 | stale prose; separate tasks, including the D-I issue (an enforced exclusion that would unlock PostgreSQL) and the D-J issue (tenant lifecycle on a sharded store) | none | S | each is its own task, never a slice of this design |
+| S8 | cancelled by the 2026-12-17 D-B decision accepting creator replay for recovery | D-B | S | no rule change |
+| S9 | stale prose; separate tasks, including the D-B Admin API replay and recovery rewrite, the D-I issue (an enforced exclusion that would unlock PostgreSQL), and the D-J issue (tenant lifecycle on a sharded store) | D-B for the Admin API rewrite | S | each is its own task, never a slice of this design |
 
 - **S1** `cleatctl provision-tenant` / `confirm-tenant` over HTTP, dispatched before the DSN check (M; —).
   **Done when** tests against a fake worker show both verbs run with no DSN and the key never in argv, stdout or
@@ -4949,17 +4954,15 @@ wait.
   (`404 not found`, the shape `cmd/cleat-worker/api_admin_suspend.go:59-71` gives a tenant it cannot find; success there is `200` with `{tenant_id, suspended}`) on another principal's.
 - **S7** work-conserving share in `claimRotating`, with a before/after measurement of one bursting tenant
   among N idle (M; —; the under-load measurement `cleat-4712-burst-under-load` runs independently).
-- **S8** only if D-B is "add a rule": replay mints only for a tenant that has never had a confirmed key (a
-  query change in `replay`, both dialects), and `admin-api.md`'s recovery section says lost keys go through
-  `recovery-key` (S; D-B).
-- **S9** stale prose, **separate tasks, not part of this document's change** (S; —, except the last item): the D-I issue
+- **S8** cancelled. On 2026-12-17 D-B accepted creator replay for recovery under the existing rule (S; D-B).
+- **S9** stale prose, **separate tasks** (S; D-B for the Admin API rewrite): the D-I issue
   (an enforced exclusion that would unlock PostgreSQL), the D-J issue (tenant lifecycle on a sharded store); the "Two
   routes" comment at
   `auth/operator_scope.go:136-139`; the "no platform-operator identity" header at
-  `cmd/cleatctl/droptenant.go:20-37`; and, **after D-B is decided**, the "open question" line at
-  `docs/operations/admin-api.md:291-292` and the replay sentence at `:101-102` — with D-B "accept", both are
-  rewritten to state the replay condition; with D-B "add a rule", S8 makes `:101-102` true and only `:291-292`
-  changes. Nothing in this PR or in S9 before D-B says `:101-102` is wrong.
+  `cmd/cleatctl/droptenant.go:20-37`; and the Admin API's
+  [replay](../operations/admin-api.md#creating-a-tenant) and
+  [recovery](../operations/admin-api.md#recovering-a-tenant-that-has-locked-itself-out) sections,
+  which document the 2026-12-17 D-B decision and its live-confirmed-key condition.
 
 ## 11. UNMEASURED and not done
 Everything argued is UNMEASURED: the handshake and rotation race walks, the stale-cleaner interleaving, the generation

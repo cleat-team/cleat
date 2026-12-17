@@ -119,17 +119,22 @@ immediately and **lapses after 15 minutes** (`valid_for_seconds`). Store it dura
 `POST /api/admin/tenants/{tenant}/confirm` with `{"key_id": "<the key_id the create returned>"}`: that key becomes
 permanent. **Confirm names the key**, because a repeated create can replace it: if a retry and a stalled original both
 reach the worker, the second is issued a new key and the first is revoked, and a confirm that took no key id would
-make permanent whichever one was live, possibly one nobody holds. A confirm of a replaced key is `409`. If the response is lost, or you crash
-before storing, do nothing: the key lapses on its own, and repeating the same create returns `200` with a **fresh**
-key (the previous provisional one is revoked). Once a key is confirmed, repeating the create returns `200` with the
-tenant and **no key**, so a replay can never be used to obtain a second working key.
+make permanent whichever one was live, possibly one nobody holds. A confirm of a replaced key is `409`.
+
+To replay the create, use the same creator principal, tenant ID, name, and org. When the tenant has
+**no live confirmed key**, the replay returns `200` with the tenant and a **fresh provisional key** and
+revokes earlier provisional keys. A live key is neither disabled nor expired. This works after a lost response
+or a crash before storing the key, and when all previously confirmed keys are disabled or expired.
+If any confirmed key is still live, the replay returns `200` with the tenant and **no key**.
+Successful replays are audited on the tenant's chain. The worker's `admin: provision tenant` log
+records `outcome=replayed` and `key_issued=true` when the replay issues a key.
 
 | Request | Result |
 |---|---|
 | id free, name free | `201`, the tenant and a provisional key |
-| id exists, same name and org, created by this principal, no confirmed key | `200`, a fresh provisional key |
-| the same, with a confirmed key | `200`, no key |
-| id exists with a different name or org | `409 tenant_differs`, with `fields` naming which |
+| id exists, same name and org, created by this principal, no live confirmed key | `200`, the tenant and a fresh provisional key |
+| the same, with a live confirmed key | `200`, the tenant and no key |
+| id exists, created by this principal, with a different name or org | `409 tenant_differs`, with `fields` naming which |
 | id exists and **another principal** created it, or it was made offline | `409 tenant_exists`, with nothing about the tenant |
 | name held by another tenant | `409 name_taken` |
 | `org_id` names no org | `404` |
@@ -311,8 +316,10 @@ without a shell on a worker (cleat#3578).
     X-Confirm: {tenant}
     {"reason": "the last key was revoked with force=true on 2026-10-30; the owner asked for access back"}
 
-It is **admin-scoped operator keys only**. A provision-scoped key is refused (`403`), as is a tenant key. Whether
-a service that created a tenant may recover it is an open question for the owner, not a gap.
+The `recovery-key` route requires an **admin-scoped operator key**. A provision-scoped key is refused
+(`403`), as is a tenant key. The owner accepted [creator replay](#creating-a-tenant) as a supported
+recovery path on 2026-12-17 (D-B). When the tenant has no live confirmed key, its creator can
+replay the matching create request to get a fresh provisional key.
 
 | Result | When |
 |---|---|
