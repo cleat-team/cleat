@@ -396,8 +396,12 @@ func TestPostgresSortableStateBackfillsExistingTenantRole(t *testing.T) {
 		}
 	}
 
+	// The runner puts the projection and tracking table in the same schema.
+	// The first schema on the connection's search path can be different.
 	var schema string
-	if err := tx.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
+	if err := tx.QueryRow(`SELECT nspname FROM pg_namespace
+		JOIN pg_class ON relnamespace = pg_namespace.oid
+		WHERE pg_class.oid = 'workflow_state_sort'::regclass`).Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
 	quotedSchema := pq.QuoteIdentifier(schema)
