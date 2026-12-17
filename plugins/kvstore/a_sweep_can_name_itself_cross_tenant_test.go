@@ -158,7 +158,7 @@ func TestASweepCanNameItselfCrossTenant(t *testing.T) {
 
 	// The bypass is transaction-local, and a reverted is_local setting reads as
 	// the empty string rather than as NULL on that connection -- the behaviour
-	// migration 034 exists to handle for cleat.tenant_id. The policy therefore
+	// cleat.assert_tenant_set handles for cleat.tenant_id. The policy therefore
 	// tests cleat.cross_tenant for emptiness rather than for presence. With the
 	// pool pinned to one connection above, this is the same physical connection
 	// that just served the sweep.

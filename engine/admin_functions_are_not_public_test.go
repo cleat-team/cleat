@@ -118,6 +118,8 @@ func TestTheAppRoleKeepsExecuteOnTheAdminFunctions(t *testing.T) {
 	}
 	defer rows.Close()
 
+	const markRoutine = "admin.record_schedule_coverage_mark(p_engine_lineage_id uuid, p_event_id uuid, p_is_sharded boolean, p_is_split boolean, p_affected_engine_lineage_ids jsonb, p_destination_ids jsonb, p_scheduler_destination_id uuid)"
+	sawMark := false
 	examined := 0
 	for rows.Next() {
 		var sig string
@@ -126,6 +128,13 @@ func TestTheAppRoleKeepsExecuteOnTheAdminFunctions(t *testing.T) {
 			t.Fatalf("scan: %v", err)
 		}
 		examined++
+		if sig == markRoutine {
+			sawMark = true
+			if ok {
+				t.Errorf("cleat_app has EXECUTE on writer-only routine %s", sig)
+			}
+			continue
+		}
 		if !ok {
 			t.Errorf("cleat_app has no EXECUTE on %s.\n\n"+
 				"065 revokes from PUBLIC and re-grants to cleat_app. "+
@@ -138,6 +147,9 @@ func TestTheAppRoleKeepsExecuteOnTheAdminFunctions(t *testing.T) {
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("rows: %v", err)
+	}
+	if !sawMark {
+		t.Error("writer-only mark routine was absent from the admin function scan")
 	}
 	if examined < 4 {
 		t.Fatalf("found only %d functions in schema admin; this test cannot "+

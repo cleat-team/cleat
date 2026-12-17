@@ -98,7 +98,7 @@ func TestTheTenantAssertionIsStableSoAPolicyCanReachAnIndex(t *testing.T) {
 		`CREATE INDEX ` + table + `_tenant_idx ON ` + table + ` (tenant_id)`,
 		`ANALYZE ` + table,
 		`DROP FUNCTION IF EXISTS ` + twin + `()`,
-		// Byte-identical to migration 034's body. The ONLY difference from the
+		// Same body as cleat.assert_tenant_set. The only difference from the
 		// function under test is the word VOLATILE.
 		`CREATE FUNCTION ` + twin + `() RETURNS uuid AS $$
 		 DECLARE tid text;

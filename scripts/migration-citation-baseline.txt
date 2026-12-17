@@ -121,7 +121,6 @@ engine/mssql_plugin_deps_check_test.go	migration 103
 engine/mssql_rls_enforcement_test.go	migration 103
 engine/mssql_schedule_tenant_id_test.go	migration 103
 engine/mssql_store_integration_test.go	034_event_history_request_widen.sql
-engine/mssql_store_integration_test.go	migration 034
 engine/mssql_tenant_predicate_test.go	migration 083
 engine/mssql_tenant_settings_test.go	042_tenant_settings.sql
 engine/mssql_tenant_settings_test.go	migration 103
@@ -132,7 +131,6 @@ engine/mysql_ops.go	migrations/mysql/005
 engine/mysql_tenant_settings.go	038_single_tenant_guard.sql
 engine/mysql_tenant_settings_test.go	038_single_tenant_guard.sql
 engine/plugin_secrets_test.go	migration 038
-engine/plugindb_tenant.go	migration 034
 engine/plugindb_tenant.go	migration 063
 engine/plugindb_tenant.go	migration 077
 engine/plugindb_tenant.go	migrations/postgres/077
@@ -171,7 +169,6 @@ engine/the_in_flight_query_runs_as_the_bypass_role_test.go	migration 073
 engine/the_plugin_grant_is_scoped_to_the_install_test.go	migration 066
 engine/the_plugin_grants_use_the_schema_the_registry_records_test.go	migration 066
 engine/the_rls_predicate_form_is_agreed_across_files_test.go	migration 075
-engine/the_tenant_assertion_is_stable_not_volatile_test.go	migration 034
 engine/the_tenant_assertion_is_stable_not_volatile_test.go	migration 071
 engine/the_tenant_assertion_is_stable_not_volatile_test.go	migrations/postgres/071
 engine/types.go	migration 053
@@ -219,7 +216,6 @@ plugins/jobqueue/jobqueue_abandonment_sweep_multidb_test.go	038_single_tenant_gu
 plugins/jobqueue/jobqueue_abandonment_sweep_multidb_test.go	migration 073
 plugins/jobqueue/jobqueue_abandonment_sweep_multidb_test.go	migration 102
 plugins/jobqueue/migrations.go	migrations/mysql/070
-plugins/kvstore/a_sweep_can_name_itself_cross_tenant_test.go	migration 034
 plugins/kvstore/migrations.go	migrations/mysql/070
 plugins/notifications/a_dropped_tenants_notifications_rows_go_with_it_test.go	migration 103
 plugins/notifications/a_dropped_tenants_notifications_rows_go_with_it_test.go	migrations/mssql/074
