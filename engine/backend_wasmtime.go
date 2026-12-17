@@ -996,6 +996,10 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	}
 
 	lang := meta.language
+	// Read after same-store cleanup, while the guest memory is still live.
+	defer func() {
+		observeGuestLinearMemory(ctx, lang, uint64(mem.DataSize(store)))
+	}()
 
 	// If the module exports _start, call it first. Go wasip1 modules use
 	// the cleat_poll_work dispatcher protocol to route work. Java/TeaVM

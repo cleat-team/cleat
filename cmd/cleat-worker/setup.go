@@ -5137,6 +5137,11 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	// run's next durable call is fencedRuns via WithCanStartNewWork above,
 	// not this context -- see fencedRuns' doc comment for the measurement
 	// showing wasmtime's host-call dispatch never observes it.
+	if metrics := w.Metrics; metrics != nil {
+		execCtx = engine.WithGuestLinearMemoryObserver(execCtx, wf.DefName, func(ctx context.Context, workflowName, language string, bytes uint64) {
+			metrics.RecordWorkflowGuestLinearMemory(ctx, workflowName, language, bytes)
+		})
+	}
 	result, resultHistory, suspended, _, queryState, err := eng.Replay(execCtx, wasmBytes, entryPoint, inputJSON, history)
 	engineElapsed := time.Since(engineStart)
 	if len(history) > 0 {

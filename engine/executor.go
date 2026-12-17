@@ -248,6 +248,33 @@ type workflowDeadlineError struct{ err error }
 func (e *workflowDeadlineError) Error() string { return e.err.Error() }
 func (e *workflowDeadlineError) Unwrap() error { return e.err }
 
+type guestLinearMemoryObserverKey struct{}
+
+type guestLinearMemoryObserver struct {
+	workflowName string
+	record       func(context.Context, string, string, uint64)
+}
+
+// WithGuestLinearMemoryObserver binds guest memory samples to the claimed workflow name.
+func WithGuestLinearMemoryObserver(ctx context.Context, workflowName string, record func(context.Context, string, string, uint64)) context.Context {
+	return context.WithValue(ctx, guestLinearMemoryObserverKey{}, guestLinearMemoryObserver{workflowName, record})
+}
+
+func observeGuestLinearMemory(ctx context.Context, language string, bytes uint64) {
+	if observer, ok := ctx.Value(guestLinearMemoryObserverKey{}).(guestLinearMemoryObserver); ok && observer.record != nil {
+		observer.record(ctx, observer.workflowName, language, bytes)
+	}
+}
+
+// guestDeferContext gives cleanup its own budget while preserving metric attribution.
+func guestDeferContext(ctx context.Context) context.Context {
+	background := context.Background()
+	if observer := ctx.Value(guestLinearMemoryObserverKey{}); observer != nil {
+		return context.WithValue(background, guestLinearMemoryObserverKey{}, observer)
+	}
+	return background
+}
+
 // executeWithBackend runs a workflow execution (fresh or replay) using the
 // given WasmBackend. The backend handles compilation and execution; the
 // Engine manages the execSession, history, timeouts, and result handling.
@@ -452,7 +479,7 @@ func (e *Engine) executeWithBackend(
 	// expiry, rather than a guest that "failed". cleat#3746.
 	if (callErr == nil || errors.Is(callErr, errDeadlineBeforeGuest)) && execCtx.Err() == context.DeadlineExceeded {
 		if len(session.deferrals) > 0 {
-			e.runDefers(context.Background(), wasmBytes, session.deferrals)
+			e.runDefers(guestDeferContext(execCtx), wasmBytes, session.deferrals)
 		}
 		session.releaseHeldScopes(context.Background())
 		// error_code "timeout" and not the "unknown" an unclassified error gets:
@@ -496,7 +523,7 @@ func (e *Engine) executeWithBackend(
 			if isComponentWasm(wasmBytes) {
 				e.killedWithDefersOwed.Store(true)
 			}
-			e.runDefers(context.Background(), wasmBytes, session.deferrals)
+			e.runDefers(guestDeferContext(execCtx), wasmBytes, session.deferrals)
 		}
 		session.releaseHeldScopes(context.Background())
 		if guestCompleted {
