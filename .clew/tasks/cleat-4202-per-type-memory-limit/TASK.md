@@ -1,0 +1,10 @@
+cleat#4202 per-workflow-type memory limit: guest-memory metric and lowering a type's limit
+
+Issue cleat#4202 (read in full) and docs/design/per-workflow-type-memory-limit.md. Owner decisions recorded on the issue 2026-12-17: ship the per-execution guest-memory metric and lowering a workflow type's limit first; no raising above the default; ceiling defaults to the default limit; limits refused at deploy and clamped at run time; no per-run tier. Implement the design's build items 1 and 2 only, per the design and those decisions:
+1. Per-execution guest-memory metric: record the guest's linear-memory size at the end of each execution (peak, since wasm memory never shrinks) as a histogram labelled by workflow name and language, read where the backend holds the guest linear memory (design §8: engine/backend_wasmtime.go reads it today for the scratch buffer). Do not reuse the EWMA estimate or worker-wide gauges.
+2. Lowering: workflow_defs.max_memory_mb column (next free migrations: postgres 033, mssql 048, mysql 030), cleat deploy --max-memory-mb N, reaching the backend through PerExecution via an optional interface (no WasmBackend interface change); the deploy-time minimum check (design §5: only the C# 52 MiB start-up minimum is measured; add a table row only with a measurement); request 0 resolves to the operator default; a request above the default is refused at deploy and clamped at run time to the default; a request below the measured start-up minimum is refused at deploy naming why.
+Do NOT add an operator ceiling flag, a tenant_settings memory column, tenant max path, or any raising path — those belong to the later raising work; the tenant maximum decision (operator grant via Postgres cleatctl) applies when it is built. Record any deviation.
+
+## Acceptance
+- `Refs #4202` on its own line; READY PR; body with summary, verification (red-before per guard), Deviations (or none), Not done; changelog fragment; skip-ledger fragments for any skipping test; trailers contiguous and last; merge is by the agent.
+- CONTRACT.md is binding.
