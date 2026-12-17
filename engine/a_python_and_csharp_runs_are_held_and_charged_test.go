@@ -59,13 +59,20 @@ func TestGoPythonAndCSharpAreHeldAndEveryOtherLanguageIsRefused(t *testing.T) {
 	}
 }
 
-// The numbers are the larger measured figure per language (WS-cleat1's and design section 9a's), rounded up; a change to them is a change to a measurement and has to say so here.
+// Each charge is based on the language's held-memory measurements after churn.
 func TestTheChargesAreTheMeasuredFiguresRoundedUp(t *testing.T) {
 	const mib = 1 << 20
-	// "go": 24 is also the fallback charge when no size was read at the wait (a component that declares Go): cleat#4426.
-	for lang, want := range map[string]uint64{"go": 24, "python": 11, "csharp": 34} {
-		if got := defaultResidentInstanceBytes[lang] / mib; got != want {
-			t.Errorf("%s per instance = %d MiB, want %d (see docs/benchmarks/csharp-gc-options.md for the C# fit)", lang, got, want)
+	for _, tc := range []struct {
+		language string
+		wantMiB  uint64
+		basis    string
+	}{
+		{"go", 24, "fallback when no size was read at the wait (cleat#4426), based on design section 9a's 19.6 MiB churn measurement"},
+		{"python", 11, "9.48 MiB after churn with dense data segments (cleat#4387), plus 1 MiB, rounded up"},
+		{"csharp", 34, "32.920 MiB from the arm64 churn fit in docs/benchmarks/csharp-gc-options.md, plus 1 MiB, rounded up"},
+	} {
+		if got := defaultResidentInstanceBytes[tc.language] / mib; got != tc.wantMiB {
+			t.Errorf("%s per instance = %d MiB, want %d (%s)", tc.language, got, tc.wantMiB, tc.basis)
 		}
 	}
 }

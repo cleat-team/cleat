@@ -47,6 +47,8 @@ All 67 saved rows reached their requested count and reported the post-collection
 
 ## Original GC knob campaign
 
+The [December 16 SDK confirmation](#sdk-default-confirmation-december-16-2026-december-17-utc) above records the SDK and charge changes that followed this campaign.
+
 Measured 2026-12-02, arm64 Linux containers on an arm64 host only. **x86-64 is UNMEASURED.** This is a measurement: it changes no behaviour, and
 it does not change `packages/cleat-csharp/build/Cleat.Sdk.props`, the engine, or any SDK source. Raw run lines:
 `docs/benchmarks/csharp-gc-options/raw.jsonl` (one JSON line per run, failed and probe rows included and tagged). Aids and how to re-run:

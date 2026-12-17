@@ -11,9 +11,9 @@ import (
 	"github.com/cleat-team/cleat/engine"
 )
 
-// A C# workflow instance costs about 17 MiB, not 49 (cleat#4378). These two tests pin that (the second is in a_csharp_instance_costs_little_memory_linux_test.go, which only Linux builds: it reads /proc), because the cost is set by ONE line in
-// packages/cleat-csharp/build/Cleat.Sdk.props that a toolchain bump or a tidy-up could drop with no other test noticing: every conformance
-// case passes whatever the GC segment size is.
+// The startup cap and the Linux /proc test pin the idle cost set by the 8 MiB GC segment size (cleat#4378).
+// The runtime configuration test pins the GC conservation setting that reduces memory after churn (cleat#4440).
+// Both settings come from packages/cleat-csharp/build/Cleat.Sdk.props.
 //
 // WHY THE SETTING MATTERS. A NativeAOT-LLVM guest on WASI starts a workstation GC with three 16 MiB segments and the WASI layer writes every
 // byte it reserves (posix_memalign then memset(0)), so an empty workflow occupied 48.7 MiB of private memory per instance. GCSegmentSize=8 MiB
