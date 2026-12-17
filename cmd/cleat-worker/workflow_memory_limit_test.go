@@ -23,11 +23,15 @@ type workflowMemoryStore struct {
 	reads       []workflowMemoryRead
 	request     int
 	readErr     error
+	onRead      func(context.Context)
 	digestReads int
 }
 
-func (s *workflowMemoryStore) LoadWorkflowMaxMemoryMB(_ context.Context, name string, version int) (int, error) {
+func (s *workflowMemoryStore) LoadWorkflowMaxMemoryMB(ctx context.Context, name string, version int) (int, error) {
 	s.reads = append(s.reads, workflowMemoryRead{name, version})
+	if s.onRead != nil {
+		s.onRead(ctx)
+	}
 	return s.request, s.readErr
 }
 
@@ -189,6 +193,30 @@ func TestExecuteWorkflowMemoryLimitReadFailureReleasesClaim(t *testing.T) {
 			f.run("healthy")
 			if f.backend.executions != executions+1 || f.completed != completed+1 || len(f.releases) != 1 {
 				t.Errorf("healthy control: executions=%d, completed=%d, releases=%v", f.backend.executions, f.completed, f.releases)
+			}
+		})
+	}
+}
+
+func TestExecuteWorkflowMemoryLimitReadStopsWithRun(t *testing.T) {
+	for _, stop := range []string{"shutdown", "fenced"} {
+		t.Run(stop, func(t *testing.T) {
+			f := newMemoryLimitDispatch(t, true)
+			f.store.readErr = context.Canceled
+			f.store.onRead = func(context.Context) {
+				if stop == "shutdown" {
+					f.w.cancel()
+				} else {
+					f.w.fencedRuns.Store("stopped", int64(3))
+				}
+			}
+			f.run("stopped")
+			want := []memoryLimitRelease{{id: "stopped", worker: f.w.id, generation: 3}}
+			if !slices.Equal(f.releases, want) {
+				t.Errorf("releases = %+v, want %+v", f.releases, want)
+			}
+			if f.backend.executions != 0 || f.completed != 0 || f.failed != 0 {
+				t.Errorf("stopped run executed or wrote an outcome: executions=%d, completed=%d, failed=%d", f.backend.executions, f.completed, f.failed)
 			}
 		})
 	}

@@ -4564,6 +4564,9 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	if reader, ok := execStore.(engine.WorkflowMemoryLimitReader); ok {
 		requested, err := reader.LoadWorkflowMaxMemoryMB(execCtx, wf.DefName, wf.DefVersion)
 		if err != nil {
+			if w.releaseIfStopped(wf, "memory limit read", err) {
+				return
+			}
 			w.releaseForLimitsUnavailable(wf, err)
 			return
 		}

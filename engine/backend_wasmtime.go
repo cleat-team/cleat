@@ -324,14 +324,18 @@ func (b *wasmtimeBackend) Close(ctx context.Context) error {
 	return nil
 }
 
-// PerExecution makes a fresh execution backend with the configured memory limit.
+// PerExecution makes a fresh backend with the configured memory limit and its
+// own handler and work data so concurrent executions do not race. It shares
+// the Wasmtime engine and deliberately leaves epochStop nil because the root
+// owns the epoch ticker. The tenant timeout clamp follows IMPROVEMENT-PLAN 3.94
+// step 5b.
 func (b *wasmtimeBackend) PerExecution(tenantInstanceTimeout time.Duration) WasmBackend {
 	return b.PerExecutionWithMemoryLimit(tenantInstanceTimeout, 0)
 }
 
 // PerExecutionWithMemoryLimit shares compilation state and copies resource
 // limits for the new execution. The timeout and memory request can tighten
-// the operator's configuration. Epoch state belongs to the new execution.
+// the operator's configuration. The root retains ownership of the epoch ticker.
 func (b *wasmtimeBackend) PerExecutionWithMemoryLimit(tenantInstanceTimeout time.Duration, maxMemoryMB int) WasmBackend {
 	// Clamp HERE, not at the caller. This is the only place the tenant's value
 	// and the operator's ceiling (limits.executionTimeout, from
@@ -1243,7 +1247,7 @@ func (b *wasmtimeBackend) Execute(ctx context.Context, wasmBytes []byte, entryPo
 	if currentSize < needed {
 		pagesNeeded := (needed - currentSize + wasmPageSize - 1) / wasmPageSize
 		if _, err := mem.Grow(store, pagesNeeded); err != nil {
-			return nil, fmt.Errorf("host: grow memory: exceeded configured wasm memory limit (%d bytes; configure with --wasm-memory-max-mb): %w", b.limits.memoryLimitBytes, err)
+			return nil, fmt.Errorf("host: grow memory by %d pages (effective wasm memory limit %d bytes): %w", pagesNeeded, b.limits.memoryLimitBytes, err)
 		}
 	}
 
