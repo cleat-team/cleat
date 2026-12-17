@@ -11,7 +11,7 @@ import pytest
 SDK = Path(__file__).resolve().parents[1]
 SCRIPT = SDK / "scripts" / "build_wasm.py"
 sys.path.insert(0, str(SDK / "scripts"))
-from stamp_metadata import read_metadata  # noqa: E402
+from stamp_metadata import read_metadata, scan_plugin_deps  # noqa: E402
 
 
 @pytest.fixture
@@ -76,7 +76,6 @@ def package(tmp_path):
 def test_package_default_and_relative_output(tmp_path, package):
     _, run = package
     for output, flags in [("ok.wasm", ()), ("dist/chosen.wasm", ("-o", "dist/chosen.wasm"))]:
-        (tmp_path / output).parent.mkdir(exist_ok=True)
         result = run(*flags)
         assert result.returncode == 0, result.stderr
         artifact = tmp_path / output
@@ -96,10 +95,11 @@ def test_validation_and_no_schema_do_not_import_entry(tmp_path, package):
     validated = run("--validate-only")
     assert validated.returncode == 0, validated.stderr
     assert list(tmp_path.glob("*.wasm")) == []
-    compiled = run("--no-schema", "-o", "chosen.wasm", SKIP_COMPILER_IMPORT="1")
+    compiled = run("--no-schema", SKIP_COMPILER_IMPORT="1")
     assert compiled.returncode == 0, compiled.stderr
     assert "schema should never import" not in compiled.stderr
-    assert not (tmp_path / "chosen.wasm.schema.json").exists()
+    assert (tmp_path / "wf.wasm").is_file()
+    assert not (tmp_path / "wf.wasm.schema.json").exists()
 
 
 def test_failed_compile_preserves_previous_artifacts(tmp_path, package):
@@ -111,6 +111,15 @@ def test_failed_compile_preserves_previous_artifacts(tmp_path, package):
     assert run(FAIL_COMPILER="1").returncode != 0
     assert artifact.read_bytes() == b"old wasm"
     assert sidecar.read_bytes() == b"old schema"
+
+
+def test_schema_write_failure_warns_after_successful_build(tmp_path, package):
+    _, run = package
+    (tmp_path / "ok.wasm.schema.json").mkdir()
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert "could not write schema" in result.stderr
+    assert (tmp_path / "ok.wasm").is_file()
 
 
 def test_invalid_basename_and_schema_failure(tmp_path, package):
@@ -137,7 +146,7 @@ def test_invalid_basename_and_schema_failure(tmp_path, package):
     "entry_arg,use_path,diagnostic",
     [
         ("cleat_first.wf.hello:wf", False, "Dotted module entries require --path ROOT"),
-        ("hello.py:wf", True, "--path requires a dotted module"),
+        ("hello.py:wf", True, "--path requires a module inside a package"),
         ("some.missing:wf", True, "must resolve to a Python file"),
     ],
 )
@@ -176,7 +185,7 @@ def test_sdk_can_stamp_a_package_without_go(tmp_path, package):
     assert read_metadata(wasm.read_bytes())["workflow_name"] == "wf"
     for flags, diagnostic in [
         ([], "Dotted module entries require --path ROOT"),
-        (["--path", "src", "--entry", "hello.py:wf"], "--path requires a dotted module"),
+        (["--path", "src", "--entry", "hello.py:wf"], "--path requires a module inside a package"),
     ]:
         result = subprocess.run(
             [*argv, *flags], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
@@ -204,3 +213,21 @@ def test_emitter_checks_source_origin_and_accepts_root_alias(tmp_path, package):
     )
     assert result.returncode != 0
     assert "did not resolve to" in result.stderr
+
+    entry.write_text(entry.read_text() + '\n__file__ = "other.py"\n')
+    result = subprocess.run(
+        [*argv, str(entry), *flags],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode != 0
+    assert "did not resolve to" in result.stderr
+
+
+def test_stamp_plugin_scan_refuses_entry_outside_source_root(tmp_path):
+    root = tmp_path / "src"
+    root.mkdir()
+    entry = tmp_path / "outside.py"
+    entry.write_text('def wf(h):\n    h.plugin_call("outside")\n')
+    deps, unknown = scan_plugin_deps(str(entry), str(root))
+    assert deps == {}
+    assert unknown == ["outside.py: outside source root"]

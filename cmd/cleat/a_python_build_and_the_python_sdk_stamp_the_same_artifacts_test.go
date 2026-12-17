@@ -391,7 +391,7 @@ def wf(h: HostCalls, payload: Payload) -> int:
 			want string
 		}{
 			{[]string{"--target", "python", "--entry", module + ":wf"}, "Dotted module entries require --path ROOT"},
-			{[]string{"--target", "python", "--path", "src", "--entry", "hello.py:wf"}, "--path requires a dotted module"},
+			{[]string{"--target", "python", "--path", "src", "--entry", "hello.py:wf"}, "--path requires a module inside a package"},
 			{[]string{"--target", "python", "--path", "missing", module}, "resolving package root"},
 			{[]string{"--target", "python", "-o", "dir", "--output", "file"}, "either -o DIR or --output FILE"},
 			{[]string{"--output", "file"}, "apply only to the Python target"},
@@ -401,6 +401,17 @@ def wf(h: HostCalls, payload: Payload) -> int:
 				t.Errorf("build %v: want failure containing %q, got %v\n%s", test.args, test.want, err, out)
 			}
 		}
+		t.Run("unsafe implicit basename", func(t *testing.T) {
+			entry := "src/cleat_first/wf/hello.py"
+			source := strings.Replace(files[entry], `"o" + "k"`, `"../escape"`, 1)
+			if err := os.WriteFile(filepath.Join(project, entry), []byte(source), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runChild(t, project, env, cleatBinary, "build", "--target", "python", "--path", "src", module)
+			if err == nil || !strings.Contains(string(out), "invalid entry point name for an output filename") {
+				t.Fatalf("want unsafe basename failure, got %v\n%s", err, out)
+			}
+		})
 	})
 
 	t.Run("out-of-order plugin deps keep their order inside a sorted top level", func(t *testing.T) {

@@ -536,7 +536,7 @@ def main():
         help="file.py:func_name or pkg.module:func_name with --path",
     )
     parser.add_argument("--path", help="Python package import root")
-    parser.add_argument("--no-schema", action="store_true", help="skip schema emission")
+    parser.add_argument("--no-schema", action="store_true", help="skip schema emission and default to the function name for the WASM basename")
     parser.add_argument(
         "--output", "-o",
         default=None,
@@ -688,6 +688,7 @@ def main():
         parser.error(str(exc))
     output_dir = Path.cwd() if package_root else Path(entry_file).resolve().parent
     output = str(output_dir / basename)
+    output_parent = Path(output).parent
 
     layout.stage()
 
@@ -700,7 +701,8 @@ def main():
     # A failed compiler can leave a partial module. Keep the previous output
     # intact until the new component has been produced.
     try:
-        with tempfile.TemporaryDirectory(prefix=".cleat-build-", dir=Path(output).parent) as temp:
+        output_parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".cleat-build-", dir=output_parent) as temp:
             staged_output = str(Path(temp) / Path(output).name)
             success = run_componentize_py(
                 entry_file, func_name, staged_output, wit_dir, layout.python_path, args.verbose,
@@ -956,7 +958,11 @@ def main():
               f"(non-fatal): {schema_error}", file=sys.stderr)
     if schema_bytes is not None:
         for artifact in artifacts:
-            Path(artifact + ".schema.json").write_bytes(schema_bytes)
+            sidecar = Path(artifact + ".schema.json")
+            try:
+                sidecar.write_bytes(schema_bytes)
+            except OSError as exc:
+                print(f"  Warning: could not write schema to {sidecar} (non-fatal): {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

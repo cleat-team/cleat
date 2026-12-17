@@ -66,6 +66,7 @@ func main() {
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: cleat <build|vet|deploy|versions|rollback|dev|schedule|run|dag|plugin|lock|init|setup-wasmtime|capability-check|conformance-report|version> [flags] <args>\n")
 		fmt.Fprintf(os.Stderr, "  cleat build [-o <dir>] [--target <target>] <package>\n")
+		fmt.Fprintf(os.Stderr, "  cleat build --target python --path <root> [-o <dir> | --output <file>] <pkg.module[:function]>\n")
 		fmt.Fprintf(os.Stderr, "  cleat vet [--lang go|rust|java|as|python] [--json] [--ci] [--channel <channel>] <package>\n")
 		fmt.Fprintf(os.Stderr, "  cleat deploy [--db <conn> | --worker-url <url>] [--name <name>] [--task-queue <queue>] <wasm-file>\n")
 		fmt.Fprintf(os.Stderr, "  cleat versions <workflow-name>\n")
@@ -376,10 +377,6 @@ func runBuild(pattern, outDir, target, runtime, channel string, jsonOut bool, di
 		return
 	}
 	if target == wasm.PythonTarget {
-		if outDir == "" {
-			outDir = "."
-		}
-		ensureOutDir(outDir)
 		runBuildPython(pattern, outDir, runtime, channel, workflowVersion)
 		return
 	}

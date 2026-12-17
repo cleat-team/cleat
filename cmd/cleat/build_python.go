@@ -97,16 +97,7 @@ func applyAllowUnmeasuredComponentizePy(allow bool, target string) error {
 	return os.Setenv(wasm.AllowUnmeasuredComponentizePyEnv, "1")
 }
 
-// runBuildPython compiles a Python workflow to WASM using componentize-py
-// via the python-sdk/scripts/build_wasm.py helper.
-//
-// The pattern argument can be:
-//   - "file.py:func_name"     — explicit entry file and function name
-//   - "file.py"               — a single .py file (auto-detects function)
-//   - "path/to/dir/"          — a directory (looks for .py files)
-//
-// runtime specifies the target WASM runtime: "wasmtime", "wazero", or "" for the component, as for wasmtime
-// (cleat#3818: "" used to mean both formats and warned about wasm-tools on every build).
+// runBuildPython adapts buildPython to runBuild callers without Python-specific flags.
 func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion int) {
 	if code := buildPython(pattern, outDir, runtime, channel, workflowVersion, "", ""); code != 0 {
 		os.Exit(code)
@@ -140,7 +131,19 @@ func resolvePythonPackageSource(root, module string) (string, string, error) {
 	return root, source, nil
 }
 
+// buildPython compiles a Python workflow with the SDK's componentize-py helper.
+// It accepts file.py[:function], a workflow directory, or pkg.module[:function]
+// when packageRoot is set. The default runtime emits the WASM component.
 func buildPython(pattern, outDir, runtime, channel string, workflowVersion int, packageRoot, explicitOutput string) int {
+	if outDir == "" {
+		outDir = "."
+	}
+	outputDir := outDir
+	if explicitOutput != "" {
+		outputDir = filepath.Dir(explicitOutput)
+	}
+	ensureOutDir(outputDir)
+
 	pyFile := ""
 	funcName := ""
 
@@ -150,7 +153,7 @@ func buildPython(pattern, outDir, runtime, channel string, workflowVersion int, 
 	switch {
 	case packageRoot != "":
 		if !dotted {
-			fmt.Fprintln(os.Stderr, "Error: --path requires a dotted module such as pkg.hello")
+			fmt.Fprintln(os.Stderr, "Error: --path requires a module inside a package such as pkg.hello")
 			return 1
 		}
 		module = entrySpec[0]
@@ -330,9 +333,6 @@ func buildPython(pattern, outDir, runtime, channel string, workflowVersion int, 
 	entryPointName, schemaJSON, schemaErr := computePythonEntryPointSchema(pyFile, funcName, packageRoot, module, sdkRoot)
 	dstWasm := explicitOutput
 	if dstWasm == "" {
-		if outDir == "" {
-			outDir = "."
-		}
 		basename := name
 		if schemaErr == nil {
 			basename = entryPointName
@@ -408,10 +408,6 @@ func buildPython(pattern, outDir, runtime, channel string, workflowVersion int, 
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(dstWasm), 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: creating WASM output directory: %v\n", err)
-		return 1
-	}
 	if err := os.WriteFile(dstWasm, input, 0644); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: writing WASM output to %s: %v\n", dstWasm, err)
 		return 1
@@ -471,7 +467,9 @@ func computePythonEntryPointSchema(pyFile, funcName, root, module, sdkDir string
 	out, err := cmd.Output()
 	if err != nil {
 		stderr := strings.TrimSpace(stderrBuf.String())
-		if (strings.Contains(stderr, "Error finding module specification for") && strings.Contains(stderr, "No module named 'cleat_sdk'")) || strings.HasSuffix(stderr, ": No module named cleat_sdk.jsonschema_emitter") || errors.Is(err, exec.ErrNotFound) {
+		if errors.Is(err, exec.ErrNotFound) || (!strings.Contains(stderr, "\n") &&
+			(strings.HasSuffix(stderr, ": Error while finding module specification for 'cleat_sdk.jsonschema_emitter' (ModuleNotFoundError: No module named 'cleat_sdk')") ||
+				strings.HasSuffix(stderr, ": No module named cleat_sdk.jsonschema_emitter"))) {
 			return "", nil, errors.New("cleat_sdk not importable (SDK not installed on this machine)")
 		}
 		if stderr != "" {

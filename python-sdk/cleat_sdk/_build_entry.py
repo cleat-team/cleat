@@ -17,7 +17,7 @@ def resolve_package_entry(entry: str, root: str | None) -> tuple[str, str]:
             raise ValueError("Dotted module entries require --path ROOT")
         return "", ""
     if not dotted:
-        raise ValueError("--path requires a dotted module such as pkg.hello")
+        raise ValueError("--path requires a module inside a package such as pkg.hello")
     if not root:
         raise ValueError("--path requires a package directory")
     directory = Path(root).resolve()

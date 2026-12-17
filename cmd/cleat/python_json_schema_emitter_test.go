@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cleat-team/cleat/engine"
@@ -222,6 +223,38 @@ func TestComputePythonEntryPointSchemaIsNonFatalOnAnUnimportableFile(t *testing.
 
 	if _, _, err := computePythonEntryPointSchema(path, "broken", "", "", findPythonSDKDir()); err == nil {
 		t.Fatal("want an error for a file that cannot be imported, got nil")
+	}
+}
+
+func TestComputePythonEntryPointSchemaReportsMissingSDK(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise CPython's real -m error even when the SDK is installed locally.
+	// Isolated mode drops the working directory and PYTHONPATH, and -S skips site-packages.
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\nexec \"$CLEAT_TEST_PYTHON\" -I -S \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "python3"), []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLEAT_TEST_PYTHON", python)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	path := writePythonFixture(t, "def wf(): pass\n")
+	const want = "cleat_sdk not importable (SDK not installed on this machine)"
+	if _, _, err := computePythonEntryPointSchema(path, "wf", "", "", ""); err == nil || err.Error() != want {
+		t.Fatalf("want %q, got %v", want, err)
+	}
+}
+
+func TestComputePythonEntryPointSchemaPreservesWorkflowImportError(t *testing.T) {
+	skipIfNoCleatSDKPython(t)
+	const dependency = "cleat_test_dependency_that_does_not_exist"
+	path := writePythonFixture(t, "import "+dependency+"\n")
+	_, _, err := computePythonEntryPointSchema(path, "wf", "", "", filepath.Join(repoRoot(t), "python-sdk"))
+	if err == nil || !strings.Contains(err.Error(), "No module named '"+dependency+"'") {
+		t.Fatalf("want the workflow's missing dependency %q, got %v", dependency, err)
 	}
 }
 

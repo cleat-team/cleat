@@ -774,6 +774,9 @@ sidecar uses that path with `.schema.json` appended.
 For a package entry such as `src/cleat_first/wf/hello.py`, pass the import root
 and dotted module: `cleat build --target python --path src cleat_first.wf.hello`.
 The Python script and stamp command take `--path src --entry cleat_first.wf.hello:wf`.
+For direct `build_wasm.py` calls, the default basename uses the function name
+when schema emission fails or is skipped with `--no-schema` or
+`CLEAT_BUILD_SKIP_SCHEMA=1`.
 
 A file with more than one `@cleat_entry` takes the entry explicitly:
 `cleat build --target python -o out ./workflow.py:place_order`.
