@@ -2,7 +2,7 @@
 # cleat#4712, the burst under load: starts ONE database container for one dialect, runs
 # TestTenantScaleBurstUnderLoad{Postgres,SQLServer} against it, and removes everything it made.
 #
-#   test ! -e "$ULOAD_DISK_MARKER" && make wasmtime-archive      # once per checkout
+#   test ! -e "${ULOAD_DISK_MARKER:?set it to the shared host low-disk marker path}" && make wasmtime-archive      # once per checkout
 #   docs/design/idle-pass-burst-under-load.sh pg|ms <outdir> [ULOAD_<NAME>=value ...]
 #
 # Needs a Docker daemon and a prepared wasmtime library. The shared host's low-disk marker
@@ -25,7 +25,7 @@
 # (ULOAD_TOTAL_LIMIT seconds, default 12600): the test is given only what is left after the cleanup reserve
 # (ULOAD_CLEANUP_LIMIT, default 90) and a 12 s diagnostic reserve, and cleanup never starts a fresh deadline.
 # A TERM or INT only sets a flag while a docker call is in flight, and is acted on when it returns; while the
-# compile or the test runs it stops them. SIGKILL cannot be handled: the label printed at the start finds
+# compile or the test runs it stops the command group, including descendants that stay in it. SIGKILL cannot be handled: the label printed at the start finds
 # anything left behind (`docker ps -a --filter label=cleat4712ul=<run>`).
 #
 # A failed or timed-out `docker create` is AMBIGUOUS (the daemon may still create the object later): no
@@ -37,8 +37,8 @@
 # generated .wasmtime directory, and the blob hash of this script against HEAD's. It is read before the compile,
 # after it and after the run, and every read's exit status is checked: a read that fails is UNMEASURED (exit 2),
 # never an empty fingerprint. The index-flag refusal (assume-unchanged / skip-worktree) runs before and after.
-# Residual: an edit made and reverted entirely inside the compile window is not seen, and the wrapper signals
-# one pid, so a TERM during the compile may leave compiler children running for a short time.
+# Residual: an edit made and reverted entirely inside the compile window is not seen. Descendants
+# that leave the command group are outside the watchdog's coverage.
 #
 # Exit 0 measured and clean; 1 the measurement failed; 2 a precondition could not be established (usage,
 # provenance); 3 cleanup could not be verified or a create was ambiguous (a readiness stop: the run label is
@@ -81,38 +81,148 @@ RUN="$$-$(date +%s)"
 LABEL="cleat4712ul=$RUN"
 NAME="cleat4712ul-$dialect-$RUN"
 PASS="Ul$(date +%s)x$$Aa!"
-rc=0; AMBIG=0; STARTED=0; CUR_P=; INTR=0; GOT_SIG=0
+rc=0; AMBIG=0; STARTED=0; CANCEL=; GOT_SIG=0
 CID=; VNAME=; VOLOK=0; IMGID=
 
-# A signal only sets a flag, except while the compile or the test runs (INTR=1), when it also stops them.
-# shellcheck disable=SC2329 # invoked by trap or by name from the main flow below
-on_sig() { GOT_SIG=1; [ "$INTR" = 1 ] && [ -n "$CUR_P" ] && kill -TERM "$CUR_P" 2>/dev/null; return 0; }
+# A signal only sets a flag except during an interruptible call. Publish the request path
+# before forking so a signal during launch does not need the supervisor's PID.
+# shellcheck disable=SC2329 # invoked by trap
+on_sig() {
+  GOT_SIG=1
+  if [ -n "$CANCEL" ]; then : >"$CANCEL"; fi
+}
 trap on_sig INT TERM
 check_sig() { [ "$GOT_SIG" -eq 1 ] && { echo "interrupted" >&2; rc=1; exit 1; }; return 0; }
 
-# run_bounded [-i] SECS cmd...: TERM at SECS, KILL two seconds later, and the child is JOINED before this
-# returns. The watcher traps TERM and kills its own sleep, so no sleep outlives the call and holds a capture
-# pipe open. Output goes where the caller redirects it. With -i a signal to this script also stops the child.
+PERL_SUPPORT=('-MPOSIX=setpgid,WNOHANG' '-MTime::HiRes=clock_gettime,CLOCK_MONOTONIC,time,sleep')
+if ! perl "${PERL_SUPPORT[@]}" -e 'clock_gettime(CLOCK_MONOTONIC)' >/dev/null 2>&1; then
+  echo "UNMEASURED: Perl with POSIX and a high-resolution monotonic clock is required" >&2
+  rm -rf "$TMP"
+  exit 2
+fi
+
+# Keep the watchdog outside the command group. The command waits for release so that
+# cancellation before registration cannot escape as an untracked exec.
+IFS= read -r -d '' SUPERVISOR <<'PERL'
+use strict;
+use warnings;
+my ($dir, $failed, $secs, $end, @cmd) = @ARGV;
+$SIG{INT} = $SIG{TERM} = $SIG{PIPE} = 'IGNORE';
+sub now { clock_gettime(CLOCK_MONOTONIC) }
+my $start = now();
+my $hard = $start + $end - time();
+$hard = $start + $secs + 2 if $hard > $start + $secs + 2;
+my $cutoff = $hard - 2;
+sub cancelled { -e "$dir/cancel" }
+sub unresolved {
+    open my $flag, '>', $failed or die "cannot record unresolved watchdog: $!";
+    close $flag;
+    warn "UNRESOLVED: command group teardown could not be verified\n";
+    return 125;
+}
+
+sub supervise {
+    return 124 if cancelled() || now() >= $cutoff;
+    pipe(my $ready, my $ack) or return 125;
+    pipe(my $gate, my $release) or return 125;
+    my $pid = fork();
+    return 125 unless defined $pid;
+    if (!$pid) {
+        close $ready;
+        close $release;
+        defined(setpgid(0, 0)) or POSIX::_exit(125);
+        syswrite($ack, "R") == 1 or POSIX::_exit(125);
+        close $ack;
+        my $token;
+        sysread($gate, $token, 1) == 1 && $token eq 'G' && !cancelled()
+            or POSIX::_exit(124);
+        close $gate;
+        $SIG{INT} = $SIG{TERM} = $SIG{PIPE} = 'DEFAULT';
+        { exec { $cmd[0] } @cmd; }
+        warn "cannot exec bounded command: $!\n";
+        POSIX::_exit(126);
+    }
+    close $ack;
+    close $gate;
+    my ($registered, $timed_out, $status, $kill_at, $killed);
+    my $reader = '';
+    vec($reader, fileno($ready), 1) = 1;
+    while (!cancelled() && now() < $cutoff) {
+        my $fds = $reader;
+        next unless select($fds, undef, undef, 0.01) > 0;
+        my $token;
+        $registered = sysread($ready, $token, 1) == 1
+            && $token eq 'R' && getpgrp($pid) == $pid;
+        last;
+    }
+    close $ready;
+    $timed_out = cancelled() || now() >= $cutoff;
+    my $released = $registered && !$timed_out && syswrite($release, 'G') == 1;
+    close $release;
+    # A holder without release cannot have descendants. Kill by PID if its group
+    # was never verified, including when cancelled while it was still setting up.
+    if (!$released) {
+        kill 'KILL', $pid;
+        $killed = 1;
+    }
+    while (1) {
+        if (!defined $status) {
+            my $waited = waitpid($pid, WNOHANG);
+            $status = $? if $waited == $pid;
+            return unresolved() if $waited < 0 && !$!{EINTR};
+        }
+        my $alive = $registered && (kill(0, -$pid) || $!{EPERM});
+        last if defined $status && !$alive;
+        my $now = now();
+        if (!$killed && !defined $kill_at && (cancelled() || $now >= $cutoff || defined $status)) {
+            $timed_out = 1 if cancelled() || $now >= $cutoff;
+            kill 'TERM', -$pid;
+            $kill_at = $now + 1.9;
+            $kill_at = $hard - 0.1 if $kill_at > $hard - 0.1;
+        }
+        if (defined $kill_at && !$killed && $now >= $kill_at) {
+            kill 'KILL', -$pid;
+            $killed = 1;
+        }
+        return unresolved() if $now >= $hard;
+        sleep 0.01;
+    }
+    return 124 if $timed_out;
+    return 125 unless $released;
+    return ($status & 127) ? 128 + ($status & 127) : $status >> 8;
+}
+
+my $result = supervise();
+open my $status, '>', "$dir/status" or die "cannot record bounded status: $!";
+print {$status} "$result\n";
+close $status or die "cannot close bounded status: $!";
+exit $result;
+PERL
+
+# run_bounded [-i] SECS cmd...: collect the supervisor's status even if a trap
+# interrupts wait concurrently with exit. The status file lives until the join.
 run_bounded() {
-  local intr=0 secs r=0
+  local intr=0 secs state p r
   [ "$1" = -i ] && { intr=1; shift; }
   secs=$1; shift
-  "$@" & local p=$!
-  CUR_P=$p; INTR=$intr
-  # A TERM that lands between forking a sleep and recording its pid sets `stop`; the check right after the
-  # assignment then kills that sleep, so none can outlive the call and hold a capture pipe open.
-  ( local sp='' stop=0; trap 'stop=1; [ -n "$sp" ] && kill "$sp" 2>/dev/null' TERM
-    sleep "$secs" & sp=$!; [ $stop -eq 1 ] && kill "$sp" 2>/dev/null; wait "$sp"; [ $stop -eq 1 ] && exit 0; kill -TERM "$p" 2>/dev/null
-    sleep 2 & sp=$!; [ $stop -eq 1 ] && kill "$sp" 2>/dev/null; wait "$sp"; [ $stop -eq 1 ] && exit 0; kill -KILL "$p" 2>/dev/null ) & local w=$!
-  [ "$intr" = 1 ] && [ "$GOT_SIG" -eq 1 ] && kill -TERM "$p" 2>/dev/null
-  # Always collect the status once: bash reaps a child that has already exited, so a `kill -0` guard before the
-  # first wait would skip it and report 0 for a fast failure. Wait again only when the wait itself was
-  # interrupted by a trapped signal (status > 128 with the child still alive).
+  state=$(mktemp -d "$TMP/call.XXXXXX") || return 125
+  if [ "$intr" -eq 1 ]; then
+    CANCEL=$state/cancel
+    [ "$GOT_SIG" -eq 1 ] && : >"$CANCEL"
+  fi
+  perl "${PERL_SUPPORT[@]}" -e "$SUPERVISOR" -- "$state" "$TMP/unresolved-supervisor" "$secs" "$END" "$@" &
+  p=$!
   wait "$p"; r=$?
   while [ "$r" -gt 128 ] && kill -0 "$p" 2>/dev/null; do wait "$p"; r=$?; done
-  CUR_P=; INTR=0
-  kill -TERM "$w" 2>/dev/null; wait "$w" 2>/dev/null
-  return $r
+  CANCEL=
+  if [ -s "$state/status" ]; then
+    read -r r <"$state/status" || r=125
+  else
+    : >"$TMP/unresolved-supervisor"
+    r=125
+  fi
+  rm -rf "$state"
+  return "$r"
 }
 # left WANT: the smaller of WANT and what the absolute deadline still allows after the 2 s kill grace
 left() { local r=$(( END - $(date +%s) - 2 )); [ "$r" -gt "$1" ] && r=$1; echo "$r"; }
@@ -133,14 +243,17 @@ rm_one() { # rm_one ID: -v only for the verified container
 }
 # shellcheck disable=SC2329 # invoked by trap or by name from the main flow below
 cleanup() {
-  [ "$STARTED" -eq 1 ] || { rm -rf "$TMP"; return; } # nothing was created: a precondition failure needs no inventory
-  INTR=0
+  if [ "$STARTED" -ne 1 ]; then
+    [ ! -e "$TMP/unresolved-supervisor" ] || rc=3
+    rm -rf "$TMP"
+    return
+  fi
   local CE=$(( $(date +%s) + CLIM + DIAG )); [ "$CE" -gt "$CEND" ] && CE=$CEND
   END=$(( CE - DIAG ))
   local empty=0 ids id l s unresolved=0
   while [ $(( END - $(date +%s) )) -gt 1 ]; do
     l=$(cap)
-    if [ "$l" -ge 1 ] && ids=$(run_bounded "$l" docker ps -aq --no-trunc --filter "label=$LABEL" 2>/dev/null); then
+    if [ "$l" -ge 1 ] && ids=$(END=$(( END - RMRES )) run_bounded "$l" docker ps -aq --no-trunc --filter "label=$LABEL" 2>/dev/null); then
       if [ -z "$ids" ]; then
         empty=$((empty + 1)); [ "$empty" -ge 2 ] && break
       else
@@ -183,7 +296,7 @@ cleanup() {
   elif [ "$AMBIG" -eq 1 ] || [ -n "$CID" ]; then
     unresolved=1; echo "UNRESOLVED: an anonymous volume of a container of this run may remain (not verified, never removed with -v)" >&2
   fi
-  if [ "$unresolved" -eq 1 ] || [ "$AMBIG" -eq 1 ]; then
+  if [ "$unresolved" -eq 1 ] || [ "$AMBIG" -eq 1 ] || [ -e "$TMP/unresolved-supervisor" ]; then
     local names=""
     END=$CE # the reserved diagnostic window, even when the main deadline is spent
     l=$(left 5); [ "$l" -ge 1 ] && names=$(run_bounded "$l" docker ps -a --filter "label=$LABEL" --format '{{.Names}}' 2>&1 | tr '\n' ',')
@@ -247,10 +360,10 @@ case $dialect in
 esac
 STARTED=1 # from here on a create may have happened or may still happen: cleanup must reconcile
 imgid() { run_bounded "$1" docker image inspect -f '{{.Id}}' "$TAG" 2>/dev/null; }
-need 30; IMGID=$(imgid "$NEED")
+need 30; IMGID=$(imgid "$NEED") || IMGID=
 if ! [[ "$IMGID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   need 600; run_bounded "$NEED" docker pull "$TAG" >/dev/null 2>&1
-  need 30; IMGID=$(imgid "$NEED")
+  need 30; IMGID=$(imgid "$NEED") || IMGID=
 fi
 check_sig
 [[ "$IMGID" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "UNMEASURED: cannot resolve $TAG to an image id" >&2; rc=2; exit 2; }
@@ -296,7 +409,7 @@ if verify_attachment; then VOLOK=1; else
 fi
 need 60; run_bounded "$NEED" docker start "$CID" >/dev/null 2>&1 || { echo "docker start failed" >&2; rc=1; exit 1; }
 check_sig
-need 15; PORT=$(run_bounded "$NEED" docker port "$CID" "$CPORT" 2>/dev/null | head -1 | cut -d: -f2)
+need 15; PORT=$(run_bounded "$NEED" docker port "$CID" "$CPORT" 2>/dev/null | head -1 | cut -d: -f2) || PORT=
 ready=0
 case $dialect in
   pg) for _ in $(seq 60); do l=$(left 15); [ "$l" -ge 1 ] || break; check_sig
@@ -310,15 +423,12 @@ esac
 [ $ready -eq 1 ] || { echo "the database was not ready within the deadline" >&2; rc=1; exit 1; }
 
 # ---- the test: exactly one database DSN, the one for this run's container ----
-# shellcheck disable=SC2329 # invoked by trap or by name from the main flow below
-run_test() {
-  cd "$ROOT/cmd/cleat-worker" || exit 126
-  exec env -u CLEAT_TEST_DB -u CLEAT_TEST_POSTGRES -u CLEAT_TEST_MYSQL -u CLEAT_TEST_MSSQL ${ENV_SETTINGS[@]+"${ENV_SETTINGS[@]}"} \
-    "$DSN_ENV" ULOAD_OUT="$TMP/rows.txt" ULOAD_RUN="${dialect}-$RUN" \
-    "$TMP/t.test" -test.run "^$TESTRUN\$" -test.count=1 -test.v -test.timeout 150m
-}
 TL=$(left 9120); [ "$TL" -ge 60 ] || { echo "UNMEASURED: no deadline left for the test" >&2; rc=2; exit 2; }
-run_bounded -i "$TL" run_test >"$TMP/test.log" 2>&1
+# shellcheck disable=SC2016 # arguments expand in the command child
+run_bounded -i "$TL" sh -c 'cd "$1" || exit 126; shift; exec "$@"' sh "$ROOT/cmd/cleat-worker" \
+  env -u CLEAT_TEST_DB -u CLEAT_TEST_POSTGRES -u CLEAT_TEST_MYSQL -u CLEAT_TEST_MSSQL ${ENV_SETTINGS[@]+"${ENV_SETTINGS[@]}"} \
+  "$DSN_ENV" ULOAD_OUT="$TMP/rows.txt" ULOAD_RUN="${dialect}-$RUN" \
+  "$TMP/t.test" -test.run "^$TESTRUN\$" -test.count=1 -test.v -test.timeout 150m >"$TMP/test.log" 2>&1
 trc=$?
 check_sig
 
