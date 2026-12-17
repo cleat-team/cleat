@@ -295,7 +295,7 @@ type handedOutSet struct {
 
 var handedOut handedOutSet
 
-// record registers ownership with h.mu held.
+// record registers ownership. Callers sharing h between goroutines hold h.mu.
 func (h *handedOutSet) record(name, base string) {
 	if h.names == nil {
 		h.names = map[string]bool{}

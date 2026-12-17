@@ -2,31 +2,91 @@ package engine
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cleat-team/cleat/engine/testutil"
 )
 
-// TestMain reclaims suite databases on success. Failed runs retain them for diagnostics.
 func TestMain(m *testing.M) {
+	os.Exit(runEngineTests(m))
+}
+
+func runEngineTests(m *testing.M) int {
+	release, err := lockEnginePostgresSuite()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer release()
+
 	code := m.Run()
 	if code == 0 {
 		if err := testutil.DropThisRunsSuiteDatabases(); err != nil {
 			fmt.Fprintf(os.Stderr, "drop engine suite databases: %v\n", err)
 		}
 	}
-	os.Exit(code)
+	return code
+}
+
+// The engine exercises cluster-wide tenant roles, lock probes and transaction
+// horizons. Hold a session lock on the maintenance database across the tests
+// and their cleanup so engine binaries using different base databases still
+// contend on the same lock. Keep this key distinct from the migration lock.
+func lockEnginePostgresSuite() (func(), error) {
+	const lockID = 0x4274_0001
+	base := testutil.PostgresTestDSN()
+	if !postgresConfiguredForTest() {
+		// Database-free runs can proceed when the default server is absent.
+		probe, err := sql.Open("postgres", base)
+		if err != nil {
+			return nil, fmt.Errorf("open default PostgreSQL test database: %w", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = probe.PingContext(ctx)
+		cancel()
+		_ = probe.Close()
+		if err != nil {
+			return func() {}, nil
+		}
+	}
+
+	maintenance, err := url.Parse(base)
+	if err != nil {
+		return nil, fmt.Errorf("parse PostgreSQL test DSN for engine suite lock")
+	}
+	maintenance.Path = "/postgres"
+	maintenance.RawPath = ""
+	query := maintenance.Query()
+	query.Del("dbname")
+	maintenance.RawQuery = query.Encode()
+	db, err := sql.Open("postgres", maintenance.String())
+	if err != nil {
+		return nil, fmt.Errorf("open PostgreSQL maintenance database for engine suite lock")
+	}
+	db.SetMaxOpenConns(1)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("acquire PostgreSQL engine suite lock on %s: %w", maintenance.Host, err)
+	}
+	return func() { _ = db.Close() }, nil
 }
 
 func TestScratchObjectNamesAreDistinctAndFitPostgres(t *testing.T) {
