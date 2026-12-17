@@ -808,12 +808,12 @@ func fillQuotaWireSlots(op *apiOperation) {
 			"ETag":          map[string]any{"description": "Opaque strong revision tag.", "schema": map[string]any{"type": "string"}},
 			"Cache-Control": map[string]any{"schema": map[string]any{"type": "string", "const": "no-store"}},
 		}),
-		"400": statusOnlyResponse("Invalid UUID or request body."),
-		"403": statusOnlyResponse("Operator scope or credential refused."),
-		"404": statusOnlyResponse("Tenant or quota not found."),
-		"500": statusOnlyResponse("The quota store failed."),
-		"501": statusOnlyResponse("The quota capability is unavailable."),
-		"503": statusOnlyResponse("The quota store is temporarily unavailable."),
+		"400": jsonBodyResponse("Invalid UUID or request body.", refSchema("Error"), nil),
+		"403": jsonBodyResponse("Operator scope or credential refused.", refSchema("Error"), nil),
+		"404": jsonBodyResponse("Tenant or quota not found.", refSchema("Error"), nil),
+		"500": jsonBodyResponse("The quota store failed.", refSchema("Error"), nil),
+		"501": jsonBodyResponse("The quota capability is unavailable.", refSchema("Error"), nil),
+		"503": jsonBodyResponse("The quota store is temporarily unavailable.", refSchema("Error"), nil),
 	}
 	if op.method == "PUT" {
 		op.parameters = []apiParameter{
@@ -825,8 +825,8 @@ func fillQuotaWireSlots(op *apiOperation) {
 			"description": "Supply If-None-Match: * to create or one strong If-Match tag to replace.",
 			"content":     map[string]any{"application/json": map[string]any{"schema": schema}},
 		}
-		op.responses["412"] = statusOnlyResponse("The quota precondition failed.")
-		op.responses["413"] = statusOnlyResponse("The body exceeds --max-body-size.")
-		op.responses["428"] = statusOnlyResponse("A supported quota precondition is required.")
+		op.responses["412"] = jsonBodyResponse("The quota precondition failed.", refSchema("Error"), nil)
+		op.responses["413"] = jsonBodyResponse("The body exceeds --max-body-size.", refSchema("Error"), nil)
+		op.responses["428"] = jsonBodyResponse("A supported quota precondition is required.", refSchema("Error"), nil)
 	}
 }

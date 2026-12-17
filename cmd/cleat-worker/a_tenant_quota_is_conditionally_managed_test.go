@@ -488,6 +488,19 @@ func TestQuotaOpenAPIAndPathBoundaries(t *testing.T) {
 				t.Errorf("quota %s response OpenAPI lacks %s: %s", method, fragment, raw)
 			}
 		}
+		refusals := []string{"400", "403", "404", "500", "501", "503"}
+		if method == "put" {
+			refusals = append(refusals, "412", "413", "428")
+		}
+		for _, code := range refusals {
+			body, err := json.Marshal(responses[code])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(body), `"$ref":"#/components/schemas/Error"`) || strings.Contains(string(body), "StatusReplyWire") {
+				t.Errorf("quota %s refusal %s does not document the Error body: %s", method, code, body)
+			}
+		}
 		if method == "put" {
 			params, ok := op["parameters"].([]map[string]any)
 			if !ok || len(params) != 2 {
