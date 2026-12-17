@@ -123,7 +123,7 @@ make permanent whichever one was live, possibly one nobody holds. A confirm of a
 
 To replay the create, use the same creator principal, tenant ID, name, and org. When the tenant has
 **no live confirmed key**, the replay returns `200` with the tenant and a **fresh provisional key** and
-revokes earlier provisional keys. A live key is enabled and unexpired. This works after a lost response
+revokes earlier provisional keys. A live key is neither disabled nor expired. This works after a lost response
 or a crash before storing the key, and when all previously confirmed keys are disabled or expired.
 If any confirmed key is still live, the replay returns `200` with the tenant and **no key**.
 Successful replays are audited on the tenant's chain. The worker's `admin: provision tenant` log

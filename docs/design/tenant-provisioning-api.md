@@ -194,7 +194,8 @@ lists a tenant's keys (`--list`, `:102`).
 
 **Lost key recovery.** If the app's record is gone or holds a key the server no longer accepts, and the tenant
 still has a live confirmed key, `EnsureAndConfirm` returns `ErrTenantKeyLost` carrying the key ids the record
-names (Q3). D-B accepted creator replay for recovery when the tenant has no live confirmed key.
+names (Q3). A replay in that state returns the tenant alone. Creator replay can recover a tenant with no
+live confirmed key (D-B).
 - **The admin [`recovery-key` route](../operations/admin-api.md#recovering-a-tenant-that-has-locked-itself-out)**
   requires admin scope and mints a 15-minute provisional key. The published procedure uses the recovery
   key to `POST /api/keys` for a permanent key, then deletes the recovery key. backendkit implements that procedure as
@@ -222,8 +223,8 @@ names (Q3). D-B accepted creator replay for recovery when the tenant has no live
   id>` (Q3), which the listing shows.
 - **The creator's replay.** The owner accepted this recovery path on 2026-12-17 (D-B). A matching replay by
   the creator issues a fresh provisional key whenever the tenant holds no live confirmed key
-  (`auth/tenant_provision.go:434-490`; a live key is enabled and unexpired, `:147`/`:166`).
-  The replay is audited on the tenant's chain, and the worker's `admin: provision tenant` log records
+  (`auth/tenant_provision.go:434-490`; a live key is neither disabled nor expired, `:147`/`:166`).
+  A successful replay is audited on the tenant's chain, and the worker's `admin: provision tenant` log records
   `outcome=replayed` and `key_issued=true` when it issues a key (`cmd/cleat-worker/api_admin_provision.go:230-234`).
   `EnsureAndConfirm` handles a replay that returns a key by replacing the record (Q3 step 1).
 
