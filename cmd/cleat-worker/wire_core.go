@@ -757,6 +757,12 @@ func applyConstructedCoreSlots() {
 		}
 	}
 
+	for _, op := range adminTenantsSubtreeRoute.ops {
+		if op.template == adminQuotaTemplate {
+			fillQuotaWireSlots(op)
+		}
+	}
+
 	// Tenant lifecycle operations.
 	fill(adminTenantsSubtreeRoute, "POST", "/api/admin/tenants/{tenant}/confirm", map[string]any{
 		"2XX": jsonBodyResponse("The provisional key was made permanent.",
@@ -798,4 +804,43 @@ func applyConstructedCoreSlots() {
 		"2XX": jsonBodyResponse("The tenant was dropped, and here is where its audit chains ended.",
 			refSchema("DropTenantReplyWire"), nil),
 	}, nil)
+}
+
+func fillQuotaWireSlots(op *apiOperation) {
+	schema := map[string]any{
+		"type":                 "object",
+		"required":             []string{"limit_count", "window_seconds", "enforce"},
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"limit_count":    map[string]any{"type": "integer", "format": "int64", "minimum": 1, "maximum": int64(1<<63 - 1)},
+			"window_seconds": map[string]any{"type": "integer", "format": "int32", "minimum": 1, "maximum": 1<<31 - 1},
+			"enforce":        map[string]any{"type": "boolean"},
+		},
+	}
+	op.responses = map[string]any{
+		"2XX": jsonBodyResponse("The current quota.", schema, map[string]any{
+			"ETag":          map[string]any{"description": "Opaque strong revision tag.", "schema": map[string]any{"type": "string"}},
+			"Cache-Control": map[string]any{"schema": map[string]any{"type": "string", "const": "no-store"}},
+		}),
+		"400": jsonBodyResponse("Invalid UUID or request body.", refSchema("Error"), nil),
+		"403": jsonBodyResponse("Operator scope or credential refused.", refSchema("Error"), nil),
+		"404": jsonBodyResponse("Tenant or quota not found.", refSchema("Error"), nil),
+		"500": jsonBodyResponse("The quota store failed.", refSchema("Error"), nil),
+		"501": jsonBodyResponse("The quota capability is unavailable.", refSchema("Error"), nil),
+		"503": jsonBodyResponse("The quota store is temporarily unavailable.", refSchema("Error"), nil),
+	}
+	if op.method == "PUT" {
+		op.parameters = []apiParameter{
+			{name: "If-None-Match", in: "header", typ: "string"},
+			{name: "If-Match", in: "header", typ: "string"},
+		}
+		op.requestBody = map[string]any{
+			"required":    true,
+			"description": "Supply If-None-Match: * to create or one strong If-Match tag to replace.",
+			"content":     map[string]any{"application/json": map[string]any{"schema": schema}},
+		}
+		op.responses["412"] = jsonBodyResponse("The quota precondition failed.", refSchema("Error"), nil)
+		op.responses["413"] = jsonBodyResponse("The body exceeds --max-body-size.", refSchema("Error"), nil)
+		op.responses["428"] = jsonBodyResponse("A supported quota precondition is required.", refSchema("Error"), nil)
+	}
 }

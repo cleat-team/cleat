@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/cleat-team/cleat/internal/quotaversion"
 )
 
 // defaultQuotaResource is the only resource plugins/tenantquota meters today
@@ -273,7 +275,7 @@ func readQuota(ctx context.Context, exec quotaExecer, d dialect, tenantID, resou
 // now is computed ONCE, here, and bound as a parameter -- see quotaInsertSQL's
 // doc comment for why this does not delegate to SQL-side now().
 func writeQuota(ctx context.Context, exec quotaExecer, d dialect, tenantID, resource string, current quotaRow, next quotaRow) error {
-	now := time.Now().UTC()
+	now := quotaversion.Next(time.Now(), current.updatedAt)
 	if !current.existed {
 		stmt, stmtArgs, err := d.rebindArgs(quotaInsertSQL, tenantID, resource, next.limitCount, next.windowSeconds, next.enforce, now, now)
 		if err != nil {

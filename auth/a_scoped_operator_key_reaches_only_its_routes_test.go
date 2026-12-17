@@ -22,6 +22,7 @@ func TestAScopedOperatorKeyReachesOnlyTheRoutesItsScopeNames(t *testing.T) {
 	confirm := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7/confirm"
 	suspend := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7/suspend"
 	dropPlan := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7/drop-plan"
+	quota := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7/quotas/workflow_starts"
 	resume := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7/resume"
 	bare := "/api/admin/tenants/8d264f39-9c52-4623-aa1d-258c7bcc34d7"
 	checked := bare + "/drop-checked"
@@ -56,6 +57,39 @@ func TestAScopedOperatorKeyReachesOnlyTheRoutesItsScopeNames(t *testing.T) {
 		{"provision, drop-checked with DELETE", ScopeProvision, http.MethodDelete, checked, 403},
 		{"provision, drop-checked with a tail", ScopeProvision, http.MethodPost, checked + "/x", 403},
 		{"provision, drop-checked with uppercase ID", ScopeProvision, http.MethodPost, "/api/admin/tenants/8D264F39-9C52-4623-AA1D-258C7BCC34D7/drop-checked", 403},
+		{"provision, quota Get canonical", ScopeProvision, http.MethodGet, quota, 200},
+		{"provision, quota Get upper tenant", ScopeProvision, http.MethodGet, strings.Replace(quota, "8d264f39", "8D264F39", 1), 403},
+		{"provision, quota Get encoded tenant", ScopeProvision, http.MethodGet, strings.Replace(quota, "8d264f39", "%38d264f39", 1), 403},
+		{"provision, quota Get empty tenant", ScopeProvision, http.MethodGet, strings.Replace(quota, "8d264f39-9c52-4623-aa1d-258c7bcc34d7", "", 1), 403},
+		{"provision, quota Get tenant name", ScopeProvision, http.MethodGet, strings.Replace(quota, "8d264f39-9c52-4623-aa1d-258c7bcc34d7", "acme", 1), 403},
+		{"provision, quota Get encoded resource", ScopeProvision, http.MethodGet, strings.Replace(quota, "workflow", "%77orkflow", 1), 403},
+		{"provision, quota Get upper resource", ScopeProvision, http.MethodGet, strings.Replace(quota, "workflow", "Workflow", 1), 403},
+		{"provision, quota Get upper resource suffix", ScopeProvision, http.MethodGet, quota + "X", 403},
+		{"provision, quota Get empty resource", ScopeProvision, http.MethodGet, strings.TrimSuffix(quota, "workflow_starts"), 403},
+		{"provision, quota Get trailing slash", ScopeProvision, http.MethodGet, quota + "/", 403},
+		{"provision, quota Get wrong tail", ScopeProvision, http.MethodGet, quota + "/x", 403},
+		{"provision, quota Put canonical", ScopeProvision, http.MethodPut, quota, 200},
+		{"provision, quota Put upper tenant", ScopeProvision, http.MethodPut, strings.Replace(quota, "8d264f39", "8D264F39", 1), 403},
+		{"provision, quota Put encoded tenant", ScopeProvision, http.MethodPut, strings.Replace(quota, "8d264f39", "%38d264f39", 1), 403},
+		{"provision, quota Put empty tenant", ScopeProvision, http.MethodPut, strings.Replace(quota, "8d264f39-9c52-4623-aa1d-258c7bcc34d7", "", 1), 403},
+		{"provision, quota Put tenant name", ScopeProvision, http.MethodPut, strings.Replace(quota, "8d264f39-9c52-4623-aa1d-258c7bcc34d7", "acme", 1), 403},
+		{"provision, quota Put encoded resource", ScopeProvision, http.MethodPut, strings.Replace(quota, "workflow", "%77orkflow", 1), 403},
+		{"provision, quota Put upper resource", ScopeProvision, http.MethodPut, strings.Replace(quota, "workflow", "Workflow", 1), 403},
+		{"provision, quota Put upper resource suffix", ScopeProvision, http.MethodPut, quota + "X", 403},
+		{"provision, quota Put empty resource", ScopeProvision, http.MethodPut, strings.TrimSuffix(quota, "workflow_starts"), 403},
+		{"provision, quota Put trailing slash", ScopeProvision, http.MethodPut, quota + "/", 403},
+		{"provision, quota Put wrong tail", ScopeProvision, http.MethodPut, quota + "/x", 403},
+		{"provision, quota wrong method", ScopeProvision, http.MethodPost, quota, 403},
+		{"provision, quota Get one-character resource", ScopeProvision, http.MethodGet, strings.TrimSuffix(quota, "workflow_starts") + "0", 200},
+		{"provision, quota Get longest resource", ScopeProvision, http.MethodGet, strings.TrimSuffix(quota, "workflow_starts") + strings.Repeat("a", 255), 200},
+		{"provision, quota Get resource too long", ScopeProvision, http.MethodGet, strings.TrimSuffix(quota, "workflow_starts") + strings.Repeat("a", 256), 403},
+		{"provision, quota Get punctuation at start", ScopeProvision, http.MethodGet, strings.TrimSuffix(quota, "workflow_starts") + "_workflow", 403},
+		{"provision, quota Get punctuation at end", ScopeProvision, http.MethodGet, strings.TrimSuffix(quota, "workflow_starts") + "workflow-", 403},
+		{"provision, quota Put one-character resource", ScopeProvision, http.MethodPut, strings.TrimSuffix(quota, "workflow_starts") + "0", 200},
+		{"provision, quota Put longest resource", ScopeProvision, http.MethodPut, strings.TrimSuffix(quota, "workflow_starts") + strings.Repeat("a", 255), 200},
+		{"provision, quota Put resource too long", ScopeProvision, http.MethodPut, strings.TrimSuffix(quota, "workflow_starts") + strings.Repeat("a", 256), 403},
+		{"provision, quota Put punctuation at start", ScopeProvision, http.MethodPut, strings.TrimSuffix(quota, "workflow_starts") + "_workflow", 403},
+		{"provision, quota Put punctuation at end", ScopeProvision, http.MethodPut, strings.TrimSuffix(quota, "workflow_starts") + "workflow-", 403},
 		// ...but NOT resume: a provisioner that could clear the flag could lift a suspension an operator made.
 		{"provision, resume", ScopeProvision, http.MethodPost, resume, 403},
 

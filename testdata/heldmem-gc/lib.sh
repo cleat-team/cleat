@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Sourced by build-guest.sh and run.sh (cleat#4440). One copy of each safety rule: the disk gate, the one-container refusal, the disk watch.
 # NAME_PREFIX is the only container-name prefix this task may use; nothing here ever touches a container whose name does not start with it.
-NAME_PREFIX=cleat-cleat-4440-csharp-gc-options-measurement
-HM_DIR="${TMPDIR:-/tmp}/hmgc"
+HM_PLATFORM="${HM_PLATFORM:-linux/arm64}"
+case "$HM_PLATFORM" in
+  linux/arm64|linux/amd64) ;;
+  *) echo "Unsupported platform $HM_PLATFORM" >&2; exit 2 ;;
+esac
+NAME_PREFIX="cleat-heldmem-4440-${CLEW_SESSION:?set CLEW_SESSION}-${HM_PLATFORM##*/}"
+: "${HM_DIR:?set HM_DIR to a session scratch directory}"
+HM_RAW="${HM_RAW:-$HM_DIR/raw.jsonl}"
 HM_DF_PATH="${HM_DF_PATH:-/System/Volumes/Data}"
-mkdir -p "$HM_DIR/wasm"
+mkdir -p "$HM_DIR/wasm" || exit 2
 
 hm_avail_kib() { df -k "$HM_DF_PATH" | awk 'NR==2{print $4}'; }
 

@@ -139,15 +139,18 @@ ARE DELIBERATE, NOT OVERSIGHTS:
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import importlib.util
 import inspect
 import json
+import os
 import sys
 import typing
 from collections.abc import Callable
 from typing import Any
 
+from ._build_entry import resolve_package_entry
 from .entry import _classify_entry_params
 
 
@@ -404,17 +407,27 @@ def _find_entry(module, func_name: str) -> tuple[str, Callable, str | None]:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print(
-            "Usage: python -m cleat_sdk.jsonschema_emitter <file.py> <func_name>",
-            file=sys.stderr,
-        )
-        return 2
-
-    filepath, func_name = sys.argv[1], sys.argv[2]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("filepath")
+    parser.add_argument("func_name")
+    parser.add_argument("--path")
+    parser.add_argument("--module")
+    args = parser.parse_args()
+    filepath, func_name = args.filepath, args.func_name
+    if (args.path is None) != (args.module is None):
+        parser.error("--path and --module must be used together")
 
     try:
-        module = _load_module(filepath)
+        if args.module is not None:
+            root, source = resolve_package_entry(args.module, args.path)
+            sys.path.insert(0, root)
+            module = importlib.import_module(args.module)
+            origin = getattr(module, "__file__", None)
+            if origin is None or os.path.realpath(origin) != source or os.path.realpath(filepath) != source:
+                raise ImportError(f"{args.module!r} did not resolve to {filepath}")
+        else:
+            sys.path.insert(0, os.path.dirname(os.path.realpath(filepath)))
+            module = _load_module(filepath)
     # Deliberate: importing arbitrary user code can raise anything --
     # a SyntaxError, a missing dependency's ImportError, a module-level
     # assertion. All of them mean "cannot emit a schema", reported the same

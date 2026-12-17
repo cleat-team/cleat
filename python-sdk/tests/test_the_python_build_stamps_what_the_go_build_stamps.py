@@ -299,3 +299,18 @@ def test_an_entry_the_walk_skips_is_an_error(tmp_path, monkeypatch):
 def test_a_colonless_entry_is_an_error():
     with pytest.raises(SystemExit, match=r"Expected 'file\.py:func_name'"):
         build.split_entry("workflow.py")
+
+
+def test_package_digest_tracks_root_and_root_relative_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "toolchain", lambda _: build.Toolchain("0.7.1", "3.12.0", "0.25.1"))
+    left = tmp_path / "a" / "hello.py"
+    right = tmp_path / "b" / "hello.py"
+    sibling = tmp_path / "shared.py"
+    for path in (left, right, sibling):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("answer = 1\n")
+    left_digest = build.compute_digest(str(left), "wf", "", None, str(tmp_path))
+    right_digest = build.compute_digest(str(right), "wf", "", None, str(tmp_path))
+    assert left_digest != right_digest
+    sibling.write_text("answer = 2\n")
+    assert build.compute_digest(str(left), "wf", "", None, str(tmp_path)) != left_digest

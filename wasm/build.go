@@ -620,6 +620,15 @@ func AbsoluteEntryPath(entry string) string {
 // package installed for the python3 on PATH, which ships the script and the WIT
 // beside it (python-sdk/setup.py).
 func BuildPythonWasmWithRuntime(entry, output, targetRuntime string, verbose bool) error {
+	return buildPythonWasm(entry, output, targetRuntime, "", verbose, false, nil)
+}
+
+// BuildPythonWasmForCLI compiles with CLI-managed schema output and stamp inputs.
+func BuildPythonWasmForCLI(entry, output, targetRuntime, packageRoot string, stampEnv map[string]string) error {
+	return buildPythonWasm(entry, output, targetRuntime, packageRoot, false, true, stampEnv)
+}
+
+func buildPythonWasm(entry, output, targetRuntime, packageRoot string, verbose, cliSchema bool, stampEnv map[string]string) error {
 	buildScript, workDir, err := findPythonBuildScript()
 	if err != nil {
 		return err
@@ -641,7 +650,13 @@ func BuildPythonWasmWithRuntime(entry, output, targetRuntime string, verbose boo
 	// next to the cmd.Dir that causes it: the script is entitled to assume its
 	// own working directory, and the caller is the one changing it.
 	//
-	args := []string{buildScript, "--entry", AbsoluteEntryPath(entry), "--output", output}
+	if packageRoot == "" {
+		entry = AbsoluteEntryPath(entry)
+	}
+	args := []string{buildScript, "--entry", entry, "--output", output}
+	if packageRoot != "" {
+		args = append(args, "--path", packageRoot)
+	}
 	if verbose {
 		args = append(args, "--verbose")
 	}
@@ -654,6 +669,14 @@ func BuildPythonWasmWithRuntime(entry, output, targetRuntime string, verbose boo
 	cmd.Stderr = os.Stderr
 	cmd.Dir = workDir
 
+	if cliSchema {
+		// An older installed SDK can still compile a file entry. It ignores
+		// this environment variable and would reject a new command-line flag.
+		cmd.Env = append(cmd.Environ(), "CLEAT_BUILD_SKIP_SCHEMA=1")
+		for key, value := range stampEnv {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
 	return cmd.Run()
 }
 

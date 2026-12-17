@@ -41,6 +41,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ._build_entry import resolve_package_entry
+
 # The first line of the hashed text, so a future format change can never compare a
 # new digest against an old one. Mirrors cmd/cleat/build_python.go's
 # pythonSourceDigestVersion.
@@ -109,7 +111,7 @@ def stamp_script() -> tuple[Path, Path | None]:
     raise SystemExit(2)
 
 
-def entry_point_schema(py_file: str, func_name: str) -> tuple[str, bytes]:
+def entry_point_schema(py_file: str, func_name: str, root: str = "", module: str = "") -> tuple[str, bytes]:
     """The entry point's logical name and the emitter's verbatim stdout.
 
     Mirrors computePythonEntryPointSchema (cmd/cleat/build_python.go): shell out to
@@ -121,8 +123,11 @@ def entry_point_schema(py_file: str, func_name: str) -> tuple[str, bytes]:
     # Last entry wins in the child's environment, which is how the Go CLI installs
     # its own PYTHONPATH (computePythonEntryPointSchema appends it to os.Environ).
     env["PYTHONPATH"] = str(import_root())
+    argv = [sys.executable, "-m", "cleat_sdk.jsonschema_emitter", py_file, func_name]
+    if root:
+        argv.extend(["--path", root, "--module", module])
     result = subprocess.run(
-        [sys.executable, "-m", "cleat_sdk.jsonschema_emitter", py_file, func_name],
+        argv,
         capture_output=True,
         env=env,
         timeout=CHILD_TIMEOUT,
@@ -179,7 +184,7 @@ def stamp_env(name: str, version: int, entry_points: str, channel: str) -> dict[
     return env
 
 
-def stamp_metadata(wasm_path: str, env, source: str = "") -> None:
+def stamp_metadata(wasm_path: str, env, source: str = "", source_root: str = "") -> None:
     """Run stamp_metadata.py in place, with ``env`` winning over the caller's.
 
     ``env`` must beat ``os.environ``: an exported CLEAT_CHILD_BINDING_POLICY has to
@@ -201,6 +206,8 @@ def stamp_metadata(wasm_path: str, env, source: str = "") -> None:
     if source:
         # cleat#4526: the entry file, whose plugin calls the stamp reads.
         argv.extend(["--source", source])
+    if source_root:
+        argv.extend(["--source-root", source_root])
     result = subprocess.run(
         argv,
         capture_output=True,
@@ -441,16 +448,16 @@ def split_entry(entry: str) -> tuple[str, str]:
     return file_path, func_name
 
 
-def compute_digest(raw_file: str, func_name: str, runtime: str, sdk_root: Path | None) -> str:
+def compute_digest(raw_file: str, func_name: str, runtime: str, sdk_root: Path | None, source_root: str = "") -> str:
     """Compute the source digest, mirroring pythonBuildDigest's checks and order.
 
     The entry file must be one of the scanned files: a dot-prefixed entry, an entry
     inside a skipped directory, or a symlink whose resolved target is not ``*.py``
     would otherwise produce a digest over a tree that omits the workflow's own
-    source -- silently. The scan root is the RESOLVED entry's parent, as in Go.
+    source. The scan starts at the package root or the resolved entry's parent.
     """
     entry = Path(os.path.abspath(raw_file)).resolve()
-    files, root = source_files(str(entry.parent))
+    files, root = source_files(source_root or str(entry.parent))
     rel = entry.relative_to(root).as_posix()
     if rel not in files:
         raise SystemExit(
@@ -458,7 +465,7 @@ def compute_digest(raw_file: str, func_name: str, runtime: str, sdk_root: Path |
             f"{root}, so the digest would omit the workflow's own source"
         )
     tc = toolchain(sdk_root)
-    return source_digest(digest_entry_base(raw_file), func_name, runtime, tc, files)
+    return source_digest(rel if source_root else digest_entry_base(raw_file), func_name, runtime, tc, files)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -471,7 +478,8 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--wasm", required=True, help="the compiled module, stamped IN PLACE")
-    parser.add_argument("--entry", required=True, help="entry point in 'file.py:func_name' format")
+    parser.add_argument("--entry", required=True, help="file.py:func_name or pkg.module:func_name with --path")
+    parser.add_argument("--path", help="Python package import root")
     parser.add_argument(
         "--name", default=None, help="workflow name (default: FUNC with '-' replaced by '_')"
     )
@@ -497,7 +505,12 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns 0 on success, 1 on a real failure, 2 when it could not run."""
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        source_root, package_source = resolve_package_entry(args.entry, args.path)
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.error(str(exc))
     # Resolve the stamp script first: if it is absent nothing below can succeed, and
     # the exit status has to say that this is the environment, not the module.
     script, sdk_root = stamp_script()
@@ -505,6 +518,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(f"  Using stamp script: {script}\n")
 
     raw_file, func_name = split_entry(args.entry)
+    module = raw_file if source_root else ""
+    raw_file = package_source or raw_file
     entry_abs = os.path.abspath(raw_file)
     name = args.name if args.name is not None else func_name.replace("-", "_")
 
@@ -513,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     entry_points = ""
     schema_bytes = None
     try:
-        entry_points, schema_bytes = entry_point_schema(entry_abs, func_name)
+        entry_points, schema_bytes = entry_point_schema(entry_abs, func_name, source_root, module)
     except Exception as exc:  # noqa: BLE001 - non-fatal by design, like the CLI
         sys.stderr.write(f"  Warning: could not compute an entry point schema (non-fatal): {exc}\n")
 
@@ -524,13 +539,13 @@ def main(argv: list[str] | None = None) -> int:
     # is non-fatal: an unstamped artifact behaves as every build did before cleat#4545.
     digest = None
     try:
-        digest = compute_digest(raw_file, func_name, args.runtime, sdk_root)
+        digest = compute_digest(raw_file, func_name, args.runtime, sdk_root, source_root)
     except SystemExit as exc:
         sys.stderr.write(f"  Warning: not stamping a source digest (non-fatal): {exc}\n")
     except Exception as exc:  # noqa: BLE001 - non-fatal by design, like the CLI
         sys.stderr.write(f"  Warning: not stamping a source digest (non-fatal): {exc}\n")
 
-    stamp_metadata(args.wasm, env, entry_abs)
+    stamp_metadata(args.wasm, env, entry_abs, source_root)
 
     if digest is not None:
         wasm_path = Path(args.wasm)

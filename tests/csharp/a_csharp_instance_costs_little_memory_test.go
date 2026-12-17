@@ -3,6 +3,7 @@
 package csharp
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,9 +11,9 @@ import (
 	"github.com/cleat-team/cleat/engine"
 )
 
-// A C# workflow instance costs about 17 MiB, not 49 (cleat#4378). These two tests pin that (the second is in a_csharp_instance_costs_little_memory_linux_test.go, which only Linux builds: it reads /proc), because the cost is set by ONE line in
-// packages/cleat-csharp/build/Cleat.Sdk.props that a toolchain bump or a tidy-up could drop with no other test noticing: every conformance
-// case passes whatever the GC segment size is.
+// The startup cap and the Linux /proc test pin the idle cost set by the 8 MiB GC segment size (cleat#4378).
+// The runtime configuration test pins the GC conservation setting that reduces memory after churn (cleat#4440).
+// Both settings come from packages/cleat-csharp/build/Cleat.Sdk.props.
 //
 // WHY THE SETTING MATTERS. A NativeAOT-LLVM guest on WASI starts a workstation GC with three 16 MiB segments and the WASI layer writes every
 // byte it reserves (posix_memalign then memset(0)), so an empty workflow occupied 48.7 MiB of private memory per instance. GCSegmentSize=8 MiB
@@ -56,5 +57,21 @@ func TestCSharpAnInstanceStartsUnderASmallMemoryCap(t *testing.T) {
 	}
 	if !strings.Contains(res.Result, `"echo"`) {
 		t.Errorf("the entry ran but returned %q, not the smoke result, so it did not run the guest it was meant to", res.Result)
+	}
+}
+
+func TestCSharpTheSDKEnablesGCMemoryConservation(t *testing.T) {
+	res := runComponentEntry(t, conformanceComponent(t), "gc_conserve_memory", entryRun{
+		WorkflowID: "wf-gc-conserve-memory", Input: `{}`,
+	})
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	var config struct{ Value *int }
+	if err := json.Unmarshal([]byte(res.Result), &config); err != nil {
+		t.Fatalf("decode effective GC configuration %q: %v", res.Result, err)
+	}
+	if config.Value == nil || *config.Value != 9 {
+		t.Fatalf("the effective GCConserveMem must be 9 by default, got %s", res.Result)
 	}
 }

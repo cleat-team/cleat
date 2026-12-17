@@ -15,6 +15,8 @@ package main
 import (
 	"net/http"
 	"strconv"
+
+	"github.com/cleat-team/cleat/auth"
 )
 
 var livezRoute = &apiRoute{
@@ -603,6 +605,23 @@ func tenantTailOperation(method, template, example, tail, handlerName, summary s
 	return op
 }
 
+const adminQuotaTemplate = "/api/admin/tenants/{tenant}/quotas/{resource}"
+
+func tenantQuotaOperation(method, summary string) *apiOperation {
+	match := matchRoute(method, "quotas", "")
+	return &apiOperation{
+		method: method, template: adminQuotaTemplate,
+		examplePath: "/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/quotas/workflow_starts",
+		handlerName: "handleAdminQuota", auth: authOperator, admin: true,
+		stage: stageTenantTail, tags: []string{"admin"}, summary: summary,
+		match: func(method string, parts []string) ([]string, bool) {
+			args, ok := match(method, parts)
+			return args, ok && auth.ValidQuotaResource(args[0])
+		},
+		serve: func(s *apiServer, c *routeCall) { s.handleAdminQuota(c.w, c.r, c.args[0], c.args[1]) },
+	}
+}
+
 // adminInstanceOperations builds the four instance operations both admin route
 // families share. prefix is the family's documented path stem, so the two
 // routes' templates are distinct (and the operations are distinct entries).
@@ -670,6 +689,8 @@ var adminTenantsSubtreeRoute = &apiRoute{
 	handlerName: "handleAdminRoutesForTenant",
 	gate:        gateAdminAPIOnly,
 	ops: append([]*apiOperation{
+		tenantQuotaOperation(http.MethodGet, "Read a tenant quota"),
+		tenantQuotaOperation(http.MethodPut, "Conditionally create or replace a tenant quota"),
 		tenantTailOperation(http.MethodPost, "/api/admin/tenants/{tenant}/confirm",
 			"/api/admin/tenants/00000000-0000-4000-8000-0000000000aa/confirm", "confirm",
 			"handleConfirmProvisionedTenant", "Confirm a provisioned tenant",

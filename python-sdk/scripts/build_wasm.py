@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # The componentize-py version CI tests and the standard-library findings in python-sdk/README.md were measured on (cleat#4355). It is
@@ -415,6 +416,8 @@ def run_componentize_py(
     sdk_root: Path,
     verbose: bool = False,
     allow_unmeasured: bool = False,
+    package_root: str = "",
+    module: str = "",
 ) -> bool:
     """Run componentize-py to compile the workflow to WASM.
 
@@ -442,8 +445,8 @@ def run_componentize_py(
         print(f"Install with: pip install componentize-py=={PINNED_COMPONENTIZE_PY}", file=sys.stderr)
         return False
 
-    entry_dir = Path(entry_file).resolve().parent
-    entry_name = Path(entry_file).stem
+    entry_dir = Path(package_root) if package_root else Path(entry_file).resolve().parent
+    entry_name = module or Path(entry_file).stem
 
     # Build the componentize-py command.
     # componentize-py 0.13+ moved --wit/--world to top-level flags (-d/-w)
@@ -530,12 +533,14 @@ def main():
     parser.add_argument(
         "--entry", "-e",
         required=True,
-        help="Entry point in 'file.py:func_name' format",
+        help="file.py:func_name or pkg.module:func_name with --path",
     )
+    parser.add_argument("--path", help="Python package import root")
+    parser.add_argument("--no-schema", action="store_true", help="skip schema emission and default to the function name for the WASM basename")
     parser.add_argument(
         "--output", "-o",
         default=None,
-        help="Output .wasm file path (default: <func_name>.wasm)",
+        help="Output .wasm file path (default: <entry-point-name>.wasm)",
     )
     parser.add_argument(
         "--verbose", "-v",
@@ -631,15 +636,19 @@ def main():
 
     args = parser.parse_args()
 
-    try:
-        entry_file, func_name = parse_entry(args.entry)
-    except ValueError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-
     layout = SdkLayout()
     atexit.register(layout.close)
     wit_dir = layout.wit_dir
+    sys.path.insert(0, str(layout.python_path))
+    from cleat_sdk._build_entry import artifact_basename, resolve_package_entry
+
+    try:
+        package_root, package_source = resolve_package_entry(args.entry, args.path)
+        entry_file, func_name = parse_entry(args.entry)
+        module = entry_file if package_root else ""
+        entry_file = package_source or entry_file
+    except (OSError, ValueError, RuntimeError) as e:
+        parser.error(str(e))
 
     if not wit_dir.exists():
         print(f"Error: WIT directory not found: {wit_dir}. "
@@ -660,8 +669,26 @@ def main():
         print("Validation passed. Entry point is ready for compilation.")
         sys.exit(0)
 
-    # Determine output path
-    output = args.output or f"{func_name}.wasm"
+    registry_name = ""
+    schema_bytes = None
+    schema_error = None
+    if not args.no_schema and os.environ.get("CLEAT_BUILD_SKIP_SCHEMA") != "1":
+        from cleat_sdk.build import entry_point_schema
+
+        try:
+            registry_name, schema_bytes = entry_point_schema(
+                str(Path(entry_file).absolute()), func_name, package_root, module,
+            )
+        except Exception as exc:  # noqa: BLE001 - schema emission is optional
+            schema_error = exc
+
+    try:
+        basename = args.output or artifact_basename(registry_name or func_name)
+    except ValueError as exc:
+        parser.error(str(exc))
+    output_dir = Path.cwd() if package_root else Path(entry_file).resolve().parent
+    output = str(output_dir / basename)
+    output_parent = Path(output).parent
 
     layout.stage()
 
@@ -671,10 +698,21 @@ def main():
     print(f"  WIT:    {wit_dir}")
     print()
 
-    success = run_componentize_py(
-        entry_file, func_name, output, wit_dir, layout.python_path, args.verbose,
-        allow_unmeasured=unmeasured_componentize_py_allowed(args.allow_unmeasured_componentize_py, os.environ),
-    )
+    # A failed compiler can leave a partial module. Keep the previous output
+    # intact until the new component has been produced.
+    try:
+        output_parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".cleat-build-", dir=output_parent) as temp:
+            staged_output = str(Path(temp) / Path(output).name)
+            success = run_componentize_py(
+                entry_file, func_name, staged_output, wit_dir, layout.python_path, args.verbose,
+                allow_unmeasured=unmeasured_componentize_py_allowed(args.allow_unmeasured_componentize_py, os.environ),
+                package_root=package_root, module=module,
+            )
+            if success:
+                os.replace(staged_output, output)
+    except OSError as exc:
+        parser.exit(1, f"Error: writing WASM output to {output}: {exc}\n")
 
     if not success:
         print("\nBuild FAILED", file=sys.stderr)
@@ -684,13 +722,6 @@ def main():
         print("  2. Ensure PYTHONPATH includes the cleat SDK", file=sys.stderr)
         print("  3. Try with --verbose for detailed error output", file=sys.stderr)
         sys.exit(1)
-
-    # Resolve output path to absolute. The componentize-py subprocess runs
-    # with entry_dir as CWD, so a relative output path is relative to
-    # entry_dir, not the script's CWD.
-    if not os.path.isabs(output):
-        entry_dir_resolved = Path(entry_file).resolve().parent
-        output = str(entry_dir_resolved / output)
 
     # Give the module a shareable memory image (cleat#4382). Before the size report, so the report is of the file that ships.
     dense_padding = densify_output(output) if os.path.isfile(output) else 0
@@ -708,6 +739,8 @@ def main():
     if info["size_mb"] - dense_padding / 1048576 > 25:
         print(f"  Warning: WASM binary is large ({info['size_mb']} MB).")
         print("  This is expected for CPython-in-WASM but may affect load times.")
+
+    schema_output = output
 
     # ---- Apply --runtime to control decomposition behavior ----
     # --runtime wasmtime  -> no decomposition; wasmtime runs the component itself
@@ -763,7 +796,7 @@ def main():
             print(f"  Preserved component model: {component_backup}")
 
         # Determine core WASM output path
-        core_output = args.output_core or output
+        core_output = os.path.abspath(args.output_core) if args.output_core else output
 
         # When the core output overwrites the component binary, use a temp
         # intermediate file so a partial write doesn't corrupt the original.
@@ -778,6 +811,7 @@ def main():
             if decompose_result.returncode == 0:
                 if use_temp:
                     os.replace(decompose_output, core_output)
+                schema_output = core_output
                 print("  Decomposed component model to core WASM module")
             else:
                 stderr = decompose_result.stderr.strip() if decompose_result.stderr else ""
@@ -863,6 +897,8 @@ def main():
 
     # ---- Post-compile metadata stamping ----
     stamp_name = args.name or os.environ.get("CLEAT_WORKFLOW_NAME")
+    if stamp_name is None and not args.output:
+        stamp_name = func_name.replace("-", "_")
     stamp_version = args.version
     if stamp_version is None and os.environ.get("CLEAT_WORKFLOW_VERSION"):
         stamp_version = int(os.environ["CLEAT_WORKFLOW_VERSION"])
@@ -874,7 +910,7 @@ def main():
         stamp_abi = int(os.environ["CLEAT_ABI_VERSION"])
     stamp_deps = args.plugin_deps or os.environ.get("CLEAT_PLUGIN_DEPS")
     stamp_child_binding_policy = args.child_binding_policy or os.environ.get("CLEAT_CHILD_BINDING_POLICY")
-    stamp_entry_points = args.entry_points or os.environ.get("CLEAT_ENTRY_POINTS")
+    stamp_entry_points = args.entry_points or os.environ.get("CLEAT_ENTRY_POINTS") or registry_name or None
 
     # Always stamp at least the language so consumers can identify the source.
     stamp_args = [
@@ -899,18 +935,34 @@ def main():
         stamp_args.extend(["--entry-points", stamp_entry_points])
     # cleat#4526: the stamp reads the entry's plugin calls from source.
     stamp_args.extend(["--source", str(Path(entry_file).resolve())])
+    if package_root:
+        stamp_args.extend(["--source-root", package_root])
     if args.verbose:
         stamp_args.append("--verbose")
 
-    try:
-        subprocess.run(stamp_args, capture_output=True, text=True, check=True)
-        print("  Metadata stamped successfully.")
-    except subprocess.CalledProcessError as e:
-        err = e.stderr.strip() if e.stderr else ""
-        reason = f": {err}" if err else ""
-        print(f"  Warning: metadata stamping failed (non-fatal){reason}", file=sys.stderr)
-        if args.verbose and e.stdout:
-            print(e.stdout, file=sys.stderr)
+    artifacts = [output] if schema_output == output else [output, schema_output]
+    for artifact in artifacts:
+        stamp_args[2] = artifact
+        try:
+            subprocess.run(stamp_args, capture_output=True, text=True, check=True)
+            print("  Metadata stamped successfully.")
+        except subprocess.CalledProcessError as e:
+            err = e.stderr.strip() if e.stderr else ""
+            reason = f": {err}" if err else ""
+            print(f"  Warning: metadata stamping failed (non-fatal){reason}", file=sys.stderr)
+            if args.verbose and e.stdout:
+                print(e.stdout, file=sys.stderr)
+
+    if schema_error is not None:
+        print(f"  Warning: could not compute an entry point schema for {schema_output} "
+              f"(non-fatal): {schema_error}", file=sys.stderr)
+    if schema_bytes is not None:
+        for artifact in artifacts:
+            sidecar = Path(artifact + ".schema.json")
+            try:
+                sidecar.write_bytes(schema_bytes)
+            except OSError as exc:
+                print(f"  Warning: could not write schema to {sidecar} (non-fatal): {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

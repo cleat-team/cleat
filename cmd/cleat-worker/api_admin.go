@@ -86,8 +86,8 @@ func (s *apiServer) handleAdminRoutesForTenant(w http.ResponseWriter, r *http.Re
 		if hasTail {
 			parts = strings.Split(tail, "/")
 		}
-		if op, _, ok := matchOperation(opsWithStage(adminTenantsSubtreeRoute.ops, stageTenantTail), r.Method, parts); ok {
-			op.serve(s, &routeCall{w: w, r: r, args: []string{tenant}})
+		if op, captures, ok := matchOperation(opsWithStage(adminTenantsSubtreeRoute.ops, stageTenantTail), r.Method, parts); ok {
+			op.serve(s, &routeCall{w: w, r: r, args: append([]string{tenant}, captures...)})
 			return
 		}
 	}

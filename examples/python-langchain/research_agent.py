@@ -11,7 +11,7 @@ Demonstrates:
 Usage (WASM / cleat CLI)::
 
     cleat build --target python --entry research_agent.py:langchain_research_agent
-    cleat run --wasm langchain_research_agent.wasm --entry-point LangChainResearchAgent \
+    cleat run --wasm LangChainResearchAgent.wasm --entry-point LangChainResearchAgent \
       --input '{"topic": "Compare Temporal, DBOS, and Cleat"}'
 
 Usage (standalone test, no WASM needed)::

@@ -250,14 +250,14 @@ chosen to work out of the box, not to be tight; set `resources` to shrink them f
 **set both `requests` and `limits`** for each of cpu and memory: Helm merges your values over the chart's, so a limit
 set alone below the default request leaves a request above its limit, which Kubernetes rejects. The chart refuses that at
 render time and names what to set. The raw manifests `k8s/deployment.yaml` and `k8s/migrate-job.yaml` carry the same values.
-What a worker uses, measured on 2026-11-22/23 (arm64 Linux; cleat#4377 and cleat#4389 have the data):
+What a worker uses on arm64 Linux. Measurements are from cleat#4377 and cleat#4389 (2026-11-22/23), with the later C# churn measurement linked below.
 
 | | |
 |---|---|
 | idle worker, no workflows | about 35 MiB resident |
 | process baseline after one guest has compiled and run | Go about 207 MiB, C# about 112 MiB, **Python about 565 MiB** |
 | the first compile of a distinct Python component | peaks about 475 to 525 MiB **above** the baseline, once per component per worker |
-| each held run (residency), idle instance | Go about 1.5 MiB; Python 1.3 MiB (12 before cleat#4382); C# 17 MiB (49 before cleat#4378). **After a guest has churned large objects:** Python about 9.5 MiB, C# about 57. The budget charges that figure (Python 11, C# 59, Go 24) |
+| each held run (residency), idle instance | Go about 1.5 MiB; Python 1.3 MiB (12 before cleat#4382); C# 17 MiB (49 before cleat#4378). **After a guest has churned large objects:** Python about 9.5 MiB, C# about 33 with a rebuild using the current SDK ([arm64 measurement](../benchmarks/csharp-gc-options.md)). The table charges Python 11 MiB, C# 34 MiB and Go 24 MiB |
 | a cached compiled component | about 100 MiB (Python), 10 to 17 MiB (C#) |
 
 Under a cgroup limit the Python compile was killed at 512 MiB and completed at 768 MiB and above, so the old 512Mi
@@ -265,7 +265,7 @@ default could not run a Python workflow at all; and at a 0.5 CPU limit it took 1
 unconstrained. Two things scale with the limit: the worker starts scaling its concurrency down at `--memory-soft-limit` of the
 container limit (1.6 GiB of 2Gi at the default 0.80; never below 1 until the hard limit, cleat#4498), and the residency budget defaults to 20% of the container limit
 (`--resident-memory-percent`), 410 MiB at 2Gi, about a fifth of it. When the limit cannot be read it falls back to 8 held runs x the dearest
-per-run charge (472 MiB, because C# is charged 59 MiB).
+per-run charge (272 MiB, because C# is charged 34 MiB). Older or opted-out C# components can still cost about 57 MiB after large-object churn. The worker charges by language and checks actual memory with `--memory-soft-limit`.
 
 **Why the autoscaler does not scale on memory by default.** The HPA's memory metric is a percentage of the *request*,
 and per-pod memory does not fall as replicas are added: it is dominated by the compiled-module cache, held runs
