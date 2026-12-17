@@ -243,7 +243,9 @@ func TestATenantIsDroppedOnSQLServer(t *testing.T) {
 		`CREATE TABLE dbo.audit_chain_heads (tenant_id uniqueidentifier NOT NULL, stream nvarchar(16) NOT NULL, seq bigint NOT NULL, hash char(64) NOT NULL, PRIMARY KEY (tenant_id, stream))`,
 		// SQL Server's admin.drop_tenant discovers tables to delete from by a tenant_id column
 		// (migrations/mssql/003_procedures.sql), not through admin.plugin_tables.
-		`CREATE TABLE dbo.audit_events (tenant_id uniqueidentifier NOT NULL, n bigint NOT NULL)`,
+		`CREATE TABLE dbo.audit_events (tenant_id uniqueidentifier NOT NULL, n bigint NOT NULL, [timestamp] datetimeoffset NOT NULL DEFAULT SYSUTCDATETIME())`,
+		// Tombstone release pins the tenant's key range using the audit plugin's tenant timestamp index.
+		`CREATE INDEX idx_audit_events_tenant_ts ON dbo.audit_events (tenant_id, [timestamp] DESC)`,
 	} {
 		if _, err := testDB.ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
