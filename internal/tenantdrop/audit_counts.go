@@ -45,7 +45,7 @@ func CountAudit(ctx context.Context, tx *sql.Tx, dialect string, relations []Aud
 		var err error
 		if dialect == "postgres" {
 			query := fmt.Sprintf(`SELECT stream, count(*), count(*) - count(seq) FROM %s WHERE tenant_id = $1 GROUP BY stream`, table)
-			err = RunBound(ctx, tx, rel, "AccessShareLock", query, consume, tenant)
+			err = RunBound(ctx, tx, dialect, rel, "AccessShareLock", query, consume, tenant)
 		} else {
 			err = queryAudit(ctx, tx, AuditEventsPinSQL(rel.Schema, rel.Table), func(rows *sql.Rows) error {
 				for rows.Next() {

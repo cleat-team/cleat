@@ -36,6 +36,10 @@ func CheckAuditDeletion(ctx context.Context, tx *sql.Tx, dialect string, baselin
 			return moved
 		}
 	}
+	return checkAuditInventory(ctx, tx, dialect, baseline, "post_delete_inventory")
+}
+
+func checkAuditInventory(ctx context.Context, tx *sql.Tx, dialect string, baseline []AuditRelation, phase string) error {
 	current, err := readAuditInventory(ctx, tx, dialect)
 	if err != nil {
 		return err
@@ -43,7 +47,7 @@ func CheckAuditDeletion(ctx context.Context, tx *sql.Tx, dialect string, baselin
 	added := missingAuditRelations(current, baseline)
 	missing := missingAuditRelations(baseline, current)
 	if len(added)+len(missing) != 0 {
-		return &ErrAuditMoved{Phase: "post_delete_inventory", Added: added, Missing: missing}
+		return &ErrAuditMoved{Phase: phase, Added: added, Missing: missing}
 	}
 	return nil
 }

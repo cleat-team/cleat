@@ -1,0 +1,3 @@
+test-go/support	1	^TestTombstoneReservation/mssql$	The SQL Server reservation cases require CLEAT_TEST_MSSQL. The PostgreSQL cases run with CLEAT_TEST_DB or CLEAT_TEST_POSTGRES. Both dialects also require python3 to verify the kept exports.
+test-go/plugins	0	^TestCompareDeletedAgainstRealExport$	The comparer self-test requires PostgreSQL and python3. Both are present in this job, so its environment skip has no CI allowance.
+test-go/support	0	^TestTombstoneReservation/postgres$	PostgreSQL and python3 are both present in this job. A missing reference verifier has no CI allowance.

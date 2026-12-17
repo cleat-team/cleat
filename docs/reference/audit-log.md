@@ -538,6 +538,18 @@ else it requires depends on the kind of export the checkpoint says it is:
 Exit `0` verified, `1` a break, `2` could not establish it: an incomplete or unreadable stream, a contradictory
 command line, or `INCONCLUSIVE` (below).
 
+The [tenant audit disposal procedure](../design/tenant-provisioning-api.md#6-q5-deletion)
+uses the same reference script to compare the rows returned by its transaction's DELETE with the kept exports.
+First verify each kept chain with `verify-export --require-full --expect-unchained 0`. Then, with the transaction
+still open, run:
+
+    python3 -I plugins/auditlog/testdata/audit_chain_reference.py compare-deleted \
+      --tenant <id> --deleted <deleted.jsonl> --kept access=<access.jsonl> --kept domain=<domain.jsonl>
+
+Exit `0` means the sets agree. Exit `1` names the stream and event id and the failed rule
+(`unchained`, `own_hash` or `set`). Exit `2` means the inputs could not be read or interpreted.
+Either failure requires a rollback. Commit only at the procedure's operator checkpoint after all checks pass.
+
 **The checkpoint is not signed**, and it says which kind of export the file is, so an edit can delete
 records and relabel the file as a range, or move an end to match. From the file alone that is not
 detectable, and the verifier prints a `NOTE` saying what it did not establish. The options say what *you*

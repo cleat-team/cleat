@@ -13,13 +13,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cleat-team/cleat/auth"
+	"github.com/cleat-team/cleat/internal/tenantdrop"
+	droptest "github.com/cleat-team/cleat/internal/tenantdrop/testutil"
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/google/uuid"
 )
@@ -625,4 +630,105 @@ func TestTheDefaultTenantMayExportAndVerifyItself(t *testing.T) {
 			t.Fatalf("an unauthenticated request: %d, want 401", code)
 		}
 	})
+}
+
+func TestCompareDeletedAgainstRealExport(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable for compare-deleted")
+	}
+	e := newChainEnv(t, chainDialects[0])
+	p, tenant := e.plugin(), uuid.New()
+	dir := t.TempDir()
+	write := func(name, data string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	args := []string{"-I", "testdata/audit_chain_reference.py", "compare-deleted", "--tenant", tenant.String()}
+	for _, stream := range []string{streamAccess, streamDomain} {
+		err := p.appendChained(t.Context(), chainEvent{
+			tenantID: tenant, stream: stream, method: "POST", path: "/compare/" + stream,
+			ts: time.Date(2026, 1, 1, 0, 0, 0, 912345000, time.UTC), metadata: `{"z":[1,null],"a":"é"}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, body := e.get(p, tenant, "/audit/export?stream="+stream)
+		if status != http.StatusOK {
+			t.Fatalf("export %s: %d %s", stream, status, body)
+		}
+		args = append(args, "--kept", stream+"="+write(stream+".jsonl", body))
+	}
+	tx, err := e.owner.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(t.Context(), "SELECT set_config('cleat.tenant_id', $1, true)", tenant.String()); err != nil {
+		t.Fatal(err)
+	}
+	rel := tenantdrop.AuditRelation{Schema: "public", Table: "audit_events"}
+	if err := tx.QueryRowContext(t.Context(), "SELECT to_regclass('public.audit_events')::oid").Scan(&rel.ID); err != nil {
+		t.Fatal(err)
+	}
+	var deleted bytes.Buffer
+	if err := droptest.DeleteAuditRows(t.Context(), tx, "postgres", rel, tenant.String(), &deleted); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(deleted.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("DELETE returned %d lines, want two", len(lines))
+	}
+	var edited map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &edited); err != nil {
+		t.Fatal(err)
+	}
+	row := fmt.Sprintf("%s/%s", edited["stream"], edited["id"])
+	changed := func(field string, value any) string {
+		t.Helper()
+		old := edited[field]
+		edited[field] = value
+		b, err := json.Marshal(edited)
+		edited[field] = old
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n" + lines[1] + "\n"
+	}
+	for _, tc := range []struct {
+		name, data, diagnostic string
+		code                   int
+	}{
+		{"equal", deleted.String(), "", 0},
+		{"own_hash", changed("path", "/forged"), "own_hash: " + row, 1},
+		{"set", lines[1] + "\n", "set: " + row, 1},
+		{"unchained", changed("seq", nil), "unchained: " + row, 1},
+		{"malformed", "{\n", "compare-deleted:", 2},
+		{"malformed_id", changed("id", 17), "expected a UUID string", 2},
+		{"unreadable", "", "compare-deleted:", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(dir, "missing.jsonl")
+			if tc.name != "unreadable" {
+				file = write(tc.name+".jsonl", tc.data)
+			}
+			cmd := exec.CommandContext(t.Context(), py, append(slices.Clone(args), "--deleted", file)...)
+			out, err := cmd.CombinedOutput()
+			code := 0
+			if err != nil {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) {
+					t.Fatal(err)
+				}
+				code = exit.ExitCode()
+			}
+			if code != tc.code || !strings.Contains(string(out), tc.diagnostic) {
+				t.Fatalf("compare-deleted exit %d, output %q, want %d and %q", code, out, tc.code, tc.diagnostic)
+			}
+		})
+	}
 }

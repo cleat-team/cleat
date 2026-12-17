@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/cleat-team/cleat/auth"
+	"github.com/cleat-team/cleat/internal/tenantdrop"
 	"github.com/google/uuid"
 )
 
@@ -71,10 +72,21 @@ func (s *apiServer) handleDeleteTombstone(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	var rowsRemain *auth.ErrAuditRowsRemain
+	var auditMoved *tenantdrop.ErrAuditMoved
 	t, err := s.provisioner.DeleteTombstone(r.Context(), tid)
 	switch {
 	case errors.Is(err, auth.ErrTombstoneNotFound):
 		s.writeError(w, http.StatusNotFound, "there is no tombstone for that tenant id")
+		return
+	case errors.As(err, &rowsRemain):
+		s.writeJSON(w, http.StatusConflict, map[string]any{
+			"error": rowsRemain.Error(), "reason": "audit_rows_remain",
+			"schema": rowsRemain.Schema, "table": rowsRemain.Table, "count": rowsRemain.Count,
+		})
+		return
+	case errors.As(err, &auditMoved):
+		s.writeAuditMoved(w, auditMoved)
 		return
 	case err != nil:
 		// The detail goes to the log: a database error can name a table, a constraint or a value.

@@ -16,12 +16,16 @@ type AuditHead struct {
 	Hash           string
 }
 
+func auditHeadExistsSQL(table, streamParam string) string {
+	return fmt.Sprintf("SELECT 1 FROM %s WITH (UPDLOCK, HOLDLOCK) WHERE tenant_id = @p1 AND stream = %s", table, streamParam)
+}
+
 // AuditHeadStatements renders the checked drop's writer-equivalent statements.
 func AuditHeadStatements(dialect, schema string) (ensure, lock string) {
 	table := (AuditRelation{Schema: schema, Table: auditHeads}).qualified(dialect)
 	if dialect == "mssql" {
-		return fmt.Sprintf(`IF NOT EXISTS (SELECT 1 FROM %[1]s WITH (UPDLOCK, HOLDLOCK) WHERE tenant_id = @p1 AND stream = @p3)
- INSERT INTO %[1]s (tenant_id, seq, hash, stream) VALUES (@p1, 0, @p2, @p3)`, table),
+		return fmt.Sprintf(`IF NOT EXISTS (%s)
+ INSERT INTO %s (tenant_id, seq, hash, stream) VALUES (@p1, 0, @p2, @p3)`, auditHeadExistsSQL(table, "@p3"), table),
 			fmt.Sprintf(`SELECT seq, hash FROM %s WITH (UPDLOCK, ROWLOCK) WHERE tenant_id = @p1 AND stream = @p2`, table)
 	}
 	return fmt.Sprintf(`INSERT INTO %s (tenant_id, seq, hash, stream) VALUES ($1, 0, $2, $3), ($1, 0, $2, $4) ON CONFLICT (tenant_id, stream) DO NOTHING`, table),
@@ -42,11 +46,11 @@ func LockAuditHeads(ctx context.Context, tx *sql.Tx, dialect string, relations [
 		zero := strings.Repeat("0", 64)
 		tenant := tenantID.String()
 		if dialect == "postgres" {
-			if err := RunBound(ctx, tx, rel, "RowExclusiveLock", ensure, nil, tenant, zero, "access", "domain"); err != nil {
+			if err := RunBound(ctx, tx, dialect, rel, "RowExclusiveLock", ensure, nil, tenant, zero, "access", "domain"); err != nil {
 				return nil, fmt.Errorf("ensure the tenant's audit chain head in %s: %w", rel.Schema, err)
 			}
 			var read []AuditHead
-			err := RunBound(ctx, tx, rel, "RowShareLock", lock, func(rows *sql.Rows) error {
+			err := RunBound(ctx, tx, dialect, rel, "RowShareLock", lock, func(rows *sql.Rows) error {
 				var err error
 				read, err = scanAuditHeads(rows, rel, "access", "domain")
 				return err

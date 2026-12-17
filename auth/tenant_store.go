@@ -56,6 +56,9 @@ type TenantStore struct {
 	beforeDropDelete  func()
 	afterDropRoutine  func()
 	beforeDropCommit  func()
+
+	afterReleaseInventory func()
+	beforeTombstoneDelete func()
 }
 
 // NewTenantStore creates a TenantStore for PostgreSQL.
