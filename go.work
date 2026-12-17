@@ -14,10 +14,13 @@
 //
 // One submodule, github.com/cleat-team/cleat/cleat/backendkit, IS required by the
 // root go.mod at a published pseudo-version for the checked-drop integration
-// tests under cmd/cleat-worker (cleat#3552 S5k). TestSDKResolvesToThisTree pins
-// only the cleat module, so under GOWORK=off a root worker test would decode
-// against that pinned snapshot rather than this tree; no CI job builds root
-// tests with GOWORK=off (scripts/check-test-only-code.sh runs -tests=false).
+// tests under cmd/cleat-worker and auth (cleat#3552 S5k).
+// TestSDKResolvesToThisTree pins only the cleat module, so GOWORK=off resolves
+// backendkit to the published snapshot. CI builds the backendkit-importing
+// root tests with the workspace enabled. scripts/check-test-only-code.sh
+// runs with -tests=false, and scripts/check-doc-consistency.sh runs
+// GOWORK=off go test for ./contract/, ./contract/validate and
+// ./deploy/capabilities/, which currently have no backendkit imports.
 //
 // A `require` was considered and rejected. It would also work, and it would be
 // worse: with one, a build outside the workspace silently resolves the SDK to
