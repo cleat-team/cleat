@@ -166,11 +166,14 @@ func main() {
 		var buildChannel string
 		var workflowVersion int
 		var allowUnmeasuredComponentizePy bool
+		var pythonPath, pythonOutput string
 		fs.StringVar(&outDir, "o", "", "output directory for generated files")
+		fs.StringVar(&pythonPath, "path", "", "Python package import root")
+		fs.StringVar(&pythonOutput, "output", "", "Python output WASM file (instead of -o DIR)")
 
 		fs.IntVar(&workflowVersion, "version", 1, "workflow version number embedded in WASM metadata")
 		fs.StringVar(&target, "target", "go", "compilation target: go (standard Go, default), rust, java, python, ts or csharp (tier 2: see tiers.yaml for what is claimed). csharp builds a project directory or .csproj in a pinned linux docker container (amd64, or arm64 natively on an arm64 host)")
-		fs.StringVar(&entry, "entry", "", "entry point in 'file.py:func_name' format (for Python target) or 'file.ts:entry_name[,entry_name]' (for the ts target)")
+		fs.StringVar(&entry, "entry", "", "entry point in 'file.py:func_name' or 'pkg.module:func_name' with --path (for Python target) or 'file.ts:entry_name[,entry_name]' (for the ts target)")
 		fs.StringVar(&runtime, "runtime", "", "WASM runtime: wasmtime, wazero (default: the component, as for wasmtime)")
 		fs.StringVar(&buildChannel, "channel", "", "child version resolution channel: stable, latest, canary, or custom tag name (default stable when a target, --db or --worker-url, is set, else latest)")
 		fs.BoolVar(&allowUnmeasuredComponentizePy, "allow-unmeasured-componentize-py", false, "python target only: build even when the installed componentize-py is not 0.25.1, the version the Python SDK was measured on (a build with another version is refused, because a standard-library module can be missing only when the workflow runs); CLEAT_ALLOW_UNMEASURED_COMPONENTIZE_PY=1 does the same")
@@ -178,6 +181,32 @@ func main() {
 		fs.BoolVar(&diffOut, "diff", false, "output unified diff of each file before and after transformation")
 		fs.BoolVar(&sizeReport, "size-report", false, "output WASM binary size breakdown by package")
 		fs.Parse(args[1:])
+		hasPath, hasOutput, hasOutDir := false, false, false
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "path":
+				hasPath = true
+			case "output":
+				hasOutput = true
+			case "o":
+				hasOutDir = true
+			}
+		})
+		switch {
+		case target != wasm.PythonTarget && (hasPath || hasOutput):
+			fmt.Fprintln(os.Stderr, "Error: --path and --output apply only to the Python target")
+			os.Exit(1)
+		case hasOutput && hasOutDir:
+			fmt.Fprintln(os.Stderr, "Error: use either -o DIR or --output FILE")
+			os.Exit(1)
+		case hasPath && pythonPath == "":
+			fmt.Fprintln(os.Stderr, "Error: --path requires a package directory")
+			os.Exit(1)
+		case hasOutput && pythonOutput == "":
+			fmt.Fprintln(os.Stderr, "Error: --output requires a file path")
+			os.Exit(1)
+		}
+
 		if target == "tinygo" {
 			fmt.Fprintf(os.Stderr, "Error: TinyGo support was removed; use the default Go/wasip1 target (--target go, or omit --target).\n")
 			os.Exit(1)
@@ -218,8 +247,12 @@ func main() {
 			os.Exit(1)
 		}
 		if entry != "" {
-			// Use --entry as the pattern for Python builds.
-			runBuild(entry, outDir, target, runtime, buildChannel, jsonOut, diffOut, sizeReport, workflowVersion)
+			pattern = entry
+		}
+		if target == wasm.PythonTarget {
+			if code := buildPython(pattern, outDir, runtime, buildChannel, workflowVersion, pythonPath, pythonOutput); code != 0 {
+				os.Exit(code)
+			}
 		} else {
 			runBuild(pattern, outDir, target, runtime, buildChannel, jsonOut, diffOut, sizeReport, workflowVersion)
 		}

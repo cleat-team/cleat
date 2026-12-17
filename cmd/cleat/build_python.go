@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/cleat-team/cleat/wasm"
 )
@@ -46,7 +48,7 @@ func pythonStampEnv(workflowName string, workflowVersion int, entryPoints, chann
 	}
 	// stamp_metadata.py defaults the name to "unknown", and `cleat deploy` printed
 	// `Workflow: unknown v1` for every Python workflow where a Go one prints its
-	// own name (cleat#3792). The name is the one the output file is given.
+	// own name (cleat#3792). Use the function identifier for deployment identity.
 	if workflowName != "" {
 		env["CLEAT_WORKFLOW_NAME"] = workflowName
 	}
@@ -106,15 +108,74 @@ func applyAllowUnmeasuredComponentizePy(allow bool, target string) error {
 // runtime specifies the target WASM runtime: "wasmtime", "wazero", or "" for the component, as for wasmtime
 // (cleat#3818: "" used to mean both formats and warned about wasm-tools on every build).
 func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion int) {
+	if code := buildPython(pattern, outDir, runtime, channel, workflowVersion, "", ""); code != 0 {
+		os.Exit(code)
+	}
+}
+
+var pythonDottedModule = regexp.MustCompile(`^[A-Za-z_][A-Za-z_0-9]*(\.[A-Za-z_][A-Za-z_0-9]*)+$`)
+
+func resolvePythonPackageSource(root, module string) (string, string, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return "", "", err
+	}
+	root, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", "", fmt.Errorf("resolving package root %s: %w", abs, err)
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return "", "", fmt.Errorf("package root is not a directory: %s", root)
+	}
+	source, err := filepath.EvalSymlinks(filepath.Join(root, strings.ReplaceAll(module, ".", string(filepath.Separator))+".py"))
+	if err != nil {
+		return "", "", fmt.Errorf("resolving module %q under %s: %w", module, root, err)
+	}
+	if rel, err := filepath.Rel(root, source); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", "", fmt.Errorf("module %q must resolve to a Python file inside %s", module, root)
+	}
+	if info, err := os.Stat(source); err != nil || !info.Mode().IsRegular() {
+		return "", "", fmt.Errorf("module %q does not resolve to a regular Python file: %s", module, source)
+	}
+	return root, source, nil
+}
+
+func buildPython(pattern, outDir, runtime, channel string, workflowVersion int, packageRoot, explicitOutput string) int {
 	pyFile := ""
 	funcName := ""
 
-	// Check if pattern contains an entry spec with "file.py:func_name" format.
-	if strings.Contains(pattern, ":") && !strings.HasSuffix(pattern, ":") {
-		parts := strings.SplitN(pattern, ":", 2)
-		pyFile = parts[0]
-		funcName = parts[1]
-	} else {
+	module := ""
+	entrySpec := strings.SplitN(pattern, ":", 2)
+	dotted := !strings.HasSuffix(entrySpec[0], ".py") && pythonDottedModule.MatchString(entrySpec[0])
+	switch {
+	case packageRoot != "":
+		if !dotted {
+			fmt.Fprintln(os.Stderr, "Error: --path requires a dotted module such as pkg.hello")
+			return 1
+		}
+		module = entrySpec[0]
+		var err error
+		packageRoot, pyFile, err = resolvePythonPackageSource(packageRoot, module)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			return 1
+		}
+		if len(entrySpec) == 2 {
+			funcName = entrySpec[1]
+		}
+	case dotted:
+		if _, err := os.Stat(entrySpec[0]); errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, "Error: Dotted module entries require --path ROOT")
+			return 1
+		}
+	}
+
+	// Package mode already resolved the source and optional function.
+	switch {
+	case pyFile != "":
+	case len(entrySpec) == 2 && entrySpec[1] != "":
+		pyFile, funcName = entrySpec[0], entrySpec[1]
+	default:
 		// No function name specified — determine the .py file.
 		pyDir := pattern
 
@@ -140,7 +201,7 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "Error: could not read directory %s: %v\n", pyDir, err)
 					fmt.Fprintf(os.Stderr, "Check that the directory exists and is readable.\n")
-					os.Exit(1)
+					return 1
 				}
 				for _, entry := range entries {
 					if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".py") {
@@ -152,7 +213,7 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 					fmt.Fprintf(os.Stderr, "Error: no .py file found in %s\n", pyDir)
 					fmt.Fprintf(os.Stderr, "Python workflows require a .py file with workflow code.\n")
 					fmt.Fprintf(os.Stderr, "Create a workflow.py file or specify the file path explicitly.\n")
-					os.Exit(1)
+					return 1
 				}
 			}
 		}
@@ -179,7 +240,7 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 	abs, err := filepath.Abs(pyFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: could not resolve %s against the working directory: %v\n", pyFile, err)
-		os.Exit(1)
+		return 1
 	}
 	pyFile = abs
 
@@ -189,7 +250,7 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			fmt.Fprintf(os.Stderr, "Specify the entry function with --entry <file.py>:<func_name>\n")
-			os.Exit(1)
+			return 1
 		}
 		funcName = fn
 	}
@@ -222,13 +283,13 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 	case vetExitViolations:
 		fmt.Fprintf(os.Stderr, "\nError: determinism check failed for %s -- no artifact was emitted.\n", pyFile)
 		fmt.Fprintf(os.Stderr, "Fix the errors above, or run 'cleat vet --lang python %s' to see them again.\n", pyFile)
-		os.Exit(1)
+		return 1
 	case vetExitUnmeasured:
 		fmt.Fprintf(os.Stderr, "\nError: the determinism check could not run for %s -- no artifact was emitted.\n", pyFile)
 		fmt.Fprintf(os.Stderr, "This is a failure of the CHECK, not a finding about your workflow: the file may be fine.\n")
 		fmt.Fprintf(os.Stderr, "See the cause above. Refusing rather than building unchecked, because a workflow that\n")
 		fmt.Fprintf(os.Stderr, "is not deterministic replays incorrectly and says nothing at the time.\n")
-		os.Exit(1)
+		return 1
 	}
 
 	// Check for componentize-py on PATH.
@@ -236,43 +297,16 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 		fmt.Fprintf(os.Stderr, "Error: componentize-py not found.\n")
 		fmt.Fprintf(os.Stderr, "Install componentize-py: pip install componentize-py==0.25.1\n")
 		fmt.Fprintf(os.Stderr, "Or follow instructions at: https://github.com/bytecodealliance/componentize-py\n")
-		os.Exit(1)
+		return 1
 	}
 
-	// Determine output name from the function name.
+	// The function identifier supplies the deployed workflow name.
 	name := strings.ReplaceAll(funcName, "-", "_")
 
-	// Build into a temporary directory, via an ABSOLUTE path.
-	//
-	// This was the bare relative name `name + ".wasm"`, and build_wasm.py
-	// resolves a relative --output against the *entry file's* directory --
-	// not the process CWD, and not -o (python-sdk/scripts/build_wasm.py,
-	// "Resolve output path to absolute"). So every Python build dropped two
-	// artifacts beside the user's source, the component and the
-	// `<name>.wasm.component.wasm` backup it copies alongside, and -o only
-	// ever received a copy of the first one. The lookup below used to carry a
-	// fallback that searched the entry directory when "." came up empty,
-	// which is the shape of a symptom worked around rather than fixed.
-	//
-	// It is not only untidy. In this repo the entry directory is tracked, so
-	// TestPluginCalls_Wasm_Python rewrote two committed fixtures on every
-	// run, and componentize-py's output is not reproducible -- five
-	// consecutive builds of an unchanged source gave five distinct SHA-256s
-	// and sizes from 20398088 to 20482296 bytes -- so the rewrite could never
-	// settle. See IMPROVEMENT-PLAN 3.308 for why those particular bytes were
-	// worth protecting rather than regenerating.
-	buildDir, err := os.MkdirTemp("", "cleat-build-python-")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: could not create a temporary build directory: %v\n", err)
-		os.Exit(1)
-	}
-	defer os.RemoveAll(buildDir)
-	wasmOutput := filepath.Join(buildDir, name+".wasm")
-
 	entry := pyFile + ":" + funcName
-
-	fmt.Printf("  Compiling Python to WASM via componentize-py...\n")
-	fmt.Printf("  Entry: %s\n", entry)
+	if module != "" {
+		entry = module + ":" + funcName
+	}
 
 	// cleat#2914. Computed BEFORE the build call (not after, the way Go's
 	// buildEntryPointSchemas runs after wasm.WriteMetadata) because the
@@ -292,23 +326,35 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 	// (main.go, around its own buildEntryPointSchemas call): a definition
 	// with no schema starts untyped, exactly as every Python definition did
 	// before cleat#2914 existed.
-	entryPointName, schemaJSON, schemaErr := computePythonEntryPointSchema(pyFile, funcName)
-	if schemaErr != nil {
-		fmt.Fprintf(os.Stderr, "  Warning: could not compute an entry point schema (non-fatal): %v\n", schemaErr)
-		entryPointName = ""
+	sdkRoot, sdkErr := wasm.PythonSDKBuildRoot()
+	entryPointName, schemaJSON, schemaErr := computePythonEntryPointSchema(pyFile, funcName, packageRoot, module, sdkRoot)
+	dstWasm := explicitOutput
+	if dstWasm == "" {
+		if outDir == "" {
+			outDir = "."
+		}
+		basename := name
+		if schemaErr == nil {
+			basename = entryPointName
+		}
+		if basename == "" || basename == "." || basename == ".." ||
+			strings.ContainsAny(basename, "/\\:") || strings.ContainsFunc(basename, unicode.IsControl) {
+			fmt.Fprintf(os.Stderr, "Error: invalid entry point name for an output filename: %q; use --output FILE\n", basename)
+			return 1
+		}
+		dstWasm = filepath.Join(outDir, basename+".wasm")
 	}
 
-	// Every value the stamp needs is known by now, so the environment goes on
-	// in one place, immediately before the build that reads it. See
-	// pythonStampEnv for what these variables do and why the version is one of
-	// them. CLEAT_CHILD_BINDING_POLICY used to be set above the schema
-	// computation; that computation is a separate python3 process
-	// (cleat_sdk.jsonschema_emitter) that does not read it, so setting it here
-	// instead changes nothing.
-	for k, v := range pythonStampEnv(name, workflowVersion, entryPointName, channel) {
-		os.Setenv(k, v)
-		defer os.Unsetenv(k)
+	buildDir, err := os.MkdirTemp("", "cleat-build-python-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: could not create a temporary build directory: %v\n", err)
+		return 1
 	}
+	defer os.RemoveAll(buildDir)
+	wasmOutput := filepath.Join(buildDir, "workflow.wasm")
+	fmt.Printf("  Compiling Python to WASM via componentize-py...\n")
+	fmt.Printf("  Entry: %s\n", entry)
+	stampEnv := pythonStampEnv(name, workflowVersion, entryPointName, channel)
 
 	// cleat#4545. Computed BEFORE the compile, so the digest is over the files as the
 	// build sees them. The SDK root is the BUILD's, not findPythonSDKDir's: that one
@@ -320,15 +366,14 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 	//
 	// A failure here is NOT fatal (see the warning after the build): an unstamped
 	// artifact behaves exactly as every build did before this issue.
-	sdkRoot, sdkErr := wasm.PythonSDKBuildRoot()
 	sourceDigest, digestErr := "", sdkErr
 	if sdkErr == nil {
-		sourceDigest, digestErr = pythonBuildDigest(pyFile, funcName, runtime, sdkRoot)
+		sourceDigest, digestErr = pythonBuildDigest(pyFile, funcName, runtime, sdkRoot, packageRoot)
 	}
 
-	if err := wasm.BuildPythonWasmWithRuntime(entry, wasmOutput, runtime, false); err != nil {
+	if err := wasm.BuildPythonWasmForCLI(entry, wasmOutput, runtime, packageRoot, stampEnv); err != nil {
 		fmt.Fprint(os.Stderr, pythonBuildFailureMessage(err))
-		os.Exit(1)
+		return 1
 	}
 
 	// After the build, so the warning never precedes the build's own, better failure
@@ -348,7 +393,7 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 		fmt.Fprintf(os.Stderr, "Error: could not read WASM output: %v\n", err)
 		fmt.Fprintf(os.Stderr, "Looked in: %s\n", srcWasm)
 		fmt.Fprintf(os.Stderr, "Check file permissions and disk space.\n")
-		os.Exit(1)
+		return 1
 	}
 
 	// cleat#4545. digestErr is tested as well as the string: today the two cannot
@@ -363,14 +408,16 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 		}
 	}
 
-	dstWasm := filepath.Join(outDir, name+".wasm")
+	if err := os.MkdirAll(filepath.Dir(dstWasm), 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: creating WASM output directory: %v\n", err)
+		return 1
+	}
 	if err := os.WriteFile(dstWasm, input, 0644); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: writing WASM output to %s: %v\n", dstWasm, err)
-		os.Exit(1)
+		return 1
 	}
 
-	fi, _ := os.Stat(dstWasm)
-	fmt.Printf("  Wrote %s (%s)\n", dstWasm, formatSize(fi.Size()))
+	fmt.Printf("  Wrote %s (%s)\n", dstWasm, formatSize(int64(len(input))))
 
 	// cleat#2914. Same sidecar convention as the Go build path (main.go,
 	// next to its own buildEntryPointSchemas call): cleatctl deploy workflow
@@ -383,10 +430,14 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 	if schemaErr == nil {
 		if err := os.WriteFile(dstWasm+".schema.json", schemaJSON, 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: writing entry point schema to %s.schema.json: %v\n", dstWasm, err)
-			os.Exit(1)
+			return 1
 		}
 		logBuildProgress("  Wrote %s.schema.json\n", dstWasm)
 	}
+	if schemaErr != nil {
+		fmt.Fprintf(os.Stderr, "  Warning: could not compute an entry point schema for %s (non-fatal): %v\n", dstWasm, schemaErr)
+	}
+	return 0
 }
 
 // computePythonEntryPointSchema shells out to cleat_sdk.jsonschema_emitter
@@ -404,10 +455,12 @@ func runBuildPython(pattern, outDir, runtime, channel string, workflowVersion in
 // Shells out rather than re-implementing type-hint introspection in Go for
 // the same reason detectEntryFunction does: get_type_hints needs a live
 // Python import to resolve annotations, which only python3 itself can do.
-func computePythonEntryPointSchema(pyFile, funcName string) (entryPointName string, schemaJSON []byte, err error) {
-	sdkDir := findPythonSDKDir()
-
-	cmd := exec.Command("python3", "-m", "cleat_sdk.jsonschema_emitter", pyFile, funcName)
+func computePythonEntryPointSchema(pyFile, funcName, root, module, sdkDir string) (entryPointName string, schemaJSON []byte, err error) {
+	args := []string{"-m", "cleat_sdk.jsonschema_emitter", pyFile, funcName}
+	if root != "" {
+		args = append(args, "--path", root, "--module", module)
+	}
+	cmd := exec.Command("python3", args...)
 	var stderrBuf strings.Builder
 	cmd.Stderr = &stderrBuf
 
@@ -418,7 +471,7 @@ func computePythonEntryPointSchema(pyFile, funcName string) (entryPointName stri
 	out, err := cmd.Output()
 	if err != nil {
 		stderr := strings.TrimSpace(stderrBuf.String())
-		if strings.Contains(stderr, "No module named") || strings.Contains(stderr, "ModuleNotFoundError") || errors.Is(err, exec.ErrNotFound) {
+		if (strings.Contains(stderr, "Error finding module specification for") && strings.Contains(stderr, "No module named 'cleat_sdk'")) || strings.HasSuffix(stderr, ": No module named cleat_sdk.jsonschema_emitter") || errors.Is(err, exec.ErrNotFound) {
 			return "", nil, errors.New("cleat_sdk not importable (SDK not installed on this machine)")
 		}
 		if stderr != "" {
@@ -573,20 +626,21 @@ func findPythonSDKDir() string {
 // cleat#4545: the Python source digest
 //
 // componentize-py is not byte-reproducible -- five builds of unchanged source
-// gave five distinct SHA-256s (see the measurement in runBuildPython above) --
+// gave five distinct SHA-256s in the cleat#4545 measurement --
 // so "did the source change?" cannot be asked of the artifact's bytes. The digest
 // below asks it of the inputs instead, and `cleat deploy` treats a redeploy onto a
 // version with open runs whose bytes differ but whose digest matches as a no-op
 // (engine/workflow_def_replacement.go).
 //
 // WHAT IT COVERS, and what it does not (stated in docs/reference/cli.md too):
-// every *.py under the entry file's directory, recursively, by content; the entry
-// file's base name and the entry function; the cleat SDK version of the SDK root
+// every *.py under the import root (the entry file's directory in file mode),
+// recursively, by content; the entry file's base name (root-relative path in
+// package mode) and the entry function; the cleat SDK version of the SDK root
 // the BUILD resolved; the Python version; the componentize-py version; and the
 // target runtime (--runtime: "" and "wasmtime" name the same component, "wazero"
 // names a decomposed core module, so the two shapes get different digests). It
 // does NOT cover installed pip dependencies, a module imported from outside the
-// entry directory, a symlinked subdirectory inside the entry directory (the walk
+// import root, a symlinked subdirectory inside the import root (the walk
 // reads regular files only), the SDK's own source or the WIT beyond their version
 // strings, or a modified SDK checkout whose version was not bumped. A change in
 // any of those can therefore produce the same digest. The arm it feeds only ever
@@ -854,7 +908,7 @@ var pythonToolchainLookup = execPythonToolchain
 // error -- because the call site stamps on the digest STRING, and a future edit that
 // kept the error and returned what it had scanned would be stamped by it. A digest
 // that omits its own entry file would measure nothing.
-func pythonBuildDigest(pyFile, funcName, runtime, sdkDir string) (string, error) {
+func pythonBuildDigest(pyFile, funcName, runtime, sdkDir, sourceRoot string) (string, error) {
 	abs, err := filepath.Abs(pyFile)
 	if err != nil {
 		return "", fmt.Errorf("resolving the entry file %s: %w", pyFile, err)
@@ -864,7 +918,11 @@ func pythonBuildDigest(pyFile, funcName, runtime, sdkDir string) (string, error)
 		return "", fmt.Errorf("resolving the entry file %s: %w", pyFile, err)
 	}
 
-	files, root, err := pythonSourceFiles(filepath.Dir(entry))
+	scanDir := sourceRoot
+	if scanDir == "" {
+		scanDir = filepath.Dir(entry)
+	}
+	files, root, err := pythonSourceFiles(scanDir)
 	if err != nil {
 		return "", err
 	}
@@ -889,7 +947,11 @@ func pythonBuildDigest(pyFile, funcName, runtime, sdkDir string) (string, error)
 	// component from Path(entry_file).stem, which is the argument it was handed, and it
 	// resolves only the directory (entry_dir). A symlinked entry file therefore still
 	// records the name it was invoked under.
-	return pythonSourceDigest(filepath.Base(abs), funcName, runtime, tc, files), nil
+	entryName := filepath.Base(abs)
+	if sourceRoot != "" {
+		entryName = rel
+	}
+	return pythonSourceDigest(entryName, funcName, runtime, tc, files), nil
 }
 
 // stampPythonSourceDigest sets cleat.metadata's source_digest and leaves every other

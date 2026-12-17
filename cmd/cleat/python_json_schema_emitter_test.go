@@ -69,7 +69,7 @@ def place_order(h: HostCalls, user_id: str, cart: list[int], address: Address, p
     return "{}"
 `)
 
-	name, schemaJSON, err := computePythonEntryPointSchema(path, "place_order")
+	name, schemaJSON, err := computePythonEntryPointSchema(path, "place_order", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema: %v", err)
 	}
@@ -173,7 +173,7 @@ def place_order(h: HostCalls, user_id: str, priority: int = 1) -> str:
 	bare := writePythonFixture(t, fmt.Sprintf(source, "@cleat_entry"))
 	paren := writePythonFixture(t, fmt.Sprintf(source, `@cleat_entry("place_order")`))
 
-	bareName, bareSchema, err := computePythonEntryPointSchema(bare, "place_order")
+	bareName, bareSchema, err := computePythonEntryPointSchema(bare, "place_order", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema on the BARE form: %v\n\n"+
 			"This is cleat#2976. `cleat build --target python` treats a schema-computation "+
@@ -187,7 +187,7 @@ def place_order(h: HostCalls, user_id: str, priority: int = 1) -> str:
 			"produces when it is given no explicit name", bareName, "place_order")
 	}
 
-	_, parenSchema, err := computePythonEntryPointSchema(paren, "place_order")
+	_, parenSchema, err := computePythonEntryPointSchema(paren, "place_order", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema on the parenthesised form (the control): %v", err)
 	}
@@ -220,7 +220,7 @@ func TestComputePythonEntryPointSchemaIsNonFatalOnAnUnimportableFile(t *testing.
 	// itself returns an error rather than panicking or exiting the process.
 	path := writePythonFixture(t, "def broken(:\n")
 
-	if _, _, err := computePythonEntryPointSchema(path, "broken"); err == nil {
+	if _, _, err := computePythonEntryPointSchema(path, "broken", "", "", findPythonSDKDir()); err == nil {
 		t.Fatal("want an error for a file that cannot be imported, got nil")
 	}
 }
@@ -246,7 +246,7 @@ from cleat_sdk.host_calls import HostCalls
 def inventory_sync(h: HostCalls, item_id: str) -> str:
     return "{}"
 `)
-	name, schemaJSON, err := computePythonEntryPointSchema(declaredPath, "inventory_sync")
+	name, schemaJSON, err := computePythonEntryPointSchema(declaredPath, "inventory_sync", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema: %v", err)
 	}
@@ -272,7 +272,7 @@ from cleat_sdk.host_calls import HostCalls
 def plain_one(h: HostCalls, item_id: str) -> str:
     return "{}"
 `)
-	name, schemaJSON, err = computePythonEntryPointSchema(undeclaredPath, "plain_one")
+	name, schemaJSON, err = computePythonEntryPointSchema(undeclaredPath, "plain_one", "", "", findPythonSDKDir())
 	if err != nil {
 		t.Fatalf("computePythonEntryPointSchema: %v", err)
 	}

@@ -56,7 +56,9 @@ and compilation.
 |------|---------|-------------|
 | `-o <dir>` | temp dir | Output directory for generated WASM and auxiliary files |
 | `--target <name>` | `go` | Compilation target: `go` (standard Go toolchain, fully implemented), `rust`, `java`, or `python` |
-| `--entry <file:func>` | `""` | Entry point in `file.py:func_name` format (Python target only) |
+| `--entry <file:func>` | `""` | Python entry in `file.py:func_name` format, or `pkg.module:func_name` with `--path` |
+| `--path <root>` | | Python package import root, resolved from the current directory |
+| `--output <file>` | | Exact Python WASM output path. Use either this flag or `-o <dir>`. |
 | `--json` | `false` | Output diagnostics as JSON to stdout (progress goes to stderr) |
 | `--version <n>` | `1` | Version stamped into the WASM artifact |
 | `--channel <name>` | `stable` with a target, else `latest` | Child version resolution channel |
@@ -86,6 +88,14 @@ Example:
     cleat build -o ./out ./testdata/basic/
     cleat build --target rust -o ./out ./examples/rust-workflow/
     cleat build --target python --entry workflow.py:handler -o ./out ./
+    cleat build --target python --path src cleat_first.wf.hello
+    cleat build --target python --path src --entry cleat_first.wf.hello:wf --output out/custom.wasm
+
+For Python, the default artifact basename comes from the `@cleat_entry` registry
+name. If schema emission fails, the build warns and uses the function name for
+the default basename. The sidecar follows the selected output path as
+`<wasm>.schema.json`. The stamped workflow name still comes from the function
+identifier.
 
 ---
 
@@ -228,8 +238,8 @@ non-Python target, and every build from before this change.
 
 The digest covers:
 
-- every `*.py` file under the entry file's directory, recursively, by content;
-- the entry file's base name and the entry function;
+- every `*.py` file under the import root, recursively, by content (the entry file's directory in file mode);
+- the entry file's base name in file mode or its root-relative path in package mode, and the entry function;
 - the cleat SDK version, read from the same checkout or installed package the build
   compiles from;
 - the Python version (the interpreter that runs the build script, **not** the CPython
@@ -240,7 +250,7 @@ The digest covers:
   decomposed core module and gets a different one.
 
 It does **not** cover: installed pip dependencies; a module imported from outside the
-entry directory; a symlinked **subdirectory** inside the entry directory (the walk reads
+import root; a symlinked **subdirectory** inside the import root (the walk reads
 regular files only, so a package reached through a symlink is not scanned); the SDK's own
 source or the WIT beyond their version strings; or a modified SDK checkout whose version
 was not bumped. A change in any of those changes

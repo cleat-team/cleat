@@ -114,6 +114,18 @@ if [ "$1" = "--version" ]; then
   printf '%%s\n' %q
   exit 0
 fi
+if [ -n "$TEST_PACKAGE_ROOT" ]; then
+  python3 - "$@" <<'PYTHON' || exit 1
+import importlib, os, sys
+args = sys.argv[1:]
+paths = [args[i+1] for i, arg in enumerate(args) if arg == "-p"]
+assert paths[-1] == os.path.realpath(os.environ["TEST_PACKAGE_ROOT"]), paths
+module = args[args.index("componentize") + 1]
+assert module == "cleat_first.wf.hello", args
+sys.path[:0] = paths
+importlib.import_module(module)
+PYTHON
+fi
 out=""
 prev=""
 for a in "$@"; do
@@ -256,7 +268,7 @@ func TestAPythonBuildAndThePythonSDKStampTheSameArtifacts(t *testing.T) {
 			t.Fatalf("python -m cleat_sdk.build failed: %v\n%s", err, pyOut)
 		}
 
-		goWasm := filepath.Join(goDir, "place_order.wasm")
+		goWasm := filepath.Join(goDir, "PlaceOrder.wasm")
 		pyWasm := filepath.Join(pyDir, "place_order.wasm")
 
 		// PAYLOAD PRECONDITIONS, read from the Go artifact before any comparison.
@@ -303,6 +315,94 @@ func TestAPythonBuildAndThePythonSDKStampTheSameArtifacts(t *testing.T) {
 		}
 	})
 
+	t.Run("package root binds compiler imports and both stamps", func(t *testing.T) {
+		project := t.TempDir()
+		files := map[string]string{
+			"src/cleat_first/__init__.py": "from .init_dep import invoke\n",
+			"src/cleat_first/init_dep.py": "def invoke(h):\n    h.plugin_call('init')\n",
+			"src/cleat_first/payload.py":  "from dataclasses import dataclass\n@dataclass\nclass Payload:\n    value: int\n",
+			"src/shared.py":               "def invoke(h):\n    h.plugin_call('absolute')\n",
+			"src/unused.py":               "def invoke(h):\n    h.plugin_call('unused')\n",
+			"src/cleat_first/wf/hello.py": `from cleat_sdk import cleat_entry, HostCalls
+from ..payload import Payload
+import shared
+
+@cleat_entry("o" + "k")
+def wf(h: HostCalls, payload: Payload) -> int:
+    return payload.value
+`,
+		}
+		for rel, content := range files {
+			path := filepath.Join(project, rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env := cleanEnv("PYTHONPATH="+sdk, "SOURCE_DATE_EPOCH=1700000000", "TEST_PACKAGE_ROOT="+filepath.Join(project, "src"))
+		const module = "cleat_first.wf.hello"
+		run := func(program string, args ...string) {
+			t.Helper()
+			if out, err := runChild(t, project, env, program, args...); err != nil {
+				t.Fatalf("%s %v: %v\n%s", program, args, err, out)
+			}
+		}
+		read := func(path string) []byte {
+			t.Helper()
+			b, err := os.ReadFile(filepath.Join(project, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+
+		run(cleatBinary, "build", "--target", "python", "--path", "src", "-o", "dist.wasm", module)
+		defaultWasm := "dist.wasm/ok.wasm"
+		if _, err := os.Stat(filepath.Join(project, "dist.wasm/wf.wasm")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected function-named output: %v", err)
+		}
+		run(cleatBinary, "build", "--target", "python", "--path", "src", "--output", "nested/custom.wasm", "--entry", module+":wf")
+		if err := os.WriteFile(filepath.Join(project, "sdk.wasm"), seedModule, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("python3", "-m", "cleat_sdk.build", "--path", "src", "--entry", module+":wf", "--wasm", "sdk.wasm")
+		for _, suffix := range []string{"", ".schema.json"} {
+			if !bytes.Equal(read(defaultWasm+suffix), read("sdk.wasm"+suffix)) ||
+				!bytes.Equal(read("nested/custom.wasm"+suffix), read("sdk.wasm"+suffix)) {
+				t.Fatalf("Go positional, Go explicit and SDK output disagree for suffix %q", suffix)
+			}
+		}
+		doc := readMetadataDoc(t, sdk, filepath.Join(project, defaultWasm))
+		mustField(t, doc, "workflow_name", `"wf"`, "the function identifier")
+		mustField(t, doc, "entry_points", `["ok"]`, "the registry name")
+		mustField(t, doc, "plugin_deps", `{"absolute": "*", "init": "*"}`, "the package import graph")
+		if !regexp.MustCompile(`^"[0-9a-f]{64}"$`).Match(doc["source_digest"]) {
+			t.Fatalf("missing or invalid package digest: %s", doc["source_digest"])
+		}
+		if schema := read(defaultWasm + ".schema.json"); !bytes.Contains(schema, []byte(`"ok"`)) ||
+			!bytes.Contains(schema, []byte(`"value"`)) {
+			t.Fatalf("missing package schema: %s", schema)
+		}
+
+		for _, test := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"--target", "python", "--entry", module + ":wf"}, "Dotted module entries require --path ROOT"},
+			{[]string{"--target", "python", "--path", "src", "--entry", "hello.py:wf"}, "--path requires a dotted module"},
+			{[]string{"--target", "python", "--path", "missing", module}, "resolving package root"},
+			{[]string{"--target", "python", "-o", "dir", "--output", "file"}, "either -o DIR or --output FILE"},
+			{[]string{"--output", "file"}, "apply only to the Python target"},
+		} {
+			out, err := runChild(t, project, env, cleatBinary, append([]string{"build"}, test.args...)...)
+			if err == nil || !strings.Contains(string(out), test.want) {
+				t.Errorf("build %v: want failure containing %q, got %v\n%s", test.args, test.want, err, out)
+			}
+		}
+	})
+
 	t.Run("out-of-order plugin deps keep their order inside a sorted top level", func(t *testing.T) {
 		goDir, pyDir := parityDirs(t, fixture)
 		const deps = `{"z":"1","a":"2"}`
@@ -320,7 +420,7 @@ func TestAPythonBuildAndThePythonSDKStampTheSameArtifacts(t *testing.T) {
 			t.Fatalf("python -m cleat_sdk.build failed: %v\n%s", err, out)
 		}
 
-		goWasm := filepath.Join(goDir, "place_order.wasm")
+		goWasm := filepath.Join(goDir, "PlaceOrder.wasm")
 		pyWasm := filepath.Join(pyDir, "place_order.wasm")
 
 		// PRECONDITION: the Go payload carries the document's order, not sorted
@@ -373,7 +473,7 @@ func TestAPythonBuildAndThePythonSDKStampTheSameArtifacts(t *testing.T) {
 			"--entry", filepath.Join(pyDir, "workflow.py")+":place_order"); err != nil {
 			t.Fatalf("python -m cleat_sdk.build failed: %v\n%s", err, out)
 		}
-		goWasm := filepath.Join(goDir, "place_order.wasm")
+		goWasm := filepath.Join(goDir, "PlaceOrder.wasm")
 		pyWasm := filepath.Join(pyDir, "place_order.wasm")
 
 		// PRECONDITION, from the Go artifact: the names are there, and the unimported sibling's is not.
@@ -416,7 +516,7 @@ func TestAPythonBuildAndThePythonSDKStampTheSameArtifacts(t *testing.T) {
 			"--entry", filepath.Join(pyDir, "workflow.py")+":place_order"); err != nil {
 			t.Fatalf("python -m cleat_sdk.build failed: %v\n%s", err, out)
 		}
-		goWasm := filepath.Join(goDir, "place_order.wasm")
+		goWasm := filepath.Join(goDir, "PlaceOrder.wasm")
 		pyWasm := filepath.Join(pyDir, "place_order.wasm")
 		doc := readMetadataDoc(t, sdk, goWasm)
 		mustField(t, doc, "plugin_deps", `{"audit-log": "*"}`, "the literal call")
@@ -457,7 +557,7 @@ func TestAPythonBuildAndThePythonSDKStampTheSameArtifacts(t *testing.T) {
 			t.Fatalf("python -m cleat_sdk.build failed: %v\n%s", err, out)
 		}
 
-		goWasm := filepath.Join(goDir, "place_order.wasm")
+		goWasm := filepath.Join(goDir, "PlaceOrder.wasm")
 		pyWasm := filepath.Join(pyDir, "place_order.wasm")
 
 		// Asserted on BOTH artifacts: a shared bug that invented a digest on both

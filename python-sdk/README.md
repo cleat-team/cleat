@@ -767,6 +767,14 @@ cleat build --target python -o out ./workflow.py
 inside the installed `cleat-sdk`; inside a checkout of this repository it uses
 `python-sdk/` instead. Flags go before the path.
 
+The artifact basename comes from the `@cleat_entry` registry name. Use `-o DIR`
+to set the directory or `--output FILE` to set the exact WASM path. The schema
+sidecar uses that path with `.schema.json` appended.
+
+For a package entry such as `src/cleat_first/wf/hello.py`, pass the import root
+and dotted module: `cleat build --target python --path src cleat_first.wf.hello`.
+The Python script and stamp command take `--path src --entry cleat_first.wf.hello:wf`.
+
 A file with more than one `@cleat_entry` takes the entry explicitly:
 `cleat build --target python -o out ./workflow.py:place_order`.
 
@@ -790,7 +798,7 @@ There are two supported ways to finish a build, and they are kept in parity:
 | path | what it does |
 |---|---|
 | `cleat build --target python -o out ./workflow.py` | The Go CLI: determinism check, compile, metadata, source digest, schema sidecar, in one command. |
-| `python-sdk/scripts/build_wasm.py --entry ./workflow.py:place_order -o out/place_order.wasm`, then `python -m cleat_sdk.build --wasm out/place_order.wasm --entry workflow.py:place_order` | Python only: the first command compiles, the second stamps the same metadata, source digest and sidecar. **No Go toolchain is needed** for either. |
+| `python-sdk/scripts/build_wasm.py --entry ./workflow.py:place_order -o out/place_order.wasm`, then `python -m cleat_sdk.build --wasm out/place_order.wasm --entry workflow.py:place_order` | Python only: the first command compiles and emits metadata and schema, and the second stamps metadata including the source digest and writes the sidecar. **No Go toolchain is needed** for either. |
 
 **What `python -m cleat_sdk.build` does not do.** It does not compile and it
 does not run the determinism check (READ: `cmd/cleat/build_python.go` calls

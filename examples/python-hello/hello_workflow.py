@@ -7,7 +7,7 @@ This is the simplest possible Cleat workflow demonstrating:
 
 Usage:
     cleat build --target python --entry hello_workflow.py:hello
-    cleat run --wasm hello.wasm --entry-point Hello --input '{"name": "World"}'
+    cleat run --wasm Hello.wasm --entry-point Hello --input '{"name": "World"}'
 """
 
 from cleat_sdk import HostCalls, cleat_entry

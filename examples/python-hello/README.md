@@ -9,7 +9,7 @@ Simplest Cleat Python/WASM workflow.
 cleat build --target python --entry hello_workflow.py:hello
 
 # 2. Run
-cleat run --wasm hello.wasm --entry-point Hello --input '{"name": "World"}'
+cleat run --wasm Hello.wasm --entry-point Hello --input '{"name": "World"}'
 ```
 
 ## What This Demonstrates

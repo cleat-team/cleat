@@ -77,13 +77,13 @@ echo ""
 # Step 2 — Start the agent
 # ------------------------------------------------------------------
 echo -e "${GREEN}Step 2:${NC} Starting research agent..."
-echo "  $ cleat run --wasm langchain_research_agent.wasm \\"
+echo "  $ cleat run --wasm LangChainResearchAgent.wasm \\"
 echo "      --entry-point LangChainResearchAgent \\"
 echo '      --input '"'"'{"topic": "Compare Temporal, DBOS, and Cleat"}'"'"' &'
 echo ""
 
 # Start the agent (capture PID for later kill)
-cleat run --wasm langchain_research_agent.wasm --entry-point LangChainResearchAgent \
+cleat run --wasm LangChainResearchAgent.wasm --entry-point LangChainResearchAgent \
     --input '{"topic": "Compare Temporal, DBOS, and Cleat"}' &
 AGENT_PID=$!
 echo -e "  Agent PID: ${AGENT_PID}"

@@ -114,6 +114,35 @@ Build SUCCESS
   workflows share it instead of each copying 10 MiB, which adds about 11.6 MB on disk. Measured 2026-11-22; the
   build prints a `Dense data:` line saying so.) The worker loads it once and caches it.
 
+### Build an entry inside a package
+
+For `src/cleat_first/wf/hello.py`, run this from the project directory:
+
+```bash
+cleat build --target python --path src cleat_first.wf.hello
+```
+
+`--path` sets the import root so package-relative imports resolve. Use
+`--entry cleat_first.wf.hello:wf` to select `wf` explicitly. With
+`@cleat_entry("ok")`, the build writes `ok.wasm` and `ok.wasm.schema.json`.
+Use `-o DIR` to choose their directory or `--output FILE` to choose the WASM
+path and its sidecar basename.
+
+From a Python environment, run the SDK checkout's build script to compile and
+write the metadata and schema. A relative `-o` in package mode resolves from the
+project directory.
+
+```bash
+python /path/to/cleat/python-sdk/scripts/build_wasm.py --path src --entry cleat_first.wf.hello:wf
+```
+
+For an already compiled component, use the same entry and package root to stamp
+metadata (including the source digest) and write the schema sidecar.
+
+```bash
+python -m cleat_sdk.build --wasm ok.wasm --path src --entry cleat_first.wf.hello:wf
+```
+
 ## 5. Deploy the workflow
 
 ```bash
