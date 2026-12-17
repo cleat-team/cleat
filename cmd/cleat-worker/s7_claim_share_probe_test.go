@@ -32,8 +32,17 @@ import (
 //	git show "$probe_rev:cmd/cleat-worker/s7_claim_share_probe_test.go" > "$baseline/cmd/cleat-worker/s7_claim_share_probe_test.go"
 //
 // Prepare Wasmtime in the baseline worktree and run the same command there
-// against a fresh PostgreSQL instance. Compare the fixture and tenant-list
-// digests before comparing claim counts. Remove the copied test and use
+// against a fresh PostgreSQL instance. The tenant-list digest is the invariant:
+// check it matches before comparing claim counts. The fixture (worktree-built
+// WASM) digest is not deterministic across worktrees or revisions: five arm runs
+// at different revisions produced five different fixture digests (b9fc1415...,
+// f356cf1d..., 6562c29c..., bca0d39c..., d0f046f8...), so an as-written pair can
+// always mismatch on the fixture digest. Control for it by building the guest
+// once with `go run ./cmd/cleat build --target go -o "$fixture_dir"
+// "$PWD/testdata/deferfunc"`, checking its digest against the current test
+// run's logged WASM SHA-256, and in the copied baseline probe replacing
+// buildDeferFixture with an os.ReadFile of those same bytes (the pinned
+// adjustment used for the recorded pair). Remove the copied test and use
 // git worktree remove "$baseline" when finished. To reproduce the after arm
 // at the original S7 merge, use the same copying procedure with revision
 // cc7f872b57f8dd6010a4b09c0b6de786426360bd.
