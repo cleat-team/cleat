@@ -1,12 +1,17 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 // These tests targeted mssqlRetry until cleat#2758 deleted it (ConsumeSignal
@@ -257,5 +262,82 @@ func TestWithRollbackGuaranteedRetry_ExponentialBackoffShape(t *testing.T) {
 	}
 	if elapsed > 500*time.Millisecond {
 		t.Errorf("backoff too slow: %v (expected < 500ms)", elapsed)
+	}
+}
+
+func TestWithRollbackGuaranteedRetry_LogsReplays(t *testing.T) {
+	deadlock := mssql.Error{Number: 1205}
+	snapshot := mssql.Error{Number: 3960}
+	repeated := errors.New("deadlock victim")
+	unknown := errors.New("connection reset by peer")
+	for _, tc := range []struct {
+		name    string
+		results []error
+		reasons []string
+		wantErr error
+		cancel  bool
+	}{
+		{name: "first attempt", results: []error{nil}},
+		{name: "recovery", results: []error{deadlock, snapshot, nil}, reasons: []string{"deadlock", "snapshot_conflict"}},
+		{name: "unknown outcome", results: []error{unknown}, wantErr: unknown},
+		{name: "exhausted", results: []error{repeated, repeated, repeated}, reasons: []string{"deadlock", "deadlock"}, wantErr: repeated},
+		{name: "cancelled", results: []error{deadlock}, wantErr: context.Canceled, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			delay := time.Millisecond
+			if tc.cancel {
+				delay = time.Hour
+			}
+
+			const operation = "test replay"
+			calls := 0
+			err := withRollbackGuaranteedRetry(ctx, operation, 2, delay, func() error {
+				if calls >= len(tc.results) {
+					t.Fatalf("unexpected callback %d", calls+1)
+				}
+				result := tc.results[calls]
+				calls++
+				if tc.cancel {
+					cancel()
+				}
+				return result
+			})
+			if !errors.Is(err, tc.wantErr) || calls != len(tc.results) {
+				t.Fatalf("got error %v and %d calls, want %v and %d calls", err, calls, tc.wantErr, len(tc.results))
+			}
+
+			logged := 0
+			decoder := json.NewDecoder(&logs)
+			for decoder.More() {
+				var record struct {
+					Message   string `json:"msg"`
+					Level     string `json:"level"`
+					Operation string `json:"operation"`
+					Retry     int    `json:"retry"`
+					Reason    string `json:"reason"`
+				}
+				if err := decoder.Decode(&record); err != nil {
+					t.Fatal(err)
+				}
+				if record.Message != "retrying SQL Server transaction" {
+					continue
+				}
+				if logged >= len(tc.reasons) || record.Level != "WARN" ||
+					record.Operation != operation || record.Retry != logged+1 || record.Reason != tc.reasons[logged] {
+					t.Fatalf("unexpected replay record %+v at index %d", record, logged)
+				}
+				logged++
+			}
+			if logged != calls-1 || logged != len(tc.reasons) {
+				t.Fatalf("got %d retry warnings for %d callbacks, want %d warnings", logged, calls, len(tc.reasons))
+			}
+		})
 	}
 }

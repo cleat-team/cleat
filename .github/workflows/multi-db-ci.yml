@@ -862,6 +862,78 @@ jobs:
           go test -count=1 -p 1 -timeout=1800s -json \
             ./engine/testutil ./migration/... 2>&1 | tee -a test-report.json
 
+      - name: Capture SQL Server deadlock graphs
+        id: deadlock_capture
+        if: always() && steps.ci_paths.outputs.run != 'false'
+        continue-on-error: true
+        shell: bash
+        env:
+          MSSQL_ID: ${{ job.services.mssql.id }}
+        run: |
+          staged=$(mktemp "$RUNNER_TEMP/mssql-deadlocks.XXXXXX")
+          errlog=$(mktemp "$RUNNER_TEMP/mssql-deadlocks-err.XXXXXX")
+          trap 'rm -f "$staged" "$errlog"' EXIT
+          # Query system_health as described in cleat#4385. The count comes
+          # from the same SELECT that emitted the XML.
+          # Expand the password only inside the service container.
+          # shellcheck disable=SC2016
+          if timeout 30s docker exec -i "$MSSQL_ID" bash -c '
+            export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+            exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa \
+              -C -I -b -r 0 -w 65535 -y 0 -l 5 -t 20 -i /dev/stdin
+          ' > "$staged" 2>"$errlog" <<'SQL'
+          SET NOCOUNT ON;
+          SELECT CAST(xed.query('.') AS nvarchar(max)) AS deadlock_graph
+          FROM (
+            SELECT CAST(target_data AS xml) AS td
+            FROM sys.dm_xe_session_targets t
+            JOIN sys.dm_xe_sessions s ON s.address = t.event_session_address
+            WHERE s.name = 'system_health' AND t.target_name = 'ring_buffer'
+          ) q
+          CROSS APPLY td.nodes('RingBufferTarget/event[@name="xml_deadlock_report"]') AS x(xed);
+          SELECT 'deadlock_graph_count=' + CAST(@@ROWCOUNT AS varchar(11));
+          GO
+          SQL
+          then
+            marker=$(awk 'NF { line = $0 } END {
+              gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+              print line
+            }' "$staged")
+            if [[ ! "$marker" =~ ^deadlock_graph_count=[0-9]+$ ]]; then
+              echo "::warning::SQL Server deadlock capture returned no valid count marker"
+              exit 0
+            fi
+            mv "$staged" "$RUNNER_TEMP/mssql-deadlock-graphs.txt"
+            echo "$marker"
+            echo "captured=true" >> "$GITHUB_OUTPUT"
+          else
+            failed=$?
+            # Print only the first client stderr line, with credential-shaped values
+            # redacted and workflow-command characters escaped, so a failing capture
+            # names its cause without publishing connection details.
+            first=$(awk 'NF { print; exit }' "$errlog" | sed -E \
+              -e 's/(password|pwd|user|uid|login)[[:space:]]*=[^ ;,]*/\1=[redacted]/Ig')
+            first=${first//'%'/'%25'}
+            first=${first//$'\r'/'%0D'}
+            first=${first//$'\n'/'%0A'}
+            if [ -n "$first" ]; then
+              echo "::warning::SQL Server deadlock capture command failed (exit $failed): $first"
+            else
+              echo "::warning::SQL Server deadlock capture command failed (exit $failed)"
+            fi
+          fi
+
+      - name: Upload SQL Server deadlock graphs
+        if: always() && steps.ci_paths.outputs.run != 'false' && steps.deadlock_capture.outputs.captured == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: mssql-deadlock-graphs-${{ matrix.shard }}-${{ github.sha }}
+          overwrite: true
+          path: ${{ runner.temp }}/mssql-deadlock-graphs.txt
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Path classifier skip marker
         if: ${{ steps.ci_paths.outputs.run == 'false' }}
         env:
