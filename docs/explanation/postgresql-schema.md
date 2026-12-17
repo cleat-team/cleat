@@ -102,6 +102,7 @@ CREATE TABLE workflow_defs (
     input_validation_disabled BOOLEAN NOT NULL DEFAULT false,
     library TEXT,
     sortable_state_keys TEXT[] COLLATE "C",
+    max_memory_mb INTEGER NOT NULL DEFAULT 0 CONSTRAINT workflow_defs_max_memory_mb_nonnegative CHECK (max_memory_mb >= 0),
     PRIMARY KEY (tenant_id, name, version),
     CHECK ((library IS NULL) <> (wasm_bytes IS NULL)),
     FOREIGN KEY (library, name, version) REFERENCES library.members (library, name, version) ON DELETE RESTRICT
