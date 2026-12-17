@@ -4,7 +4,11 @@ The May 2026 laptop figures cannot support a public performance claim. The
 [legacy report](https://github.com/cleat-team/cleat/blob/103344f42ce05d5e4308387130be7ac903c57c60/docs/benchmarks/throughput.md)
 covered separate in-process Go, WASM compilation and payload, and local
 database microbenchmarks. The reports below supersede it as the source for worker
-performance measurements.
+performance measurements. The pre-rewrite report's "one laptop" scope, its "cost
+of calling a Go function" note, its "What a replacement benchmark has to do"
+item 4, and its PostgreSQL table (1,092 events/s for a batch of 1) — quoted in
+[step-throughput.md](step-throughput.md) — live in that pinned legacy revision,
+not on this page.
 
 **MEASURED** The replacement campaigns ran on one shared Mac with Go WASM
 guests, a native `cleat-worker`, and PostgreSQL 17 in OrbStack. The reports
