@@ -1,0 +1,1 @@
+Ship the workflow guest linear-memory histogram on the core Wasmtime path and expose a backend recording hook for native components.

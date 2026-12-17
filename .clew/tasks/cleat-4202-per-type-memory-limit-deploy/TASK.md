@@ -1,0 +1,1 @@
+Expose validated lowering via the CLI and worker upload and resolve how direct database deploy obtains the applicable operator default.

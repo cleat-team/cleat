@@ -1,0 +1,1 @@
+Read the versioned memory request on each fresh execution and enforce it in the existing Wasmtime limiter.

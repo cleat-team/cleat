@@ -1,0 +1,1 @@
+Persist the workflow definition request across all supported dialects and expose an exact tenant-scoped reader for workers.

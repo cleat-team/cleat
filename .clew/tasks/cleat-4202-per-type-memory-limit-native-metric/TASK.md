@@ -1,0 +1,1 @@
+Complete exact guest-memory observations for native Wasmtime components, subject to verifying a supported runtime interface or obtaining an owner decision on the dependency scope.
