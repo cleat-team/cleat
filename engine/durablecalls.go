@@ -111,7 +111,13 @@ func (s *execSession) refuseIfSuspendedWith(call string, answer func() int64) (i
 // setDeferDrain brackets the host's own call to the guest's defer runner. It
 // is unexported and reached by interface assertion from the backend, so no
 // caller outside the engine can permit new work in a defer segment.
-func (s *execSession) setDeferDrain(on bool) { s.inDeferDrain = on }
+func (s *execSession) setDeferDrain(on bool) {
+	wasDraining := s.inDeferDrain
+	s.inDeferDrain = on
+	if tr := s.hostCallTrace; tr != nil && on && !wasDraining {
+		tr.publish(tr.enqueue(HostCallTraceEvent{Kind: "drain host"}))
+	}
+}
 
 // callRecordsNothing* name the paths on which a call answers WITHOUT recording the call's event, each by the reason its Fresh gives to RecordsNothing, so callStep
 // can list them (RecordsNothingOn) and a Fresh that records nothing for a reason that is not here is reported (cleat#4152, G3). The event cap is NOT one of them:
@@ -1149,6 +1155,9 @@ func init() { registerStepSpec(&deferStep) }
 // applied to output rather than to effects -- and it is the one determinism
 // property this call does have.
 func (s *execSession) DurableLog(ctx context.Context, m api.Module, message string) int64 {
+	if tr := s.hostCallTrace; tr != nil {
+		tr.markLog(message)
+	}
 	if s.isReplay {
 		return 0
 	}

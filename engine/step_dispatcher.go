@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/tetratelabs/wazero/api"
 )
@@ -495,6 +496,23 @@ func neverRefuse(*execSession) bool { return false }
 //
 // The refusal lives here and not in each caller, so it cannot be skipped by reaching a call by the second path (the #4143 shape).
 func (s *execSession) step(ctx context.Context, m api.Module, sp *stepSpec, args stepArgs) int64 {
+	var dispatch *hostCallDispatch
+	if tr := s.hostCallTrace; tr != nil && tr.current != nil {
+		d := tr.current
+		if d.depth == 0 {
+			dispatch = d
+			if d.Refused == nil {
+				refused := false
+				d.Refused, d.layout = &refused, sp.Result
+				d.FlagSources.Refused = true
+				if strings.HasPrefix(d.Identity, "core:") {
+					d.FlagSources.ABICode = true
+				}
+			}
+		}
+		d.depth++
+		defer func() { d.depth-- }()
+	}
 	c := &stepCtx{ctx: ctx, m: m, s: s, args: args}
 	overPending := false
 	refusedAt := -1 // the record that stopped the scan past an operator's rows (cleat#4728), when the step's own pending record is refused
@@ -625,6 +643,9 @@ func (s *execSession) step(ctx context.Context, m api.Module, sp *stepSpec, args
 			refused = sp.Refuse(s)
 		} else {
 			refused = s.stopBeforeNewWork()
+		}
+		if dispatch != nil {
+			*dispatch.Refused = *dispatch.Refused || refused
 		}
 		if refused {
 			return callSuspendSentinel

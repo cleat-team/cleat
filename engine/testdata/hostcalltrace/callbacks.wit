@@ -1,0 +1,23 @@
+package cleat:hostcalltrace-fixture;
+
+interface callbacks {
+    variant call-failure {
+        suspended,
+        failed(string),
+    }
+
+    fixture: func() -> result<string, call-failure>;
+    packed-stop: func() -> u64;
+    plain: func() -> u64;
+    signed: func() -> s64;
+}
+
+world fixture-world {
+    variant run-outcome {
+        completed(string),
+        suspended,
+    }
+
+    export run: func(args: string) -> run-outcome;
+    export run-deferred: func() -> u32;
+}
