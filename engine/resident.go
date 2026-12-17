@@ -239,7 +239,11 @@ type ResidentSet struct {
 }
 
 type residentSlot struct {
-	bytes uint64
+	// workflowID is the recipient key: the workflow whose signal delivery a same-worker NudgeRun wakes.
+	workflowID string
+	// signalNudge is a private generation for a held signal wait, guarded by ResidentSet.mu.
+	signalNudge chan struct{}
+	bytes       uint64
 	// codeKey is the identity of the code the run executes (ResidentRunInfo.CodeKey); empty means unknown, which EvictCode never matches.
 	codeKey string
 	// evict is closed exactly once, by evictAll, to send the run back; reason says why.
@@ -521,6 +525,10 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 		resume(false)
 		return refuse(residentRefusedCode)
 	}
+	if req.Kind == wakeSignal && r.info.WorkflowID != "" {
+		slot.workflowID = r.info.WorkflowID
+		slot.signalNudge = make(chan struct{})
+	}
 	s.parked[slot] = struct{}{}
 	s.bytes += cost
 	s.mu.Unlock()
@@ -595,7 +603,7 @@ func (r *ResidentRun) Wait(ctx context.Context, req parkRequest) parkOutcome {
 // answer is no. It is shared for free with promise waits: ResolvePromise sends a pgNotify (store_promises.go), and the worker's listener nudges the set (cmd/cleat-worker/main.go).
 // A nudge changes nothing else about a hold: a recheck that finds nothing does not return, so it does not restart the run's limits.
 //
-// Safe on a nil set and on a closed one. It is the Postgres half of cleat#4302; the same-worker delivery nudge (handleSignal) is still that issue's.
+// Safe on a nil set and on a closed one. See NudgeRun for a same-worker delivery with a known recipient.
 func (s *ResidentSet) Nudge() {
 	if s == nil {
 		return
@@ -609,12 +617,31 @@ func (s *ResidentSet) Nudge() {
 	s.nudge = make(chan struct{})
 }
 
-// nudgeChan is the channel the NEXT Nudge closes. A hold fetches it BEFORE it runs a recheck, never after: a nudge that lands while the recheck is running closes the channel the hold is
-// already holding and is seen at once, and a nudge that lands before the fetch is covered by the recheck that follows it (the write it announced is committed before the NOTIFY).
-func (s *ResidentSet) nudgeChan() <-chan struct{} {
+// NudgeRun hints that a signal was delivered to workflowID. It wakes only the
+// currently held signal waits for that recipient. It is safe on a nil or drained set.
+func (s *ResidentSet) NudgeRun(workflowID string) {
+	if s == nil || workflowID == "" {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.nudge
+	if s.closed {
+		return
+	}
+	for slot := range s.parked {
+		if slot.workflowID == workflowID && slot.reason == "" && slot.signalNudge != nil {
+			close(slot.signalNudge)
+			slot.signalNudge = make(chan struct{})
+		}
+	}
+}
+
+// nudgeChans snapshots both generations before a read, so a delivery during
+// that read closes a channel the hold already has.
+func (s *ResidentSet) nudgeChans(slot *residentSlot) (broadcast, targeted <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nudge, slot.signalNudge
 }
 
 // holdForRecheck is the hold of a store-driven wait — a signal or a promise. The run is already admitted: it is in the set, its limits are paused, and its charge is taken. It asks the call's Recheck once STRAIGHT
@@ -671,21 +698,21 @@ func (r *ResidentRun) holdForRecheck(ctx context.Context, req parkRequest, slot 
 	if ctx.Err() != nil {
 		return parkRefused, residentEndedCancelled
 	}
-	// Fetched BEFORE the first recheck (see nudgeChan), and again before every later one.
-	nudge := s.nudgeChan()
+	// Fetch before the first recheck and before each later one.
+	nudge, targeted := s.nudgeChans(slot)
 	lastCheck := s.cfg.clock.Now()
 	if out, why, done := recheck(); done {
 		return out, why
 	}
 	deadline, releaseDeadline := s.cfg.clock.After(remaining)
 	defer releaseDeadline()
-	// again rechecks now: it refetches the nudge channel first, and reports whether the hold is over.
+	// again rechecks now: it refetches the nudge channels first, and reports whether the hold is over.
 	again := func() (parkOutcome, string, bool) {
-		nudge = s.nudgeChan()
+		nudge, targeted = s.nudgeChans(slot)
 		lastCheck = s.cfg.clock.Now()
 		return recheck()
 	}
-	// gap is armed when a nudge arrived inside NudgeMinInterval of the last recheck. While it is, the nudge channel is not watched (nudge is nil): the recheck that ends the gap reads
+	// gap is armed when a nudge arrived inside NudgeMinInterval of the last recheck. While it is, neither nudge channel is watched: the recheck that ends the gap reads
 	// everything committed before it, so the nudges in between are answered by that one read.
 	var gap <-chan time.Time
 	releaseGap := func() {}
@@ -709,23 +736,26 @@ func (r *ResidentRun) holdForRecheck(ctx context.Context, req parkRequest, slot 
 			if out, why, done := again(); done {
 				return out, why
 			}
-		case <-nudge:
-			releaseTick()
-			if wait := s.cfg.NudgeMinInterval - s.cfg.clock.Now().Sub(lastCheck); wait > 0 {
-				nudge = nil
-				releaseGap()
-				gap, releaseGap = s.cfg.clock.After(wait)
-				continue
-			}
-			if out, why, done := again(); done {
-				return out, why
-			}
+			continue
 		case <-gap:
 			releaseTick()
 			gap, releaseGap = nil, func() {}
 			if out, why, done := again(); done {
 				return out, why
 			}
+			continue
+		case <-nudge:
+		case <-targeted:
+		}
+		releaseTick()
+		if wait := s.cfg.NudgeMinInterval - s.cfg.clock.Now().Sub(lastCheck); wait > 0 {
+			nudge, targeted = nil, nil
+			releaseGap()
+			gap, releaseGap = s.cfg.clock.After(wait)
+			continue
+		}
+		if out, why, done := again(); done {
+			return out, why
 		}
 	}
 }

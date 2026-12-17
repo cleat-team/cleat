@@ -1758,6 +1758,9 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 			s.writeStoreError(w, r, err)
 			return
 		}
+		if s.worker != nil && !already {
+			s.worker.resident.NudgeRun(receipt.DeliveredTo)
+		}
 		s.worker.wakeIdleDispatch() // the store accepted the signal: a suspended wait is claimed now, not at the next idle rung (cleat#4507)
 		// 200 either way, and `status` says only WHAT HAPPENED. It used to
 		// also carry whether this was a retry -- "already_delivered" -- which
@@ -1786,6 +1789,9 @@ func (s *apiServer) handleSignal(w http.ResponseWriter, r *http.Request, id stri
 		}
 		s.writeStoreError(w, r, err)
 		return
+	}
+	if s.worker != nil {
+		s.worker.resident.NudgeRun(receipt.DeliveredTo)
 	}
 	s.worker.wakeIdleDispatch() // the store accepted the signal: a suspended wait is claimed now, not at the next idle rung (cleat#4507)
 	// Keyless: no token, so nothing to replay -- the caller keeps the right to
