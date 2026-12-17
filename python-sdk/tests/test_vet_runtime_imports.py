@@ -134,6 +134,19 @@ def test_py014_the_else_of_a_type_checking_block_is_a_build_time_import(tmp_path
     assert _by_code(_analyze(tmp_path, _wrap("import csv", top=top)), "PY014") == []
 
 
+def test_py014_the_else_of_not_type_checking_is_not_a_build_time_import(tmp_path) -> None:
+    top = """
+from typing import TYPE_CHECKING
+
+if not TYPE_CHECKING:
+    pass
+else:
+    import csv
+"""
+    warnings = _by_code(_analyze(tmp_path, _wrap("import csv", top=top)), "PY014")
+    assert len(warnings) == 1
+
+
 def test_py015_a_type_checking_import_does_not_silence_a_lazy_call(tmp_path) -> None:
     top = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import heapq\nimport collections\n"
     warnings = _by_code(
@@ -327,13 +340,15 @@ def test_py015_a_dynamic_codec_argument_is_not_guessed_at(tmp_path) -> None:
 
 
 def test_the_shipped_examples_raise_no_new_warning() -> None:
-    """Every example is a workflow someone is meant to copy; none may teach the pattern that fails."""
-    examples = sorted((Path(__file__).resolve().parent.parent / "examples").glob("*.py"))
-    assert examples, "no examples found: the control would be vacuous"
+    """Shipped examples must pass PY014 and PY015 even with the SDK preload disabled."""
+    root = Path(__file__).resolve().parents[2]
     flagged = {}
-    for path in examples:
-        result = analyze_file(str(path))
-        hits = [(w["code"], w["line"]) for w in result.warnings if w["code"] in ("PY014", "PY015")]
-        if hits:
-            flagged[path.name] = hits
+    for example_dir in ("python-sdk/examples", "examples"):
+        examples = sorted((root / example_dir).rglob("*.py"))
+        assert examples, f"no Python examples found in {example_dir}"
+        for path in examples:
+            result = analyze_file(str(path))
+            hits = [(w["code"], w["line"]) for w in result.warnings if w["code"] in ("PY014", "PY015")]
+            if hits:
+                flagged[str(path.relative_to(root))] = hits
     assert flagged == {}, flagged
