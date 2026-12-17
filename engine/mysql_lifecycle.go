@@ -1506,17 +1506,9 @@ func (s *MySQLStore) enforceParentClosePolicy(ctx context.Context, parentWorkflo
 // enforceParentClosePolicyAt is enforceParentClosePolicy with the recursion
 // depth carried explicitly. See cascadeIntoClosedChildren.
 //
-// THE TRANSACTION IS RUN AGAIN WHEN InnoDB REFUSES IT AS A DEADLOCK VICTIM (cleat#4410). This runs after the verb that closed the parent has already
-// committed, and it returns nothing, so a 1213 that ended it was logged at WARN and dropped: every child of the closing parent was left as it was, a
-// TERMINATE child kept running under a parent that was gone, and nothing re-applied the policy later (no other code reads parent_close_policy to
-// enforce it). Measured with a deterministic victim, MySQL 8.4.11: both TERMINATE children were still `ready` after the call, and the log carried
-// exactly the line the issue quoted. The first UPDATE reads the tenant's rows through idx_instances_tenant_queue_ready and locks every row it scans,
-// so what it can deadlock with is not limited to the closing parent's own children.
-//
-// retryingLockConflict is the pattern the cancel and terminate verbs use for the same refusal (cleat#4340): the server rolled the victim back
-// entirely, so the whole transaction can run again, and the lock it needed is already released. A lock wait timeout (1205) is retried by the same
-// helper, and each such attempt has already waited out innodb_lock_wait_timeout, so a run that keeps timing out costs its caller that wait up to
-// eight times; that is the helper's behaviour for every verb that uses it and is not narrowed here.
+// Retry the whole enforcement transaction on InnoDB deadlocks and lock wait
+// timeouts (cleat#4410). The parent has already closed, so dropping a failed
+// attempt could leave its children running with no later enforcement.
 func (s *MySQLStore) enforceParentClosePolicyAt(ctx context.Context, parentWorkflowID string, depth int, outcomeMsg string) {
 	// Collected before the transaction: see releaseTerminatedChildren.
 	terminated, err := s.childrenClosedByTerminate(ctx, parentWorkflowID)
@@ -1566,6 +1558,11 @@ func (s *MySQLStore) enforceParentClosePolicyOnce(ctx context.Context, parentWor
 	}
 	defer tx.Rollback()
 
+	// On small tables MySQL can pick a tenant/status index and lock unrelated
+	// runs while checking their parent IDs. A concurrent completion already
+	// holding a run's primary key can then deadlock while updating that same
+	// index. Use the parent/policy index for all three locking scans.
+	//
 	// Terminate children with TERMINATE policy -- in two arms, split by
 	// whether the child owes cleanup. See PostgresStore's for the reasoning;
 	// both arms are in this one transaction, so the partition cannot apply
@@ -1574,7 +1571,7 @@ func (s *MySQLStore) enforceParentClosePolicyOnce(ctx context.Context, parentWor
 	// MySQL binds `?` by TEXT POSITION, not by number -- the args below must
 	// appear in the same order the placeholders appear in the query text.
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_instances
+		UPDATE workflow_instances FORCE INDEX (idx_instances_parent_policy)
 		SET status = 'terminated', error_msg = ?, error_op = 'parent_close', error_code = NULL,
 		    pending_terminal_status = NULL, defer_phase_deadline = NULL,
 		    completed_at = NOW(6),
@@ -1590,7 +1587,7 @@ func (s *MySQLStore) enforceParentClosePolicyOnce(ctx context.Context, parentWor
 
 	//nolint:gosec // G202: the concatenated fragments are compile-time constants -- statusTerminating and deferPhaseOwedSQL are consts in defer_phase.go, deferPhaseDeadlineMySQL is a Sprintf o
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_instances
+		UPDATE workflow_instances FORCE INDEX (idx_instances_parent_policy)
 		SET status = '`+statusTerminating+`',
 		    pending_terminal_status = 'terminated',
 		    defer_phase_deadline = `+deferPhaseDeadlineMySQL+`,
@@ -1609,7 +1606,7 @@ func (s *MySQLStore) enforceParentClosePolicyOnce(ctx context.Context, parentWor
 
 	// Request cancellation for children with REQUEST_CANCEL policy.
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE workflow_instances
+		UPDATE workflow_instances FORCE INDEX (idx_instances_parent_policy)
 		SET cancellation_requested = true
 		WHERE parent_workflow_id = ?
 		  AND parent_close_policy = 'REQUEST_CANCEL'

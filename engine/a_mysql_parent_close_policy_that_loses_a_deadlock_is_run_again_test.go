@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,19 +17,10 @@ import (
 // transaction, error 1213 is logged at WARN and dropped: the function returns nothing, the verb that called it has already succeeded, and EVERY child of the closing parent is left as it
 // was. A TERMINATE child keeps running under a parent that is gone.
 //
-// This makes that transaction the victim on purpose, and it is built from what was measured rather than from what the issue guessed (MySQL 8.4.11, a small table). The enforcement's first UPDATE reads the tenant's
-// rows through idx_instances_tenant_queue_ready and locks every row it scans, not only the closing parent's children: at the moment it blocks, performance_schema.data_locks shows it holding an X lock on that
-// index and WAITING on the PRIMARY row of the parent, which is no child of anything. So its footprint reaches rows of workflows that have nothing to do with the close.
-//
-// READ: The fixture locks the parent and six decoys, then checks TRX_WEIGHT and adds undo records until T outweighs the blocked enforcement.
-// This establishes the victim ordering without assuming which index the enforcement scans. The enforcement blocks on one of T's rows. The test then reads what the
-// enforcement actually HOLDS from performance_schema.data_locks and has T ask for one of those rows: a PRIMARY row if it holds any (the children it has already updated), else the
-// first record of the secondary index it is scanning. Each waits for the other. T survives, the enforcement is rolled back, and the question is what the two children look like afterwards.
-//
-// Which index the enforcement scans is the optimizer's choice and it flips (cleat#4444, found by cleat-review3 on a long-lived MySQL 8.4.11): in one plan it reads through
-// idx_instances_tenant_queue_ready, in another through fk_instances_def and holds nothing on the queue index at all, so a T that always asks for "the first record of the queue index"
-// asks for a row nobody holds and no cycle forms. The scenario therefore runs once per plan, the second with the queue index made INVISIBLE so the optimizer cannot use it. It shows
-// the retry works, not that this is the deadlock that was seen in a race test.
+// T locks the later of two children in parent-policy index order. Enforcement
+// updates the first child and waits on the later one. T then asks for a row
+// enforcement holds and outweighs it in InnoDB's victim selection. Both children
+// must be terminated by the retry after T rolls back.
 func TestAMySQLParentClosePolicyThatLosesADeadlockIsRunAgainAndTerminatesEveryChild(t *testing.T) {
 	for _, backend := range registeredBackends {
 		if backend.Name() != "mysql" {
@@ -42,7 +34,7 @@ func TestAMySQLParentClosePolicyThatLosesADeadlockIsRunAgainAndTerminatesEveryCh
 			if !ok {
 				t.Fatalf("%T is not a *MySQLStore", store)
 			}
-			// Both plans share this one database, so a DSN that is not set skips here, once, under the same name as before.
+			// Both cases share the same test database.
 			for i, plan := range []struct{ name, hideIndex string }{
 				{"default plan", ""},
 				{"queue index invisible", "idx_instances_tenant_queue_ready"},
@@ -56,8 +48,9 @@ func TestAMySQLParentClosePolicyThatLosesADeadlockIsRunAgainAndTerminatesEveryCh
 	}
 }
 
-// closeDeadlockScenario makes the enforcement for one closing parent the deadlock victim and checks that it was run again and terminated every child. hideIndex, when not
-// empty, is made INVISIBLE for the duration, so the optimizer has to scan the enforcement's rows through another index.
+// closeDeadlockScenario makes enforcement a deadlock victim and checks that
+// retrying terminates every child. The scenario also runs with the unrelated
+// queue index invisible.
 func closeDeadlockScenario(t *testing.T, store WorkflowStore, ms *MySQLStore, parent, hideIndex string) {
 	ctx := context.Background()
 	if hideIndex != "" {
@@ -102,15 +95,18 @@ func closeDeadlockScenario(t *testing.T, store WorkflowStore, ms *MySQLStore, pa
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback()
-	args := []any{parent}
-	marks := "?"
+	// Both children have the same parent, policy and status, so their IDs
+	// break the tie in the secondary index.
+	slices.Sort(children)
+	args := []any{parent, children[1]}
+	marks := "?, ?"
 	for _, d := range decoys {
 		args = append(args, d)
 		marks += ", ?"
 	}
 	args = append(args, ms.tenantID)
 	if _, err := tx.ExecContext(ctx, `UPDATE workflow_instances SET error_msg = 'held by T' WHERE id IN (`+marks+`) AND tenant_id = ?`, args...); err != nil {
-		t.Fatalf("T's hold of the parent's row and the decoys: %v", err)
+		t.Fatalf("T's hold of the later child, parent and decoys: %v", err)
 	}
 
 	// T's own InnoDB transaction id, so the wait below can be about T and nothing else.
