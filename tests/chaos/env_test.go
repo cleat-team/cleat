@@ -141,12 +141,14 @@ func ownerDB(t *testing.T) *sql.DB {
 	return db
 }
 
-// build compiles the worker and the script guest ONCE per test binary, from tree(t).
+// Build the stock worker and the script guest lazily, once each per test binary.
 var (
-	buildOnce sync.Once
-	workerBin string
-	guestWasm []byte
-	buildErr  error
+	workerOnce     sync.Once
+	workerBuildErr error
+	buildOnce      sync.Once
+	workerBin      string
+	guestWasm      []byte
+	buildErr       error
 	// buildDir is where the worker and the guest were built, removed by TestMain when the run ends normally. A run that is killed or times out
 	// removes nothing; the next run's OwnedTempDir sweeps what such a run left (cleat#4226).
 	buildDir string
@@ -161,13 +163,13 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func build(t *testing.T) (string, []byte) {
+func buildWorker(t *testing.T) string {
 	t.Helper()
-	buildOnce.Do(func() {
+	workerOnce.Do(func() {
 		root := tree(t)
 		dir, err := testutil.OwnedTempDir("chaos-build-")
 		if err != nil {
-			buildErr = err
+			workerBuildErr = err
 			return
 		}
 		buildDir = dir
@@ -176,12 +178,24 @@ func build(t *testing.T) (string, []byte) {
 		cmd := exec.Command("go", "build", "-o", workerBin, "./cmd/cleat-worker")
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
-			buildErr = fmt.Errorf("building cleat-worker in %s: %v\n%s", root, err, out)
+			workerBuildErr = fmt.Errorf("building cleat-worker in %s: %v\n%s", root, err, out)
 			return
 		}
+	})
+	if workerBuildErr != nil {
+		t.Fatal(workerBuildErr)
+	}
+	return workerBin
+}
+
+func build(t *testing.T) (string, []byte) {
+	t.Helper()
+	bin := buildWorker(t)
+	buildOnce.Do(func() {
+		root, dir := tree(t), buildDir
 		guestDir := filepath.Join(dir, "guest")
 		_ = os.MkdirAll(guestDir, 0o755)
-		cmd = exec.Command("go", "run", "./cmd/cleat", "build", "--target", "go", "-o", guestDir, "./testdata/chaosscript")
+		cmd := exec.Command("go", "run", "./cmd/cleat", "build", "--target", "go", "-o", guestDir, "./testdata/chaosscript")
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			buildErr = fmt.Errorf("building the chaosscript guest in %s: %v\n%s", root, err, out)
@@ -196,7 +210,7 @@ func build(t *testing.T) (string, []byte) {
 	if buildErr != nil {
 		t.Fatal(buildErr)
 	}
-	return workerBin, guestWasm
+	return bin, guestWasm
 }
 
 // guestLanguage is the language of the script guest under test: "go" (the default, a core module) or "python" (a component), chosen with
@@ -232,17 +246,22 @@ func entryPoints() string {
 
 func deploy(t *testing.T, db *sql.DB, wasm []byte, taskQueue string) {
 	t.Helper()
+	deployGuest(t, db, wasm, taskQueue, "chaosscript", entryPoints())
+}
+
+func deployGuest(t *testing.T, db *sql.DB, wasm []byte, taskQueue, name, entry string) {
+	t.Helper()
 	if _, err := db.Exec(`
 		INSERT INTO workflow_defs
 			(name, version, wasm_bytes, entry_points, min_version,
 			 max_history_length, dag_spec, task_queue, abi_version, plugin_deps, tenant_id)
-		VALUES ('chaosscript', 1, $1, ARRAY[$4], 1, 10000, NULL, $2, 1, '{}', $3)
+		VALUES ($5, 1, $1, ARRAY[$4], 1, 10000, NULL, $2, 1, '{}', $3)
 		ON CONFLICT (tenant_id, name, version) DO UPDATE SET
 			wasm_bytes = EXCLUDED.wasm_bytes, entry_points = EXCLUDED.entry_points, min_version = EXCLUDED.min_version,
 			max_history_length = EXCLUDED.max_history_length, dag_spec = EXCLUDED.dag_spec, task_queue = EXCLUDED.task_queue,
 			abi_version = EXCLUDED.abi_version, plugin_deps = EXCLUDED.plugin_deps`,
-		wasm, taskQueue, defaultTenant, entryPoints()); err != nil {
-		t.Fatalf("deploying the chaosscript definition: %v", err)
+		wasm, taskQueue, defaultTenant, entry, name); err != nil {
+		t.Fatalf("deploying definition %s: %v", name, err)
 	}
 }
 
@@ -299,6 +318,11 @@ func startWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) *
 // launchWorker is startWorker without the cleanup: the caller owns the process and must kill it (the warm reaper, which outlives every test but is killed by TestMain).
 func launchWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) *worker {
 	t.Helper()
+	return launchWorkerWithEnv(t, bin, taskQueue, svcURL, nil, extra...)
+}
+
+func launchWorkerWithEnv(t *testing.T, bin, taskQueue, svcURL string, env []string, extra ...string) *worker {
+	t.Helper()
 	ownerDB := ownerDSN()
 	w := &worker{log: &strings.Builder{}}
 	args := []string{
@@ -319,6 +343,7 @@ func launchWorker(t *testing.T, bin, taskQueue, svcURL string, extra ...string) 
 	}
 	cmd := exec.Command(bin, append(append(args, residencyFlags(extra)...), extra...)...)
 	cmd.Dir = tree(t)
+	cmd.Env = append(cmd.Environ(), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = &syncWriter{w: w.log, mu: &w.mu}
 	cmd.Stderr = &syncWriter{w: w.log, mu: &w.mu}

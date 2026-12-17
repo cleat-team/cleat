@@ -33,6 +33,8 @@ left it in; the reaper's own timing is not exercised.
 
 ## Run
 
+The full fixed sweep needs the [Rust fetch fixture prerequisites](#kill-after-a-recorded-fetch-cleat4281).
+
     CLEAT_CRASH_DB='postgres://cleat:cleat@localhost:55432/cleat?sslmode=disable' \
       go test -tags chaos ./tests/chaos -count=1 -timeout 60m -v
 
@@ -143,12 +145,35 @@ The fourth row needed a stronger oracle than the harness had. "One op reported t
 aborted first arrival is not in the request list, so the only value the service sees is the wrong one, and the first version of this scenario passed that mutant at three boundaries of
 four. The count is deterministic, so `heldExpect` compares it with the right answer.
 
-**Not covered, and why:** `fetch` (G1b) cannot be driven by this harness at all. Both guests' SDKs route `fetch` through `call("http", "fetch")`, the ordinary durable-call path, so neither
-imports the `cleat_fetch` host call the dispatcher moved (`python-sdk/cleat_sdk/host_calls.py`, `Routes through call('http', 'fetch', ...) — no separate WASM import needed`; the Go SDK's
-`DurableFetch` says the same). And a worker's egress floor always refuses loopback (`--enable-workflow-fetch`'s help text), so a counting endpoint in the test process is unreachable for a
-black-box worker; the only override, `AllowLoopback`, is test-only and `TestNoProductionCodeAllowsLoopbackEgress` forbids setting it in production code. Driving `cleat_fetch` needs a guest
-language that imports it directly (Rust or Java) and an endpoint the floor permits. Also not covered: a kill INSIDE one of these calls (between the store write and the event being recorded: the
-boundaries are service requests and these calls make none), `schedule_invoke`, and MySQL and SQL Server.
+## Kill after a recorded fetch (cleat#4281)
+
+`TestChaosARecordedFetchIsNotRepeatedByAReclaim` uses a Rust fixture that imports
+`env.cleat_fetch` directly. The Go and Python script guests route fetch through
+`call("http", "fetch")`. The Rust fixture runs in the fixed PostgreSQL sweep
+and needs Cargo, the `wasm32-unknown-unknown` target, and a prewarmed crate cache.
+
+```sh
+make wasmtime-archive
+rustup target add wasm32-unknown-unknown
+cargo fetch --locked --target wasm32-unknown-unknown --manifest-path testdata/chaosscript_rust_fetch/Cargo.toml
+go test -tags chaos ./tests/chaos -run '^TestChaosARecordedFetchIsNotRepeatedByAReclaim$' -count=1 -timeout 15m -v
+```
+
+Set `CLEAT_CRASH_DB` as for the other chaos cases. The fixture builds offline
+from the selected checkout, which must contain the Rust fixture and worker
+test launcher. The executing workers run from a worker test binary with
+`--enable-workflow-fetch`. Its test-only dialer maps one pinned IPv6 documentation
+address and port to an ephemeral loopback listener after the normal egress checks. The tenant gets an explicit grant for that address.
+
+The control and crash run each return the fetched body and perform one
+checkpoint carrying that body. Both arms hold the checkpoint before its
+effect and verify the committed fetch event and one HTTP arrival. The control
+releases the checkpoint. The crash arm kills the first worker at the gate and
+waits for the stock reaper to reclaim the lease. The replacement must complete
+with the same body and the fetch counter must still read one.
+
+Kills inside a host call before its event commits remain uncovered here, as do
+`schedule_invoke` and these scenarios on MySQL and SQL Server.
 
 ## Kill while a run is held (cleat#4162)
 
