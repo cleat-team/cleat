@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -368,3 +369,95 @@ func (b *errBackend) Execute(ctx context.Context, wasmBytes []byte, entryPoint s
 func (b *errBackend) Close(ctx context.Context) error { return nil }
 
 func (b *errBackend) PerExecution(time.Duration) WasmBackend { return b }
+
+type executionBackendCall struct {
+	timeout  time.Duration
+	memoryMB int
+}
+
+type timeoutRecordingBackend struct {
+	mockBackend
+	calls   []executionBackendCall
+	entries []string
+	cancel  context.CancelFunc
+	t       *testing.T
+}
+
+func (b *timeoutRecordingBackend) PerExecution(timeout time.Duration) WasmBackend {
+	b.calls = append(b.calls, executionBackendCall{timeout: timeout})
+	return b
+}
+
+var testErrGuestTrap = errors.New("guest trap in routing test")
+
+func (b *timeoutRecordingBackend) Execute(ctx context.Context, _ []byte, entry string, _ json.RawMessage, handler HostHandler) (*ExecResult, error) {
+	b.entries = append(b.entries, entry)
+	if entry == "run" {
+		if handler == nil {
+			b.t.Fatal("ordinary execution lost its handler")
+		}
+		handler.DurableDefer(ctx, nil, "cleanup", 0, 0)
+		b.cancel()
+		return nil, testErrGuestTrap
+	}
+	if ctx.Err() != nil || handler != nil {
+		b.t.Errorf("legacy defer context: err=%v, handler present=%t", ctx.Err(), handler != nil)
+	}
+	return &ExecResult{Result: "null"}, nil
+}
+
+type memoryRecordingBackend struct{ *timeoutRecordingBackend }
+
+func (b *memoryRecordingBackend) PerExecutionWithMemoryLimit(timeout time.Duration, maxMemoryMB int) WasmBackend {
+	b.calls = append(b.calls, executionBackendCall{timeout: timeout, memoryMB: maxMemoryMB})
+	return b
+}
+
+func TestPerExecutionMemoryLimitBackendRouting(t *testing.T) {
+	const timeout = 3 * time.Second
+	for _, memoryAware := range []bool{true, false} {
+		name := "memory aware"
+		if !memoryAware {
+			name = "timeout only"
+		}
+		t.Run(name, func(t *testing.T) {
+			recorder := &timeoutRecordingBackend{t: t}
+			var backend WasmBackend = recorder
+			if memoryAware {
+				backend = &memoryRecordingBackend{recorder}
+			}
+			ctx := context.Background()
+			rt, err := NewRuntime(ctx, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = rt.Close(ctx) })
+			var want []executionBackendCall
+			for _, request := range []int{32, 0} {
+				runCtx, cancel := context.WithCancel(ctx)
+				recorder.cancel = cancel
+				if request != 0 {
+					runCtx = WithWorkflowMaxMemoryMB(runCtx, request)
+				}
+				eng := NewEngine(rt, &mockCaller{}, WithBackend("go", backend),
+					WithWorkflowStore(&fakeSettingsStore{settings: TenantSettings{WasmInstanceTimeout: timeout}}))
+				_, _, _, _, _, err := eng.Execute(runCtx, wasmWithoutLanguage(), "run", json.RawMessage(`{}`))
+				cancel()
+				if !errors.Is(err, testErrGuestTrap) {
+					t.Fatalf("ordinary execution error = %v", err)
+				}
+				call := executionBackendCall{timeout: timeout}
+				if memoryAware {
+					call.memoryMB = request
+				}
+				want = append(want, call, call)
+			}
+			if !slices.Equal(recorder.calls, want) {
+				t.Errorf("backend calls = %+v, want %+v", recorder.calls, want)
+			}
+			if entries := []string{"run", "cleat_defer_defer-0", "run", "cleat_defer_defer-0"}; !slices.Equal(recorder.entries, entries) {
+				t.Errorf("executed entries = %v, want %v", recorder.entries, entries)
+			}
+		})
+	}
+}

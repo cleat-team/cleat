@@ -214,3 +214,16 @@ func TestComponentWithoutABackendSaysHowToRunIt(t *testing.T) {
 		t.Errorf("the error is still decomposition's instantiation failure: %v", err)
 	}
 }
+
+func TestWasmtimePerExecutionMemoryLimitLowersNativeComponentStore(t *testing.T) {
+	ctx := context.Background()
+	module := mustWat2Wasm(t, strings.Replace(componentWithNoImports, `(memory (export "memory") 1)`, `(memory (export "memory") 96)`, 1))
+	backend := newMemoryLimitBackend(t, 8<<20)
+	input := json.RawMessage(`"x"`)
+	if res, err := backend.PerExecution(0).Execute(ctx, module, "run", input, &mockHostHandler{}); err != nil || res == nil {
+		t.Fatalf("native component under default: result=%v, err=%v", res, err)
+	}
+	if _, err := backend.PerExecutionWithMemoryLimit(0, 4).Execute(ctx, module, "run", input, &mockHostHandler{}); err == nil || !strings.Contains(err.Error(), "memory minimum size of 96 pages exceeds memory limits") {
+		t.Fatalf("expected native component instantiation to fail at the memory limit, got %v", err)
+	}
+}

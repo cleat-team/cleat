@@ -418,7 +418,7 @@ func (e *Engine) executeWithBackend(
 
 	// Use a per-execution backend instance to prevent data races on
 	// the handler/work-data fields when Execute is called concurrently.
-	execBackend := backend.PerExecution(e.perExecutionInstanceTimeout(execCtx))
+	execBackend := e.perExecutionBackend(execCtx, backend)
 
 	// A defer segment replays a workflow whose outcome is already decided,
 	// purely to run its outstanding cleanup (IMPROVEMENT-PLAN 3.35 phase 5).
@@ -484,7 +484,7 @@ func (e *Engine) executeWithBackend(
 	// expiry, rather than a guest that "failed". cleat#3746.
 	if (callErr == nil || errors.Is(callErr, errDeadlineBeforeGuest)) && execCtx.Err() == context.DeadlineExceeded {
 		if len(session.deferrals) > 0 {
-			e.runDefers(context.Background(), wasmBytes, session.deferrals)
+			e.runDefers(WithWorkflowMaxMemoryMB(context.Background(), workflowMaxMemoryMB(execCtx)), wasmBytes, session.deferrals)
 		}
 		session.releaseHeldScopes(context.Background())
 		// error_code "timeout" and not the "unknown" an unclassified error gets:
@@ -528,7 +528,7 @@ func (e *Engine) executeWithBackend(
 			if isComponentWasm(wasmBytes) {
 				e.killedWithDefersOwed.Store(true)
 			}
-			e.runDefers(context.Background(), wasmBytes, session.deferrals)
+			e.runDefers(WithWorkflowMaxMemoryMB(context.Background(), workflowMaxMemoryMB(execCtx)), wasmBytes, session.deferrals)
 		}
 		session.releaseHeldScopes(context.Background())
 		if guestCompleted {
@@ -876,7 +876,7 @@ func (e *Engine) executeCompiled(ctx context.Context, compiled wazero.CompiledMo
 			deferCtx := withHandler(context.Background(), session)
 			notInvoked := e.invokeDefersOnTrap(deferCtx, mod, session.deferrals)
 			if len(notInvoked) > 0 {
-				e.runDefers(deferCtx, wasmBytes, notInvoked)
+				e.runDefers(WithWorkflowMaxMemoryMB(deferCtx, workflowMaxMemoryMB(execCtx)), wasmBytes, notInvoked)
 			}
 		}
 		session.releaseHeldScopes(context.Background())
@@ -946,7 +946,7 @@ func (e *Engine) RunDefer(ctx context.Context, wasmBytes []byte, deferName strin
 		return "", err
 	}
 	if backend != nil {
-		res, err := backend.PerExecution(e.perExecutionInstanceTimeout(ctx)).Execute(ctx, wasmBytes, deferName, input, handlerFromContextOrNil(ctx))
+		res, err := e.perExecutionBackend(ctx, backend).Execute(ctx, wasmBytes, deferName, input, handlerFromContextOrNil(ctx))
 		if err != nil {
 			return "", err
 		}
@@ -1176,4 +1176,12 @@ func (e *Engine) replayHistoryFor(history []EventRecord) (replayHistory []EventR
 		return history, 0
 	}
 	return buildFullHistoryFromCompaction(history, e.compactionState), e.compactionState.CompactedStep
+}
+
+func (e *Engine) perExecutionBackend(ctx context.Context, backend WasmBackend) WasmBackend {
+	timeout := e.perExecutionInstanceTimeout(ctx)
+	if limited, ok := backend.(memoryLimitedBackend); ok {
+		return limited.PerExecutionWithMemoryLimit(timeout, workflowMaxMemoryMB(ctx))
+	}
+	return backend.PerExecution(timeout)
 }

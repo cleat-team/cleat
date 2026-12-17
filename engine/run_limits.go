@@ -99,3 +99,16 @@ func (s *MSSQLStore) GetRunLimits(ctx context.Context, workflowID string) (Tenan
 	}
 	return tenantSettingsFromMillis(instanceMs, wallClockMs, retryMs, maxWorkflowMs), nil
 }
+
+type workflowMaxMemoryMBKey struct{}
+
+// WithWorkflowMaxMemoryMB carries the claimed definition's memory request in MiB.
+// A zero request uses the backend's configured default.
+func WithWorkflowMaxMemoryMB(ctx context.Context, maxMemoryMB int) context.Context {
+	return context.WithValue(ctx, workflowMaxMemoryMBKey{}, maxMemoryMB)
+}
+
+func workflowMaxMemoryMB(ctx context.Context) int {
+	maxMemoryMB, _ := ctx.Value(workflowMaxMemoryMBKey{}).(int)
+	return maxMemoryMB
+}
