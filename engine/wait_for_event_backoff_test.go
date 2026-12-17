@@ -40,6 +40,8 @@ func idleWaitTail(t *testing.T) []EventRecord {
 	return hist
 }
 
+// TestAFreshWaitForEventBacksOffAndItsHistoryStaysBounded verifies that
+// an idle wait parks after the ramp and makes one final claim at its deadline.
 func TestAFreshWaitForEventBacksOffAndItsHistoryStaysBounded(t *testing.T) {
 	tail := idleWaitTail(t)
 	for _, found := range []bool{false, true} {
@@ -196,6 +198,8 @@ func TestAHistoryRecordedBeforeTheBackoffReplaysUnchanged(t *testing.T) {
 	}
 }
 
+// TestAnInFlightWaitContinuesOnTheNewScheduleFromWhereItWas verifies that
+// replay honors the recorded 300 s slice before parking until the original deadline.
 func TestAnInFlightWaitContinuesOnTheNewScheduleFromWhereItWas(t *testing.T) {
 	// A shipped worker would record another 300 s slice where the new
 	// worker first parks for the tail. Construct that old pending frontier.
