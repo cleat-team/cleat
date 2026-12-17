@@ -105,6 +105,10 @@ func TestRefuseGateFiresAgainstARealForeignConnection(t *testing.T) {
 	stranger := openSecondConnection(t, dialect, "cleat-test-999999")
 	defer stranger.Close()
 
+	// TestMain can hold or wait for its lock on the same database as TestDB.
+	lockSession := openSecondConnection(t, dialect, EngineSuiteLockApplicationName)
+	defer lockSession.Close()
+
 	foreign, basis, ok := ForeignSessions(dialect)
 	if !ok {
 		t.Fatalf("the probe could not answer at all: %s -- the gate below is untestable", basis)
@@ -113,6 +117,12 @@ func TestRefuseGateFiresAgainstARealForeignConnection(t *testing.T) {
 		t.Fatalf("staged a foreign connection and the probe reported none (basis: %s).\n\n"+
 			"Without this the gate cannot fire, and a gate that cannot fire is the "+
 			"defect cleat#982 is about.", basis)
+	}
+
+	for _, session := range foreign {
+		if strings.Contains(session, EngineSuiteLockApplicationName) {
+			t.Errorf("the probe reported the suite-lock connection as foreign: %s", session)
+		}
 	}
 
 	// Feed the real observation to the real gate.

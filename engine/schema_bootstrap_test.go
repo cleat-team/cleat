@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
+	"encoding/base32"
 	"fmt"
 	"net/url"
 	"os"
@@ -15,7 +15,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/cleat-team/cleat/engine/testutil"
 	"github.com/cleat-team/cleat/internal/pgclusterlock"
 	_ "github.com/lib/pq"
 )
@@ -53,20 +55,18 @@ func migrationsDir(t *testing.T) string {
 	return filepath.Join(wd, "..", "migrations", "postgres")
 }
 
+var scratchRunStarted = time.Now()
+
 var scratchRunTag = sync.OnceValues(func() (string, error) {
 	var tag [16]byte
 	_, err := rand.Read(tag[:])
-	return hex.EncodeToString(tag[:]), err
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(tag[:])), err
 })
 var scratchSequence atomic.Uint64
 
-// scratchObjectName allocates a server-level identifier for a database or login.
+// scratchObjectName allocates a server-level identifier for a login.
 func scratchObjectName(t *testing.T) string {
 	t.Helper()
-	tag, err := scratchRunTag()
-	if err != nil {
-		t.Fatalf("allocate scratch run tag: %v", err)
-	}
 	fullName := t.Name()
 	leaf := fullName[strings.LastIndexByte(fullName, '/')+1:]
 	prefix := strings.Map(func(r rune) rune {
@@ -79,11 +79,31 @@ func scratchObjectName(t *testing.T) string {
 		prefix = "t" + prefix
 	}
 	prefix = prefix[:min(len(prefix), 16)]
+	name := prefix + "_" + nextScratchSuffix(t)
+	if len(name) > 63 {
+		t.Fatalf("scratch identifier exceeds 63 bytes: %q", name)
+	}
+	return name
+}
+
+func nextScratchSuffix(t *testing.T) string {
+	t.Helper()
+	tag, err := scratchRunTag()
+	if err != nil {
+		t.Fatalf("allocate scratch run tag: %v", err)
+	}
 	seq := scratchSequence.Add(1)
 	if seq == 0 {
 		t.Fatal("scratch identifier sequence wrapped")
 	}
-	name := prefix + "_" + tag + "_" + strconv.FormatUint(seq, 36)
+	return tag + "_" + strconv.FormatUint(seq, 36)
+}
+
+// scratchDatabaseName uses a reserved prefix and a timestamp for the stale
+// database sweep. Even a full-width sequence fits PostgreSQL's 63-byte limit.
+func scratchDatabaseName(t *testing.T) string {
+	t.Helper()
+	name := fmt.Sprintf("cleat_scr_r%d_%s", scratchRunStarted.Unix(), nextScratchSuffix(t))
 	if len(name) > 63 {
 		t.Fatalf("scratch identifier exceeds 63 bytes: %q", name)
 	}
@@ -127,7 +147,8 @@ func bootstrapScratchDB(t *testing.T) *sql.DB {
 		t.Skipf("no postgres available (default DSN, none configured): %v", err)
 	}
 
-	scratch := scratchObjectName(t)
+	testutil.SweepStaleTestDatabases(t, admin)
+	scratch := scratchDatabaseName(t)
 	if _, err := admin.Exec(`CREATE DATABASE ` + scratch); err != nil {
 		t.Fatalf("create scratch database %s: %v", scratch, err)
 	}

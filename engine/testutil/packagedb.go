@@ -64,7 +64,7 @@ func SuiteTestDB(t *testing.T, suite string) *sql.DB {
 			"which would merge two runs' databases (suite %q)", dbName, len(dbName), suite)
 	}
 
-	sweepOnce.Do(func() { sweepStaleSuiteDatabases(t, admin, time.Now()) })
+	SweepStaleTestDatabases(t, admin)
 
 	handedOut.ensureDatabase(t, admin, dbName, base)
 
@@ -215,10 +215,9 @@ var thisRun = sync.OnceValue(func() suiteRun {
 // swept. That is accepted.
 const suiteDatabaseTTL = 6 * time.Hour
 
-// runDatabaseName matches exactly the names suiteDatabaseNameFor mints. Nothing
-// else is ever swept: not the legacy fixed names, other tests' databases,
-// scratch databases or the DSN's own database.
-var runDatabaseName = regexp.MustCompile(`^cleat_test_[a-z][a-z0-9_]{0,27}_r([0-9]{10})_[0-9a-f]{8}$`)
+// runDatabaseName matches generated suite databases and the engine's
+// timestamped per-test scratch databases under the reserved cleat_scr prefix.
+var runDatabaseName = regexp.MustCompile(`^(?:cleat_test_[a-z][a-z0-9_]{0,27}_r([0-9]{10})_[0-9a-f]{8}|cleat_scr_r([0-9]{10})_[a-z2-7]{25}[aeimquy4]_[1-9a-z][0-9a-z]{0,12})$`)
 
 // staleSuiteDatabases is pure: given names on the server, it returns those this
 // helper minted for a run that started more than ttl before now. A timestamp in
@@ -230,7 +229,7 @@ func staleSuiteDatabases(names []string, now time.Time, ttl time.Duration) []str
 		if m == nil {
 			continue
 		}
-		unix, err := strconv.ParseInt(m[1], 10, 64)
+		unix, err := strconv.ParseInt(m[1]+m[2], 10, 64)
 		if err != nil {
 			continue
 		}
@@ -244,6 +243,13 @@ func staleSuiteDatabases(names []string, now time.Time, ttl time.Duration) []str
 
 var sweepOnce sync.Once
 
+// SweepStaleTestDatabases checks for abandoned suite and scratch databases once
+// per process. The caller supplies its live connection to the base database.
+func SweepStaleTestDatabases(t *testing.T, admin *sql.DB) {
+	t.Helper()
+	sweepOnce.Do(func() { sweepStaleSuiteDatabases(t, admin, time.Now()) })
+}
+
 // sweepStaleSuiteDatabases drops each stale run database on the server. It is
 // best effort: it logs and continues on any error and never fails the test.
 //
@@ -256,7 +262,8 @@ var sweepOnce sync.Once
 // server would wait on and then refuse, and gives a clearer log line.
 func sweepStaleSuiteDatabases(t *testing.T, admin *sql.DB, now time.Time) {
 	t.Helper()
-	rows, err := admin.Query(`SELECT datname FROM pg_database WHERE datname LIKE 'cleat\_test\_%'`)
+	rows, err := admin.Query(`SELECT datname FROM pg_database WHERE datname <> current_database()
+		  AND (datname LIKE 'cleat\_test\_%' OR datname LIKE 'cleat\_scr\_%')`)
 	if err != nil {
 		t.Logf("suite database sweep: listing databases: %v", err)
 		return

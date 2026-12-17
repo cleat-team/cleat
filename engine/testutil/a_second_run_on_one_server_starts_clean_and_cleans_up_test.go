@@ -3,6 +3,7 @@ package testutil
 import (
 	"context"
 	"database/sql"
+	"encoding/base32"
 	"fmt"
 	"os"
 	"os/exec"
@@ -195,6 +196,10 @@ func TestStaleSuiteDatabasesSelectsOnlyExpiredRunNames(t *testing.T) {
 		{"cleat", false},
 		{fmt.Sprintf("cleat_test_X_r%d_0123abcd", at(-7*time.Hour)), false},
 		{"cleat_test_x_r123_0123abcd", false},
+		{fmt.Sprintf("cleat_scr_r%d_abcdefghijklmnopqrstuvwxyz_1", at(-7*time.Hour)), false},
+		{fmt.Sprintf("cleat_scr_r%d_abcdefghijklmnopqrstuvwxya_1", at(-7*time.Hour)), true},
+		{fmt.Sprintf("cleat_scr_r%d_abcdefghijklmnopqrstuvwxya_1", at(-time.Hour)), false},
+		{fmt.Sprintf("cleat_scr_r%d_0123abcd", at(-7*time.Hour)), false},
 		{fmt.Sprintf("cleat_test_x_r%d_0123ABCD", at(-7*time.Hour)), false},
 	}
 	for _, c := range cases {
@@ -215,7 +220,11 @@ func TestTheSweepDropsAStaleIdleRunDatabaseAndNothingElse(t *testing.T) {
 	fresh := fmt.Sprintf("cleat_test_sweepprobe_r%d_%s", now.Unix(), tag())
 	legacy := "cleat_test_sweepprobe_legacy"
 	busy := fmt.Sprintf("cleat_test_sweepprobe_r%d_%s", now.Add(-49*time.Hour).Unix(), tag())
-	all := []string{stale, fresh, legacy, busy}
+	scratchTag := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).
+		EncodeToString([]byte(fmt.Sprintf("%016x", now.UnixNano()))))
+	staleScratch := fmt.Sprintf("cleat_scr_r%d_%s_1", now.Add(-48*time.Hour).Unix(), scratchTag)
+	freshScratch := fmt.Sprintf("cleat_scr_r%d_%s_1", now.Unix(), scratchTag)
+	all := []string{stale, fresh, legacy, busy, staleScratch, freshScratch}
 	var held *sql.DB
 	t.Cleanup(func() {
 		if held != nil {
@@ -245,10 +254,12 @@ func TestTheSweepDropsAStaleIdleRunDatabaseAndNothingElse(t *testing.T) {
 
 	sweepStaleSuiteDatabases(t, admin, now)
 
-	if suiteDatabaseExists(t, admin, stale) {
-		t.Errorf("%s (stale, idle) is still present after the sweep", stale)
+	for _, n := range []string{stale, staleScratch} {
+		if suiteDatabaseExists(t, admin, n) {
+			t.Errorf("%s (stale, idle) is still present after the sweep", n)
+		}
 	}
-	for _, n := range []string{fresh, legacy} {
+	for _, n := range []string{fresh, legacy, freshScratch} {
 		if !suiteDatabaseExists(t, admin, n) {
 			t.Errorf("%s was dropped by the sweep, and should have been left", n)
 		}

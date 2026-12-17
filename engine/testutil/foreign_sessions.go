@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+// EngineSuiteLockApplicationName is reserved for the engine TestMain
+// connection that only holds or waits for suite serialization.
+const EngineSuiteLockApplicationName = "cleat-engine-suite-lock"
+
 // Foreign sessions: who ELSE is connected to this test database.
 //
 // cleat#982 is four engine-suite failures, all of the shape "an operation that
@@ -610,13 +614,16 @@ func foreignSessionEntries(dialect Dialect) (foreign []foreignSession, basis str
 		// PostgreSQL 10+. On anything older the column does not exist, the query
 		// errors, and ForeignSessions returns ok=false -- "could not tell" rather
 		// than a refusal, which is the safe direction.
+		// A suite-lock connection can share this database when the DSN
+		// targets postgres. Its reserved tag covers connection startup,
+		// the advisory lock wait and the idle period while holding the lock.
 		rows, err := db.Query(
 			`SELECT coalesce(application_name,''), coalesce(host(client_addr),''), coalesce(state,''), coalesce(left(query, 120),'')
 			   FROM pg_stat_activity
 			  WHERE datname = current_database()
 			    AND pid <> pg_backend_pid()
 			    AND backend_type = 'client backend'
-			    AND coalesce(application_name,'') <> $1`, tag)
+			    AND coalesce(application_name,'') NOT IN ($1, $2)`, tag, EngineSuiteLockApplicationName)
 		if err != nil {
 			return nil, fmt.Sprintf("could not list pg_stat_activity (%v)", err), false
 		}
