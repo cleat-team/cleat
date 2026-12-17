@@ -18,6 +18,7 @@ import (
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/cleat/backendkit"
 	"github.com/cleat-team/cleat/internal/auditexpect"
+	"github.com/cleat-team/cleat/internal/tenantdrop"
 )
 
 func checkedDropRequest(f chainFixture, method, tail string, headers http.Header) *httptest.ResponseRecorder {
@@ -404,6 +405,58 @@ func TestCheckedDropRefusalWire(t *testing.T) {
 			if rec.Code != http.StatusConflict || json.Unmarshal(rec.Body.Bytes(), &body) != nil ||
 				string(body["reason"]) != strconv.Quote(tc.reason) || len(body[tc.field]) == 0 || len(body) != 3 {
 				t.Fatalf("checked refusal = %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestCheckedDropAuditMovedWire(t *testing.T) {
+	f, fp := buildProvisionHTTP(t, nil)
+	expected := tenantdrop.AuditRelation{Schema: "s2", Table: "audit_events", ID: 42}
+	added := tenantdrop.AuditRelation{Schema: "s3", Table: "audit_events", ID: 7}
+	for _, tc := range []struct {
+		name  string
+		moved *tenantdrop.ErrAuditMoved
+		want  map[string]string
+	}{
+		{
+			name:  "comparison identity with nothing added",
+			moved: &tenantdrop.ErrAuditMoved{Phase: "comparison_identity", Expected: expected, Mode: "RowShareLock"},
+			want: map[string]string{
+				"reason": strconv.Quote("audit_moved"),
+				"phase":  strconv.Quote("comparison_identity"),
+				"mode":   strconv.Quote("RowShareLock"),
+				"locks":  `[]`,
+			},
+		},
+		{
+			name:  "post delete inventory with added relations",
+			moved: &tenantdrop.ErrAuditMoved{Phase: "post_delete_inventory", Added: []tenantdrop.AuditRelation{added}},
+			want: map[string]string{
+				"reason": strconv.Quote("audit_moved"),
+				"phase":  strconv.Quote("post_delete_inventory"),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fp.dropErr = tc.moved
+			rec := checkedDropRequest(f.chainFixture, "POST", "/drop-checked", http.Header{
+				"X-Tenant-Incarnation": {"7"}, "X-Audit-Expect": {"eyJzY2hlbWFzIjpbXX0"},
+			})
+			var body map[string]json.RawMessage
+			if rec.Code != http.StatusConflict || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+				t.Fatalf("checked refusal = %d %s", rec.Code, rec.Body.String())
+			}
+			for field, want := range tc.want {
+				if string(body[field]) != want {
+					t.Errorf("%s = %s, want %s (body %s)", field, body[field], want, rec.Body.String())
+				}
+			}
+			if tc.moved.Phase == "post_delete_inventory" && len(body["added"]) == 0 {
+				t.Errorf("added missing from %s", rec.Body.String())
+			}
+			if tc.moved.Phase == "comparison_identity" && len(body["expected"]) == 0 {
+				t.Errorf("expected missing from %s", rec.Body.String())
 			}
 		})
 	}

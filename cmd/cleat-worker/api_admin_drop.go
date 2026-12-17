@@ -129,6 +129,10 @@ func (s *apiServer) handleDropTenant(w http.ResponseWriter, r *http.Request, ten
 		}
 		if auditMoved.Locks != nil {
 			body["locks"] = auditMoved.Locks
+		} else if auditMoved.Phase == "comparison_identity" || auditMoved.Phase == "post_delete_identity" {
+			// An identity comparison that observed no new lock says so explicitly ("nothing
+			// added") instead of leaving the reader to infer it from an absent key.
+			body["locks"] = []tenantdrop.AuditLock{}
 		}
 		if len(auditMoved.Added) > 0 {
 			body["added"] = auditMoved.Added
