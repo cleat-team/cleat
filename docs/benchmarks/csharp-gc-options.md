@@ -1,4 +1,53 @@
-# What the C# guest's GC settings do to a held instance's memory after large-object churn (cleat#4440, direction 1)
+# C# held-instance memory after large-object churn (cleat#4440)
+
+## SDK default confirmation, December 16, 2026 (December 17 UTC)
+
+The production C# SDK now embeds `GCConserveMemory=0x9` alongside the 8 MiB segment size. The paired Linux arm64 probe measured **57.428 → 32.920 MiB of Pss per instance after stage-0 churn**, a 42.7% reduction. Idle measured 16.705 → 16.698 MiB. The worker charges **34 MiB** (32.920 MiB plus the existing 1 MiB allowance, rounded up). At 20% of a 2 GiB limit that covers 12 whole C# runs, up from six. The eight-run fallback budget is 272 MiB.
+
+[Raw rows](csharp-gc-options/sdk-arm64.jsonl) and [exact reproduction commands](../../testdata/heldmem-gc/README.md). The probe held real C# components, touched every 4 KiB in 256 MiB of 4 MiB chunks, replaced each chunk with the next, dropped the last, and performed the fixture's ordinary full collection before parking. The same base engine and sampling waits served both SDK arms. Each cell has two successful rows at each N. The median columns are total Pss above the process baseline in MiB. The slope uses all eight rows, including both repeats at each N.
+
+| SDK and workload | N=4 (2) | N=8 (2) | N=16 (2) | N=32 (2) | Slope (MiB/instance) | R² | Worst residual (MiB) | Median churn (ms) | Gen2 before collection |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Original, 256 MiB churn | 231.352 | 461.652 | 921.486 | 1839.516 | 57.428 | 0.9999996 | 0.645 | 23.35 | 60 |
+| Conserve 9, 256 MiB churn | 133.529 | 265.955 | 529.432 | 1055.545 | 32.920 | 0.9999989 | 0.527 | 17.80 | 63 |
+| Original, idle | 68.740 | 136.170 | 270.605 | 536.656 | 16.705 | 0.9999897 | 0.861 | — | 0 |
+| Conserve 9, idle | 68.676 | 136.453 | 270.312 | 536.547 | 16.698 | 0.9999919 | 0.708 | — | 0 |
+| Default segments, 256 MiB churn | 261.680 | 522.230 | 1041.807 | 2080.928 | 64.964 | 0.9999998 | 0.451 | 8.75 | 60 |
+
+All 67 saved rows reached their requested count and reported the post-collection heap. Process and cgroup readings showed zero swap. The three N=1 configuration probes are excluded from sizing; block mode, timing, live-set and compaction screens are separate cells. One interrupted driver invocation produced no reading, then the same configuration completed on retry. The original and default-segment controls reproduced the earlier 57.44 (churn), 16.70 (idle) and 64.95 MiB (default segments, churn). The preregistered gates were candidate churn ≤36 MiB, idle within 2 MiB of the original, R² ≥0.99, residual ≤2 MiB and five alternating timing pairs with candidate median ≤1.20× the original.
+
+### Runtime and workload controls
+
+- Original, candidate and explicit `CleatGcConserveMemoryHex=0` emitted the same `GCSegmentSize=0x800000` flag. The original omitted the conservation flag, the candidate emitted `0x9`, and the override emitted `0`. The guest reported effective `GCConserveMem` values of 0, 9 and 0 respectively. The independent default-segment control omitted both flags.
+- The N=1 block controls finished normally after 256 MiB of churn plus 16 MiB touched live data. The original and candidate held-mode live-set screen at N=4 and 16 read 57.843 and 57.626 MiB per instance for the original, and 45.538 and 45.233 MiB for the candidate. Live data can put the candidate above the charge.
+- Five alternating N=1 pairs churned 16 MiB as 16 KiB objects. Original loop times in milliseconds were 0.334, 0.328, 0.329, 0.784 and 0.354 (median 0.334). Candidate times were 0.334, 0.347, 0.345, 0.351 and 1.159 (median 0.347, 1.039×). Every row reported 102 gen0 and zero gen2 collections. The loop drops objects immediately. Long-lived small-object latency is UNMEASURED. The 64 and 128 MiB live-set cases from the original segment-size work were also unmeasured under conserve 9.
+- The explicit LOH compaction screen on conserve 9 compared `GC.Collect()` with `CompactOnce` followed by forced, blocking, compacting full collection. With 16 MiB live, per-instance Pss at N=4 and 16 was 45.535 and 45.239 MiB with ordinary collection, and 45.496 and 45.252 MiB with compaction. Both reported 20.5 MiB GC-committed after collection and verified each live page on the warm-up's normal resident wake. Collection times (ordinary → compact) were 0.020 → 0.038 ms at N=4 and 0.058 → 0.067 ms at N=16. With no live data, Pss was 33.35 → 33.37 and 33.13 → 33.12 MiB at N=4 and 16, with 4.25 MiB committed in both arms. The matched screens showed no repeatable benefit, so the campaign did not proceed to compaction fits.
+- Hard limit, gen0 budget and LOH threshold evidence is in the earlier campaign below. The hard limit read back zero on wasm32. The gen0 cap and 1 MiB LOH threshold left churn close to 57.4 MiB, and the 5 MiB LOH threshold trapped.
+
+### Build provenance
+
+- Docker reported Linux aarch64 on the arm64 Mac host, VM kernel `7.2.12-orbstack-00394-gbecdd6130068` and 12,599,537,664 bytes of memory. At least 8.6 GiB was available before each run. One engine binary used develop commit `dcc8f82c15d121cf7ab5c81da0d40ed469cc1055`, Wasmtime 48.0.10, Go 1.27.4, image `golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34`, and binary SHA-256 `9d7b521c0885156a735d26e18695afbeabf6fdb5477bd29852fbf24ea64fe07e`.
+- Both SDK builds used .NET 10.0.404 in the [pinned SDK image](../../packages/cleat-csharp/toolchain.env) at `sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb`, WASI SDK 29.0, Componentize.DotNet 0.8.0-preview00011 and LLVM ILCompiler 10.0.0-rc.1.26306.1. The original SDK props came from the same develop commit. The candidate props had the new conservation flag and default (git blob `f5bd478c33fc33a864b034916ca1d4bd1e1c5338`; the final change also documents the setting).
+
+| Component | SHA-256 |
+|---|---|
+| Original SDK | `5037981cce605d3063360262ccf2236ed0d6c772c052b1a69dbc7075296a082f` |
+| Conserve 9 SDK | `d5f4e630e0ed1711cc4bdb9a718423c1903e8d16e59e5d246c2e1a729b7af180` |
+| Explicit override 0 | `8e1561aacca6601a4130fdc2b6bfff49fba809419b618d52f0f80b59c70fdb09` |
+| Default segments | `29a3cbd07dfb678e9480a034380683c7255f0c0bae4320e59c08a02e35d3675e` |
+| Ordinary collection screen | `68000168d78099df0bf6b22a77751193a7b9a91b9351255242e230002737a7de` |
+| Explicit compaction screen | `538df53a03492a13625c59972b8cc24c29d289427ae41a48d5159e20d4429345` |
+
+### Not done
+
+- **Host page discard is UNMEASURED.** The parked component callback gets a store context, and the GC reports an aggregate committed-byte count. A discard prototype needs exact page-aligned free ranges, backing mapping and pointer-lifetime guarantees, and a paired Pss test checking live data, reallocation and wake.
+- **Pre-initialized snapshots are UNMEASURED.** The TypeScript build shows deterministic Wizer pre-initialization for Javy. The C# toolchain would need a deterministic runtime-only initialization entry point in the appropriate core module, with the component bindings preserved, followed by paired idle and churn fits and wake checks.
+- **Native x86-64 is UNMEASURED.** The available local Docker daemon is arm64. The project has x64 CI runners, but their existing jobs do not run this Pss campaign. A native Linux x86-64 session can run the same driver with its own output file.
+- Python and Go charges retain their existing measurements. Upstream runtime changes are outside this issue's implementation.
+
+## Original GC knob campaign
+
+The [December 16 SDK confirmation](#sdk-default-confirmation-december-16-2026-december-17-utc) above records the SDK and charge changes that followed this campaign.
 
 Measured 2026-12-02, arm64 Linux containers on an arm64 host only. **x86-64 is UNMEASURED.** This is a measurement: it changes no behaviour, and
 it does not change `packages/cleat-csharp/build/Cleat.Sdk.props`, the engine, or any SDK source. Raw run lines:
