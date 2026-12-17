@@ -1,0 +1,1452 @@
+{
+  "sdks": {
+    "csharp": {
+      "abi": "component",
+      "leg": "pending: S6 supply the csharp conformance guest and required leg #4193",
+      "failure_surface": [
+        "code",
+        "retryable",
+        "text"
+      ],
+      "failure_gaps": {},
+      "expected_unsupported": {},
+      "identities": {
+        "wit:continue-as-new-versioned": {
+          "status": "listed",
+          "reason": "pending: S6 will measure continue-as-new-versioned through the csharp script guest #4193"
+        },
+        "wit:durable-acquire-lock": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-acquire-lock through the csharp script guest #4193"
+        },
+        "wit:durable-await-all-children": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-await-all-children through the csharp script guest #4193"
+        },
+        "wit:durable-await-any-child": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-await-any-child through the csharp script guest #4193"
+        },
+        "wit:durable-await-child": {
+          "status": "listed",
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #4537"
+        },
+        "wit:durable-await-promise": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-await-promise through the csharp script guest #4193"
+        },
+        "wit:durable-await-signals": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-await-signals through the csharp script guest #4193"
+        },
+        "wit:durable-call": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-call through the csharp script guest #4193"
+        },
+        "wit:durable-call-heartbeat": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-call-heartbeat through the csharp script guest #4193"
+        },
+        "wit:durable-call-retry": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-call-retry through the csharp script guest #4193"
+        },
+        "wit:durable-child-workflow": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-child-workflow through the csharp script guest #4193"
+        },
+        "wit:durable-child-workflow-with-options": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-child-workflow-with-options through the csharp script guest #4193"
+        },
+        "wit:durable-complete-update": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-complete-update through the csharp script guest #4193"
+        },
+        "wit:durable-continue-as-new": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-continue-as-new through the csharp script guest #4193"
+        },
+        "wit:durable-create-promise": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-create-promise through the csharp script guest #4193"
+        },
+        "wit:durable-defer": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-defer through the csharp script guest #4193"
+        },
+        "wit:durable-defer-phase": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-defer-phase through the csharp script guest #4193"
+        },
+        "wit:durable-delete-cron": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-delete-cron through the csharp script guest #4193"
+        },
+        "wit:durable-list-crons": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-list-crons through the csharp script guest #4193"
+        },
+        "wit:durable-log": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-log through the csharp script guest #4193"
+        },
+        "wit:durable-min-version": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-min-version through the csharp script guest #4193"
+        },
+        "wit:durable-now": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-now through the csharp script guest #4193"
+        },
+        "wit:durable-poll-cancellation": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-poll-cancellation through the csharp script guest #4193"
+        },
+        "wit:durable-poll-child": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-poll-child through the csharp script guest #4193"
+        },
+        "wit:durable-poll-signal": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-poll-signal through the csharp script guest #4193"
+        },
+        "wit:durable-poll-update": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-poll-update through the csharp script guest #4193"
+        },
+        "wit:durable-random": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-random through the csharp script guest #4193"
+        },
+        "wit:durable-register-query-handler": {
+          "status": "listed",
+          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
+        },
+        "wit:durable-register-update-handler": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-register-update-handler through the csharp script guest #4193"
+        },
+        "wit:durable-reject-promise": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-reject-promise through the csharp script guest #4193"
+        },
+        "wit:durable-release-lock": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-release-lock through the csharp script guest #4193"
+        },
+        "wit:durable-resolve-promise": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-resolve-promise through the csharp script guest #4193"
+        },
+        "wit:durable-run-detached": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-run-detached through the csharp script guest #4193"
+        },
+        "wit:durable-run-id": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-run-id through the csharp script guest #4193"
+        },
+        "wit:durable-schedule-cron": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-schedule-cron through the csharp script guest #4193"
+        },
+        "wit:durable-schedule-invoke": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-schedule-invoke through the csharp script guest #4193"
+        },
+        "wit:durable-send": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-send through the csharp script guest #4193"
+        },
+        "wit:durable-signal-workflow": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-signal-workflow through the csharp script guest #4193"
+        },
+        "wit:durable-sleep": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-sleep through the csharp script guest #4193"
+        },
+        "wit:durable-version": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-version through the csharp script guest #4193"
+        },
+        "wit:durable-wait-for-event": {
+          "status": "listed",
+          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event without a C# binding #4193"
+        },
+        "wit:durable-wait-for-event-resumable": {
+          "status": "listed",
+          "reason": "pending: tests/csharp/unbound.d/wait.txt lists durable-wait-for-event-resumable without a C# binding #4193"
+        },
+        "wit:durable-workflow-id": {
+          "status": "listed",
+          "reason": "pending: S6 will measure durable-workflow-id through the csharp script guest #4193"
+        },
+        "wit:fetch": {
+          "status": "listed",
+          "reason": "pending: S6 will measure fetch through the csharp script guest #4193"
+        },
+        "wit:get-scope": {
+          "status": "listed",
+          "reason": "pending: S6 will measure get-scope through the csharp script guest #4193"
+        },
+        "wit:plugin-call": {
+          "status": "listed",
+          "reason": "pending: S6 will measure plugin-call through the csharp script guest #4193"
+        },
+        "wit:plugin-call-streaming": {
+          "status": "listed",
+          "reason": "pending: S6 will measure plugin-call-streaming through the csharp script guest #4193"
+        },
+        "wit:set-query-state": {
+          "status": "listed",
+          "reason": "pending: S6 will measure set-query-state through the csharp script guest #4193"
+        },
+        "wit:set-scope": {
+          "status": "listed",
+          "reason": "pending: S6 will measure set-scope through the csharp script guest #4193"
+        },
+        "wit:side-effect": {
+          "status": "listed",
+          "reason": "pending: S6 will measure side-effect through the csharp script guest #4193"
+        },
+        "wit:side-effect-recorded": {
+          "status": "listed",
+          "reason": "pending: S6 will measure side-effect-recorded through the csharp script guest #4193"
+        },
+        "wit:uuid": {
+          "status": "listed",
+          "reason": "pending: S6 will measure uuid through the csharp script guest #4193"
+        }
+      }
+    },
+    "go": {
+      "abi": "core",
+      "leg": "pending: S1b-2, S3 and S4 supply the go conformance guest and required leg #4193",
+      "failure_surface": [
+        "code",
+        "retryable",
+        "text"
+      ],
+      "failure_gaps": {},
+      "expected_unsupported": {},
+      "identities": {
+        "core:cleat_acquire_lock": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_acquire_lock through the go script guest #4193"
+        },
+        "core:cleat_await_all_children": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_all_children through the go script guest #4193"
+        },
+        "core:cleat_await_any_child": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_any_child through the go script guest #4193"
+        },
+        "core:cleat_await_child": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_child through the go script guest #4193"
+        },
+        "core:cleat_await_promise": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_promise through the go script guest #4193"
+        },
+        "core:cleat_await_signals": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_await_signals through the go script guest #4193"
+        },
+        "core:cleat_call": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_call through the go script guest #4193"
+        },
+        "core:cleat_call_heartbeat": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_call_heartbeat through the go script guest #4193"
+        },
+        "core:cleat_call_retry": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_call_retry through the go script guest #4193"
+        },
+        "core:cleat_child_workflow": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_child_workflow through the go script guest #4193"
+        },
+        "core:cleat_child_workflow_with_options": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_child_workflow_with_options through the go script guest #4193"
+        },
+        "core:cleat_complete": {
+          "status": "listed",
+          "reason": "pending: runtime completion handshake is generated around the workflow entry #4193"
+        },
+        "core:cleat_complete_update": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_complete_update through the go script guest #4193"
+        },
+        "core:cleat_continue_as_new": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_continue_as_new through the go script guest #4193"
+        },
+        "core:cleat_continue_as_new_versioned": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_continue_as_new_versioned through the go script guest #4193"
+        },
+        "core:cleat_create_promise": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_create_promise through the go script guest #4193"
+        },
+        "core:cleat_defer": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_defer through the go script guest #4193"
+        },
+        "core:cleat_defer_phase": {
+          "status": "listed",
+          "reason": "pending: called by the generated defer table, not by an SDK method; emitted unconditionally alongside cleat_complete (wasm/hostfunctions_completeness_test.go) #4193"
+        },
+        "core:cleat_delete_cron": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_delete_cron through the go script guest #4193"
+        },
+        "core:cleat_fetch": {
+          "status": "listed",
+          "reason": "pending: the Go SDK's Fetch* methods map to cleat_call (wasm/usage.go, \"Fetch / HTTP methods\") (wasm/hostfunctions_completeness_test.go) #4193"
+        },
+        "core:cleat_get_scope": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_get_scope through the go script guest #4193"
+        },
+        "core:cleat_interrupt_requested": {
+          "status": "listed",
+          "reason": "pending: optional soft-kill poll; no Go SDK binding, so Go keeps the hard kill (wasm/hostfunctions_completeness_test.go) #4193"
+        },
+        "core:cleat_json_parse": {
+          "status": "listed",
+          "reason": "pending: Go uses encoding/json; the SDK exposes no JSONParse method (wasm/hostfunctions_completeness_test.go) #4193"
+        },
+        "core:cleat_json_stringify": {
+          "status": "listed",
+          "reason": "pending: Go uses encoding/json; the SDK exposes no JSONStringify method (wasm/hostfunctions_completeness_test.go) #4193"
+        },
+        "core:cleat_list_crons": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_list_crons through the go script guest #4193"
+        },
+        "core:cleat_log": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_log through the go script guest #4193"
+        },
+        "core:cleat_min_version": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_min_version through the go script guest #4193"
+        },
+        "core:cleat_now": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_now through the go script guest #4193"
+        },
+        "core:cleat_poll_cancellation": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_poll_cancellation through the go script guest #4193"
+        },
+        "core:cleat_poll_child": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_poll_child through the go script guest #4193"
+        },
+        "core:cleat_poll_signal": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_poll_signal through the go script guest #4193"
+        },
+        "core:cleat_poll_update": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_poll_update through the go script guest #4193"
+        },
+        "core:cleat_poll_work": {
+          "status": "listed",
+          "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
+        },
+        "core:cleat_random": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_random through the go script guest #4193"
+        },
+        "core:cleat_register_query_handler": {
+          "status": "listed",
+          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
+        },
+        "core:cleat_register_update_handler": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_register_update_handler through the go script guest #4193"
+        },
+        "core:cleat_reject_promise": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_reject_promise through the go script guest #4193"
+        },
+        "core:cleat_release_lock": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_release_lock through the go script guest #4193"
+        },
+        "core:cleat_resolve_promise": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_resolve_promise through the go script guest #4193"
+        },
+        "core:cleat_run_detached": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_run_detached through the go script guest #4193"
+        },
+        "core:cleat_run_id": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_run_id through the go script guest #4193"
+        },
+        "core:cleat_schedule_cron": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_schedule_cron through the go script guest #4193"
+        },
+        "core:cleat_schedule_invoke": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_schedule_invoke through the go script guest #4193"
+        },
+        "core:cleat_send": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_send through the go script guest #4193"
+        },
+        "core:cleat_set_scope": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_set_scope through the go script guest #4193"
+        },
+        "core:cleat_side_effect": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_side_effect through the go script guest #4193"
+        },
+        "core:cleat_side_effect_recorded": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_side_effect_recorded through the go script guest #4193"
+        },
+        "core:cleat_signal_workflow": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_signal_workflow through the go script guest #4193"
+        },
+        "core:cleat_sleep": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_sleep through the go script guest #4193"
+        },
+        "core:cleat_start_detached": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_start_detached through the go script guest #4193"
+        },
+        "core:cleat_uuid": {
+          "status": "listed",
+          "reason": "pending: HostCallsImpl.UUID derives it in Go from workflowID+seed via SHA-256, deterministic without a host call (wasm/hostfunctions_completeness_test.go) #4193"
+        },
+        "core:cleat_version": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_version through the go script guest #4193"
+        },
+        "core:cleat_wait_for_event": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_wait_for_event through the go script guest #4193"
+        },
+        "core:cleat_wait_for_event_resumable": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_wait_for_event_resumable through the go script guest #4193"
+        },
+        "core:cleat_workflow_id": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure cleat_workflow_id through the go script guest #4193"
+        },
+        "core:plugin_call": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure plugin_call through the go script guest #4193"
+        },
+        "core:plugin_call_streaming": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure plugin_call_streaming through the go script guest #4193"
+        },
+        "core:set_query_state": {
+          "status": "listed",
+          "reason": "pending: S1b-2, S3 and S4 will measure set_query_state through the go script guest #4193"
+        }
+      },
+      "method_surface": {
+        "count": 49,
+        "source": "scripts/sdk-host-call-coverage.py",
+        "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
+      },
+      "ambient": {
+        "outside": {
+          "core:cleat_defer_phase": "the generated Go defer table calls this import around a drain (wasm/hostfunctions_completeness_test.go)"
+        }
+      }
+    },
+    "java": {
+      "abi": "core",
+      "leg": "pending: S5 supply the java conformance guest and required leg #4193",
+      "failure_surface": [
+        "code",
+        "retryable",
+        "text"
+      ],
+      "failure_gaps": {},
+      "expected_unsupported": {},
+      "identities": {
+        "core:cleat_acquire_lock": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_acquire_lock through the java script guest #4193"
+        },
+        "core:cleat_await_all_children": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_all_children through the java script guest #4193"
+        },
+        "core:cleat_await_any_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_any_child through the java script guest #4193"
+        },
+        "core:cleat_await_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_child through the java script guest #4193"
+        },
+        "core:cleat_await_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_promise through the java script guest #4193"
+        },
+        "core:cleat_await_signals": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_signals through the java script guest #4193"
+        },
+        "core:cleat_call": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call through the java script guest #4193"
+        },
+        "core:cleat_call_heartbeat": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call_heartbeat through the java script guest #4193"
+        },
+        "core:cleat_call_retry": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call_retry through the java script guest #4193"
+        },
+        "core:cleat_child_workflow": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_child_workflow through the java script guest #4193"
+        },
+        "core:cleat_child_workflow_with_options": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_child_workflow_with_options through the java script guest #4193"
+        },
+        "core:cleat_complete": {
+          "status": "listed",
+          "reason": "pending: runtime completion handshake is generated around the workflow entry #4193"
+        },
+        "core:cleat_complete_update": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_complete_update through the java script guest #4193"
+        },
+        "core:cleat_continue_as_new": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_continue_as_new through the java script guest #4193"
+        },
+        "core:cleat_continue_as_new_versioned": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_continue_as_new_versioned through the java script guest #4193"
+        },
+        "core:cleat_create_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_create_promise through the java script guest #4193"
+        },
+        "core:cleat_defer": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_defer through the java script guest #4193"
+        },
+        "core:cleat_defer_phase": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_defer_phase through the java script guest #4193"
+        },
+        "core:cleat_delete_cron": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_delete_cron through the java script guest #4193"
+        },
+        "core:cleat_fetch": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_fetch through the java script guest #4193"
+        },
+        "core:cleat_get_scope": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_get_scope through the java script guest #4193"
+        },
+        "core:cleat_interrupt_requested": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_interrupt_requested through the java script guest #4193"
+        },
+        "core:cleat_json_parse": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_json_parse through the java script guest #4193"
+        },
+        "core:cleat_json_stringify": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_json_stringify through the java script guest #4193"
+        },
+        "core:cleat_list_crons": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_list_crons through the java script guest #4193"
+        },
+        "core:cleat_log": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_log through the java script guest #4193"
+        },
+        "core:cleat_min_version": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_min_version through the java script guest #4193"
+        },
+        "core:cleat_now": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_now through the java script guest #4193"
+        },
+        "core:cleat_poll_cancellation": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_cancellation through the java script guest #4193"
+        },
+        "core:cleat_poll_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_child through the java script guest #4193"
+        },
+        "core:cleat_poll_signal": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_signal through the java script guest #4193"
+        },
+        "core:cleat_poll_update": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_update through the java script guest #4193"
+        },
+        "core:cleat_poll_work": {
+          "status": "listed",
+          "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
+        },
+        "core:cleat_random": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_random through the java script guest #4193"
+        },
+        "core:cleat_register_query_handler": {
+          "status": "listed",
+          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
+        },
+        "core:cleat_register_update_handler": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_register_update_handler through the java script guest #4193"
+        },
+        "core:cleat_reject_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_reject_promise through the java script guest #4193"
+        },
+        "core:cleat_release_lock": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_release_lock through the java script guest #4193"
+        },
+        "core:cleat_resolve_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_resolve_promise through the java script guest #4193"
+        },
+        "core:cleat_run_detached": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_run_detached through the java script guest #4193"
+        },
+        "core:cleat_run_id": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_run_id through the java script guest #4193"
+        },
+        "core:cleat_schedule_cron": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_schedule_cron through the java script guest #4193"
+        },
+        "core:cleat_schedule_invoke": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_schedule_invoke through the java script guest #4193"
+        },
+        "core:cleat_send": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_send through the java script guest #4193"
+        },
+        "core:cleat_set_scope": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_set_scope through the java script guest #4193"
+        },
+        "core:cleat_side_effect": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_side_effect through the java script guest #4193"
+        },
+        "core:cleat_side_effect_recorded": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_side_effect_recorded through the java script guest #4193"
+        },
+        "core:cleat_signal_workflow": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_signal_workflow through the java script guest #4193"
+        },
+        "core:cleat_sleep": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_sleep through the java script guest #4193"
+        },
+        "core:cleat_start_detached": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_start_detached through the java script guest #4193"
+        },
+        "core:cleat_uuid": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_uuid through the java script guest #4193"
+        },
+        "core:cleat_version": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_version through the java script guest #4193"
+        },
+        "core:cleat_wait_for_event": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_wait_for_event through the java script guest #4193"
+        },
+        "core:cleat_wait_for_event_resumable": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_wait_for_event_resumable through the java script guest #4193"
+        },
+        "core:cleat_workflow_id": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_workflow_id through the java script guest #4193"
+        },
+        "core:plugin_call": {
+          "status": "listed",
+          "reason": "pending: S5 will measure plugin_call through the java script guest #4193"
+        },
+        "core:plugin_call_streaming": {
+          "status": "listed",
+          "reason": "pending: S5 will measure plugin_call_streaming through the java script guest #4193"
+        },
+        "core:set_query_state": {
+          "status": "listed",
+          "reason": "pending: S5 will measure set_query_state through the java script guest #4193"
+        }
+      },
+      "method_surface": {
+        "count": 76,
+        "source": "scripts/sdk-host-call-coverage.py",
+        "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
+      }
+    },
+    "python": {
+      "abi": "component",
+      "leg": "pending: S2, S3 and S4 supply the python conformance guest and required leg #4193",
+      "failure_surface": [
+        "code",
+        "retryable",
+        "text"
+      ],
+      "failure_gaps": {},
+      "expected_unsupported": {},
+      "identities": {
+        "wit:continue-as-new-versioned": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure continue-as-new-versioned through the python script guest #4193"
+        },
+        "wit:durable-acquire-lock": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-acquire-lock through the python script guest #4193"
+        },
+        "wit:durable-await-all-children": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-await-all-children through the python script guest #4193"
+        },
+        "wit:durable-await-any-child": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-await-any-child through the python script guest #4193"
+        },
+        "wit:durable-await-child": {
+          "status": "listed",
+          "reason": "pending: component await-child in a defer drain returns an empty value (ABI.md:714) #4537"
+        },
+        "wit:durable-await-promise": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-await-promise through the python script guest #4193"
+        },
+        "wit:durable-await-signals": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-await-signals through the python script guest #4193"
+        },
+        "wit:durable-call": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-call through the python script guest #4193"
+        },
+        "wit:durable-call-heartbeat": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-call-heartbeat through the python script guest #4193"
+        },
+        "wit:durable-call-retry": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-call-retry through the python script guest #4193"
+        },
+        "wit:durable-child-workflow": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-child-workflow through the python script guest #4193"
+        },
+        "wit:durable-child-workflow-with-options": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-child-workflow-with-options through the python script guest #4193"
+        },
+        "wit:durable-complete-update": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-complete-update through the python script guest #4193"
+        },
+        "wit:durable-continue-as-new": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-continue-as-new through the python script guest #4193"
+        },
+        "wit:durable-create-promise": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-create-promise through the python script guest #4193"
+        },
+        "wit:durable-defer": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-defer through the python script guest #4193"
+        },
+        "wit:durable-defer-phase": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-defer-phase through the python script guest #4193"
+        },
+        "wit:durable-delete-cron": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-delete-cron through the python script guest #4193"
+        },
+        "wit:durable-list-crons": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-list-crons through the python script guest #4193"
+        },
+        "wit:durable-log": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-log through the python script guest #4193"
+        },
+        "wit:durable-min-version": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-min-version through the python script guest #4193"
+        },
+        "wit:durable-now": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-now through the python script guest #4193"
+        },
+        "wit:durable-poll-cancellation": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-poll-cancellation through the python script guest #4193"
+        },
+        "wit:durable-poll-child": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-poll-child through the python script guest #4193"
+        },
+        "wit:durable-poll-signal": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-poll-signal through the python script guest #4193"
+        },
+        "wit:durable-poll-update": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-poll-update through the python script guest #4193"
+        },
+        "wit:durable-random": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-random through the python script guest #4193"
+        },
+        "wit:durable-register-query-handler": {
+          "status": "listed",
+          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
+        },
+        "wit:durable-register-update-handler": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-register-update-handler through the python script guest #4193"
+        },
+        "wit:durable-reject-promise": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-reject-promise through the python script guest #4193"
+        },
+        "wit:durable-release-lock": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-release-lock through the python script guest #4193"
+        },
+        "wit:durable-resolve-promise": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-resolve-promise through the python script guest #4193"
+        },
+        "wit:durable-run-detached": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-run-detached through the python script guest #4193"
+        },
+        "wit:durable-run-id": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-run-id through the python script guest #4193"
+        },
+        "wit:durable-schedule-cron": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-schedule-cron through the python script guest #4193"
+        },
+        "wit:durable-schedule-invoke": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-schedule-invoke through the python script guest #4193"
+        },
+        "wit:durable-send": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-send through the python script guest #4193"
+        },
+        "wit:durable-signal-workflow": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-signal-workflow through the python script guest #4193"
+        },
+        "wit:durable-sleep": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-sleep through the python script guest #4193"
+        },
+        "wit:durable-version": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-version through the python script guest #4193"
+        },
+        "wit:durable-wait-for-event": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-wait-for-event through the python script guest #4193"
+        },
+        "wit:durable-wait-for-event-resumable": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-wait-for-event-resumable through the python script guest #4193"
+        },
+        "wit:durable-workflow-id": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure durable-workflow-id through the python script guest #4193"
+        },
+        "wit:fetch": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure fetch through the python script guest #4193"
+        },
+        "wit:get-scope": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure get-scope through the python script guest #4193"
+        },
+        "wit:plugin-call": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure plugin-call through the python script guest #4193"
+        },
+        "wit:plugin-call-streaming": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure plugin-call-streaming through the python script guest #4193"
+        },
+        "wit:set-query-state": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure set-query-state through the python script guest #4193"
+        },
+        "wit:set-scope": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure set-scope through the python script guest #4193"
+        },
+        "wit:side-effect": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure side-effect through the python script guest #4193"
+        },
+        "wit:side-effect-recorded": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure side-effect-recorded through the python script guest #4193"
+        },
+        "wit:uuid": {
+          "status": "listed",
+          "reason": "pending: S2, S3 and S4 will measure uuid through the python script guest #4193"
+        }
+      },
+      "method_surface": {
+        "count": 69,
+        "source": "scripts/sdk-host-call-coverage.py",
+        "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
+      }
+    },
+    "rust": {
+      "abi": "core",
+      "leg": "pending: S5 supply the rust conformance guest and required leg #4193",
+      "failure_surface": [
+        "code",
+        "retryable",
+        "text"
+      ],
+      "failure_gaps": {},
+      "expected_unsupported": {},
+      "identities": {
+        "core:cleat_acquire_lock": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_acquire_lock through the rust script guest #4193"
+        },
+        "core:cleat_await_all_children": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_all_children through the rust script guest #4193"
+        },
+        "core:cleat_await_any_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_any_child through the rust script guest #4193"
+        },
+        "core:cleat_await_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_child through the rust script guest #4193"
+        },
+        "core:cleat_await_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_promise through the rust script guest #4193"
+        },
+        "core:cleat_await_signals": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_signals through the rust script guest #4193"
+        },
+        "core:cleat_call": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call through the rust script guest #4193"
+        },
+        "core:cleat_call_heartbeat": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call_heartbeat through the rust script guest #4193"
+        },
+        "core:cleat_call_retry": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call_retry through the rust script guest #4193"
+        },
+        "core:cleat_child_workflow": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_child_workflow through the rust script guest #4193"
+        },
+        "core:cleat_child_workflow_with_options": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_child_workflow_with_options through the rust script guest #4193"
+        },
+        "core:cleat_complete": {
+          "status": "listed",
+          "reason": "pending: runtime completion handshake is generated around the workflow entry #4193"
+        },
+        "core:cleat_complete_update": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_complete_update through the rust script guest #4193"
+        },
+        "core:cleat_continue_as_new": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_continue_as_new through the rust script guest #4193"
+        },
+        "core:cleat_continue_as_new_versioned": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_continue_as_new_versioned through the rust script guest #4193"
+        },
+        "core:cleat_create_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_create_promise through the rust script guest #4193"
+        },
+        "core:cleat_defer": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_defer through the rust script guest #4193"
+        },
+        "core:cleat_defer_phase": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_defer_phase through the rust script guest #4193"
+        },
+        "core:cleat_delete_cron": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_delete_cron through the rust script guest #4193"
+        },
+        "core:cleat_fetch": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_fetch through the rust script guest #4193"
+        },
+        "core:cleat_get_scope": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_get_scope through the rust script guest #4193"
+        },
+        "core:cleat_interrupt_requested": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_interrupt_requested through the rust script guest #4193"
+        },
+        "core:cleat_json_parse": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_json_parse through the rust script guest #4193"
+        },
+        "core:cleat_json_stringify": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_json_stringify through the rust script guest #4193"
+        },
+        "core:cleat_list_crons": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_list_crons through the rust script guest #4193"
+        },
+        "core:cleat_log": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_log through the rust script guest #4193"
+        },
+        "core:cleat_min_version": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_min_version through the rust script guest #4193"
+        },
+        "core:cleat_now": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_now through the rust script guest #4193"
+        },
+        "core:cleat_poll_cancellation": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_cancellation through the rust script guest #4193"
+        },
+        "core:cleat_poll_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_child through the rust script guest #4193"
+        },
+        "core:cleat_poll_signal": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_signal through the rust script guest #4193"
+        },
+        "core:cleat_poll_update": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_update through the rust script guest #4193"
+        },
+        "core:cleat_poll_work": {
+          "status": "listed",
+          "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
+        },
+        "core:cleat_random": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_random through the rust script guest #4193"
+        },
+        "core:cleat_register_query_handler": {
+          "status": "listed",
+          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
+        },
+        "core:cleat_register_update_handler": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_register_update_handler through the rust script guest #4193"
+        },
+        "core:cleat_reject_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_reject_promise through the rust script guest #4193"
+        },
+        "core:cleat_release_lock": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_release_lock through the rust script guest #4193"
+        },
+        "core:cleat_resolve_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_resolve_promise through the rust script guest #4193"
+        },
+        "core:cleat_run_detached": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_run_detached through the rust script guest #4193"
+        },
+        "core:cleat_run_id": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_run_id through the rust script guest #4193"
+        },
+        "core:cleat_schedule_cron": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_schedule_cron through the rust script guest #4193"
+        },
+        "core:cleat_schedule_invoke": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_schedule_invoke through the rust script guest #4193"
+        },
+        "core:cleat_send": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_send through the rust script guest #4193"
+        },
+        "core:cleat_set_scope": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_set_scope through the rust script guest #4193"
+        },
+        "core:cleat_side_effect": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_side_effect through the rust script guest #4193"
+        },
+        "core:cleat_side_effect_recorded": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_side_effect_recorded through the rust script guest #4193"
+        },
+        "core:cleat_signal_workflow": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_signal_workflow through the rust script guest #4193"
+        },
+        "core:cleat_sleep": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_sleep through the rust script guest #4193"
+        },
+        "core:cleat_start_detached": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_start_detached through the rust script guest #4193"
+        },
+        "core:cleat_uuid": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_uuid through the rust script guest #4193"
+        },
+        "core:cleat_version": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_version through the rust script guest #4193"
+        },
+        "core:cleat_wait_for_event": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_wait_for_event through the rust script guest #4193"
+        },
+        "core:cleat_wait_for_event_resumable": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_wait_for_event_resumable through the rust script guest #4193"
+        },
+        "core:cleat_workflow_id": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_workflow_id through the rust script guest #4193"
+        },
+        "core:plugin_call": {
+          "status": "listed",
+          "reason": "pending: S5 will measure plugin_call through the rust script guest #4193"
+        },
+        "core:plugin_call_streaming": {
+          "status": "listed",
+          "reason": "pending: S5 will measure plugin_call_streaming through the rust script guest #4193"
+        },
+        "core:set_query_state": {
+          "status": "listed",
+          "reason": "pending: S5 will measure set_query_state through the rust script guest #4193"
+        }
+      },
+      "method_surface": {
+        "count": 77,
+        "source": "scripts/sdk-host-call-coverage.py",
+        "reason": "SDK wrapper and composite methods are counted separately from ABI identities"
+      }
+    },
+    "typescript": {
+      "abi": "core",
+      "leg": "pending: S5 supply the typescript conformance guest and required leg #4193",
+      "failure_surface": [
+        "text"
+      ],
+      "failure_gaps": {
+        "code": "pending: packages/cleat-ts/index.ts carries only the error message string #4193",
+        "retryable": "pending: packages/cleat-ts/index.ts carries only the error message string #4193"
+      },
+      "expected_unsupported": {},
+      "identities": {
+        "core:cleat_acquire_lock": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_acquire_lock through the typescript script guest #4193"
+        },
+        "core:cleat_await_all_children": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_all_children through the typescript script guest #4193"
+        },
+        "core:cleat_await_any_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_any_child through the typescript script guest #4193"
+        },
+        "core:cleat_await_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_child through the typescript script guest #4193"
+        },
+        "core:cleat_await_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_promise through the typescript script guest #4193"
+        },
+        "core:cleat_await_signals": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_await_signals through the typescript script guest #4193"
+        },
+        "core:cleat_call": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call through the typescript script guest #4193"
+        },
+        "core:cleat_call_heartbeat": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call_heartbeat through the typescript script guest #4193"
+        },
+        "core:cleat_call_retry": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_call_retry through the typescript script guest #4193"
+        },
+        "core:cleat_child_workflow": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_child_workflow through the typescript script guest #4193"
+        },
+        "core:cleat_child_workflow_with_options": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_child_workflow_with_options through the typescript script guest #4193"
+        },
+        "core:cleat_complete": {
+          "status": "listed",
+          "reason": "pending: runtime completion handshake is generated around the workflow entry #4193"
+        },
+        "core:cleat_complete_update": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_complete_update through the typescript script guest #4193"
+        },
+        "core:cleat_continue_as_new": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_continue_as_new through the typescript script guest #4193"
+        },
+        "core:cleat_continue_as_new_versioned": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_continue_as_new_versioned through the typescript script guest #4193"
+        },
+        "core:cleat_create_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_create_promise through the typescript script guest #4193"
+        },
+        "core:cleat_defer": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_defer through the typescript script guest #4193"
+        },
+        "core:cleat_defer_phase": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_defer_phase through the typescript script guest #4193"
+        },
+        "core:cleat_delete_cron": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_delete_cron through the typescript script guest #4193"
+        },
+        "core:cleat_fetch": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_fetch through the typescript script guest #4193"
+        },
+        "core:cleat_get_scope": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_get_scope through the typescript script guest #4193"
+        },
+        "core:cleat_interrupt_requested": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_interrupt_requested through the typescript script guest #4193"
+        },
+        "core:cleat_json_parse": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_json_parse through the typescript script guest #4193"
+        },
+        "core:cleat_json_stringify": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_json_stringify through the typescript script guest #4193"
+        },
+        "core:cleat_list_crons": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_list_crons through the typescript script guest #4193"
+        },
+        "core:cleat_log": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_log through the typescript script guest #4193"
+        },
+        "core:cleat_min_version": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_min_version through the typescript script guest #4193"
+        },
+        "core:cleat_now": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_now through the typescript script guest #4193"
+        },
+        "core:cleat_poll_cancellation": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_cancellation through the typescript script guest #4193"
+        },
+        "core:cleat_poll_child": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_child through the typescript script guest #4193"
+        },
+        "core:cleat_poll_signal": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_signal through the typescript script guest #4193"
+        },
+        "core:cleat_poll_update": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_poll_update through the typescript script guest #4193"
+        },
+        "core:cleat_poll_work": {
+          "status": "listed",
+          "reason": "pending: legacy worker polling handshake has no workflow guest entry #4193"
+        },
+        "core:cleat_random": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_random through the typescript script guest #4193"
+        },
+        "core:cleat_register_query_handler": {
+          "status": "listed",
+          "reason": "pending: legacy query registration is host-managed and has no workflow dispatch #4193"
+        },
+        "core:cleat_register_update_handler": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_register_update_handler through the typescript script guest #4193"
+        },
+        "core:cleat_reject_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_reject_promise through the typescript script guest #4193"
+        },
+        "core:cleat_release_lock": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_release_lock through the typescript script guest #4193"
+        },
+        "core:cleat_resolve_promise": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_resolve_promise through the typescript script guest #4193"
+        },
+        "core:cleat_run_detached": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_run_detached through the typescript script guest #4193"
+        },
+        "core:cleat_run_id": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_run_id through the typescript script guest #4193"
+        },
+        "core:cleat_schedule_cron": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_schedule_cron through the typescript script guest #4193"
+        },
+        "core:cleat_schedule_invoke": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_schedule_invoke through the typescript script guest #4193"
+        },
+        "core:cleat_send": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_send through the typescript script guest #4193"
+        },
+        "core:cleat_set_scope": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_set_scope through the typescript script guest #4193"
+        },
+        "core:cleat_side_effect": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_side_effect through the typescript script guest #4193"
+        },
+        "core:cleat_side_effect_recorded": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_side_effect_recorded through the typescript script guest #4193"
+        },
+        "core:cleat_signal_workflow": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_signal_workflow through the typescript script guest #4193"
+        },
+        "core:cleat_sleep": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_sleep through the typescript script guest #4193"
+        },
+        "core:cleat_start_detached": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_start_detached through the typescript script guest #4193"
+        },
+        "core:cleat_uuid": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_uuid through the typescript script guest #4193"
+        },
+        "core:cleat_version": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_version through the typescript script guest #4193"
+        },
+        "core:cleat_wait_for_event": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_wait_for_event through the typescript script guest #4193"
+        },
+        "core:cleat_wait_for_event_resumable": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_wait_for_event_resumable through the typescript script guest #4193"
+        },
+        "core:cleat_workflow_id": {
+          "status": "listed",
+          "reason": "pending: S5 will measure cleat_workflow_id through the typescript script guest #4193"
+        },
+        "core:plugin_call": {
+          "status": "listed",
+          "reason": "pending: S5 will measure plugin_call through the typescript script guest #4193"
+        },
+        "core:plugin_call_streaming": {
+          "status": "listed",
+          "reason": "pending: S5 will measure plugin_call_streaming through the typescript script guest #4193"
+        },
+        "core:set_query_state": {
+          "status": "listed",
+          "reason": "pending: S5 will measure set_query_state through the typescript script guest #4193"
+        }
+      }
+    }
+  }
+}

@@ -143,8 +143,10 @@ echo "OK: all $count top-level Go package dirs are covered or exempt."
 # why here.
 # Adding a name here requires saying why, immediately below this line.
 #
-# Empty: every suite under tests/ is now run by a workflow (tests/chaos by chaos.yml, cleat#4169). Keep it that way.
-UNWIRED_SUITES=""
+# hostcalls: the cross-SDK conformance suite's guard and case table (cleat#4193 S0);
+# its CI wiring is slice S7a of docs/design/cross-sdk-conformance.md, so no workflow
+# runs it yet. Drop this entry when S7a adds the hostcalls workflow.
+UNWIRED_SUITES="hostcalls"
 
 unreferenced=""
 regressed=""
