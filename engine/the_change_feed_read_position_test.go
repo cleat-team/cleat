@@ -28,7 +28,7 @@ func TestAFeedReadIsHeldBackByAnOpenTransactionThatHoldsAnXid(t *testing.T) {
 			enableFeed(t, db, schema)
 			holderDB := db
 			if tc.other {
-				holderDB = bootstrapScratchDB(t, "cleat_feed_read_held_other")
+				holderDB = bootstrapScratchDB(t)
 			}
 			newClaimedRun(t, ctx, store, "seed")
 			cur := feedLatest(t, store)

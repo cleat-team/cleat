@@ -32,7 +32,7 @@ import (
 // (cleat#2238, cleat#1635 already audited this). cleat#3260, split from
 // cleat#2292.
 func TestEveryPluginTablesRegistrationMatchesTheLiveSchema(t *testing.T) {
-	db := engine.BootstrapScratchDB(t, "cleat_plugin_registry_live_schema_test")
+	db := engine.BootstrapScratchDB(t)
 
 	plugins, err := plugin.Discover()
 	if err != nil {

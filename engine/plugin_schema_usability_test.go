@@ -426,15 +426,7 @@ func notIn(a, b []string) []string {
 func freshPluginSchema(t *testing.T, backend pluginTestBackend) (*sql.DB, func()) {
 	t.Helper()
 	if backend.dialect == plugin.DialectPostgres {
-		// Its OWN scratch database, not backend.setup's.
-		//
-		// backend.setup bootstraps `cleat_plugin_migrations_test`, which
-		// TestPluginMigrations_AllDialects also uses -- and BootstrapScratchDB
-		// DROPs and recreates it. Two tests sharing one scratch database, each
-		// dropping the other's, is a coupling that holds only while nothing
-		// runs them concurrently and nothing reorders them. Naming a database
-		// after this test costs one line and removes the question.
-		db := engine.BootstrapScratchDB(t, "cleat_usable963_pg")
+		db := engine.BootstrapScratchDB(t)
 		return db, func() {}
 	}
 

@@ -62,7 +62,7 @@ func TestTheTenantPolicyBoundsRowIsSeededWithNoBounds(t *testing.T) {
 // bounds row and no repair -- the migration is recorded and never re-seeds. A
 // scratch database rebuilds the seed on every run.
 func TestTheTenantPolicyBoundsRefuseAnAbsentRow(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_tenant_policy_bounds_absent_test")
+	db := bootstrapScratchDB(t)
 	ctx := context.Background()
 	if _, err := db.ExecContext(ctx, `DELETE FROM tenant_policy_bounds`); err != nil {
 		t.Fatalf("removing the bounds row: %v", err)
@@ -90,7 +90,7 @@ func TestTheTenantPolicyBoundsRefuseAnAbsentRow(t *testing.T) {
 // either -- needs a separate operator role, which this repo does not have; it
 // is recorded as a deviation in the PR body so a reviewer can overrule it.
 func TestTheApplicationRoleCannotWriteTheTenantPolicyBounds(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_tenant_policy_bounds_privilege_test")
+	db := bootstrapScratchDB(t)
 
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
@@ -177,7 +177,7 @@ func TestTheApplicationRoleCannotWriteTheTenantPolicyBoundsOnSQLServer(t *testin
 //
 // Its own bootstrapScratchDB so the mutant can rebuild the schema.
 func TestADroppedTenantTakesItsTenantPolicyAndLeavesTheBounds(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_tenant_drop_policy_test")
+	db := bootstrapScratchDB(t)
 	ctx := context.Background()
 	store := NewPostgresStore(db)
 

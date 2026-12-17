@@ -30,16 +30,15 @@ type realShards struct {
 	names []string
 }
 
-// newRealShards builds one database per name. The database names carry the test's own prefix so two
-// tests never share one, and bootstrapScratchDB drops any leftover of the same name first.
-func newRealShards(t *testing.T, prefix string, names ...string) *realShards {
+// newRealShards builds a private database for each shard label, in label order.
+func newRealShards(t *testing.T, names []string) *realShards {
 	t.Helper()
 	rs := &realShards{names: names}
 	configs := make([]ShardConfig, len(names))
 	stores := make([]WorkflowStore, len(names))
 	closers := make([]func() error, len(names))
 	for i, n := range names {
-		db := bootstrapScratchDB(t, fmt.Sprintf("%s_%s", prefix, n))
+		db := bootstrapScratchDB(t)
 		rs.dbs = append(rs.dbs, db)
 		configs[i] = ShardConfig{Name: n}
 		stores[i] = NewPostgresStore(db)
@@ -91,7 +90,7 @@ func (rs *realShards) defCount(t *testing.T, i int, name string) int {
 }
 
 func TestARunOnAnyShardFindsItsWorkflowDefinition(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_run", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	ctx := context.Background()
 
 	const name = "shard-defs-run"

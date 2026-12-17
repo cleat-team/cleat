@@ -826,7 +826,7 @@ func runSeededCase(t *testing.T, cfg sweepCase, shape sweepRealShape, base uint6
 		return
 	}
 	base = caseBase(base, cfg)
-	db := bootstrapScratchDB(t, "cleat_feed_measure_"+cfg.id)
+	db := bootstrapScratchDB(t)
 	dropCandidateIndexes(t, db)
 	disableAutovacuum(t, db)
 	start := time.Now()
@@ -1143,15 +1143,14 @@ func TestTheChangeFeedSweepsScanCost(t *testing.T) {
 		cases = append(cases, sweepCase{id: "digit_boundary", rows: 100_000, spanDays: 30, tenants: 1,
 			firstSweep: true, delReps: 1, txnReps: 1, baseOverride: n})
 	}
-	// first_1m runs with its day-after case inside ONE subtest: a second bootstrapScratchDB with the same name would
-	// DROP the database and rebuild it, destroying the committed first sweep the day-after case is defined on.
+	// first_1m and its day-after case share one database so the latter sees the committed first sweep.
 	t.Run("first_1m_then_dayafter", func(t *testing.T) {
 		if cutByEnv("first_1m") {
 			t.Log("PGFEEDSWEEP|case=first_1m|UNMEASURED (cut)")
 			return
 		}
 		cfg := sweepCase{id: "first_1m", rows: 1_000_000, spanDays: 30, tenants: 1, firstSweep: true, delReps: 1, txnReps: 1}
-		db := bootstrapScratchDB(t, "cleat_feed_measure_first_1m")
+		db := bootstrapScratchDB(t)
 		dropCandidateIndexes(t, db)
 		disableAutovacuum(t, db)
 		start := time.Now()
@@ -1394,8 +1393,7 @@ func TestTheChangeFeedSweepsScanRowsCountALossyBitmapsRecheckRejects(t *testing.
 		t.Skip("no PostgreSQL DSN configured (this file's Environment block): the lossy-bitmap fixture needs a server it may create a scratch database on")
 	}
 	ctx := context.Background()
-	name := fmt.Sprintf("cleat_scanrows_lossy_%d_%s", os.Getpid(), strconv.FormatInt(time.Now().UnixNano(), 36))
-	db := bootstrapScratchDB(t, name)
+	db := bootstrapScratchDB(t)
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatalf("pinning a connection: %v", err)

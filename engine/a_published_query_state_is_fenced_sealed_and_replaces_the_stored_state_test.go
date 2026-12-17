@@ -175,7 +175,7 @@ func TestAPublishedQueryStateIsSealedExactlyWhenTheDeploymentSeals(t *testing.T)
 // through the sharded store, and reads the owning shard's own database directly, and also reads the OTHER shard to see that nothing arrived there. It needs real shards:
 // a fake store records whatever the router hands it and cannot show where a row went.
 func TestAPublishThroughTheShardedStoreLandsOnTheShardThatOwnsTheRun(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_pubqs", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	ctx := context.Background()
 
 	const name = "shard-publish-qs"

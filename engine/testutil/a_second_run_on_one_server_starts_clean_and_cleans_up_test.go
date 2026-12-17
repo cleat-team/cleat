@@ -3,6 +3,7 @@ package testutil
 import (
 	"context"
 	"database/sql"
+	"encoding/base32"
 	"fmt"
 	"os"
 	"os/exec"
@@ -51,6 +52,21 @@ func runChild(t *testing.T, role string) (string, error) {
 
 func TestASecondRunOnOneServerStartsCleanAndCleansUp(t *testing.T) {
 	switch os.Getenv(secondRunRoleEnv) {
+	case "collision":
+		admin, _ := openSuiteAdmin(t)
+		defer admin.Close()
+		name := suiteDatabaseName("testutil_collision")
+		if _, err := admin.Exec(`CREATE DATABASE ` + name); err != nil {
+			t.Fatalf("pre-creating %s: %v", name, err)
+		}
+		fmt.Printf("DB=%s\n", name)
+		t.Cleanup(func() {
+			if err := DropThisRunsSuiteDatabases(); err != nil {
+				t.Errorf("collision cleanup: %v", err)
+			}
+		})
+		SuiteTestDB(t, "testutil_collision")
+		t.Fatal("SuiteTestDB returned a database it did not create")
 	case "first":
 		// Stands for a killed or ordinary earlier run: leaves state, drops nothing.
 		db := SuiteTestDB(t, "testutil_rerun")
@@ -58,6 +74,11 @@ func TestASecondRunOnOneServerStartsCleanAndCleansUp(t *testing.T) {
 		// package rejects hand-written ones, and this marker is no schema.
 		if _, err := db.Exec(`SELECT 'left by the first run'::text AS x INTO run_marker`); err != nil {
 			t.Fatalf("creating run_marker: %v", err)
+		}
+		reused := SuiteTestDB(t, "testutil_rerun")
+		var marker string
+		if err := reused.QueryRow(`SELECT x FROM run_marker`).Scan(&marker); err != nil || marker != "left by the first run" {
+			t.Fatalf("reused suite database marker = %q, err %v", marker, err)
 		}
 		var name string
 		db.QueryRow(`SELECT current_database()`).Scan(&name)
@@ -114,6 +135,16 @@ func TestASecondRunOnOneServerStartsCleanAndCleansUp(t *testing.T) {
 		return names
 	}
 
+	collisionOut, err := runChild(t, "collision")
+	collision := dbOf(collisionOut)
+	created = append(created, collision...)
+	if len(collision) != 1 || err == nil || !strings.Contains(collisionOut, "creating the "+collision[0]+" database:") {
+		t.Fatalf("the collision child must fail at CREATE: %v\n%s", err, collisionOut)
+	}
+	if !suiteDatabaseExists(t, admin, collision[0]) {
+		t.Fatalf("the collision child dropped the pre-existing database %s", collision[0])
+	}
+
 	firstOut, err := runChild(t, "first")
 	created = append(created, dbOf(firstOut)...)
 	if err != nil {
@@ -165,6 +196,10 @@ func TestStaleSuiteDatabasesSelectsOnlyExpiredRunNames(t *testing.T) {
 		{"cleat", false},
 		{fmt.Sprintf("cleat_test_X_r%d_0123abcd", at(-7*time.Hour)), false},
 		{"cleat_test_x_r123_0123abcd", false},
+		{fmt.Sprintf("cleat_scr_r%d_abcdefghijklmnopqrstuvwxyz_1", at(-7*time.Hour)), false},
+		{fmt.Sprintf("cleat_scr_r%d_abcdefghijklmnopqrstuvwxya_1", at(-7*time.Hour)), true},
+		{fmt.Sprintf("cleat_scr_r%d_abcdefghijklmnopqrstuvwxya_1", at(-time.Hour)), false},
+		{fmt.Sprintf("cleat_scr_r%d_0123abcd", at(-7*time.Hour)), false},
 		{fmt.Sprintf("cleat_test_x_r%d_0123ABCD", at(-7*time.Hour)), false},
 	}
 	for _, c := range cases {
@@ -185,7 +220,11 @@ func TestTheSweepDropsAStaleIdleRunDatabaseAndNothingElse(t *testing.T) {
 	fresh := fmt.Sprintf("cleat_test_sweepprobe_r%d_%s", now.Unix(), tag())
 	legacy := "cleat_test_sweepprobe_legacy"
 	busy := fmt.Sprintf("cleat_test_sweepprobe_r%d_%s", now.Add(-49*time.Hour).Unix(), tag())
-	all := []string{stale, fresh, legacy, busy}
+	scratchTag := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).
+		EncodeToString([]byte(fmt.Sprintf("%016x", now.UnixNano()))))
+	staleScratch := fmt.Sprintf("cleat_scr_r%d_%s_1", now.Add(-48*time.Hour).Unix(), scratchTag)
+	freshScratch := fmt.Sprintf("cleat_scr_r%d_%s_1", now.Unix(), scratchTag)
+	all := []string{stale, fresh, legacy, busy, staleScratch, freshScratch}
 	var held *sql.DB
 	t.Cleanup(func() {
 		if held != nil {
@@ -215,10 +254,12 @@ func TestTheSweepDropsAStaleIdleRunDatabaseAndNothingElse(t *testing.T) {
 
 	sweepStaleSuiteDatabases(t, admin, now)
 
-	if suiteDatabaseExists(t, admin, stale) {
-		t.Errorf("%s (stale, idle) is still present after the sweep", stale)
+	for _, n := range []string{stale, staleScratch} {
+		if suiteDatabaseExists(t, admin, n) {
+			t.Errorf("%s (stale, idle) is still present after the sweep", n)
+		}
 	}
-	for _, n := range []string{fresh, legacy} {
+	for _, n := range []string{fresh, legacy, freshScratch} {
 		if !suiteDatabaseExists(t, admin, n) {
 			t.Errorf("%s was dropped by the sweep, and should have been left", n)
 		}

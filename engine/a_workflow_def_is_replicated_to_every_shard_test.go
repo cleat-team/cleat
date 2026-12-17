@@ -56,7 +56,7 @@ func (rs *realShards) startRunOn(ctx context.Context, t *testing.T, i int, name 
 func otherThan(i, total int) int { return (i + 1) % total }
 
 func TestADeployReachesEveryShardAndRunningItAgainRepairsAMissingCopy(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_deploy", "a", "b", "c")
+	rs := newRealShards(t, []string{"a", "b", "c"})
 	ctx := context.Background()
 	const name = "shard-defs-deploy"
 
@@ -87,7 +87,7 @@ func TestADeployReachesEveryShardAndRunningItAgainRepairsAMissingCopy(t *testing
 }
 
 func TestAPartialDeployNamesTheShardsItWroteAndTheOnesItDid(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_partial", "a", "b", "c")
+	rs := newRealShards(t, []string{"a", "b", "c"})
 	ctx := context.Background()
 	const name = "shard-defs-partial"
 
@@ -142,7 +142,7 @@ func TestAPartialDeployNamesTheShardsItWroteAndTheOnesItDid(t *testing.T) {
 }
 
 func TestADeployThatReplacesBytesIsRefusedWhenAnyShardHasAnOpenRun(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_guard", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	ctx := context.Background()
 	const name = "shard-defs-guard"
 	designated := rs.shardOf(name)
@@ -197,7 +197,7 @@ func TestADeployThatReplacesBytesIsRefusedWhenAnyShardHasAnOpenRun(t *testing.T)
 }
 
 func TestDeprecatingAndPurgingAVersionReachEveryShard(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_lifecycle", "a", "b")
+	rs := newRealShards(t, []string{"a", "b"})
 	ctx := context.Background()
 	const name = "shard-defs-lifecycle"
 
@@ -247,7 +247,7 @@ func TestAPurgeRefusedByAnyShardWritesNothingAnywhere(t *testing.T) {
 	for _, historyOn := range []int{0, 1} {
 		historyOn := historyOn
 		t.Run(fmt.Sprintf("history_on_the_%s_other_shard", []string{"first", "second"}[historyOn]), func(t *testing.T) {
-			rs := newRealShards(t, fmt.Sprintf("cleat_shard_defs_purge%d", historyOn), "a", "b", "c")
+			rs := newRealShards(t, []string{"a", "b", "c"})
 			ctx := context.Background()
 			const name = "shard-defs-purge"
 			designated := rs.shardOf(name)
@@ -302,7 +302,7 @@ func TestAPurgeRefusedByAnyShardWritesNothingAnywhere(t *testing.T) {
 }
 
 func TestListingAndCountingSeeEachDefinitionOnceAndEveryRun(t *testing.T) {
-	rs := newRealShards(t, "cleat_shard_defs_read", "a", "b", "c")
+	rs := newRealShards(t, []string{"a", "b", "c"})
 	ctx := context.Background()
 	const name = "shard-defs-read"
 

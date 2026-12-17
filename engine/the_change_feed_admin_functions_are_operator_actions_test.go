@@ -8,7 +8,7 @@ import (
 // cleat#4553, slice 3b. Who may call admin.change_feed_set_retention and admin.change_feed_reset_epoch: EXECUTE only, as for the switch
 // (TestTheChangeFeedSwitchIsAnOperatorAction).
 func TestTheChangeFeedRetentionSetterAndResetEpochAreOperatorActions(t *testing.T) {
-	db := bootstrapScratchDB(t, "cleat_change_feed_privilege_3b_test")
+	db := bootstrapScratchDB(t)
 	var schema string
 	if err := db.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)
