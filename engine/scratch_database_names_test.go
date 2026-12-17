@@ -7,10 +7,12 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/cleat-team/cleat/engine/testutil"
@@ -40,7 +42,16 @@ func TestScratchObjectNamesAreDistinctAndFitPostgres(t *testing.T) {
 }
 
 func TestEngineScratchDatabaseNamesAreRunScoped(t *testing.T) {
-	paths, err := filepath.Glob("*_test.go")
+	var paths []string
+	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), "_test.go") {
+			paths = append(paths, path)
+		}
+		return nil
+	})
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("find engine test sources: %v (found %d)", err, len(paths))
 	}

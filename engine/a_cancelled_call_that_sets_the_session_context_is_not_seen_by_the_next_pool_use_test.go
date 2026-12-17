@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cleat-team/cleat/engine/testutil"
+	"github.com/google/uuid"
 )
 
 // cleat#3647 note 2. Two SQL Server procedures set the connection's SESSION_CONTEXT tenant_id to each
@@ -59,7 +60,7 @@ func TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse(t *tes
 	})
 
 	t.Run("admin.drop_tenant on the application login", func(t *testing.T) {
-		const victim = "5c2e8f10-3647-4a3b-8c1d-000000003647"
+		victim := uuid.NewString()
 		const pw = "Cancel3647!pw1"
 		login := scratchObjectName(t)
 		var dbName string
@@ -82,7 +83,7 @@ func TestACancelledCallThatSetsTheSessionContextIsNotSeenByTheNextPoolUse(t *tes
 			})
 		}
 		t.Logf("created scratch login and user %s", login)
-		if _, err := rig.admin.ExecContext(ctx, `INSERT INTO admin.tenants (tenant_id, name) VALUES (@p1, N'cancel-3647')`, victim); err != nil {
+		if _, err := rig.admin.ExecContext(ctx, `INSERT INTO admin.tenants (tenant_id, name) VALUES (@p1, @p2)`, victim, login); err != nil {
 			t.Fatalf("UNMEASURED: insert victim: %v", err)
 		}
 		t.Cleanup(func() {
