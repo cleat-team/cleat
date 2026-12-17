@@ -68,10 +68,14 @@ jobs:
           import json
           import sys
 
+          expected = sys.argv[2:]
+          passed = set()
           with open(sys.argv[1], encoding="utf-8") as report:
-              events = (json.loads(line) for line in report)
-              passed = {event.get("Test") for event in events if event.get("Action") == "pass"}
-          missing = [test for test in sys.argv[2:] if test not in passed]
+              for line in report:
+                  event = json.loads(line)
+                  if event.get("Action") == "pass":
+                      passed.add(event.get("Test"))
+          missing = [test for test in expected if test not in passed]
           if missing:
               sys.exit("Missing top-level test pass: " + ", ".join(missing))
           PY
@@ -82,7 +86,7 @@ jobs:
     # A job timeout can appear as cancelled in needs.*.result.
     if: >-
       ${{ always() && github.ref == 'refs/heads/develop' && github.event_name != 'pull_request' &&
-          (needs.engine-stack-move.result == 'failure' || needs.engine-stack-move.result == 'cancelled') }}
+      (needs.engine-stack-move.result == 'failure' || needs.engine-stack-move.result == 'cancelled') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -102,6 +106,7 @@ jobs:
             const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
             const body = [
               `Engine Stack Move Check concluded **${process.env.JOB_RESULT}**.`,
+              'Check the run logs to distinguish a test failure from a provisioning failure or cancellation.',
               `Run: ${runUrl} (attempt ${process.env.GITHUB_RUN_ATTEMPT})`,
               `Commit: ${context.sha}`,
             ].join('\n');
