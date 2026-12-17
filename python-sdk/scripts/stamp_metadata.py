@@ -225,9 +225,10 @@ def _clip(text: str) -> str:
     return text if len(text) <= _MAX_UNKNOWN_BYTES else text[:_MAX_UNKNOWN_BYTES] + "..."
 
 
-def _local_modules(tree: ast.AST, here: str, root: str) -> list:
+def _local_modules(tree: ast.AST, here: str, root: str, package_mode: bool = False) -> list:
     """Paths of the local modules ``tree`` imports, resolved against ``here`` and kept inside ``root``."""
     found = []
+    root_prefix = root.rstrip(os.sep) + os.sep
 
     def add(base: str, parts: list) -> None:
         if not parts:
@@ -235,21 +236,22 @@ def _local_modules(tree: ast.AST, here: str, root: str) -> list:
         # Importing a.b.c runs a/__init__.py and a/b/__init__.py first, so a plugin call there is part of the module.
         for i in range(1, len(parts)):
             init = os.path.realpath(os.path.join(base, *parts[:i], "__init__.py"))
-            if os.path.isfile(init) and (init == root or init.startswith(root + os.sep)):
+            if os.path.isfile(init) and init.startswith(root_prefix):
                 found.append(init)
         stem = os.path.join(base, *parts)
         for cand in (stem + ".py", os.path.join(stem, "__init__.py")):
             real = os.path.realpath(cand)
-            if os.path.isfile(real) and (real == root or real.startswith(root + os.sep)):
+            if os.path.isfile(real) and real.startswith(root_prefix):
                 found.append(real)
                 return
 
+    absolute_base = root if package_mode else here
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                add(here, alias.name.split("."))
+                add(absolute_base, alias.name.split("."))
         elif isinstance(node, ast.ImportFrom):
-            base = here
+            base = here if node.level else absolute_base
             for _ in range(max(node.level - 1, 0)):
                 base = os.path.dirname(base)
             mod = node.module.split(".") if node.module else []
@@ -321,7 +323,7 @@ class _PluginScan(ast.NodeVisitor):
                 self.unknown.append(f"{self.base}: {name} referenced but not read as a call")
 
 
-def scan_plugin_deps(entry: str):
+def scan_plugin_deps(entry: str, source_root: str | None = None):
     """Return ``(names, unknown)`` for ``entry`` and the local modules it imports, transitively.
 
     Never raises: a module that cannot be read or parsed becomes one unknown entry carrying only the exception's
@@ -329,8 +331,19 @@ def scan_plugin_deps(entry: str):
     """
     names = {}
     unknown = []
-    root = os.path.realpath(os.path.dirname(os.path.abspath(entry)))
-    todo = [os.path.realpath(entry)]
+    root = os.path.realpath(source_root or os.path.dirname(os.path.abspath(entry)))
+    entry = os.path.realpath(entry)
+    todo = [entry]
+    if source_root:
+        root_prefix = root.rstrip(os.sep) + os.sep
+        if not entry.startswith(root_prefix):
+            return names, [f"{os.path.basename(entry)}: outside source root"]
+        parent = os.path.dirname(entry)
+        while parent != root:
+            init = os.path.realpath(os.path.join(parent, "__init__.py"))
+            if init.startswith(root_prefix) and os.path.isfile(init):
+                todo.append(init)
+            parent = os.path.dirname(parent)
     visited = set()
     while todo:
         path = todo.pop()
@@ -358,7 +371,7 @@ def scan_plugin_deps(entry: str):
             if wrapper:
                 unknown.append(f"{base}: uses the SDK's Plugins wrapper; its plugin names are not extracted")
                 break
-        todo.extend(_local_modules(tree, os.path.dirname(path), root))
+        todo.extend(_local_modules(tree, os.path.dirname(path), root, bool(source_root)))
     return names, sorted(set(unknown))
 
 
@@ -398,7 +411,7 @@ def build_metadata(args: argparse.Namespace) -> dict:
     source = getattr(args, "source", None)
     plugin_deps_unknown = []
     if source:
-        scanned, plugin_deps_unknown = scan_plugin_deps(source)
+        scanned, plugin_deps_unknown = scan_plugin_deps(source, getattr(args, "source_root", None))
         for scanned_name in sorted(scanned):
             plugin_deps.setdefault(scanned_name, "*")
 
@@ -516,6 +529,7 @@ def main():
         help="The workflow's entry .py file. Its plugin calls (and those of the local modules it imports) are "
         "read and recorded in plugin_deps / plugin_deps_unknown (cleat#4526). There is no environment fallback.",
     )
+    parser.add_argument("--source-root", help="Import root for plugin scanning in package builds")
     parser.add_argument("--output", "-o", help="Output WASM path (default: overwrite input)")
     parser.add_argument(
         "--language",

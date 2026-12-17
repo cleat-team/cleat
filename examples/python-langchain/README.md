@@ -54,7 +54,7 @@ It verifies the agent logic end-to-end and prints the recorded call history.
 cleat build --target python --entry research_agent.py:langchain_research_agent
 
 # Run it
-cleat run --wasm langchain_research_agent.wasm --entry-point LangChainResearchAgent \
+cleat run --wasm LangChainResearchAgent.wasm --entry-point LangChainResearchAgent \
     --input '{"topic": "Compare Temporal, DBOS, and Cleat"}'
 ```
 
@@ -76,7 +76,7 @@ property of a *deployed* workflow, started through a worker:
 cleat-worker --db "$CLEAT_DATABASE_URL" --api-addr :8080 --migrate-on-start
 
 # Deploy the built WASM, then start a run
-cleat deploy --db "$CLEAT_DATABASE_URL" --name research-agent langchain_research_agent.wasm
+cleat deploy --db "$CLEAT_DATABASE_URL" --name research-agent LangChainResearchAgent.wasm
 curl -fsS -X POST http://localhost:8080/api/workflows/research-agent/start \
   -H "Authorization: Bearer $CLEAT_API_KEY" \
   -H "Idempotency-Key: $(uuidgen)" \
