@@ -3022,6 +3022,17 @@ func main() {
 
 	if *apiAddr != "" {
 		provisioner := tenantProvisionerFor(*driver, store, authResolver)
+		var adminQuota adminQuotaStore
+		if *shardsFile == "" {
+			quotaDialect := plugin.Dialect(factory.Dialect())
+			adminQuota.metadata = getPluginDB(db, nil, quotaDialect)
+			for _, lp := range plugList {
+				if lp.Healthy && lp.Plugin.Info().Name == "tenant-quota" {
+					adminQuota.quota = getPluginDB(db, pluginDB, quotaDialect)
+					break
+				}
+			}
+		}
 		var roleCreate tenantRoleCreate
 		if tenantMode == isolationRole && provisioner != nil && *enableAdminAPI {
 			var closeRoleProvision func()
@@ -3044,6 +3055,7 @@ func main() {
 			streamHub:              streamHub,
 			tenantIsolation:        tenantMode,
 			provisioner:            provisioner,
+			adminQuota:             adminQuota,
 			roleCreate:             roleCreate,
 			tenantCreationGuard:    creationGuard,
 			schema:                 *schemaName,

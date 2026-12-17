@@ -348,6 +348,16 @@ func operationObject(op *apiOperation, operationID string) map[string]any {
 	if op.admin {
 		o["x-cleat-admin-api"] = true
 	}
+	if len(op.parameters) > 0 {
+		params := make([]map[string]any, 0, len(op.parameters))
+		for _, p := range op.parameters {
+			params = append(params, map[string]any{
+				"name": p.name, "in": p.in, "required": p.required,
+				"schema": map[string]any{"type": p.typ},
+			})
+		}
+		o["parameters"] = params
+	}
 	// The slot holds the WHOLE requestBody object, and it is emitted verbatim:
 	// no wrapping and no restructuring here. The signal operation's hand-written
 	// slot was the only one that filled it until the surface children replaced

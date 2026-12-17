@@ -86,6 +86,11 @@ func FormatOperatorScopes(scopes []string) (string, error) {
 // ValidPrincipal reports whether s is an acceptable principal name.
 func ValidPrincipal(s string) bool { return principalRe.MatchString(s) }
 
+var quotaResourceRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9_-]{0,253}[a-z0-9])?$`)
+
+// ValidQuotaResource reports whether resource has the canonical HTTP quota spelling.
+func ValidQuotaResource(resource string) bool { return quotaResourceRe.MatchString(resource) }
+
 // IsAdmin reports whether the key holds the admin scope, which reaches every route and every tenant.
 // A handler asks this when the answer is "any tenant" versus "only tenants this key's principal
 // created"; which ROUTES a key may reach is MayReach's question, and this is not a way around it.
@@ -132,13 +137,8 @@ func (o Operator) MayReach(method string, u *url.URL) bool {
 // The two disagreeing is the whole class of bug, so rather than reason about what
 // the mux does with each spelling, a scoped key is held to the one spelling that
 // cannot differ. A client has no reason to encode this path.
-//
-// Two routes: the create, and the confirm that ends the handshake (see auth/tenant_provision.go).
-// Both were listed here before their handlers existed, because the gate has to exist before the
-// thing it gates does: a handler added without it would be reachable by every operator key
-// the moment it was registered.
 func provisionMayReach(method string, u *url.URL) bool {
-	if (method != http.MethodPost && method != http.MethodGet && method != http.MethodDelete) || u.RawPath != "" {
+	if (method != http.MethodPost && method != http.MethodGet && method != http.MethodDelete && method != http.MethodPut) || u.RawPath != "" {
 		return false
 	}
 	if u.Path == OperatorRoutePrefix+"tenants" {
@@ -162,19 +162,18 @@ func provisionMayReach(method string, u *url.URL) bool {
 	// a matrix row pins it, because a refusal that exists only as the absence of a line is the kind a later
 	// edit removes without noticing.
 	//
-	// The method belongs to the route: the plan is read with GET and nothing else is, so a GET to
-	// confirm or suspend, or a POST to the plan, is not a route a provisioner may reach. A drop is
-	// DELETE on the bare tenant id and nothing else is: the one route with no tail (cleat#3552, B3b-2).
-	// Whether the key may drop THIS tenant (one its principal created, suspended, with no unsettled run)
-	// is the handler's check, like every other route here.
+	// Methods are exact. The drop plan is read with GET and the quota row is
+	// read with GET or replaced with PUT. A drop uses DELETE on the bare id.
+	// The handler checks that the principal can act on the requested tenant.
 	routeOK := false
 	switch {
 	case !hasTail:
 		routeOK = method == http.MethodDelete
 	case method == http.MethodPost:
 		routeOK = tail == "confirm" || tail == "suspend"
-	case method == http.MethodGet:
-		routeOK = tail == "drop-plan"
+	case method == http.MethodGet || method == http.MethodPut:
+		resource, quota := strings.CutPrefix(tail, "quotas/")
+		routeOK = (quota && ValidQuotaResource(resource)) || (method == http.MethodGet && tail == "drop-plan")
 	}
 	if !routeOK {
 		return false
