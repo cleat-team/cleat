@@ -1,1 +1,1 @@
-Number#toLocaleString: F-post fix for the default shape plus loud throws for options/locale-array/non-default locales, in builtins.ts section fix-number-locale.
+Number#toLocaleString: F-post fix for the default shape plus loud throws, in the fix-number-locale section, with the block's full kit.
