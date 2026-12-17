@@ -3,6 +3,7 @@
 package csharp
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -56,5 +57,21 @@ func TestCSharpAnInstanceStartsUnderASmallMemoryCap(t *testing.T) {
 	}
 	if !strings.Contains(res.Result, `"echo"`) {
 		t.Errorf("the entry ran but returned %q, not the smoke result, so it did not run the guest it was meant to", res.Result)
+	}
+}
+
+func TestCSharpTheSDKEnablesGCMemoryConservation(t *testing.T) {
+	res := runComponentEntry(t, conformanceComponent(t), "gc_conserve_memory", entryRun{
+		WorkflowID: "wf-gc-conserve-memory", Input: `{}`,
+	})
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	var config struct{ Value *int }
+	if err := json.Unmarshal([]byte(res.Result), &config); err != nil {
+		t.Fatalf("decode effective GC configuration %q: %v", res.Result, err)
+	}
+	if config.Value == nil || *config.Value != 9 {
+		t.Fatalf("the effective GCConserveMem must be 9 by default, got %s", res.Result)
 	}
 }

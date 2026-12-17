@@ -1,3 +1,4 @@
+using System;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Cleat;
@@ -17,5 +18,12 @@ public static class Smoke
         {
             ["id"] = h.WorkflowId(),
             ["echo"] = JsonNode.Parse(input.GetRawText()),
+        };
+
+    [CleatEntry("gc_conserve_memory")]
+    public static JsonNode GcConserveMemory(HostCalls h, JsonElement input)
+        => new JsonObject
+        {
+            ["value"] = Convert.ToInt32(GC.GetConfigurationVariables()["GCConserveMem"]),
         };
 }

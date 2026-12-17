@@ -161,12 +161,14 @@ public class CleatWorkflowWorldExportsImpl : ICleatWorkflowWorldExports
                     swChurn.Stop();
                     // SMALL-OBJECT CHURN: the same total, in 16 KiB blocks (gen0 objects, below the large-object threshold), which is what ordinary garbage looks like.
                     var churnSmallMb = int.Parse(Field(args, "churn_small_mb", "0"));
+                    var swSmall = System.Diagnostics.Stopwatch.StartNew();
                     for (int i = 0; i < churnSmallMb * 64; i++)
                     {
                         var junk = new byte[16 * 1024];
                         for (int j = 0; j < junk.Length; j += 4096) junk[j] = 1;
                         if (junk[0] == 2) Console.Error.WriteLine("unreachable");
                     }
+                    swSmall.Stop();
                     for (int i = 0; i < mb; i++)
                     {
                         var blk = new byte[1024 * 1024];
@@ -178,14 +180,36 @@ public class CleatWorkflowWorldExportsImpl : ICleatWorkflowWorldExports
                         + ",\"total_memory\":" + GC.GetTotalMemory(false) + ",\"server_gc\":" + (System.Runtime.GCSettings.IsServerGC ? 1 : 0) + ",\"gen0_size\":" + (gi.GenerationInfo.Length > 0 ? gi.GenerationInfo[0].SizeAfterBytes : -1)
                         + ",\"fragmented\":" + gi.FragmentedBytes + ",\"gen0_collections\":" + GC.CollectionCount(0) + ",\"gen1_collections\":" + GC.CollectionCount(1) + ",\"gen2_collections\":" + GC.CollectionCount(2)
                         + ",\"loh_size\":" + (gi.GenerationInfo.Length > 3 ? gi.GenerationInfo[3].SizeAfterBytes : -1)
-                        + ",\"churn_ms\":" + swChurn.Elapsed.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture) + "}");
+                        + ",\"churn_ms\":" + swChurn.Elapsed.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture) + ",\"churn_small_ms\":" + swSmall.Elapsed.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture) + "}");
+#if HM_COMPACTION_SCREEN
+                    var swCollection = System.Diagnostics.Stopwatch.StartNew();
+#endif
+#if HM_COMPACT
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+#else
                     GC.Collect();
+#endif
+#if HM_COMPACTION_SCREEN
+                    swCollection.Stop();
+                    IDurableCallImports.DurableCall("work", "info3", "{\"collection_ms\":" + swCollection.Elapsed.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture) + "}");
+#endif
                     var g2 = GC.GetGCMemoryInfo();
                     IDurableCallImports.DurableCall("work", "info2", "{\"after_gc_heap_size\":" + g2.HeapSizeBytes + ",\"after_gc_committed\":" + g2.TotalCommittedBytes + ",\"after_gc_available\":" + g2.TotalAvailableMemoryBytes
                         + ",\"after_gc_total_memory\":" + GC.GetTotalMemory(false) + ",\"gen0_after\":" + (g2.GenerationInfo.Length > 0 ? g2.GenerationInfo[0].SizeAfterBytes : -1) + ",\"gen2_after\":" + (g2.GenerationInfo.Length > 2 ? g2.GenerationInfo[2].SizeAfterBytes : -1)
                         + ",\"loh_after\":" + (g2.GenerationInfo.Length > 3 ? g2.GenerationInfo[3].SizeAfterBytes : -1) + "}");
                     if (sleepMs > 0) Sleep(sleepMs);
                     else IDurableCallImports.DurableCall("work", "park", "{\"stage\":\"park\"}");
+#if HM_COMPACTION_SCREEN
+                    // The held-run warm-up wakes normally. Check each live page after that wake.
+                    foreach (var block in Keep)
+                    {
+                        for (int j = 0; j < block.Length; j += 4096)
+                        {
+                            if (block[j] != 1) throw new InvalidOperationException("Live page changed before wake");
+                        }
+                    }
+#endif
                     IDurableCallImports.DurableCall("work", "done", "{\"stage\":\"done\"}");
                     return ICleatWorkflowWorldImports.RunOutcome.Completed("{\"kept\":" + Keep.Count + "}");
                 }

@@ -50,14 +50,14 @@ var defaultResidentInstanceBytes = map[string]uint64{
 	// session, 10.5, rounded up to 11. THE CAVEAT: a component built BEFORE cleat#4387 costs about 8 MiB more, and the engine cannot tell the two apart from the bytes;
 	// --memory-soft-limit, which reads the cgroup's real use, is what catches it.
 	"python": 11 << 20,
-	// C#: 57.4 MiB after that churn at the 8 MiB GC segments of cleat#4386 (16.8 with none, 48.7 before cleat#4386). Plus 1 MiB, 58.4, rounded up to 59. So the 8 MiB segments save
-	// about 32 MiB for a workflow that allocates nothing large and only about 8 for one that churns large objects: the GC's large-object heap grows with them. The same churn on a
-	// build with the DEFAULT segments reads 65.3 MiB (the old table's 65.7, reproduced) at a 256 MiB per-store limit and 49.2 at 64 (the old 49.5), so the old basis is understood
-	// now. THE SAME CAVEAT: a component built before cleat#4386 costs about 8 MiB more after churn and about 32 more with none.
+	// C#: about 33 MiB after stage-0 churn and 17 MiB idle, from the arm64 Pss fit over N=4,8,16,32 using 8 MiB segments and
+	// GCConserveMemory=9 (cleat#4440, docs/benchmarks/csharp-gc-options.md). Add 1 MiB for the store and session and round up to 34.
+	// Older 8 MiB builds and builds that opt out still cost about 57 MiB after churn. Builds predating cleat#4386 can cost about 65 MiB.
+	// The table charges these builds as C# too. Rebuild components and use the worker's memory soft limit to guard actual usage.
 	// What is NOT in any of these TABLE figures (which charge components; a core module's charge is read at its wait and includes it, cleat#4426) is LIVE data: wasm memory never shrinks and 1 MiB held costs about 1 MiB (measured), so a guest that once held 100 MiB keeps it, which is a
 	// property of the workflow and which no per-language figure can know. Smaller garbage does not grow an instance: 256 MiB dropped as 16 KiB or 1 MiB blocks, at once, left C# at 16.8 and
 	// Python at 1.3 to 2.4. So every figure is for a guest that churns LARGE objects and never a ceiling for one that holds a lot.
-	"csharp": 59 << 20,
+	"csharp": 34 << 20,
 }
 
 // WHAT IS DELIBERATELY NOT CHARGED: the compiled component. WS-cleat1 measured a per-process fixed cost for Python (+493 to +510 MiB) and C# (+81 MiB), and an earlier

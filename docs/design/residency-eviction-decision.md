@@ -75,7 +75,7 @@ The harness answers "what load makes the refusal frequent", not "how loaded are 
 
 On a 24 GiB host (C = 204 Go runs), **DERIVED**: Erlang B is about 1% at 90% of the ceiling and
 reaches about 5% at 99%. In plain terms a refusal needs the **number of waits held at once to be
-near the ceiling** of 204 (about 83 for C# at 59 MiB, about 447 for Python at 11 MiB).
+near the ceiling** of 204 (about 144 whole runs for C# at 34 MiB, about 447 for Python at 11 MiB).
 
 At the **default residency window of 10 s**, only waits due within 10 s are held, so holds are at
 most 10 s. Mean offered load is arrival rate x mean hold, so a mean load equal to C = 204 is

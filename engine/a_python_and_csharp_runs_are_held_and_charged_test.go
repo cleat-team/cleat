@@ -63,9 +63,9 @@ func TestGoPythonAndCSharpAreHeldAndEveryOtherLanguageIsRefused(t *testing.T) {
 func TestTheChargesAreTheMeasuredFiguresRoundedUp(t *testing.T) {
 	const mib = 1 << 20
 	// "go": 24 is also the fallback charge when no size was read at the wait (a component that declares Go): cleat#4426.
-	for lang, want := range map[string]uint64{"go": 24, "python": 11, "csharp": 59} {
+	for lang, want := range map[string]uint64{"go": 24, "python": 11, "csharp": 34} {
 		if got := defaultResidentInstanceBytes[lang] / mib; got != want {
-			t.Errorf("%s per instance = %d MiB, want %d (Go: the larger measured figure, 19.6 MiB rounded up; Python 9.48 + 1 and C# 57.44 + 1, each rounded up: the figure after the stage-0 probe's churn, 4 MiB chunks, once cleat#4387 and cleat#4386 are in the component)", lang, got, want)
+			t.Errorf("%s per instance = %d MiB, want %d (see docs/benchmarks/csharp-gc-options.md for the C# fit)", lang, got, want)
 		}
 	}
 }
@@ -156,7 +156,7 @@ func TestTwoDistinctPythonDefinitionsAreBothHeldAtTheDefaultBudget(t *testing.T)
 func TestTheDefaultBudgetIsTheDearestInstanceTimesMaxRuns(t *testing.T) {
 	clock := newFakeResidentClock(residentT)
 	set := newTestResidentSet(t, residentTestConfig(clock, nil)) // MaxRuns 4, no explicit budget
-	if got, want := set.cfg.MemoryBudgetBytes, uint64(59<<20)*4; got != want {
-		t.Fatalf("the default budget is %d, want %d (4 x 59 MiB csharp, the dearest again)", got, want)
+	if got, want := set.cfg.MemoryBudgetBytes, uint64(34<<20)*4; got != want {
+		t.Fatalf("the default budget is %d, want %d (4 x 34 MiB for C#, the highest table charge)", got, want)
 	}
 }
