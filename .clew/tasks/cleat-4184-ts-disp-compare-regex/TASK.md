@@ -1,0 +1,1 @@
+String#localeCompare ASCII F-post fix, loud throws for non-ASCII collation/options/non-default locales and toLocaleUpper/LowerCase non-default locales, plus `new RegExp` v-flag set operations loud throw and the V exception for regex literals.

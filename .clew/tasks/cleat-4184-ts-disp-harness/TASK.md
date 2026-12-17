@@ -1,0 +1,1 @@
+Complete the sweep Go harness from the plan's Step 4 (tag stays on): maps, consistency tests, lockfile hook, load-failure test, native-loud pin machinery. No behaviour change in the guest.

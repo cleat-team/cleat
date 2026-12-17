@@ -1,0 +1,15 @@
+**Parent:** cleat-4184-ts-differential-disposition-2
+Read first: cleat#4184 owner decision comment (2026-12-17), task_state/cleat-4184-ts-differential-sweep-2/artifacts/{plan,escalation}.md, the merged tree from PR #5062. Binding: plan rules D/P/L/T, G1-G9. Owner decision: E shapes THROW LOUDLY by design (RangeError, message starts `cleat: <method>: `, names the row); typeof/=== only on arguments (G4), original intrinsics captured at init (G8), no agreeing call changed EXCEPT the owner's loud-throw shapes (option object, locale array, non-default locale/zone spelling, non-ASCII collation, `v`-flag set ops), each of which needs a DIVERGENCES.md row recorded as the owner's decision (rows land in the final child; list them in your PR body). Intl subset is #5131, out of scope. Not: crates/**, packages/cleat-ts/package.json/lock, other workflows, engine/other SDKs, design docs.
+Rules: CLAUDE.md 'Rules every PR follows' 1-8 (run `make wasmtime-archive`; ephemeral ports; mutate every guard, red for the stated reason, restore verified by content, unmutated run green after). Toolchain: bootstrap javy/esbuild via packages/cleat-ts/bootstrap.sh; measure the sweep under the `sweepwip` tag first (`CLEAT_SWEEP_REPORT=<dir> go test -tags sweepwip ./tests/typescript/ -run TestTypeScriptSweep -count=1 -v`); the tag STAYS until the final child. Never `go clean -cache`. PR: READY, `Refs #4184` and `Refs #4185` on own lines, `Closes nothing.`, body with differences table + dispositions, verification (red-before per fix/mutant), Deviations, Not done; changelog fragment `changelog.d/4184-<slug>.md` if shipped code changes (or `no-changelog:`); trailers contiguous and last. Pins in sweepAccepted/sweepFixes/sweepVendorReported are NOT recorded by this child unless stated (the final child does the Node 24/26 pinning); report the exact differing/now-agreeing case labels in the PR body so it can.
+
+## Scope
+Default shape: Node's non-zero-padded 'M/D/YYYY, h:mm:ss AM' forms (verify the bytes around AM/PM: ASCII space vs U+202F on Node 24 and 26 and match them exactly), years 1-9999, >=2,000 seeded instants per method; invalid Date agrees ('Invalid Date') and is a control; controls in the broad class. Throws: option object incl. timeZone, locale array, any string locale other than 'en-US' (de-DE etc.). G1-G7 hold; message names the row. Rows covered: escalation date rows and intl/date timeZone row. Mutants: M4, M11, M12, M14 for these methods; P-rule red-before. If the family cannot agree in full, shrink the predicate and throw outside it.
+
+## Files
+packages/cleat-ts/builtins.ts (the fix-date-locale section only), tests/typescript/testdata/conformance/sweep/date.ts, sweep/intl.ts (date rows only), changelog.d/4184-*.md
+
+## Coupling
+- cleat-4184-ts-disp-foundation: TIGHT (consumes builtins.ts skeleton and date.ts suffix cases; edge present)
+- cleat-4184-ts-disp-number: MEDIUM (distinct builtins.ts section)
+- cleat-4184-ts-disp-compare-regex: MEDIUM (distinct builtins.ts section)
+- cleat-4184-ts-disp-finish: LOOSE

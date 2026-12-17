@@ -1,0 +1,16 @@
+**Parent:** cleat-4184-ts-differential-disposition-2
+Read first: cleat#4184 owner decision comment (2026-12-17), task_state/cleat-4184-ts-differential-sweep-2/artifacts/{plan,escalation}.md, the merged tree from PR #5062. Binding: plan rules D/P/L/T, G1-G9. Owner decision: E shapes THROW LOUDLY by design (RangeError, message starts `cleat: <method>: `, names the row); typeof/=== only on arguments (G4), original intrinsics captured at init (G8), no agreeing call changed EXCEPT the owner's loud-throw shapes (option object, locale array, non-default locale/zone spelling, non-ASCII collation, `v`-flag set ops), each of which needs a DIVERGENCES.md row recorded as the owner's decision (rows land in the final child; list them in your PR body). Intl subset is #5131, out of scope. Not: crates/**, packages/cleat-ts/package.json/lock, other workflows, engine/other SDKs, design docs.
+Rules: CLAUDE.md 'Rules every PR follows' 1-8 (run `make wasmtime-archive`; ephemeral ports; mutate every guard, red for the stated reason, restore verified by content, unmutated run green after). Toolchain: bootstrap javy/esbuild via packages/cleat-ts/bootstrap.sh; measure the sweep under the `sweepwip` tag first (`CLEAT_SWEEP_REPORT=<dir> go test -tags sweepwip ./tests/typescript/ -run TestTypeScriptSweep -count=1 -v`); the tag STAYS until the final child. Never `go clean -cache`. PR: READY, `Refs #4184` and `Refs #4185` on own lines, `Closes nothing.`, body with differences table + dispositions, verification (red-before per fix/mutant), Deviations, Not done; changelog fragment `changelog.d/4184-<slug>.md` if shipped code changes (or `no-changelog:`); trailers contiguous and last. Pins in sweepAccepted/sweepFixes/sweepVendorReported are NOT recorded by this child unless stated (the final child does the Node 24/26 pinning); report the exact differing/now-agreeing case labels in the PR body so it can.
+
+## Scope
+Add to typescript_sweep_test.go what exploration found missing: pair type with NodeByMajor (only if a Node 24 vs 26 split exists; otherwise record 'not built: no entry' in the PR body), sweepFixes / sweepWrappers / sweepVendorReported maps (empty, typed), TablesAreConsistent (coverage floor, doc-row link, stale-entry check), GuestFeaturePresence, NPMLoadFailuresStayLoud, the full npm install helper audit (lockfile audit before `npm ci` / install marker; CLEAT_SWEEP_LOCKFILE hook), buildModule/guestEntry split, G9 tamper reading, V-site containment check (active only when a V entry exists). Needs-gated cases absent on Node 24 stay 'unavailable'. needNodeAtLeast(24) message made corpus-neutral. Baseline: reproduce the 47-row list on Node 26 and 24 (npx -y node@24) and put the counts in the PR body. Mutants (red-before, restored): M1, M3, M5-M7, M9, M13, M15, M16, M20 (plan Step 7 numbering). The sweepwip tag stays; the PR must not fail any CI job (the file is tag-gated).
+
+## Files
+tests/typescript/typescript_sweep_test.go, tests/typescript/typescript_conformance_test.go (needNodeAtLeast message only)
+
+## Coupling
+- cleat-4184-ts-disp-foundation: LOOSE (foundation touches sweep/lib.ts, prelude.ts; harness touches only Go test files)
+- cleat-4184-ts-disp-number: LOOSE
+- cleat-4184-ts-disp-date-locale: LOOSE
+- cleat-4184-ts-disp-compare-regex: LOOSE
+- cleat-4184-ts-disp-finish: MEDIUM (finish fills the maps this child creates)
