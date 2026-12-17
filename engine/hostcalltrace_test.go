@@ -7,8 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -789,4 +792,290 @@ func TestHostCallTraceDisabledAllocations(t *testing.T) {
 		t.Errorf("disabled component numeric callback allocates %.1f times", component)
 	}
 	t.Logf("Go allocations per call: core base %.1f, core disabled %.1f, component disabled %.1f", base, untraced, component)
+}
+
+// realClassifierInputs reads what the classifier reads in production: the engine's non-test Go sources, the whole WIT, and the returns_word rows from
+// the call table, keyed "wit:"+identities.wit (the raw WIT name, e.g. durable-run-detached).
+func realClassifierInputs(t *testing.T) (goSources map[string][]byte, wit []byte, rows map[string]bool) {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no engine sources: %v", err)
+	}
+	goSources = map[string][]byte{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		goSources[name] = data
+	}
+	if wit, err = os.ReadFile("../python-sdk/wit/cleat.wit"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../tests/hostcalls/calls.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Calls []struct {
+			Call       string `json:"call"`
+			Identities struct {
+				Wit string `json:"wit"`
+			} `json:"identities"`
+			ReturnsWord *bool `json:"returns_word"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	rows = map[string]bool{}
+	for _, c := range table.Calls {
+		if c.ReturnsWord != nil {
+			rows["wit:"+c.Identities.Wit] = *c.ReturnsWord
+		}
+	}
+	return goSources, wit, rows
+}
+
+// witNumericDeclarations reads the WIT's declarations by matching parentheses, not with the classifier's own regexps: the classifier skips a
+// declaration its matcher cannot read, so a count taken from it cannot notice one. It returns the identities that return a bare u64/s64 and those
+// that return nothing, and it ignores a world's `export` entry points as the classifier does.
+func witNumericDeclarations(t *testing.T, wit []byte) (numeric, void []string) {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(string(wit), "\n") {
+		if i := strings.Index(line, "//"); i >= 0 {
+			line = line[:i]
+		}
+		lines = append(lines, line)
+	}
+	text := strings.Join(lines, "\n")
+	name := regexp.MustCompile(`([a-z][a-z0-9-]*)\s*:\s*func\s*\(`)
+	decls := 0
+	for _, loc := range name.FindAllStringSubmatchIndex(text, -1) {
+		id := text[loc[2]:loc[3]]
+		if strings.HasSuffix(strings.TrimSpace(text[:loc[0]]), "export") {
+			continue
+		}
+		depth, end := 1, loc[1]
+		for ; end < len(text) && depth > 0; end++ {
+			switch text[end] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+		}
+		semi := strings.Index(text[end:], ";")
+		if depth != 0 || semi < 0 {
+			t.Fatalf("WIT declaration %s is not closed", id)
+		}
+		decls++
+		switch result := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text[end:end+semi]), "->")); {
+		case result == "u64" || result == "s64":
+			numeric = append(numeric, "wit:"+id)
+		case strings.TrimSpace(text[end:end+semi]) == "":
+			void = append(void, "wit:"+id)
+		}
+	}
+	if decls == 0 {
+		t.Fatal("read no WIT declarations")
+	}
+	return numeric, void
+}
+
+// TestHostCallTraceRealTreeAgreement runs the classifier over the real engine and the real WIT, one declaration at a time so a disagreement names its
+// identity (the classifier stops at the first it finds, and the full-tree call fails first on whichever sorts earliest), then over the whole surface.
+func TestHostCallTraceRealTreeAgreement(t *testing.T) {
+	goSources, wit, rows := realClassifierInputs(t)
+	numeric, _ := witNumericDeclarations(t, wit)
+	inTable := map[string]bool{}
+	for id := range rows {
+		inTable[id] = true
+	}
+	for _, id := range numeric {
+		if !inTable[id] {
+			t.Errorf("%s is a bare u64/s64 in the WIT with no returns_word row in calls.json", id)
+		}
+		delete(inTable, id)
+	}
+	for id := range inTable {
+		t.Errorf("%s has a returns_word row in calls.json and no bare u64/s64 declaration in the WIT", id)
+	}
+	if len(numeric) < 20 {
+		t.Errorf("read %d numeric WIT declarations, the 20 measured on 2026-12-17 are a floor", len(numeric))
+	}
+	witText := hostCallWITExportFunc.ReplaceAllString(hostCallWITComment.ReplaceAllString(string(wit), ""), "")
+	decls := hostCallWITFunc.FindAllSubmatch([]byte(witText), -1)
+	if len(decls) == 0 {
+		t.Fatal("the classifier's matcher read no WIT declarations")
+	}
+	for _, decl := range decls {
+		id := "wit:" + string(decl[1])
+		t.Run(id, func(t *testing.T) {
+			own := map[string]bool{}
+			if v, ok := rows[id]; ok {
+				own[id] = v
+			}
+			if _, _, err := ClassifyHostCallTraceSourcesForTest(goSources, decl[0], own); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Run("whole surface", func(t *testing.T) {
+		if _, _, err := ClassifyHostCallTraceSourcesForTest(goSources, wit, rows); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("flipped durable-run-detached", func(t *testing.T) {
+		flipped := maps.Clone(rows)
+		if !flipped["wit:durable-run-detached"] {
+			t.Fatal("the real row for wit:durable-run-detached is not true, so flipping it proves nothing")
+		}
+		flipped["wit:durable-run-detached"] = false
+		_, _, err := ClassifyHostCallTraceSourcesForTest(goSources, wit, flipped)
+		assertTraceSourceError(t, err, "wit:durable-run-detached", `Go stop=true (outcome=false, word=true)`, `WIT stop=false (layout="u64")`)
+	})
+}
+
+// TestHostCallTraceRealTreeDeleteCron pins the void callback separately: a loop over the numeric rows never reaches it.
+func TestHostCallTraceRealTreeDeleteCron(t *testing.T) {
+	const id = "wit:durable-delete-cron"
+	goSources, wit, rows := realClassifierInputs(t)
+	_, void := witNumericDeclarations(t, wit)
+	if !slices.Contains(void, id) {
+		t.Fatalf("%s is not a void declaration in the WIT: %v", id, void)
+	}
+	if _, ok := rows[id]; ok {
+		t.Fatalf("%s is void and must have no returns_word row", id)
+	}
+	var one []byte
+	for _, decl := range hostCallWITFunc.FindAllSubmatch(wit, -1) {
+		if "wit:"+string(decl[1]) == id {
+			one = decl[0]
+		}
+	}
+	if one == nil {
+		t.Fatalf("%s is not in the WIT", id)
+	}
+	if !voidNoResultSlot[id] {
+		t.Fatalf("%s is not in voidNoResultSlot", id)
+	}
+	sources, words, err := ClassifyHostCallTraceSourcesForTest(goSources, one, nil)
+	if err != nil || sources[id].Stop || words[id] {
+		t.Fatalf("%s: sources=%+v words=%v err=%v", id, sources[id], words, err)
+	}
+	t.Run("without the listing", func(t *testing.T) {
+		delete(voidNoResultSlot, id)
+		t.Cleanup(func() { voidNoResultSlot[id] = true })
+		_, _, err := ClassifyHostCallTraceSourcesForTest(goSources, one, nil)
+		assertTraceSourceError(t, err, id, `Go stop=true (outcome=false, word=true)`, `WIT stop=false (layout="")`)
+	})
+}
+
+// stepFixture is a callback that goes through a step dispatcher with the given spec argument, plus the declarations that follow it.
+func stepFixture(specArg, decls string) []byte {
+	return []byte(`package engine
+
+var witTypeMap = map[string]map[string]cbType{"fixtures": {"release": cbFixture}}
+
+func goComponentCallback() error {
+	switch entry.typ {
+	case cbFixture:
+		return entry.backend.dispatchFixture()
+	}
+	return nil
+}
+
+func (b *wasmtimeBackend) dispatchFixture() error {
+	r := b.handler.Release(ctx, nil, key)
+	setResultS64(results, nresults, r)
+	return nil
+}
+
+func (s *execSession) Release(ctx context.Context, m api.Module, key string) int64 {
+	return s.step(ctx, m, ` + specArg + `, stepArgs{})
+}
+
+func (s *execSession) step(ctx context.Context, m api.Module, sp *stepSpec, args stepArgs) int64 {
+	if refused {
+		return callSuspendSentinel
+	}
+	return 0
+}
+` + decls)
+}
+
+func TestHostCallTraceStepSpecs(t *testing.T) {
+	const wit = "interface fixtures {\n    release: func() -> s64;\n}\n"
+	rows := map[string]bool{"wit:release": false}
+	stops := func(specArg, decls string) error {
+		_, _, err := ClassifyHostCallTraceSourcesForTest(map[string][]byte{"fixture.go": stepFixture(specArg, decls)}, []byte(wit), rows)
+		return err
+	}
+	ordinary := `AfterSuspend: func(*stepCtx) int64 { return int64(1) },`
+	spec := func(refuse, after, extra string) string {
+		return "\nvar releaseStep = stepSpec{\n\tName: \"release\",\n\tRefuse: " + refuse + ",\n\t" + after + "\n" + extra + "}\n"
+	}
+	if err := stops("&releaseStep", spec("neverRefuse", ordinary, "")); err != nil {
+		t.Errorf("never-refused spec with an ordinary AfterSuspend answer: %v", err)
+	}
+	for _, tc := range []struct{ name, specArg, decls string }{
+		{"sentinel in AfterSuspend", "&releaseStep", spec("neverRefuse", "AfterSuspend: func(*stepCtx) int64 { return callSuspendSentinel },", "")},
+		{"sentinel in another field", "&releaseStep", spec("neverRefuse", ordinary, "\tDecode: func(*stepCtx, *EventRecord) int64 { return callSuspendSentinel },\n")},
+		{"suspendingAwaitResult", "&releaseStep", spec("neverRefuse", ordinary, "\tDecode: func(*stepCtx, *EventRecord) int64 { return suspendingAwaitResult() },\n")},
+		{"awaitSuspendOrPark", "&releaseStep", spec("neverRefuse", ordinary, "\tDecode: func(*stepCtx, *EventRecord) int64 { return awaitSuspendOrPark(c) },\n")},
+		{"another Refuse", "&releaseStep", spec("stopBeforeNewWorkRefuse", ordinary, "")},
+		{"no Refuse", "&releaseStep", "\nvar releaseStep = stepSpec{\n\tName: \"release\",\n\t" + ordinary + "\n}\n"},
+		{"no AfterSuspend", "&releaseStep", spec("neverRefuse", "", "")},
+		{"nil AfterSuspend", "&releaseStep", spec("neverRefuse", "AfterSuspend: nil,", "")},
+		{"spec through a variable", "sp", spec("neverRefuse", ordinary, "")},
+		{"spec not recorded", "&otherStep", spec("neverRefuse", ordinary, "")},
+		{"not a stepSpec literal", "&releaseStep", "\nvar releaseStep = otherSpec{Refuse: neverRefuse, " + ordinary + "}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertTraceSourceError(t, stops(tc.specArg, tc.decls), "wit:release", "Go stop=true", "WIT stop=false")
+		})
+	}
+}
+
+func TestHostCallTraceVoidCallbacks(t *testing.T) {
+	// The delete-cron shape: a void callback that hands a numeric setter the stop word.
+	source := func(id string) []byte {
+		return []byte(`package engine
+
+var witTypeMap = map[string]map[string]cbType{"fixtures": {"` + id + `": cbFixture}}
+
+func goComponentCallback() error {
+	switch entry.typ {
+	case cbFixture:
+		return entry.backend.dispatchFixture()
+	}
+	return nil
+}
+
+func (b *wasmtimeBackend) dispatchFixture() error {
+	setResultU64(results, nresults, callSuspendSentinel)
+	return nil
+}
+`)
+	}
+	check := func(id, wit string, rows map[string]bool) (map[string]HostCallFlagSources, error) {
+		got, _, err := ClassifyHostCallTraceSourcesForTest(map[string][]byte{"fixture.go": source(id)}, []byte("interface fixtures {\n"+wit+"\n}\n"), rows)
+		return got, err
+	}
+	got, err := check("durable-delete-cron", "    durable-delete-cron: func(schedule-id: string);", nil)
+	if err != nil || got["wit:durable-delete-cron"].Stop {
+		t.Errorf("listed void call: stop=%t err=%v", got["wit:durable-delete-cron"].Stop, err)
+	}
+	_, err = check("durable-other-void", "    durable-other-void: func(schedule-id: string);", nil)
+	assertTraceSourceError(t, err, "wit:durable-other-void", "Go stop=true", `layout=""`)
+	got, err = check("durable-delete-cron", "    durable-delete-cron: func(schedule-id: string) -> u64;", map[string]bool{"wit:durable-delete-cron": true})
+	if err != nil || !got["wit:durable-delete-cron"].Stop {
+		t.Errorf("listed identity on a u64 layout: stop=%t err=%v", got["wit:durable-delete-cron"].Stop, err)
+	}
 }
