@@ -42,7 +42,7 @@ func runHostTraceGuest(t *testing.T, wasm []byte, history []EventRecord, wake in
 	}
 	opts = append(opts, extra...)
 	if trace != nil {
-		opts = append(opts, WithHostCallTraceForTest(*trace))
+		opts = append(opts, trace.EngineOption())
 	}
 	e := NewEngine(nil, caller, opts...)
 	result, rows, susp, _, _, err := e.Replay(ctx, wasm, "run", []byte(`{}`), slices.Clone(history))
