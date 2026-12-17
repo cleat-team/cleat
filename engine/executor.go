@@ -248,6 +248,24 @@ type workflowDeadlineError struct{ err error }
 func (e *workflowDeadlineError) Error() string { return e.err.Error() }
 func (e *workflowDeadlineError) Unwrap() error { return e.err }
 
+type guestLinearMemoryObserverKey struct{}
+
+type guestLinearMemoryObserver struct {
+	workflowName string
+	record       func(context.Context, string, string, uint64)
+}
+
+// WithGuestLinearMemoryObserver binds guest memory samples to the claimed workflow name.
+func WithGuestLinearMemoryObserver(ctx context.Context, workflowName string, record func(context.Context, string, string, uint64)) context.Context {
+	return context.WithValue(ctx, guestLinearMemoryObserverKey{}, guestLinearMemoryObserver{workflowName, record})
+}
+
+func observeGuestLinearMemory(ctx context.Context, language string, bytes uint64) {
+	if observer, ok := ctx.Value(guestLinearMemoryObserverKey{}).(guestLinearMemoryObserver); ok && observer.record != nil {
+		observer.record(ctx, observer.workflowName, language, bytes)
+	}
+}
+
 // executeWithBackend runs a workflow execution (fresh or replay) using the
 // given WasmBackend. The backend handles compilation and execution; the
 // Engine manages the execSession, history, timeouts, and result handling.

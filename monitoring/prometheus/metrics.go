@@ -155,6 +155,7 @@ type Metrics struct {
 	backgroundLoopLastRun  metric.Float64Gauge
 
 	// --- Histograms (Float64Histogram) ---
+	guestLinearMemory   metric.Float64Histogram
 	claimLatency        metric.Float64Histogram
 	wasmLoadLatency     metric.Float64Histogram
 	dbQueryLatency      metric.Float64Histogram
@@ -909,6 +910,18 @@ func New(cfg Config) (*Metrics, error) {
 	}
 
 	// --- Initialise histograms ---
+
+	// The core backend measures only the export named "memory". Other memories
+	// in multi-memory modules are omitted. No readable export means no sample.
+	const mib = 1 << 20
+	m.guestLinearMemory, err = meter.Float64Histogram(
+		"cleat_workflow_guest_linear_memory_bytes",
+		metric.WithDescription("Guest linear memory in bytes at the end of a workflow execution"),
+		metric.WithExplicitBucketBoundaries(64<<10, mib, 2*mib, 4*mib, 8*mib, 16*mib, 32*mib, 52*mib, 64*mib, 128*mib, 256*mib, 512*mib),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("cleat_workflow_guest_linear_memory_bytes: %w", err)
+	}
 
 	m.claimLatency, err = meter.Float64Histogram(
 		"cleat_claim_latency_seconds",
@@ -1833,6 +1846,12 @@ func (m *Metrics) RecordDesiredConcurrency(ctx context.Context, desired int64, e
 type workflowMemoryKey struct {
 	tenantID string
 	defName  string
+}
+
+// RecordWorkflowGuestLinearMemory records the size of the guest memory at invocation exit.
+func (m *Metrics) RecordWorkflowGuestLinearMemory(ctx context.Context, workflowName, language string, bytes uint64) {
+	attrs := m.mergeAttrs(attribute.String("workflow_name", workflowName), attribute.String("language", language))
+	m.guestLinearMemory.Record(ctx, float64(bytes), metric.WithAttributes(attrs...))
 }
 
 // RecordWorkflowMemoryEstimate records the estimated memory per workflow
