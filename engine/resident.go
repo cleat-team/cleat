@@ -239,8 +239,9 @@ type ResidentSet struct {
 }
 
 type residentSlot struct {
+	// workflowID is the recipient key: the workflow whose signal delivery a same-worker NudgeRun wakes.
+	workflowID string
 	// signalNudge is a private generation for a held signal wait, guarded by ResidentSet.mu.
-	workflowID  string
 	signalNudge chan struct{}
 	bytes       uint64
 	// codeKey is the identity of the code the run executes (ResidentRunInfo.CodeKey); empty means unknown, which EvictCode never matches.
@@ -628,7 +629,7 @@ func (s *ResidentSet) NudgeRun(workflowID string) {
 		return
 	}
 	for slot := range s.parked {
-		if slot.workflowID == workflowID && slot.reason == "" {
+		if slot.workflowID == workflowID && slot.reason == "" && slot.signalNudge != nil {
 			close(slot.signalNudge)
 			slot.signalNudge = make(chan struct{})
 		}
