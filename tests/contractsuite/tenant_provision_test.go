@@ -19,7 +19,7 @@ func hardProvision(t *testing.T, d dialect, idLine *regexp.Regexp, args ...strin
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	flags := append([]string{"--driver=" + d.name, "--db=" + ownerDSN(t, d)}, args...)
-	cmd := exec.CommandContext(ctx, binaryFor(d), flags...)
+	cmd := exec.CommandContext(ctx, workerBinary, flags...)
 	cmd.Dir = repoRoot(t)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

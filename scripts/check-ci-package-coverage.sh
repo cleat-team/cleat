@@ -44,11 +44,7 @@ CI_FILE="${1:-$REPO_ROOT/.github/workflows/ci.yml}"
 #   deploy                        — deploy/capabilities/database_test.go loads the
 #     shipped file form through the startup gate; the same chained step runs it.
 #     The rest of deploy/ is shell scripts, not Go.
-#   spike                         — throwaway spikes behind a custom build tag
-#     (cleat#5003: //go:build cgo && stubtier), so no `./...` pattern compiles
-#     them and there is nothing for the test-go matrix to run. Removed with
-#     the spike tree.
-EXEMPT="examples testdata benchmarks tests packages scripts engine contract deploy spike"
+EXEMPT="examples testdata benchmarks tests packages scripts engine contract deploy"
 
 cd "$REPO_ROOT"
 
