@@ -138,7 +138,6 @@ engine/plugindb_tenant.go	migration 063
 engine/plugindb_tenant.go	migration 077
 engine/plugindb_tenant.go	migrations/postgres/077
 engine/postgres_rls_reachability_test.go	migration 103
-engine/procedure_migration_list_test.go	migrations/postgres/032
 engine/rls_check.go	005_app_role.sql
 engine/rls_check_test.go	005_app_role.sql
 engine/rls_gap_concurrency_and_update_requests_test.go	031_rls_gap_concurrency_and_update_requests.sql
@@ -148,7 +147,6 @@ engine/schedules_retire_through_disabled_at_test.go	migration 089
 engine/schema_doc_matches_the_database_test.go	migration 040
 engine/store_backends_test.go	migration 075
 engine/store_backends_test.go	migration 103
-engine/store_backends_test.go	migrations/postgres/032
 engine/store_children.go	migration 053
 engine/store_deployment.go	migrations/mssql/036
 engine/store_promises.go	037_json_column_checks.sql

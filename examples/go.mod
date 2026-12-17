@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/cleat-team/cleat/cleat v0.0.0
-	github.com/cleat-team/cleat/cleat/backendkit v0.0.0-20260914142453-535d1c610746
+	github.com/cleat-team/cleat/cleat/backendkit v0.7.2-0.20261216221952-9c93126bb434
 	github.com/cleat-team/cleat/examples/fooddash/clients v0.0.0
 	github.com/google/uuid v1.6.0
 )
