@@ -1977,7 +1977,7 @@ func (b *wasmtimeBackend) registerWasiDeterminismImports(linker *C.wasmtime_comp
 			for fnName, fnType := range funcs {
 				fnBytes := []byte(fnName)
 				// No trace name: these WASI determinism shadows are not host-call
-				// identities (docs/design/cross-sdk-conformance.md §5.4); only
+				// identities (cross-sdk-conformance.md §5.4); only
 				// registerCleatComponentImports passes a function name.
 				cbID := scope.register(b, fnType)
 				if err := C.add_func_with_id(
