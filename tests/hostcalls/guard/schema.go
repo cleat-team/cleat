@@ -42,11 +42,11 @@ type OnlyABI struct {
 }
 
 type Host struct {
-	Script  json.RawMessage            `json:"script"`
-	Stores  []string                   `json:"stores"`
-	Seed    map[string]json.RawMessage `json:"seed"`
-	Service json.RawMessage            `json:"service"`
-	Signals json.RawMessage            `json:"signals"`
+	Script     json.RawMessage            `json:"script"`
+	Stores     []string                   `json:"stores"`
+	SeedValues map[string]json.RawMessage `json:"seed"`
+	Service    json.RawMessage            `json:"service"`
+	Signals    json.RawMessage            `json:"signals"`
 }
 
 type Step struct {
