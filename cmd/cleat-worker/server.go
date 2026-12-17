@@ -95,6 +95,8 @@ type createDefRequest struct {
 	// MaxHistoryLength is the per-run event cap, 0 for none, at most 2147483647.
 	// Omitted writes 0, which is what every upload wrote before this field existed.
 	MaxHistoryLength int `json:"max_history_length,omitempty"`
+	// MaxMemoryMB is the requested guest linear-memory cap in MiB. Zero resets to the worker default.
+	MaxMemoryMB int `json:"max_memory_mb,omitempty"`
 	// EntryPointSchemas is the build's schema sidecar (<wasm>.schema.json), keyed by
 	// entry point. Omitted stores none, as before. Each params must be readable by
 	// the start-time validator, and the stored text must be within every dialect's
@@ -3615,8 +3617,8 @@ func classifyDeployError(err error) (deployErrorClassification, bool) {
 }
 
 func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.scopedStore(w, r)
-	if !ok {
+	if _, ok := auth.TenantIDFromContext(r.Context()); s.requireAuth && !ok {
+		s.writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -3652,6 +3654,16 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 	wasmBytes, err := base64.StdEncoding.DecodeString(req.WASMBase64)
 	if err != nil {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid base64: " + err.Error()})
+		return
+	}
+
+	capMB := effectiveLimits(s.worker, s.maxBodySize, s.maxPriorityMagnitude).WasmMemoryMaxMB
+	if err := engine.ValidateWorkflowMaxMemoryMB(req.MaxMemoryMB, capMB, wasmBytes); err != nil {
+		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	st, ok := s.scopedStore(w, r)
+	if !ok {
 		return
 	}
 
@@ -3776,6 +3788,7 @@ func (s *apiServer) handleCreateDefinition(w http.ResponseWriter, r *http.Reques
 		Exposure:          exposure,
 		TaskQueue:         req.TaskQueue,
 		MaxHistoryLength:  req.MaxHistoryLength,
+		MaxMemoryMB:       req.MaxMemoryMB,
 		EntryPointSchemas: req.EntryPointSchemas,
 		SortableStateKeys: req.SortableStateKeys,
 	}

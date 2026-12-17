@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -293,6 +294,7 @@ func deployTestFlagSet() *flag.FlagSet {
 	fs.String("name", "", "")
 	fs.String("task-queue", "default", "")
 	fs.Int("max-history-length", 0, "")
+	fs.Int("max-memory-mb", 0, "")
 	fs.Bool("dry-run", false, "")
 	fs.Bool("allow-missing-plugins", false, "")
 	fs.Bool("allow-missing-capabilities", false, "")
@@ -456,8 +458,8 @@ func TestTheDeployUpsertReadsNoColumnTodaysDeployDoesNot(t *testing.T) {
 	}
 	// develop's INSERT ... SET (whitespace-normalised), except task_queue on conflict, which
 	// keeps the row's queue unless --task-queue was passed (cleat#4878 S5, design §5).
-	const develop = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas)
-		 VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)
+	const develop = `INSERT INTO workflow_defs (name, version, wasm_bytes, abi_version, plugin_deps, min_version, entry_points, task_queue, max_history_length, tenant_id, entry_point_schemas, max_memory_mb)
+		 VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $13)
 		 ON CONFLICT (tenant_id, name, version) DO UPDATE SET
 		   wasm_bytes = EXCLUDED.wasm_bytes,
 		   abi_version = EXCLUDED.abi_version,
@@ -466,9 +468,28 @@ func TestTheDeployUpsertReadsNoColumnTodaysDeployDoesNot(t *testing.T) {
 		   entry_points = EXCLUDED.entry_points,
 		   task_queue = COALESCE($12::text, workflow_defs.task_queue),
 		   max_history_length = EXCLUDED.max_history_length,
+           max_memory_mb = $13,
 		   entry_point_schemas = EXCLUDED.entry_point_schemas`
 	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	if norm(q) != norm(develop) {
 		t.Errorf("the upsert differs from develop's INSERT ... SET:\n%s\nwant\n%s", norm(q), norm(develop))
+	}
+}
+
+func TestDirectDeployMemoryRefusalPrecedesConnection(t *testing.T) {
+	for name, target := range map[string]deployTarget{
+		"postgres": &postgresTarget{open: func(string) (*sql.DB, error) {
+			t.Error("opened PostgreSQL after invalid memory request")
+			return nil, errors.New("unexpected open")
+		}},
+		"store": &storeTarget{ConnStr: "sqlserver://localhost?database=test", openDB: func(dbDialect, string) (*sql.DB, error) {
+			t.Error("opened store target after invalid memory request")
+			return nil, errors.New("unexpected open")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := target.Deploy(context.Background(), deployRequest{MaxMemoryMB: -1})
+			requireDeployFailure(t, err, errDeployRefused, stageMemoryValidation, "between 0")
+		})
 	}
 }

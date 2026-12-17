@@ -29,7 +29,7 @@ const deployTestKey = "synthetic-deploy-key"
 
 var deployMinimalFields = []string{"name", "wasm_bytes_base64"}
 var deployFullFields = []string{
-	"name", "wasm_bytes_base64", "version", "plugin_deps", "task_queue", "max_history_length",
+	"name", "wasm_bytes_base64", "version", "plugin_deps", "task_queue", "max_history_length", "max_memory_mb",
 	"entry_point_schemas", "allow_missing_plugins", "allow_missing_capabilities",
 }
 
@@ -145,7 +145,7 @@ func TestDeployWorkerThroughTheBinary(t *testing.T) {
 			}
 			want := map[string]any{
 				"name": "wf", "wasm_bytes_base64": wasmBytes, "version": 4,
-				"plugin_deps": map[string]string{"mailer": "1.0.0"}, "task_queue": "gpu", "max_history_length": 73,
+				"plugin_deps": map[string]string{"mailer": "1.0.0"}, "task_queue": "gpu", "max_history_length": 73, "max_memory_mb": 64,
 				"entry_point_schemas": json.RawMessage(`{"run":{"params":{"type":"object"},"result":null}}`), "allow_missing_plugins": true, "allow_missing_capabilities": true,
 			}
 			if r.Header.Get("Content-Type") != "application/json" || len(got) != len(want) {
@@ -169,7 +169,7 @@ func TestDeployWorkerThroughTheBinary(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	base := srv.URL + "/proxy%2Ftenant"
-	options := []string{"--task-queue", "gpu", "--max-history-length", "73", "--allow-missing-plugins", "--allow-missing-capabilities", path}
+	options := []string{"--task-queue", "gpu", "--max-history-length", "73", "--max-memory-mb", "64", "--allow-missing-plugins", "--allow-missing-capabilities", path}
 	for _, c := range []struct {
 		name      string
 		args, env []string
@@ -223,7 +223,7 @@ func TestDeployWorkerThroughTheBinary(t *testing.T) {
 	}
 	for _, want := range []string{
 		base + " (selected by --worker-url)", fmt.Sprintf("workflow \"wf\" (%d bytes)", len(wasmBytes)),
-		"Version: 4", "Plugin deps: mailer", "Task queue: \"gpu\"", "Max history length: 73",
+		"Version: 4", "Plugin deps: mailer", "Task queue: \"gpu\"", "Max history length: 73", "Max memory: 64 MiB",
 		"Entry point schemas present: true", "Override: --allow-missing-plugins", "Override: --allow-missing-capabilities",
 		"Dry run: no changes were made.",
 	} {
@@ -306,7 +306,7 @@ func TestDeployWorkerRefusesLocally(t *testing.T) {
 func TestDeployChecksEveryEmittedFieldBeforePost(t *testing.T) {
 	req := deployRequest{Name: "wf", WASMPath: filepath.Join(t.TempDir(), "wf.wasm"), WASMBytes: []byte("wasm"),
 		Meta:      &wasm.Metadata{WorkflowVersion: 4, PluginDeps: map[string]string{"mailer": "1"}},
-		TaskQueue: "gpu", TaskQueueSet: true, MaxHistory: 73, AllowMissingPlugins: true, AllowMissingCapabilities: true}
+		TaskQueue: "gpu", TaskQueueSet: true, MaxHistory: 73, MaxMemoryMB: 64, AllowMissingPlugins: true, AllowMissingCapabilities: true}
 	if err := os.WriteFile(req.WASMPath+".schema.json", []byte(`{"run":{"params":{"type":"object"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -676,6 +676,72 @@ func TestDeployWorkerScrubsLocalArtifactAndPreviewInputs(t *testing.T) {
 		"Max history length: 0", "Entry point schemas present: false"} {
 		if !strings.Contains(so, want) {
 			t.Errorf("unstamped preview lacks %q: %q", want, so)
+		}
+	}
+}
+
+func TestDeployWorkerMemoryCompatibilityWithOlderSchema(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wf.wasm")
+	if err := os.WriteFile(path, []byte("\x00asm\x01\x00\x00\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	schema := deploySchemaFixture(t, deployFullFields, "max_memory_mb")
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, schema)
+			return
+		}
+		posts.Add(1)
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if _, present := body["max_memory_mb"]; present {
+			t.Error("zero request must be omitted from the wire")
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"name":"wf","version":1,"created":true}`)
+	}))
+	defer srv.Close()
+	for _, flags := range [][]string{nil, {"--max-memory-mb", "0"}} {
+		preview := append([]string{"deploy", "--worker-url", srv.URL, "--dry-run"}, flags...)
+		if stdout, stderr, code := runCleatEnv(t, dir, nil, append(preview, path)...); code != 0 || !strings.Contains(stdout, "Max memory: 0 MiB (0 uses the worker default)") {
+			t.Fatalf("preview %v: exit %d stdout %q stderr %q", flags, code, stdout, stderr)
+		}
+		args := append([]string{"deploy", "--worker-url", srv.URL}, flags...)
+		if _, stderr, code := runCleatEnv(t, dir, []string{"CLEAT_API_KEY=" + deployTestKey}, append(args, path)...); code != 0 {
+			t.Fatalf("%v exit %d: %s", flags, code, stderr)
+		}
+	}
+	_, stderr, code := runCleatEnv(t, dir, []string{"CLEAT_API_KEY=" + deployTestKey},
+		"deploy", "--worker-url", srv.URL, "--max-memory-mb", "4", path)
+	if code == 0 || !strings.Contains(stderr, "max_memory_mb") || posts.Load() != 2 {
+		t.Fatalf("nonzero request against older worker: exit %d, POSTs %d, stderr %q", code, posts.Load(), stderr)
+	}
+}
+
+func TestDeployMemoryFlagRangeAndDirectPreview(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wf.wasm")
+	if err := os.WriteFile(path, []byte("\x00asm\x01\x00\x00\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"-1", "2147483648", "999999999999999999999"} {
+		_, stderr, code := runCleatEnv(t, dir, nil, "deploy", "--dry-run", "--max-memory-mb", value, path)
+		if code == 0 || !strings.Contains(stderr, "max-memory-mb") {
+			t.Errorf("%s: exit %d stderr %q", value, code, stderr)
+		}
+	}
+	_, stderr, code := runCleatEnv(t, dir, nil, "deploy", "--dry-run", "--max-memory-mb", "2147483647", path)
+	if code == 0 || !strings.Contains(stderr, "deploy cap of 256 MiB") {
+		t.Errorf("range endpoint should reach cap validation: exit %d stderr %q", code, stderr)
+	}
+	for _, value := range []string{"0", "4"} {
+		stdout, stderr, code := runCleatEnv(t, dir, nil, "deploy", "--dry-run", "--max-memory-mb", value, path)
+		if code != 0 || !strings.Contains(stdout, "Max memory: "+value+" MiB (0 uses the worker default)") {
+			t.Errorf("%s: exit %d stdout %q stderr %q", value, code, stdout, stderr)
 		}
 	}
 }

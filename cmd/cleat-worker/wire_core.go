@@ -116,6 +116,7 @@ type WorkflowDefWire struct {
 	// A second implementation may omit it.
 	GCEligible       bool `json:"gc_eligible"`
 	MaxHistoryLength int  `json:"max_history_length,omitempty"`
+	MaxMemoryMB      int  `json:"max_memory_mb,omitempty"`
 }
 
 // InstalledLibraryWire is the wire shape of engine.InstalledLibrary.

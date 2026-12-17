@@ -31,12 +31,19 @@ var bareWASM = []byte("\x00asm\x01\x00\x00\x00")
 // response body and the definition the store was asked to write (nil if none).
 func uploadRaw(t *testing.T, body []byte) (int, string, *engine.WorkflowDef) {
 	t.Helper()
+	return uploadRawWithMemoryCap(t, body, 256)
+}
+
+func uploadRawWithMemoryCap(t *testing.T, body []byte, capMB int) (int, string, *engine.WorkflowDef) {
+	t.Helper()
 	var captured *engine.WorkflowDef
 	ms := &mockStore{deployWorkflowDefFn: func(_ context.Context, def *engine.WorkflowDef) error {
 		captured = def
 		return nil
 	}}
 	api := &apiServer{store: ms, worker: newTestWorker(ms), maxBodySize: 1 << 20}
+	t.Cleanup(api.worker.cancel)
+	api.worker.wasmMemoryMaxMB = &capMB
 	req := httptest.NewRequest(http.MethodPost, "/api/definitions", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
@@ -565,5 +572,66 @@ func TestNumberTokenArms(t *testing.T) {
 				t.Errorf("got %v, want %q", err, c.reason)
 			}
 		})
+	}
+}
+
+func TestDefinitionUploadRejectsMemoryBelowCSharpStartupMinimum(t *testing.T) {
+	artifact, err := wasm.WriteMetadata(bareWASM, &wasm.Metadata{
+		WorkflowName: "n", WorkflowVersion: 1, ABIVersion: 1, MinCompatibleVersion: 1, Language: "csharp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]any{"wasm_bytes_base64": base64.StdEncoding.EncodeToString(artifact), "max_memory_mb": 51}
+	if code, msg, def := upload(t, fields); code != 400 || def != nil || !strings.Contains(msg, "52 MiB, the measured C# .NET runtime startup minimum") {
+		t.Fatalf("expected C# startup refusal before a write, got HTTP %d %s (wrote=%v)", code, msg, def != nil)
+	}
+	fields["max_memory_mb"] = 52
+	if code, msg, def := upload(t, fields); code != 201 || def == nil || def.MaxMemoryMB != 52 {
+		t.Fatalf("expected 52 MiB accepted and written, got HTTP %d %s (%+v)", code, msg, def)
+	}
+	if code, msg, def := upload(t, map[string]any{"max_memory_mb": 4}); code != 201 || def == nil || def.MaxMemoryMB != 4 {
+		t.Fatalf("expected core guest below 52 MiB accepted, got HTTP %d %s (%+v)", code, msg, def)
+	}
+}
+
+func TestDefinitionUploadRejectsMemoryAboveConfiguredDefault(t *testing.T) {
+	capMB := 8
+	var captured *engine.WorkflowDef
+	ms := &mockStore{deployWorkflowDefFn: func(_ context.Context, def *engine.WorkflowDef) error {
+		captured = def
+		return nil
+	}}
+	factory := &recordingFactory{store: ms}
+	registry := &recordingCapabilityRecord{}
+	worker := newTestWorker(ms)
+	t.Cleanup(worker.cancel)
+	worker.wasmMemoryMaxMB = &capMB
+	api := &apiServer{store: ms, worker: worker, maxBodySize: 1 << 20, factory: factory, requireAuth: true, capabilityReg: registry}
+	post := func(limit int) (int, string) {
+		t.Helper()
+		body := `{"name":"n","wasm_bytes_base64":"AGFzbQEAAAA=","max_memory_mb":` + strconv.Itoa(limit) + "}"
+		req := asTenant(httptest.NewRequest(http.MethodPost, "/api/definitions", strings.NewReader(body)), tenantSelf)
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		api.handleCreateDefinition(resp, req)
+		return resp.Code, resp.Body.String()
+	}
+	if code, msg := post(9); code != 400 || captured != nil || !strings.Contains(msg, "deploy cap of 8 MiB") {
+		t.Fatalf("expected configured cap refusal before a write, got HTTP %d %s (wrote=%v)", code, msg, captured != nil)
+	}
+	if len(factory.openedTenants()) != 0 || registry.callCount() != 0 || len(registry.recorded()) != 0 {
+		t.Fatal("refused upload reached tenant provisioning or capability admission")
+	}
+	if code, msg := post(8); code != 201 || captured == nil || captured.MaxMemoryMB != 8 {
+		t.Fatalf("expected 8 MiB accepted and written, got HTTP %d %s (%+v)", code, msg, captured)
+	}
+}
+
+func TestDefinitionUploadRejectsMemoryOutsideStorageRange(t *testing.T) {
+	for _, value := range []int64{-1, math.MaxInt32 + 1} {
+		if code, msg, def := upload(t, map[string]any{"max_memory_mb": value}); code != 400 || def != nil || !strings.Contains(msg, "max_memory_mb") {
+			t.Errorf("memory %d: HTTP %d %s (wrote=%v)", value, code, msg, def != nil)
+		}
 	}
 }

@@ -23,7 +23,7 @@ func TestPostgresDeployFallbackPreservesSortableStateKeys(t *testing.T) {
 	}
 	for version, want := range map[int][]string{1: {"rank"}, 2: {}} {
 		if _, err := db.Exec(postgresDeployUpsert, name, version, []byte{1}, 1, "{}", 1,
-			pq.Array([]string{}), "default", 0, engine.DefaultTenantUUID, nil, nil); err != nil {
+			pq.Array([]string{}), "default", 0, engine.DefaultTenantUUID, nil, nil, 0); err != nil {
 			t.Fatal(err)
 		}
 		keys, err := engine.WorkflowDefSortableStateKeys(ctx, store, name, version)

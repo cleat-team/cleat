@@ -206,6 +206,9 @@ type storeTarget struct {
 }
 
 func (t *storeTarget) Deploy(ctx context.Context, req deployRequest) (deployResult, error) {
+	if err := validateDirectDeployMemory(req.MaxMemoryMB, req.WASMBytes); err != nil {
+		return deployResult{}, err
+	}
 	stderr := t.Stderr
 	if stderr == nil {
 		stderr = io.Discard
@@ -345,6 +348,7 @@ func (t *storeTarget) Deploy(ctx context.Context, req deployRequest) (deployResu
 		PluginDeps:        declaredDeps,
 		EntryPointSchemas: schemas,
 		MaxHistoryLength:  req.MaxHistory,
+		MaxMemoryMB:       req.MaxMemoryMB,
 		CreatedAt:         time.Now(),
 		// --force is the store's own override of the open-runs rule.
 		ReplaceUnderOpenRuns: req.Force,
