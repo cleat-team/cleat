@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cleat-team/cleat/plugin"
 	"github.com/cleat-team/cleat/plugins/auditlog"
 )
 
@@ -16,7 +17,7 @@ func prepareDropAccessContender(t *testing.T, p *auditlog.Plugin, tenant uuid.UU
 	t.Helper()
 	id, timestamp := uuid.New(), time.Now().UTC()
 	return id, func() {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(plugin.ForTenant(context.Background(), tenant))
 		done := make(chan error, 1)
 		go func() {
 			done <- auditlog.AppendS5KFixtureAccess(ctx, p, tenant, id, path, timestamp)

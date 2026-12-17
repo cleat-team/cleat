@@ -8,14 +8,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/cleat-team/cleat/plugin"
 )
 
 // AppendS5KFixtureAccess appends an access event with a known ID and timestamp
-// through the same writer as queued HTTP audit records.
+// through the same writer as queued HTTP audit records. ctx must carry tenant.
 func AppendS5KFixtureAccess(ctx context.Context, p *Plugin, tenant, id uuid.UUID, path string, ts time.Time) error {
-	return p.appendChained(plugin.ForTenant(ctx, tenant), chainEvent{
+	return p.appendChained(ctx, chainEvent{
 		tenantID: tenant, id: id, ts: ts, stream: streamAccess,
 		method: http.MethodPost, path: path, statusCode: http.StatusNoContent,
 	})
