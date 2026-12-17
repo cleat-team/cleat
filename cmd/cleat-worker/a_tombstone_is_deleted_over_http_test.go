@@ -17,6 +17,7 @@ import (
 
 	"github.com/cleat-team/cleat/auth"
 	"github.com/cleat-team/cleat/engine/testutil"
+	"github.com/cleat-team/cleat/internal/tenantdrop"
 )
 
 // cleat#3552, B3b-2b. DELETE /api/admin/tenants/{tenant}/tombstone, through composeAuthChain.
@@ -131,6 +132,36 @@ func TestATombstoneDeleteAnswersEachOutcomeWithItsOwnShape(t *testing.T) {
 	w := del(tombPath(tombTenantID), tombTenantID)
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "on fire") || strings.Contains(w.Body.String(), "tenant_tombstones") {
 		t.Errorf("a store error = %d %s; want a 500 that does not repeat the error", w.Code, w.Body.String())
+	}
+
+	old := tenantdrop.AuditRelation{Schema: "s1", Table: "audit_chain_heads", ID: 10}
+	current := tenantdrop.AuditRelation{Schema: "s1", Table: "audit_chain_heads", ID: 20}
+	for _, tc := range []struct {
+		err    error
+		fields map[string]string
+	}{
+		{&auth.ErrAuditRowsRemain{Schema: "s1", Table: "audit_events", Count: 2},
+			map[string]string{"reason": `"audit_rows_remain"`, "schema": `"s1"`, "table": `"audit_events"`, "count": "2"}},
+		{&tenantdrop.ErrAuditMoved{Phase: "comparison_identity", Expected: old, Mode: "RowShareLock"},
+			map[string]string{"reason": `"audit_moved"`, "phase": `"comparison_identity"`, "mode": `"RowShareLock"`,
+				"expected": `{"Schema":"s1","Table":"audit_chain_heads","ID":10,"Descendants":null}`, "locks": "[]"}},
+		{&tenantdrop.ErrAuditMoved{Phase: "release_inventory", Missing: []tenantdrop.AuditRelation{old}, Added: []tenantdrop.AuditRelation{current}},
+			map[string]string{"reason": `"audit_moved"`, "phase": `"release_inventory"`,
+				"missing": `[{"Schema":"s1","Table":"audit_chain_heads","ID":10,"Descendants":null}]`,
+				"added":   `[{"Schema":"s1","Table":"audit_chain_heads","ID":20,"Descendants":null}]`}},
+	} {
+		fp.tombstoneErr = tc.err
+		w := del(tombPath(tombTenantID), tombTenantID)
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusConflict {
+			t.Errorf("%T conflict = %d %s: %v", tc.err, w.Code, w.Body, err)
+			continue
+		}
+		for key, want := range tc.fields {
+			if got := string(body[key]); got != want {
+				t.Errorf("%T %s = %s, want %s", tc.err, key, got, want)
+			}
+		}
 	}
 
 	fp.tombstoneErr = nil

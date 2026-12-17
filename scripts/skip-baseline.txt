@@ -1,5 +1,6 @@
 auth	TestACreateCannotReuseAnIdThatWasDroppedAfterItsFirstCheckOnPostgres	1
 auth	TestACreateCannotReuseAnIdThatWasDroppedAfterItsFirstCheckOnSQLServer	1
+auth	TestTombstoneReservation	1
 auth	newCheckedDropDB	1
 benchmarks	buildBenchWasm	2
 benchmarks	newBenchEngine	1
@@ -434,6 +435,7 @@ plugin	newPluginScratchDB	1
 plugin	requireConfiguredPluginPostgres	1
 plugins/auditlog	TestAnExportVerifiesOfflineWithTheReferenceImplementation	1
 plugins/auditlog	TestAuditRowsAreScopedToTheirTenantOnMSSQL	1
+plugins/auditlog	TestCompareDeletedAgainstRealExport	1
 plugins/auditlog	TestTheAuditInsertWorksOnMySQLsIDColumn	1
 plugins/auditlog	TestV1IndexesAreIdempotentOnMySQL	1
 plugins/auditlog	TestV3MigrationIsIdempotentOnMySQL	1

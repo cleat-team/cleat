@@ -46,10 +46,25 @@ func auditLocks(ctx context.Context, tx *sql.Tx, query string) ([]AuditLock, err
 	return locks, nil
 }
 
-// RunBound checks that a PostgreSQL statement acquired the requested lock mode on rel.
+// RunBound checks the PostgreSQL lock delta for a statement on rel. On SQL
+// Server the caller supplies held reads and checks the final inventory by name.
 // consume must only read rows into local buffers. A nil consumer executes a statement
 // that has no result. Callers must discard their buffers and roll back on error.
-func RunBound(ctx context.Context, tx *sql.Tx, rel AuditRelation, mode string, query string, consume func(*sql.Rows) error, args ...any) error {
+func RunBound(ctx context.Context, tx *sql.Tx, dialect string, rel AuditRelation, mode string, query string, consume func(*sql.Rows) error, args ...any) error {
+	run := func() error {
+		if consume != nil {
+			return queryAudit(ctx, tx, query, consume, args...)
+		}
+		_, err := tx.ExecContext(ctx, query, args...)
+		return err
+	}
+	switch dialect {
+	case "mssql":
+		return run()
+	case "postgres":
+	default:
+		return fmt.Errorf("unsupported audit binding dialect %q", dialect)
+	}
 	before, err := auditLocks(ctx, tx, auditLocksSQL)
 	if err != nil {
 		return err
@@ -59,12 +74,7 @@ func RunBound(ctx context.Context, tx *sql.Tx, rel AuditRelation, mode string, q
 		held[auditLockPair{lock.ID, lock.Mode}] = true
 	}
 
-	if consume == nil {
-		_, err = tx.ExecContext(ctx, query, args...)
-	} else {
-		err = queryAudit(ctx, tx, query, consume, args...)
-	}
-	if err != nil {
+	if err := run(); err != nil {
 		return err
 	}
 	after, err := auditLocks(ctx, tx, auditLocksSQL)

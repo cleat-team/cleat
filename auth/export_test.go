@@ -8,3 +8,9 @@ func SetDropHooks(s *TenantStore, afterHead func(string), beforeCount, beforeDel
 	s.afterDropRoutine = afterRoutine
 	s.beforeDropCommit = beforeCommit
 }
+
+// SetTombstoneReleaseHooks installs synchronization points on a test store.
+func SetTombstoneReleaseHooks(s *TenantStore, afterInventory, beforeCommit func()) {
+	s.afterReleaseInventory = afterInventory
+	s.beforeTombstoneDelete = beforeCommit
+}

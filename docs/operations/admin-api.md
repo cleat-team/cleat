@@ -595,6 +595,21 @@ because what the worker, its caches and the logs still hold under that id would 
 `X-Confirm` must be the tenant's id, typed back, in the canonical lower-case spelling. It is checked before anything
 is read.
 
+The route waits for any disposal holding the tombstone and checks every inventoried audit table for the id.
+If any rows remain, it answers `409` with `reason: audit_rows_remain`, `schema`, `table` and `count`.
+If the table identities cannot be confirmed, it answers `409` with `reason: audit_moved` and
+`phase: comparison_identity` (PostgreSQL) or `phase: release_inventory` (SQL Server).
+Both conflicts roll back the tombstone deletion.
+
+Release an id only after a held full stop began after the drop committed and every process that ran before
+the drop has exited. Verify the stop with a refused connection and review each graceful shutdown log for
+`AUDIT EVENT LOST`. Account for every plain tenant DELETE sent for the id. The sender must have exited or its
+call must have returned with its context ended, and any intervening proxy's request timeout must have elapsed.
+Under the stop, inventory and dispose of any audit rows using the procedure and operator commit checkpoint in
+[tenant provisioning, Q5](../design/tenant-provisioning-api.md#6-q5-deletion).
+After lifting the stop, run the inventory again immediately before calling the route. Every schema on the same
+DSNs must be empty for the id. A queued append can land on a new tenant's chain if an old process survives reuse.
+
 ```json
 {"tenant_id": "...", "tombstone_deleted": true,
  "tombstone": {"tenant_id": "...", "name": "acme", "org_id": "...", "created_by": "clew-service",

@@ -117,30 +117,7 @@ func (s *apiServer) handleDropTenant(w http.ResponseWriter, r *http.Request, ten
 		s.writeJSON(w, http.StatusConflict, map[string]any{"error": unchained.Error(), "reason": "audit_unchained", "unchained": unchained.Counts})
 		return
 	case errors.As(err, &auditMoved):
-		body := map[string]any{"error": "the audit relations moved", "reason": "audit_moved", "phase": auditMoved.Phase}
-		if auditMoved.Expected.ID != 0 {
-			body["expected"] = auditMoved.Expected
-		}
-		if auditMoved.Mode != "" {
-			body["mode"] = auditMoved.Mode
-		}
-		if auditMoved.Stream != "" {
-			body["stream"] = auditMoved.Stream
-		}
-		if auditMoved.Locks != nil {
-			body["locks"] = auditMoved.Locks
-		} else if auditMoved.Phase == "comparison_identity" || auditMoved.Phase == "post_delete_identity" {
-			// An identity comparison that observed no new lock says so explicitly ("nothing
-			// added") instead of leaving the reader to infer it from an absent key.
-			body["locks"] = []tenantdrop.AuditLock{}
-		}
-		if len(auditMoved.Added) > 0 {
-			body["added"] = auditMoved.Added
-		}
-		if len(auditMoved.Missing) > 0 {
-			body["missing"] = auditMoved.Missing
-		}
-		s.writeJSON(w, http.StatusConflict, body)
+		s.writeAuditMoved(w, auditMoved)
 		return
 	case errors.As(err, &refused):
 		body := map[string]any{"error": refused.Error(), "reason": refused.Reason}
@@ -236,4 +213,31 @@ func (s *apiServer) readDropHeaders(w http.ResponseWriter, r *http.Request, chec
 	}
 	s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "an audit disposition is required", "reason": "audit_disposition_required"})
 	return false
+}
+
+func (s *apiServer) writeAuditMoved(w http.ResponseWriter, auditMoved *tenantdrop.ErrAuditMoved) {
+	body := map[string]any{"error": "the audit relations moved", "reason": "audit_moved", "phase": auditMoved.Phase}
+	if auditMoved.Expected.ID != 0 {
+		body["expected"] = auditMoved.Expected
+	}
+	if auditMoved.Mode != "" {
+		body["mode"] = auditMoved.Mode
+	}
+	if auditMoved.Stream != "" {
+		body["stream"] = auditMoved.Stream
+	}
+	if auditMoved.Locks != nil {
+		body["locks"] = auditMoved.Locks
+	} else if auditMoved.Phase == "comparison_identity" || auditMoved.Phase == "post_delete_identity" {
+		// An identity comparison that observed no new lock says so explicitly ("nothing
+		// added") instead of leaving the reader to infer it from an absent key.
+		body["locks"] = []tenantdrop.AuditLock{}
+	}
+	if len(auditMoved.Added) > 0 {
+		body["added"] = auditMoved.Added
+	}
+	if len(auditMoved.Missing) > 0 {
+		body["missing"] = auditMoved.Missing
+	}
+	s.writeJSON(w, http.StatusConflict, body)
 }

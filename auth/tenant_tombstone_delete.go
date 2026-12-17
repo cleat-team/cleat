@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cleat-team/cleat/internal/tenantdrop"
 	"github.com/google/uuid"
 )
 
@@ -12,6 +13,16 @@ import (
 // already deleted, or the id belongs to a live tenant. Those are one answer on purpose, so a caller learns
 // nothing about a tenant from it.
 var ErrTombstoneNotFound = errors.New("auth: no tombstone for that tenant id")
+
+// ErrAuditRowsRemain identifies a relation whose rows keep the id reserved.
+type ErrAuditRowsRemain struct {
+	Schema, Table string
+	Count         int64
+}
+
+func (e *ErrAuditRowsRemain) Error() string {
+	return fmt.Sprintf("auth: %d audit rows remain in %s.%s", e.Count, e.Schema, e.Table)
+}
 
 // deleteTombstoneStatement removes one tombstone and returns the row it removed, in the column order
 // scanTombstone reads. One statement and not a read followed by a delete, so the row the caller is shown
@@ -38,7 +49,10 @@ func deleteTombstoneStatement(dialect string) (string, error) {
 }
 
 // DeleteTombstone removes a dropped tenant's tombstone, which is what allows its id to be provisioned again
-// (cleat#3552, B3b-2b), and returns what the tombstone held. ErrTombstoneNotFound when there is none.
+// (cleat#3552, B3b-2b), and returns what the tombstone held. It returns ErrTombstoneNotFound if the
+// tombstone is absent. It leaves the tombstone in place and returns *ErrAuditRowsRemain if a registered
+// audit table still holds rows for the id, or *tenantdrop.ErrAuditMoved if a bound statement reaches an
+// unexpected relation (comparison_identity) or the SQL Server inventory changes (release_inventory).
 //
 // IT DISCARDS THE ONLY RECORD OF WHERE THE DROPPED TENANT'S AUDIT CHAINS ENDED. Each chain was deleted with
 // the tenant, so after this nothing says where either stopped, and a copy of one taken earlier can no longer
@@ -55,12 +69,46 @@ func (s *TenantStore) DeleteTombstone(ctx context.Context, tenantID uuid.UUID) (
 	if tenantID == uuid.Nil {
 		return Tombstone{}, ErrTombstoneNotFound
 	}
-	t, found, err := scanTombstone(s.db.QueryRowContext(ctx, stmt, tenantID.String()).Scan, tenantID)
+	tx, release, err := s.beginDropTx(ctx, tenantID)
+	if err != nil {
+		return Tombstone{}, err
+	}
+	defer release()
+	defer tx.Rollback()
+	t, found, err := scanTombstone(tx.QueryRowContext(ctx, stmt, tenantID.String()).Scan, tenantID)
 	if err != nil {
 		return Tombstone{}, fmt.Errorf("auth: delete the tombstone: %w", err)
 	}
 	if !found {
 		return Tombstone{}, ErrTombstoneNotFound
+	}
+	relations, err := tenantdrop.InventoryAudit(ctx, tx, s.dialect)
+	if err != nil {
+		return Tombstone{}, err
+	}
+	if s.afterReleaseInventory != nil {
+		s.afterReleaseInventory()
+	}
+	counts, err := tenantdrop.CountReservedAudit(ctx, tx, s.dialect, relations, tenantID)
+	if err != nil {
+		return Tombstone{}, err
+	}
+	for i, count := range counts {
+		if count > 0 {
+			rel := relations[i]
+			return Tombstone{}, &ErrAuditRowsRemain{Schema: rel.Schema, Table: rel.Table, Count: count}
+		}
+	}
+	if s.beforeTombstoneDelete != nil {
+		s.beforeTombstoneDelete()
+	}
+	if s.dialect == DialectMSSQL {
+		if err := tenantdrop.CheckReleaseInventory(ctx, tx, s.dialect, relations); err != nil {
+			return Tombstone{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Tombstone{}, fmt.Errorf("auth: commit tombstone release: %w", err)
 	}
 	return t, nil
 }
