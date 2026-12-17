@@ -1,0 +1,200 @@
+package guard
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+type Mode string
+
+type ModeRule struct {
+	Mode        Mode
+	TraceSource string
+	Block       string
+}
+
+type outcomeModes struct {
+	selectors []string
+	rules     []ModeRule
+}
+
+// Selectors ending with a dot match a family of outcome IDs.
+var modeTable = []outcomeModes{
+	{[]string{"S.", "F.", "L.", "V.", "N.", "I.", "R.recorded", "R.reenter", "R.diverge"}, []ModeRule{
+		{"fresh", "want.trace.fresh", ""}, {"replay", "want.trace.replay", "replay"},
+	}},
+	{[]string{"U.", "R.wake"}, []ModeRule{
+		{"fresh", "want.trace.fresh", ""}, {"wake", "want.trace.wake", "wake"},
+	}},
+	{[]string{"D0.refused", "D0.suspends", "D3.answers"}, []ModeRule{{"d0", "d0 template", ""}}},
+	{[]string{"D0.registration"}, []ModeRule{{"d0reg", "d0reg template", ""}}},
+	{[]string{"D1.stop", "D1.wake"}, []ModeRule{{"g1", "g1 template", ""}, {"g2", "g2 template", "wake"}}},
+	{[]string{"D2.continue"}, []ModeRule{{"h", "h template", ""}}},
+}
+
+func ModesForOutcome(outcome string) []ModeRule {
+	for _, row := range modeTable {
+		for _, selector := range row.selectors {
+			if outcome == selector || (strings.HasSuffix(selector, ".") && strings.HasPrefix(outcome, selector) && len(outcome) > len(selector)) {
+				return append([]ModeRule(nil), row.rules...)
+			}
+		}
+	}
+	return nil
+}
+
+func stepPaths(steps []Step, prefix string, paths map[string]bool) {
+	for i, step := range steps {
+		path := fmt.Sprintf("%s%d", prefix, i)
+		paths[path] = true
+		stepPaths(step.Body, path+".", paths)
+	}
+}
+
+func (v *violations) checkCase(label string, c Case, required map[string]bool, credited map[string]bool) {
+	paths := make(map[string]bool)
+	stepPaths(c.Steps, "", paths)
+	modes := make(map[Mode]ModeRule)
+	for _, credit := range c.Credits {
+		if !required[credit.Outcome] {
+			v.add("%s: credit %s is not required", label, credit.Outcome)
+		}
+		if paths[credit.Step] || (credit.Step == "x" && c.Scaffold == "defer" && len(c.Steps) == 1) {
+			credited[credit.Outcome] = true
+		} else {
+			v.add("%s: credit %s names unknown step %q", label, credit.Outcome, credit.Step)
+		}
+		rules := ModesForOutcome(credit.Outcome)
+		if len(rules) == 0 {
+			v.add("%s: credit %s has no mode rule", label, credit.Outcome)
+		}
+		for _, rule := range rules {
+			modes[rule.Mode] = rule
+			if (rule.Block == "replay" && c.Replay == nil) || (rule.Block == "wake" && c.Wake == nil) {
+				v.add("%s: credit %s needs mode %s, which needs a %s block", label, credit.Outcome, rule.Mode, rule.Block)
+			}
+		}
+	}
+	for mode, rule := range modes {
+		if !strings.HasPrefix(rule.TraceSource, "want.trace.") {
+			continue
+		}
+		if _, ok := c.Want.Trace[mode]; !ok {
+			v.add("%s: missing %s", label, rule.TraceSource)
+		}
+	}
+	for mode, trace := range c.Want.Trace {
+		if trace.AliasFresh {
+			fresh, ok := c.Want.Trace["fresh"]
+			if mode == "fresh" || !ok || fresh.AliasFresh {
+				v.add("%s %s: fresh alias needs a literal fresh sequence", label, mode)
+				continue
+			}
+			trace.Sequence = fresh.Sequence
+		}
+		v.checkTrace(label+" "+string(mode), paths, trace)
+	}
+}
+
+type bracket struct {
+	closed  bool
+	stopped bool
+}
+
+func bodyOf(path string) string {
+	if pos := strings.LastIndexByte(path, '.'); pos >= 0 {
+		return path[:pos]
+	}
+	return ""
+}
+
+func (v *violations) checkTrace(label string, paths map[string]bool, trace Trace) {
+	opened := make(map[string]*bracket)
+	var openOrder []string
+	omitted := make(map[string]bool)
+	stoppedBodies := make(map[string]bool)
+	for _, path := range trace.Omitted {
+		if !paths[path] || omitted[path] {
+			v.add("%s: invalid or repeated omitted step %s", label, path)
+		}
+		omitted[path] = true
+	}
+	for i, record := range trace.Sequence {
+		fields := strings.Fields(record)
+		if len(fields) == 0 {
+			v.add("%s: empty trace token", label)
+			continue
+		}
+		switch fields[0] {
+		case "end":
+			if i != len(trace.Sequence)-1 {
+				v.add("%s: end token is not terminal", label)
+			}
+		case "open", "close":
+			if len(fields) != 2 || !paths[fields[1]] {
+				v.add("%s: invalid bracket %q", label, record)
+				continue
+			}
+			path := fields[1]
+			b := opened[path]
+			if fields[0] == "open" {
+				if b != nil {
+					v.add("%s: step %s opened twice", label, path)
+				} else {
+					opened[path] = &bracket{}
+					openOrder = append(openOrder, path)
+				}
+				if stoppedBodies[bodyOf(path)] {
+					v.add("%s: step %s opened after stop in the same body", label, path)
+				}
+			} else if b == nil || b.closed {
+				v.add("%s: step %s has close without an unmatched open", label, path)
+			} else {
+				b.closed = true
+			}
+		case "return", "drain":
+			// Engine and guest events do not carry a step path.
+		default:
+			path := fields[0]
+			b := opened[path]
+			if len(fields) < 2 || b == nil || b.closed {
+				v.add("%s: dispatch %q outside its bracket", label, record)
+				continue
+			}
+			if len(fields) >= 3 && (slices.Contains(fields[2:], "stop") || slices.Contains(fields[2:], "suspends")) {
+				b.stopped = true
+				stoppedBodies[bodyOf(path)] = true
+			}
+		}
+	}
+	if n := len(trace.Sequence); n == 0 || !strings.HasPrefix(trace.Sequence[n-1], "end ") {
+		v.add("%s: trace needs a final end token", label)
+	}
+	unclosed := make(map[string][]string)
+	for path := range paths {
+		b := opened[path]
+		switch {
+		case b == nil && !omitted[path]:
+			v.add("%s: step %s in neither sequence nor omitted", label, path)
+		case b != nil && omitted[path]:
+			v.add("%s: step %s in both sequence and omitted", label, path)
+		}
+	}
+	// Keep unclosed paths in trace order for diagnostics.
+	for _, path := range openOrder {
+		b := opened[path]
+		if !b.closed {
+			body := bodyOf(path)
+			unclosed[body] = append(unclosed[body], path)
+			if !b.stopped {
+				v.add("%s: step %s has open and no close, and its dispatch carries no stop token", label, path)
+			}
+		}
+	}
+	for body, steps := range unclosed {
+		if len(steps) > 1 {
+			v.add("%s: body %q has %d unclosed steps: %s", label, body, len(steps), strings.Join(steps, ", "))
+		}
+	}
+}
