@@ -1,4 +1,163 @@
-# self-test of idle-pass-burst-under-load.sh, round 3 fix, 2026-12-15T20:35:15Z
+# cleat#4712 round 14, measured 2026-12-17 on macOS arm64.
+# Mutations use disposable copies and selected fixture cases; Docker and Go are fakes.
+# Run the following from the repository root with a private writable TMPDIR.
+# The script asserts unique source anchors for each mutation.
+cat >"$TMPDIR/ul-mutations.py" <<'PYTHON'
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+scratch = Path(os.environ["TMPDIR"])
+root = Path("docs/design")
+runner = root / "idle-pass-burst-under-load.sh"
+test = root / "idle-pass-burst-under-load-selftest.sh"
+baseline = runner.read_text()
+fixtures = test.read_text()
+prior = subprocess.check_output(
+    ["git", "show", "d020a5b2:docs/design/idle-pass-burst-under-load.sh"], text=True
+)
+
+def replace(source, before, after):
+    assert source.count(before) == 1, before
+    return source.replace(before, after, 1)
+
+def between(source, start, end):
+    return source[source.index(start):source.index(end, source.index(start))]
+
+def run(name, source, cases, expected):
+    if len(sys.argv) > 1 and name not in sys.argv[1:]:
+        return 0
+    mutant = scratch / f"ul-{name}.sh"
+    suite = scratch / f"ul-test-{name}.sh"
+    mutant.write_text(source)
+    suite.write_text(fixtures[:fixtures.index("# --- the normal run")] + cases + "\nexit $fail\n")
+    print(f"\n# {name}\nULOAD_SELFTEST_SCRIPT=$TMPDIR/{mutant.name} bash $TMPDIR/{suite.name}", flush=True)
+    result = subprocess.run(["bash", str(suite)], env={**os.environ, "ULOAD_SELFTEST_SCRIPT": str(mutant)})
+    print(f"exit={result.returncode}", flush=True)
+    if expected is not None and result.returncode != expected:
+        return 1
+    return 0
+
+create_fallback = '      empty=0\n    fi\n    s=$(( END'
+ownership = 'if [ "$l" -ge 1 ] && lab=$(run_bounded "$l" docker volume inspect -f \'{{index .Labels "cleat4712ul"}}\' "$VNAME" 2>/dev/null) && [ "$lab" = "$RUN" ]; then'
+psfail = between(fixtures, 'chk "an inventory that exits', 'chk "a failed volume')
+old = between(prior, "run_bounded() {", "# left WANT:")
+old_wait = between(old, '  wait "$p"; r=$?', '  CUR_P=; INTR=0')
+old_guarded = replace(old, old_wait, '''  while kill -0 "$p" 2>/dev/null; do
+    wait "$p"; r=$?
+    [ "$r" -le 128 ] && break
+  done
+''')
+old_source = replace(baseline, between(baseline, "run_bounded() {", "# left WANT:"), old_guarded)
+old_source = replace(old_source, 'CANCEL=; GOT_SIG=0', 'CANCEL=; GOT_SIG=0; CUR_P=; INTR=0')
+widen = '  # Always collect the status once:'
+casefork = between(fixtures, 'chk "TERM before group', 'chk "repeated TERM')
+caseresist = between(fixtures, 'chk "repeated TERM', 'chk "TERM during a create')
+preflight = between(baseline, 'if ! perl "${PERL_SUPPORT[@]}"', '# Keep the watchdog')
+parent_anchor = "    close $ack;\n    close $gate;"
+early_release = """    syswrite($release, 'G');
+    if ($ENV{FAKE_MODE} eq "forkhold") {
+        while (!-s "$ENV{FAKE_STATE}/golog" && now() < $cutoff) { sleep 0.01; }
+    }
+"""
+prep = between(fixtures, 'prep=$(sed', 'mkdir "$W/no-perl"')
+results = [
+    run("restore-create-id-fallback", replace(baseline, create_fallback,
+        '      [ -n "$CID" ] && rm_one "$CID"\n' + create_fallback),
+        between(fixtures, 'chk "cleanup with no read budget', 'chk "a failed volume'), 1),
+    run("old-kill-zero-loop", old_source, psfail, None),
+    run("old-kill-zero-loop-widened", replace(old_source, widen,
+        '  if [[ "$*" == *"docker ps -aq --no-trunc --filter label="* ]] || [ "$intr" -eq 1 ]; then sleep 0.3; fi\n' + widen),
+        psfail + 'chk "fast exit through widened old loop" "$(run fastfail; grep -c \'did not build (exit 7)\' "$W/stderr")" $\'1\\n1\'\n', 1),
+    run("unchecked-volume-ownership", replace(baseline, ownership,
+        '[ "$l" -ge 1 ] && lab=$(run_bounded "$l" docker volume inspect -f \'{{index .Labels "cleat4712ul"}}\' "$VNAME" 2>/dev/null)\n'
+        '        if [ "${lab:-}" = "$RUN" ]; then'),
+        between(fixtures, 'chk "a failed volume', 'chk "run_bounded collects'), 1),
+    run("skip-preflight", replace(baseline, preflight, ""),
+        between(fixtures, 'mkdir "$W/no-perl"', 'chk "override of the DSN'), 1),
+    run("exec-before-registration", replace(baseline, parent_anchor, early_release + parent_anchor),
+        casefork, 1),
+    run("stop-at-leader-exit", replace(baseline, 'last if defined $status && !$alive;',
+        'last if defined $status;'), caseresist, 1),
+    run("vacuous-prep-marker", replace(baseline,
+        '${ULOAD_DISK_MARKER:?set it to the shared host low-disk marker path}', '$ULOAD_DISK_MARKER'), prep, 1),
+    run("ignore-present-prep-marker", replace(baseline,
+        '${ULOAD_DISK_MARKER:?set it to the shared host low-disk marker path}',
+        '${ULOAD_DISK_MARKER:?set it}/no-such-marker'), prep, 1),
+]
+sys.exit(any(results))
+PYTHON
+python3 "$TMPDIR/ul-mutations.py" restore-create-id-fallback old-kill-zero-loop old-kill-zero-loop-widened unchecked-volume-ownership
+python3 "$TMPDIR/ul-mutations.py" skip-preflight exec-before-registration stop-at-leader-exit vacuous-prep-marker ignore-present-prep-marker
+
+# Recorded mutation outcomes (old-kill-zero-loop ordinary scheduling survived).
+# restore-create-id-fallback
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-restore-create-id-fallback.sh bash $TMPDIR/ul-test-restore-create-id-fallback.sh
+PASS cleanup with no read budget removes nothing by the create id and hands off (exit 3)
+FAIL no read budget: no removal by the create response's id: got '5' want '0'
+PASS no read budget: the label is handed off
+PASS an inventory that exits 1 at once with empty output is not an empty inventory (exit 3)
+FAIL a failed inventory: nothing is removed by id: got '14' want '0'
+exit=1
+
+# old-kill-zero-loop
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-old-kill-zero-loop.sh bash $TMPDIR/ul-test-old-kill-zero-loop.sh
+PASS an inventory that exits 1 at once with empty output is not an empty inventory (exit 3)
+PASS a failed inventory: nothing is removed by id
+exit=0
+
+# old-kill-zero-loop-widened
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-old-kill-zero-loop-widened.sh bash $TMPDIR/ul-test-old-kill-zero-loop-widened.sh
+FAIL an inventory that exits 1 at once with empty output is not an empty inventory (exit 3): got '0' want '3'
+PASS a failed inventory: nothing is removed by id
+FAIL fast exit through widened old loop: got '1
+0' want '1
+1'
+exit=1
+
+# unchecked-volume-ownership
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-unchecked-volume-ownership.sh bash $TMPDIR/ul-test-unchecked-volume-ownership.sh
+FAIL a failed volume ownership read that prints the expected label: exit 3: got '0' want '3'
+FAIL a failed ownership read: no volume is removed by name: got '1' want '0'
+exit=1
+
+# skip-preflight
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-skip-preflight.sh bash $TMPDIR/ul-test-skip-preflight.sh
+FAIL missing Perl preflight exits 2 before docker or go: got '3/0' want '2/1'
+exit=1
+
+# exec-before-registration
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-exec-before-registration.sh bash $TMPDIR/ul-test-exec-before-registration.sh
+forkhold: payload executed before group registration
+FAIL TERM before group registration prevents exec and joins holder and watchdog: got '1' want '0'
+exit=1
+
+# stop-at-leader-exit
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-stop-at-leader-exit.sh bash $TMPDIR/ul-test-stop-at-leader-exit.sh
+resistant: capture did not close (descendant alive)
+FAIL repeated TERM drains leader, resistant descendant, watchdog and capture: got '1' want '0'
+exit=1
+
+# vacuous-prep-marker
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-vacuous-prep-marker.sh bash $TMPDIR/ul-test-vacuous-prep-marker.sh
+FAIL preparation with unset marker refuses before make: got '' want 'refused'
+PASS preparation with a present marker refuses before make
+PASS preparation with a configured absent marker calls make once
+exit=1
+
+# ignore-present-prep-marker
+ULOAD_SELFTEST_SCRIPT=$TMPDIR/ul-ignore-present-prep-marker.sh bash $TMPDIR/ul-test-ignore-present-prep-marker.sh
+PASS preparation with unset marker refuses before make
+FAIL preparation with a present marker refuses before make: got '' want 'refused'
+PASS preparation with a configured absent marker calls make once
+exit=1
+
+# UNGUARDED: generated-file metadata fingerprint, inherited CLEAT_TEST_DB.
+# No mutant result is asserted for those two changes.
+
+# Restored suite (same runner blob 33347fef1ce9; 97 PASS, zero FAIL).
+bash docs/design/idle-pass-burst-under-load-selftest.sh
 PASS normal exits 0
 PASS unrelated .bak survives
 PASS credential redacted in published rows+log
@@ -13,6 +172,10 @@ PASS the verified container was removed with -v
 PASS no private temp dir left
 PASS disk marker present: exit 1
 PASS disk marker present: no docker or go call
+PASS preparation with unset marker refuses before make
+PASS preparation with a present marker refuses before make
+PASS preparation with a configured absent marker calls make once
+PASS missing Perl preflight exits 2 before docker or go
 PASS override of the DSN refused (exit 2)
 PASS override: docker never called
 PASS ULOAD_OUT override refused (exit 2)
@@ -59,9 +222,11 @@ PASS an inventory that exits 1 at once with empty output is not an empty invento
 PASS a failed inventory: nothing is removed by id
 PASS a failed volume ownership read that prints the expected label: exit 3
 PASS a failed ownership read: no volume is removed by name
-PASS run_bounded returns the status of a child that exited before the first wait (widened window, 7)
+PASS run_bounded collects fast exit 7 even after the supervisor has exited
 PASS a removal that fails: exit 3
 PASS a removal that fails: says the container may remain
+PASS TERM before group registration prevents exec and joins holder and watchdog
+PASS repeated TERM drains leader, resistant descendant, watchdog and capture
 PASS TERM during a create: exit 3 (the unverified attachment is handed off)
 PASS TERM during a create: the create client had finished and is dead
 PASS TERM during a create: the container is removed without -v
@@ -91,11 +256,3 @@ PASS a symlink planted at the destination: exit 1
 PASS the symlink's target was not written through
 PASS nothing is announced as published after a refusal
 exit=0
-
-# mutant m1: run_bounded with the old kill -0-guarded wait loop (expected: red)
-FAIL run_bounded returns the status of a child that exited before the first wait (widened window, 7): got '0' want '7'
-exit=1
-# mutant m2: volume ownership read unchecked, 1-second floor restored (expected: red)
-FAIL a failed volume ownership read that prints the expected label: exit 3: got '0' want '3'
-FAIL a failed ownership read: no volume is removed by name: got '1' want '0'
-exit=1

@@ -77,6 +77,22 @@ cat >"$W/bin/go" <<'G'
 #!/usr/bin/env bash
 S=$FAKE_STATE; echo "go $*" >>"$S/golog"
 OUTP=; for ((i=1;i<=$#;i++)); do [ "${!i}" = -o ] && { j=$((i+1)); OUTP=${!j}; }; done
+if [ "${FAKE_MODE:-}" = resistant ]; then
+  exec perl -e '
+    my $pid = fork();
+    die $! unless defined $pid;
+    if (!$pid) {
+      $SIG{TERM} = "IGNORE";
+      $| = 1;
+      print "descendant owns capture writer\n";
+      open my $pidfile, ">", "$ENV{FAKE_STATE}/descendant" or die $!;
+      print {$pidfile} "$$\n";
+      close $pidfile;
+    }
+    sleep 30;
+  '
+fi
+[ "${FAKE_MODE:-}" = fastfail ] && exit 7
 [ "${FAKE_MODE:-}" = buildfail ] && { echo "build error" >&2; exit 1; }
 [ "${FAKE_MODE:-}" = editcompile ] && echo x >>cmd/cleat-worker/a.go
 cat >"$OUTP" <<'B'
@@ -117,9 +133,142 @@ run_sig() { # mode trigger-file : TERM the script once the fake has reached the 
   kill -TERM $pid 2>/dev/null; wait $pid; local r=$?
   echo $(( $(date +%s) - t0 )) >"$W/elapsed"; echo $r
 }
-dead() { local f=$1; [ -s "$f" ] || { echo none; return; }; local p alive=0; while read -r p; do kill -0 "$p" 2>/dev/null && alive=1; done < "$f"; [ $alive -eq 0 ] && echo dead || echo alive; }
+dead() {
+  local f=$1 p alive=0
+  [ -s "$f" ] || { echo none; return; }
+  while read -r p; do
+    [[ "$p" =~ ^[1-9][0-9]*$ ]] || { echo invalid; return; }
+    kill -0 "$p" 2>/dev/null && alive=1
+  done <"$f"
+  [ "$alive" -eq 0 ] && echo dead || echo alive
+}
 nlog() { grep -cE "$1" "$W/st/log"; }
 elapsed_le() { [ "$(cat "$W/elapsed")" -le "$1" ] && echo ok || echo "slow($(cat "$W/elapsed"))"; }
+
+# Inject fixture-only instrumentation into a disposable copy. Require a unique
+# source anchor so an edit cannot silently remove the exercised interleaving.
+inject() {
+  FROM=$1 TO=$2 perl -0777 -i -pe '
+    my $i = index($_, $ENV{FROM});
+    die "missing or repeated fixture anchor" if $i < 0 || index($_, $ENV{FROM}, $i+1) >= 0;
+    substr($_, $i, length($ENV{FROM}), $ENV{TO});
+  ' "$RS"
+}
+await_file() {
+  local path=$1 i
+  for ((i=0; i<150; i++)); do
+    [ -s "$path" ] && return 0
+    sleep 0.03
+  done
+  return 1
+}
+mono() { perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%.6f\n", clock_gettime(CLOCK_MONOTONIC)'; }
+
+lifetime() (
+  mode=$1 runner='' reader='' waiter='' remaining=0 second_signal=0
+  # Use the complete parent-side anchor, after fork and before reading readiness.
+  fork_anchor=$'    close $ack;\n    close $gate;'
+  trace=$(cat <<'PERL'
+    close $ack;
+    close $gate;
+    for my $entry ([watchdog => $$], [holder => $pid], [request => "$dir/cancel"]) {
+        open my $f, '>', "$ENV{FAKE_STATE}/$entry->[0]" or die $!;
+        print {$f} "$entry->[1]\n";
+        close $f;
+    }
+    if ($ENV{FAKE_MODE} eq "forkhold") {
+        while (!-e "$ENV{FAKE_STATE}/release" && now() < $cutoff) { sleep 0.01; }
+    }
+PERL
+)
+  setup
+  trap '
+    for f in holder descendant watchdog; do
+      if [ -s "$W/st/$f" ]; then
+        read -r p <"$W/st/$f"
+        if [[ "$p" =~ ^[1-9][0-9]*$ ]]; then kill -KILL "$p" 2>/dev/null || :; fi
+      fi
+    done
+    for p in "$runner" "$reader"; do
+      if [ -n "$p" ]; then kill -KILL "$p" 2>/dev/null || :; wait "$p" 2>/dev/null || :; fi
+    done
+    [ -z "$waiter" ] || wait "$waiter" 2>/dev/null || :
+    git checkout -q docs/design/idle-pass-burst-under-load.sh
+  ' EXIT
+  inject "$fork_anchor" "$trace" || exit 1
+  # shellcheck disable=SC2016 # literal Perl source anchor
+  reap_anchor='            $status = $? if $waited == $pid;'
+  inject "$reap_anchor" "$(cat <<'PERL'
+            if ($waited == $pid) {
+                $status = $?;
+                open my $f, '>', "$ENV{FAKE_STATE}/leader-exit" or die $!;
+                print {$f} "$status\n";
+                close $f;
+            }
+PERL
+)" || exit 1
+  # shellcheck disable=SC2016 # literal shell source anchors
+  inject '>"$TMP/build.log" 2>&1' '>"$FAKE_STATE/capture" 2>&1' || exit 1
+  mkfifo "$W/st/capture" || exit 1
+  perl -e '
+    my $dir = shift;
+    open my $capture, "<", "$dir/capture" or die $!;
+    print while <$capture>;
+    open my $eof, ">", "$dir/eof" or die $!;
+    print {$eof} "eof\n";
+  ' "$W/st" >"$W/st/captured" &
+  reader=$!
+  launched=$(mono)
+  (
+    FAKE_MODE=$mode FAKE_STATE="$W/st" PATH="$W/bin:$PATH" TMPDIR="$W" \
+      ULOAD_DISK_MARKER="$W/no-such-marker" ULOAD_BUILD_LIMIT=5 \
+      bash "$RS" pg "$W/out" ULOAD_ALLOW_DIRTY=1 >"$W/stdout" 2>"$W/stderr" &
+    echo $! >"$W/st/runner"
+    wait "$!"; echo $? >"$W/st/result"
+  ) &
+  waiter=$!
+  await_file "$W/st/runner" || exit 1
+  read -r runner <"$W/st/runner"
+  await_file "$W/st/request" || exit 1
+  if [ "$mode" = resistant ]; then
+    await_file "$W/st/descendant" || exit 1
+  fi
+  start=$(mono)
+  kill -TERM "$runner" || exit 1
+  if [ "$mode" = forkhold ]; then
+    read -r request <"$W/st/request"
+    for ((remaining=0; remaining<100; remaining++)); do
+      [ -f "$request" ] && break
+      sleep 0.01
+    done
+    [ -f "$request" ] || exit 1
+    touch "$W/st/release"
+  else
+    await_file "$W/st/leader-exit" || exit 1
+    [ "$(dead "$W/st/descendant")" = alive ] || exit 1
+    kill -TERM "$runner" 2>/dev/null && second_signal=1
+  fi
+  await_file "$W/st/result" || { echo "$mode: runner did not exit" >&2; exit 1; }
+  if ! await_file "$W/st/eof"; then
+    echo "$mode: capture did not close (descendant $(dead "$W/st/descendant"))" >&2
+    exit 1
+  fi
+  wait "$waiter"; wait "$reader"
+  stop=$(mono)
+  # Check identities once all fixture-owned readers and the wrapper are joined.
+  runner='' reader='' waiter=''
+  if [ "$mode" = forkhold ] && [ -e "$W/st/golog" ]; then
+    echo "$mode: payload executed before group registration" >&2
+    exit 1
+  fi
+  [ "$(cat "$W/st/result")" = 1 ] || exit 1
+  [ "$(dead "$W/st/watchdog")" = dead ] && [ "$(dead "$W/st/holder")" = dead ] || exit 1
+  if [ "$mode" = resistant ]; then
+    [ "$second_signal" = 1 ] && [ "$(dead "$W/st/descendant")" = dead ] &&
+      grep -qx 'descendant owns capture writer' "$W/st/captured" || exit 1
+  fi
+  awk -v launch="$launched" -v a="$start" -v b="$stop" 'BEGIN {exit !(b-a <= 2.5 && b-launch <= 7.5)}'
+)
 
 # --- the normal run
 chk "normal exits 0" "$(run normal)" 0
@@ -137,6 +286,35 @@ chk "no private temp dir left" "$(find "$W" -maxdepth 1 -name 'uload.*' | wc -l 
 # --- refusals before any heavy work
 chk "disk marker present: exit 1" "$(touch "$W/marker"; setup; FAKE_STATE="$W/st" ULOAD_DISK_MARKER="$W/marker" PATH="$W/bin:$PATH" TMPDIR="$W" FAKE_MODE=normal bash "$RS" pg "$W/out" >/dev/null 2>&1; echo $?)" 1
 chk "disk marker present: no docker or go call" "$(cat "$W/st/log" "$W/st/golog" 2>/dev/null | wc -l | tr -d ' ')" 0
+prep=$(sed -n 's/^#   \(test ! -e .*make wasmtime-archive\).*$/\1/p' "$SRC")
+# The preparation command is copied verbatim from the runner's header.
+# shellcheck disable=SC2329 # exported to the preparation command
+make() { echo "$*" >>"$W/make.calls"; }
+export -f make
+export W
+touch "$W/prep-marker"
+chk "preparation with unset marker refuses before make" "$(
+  unset ULOAD_DISK_MARKER
+  bash -c "$prep" 2>/dev/null; result=$?
+  [ "$result" -ne 0 ] && [ ! -e "$W/make.calls" ] && echo refused)" refused
+rm -f "$W/make.calls"
+chk "preparation with a present marker refuses before make" "$(
+  ULOAD_DISK_MARKER="$W/prep-marker" bash -c "$prep"; result=$?
+  [ "$result" -ne 0 ] && [ ! -e "$W/make.calls" ] && echo refused)" refused
+rm -f "$W/make.calls"
+chk "preparation with a configured absent marker calls make once" "$(
+  ULOAD_DISK_MARKER="$W/absent" bash -c "$prep" && cat "$W/make.calls")" wasmtime-archive
+
+mkdir "$W/no-perl"
+for cmd in bash cat date dirname basename mktemp mkdir rm git grep shasum cut sort find xargs wc tr; do
+  ln -s "$(command -v "$cmd")" "$W/no-perl/$cmd"
+done
+chk "missing Perl preflight exits 2 before docker or go" "$(
+  setup
+  PATH="$W/bin:$W/no-perl" FAKE_STATE="$W/st" TMPDIR="$W" ULOAD_DISK_MARKER="$W/no-such-marker" \
+    bash "$RS" pg "$W/out" >"$W/stdout" 2>"$W/stderr"
+  printf '%s/' "$?"
+  [ ! -s "$W/st/log" ] && [ ! -e "$W/st/golog" ] && grep -c '^UNMEASURED: Perl' "$W/stderr")" 2/1
 chk "override of the DSN refused (exit 2)" "$(run normal CLEAT_TEST_POSTGRES=postgres://elsewhere/x)" 2
 chk "override: docker never called" "$(wc -l <"$W/st/log" | tr -d ' ')" 0
 chk "ULOAD_OUT override refused (exit 2)" "$(run normal ULOAD_OUT=/tmp/x)" 2
@@ -171,20 +349,20 @@ chk "an inventory that exits 1 at once with empty output is not an empty invento
 chk "a failed inventory: nothing is removed by id" "$(nlog '^rm ')" 0
 chk "a failed volume ownership read that prints the expected label: exit 3" "$(ULOAD_CLEANUP_LIMIT=30 run lateinspectfail)" 3
 chk "a failed ownership read: no volume is removed by name" "$(nlog '^volume rm')" 0
-chk "run_bounded returns the status of a child that exited before the first wait (widened window, 7)" "$(
-  # shellcheck disable=SC2016 # the sed expression is literal text, matched against source
-  src=$(sed -n '/^run_bounded() {/,/^}/p' "$SRC" | sed 's/^  \[ "\$intr" = 1 \] && \[ "\$GOT_SIG" -eq 1 \]/  sleep 0.3; &/')
-  [ "$(printf '%s\n' "$src" | grep -c 'sleep 0.3')" = 1 ] || { echo no-widen; exit 0; }
-  # shellcheck disable=SC2034 # read by the evaluated run_bounded
-  CUR_P=
-  # shellcheck disable=SC2034
-  INTR=0
-  # shellcheck disable=SC2034
-  GOT_SIG=0
-  eval "$src"; run_bounded 5 sh -c 'exit 7'; echo $?)" 7
+chk "run_bounded collects fast exit 7 even after the supervisor has exited" "$(
+  # shellcheck disable=SC2016 # literal shell source anchor
+  anchor='  wait "$p"; r=$?'
+  inject "$anchor" "  sleep 0.3; $anchor" || exit 1
+  setup
+  FAKE_STATE="$W/st" PATH="$W/bin:$PATH" TMPDIR="$W" ULOAD_DISK_MARKER="$W/no-such-marker" \
+    FAKE_MODE=fastfail bash "$RS" pg "$W/out" ULOAD_ALLOW_DIRTY=1 >"$W/stdout" 2>"$W/stderr"
+  git checkout -q docs/design/idle-pass-burst-under-load.sh
+  grep -c 'did not build (exit 7)' "$W/stderr")" 1
 chk "a removal that fails: exit 3" "$(ULOAD_CLEANUP_LIMIT=30 run rmfail)" 3
 chk "a removal that fails: says the container may remain" "$(grep -c 'container may remain' "$W/stderr")" 1
 # --- signals
+chk "TERM before group registration prevents exec and joins holder and watchdog" "$(lifetime forkhold; echo $?)" 0
+chk "repeated TERM drains leader, resistant descendant, watchdog and capture" "$(lifetime resistant; echo $?)" 0
 chk "TERM during a create: exit 3 (the unverified attachment is handed off)" "$(run_sig slowcreate create_started)" 3
 chk "TERM during a create: the create client had finished and is dead" "$(dead "$W/st/create_pid")" dead
 chk "TERM during a create: the container is removed without -v" "$(nlog "^rm -f $CIDV\$")" 1
