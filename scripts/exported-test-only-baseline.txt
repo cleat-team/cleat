@@ -28,7 +28,7 @@ engine/fault_injector.go	func FaultInjector.InjectWorkerCrash
 engine/fault_injector.go	func FaultInjector.IsActive
 engine/fault_injector.go	func NewFaultInjector
 engine/helpers.go	func DeferralsFromHistory
-engine/hostcalltrace.go	func HostCallTraceOptions.EngineOption
+engine/hostcalltrace.go	func HostCallTraceOptions.AsEngineOption
 engine/hostcalltrace_sources.go	func CheckHostCallTraceFlagsForTest
 engine/hostcalltrace_sources.go	func ClassifyHostCallTraceSourcesForTest
 engine/idempotency.go	func Engine.CallerHonoursIdempotencyKeys

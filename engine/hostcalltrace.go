@@ -16,8 +16,8 @@ type HostCallTraceOptions struct {
 	FlagSources map[string]HostCallFlagSources
 }
 
-// EngineOption installs the per-execution dispatch observer for conformance tests.
-func (options HostCallTraceOptions) EngineOption() EngineOption {
+// AsEngineOption installs the per-execution dispatch observer for conformance tests.
+func (options HostCallTraceOptions) AsEngineOption() EngineOption {
 	return func(e *Engine) { e.hostCallTrace = options }
 }
 
