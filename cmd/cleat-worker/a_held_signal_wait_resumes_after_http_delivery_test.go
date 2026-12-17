@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -21,7 +22,6 @@ import (
 	"github.com/cleat-team/cleat/engine/testutil"
 	"github.com/cleat-team/cleat/monitoring/prometheus"
 	"github.com/cleat-team/cleat/wasm"
-	"github.com/lib/pq"
 )
 
 const (
@@ -55,13 +55,18 @@ func TestAHeldSignalWaitResumesAfterHTTPDelivery(t *testing.T) {
 	}
 	dsn := testutil.PostgresTestDSN()
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		var err error
-		dsn, err = pq.ParseURL(dsn)
+		u, err := url.Parse(dsn)
 		if err != nil {
 			t.Fatal("invalid PostgreSQL test URL")
 		}
+		u.Path = "/" + dbName
+		query := u.Query()
+		query.Del("dbname")
+		u.RawQuery = query.Encode()
+		dsn = u.String()
+	} else {
+		dsn += " dbname=" + dbName
 	}
-	dsn += " dbname=" + dbName
 	senderDB, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal("cannot open independent PostgreSQL sender pool")
