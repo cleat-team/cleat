@@ -28,14 +28,16 @@ const (
 type Universe map[ABI]map[string][]string
 
 type Tree struct {
-	Universe  Universe
-	Inventory Inventory
-	Milestone Milestone
-	Tier1     []string
-	Cases     map[string]CaseFile
-	root      string
-	tracked   map[string]bool
-	sources   map[string][]byte
+	Universe    Universe
+	Inventory   Inventory
+	Milestone   Milestone
+	Tier1       []string
+	Cases       map[string]CaseFile
+	Calls       CallTable
+	bareResults map[string]bool
+	root        string
+	tracked     map[string]bool
+	sources     map[string][]byte
 }
 
 func treeIndex(root string) (map[string]bool, Milestone, error) {
@@ -86,7 +88,8 @@ func LoadTree(root string) (Tree, error) {
 	if err != nil {
 		return t, err
 	}
-	t.Universe, err = ExtractUniverse(imports, wit)
+	t.bareResults = make(map[string]bool)
+	t.Universe, err = extractUniverse(imports, wit, t.bareResults)
 	if err != nil {
 		return t, err
 	}
@@ -110,6 +113,9 @@ func LoadTree(root string) (Tree, error) {
 	if err := readJSON(filepath.Join(root, inventoryPath), &t.Inventory); err != nil {
 		return t, err
 	}
+	if err := readJSON(filepath.Join(root, "tests/hostcalls/calls.json"), &t.Calls); err != nil {
+		return t, err
+	}
 	caseDir := filepath.Join(root, "tests/hostcalls/cases")
 	err = filepath.WalkDir(caseDir, func(path string, entry fs.DirEntry, err error) error {
 		if path == caseDir && os.IsNotExist(err) {
@@ -128,7 +134,11 @@ func LoadTree(root string) (Tree, error) {
 		if err := readJSON(path, &c); err != nil {
 			return err
 		}
-		t.Cases[path] = c
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		t.Cases[filepath.ToSlash(relative)] = c
 		return nil
 	})
 	return t, err
@@ -146,6 +156,10 @@ func readJSON(path string, dst any) error {
 }
 
 func ExtractUniverse(imports, wit []byte) (Universe, error) {
+	return extractUniverse(imports, wit, nil)
+}
+
+func extractUniverse(imports, wit []byte, bare map[string]bool) (Universe, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), "engine/imports.go", imports, 0)
 	if err != nil {
 		return nil, err
@@ -167,7 +181,7 @@ func ExtractUniverse(imports, wit []byte) (Universe, error) {
 		}
 		return true
 	})
-	component, err := witFunctions(string(wit))
+	component, err := witFunctions(string(wit), bare)
 	return Universe{Core: core, Component: component}, err
 }
 
@@ -194,7 +208,7 @@ func balancedBody(text string, open, close byte) (string, bool) {
 	return "", false
 }
 
-func witFunctions(source string) (map[string][]string, error) {
+func witFunctions(source string, bare map[string]bool) (map[string][]string, error) {
 	source = witComment.ReplaceAllString(source, " ")
 	result := make(map[string][]string)
 	for _, span := range witInterface.FindAllStringIndex(source, -1) {
@@ -230,7 +244,13 @@ func witFunctions(source string) (map[string][]string, error) {
 					}
 				}
 			}
-			result["wit:"+name] = names
+			id := "wit:" + name
+			result[id] = names
+			if bare != nil {
+				tail, _, _ := strings.Cut(body[match[1]+len(params)+1:], ";")
+				typeName := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(tail), "->"))
+				bare[id] = typeName == "u64" || typeName == "s64"
+			}
 		}
 	}
 	return result, nil

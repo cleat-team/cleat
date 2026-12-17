@@ -214,3 +214,46 @@ func decode(data []byte, dst any) error {
 	}
 	return nil
 }
+
+type CallTable struct {
+	Calls          []CallRow         `json:"calls"`
+	UnclaimedSpecs map[string]string `json:"unclaimed_specs"`
+}
+
+type CallRow struct {
+	Call        string          `json:"call"`
+	Class       string          `json:"class"`
+	Identities  CallIdentities  `json:"identities"`
+	Ops         []string        `json:"ops"`
+	Step        json.RawMessage `json:"step"`
+	DSlot       *DeferSlot      `json:"d_slot"`
+	ReturnsWord json.RawMessage `json:"returns_word"`
+	Cases       string          `json:"cases"`
+}
+
+type CallIdentities struct {
+	WIT  string `json:"wit"`
+	Core string `json:"core"`
+}
+
+func (ids CallIdentities) name(abi ABI) string {
+	switch {
+	case abi == Core && ids.Core != "":
+		return "core:" + ids.Core
+	case abi == Component && ids.WIT != "":
+		return "wit:" + ids.WIT
+	}
+	return ""
+}
+
+type DeferSlot struct {
+	ID   string    `json:"id"`
+	By   string    `json:"by"`
+	Cite string    `json:"cite"`
+	When *SlotWhen `json:"when"`
+}
+
+type SlotWhen struct {
+	Store     string `json:"store"`
+	StopArmed *bool  `json:"stop_armed"`
+}

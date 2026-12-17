@@ -1,0 +1,538 @@
+{
+  "unclaimed_specs": {},
+  "calls": [
+    {
+      "call": "cleat_complete",
+      "class": "K5",
+      "identities": {"core": "cleat_complete"},
+      "cases": "permanent: worker handshake is internal to the generated entry point"
+    },
+    {
+      "call": "cleat_interrupt_requested",
+      "class": "K3",
+      "identities": {"core": "cleat_interrupt_requested"},
+      "ops": ["interrupt_requested"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/wasmtime_hostfuncs.go:219"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "cleat_json_parse",
+      "class": "K3",
+      "identities": {"core": "cleat_json_parse"},
+      "ops": ["json_parse"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:697"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "cleat_json_stringify",
+      "class": "K3",
+      "identities": {"core": "cleat_json_stringify"},
+      "ops": ["json_stringify"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:715"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "cleat_poll_work",
+      "class": "K5",
+      "identities": {"core": "cleat_poll_work"},
+      "cases": "permanent: worker handshake is internal to the generated entry point"
+    },
+    {
+      "call": "cleat_start_detached",
+      "class": "K1",
+      "identities": {"core": "cleat_start_detached"},
+      "ops": ["start_detached"],
+      "step": null,
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:923"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "continue-as-new-versioned",
+      "class": "K4",
+      "identities": {"wit": "continue-as-new-versioned", "core": "cleat_continue_as_new_versioned"},
+      "ops": ["continue_as_new_versioned"],
+      "step": "continue_as_new_versioned",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-acquire-lock",
+      "class": "K4",
+      "identities": {"wit": "durable-acquire-lock", "core": "cleat_acquire_lock"},
+      "ops": ["acquire_lock"],
+      "step": "acquire_lock",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-await-all-children",
+      "class": "K2",
+      "identities": {"wit": "durable-await-all-children", "core": "cleat_await_all_children"},
+      "ops": ["await_all_children"],
+      "step": "await_all_children",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:673"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-await-any-child",
+      "class": "K2",
+      "identities": {"wit": "durable-await-any-child", "core": "cleat_await_any_child"},
+      "ops": ["await_any_child"],
+      "step": "await_any_child",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:564"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-await-child",
+      "class": "K2",
+      "identities": {"wit": "durable-await-child", "core": "cleat_await_child"},
+      "ops": ["await_child"],
+      "step": "await_child",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/children.go:316"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-await-promise",
+      "class": "K2",
+      "identities": {"wit": "durable-await-promise", "core": "cleat_await_promise"},
+      "ops": ["await_promise"],
+      "step": "await_promise",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/promises.go:200"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-await-signals",
+      "class": "K2",
+      "identities": {"wit": "durable-await-signals", "core": "cleat_await_signals"},
+      "ops": ["await_signals"],
+      "step": "await_signals",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-call",
+      "class": "K1",
+      "identities": {"wit": "durable-call", "core": "cleat_call"},
+      "ops": ["call", "service"],
+      "step": "call",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-call-heartbeat",
+      "class": "K1",
+      "identities": {"wit": "durable-call-heartbeat", "core": "cleat_call_heartbeat"},
+      "ops": ["call_heartbeat"],
+      "step": "call_with_heartbeat",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-call-retry",
+      "class": "K1",
+      "identities": {"wit": "durable-call-retry", "core": "cleat_call_retry"},
+      "ops": ["call_retry"],
+      "step": "call_with_retry",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-child-workflow",
+      "class": "K1",
+      "identities": {"wit": "durable-child-workflow", "core": "cleat_child_workflow"},
+      "ops": ["child_workflow"],
+      "step": null,
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:167"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-child-workflow-with-options",
+      "class": "K1",
+      "identities": {"wit": "durable-child-workflow-with-options", "core": "cleat_child_workflow_with_options"},
+      "ops": ["child_workflow_with_options"],
+      "step": null,
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:167"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-complete-update",
+      "class": "K4",
+      "identities": {"wit": "durable-complete-update", "core": "cleat_complete_update"},
+      "ops": ["complete_update"],
+      "step": "complete_update",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-continue-as-new",
+      "class": "K4",
+      "identities": {"wit": "durable-continue-as-new", "core": "cleat_continue_as_new"},
+      "ops": ["continue_as_new"],
+      "step": "continue_as_new",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-create-promise",
+      "class": "K1",
+      "identities": {"wit": "durable-create-promise", "core": "cleat_create_promise"},
+      "ops": ["create_promise"],
+      "step": "create_promise",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-defer",
+      "class": "K4",
+      "identities": {"wit": "durable-defer", "core": "cleat_defer"},
+      "ops": ["defer"],
+      "step": "defer",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/durablecalls.go:1086", "when": {"stop_armed": false}},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-defer-phase",
+      "class": "K4",
+      "identities": {"wit": "durable-defer-phase", "core": "cleat_defer_phase"},
+      "ops": ["defer_phase"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1340"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-delete-cron",
+      "class": "K1",
+      "identities": {"wit": "durable-delete-cron", "core": "cleat_delete_cron"},
+      "ops": ["cron_delete"],
+      "step": "delete_cron",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-list-crons",
+      "class": "K1",
+      "identities": {"wit": "durable-list-crons", "core": "cleat_list_crons"},
+      "ops": ["cron_list"],
+      "step": "list_crons",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/schedules.go:316"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-log",
+      "class": "K3",
+      "identities": {"wit": "durable-log", "core": "cleat_log"},
+      "ops": ["log"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/durablecalls.go:1157"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "durable-min-version",
+      "class": "K3",
+      "identities": {"wit": "durable-min-version", "core": "cleat_min_version"},
+      "ops": ["min_version"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:109"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "durable-now",
+      "class": "K3",
+      "identities": {"wit": "durable-now", "core": "cleat_now"},
+      "ops": ["now"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:392"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "durable-poll-cancellation",
+      "class": "K3",
+      "identities": {"wit": "durable-poll-cancellation", "core": "cleat_poll_cancellation"},
+      "ops": ["poll_cancellation"],
+      "step": "poll_cancellation",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/signaller.go:481"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-poll-child",
+      "class": "K3",
+      "identities": {"wit": "durable-poll-child", "core": "cleat_poll_child"},
+      "ops": ["poll_child"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/children.go:422"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-poll-signal",
+      "class": "K3",
+      "identities": {"wit": "durable-poll-signal", "core": "cleat_poll_signal"},
+      "ops": ["poll_signal"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/signaller.go:579"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-poll-update",
+      "class": "K3",
+      "identities": {"wit": "durable-poll-update", "core": "cleat_poll_update"},
+      "ops": ["poll_update"],
+      "step": "poll_update",
+      "d_slot": {"id": "D0.refused", "by": "spec-refuse", "cite": "engine/updater.go:126", "when": {"store": "update"}},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-random",
+      "class": "K3",
+      "identities": {"wit": "durable-random", "core": "cleat_random"},
+      "ops": ["random"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:422"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "durable-register-query-handler",
+      "class": "K5",
+      "identities": {"wit": "durable-register-query-handler", "core": "cleat_register_query_handler"},
+      "cases": "permanent: query handler registration is deliberately unbindable from a guest",
+      "returns_word": false
+    },
+    {
+      "call": "durable-register-update-handler",
+      "class": "K4",
+      "identities": {"wit": "durable-register-update-handler", "core": "cleat_register_update_handler"},
+      "ops": ["register_update_handler"],
+      "step": "register_update_handler",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/lifecycle.go:137"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "durable-reject-promise",
+      "class": "K1",
+      "identities": {"wit": "durable-reject-promise", "core": "cleat_reject_promise"},
+      "ops": ["reject_promise"],
+      "step": "reject_promise",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-release-lock",
+      "class": "K4",
+      "identities": {"wit": "durable-release-lock", "core": "cleat_release_lock"},
+      "ops": ["release_lock"],
+      "step": "release_lock",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/locking.go:129"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "durable-resolve-promise",
+      "class": "K1",
+      "identities": {"wit": "durable-resolve-promise", "core": "cleat_resolve_promise"},
+      "ops": ["resolve_promise"],
+      "step": "resolve_promise",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-run-detached",
+      "class": "K1",
+      "identities": {"wit": "durable-run-detached", "core": "cleat_run_detached"},
+      "ops": ["run_detached"],
+      "step": null,
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/children.go:923"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-run-id",
+      "class": "K3",
+      "identities": {"wit": "durable-run-id", "core": "cleat_run_id"},
+      "ops": ["run_id"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:568"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-schedule-cron",
+      "class": "K1",
+      "identities": {"wit": "durable-schedule-cron", "core": "cleat_schedule_cron"},
+      "ops": ["cron_create"],
+      "step": "schedule_cron",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-schedule-invoke",
+      "class": "K1",
+      "identities": {"wit": "durable-schedule-invoke", "core": "cleat_schedule_invoke"},
+      "ops": ["schedule_invoke"],
+      "step": null,
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/durablecalls.go:1270"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-send",
+      "class": "K1",
+      "identities": {"wit": "durable-send", "core": "cleat_send"},
+      "ops": ["send"],
+      "step": "durable_send",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-signal-workflow",
+      "class": "K1",
+      "identities": {"wit": "durable-signal-workflow", "core": "cleat_signal_workflow"},
+      "ops": ["signal"],
+      "step": "signal_workflow",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": true
+    },
+    {
+      "call": "durable-sleep",
+      "class": "K2",
+      "identities": {"wit": "durable-sleep", "core": "cleat_sleep"},
+      "ops": ["sleep"],
+      "step": null,
+      "d_slot": {"id": "D0.suspends", "by": "no-refusal", "cite": "engine/durablecalls.go:948"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "durable-version",
+      "class": "K3",
+      "identities": {"wit": "durable-version", "core": "cleat_version"},
+      "ops": ["version"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:102"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "durable-wait-for-event",
+      "class": "K2",
+      "identities": {"wit": "durable-wait-for-event", "core": "cleat_wait_for_event"},
+      "ops": ["wait_for_event"],
+      "step": null,
+      "d_slot": {"id": "D0.refused", "by": "inline", "cite": "engine/wait_for_event.go:175"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-wait-for-event-resumable",
+      "class": "K2",
+      "identities": {"wit": "durable-wait-for-event-resumable", "core": "cleat_wait_for_event_resumable"},
+      "ops": ["wait_for_event_resumable"],
+      "step": "wait_for_event_resumable",
+      "d_slot": {"id": "D3.answers", "by": "spec-refuse", "cite": "engine/wait_for_event_interrupt.go:131"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "durable-workflow-id",
+      "class": "K3",
+      "identities": {"wit": "durable-workflow-id", "core": "cleat_workflow_id"},
+      "ops": ["workflow_id"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:558"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "fetch",
+      "class": "K1",
+      "identities": {"wit": "fetch", "core": "cleat_fetch"},
+      "ops": ["fetch"],
+      "step": "fetch",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "get-scope",
+      "class": "K3",
+      "identities": {"wit": "get-scope", "core": "cleat_get_scope"},
+      "ops": ["get_scope"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/scope.go:278"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "plugin-call",
+      "class": "K1",
+      "identities": {"wit": "plugin-call", "core": "plugin_call"},
+      "ops": ["plugin_call"],
+      "step": "plugin_call",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "plugin-call-streaming",
+      "class": "K1",
+      "identities": {"wit": "plugin-call-streaming", "core": "plugin_call_streaming"},
+      "ops": ["plugin_call_streaming"],
+      "step": "plugin_call_streaming",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "set-query-state",
+      "class": "K4",
+      "identities": {"wit": "set-query-state", "core": "set_query_state"},
+      "ops": ["set_query_state"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:116"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193",
+      "returns_word": false
+    },
+    {
+      "call": "set-scope",
+      "class": "K4",
+      "identities": {"wit": "set-scope", "core": "cleat_set_scope"},
+      "ops": ["set_scope"],
+      "step": "set_scope",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "side-effect",
+      "class": "K1",
+      "identities": {"wit": "side-effect", "core": "cleat_side_effect"},
+      "ops": ["side_effect"],
+      "step": "side_effect",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "side-effect-recorded",
+      "class": "K3",
+      "identities": {"wit": "side-effect-recorded", "core": "cleat_side_effect_recorded"},
+      "ops": ["side_effect_recorded"],
+      "step": "side_effect_recorded",
+      "d_slot": {"id": "D0.refused", "by": "spec-default", "cite": "engine/step_dispatcher.go:645"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    },
+    {
+      "call": "uuid",
+      "class": "K3",
+      "identities": {"wit": "uuid", "core": "cleat_uuid"},
+      "ops": ["uuid"],
+      "step": null,
+      "d_slot": {"id": "D3.answers", "by": "no-refusal", "cite": "engine/lifecycle.go:432"},
+      "cases": "pending: written in slice S1b-2/S3/S4 #4193"
+    }
+  ]
+}

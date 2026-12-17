@@ -22,11 +22,15 @@ var floors = map[string][]string{
 	"K5": {},
 }
 
-func (v *violations) checkCaseFile(t Tree, f CaseFile, codes []codeRule) {
+func (v *violations) checkCaseFile(t Tree, f CaseFile, codes []codeRule, row CallRow, index indexedCalls) {
 	if len(f.Cases) == 0 {
 		v.add("%s: case file has zero cases", f.Call)
 	}
-	floor, ok := floors[f.Class]
+	class := f.Class
+	if row.Call != "" {
+		class = row.Class
+	}
+	floor, ok := floors[class]
 	if !ok {
 		v.add("%s: unknown class %q", f.Call, f.Class)
 	}
@@ -50,7 +54,10 @@ func (v *violations) checkCaseFile(t Tree, f CaseFile, codes []codeRule) {
 			v.add("%s: floor ID not declared: %s", f.Call, id)
 		}
 	}
-	params, wit := t.Universe[Component]["wit:"+f.Call]
+	if row.DSlot != nil && !required[row.DSlot.ID] {
+		v.add("%s: d_slot %s must be required", f.Call, row.DSlot.ID)
+	}
+	params, wit := t.Universe[Component][row.Identities.name(Component)]
 	if !wit {
 		params = f.Params
 	}
@@ -61,17 +68,42 @@ func (v *violations) checkCaseFile(t Tree, f CaseFile, codes []codeRule) {
 	}
 	v.checkCodes(t, f, codes, required)
 	credited := make(map[string]bool)
+	byABI := make(map[ABI]map[string]bool)
+	for _, abi := range abis {
+		byABI[abi] = make(map[string]bool)
+	}
 	ids := make(map[string]bool)
 	for _, c := range f.Cases {
+		before := len(*v)
 		if c.ID == "" || ids[c.ID] {
 			v.add("%s: missing or repeated case id %q", f.Call, c.ID)
 		}
 		ids[c.ID] = true
-		v.checkCase(f.Call+" case "+c.ID, c, required, credited)
+		label := f.Call + " case " + c.ID
+		caseCredits := make(map[string]bool)
+		v.checkCase(label, c, required, caseCredits)
+		targets := v.caseTargets(label, row, c, index)
+		v.checkHandles(label, c)
+		for _, credit := range c.Credits {
+			v.checkSlotCredit(label, row, c, credit)
+		}
+		if len(*v) == before {
+			for id := range caseCredits {
+				credited[id] = true
+				for abi := range targets {
+					byABI[abi][id] = true
+				}
+			}
+		}
 	}
 	for id := range required {
 		if !credited[id] {
 			v.add("%s: required outcome %s has no credit", f.Call, id)
+		}
+		for _, abi := range abis {
+			if row.Identities.name(abi) != "" && !(abi == Core && id == "D0.registration") && !byABI[abi][id] {
+				v.add("%s: required outcome %s has no credit in a case that applies on %s", f.Call, id, abi)
+			}
 		}
 	}
 }
@@ -175,29 +207,32 @@ func (v *violations) checkCodes(t Tree, f CaseFile, rules []codeRule, required m
 	}
 }
 
-func (v *violations) checkCitation(t Tree, label, cite string, tokens []string) {
-	pos := strings.LastIndexByte(cite, ':')
-	if pos < 0 {
-		v.add("%s: invalid production citation %q", label, cite)
-		return
+func (t Tree) citationLine(cite string) (string, error) {
+	path, number, ok := strings.Cut(cite, ":")
+	if !ok {
+		return "", fmt.Errorf("invalid production citation %q", cite)
 	}
-	path, number := cite[:pos], cite[pos+1:]
 	if !t.tracked[path] {
-		v.add("%s: %s is untracked (tokens: %s)", label, cite, strings.Join(tokens, ", "))
-		return
+		return "", fmt.Errorf("%s is untracked", cite)
 	}
 	data, err := t.source(path)
 	if err != nil {
-		v.add("%s: %s: %v", label, cite, err)
-		return
+		return "", fmt.Errorf("%s: %w", cite, err)
 	}
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 	lineNo, err := strconv.Atoi(number)
 	if err != nil || lineNo < 1 || lineNo > len(lines) || len(data) == 0 {
-		v.add("%s: %s line does not exist (tokens: %s)", label, cite, strings.Join(tokens, ", "))
+		return "", fmt.Errorf("%s line does not exist", cite)
+	}
+	return lines[lineNo-1], nil
+}
+
+func (v *violations) checkCitation(t Tree, label, cite string, tokens []string) {
+	line, err := t.citationLine(cite)
+	if err != nil {
+		v.add("%s: %v (tokens: %s)", label, err, strings.Join(tokens, ", "))
 		return
 	}
-	line := lines[lineNo-1]
 	for _, tok := range tokens {
 		if regexp.MustCompile(`^\s*(const\s+)?` + tok + `\s+(byte\s+)?=`).MatchString(line) {
 			v.add("%s: %s is the declaration of %s: %s", label, cite, tok, line)
