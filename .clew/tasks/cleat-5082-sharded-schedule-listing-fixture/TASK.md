@@ -1,0 +1,9 @@
+cleat#5082 3552 S5p follow-up: build the [B, A] sharded topology (or rename) in TestScheduleListingsNeverMarkWithLegacyShardedPostgresWorker
+
+Issue cleat#5082 (read in full): TestScheduleListingsNeverMarkWithLegacyShardedPostgresWorker in cmd/cleat-worker/a_schedule_listing_never_marks_test.go does not build the fixture the design names (docs/design/tenant-provisioning-api.md: "B shard 0 of a released sharded store over [B, A]", with the enabled schedule written on B only as SetScheduleEnabled leaves it when the next shard's write fails). The PR builds B with engine.NewPostgresStoreFactory(app, "public") (a plain single-database store) and writes the enabled schedule row with owner hand SQL; it measures "a pre-header worker row beside an independent second database", not sharding.
+
+Do what the issue asks: either construct the leg on engine's sharded factory over [B, A] with B as shard 0 and the enabled schedule written through the partial-failure path (SetScheduleEnabled leaving it on B), or rename the test and its scripts/skip-ledger.d/test-schedule-listings-never-mark-with-legacy-sharded-postgres-worker.tsv fragment to what it actually measures. Prefer building the topology if engine's sharded factory supports it in a test fixture; record the choice. Keep the asserted substance (A, served by an unsharded new worker, never marks while a peer backend holds an enabled schedule). A rename must update both the test name and the skip-ledger fragment name and regex. Read issue cleat#5082 and the sharded-factory test helpers before planning.
+
+## Acceptance
+- `Refs #5082` on its own line; READY PR; body with summary, verification (red-before / measured), Deviations (or none), Not done; changelog per repo policy; skip-ledger fragments for any skipping test; trailers contiguous and last; merge is by the agent.
+- CONTRACT.md is binding.
