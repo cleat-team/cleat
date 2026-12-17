@@ -897,6 +897,7 @@ const (
 type cbEntry struct {
 	backend *wasmtimeBackend
 	typ     cbType
+	name    string
 }
 
 // cbRegistry maps the id each linked host function carries (as its C env pointer) to the backend and callback type that serve it.
@@ -912,12 +913,16 @@ var cbRegistry = struct {
 }{entries: make(map[uintptr]cbEntry)}
 
 // registerCB adds one entry and returns its id. An execution registers through a cbScope, which remembers the ids so it can remove them.
-func registerCB(b *wasmtimeBackend, typ cbType) uintptr {
+func registerCB(b *wasmtimeBackend, typ cbType, names ...string) uintptr {
 	cbRegistry.Lock()
 	defer cbRegistry.Unlock()
 	cbRegistry.next++
 	id := cbRegistry.next
-	cbRegistry.entries[id] = cbEntry{backend: b, typ: typ}
+	var name string
+	if len(names) != 0 && b.traceSession() != nil {
+		name = names[0]
+	}
+	cbRegistry.entries[id] = cbEntry{backend: b, typ: typ, name: name}
 	return id
 }
 
@@ -930,8 +935,8 @@ type cbScope struct {
 	ids []uintptr
 }
 
-func (sc *cbScope) register(b *wasmtimeBackend, typ cbType) uintptr {
-	id := registerCB(b, typ)
+func (sc *cbScope) register(b *wasmtimeBackend, typ cbType, names ...string) uintptr {
+	id := registerCB(b, typ, names...)
 	sc.ids = append(sc.ids, id)
 	return id
 }
@@ -1012,12 +1017,13 @@ func readU32Arg(args *C.wasmtime_component_val_t, i int, nargs C.size_t) uint32 
 }
 
 // setResultU64 sets the first result value to a u64.
-func setResultU64(results *C.wasmtime_component_val_t, nresults C.size_t, val uint64) {
+func setResultU64(results *C.wasmtime_component_val_t, nresults C.size_t, val uint64, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
 	}
 	r := (*C.wasmtime_component_val_t)(unsafe.Pointer(results))
 	C.component_val_set_u64(r, C.uint64_t(val))
+	trace.recordWord(val)
 }
 
 // setResultU64Pair sets the first result value to a WIT `tuple<u64, u64>`, which is what wasi:random/insecure-seed returns. Registering that
@@ -1035,24 +1041,28 @@ func setResultU64Pair(results *C.wasmtime_component_val_t, nresults C.size_t, a,
 // exactly durable-acquire-lock and durable-release-lock -- every other import
 // returns u64 -- which is why the defect went unseen: nothing had ever called
 // either on a component.
-func setResultS64(results *C.wasmtime_component_val_t, nresults C.size_t, val int64) {
+func setResultS64(results *C.wasmtime_component_val_t, nresults C.size_t, val int64, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
 	}
 	r := (*C.wasmtime_component_val_t)(unsafe.Pointer(results))
 	C.component_val_set_s64(r, C.int64_t(val))
+	trace.recordWord(uint64(val))
 }
 
 // setResultString sets the first result value to a WIT string.
 // The C string memory is intentionally leaked -- wasmtime reads it after the
 // callback returns and the host cannot free it.
-func setResultString(results *C.wasmtime_component_val_t, nresults C.size_t, s string) {
+func setResultString(results *C.wasmtime_component_val_t, nresults C.size_t, s string, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
 	}
 	cStr := C.CString(s)
 	r := (*C.wasmtime_component_val_t)(unsafe.Pointer(results))
 	*r = C.make_component_val_string(cStr, C.size_t(len(s)))
+	if trace != nil {
+		trace.setAnswer(s)
+	}
 }
 
 // setResultDatetime sets the first result to a WIT
@@ -1186,7 +1196,7 @@ func (l hostWordLayout) failureCode(u uint64) uint32 {
 // extractStringFromPacked read responseLen=0 out of the sentinel. Neither had
 // any marker in it -- the "__CLEAT_ERROR__:" prefix the WIT documented and the
 // Python SDK checked for has never had a producer anywhere in the host.
-func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t, out callOutcome) {
+func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t, out callOutcome, trace *hostCallDispatch) {
 	if int(nresults) < 1 {
 		return
 	}
@@ -1194,11 +1204,25 @@ func setResultCallOutcome(results *C.wasmtime_component_val_t, nresults C.size_t
 	switch {
 	case out.suspended:
 		C.component_val_set_call_suspended(r)
+		if trace != nil {
+			trace.setStop("call-outcome")
+		}
 	case out.failed:
 		C.component_val_set_call_failed(r, C.uint32_t(out.code),
 			C.CString(out.payload), C.size_t(len(out.payload)))
+		if trace != nil {
+			trace.FlagSources.ABICode = true
+			trace.setCode(out.code)
+			trace.setAnswer(out.payload)
+			if trace.Identity == "wit:durable-wait-for-event-resumable" && out.code == uint32(callErrorUpdatePending) && !trace.answerTruncated {
+				trace.setPairOut(out.payload)
+			}
+		}
 	default:
 		C.component_val_set_call_ok(r, C.CString(out.payload), C.size_t(len(out.payload)))
+		if trace != nil {
+			trace.setAnswer(out.payload)
+		}
 	}
 }
 
@@ -1249,14 +1273,14 @@ func oversizeMessage(call, param string, n int) string {
 
 // refuseOversizeWithCallFailure is refuseNameWithCallFailure for a payload over the limit: err(failed) classified invalid-request, no handler
 // method runs, so no event is recorded and replay sees nothing.
-func refuseOversizeWithCallFailure(
+func (b *wasmtimeBackend) refuseOversizeWithCallFailure(
 	results *C.wasmtime_component_val_t, nresults C.size_t, call, param string, n int,
 ) *C.wasmtime_error_t {
 	setResultCallOutcome(results, nresults, callOutcome{
 		failed:  true,
 		code:    uint32(callErrorInvalidRequest),
 		payload: oversizeMessage(call, param, n),
-	})
+	}, b.traceDispatch())
 	return nil
 }
 
@@ -1272,21 +1296,21 @@ func (b *wasmtimeBackend) refuseOversizeWithoutAResult(
 // badParamDurableCall gives the same refusal on the core path -- and returns nil,
 // so the guest raises a CallError it can branch on. No handler method runs, so
 // no event is recorded and replay sees nothing.
-func refuseNameWithCallFailure(
+func (b *wasmtimeBackend) refuseNameWithCallFailure(
 	results *C.wasmtime_component_val_t, nresults C.size_t, call, param string,
 ) *C.wasmtime_error_t {
 	setResultCallOutcome(results, nresults, callOutcome{
 		failed:  true,
 		code:    uint32(callErrorInvalidRequest),
 		payload: invalidNameMessage(call, param),
-	})
+	}, b.traceDispatch())
 	return nil
 }
 
 // refuseNameWithBadParam answers a u64/s64-returning import with errBadParam,
 // the word every core-path host function returns for the same refusal.
-func refuseNameWithBadParam(results *C.wasmtime_component_val_t, nresults C.size_t) *C.wasmtime_error_t {
-	setResultU64(results, nresults, errBadParam)
+func (b *wasmtimeBackend) refuseNameWithBadParam(results *C.wasmtime_component_val_t, nresults C.size_t) *C.wasmtime_error_t {
+	setResultU64(results, nresults, errBadParam, b.traceDispatch())
 	return nil
 }
 
@@ -1314,7 +1338,7 @@ func (b *wasmtimeBackend) refuseWithoutAResult(
 		defer C.free(unsafe.Pointer(msg))
 		return C.wasmtime_error_new(msg)
 	}
-	setResultString(results, nresults, "")
+	setResultString(results, nresults, "", b.traceDispatch())
 	return nil
 }
 
@@ -1538,6 +1562,21 @@ func goComponentCallback(
 	// (cleat#4174). One bracket here covers every callback, as hostFunc does for core. A nil budget (the fence disabled) is a no-op.
 	entry.backend.budget.enterHost()
 	defer entry.backend.budget.leaveHost()
+	if entry.name != "" {
+		if s := entry.backend.traceSession(); s != nil {
+			d := s.beginHostCall("wit:" + entry.name)
+			defer s.finishHostCall(d)
+			if list, ok := hostCallHandle(strings.TrimPrefix(entry.name, "durable-")); ok && nargs > 0 {
+				d.recordHandle(readStrArg(args, 0, nargs), list)
+			}
+			if entry.typ == cbTypeWaitForEventResumable && nargs >= 7 {
+				d.PairIn = &HostCallTracePair{
+					Deadline: int64(readU64Arg(args, 5, nargs)),
+					Attempt:  int64(readU64Arg(args, 6, nargs)),
+				}
+			}
+		}
+	}
 	// Before the switch, not in its arm: the stop-correspondence guard reads the
 	// arms as `case cbTypeX: return ...dispatchX(`, and this check needs `ty`.
 	if entry.typ == cbTypeAwaitPromise {

@@ -5,6 +5,7 @@ package engine
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	wasmtime "github.com/bytecodealliance/wasmtime-go/v48"
@@ -177,10 +178,83 @@ func (b *wasmtimeBackend) hostFunc(linker *wasmtime.Linker, module, name string,
 	if fv.Kind() != reflect.Func {
 		return fmt.Errorf("host: %s.%s: not a function", module, name)
 	}
-	wrapped := reflect.MakeFunc(fv.Type(), func(args []reflect.Value) []reflect.Value {
+	wrap := func(args []reflect.Value) []reflect.Value {
 		b.budget.enterHost()
 		defer b.budget.leaveHost()
 		return fv.Call(args)
-	}).Interface()
+	}
+	if s := b.traceSession(); s != nil {
+		identity := "core:" + name
+		wrap = func(args []reflect.Value) []reflect.Value {
+			b.budget.enterHost()
+			defer b.budget.leaveHost()
+			d := s.beginHostCall(identity)
+			defer s.finishHostCall(d)
+			d.readCoreArgs(name, args)
+			result := fv.Call(args)
+			d.readCoreResult(name, args, result)
+			return result
+		}
+	}
+	wrapped := reflect.MakeFunc(fv.Type(), wrap).Interface()
 	return linker.FuncWrap(module, name, wrapped)
+}
+
+func (d *hostCallDispatch) readCoreArgs(name string, args []reflect.Value) {
+	if name == "cleat_wait_for_event_resumable" {
+		d.PairIn = &HostCallTracePair{Deadline: args[10].Int(), Attempt: args[11].Int()}
+	}
+	list, ok := hostCallHandle(strings.TrimPrefix(name, "cleat_"))
+	if !ok {
+		return
+	}
+	caller := args[0].Interface().(*wasmtime.Caller)
+	if buf, _, err := callerMemBuf(caller); err == nil {
+		if handle, valid := wasmtimeReadStringValidated(buf, int32(args[1].Int()), int32(args[2].Int()), int32(MaxWasmStringLen)); valid {
+			d.recordHandle(handle, list)
+		}
+	}
+}
+
+func (d *hostCallDispatch) readCoreResult(name string, args, result []reflect.Value) {
+	if len(result) == 0 || result[0].Kind() != reflect.Int64 {
+		return
+	}
+	word := result[0].Int()
+	switch name {
+	case "cleat_sleep", "cleat_now", "cleat_random":
+		// These values do not reserve the stop bit.
+	default:
+		if word == callSuspendSentinel {
+			d.setStop("core")
+			d.Answer = nil
+			return
+		}
+	}
+	if (name == "cleat_wait_for_event_resumable" || name == "cleat_wait_for_event") && d.Refused != nil {
+		// The composite returns a durable-call word even when its last
+		// internal step used a different result layout.
+		d.layout = layoutDurableCall
+	}
+	switch d.layout {
+	case layoutSimple:
+		d.setCode(uint32(word))
+	case layoutDurableCall:
+		d.setCode(uint32(uint64(word) >> 8))
+	case layoutAwaitSignals:
+		d.setCode(uint32(uint16(word)))
+	}
+	if name == "cleat_wait_for_event_resumable" && d.ABICode != nil && *d.ABICode == uint32(callErrorUpdatePending) {
+		d.Answer = nil
+		ptr, capacity := uint32(args[12].Int()), uint32(args[13].Int())
+		length := uint32(uint64(word) >> 40)
+		caller := args[0].Interface().(*wasmtime.Caller)
+		if buf, _, err := callerMemBuf(caller); err == nil && length <= capacity && uint64(ptr)+uint64(length) <= uint64(len(buf)) {
+			answer := string(buf[ptr : ptr+length])
+			d.setAnswer(answer)
+			if !d.answerTruncated {
+				d.setPairOut(answer)
+			}
+		}
+	}
 }

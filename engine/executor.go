@@ -259,6 +259,19 @@ func (e *Engine) executeWithBackend(
 	input json.RawMessage,
 	history []EventRecord,
 ) (result string, resultHistory []EventRecord, suspended *SuspendResult, deferrals map[string]string, queryState map[string]string, err error) {
+	var trace *hostCallTrace
+	if e.hostCallTrace.Callback != nil {
+		trace = &hostCallTrace{options: e.hostCallTrace}
+		defer func() {
+			event := HostCallTraceEvent{Kind: "end", Status: "completed"}
+			if err != nil {
+				event.Status = "failed"
+			} else if suspended != nil {
+				event.Status, event.Reason = "suspended", suspended.Reason
+			}
+			trace.publish(trace.enqueue(event))
+		}()
+	}
 	// Before anything runs, and before the history is touched: an execution that
 	// cannot read the limits it must run under does not run. cleat#3565.
 	if lerr := e.ensureLimits(ctx); lerr != nil {
@@ -274,6 +287,7 @@ func (e *Engine) executeWithBackend(
 	now := e.seedNowMs(replayHistory)
 
 	session := &execSession{
+		hostCallTrace:    trace,
 		engine:           e,
 		history:          replayHistory,
 		unstampedRecords: unstampedRecords,

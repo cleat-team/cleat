@@ -25,6 +25,7 @@ var DebugTiming = os.Getenv("CLEAT_DEBUG_TIMING") == "1"
 // Engine provides cleat execution semantics (Execute/Replay) on top of a
 // Runtime using a checkpoint/replay model.
 type Engine struct {
+	hostCallTrace HostCallTraceOptions
 	// quotaExemptRows: rows the engine wrote into this run's history that are not guest events: the seed (cleat#5050). Set at executor start, read on the flush path.
 	quotaExemptRows atomic.Int64
 

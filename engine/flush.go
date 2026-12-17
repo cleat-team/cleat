@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/tetratelabs/wazero/api"
@@ -49,6 +50,13 @@ func (s *execSession) writeResult(ctx context.Context, m api.Module, ptr uint32,
 				len(data), ptr, len(rawBuf))
 		}
 		n := copy(rawBuf[ptr:], data)
+		if tr := s.hostCallTrace; tr != nil && tr.current != nil {
+			d := tr.current
+			d.answerTruncated = truncated
+			if strings.HasPrefix(d.Identity, "core:") {
+				d.setAnswer(val[:n])
+			}
+		}
 		if truncated {
 			// The prefix is still written; see writeWasmString for why. The
 			// signal is additive, so a caller that does not yet propagate it

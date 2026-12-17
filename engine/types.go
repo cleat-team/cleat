@@ -744,6 +744,7 @@ type unflushedEvent struct {
 
 // execSession implements HostHandler for a single execution or replay.
 type execSession struct {
+	hostCallTrace *hostCallTrace
 	// cleat#5050 (wait_deadline_carry.go). waitsInFlight: WaitForEvent calls not returned, plus those yielded to an update handler and not resumed.
 	// rolloverWaits: what this run's seed handed it, not yet taken. pathProjections: test seam, records projected by pathDigestAt. seedRows: 1 when
 	// history[0] is this run's seed, an engine row and not a guest event. visCursor/visCount: the forward-only cursor of visibleAtFrontier.

@@ -1,0 +1,57 @@
+package engine
+
+var witTypeMap = map[string]map[string]cbType{
+	"fixtures": {
+		"fixture": cbFixture,
+		"packed-stop": cbTypePacked,
+		"plain": cbTypePlain,
+		"signed": cbTypeSigned,
+	},
+}
+
+func goComponentCallback() error {
+	switch entry.typ {
+	case cbFixture:
+		return entry.backend.dispatchFixture()
+	case cbTypePacked:
+		return entry.backend.dispatchPacked()
+	case cbTypePlain:
+		return entry.backend.dispatchPlain()
+	case cbTypeSigned:
+		return entry.backend.dispatchSigned()
+	}
+	return nil
+}
+
+func (b *wasmtimeBackend) dispatchFixture() error {
+	return writeFixture()
+}
+
+func writeFixture() error {
+	setResultCallOutcome(results, nresults, out)
+	return nil
+}
+
+func fixtureWords() (uint64, uint64) {
+	return callSuspendSentinel | 7, 1 << 31
+}
+
+func (b *wasmtimeBackend) dispatchPacked() error {
+	code, _ := fixtureWords()
+	setResultU64(results, nresults, code)
+	return nil
+}
+
+func (b *wasmtimeBackend) dispatchPlain() error {
+	_, value := fixtureWords()
+	if value & callSuspendSentinel != 0 {
+		setResultU64(results, nresults, value)
+	}
+	return nil
+}
+
+func (b *wasmtimeBackend) dispatchSigned() error {
+	code, _ := fixtureWords()
+	setResultS64(results, nresults, int64(code))
+	return nil
+}
