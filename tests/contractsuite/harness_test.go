@@ -115,9 +115,6 @@ func scratchDB(t *testing.T, d dialect) string {
 	if base == "" {
 		return ""
 	}
-	if d.name == "stub" {
-		stubGate(t, d)
-	}
 	requireWorker(t)
 	db := databases[d.name]
 	db.once.Do(func() { prepareScratch(t, d, db, base) })
@@ -139,10 +136,6 @@ func ownerDSN(t *testing.T, d dialect) string {
 // cmd/cleat-worker/a_migration_is_a_deploy_step_test.go.
 func prepareScratch(t *testing.T, d dialect, db *scratch, base string) {
 	t.Helper()
-	if d.name == "stub" {
-		prepareStubScratch(t, d, db)
-		return
-	}
 	name := "cleat_contract_" + randomSuffix()
 	admin, err := sql.Open(d.sqlDriver, base)
 	if err != nil {
@@ -246,7 +239,7 @@ func runWorkerMode(t *testing.T, d dialect, dsn, mode string) []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binaryFor(d), "--driver="+d.name, "--db="+dsn, mode)
+	cmd := exec.CommandContext(ctx, workerBinary, "--driver="+d.name, "--db="+dsn, mode)
 	cmd.Dir = repoRoot(t)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -387,7 +380,7 @@ func startWorker(t *testing.T, d dialect, opts workerOpts) *workerProc {
 	if opts.benchSvcURL != "" {
 		args = append(args, "--bench-svc-url="+opts.benchSvcURL)
 	}
-	cmd := exec.Command(binaryFor(d), append(args, opts.extraArgs...)...)
+	cmd := exec.Command(workerBinary, append(args, opts.extraArgs...)...)
 	cmd.Dir = repoRoot(t)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	w := &workerProc{cmd: cmd, exited: make(chan struct{})}
