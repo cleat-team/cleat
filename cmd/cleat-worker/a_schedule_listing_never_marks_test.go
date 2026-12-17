@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"github.com/cleat-team/cleat/plugin"
 	"github.com/cleat-team/cleat/plugins/scheduler"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 const schedulesGuardedHeader = "X-Cleat-Schedules-Guarded"
@@ -211,17 +213,68 @@ func TestScheduleListingsNeverMarkWithLegacyShardedPostgresWorker(t *testing.T) 
 	tenant := uuid.New()
 	a := newScheduleListingFixture(t, testutil.DialectPostgres, tenant)
 	b := newScheduleListingFixture(t, testutil.DialectPostgres, tenant)
-	// Owner setup: B is shard zero of [B, A]. An interrupted enable wrote only to B.
-	if _, err := b.owner.Exec(`INSERT INTO workflow_schedules (tenant_id, name, def_name, cron_expression, disabled_at)
-		VALUES ($1, 'legacy', 'fixture', '* * * * *', NULL)`, tenant); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
-	store, lease, err := b.factory.OpenStore(ctx, tenant.String())
+	factory := shardedStoreFactory{
+		configs:   []engine.ShardConfig{{Name: "B"}, {Name: "A"}},
+		factories: []engine.StoreFactory{b.factory, a.factory},
+	}
+	store, lease, err := factory.OpenStore(ctx, tenant.String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lease.Close()
+	sharded, ok := store.(*engine.ShardedStore)
+	if !ok {
+		t.Fatalf("expected a sharded store, got %T", store)
+	}
+	shards := sharded.Shards()
+	if len(shards) != 2 || shards[0].Config.Name != "B" || shards[1].Config.Name != "A" {
+		t.Fatal("expected shard order [B, A]")
+	}
+	shardB, shardA := shards[0], shards[1]
+	// Read each shard independently because the sharded listing deduplicates by name.
+	assertLegacySchedule := func(t *testing.T, shard *engine.Shard, disabled bool) {
+		t.Helper()
+		schedules, err := shard.Store.ListSchedules(ctx)
+		if err != nil || len(schedules) != 1 || schedules[0].Name != "legacy" || schedules[0].Disabled() != disabled {
+			t.Fatalf("shard %s must list one legacy schedule with disabled=%t, got %+v, err=%v",
+				shard.Config.Name, disabled, schedules, err)
+		}
+	}
+
+	for _, owner := range []*sql.DB{b.owner, a.owner} {
+		if _, err := owner.Exec(`INSERT INTO workflow_schedules (tenant_id, name, def_name, cron_expression, disabled_at)
+			VALUES ($1, 'legacy', 'fixture', '* * * * *', now())`, tenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A accepts the disabled seed but rejects the enable after B commits.
+	if _, err := a.owner.Exec(`ALTER TABLE workflow_schedules ADD CONSTRAINT s5p_refuse_legacy_enable
+		CHECK (name <> 'legacy' OR disabled_at IS NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacySchedule(t, shardB, true)
+	assertLegacySchedule(t, shardA, true)
+	err = sharded.SetScheduleEnabled(ctx, "legacy", true)
+	var pgErr *pq.Error
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.Constraint != "s5p_refuse_legacy_enable" {
+		t.Fatalf("expected A's enable to fail with s5p_refuse_legacy_enable (23514), got %v", err)
+	}
+	assertLegacySchedule(t, shardB, false)
+	assertLegacySchedule(t, shardA, true)
+
+	// Clear A's seed before exercising its unsharded HTTP routes.
+	result, err := a.owner.Exec(`DELETE FROM workflow_schedules WHERE tenant_id = $1 AND name = 'legacy'`, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := result.RowsAffected(); err != nil || deleted != 1 {
+		t.Fatalf("expected to delete one seed schedule from A, deleted %d, err=%v", deleted, err)
+	}
+	if schedules, err := shardA.Store.ListSchedules(ctx); err != nil || len(schedules) != 0 {
+		t.Fatalf("A runtime list must be empty, got %+v, err=%v", schedules, err)
+	}
+
 	const workerID = "legacy-worker"
 	for _, state := range []string{"running", "stopped", "restarted"} {
 		running := state != "stopped"
@@ -243,10 +296,7 @@ func TestScheduleListingsNeverMarkWithLegacyShardedPostgresWorker(t *testing.T) 
 			if err != nil || present != running {
 				t.Fatalf("legacy worker present=%t, want %t, err=%v", present, running, err)
 			}
-			schedules, err := store.ListSchedules(ctx)
-			if err != nil || len(schedules) != 1 || schedules[0].Name != "legacy" || schedules[0].Disabled() {
-				t.Fatalf("B runtime list must contain enabled legacy schedule, got %+v, err=%v", schedules, err)
-			}
+			assertLegacySchedule(t, shardB, false)
 			assertScheduleListingsNeverMark(t, a.mux, tenant)
 		})
 	}
