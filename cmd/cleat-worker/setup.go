@@ -332,6 +332,8 @@ type serviceGrantChecker interface {
 	Granted(ctx context.Context, tenant, service string) (bool, error)
 }
 
+type fetchDialFunc func(context.Context, string, string) (net.Conn, error)
+
 // dbServiceCaller implements engine.ServiceCaller for the worker.
 type dbServiceCaller struct {
 	store       engine.WorkflowStore
@@ -388,6 +390,9 @@ type dbServiceCaller struct {
 	// It is a field only so that tests pinning non-egress behaviour can reach
 	// an httptest server. cleat#1565.
 	egress *engine.EgressGuard
+
+	// fetchDial is an optional final dial, after the workflow fetch guard checks policy.
+	fetchDial fetchDialFunc
 
 	// privateHosts is the operator's set of hosts permitted to be private
 	// addresses, from --plugin-egress-allow-private. Never nil: the zero value
@@ -1250,7 +1255,7 @@ func (c *dbServiceCaller) egressGuard(ctx context.Context) *engine.EgressGuard {
 	if c.egress != nil {
 		return c.egress // a test supplied one
 	}
-	g := &engine.EgressGuard{OperatorAllows: operatorAllowFunc(c.operatorEgress)}
+	g := &engine.EgressGuard{OperatorAllows: operatorAllowFunc(c.operatorEgress), Dial: c.fetchDial}
 	if c.egressAllow == nil {
 		// No allowlist source configured: AllowHost stays nil and the guard
 		// denies. Deliberately not a nil-check that opens the gate.
@@ -2900,6 +2905,9 @@ type Worker struct {
 	// because a test driving executeWorkflow builds a Worker rather than a
 	// caller, so the caller's own field is out of reach from there.
 	egress *engine.EgressGuard
+
+	// fetchDial is an optional final dial, after the workflow fetch guard checks policy.
+	fetchDial fetchDialFunc
 
 	// serviceEndpoints maps a service name to its declaration, from
 	// --service-endpoints and --services-file. Passed to every dbServiceCaller
@@ -4754,6 +4762,7 @@ func (w *Worker) executeWorkflow(wf *engine.WorkflowInstance) {
 	// egressAllow is what makes http.fetch usable at all: without it the guard
 	// has no allowlist and refuses every destination. cleat#1565.
 	caller := &dbServiceCaller{
+		fetchDial:          w.fetchDial,
 		store:              execStore,
 		workerID:           w.id,
 		benchSvcURL:        *benchSvcURL,

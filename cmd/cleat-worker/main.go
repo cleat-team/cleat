@@ -446,6 +446,9 @@ func payloadKeyVersionsFromFlags() payloadKeyVersions {
 	}
 }
 
+// startupFetchDial is set only by the chaos test executable before main.
+var startupFetchDial fetchDialFunc
+
 func main() {
 	// The precompile child. Matched on os.Args[1] BEFORE flag parsing and before anything else main does, so no flag, workflow, HTTP route or environment reaches it: only an exec of this binary with
 	// exactly this first argument does, and the parent that does it is a worker with --component-precompile (see engine.ComponentPrecompile).
@@ -2823,6 +2826,7 @@ func main() {
 	// The channel is created here so the Worker's nudger and its dispatch loop hold the same one (cleat#4491).
 	timerWakeCh := make(chan struct{}, 1)
 	w := &Worker{
+		fetchDial:        startupFetchDial,
 		Metrics:          metricsInstance,
 		id:               workerID,
 		logger:           logger,

@@ -275,10 +275,18 @@ jobs:
           go-version-file: go.mod
       - name: Prepare the official wasmtime library
         run: bash "$GITHUB_WORKSPACE/scripts/wasmtime-archive.sh" prepare
+      - name: Set up Rust for the fetch guest
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Prewarm the Rust fetch guest dependencies
+        run: cargo fetch --locked --target wasm32-unknown-unknown --manifest-path testdata/chaosscript_rust_fetch/Cargo.toml
       - name: Every fixed scenario, every boundary, every fault
         run: |
           set -euo pipefail
           go test -json -tags chaos -count=1 -timeout 120m ./tests/chaos -skip 'TestChaosSeeded' 2>&1 | tee chaos-fixed.log
+          grep -E '"Action":"pass","Package":"[^"]*","Test":"TestChaosARecordedFetchIsNotRepeatedByAReclaim"' chaos-fixed.log > /dev/null \
+            || { echo "::error::the Rust fetch crash case reported no pass"; exit 1; }
       # The Python guest: without these steps CI never runs it, and the slow-service case (which only bites on the component path) could not fail.
       - uses: actions/setup-python@v7
         with:
