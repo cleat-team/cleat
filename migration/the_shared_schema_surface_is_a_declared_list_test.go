@@ -60,6 +60,8 @@ var (
 		// definition is admissible. Never deleted from, so unlike admin.workers a pool
 		// upgrading cannot make it lose rows.
 		"admin.registered_capabilities",
+		"admin.schedule_coverage_marks",
+		"admin.schedule_coverage_state",
 		// Migration 008, cleat#3600. The record of each use of the plugin-dependency override.
 		// Shared for the same reason: it describes a deploy, and a deploy is of the database.
 		"admin.plugin_dep_overrides",
@@ -141,6 +143,7 @@ var (
 		// could pin the three below and 023 could not pin the function this
 		// one replaced.
 		"admin.in_flight_workflow_ids",
+		"admin.record_schedule_coverage_mark",
 		"admin.revoke_plugin_from_tenant",
 		// Migration 091, cleat#1898. A trigger function on the shared
 		// admin.tenants table, so it is shared by construction -- there is

@@ -287,8 +287,8 @@ func markCrossTenantOnTx(ctx context.Context, tx *sql.Tx, dialect plugin.Dialect
 	switch dialect {
 	case plugin.DialectPostgres:
 		// The policy tests this setting for EMPTINESS rather than presence,
-		// because a reverted is_local setting reads as "" and not as NULL --
-		// migration 034 is the same PostgreSQL behaviour, found the same way.
+		// because a reverted is_local setting reads as "" and not as NULL.
+		// cleat.assert_tenant_set handles the same behavior for cleat.tenant_id.
 		if _, err := tx.ExecContext(ctx,
 			`SELECT set_config('cleat.cross_tenant', $1, true)`, reason); err != nil {
 			return err
