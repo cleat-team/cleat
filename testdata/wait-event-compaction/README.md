@@ -9,7 +9,9 @@ probe (the audit's per-row `I`/`D` records are dropped from it; the `P` boundary
 The candidate retains the seven backoff slices through one 300-second wait. It then parks on the same signals for the rest of its budget
 and makes one last claim at expiry. A fresh quiet wait records eight claim/await pairs through the park. A signal can still prompt a claim at
 any time. After the ramp, a lost signal that the event-triggers reconciler cannot repair can delay a claim until expiry. A generic claim
-plugin without delivery repair has the same tradeoff.
+plugin without delivery repair has the same tradeoff. A cooperative cancel (`preemptive` false; `RequestCancellation` only sets the flag
+and the guest reads it via `PollCancellation` on its next fresh call) is likewise observed at the wait's expiry instead of within 300 s;
+pre-emptive cancel and guests that never poll are unaffected.
 
 ### Reproduce the matched run
 
