@@ -596,6 +596,7 @@ func TestPostgresStore_GetWorkflowDef_Success(t *testing.T) {
 				false,                 // input_validation_disabled
 				"auth",                // exposure
 				"default",             // task_queue
+				int64(0),              // max_memory_mb
 			}},
 		},
 	}, nil)
@@ -640,6 +641,7 @@ func TestPostgresStore_GetWorkflowDef_NilPluginDeps(t *testing.T) {
 				false,       // input_validation_disabled
 				"auth",      // exposure
 				"default",   // task_queue
+				int64(0),    // max_memory_mb
 			}},
 		},
 	}, nil)
@@ -901,8 +903,8 @@ func TestPostgresStore_ListWorkflowDefs_All(t *testing.T) {
 		{
 			match: "SELECT name, version, abi_version",
 			data: [][]driver.Value{
-				{"wf-a", int64(2), int64(1), int64(0), []byte(`{}`), createdAt, nil, false, nil, false, "auth", "gpu"},
-				{"wf-a", int64(1), int64(1), int64(0), []byte(`{"p":"1.0"}`), createdAt, createdAt, true, nil, false, "auth", "high-memory"},
+				{"wf-a", int64(2), int64(1), int64(0), []byte(`{}`), createdAt, nil, false, nil, false, "auth", "gpu", int64(0)},
+				{"wf-a", int64(1), int64(1), int64(0), []byte(`{"p":"1.0"}`), createdAt, createdAt, true, nil, false, "auth", "high-memory", int64(0)},
 			},
 		},
 	}, nil)
@@ -933,7 +935,7 @@ func TestPostgresStore_ListWorkflowDefs_ByName(t *testing.T) {
 		{
 			match: "SELECT name, version, abi_version",
 			data: [][]driver.Value{
-				{"wf-a", int64(1), int64(1), int64(0), []byte(`{}`), createdAt, nil, false, nil, false, "auth", "default"},
+				{"wf-a", int64(1), int64(1), int64(0), []byte(`{}`), createdAt, nil, false, nil, false, "auth", "default", int64(0)},
 			},
 		},
 	}, nil)
@@ -958,7 +960,7 @@ func TestPostgresStore_ListWorkflowDefs_NilPluginDeps(t *testing.T) {
 		{
 			match: "SELECT name, version, abi_version",
 			data: [][]driver.Value{
-				{"wf-a", int64(1), int64(1), int64(0), []byte(nil), createdAt, nil, false, nil, false, "auth", "default"},
+				{"wf-a", int64(1), int64(1), int64(0), []byte(nil), createdAt, nil, false, nil, false, "auth", "default", int64(0)},
 			},
 		},
 	}, nil)

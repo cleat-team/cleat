@@ -997,3 +997,17 @@ type MultiShard interface {
 
 // DefaultTenantUUID is the all-zeros UUID used when no tenant is specified.
 const DefaultTenantUUID = "00000000-0000-0000-0000-000000000000"
+
+// WorkflowMemoryLimitReader reads the stored request for an exact definition
+// name and version in the store's tenant. An existing default request returns
+// (0, nil). A missing definition returns (0, sql.ErrNoRows).
+type WorkflowMemoryLimitReader interface {
+	LoadWorkflowMaxMemoryMB(ctx context.Context, defName string, defVersion int) (int, error)
+}
+
+var (
+	_ WorkflowMemoryLimitReader = (*PostgresStore)(nil)
+	_ WorkflowMemoryLimitReader = (*MSSQLStore)(nil)
+	_ WorkflowMemoryLimitReader = (*MySQLStore)(nil)
+	_ WorkflowMemoryLimitReader = (*ShardedStore)(nil)
+)

@@ -59,11 +59,13 @@ func TestADeployReachesEveryShardAndRunningItAgainRepairsAMissingCopy(t *testing
 	rs := newRealShards(t, []string{"a", "b", "c"})
 	ctx := context.Background()
 	const name = "shard-defs-deploy"
+	def := &WorkflowDef{Name: name, Version: 1, WASMBytes: defBytesA, ABIVersion: 1, MinVersion: 1, MaxMemoryMB: 64}
 
-	if err := rs.deploy(ctx, name, 1, defBytesA, false); err != nil {
+	if err := rs.store.DeployWorkflowDef(ctx, def); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	for i := range rs.names {
+	for i, shard := range rs.store.shards {
+		checkWorkflowMaxMemory(t, shard.Store, name, 1, def.MaxMemoryMB, nil)
 		if got := rs.defCount(t, i, name); got != 1 {
 			t.Fatalf("shard %q holds %d copies of the definition after a deploy, want 1", rs.names[i], got)
 		}
@@ -78,9 +80,10 @@ func TestADeployReachesEveryShardAndRunningItAgainRepairsAMissingCopy(t *testing
 		t.Fatalf("UNMEASURED: the copy on shard %q is still there", rs.names[missing])
 	}
 
-	if err := rs.deploy(ctx, name, 1, defBytesA, false); err != nil {
+	if err := rs.store.DeployWorkflowDef(ctx, def); err != nil {
 		t.Fatalf("deploying the same bytes again: %v", err)
 	}
+	checkWorkflowMaxMemory(t, rs.store.shards[missing].Store, name, 1, def.MaxMemoryMB, nil)
 	if got := rs.defCount(t, missing, name); got != 1 {
 		t.Errorf("deploying again did not restore the copy on shard %q: %d", rs.names[missing], got)
 	}

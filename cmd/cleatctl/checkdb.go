@@ -489,8 +489,8 @@ func runCheckDB(ctx context.Context, db *sql.DB, d dialect, dsn string, args []s
 	//
 	// This section used to run `SELECT COUNT(*) FROM workflow_dead_letters`
 	// behind `if err == nil && deadLetterCount > 0 && verbose`. There is no
-	// such table -- dead_lettered is a STATUS on workflow_instances
-	// (migrations/postgres/033, 052) -- so the query always errored, err was
+	// such table. The PostgreSQL schema records dead_lettered as a workflow
+	// status, so the query always errored, err was
 	// never nil, and the DEAD LETTERS line has never printed once. Removing it
 	// cannot regress output that was never produced.
 	//

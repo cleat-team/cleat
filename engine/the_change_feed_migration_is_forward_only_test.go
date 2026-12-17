@@ -183,7 +183,18 @@ func TestTheChangeFeedMigrationAppliesOverADatabaseHoldingSealedRuns(t *testing.
 		t.Fatalf("OpenStore: %v", err)
 	}
 	t.Cleanup(func() { _ = lease.Close() })
-	id := newIntentWorkflow(t, ctx, store, "feed-forward")
+	// Seed the definition using the pre-014 columns. DeployWorkflowDef uses the current schema.
+	const defName = "feed-forward"
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO workflow_defs (tenant_id, name, version, wasm_bytes, abi_version, min_version)
+		VALUES ($1, $2, 1, $3, 1, 1)
+	`, DefaultTenantUUID, defName, []byte{0x00, 0x61, 0x73, 0x6d}); err != nil {
+		t.Fatalf("PRECONDITION FAILED: seed a definition on the pre-014 shape: %v", err)
+	}
+	const id = "feed-forward-run"
+	if _, _, err := store.StartNewRun(ctx, id, defName, 1, []byte(`{}`), "", DefaultTenantUUID, 0); err != nil {
+		t.Fatalf("PRECONDITION FAILED: start a run on the pre-014 shape: %v", err)
+	}
 	// No claim here (cleat#4167): the claim reads write_failure_suspends, a column this database does not have until 026 is applied below, and nothing in this test
 	// needs the run to be claimed: the sealed state is written by hand and read back through ListQueryState.
 	// Not PublishQueryState: it writes query_state_digest (cleat#4553, slice 1b), a column this database does not have until 014 is applied below. The same seal, written by hand.

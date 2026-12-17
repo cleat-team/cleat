@@ -69,6 +69,9 @@ func TestMSSQLSortableStateUpgrade(t *testing.T) {
 			t.Fatalf("stored keys = %v, want %v: %v", keys, want, err)
 		}
 	}
+	// The current upsert also uses the independent memory column. Keep the
+	// sortable-state migration pending while exercising its legacy SQL arm.
+	replayWorkflowMaxMemoryDDL(t, db, migration.DialectMSSQL)
 	deployMSSQLState(t, store, 1, nil)
 	verifyKeys(nil)
 	checkGate()
