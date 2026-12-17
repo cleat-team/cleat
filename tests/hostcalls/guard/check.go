@@ -67,6 +67,7 @@ func CheckTree(t Tree) []string {
 			}
 		}
 	}
+	index := v.checkCallTable(t)
 	if len(t.Cases) != 0 {
 		codes, err := loadCodes(t)
 		if err != nil {
@@ -74,7 +75,17 @@ func CheckTree(t Tree) []string {
 		}
 		for path, file := range t.Cases {
 			var found violations
-			found.checkCaseFile(t, file, codes)
+			row, ok := index.names[file.Call]
+			switch {
+			case !ok:
+				found.add("%s: case file has no call-table row", file.Call)
+			case row.Class != file.Class:
+				found.add("%s: case class %s disagrees with call-table class %s", file.Call, file.Class, row.Class)
+			}
+			if path != casePath(file.Call) || row.Cases != "required" {
+				found.add("%s: case file requires a required row and canonical path %s", file.Call, casePath(file.Call))
+			}
+			found.checkCaseFile(t, file, codes, row, index)
 			for _, msg := range found {
 				v.add("%s: %s", path, msg)
 			}

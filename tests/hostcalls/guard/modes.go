@@ -55,6 +55,11 @@ func stepPaths(steps []Step, prefix string, paths map[string]bool) {
 func (v *violations) checkCase(label string, c Case, required map[string]bool, credited map[string]bool) {
 	paths := make(map[string]bool)
 	stepPaths(c.Steps, "", paths)
+	replayPaths := paths
+	if c.Replay != nil && c.Replay.Steps != nil {
+		replayPaths = make(map[string]bool)
+		stepPaths(c.Replay.Steps, "", replayPaths)
+	}
 	modes := make(map[Mode]ModeRule)
 	for _, credit := range c.Credits {
 		if !required[credit.Outcome] {
@@ -71,6 +76,9 @@ func (v *violations) checkCase(label string, c Case, required map[string]bool, c
 		}
 		for _, rule := range rules {
 			modes[rule.Mode] = rule
+			if rule.Mode == "replay" && !replayPaths[credit.Step] {
+				v.add("%s: credit %s names unknown replay step %q", label, credit.Outcome, credit.Step)
+			}
 			if (rule.Block == "replay" && c.Replay == nil) || (rule.Block == "wake" && c.Wake == nil) {
 				v.add("%s: credit %s needs mode %s, which needs a %s block", label, credit.Outcome, rule.Mode, rule.Block)
 			}
@@ -93,7 +101,11 @@ func (v *violations) checkCase(label string, c Case, required map[string]bool, c
 			}
 			trace.Sequence = fresh.Sequence
 		}
-		v.checkTrace(label+" "+string(mode), paths, trace)
+		modePaths := paths
+		if mode == "replay" {
+			modePaths = replayPaths
+		}
+		v.checkTrace(label+" "+string(mode), modePaths, trace)
 	}
 }
 

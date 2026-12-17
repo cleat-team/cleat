@@ -33,6 +33,9 @@ func assertViolations(t *testing.T, got []string, want ...string) {
 	if len(want) == 0 && len(got) != 0 {
 		t.Fatalf("clean control: %v", got)
 	}
+	if len(want) == 0 {
+		t.Log("clean control: no violations")
+	}
 	for _, fragment := range want {
 		index := slices.IndexFunc(got, func(msg string) bool { return strings.Contains(msg, fragment) })
 		if index < 0 {
@@ -79,6 +82,9 @@ func TestInventoryControls(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					tree := treeFor(t, milestone)
 					assertViolations(t, CheckTree(tree))
+					if tc.name == "covered with no O" {
+						requiredCase(t, &tree, "durable-version")
+					}
 					tc.edit(&tree)
 					assertViolations(t, CheckTree(tree), tc.want...)
 				})
@@ -120,7 +126,11 @@ func TestInventoryControls(t *testing.T) {
 func cleanCase() CaseFile {
 	f := CaseFile{
 		Call: "durable-await-signals", Class: "K2", NA: make(map[string]string), Codes: make(map[string]CodeDecision),
-		Cases: []Case{{ID: "await-signals/control"}},
+		Requires: []string{"D0.refused"},
+		Cases: []Case{{ID: "await-signals/control"}, {
+			ID: "await-signals/d0", Scaffold: "defer", Steps: []Step{{Op: "await_signals"}},
+			Credits: []Credit{{Outcome: "D0.refused", Step: "x"}},
+		}},
 	}
 	for _, id := range strings.Fields("S.value U.wait D1.stop D1.wake D2.continue R.recorded R.wake L.timeout.neg L.timeout.zero L.timeout.max L.timeout.wrap N.no-store V.names V.timeout-ms") {
 		f.NA[id] = "fixture reason for this outcome"
@@ -153,7 +163,12 @@ func TestCaseControls(t *testing.T) {
 			tree.tracked["engine/s0_control.go"] = true
 			check := func(t *testing.T, f CaseFile, want ...string) {
 				t.Helper()
-				tree.Cases["await-signals.json"] = f
+				for i := range tree.Calls.Calls {
+					if tree.Calls.Calls[i].Call == f.Call {
+						tree.Calls.Calls[i].Cases = "required"
+					}
+				}
+				tree.Cases[casePath(f.Call)] = f
 				assertViolations(t, CheckTree(tree), want...)
 			}
 			for _, tc := range []struct {
