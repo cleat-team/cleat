@@ -154,6 +154,27 @@ func TestWorkflowGuestLinearMemoryHistogram(t *testing.T) {
 		assertGuestMemoryHistogram(t, m, 1, beforeWait+7*wasmPageSize)
 	})
 
+	t.Run("trap_registered_defer", func(t *testing.T) {
+		ctx, m := observe(t)
+		module := guestMemoryMetadata(t, mustWat2Wasm(t, `(module
+		  (import "env" "cleat_sleep" (func $sleep (param i64) (result i64)))
+		  (import "env" "cleat_call" (func $step (param i32 i32 i32 i32 i32 i32 i32 i32) (result i64)))
+		  (import "env" "cleat_defer" (func $defer (param i32 i32 i32 i32) (result i64)))
+		  (memory (export "memory") 1)
+		  (data (i32.const 1024) "svc")
+		  (func $grow (param $pages i32)
+		    (if (i32.eq (memory.grow (local.get $pages)) (i32.const -1)) (then unreachable)))
+		  (func (export "run") (param i32 i32 i32 i32) (result i64)
+		    (call $grow (i32.const 2))
+		    (drop (call $defer (i32.const 1024) (i32.const 3) (i32.const 2048) (i32.const 32)))
+		    unreachable))`))
+		_, _, suspended, _, _, err := newEngine().Execute(ctx, module, "run", input)
+		if err == nil || !strings.Contains(err.Error(), "unreachable") || suspended != nil {
+			t.Fatalf("expected guest trap: suspended=%v err=%v", suspended, err)
+		}
+		assertGuestMemoryHistogram(t, m, 1, beforeWait)
+	})
+
 	t.Run("suspend_replay", func(t *testing.T) {
 		ctx, m := observe(t)
 		module := guestMemoryModule(t, guestMemoryWait, "")
