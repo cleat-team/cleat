@@ -317,6 +317,8 @@ type WorkflowDef struct {
 	// endpoint-set cap would stay, silently mis-tuning the version it was not
 	// chosen for. See cleat#889.
 	MaxHistoryLength int `json:"max_history_length,omitempty"`
+	// MaxMemoryMB is the requested guest memory limit in MiB. Zero selects the operator default.
+	MaxMemoryMB int `json:"-"`
 	// ReplaceUnderOpenRuns lets DeployWorkflowDef replace the WASM of a
 	// (tenant, name, version) whose bytes differ while runs of that version are
 	// still open. Off by default, and deliberately: a run replays its history under
@@ -848,8 +850,7 @@ type WorkflowFilter struct {
 	InputContains string
 	// ResultContains is the counterpart to InputContains for the result
 	// payload. Both are UNINDEXED on every dialect and deliberately so: a
-	// trigram index over serialized JSON amplifies every write, which
-	// migrations/postgres/033 records rejecting for that reason. They are
+	// trigram index over serialized JSON amplifies every write. They are
 	// separate parameters so that the cost is chosen rather than inherited --
 	// Search used to include both and made every search pay for them.
 	ResultContains string

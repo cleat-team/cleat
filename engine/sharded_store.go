@@ -1430,6 +1430,20 @@ func (s *ShardedStore) GetDueSchedules(ctx context.Context) ([]Schedule, error) 
 	return all, nil
 }
 
+// LoadWorkflowMaxMemoryMB reads only the designated definition shard. A
+// partially replicated deploy can leave an older request on another shard.
+func (s *ShardedStore) LoadWorkflowMaxMemoryMB(ctx context.Context, defName string, defVersion int) (int, error) {
+	shard := s.getShard(defName)
+	if shard == nil {
+		return 0, fmt.Errorf("load workflow memory limit: no designated shard for %q", defName)
+	}
+	reader, ok := shard.Store.(WorkflowMemoryLimitReader)
+	if !ok {
+		return 0, fmt.Errorf("load workflow memory limit: designated shard for %q has no memory limit reader", defName)
+	}
+	return reader.LoadWorkflowMaxMemoryMB(ctx, defName, defVersion)
+}
+
 // LoadWorkflowConfig tries the designated shard first, then the rest (defs are replicated; see LoadWASM).
 func (s *ShardedStore) LoadWorkflowConfig(ctx context.Context, defName string, defVersion int) (int, error) {
 	var lastErr error

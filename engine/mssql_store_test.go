@@ -798,7 +798,7 @@ func TestMSSQLStore_GetWorkflowDef_Success(t *testing.T) {
 	pluginDepsJSON := []byte(`{"plugin1":"v1.0"}`)
 	db := newMockDBForPostgres(t, []mockRowsResult{
 		{match: "FROM workflow_defs", data: [][]driver.Value{
-			{"test-wf", int64(3), wasmBytes, nil, int64(2), int64(1), pluginDepsJSON, createdAt, nil, false, nil, false, "auth", "default"}, // nil: library
+			{"test-wf", int64(3), wasmBytes, nil, int64(2), int64(1), pluginDepsJSON, createdAt, nil, false, nil, false, "auth", "default", int64(0)}, // nil: library
 		}},
 	}, nil)
 	defer db.Close()
@@ -838,7 +838,7 @@ func TestMSSQLStore_GetWorkflowDef_NilPluginDeps(t *testing.T) {
 	createdAt := time.Now().UTC().Truncate(time.Microsecond)
 	db := newMockDBForPostgres(t, []mockRowsResult{
 		{match: "FROM workflow_defs", data: [][]driver.Value{
-			{"test-wf", int64(1), []byte("wasm"), nil, int64(1), int64(0), nil, createdAt, nil, false, nil, false, "auth", "default"}, // nil: library
+			{"test-wf", int64(1), []byte("wasm"), nil, int64(1), int64(0), nil, createdAt, nil, false, nil, false, "auth", "default", int64(0)}, // nil: library
 		}},
 	}, nil)
 	defer db.Close()

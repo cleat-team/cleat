@@ -130,6 +130,30 @@ func (s *MSSQLStore) ListVersions(ctx context.Context, defName string) ([]int, e
 	return versions, rows.Err()
 }
 
+// LoadWorkflowMaxMemoryMB implements WorkflowMemoryLimitReader.
+func (s *MSSQLStore) LoadWorkflowMaxMemoryMB(ctx context.Context, defName string, defVersion int) (int, error) {
+	tx, err := s.beginTxWithContext(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("load workflow memory limit: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	var maxMemoryMB int
+	err = tx.QueryRowContext(ctx, `
+		SELECT max_memory_mb FROM workflow_defs WHERE name = @p1 AND version = @p2 AND tenant_id = @p3
+	`, defName, defVersion, s.tenantID).Scan(&maxMemoryMB)
+	if err == sql.ErrNoRows {
+		return 0, err
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load workflow memory limit: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("load workflow memory limit: commit: %w", err)
+	}
+	return maxMemoryMB, nil
+}
+
 // LoadWorkflowConfig returns the max_history_length for a workflow definition.
 func (s *MSSQLStore) LoadWorkflowConfig(ctx context.Context, defName string, defVersion int) (int, error) {
 	// beginTxWithContext, not bare s.db -- cleat#2210, same reason as LoadWASM above.
@@ -525,18 +549,19 @@ func (s *MSSQLStore) deployWorkflowDefOnce(ctx context.Context, def *WorkflowDef
 			disabled_at = CASE WHEN @p16 = 1 THEN target.disabled_at ELSE @p7 END,
 			gc_eligible = CASE WHEN @p16 = 1 THEN target.gc_eligible ELSE @p10 END,
 			max_history_length = @p9,
+			max_memory_mb = @p17,
 			entry_point_schemas = @p11,
 			input_validation_disabled = CASE WHEN @p16 = 1 THEN target.input_validation_disabled ELSE @p12 END,
 			exposure = CASE WHEN @p16 = 1 THEN target.exposure ELSE @p13 END,
 			task_queue = COALESCE(@p15, target.task_queue)`
 	const insert = `
-		WHEN NOT MATCHED THEN INSERT (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, tenant_id, max_history_length, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue)
-		     VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14);`
-	const insertWithDeclaration = `
-		WHEN NOT MATCHED THEN INSERT (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, tenant_id, max_history_length, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, sortable_state_keys)
+		WHEN NOT MATCHED THEN INSERT (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, tenant_id, max_history_length, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb)
 		     VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14, @p17);`
+	const insertWithDeclaration = `
+		WHEN NOT MATCHED THEN INSERT (name, version, wasm_bytes, abi_version, min_version, plugin_deps, disabled_at, tenant_id, max_history_length, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb, sortable_state_keys)
+		     VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14, @p17, @p18);`
 	query := merge + insert
-	args := []any{def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, string(pluginDepsJSON), def.DisabledAt, s.tenantID, def.MaxHistoryLength, def.GCEligible, entryPointSchemasParam, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate, def.CarryForwardOnConflict}
+	args := []any{def.Name, def.Version, def.WASMBytes, def.ABIVersion, def.MinVersion, string(pluginDepsJSON), def.DisabledAt, s.tenantID, def.MaxHistoryLength, def.GCEligible, entryPointSchemasParam, def.InputValidationDisabled, def.Exposure.OrDefault(), queueInsert, queueUpdate, def.CarryForwardOnConflict, def.MaxMemoryMB}
 	if keys != nil {
 		query = merge + insertWithDeclaration
 		var declaration any
@@ -579,12 +604,12 @@ func (s *MSSQLStore) ListWorkflowDefs(ctx context.Context, name string) ([]Workf
 	var rows *sql.Rows
 	if name == "" {
 		rows, err = tx.QueryContext(ctx, `
-			SELECT name, version, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue
+			SELECT name, version, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb
 			FROM workflow_defs WHERE tenant_id = @p1 ORDER BY name, version DESC
 		`, s.tenantID)
 	} else {
 		rows, err = tx.QueryContext(ctx, `
-			SELECT name, version, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue
+			SELECT name, version, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb
 			FROM workflow_defs WHERE name = @p1 AND tenant_id = @p2 ORDER BY version DESC
 		`, name, s.tenantID)
 	}
@@ -600,7 +625,7 @@ func (s *MSSQLStore) ListWorkflowDefs(ctx context.Context, name string) ([]Workf
 		var entryPointSchemasRaw []byte
 		var createdAt time.Time
 		if err := rows.Scan(&def.Name, &def.Version, &def.ABIVersion, &def.MinVersion,
-			&pluginDepsRaw, &createdAt, &def.DisabledAt, &def.GCEligible, &entryPointSchemasRaw, &def.InputValidationDisabled, &def.Exposure, &def.TaskQueue); err != nil {
+			&pluginDepsRaw, &createdAt, &def.DisabledAt, &def.GCEligible, &entryPointSchemasRaw, &def.InputValidationDisabled, &def.Exposure, &def.TaskQueue, &def.MaxMemoryMB); err != nil {
 			return nil, fmt.Errorf("scan workflow def: %w", err)
 		}
 		def.CreatedAt = createdAt
@@ -632,10 +657,10 @@ func (s *MSSQLStore) GetWorkflowDef(ctx context.Context, name string, version in
 	var library sql.NullString
 	var createdAt time.Time
 	err = tx.QueryRowContext(ctx, `
-		SELECT name, version, wasm_bytes, library, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue
+		SELECT name, version, wasm_bytes, library, abi_version, min_version, plugin_deps, created_at, disabled_at, gc_eligible, entry_point_schemas, input_validation_disabled, exposure, task_queue, max_memory_mb
 		FROM workflow_defs WHERE name = @p1 AND version = @p2 AND tenant_id = @p3
 	`, name, version, s.tenantID).Scan(&def.Name, &def.Version, &wasmBytes, &library, &def.ABIVersion,
-		&def.MinVersion, &pluginDepsRaw, &createdAt, &def.DisabledAt, &def.GCEligible, &entryPointSchemasRaw, &def.InputValidationDisabled, &def.Exposure, &def.TaskQueue)
+		&def.MinVersion, &pluginDepsRaw, &createdAt, &def.DisabledAt, &def.GCEligible, &entryPointSchemasRaw, &def.InputValidationDisabled, &def.Exposure, &def.TaskQueue, &def.MaxMemoryMB)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

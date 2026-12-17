@@ -73,6 +73,9 @@ func TestMySQLSortableStateDeclaration(t *testing.T) {
 func TestMySQLSortableStateMigrationResume(t *testing.T) {
 	db, store, _ := mysqlChangeFeedDB(t, 28)
 	ctx := context.Background()
+	// The current upsert also uses the independent memory column. Keep the
+	// sortable-state migration pending while exercising its legacy SQL arm.
+	replayWorkflowMaxMemoryDDL(t, db, migration.DialectMySQL)
 	def := WorkflowDef{Name: "sort-pending", Version: 1, WASMBytes: []byte{1}}
 	if err := store.DeployWorkflowDef(ctx, &def); err != nil {
 		t.Fatalf("legacy upsert: %v", err)
