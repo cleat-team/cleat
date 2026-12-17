@@ -871,7 +871,8 @@ jobs:
           MSSQL_ID: ${{ job.services.mssql.id }}
         run: |
           staged=$(mktemp "$RUNNER_TEMP/mssql-deadlocks.XXXXXX")
-          trap 'rm -f "$staged"' EXIT
+          errlog=$(mktemp "$RUNNER_TEMP/mssql-deadlocks-err.XXXXXX")
+          trap 'rm -f "$staged" "$errlog"' EXIT
           # Query system_health as described in cleat#4385. The count comes
           # from the same SELECT that emitted the XML.
           # Expand the password only inside the service container.
@@ -880,7 +881,7 @@ jobs:
             export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
             exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa \
               -C -I -b -r 0 -w 65535 -y 0 -l 5 -t 20 -i /dev/stdin
-          ' > "$staged" 2>/dev/null <<'SQL'
+          ' > "$staged" 2>"$errlog" <<'SQL'
           SET NOCOUNT ON;
           SELECT CAST(xed.query('.') AS nvarchar(max)) AS deadlock_graph
           FROM (
@@ -906,8 +907,20 @@ jobs:
             echo "$marker"
             echo "captured=true" >> "$GITHUB_OUTPUT"
           else
-            # Client and server diagnostics may contain connection details.
-            echo "::warning::SQL Server deadlock capture command failed (exit $?)"
+            failed=$?
+            # Print only the first client stderr line, with credential-shaped values
+            # redacted and workflow-command characters escaped, so a failing capture
+            # names its cause without publishing connection details.
+            first=$(awk 'NF { print; exit }' "$errlog" | sed -E \
+              -e 's/(password|pwd|user|uid|login)[[:space:]]*=[^ ;,]*/\1=[redacted]/Ig')
+            first=${first//'%'/'%25'}
+            first=${first//$'\r'/'%0D'}
+            first=${first//$'\n'/'%0A'}
+            if [ -n "$first" ]; then
+              echo "::warning::SQL Server deadlock capture command failed (exit $failed): $first"
+            else
+              echo "::warning::SQL Server deadlock capture command failed (exit $failed)"
+            fi
           fi
 
       - name: Upload SQL Server deadlock graphs
