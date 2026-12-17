@@ -135,14 +135,16 @@ func applyShippedMigrations(t *testing.T, db *sql.DB) {
 	}
 }
 
-// READ: migrations 001/005 create these cluster-wide roles; the pg_dump
-// procedure in docs/operations/disaster-recovery.md does not recreate them.
+// A database-level pg_dump includes grants to these cluster-wide roles.
+// Provision the roles on the target before replaying the grants.
 func createRestoreRoles(t *testing.T, db *sql.DB) {
 	t.Helper()
 	restoreExec(t, db, `CREATE ROLE cleat_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
  CREATE ROLE cleat_dispatcher NOLOGIN BYPASSRLS;
  CREATE ROLE cleat_sweep NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
  CREATE ROLE cleat_library_publisher NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+ CREATE ROLE cleat_coverage_publisher NOLOGIN;
+ CREATE ROLE cleat_coverage_mark_writer NOLOGIN;
  CREATE ROLE cleat_tenant_00000000_0000_0000_0000_000000000000 LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;`)
 }
 func restoreExec(t *testing.T, db *sql.DB, q string, args ...any) {
