@@ -136,6 +136,56 @@ export function runCases(area: string, cases: Case[]): string[] {
   return out;
 }
 
+// ---- seeded families (plan rule P4) -----------------------------------------------------------------------------------------
+//
+// A block that computes a replacement value (an F-post block) rests on a generated family: at least 2,000 inputs drawn over the
+// whole class its predicate accepts, each its own line `<area>/<name>#<nnnn>`, all of which must agree with Node. The inputs come
+// from a linear congruential generator in integer `Math.imul` arithmetic and doubles assembled through a DataView from generated
+// bits, never from parsing a decimal string, so they are bit-identical in the guest and in Node. The generator is seeded per family
+// and the inputs are made eagerly, in index order, before any member runs: a member that throws cannot move the next one.
+const imul = Math.imul;
+const mathFloor = Math.floor;
+
+export type Rng = {
+  u32(): number; // a uniform unsigned 32-bit integer
+  int(n: number): number; // a uniform integer in [0, n), for 0 < n <= 2**31
+  pick<T>(xs: readonly T[]): T;
+  f64bits(): number; // a double assembled from two u32 halves: any bit pattern, including NaN, infinities and subnormals
+};
+
+export function rng(seed: number): Rng {
+  let s = seed >>> 0;
+  // Numerical Recipes' LCG; the HIGH bits are used, since the low bits of a power-of-two-modulus LCG have short periods.
+  const u32 = (): number => { s = (imul(s, 1664525) + 1013904223) >>> 0; return s; };
+  const dv = new DV(new ArrayBuffer(8));
+  return {
+    u32,
+    int: (n: number) => mathFloor((u32() / 4294967296) * n),
+    pick: <T>(xs: readonly T[]): T => xs[mathFloor((u32() / 4294967296) * xs.length)],
+    f64bits: () => { dv.setUint32(0, u32()); dv.setUint32(4, u32()); return dv.getFloat64(0); },
+  };
+}
+
+// A family: `count` members named `<name>#<nnnn>`, member i built by make(rng, i) into the function that runs it.
+export type Seeded = { name: string; seed: number; count: number; make: (r: Rng, i: number) => () => unknown; dep?: Case["dep"] };
+
+function pad4(i: number): string {
+  return (i < 10 ? "000" : i < 100 ? "00" : i < 1000 ? "0" : "") + toStr(i);
+}
+
+export function runSeeded(area: string, families: Seeded[]): string[] {
+  const out: string[] = [];
+  for (const f of families) {
+    if (f.count < 1 || f.count > 10000) throw new Error("seeded family " + f.name + ": count must be 1..10000 (the label has four digits)");
+    const r = rng(f.seed);
+    const cases: Case[] = [];
+    for (let i = 0; i < f.count; i++) cases.push({ name: f.name + "#" + pad4(i), run: f.make(r, i), dep: f.dep });
+    const lines = runCases(area, cases);
+    for (let i = 0; i < lines.length; i++) out.push(lines[i]);
+  }
+  return out;
+}
+
 export function emit(lines: string[]): void {
   __cleat_result(jsonStringify(lines));
 }

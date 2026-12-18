@@ -1,4 +1,4 @@
-import type { Case } from "./lib";
+import type { Case, Seeded } from "./lib";
 
 const G: any = globalThis;
 const d1 = () => new Date(Date.UTC(2024, 0, 2, 3, 4, 5, 6));
@@ -47,5 +47,23 @@ export const core: Case[] = [
   { name: "string/toLocaleLowerCase('tr') on I", run: () => "I".toLocaleLowerCase("tr"), dep: "icu" },
   // The use of Intl (a typeof probe is guest-only, sweepPresence()).
   { name: "intl/Intl.NumberFormat use", run: () => new G["Intl"].NumberFormat("en-US").format(1234.5), dep: "icu" },
+  // The regions below are reserved, one pair per block that adds rows here (the rows of its fix, its controls and its loud cases).
+  // Each child edits only its own, so two of them never touch the same lines. A region is plain case literals.
+  // <region fix-number-locale>
+  // </region fix-number-locale>
+  // <region fix-date-locale>
+  // </region fix-date-locale>
+  // <region fix-compare>
+  // </region fix-compare>
 ];
 export const more: Case[] = [];
+
+// The seeded families of those blocks (plan rule P4), in the same delimited form.
+export const seeded: Seeded[] = [
+  // <seeded fix-number-locale>
+  // </seeded fix-number-locale>
+  // <seeded fix-date-locale>
+  // </seeded fix-date-locale>
+  // <seeded fix-compare>
+  // </seeded fix-compare>
+];

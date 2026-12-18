@@ -91,6 +91,22 @@ export const core: Case[] = [
     },
   },
   // <region fix-date-suffix>
+  {
+    name: "tamper/fix-date-suffix",
+    run: () => {
+      const d = new Date(Date.UTC(2024, 0, 2, 3, 4, 5));
+      const restore = tamperBegin();
+      try {
+        tamper("Reflect.apply");
+        tamper("Function.prototype.call");
+        tamper("Function.prototype.apply");
+        tamper("String.prototype.concat");
+        tamper("String.prototype.slice");
+        tamper("Object.is");
+        return d.toString();
+      } finally { restore(); }
+    },
+  },
   // </region fix-date-suffix>
   // <region fix-number-locale>
   // </region fix-number-locale>

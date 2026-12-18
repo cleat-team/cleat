@@ -206,7 +206,7 @@ func TestTSScrubListCoversEveryBuildControlBuildShReads(t *testing.T) {
 		scrubbed[v] = true
 	}
 	for _, v := range []string{"OUT_NAME", "JAVY_DETERMINISTIC", "SOURCEMAP", "NAN_POLICY", "SUSPEND_MODE", "RESULT_CANONICAL",
-		"PLUGIN", "CLEAT_SHIMS_OFF", "CLEAT_FAULT"} {
+		"PLUGIN", "CLEAT_SHIMS_OFF", "CLEAT_FAULT", "CLEAT_TS_BUILTINS_OFF"} {
 		if !scrubbed[v] {
 			t.Errorf("%s changes the module and is not in tsScrubbedEnv", v)
 		}
