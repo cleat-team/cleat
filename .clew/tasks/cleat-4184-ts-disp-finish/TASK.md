@@ -1,1 +1,1 @@
-Integrate: remove the sweepwip tag, run the full sweep under Node 24 and Node 26, record every pin, write docs, tiers, skip-ledger, changelog and CI wiring, run the guards and all consumers of build.sh.
+Integrate: remove the sweepwip tag, run the full sweep under Node 24 and 26, verify every block's entries and pins, add version-split pins and the V entry, write docs, tiers, skip-ledger decision, changelog and CI wiring, run guards and all consumers of build.sh.

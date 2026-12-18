@@ -1,1 +1,1 @@
-Date#toLocaleString/DateString/TimeString F-post default-shape fix plus loud throws, and the kit for the foundation's fix-date-suffix block.
+Date#toLocaleString/DateString/TimeString: F-post default shape plus the owner-decision throws in block fix-date-locale, with its full kit and own sweepAccepted pins.

@@ -1,1 +1,1 @@
-Number#toLocaleString: F-post fix for the default shape plus loud throws, in the fix-number-locale section, with the block's full kit.
+Number#toLocaleString: F-post default shape plus the owner-decision throws in block fix-number-locale, with its full kit and own sweepAccepted pins.

@@ -1,1 +1,1 @@
-String#localeCompare ASCII F-post fix, loud throws for non-ASCII collation/options/non-default locales and toLocaleUpper/LowerCase non-default locales, and the `new RegExp` v-set-operation throw with the V exception.
+String#localeCompare ASCII F-post plus throws, toLocaleUpper/LowerCase throws (block fix-compare), and loud-regex, the `new RegExp` v-set-operation wrapper over installConstruct, with the V-exception text; full kits and own pins.
