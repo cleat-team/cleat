@@ -254,7 +254,7 @@ func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args jso
 	if block.Signal {
 		in.Signals = NewSignalStore()
 		for _, d := range block.Signals.Deliveries {
-			in.Signals.Seed(d.Name, d.Payload)
+			in.Signals.Deliver(d.Name, d.Payload)
 		}
 		if block.Signals.Cancel != "" {
 			in.Signals.SeedCancel(block.Signals.Cancel)
@@ -263,7 +263,7 @@ func (e *Env) fixture(ctx context.Context, caseID string, h guard.Host, args jso
 	if block.Update {
 		in.Updates = NewUpdateStore()
 		for _, u := range block.Script.Updates {
-			in.Updates.Seed(u.RequestID, u.Name, u.Payload)
+			in.Updates.Enqueue(u.RequestID, u.Name, u.Payload)
 		}
 	}
 	seeds, err := ParseSeeds(h.SeedValues)

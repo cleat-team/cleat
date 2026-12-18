@@ -527,9 +527,9 @@ func TestPollNotFound(t *testing.T) {
 		t.Errorf("nothing pending anywhere: %v", got)
 	}
 	signals, updates := NewSignalStore(), NewUpdateStore()
-	signals.Seed("a", `{"x":1}`)
+	signals.Deliver("a", `{"x":1}`)
 	signals.SeedCancel("stop")
-	updates.Seed("r1", "u", `{}`)
+	updates.Enqueue("r1", "u", `{}`)
 	if got := kinds(Input{Signals: signals, Updates: updates}); !slices.Equal(got, []guard.OutcomeKind{guard.OK, guard.OK, guard.OK}) {
 		t.Errorf("everything pending: %v", got)
 	}
@@ -541,8 +541,8 @@ func TestSignalStoreFake(t *testing.T) {
 	log := &AccessLog{}
 	s := NewSignalStore()
 	s.Log = log
-	s.Seed("a", "p1")
-	s.Seed("a", "p2")
+	s.Deliver("a", "p1")
+	s.Deliver("a", "p2")
 	for i := 0; i < 2; i++ {
 		d, found, err := s.PollSignal(ctx, "w", "a")
 		if err != nil || !found || d.Payload != "p1" {

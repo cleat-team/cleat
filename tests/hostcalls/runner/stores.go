@@ -32,8 +32,8 @@ func (s *SignalStore) note(op, key string) {
 	}
 }
 
-// Seed queues a delivery the runner made before the run. It is not logged as a guest write.
-func (s *SignalStore) Seed(name, payload string) {
+// Deliver queues a delivery the runner made before the run. It is not logged as a guest write.
+func (s *SignalStore) Deliver(name, payload string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextID++
@@ -112,8 +112,8 @@ func (s *UpdateStore) note(op, key string) {
 	}
 }
 
-// Seed queues a pending request the runner made before the run.
-func (s *UpdateStore) Seed(requestID, name, payload string) {
+// Enqueue queues a pending request the runner made before the run.
+func (s *UpdateStore) Enqueue(requestID, name, payload string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, engine.UpdateRequestInfo{RequestID: requestID, UpdateName: name, Payload: payload, Status: "pending"})
