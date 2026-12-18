@@ -268,6 +268,13 @@ func CheckPatterns(t Tree) []string {
 	var v violations
 	index := callIndex(t)
 	for name, sdk := range t.Inventory.SDKs {
+		for op, elements := range sdk.Ambient.InStep {
+			for _, e := range elements {
+				if _, err := ResolveRole(t, e.Op, sdk.ABI); err != nil {
+					v.add("SDK %s in-step pattern for %s: %v", name, op, err)
+				}
+			}
+		}
 		for op, text := range sdk.Ambient.Pattern {
 			if p := parsePattern(text); !p.marked {
 				v.add("the pattern for %s/%s repeats its target without re-entry markers: %q", name, op, text)
@@ -279,6 +286,18 @@ func CheckPatterns(t Tree) []string {
 				continue
 			}
 			for _, c := range file.Cases {
+				for mode, trace := range c.Want.Trace {
+					for _, abi := range abis {
+						if row.Identities.name(abi) == "" {
+							continue
+						}
+						if _, errs := ResolveSequence(t, abi, trace.Sequence); len(errs) != 0 {
+							for _, e := range errs {
+								v.add("%s case %s (%s): on %s, %s", file.Call, c.ID, mode, abi, e)
+							}
+						}
+					}
+				}
 				ops := make(map[string]string)
 				walkSteps(c.Steps, "", func(p string, s Step) { ops[p] = s.Op })
 				for mode, trace := range c.Want.Trace {

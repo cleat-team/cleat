@@ -396,3 +396,21 @@ func diffs(msg string) []string {
 	}
 	return []string{msg}
 }
+
+// A case or a pattern written with a raw identity where a role belongs, or with a role an ABI cannot resolve, is a guard error before any run.
+func TestRolesAreCheckedBeforeAnyRun(t *testing.T) {
+	tree := treeFor(t, InventoryMilestone)
+	f := requiredCase(t, &tree, "durable-call")
+	c := scriptCase("call/secondary", "S.value", "service", "call")
+	c.Want.Trace["fresh"] = Trace{Sequence: []string{"open 1", "1 call/wit:durable-poll-update", "close 1", "end completed"}, Omitted: []string{"0"}}
+	f.Cases = append(f.Cases, c)
+	tree.Cases[casePath(f.Call)] = f
+	assertViolations(t, CheckPatterns(tree), `names a raw identity, not a role`)
+	f.Cases[1].Want.Trace["fresh"] = Trace{Sequence: []string{"open 1", "1 call/@cleat-call-no-such-row", "close 1", "end completed"}, Omitted: []string{"0"}}
+	tree.Cases[casePath(f.Call)] = f
+	assertViolations(t, CheckPatterns(tree), "role @cleat-call-no-such-row names no call-table row")
+	sdk := tree.Inventory.SDKs["python"]
+	sdk.Ambient.InStep = map[string][]AmbientDispatch{"call": {{Op: "@cleat_json_parse", Reason: "a core-only row named by a component leg's pattern"}}}
+	tree.Inventory.SDKs["python"] = sdk
+	assertViolations(t, CheckPatterns(tree), "SDK python in-step pattern for call: role @cleat_json_parse names a row with no identity on component")
+}
