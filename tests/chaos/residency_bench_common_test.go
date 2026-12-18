@@ -214,7 +214,6 @@ type benchCtx struct {
 	cfg     benchConfig
 	tag     string
 	client  *http.Client
-	guest   string
 	dialect string
 	kp      benchKP // the cell's known-positive, measured once before the arms
 }
@@ -542,8 +541,8 @@ func (c *benchCtx) rowTimer(cell string, d time.Duration, wantPath string, trial
 func (c *benchCtx) rowQueries(waits int) *benchSample {
 	s := c.newSample("queries", "store cost per wake (8 s wait, signalled)")
 	kp := c.kp
-	if kp.Why != "" {
-		s.Unmeasured = "the queries counter's known-positive: " + kp.Why
+	if !kp.Readable {
+		s.Unmeasured = "the queries counter's known-positive did not pass: " + kp.Why
 		return c.finish(s)
 	}
 	read := func() (float64, bool) {
@@ -649,12 +648,19 @@ func (c *benchCtx) rowQueries(waits int) *benchSample {
 	q.PerWake = medianFloat(corrected)
 	q.Net = medianFloat(net)
 	s.Extra = q.extra()
-	if legacy, _ := c.store.predecessor(q); legacy != nil {
+	// The dialect rows have no earlier row; the PostgreSQL one does, and its per-run-cycle figures are published beside the per-wake figure
+	// with the text that says they are a different quantity. A text nobody prints is a warning that reaches the raw file only.
+	legacyText := ""
+	if legacy, text := c.store.predecessor(q); legacy != nil {
 		for k, v := range legacy {
 			s.Extra[k] = v
 		}
+		legacyText = text
 	}
 	s.Summary = counterSummary(q, idle)
+	if legacyText != "" {
+		s.Summary += " | " + legacyText
+	}
 	switch {
 	case len(q.Cycles) == 0:
 		s.Unmeasured = "no wake cycle completed inside the stretch, so there is no per-wake figure"

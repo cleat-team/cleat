@@ -261,7 +261,7 @@ func TestBenchResidencyLatencyOnPostgres(t *testing.T) {
 			w := startWorker(t, env.bin, queue, env.svc.srv.URL, append([]string{"--api-addr", addr, "--poll", cfg.Poll}, arm.flags...)...)
 			benchAwaitAPI(t, addr)
 			c := &benchCtx{t: t, svc: env.svc, store: store, addr: addr, key: benchAPIKey(t, env.bin), queue: queue, arm: arm, rep: rep, cfg: cfg, tag: tag,
-				client: &http.Client{Timeout: 30 * time.Second}, guest: guestLanguage(), dialect: "postgres", kp: kp}
+				client: &http.Client{Timeout: 30 * time.Second}, dialect: "postgres", kp: kp}
 			results = append(results, c.rows()...)
 			w.kill()
 		}

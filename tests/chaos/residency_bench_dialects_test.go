@@ -168,7 +168,7 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 			launched = true
 			benchAwaitAPI(t, addr)
 			c := &benchCtx{t: t, svc: svc, store: store, addr: addr, key: key, arm: arm, rep: rep, cfg: cfg, tag: tag,
-				client: &http.Client{Timeout: 30 * time.Second}, guest: guestLanguage(), dialect: d.name, kp: kp}
+				client: &http.Client{Timeout: 30 * time.Second}, dialect: d.name, kp: kp}
 			if key == "" {
 				// The key is minted after the first start, because the mint needs the migrated schema and the default tenant row; the definition is
 				// posted once too, since the database (and so the definition row) outlives every arm of the cell.
