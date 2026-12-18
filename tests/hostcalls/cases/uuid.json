@@ -1,0 +1,176 @@
+{
+  "call": "uuid",
+  "class": "K3",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "D3.answers"
+  ],
+  "na": {
+    "V.seed": "n/a: any string is a valid seed; the value is derived from it, never refused"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the ordinary answer of a read, not a failure it can report"
+    },
+    "1": {
+      "na": "n/a: a read of local state or a store has no timeout that could produce code 1"
+    },
+    "2": {
+      "na": "n/a: a read asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {
+      "na": "n/a: a missing object is answered as a value (not found, running, empty), not as code 3"
+    },
+    "4": {
+      "na": "n/a: a read takes no request body the host could refuse as invalid (code 4 is a call's)"
+    },
+    "5": {
+      "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
+    },
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+    },
+    "7": {
+      "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
+    },
+    "8": {
+      "na": "n/a: the output write cannot fail for an answer this short; the K1 cases exercise code 8"
+    }
+  },
+  "cases": [
+    {
+      "id": "uuid/same-seed-same-value",
+      "why": "UUID is deterministic from the workflow id and the seed (python-sdk/wit/cleat.wit:447-449, engine/lifecycle.go:432-445), so two calls with one seed answer one value and a replay answers it again; it cannot state the value, so it states a shape and the equality",
+      "steps": [
+        {
+          "op": "uuid",
+          "args": {
+            "seed": "s"
+          }
+        },
+        {
+          "op": "uuid",
+          "args": {
+            "seed": "t"
+          }
+        },
+        {
+          "op": "uuid",
+          "args": {
+            "seed": "s"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "S.value",
+          "step": "1"
+        },
+        {
+          "outcome": "S.value",
+          "step": "2"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "shape": "uuid",
+            "equal_across": [
+              "fresh",
+              "replay"
+            ]
+          },
+          {
+            "kind": "ok",
+            "shape": "uuid"
+          },
+          {
+            "kind": "ok",
+            "shape": "uuid",
+            "equal_across_steps": [
+              0
+            ]
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 uuid",
+              "close 0",
+              "open 1",
+              "1 uuid",
+              "close 1",
+              "open 2",
+              "2 uuid",
+              "close 2",
+              "open 3",
+              "3 service",
+              "close 3",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "uuid/answered-in-a-defer-segment",
+      "why": "a read that starts nothing is not refused in a defer segment (ABI.md:67)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "uuid",
+          "args": {
+            "seed": "s"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

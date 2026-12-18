@@ -10,18 +10,6 @@ import (
 	"github.com/cleat-team/cleat/tests/hostcalls/guard"
 )
 
-// LogAccesses reads the `log` boundary from the raw trace: a durable-log dispatch with no bracket marker. The log has no store to hook, and a
-// bracket carrier is the runner's own, so it is not an access.
-func LogAccesses(raw []guard.Dispatch) []Access {
-	var out []Access
-	for _, d := range raw {
-		if d.Kind == "dispatch" && d.Bracket == "" && (d.Identity == "core:cleat_log" || d.Identity == "wit:durable-log") {
-			out = append(out, Access{"log", "write", fmt.Sprint(d.Seq)})
-		}
-	}
-	return out
-}
-
 // Unnamed checks the boundaries a case did not name. A boundary named in the case's effects (the prefix of each key, before its first dot) may be
 // touched; any other must have no accesses at all, so a call that writes somewhere unexpected is a named difference.
 func Unnamed(accesses []Access, named guard.Effects) []string {

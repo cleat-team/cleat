@@ -1,0 +1,143 @@
+{
+  "call": "side-effect-recorded",
+  "class": "K3",
+  "requires": [
+    "S.value",
+    "R.recorded",
+    "D0.refused"
+  ],
+  "na": {},
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the ordinary answer of a read, not a failure it can report"
+    },
+    "1": {
+      "na": "n/a: a read of local state or a store has no timeout that could produce code 1"
+    },
+    "2": {
+      "na": "n/a: a read asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {
+      "na": "n/a: a missing object is answered as a value (not found, running, empty), not as code 3"
+    },
+    "4": {
+      "na": "n/a: a read takes no request body the host could refuse as invalid (code 4 is a call's)"
+    },
+    "5": {
+      "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
+    },
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+    },
+    "7": {
+      "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
+    },
+    "8": {
+      "na": "n/a: the output write cannot fail for an answer this short; the K1 cases exercise code 8"
+    }
+  },
+  "cases": [
+    {
+      "id": "side-effect-recorded/lookup-then-write",
+      "why": "the lookup answers 'not recorded' (code 2, engine/lifecycle.go:539-550) on a fresh run, the closure's value is then written by cleat_side_effect inside the same step, and a replay answers the lookup from the history and writes nothing (cleat#4113)",
+      "steps": [
+        {
+          "op": "side_effect_recorded",
+          "args": {
+            "value": "v"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.recorded",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": "v"
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 side_effect_recorded code=2",
+              "0 side_effect_recorded/@side-effect",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": [
+              "open 0",
+              "0 side_effect_recorded",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "recorded",
+        "effects": {
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "side-effect-recorded/refused-in-a-defer-segment",
+      "why": "the lookup is an effect step with no Refuse, so the dispatcher's default refuses it in a defer segment (engine/step_dispatcher.go:645)",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "side_effect_recorded",
+          "args": {
+            "value": "v"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D0.refused",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

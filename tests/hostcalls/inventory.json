@@ -479,7 +479,19 @@
       },
       "ambient": {
         "outside": {
-          "core:cleat_defer_phase": "the generated Go defer table calls this import around a drain (wasm/hostfunctions_completeness_test.go)"
+          "core:cleat_defer_phase": "the generated Go defer table calls this import around a drain (wasm/hostfunctions_completeness_test.go)",
+          "core:clock_time_get": "the Go runtime reads the clock for its scheduler and timers, through WASI (engine/wasmtime_wasi_determinism.go), between and inside the guest's own steps; it is the runtime's, not a binding's",
+          "core:random_get": "the Go runtime seeds its map hashing and scheduler from WASI random_get at start (engine/wasmtime_wasi_determinism.go), before the first step",
+          "core:cleat_poll_work": "the generated Go entry wrapper polls for work before the entry runs (wasm/generator.go), outside every step",
+          "core:cleat_complete": "the generated Go entry wrapper reports completion after the entry returns (wasm/generator.go), outside every step"
+        },
+        "in_step": {
+          "side_effect_recorded": [
+            {
+              "op": "@side-effect",
+              "reason": "HostCallsImpl.SideEffect asks cleat_side_effect_recorded first and, on a fresh run, then writes the value with cleat_side_effect inside the same step (cleat/runtime.go SideEffect, cleat#4113)"
+            }
+          ]
         }
       }
     },

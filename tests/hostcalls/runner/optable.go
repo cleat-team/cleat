@@ -1,0 +1,129 @@
+//go:build cgo
+
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// OpRow is one op of one SDK's script guest: the public method its arm calls, spelled as the SDK spells it (section 5.2). CompositeOnly is set when the
+// op's own target is dispatched by a composite method, and names the adapter field that is composite-only: Go's `side_effect_recorded` op calls
+// `SideEffect`, which asks `SideEffectRecorded` first. Reason is at least 16 characters on a composite-only row; the guard's SDK schema has no method
+// field, so this table is the one place the method is recorded.
+type OpRow struct {
+	Op            string
+	Method        string
+	CompositeOnly string
+	Reason        string
+}
+
+// OpTable is keyed by SDK. Go, Python, Rust and Java are checked against their `<sdk>_surface()` in scripts/sdk-host-call-coverage.py; TypeScript and
+// C# are reported `n/a` by name, because that script does not measure them. S4 and S5 add rows here.
+var OpTable = map[string][]OpRow{
+	"go": {
+		{Op: "log", Method: "DurableLog"},
+		{Op: "now", Method: "Now"},
+		{Op: "random", Method: "Random"},
+		{Op: "version", Method: "Version"},
+		{Op: "min_version", Method: "MinVersion"},
+		{Op: "workflow_id", Method: "WorkflowID"},
+		{Op: "run_id", Method: "RunID"},
+		{Op: "get_scope", Method: "GetScope"},
+		{Op: "poll_cancellation", Method: "PollCancellation"},
+		{Op: "poll_signal", Method: "PollSignal"},
+		{Op: "poll_update", Method: "PollUpdate"},
+		{Op: "poll_child", Method: "PollChild"},
+		{Op: "side_effect_recorded", Method: "SideEffect", CompositeOnly: "SideEffectRecorded",
+			Reason: "HostCallsImpl.SideEffect asks SideEffectRecorded first (cleat#4113); the lookup is a field of the adapter and not a method a workflow calls"},
+		{Op: "call", Method: "DurableCall"},
+		{Op: "service", Method: "DurableCall"},
+		{Op: "defer", Method: "DurableDeferFunc"},
+	},
+}
+
+// NoArm is, per SDK, the ops that deliberately have no arm: the binding does not dispatch the host call, so an arm would be a fabricated `ok`
+// (section 3.4). Each is an op of a call-table row and is declared in the SDK's `expected_unsupported`; a step with such an op reports `unsupported`.
+var NoArm = map[string][]string{
+	"go": {"uuid", "json_parse", "json_stringify", "interrupt_requested"},
+}
+
+// Surface is what scripts/sdk-host-call-coverage.py computes: the method surface of each SDK it measures, and the Go adapter fields that are
+// composite-only (COMPOSITE_ONLY_ADAPTER_FIELDS).
+type Surface struct {
+	Methods   map[string][]string `json:"methods"`
+	Composite []string            `json:"composite"`
+}
+
+const surfaceProgram = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("sdk_host_call_coverage", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(json.dumps({
+    "methods": {name: sorted(entry[0]()) for name, entry in module.SDKS.items()},
+    "composite": sorted(module.COMPOSITE_ONLY_ADAPTER_FIELDS),
+}))
+`
+
+// LoadSurface imports scripts/sdk-host-call-coverage.py by path, as `python3 -I`, and returns its surfaces. An absent python3 or a script that does
+// not load is an error the caller reports as UNMEASURED or skips by name; it is never an empty surface.
+func LoadSurface(ctx context.Context, root string) (Surface, error) {
+	out, err := exec.CommandContext(ctx, "python3", "-I", "-c", surfaceProgram, filepath.Join(root, "scripts", "sdk-host-call-coverage.py")).Output()
+	if err != nil {
+		return Surface{}, fmt.Errorf("python3 -I scripts/sdk-host-call-coverage.py: %w", err)
+	}
+	var s Surface
+	if err := json.Unmarshal(out, &s); err != nil {
+		return Surface{}, fmt.Errorf("scripts/sdk-host-call-coverage.py printed %q: %w", strings.TrimSpace(string(out)), err)
+	}
+	if len(s.Methods["go"]) == 0 {
+		return Surface{}, fmt.Errorf("scripts/sdk-host-call-coverage.py computed an empty Go surface")
+	}
+	return s, nil
+}
+
+// CheckOpTable checks every op's method against the SDK's surface (section 6.6). Violations are by text.
+func CheckOpTable(table map[string][]OpRow, s Surface) []string {
+	var out []string
+	sdks := make([]string, 0, len(table))
+	for sdk := range table {
+		sdks = append(sdks, sdk)
+	}
+	slices.Sort(sdks)
+	for _, sdk := range sdks {
+		methods, measured := s.Methods[sdk]
+		if !measured {
+			out = append(out, fmt.Sprintf("n/a: %s is not measured by scripts/sdk-host-call-coverage.py", sdk))
+			continue
+		}
+		for _, row := range table[sdk] {
+			inSurface := slices.Contains(methods, row.Method)
+			switch {
+			case row.CompositeOnly != "":
+				if !slices.Contains(s.Composite, row.CompositeOnly) {
+					out = append(out, fmt.Sprintf("composite-only %s (%s, op %s) is not in COMPOSITE_ONLY_ADAPTER_FIELDS", row.CompositeOnly, sdk, row.Op))
+				}
+				if sdk != "go" {
+					out = append(out, fmt.Sprintf("composite-only applies only to an SDK whose surface subtracts that set (go), not %s (op %s)", sdk, row.Op))
+				}
+				if len(row.Reason) < 16 {
+					out = append(out, fmt.Sprintf("composite-only %s (%s, op %s) needs a reason of at least 16 characters", row.CompositeOnly, sdk, row.Op))
+				}
+				if !inSurface {
+					out = append(out, fmt.Sprintf("method %s (%s, op %s) is not in the surface scripts/sdk-host-call-coverage.py computes", row.Method, sdk, row.Op))
+				}
+			case !inSurface && slices.Contains(s.Composite, row.Method):
+				out = append(out, fmt.Sprintf("method %s (%s, op %s) is not in the surface; it is in COMPOSITE_ONLY_ADAPTER_FIELDS: declare composite-only and the composite method the arm calls", row.Method, sdk, row.Op))
+			case !inSurface:
+				out = append(out, fmt.Sprintf("method %s (%s, op %s) is not in the surface scripts/sdk-host-call-coverage.py computes", row.Method, sdk, row.Op))
+			}
+		}
+	}
+	return out
+}

@@ -1,0 +1,471 @@
+//go:build cgo
+
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cleat-team/cleat/tests/hostcalls/guard"
+)
+
+// cloneTree copies the maps a fixture edits, so a mutated tree never leaks into the next test. The copies are shallow below the first level: a test that
+// edits a case replaces the slice element with its own copy.
+func cloneTree(tree guard.Tree) guard.Tree {
+	out := tree
+	out.Cases = maps.Clone(tree.Cases)
+	out.Inventory = guard.Inventory{SDKs: maps.Clone(tree.Inventory.SDKs)}
+	out.Ledger = guard.Ledger{Entries: slices.Clone(tree.Ledger.Entries)}
+	return out
+}
+
+func legEnv(t *testing.T, tree guard.Tree) *Env {
+	t.Helper()
+	wasm, err := BuildGoGuest(context.Background())
+	if err != nil {
+		t.Fatalf("building the Go script guest: %v", err)
+	}
+	imports, err := ImportsOf(wasm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Env{Tree: tree, SDK: "go", Wasm: wasm, Imports: imports}
+}
+
+func caseOfFile(t *testing.T, tree guard.Tree, call, id string) (string, guard.CaseFile, int) {
+	t.Helper()
+	path := "tests/hostcalls/cases/" + call + ".json"
+	file, ok := tree.Cases[path]
+	if !ok {
+		t.Fatalf("no case file for %s", call)
+	}
+	for i, c := range file.Cases {
+		if c.ID == id {
+			return path, file, i
+		}
+	}
+	t.Fatalf("no case %s in %s", id, call)
+	return "", file, 0
+}
+
+// editCase returns a tree in which one case is replaced by edit's result.
+func editCase(t *testing.T, tree guard.Tree, call, id string, edit func(*guard.Case)) guard.Tree {
+	t.Helper()
+	out := cloneTree(tree)
+	path, file, i := caseOfFile(t, tree, call, id)
+	file.Cases = slices.Clone(file.Cases)
+	edit(&file.Cases[i])
+	out.Cases[path] = file
+	return out
+}
+
+var versionFresh = guard.Tuple{SDK: "go", Call: "durable-version", Case: "version/value", Mode: "fresh"}
+
+func runOne(t *testing.T, tree guard.Tree, tuple guard.Tuple) guard.TupleResult {
+	t.Helper()
+	return legEnv(t, tree).RunTuple(context.Background(), tuple)
+}
+
+// TestAssertionDepartures: each want-side assertion that is wrong produces its named departure, on a case that passes unedited.
+func TestAssertionDepartures(t *testing.T) {
+	tree := loadTree(t)
+	if got := runOne(t, tree, versionFresh); got.Status != guard.StatusPass {
+		t.Fatalf("the unedited case does not pass: %s %s", got.Status, got.Reason)
+	}
+	wrongKind := json.RawMessage(`2`)
+	cases := []struct {
+		name string
+		edit func(*guard.Case)
+		want string
+	}{
+		{"value", func(c *guard.Case) {
+			c.Want.Outcomes = []guard.Outcome{{Kind: "ok", Value: wrongKind}, c.Want.Outcomes[1]}
+		}, "outcome@0.value"},
+		{"kind", func(c *guard.Case) { c.Want.Outcomes = []guard.Outcome{{Kind: "raised"}, c.Want.Outcomes[1]} }, "outcome@0.kind"},
+		{"effects", func(c *guard.Case) { c.Want.Effects = guard.Effects{"service": {"svc/other"}} }, "effects.service"},
+		{"suspended", func(c *guard.Case) { c.Want.Suspended = &guard.Suspension{ReasonContains: "never"} }, "suspended"},
+		{"trace", func(c *guard.Case) {
+			trace := c.Want.Trace["fresh"]
+			trace.Sequence = append([]string{"open 0", "0 version", "close 0"}, "open 9")
+			c.Want.Trace = map[guard.Mode]guard.Trace{"fresh": trace, "replay": c.Want.Trace["replay"]}
+		}, "trace"},
+		{"history", func(c *guard.Case) {
+			c.Want.History = []map[string]json.RawMessage{{"n": json.RawMessage(`0`), "event_type": json.RawMessage(`"no_such_event"`)}}
+		}, "history.0.event_type"},
+		{"shape", func(c *guard.Case) {
+			c.Want.Outcomes = []guard.Outcome{{Kind: "ok", Shape: "uuid"}, c.Want.Outcomes[1]}
+		}, "result"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runOne(t, editCase(t, tree, "durable-version", "version/value", tc.edit), versionFresh)
+			if got.Status != guard.StatusFail || !strings.Contains(got.Reason, tc.want) {
+				t.Errorf("status %s, reason %q, want a fail naming %s", got.Status, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+// TestLedgerWiredToLeg: a tuple whose failed set equals its ledger entry is known; one extra failure makes it fail.
+func TestLedgerWiredToLeg(t *testing.T) {
+	tree := loadTree(t)
+	wrong := func(c *guard.Case) {
+		c.Want.Outcomes = []guard.Outcome{{Kind: "ok", Value: json.RawMessage(`2`)}, c.Want.Outcomes[1]}
+	}
+	edited := editCase(t, tree, "durable-version", "version/value", wrong)
+	entry := guard.LedgerEntry{SDK: "go", Call: "durable-version", Case: "version/value", Mode: "fresh", Issue: 1,
+		Departures: []guard.Departure{{Assertion: "outcome@0.value", Observed: json.RawMessage(`1`)}}}
+	known := cloneTree(edited)
+	known.Ledger.Entries = append(known.Ledger.Entries, entry)
+	if got := runOne(t, known, versionFresh); got.Status != guard.StatusKnown {
+		t.Errorf("exact match: %s %s", got.Status, got.Reason)
+	}
+	extra := editCase(t, known, "durable-version", "version/value", func(c *guard.Case) {
+		wrong(c)
+		c.Want.Effects = guard.Effects{"service": {"svc/other"}}
+	})
+	got := runOne(t, extra, versionFresh)
+	if got.Status != guard.StatusFail || !strings.Contains(got.Reason, "unlisted failure effects.service") {
+		t.Errorf("one extra failure: %s %s", got.Status, got.Reason)
+	}
+}
+
+// TestSideEffectInStepPattern: with the in-step entry the lookup-then-write step passes fresh and replay; with it removed the second dispatch is a
+// `!core:cleat_side_effect` token and the tuple fails there.
+func TestSideEffectInStepPattern(t *testing.T) {
+	tree := loadTree(t)
+	fresh := guard.Tuple{SDK: "go", Call: "side-effect-recorded", Case: "side-effect-recorded/lookup-then-write", Mode: "fresh"}
+	replay := fresh
+	replay.Mode = "replay"
+	for _, tuple := range []guard.Tuple{fresh, replay} {
+		if got := runOne(t, tree, tuple); got.Status != guard.StatusPass {
+			t.Errorf("%s: %s %s", tuple, got.Status, got.Reason)
+		}
+	}
+	without := cloneTree(tree)
+	goEntry := without.Inventory.SDKs["go"]
+	goEntry.Ambient.InStep = nil
+	without.Inventory.SDKs["go"] = goEntry
+	got := runOne(t, without, fresh)
+	if got.Status != guard.StatusFail || !strings.Contains(got.Reason, "!core:cleat_side_effect") {
+		t.Errorf("without the in-step entry: %s %s", got.Status, got.Reason)
+	}
+	// The replay of the same case dispatches the lookup alone, so it needs no entry.
+	if got := runOne(t, without, replay); got.Status != guard.StatusPass {
+		t.Errorf("replay without the entry: %s %s", got.Status, got.Reason)
+	}
+}
+
+// TestUnsupportedBeforeTokens: once a tuple is unsupported nothing on the want side is evaluated, so a deliberately wrong `want` still reports
+// unsupported, and ApplyUnsupported alone turns it into a failure when the identity was not declared.
+func TestUnsupportedBeforeTokens(t *testing.T) {
+	tree := loadTree(t)
+	tuple := guard.Tuple{SDK: "go", Call: "uuid", Case: "uuid/same-seed-same-value", Mode: "fresh"}
+	garbage := editCase(t, tree, "uuid", "uuid/same-seed-same-value", func(c *guard.Case) {
+		c.Want.Outcomes = []guard.Outcome{{Kind: "raised"}}
+		c.Want.Effects = guard.Effects{"service": {"nothing"}}
+		c.Want.Suspended = &guard.Suspension{ReasonContains: "x"}
+		c.Want.Trace = map[guard.Mode]guard.Trace{"fresh": {Sequence: []string{"open 7", "end failed"}, Omitted: []string{}}}
+	})
+	got := runOne(t, garbage, tuple)
+	if got.Status != guard.StatusUnsupported || len(got.Failed) != 0 {
+		t.Fatalf("a wrong want must not be evaluated once the tuple is unsupported: %s %v", got.Status, got.Failed)
+	}
+	final, violations := ApplyUnsupported(garbage, "go", []guard.TupleResult{got})
+	if final[0].Status != guard.StatusUnsupported || len(violations) != 0 {
+		t.Errorf("declared: %s %v", final[0].Status, violations)
+	}
+	undeclared := cloneTree(garbage)
+	goEntry := undeclared.Inventory.SDKs["go"]
+	goEntry.ExpectedUnsupported = maps.Clone(goEntry.ExpectedUnsupported)
+	delete(goEntry.ExpectedUnsupported, "core:cleat_uuid")
+	undeclared.Inventory.SDKs["go"] = goEntry
+	final, _ = ApplyUnsupported(undeclared, "go", []guard.TupleResult{got})
+	if final[0].Status != guard.StatusFail || !strings.Contains(final[0].Reason, "unexpected unsupported: go has no binding for core:cleat_uuid (op uuid, step ") || !strings.Contains(final[0].Reason, ", case uuid/same-seed-same-value)") {
+		t.Errorf("undeclared: %s %q", final[0].Status, final[0].Reason)
+	}
+}
+
+func unsupportedTuple(call, caseID, op, path string, outcome guard.OutcomeKind) guard.TupleResult {
+	return guard.TupleResult{Tuple: guard.Tuple{SDK: "go", Call: call, Case: caseID, Mode: "fresh"}, Status: guard.StatusUnsupported,
+		Steps: []guard.StepResult{{Path: path, Op: op, Outcome: outcome}}}
+}
+
+// TestWorkingBindingRemoved: the Go guest has no `version` arm while cases/durable-version.json and its tuples are present: every tuple reports
+// unsupported, and with Go's expected_unsupported empty the leg fails naming the identity, op, step and case. With the entry declared and listed
+// pending with the same issue, nothing fails.
+func TestWorkingBindingRemoved(t *testing.T) {
+	tree := loadTree(t)
+	removed := cloneTree(tree)
+	goEntry := removed.Inventory.SDKs["go"]
+	goEntry.ExpectedUnsupported = map[string]string{}
+	removed.Inventory.SDKs["go"] = goEntry
+	tr := unsupportedTuple("durable-version", "version/value", "version", "0", guard.Unsupported)
+	final, violations := ApplyUnsupported(removed, "go", []guard.TupleResult{tr})
+	if final[0].Status != guard.StatusFail || len(violations) != 0 || final[0].Reason != "unexpected unsupported: go has no binding for core:cleat_version (op version, step 0, case version/value)" {
+		t.Errorf("%s %q %v", final[0].Status, final[0].Reason, violations)
+	}
+	declared := cloneTree(tree)
+	goEntry = declared.Inventory.SDKs["go"]
+	goEntry.ExpectedUnsupported = map[string]string{"core:cleat_version": "pending: the Go guest has no version arm #1"}
+	declared.Inventory.SDKs["go"] = goEntry
+	if final, violations := ApplyUnsupported(declared, "go", []guard.TupleResult{tr}); final[0].Status != guard.StatusUnsupported || len(violations) != 0 {
+		t.Errorf("declared: %s %v", final[0].Status, violations)
+	}
+}
+
+// TestStaleExpectedGap: Go declares core:cleat_version and its tuples pass, so the declaration is stale.
+func TestStaleExpectedGap(t *testing.T) {
+	tree := cloneTree(loadTree(t))
+	goEntry := tree.Inventory.SDKs["go"]
+	goEntry.ExpectedUnsupported = map[string]string{"core:cleat_version": "pending: the Go guest has no version arm #1"}
+	tree.Inventory.SDKs["go"] = goEntry
+	pass := guard.TupleResult{Tuple: versionFresh, Status: guard.StatusPass}
+	_, violations := ApplyUnsupported(tree, "go", []guard.TupleResult{pass})
+	if len(violations) != 1 || !strings.Contains(violations[0], "stale: go binds core:cleat_version") || !strings.Contains(violations[0], "delete the expected_unsupported entry") {
+		t.Errorf("%v", violations)
+	}
+}
+
+// TestDeclaredGapInHelper: json_parse is declared unsupported on Go; a case credits `version` at step 0 and uses json_parse at step 1. The tuple
+// fails naming the helper, because a declaration excuses a gap in the call under test and never one in the scaffolding around it. With only the
+// credited step unsupported and its identity declared, the tuple is unsupported.
+func TestDeclaredGapInHelper(t *testing.T) {
+	tree := editCase(t, loadTree(t), "durable-version", "version/value", func(c *guard.Case) {
+		c.ID = "version/replay-helper"
+		c.Steps = []guard.Step{{Op: "version"}, {Op: "json_parse"}}
+		c.Credits = []guard.Credit{{Outcome: "R.recorded", Step: "0"}}
+	})
+	// The edit renamed the case in place, so the file now holds version/replay-helper where version/value was.
+	tuple := guard.Tuple{SDK: "go", Call: "durable-version", Case: "version/replay-helper", Mode: "fresh"}
+	both := guard.TupleResult{Tuple: tuple, Status: guard.StatusUnsupported, Steps: []guard.StepResult{
+		{Path: "0", Op: "version", Outcome: guard.Unsupported}, {Path: "1", Op: "json_parse", Outcome: guard.Unsupported}}}
+	goEntry := tree.Inventory.SDKs["go"]
+	goEntry.ExpectedUnsupported = maps.Clone(goEntry.ExpectedUnsupported)
+	goEntry.ExpectedUnsupported["core:cleat_version"] = "pending: no version arm #1"
+	tree.Inventory.SDKs["go"] = goEntry
+	final, _ := ApplyUnsupported(tree, "go", []guard.TupleResult{both})
+	want := "helper op json_parse is declared unsupported on go (core:cleat_json_parse) and is used by case version/replay-helper step 1, which no credit names; the case's credits (R.recorded of durable-version) cannot be earned on go"
+	if final[0].Status != guard.StatusFail || final[0].Reason != want {
+		t.Errorf("%s\n got %q\nwant %q", final[0].Status, final[0].Reason, want)
+	}
+	onlyCredited := guard.TupleResult{Tuple: tuple, Status: guard.StatusUnsupported, Steps: []guard.StepResult{
+		{Path: "0", Op: "version", Outcome: guard.Unsupported}, {Path: "1", Op: "json_parse", Outcome: guard.OK}}}
+	if final, _ := ApplyUnsupported(tree, "go", []guard.TupleResult{onlyCredited}); final[0].Status != guard.StatusUnsupported {
+		t.Errorf("only the credited step unsupported: %s %q", final[0].Status, final[0].Reason)
+	}
+}
+
+// TestCreditLayerNamed: every credit of a passing tuple yields one CreditResult with the layer that earned it, and a recorded layer that disagrees
+// with the raw dispatches is named by the guard.
+func TestCreditLayerNamed(t *testing.T) {
+	tree := loadTree(t)
+	tr := runOne(t, tree, versionFresh)
+	if tr.Status != guard.StatusPass {
+		t.Fatalf("%s %s", tr.Status, tr.Reason)
+	}
+	got := ApplyCredits(tree, []guard.TupleResult{tr})
+	if len(got[0].Credits) != 2 || got[0].Credits[0] != (guard.CreditResult{Outcome: "S.value", Step: "0", Layer: "host"}) || got[0].Credits[1] != (guard.CreditResult{Outcome: "R.recorded", Step: "0", Layer: "host"}) {
+		t.Fatalf("credits = %+v, want S.value and R.recorded at step 0, each earned by the host layer", got[0].Credits)
+	}
+	bad := got[0]
+	bad.Credits = []guard.CreditResult{{Outcome: "S.value", Step: "0", Layer: "sdk"}}
+	header := guard.Header{SDK: "go", Schema: guard.ResultsSchema}
+	violations := guard.CheckResults(tree, []guard.Results{{Header: header, Tuples: []guard.TupleResult{bad}}})
+	if !slices.ContainsFunc(violations, func(v string) bool {
+		return strings.Contains(v, "recorded layer sdk disagrees with the raw dispatches (one dispatch inside step 0)")
+	}) {
+		t.Errorf("a wrong recorded layer was not named: %v", violations)
+	}
+	clean := guard.CheckResults(tree, []guard.Results{{Header: header, Tuples: got}})
+	for _, v := range clean {
+		if strings.Contains(v, "layer") {
+			t.Errorf("clean twin: %s", v)
+		}
+	}
+	// An unsupported or failing tuple earns nothing.
+	unsupported := tr
+	unsupported.Status = guard.StatusUnsupported
+	if got := ApplyCredits(tree, []guard.TupleResult{unsupported}); len(got[0].Credits) != 0 {
+		t.Errorf("an unsupported tuple earned %+v", got[0].Credits)
+	}
+}
+
+// TestLegFailureSurface: an outcome carrying a field outside the SDK's failure surface fails the tuple by name. The aggregate half is the merged
+// TestUnsupportedAndFailureSurface.
+func TestLegFailureSurface(t *testing.T) {
+	tree := loadTree(t)
+	code, text := 4, "boom"
+	o := observation{outcomes: []GuestOutcome{{Path: "0", Op: "call", Kind: guard.Raised, Code: &code, Text: &text}}}
+	ts := (&Env{Tree: tree, SDK: "typescript"}).failureSurface(o)
+	if len(ts) != 1 || ts[0].Assertion != "outcome@0.code" || !strings.Contains(string(ts[0].Observed), "field code outside typescript's failure surface") {
+		t.Errorf("typescript: %+v", ts)
+	}
+	if got := (&Env{Tree: tree, SDK: "go"}).failureSurface(o); len(got) != 0 {
+		t.Errorf("go exposes code and text: %+v", got)
+	}
+}
+
+// TestProbeRealGuestSteps: the probe runs `[log "probe"]` through the real Go guest and passes; the guest asked to drop its brackets on the replay run
+// only makes the leg UNMEASURED, naming the missing `open 0`.
+func TestProbeRealGuestSteps(t *testing.T) {
+	tree := loadTree(t)
+	wasm, err := BuildGoGuest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := RunProbe(context.Background(), tree, "go", wasm, wasm, "probe", ProbeScript("probe", false), ProbeScript("probe", false))
+	if err != nil || u != nil {
+		t.Fatalf("clean probe: %v %v", u, err)
+	}
+	u, err = RunProbe(context.Background(), tree, "go", wasm, wasm, "probe", ProbeScript("probe", false), ProbeScript("probe", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u == nil || !strings.Contains(u.Reason, "the bracket probe's replay tokens differ") || !strings.Contains(u.Reason, "`open 0`") {
+		t.Errorf("brackets dropped on replay: %v", u)
+	}
+}
+
+// TestFromGuestSide: the guest resolves a `$from` from an `ok` producer, and a non-ok producer makes the step raise the design's text, which the leg
+// turns into UNMEASURED naming the path. The runner never resolves a value.
+func TestFromGuestSide(t *testing.T) {
+	tree := loadTree(t)
+	withFrom := func(producer guard.Step) guard.Tree {
+		return editCase(t, tree, "durable-version", "version/value", func(c *guard.Case) {
+			c.Steps = []guard.Step{producer, {Op: "service", Args: map[string]json.RawMessage{"svc": json.RawMessage(`"svc"`), "operation": json.RawMessage(`"op"`), "request": json.RawMessage(`{"$from":"0"}`)}}}
+		})
+	}
+	wasm, err := BuildGoGuest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := withFrom(guard.Step{Op: "version"}).Cases["tests/hostcalls/cases/durable-version.json"].Cases[0].Steps
+	obs, err := Run(context.Background(), wasm, Input{Nonce: "n", Args: scriptInput("n", false, steps)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcomes, err := ParseOutcomes(obs.Result)
+	if err != nil || len(outcomes) != 2 || outcomes[1].Kind != guard.OK {
+		t.Fatalf("an ok producer: %+v %v", outcomes, err)
+	}
+	if got := keysOf(obs.Accesses, "service"); !slices.Equal(got, []string{"svc/op"}) {
+		t.Errorf("service accesses %v", got)
+	}
+	// A producer that is not ok (a poll that found nothing): the guest raises, and the tuple is UNMEASURED.
+	bad := withFrom(guard.Step{Op: "poll_signal", Args: map[string]json.RawMessage{"name": json.RawMessage(`"none"`)}})
+	got := runOne(t, bad, versionFresh)
+	if got.Status != guard.StatusUnmeasured || !strings.Contains(got.Reason, "`$from 0` is not ok: step 0 ended not_found") {
+		t.Errorf("%s %q", got.Status, got.Reason)
+	}
+}
+
+// TestLogStepNonceOnlyBracketsNoCredit: a `log` step whose text carries the run's bracket prefix is a bracket carrier and never the step's own
+// dispatch, so it earns no durable-log credit.
+func TestLogStepNonceOnlyBracketsNoCredit(t *testing.T) {
+	tree := loadTree(t)
+	tuple := guard.Tuple{SDK: "go", Call: "durable-log", Case: "log/emits-once", Mode: "fresh"}
+	carrier := editCase(t, tree, "durable-log", "log/emits-once", func(c *guard.Case) {
+		c.Steps = []guard.Step{{Op: "log", Args: map[string]json.RawMessage{"message": mustJSON(BracketPrefix(Nonce(tuple)) + "open/9")}}, c.Steps[1]}
+	})
+	got := runOne(t, carrier, tuple)
+	credited := ApplyCredits(carrier, []guard.TupleResult{got})
+	if credited[0].Status == guard.StatusPass {
+		t.Errorf("a bracket-prefixed log step passed with credits %+v", credited[0].Credits)
+	}
+	if clean := ApplyCredits(tree, []guard.TupleResult{runOne(t, tree, tuple)}); clean[0].Status != guard.StatusPass || len(clean[0].Credits) != 2 {
+		t.Errorf("the plain log step: %s %+v", clean[0].Status, clean[0].Credits)
+	}
+}
+
+// TestPollNotFound: the host answers a poll with one string and "" is not found on both ABIs, so the guest maps "" to `not_found` and anything else
+// to `ok`. The signal and cancellation stores are the only difference between the two answers.
+func TestPollNotFound(t *testing.T) {
+	wasm, err := BuildGoGuest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := []guard.Step{{Op: "poll_signal", Args: map[string]json.RawMessage{"name": json.RawMessage(`"a"`)}}, {Op: "poll_cancellation"}, {Op: "poll_update"}}
+	kinds := func(in Input) []guard.OutcomeKind {
+		in.Nonce, in.Args = "n", scriptInput("n", false, steps)
+		obs, err := Run(context.Background(), wasm, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		outcomes, err := ParseOutcomes(obs.Result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []guard.OutcomeKind
+		for _, o := range outcomes {
+			out = append(out, o.Kind)
+		}
+		return out
+	}
+	if got := kinds(Input{}); !slices.Equal(got, []guard.OutcomeKind{guard.NotFound, guard.NotFound, guard.NotFound}) {
+		t.Errorf("nothing pending anywhere: %v", got)
+	}
+	signals, updates := NewSignalStore(), NewUpdateStore()
+	signals.Seed("a", `{"x":1}`)
+	signals.SeedCancel("stop")
+	updates.Seed("r1", "u", `{}`)
+	if got := kinds(Input{Signals: signals, Updates: updates}); !slices.Equal(got, []guard.OutcomeKind{guard.OK, guard.OK, guard.OK}) {
+		t.Errorf("everything pending: %v", got)
+	}
+}
+
+// TestSignalStoreFake: a poll peeks and consumes nothing, an unknown name is not found, and every access is logged under the `signal_store` boundary.
+func TestSignalStoreFake(t *testing.T) {
+	ctx := context.Background()
+	log := &AccessLog{}
+	s := NewSignalStore()
+	s.Log = log
+	s.Seed("a", "p1")
+	s.Seed("a", "p2")
+	for i := 0; i < 2; i++ {
+		d, found, err := s.PollSignal(ctx, "w", "a")
+		if err != nil || !found || d.Payload != "p1" {
+			t.Fatalf("poll %d: %+v %v %v: the oldest delivery, not consumed", i, d, found, err)
+		}
+	}
+	if _, found, _ := s.PollSignal(ctx, "w", "other"); found {
+		t.Error("an unknown name was found")
+	}
+	if cancelled, _, _ := s.PollCancellation(ctx, "w"); cancelled {
+		t.Error("cancelled with no cancellation")
+	}
+	s.SeedCancel("why")
+	if cancelled, reason, _ := s.PollCancellation(ctx, "w"); !cancelled || reason != "why" {
+		t.Errorf("cancel: %v %q", cancelled, reason)
+	}
+	want := []string{"a", "a", "other"}
+	if got := keysOf(log.All(), "signal_store"); len(got) < 3 || !slices.Equal(got[:3], want) {
+		t.Errorf("signal_store accesses = %v, want %v first", got, want)
+	}
+}
+
+// TestChildSeedThroughTheLeg: the real `durable-poll-child` d0 case. With the fake child store dropping its completion instant the tuple is
+// UNMEASURED naming the instant; with the read-back's instant check switched off, as the self-test does, the run proceeds and answer@1 reads `failed`
+// where the case states `completed`. Neither is ever a pass.
+func TestChildSeedThroughTheLeg(t *testing.T) {
+	tree := loadTree(t)
+	tuple := guard.Tuple{SDK: "go", Call: "durable-poll-child", Case: "poll-child/answers-a-completed-child", Mode: "d0"}
+	env := legEnv(t, tree)
+	if got := env.RunTuple(context.Background(), tuple); got.Status != guard.StatusPass {
+		t.Fatalf("the unmutated case: %s %s", got.Status, got.Reason)
+	}
+	env.DropCompletedAt = true
+	got := env.RunTuple(context.Background(), tuple)
+	if got.Status != guard.StatusUnmeasured || !strings.Contains(got.Reason, "GetChildCompletedAtMs ok=false, want S0-1000") {
+		t.Errorf("a fake that drops the instant: %s %q", got.Status, got.Reason)
+	}
+	env.SkipInstantCheck = true
+	got = env.RunTuple(context.Background(), tuple)
+	if got.Status != guard.StatusFail || !strings.Contains(got.Reason, "answer@1") || !strings.Contains(got.Reason, "child is complete but has no completion timestamp") {
+		t.Errorf("with the instant check off: %s %q", got.Status, got.Reason)
+	}
+}

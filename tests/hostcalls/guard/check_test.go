@@ -1,12 +1,12 @@
 package guard
 
 import (
-	"strings"
 	"testing"
 )
 
-// The inventory milestone is the one the tree is at: no workflow, no case file, every K3 row still pending. The guard passes it, CheckResults has
-// nothing to read, and a leg selected there has an empty expected set by name rather than a quiet pass.
+// The inventory milestone is the one the tree is at: no workflow. Since S1b-2b the K3 rows are `required` and each has its whole case file; every other
+// class is still pending (K1, K2, K4) or permanently unreachable (K5). The guard passes the tree, CheckResults has nothing to read, and the expected set
+// of every SDK holds K3 tuples and nothing else: a core-only row is the Go-and-core-SDK's and no component SDK's.
 func TestInventoryMilestoneRealTree(t *testing.T) {
 	tree, err := LoadTree(root)
 	if err != nil {
@@ -15,32 +15,43 @@ func TestInventoryMilestoneRealTree(t *testing.T) {
 	if tree.Milestone != InventoryMilestone {
 		t.Fatalf("milestone %s: this slice's done-when is the inventory milestone", tree.Milestone)
 	}
-	if len(tree.Cases) != 0 {
-		t.Fatalf("case files present at S1b-2a: %d", len(tree.Cases))
-	}
 	k3 := 0
 	for _, row := range tree.Calls.Calls {
-		if row.Class == "K3" {
+		switch {
+		case row.Class == "K3":
 			k3++
-			if !strings.HasPrefix(row.Cases, "pending:") {
-				t.Errorf("K3 row %s is %q, want pending", row.Call, row.Cases)
+			if row.Cases != "required" {
+				t.Errorf("K3 row %s is %q, want required with its case file", row.Call, row.Cases)
 			}
-		}
-		if row.Cases == "required" {
-			t.Errorf("row %s is required before its case file exists", row.Call)
+			if _, ok := tree.Cases[casePath(row.Call)]; !ok {
+				t.Errorf("K3 row %s has no case file %s", row.Call, casePath(row.Call))
+			}
+		case row.Cases == "required":
+			t.Errorf("row %s (%s) is required before its case file exists", row.Call, row.Class)
 		}
 	}
 	if k3 == 0 {
 		t.Fatal("read no K3 rows")
 	}
+	if len(tree.Cases) != k3 {
+		t.Errorf("%d case files for %d K3 rows", len(tree.Cases), k3)
+	}
 	assertViolations(t, CheckTree(tree))
 	assertViolations(t, CheckResults(tree, nil))
-	for name := range tree.Inventory.SDKs {
+	for name, sdk := range tree.Inventory.SDKs {
 		set, errs := ExpectedSet(tree, name)
-		if len(set) != 0 {
-			t.Errorf("%s: E holds %v with no case file", name, names(set))
+		assertViolations(t, errs)
+		if len(set) == 0 {
+			t.Errorf("%s: E is empty with the K3 files present", name)
 		}
-		assertViolations(t, errs, "empty expected set for "+name)
+		for _, tuple := range set {
+			if tuple.SDK != name {
+				t.Errorf("%s: tuple %s is another SDK's", name, tuple)
+			}
+			if row := callIndex(tree).names[tuple.Call]; row.Class != "K3" || row.Identities.name(sdk.ABI) == "" {
+				t.Errorf("%s: tuple %s is not a K3 call with an identity on %s", name, tuple, sdk.ABI)
+			}
+		}
 	}
 }
 

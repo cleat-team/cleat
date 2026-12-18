@@ -1,0 +1,154 @@
+{
+  "call": "durable-poll-signal",
+  "class": "K3",
+  "requires": [
+    "S.value",
+    "R.reenter",
+    "D3.answers"
+  ],
+  "na": {
+    "R.recorded": "n/a: PollSignal records no event, so a replay peeks the store again; that is R.reenter, credited in poll-signal/found",
+    "V.name": "n/a: any string is a valid signal name to peek; a name no delivery carries answers not found"
+  },
+  "codes": {
+    "0": {
+      "na": "n/a: code 0 is the ordinary answer of a read, not a failure it can report"
+    },
+    "1": {
+      "na": "n/a: a read of local state or a store has no timeout that could produce code 1"
+    },
+    "2": {
+      "na": "n/a: a read asks no service, so no service can be unavailable (code 2 is a call's)"
+    },
+    "3": {
+      "na": "n/a: a missing object is answered as a value (not found, running, empty), not as code 3"
+    },
+    "4": {
+      "na": "n/a: a read takes no request body the host could refuse as invalid (code 4 is a call's)"
+    },
+    "5": {
+      "na": "n/a: no permission check sits on this read, so code 5 cannot be produced here"
+    },
+    "6": {
+      "na": "n/a: only cleat_call_retry returns code 6 (engine/durablecalls.go:594)"
+    },
+    "7": {
+      "na": "n/a: the answer is short, so it never truncates; the oversized-output cases are the K1 L.response.over ones"
+    },
+    "8": {
+      "na": "n/a: the output write cannot fail for an answer this short; the K1 cases exercise code 8"
+    }
+  },
+  "cases": [
+    {
+      "id": "poll-signal/found",
+      "why": "PollSignal peeks the store and consumes nothing (engine/signaller.go:579-590), and records no event, so a replay peeks again: R.reenter, not R.recorded. The payload is a JSON document and arrives decoded",
+      "host": {
+        "signals": {
+          "deliveries": [
+            {
+              "name": "approve",
+              "payload": "{\"ok\":true}"
+            }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "op": "poll_signal",
+          "args": {
+            "name": "approve"
+          }
+        },
+        {
+          "op": "service",
+          "args": {
+            "svc": "svc",
+            "operation": "after"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "S.value",
+          "step": "0"
+        },
+        {
+          "outcome": "R.reenter",
+          "step": "0"
+        }
+      ],
+      "want": {
+        "outcomes": [
+          {
+            "kind": "ok",
+            "value": {
+              "ok": true
+            }
+          },
+          {
+            "kind": "ok",
+            "value": {}
+          }
+        ],
+        "effects": {
+          "signal_store.poll": [
+            "approve"
+          ],
+          "service": [
+            "svc/after"
+          ]
+        },
+        "suspended": false,
+        "trace": {
+          "fresh": {
+            "sequence": [
+              "open 0",
+              "0 poll_signal",
+              "close 0",
+              "open 1",
+              "1 service",
+              "close 1",
+              "return",
+              "end completed"
+            ],
+            "omitted": []
+          },
+          "replay": {
+            "sequence": "fresh",
+            "omitted": []
+          }
+        }
+      },
+      "replay": {
+        "expect": "reenter",
+        "effects": {
+          "signal_store.poll": [
+            "approve"
+          ],
+          "service": []
+        }
+      }
+    },
+    {
+      "id": "poll-signal/answered-in-a-defer-segment",
+      "why": "the poll has no step spec and no refusal on its path (engine/signaller.go:558-568), so it is answered in a defer segment",
+      "scaffold": "defer",
+      "steps": [
+        {
+          "op": "poll_signal",
+          "args": {
+            "name": "approve"
+          }
+        }
+      ],
+      "credits": [
+        {
+          "outcome": "D3.answers",
+          "step": "x"
+        }
+      ],
+      "want": {}
+    }
+  ]
+}

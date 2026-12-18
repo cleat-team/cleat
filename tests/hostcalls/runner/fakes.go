@@ -27,6 +27,13 @@ func (l *AccessLog) Record(boundary, op, key string) {
 	l.entries = append(l.entries, Access{boundary, op, key})
 }
 
+// All returns every access in order.
+func (l *AccessLog) All() []Access {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]Access(nil), l.entries...)
+}
+
 // Entries returns the accesses to one boundary in order.
 func (l *AccessLog) Entries(boundary string) []Access {
 	l.mu.Lock()
@@ -42,15 +49,14 @@ func (l *AccessLog) Entries(boundary string) []Access {
 
 // Boundaries is the closed set of boundary names a case may put in want.effects (the prefix before the first dot).
 //
-// Only the Recording ones have a recorder in this slice: `service` (RecordingCaller), `child` (ChildStore), `promise` (PromiseStore) and `log` (read from
-// the raw trace, LogAccesses). `update` and `clock` are names without a recorder: there is no update-store fake and the clock has no accessor, so
-// Unnamed is vacuously true for them. The design's plugin boundary (section 3.5, observed through engine.WithPluginCallObserver) is not wired at all
-// and is not in the list. Unrecorded says so for a case that names one, so it is UNMEASURED and never a pass on zero evidence. Wiring those
-// recorders belongs to S1b-2b, with the first case that names such an effect.
-var Boundaries = []string{"service", "log", "child", "promise", "update", "clock"}
+// Every one has a recorder except `clock`, which has no accessor: `service` (RecordingCaller), `log` (LogHandler, the engine's logger),
+// `child` (ChildStore), `promise` (PromiseStore), `signal_store` (SignalStore) and `update` (UpdateStore). The design's plugin boundary (section 3.5,
+// observed through engine.WithPluginCallObserver) is not wired at all and is not in the list. Unrecorded says so for a case that names an unrecorded
+// boundary, so it is UNMEASURED and never a pass on zero evidence. No K3 case names a `clock` effect.
+var Boundaries = []string{"service", "log", "child", "promise", "signal_store", "update", "clock"}
 
 // Recording is the subset of Boundaries that has a recorder.
-var Recording = []string{"service", "log", "child", "promise"}
+var Recording = []string{"service", "log", "child", "promise", "signal_store", "update"}
 
 // RecordingCaller answers a service call from Responses (keyed "service/operation"), else with {}, and records it.
 type RecordingCaller struct {
