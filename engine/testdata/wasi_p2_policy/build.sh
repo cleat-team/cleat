@@ -55,12 +55,12 @@ core() {
 }
 for V in 0.2.0 0.2.6; do
   build "trap-tcp-$V" "$V" "  import wasi:sockets/tcp-create-socket@$V;" \
-    "$(core "wasi:sockets/tcp-create-socket@$V" create-tcp-socket '(param i32 i32)' '(call $f (i32.const 0) (i32.const 64))')"
+    "$(core "wasi:sockets/tcp-create-socket@$V" create-tcp-socket '(param i32 i32)' "(call \$f (i32.const 0) (i32.const 64))")"
 done
 build trap-udp-0.2.6 0.2.6 "  import wasi:sockets/udp-create-socket@0.2.6;" \
-  "$(core wasi:sockets/udp-create-socket@0.2.6 create-udp-socket '(param i32 i32)' '(call $f (i32.const 0) (i32.const 64))')"
+  "$(core wasi:sockets/udp-create-socket@0.2.6 create-udp-socket '(param i32 i32)' "(call \$f (i32.const 0) (i32.const 64))")"
 build trap-network-0.2.6 0.2.6 "  import wasi:sockets/instance-network@0.2.6;" \
-  "$(core wasi:sockets/instance-network@0.2.6 instance-network '(result i32)' '(drop (call $f))')"
+  "$(core wasi:sockets/instance-network@0.2.6 instance-network '(result i32)' "(drop (call \$f))")"
 for V in 0.2.0 0.2.6; do
   build "empty-fs-$V" "$V" "  import wasi:filesystem/preopens@$V;" \
     "$(sed -e "s|@MODULE@|wasi:filesystem/preopens@$V|" -e 's|@FUNC@|get-directories|' fs.wat.tmpl > "$WIT0/fs$V.wat"; echo "$WIT0/fs$V.wat")"
