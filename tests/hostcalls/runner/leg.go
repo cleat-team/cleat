@@ -514,7 +514,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 	if t.Mode == "d0" {
 		tr.Failed = append(tr.Failed, e.checkD0(row, c, primary)...)
 	} else {
-		effects := effectsOf(c, guard.Mode(t.Mode))
+		effects := effectsOf(c, t.Mode)
 		// §3.5's counterpart to the effects check: an effect asserted on a boundary the runner does not record would compare against nothing, so the
 		// tuple is UNMEASURED and never a pass on zero evidence.
 		if u := Unrecorded(effects); len(u) != 0 {
@@ -679,7 +679,7 @@ func answerAt(o observation, path string) *string {
 // observation for a fresh tuple); effects is the block effectsOf chose for the tuple's mode, never nil.
 func (e *Env) checkWant(t guard.Tuple, c guard.Case, fresh, primary observation, effects guard.Effects) []guard.Departure {
 	var out []guard.Departure
-	mode := guard.Mode(t.Mode)
+	mode := t.Mode
 	if trace, ok := c.Want.Trace[mode]; ok {
 		if trace.AliasFresh {
 			trace.Sequence = c.Want.Trace["fresh"].Sequence
@@ -735,7 +735,7 @@ func checkHistory(i int, want map[string]json.RawMessage, history []engine.Event
 		}
 		got, ok := row[field]
 		if !ok || !jsonEqual(string(got), string(raw)) {
-			out = append(out, departure(fmt.Sprintf("history.%d.%s", n, field), json.RawMessage(got)))
+			out = append(out, departure(fmt.Sprintf("history.%d.%s", n, field), got))
 		}
 	}
 	return out
@@ -816,7 +816,7 @@ func (e *Env) checkOutcomes(c guard.Case, fresh, primary observation, mode guard
 			continue
 		}
 		if want.Value != nil && !jsonEqual(string(got.Value), string(want.Value)) {
-			out = append(out, departure(at("value"), json.RawMessage(orNull(got.Value))))
+			out = append(out, departure(at("value"), orNull(got.Value)))
 		}
 		if want.Empty != nil && *want.Empty != got.Empty {
 			out = append(out, departure(at("empty"), got.Empty))

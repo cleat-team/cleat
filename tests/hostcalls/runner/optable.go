@@ -75,7 +75,7 @@ print(json.dumps({
 // LoadSurface imports scripts/sdk-host-call-coverage.py by path, as `python3 -I`, and returns its surfaces. An absent python3 or a script that does
 // not load is an error the caller reports as UNMEASURED or skips by name; it is never an empty surface.
 func LoadSurface(ctx context.Context, root string) (Surface, error) {
-	out, err := exec.CommandContext(ctx, "python3", "-I", "-c", surfaceProgram, filepath.Join(root, "scripts", "sdk-host-call-coverage.py")).Output()
+	out, err := exec.CommandContext(ctx, "python3", "-I", "-c", surfaceProgram, filepath.Join(root, "scripts", "sdk-host-call-coverage.py")).Output() //nolint:gosec // G204: fixed interpreter ("python3"), arguments passed as an array, no shell; -I isolates it from the caller's environment and the only variable argument is a path inside this repo joined onto a root the caller passes in. The program itself is the const above.
 	if err != nil {
 		return Surface{}, fmt.Errorf("python3 -I scripts/sdk-host-call-coverage.py: %w", err)
 	}

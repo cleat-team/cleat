@@ -116,7 +116,9 @@ func TestDivergeReplayIsAsserted(t *testing.T) {
 	})
 	if got := runOne(t, diverging, tuple); got.Status == guard.StatusUnmeasured {
 		t.Fatalf("the diverging replay did not run: %s", got.Reason)
-	} else if slices.ContainsFunc(got.Failed, func(d guard.Departure) bool { return d.Assertion == "result" && string(d.Observed) == `"`+noDivergence+`"` }) {
+	} else if slices.ContainsFunc(got.Failed, func(d guard.Departure) bool {
+		return d.Assertion == "result" && string(d.Observed) == `"`+noDivergence+`"`
+	}) {
 		t.Errorf("the swapped call was not reported as a divergence: %v", got.Failed)
 	}
 	identical := editCase(t, tree, "side-effect-recorded", "side-effect-recorded/lookup-then-write", func(c *guard.Case) {
