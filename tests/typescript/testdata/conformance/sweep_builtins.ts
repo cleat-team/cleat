@@ -74,6 +74,18 @@ const presenceReporters: Array<() => PresenceReport> = [
   // sweepPresence() (the call's return value is not compared).
   () => report("Number.prototype.toLocaleString", Number.prototype.toLocaleString,
     (log) => { try { return (Number.prototype.toLocaleString as any).call(1234.5, logging(log, {})); } catch { return undefined; } }),
+  // fix-compare. The locale slot holds the logging Proxy, which the block REFUSES with a RangeError once the original has run; the
+  // original ignores the argument, so the log is [] with the block on and off, and the try/catch keeps the refusal from aborting
+  // sweepPresence(). The two case methods likewise ignore their argument, so their logs are [].
+  () => report("String.prototype.localeCompare", String.prototype.localeCompare,
+    (log) => { try { return (String.prototype.localeCompare as any).call("a", "b", logging(log, {})); } catch { return undefined; } }),
+  () => report("String.prototype.toLocaleUpperCase", String.prototype.toLocaleUpperCase,
+    (log) => { try { return (String.prototype.toLocaleUpperCase as any).call("i", logging(log, {})); } catch { return undefined; } }),
+  () => report("String.prototype.toLocaleLowerCase", String.prototype.toLocaleLowerCase,
+    (log) => { try { return (String.prototype.toLocaleLowerCase as any).call("I", logging(log, {})); } catch { return undefined; } }),
+  // loud-regex. The pattern is the logging Proxy, so it is not a primitive string and the wrapper forwards it untouched; the log is
+  // whatever the ORIGINAL's ToString reads from it (the @@toPrimitive and toString gets), with the block on and off.
+  () => report("RegExp", RegExp, (log) => { try { return new RegExp(logging(log, {}) as any); } catch { return undefined; } }),
 ];
 export function sweepPresence(): void {
   const lines: string[] = [];

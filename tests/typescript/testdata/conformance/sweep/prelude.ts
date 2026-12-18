@@ -148,7 +148,40 @@ export const core: Case[] = [
   },
   // </region fix-date-locale>
   // <region fix-compare>
+  {
+    name: "tamper/fix-compare",
+    run: () => {
+      const restore = tamperBegin();
+      try {
+        tamper("Reflect.apply");
+        tamper("Function.prototype.call");
+        tamper("Function.prototype.apply");
+        tamper("String.prototype.charCodeAt");
+        tamper("String.prototype.indexOf");
+        tamper("String.fromCharCode");
+        tamper("RangeError");
+        // One agreeing default call per patched method: the block captured every binding it calls at load, so tampering with the
+        // globals changes nothing and the three answers agree with Node.
+        return "a".localeCompare("B") + "|" + "i".toLocaleUpperCase() + "|" + "I".toLocaleLowerCase();
+      } finally { restore(); }
+    },
+  },
   // </region fix-compare>
   // <region loud-regex>
+  {
+    name: "tamper/loud-regex",
+    run: () => {
+      const restore = tamperBegin();
+      try {
+        tamper("Reflect.apply");
+        tamper("Function.prototype.call");
+        tamper("Function.prototype.apply");
+        tamper("Reflect.construct");
+        tamper("RangeError");
+        // A v-flag pattern with no set operation: forwarded untouched through the same captured bindings.
+        return new RegExp("[a-z]+", "v").exec("abc")![0];
+      } finally { restore(); }
+    },
+  },
   // </region loud-regex>
 ];
