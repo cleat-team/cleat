@@ -49,3 +49,20 @@ func Unnamed(accesses []Access, named guard.Effects) []string {
 	slices.Sort(out)
 	return out
 }
+
+// Unrecorded names the boundaries a case's effects mention that the runner records no accesses to: a name outside Boundaries, or one without a
+// recorder (see Recording). An effect asserted on such a boundary would be compared against nothing, so the tuple is UNMEASURED, not passed.
+func Unrecorded(named guard.Effects) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for key := range named {
+		boundary, _, _ := strings.Cut(key, ".")
+		if seen[boundary] || slices.Contains(Recording, boundary) {
+			continue
+		}
+		seen[boundary] = true
+		out = append(out, fmt.Sprintf("boundary %s is named in want.effects and the runner records no accesses to it: UNMEASURED", boundary))
+	}
+	slices.Sort(out)
+	return out
+}

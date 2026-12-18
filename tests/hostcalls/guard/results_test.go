@@ -7,7 +7,7 @@ import (
 )
 
 func sampleResults() (Results, Header, []Tuple) {
-	header := Header{Invocation: "run-1", HeadSHA: "abc", SDK: "go", ABI: Core, Layers: []string{"host"}, Schema: ResultsSchema, CasesDigest: "d1"}
+	header := Header{Invocation: "run-1", HeadSHA: "abc", SDK: "go", Schema: ResultsSchema, CasesDigest: "d1"}
 	expected := []Tuple{{"go", "durable-log", "log/a", "fresh"}, {"go", "durable-log", "log/a", "replay"}}
 	return Results{Header: header, Tuples: []TupleResult{
 		{Tuple: expected[1], Status: StatusPass, Steps: []StepResult{{Path: "0", Op: "log", Outcome: OK}}},
@@ -67,6 +67,13 @@ func TestFreshness(t *testing.T) {
 			assertViolations(t, Fresh(r, header, expected), tc.want)
 		})
 	}
+}
+
+// A wrong schema does not hide the other findings: every one is returned.
+func TestFreshnessReturnsEveryFinding(t *testing.T) {
+	r, header, expected := sampleResults()
+	r.Header.Schema, r.Header.Invocation, r.Header.HeadSHA = 2, "run-0", "zzz"
+	assertViolations(t, Fresh(r, header, expected), "results schema 2, want 1", `stale results: invocation "run-0"`, `stale results: head_sha "zzz"`)
 }
 
 func TestCasesDigestCoversPathAndBytes(t *testing.T) {

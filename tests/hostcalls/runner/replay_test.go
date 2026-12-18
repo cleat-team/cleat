@@ -4,6 +4,7 @@ package runner
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -143,4 +144,16 @@ func assertViolations(t *testing.T, got []string, want ...string) {
 			t.Errorf("missing %q in %v", w, got)
 		}
 	}
+}
+
+func TestUnrecordedBoundariesAreNamed(t *testing.T) {
+	for _, b := range Recording {
+		if !slices.Contains(Boundaries, b) {
+			t.Errorf("recording boundary %s is not in Boundaries", b)
+		}
+	}
+	assertViolations(t, Unrecorded(guard.Effects{"service": {"x"}, "log": {}, "child.started": {"y"}, "promise": {}}))
+	assertViolations(t, Unrecorded(guard.Effects{"update.sent": {"x"}, "clock": {}, "plugin.call": {}, "service": {}}),
+		"boundary update is named in want.effects and the runner records no accesses to it: UNMEASURED",
+		"boundary clock is named", "boundary plugin is named")
 }

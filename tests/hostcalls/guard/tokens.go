@@ -190,12 +190,17 @@ func FirstDifference(kind string, want, got []string) string {
 func ForwardedPairs(step []Dispatch, target string) []string {
 	var errs []string
 	var out *Pair
-	k := 0
+	k, noPair := 0, 0
 	for _, d := range step {
 		if d.Identity != target {
 			continue
 		}
 		k++
+		if noPair != 0 {
+			// A re-entry with no pair_out leaves nothing to compare, and silence there would read as a pair that matched.
+			errs = append(errs, fmt.Sprintf("target dispatch #%d answered code 9 without a pair_out, so the pair forwarded to dispatch #%d cannot be checked", noPair, k))
+			noPair = 0
+		}
 		if out != nil {
 			switch {
 			case d.PairIn == nil:
@@ -208,6 +213,8 @@ func ForwardedPairs(step []Dispatch, target string) []string {
 		out = d.PairOut
 		if d.ABICode == nil || *d.ABICode != 9 {
 			out = nil
+		} else if out == nil {
+			noPair = k
 		}
 	}
 	return errs
@@ -221,9 +228,14 @@ type pattern struct {
 	marked bool
 }
 
+// patternElements splits a pattern into its words, with the group marks as words of their own.
+func patternElements(p string) []string {
+	return strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ", "*", " * ").Replace(p))
+}
+
 func parsePattern(p string) pattern {
 	out := pattern{marked: true}
-	fields := strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ", "*", " * ").Replace(p))
+	fields := patternElements(p)
 	var starts []int
 	var groups [][2]int
 	targets := 0
@@ -276,6 +288,31 @@ func CheckPatterns(t Tree) []string {
 			}
 		}
 		for op, text := range sdk.Ambient.Pattern {
+			// Section 5.4: before any run, a pattern element must be a role that resolves on this ABI, never a raw identity, and the pattern's op must be
+			// one of the call table's ops with a target here. A role the pattern uses must also be declared in the op's in-step list, which is where its
+			// reason lives and where the labeller reads it; otherwise the dispatch is labelled `!<identity>` and every case of the op fails naming the SDK.
+			if row, known := index.ops[op]; !known {
+				v.add("SDK %s pattern for %s: %s is not an op of any call-table row", name, op, op)
+			} else if row.Identities.name(sdk.ABI) == "" {
+				v.add("SDK %s pattern for %s: its row %s has no identity on %s", name, op, row.Call, sdk.ABI)
+			}
+			declared := make(map[string]bool)
+			for _, e := range sdk.Ambient.InStep[op] {
+				declared[e.Op] = true
+			}
+			for _, field := range patternElements(text) {
+				switch {
+				case field == "target" || field == "code=9" || field == "(" || field == ")" || field == "*":
+				case strings.HasPrefix(field, "@"):
+					if _, err := ResolveRole(t, field, sdk.ABI); err != nil {
+						v.add("SDK %s pattern for %s: %v", name, op, err)
+					} else if !declared[field] {
+						v.add("SDK %s pattern for %s: role %s is not declared in the op's in-step list, so it would be labelled as an undeclared dispatch", name, op, field)
+					}
+				default:
+					v.add("SDK %s pattern for %s: element %q is not a role (write @<call>, `target` or `code=9`): a raw identity names no call-table row", name, op, field)
+				}
+			}
 			if p := parsePattern(text); !p.marked {
 				v.add("the pattern for %s/%s repeats its target without re-entry markers: %q", name, op, text)
 			}

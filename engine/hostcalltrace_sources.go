@@ -33,6 +33,12 @@ func CheckHostCallTraceFlagsForTest(event HostCallTraceEvent, sources map[string
 // plus the dispatchers and handler methods they reach. Word rows use wit:
 // identities and are required for every bare u64 or s64 callback.
 func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte, wordRows map[string]bool) (map[string]HostCallFlagSources, map[string]bool, error) {
+	return classifyHostCallTraceSources(goSources, wit, wordRows, voidNoResultSlot)
+}
+
+// classifyHostCallTraceSources is the classifier with its list of void no-result-slot identities passed in, so a test can read the same sources
+// under another list without touching the package's own.
+func classifyHostCallTraceSources(goSources map[string][]byte, wit []byte, wordRows map[string]bool, voidNoResult map[string]bool) (map[string]HostCallFlagSources, map[string]bool, error) {
 	src, err := parseHostCallSource(goSources)
 	if err != nil {
 		return nil, nil, err
@@ -66,7 +72,7 @@ func ClassifyHostCallTraceSourcesForTest(goSources map[string][]byte, wit []byte
 			return nil, nil, fmt.Errorf("%s has no Go callback dispatch", id)
 		}
 		goFlags := src.flags(target, make(map[*ast.FuncDecl]bool))
-		if layout == "" && voidNoResultSlot[id] {
+		if layout == "" && voidNoResult[id] {
 			// A void callback has no result slot, so the numeric setter it reaches returns before it writes or traces anything
 			// (setResultU64, engine/component_cgo.go) and nothing it passes can reach the guest. Only the identities listed in
 			// voidNoResultSlot are read this way: any other void call that sets a numeric result keeps reporting a stop.

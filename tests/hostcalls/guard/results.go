@@ -29,14 +29,12 @@ var terminal = []Status{StatusPass, StatusFail, StatusKnown, StatusUnsupported, 
 
 // Header says which run a result file is from. It holds nothing read from a wall clock, so the same run writes the same bytes.
 type Header struct {
-	Invocation  string   `json:"invocation"`
-	HeadSHA     string   `json:"head_sha"`
-	SDK         string   `json:"sdk"`
-	ABI         ABI      `json:"abi"`
-	Layers      []string `json:"layers"`
-	Schema      int      `json:"schema"`
-	CasesDigest string   `json:"cases_digest"`
-	Partial     bool     `json:"partial"`
+	Invocation  string `json:"invocation"`
+	HeadSHA     string `json:"head_sha"`
+	SDK         string `json:"sdk"`
+	Schema      int    `json:"schema"`
+	CasesDigest string `json:"cases_digest"`
+	Partial     bool   `json:"partial"`
 }
 
 // Pair is the resumable wait's forwarded deadline and attempt.
@@ -129,12 +127,13 @@ func ParseResults(data []byte) (Results, error) {
 func Fresh(r Results, want Header, expected []Tuple) []string {
 	var v violations
 	h := r.Header
-	switch {
-	case h.Schema != ResultsSchema:
+	if h.Schema != ResultsSchema {
 		v.add("results schema %d, want %d", h.Schema, ResultsSchema)
-	case h.Invocation != want.Invocation:
+	}
+	if h.Invocation != want.Invocation {
 		v.add("stale results: invocation %q, this run is %q", h.Invocation, want.Invocation)
-	case h.HeadSHA != want.HeadSHA:
+	}
+	if h.HeadSHA != want.HeadSHA {
 		v.add("stale results: head_sha %q, this tree is %q", h.HeadSHA, want.HeadSHA)
 	}
 	if h.SDK != want.SDK {

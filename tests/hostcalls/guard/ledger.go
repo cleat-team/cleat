@@ -41,6 +41,9 @@ type Verdict struct {
 }
 
 // assertion names are a closed vocabulary (section 7.5); `precondition` is not in it, because an unmeasured tuple can never be a known failure.
+// `<path>` in the design's list is a step path (`1`, `1.0`), so a name is `outcome@1.0.kind`. The design's ledger fixture writes `outcome@x.kind`: its `x`
+// stands for a path and is not one, and CheckLedger refuses it as written, so a real entry names the step. MatchLedger does not read the vocabulary: it
+// compares names as given, and the vocabulary is the form check's.
 var assertionName = regexp.MustCompile(`^(trace|end|suspended|result|outcome@[0-9]+(\.[0-9]+)*\.[a-z_]+|abi_code@[0-9]+(\.[0-9]+)*|answer@[0-9]+(\.[0-9]+)*|handle_in@[0-9]+(\.[0-9]+)*|pair_in@[0-9]+(\.[0-9]+)*|effects\.[a-z_]+|history\.[0-9]+\.[a-z_]+)$`)
 
 // MatchLedger compares a tuple's failed set with its ledger entry. A tuple is known if and only if the failed set equals the entry's departures

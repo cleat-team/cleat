@@ -301,6 +301,21 @@ func TestLedgerAtTheAggregate(t *testing.T) {
 	assertViolations(t, CheckResults(tree, results(known)), "recorded known, and the ledger says fail")
 }
 
+// Only a passing tuple earns credit: a known or failed tuple with the right dispatches in its brackets earns none.
+func TestOnlyAPassingTupleEarnsCredit(t *testing.T) {
+	tree, tuples := refusalTree(t)
+	clean := tuples[1]
+	if _, problems := EarnCredit(tree, tuples, clean, clean.Credits0()); len(problems) != 0 {
+		t.Fatalf("clean twin: %v", problems)
+	}
+	for _, status := range []Status{StatusFail, StatusKnown} {
+		failed := clean
+		failed.Status = status
+		_, problems := EarnCredit(tree, tuples, failed, failed.Credits0())
+		assertViolations(t, problems, "is "+string(status)+", not pass: only a passing tuple earns credit")
+	}
+}
+
 func TestPlacedRepeat(t *testing.T) {
 	const op = "wait_for_event_resumable"
 	for _, abi := range []ABI{Core, Component} {
@@ -340,6 +355,10 @@ func TestPlacedRepeat(t *testing.T) {
 			skewed := trace("open 1", target+" code=9 pair_out=100,2", secondaryID, target+" pair_in=100,3", "close 1")
 			assertViolations(t, ForwardedPairs(BuildTokens(tree, sdkName, sc, skewed).Inside["1"], target),
 				"pair_in of target dispatch #2 is (100, 3), pair_out of the re-entry was (100, 2); I.deadline-unchanged is not earned")
+			// A re-entry that recorded no pair_out is a named finding, not a pair that silently matched.
+			bare := trace("open 1", target+" code=9", secondaryID, target+" pair_in=100,2", "close 1")
+			assertViolations(t, ForwardedPairs(BuildTokens(tree, sdkName, sc, bare).Inside["1"], target),
+				"target dispatch #1 answered code 9 without a pair_out, so the pair forwarded to dispatch #2 cannot be checked")
 		})
 	}
 	t.Run("a raw identity in the sequence is not a role", func(t *testing.T) {
@@ -413,4 +432,39 @@ func TestRolesAreCheckedBeforeAnyRun(t *testing.T) {
 	sdk.Ambient.InStep = map[string][]AmbientDispatch{"call": {{Op: "@cleat_json_parse", Reason: "a core-only row named by a component leg's pattern"}}}
 	tree.Inventory.SDKs["python"] = sdk
 	assertViolations(t, CheckPatterns(tree), "SDK python in-step pattern for call: role @cleat_json_parse names a row with no identity on component")
+}
+
+// The text of an op's declared pattern gets the role checks the in-step list gets (section 5.4), before any run: a role that names no call-table row, a
+// role whose row has no identity on the SDK's ABI, an element that is not a role, an op that is not in the call table, and a role the op's in-step list
+// does not declare. Each fixture has its clean twin: the same pattern with the role resolved and declared.
+func TestPatternRolesAreCheckedBeforeAnyRun(t *testing.T) {
+	const op = "wait_for_event_resumable"
+	for _, tc := range []struct {
+		name, pattern, op string
+		sdk               string
+		declare           bool
+		want              string
+	}{
+		{"no such row", "(target code=9 (@no-such-call)*)* target", op, "go", true, "role @no-such-call names no call-table row (core)"},
+		{"no identity on the ABI", "(target code=9 (@cleat_json_parse)*)* target", op, "python", true, "role @cleat_json_parse names a row with no identity on component"},
+		{"a raw identity", "(target code=9 (core:cleat_poll_update)*)* target", op, "go", true, `element "core:cleat_poll_update" is not a role`},
+		{"an undeclared role", "(target code=9 (@durable-poll-update)*)* target", op, "go", false, "role @durable-poll-update is not declared in the op's in-step list"},
+		{"an op in no row", "target", "no_such_op", "go", true, "no_such_op is not an op of any call-table row"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := treeFor(t, InventoryMilestone)
+			sdk := tree.Inventory.SDKs[tc.sdk]
+			sdk.Ambient.Pattern = map[string]string{tc.op: tc.pattern}
+			if tc.declare {
+				sdk.Ambient.InStep = map[string][]AmbientDispatch{tc.op: {{Op: "@durable-poll-update", Reason: "x"}}}
+			}
+			tree.Inventory.SDKs[tc.sdk] = sdk
+			assertViolations(t, CheckPatterns(tree), tc.want)
+			// The clean twin: a resolvable, declared role.
+			sdk.Ambient.Pattern = map[string]string{op: "(target code=9 (@durable-poll-update)*)* target"}
+			sdk.Ambient.InStep = map[string][]AmbientDispatch{op: {{Op: "@durable-poll-update", Reason: "the binding polls updates around the wait"}}}
+			tree.Inventory.SDKs[tc.sdk] = sdk
+			assertViolations(t, CheckPatterns(tree))
+		})
+	}
 }

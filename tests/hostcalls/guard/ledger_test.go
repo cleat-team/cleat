@@ -64,6 +64,7 @@ func TestLedgerGuardRules(t *testing.T) {
 		{"no departures", func(e *LedgerEntry) { e.Departures = nil }, "no departures"},
 		{"a precondition", func(e *LedgerEntry) { e.Departures = []Departure{dep("precondition", `"x"`)} }, "an unmeasured tuple can never be a known failure"},
 		{"outside the vocabulary", func(e *LedgerEntry) { e.Departures = []Departure{dep("vibes", `1`)} }, `assertion "vibes" is outside the closed vocabulary`},
+		{"the design fixture's schematic path", func(e *LedgerEntry) { e.Departures = []Departure{dep("outcome@x.kind", `1`)} }, `assertion "outcome@x.kind" is outside the closed vocabulary`},
 		{"unknown SDK", func(e *LedgerEntry) { e.SDK = "cobol" }, "SDK is not in the inventory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

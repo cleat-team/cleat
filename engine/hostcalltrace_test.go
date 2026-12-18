@@ -796,6 +796,10 @@ func TestHostCallTraceDisabledAllocations(t *testing.T) {
 
 // realClassifierInputs reads what the classifier reads in production: the engine's non-test Go sources, the whole WIT, and the returns_word rows from
 // the call table, keyed "wit:"+identities.wit (the raw WIT name, e.g. durable-run-detached).
+//
+// Run the tests that use it with -count=1. The WIT (`python-sdk/wit/cleat.wit`) and `tests/hostcalls/calls.json` sit outside this package's directory,
+// and `go test`'s result cache does not see a change to a file read through `..`: a local run without the flag can print `ok (cached)` against a WIT or
+// call table that has drifted from the classifier, which is the drift these tests exist to catch. CI passes -count=1.
 func realClassifierInputs(t *testing.T) (goSources map[string][]byte, wit []byte, rows map[string]bool) {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -970,9 +974,7 @@ func TestHostCallTraceRealTreeDeleteCron(t *testing.T) {
 		t.Fatalf("%s: sources=%+v words=%v err=%v", id, sources[id], words, err)
 	}
 	t.Run("without the listing", func(t *testing.T) {
-		delete(voidNoResultSlot, id)
-		t.Cleanup(func() { voidNoResultSlot[id] = true })
-		_, _, err := ClassifyHostCallTraceSourcesForTest(goSources, one, nil)
+		_, _, err := classifyHostCallTraceSources(goSources, one, nil, map[string]bool{})
 		assertTraceSourceError(t, err, id, `Go stop=true (outcome=false, word=true)`, `WIT stop=false (layout="")`)
 	})
 }

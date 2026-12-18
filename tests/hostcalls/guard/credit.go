@@ -38,6 +38,9 @@ func hasLayer(c Credit, layer string) bool {
 func EarnCredit(t Tree, o []TupleResult, tr TupleResult, credit Credit) (CreditResult, []string) {
 	path := creditPath(tr.Tuple.Mode, credit.Step)
 	got := CreditResult{Outcome: credit.Outcome, Step: path}
+	if tr.Status != StatusPass {
+		return got, []string{fmt.Sprintf("tuple %s is %s, not pass: only a passing tuple earns credit", tr.Tuple, tr.Status)}
+	}
 	sdk := t.Inventory.SDKs[tr.Tuple.SDK]
 	index := callIndex(t)
 	var step *StepResult
