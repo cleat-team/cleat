@@ -363,7 +363,6 @@ func compareSweep(t *testing.T, area string, guest, node []string) {
 		sweepRun.selected++
 		if msg := checkNeedsPin(gl, go_); msg != "" {
 			diffs = append(diffs, diff{gl, go_, no, "needs pin", msg})
-			continue
 		}
 		if no == "n/a" {
 			// A case marked `needs` that this Node lacks: nothing to compare against, so it is neither agreement nor a difference.
