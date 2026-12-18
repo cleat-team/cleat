@@ -228,9 +228,10 @@ func build(t *testing.T) (string, []byte) {
 }
 
 // guestWasmOverride is CLEAT_CHAOS_GUEST_WASM: the path to an already built guest (a core module or a component) that build() uses instead of
-// building one. It exists because a Python component cannot always be built where the benchmark runs: componentize-py needs a Linux toolchain and
-// macOS does not have one, so the component is built in the cleat-py-toolchain container and passed in (testdata/idle-scale/build.sh,
-// WORKSTREAM.md). A path that cannot be read, or an empty file, is a Fatal: it is a failure of the invocation and never a reason to skip.
+// building one. It exists because componentize-py is not on PATH by default here (system python3 is 3.9, and the pinned version is
+// componentize-py==0.25.1): the component can be built in a python3.12 venv with that version (measured working on macOS 2026-12-18) or in the
+// cleat-py-toolchain container (testdata/idle-scale/build.sh, WORKSTREAM.md) and passed in. A path that cannot be read, or an empty file, is a
+// Fatal: it is a failure of the invocation and never a reason to skip.
 //
 // It is a PAIR with CLEAT_CHAOS_GUEST, and checkGuestOverride says so: the override builds nothing, so it cannot say what it built, and everything
 // that records a language — the raw row's `guest` field, the deploy's entry point, the script guest's own dispatch — reads CLEAT_CHAOS_GUEST. A

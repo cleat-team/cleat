@@ -141,23 +141,17 @@ func swFreshDB(t *testing.T, d swDialect) (owner *sql.DB, workerDSN string) {
 // the shipped defaults are what is measured.
 func swLaunch(t *testing.T, d swDialect, bin, workerDSN, svcURL, addr string) *worker {
 	t.Helper()
-	return swLaunchWith(t, d, bin, workerDSN, svcURL, addr, "--resident-max-runs", "0")
+	return swLaunchWith(t, d, bin, workerDSN, svcURL, addr, "500ms", "--resident-max-runs", "0")
 }
 
-// swLaunchWith is swLaunch with flags of the caller's own at the end of the command line, so a caller that names --resident-max-runs itself gets
-// the arm it asked for rather than swLaunch's hardcoded 0: this row measures the SUSPENDED path, and swLaunch's 0 is what puts every wait there.
-// The latency benchmark (residency_bench_dialects_test.go) passes its arm's flags through this, because it measures residency on and off and must
-// not have 0 appended behind its back.
-func swLaunchWith(t *testing.T, d swDialect, bin, workerDSN, svcURL, addr string, extra ...string) *worker {
+// swLaunchWith is swLaunch with a caller-chosen --poll and flags of the caller's own at the end of the command line, so a caller that names
+// --resident-max-runs itself gets the arm it asked for rather than swLaunch's hardcoded 0: this row measures the SUSPENDED path, and swLaunch's
+// 0 is what puts every wait there. The latency benchmark (residency_bench_dialects_test.go) passes CLEAT_BENCH_POLL and its arm's flags through
+// this, because it measures residency on and off, must not have 0 appended behind its back, and must run at the poll its header records.
+func swLaunchWith(t *testing.T, d swDialect, bin, workerDSN, svcURL, addr, poll string, extra ...string) *worker {
 	t.Helper()
 	w := &worker{log: &strings.Builder{}}
-	args := []string{
-		"--driver", d.workerDriver, "--db", workerDSN, "--migrate-on-start",
-		"--bench-svc-url", svcURL, "--api-addr", addr,
-		"--poll", "500ms", "--concurrency", "1", "--heartbeat", "1s",
-	}
-	args = append(args, extra...)
-	cmd := exec.Command(bin, args...)
+	cmd := exec.Command(bin, swWorkerArgs(d, workerDSN, svcURL, addr, poll, extra...)...)
 	cmd.Dir = tree(t)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = &syncWriter{w: w.log, mu: &w.mu}

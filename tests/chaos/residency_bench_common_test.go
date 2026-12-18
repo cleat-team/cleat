@@ -208,7 +208,6 @@ type benchCtx struct {
 	store   benchStore
 	addr    string
 	key     string
-	queue   string
 	arm     benchArm
 	rep     int
 	cfg     benchConfig

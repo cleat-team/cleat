@@ -10,7 +10,9 @@ list in this file would go stale the moment a cell is re-run.
 the container image and digest, the role the rows ran as, whether RLS was applied, the `queries` counter and **the quantity it counts**, and the
 known-positive that validated it. Every following line is one cell of one rep of one arm: the row name, the samples, the rep's load before and
 after, whether it was marked `NOISY`, and an `extra` map with the row's own numbers. `samples_ms` are the latencies in milliseconds; the
-`queries` row has no `samples_ms` — its quantity is the store counter, in `extra`, with its `summary` line beside it.
+`queries` row has no `samples_ms` — its quantity is the store counter, in `extra`, with its `summary` line beside it. A cell whose rows were
+produced while the harness was uncommitted carries a `tree_note` in its header saying which committed tree its content corresponds to and why
+`tree_sha` was re-stamped; `latency-pg-go.jsonl` is such a cell.
 
 **Read a cell only with its load.** A cell above the core count is marked `noisy: true` at the sample level and counted per rep in the run's
 output. A noisy cell is not evidence of anything and is excluded from any published claim; it is kept in the file because deleting it would

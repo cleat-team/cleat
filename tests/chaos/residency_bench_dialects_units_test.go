@@ -14,6 +14,7 @@ package chaos
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,19 @@ var swAllDialects = []swDialect{
 	{"mssql", "CLEAT_TEST_MSSQL", "sqlserver", "mssql", "@p1", "SYSUTCDATETIME()", "DATEADD(second, 2, SYSUTCDATETIME())", "workflow_instances", 30 * time.Second},
 }
 
+// swWorkerArgs is the command line swLaunchWith starts for a dialect worker. poll is a PARAMETER rather than a constant because two callers
+// want different ones: the signal-wake precedent measures the product default (500ms), and the latency benchmark must run at the poll its
+// header records (CLEAT_BENCH_POLL). It was hardcoded here once, which made CLEAT_BENCH_POLL a knob that was recorded and never reached the
+// worker: every row in such a run would have been taken at 500ms under a header claiming another value.
+func swWorkerArgs(d swDialect, workerDSN, svcURL, addr, poll string, extra ...string) []string {
+	args := []string{
+		"--driver", d.workerDriver, "--db", workerDSN, "--migrate-on-start",
+		"--bench-svc-url", svcURL, "--api-addr", addr,
+		"--poll", poll, "--concurrency", "1", "--heartbeat", "1s",
+	}
+	return append(args, extra...)
+}
+
 // dlTenantDatabase is the single tenant's database on MySQL, where every table named below lives. MySQL is one database per tenant, so the base
 // database carries the same schema with no rows: an unqualified SELECT there reads zero and an unqualified DELETE there deletes nothing, both
 // without an error (docs/operations/change-feed.md; engine/mysql_store.go TenantDB). It is a FIXED name, shared by every run against one MySQL
@@ -43,7 +57,7 @@ const dlTenantDatabase = "cleat_00000000_0000_0000_0000_000000000000"
 // letting a dialect run with a blank quantity and publish a number whose unit is unknown.
 type dlDialect struct {
 	swDialect
-	events, defs      string // fully qualified on MySQL, bare on SQL Server
+	events            string // fully qualified on MySQL, bare on SQL Server
 	quantity, counter string // what the queries row counts, and the source that counts it
 }
 
@@ -51,14 +65,12 @@ var dlAll = []dlDialect{
 	{
 		swDialect: swDialect{"mysql", "CLEAT_TEST_MYSQL", "mysql", "mysql", "?", "NOW(6)", "NOW(6) + INTERVAL 2 SECOND", "`" + dlTenantDatabase + "`.workflow_instances", 3 * time.Second},
 		events:    "`" + dlTenantDatabase + "`.event_history",
-		defs:      "`" + dlTenantDatabase + "`.workflow_defs",
 		quantity:  "statements",
 		counter:   "SHOW GLOBAL STATUS Questions (client statements, instance-wide)",
 	},
 	{
 		swDialect: swDialect{"mssql", "CLEAT_TEST_MSSQL", "sqlserver", "mssql", "@p1", "SYSUTCDATETIME()", "DATEADD(second, 2, SYSUTCDATETIME())", "workflow_instances", 30 * time.Second},
 		events:    "event_history",
-		defs:      "workflow_defs",
 		quantity:  "batches",
 		counter:   "sys.dm_os_performance_counters Batch Requests/sec (cumulative, instance-wide)",
 	},
@@ -72,6 +84,81 @@ func dlDialectNamed(name string) (dlDialect, bool) {
 		}
 	}
 	return dlDialect{}, false
+}
+
+func dlWanted(want []string, name string) bool {
+	for _, w := range want {
+		if w == name {
+			return true
+		}
+	}
+	return false
+}
+
+// dlSelectCells decides which cells an invocation measures: the dialects CLEAT_BENCH_DIALECTS names (every dialect whose DSN is set when it is
+// unset). A dialect asked for by name with no DSN is an error rather than a quietly smaller matrix, and so is a selection of none.
+func dlSelectCells(want []string, get func(string) string) ([]dlDialect, error) {
+	var cells []dlDialect
+	for _, d := range dlAll {
+		if get(d.envVar) == "" {
+			if dlWanted(want, d.name) {
+				return nil, fmt.Errorf("CLEAT_BENCH_DIALECTS asked for %s but %s is not set", d.name, d.envVar)
+			}
+			continue
+		}
+		if want != nil && !dlWanted(want, d.name) {
+			continue
+		}
+		cells = append(cells, d)
+	}
+	if len(cells) == 0 {
+		return nil, fmt.Errorf("no dialect to measure: set CLEAT_TEST_MYSQL and/or CLEAT_TEST_MSSQL to an owner DSN on a server this run owns " +
+			"(and CLEAT_BENCH_DIALECTS to the ones you want)")
+	}
+	return cells, nil
+}
+
+// dlCheckOneOut refuses a run that selects more than one cell while CLEAT_BENCH_OUT names a single file. reportBench creates the output with
+// os.Create, so a second cell truncates the first cell's rows with no error and leaves a file named for whichever cell the caller expected:
+// a green result that measured nothing. One cell per invocation is the documented way to run these.
+func dlCheckOneOut(out string, cells []dlDialect) error {
+	if out == "" || len(cells) < 2 {
+		return nil
+	}
+	names := make([]string, len(cells))
+	for i, d := range cells {
+		names[i] = d.name
+	}
+	return fmt.Errorf("CLEAT_BENCH_OUT=%s names one file but %d dialect cells were selected (%s): each cell writes its own file with os.Create, "+
+		"so the second would truncate the first's rows with no error. Set CLEAT_BENCH_DIALECTS to one dialect, or unset CLEAT_BENCH_OUT",
+		out, len(cells), strings.Join(names, ", "))
+}
+
+// dlDatabaseNameFor names the cell's database for a session and a clock stamp. The session is part of the name so two sessions on one machine
+// (and, on MySQL, one shared tenant database) do not collide, and the result stays inside validDatabaseName's 51-character cap: the sanitized
+// session is truncated to leave room for the prefix, the separator and the stamp. A long CLEW_SESSION once pushed the name to 53 characters and
+// failed dlFreshDB with "bad database name".
+func dlDatabaseNameFor(session string, stamp int64) string {
+	const prefix, capLen = "bench_", 51
+	var b strings.Builder
+	for _, r := range strings.ToLower(session) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	who := b.String()
+	digits := len(strconv.FormatInt(stamp, 10))
+	maxWho := capLen - len(prefix) - 1 - digits
+	if maxWho < 1 {
+		maxWho = 1
+	}
+	if len(who) > maxWho {
+		who = who[:maxWho]
+	}
+	if who == "" {
+		who = "x"
+	}
+	return fmt.Sprintf("%s%s_%d", prefix, who, stamp)
 }
 
 // dlParkedSQL asks whether the run is PARKED in the store: ready, unassigned, and due more than two seconds from now. The wake-time clause is
@@ -144,11 +231,30 @@ var benchRequiredHeaderKeys = []string{
 	"known_positive_delta", "known_positive_want", "read_overhead",
 }
 
+// benchQueriesHeaderKeys are the provenance keys that describe the `queries` counter. They are required only when the queries row is selected:
+// a cell run with CLEAT_BENCH_ROWS excluding queries has no counter to name, and a failed known-positive on a cell that does select the row lets
+// the other rows run while rowQueries records the row UNMEASURED — so the header guard must not kill the cell over keys for a row it is not
+// measuring.
+var benchQueriesHeaderKeys = []string{"queries_quantity", "queries_counter", "known_positive_delta", "known_positive_want", "read_overhead"}
+
 // benchHeaderMissing returns the required keys the header does not carry, an empty value counting as absent: a key set to "" is a key someone
-// meant to fill in. It answers with the LIST rather than a count, so a reader is told which provenance is missing.
-func benchHeaderMissing(h map[string]any) []string {
+// meant to fill in. It answers with the LIST rather than a count, so a reader is told which provenance is missing. With withQueries false the
+// five keys that describe the `queries` counter are not required.
+func benchHeaderMissing(h map[string]any, withQueries bool) []string {
 	var missing []string
 	for _, k := range benchRequiredHeaderKeys {
+		if !withQueries {
+			isQueriesKey := false
+			for _, qk := range benchQueriesHeaderKeys {
+				if k == qk {
+					isQueriesKey = true
+					break
+				}
+			}
+			if isQueriesKey {
+				continue
+			}
+		}
 		v, ok := h[k]
 		if !ok || v == nil {
 			missing = append(missing, k)
@@ -314,8 +420,30 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 	for _, k := range dlHeaderKeysWrittenOut {
 		full[k] = "x"
 	}
-	if missing := benchHeaderMissing(full); len(missing) != 0 {
+	if missing := benchHeaderMissing(full, true); len(missing) != 0 {
 		t.Fatalf("a header carrying every required key reports %v missing", missing)
+	}
+	// A cell whose rows exclude `queries` has no counter to name: its header omits the five queries keys and must pass with withQueries false,
+	// while still reporting them (and every other missing key) with withQueries true.
+	withoutQueries := map[string]any{}
+	for k, v := range full {
+		withoutQueries[k] = v
+	}
+	for _, qk := range benchQueriesHeaderKeys {
+		delete(withoutQueries, qk)
+	}
+	if missing := benchHeaderMissing(withoutQueries, false); len(missing) != 0 {
+		t.Errorf("a header without the queries keys reported %v missing with withQueries=false, want none", missing)
+	}
+	if missing := benchHeaderMissing(withoutQueries, true); len(missing) != len(benchQueriesHeaderKeys) {
+		t.Errorf("a header without the queries keys reported %v missing with withQueries=true, want the five queries keys", missing)
+	}
+	if missing := benchHeaderMissing(withoutQueries, false); len(missing) != 0 {
+		t.Errorf("the queries-key skip leaked into non-queries keys: %v", missing)
+	}
+	delete(withoutQueries, "db_role")
+	if missing := benchHeaderMissing(withoutQueries, false); len(missing) != 1 || missing[0] != "db_role" {
+		t.Errorf("with withQueries=false, dropping db_role reported %v, want [db_role]", missing)
 	}
 	for _, drop := range []string{"db_role", "image", "queries_counter"} {
 		h := map[string]any{}
@@ -323,7 +451,7 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 			h[k] = v
 		}
 		delete(h, drop)
-		if missing := benchHeaderMissing(h); len(missing) != 1 || missing[0] != drop {
+		if missing := benchHeaderMissing(h, true); len(missing) != 1 || missing[0] != drop {
 			t.Errorf("dropping %q reported %v, want [%q]", drop, missing, drop)
 		}
 	}
@@ -335,7 +463,7 @@ func TestBenchHeaderCarriesTheProvenance(t *testing.T) {
 			h[k] = v
 		}
 		h["server_version"] = empty
-		if missing := benchHeaderMissing(h); len(missing) != 1 || missing[0] != "server_version" {
+		if missing := benchHeaderMissing(h, true); len(missing) != 1 || missing[0] != "server_version" {
 			t.Errorf("server_version=%#v reported %v, want [server_version]", empty, missing)
 		}
 	}
@@ -393,6 +521,102 @@ func TestBenchDialectsKnobRefusesWhatItCannotParse(t *testing.T) {
 		if _, err := parseBenchDialects(get(map[string]string{"CLEAT_BENCH_DIALECTS": v})); err == nil {
 			t.Errorf("%s (%q) was accepted", name, v)
 		}
+	}
+}
+
+// The worker command line carries the poll the caller asked for, exactly once: CLEAT_BENCH_POLL is a header field, and a hardcoded --poll 500ms
+// here once meant a run at 200ms could publish a header claiming 200ms over rows taken at 500ms. The caller's own flags must stay at the end
+// so an arm naming --resident-max-runs wins over anything before it.
+func TestWorkerArgsCarryTheCallersPoll(t *testing.T) {
+	d, ok := dlDialectNamed("mysql")
+	if !ok {
+		t.Fatal("no mysql dialect in dlAll")
+	}
+	args := swWorkerArgs(d.swDialect, "dsn", "http://svc", "127.0.0.1:1", "200ms", "--resident-max-runs", "0")
+	var polls []string
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "--poll" {
+			polls = append(polls, args[i+1])
+		}
+	}
+	if len(polls) != 1 || polls[0] != "200ms" {
+		t.Errorf("--poll occurrences = %v, want exactly [200ms]: the poll must reach the worker, not a hardcoded 500ms", polls)
+	}
+	if got := args[len(args)-2:]; got[0] != "--resident-max-runs" || got[1] != "0" {
+		t.Errorf("the caller's flags are not at the end: %v", args)
+	}
+	// The signal-wake precedent asks for the product default; that value is the caller's to name, not this builder's to assume.
+	def := swWorkerArgs(d.swDialect, "dsn", "http://svc", "127.0.0.1:1", "500ms")
+	found := false
+	for i := 0; i < len(def)-1; i++ {
+		if def[i] == "--poll" && def[i+1] == "500ms" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("swWorkerArgs(..., \"500ms\") has no --poll 500ms: %v", def)
+	}
+}
+
+func TestDialectSelectionNamesWhatItCouldNotSelect(t *testing.T) {
+	get := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	both := map[string]string{"CLEAT_TEST_MYSQL": "mysql-dsn", "CLEAT_TEST_MSSQL": "mssql-dsn"}
+	cells, err := dlSelectCells(nil, get(both))
+	if err != nil || len(cells) != 2 || cells[0].name != "mysql" || cells[1].name != "mssql" {
+		t.Errorf("both DSNs set, CLEAT_BENCH_DIALECTS unset: %v, %v (want mysql and mssql)", cells, err)
+	}
+	cells, err = dlSelectCells([]string{"mssql"}, get(both))
+	if err != nil || len(cells) != 1 || cells[0].name != "mssql" {
+		t.Errorf("CLEAT_BENCH_DIALECTS=mssql with both DSNs set: %v, %v (want only mssql)", cells, err)
+	}
+	if _, err := dlSelectCells([]string{"mysql"}, get(map[string]string{"CLEAT_TEST_MSSQL": "mssql-dsn"})); err == nil || !strings.Contains(err.Error(), "CLEAT_BENCH_DIALECTS asked for mysql") {
+		t.Errorf("a dialect asked for by name with no DSN: err = %v, want it to name CLEAT_BENCH_DIALECTS and the missing DSN", err)
+	}
+	if _, err := dlSelectCells(nil, get(nil)); err == nil || !strings.Contains(err.Error(), "no dialect to measure") {
+		t.Errorf("no DSN set and no CLEAT_BENCH_DIALECTS: err = %v, want a refusal naming the missing DSNs", err)
+	}
+}
+
+// One CLEAT_BENCH_OUT file with two selected cells would let the second cell truncate the first's rows with no error. The guard must refuse that
+// pair, allow one cell, and allow several cells when no output file is named (they log and nothing is overwritten).
+func TestOneOutputFileRefusesTwoCells(t *testing.T) {
+	mysql, _ := dlDialectNamed("mysql")
+	mssql, _ := dlDialectNamed("mssql")
+	if err := dlCheckOneOut("", []dlDialect{mysql, mssql}); err != nil {
+		t.Errorf("two cells with no CLEAT_BENCH_OUT were refused: %v", err)
+	}
+	if err := dlCheckOneOut("out.jsonl", []dlDialect{mysql}); err != nil {
+		t.Errorf("one cell with CLEAT_BENCH_OUT was refused: %v", err)
+	}
+	err := dlCheckOneOut("out.jsonl", []dlDialect{mysql, mssql})
+	if err == nil {
+		t.Fatal("two cells sharing CLEAT_BENCH_OUT=out.jsonl were accepted: the second cell would truncate the first's rows")
+	}
+	for _, want := range []string{"CLEAT_BENCH_OUT=out.jsonl", "mysql, mssql", "CLEAT_BENCH_DIALECTS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not mention %q: %v", want, err)
+		}
+	}
+}
+
+// A database name must satisfy validDatabaseName's 51-character cap for any session slug: a long CLEW_SESSION once produced a 53-character
+// name and failed dlFreshDB with "bad database name" before the cell could run.
+func TestDatabaseNameStaysWithinTheCap(t *testing.T) {
+	stamp := int64(1797615666025375000)
+	for _, session := range []string{"", "cleat-4187-dialect-latency-rows", "CLEW_SESSION", "x", strings.Repeat("a", 100)} {
+		name := dlDatabaseNameFor(session, stamp)
+		if !validDatabaseName.MatchString(name) {
+			t.Errorf("dlDatabaseNameFor(%q) = %q (len %d), which validDatabaseName rejects", session, name, len(name))
+		}
+		if !strings.HasSuffix(name, fmt.Sprintf("_%d", stamp)) {
+			t.Errorf("dlDatabaseNameFor(%q) = %q, want the stamp %d at the end", session, name, stamp)
+		}
+	}
+	if a, b := dlDatabaseNameFor("session-a", stamp), dlDatabaseNameFor("session-b", stamp); a == b {
+		t.Errorf("two sessions named the same database %q", a)
+	}
+	if !strings.HasPrefix(dlDatabaseNameFor("My-Session!", stamp), "bench_mysession_") {
+		t.Errorf("the session was not sanitized to lowercase alphanumerics: %q", dlDatabaseNameFor("My-Session!", stamp))
 	}
 }
 

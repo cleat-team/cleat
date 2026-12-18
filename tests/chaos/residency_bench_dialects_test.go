@@ -32,11 +32,12 @@ package chaos
 //	CLEAT_BENCH_DIALECTS=mysql CLEAT_BENCH_IMAGE='mysql@sha256:…' CLEAT_BENCH_OUT=$PWD/docs/benchmarks/resident-latency/raw/latency-mysql-go.jsonl \
 //	  go test -tags 'chaos bench' ./tests/chaos -run '^TestBenchResidencyLatencyAcrossDialects$' -count=1 -timeout 170m -v
 //
-// Knobs: CLEAT_BENCH_DIALECTS (mysql, mssql; default: every dialect whose DSN is set), CLEAT_BENCH_IMAGE (required: the image and digest the server
-// runs, recorded in the header), and every knob the common harness reads (CLEAT_BENCH_TRIALS, _REPS, _ROWS, _K, _OUT, _POLL, _NOISY_LOAD) plus
-// CLEAT_CHAOS_GUEST (python needs CLEAT_CHAOS_GUEST_WASM as well, see env_test.go). CLEAT_CHAOS_RESIDENT_MAX_RUNS is NOT applied here: the arm's
-// own flags are the only thing that decides residency, so a stale knob cannot turn the "on" arm into something other than the product default. The
-// header records its value either way.
+// Knobs: CLEAT_BENCH_DIALECTS (mysql, mssql; default: every dialect whose DSN is set; with CLEAT_BENCH_OUT set, exactly one cell must be selected —
+// more than one is refused, because each cell creates its own output file and a second would truncate the first's rows), CLEAT_BENCH_IMAGE
+// (required: the image and digest the server runs, recorded in the header), and every knob the common harness reads (CLEAT_BENCH_TRIALS, _REPS,
+// _ROWS, _K, _OUT, _POLL, _NOISY_LOAD) plus CLEAT_CHAOS_GUEST (python needs CLEAT_CHAOS_GUEST_WASM as well, see env_test.go).
+// CLEAT_CHAOS_RESIDENT_MAX_RUNS is NOT applied here: the arm's own flags are the only thing that decides residency, so a stale knob cannot turn
+// the "on" arm into something other than the product default. The header records its value either way.
 
 import (
 	"context"
@@ -63,22 +64,12 @@ func TestBenchResidencyLatencyAcrossDialects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UNMEASURED: %v. This is a failure of the invocation, not a result.", err)
 	}
-	var cells []dlDialect
-	for _, d := range dlAll {
-		if os.Getenv(d.envVar) == "" {
-			if dlWanted(want, d.name) {
-				t.Fatalf("UNMEASURED: CLEAT_BENCH_DIALECTS asked for %s but %s is not set. This is a failure of the invocation, not a result.", d.name, d.envVar)
-			}
-			continue
-		}
-		if want != nil && !dlWanted(want, d.name) {
-			continue
-		}
-		cells = append(cells, d)
+	cells, err := dlSelectCells(want, os.Getenv)
+	if err != nil {
+		t.Fatalf("UNMEASURED: %v. This is a failure of the invocation, not a result.", err)
 	}
-	if len(cells) == 0 {
-		t.Fatalf("UNMEASURED: no dialect to measure: set CLEAT_TEST_MYSQL and/or CLEAT_TEST_MSSQL to an owner DSN on a server this run owns " +
-			"(and CLEAT_BENCH_DIALECTS to the ones you want). This is a failure of the invocation, not a result.")
+	if err := dlCheckOneOut(cfg.Out, cells); err != nil {
+		t.Fatalf("UNMEASURED: %v. This is a failure of the invocation, not a result.", err)
 	}
 	// The image and digest are a precondition, not a note: a raw row that does not name the server it was measured on cannot be attributed, and
 	// these are rows meant to be read by someone else.
@@ -94,15 +85,6 @@ func TestBenchResidencyLatencyAcrossDialects(t *testing.T) {
 	}
 }
 
-func dlWanted(want []string, name string) bool {
-	for _, w := range want {
-		if w == name {
-			return true
-		}
-	}
-	return false
-}
-
 // dlCell runs one dialect × guest cell: its own fresh database, three reps of the three arms on a worker each, and the rows the common file defines.
 func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte, image string) {
 	db, workerDSN := dlFreshDB(t, d)
@@ -110,11 +92,13 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 	svc := newService(t)
 	tag := fmt.Sprintf("%d", time.Now().Unix())
 	store := &dlBenchStore{d: d, conn: owner, client: &http.Client{Timeout: 30 * time.Second}}
-	// The known-positive runs BEFORE any worker exists. Both counters are instance-wide, so every statement on the server is in them: with a
-	// worker up, its migrations and its poll would sit beside the known statements and the control would measure the machine, not the counter.
-	kp := benchKnownPositive(store, benchKPStatements)
-	if kp.Why != "" {
-		t.Fatalf("UNMEASURED: the %s counter's known-positive: %s. A row whose counter cannot be shown to count what it claims is not published.", d.name, kp.Why)
+	// The known-positive runs BEFORE any worker exists, and only when the queries row is selected. Both counters are instance-wide, so every
+	// statement on the server is in them: with a worker up, its migrations and its poll would sit beside the known statements and the control
+	// would measure the machine, not the counter. A known-positive that fails does not kill the cell: rowQueries records the row UNMEASURED
+	// with the reading that failed it, and the latency rows still run.
+	var kp benchKP
+	if cfg.Rows["queries"] {
+		kp = benchKnownPositive(store, benchKPStatements)
 	}
 	sha := ""
 	if out, err := exec.Command("git", "-C", tree(t), "rev-parse", "HEAD").Output(); err == nil {
@@ -124,6 +108,9 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 	if d.name == "mssql" {
 		role = "owner (sa)"
 	}
+	// idle_pass_period and claim_across_tenants are the product defaults (cmd/cleat-worker/config.go:94,657): the cells do not pass either flag
+	// on the command line. If a default changes, these two header values must be re-read from that file (or read from the worker) — the header
+	// records what was in force, and a stale hardcoded copy would say a cell pinned something it did not.
 	header := map[string]any{"kind": "config", "tree_sha": sha, "trials": cfg.Trials, "reps": cfg.Reps, "ks": cfg.Ks,
 		"guest": guestLanguage(), "dialect": d.name, "sql_driver": d.sqlDriver, "poll": cfg.Poll, "concurrency": 1,
 		"noisy_load_threshold": cfg.NoisyLoad, "hardware": benchHardware(), "load_at_start": benchLoad(),
@@ -131,12 +118,24 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 		"idle_pass_period": "30s", "claim_across_tenants": true,
 		"chaos_resident_max_runs_env": envOr("CLEAT_CHAOS_RESIDENT_MAX_RUNS", "unset"),
 		"resident_knob_applied_as":    "the arm's own flags only; CLEAT_CHAOS_RESIDENT_MAX_RUNS is never applied here",
-		"server_version":              dlServerVersion(t, d, owner), "image": image,
-		"queries_quantity": kp.Quantity, "queries_counter": kp.Counter,
-		"known_positive_delta": kp.Delta, "known_positive_want": kp.Want, "read_overhead": kp.Overhead}
+		"server_version":              dlServerVersion(t, d, owner), "image": image}
+	if cfg.Rows["queries"] {
+		q, c := kp.Quantity, kp.Counter
+		if q == "" {
+			q = d.quantity
+		}
+		if c == "" {
+			c = d.counter
+		}
+		header["queries_quantity"], header["queries_counter"] = q, c
+		header["known_positive_delta"], header["known_positive_want"], header["read_overhead"] = kp.Delta, kp.Want, kp.Overhead
+		if kp.Why != "" {
+			header["known_positive_why"] = kp.Why
+		}
+	}
 	// The guard is applied to the header this cell is about to write, not to a fixture: a key dropped here is a row nobody can attribute, and a
-	// unit test over a hand-built header would still pass.
-	if missing := benchHeaderMissing(header); len(missing) > 0 {
+	// unit test over a hand-built header would still pass. The five queries keys are required only when the queries row is selected.
+	if missing := benchHeaderMissing(header, cfg.Rows["queries"]); len(missing) > 0 {
 		t.Fatalf("UNMEASURED: this cell's header is missing %v; a row published without it cannot be attributed", missing)
 	}
 	t.Logf("BENCH config: %v", header)
@@ -163,7 +162,7 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 					t.Fatalf("UNMEASURED: clearing the run rows before arm %s rep %d: %v", arm.name, rep, err)
 				}
 			}
-			w := swLaunchWith(t, d.swDialect, bin, workerDSN, svc.srv.URL, addr, dlArmFlags(arm)...)
+			w := swLaunchWith(t, d.swDialect, bin, workerDSN, svc.srv.URL, addr, cfg.Poll, dlArmFlags(arm)...)
 			prev = w
 			launched = true
 			benchAwaitAPI(t, addr, w)
@@ -189,20 +188,9 @@ func dlCell(t *testing.T, d dlDialect, cfg benchConfig, bin string, wasm []byte,
 // names --resident-max-runs, and it names 0.
 func dlArmFlags(arm benchArm) []string { return arm.flags }
 
-// dlDatabaseName names the cell's database. The session is part of it so two sessions on one machine (and, on MySQL, one shared tenant database) do
-// not collide, and the name is restricted to what every dialect accepts as an identifier.
+// dlDatabaseName names the cell's database; dlDatabaseNameFor holds the sanitizing and the length cap (units file, so it is tested).
 func dlDatabaseName() string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(os.Getenv("CLEW_SESSION")) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		}
-	}
-	who := b.String()
-	if who == "" {
-		who = "x"
-	}
-	return fmt.Sprintf("bench_%s_%d", who, time.Now().UnixNano())
+	return dlDatabaseNameFor(os.Getenv("CLEW_SESSION"), time.Now().UnixNano())
 }
 
 // dlFreshDB creates the cell's database and returns an owner handle OPENED AGAINST IT (a handle left on mysql or master reads the empty base schema,
@@ -435,3 +423,21 @@ func (s *dlBenchStore) probe(n int) string {
 
 // predecessor is nil: this dialect published no row before this file, so there are no older numbers to keep beside the per-wake figure.
 func (s *dlBenchStore) predecessor(benchQueries) (map[string]any, string) { return nil, "" }
+
+// A queries row whose known-positive failed is UNMEASURED with the reading that failed it: it is never a zero, and it does not kill the cell's
+// latency rows (the callers do not Fatalf on kp.Why; they pass kp through to the row). This exercises the branch that the callers used to make
+// unreachable by failing before any row ran.
+func TestRowQueriesReportsAnUnreadableKnownPositiveAsUnmeasured(t *testing.T) {
+	why := "the known-positive failed: 20 statements were issued and Questions rose by 0, want 20 to 20"
+	c := &benchCtx{t: t, cfg: benchConfig{Rows: benchKnownRows}, kp: benchKP{Want: benchKPStatements, Why: why}}
+	s := c.rowQueries(2)
+	if s.Unmeasured == "" || !strings.Contains(s.Unmeasured, why) {
+		t.Errorf("unreadable known-positive: Unmeasured = %q, want the reason %q", s.Unmeasured, why)
+	}
+	if len(s.MS) != 0 {
+		t.Errorf("unreadable known-positive published samples %v, want none", s.MS)
+	}
+	if s.Summary != "" {
+		t.Errorf("unreadable known-positive rendered a summary %q, want none", s.Summary)
+	}
+}

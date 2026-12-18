@@ -231,23 +231,39 @@ func TestBenchResidencyLatencyOnPostgres(t *testing.T) {
 	cfg := loadBenchConfig(t)
 	env := newEnv(t)
 	store := newPGBenchStore(t, env.db)
-	kp := benchKnownPositive(store, benchKPStatements)
-	if kp.Why != "" {
-		t.Fatalf("UNMEASURED: the queries counter's known-positive: %s. A row whose counter cannot be shown to count what it claims is not published.", kp.Why)
+	// The known-positive is the queries row's precondition, run only when that row is selected. A failed one does not kill the cell: rowQueries
+	// records the row UNMEASURED with the reading that failed it, and the start/signal/timer/history rows still run (the behaviour this harness
+	// had before the extraction).
+	var kp benchKP
+	if cfg.Rows["queries"] {
+		kp = benchKnownPositive(store, benchKPStatements)
 	}
 	tag := fmt.Sprintf("%d", time.Now().Unix())
 	gitSHA := ""
 	if out, err := exec.Command("git", "-C", tree(t), "rev-parse", "HEAD").Output(); err == nil {
 		gitSHA = strings.TrimSpace(string(out))
 	}
+	// idle_pass_period and claim_across_tenants are the product defaults (cmd/cleat-worker/config.go:94,657); the cells do not pass either flag.
 	header := map[string]any{"kind": "config", "tree_sha": gitSHA, "trials": cfg.Trials, "reps": cfg.Reps, "ks": cfg.Ks, "guest": guestLanguage(), "dialect": "postgres",
 		"sql_driver": "postgres", "poll": cfg.Poll, "concurrency": 1, "noisy_load_threshold": cfg.NoisyLoad, "hardware": benchHardware(), "load_at_start": benchLoad(),
 		"chaos_resident_max_runs_env": envOr("CLEAT_CHAOS_RESIDENT_MAX_RUNS", "unset"),
 		"db_role":                     "cleat_app (the worker's own role; the harness's reads are outside the counter)",
 		"rls_applied":                 true, "idle_pass_period": "30s", "claim_across_tenants": true,
-		"server_version": pgServerVersion(env.db), "image": os.Getenv("CLEAT_BENCH_IMAGE"),
-		"queries_quantity": kp.Quantity, "queries_counter": kp.Counter,
-		"known_positive_delta": kp.Delta, "known_positive_want": kp.Want, "read_overhead": kp.Overhead}
+		"server_version": pgServerVersion(env.db), "image": os.Getenv("CLEAT_BENCH_IMAGE")}
+	if cfg.Rows["queries"] {
+		q, c := kp.Quantity, kp.Counter
+		if q == "" {
+			q = "statements"
+		}
+		if c == "" {
+			c = "pg_stat_statements calls by the worker's role"
+		}
+		header["queries_quantity"], header["queries_counter"] = q, c
+		header["known_positive_delta"], header["known_positive_want"], header["read_overhead"] = kp.Delta, kp.Want, kp.Overhead
+		if kp.Why != "" {
+			header["known_positive_why"] = kp.Why
+		}
+	}
 	t.Logf("BENCH config: %v", header)
 
 	var results []*benchSample
@@ -260,7 +276,7 @@ func TestBenchResidencyLatencyOnPostgres(t *testing.T) {
 			deploy(t, env.db, env.wasm, queue)
 			w := startWorker(t, env.bin, queue, env.svc.srv.URL, append([]string{"--api-addr", addr, "--poll", cfg.Poll}, arm.flags...)...)
 			benchAwaitAPI(t, addr, w)
-			c := &benchCtx{t: t, svc: env.svc, store: store, addr: addr, key: benchAPIKey(t, env.bin), queue: queue, arm: arm, rep: rep, cfg: cfg, tag: tag,
+			c := &benchCtx{t: t, svc: env.svc, store: store, addr: addr, key: benchAPIKey(t, env.bin), arm: arm, rep: rep, cfg: cfg, tag: tag,
 				client: &http.Client{Timeout: 30 * time.Second}, dialect: "postgres", kp: kp}
 			results = append(results, c.rows()...)
 			w.kill()
