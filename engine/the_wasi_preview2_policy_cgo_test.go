@@ -5,13 +5,14 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/cleat-team/cleat/wasm"
 )
 
 // cleat#1381, the component half. The fixtures are in testdata/wasi_p2_policy (build.sh). A fixture's own failure to link would read as a policy
@@ -232,11 +233,11 @@ func TestNoWasiP2InterfaceARealGuestImportsIsRefused(t *testing.T) {
 		{"Python", filepath.Join("..", "tests", "plugin-harness", "testdata", "pythonworkflow", "call_all_plugins.wasm"), true, 27},
 	} {
 		t.Run(g.name, func(t *testing.T) {
-			wasm, err := os.ReadFile(g.path)
+			bin, err := os.ReadFile(g.path)
 			if err != nil {
 				t.Fatalf("read %s: %v", g.path, err)
 			}
-			names, err := componentTopLevelImports(wasm)
+			names, err := topLevelImportNames(bin)
 			if err != nil {
 				t.Fatalf("read the imports of %s: %v", g.path, err)
 			}
@@ -270,77 +271,16 @@ func TestNoWasiP2InterfaceARealGuestImportsIsRefused(t *testing.T) {
 	}
 }
 
-// componentTopLevelImports reads a component's top-level import names from its bytes, in Go, with no wasmtime: a SECOND reading of what Layer A reads
-// through wasmtime's type API, written so the two can disagree (and it cannot call cgo: a _test.go may not). It handles the import kinds a shipped
-// guest has (instance, func, component, core module, type) and FAILS on any other, so it cannot quietly mis-frame the section and report fewer names.
-func componentTopLevelImports(wasm []byte) ([]string, error) {
-	uleb := func(b []byte) (uint64, int) {
-		var v uint64
-		for i := 0; i < len(b) && i < 10; i++ {
-			v |= uint64(b[i]&0x7f) << (7 * uint(i))
-			if b[i]&0x80 == 0 {
-				return v, i + 1
-			}
-		}
-		return 0, 0
+// topLevelImportNames reads a component's top-level import names through the production parser wasm.StrictComponentImportList (which
+// contract/validate also uses), not a second copy of the binary grammar.
+func topLevelImportNames(bin []byte) ([]string, error) {
+	imports, err := wasm.StrictComponentImportList(bin)
+	if err != nil {
+		return nil, err
 	}
-	if len(wasm) < 8 || string(wasm[:4]) != "\x00asm" || wasm[6] != 0x01 {
-		return nil, fmt.Errorf("not a component")
-	}
-	var names []string
-	for pos := 8; pos < len(wasm); {
-		id := wasm[pos]
-		pos++
-		size, n := uleb(wasm[pos:])
-		if n == 0 || size > uint64(len(wasm)-pos-n) {
-			return nil, fmt.Errorf("section table does not parse at %d", pos)
-		}
-		pos += n
-		body := wasm[pos : pos+int(size)]
-		pos += int(size)
-		if id != 10 {
-			continue
-		}
-		count, n := uleb(body)
-		if n == 0 {
-			return nil, fmt.Errorf("import count does not parse")
-		}
-		p := n
-		for i := uint64(0); i < count; i++ {
-			if p >= len(body) || body[p] != 0x00 {
-				return nil, fmt.Errorf("import %d: unexpected name form", i)
-			}
-			l, n := uleb(body[p+1:])
-			p += 1 + n
-			if n == 0 || p+int(l) > len(body) {
-				return nil, fmt.Errorf("import %d: name does not parse", i)
-			}
-			names = append(names, string(body[p:p+int(l)]))
-			p += int(l)
-			if p >= len(body) {
-				return nil, fmt.Errorf("import %d: no extern descriptor", i)
-			}
-			switch body[p] {
-			case 0x01, 0x04, 0x05: // func, component, instance: a type index
-				_, n := uleb(body[p+1:])
-				p += 1 + n
-			case 0x00: // core module: 0x11 then a type index
-				_, n := uleb(body[p+2:])
-				p += 2 + n
-			case 0x03: // type: a bound, which is 0x00 and a type index (eq) or 0x01 (a resource)
-				switch body[p+1] {
-				case 0x00:
-					_, n := uleb(body[p+2:])
-					p += 2 + n
-				case 0x01:
-					p += 2
-				default:
-					return nil, fmt.Errorf("import %d (%s): type bound %#x is not one this reader frames", i, names[len(names)-1], body[p+1])
-				}
-			default:
-				return nil, fmt.Errorf("import %d (%s): extern descriptor %#x is not one this reader frames", i, names[len(names)-1], body[p])
-			}
-		}
+	names := make([]string, 0, len(imports))
+	for _, imp := range imports {
+		names = append(names, imp.Module)
 	}
 	return names, nil
 }
@@ -348,11 +288,11 @@ func componentTopLevelImports(wasm []byte) ([]string, error) {
 // TestComponentTopLevelImportsReaderKnownPositive: the reader above must find what wasm-tools printed for a fixture, or the test that uses it
 // measures nothing. The C# fixture's list was read with `wasm-tools component wit` on 2026-12-17.
 func TestComponentTopLevelImportsReaderKnownPositive(t *testing.T) {
-	wasm, err := os.ReadFile(filepath.Join("testdata", "csharp_defer_order", "defer_order.wasm"))
+	bin, err := os.ReadFile(filepath.Join("testdata", "csharp_defer_order", "defer_order.wasm"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	names, err := componentTopLevelImports(wasm)
+	names, err := topLevelImportNames(bin)
 	if err != nil {
 		t.Fatal(err)
 	}
