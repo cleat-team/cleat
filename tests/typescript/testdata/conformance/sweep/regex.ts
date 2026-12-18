@@ -42,5 +42,28 @@ export const core: Case[] = [
   { name: "toString of regex", run: () => String(R("a/b", "gi")) },
   { name: "flags order", run: () => R("a", "ysmigud").flags },
   { name: "nested quantifier", run: () => R("(?:a+b)+$", "").test("aabaabaabaabaabaab") },
+  // ---- loud-regex (the loud- block of packages/cleat-ts/builtins.ts, cleat#4184) --------------------------------------------
+  //
+  // The block refuses a v-flag pattern with an unescaped && or -- inside a character class, because the guest's parser has no set
+  // operations (it reads the class as a union). The CONTROLS are the near misses its G2 scan must not match — a v flag without an
+  // operator, an operator outside a class (depth 0) with and without the v flag, an operator in a class WITHOUT the v flag, an
+  // escaped \& on both paths (the scan's `\`-skip), and the two shapes BOTH engines reject (a u-flag -- class, an empty class
+  // operand), where callOrig's native SyntaxError propagates before the scan and the two sides agree. The DIVERGENT rows are the
+  // set-operation shapes the wrapper makes throw; each is pinned in sweepAccepted with the guest's RangeError and Node's outcome.
+  { name: "v-flag without a set operation", run: () => R("[a-z]+", "v").exec("abc")![0] },
+  { name: "&& outside a class under v", run: () => R("a&&b", "v").exec("a&&b")![0] },
+  { name: "&& outside a class without v", run: () => R("a&&b", "").exec("a&&b")![0] },
+  { name: "-- outside a class under v", run: () => R("a--b", "v").exec("a--b")![0] },
+  { name: "&& in a class without v", run: () => R("[\\w&&\\d]+", "").exec("ab12")![0] },
+  { name: "-- in a class without v", run: () => R("[\\w--\\d]", "").exec("ab12")![0] },
+  { name: "-- in a u-flag class throws", run: () => R("[\\w--\\d]", "u").exec("ab12") },
+  { name: "empty class operand throws", run: () => R("[&&]", "v") },
+  { name: "escaped ampersand in a class without a flag", run: () => R("[\\&&]", "").exec("&")![0] },
+  { name: "v-flag escaped ampersand", run: () => R("[\\&&]", "v").exec("&")![0] },
+  { name: "v-flag subtraction", run: () => R("[\\w--\\d]+", "v").exec("ab12")![0] },
+  { name: "v-flag subtraction of a nested class", run: () => R("[a-z--[aeiou]]+", "v").exec("abcde")![0] },
+  { name: "v-flag intersection of nested classes", run: () => R("[[a-z]&&[aeiou]]+", "v").exec("abc")![0] },
+  { name: "v-flag intersection of single characters", run: () => R("[a&&b]", "v").exec("&") },
+  { name: "v-flag intersection via the call form", run: () => (RegExp as any)("[\\w&&\\d]+", "v").exec("ab12")[0] },
 ];
 export const more: Case[] = [];

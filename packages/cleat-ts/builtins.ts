@@ -373,7 +373,233 @@ if (on("fix-date-locale")) {
 }
 
 // ==== fix-compare ====
-// (reserved: cleat-4184-ts-disp-compare-regex)
+// cleat#4184. Rows: the intl/compare/* and intl/string/toLocale* rows of the differential sweep, and the owner-decision (2026-12-17)
+// loud rows for the shapes QuickJS cannot honour. Kind post+throw: localeCompare's default shape is computed for ASCII operands, and
+// the owner-decision shapes on all three methods are RangeErrors thrown by the same Proxy (one per method, never two blocks on one).
+//
+// What differed. QuickJS's String.prototype.localeCompare is a code-unit comparison, so it orders 'a' after 'B' (0x61 > 0x42) where
+// Node's ICU root collation orders it before, and it ignores the locale and options arguments entirely. toLocaleUpperCase and
+// toLocaleLowerCase ignore the locale too, so 'i' under 'tr' upper-cases to 'I' where Node gives 'İ'.
+//
+// The post fix is localeCompare ONLY. Measured 2026-12-18 on Node 26.4.0 and 24.24.0 (identical): the default order of the code
+// units below 128 is: U+0000-U+0008, U+000E-U+001F and U+007F are WEIGHTLESS (skipped), U+0009-U+000D rank below space, then space
+// and the 94 other printables in the ICU-root order of ORDER below, then the digits, then each letter in its lower/upper pair. A
+// comparison is the primary sequence (case-insensitive, ignorables skipped), then the tertiary case sequence (lower before upper),
+// and a prefix sorts first. A model of exactly that agrees with localeCompare on 400,000 uniform pairs over code units 0..127 and
+// on 100,000 ignorable-heavy pairs, 0 mismatches on both versions, returning only -1/0/1 — and the shipped family
+// intl/compare/ascii (2,400 generated pairs, uniform and ignorable-heavy, lengths 0..6) is the proof that travels with the block.
+// Modelling the order rather than tabulating answers is what makes the class "every code unit below 128".
+//
+// Predicate (P2). After the original has run once (P1): typeof self === "string", args[0] a primitive string, neither string has a
+// code unit >= 128, and no argument shape the guard throws on. The accepted argument lengths are exactly: 0; 1; 2 when args[1] is
+// undefined or 'en-US'; 3 when args[2] is undefined. Anything else returns the original's result unchanged (G3). The guard reads
+// only typeof, === and args[i] for i < args.length (G4): no argument object is entered, so a locale array, an options object, a
+// primitive locale and a null all classify by their type alone.
+//
+// The owner decision makes the non-default shapes LOUD on all three methods. Measured 2026-12-18: Node honours a non-default locale
+// and an options object and ignores a primitive locale, while the guest silently ignores every one, so each refusal turns a call the
+// guest answered by discarding the caller's intent into a RangeError that names the shape and the sweep row. A non-ASCII operand is
+// refused on the receiver and on the argument alike, because the model above is an ASCII model and the guest's answer would be a
+// silent difference (the coerced-argument residual — an object whose toString returns a non-ASCII string — is in the PR body's Not
+// done). The case methods have NO post fix: their default shapes agree today (their only differing rows in the sweep are the two
+// 'tr' ones, which are now throws), and only their locale slot is guarded.
+// tamper set: String.prototype.charCodeAt, String.prototype.indexOf, String.fromCharCode, RangeError
+if (on("fix-compare")) {
+  const RangeErrorCtor = RangeError;
+  const strCharCodeAt = String.prototype.charCodeAt;
+  const strIndexOf = String.prototype.indexOf;
+  const fromCharCode = String.fromCharCode;
+  // The measured ICU-root order of space and the 94 other printables, then the digits, then aA..zZ (primary is case-insensitive, so
+  // the letters rank by their lower-case form and the case is the tertiary level).
+  const ORDER = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789" +
+    "aAbBcCdDeEfFgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ";
+  const LOW = "\t\n\u000B\f\r"; // U+0009..U+000D: below space, in this order
+
+  const refuse = (method: string, shape: string, rows: string): never => {
+    throw new RangeErrorCtor("cleat: " + method + ": " + shape + " is not supported; only the default locale (none, undefined or " +
+      "'en-US') and no options are supported (sweep row: " + rows + ")");
+  };
+  const codeUnit = (s: string, i: number): number => apply(strCharCodeAt, s, [i]) as number;
+  const charOf = (k: number): string => apply(fromCharCode, undefined, [k]) as string;
+  const nonAscii = (s: string): boolean => {
+    for (let i = 0; i < s.length; i++) if (codeUnit(s, i) >= 128) return true;
+    return false;
+  };
+  // primaryRank: -1 for a weightless unit, else its rank.
+  const primaryRank = (s: string, i: number): number => {
+    const k = codeUnit(s, i);
+    if (k <= 8 || (k >= 14 && k <= 31) || k === 127) return -1;
+    const low = apply(strIndexOf, LOW, [charOf(k)]) as number;
+    if (low >= 0) return low;
+    const lc = k >= 65 && k <= 90 ? k + 32 : k;
+    return 5 + (apply(strIndexOf, ORDER, [charOf(lc)]) as number);
+  };
+  // tertiaryRank: 0 for a lower-case letter, 1 for an upper-case one, -1 for a unit that is not cased.
+  const tertiaryRank = (s: string, i: number): number => {
+    const k = codeUnit(s, i);
+    return k >= 97 && k <= 122 ? 0 : k >= 65 && k <= 90 ? 1 : -1;
+  };
+  // asciiCompare(a, b): the model above. Both strings are primitive and have no code unit >= 128 (the caller checked).
+  const asciiCompare = (a: string, b: string): number => {
+    let i = 0;
+    let j = 0;
+    for (;;) {
+      while (i < a.length && primaryRank(a, i) < 0) i++;
+      while (j < b.length && primaryRank(b, j) < 0) j++;
+      if (i >= a.length || j >= b.length) break;
+      const ra = primaryRank(a, i);
+      const rb = primaryRank(b, j);
+      if (ra !== rb) return ra < rb ? -1 : 1;
+      i++;
+      j++;
+    }
+    if (i < a.length) return 1; // b's primary sequence is a prefix of a's
+    if (j < b.length) return -1;
+    let p = 0;
+    let q = 0;
+    for (;;) {
+      while (p < a.length && tertiaryRank(a, p) < 0) p++;
+      while (q < b.length && tertiaryRank(b, q) < 0) q++;
+      if (p >= a.length || q >= b.length) break;
+      const ca = tertiaryRank(a, p);
+      const cb = tertiaryRank(b, q);
+      if (ca !== cb) return ca < cb ? -1 : 1;
+      p++;
+      q++;
+    }
+    return p < a.length ? 1 : q < b.length ? -1 : 0;
+  };
+
+  install(String.prototype, "localeCompare", (orig, self, args) => {
+    const r = apply(orig, self, args); // P1, once; a TypeError from a non-string receiver propagates unchanged
+    if (args.length > 1) {
+      const loc = args[1];
+      if (loc !== undefined && loc !== "en-US") {
+        const t = typeof loc;
+        if (loc === null) refuse("String.prototype.localeCompare", "a null locale", "intl/compare/null locale on ASCII");
+        else if (t === "string") {
+          refuse("String.prototype.localeCompare", "the non-default locale '" + (loc as string) + "'",
+            "intl/compare/non-default locale '" + (loc as string) + "' on ASCII");
+        } else if (t === "number") {
+          refuse("String.prototype.localeCompare", "a number locale", "intl/compare/number locale 5 on ASCII");
+        } else if (t === "boolean") {
+          refuse("String.prototype.localeCompare", "a boolean locale", "intl/compare/boolean locale true on ASCII");
+        } else {
+          refuse("String.prototype.localeCompare", "a locale array or an options object in the locale position",
+            "intl/compare/locale array ['en-US'] on ASCII and intl/compare/options object {numeric:true} on ASCII");
+        }
+      }
+    }
+    if (args.length > 2 && args[2] !== undefined) {
+      const opts = args[2];
+      if (typeof opts === "string") {
+        refuse("String.prototype.localeCompare", "the defined options '" + (opts as string) + "'",
+          "intl/compare/defined options '" + (opts as string) + "' on ASCII");
+      }
+      refuse("String.prototype.localeCompare", "a defined options argument", "intl/compare/options object {numeric:true} on ASCII");
+    }
+    if (typeof self === "string" && nonAscii(self)) {
+      refuse("String.prototype.localeCompare", "a non-ASCII receiver",
+        "intl/compare/e-acute vs f, intl/compare/e-acute vs e-circ, intl/compare/sharp-s vs ss");
+    }
+    const other = args.length > 0 ? args[0] : undefined;
+    if (typeof other === "string" && nonAscii(other)) {
+      refuse("String.prototype.localeCompare", "a non-ASCII argument", "intl/compare/non-ASCII argument 'e-acute' on 'a'");
+    }
+    if (typeof self !== "string" || typeof other !== "string") return r;
+    return asciiCompare(self, other);
+  });
+
+  // The case methods: no post fix, only the locale slot's loud refusal. Every shape is classified by `typeof` alone (G4). The sweep
+  // rows for the non-string locale shapes exist for toLocaleUpperCase only, so a method without one names its non-default locale
+  // row (the shape family's own row) rather than a label that does not exist.
+  const caseImpl = (short: string, sample: string, perShapeRows: boolean): Impl => {
+    const method = "String.prototype." + short;
+    const row = "intl/string/" + short;
+    const generic = row + "(non-default locale 'de-DE') on " + sample;
+    return (orig, self, args) => {
+      const r = apply(orig, self, args); // P1, once
+      if (args.length > 0) {
+        const loc = args[0];
+        if (loc !== undefined && loc !== "en-US") {
+          const t = typeof loc;
+          if (loc === null) refuse(method, "a null locale", perShapeRows ? row + "(null locale) on " + sample : generic);
+          else if (t === "string") refuse(method, "the non-default locale '" + (loc as string) + "'",
+            row + "(non-default locale '" + (loc as string) + "') on " + sample);
+          else if (t === "number") refuse(method, "a number locale", perShapeRows ? row + "(number locale 5) on " + sample : generic);
+          else if (perShapeRows && t === "object") {
+            // typeof alone (G4): an object in the locale position is a locale array or an options object, and both rows exist
+            // for toLocaleUpperCase; name both rather than sending the reader to the one that did not fire.
+            refuse(method, "an options object or a locale array",
+              row + "(options object {}) on " + sample + " or " + row + "(locale array []) on " + sample);
+          }
+          else refuse(method, t === "object" ? "an options object or a locale array" : "a " + t + " locale", generic);
+        }
+      }
+      return r;
+    };
+  };
+  install(String.prototype, "toLocaleUpperCase", caseImpl("toLocaleUpperCase", "i", true));
+  install(String.prototype, "toLocaleLowerCase", caseImpl("toLocaleLowerCase", "I", false));
+}
 
 // ==== loud-regex ====
-// (reserved: cleat-4184-ts-disp-compare-regex)
+// cleat#4184. Rows: the regex/v-flag rows of the differential sweep whose class uses a SET OPERATION (&& intersection, -- subtraction).
+// Kind: a pure `loud-` wrapper (no default-shape fix), so its sweepWrappers entry carries Controls and Divergent instead of Fixed.
+//
+// What differed. QuickJS's regexp parser has no set-operation implementation: `libregexp.c` sets `unicode_sets` from the `v` flag but
+// leaves `is_unicode` false, and `&` and `-` are ordinary class atoms, so `[\w&&\d]` is the UNION \w ∪ {&} ∪ \d where Node computes
+// an intersection, and `[\w--\d]` is \w ∪ {-} ∪ \d where Node subtracts the digits. The guest matches "ab12" with `[\w&&\d]+` where
+// Node matches only "12"; the languages differ in every case that can tell them apart, and where a particular subject coincides
+// (`[a&&a]` on "a") the guest's class still contains the literal '&'. The whole difference is silent, which is why the owner decision
+// makes it loud.
+//
+// G2, the argument that the guard and the difference are the same shape. The guard is SYNTACTIC — it cannot be semantic without
+// implementing set operations — so it throws on a v-flag pattern with an unescaped `&&` or `--` inside a character class, whether or
+// not a particular subject would have exposed the difference. The witness that the languages always differ is a subject containing
+// the operator's own character ('&' for &&, '-' for --), which the guest matches and Node does not; a coincidentally-agreeing CALL
+// therefore throws too, which is the owner's decision and is recorded in the PR body like the sibling blocks' extensions. A shape
+// that agrees on a subject moves to Controls, and the controls are exactly the near misses: a v flag with no set operation, an
+// operator outside a class (depth 0) with and without the v flag, an operator in a class WITHOUT the v flag, an escaped `\&` (the
+// scan's `\`-skip, on both the v and the no-flag paths), and the two shapes both engines reject (a `u`-flag `--` class, an empty
+// class operand).
+//
+// Predicate (P2). After callOrig has run the original once (P1) — so a pattern the guest's own parser rejects propagates its native
+// SyntaxError untouched — the pattern and the flags are primitive strings (typeof only, G4), the flags contain 'v', and the pattern
+// has an unescaped doubled '&' or '-' at class depth >= 1. The scan is an index walk over the primitive pattern: `\` skips the next
+// unit, `[` opens and `]` closes a class, and a doubled token at depth 0 is not an operator. A non-primitive pattern or flags
+// forwards untouched, a stated residual in the PR body's Not done.
+// tamper set: Reflect.construct, String.prototype.charCodeAt, String.prototype.indexOf, RangeError
+if (on("loud-regex")) {
+  const RangeErrorCtor = RangeError;
+  const strCharCodeAt = String.prototype.charCodeAt;
+  const strIndexOf = String.prototype.indexOf;
+  const hasSetOperation = (p: string): boolean => {
+    let depth = 0;
+    for (let i = 0; i < p.length; i++) {
+      const c = apply(strCharCodeAt, p, [i]) as number;
+      if (c === 92) { i++; continue; } // '\': the next unit is an escape, never an operator
+      if (c === 91) { depth++; continue; } // '['
+      if (c === 93) { if (depth > 0) depth--; continue; } // ']'
+      if (depth > 0 && i + 1 < p.length) {
+        const n = apply(strCharCodeAt, p, [i + 1]) as number;
+        if ((c === 38 || c === 45) && n === c) return true; // "&&" or "--"
+      }
+    }
+    return false;
+  };
+  const impl: ConstructImpl = (orig, args, newTarget) => {
+    const r = callOrig(orig, args, newTarget); // P1, once; a native SyntaxError propagates unchanged
+    if (args.length > 0 && typeof args[0] === "string") {
+      const pattern = args[0] as string;
+      const flags = args.length > 1 ? args[1] : undefined;
+      if (typeof flags === "string" && (apply(strIndexOf, flags, ["v"]) as number) >= 0 && hasSetOperation(pattern)) {
+        throw new RangeErrorCtor("cleat: RegExp: a v-flag pattern with a set operation (&& or --) inside a character class is not " +
+          "supported: this guest has no set-operation parser and reads the class as a union, so the result would be silently wrong " +
+          "(sweep rows: regex/v-flag intersection, regex/v-flag subtraction)");
+      }
+    }
+    return r;
+  };
+  installConstruct("RegExp", impl);
+}

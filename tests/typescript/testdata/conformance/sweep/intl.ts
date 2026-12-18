@@ -287,6 +287,47 @@ export const core: Case[] = [
   { name: "date/toLocaleTimeString(non-null object in locale position) at d1", run: () => d1().toLocaleTimeString({} as any), dep: "icu" },
   // </region fix-date-locale>
   // <region fix-compare>
+  // fix-compare (cleat#4184), Kind post+throw. The existing compare/* and tr rows above become THROWS: the block refuses a
+  // non-ASCII operand and a non-default locale spelling, so their labels are unchanged on purpose and the Go side pins each one.
+  // The rows below are the owner-decision shapes this file did not have a row for, then the CONTROLS (agreeing inputs inside the
+  // broad class that the guard must not match: every explicit-default spelling in EACH case method, non-finite receivers, a
+  // String-object receiver, an object argument the original converts). Written literally because the Go tables require a
+  // line-anchored `{ name: "<label>"` for every throw case.
+  { name: "compare/non-ASCII argument 'e-acute' on 'a'", run: () => "a".localeCompare("é"), dep: "icu" },
+  { name: "compare/non-default locale 'de-DE' on ASCII", run: () => "a".localeCompare("b", "de-DE"), dep: "icu" },
+  { name: "compare/non-default locale 'en-us' on ASCII", run: () => "a".localeCompare("b", "en-us"), dep: "icu" },
+  { name: "compare/locale array ['en-US'] on ASCII", run: () => "a".localeCompare("b", ["en-US"] as any), dep: "icu" },
+  { name: "compare/options object {numeric:true} on ASCII", run: () => "a".localeCompare("b", "en-US", { numeric: true }), dep: "icu" },
+  { name: "compare/number locale 5 on ASCII", run: () => "a".localeCompare("b", 5 as any), dep: "icu" },
+  { name: "compare/boolean locale true on ASCII", run: () => "a".localeCompare("b", true as any), dep: "icu" },
+  { name: "compare/null locale on ASCII", run: () => "a".localeCompare("b", null as any), dep: "icu" },
+  { name: "compare/defined options 'x' on ASCII", run: () => "a".localeCompare("b", "en-US", "x" as any), dep: "icu" },
+  { name: "string/toLocaleUpperCase(non-default locale 'de-DE') on i", run: () => "i".toLocaleUpperCase("de-DE"), dep: "icu" },
+  { name: "string/toLocaleLowerCase(non-default locale 'de-DE') on I", run: () => "I".toLocaleLowerCase("de-DE"), dep: "icu" },
+  { name: "string/toLocaleUpperCase(number locale 5) on i", run: () => "i".toLocaleUpperCase(5 as any), dep: "icu" },
+  { name: "string/toLocaleUpperCase(locale array []) on i", run: () => "i".toLocaleUpperCase([] as any), dep: "icu" },
+  { name: "string/toLocaleUpperCase(options object {}) on i", run: () => "i".toLocaleUpperCase({} as any), dep: "icu" },
+  { name: "string/toLocaleUpperCase(null locale) on i", run: () => "i".toLocaleUpperCase(null as any), dep: "icu" },
+  // The ASCII controls. A control is never one of the owner-decision shapes, because those throw.
+  { name: "compare/'Z' vs 'a'", run: () => "Z".localeCompare("a"), dep: "icu" },
+  { name: "compare/'_' vs '0'", run: () => "_".localeCompare("0"), dep: "icu" },
+  { name: "compare/no argument", run: () => "a".localeCompare(), dep: "icu" },
+  { name: "compare/undefined locale", run: () => "a".localeCompare("b", undefined), dep: "icu" },
+  { name: "compare/'en-US' locale", run: () => "a".localeCompare("b", "en-US"), dep: "icu" },
+  { name: "compare/undefined options", run: () => "a".localeCompare("b", "en-US", undefined), dep: "icu" },
+  { name: "compare/object argument with a toString", run: () => "a".localeCompare({ toString: () => "a" } as any), dep: "icu" },
+  { name: "compare/on a String object receiver", run: () => new String("a").localeCompare("b"), dep: "icu" },
+  { name: "compare/on a number receiver (NaN)", run: () => (String.prototype.localeCompare as any).call(NaN, "NaN"), dep: "icu" },
+  { name: "string/toLocaleUpperCase() on i", run: () => "i".toLocaleUpperCase(), dep: "icu" },
+  { name: "string/toLocaleUpperCase('en-US') on i", run: () => "i".toLocaleUpperCase("en-US"), dep: "icu" },
+  { name: "string/toLocaleUpperCase(undefined) on i", run: () => "i".toLocaleUpperCase(undefined), dep: "icu" },
+  { name: "string/toLocaleLowerCase() on I", run: () => "I".toLocaleLowerCase(), dep: "icu" },
+  { name: "string/toLocaleLowerCase('en-US') on I", run: () => "I".toLocaleLowerCase("en-US"), dep: "icu" },
+  { name: "string/toLocaleLowerCase(undefined) on I", run: () => "I".toLocaleLowerCase(undefined), dep: "icu" },
+  { name: "string/toLocaleUpperCase on a number receiver (NaN)", run: () => (String.prototype.toLocaleUpperCase as any).call(NaN), dep: "icu" },
+  { name: "string/toLocaleLowerCase on a number receiver (NaN)", run: () => (String.prototype.toLocaleLowerCase as any).call(NaN), dep: "icu" },
+  { name: "string/toLocaleUpperCase on a String object receiver", run: () => new String("i").toLocaleUpperCase(), dep: "icu" },
+  { name: "string/toLocaleLowerCase on a String object receiver", run: () => new String("I").toLocaleLowerCase(), dep: "icu" },
   // </region fix-compare>
 ];
 export const more: Case[] = [];
@@ -316,6 +357,42 @@ function nlGen(r: Rng, i: number): number {
     default: { const v = r.int(6); return v === 0 ? 0 : v === 1 ? -0 : v === 2 ? NaN : v === 3 ? Infinity : v === 4 ? -Infinity : r.int(1000000); }
   }
 }
+// The seeded family of fix-compare (plan rule P4): pairs of generated ASCII strings compared with localeCompare. Every code unit is
+// below 128, so the family covers exactly the class the block's predicate accepts: uniform code units, an ignorable-heavy mode (the
+// weightless code units the model must skip), the 95 printables, and the boundary shapes (empty and one unit). The unit and the
+// length are drawn from the shared LCG, so the member is identical in the guest and in Node.
+const cmpFromCharCode = String.fromCharCode;
+const cmpIgnorables = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127];
+const cmpPrintables = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+function cmpUnit(r: Rng, mode: number): string {
+  switch (mode) {
+    case 1: return cmpFromCharCode(cmpIgnorables[r.int(cmpIgnorables.length)]);
+    case 2: return cmpPrintables[r.int(cmpPrintables.length)];
+    case 3: return cmpFromCharCode(r.int(2) ? r.int(128) : cmpIgnorables[r.int(cmpIgnorables.length)]);
+    default: return cmpFromCharCode(r.int(128));
+  }
+}
+function cmpString(r: Rng, mode: number): string {
+  const n = mode === 3 ? r.int(2) : r.int(7);
+  let s = "";
+  for (let i = 0; i < n; i++) s += cmpUnit(r, mode === 1 ? 1 : r.int(4));
+  return s;
+}
+function cmpSeeded(seed: number): Seeded {
+  return {
+    name: "compare/ascii",
+    seed,
+    count: 2400,
+    dep: "icu",
+    make: (r, i) => {
+      const mode = i % 4;
+      const a = cmpString(r, mode);
+      const b = cmpString(r, mode);
+      return () => a.localeCompare(b);
+    },
+  };
+}
+
 export const seeded: Seeded[] = [
   // <seeded fix-number-locale>
   { name: "number/seeded", seed: 20261218, count: 2400, dep: "icu", make: (r, i) => { const v = nlGen(r, i); return () => v.toLocaleString(); } },
@@ -324,5 +401,6 @@ export const seeded: Seeded[] = [
   ...seededDateLocale,
   // </seeded fix-date-locale>
   // <seeded fix-compare>
+  cmpSeeded(0x40c04e),
   // </seeded fix-compare>
 ];
