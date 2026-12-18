@@ -197,6 +197,11 @@ scan() {
       # examples/fooddash/clients requires /v48 for the PUBLISHED root module in its graph while the prepared library is /v51, so the consumer's go.mod
       # names both and its first match is the wrong one.
       wmod="$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$REPO_ROOT/.wasmtime/wasmtime-go/go.mod" | head -1)"
+      if [ -z "$wmod" ]; then
+        echo "UNMEASURED: $REPO_ROOT/.wasmtime/wasmtime-go/go.mod names no module, so the workspace this pass needs cannot be written. This is a failure of the check, not a finding about the tree." >&2
+        echo "$SCAN_FAILED"
+        return
+      fi
       goline="$(sed -n 's/^go[[:space:]]\{1,\}\([0-9][0-9.]*\)[[:space:]]*$/\1/p' "$m/go.mod" | head -1)"
       {
         if [ "$m" = "." ]; then mdir="$REPO_ROOT"; else mdir="$REPO_ROOT/$m"; fi
