@@ -108,7 +108,122 @@ if (on("fix-date-suffix")) {
 }
 
 // ==== fix-number-locale ====
-// (reserved: cleat-4184-ts-disp-number)
+// cleat#4184. Rows: the intl/number/... cases of the differential sweep (Number#toLocaleString's default shapes, and the
+// owner-decision loud rows for the shapes QuickJS cannot honour). Disposition: F-post — the owner decision of 2026-12-17 ships
+// the default-shape fixes — with the owner-decision throws on the same method, so Kind is post+throw and one Proxy serves both.
+//
+// What differed. QuickJS's Number.prototype.toLocaleString is js_number_toString with magic 1 (quickjs.c:45626), so it reads no
+// argument and prints ToString(value): 1234.5 is "1234.5" where Node (en-US) prints "1,234.5", Infinity is "Infinity" where Node
+// prints "∞", and every other locale and every option object is silently ignored.
+//
+// Predicate (P2). On the ORIGINAL's result r: typeof self === "number" && typeof r === "string", and no argument shape the guard
+// throws on. The argument half needs no second test here: the guard throws on exactly the shapes that would falsify it, so
+// reaching the post means both hold. Anything else returns r unchanged (G3).
+//
+// Equivalence (P3). Intl.NumberFormat("en-US")'s default rounds the SHORTEST round-trip digits of the double — which is what r
+// already holds — not the exact binary value: measured 1.0005 -> "1.001" and 1.0015 -> "1.002", whose binary values both sit
+// below the tie. So: expand any exponent form, half-expand at 3 fraction digits, strip trailing fraction zeros, group the integer
+// part in threes, map the specials to "∞"/"-∞"/"NaN", and keep a sign that rounding to zero would otherwise lose (-0.0004 ->
+// "-0"). The evidence is the seeded family intl/number/seeded: 2,400 members — raw bit patterns (NaN, ±Infinity, subnormals
+// included), int/10^k, half ties at every fraction position, the boundary magnitudes, 17-digit integers, 1e20..1e300 — every
+// member equal to Node. The family is the shipped proof (re-derive its count with `grep -c` over the emitted
+// `intl/number/seeded#` lines); before writing this block the same model was checked in Node against the same kinds plus
+// random bit patterns, and disagreed on none.
+//
+// Broad class: Number#toLocaleString on any receiver and any arguments. The owner-decision throws (option objects, locale arrays,
+// any string locale other than 'en-US') are RangeErrors that name the shape and the receiver's own text, thrown after the
+// original has run once (P1). G4 holds on every path: no argument is read beyond typeof and ===, and no object is entered.
+//
+// Until this block the guest's Number#toLocaleString ignored its locale and options entirely and printed ToString(value).
+// tamper set: String.prototype.slice, String.prototype.indexOf, String.prototype.charCodeAt, String.prototype.concat, String.fromCharCode, RangeError
+if (on("fix-number-locale")) {
+  const RangeErrorCtor = RangeError;
+  const strSlice = String.prototype.slice;
+  const strIndexOf = String.prototype.indexOf;
+  const strCharCodeAt = String.prototype.charCodeAt;
+  const strConcat = String.prototype.concat;
+  const fromCharCode = String.fromCharCode;
+  const zeros = (n: number): string => { let z = ""; for (let i = 0; i < n; i++) z = z + "0"; return z; };
+  const fmt = (r: string, self: number): string => {
+    if (r === "NaN") return "NaN";
+    if (r === "Infinity") return "∞";
+    if (r === "-Infinity") return "-∞";
+    let s = r;
+    let neg = false;
+    if (s[0] === "-") { neg = true; s = apply(strSlice, s, [1]) as string; }
+    else if (r === "0" && 1 / self === -Infinity) neg = true;
+    let digits: string;
+    let pos: number;
+    const ei = apply(strIndexOf, s, ["e"]) as number;
+    if (ei >= 0) {
+      const mant = apply(strSlice, s, [0, ei]) as string;
+      const exp = +(apply(strSlice, s, [ei + 1]) as string);
+      const dot = apply(strIndexOf, mant, ["."]) as number;
+      const fracLen = dot < 0 ? 0 : mant.length - dot - 1;
+      digits = dot < 0 ? mant : (apply(strSlice, mant, [0, dot]) as string) + (apply(strSlice, mant, [dot + 1]) as string);
+      pos = digits.length + exp - fracLen;
+    } else {
+      const dot = apply(strIndexOf, s, ["."]) as number;
+      digits = dot < 0 ? s : (apply(strSlice, s, [0, dot]) as string) + (apply(strSlice, s, [dot + 1]) as string);
+      pos = dot < 0 ? digits.length : dot;
+    }
+    let ip: string;
+    let fp: string;
+    if (pos <= 0) { ip = "0"; fp = zeros(-pos) + digits; }
+    else if (pos >= digits.length) { ip = digits + zeros(pos - digits.length); fp = ""; }
+    else { ip = apply(strSlice, digits, [0, pos]) as string; fp = apply(strSlice, digits, [pos]) as string; }
+    if (fp.length > 3) {
+      if ((apply(strCharCodeAt, fp, [3]) as number) >= 53) { // '5': half-expand
+        const combined = ip + (apply(strSlice, fp, [0, 3]) as string);
+        let carried = "";
+        let carry = 1;
+        for (let i = combined.length - 1; i >= 0; i--) {
+          const d = (apply(strCharCodeAt, combined, [i]) as number) - 48 + carry;
+          carry = d >= 10 ? 1 : 0;
+          carried = (apply(fromCharCode, undefined, [48 + (d % 10)]) as string) + carried;
+        }
+        if (carry === 1) carried = "1" + carried;
+        const cut = carried.length - 3;
+        ip = apply(strSlice, carried, [0, cut]) as string;
+        fp = apply(strSlice, carried, [cut]) as string;
+      } else {
+        fp = apply(strSlice, fp, [0, 3]) as string;
+      }
+    }
+    while (fp.length > 0 && (apply(strCharCodeAt, fp, [fp.length - 1]) as number) === 48) {
+      fp = apply(strSlice, fp, [0, fp.length - 1]) as string;
+    }
+    let grouped = "";
+    const lead = ip.length % 3 === 0 ? 3 : ip.length % 3;
+    for (let i = 0; i < ip.length; i++) {
+      if (i > 0 && (i - lead) % 3 === 0) grouped = apply(strConcat, grouped, [","]) as string;
+      grouped = apply(strConcat, grouped, [apply(strSlice, ip, [i, i + 1])]) as string;
+    }
+    return (neg ? "-" : "") + grouped + (fp.length > 0 ? "." + fp : "");
+  };
+  const impl: Impl = (orig, self, args) => {
+    const r = apply(orig, self, args);
+    let shape = "";
+    if (args.length > 0) {
+      const a0 = args[0];
+      const t0 = typeof a0;
+      if (t0 === "string") { if (a0 !== "en-US") shape = "locale " + (a0 as string); }
+      else if (a0 === null) shape = "null locale";
+      else if (t0 === "object" || t0 === "function") shape = "locale argument";
+    }
+    if (shape === "" && args.length > 1) {
+      const a1 = args[1];
+      shape = a1 === null ? "null options" : typeof a1 === "object" || typeof a1 === "function" ? "options argument" : "";
+    }
+    if (shape !== "") {
+      throw new RangeErrorCtor("cleat: Number.prototype.toLocaleString: " + shape + " on " + r +
+        " is not supported; only the default locale (none, undefined or 'en-US') and no options are supported");
+    }
+    if (typeof self !== "number" || typeof r !== "string") return r;
+    return fmt(r as string, self);
+  };
+  install(Number.prototype, "toLocaleString", impl);
+}
 
 // ==== fix-date-locale ====
 // cleat#4184. Rows: the intl/date default-shape rows of the TypeScript sweep for Date#toLocaleString, Date#toLocaleDateString and

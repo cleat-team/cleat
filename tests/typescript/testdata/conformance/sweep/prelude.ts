@@ -109,6 +109,24 @@ export const core: Case[] = [
   },
   // </region fix-date-suffix>
   // <region fix-number-locale>
+  {
+    name: "tamper/fix-number-locale",
+    run: () => {
+      const restore = tamperBegin();
+      try {
+        tamper("Reflect.apply");
+        tamper("Function.prototype.call");
+        tamper("Function.prototype.apply");
+        tamper("String.prototype.slice");
+        tamper("String.prototype.indexOf");
+        tamper("String.prototype.charCodeAt");
+        tamper("String.prototype.concat");
+        tamper("String.fromCharCode");
+        tamper("RangeError");
+        return (1234.5).toLocaleString();
+      } finally { restore(); }
+    },
+  },
   // </region fix-number-locale>
   // <region fix-date-locale>
   {
