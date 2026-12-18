@@ -46,10 +46,13 @@ export const core: Case[] = [
   { name: "Date - 1", run: () => (new Date(5) as any) - 1 },
   { name: "new Date(2024,0,1,0,0,0,0) ms", run: () => new Date(2024, 0, 1).getTime() },
   { name: "getYear", run: () => (new Date(Date.UTC(2024, 0, 1)) as any).getYear() },
-  // fix-date-suffix (the ` (Coordinated Universal Time)` suffix). The first three are rows the block fixes; the rest are controls
-  // inside its broad class (Date#toString, Date#toTimeString and the conversions that go through them, on any receiver) that the
-  // block must not change: an Invalid Date in every route, -0, other string forms, an input written in another zone, a receiver
-  // that is not a Date, and the other hints.
+  // fix-date-suffix (the ` (Coordinated Universal Time)` suffix). The first two added here — Date template interpolation and
+  // String(Date) — and the later rows on a valid Date (toString of a time value of -0, toString of an input written at +05:00,
+  // toString/toTimeString that ignore their arguments, toString of a Date subclass) are rows the block fixes: a valid Date is
+  // never a control, because the block changes its string form. The rest are controls inside its broad class (Date#toString,
+  // Date#toTimeString and the conversions that go through them, on any receiver) that the block must not change: an Invalid Date
+  // by every route, a receiver that is not a Date, the other hints, and the neighbouring conversions (toISOString, toUTCString,
+  // toJSON, Date - Date).
   { name: "Date template interpolation", run: () => `${new Date(Date.UTC(2024, 0, 2, 3, 4, 5))}` },
   { name: "String(Date)", run: () => String(new Date(Date.UTC(2024, 0, 2, 3, 4, 5))) },
   { name: "toTimeString of Invalid Date", run: () => new Date(NaN).toTimeString() },
