@@ -167,4 +167,6 @@ ownership read, bypassing Perl preflight, releasing before registration, stoppin
 both preparation-guard mutations each turn their targeted cases red. The old kill-0-gated wait loop
 survived ordinary psfail scheduling; widening the first collection gap exposed the false clean
 inventory and lost exit 7. The generated-content fingerprint and inherited `CLEAT_TEST_DB` changes
-remain unguarded by mutations.
+remain unguarded by mutations. The supervisor's unresolved path (`$TMP/unresolved-supervisor` → exit 3)
+is also unguarded: no fixture and no mutant cover it, because a deterministic case would fabricate the
+flag only a `waitpid` error or a killed supervisor sets; it is declared UNMEASURED.
