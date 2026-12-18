@@ -252,7 +252,7 @@ func TestEveryDialectUsesItsOwnPlaceholderAndTables(t *testing.T) {
 
 // The 2 s slack is what tells a parked run from a ready-and-due one; the path probe must NOT have it, or a sleep inside the window never reads as
 // suspended. Reusing one statement for both would pass a test that only checked the presence of a wake-time clause.
-func TestTheParkedProbeUsesTheTwoSecondSlackAndPathNowDoesNot(t *testing.T) {
+func TestTheParkedProbeKeepsTheTwoSecondSlack(t *testing.T) {
 	for _, d := range dlAll {
 		if !strings.Contains(dlParkedSQL(d), d.nowPlus2s) {
 			t.Errorf("%s: the parked probe does not use %q: %q", d.name, d.nowPlus2s, dlParkedSQL(d))
