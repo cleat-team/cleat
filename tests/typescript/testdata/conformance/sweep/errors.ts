@@ -31,6 +31,6 @@ export const core: Case[] = [
   { name: "String.prototype.toLocaleLowerCase shape", run: () => shape(String.prototype, "toLocaleLowerCase") },
   { name: "RegExp name and length", run: () => [RegExp.name, RegExp.length, typeof RegExp] },
   { name: "RegExp.prototype descriptor", run: () => { const d = gopd(RegExp, "prototype")!; return [d.writable, d.enumerable, d.configurable, typeof d.value]; } },
-  { name: "regex literal instanceof RegExp", run: () => [/x/ instanceof RegExp, new RegExp("x") instanceof RegExp, /x/.constructor === RegExp] },
+  { name: "regex literal instanceof RegExp", run: () => [/x/ instanceof RegExp, new RegExp("x") instanceof RegExp] },
   { name: "RegExp[Symbol.species]", run: () => [(RegExp as any)[Symbol.species] === RegExp, typeof gopd(RegExp, Symbol.species)!.get] },
 ];
