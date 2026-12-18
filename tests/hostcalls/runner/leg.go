@@ -515,7 +515,7 @@ func (e *Env) RunTuple(ctx context.Context, t guard.Tuple) guard.TupleResult {
 		tr.Failed = append(tr.Failed, e.checkD0(row, c, primary)...)
 	} else {
 		effects := effectsOf(c, t.Mode)
-		// §3.5's counterpart to the effects check: an effect asserted on a boundary the runner does not record would compare against nothing, so the
+		// Section 3.5's counterpart to the effects check: an effect asserted on a boundary the runner does not record would compare against nothing, so the
 		// tuple is UNMEASURED and never a pass on zero evidence.
 		if u := Unrecorded(effects); len(u) != 0 {
 			return unmeasured(strings.Join(u, "; "))

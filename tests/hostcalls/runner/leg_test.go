@@ -158,7 +158,7 @@ func TestReplayExpectIsNamedNotGuessed(t *testing.T) {
 }
 
 // TestEffectsAreCheckedWithoutABlock: a case that names no boundary still has every access checked, so an access it did not anticipate is a named
-// difference (§3.5) rather than silence.
+// difference (section 3.5) rather than silence.
 func TestEffectsAreCheckedWithoutABlock(t *testing.T) {
 	tree := loadTree(t)
 	tuple := guard.Tuple{SDK: "go", Call: "side-effect-recorded", Case: "side-effect-recorded/lookup-then-write", Mode: "fresh"}
