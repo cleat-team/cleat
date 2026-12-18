@@ -190,6 +190,9 @@ type Listing struct {
 type Ambient struct {
 	Outside map[string]string            `json:"outside"`
 	InStep  map[string][]AmbientDispatch `json:"in_step"`
+	// Pattern is an op's declared in-step pattern as written in section 5.4, e.g. "(target code=9 (@durable-poll-update)*)* target". It is
+	// optional: an op with none places its own target once.
+	Pattern map[string]string `json:"pattern,omitempty"`
 }
 
 type AmbientDispatch struct {
