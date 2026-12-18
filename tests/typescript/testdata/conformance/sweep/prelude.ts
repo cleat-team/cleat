@@ -177,6 +177,8 @@ export const core: Case[] = [
         tamper("Function.prototype.call");
         tamper("Function.prototype.apply");
         tamper("Reflect.construct");
+        tamper("String.prototype.charCodeAt");
+        tamper("String.prototype.indexOf");
         tamper("RangeError");
         // A v-flag pattern with no set operation: forwarded untouched through the same captured bindings.
         return new RegExp("[a-z]+", "v").exec("abc")![0];

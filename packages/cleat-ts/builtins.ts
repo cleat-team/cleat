@@ -499,7 +499,8 @@ if (on("fix-compare")) {
       refuse("String.prototype.localeCompare", "a defined options argument", "intl/compare/options object {numeric:true} on ASCII");
     }
     if (typeof self === "string" && nonAscii(self)) {
-      refuse("String.prototype.localeCompare", "a non-ASCII receiver", "intl/compare/non-ASCII argument 'e-acute' on 'a'");
+      refuse("String.prototype.localeCompare", "a non-ASCII receiver",
+        "intl/compare/e-acute vs f, intl/compare/e-acute vs e-circ, intl/compare/sharp-s vs ss");
     }
     const other = args.length > 0 ? args[0] : undefined;
     if (typeof other === "string" && nonAscii(other)) {
@@ -526,7 +527,13 @@ if (on("fix-compare")) {
           else if (t === "string") refuse(method, "the non-default locale '" + (loc as string) + "'",
             row + "(non-default locale '" + (loc as string) + "') on " + sample);
           else if (t === "number") refuse(method, "a number locale", perShapeRows ? row + "(number locale 5) on " + sample : generic);
-          else refuse(method, "an options object or a locale array", perShapeRows ? row + "(options object {}) on " + sample : generic);
+          else if (perShapeRows && t === "object") {
+            // typeof alone (G4): an object in the locale position is a locale array or an options object, and both rows exist
+            // for toLocaleUpperCase; name both rather than sending the reader to the one that did not fire.
+            refuse(method, "an options object or a locale array",
+              row + "(options object {}) on " + sample + " or " + row + "(locale array []) on " + sample);
+          }
+          else refuse(method, "a " + t + " locale", generic);
         }
       }
       return r;
@@ -562,7 +569,7 @@ if (on("fix-compare")) {
 // has an unescaped doubled '&' or '-' at class depth >= 1. The scan is an index walk over the primitive pattern: `\` skips the next
 // unit, `[` opens and `]` closes a class, and a doubled token at depth 0 is not an operator. A non-primitive pattern or flags
 // forwards untouched, a stated residual in the PR body's Not done.
-// tamper set: Reflect.construct, RangeError
+// tamper set: Reflect.construct, String.prototype.charCodeAt, String.prototype.indexOf, RangeError
 if (on("loud-regex")) {
   const RangeErrorCtor = RangeError;
   const strCharCodeAt = String.prototype.charCodeAt;
