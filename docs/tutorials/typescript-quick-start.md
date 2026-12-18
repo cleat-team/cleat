@@ -21,8 +21,15 @@ do: it was 1,446,426 on 2026-11-17.
 
 Until cleat#4181 the MySQL and SQL Server jobs ran only the tests that start a worker against a database. They now run every
 test in `tests/typescript` and the node harness tests, with a missing toolchain or database a failure and not a skip.
-`TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect` fails if a job filters the package, omits a test file, is disabled by a
-condition, or does not declare what it needs. These jobs are **tier 2: they must run and may fail, and they gate no merge**.
+`TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect` fails if a job filters the package, omits a test file, carries a
+condition the path classifier's gate does not permit, or does not declare what it needs.
+
+The three display names above are **declared required status checks** (`tiers.yaml`'s `required_contexts` and
+`.github/required-checks.txt`); the branch-protection change that makes them live is the repository owner's and was still
+outstanding on 2026-12-18. Because a required context has to report on every pull request, the workflow has no `paths:`
+filter: it runs on every change, and a `Path classifier` step (`scripts/ci-path-groups.py`, group `typescript`) decides
+which changes need the suite. A docs-only diff skips the suite's steps and the job still reports success; every code change
+runs all of it. The language is **still tier 2** — being gated is not a tier change, which is the owner's call (#4185).
 
 Cleat treats multi-database support as a portability discipline. What is measured here is what the package's tests do on each database; nothing else about the guest was run on MySQL or SQL Server.
 

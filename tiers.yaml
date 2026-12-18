@@ -656,8 +656,8 @@ tier2:
     by adding an entry with an item reference and an owner, and the gate then fails if
     that test starts passing.
 
-    Five required contexts hold tier-2 code to must-pass on top of that gate — see the
-    `required_contexts` block below, which names each one and why. That is a deliberate
+    Required contexts that hold tier-2 code to must-pass sit on top of that gate — see
+    the `required_contexts` block below, which names each one and why. That is a deliberate
     position, not a drift, as of the date on that block; what had drifted was that
     nobody had written it down, so "may fail" and "blocks the merge queue" were both
     true of the same package and only one of them was recorded here.
@@ -788,12 +788,15 @@ tier2:
         other products, so a rule over it would be noise. A support claim in another doc is
         therefore caught by review, not by CI.
 
-        What exists on develop (as of 2026-11-17; re-derive from the tree, do not trust this
+        What exists on develop (as of 2026-12-18; re-derive from the tree, do not trust this
         sentence): a build chain (packages/cleat-ts/build.sh and `cleat build --target ts`),
-        an SDK, a subset of the host-call bindings, a test harness, a Linux tier-2 CI job
-        (.github/workflows/typescript-tier2.yml, ubuntu-latest), and a recorded list of
-        divergences from Node (packages/cleat-ts/DIVERGENCES.md). What does not: see
-        open_items. The status changes in the PR that adds the LANGUAGE_SUPPORT.md row,
+        an SDK, a subset of the host-call bindings, a test harness, THREE Linux tier-2 CI jobs
+        on ubuntu-latest (.github/workflows/typescript-tier2.yml -- the whole suite and the
+        harness on PostgreSQL, MySQL and SQL Server), and a recorded list of divergences from
+        Node (packages/cleat-ts/DIVERGENCES.md). One required context per dialect is DECLARED in
+        required_contexts below, with the owner's branch-protection change still outstanding --
+        so the jobs report on every PR today and would gate merges once that is done. What does
+        not: see open_items. The status changes in the PR that adds the LANGUAGE_SUPPORT.md row,
         which is the last of the series.
 
         Where its tests live, and why it matters (the exclusion is structural, not a list):
@@ -814,14 +817,22 @@ tier2:
            claim is the code-point sweep by accept/refuse AND by host value (zero silent on
            both) plus the pairs probes and the pinned version-split answers. The list covers
            what was looked at (four npm packages, 27 cases); it is not closed"
-        - "dialects, as of 2026-11-17 (re-derive from .github/workflows/typescript-tier2.yml):
-           the database-backed worker tests run on PostgreSQL, MySQL and SQL Server, one
-           tier-2 job each (cleat#3997, #4006). ONLY those tests run on MySQL and SQL
-           Server, not the whole package, and no job gates a merge; tier 2 must run and may
-           fail. A guard test fails if a database-backed test is added and a dialect job
-           does not run it. The wrong-password control (a set DSN that does not connect
-           FAILS, never skips) was run locally in cleat#3992; CI's own control is each
-           job's CLEAT_REQUIRE_TOOLCHAINS declaration, under which an unset DSN fails.
+        - "dialects, as of 2026-12-18 (re-derive from .github/workflows/typescript-tier2.yml):
+           the WHOLE package (`go test ./tests/typescript/...`) and the node harness run on
+           PostgreSQL, MySQL and SQL Server, one job each (cleat#3997, #4006; the whole suite on
+           every dialect since cleat#5040). Each job declares CLEAT_REQUIRE_TOOLCHAINS so an
+           absent toolchain, componentize-py or DSN is a FAILURE and not a skip, and each holds
+           its skip budget at 0 (scripts/skip-ledger.d/typescript-tier2*.tsv). The three display
+           names are DECLARED required contexts in required_contexts and in
+           .github/required-checks.txt; the owner's branch-protection change that makes them live
+           is outstanding, and the entry above carries the exact action. The guard
+           (tests/typescript/typescript_dialect_jobs_test.go) proves a test is SELECTED on every
+           dialect and its job enabled -- not that it passes (CI does) nor that the classifier's
+           table is right (scripts/ci-path-groups.py --check and its --self-test do). The language
+           is STILL TIER 2: being gated is not the tier move, which is the owner's call (#4185).
+           The wrong-password control (a set DSN that does not connect FAILS, never skips) was run
+           locally in cleat#3992, and it still holds; CI's own control is each job's
+           CLEAT_REQUIRE_TOOLCHAINS declaration, under which an unset DSN fails.
            On MySQL and SQL Server those jobs deploy through deploy-workflow; cleatctl deploy
            workflow works there too since cleat#4004, and only cleatctl deploy plugin stays
            PostgreSQL-only (cleat#4005)"
@@ -1758,9 +1769,11 @@ tier2:
 # ---------------------------------------------------------------------------
 # What blocks a merge, and which tier each blocking check speaks for.
 #
-# Branch protection on develop lists 33 required status contexts. That list lives in
-# GitHub, not in this tree, so nothing kept it honest against the tiers above -- and it
-# had drifted in a direction nobody had written down. Measured 2026-09-04:
+# Branch protection on develop keeps its own list of required status contexts. That list
+# lives in GitHub, not in this tree, so nothing kept it honest against the tiers above --
+# and it had drifted in a direction nobody had written down. The numbers below are a
+# measurement with a date on it, not a running census: `total:` is this file's own count
+# and scripts/check-required-contexts.py compares the two. Measured 2026-09-04:
 #
 #   * FIVE required contexts gate tier-2 code as must-pass:
 #       Test Go (plugins)    -> ./plugins/...            (tier2.packages)
@@ -1844,7 +1857,7 @@ required_contexts:
   # protection itself, not the date this file was last edited. Only --check-live and the
   # default run's live attempt can move it; an entry added from a PR description cannot.
   measured: 2026-11-23
-  total: 35
+  total: 38
 
   # `covers` is one of:
   #   tier1        the context runs only tier-1 packages/modules
@@ -1952,6 +1965,90 @@ required_contexts:
         cmd/cleat-worker/{main,setup}.go and cleat/backendkit/metrics.go, so it ships
         inside the worker -> tier 1. packaging/homebrew has zero runtime imports and
         tests the Homebrew formula -> tier 2. See IMPROVEMENT-PLAN.md §3.402.
+
+    # --- TypeScript, on all three dialects (cleat#4181) ------------------------------
+    #
+    # DECLARED 2026-12-18. THE OWNER ACTION THAT MAKES THESE LIVE IS OUTSTANDING, and until it is
+    # made this block and .github/required-checks.txt are a PROPOSAL: develop's branch protection
+    # listed 35 required contexts on 2026-12-18 and none of these three, which is why `measured:`
+    # above is NOT moved -- it dates the last agreement with GitHub, not the last edit here. The
+    # checker's live half reports three declared-but-not-live contexts when it can read
+    # protection; on CI it prints NOT CHECKED, because GITHUB_TOKEN cannot read it.
+    #
+    #   Settings -> Branches -> develop -> "Require status checks to pass" -> add
+    #     TypeScript Tier 2 (Linux x86_64)
+    #     TypeScript Tier 2 (Linux x86_64, MySQL)
+    #     TypeScript Tier 2 (Linux x86_64, SQL Server)
+    #   then, with an admin token:
+    #   gh api repos/cleat-team/cleat/branches/develop/protection \
+    #     --jq '.required_status_checks.contexts[]' | grep -c '^TypeScript Tier 2'   # -> 3
+    #
+    # STABILITY, re-derived PER JOB on 2026-12-18. A run's own conclusion is ONE value: a run whose
+    # MySQL job failed reports `failure` for all three contexts, so per-run counting attributes
+    # nothing. The commands:
+    #     gh run list --workflow=typescript-tier2.yml --limit 120 \
+    #       --json conclusion,createdAt,databaseId,event,headBranch
+    #     gh run view <databaseId> --json jobs    # for every run whose conclusion is not success
+    # Over the newest 120 runs (2026-12-14T17:42Z .. 2026-12-18T15:29Z) each job started 120:
+    #   PostgreSQL  106 success, 13 cancelled, 1 failure
+    #   MySQL       105 success, 15 cancelled, 0 failures
+    #   SQL Server  105 success, 13 cancelled, 2 failures
+    # Every one of the 15 cancelled runs is a pull_request run with a later run on the same branch
+    # (checked run by run): `cancel-in-progress` is on for pull requests, so a newer run on a ref
+    # supersedes an older one, and cleat#1688 gives a base-unchanged body edit its own group, so a
+    # body edit cancels nothing. The three failures are named in the entries below.
+    - context: TypeScript Tier 2 (Linux x86_64)
+      workflow: typescript-tier2.yml
+      job: typescript-tier2
+      covers: tier2
+      packages: ["./tests/typescript/..."]
+      why_required: |
+        PostgreSQL. The WHOLE package (`go test ./tests/typescript/...`) and the node harness run
+        here; CLEAT_REQUIRE_TOOLCHAINS=typescript,postgres,python, so an absent toolchain, an
+        absent componentize-py or an unset DSN is a FAILURE and not a skip;
+        scripts/check-skip-budget.sh holds the budget at 0
+        (scripts/skip-ledger.d/typescript-tier2.tsv);
+        TestTypeScriptEveryJobRunsTheWholeSuiteOnItsDialect polices package selection, the
+        toolchain declaration and the classifier gate, and scripts/ci-path-groups.py --check holds
+        the `Path classifier` step byte for byte.
+
+        Stability: 106 of 120 success, 13 cancelled (superseded by a newer run on the same ref,
+        above), ONE failure -- TestTypeScriptStartupAndReplayNumbers on 2026-12-14 (run
+        49358032739, `--- FAIL: TestTypeScriptStartupAndReplayNumbers (10.37s)`). No failure in
+        any of the 66 runs since 8e11f8cc (2026-12-15T21:39Z). That one failure is the useful part
+        of the record: this context has gone red on a real test failure, so it is not a check that
+        cannot fail.
+    - context: TypeScript Tier 2 (Linux x86_64, MySQL)
+      workflow: typescript-tier2.yml
+      job: typescript-tier2-mysql
+      covers: tier2
+      packages: ["./tests/typescript/..."]
+      why_required: |
+        MySQL. The same suite and harness as the PostgreSQL job, with
+        CLEAT_REQUIRE_TOOLCHAINS=typescript,python,mysql and CLEAT_TS_DIALECT: mysql, so the worker
+        tests run against MySQL and both an unset DSN and an absent toolchain fail rather than
+        skip. Budget 0 (scripts/skip-ledger.d/typescript-tier2-mysql.tsv).
+
+        Stability: 105 of 120 success, 15 cancelled (superseded, above), ZERO failures in the whole
+        window; 57 success, 9 cancelled and no failure in the 66 runs since 8e11f8cc
+        (2026-12-15T21:39Z).
+    - context: TypeScript Tier 2 (Linux x86_64, SQL Server)
+      workflow: typescript-tier2.yml
+      job: typescript-tier2-mssql
+      covers: tier2
+      packages: ["./tests/typescript/..."]
+      why_required: |
+        SQL Server. The same suite and harness, with CLEAT_REQUIRE_TOOLCHAINS=typescript,python,mssql
+        and CLEAT_TS_DIALECT: mssql. Budget 0 (scripts/skip-ledger.d/typescript-tier2-mssql.tsv).
+
+        Stability: 105 of 120 success, 13 cancelled (superseded, above), TWO failures, both
+        TestTypeScriptURLHostCodePointSweep on 2026-12-15 (runs 49636549520 and 49638744468,
+        `--- FAIL: TestTypeScriptURLHostCodePointSweep (34.50s)`): the sweep ran all three of its
+        probes in one guest invocation and overran the guest execution budget. 8e11f8cc (#5069,
+        2026-12-15T21:39Z) split it into three invocations, keeping the corpus, the Node comparison
+        and the refusal ceiling. Since then: 59 success, 7 cancelled, 0 failures. The remedy for a
+        repeat is more, smaller guest invocations, not a wider timeout -- a timeout raised until it
+        passes makes a required check a function of how loaded the runner was.
 
     # --- other suites in ci.yml ------------------------------------------------------
     - context: Cluster Integration Tests

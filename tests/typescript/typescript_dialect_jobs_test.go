@@ -13,16 +13,32 @@ package typescript
 //
 // WHAT IT CHECKS, per job whose id starts with `typescript-tier2` (the predicates are in checkTypeScriptJobs):
 //   - exactly one job per dialect (postgres, mysql, mssql), none disabled by an `if`, `needs` or `continue-on-error`;
+//   - step 0 is the `Path classifier` (id ci_paths, CI_PATH_GROUP typescript, no `if`, no continue-on-error, no
+//     working-directory), and its run text extracts scripts/ci-path-groups.py from FETCH_HEAD and invokes `classify`
+//     with --github-output. Nothing else may be named `Path classifier`;
+//   - the steps it names (Tests, node, skip budget, bootstrap) are gated on
+//     `steps.ci_paths.outputs.run != 'false'`, the Read step on `always() && that`, and NO step after the
+//     classifier may carry any other `if:`: the classifier verdict is the only condition under which the suite
+//     may be skipped, which is what lets these be required contexts. An EMPTY `if:` is permitted here on purpose;
+//     `scripts/ci-path-groups.py --check` is the guard that refuses one in the tree, for every step at once;
 //   - the Tests step runs `go test` over every Go package that holds TypeScript tests, with no filter (-run, -skip, -short
 //     and the rest) and only flags this file knows the arity of;
 //   - the effective environment at that step declares `typescript`, `python` and the job's own dialect in
 //     CLEAT_REQUIRE_TOOLCHAINS, and sets that dialect's DSN. Without a token a missing toolchain or DSN is a SKIP;
 //   - no `run:` writes one of those variables (an inline prefix, export, unset, GITHUB_ENV), and GOFLAGS is never set;
-//   - the Read step is `if: always()`, lists with the same pattern as the Tests step, and keeps its `top >= listed` floor;
+//   - the Read step is `if: always() && the gate`, lists with the same pattern as the Tests step, and keeps its
+//     `top >= listed` floor;
 //   - the node harness step runs every tracked *.test.ts file outside the exclusions, unconditionally and unfiltered;
 //   - the skip budget is checked under the job's own id.
 //
 // WHAT IT GIVES UP.
+//   - It proves the suite is SELECTED, and its job ENABLED, on every dialect WHEN THE CLASSIFIER SAYS THE CHANGE IS
+//     RELEVANT. One classifier step is the only way out, which is deliberate and is the reason these jobs can be
+//     required contexts at all (a job-level or workflow-level filter would report `skipped`, and a skipped required
+//     context beside a success twin on the same SHA leaves the PR un-mergeable -- cleat#3958).
+//   - It does not prove the classifier's TABLE is right, that this checkout's copy is the one that ran, or that the
+//     tests pass: scripts/ci-path-groups.py --check holds the step byte for byte and the table's own self-test covers
+//     the rules, and CI proves the pass.
 //   - A Go TypeScript test package outside tests/typescript/ is out of scope by construction;
 //     scripts/check-typescript-tier.py refuses a TestTypeScript* function elsewhere.
 //   - A node test registered dynamically is the existing `declared`-grep limitation of the workflow.
@@ -63,6 +79,7 @@ import (
 type tsStep struct {
 	Name string `yaml:"name"`
 	Uses string `yaml:"uses"`
+	ID   string `yaml:"id"`
 	Run  string `yaml:"run"`
 	If   string `yaml:"if"`
 	// yaml.v3 decodes an unquoted `true` into a string field as "true"; planted case 23 proves it.
@@ -94,6 +111,13 @@ type tsWorkflow struct {
 
 // dialectDSN is the DSN variable per dialect. activeDialect in typescript_dialect_test.go is the runtime twin of this map.
 var dialectDSN = map[string]string{"postgres": "CLEAT_TEST_POSTGRES", "mysql": "CLEAT_TEST_MYSQL", "mssql": "CLEAT_TEST_MSSQL"}
+
+// The classifier gate, as `condition` normalises it: the ONLY condition any step after the classifier may carry.
+// classifierAlways is the one variant permitted, on the two steps that must still run when the suite failed.
+const (
+	classifierGate   = "steps.ci_paths.outputs.run != 'false'"
+	classifierAlways = "always() && steps.ci_paths.outputs.run != 'false'"
+)
 
 // protectedNames are read from env: by the guard, so no run: may write them. GOFLAGS applies to every go test.
 var protectedNames = []string{"CLEAT_REQUIRE_TOOLCHAINS", "CLEAT_TS_DIALECT", "CLEAT_TEST_POSTGRES", "CLEAT_TEST_MYSQL", "CLEAT_TEST_MSSQL", "GOFLAGS"}
@@ -565,10 +589,11 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 		}
 		return
 	}
-	// stepOK checks the common conditions on a step the guard depends on.
-	stepOK := func(job, what string, s tsStep) {
-		if s.If != "" {
-			add(job, "the %s step %q has an `if` (%q): a condition can skip it, and the check goes with it", what, s.Name, s.If)
+	// stepGate checks the common conditions on a step the guard depends on, and that it carries EXACTLY the
+	// classifier gate. A step that does not is one a condition can skip, whatever else is right about it.
+	stepGate := func(job, what string, s tsStep) {
+		if condition(s.If) != classifierGate {
+			add(job, "the %s step %q is not gated on `%s` (its `if` is %q): a condition can skip it, and the check goes with it", what, s.Name, classifierGate, s.If)
 		}
 		if !failsClosed(s.ContinueOnError) {
 			add(job, "the %s step %q sets continue-on-error: %s, so its failure no longer fails the job", what, s.Name, s.ContinueOnError)
@@ -652,6 +677,71 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 			add(id, "a defaults.run.working-directory is set, so ./tests/typescript/... resolves elsewhere")
 		}
 
+		// 2b. The classifier, at step 0, writing the output every later step is gated on.
+		//
+		// The containment checks run over the WHOLE `run:` text, not line by line, because the canonical text
+		// (scripts/ci-path-groups.py:CLASSIFIER_RUN) invokes `classify` on one line and passes --github-output on the
+		// NEXT, joined by a trailing backslash: anything that asks a question about both on one line reads the
+		// canonical step as missing (the tool-applied-to-a-format-it-does-not-model trap this repo keeps meeting).
+		// --check owns byte equality; these three substrings only have to hold on the text the shell would run.
+		var classified []int
+		for i, s := range j.Steps {
+			if s.Name == "Path classifier" {
+				classified = append(classified, i)
+			}
+		}
+		switch len(classified) {
+		case 0:
+			add(id, "no step is named `Path classifier`: it must be step 0, and it writes the output every later step is gated on")
+		case 1:
+			idx := classified[0]
+			s := j.Steps[idx]
+			if idx != 0 {
+				add(id, "the `Path classifier` step is at index %d, not step 0: scripts/ci-path-groups.py --check accepts it only at step 0 (or at step 1 behind an edit-gate sentinel, which this job has none of), and every step before it runs ungated", idx)
+			}
+			if s.ID != "ci_paths" {
+				add(id, "the `Path classifier` step has id %q, not `ci_paths`: every later step's `if:` reads steps.ci_paths.outputs.run, so an id that differs leaves them all reading an unset output", s.ID)
+			}
+			if s.Env["CI_PATH_GROUP"] != "typescript" {
+				add(id, "the `Path classifier` step sets CI_PATH_GROUP to %q, not `typescript`: it would classify for another job's group", s.Env["CI_PATH_GROUP"])
+			}
+			if s.If != "" {
+				add(id, "the `Path classifier` step carries an `if` (%q): it must run first and unconditionally, or the gate it writes is unset and every step below reads the same unset value", s.If)
+			}
+			if !failsClosed(s.ContinueOnError) {
+				add(id, "the `Path classifier` step sets continue-on-error: %s, so a crash can be hidden", s.ContinueOnError)
+			}
+			if s.WorkingDir != "" {
+				add(id, "the `Path classifier` step sets working-directory %q, so its $RUNNER_TEMP paths may not be the runner's", s.WorkingDir)
+			}
+			for _, want := range []string{
+				"show FETCH_HEAD:scripts/ci-path-groups.py",
+				"classify",
+				`--github-output "$GITHUB_OUTPUT"`,
+			} {
+				if !strings.Contains(s.Run, want) {
+					// %s, not %q: the wanted text can itself contain quotes (`--github-output "$GITHUB_OUTPUT"`),
+					// and %q would escape them, so a planted case asserting on the message could not match it.
+					add(id, "the `Path classifier` step's run text does not contain `%s`: it must fetch scripts/ci-path-groups.py from FETCH_HEAD, run `classify`, and write --github-output $GITHUB_OUTPUT (the canonical text is scripts/ci-path-groups.py:CLASSIFIER_RUN, which --check compares byte for byte)", want)
+				}
+			}
+		default:
+			add(id, "%d steps are named `Path classifier` (%v): the guard cannot tell which one writes the gate", len(classified), classified)
+		}
+
+		// 2c. No other condition anywhere past the classifier. The universal pass is what makes the per-step checks
+		// above sufficient: without it, a step the guard does not nominate could carry any `if:` at all.
+		for _, s := range j.Steps {
+			if s.Name == "Path classifier" {
+				continue
+			}
+			switch c := condition(s.If); c {
+			case "", classifierGate, classifierAlways:
+			default:
+				add(id, "step %q carries an `if` this guard does not permit (%q): past the classifier every condition is the gate or always() && the gate, because the classifier verdict is the only way this suite may be skipped", s.Name, c)
+			}
+		}
+
 		// 4. The Tests step is found first: the effective environment is read AT it.
 		testIdx := byPrefix(j, "Tests (")
 		var tests *tsStep
@@ -725,7 +815,7 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 		// 4. The Tests step.
 		var testsGo []string // the package operands of the Tests command
 		if tests != nil {
-			stepOK(id, "Tests", *tests)
+			stepGate(id, "Tests", *tests)
 			for _, l := range controlFlowLines(tests.Run) {
 				add(id, "the Tests step %q has control flow or an early exit (%q): the go test beneath it may not run", tests.Name, l)
 			}
@@ -769,8 +859,8 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 			add(id, "no step is named `Read the result ...`: the failure counts and the listed-versus-passed floor are missing")
 		case 1:
 			s := j.Steps[idx[0]]
-			if condition(s.If) != "always()" {
-				add(id, "the Read step %q is not `if: always()` (it is %q): a failing test would hide its own name (cleat#3826)", s.Name, s.If)
+			if condition(s.If) != classifierAlways {
+				add(id, "the Read step %q is not `if: %s` (it is %q): a failing test would hide its own name (cleat#3826), and without the gate it would also run on a PR the classifier skipped, where its report does not exist", s.Name, classifierAlways, s.If)
 			}
 			if !failsClosed(s.ContinueOnError) {
 				add(id, "the Read step %q sets continue-on-error: %s", s.Name, s.ContinueOnError)
@@ -823,7 +913,7 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 			add(id, "no node step: nothing runs `node --test`, so the harness tests run on no dialect through this job")
 		case 1:
 			s := j.Steps[nodeStepIdx[0]]
-			stepOK(id, "node", s)
+			stepGate(id, "node", s)
 			for _, l := range controlFlowLines(s.Run) {
 				add(id, "the node step %q has control flow or an early exit (%q): the node --test beneath it may not run", s.Name, l)
 			}
@@ -889,7 +979,7 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 		}
 		for _, i := range budget {
 			s := j.Steps[i]
-			stepOK(id, "skip budget", s)
+			stepGate(id, "skip budget", s)
 			cmds, _ := commands(s.Run)
 			ok := false
 			for _, c := range subcommand(cmds, "scripts/check-skip-budget.sh") {
@@ -903,9 +993,9 @@ func checkTypeScriptJobs(wf tsWorkflow, goPkgs, nodeFiles, modDirs []string) []s
 		for i, s := range j.Steps {
 			if strings.TrimSpace(s.Run) == "packages/cleat-ts/bootstrap.sh" {
 				boot = i
-				if s.If != "" {
-					add(id, "the bootstrap step %q has an `if`", s.Name)
-				}
+				// Gate-equality, not "no `if` at all": the bootstrap step is behind the classifier like every other
+				// step, so the only condition it may carry is the gate.
+				stepGate(id, "bootstrap", s)
 			}
 		}
 		if boot < 0 {
@@ -1008,34 +1098,58 @@ func contains(ss []string, s string) bool {
 	return false
 }
 
-// fixtureJob renders one passing job. postgres inherits its declaration and DSN from the workflow level, as the real file does.
+// fixtureClassifier is the classifier step. In the real file scripts/ci-path-groups.py --check compares this text byte
+// for byte with CLASSIFIER_RUN; here only what the guard reads is needed, but the SHAPE is the same on purpose: the
+// `classify` invocation is line-continued, so a guard that asked a question about `classify` and --github-output on
+// ONE line would fail the canonical step rather than accept it.
+const fixtureClassifier = `      - name: Path classifier
+        id: ci_paths
+        env:
+          CI_PATH_GROUP: typescript
+        run: |
+          # the canonical text is in scripts/ci-path-groups.py
+          d="$RUNNER_TEMP/ci-path-classifier"
+          git init -q "$d" \
+            && git -C "$d" show FETCH_HEAD:scripts/ci-path-groups.py > "$d.py" \
+            && python3 "$d.py" classify --repo "$d" --rev "$GITHUB_SHA" \
+                 --github-output "$GITHUB_OUTPUT" \
+            || echo "::warning::path classifier exited $? -- every step below runs"
+`
+
+// fixtureJob renders one passing job. postgres inherits its declaration and DSN from the workflow level, as the real file
+// does. Every step but the classifier carries the gate, which is what a passing job looks like now.
 func fixtureJob(id, dialect string) string {
 	env := ""
 	if dialect != "postgres" {
 		env = fmt.Sprintf("    env:\n      CLEAT_REQUIRE_TOOLCHAINS: typescript,python,%s\n      CLEAT_TS_DIALECT: %s\n      %s: dsn\n", dialect, dialect, dialectDSN[dialect])
 	}
-	return strings.NewReplacer("ID", id, "DIALECT", dialect, "ENV", env).Replace(`  ID:
+	return strings.NewReplacer("ID", id, "DIALECT", dialect, "ENV", env,
+		"CLASSIFIER", fixtureClassifier, "GATE", classifierGate, "ALWAYS", classifierAlways).Replace(`  ID:
     name: ID
 ENV    steps:
-      - name: Install the pinned toolchain
+CLASSIFIER      - name: Install the pinned toolchain
+        if: GATE
         run: packages/cleat-ts/bootstrap.sh
       - name: Tests (the suite, on DIALECT)
+        if: GATE
         run: |
           set -o pipefail
           go test -count=1 -timeout 25m -json ./tests/typescript/... | tee ID-report.json > /dev/null
       - name: The test harness runs a built module
+        if: GATE
         run: |
           set -o pipefail
           node --test a.test.ts b.test.ts | tee node-report.txt
           declared=$({ grep -hcE '^test\(' a.test.ts b.test.ts || true; } | awk '{s += $1} END {print s + 0}')
       - name: Read the result (failures)
-        if: always()
+        if: ALWAYS
         run: |
           f=ID-report.json
           echo "TIMED OUT (go test -timeout, not a test failure):" >&2
           listed=$(go test -list '^Test' ./tests/typescript/... | grep -c '^Test' || true)
           [ "$top" -ge "$listed" ] || { echo "only $top of $listed passed" >&2; exit 1; }
       - name: "Skip budget (zero)"
+        if: GATE
         run: scripts/check-skip-budget.sh ID ID-report.json
 `)
 }
@@ -1065,6 +1179,13 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 	goLine := "go test -count=1 -timeout 25m -json ./tests/typescript/... |"
 	testsStep := "      - name: Tests ("
 
+	// A step's NAME line plus its gate line is unique inside a job block; the bare gate line is NOT, because every step
+	// carries it and plantIn replaces the FIRST match without failing on several. Anchored on the gate alone, a plant
+	// lands on the bootstrap step -- the first step of every fixture job -- and the case goes red for the wrong reason.
+	off := func(step string) string { return "      - name: " + step + "\n" }
+	gateOf := func(step string) string { return off(step) + "        if: " + classifierGate + "\n" }
+	readGate := off("Read the result (failures)") + "        if: " + classifierAlways + "\n"
+
 	type plant struct {
 		name, job, old, new string
 		want                []string // every one must appear in the problems; none = a negative control
@@ -1090,16 +1211,16 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 		{"17 skip budget under another id", mysql, "check-skip-budget.sh typescript-tier2-mysql", "check-skip-budget.sh typescript-tier2", []string{"skip budget"}},
 		{"19 job disabled by if", mysql, "    name: typescript-tier2-mysql\n", "    name: x\n    if: ${{ false }}\n", []string{mysql, "`if`"}},
 		{"20 job disabled by a condition", mssql, "    name: typescript-tier2-mssql\n", "    name: x\n    if: github.event_name == 'nope'\n", []string{"`if`"}},
-		{"21 node step disabled", mssql, "      - name: The test harness runs a built module\n", "      - name: The test harness runs a built module\n        if: ${{ false }}\n", []string{"node step", "`if`"}},
-		{"22 Tests step disabled", pg, "      - name: Tests (the suite, on postgres)\n", "      - name: Tests (the suite, on postgres)\n        if: false\n", []string{"Tests", "`if`"}},
+		{"21 node step disabled", mssql, gateOf("The test harness runs a built module"), off("The test harness runs a built module") + "        if: ${{ false }}\n", []string{"node step", "`if`"}},
+		{"22 Tests step disabled", pg, gateOf("Tests (the suite, on postgres)"), off("Tests (the suite, on postgres)") + "        if: false\n", []string{"Tests", "`if`"}},
 		{"23 Tests step continue-on-error", pg, "      - name: Tests (the suite, on postgres)\n", "      - name: Tests (the suite, on postgres)\n        continue-on-error: true\n", []string{"continue-on-error"}},
 		{"24 job continue-on-error", mysql, "    name: typescript-tier2-mysql\n", "    name: x\n    continue-on-error: true\n", []string{"continue-on-error"}},
-		{"25 Read step without always()", mysql, "        if: always()\n", "", []string{"always()"}},
-		{"26 Read step if wrapped in ${{ }} (negative control)", mysql, "        if: always()\n", "        if: ${{ always() }}\n", nil},
+		{"25 Read step loses always()", mysql, readGate, off("Read the result (failures)") + "        if: " + classifierGate + "\n", []string{"always()"}},
+		{"26 Read step gate wrapped in ${{ }} (negative control)", mysql, readGate, off("Read the result (failures)") + "        if: ${{ " + classifierAlways + " }}\n", nil},
 		{"27 job GOFLAGS", mysql, "    steps:\n", "      GOFLAGS: -run=TestA\n    steps:\n", []string{"GOFLAGS"}},
 		{"28 Tests step env overrides the declaration", mysql, "      - name: Tests (the suite, on mysql)\n", "      - name: Tests (the suite, on mysql)\n        env:\n          CLEAT_REQUIRE_TOOLCHAINS: typescript,mysql\n", []string{"python"}},
 		{"29 needs", mssql, "    name: typescript-tier2-mssql\n", "    name: x\n    needs: [other]\n", []string{"`needs`"}},
-		{"30 skip budget disabled", mysql, "      - name: \"Skip budget (zero)\"\n", "      - name: \"Skip budget (zero)\"\n        if: false\n", []string{"skip budget", "`if`"}},
+		{"30 skip budget disabled", mysql, gateOf(`"Skip budget (zero)"`), off(`"Skip budget (zero)"`) + "        if: false\n", []string{"skip budget", "`if`"}},
 		{"31 workflow working-directory", "", "jobs:\n", "defaults:\n  run:\n    working-directory: sub\njobs:\n", []string{"working-directory"}},
 		{"32 -coverpkg supplies the operand", mysql, goLine, "go test -count=1 -timeout 25m -json ./tests/typescript -coverpkg ./tests/typescript/... |", []string{"-coverpkg", "tests/typescript/sub", mysql}},
 		{"33 --run double dash", mssql, "-json ./tests", "-json --run=TestA ./tests", []string{"-run"}},
@@ -1116,6 +1237,27 @@ func TestTypeScriptJobGuardSeesEveryPlantedShape(t *testing.T) {
 		{"44 exit behind && before node", pg, "          node --test a.test.ts b.test.ts", "          [ -z \"${RUN_HARNESS:-}\" ] && exit 0\n          node --test a.test.ts b.test.ts", []string{"before node --test"}},
 		{"45 exit behind || before go test", mysql, "          go test -count=1", "          [ -n \"$X\" ] || exit 0\n          go test -count=1", []string{"before go test"}},
 		{"46 exit after node (negative control)", pg, "node --test a.test.ts b.test.ts | tee node-report.txt", "node --test a.test.ts b.test.ts | tee node-report.txt || { echo bad >&2; exit 1; }", nil},
+
+		// 47-63 exercise the classifier gate. Each asserts on the TEXT of the finding, not only that one exists: a
+		// second predicate supplies "some problem" for most of these, so a status-only case would certify a guard that
+		// had lost the check it is named after.
+		{"47 the classifier step is deleted", mysql, fixtureClassifier, "", []string{"Path classifier", "step 0"}},
+		{"48 the classifier names another group", pg, "          CI_PATH_GROUP: typescript", "          CI_PATH_GROUP: multidb", []string{"CI_PATH_GROUP"}},
+		{"49 the classifier's id is misspelt", pg, "        id: ci_paths", "        id: cipaths", []string{"ci_paths"}},
+		{"50 the Tests step is gated on another condition", pg, gateOf("Tests (the suite, on postgres)"), off("Tests (the suite, on postgres)") + "        if: github.event_name == 'pull_request'\n", []string{"Tests", "github.event_name == 'pull_request'"}},
+		{"51 the Tests step loses its gate", pg, gateOf("Tests (the suite, on postgres)"), off("Tests (the suite, on postgres)"), []string{"Tests", classifierGate}},
+		{"52 the Tests step is gated on always() alone", pg, gateOf("Tests (the suite, on postgres)"), off("Tests (the suite, on postgres)") + "        if: always()\n", []string{"Tests", "always()"}},
+		{"53 the node step loses its gate", mysql, gateOf("The test harness runs a built module"), off("The test harness runs a built module"), []string{"node step", classifierGate}},
+		{"54 the skip-budget step loses its gate", mysql, gateOf(`"Skip budget (zero)"`), off(`"Skip budget (zero)"`), []string{"Skip budget", classifierGate}},
+		{"55 the Read step loses the gate but keeps always()", mysql, readGate, off("Read the result (failures)") + "        if: always()\n", []string{"Read the result", classifierGate}},
+		{"56 the Read step is gated on something else", mssql, readGate, off("Read the result (failures)") + "        if: always() && github.event_name != 'merge_group'\n", []string{"Read the result", "github.event_name != 'merge_group'"}},
+		{"57 a toolchain step gains an if", pg, gateOf("Install the pinned toolchain"), off("Install the pinned toolchain") + "        if: ${{ !cancelled() }}\n", []string{"Install the pinned toolchain", "does not permit"}},
+		{"58 a step is inserted before the classifier", mssql, fixtureClassifier, "      - name: Ahead of it\n        run: echo hi\n" + fixtureClassifier, []string{"step 0"}},
+		{"59 the classifier sets continue-on-error", mssql, "        id: ci_paths\n", "        id: ci_paths\n        continue-on-error: true\n", []string{"continue-on-error"}},
+		{"60 the classifier no longer extracts the script", pg, "show FETCH_HEAD:scripts/ci-path-groups.py", "show FETCH_HEAD:ci-path-groups.py", []string{"show FETCH_HEAD:scripts/ci-path-groups.py", "does not contain"}},
+		{"61 the classifier no longer writes the gate's output", pg, `--github-output "$GITHUB_OUTPUT"`, `--github-output "$OUT"`, []string{`--github-output "$GITHUB_OUTPUT"`, "does not contain"}},
+		{"62 the classifier carries an if", mysql, "        id: ci_paths\n", "        id: ci_paths\n        if: always()\n", []string{"Path classifier", "`if`"}},
+		{"63 the classifier sets working-directory", mysql, "        id: ci_paths\n", "        id: ci_paths\n        working-directory: sub\n", []string{"Path classifier", "working-directory"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
