@@ -233,7 +233,10 @@ func envOr(name, unset string) string {
 // same reason).
 func benchAwaitAPI(t *testing.T, addr string, w *worker) {
 	t.Helper()
-	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+	// The budget is 300 s, not the 90 s the other harness paths use: each arm starts a worker with --migrate-on-start, so every arm replays the
+	// whole migration chain before it serves, and a contended host (measured: 30 migrations over 30 s of wall clock at load 27) can outlast a
+	// minute without anything being wrong. An arm that cannot come up in five minutes is a failure and says so with the worker's log.
+	for deadline := time.Now().Add(benchAPIWait); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		select {
 		case <-w.exited:
 			t.Fatalf("UNMEASURED: the worker exited before its API came up: %s\n%s", w.exitReason(), swTailLines(w.output(), 30))
@@ -243,8 +246,12 @@ func benchAwaitAPI(t *testing.T, addr string, w *worker) {
 			return
 		}
 	}
-	t.Fatalf("UNMEASURED: the worker's API at %s never came up within 90 s. Last lines of its log:\n%s", addr, swTailLines(w.output(), 30))
+	t.Fatalf("UNMEASURED: the worker's API at %s never came up within %v. Last lines of its log:\n%s", addr, benchAPIWait, swTailLines(w.output(), 30))
 }
+
+// benchAPIWait bounds how long a worker gets to migrate and open its API. It is a constant with the reason above rather than a knob: the cells
+// are already run one per invocation with their knobs written in a shell script, and a knob nobody sets is a knob that hides the default.
+const benchAPIWait = 300 * time.Second
 
 func (c *benchCtx) request(method, path, body string) (*http.Response, []byte, error) {
 	req, err := http.NewRequest(method, "http://"+c.addr+path, bytes.NewBufferString(body))
