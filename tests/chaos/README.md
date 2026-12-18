@@ -225,7 +225,7 @@ than the instance timeout), seeds, the CI sample/full split, MySQL and SQL Serve
 | `signal` | the signal's HTTP commit to the guest's next call, after the run parked: a wait inside the 10 s window (held with residency on, suspended with it off) and one past it (suspended either way) |
 | `timer` | a `sleep` of D: the next call's arrival minus the previous one's, minus D, for D inside and past the window |
 | `history` | the signal row with K calls in the history before the wait: what replay costs as a run grows, and what holding it saves |
-| `queries` | statements the worker's role executes per wait, from `pg_stat_statements` (the run's own container must preload it; otherwise the row prints `UNMEASURED`, never a zero), with the idle rate printed so the per-wait figure can be read net of it |
+| `queries` | statements the worker's role executes over one WAKE WINDOW (the counter is read just before the signal and again at the guest's next step), from `pg_stat_statements` (the run's own container must preload it; otherwise the row prints `UNMEASURED`, never a zero), with the idle rate and the counter read's own cost printed so the per-wake figure can be read net of both. The older per-RUN-CYCLE figures (`statements_per_wait_raw`, …) are kept beside them: that is a different quantity over a different window and the row says so |
 
 Three worker arms per rep: `on` (product defaults), `off` (`--resident-max-runs 0`), and `on2`, the same configuration as `on`. `on` against `on2` shows how far two runs of one configuration differ on this machine tonight; it is printed as a description and **is not a threshold**, because under no effect `off` and `on2` are exchangeable and a gap larger than the on/on2 one then occurs about half the time. What decides whether a difference is claimed is the **separation line**: with R reps per arm, do all R `off` rep medians lie on one side of all 2R `on`/`on2` rep medians? Under no effect that has probability 2/C(3R,R), 1/42 at R = 3 (it needs R >= 3 and says nothing otherwise). The arms rotate across reps, trial 0 of every cell is discarded, and in **every** row a trial that took a different path than the cell is about (held when it should be suspended, or the reverse) is excluded and counted; the per-trial path is read, never assumed. The load average is read before and after every cell and a cell above `CLEAT_BENCH_NOISY_LOAD` (default: the core count) is marked `NOISY`.
 
@@ -233,4 +233,29 @@ Three worker arms per rep: `on` (product defaults), `off` (`--resident-max-runs 
 
 Knobs: `CLEAT_BENCH_TRIALS` (30), `CLEAT_BENCH_REPS` (3), `CLEAT_BENCH_POLL` (the workers' `--poll`, default `500ms`, the product default; the dispatch loop backs off up to six poll intervals when idle, so the suspended rows depend on it), `CLEAT_BENCH_ROWS` (`start,signal,timer,history,queries`), `CLEAT_BENCH_K` (`0,10,100,500`), `CLEAT_BENCH_OUT` (a JSON-lines file: a config header, then one object per cell and rep, with every sample). `CLEAT_CHAOS_GUEST=python` runs the Python guest (it needs `componentize-py` on PATH, the version `python-sdk/componentize-py-requirements.txt` pins; `scripts/install-componentize-py.sh` installs it). **A knob that is set and does not parse (a mistyped row, a poll with no unit) fails the run** instead of running a different benchmark from the one asked for. When fewer than 3 reps measured every arm the separation line says `CANNOT SAY` and claims neither a difference nor none. A p99 over fewer than 100 samples is the maximum, and the line says so. Read the results with the load beside them; run `uptime` first.
 
-Not measured here: MySQL, SQL Server, a loaded or multi-worker deployment, x86-64.
+Not measured here: a loaded or multi-worker deployment, x86-64. MySQL and SQL Server are measured by the file below.
+
+### The same rows on MySQL and SQL Server (cleat#4187)
+
+`residency_bench_dialects_test.go`, tags `chaos bench`: the rows above, on the two dialects that have no `NOTIFY` and no `workflow_leases` table. The row bodies, the arms, the path checks, the noise marking and the report are shared with the PostgreSQL file (`residency_bench_common_test.go`); only the store underneath differs. One cell is one dialect × guest, one cell per invocation, and each cell gets its own fresh database.
+
+    CLEAT_TEST_MYSQL='root:<pw>@tcp(127.0.0.1:<port>)/mysql?tls=false&parseTime=true&multiStatements=true' \
+    CLEAT_BENCH_DIALECTS=mysql CLEAT_BENCH_IMAGE='mysql@sha256:…' \
+    CLEAT_BENCH_OUT=$PWD/docs/benchmarks/resident-latency/raw/latency-mysql-go.jsonl \
+      go test -tags 'chaos bench' ./tests/chaos -run '^TestBenchResidencyLatencyAcrossDialects$' -count=1 -timeout 170m -v
+
+Knobs in addition to the ones above: `CLEAT_BENCH_DIALECTS` (`mysql`, `mssql`; unset means every dialect whose DSN is set, and `postgres` is refused by name because its row is the file above), `CLEAT_BENCH_IMAGE` (required: the image and digest the server runs, recorded in the header — a raw row that does not name its server cannot be attributed). A DSN that is set and does not connect **fails**; so does a dialect asked for by name with no DSN. `CLEAT_BENCH_OUT` should be absolute: the binary runs with `tests/chaos` as its working directory.
+
+What is different on these dialects, stated here so a row is not read as its PostgreSQL counterpart:
+
+- **`queries` counts a different thing, and says which.** MySQL reads `Questions` (client statements) and SQL Server reads `Batch Requests/sec` (batches — one batch may carry more than one statement). Both are **instance-wide**, so the row measures the wake window and subtracts, per cycle, both the counter's own read and the idle rate over that cycle's own length; a batch is never equated with a statement. Each source is validated once per cell against 20 known statements before any row is published, and a source that fails is `UNMEASURED` naming what it read.
+- **The row that could not run the way it should is `held`.** With `--poll 500ms` a held wait on these dialects rechecks the store every poll, so the held signal row may be SLOWER than the suspended one. That is the number the "is the MySQL/SQL Server wake path worth it" question turns on, not a defect in the harness; the separation line decides the direction and nothing here assumes `on < off`.
+- **The rows run as the OWNER** (root / sa): the engine's RLS startup refusal is PostgreSQL-only, so there is no app role here. The header records `db_role` and `rls_applied`, and every statement runs on one pinned connection with the SQL Server tenant set (`SESSION_CONTEXT`), without which an RLS-filtered table reads zero rows even as `sa`.
+- **A MySQL statement must name the tenant database.** The base database carries the same schema with no rows, so an unqualified probe reads "never parked" and an unqualified `DELETE` deletes nothing, both without an error. The statements are built from `dlDialect` in `residency_bench_dialects_units_test.go`, and a unit test pins the qualification — but a query typed by hand at a prompt is the hazard.
+- **`CLEAT_CHAOS_RESIDENT_MAX_RUNS` is not applied here**: the arm's own flags decide residency, so a stale knob cannot turn the `on` arm into something other than the product default. The header records the knob's value either way.
+
+The Python cell needs a component built where componentize-py runs (Linux). Build it in the `cleat-py-toolchain` container and pass it in with **both** knobs — the override builds nothing, so it cannot say what it built:
+
+    CLEAT_CHAOS_GUEST=python CLEAT_CHAOS_GUEST_WASM=/absolute/path/chaos_script.wasm …
+
+Not measured here: a loaded or multi-worker deployment, x86-64, the C# and Rust guests, and any residency flag's *value* (the arms are the product defaults against `--resident-max-runs 0`; the flags' range is not swept).
