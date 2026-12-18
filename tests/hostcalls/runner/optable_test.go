@@ -109,6 +109,29 @@ func TestPythonOpTableRowsAreTheGuestsArms(t *testing.T) {
 	}
 }
 
+// TestPythonArmsScopesTheLastArm: the last `if op` arm ends at the end of its function, not at EOF, so a
+// call in a later top-level function cannot satisfy the last arm's method check (round-2 review finding:
+// the `defer` arm ran through _ok, _ok_document, _raised and run).
+func TestPythonArmsScopesTheLastArm(t *testing.T) {
+	src := "def _dispatch(h, op):\n" +
+		"    if op == \"first\":\n" +
+		"        return _ok(h.first())\n" +
+		"    if op == \"last\":\n" +
+		"        return _ok(h.last())\n" +
+		"    return {\"kind\": \"unsupported\"}\n" +
+		"\n" +
+		"def _ok(value):\n" +
+		"    return h.later()\n"
+	arms := pythonArms(src)
+	body, ok := arms["last"]
+	if !ok || !strings.Contains(body, "h.last(") {
+		t.Fatalf("last arm missing or without its call: %q (ok=%v)", body, ok)
+	}
+	if strings.Contains(body, "h.later(") || strings.Contains(body, "def _ok") {
+		t.Errorf("last arm ran past the end of _dispatch into _ok: %q", body)
+	}
+}
+
 // pythonArms splits the guest's dispatch on its `if op ...` comparisons, mapping each op named in one to the text
 // of that arm, with comment-only lines dropped. An arm begins at a line indented inside `_dispatch` that compares
 // `op` and ends at the next one, so a method search inside an arm body cannot be satisfied by a call in another
@@ -139,6 +162,12 @@ func pythonArms(src string) map[string]string {
 	}
 	for i, line := range lines {
 		if !strings.HasPrefix(line, armStart) {
+			// An arm ends at the end of `_dispatch` too: the first non-blank line that is not
+			// indented (the next top-level `def`). Without this the last arm ran to EOF and its
+			// body held every later function (the round-2 review's one SHOULD_FIX).
+			if start >= 0 && strings.TrimSpace(line) != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+				flush(i)
+			}
 			continue
 		}
 		flush(i)
