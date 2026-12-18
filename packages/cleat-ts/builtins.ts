@@ -533,7 +533,7 @@ if (on("fix-compare")) {
             refuse(method, "an options object or a locale array",
               row + "(options object {}) on " + sample + " or " + row + "(locale array []) on " + sample);
           }
-          else refuse(method, "a " + t + " locale", generic);
+          else refuse(method, t === "object" ? "an options object or a locale array" : "a " + t + " locale", generic);
         }
       }
       return r;
